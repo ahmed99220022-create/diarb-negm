@@ -48,6 +48,8 @@ describe('WhatsappService', () => {
     };
     const usersRepo: any = {
       findOne: jest.fn(async ({ where }: any) => users.find((u) => u.id === where.id) ?? null),
+      count: jest.fn(async () => 0),
+      find: jest.fn(async () => []),
     };
     const sender = jest.fn(async (args: any) => { senderCalls.push(args); return { ok: true, status: 200 }; });
     svc = new WhatsappService(config, audit, usersRepo, { getRepository: () => usersRepo } as any, sender as any);

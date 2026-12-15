@@ -136,8 +136,8 @@ describe('blocker-privacy — stored draft expiry + payment strip', () => {
     expect(removed).toEqual(['k2', 'k3', 'k4']);
   });
 
-  it('all three stored drafts stamp savedAt and check freshness', () => {
-    expect(HTML.split('savedAt: Date.now()').length - 1).toBe(3);
+  it('all four stored drafts stamp savedAt and check freshness', () => {
+    expect(HTML.split('savedAt: Date.now()').length - 1).toBe(4); // + product quick-add draft (Ahmed ease 2026-12-15)
     expect(HTML.split('if(!dnDraftFresh(dd, key)) return null;').length - 1).toBe(3);
   });
 

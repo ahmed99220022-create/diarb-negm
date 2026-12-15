@@ -23,7 +23,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig, type TeamPermissionWindow } from './entities';
 import type { AuthedUser } from './common';
-import { isGrantExpired, teamGrantActive, effectiveAccountStatus } from './grant-duration';
+import { isGrantExpired, effectiveAccountStatus } from './grant-duration';
 import {
   resolveOptionToggle, toggleScopeId,
   type OptionToggleRow, type OptionToggleScope,
@@ -618,6 +618,19 @@ export function teamRowEffectiveActive(
   }
   if (row.status === 'active') return true;
   return windows.some((w) => w.code === null && w.effect === 'allow' && windowActiveAt(w, nowMs));
+}
+
+/** Unified membership truth: grant not expired AND windows-effective
+ *  (status active OR whole-member allow window, no whole-member deny).
+ *  Replaces status-only teamGrantActive at decision points so an
+ *  allow window can wake an inactive member while an expired grant
+ *  or a deny window still blocks. */
+export function teamMembershipActive(
+  row: (TeamRowLike & { expiresAt?: Date | string | null }) | null | undefined,
+  now?: Date | number,
+): boolean {
+  if (!row || isGrantExpired(row.expiresAt, nowMsOf(now))) return false;
+  return teamRowEffectiveActive(row, now);
 }
 
 /** هل في منع شغّال دلوقتي على كود (أو على العضوية كلها بـnull)؟ */
@@ -1257,7 +1270,7 @@ export async function isManagerOf(ds: DataSource, actorId: string, targetUserId:
   // موظف تاجر -> صاحب النشاط مديره.
   const teamRows = (await ds.getRepository(VendorTeamMember).find({
     where: { userId: actorId },
-  })).filter((r) => teamGrantActive(r) && teamRowEffectiveActive(r));
+  })).filter((r) => teamMembershipActive(r));
   if (teamRows.length) {
     const vendors = await ds.getRepository(Vendor).find({
       where: teamRows.map((r) => ({ id: r.vendorId })),
@@ -1575,7 +1588,7 @@ export class PermissionsGuard implements CanActivate {
     if (target?.ownerId === userId) return;
     const team = await this.ds.getRepository(VendorTeamMember)
       .findOne({ where: { userId, vendorId } }).catch(() => null);
-    if (team && teamGrantActive(team) && teamRowEffectiveActive(team)) return;
+    if (team && teamMembershipActive(team)) return;
     if (!strictNoTarget && selfRow) return;
     deny();
   }
@@ -1691,7 +1704,7 @@ export class PermissionsGuard implements CanActivate {
           where: { userId },
         });
         for (const r of rows) {
-          if (teamGrantActive(r) && !teamRowDenies(r, 'deliveries.assign') && !teamRowDenies(r, null)
+          if (teamMembershipActive(r) && !teamRowDenies(r, 'deliveries.assign') && !teamRowDenies(r, null)
             && await teamOptionEnabled(this.ds, r.vendorId, userId, 'deliveries.assign', teamRowGrants(r, 'deliveries.assign'))) return true;
         }
         return false;
@@ -1706,7 +1719,7 @@ export class PermissionsGuard implements CanActivate {
     // يقرأ دفتر اشتراك/عمولة نشاطه (تبويب المدفوعات يعرض العمولة
     // منه) — subscriptions.view في صف الفريق أو payments.view
     // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
-    if (!row || !teamGrantActive(row)) return false;
+    if (!row || !teamMembershipActive(row)) return false;
     for (const p of required) {
       if (teamRowDenies(row, p) || teamRowDenies(row, null)) return false;
       const rowGrants = teamRowGrants(row, p)

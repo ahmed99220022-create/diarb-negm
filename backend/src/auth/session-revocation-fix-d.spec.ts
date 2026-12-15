@@ -93,6 +93,16 @@ describe('Fix D §7: company-courier SSE resync', () => {
         delete: async () => ({ affected: 1 }),
       },
       cleanTeamPermissions: () => [],
+      // Unified locked-tx path: ds.transaction with advisory lock +
+      // pessimistic row lock; fake tx mirrors the team/audit repos.
+      ds: {
+        transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
+          query: async () => [],
+          findOne: async () => ({ id: 't-1', vendorId: 'v-1', userId: EMP, role: 'courier', permissions: [], permissionWindows: [], status: 'active', expiresAt: null }),
+          create: (_e: unknown, dto: Record<string, unknown>) => ({ ...dto }),
+          save: async (r: Record<string, unknown>) => ({ id: 't-1', ...r }),
+        }),
+      },
       notify: async () => undefined,
       audit: { create: (x: unknown) => x, save: async (x: unknown) => x },
       auditActorName: async () => 'مالك',

@@ -23,6 +23,8 @@ function makeSvc(opts: {
   const repos: Record<string, any> = {
     reviews: { createQueryBuilder: jest.fn().mockReturnValue(qb) },
     users: {
+      count: jest.fn().mockResolvedValue(0),
+      find: jest.fn().mockResolvedValue([]),
       findOne: jest.fn().mockResolvedValue(
         opts.role === undefined
           ? null

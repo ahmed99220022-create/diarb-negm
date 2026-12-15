@@ -83,8 +83,7 @@ describe('global-gap P0 frontend', () => {
     expect(html.split('escU(p.name)').length - 1).toBeGreaterThanOrEqual(3);
     expect(html).toContain("font-size:1.3rem\">'+escU(b.name)+'</b>");
     // i18n engine honours the marker for text and attributes
-    expect(html).toContain("getAttribute('data-no-i18n')");
-    expect(html).toContain("closest('[data-no-i18n]')");
+    expect(html).toContain("closest('[data-no-i18n],[data-user-content]");
   });
 
   it('dictionary covers common UI phrases added in this slice', () => {
@@ -116,6 +115,8 @@ describe('global-gap P0 frontend', () => {
       },
     };
     sandbox.window = sandbox;
+    sandbox.addEventListener = () => undefined;
+    sandbox.navigator = { onLine: true };
     sandbox.window.scrollY = 0;
     sandbox.window.scrollTo = () => undefined;
     vm.createContext(sandbox);

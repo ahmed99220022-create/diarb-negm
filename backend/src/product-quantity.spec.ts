@@ -74,7 +74,7 @@ describe('نوع كمية المنتج — محدودة/مفتوحة (مرحلة
     for (const id of ['pf-quantity-type', 'obp-quantity-type', 'w45-p-quantity-type']) {
       expect(html).toContain(id);
     }
-    expect(html).toContain('وصف المنتج (يظهر للعميل)');
+    expect(html).toContain('وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)'); // Ahmed ease: description optional
     expect(html).toContain('كمية مفتوحة — يُجهَّز عند الطلب');
     expect(html).toContain('المخزون المتاح: ');
     expect(html).toContain('نفد المخزون');

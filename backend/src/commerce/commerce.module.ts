@@ -69,8 +69,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled } from '../rbac';
-import { teamGrantActive } from '../grant-duration';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled, teamMembershipActive, } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -1366,7 +1365,7 @@ export class CommerceService {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
-    return !!row && teamGrantActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
+    return !!row && teamMembershipActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
       && await teamOptionEnabled(this.ds, vendorId, userId, perm, teamRowGrants(row, perm));
   }
   /** فكرة 1 (حسم أحمد 2026-12-10): تأكيد/رفض إيصال الدفع صلاحية
@@ -1430,7 +1429,7 @@ export class CommerceService {
       });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
-        if (!teamGrantActive(row)) continue;
+        if (!teamMembershipActive(row)) continue;
         if (excludeUserId && row.userId === excludeUserId) continue;
         if (!perms.some((x) => teamRowGrants(row, x))) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
@@ -1593,7 +1592,7 @@ export class CommerceService {
       where: { userId: user.id },
     });
     for (const row of teamRows) {
-      if (!ids.includes(row.vendorId) && teamGrantActive(row) && !teamRowDenies(row, viewPerm) && !teamRowDenies(row, null)
+      if (!ids.includes(row.vendorId) && teamMembershipActive(row) && !teamRowDenies(row, viewPerm) && !teamRowDenies(row, null)
         && await teamOptionEnabled(this.ds, row.vendorId, user.id, viewPerm, teamRowGrants(row, viewPerm))) {
         ids.push(row.vendorId);
       }
@@ -6779,7 +6778,7 @@ export class CommerceService {
         where: { userId: user.id },
       });
       for (const row of teamRows) {
-        if (!teamGrantActive(row)) continue;
+        if (!teamMembershipActive(row)) continue;
         const perms = effectiveTeamPermissions(row);
         const kinds = new Set<string>();
         if (perms.includes('orders.confirm_payment')) kinds.add('order');
@@ -13919,7 +13918,7 @@ export class CommerceService {
         where: { userId: user.id },
       });
       teamVendorIds = teamRows
-        .filter((r) => teamGrantActive(r) && teamRowGrants(r, 'deliveries.assign'))
+        .filter((r) => teamMembershipActive(r) && teamRowGrants(r, 'deliveries.assign'))
         .map((r) => r.vendorId)
         .filter((id) => groupVendors.some((x) => x.id === id));
       if (!teamVendorIds.length) {

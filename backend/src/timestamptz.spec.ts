@@ -101,7 +101,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // AuthRefreshToken.expiresAt/usedAt/createdAt (3) = 204.
     // + 2 for Fix D AuthLockoutCounter.windowStart/updatedAt = 206.
     // + 3 for OptionToggle.expiresAt/createdAt/updatedAt = 209.
-    expect(timestamptz).toBe(209);
+    // + 6 for prio grant-duration (2026-12-15): User.customRoleExpiresAt/
+    // statusExpiresAt/canReviewExpiresAt/canAdsExpiresAt (4) +
+    // VendorTeamMember.expiresAt + VendorTeamInvitation.expiresAt = 215.
+    expect(timestamptz).toBe(215);
     await ds.destroy().catch(() => undefined);
   });
 });

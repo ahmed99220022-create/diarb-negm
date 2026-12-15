@@ -40,8 +40,8 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, daySt
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled } from '../rbac';
-import { parseGrantExpiry, teamGrantActive, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled, teamMembershipActive, } from '../rbac';
+import { parseGrantExpiry, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -1552,7 +1552,7 @@ export class PeopleService {
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return vendor;
     const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
-    if (teamRow && teamGrantActive(teamRow) && !teamRowDenies(teamRow, 'vendor_team.manage') && !teamRowDenies(teamRow, null)
+    if (teamRow && teamMembershipActive(teamRow) && !teamRowDenies(teamRow, 'vendor_team.manage') && !teamRowDenies(teamRow, null)
       && await teamOptionEnabled(this.ds, vendorId, user.id, 'vendor_team.manage', teamRowGrants(teamRow, 'vendor_team.manage'))) return vendor;
     // Phase1A.2: scoped vendors.manage holder — his vendor only.
     await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['vendors.manage']);
@@ -1666,7 +1666,7 @@ export class PeopleService {
       const existingMember = await tx.findOne(VendorTeamMember, {
         where: { vendorId: vendor.id, userId: target.id },
       });
-      if (teamGrantActive(existingMember) && teamRowEffectiveActive(existingMember)) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+      if (teamMembershipActive(existingMember)) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
       // تدقيق العقد §5: عضو قائم عليه نافذة مؤقتة سارية/قادمة (منع
       // خصوصًا) ما يتعادش دعوته — القبول كان هيكتب فوق الصف ويمسح
       // النافذة بره سجل تدقيقها. عدّل العضو أو انهِ مدته الأول.
@@ -2044,7 +2044,7 @@ export class PeopleService {
       status: row.status,
       permissionWindows: visibleTeamWindows(row),
       effectivePermissions: effectiveTeamPermissions(row),
-      effectiveStatus: teamGrantActive(row) && teamRowEffectiveActive(row) ? 'active' : 'inactive',
+      effectiveStatus: teamMembershipActive(row) ? 'active' : 'inactive',
       expiresAt: row.expiresAt ?? null,
     };
   }
@@ -5169,7 +5169,7 @@ export class PeopleService {
     if (caller) {
       const me = await users.findOne({ where: { id: caller.id } });
       const teamRow = await team.findOne({ where: { vendorId, userId: caller.id } });
-      const teamOk = teamGrantActive(teamRow) && (teamRowGrants(teamRow, 'payments.view') || teamRowGrants(teamRow, 'subscriptions.view'));
+      const teamOk = teamMembershipActive(teamRow) && (teamRowGrants(teamRow, 'payments.view') || teamRowGrants(teamRow, 'subscriptions.view'));
       if (me?.role !== 'admin' && v.ownerId !== caller.id && !teamOk) {
         // موظف منصة ممنوح subscriptions.manage يقرأ الحالة برضه.
         await this.assertOwnerTx(tx, caller, 'subscriptions.manage');
@@ -8655,7 +8655,7 @@ export class PeopleService {
       const rows = await team.find({ where: { vendorId: vendor.id } });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
-        if (!teamGrantActive(row) || !teamRowGrants(row, 'payments.view')) continue;
+        if (!teamMembershipActive(row) || !teamRowGrants(row, 'payments.view')) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId }, t);
       }

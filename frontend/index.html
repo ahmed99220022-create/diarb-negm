@@ -3675,7 +3675,7 @@ function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
 var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد'};
-var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'حذف مدة مؤقتة لعضو الفريق'};
+var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -4171,7 +4171,7 @@ function dnTrapTab(ev, container){
 }
 /* حفظ/استعادة تركيز موضعية عبر render(): العناصر الحاملة
    data-focus-key بس (التبويبات) — التركيز بالـid تستعيده أغلفة
-   render القائمة أصلًا. وتنقّل كبير (تغيّر view.page فعليًا) ينقل
+   render القائمة أصلًا. وتنقّل كبير (تغيّر view.page دلوقتي) ينقل
    التركيز لعنوان القسم h1، بشرط: لا حوار مفتوح، لا افتتاح ظاهر،
    ولا كتابة جارية في حقل — polling بنفس الصفحة لا يسرق التركيز أبدًا. */
 var __dnRenderPage = null;
@@ -5817,7 +5817,7 @@ function setMineFilter(type, status){
   if(type!==undefined && type!==null) mineFilterType = type;
   if(status!==undefined && status!==null) mineFilterStatus = status;
   /* مسودة W6 لقائمة منسدلة قديمة تُعاد فرضها على الـ DOM بعد هذا الرسم
-     فتعرض قيمة غير قيمة المتغير — احذفها فور كل تغيير فلتر. */
+     فتعرض قيمة غير قيمة المتغير — امسحها فور كل تغيير فلتر. */
   try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ delete W6_DRAFTS['mine-f-type']; delete W6_DRAFTS['mine-f-status']; } }catch(e){}
   render();
 }
@@ -7146,7 +7146,7 @@ var TEAM_PERMS = [
    الواجهة تعرض مجموعات قسم النشاط بس؛ أي منح قائم خارج القسم يفضل
    ظاهر في «صلاحيات ممنوحة خارج قسمك» ولا يسقط أبدًا من الحفظ.
    المدد المؤقتة (permissionWindows) فوق الوضع الدائم: allow تفعّل
-   مؤقتًا وdeny تعطّل مؤقتًا، وcode=null تعني العضو كله. غياب دعم
+   لفترة وdeny تعطّل لفترة، وcode=null تعني العضو كله. غياب دعم
    الخادم للمدد لا يكسر الشاشة — تظهر الصلاحيات الدائمة كما هي. */
 var TEAM_PERM_GROUPS = [
   {id:'orders', label:'الطلبات والتوصيل', desc:'طلبات نشاطك وإسناد مسؤولي التوصيل'},
@@ -7293,7 +7293,7 @@ function teamEffectiveCodes(m){
     : (m.server && Array.isArray(m.server.effectivePermissions) ? m.server.effectivePermissions : null);
   if(eff) return eff.slice();
   /* نفس ترتيب الخادم بالظبط (تدقيق §3): منع العضو كله يفرّغ،
-     العضو غير النشط فعليًا بلا أكواد، وبعدين السماح يضيف
+     العضو غير النشط دلوقتي بلا أكواد، وبعدين السماح يضيف
      والمنع يشيل أخيرًا — المنع يكسب مهما كان ترتيب القائمة. */
   if(teamEffectiveStatus(m) !== 'active') return [];
   var codes = teamPermanentCodes(m);
@@ -7378,14 +7378,14 @@ function teamFmtCairo(iso){
    وبعدها يرجع لإيه. */
 function teamWindowSummaryText(memberName, permLabel, effect, endsAtISO, permanentOn){
   var what = permLabel ? ('صلاحية «' + permLabel + '»') : 'العضو كله';
-  var dir = (effect === 'deny') ? 'هيتعطّل مؤقتًا' : 'هيتفعّل مؤقتًا';
+  var dir = (effect === 'deny') ? 'هيتعطّل لفترة' : 'هيتفعّل لفترة';
   var back = permLabel
     ? ('وبعدها ترجع للوضع الدائم (' + (permanentOn ? 'مفعّلة' : 'معطّلة') + ')')
     : ('وبعدها يرجع للوضع الدائم (' + (permanentOn ? 'نشط' : 'معطّل') + ')');
   return what + ' لـ«' + memberName + '» ' + dir + ' من دلوقتي لحد '
     + teamFmtCairo(endsAtISO) + ' بتوقيت القاهرة، ' + back + '.';
 }
-/* نص المدد المؤقتة لشريط الموظف: إيه مفعّل/معطّل مؤقتًا ولحد إمتى
+/* نص المدد المؤقتة لشريط الموظف: إيه مفعّل/معطّل لفترة ولحد إمتى
    بتوقيت القاهرة. فاضي لو مفيش مدد نشطة أو جاية. */
 function teamTemporaryBannerText(m){
   var parts = [];
@@ -7393,7 +7393,7 @@ function teamTemporaryBannerText(m){
     var state = teamWindowState(w);
     if(state === 'past') return;
     var label = !w.code ? 'حسابك في النشاط كله' : teamLabelForCode(w.code);
-    var dir = (w.effect === 'deny') ? 'معطّل مؤقتًا' : 'مفعّل مؤقتًا';
+    var dir = (w.effect === 'deny') ? 'معطّل لفترة' : 'مفعّل لفترة';
     parts.push(state === 'future'
       ? (label + ' ' + dir + ' من ' + teamFmtCairo(w.startsAt) + ' لحد ' + teamFmtCairo(w.endsAt))
       : (label + ' ' + dir + ' لحد ' + teamFmtCairo(w.endsAt)));
@@ -8691,7 +8691,7 @@ function pfDraftSave(){
   var empty = !snap.name && !snap.price && !snap.desc && !snap.img;
   try{ if(empty) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(snap)); }catch(e){}
   var st = document.getElementById('pf-draft-status');
-  if(st && !empty) st.textContent = 'اتحفظت مسودتك تلقائيًا — لو قفلت الصفحة أو النت قطع هتلاقيها هنا لما ترجع.';
+  if(st && !empty) st.textContent = 'اتحفظت مسودتك لوحدها — لو قفلت الصفحة أو النت قطع هتلاقيها هنا لما ترجع.';
 }
 function pfDraftClear(){
   var key = pfDraftKey();
@@ -8752,7 +8752,7 @@ function sellRouteHTML(){
   var vend = sellRouteIsVendor();
   return '<section class="card" style="padding:12px 16px;margin:12px 0"><b>عاوز تبيع حاجة؟</b><br />'
     + '<span class="small muted">' + (vend
-      ? 'إنت صاحب نشاط (أو من فريقه) — منتجاتك بتتضاف لنشاطك إنت بس من «إدارة نشاطي»، في ٣ خطوات: الاسم والسعر وصورة اختيارية.'
+      ? 'إنت صاحب نشاط (أو من فريقه) — منتجاتك بتتضاف لنشاطك إنت بس من «إدارة نشاطي»، في 3 خطوات: الاسم والسعر وصورة اختيارية.'
       : 'انشر إعلانك على طول في «الإعلانات المبوبة» بلا نشاط ولا اشتراك — منتجات الأنشطة التجارية مكانها لوحة صاحب النشاط.')
     + '</span><div class="form-actions" style="justify-content:flex-start;margin-top:8px"><button class="btn btn-green btn-sm" onclick="goSell()">'
     + (vend ? 'أضف منتج لنشاطي' : 'انشر إعلان في الإعلانات المبوبة') + '</button></div></section>';
@@ -8780,13 +8780,13 @@ function vendorProducts(b){
   else if(ep ? !_canUpdateProd : !_canCreateProd){ h += '<section class="card form-card"><div class="notice notice-gold">ماعندكش صلاحية '+(ep?'تعديل':'إضافة')+' المنتجات في هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div></section>'; } else {
   h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل المنتج / الخدمة':'إضافة منتج أو خدمة جديدة')+'</h3>'
     + (ep ? '<p class="small muted" style="margin:0 0 12px">الحقول اللي جنبها * إلزامية، والباقي اختياري ويُكمل بعدين.</p>'
-      : '<p class="small muted" style="margin:0 0 12px"><b>إضافة سريعة في ٣ خطوات:</b> ١) الاسم ٢) السعر ٣) صورة (اختياري — بلا صورة هنحط افتراضية مناسبة). الباقي كله اختياري وتقدر تكمّله بعدين من «تفاصيل أكتر». مسودتك بتتحفظ تلقائيًا وانت بتكتب.</p>')
-    + (_pfDraft && (_pfDraft.name || _pfDraft.price || _pfDraft.img) ? '<div class="notice notice-gold" style="margin-bottom:12px"><span>رجعنا مسودتك المحفوظة تلقائيًا — كمّل من مكان ما وقفت، أو <button type="button" class="btn btn-ghost btn-sm" onclick="pfDraftDiscard()">امسح المسودة وابدأ من جديد</button></span></div>' : '')
+      : '<p class="small muted" style="margin:0 0 12px"><b>إضافة سريعة في 3 خطوات:</b> 1) الاسم 2) السعر 3) صورة (اختياري — بلا صورة هنحط افتراضية مناسبة). الباقي كله اختياري وتقدر تكمّله بعدين من «تفاصيل أكتر». مسودتك بتتحفظ لوحدها وانت بتكتب.</p>')
+    + (_pfDraft && (_pfDraft.name || _pfDraft.price || _pfDraft.img) ? '<div class="notice notice-gold" style="margin-bottom:12px"><span>رجعنا مسودتك المحفوظة — كمّل من مكان ما وقفت، أو <button type="button" class="btn btn-ghost btn-sm" onclick="pfDraftDiscard()">امسح المسودة وابدأ من جديد</button></span></div>' : '')
     + '<form onsubmit="saveProduct(event)">'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="pf-name">١) اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:(_pfDraft?_pfDraft.name||'':''))+'" placeholder="مثال: كفتة مشوية" /></div>'
-    + '<div class="field"><label for="pf-price">٢) السعر (ج.م) *</label><input id="pf-price" required type="number" min="0" step="any" inputmode="decimal" value="'+esc(ep?ep.price:(_pfDraft?_pfDraft.price||'':''))+'" placeholder="100" /></div>'
-    + '<div class="field" style="grid-column:1/-1"><label>٣) صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:(_pfDraft?_pfDraft.img||'':'')) : '')+'</div>'
+    + '<div class="field"><label for="pf-name">1) اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:(_pfDraft?_pfDraft.name||'':''))+'" placeholder="مثال: كفتة مشوية" /></div>'
+    + '<div class="field"><label for="pf-price">2) السعر (ج.م) *</label><input id="pf-price" required type="number" min="0" step="any" inputmode="decimal" value="'+esc(ep?ep.price:(_pfDraft?_pfDraft.price||'':''))+'" placeholder="100" /></div>'
+    + '<div class="field" style="grid-column:1/-1"><label>3) صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:(_pfDraft?_pfDraft.img||'':'')) : '')+'</div>'
     + '</div>'
     + (ep ? '' : '<div class="form-actions" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn btn-soft btn-sm" id="pf-more-btn" onclick="pfQuickToggle()">'+(_pfMoreOpen?'إخفاء التفاصيل الإضافية':'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)')+'</button><span class="small muted" id="pf-draft-status" aria-live="polite"></span></div>')
     + '<div id="pf-more"'+(_pfMoreOpen?'':' style="display:none"')+'>'
@@ -12986,7 +12986,7 @@ function adminBanners(){
     try{ window.__w35BannersLoading = true; }catch(e){}
     w35RefreshBanners(true).catch(function(){ try{ window.__w35BannersSynced = false; window.__w35BannersLoading = false; }catch(e){} });
   }
-  var h = '<p class="muted" style="margin-top:0">البنرات تظهر في الصفحة الرئيسية لواجهة المستخدم على طول تحت شريط البحث. أضف بنرًا أو عدّله أو عطّله أو احذفه — من غير أي تدخل برمجي.</p>'
+  var h = '<p class="muted" style="margin-top:0">البنرات تظهر في الصفحة الرئيسية لواجهة المستخدم على طول تحت شريط البحث. أضف بنرًا أو عدّله أو عطّله أو امسحه — من غير أي تدخل برمجي.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إضافة بنر جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="bn-title">عنوان البنر *</label><input id="bn-title" aria-required="true" placeholder="مثال: خصومات نهاية الأسبوع" /></div>'
     + '<div class="field"><label for="bn-color">لون البنر</label><select id="bn-color"><option value="#11603f">أخضر ديرب نجم</option><option value="#a35a10">برتقالي دافئ</option><option value="#205c8a">أزرق هادئ</option><option value="#7a4a8a">بنفسجي</option><option value="#b3372c">أحمر عروض</option></select></div>'
@@ -13213,7 +13213,7 @@ function adminRoles(){
     + [['products','المنتجات'],['orders','الطلبات'],['bookings','الحجوزات (ملاعب/أماكن ألعاب/طاولات)'],['payments','مدفوعات نشاطي والتسويات'],['field','أسعار ومواعيد الملعب / مكان الألعاب'],['hall','أسعار القاعة وساعات المعاينة'],['doctor','مواعيدي وحجوزات المرضى'],['rx','طلبات الأدوية والروشتات'],['jobs','وظائفي والتقديمات'],['svc','حجوزات الخدمات الواردة'],['sub','الاشتراك الشهري'],['paydetails','بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" '+(vendorVis(v[0])?'checked':'')+' onchange="setVendorVis(\''+v[0]+'\',this.checked)" style="width:17px;height:17px;accent-color:var(--link)" /> '+v[1]+'</label>'; }).join('')
     + '</div></section>';
   h += '<div class="sec-head"><h2>الأقسام (إدارات الشركة)</h2><span class="demo-badge">أقسام — تُدار من المالك</span><span class="line"></span></div>'
-    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">أضف قسمًا أو أعد تسميته أو احذفه — ماينفعش مسح قسم ما زال موظفون منسوبين إليه. تُستخدم الأقسام في سجل كل موظف وفي تحديد مديره المباشر.</p>'
+    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">أضف قسمًا أو أعد تسميته أو امسحه — ماينفعش مسح قسم ما زال موظفون منسوبين إليه. تُستخدم الأقسام في سجل كل موظف وفي تحديد مديره المباشر.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="dept-name" aria-label="اسم القسم الجديد" placeholder="اسم القسم الجديد — مثال: إدارة الجودة" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" /><button class="btn btn-green" onclick="addDept()">'+icon('plus')+' إضافة القسم</button></div>'
     + '<div class="grid" style="gap:8px;margin-top:12px">'
     + (S.departments||[]).map(function(d){
@@ -13465,7 +13465,7 @@ function deleteEmployee(empId){
   if(guardOwnerOnly('مسح موظف')) return;
   var e = employeeById(empId);
   if(!e){ toast('ماقدرناش نلاقي هذا الموظف.', true); return; }
-  if(typeof actingAs!=='undefined' && actingAs===empId){ toast('هذا الموظف مفعّل الآن في وضع «تصرّف كموظف» — اخرج من الوضع الأول وبعدين احذفه.', true); return; }
+  if(typeof actingAs!=='undefined' && actingAs===empId){ toast('هذا الموظف مفعّل الآن في وضع «تصرّف كموظف» — اخرج من الوضع الأول وبعدين امسحه.', true); return; }
   S.employees.forEach(function(x){ if(x.managerId===empId) x.managerId = null; });
   S.employees = S.employees.filter(function(x){ return x.id!==empId; });
   addLog('مسح المالك الموظف '+e.name+' من سجلات الشركة — وفُكّ إسناد إدارته عن مرؤوسيه.');
@@ -20236,7 +20236,7 @@ function onImgPicked(key, input){
          رغم المعاينة. أعد التقييم بعد الحفظ الفعلي (لا-op بلا نموذج). */
       try{ if(typeof w3RefreshReceiptSubmit === 'function') w3RefreshReceiptSubmit(); }catch(e){}
       var _st2 = document.getElementById('imgstat-' + key);
-      if(_st2) _st2.textContent = 'اتضغطت الصورة تلقائيًا والمعاينة جاهزة — هتترفع عند الحفظ.';
+      if(_st2) _st2.textContent = 'اتضغطت الصورة لوحدها والمعاينة جاهزة — هتترفع عند الحفظ.';
       if(key === 'pf' && typeof pfDraftSave === 'function') pfDraftSave();
       toast('تم تحميل الصورة ومعاينتها — ستُحفظ مع البيانات عند إتمام الحفظ.');
     };
@@ -22348,7 +22348,7 @@ function commForOrder(o){
   /* REV-W2: الاشتراك بس لا يراكم عمولة أبدًا — حتى لو كانت نسبة مخزنة. */
   if(typeof revHasComm === 'function' && !revHasComm(b)) return 0;
   /* R3-D502: العرض يطابق مستحق الخادم (finance-buckets orderMoney)
-     بالحرف — العمولة على المحصّل فعليًا بس:
+     بالحرف — العمولة على المحصّل دلوقتي بس:
      - ملغي/مرفوض: صفر دائمًا.
      - غير مباع (جديد/بانتظار تأكيد الدفع): صفر — لسه ما اتحصّلش.
      - COD/كاش موقع: صفر حتى التسليم، وبعده كالمدفوع (النقدية
@@ -34332,7 +34332,7 @@ function openNotifDestination(kind, id, notifId){
   }
   if(kind === 'product'){
     /* منتج رجع متوفر: صفحة نشاطه حيث يُطلب فعلًا؛ صاحب النشاط/موظف
-       منتجاته لتبويب المنتجات. منتج غير ظاهر حاليًا يبقى في الجرس. */
+       منتجاته لتبويب المنتجات. منتج غير ظاهر دلوقتي يبقى في الجرس. */
     var prod = null;
     try{ (S.products || []).forEach(function(px){ if(px && px.id === id) prod = px; }); }catch(e){}
     if(prod && prod.biz){
@@ -35131,12 +35131,12 @@ function ooLoad(){
     try{ render(); }catch(e){}
   }).catch(function(e){
     __ooState.loading = false; __ooState.loaded = true;
-    __ooState.error = 'تعذّر تحميل خيارات المالك من المنصة.';
+    __ooState.error = 'ماقدرناش نحمّل خيارات المالك من المنصة.';
     try{ render(); }catch(err){}
   });
 }
 function ooFmtTime(iso){
-  try{ return new Date(iso).toLocaleString('ar-EG', {dateStyle:'medium', timeStyle:'short'}); }
+  try{ return new Date(iso).toLocaleString('ar-EG-u-nu-latn', {dateStyle:'medium', timeZone:'Africa/Cairo', timeStyle:'short'}); }
   catch(e){ return iso || ''; }
 }
 function ooSectionHTML(){
@@ -35192,7 +35192,7 @@ function ooSet(key, enabled, mode){
     toast('اتحفظ خيار «' + label + '» على المنصة.');
     try{ render(); }catch(e){}
   }).catch(function(e){
-    toast((e && e.message) ? e.message : 'تعذّر حفظ الخيار — حاول تاني.', true);
+    toast((e && e.message) ? e.message : 'ماقدرناش نحفظ الخيار — حاول تاني.', true);
   });
 }
 </script>
@@ -35714,7 +35714,7 @@ adminRoles = function(){
     + '</div></section>';
   /* الأقسام — من الخادم */
   h += '<div class="sec-head"><h2>الأقسام (إدارات الشركة) — من المنصة</h2><span class="line"></span></div>'
-    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">أضف قسمًا أو أعد تسميته أو احذفه — ماينفعش مسح قسم ما زال موظفون منسوبين إليه. تُستخدم الأقسام في سجل كل موظف وفي تحديد مديره المباشر.</p>'
+    + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">أضف قسمًا أو أعد تسميته أو امسحه — ماينفعش مسح قسم ما زال موظفون منسوبين إليه. تُستخدم الأقسام في سجل كل موظف وفي تحديد مديره المباشر.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="dept-name" aria-label="اسم القسم الجديد" placeholder="اسم القسم الجديد — مثال: إدارة الجودة" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" /><button class="btn btn-green" onclick="addDept()">' + icon('plus') + ' إضافة القسم</button></div>'
     + '<div class="grid" style="gap:8px;margin-top:12px">'
     + (W4.departments || []).map(function(d){
@@ -36036,7 +36036,7 @@ deleteEmployeeGo = function(id){
        بس. بعد إنهاء الموظف الوحيد، كان باني القائمة يجد srvEmps (من
        W4، مصفّاة من المنتهيين) فارغة فيرجع إلى S.employees القديمة التي
        ما زالت تحويه — فيبقى ظاهرًا ومختارًا حتى إعادة تحميل الصفحة.
-       لذلك: حدّث محلي الآن (علّم W4.employees بالانتهاء واحذفه من
+       لذلك: حدّث محلي الآن (علّم W4.employees بالانتهاء وامسحه من
        S.employees) وأعدّ W8.empsLoaded ليُعاد تحميل المرآة من الخادم. */
     try{
       if(typeof W4 !== 'undefined' && W4 && Array.isArray(W4.employees)){
@@ -36059,7 +36059,7 @@ deleteEmployeeRecord = function(id){
   if(guardOwnerOnly('مسح سجل موظف')) return;
   var e = w4EmpById(id);
   if(!e){ toast('ماقدرناش نلاقي سجل الموظف.', true); return; }
-  if(e.accountStatus !== 'terminated' && e.status !== 'terminated'){ toast('ماينفعش مسح سجل موظف ما زالت خدمته قائمة — أنهِ خدمته الأول وبعدين احذف السجل.', true); return; }
+  if(e.accountStatus !== 'terminated' && e.status !== 'terminated'){ toast('ماينفعش مسح سجل موظف ما زالت خدمته قائمة — أنهِ خدمته الأول وبعدين امسح السجل.', true); return; }
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مسح سجل موظف</h3>'
     + '<p>مسح سجل «' + esc(w4EmpNameOf(e)) + '» نهائي من المنصة؟ هيتمسح السجل وسجل نشاطه، ويبقى حساب المستخدم نفسه دون مساس. هذا الإجراء ماينفعش التراجع عنه.</p>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="closeModal();deleteEmployeeRecordGo(\'' + id + '\')">مسح السجل نهائي</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -36077,7 +36077,7 @@ deleteEmployeeRecordGo = function(id){
     try{ render(); }catch(e){}
     w4SyncEmployees().then(function(){ return w4SyncDepartments(); }).then(function(){ render(); });
   }).catch(function(e2){
-    if(e2 && e2.status === 409) toast('ماينفعش مسح هذا السجل — ما زالت خدمة الموظف قائمة؛ أنهِ خدمته الأول وبعدين احذف السجل.', true);
+    if(e2 && e2.status === 409) toast('ماينفعش مسح هذا السجل — ما زالت خدمة الموظف قائمة؛ أنهِ خدمته الأول وبعدين امسح السجل.', true);
     else if(e2 && e2.status === 404){ toast('سجل الموظف غير موجود — ربما حُذف بالفعل؛ تُحدَّث القائمة.', true); w4SyncEmployees().then(function(){ render(); }); }
     else if(typeof w4Err === 'function') w4Err(e2);
     else toast((e2 && e2.message) || 'ماقدرناش نمسح سجل الموظف.', true);
@@ -37259,7 +37259,7 @@ function teamWindowPillHTML(bizId, m, w, busy){
   if(state === 'past') return '';
   var key = teamKeyForCode(w.code);
   var label = !w.code ? 'العضو كله' : teamLabelForCode(w.code);
-  var dir = (w.effect === 'deny') ? 'معطّل مؤقتًا' : 'مفعّل مؤقتًا';
+  var dir = (w.effect === 'deny') ? 'معطّل لفترة' : 'مفعّل لفترة';
   var when = (state === 'future')
     ? ('هيبدأ ' + teamFmtCairo(w.startsAt) + ' وينتهي ' + teamFmtCairo(w.endsAt))
     : ('حتى ' + teamFmtCairo(w.endsAt));
@@ -37286,7 +37286,7 @@ function teamPermRowHTML(b, m, p, busy){
     + ' onchange="setTeamPerm(\'' + escJs(m.id) + '\',\'' + p.key + '\',this.checked)" /><span class="tr"></span></label>'
     + '<label for="' + esc(id) + '" style="flex:1;font-weight:700;cursor:pointer">' + esc(p.label)
     + (p.sensitive ? ' <span class="pill pill-late">حساسة</span>' : '')
-    + (effOn !== on ? '<br /><span class="small muted">دلوقتي فعليًا: ' + (effOn ? 'مفعّلة مؤقتًا' : 'معطّلة مؤقتًا') + ' — المفتاح ده للوضع الدائم</span>' : '')
+    + (effOn !== on ? '<br /><span class="small muted">الوضع دلوقتي: ' + (effOn ? 'مفعّلة لفترة' : 'معطّلة لفترة') + ' — المفتاح ده للوضع الدائم</span>' : '')
     + '</label>'
     + '<button type="button" class="btn btn-soft btn-sm" style="min-height:44px;min-width:64px"'
     + ' data-focus-key="team-window-' + esc(m.id) + '-' + p.key + '"'
@@ -37465,7 +37465,7 @@ vendorTeamTab = function(b){
     + '<div id="tm-search-result" class="small" style="margin-top:8px"></div>'
     + '<div class="sec-head" style="margin-top:10px"><h2>صلاحيات الموظف الجديد في نشاطك</h2><span class="line"></span></div>'
     + '<p id="tm-perm-summary" class="small" role="status">مختار دلوقتي: ' + teamPresetKeys('staff', cat).length + ' صلاحية للموظف الجديد (تقدر تعدّلها قبل الإرسال وبعده).</p>'
-    + (relevant.length ? '' : '<div class="notice notice-gold">' + icon('info') + '<span>قسم نشاطك مالوش صلاحيات موظفين في اللوحة حاليًا — تبويباته للمالك بس. تقدر تبعت دعوة، وأي صلاحية ممنوحة من قبل هتفضل ظاهرة ومحفوظة في بطاقة العضو.</span></div>')
+    + (relevant.length ? '' : '<div class="notice notice-gold">' + icon('info') + '<span>قسم نشاطك مالوش صلاحيات موظفين في اللوحة دلوقتي — تبويباته للمالك بس. تقدر تبعت دعوة، وأي صلاحية ممنوحة من قبل هتفضل ظاهرة ومحفوظة في بطاقة العضو.</span></div>')
     + teamInvitePermsHTML(b)
     + '<fieldset style="border:1px dashed var(--line,#e5e0d5);border-radius:12px;padding:8px 12px;margin:10px 0">'
     + '<legend style="font-weight:800;padding:0 6px">صلاحية مؤقتة مع الدعوة (اختياري)</legend>'
@@ -37475,7 +37475,7 @@ vendorTeamTab = function(b){
     + relevant.map(function(p){ return '<option value="' + p.key + '">' + esc(p.label) + '</option>'; }).join('')
     + '</select></div>'
     + '<div class="field"><label for="tm-temp-effect">الاتجاه</label><select id="tm-temp-effect" data-focus-key="team-invite-temp-effect"><option value="allow">تفعيل مؤقت</option><option value="deny">تعطيل مؤقت</option></select></div>'
-    + '<div class="field"><label for="tm-temp-duration">المدة</label><select id="tm-temp-duration" data-focus-key="team-invite-temp-duration"><option value="hour">ساعة</option><option value="dayEnd">لآخر اليوم</option><option value="d3">٣ أيام</option><option value="week" selected>أسبوع</option><option value="month">شهر</option><option value="custom">حتى تاريخ ووقت</option></select></div>'
+    + '<div class="field"><label for="tm-temp-duration">المدة</label><select id="tm-temp-duration" data-focus-key="team-invite-temp-duration"><option value="hour">ساعة</option><option value="dayEnd">لآخر اليوم</option><option value="d3">3 أيام</option><option value="week" selected>أسبوع</option><option value="month">شهر</option><option value="custom">حتى تاريخ ووقت</option></select></div>'
     + '<div class="field"><label for="tm-temp-until">حتى (بتوقيت القاهرة — لو اخترت تاريخ)</label><input id="tm-temp-until" data-focus-key="team-invite-temp-until" type="datetime-local" /></div>'
     + '</div></fieldset>'
     + '<div class="form-actions"><button type="button" class="btn btn-green" style="min-height:44px" data-focus-key="team-invite-send" onclick="addTeamMember()">إرسال دعوة الانضمام</button></div></section>';
@@ -37512,7 +37512,7 @@ vendorTeamTab = function(b){
       + '<b class="t" data-no-i18n>' + esc(m.name) + '</b> <span class="demo-badge">من المستخدمين</span> '
       + (m.active ? '<span class="pill pill-paid">نشط دائمًا</span>' : '<span class="pill pill-late">معطَّل دائمًا</span>')
       + (effStatus !== (m.active ? 'active' : 'inactive')
-          ? ' <span class="pill ' + (effStatus === 'active' ? 'pill-paid' : 'pill-late') + '">دلوقتي فعليًا: ' + (effStatus === 'active' ? 'نشط مؤقتًا' : 'معطّل مؤقتًا') + '</span>' : '')
+          ? ' <span class="pill ' + (effStatus === 'active' ? 'pill-paid' : 'pill-late') + '">الوضع دلوقتي: ' + (effStatus === 'active' ? 'نشط لفترة' : 'معطّل لفترة') + '</span>' : '')
       + ' <span class="small muted">— الدور: ' + esc(roleLabelAr(m.role || 'staff')) + '</span><br />'
       + '<span class="small muted">اتضاف: ' + esc(m.created) + ' — مفعّلة دلوقتي ' + effCount + ' من ' + relevant.length + ' صلاحية لقسمك</span>'
       + (wholePills ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">' + wholePills + '</div>' : '')
@@ -37575,7 +37575,7 @@ addTeamMember = function(){
   dnCreatePost('/vendors/' + bizId + '/team-invitations', body).then(function(){
     TEAM_UI.busy.__invite = false;
     var extra = body.permissionWindows
-      ? (' ومعاها «' + teamPermMeta(tempKey).label + '» ' + (body.permissionWindows[0].effect === 'deny' ? 'معطّلة' : 'مفعّلة') + ' مؤقتًا من أول ما يقبل الدعوة ولمدة ' + Math.max(1, Math.round((new Date(body.permissionWindows[0].endsAt).getTime() - Date.now()) / 3600000)) + ' ساعة.')
+      ? (' ومعاها «' + teamPermMeta(tempKey).label + '» ' + (body.permissionWindows[0].effect === 'deny' ? 'معطّلة' : 'مفعّلة') + ' لفترة من أول ما يقبل الدعوة ولمدة ' + Math.max(1, Math.round((new Date(body.permissionWindows[0].endsAt).getTime() - Date.now()) / 3600000)) + ' ساعة.')
       : '';
     toast('اتبعتت دعوة الانضمام — العضو ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه.' + extra);
     try{ I1.pendingAt[bizId] = 0; }catch(e){}
@@ -37741,7 +37741,7 @@ function openTeamWindowModal(memberId, key){
     + '<fieldset style="border:1px solid var(--line,#e5e0d5);border-radius:12px;padding:8px 12px;margin:10px 0"><legend style="font-weight:800;padding:0 6px">المدة</legend>'
     + radioRow('tm-win-preset', 'hour', 'ساعة', false)
     + radioRow('tm-win-preset', 'dayEnd', 'لآخر اليوم', false)
-    + radioRow('tm-win-preset', 'd3', '٣ أيام', false)
+    + radioRow('tm-win-preset', 'd3', '3 أيام', false)
     + radioRow('tm-win-preset', 'week', 'أسبوع', true)
     + radioRow('tm-win-preset', 'month', 'شهر', false)
     + radioRow('tm-win-preset', 'custom', 'حتى تاريخ ووقت', false)
@@ -37792,7 +37792,7 @@ function saveTeamWindow(){
   }
   var meta = ctx.key ? teamPermMeta(ctx.key) : null;
   if(v.effect === 'allow' && meta && meta.sensitive
-      && !confirm('«' + meta.label + '» صلاحية حساسة. تفعّلها مؤقتًا للموظف «' + m.name + '» حتى ' + teamFmtCairo(v.endsAt) + ' بتوقيت القاهرة؟')) return;
+      && !confirm('«' + meta.label + '» صلاحية حساسة. تفعّلها لفترة للموظف «' + m.name + '» حتى ' + teamFmtCairo(v.endsAt) + ' بتوقيت القاهرة؟')) return;
   var body = {code: meta ? meta.code : null, effect: v.effect, endsAt: v.endsAt};
   TEAM_UI.busy[ctx.memberId] = true;
   var saveBtn = document.getElementById('tm-win-save');
@@ -38109,7 +38109,7 @@ function teamInviteConsentHTML(inv){
     + '</b>.</p>';
   windows.forEach(function(w){
     var label = !w.code ? 'عضويتك كلها' : ('صلاحية «' + teamLabelForCode(w.code) + '»');
-    var dir = (w.effect === 'deny') ? 'معطّلة مؤقتًا' : 'مفعّلة مؤقتًا';
+    var dir = (w.effect === 'deny') ? 'معطّلة لفترة' : 'مفعّلة لفترة';
     var starts = w.startsAt ? new Date(w.startsAt).getTime() : NaN;
     var ends = w.endsAt ? new Date(w.endsAt).getTime() : NaN;
     var when;
@@ -47465,7 +47465,7 @@ function w45OwnerOps(){
   /* government directory editor */
   var gov = w45GovDir();
   h += '<div class="sec-head"><h2>الدليل الحكومي (' + gov.length + ' جهة)</h2><span class="line"></span></div>'
-    + '<p class="muted small">هذا الدليل هو مصدر بطاقات قسم «الخدمات الحكومية والمجتمعية» — أضف جهة أو عدّلها أو احذفها من هنا، وتظهر على طول في القسم.</p>'
+    + '<p class="muted small">هذا الدليل هو مصدر بطاقات قسم «الخدمات الحكومية والمجتمعية» — أضف جهة أو عدّلها أو امسحها من هنا، وتظهر على طول في القسم.</p>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field"><label for="w45-gov-group">المجموعة</label><input id="w45-gov-group" placeholder="مثال: مستشفيات / بنوك / مكاتب بريد" /></div>'
     + '<div class="field"><label for="w45-gov-name">اسم الجهة</label><input id="w45-gov-name" placeholder="مثال: بنك القاهرة — فرع ديرب نجم" /></div>'
     + '<div class="field"><label for="w45-gov-details">التفاصيل</label><input id="w45-gov-details" placeholder="مثال: ميدان العروبة — ت: 0553760390" /></div>'
@@ -47533,7 +47533,7 @@ function w45AskDeleteJob(id){
       __w45.jobs = __w45.jobs.filter(function(x){ return x.id !== id; });
       toast('اتمسح الوظيفة.'); render();
     }).catch(function(e){
-      if(e && e.status === 409){ toast('ماينفعش مسح وظيفة بها طلبات توظيف — احذف الطلبات أو ارفضها الأول.', true); return; }
+      if(e && e.status === 409){ toast('ماينفعش مسح وظيفة بها طلبات توظيف — امسح الطلبات أو ارفضها الأول.', true); return; }
       toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نمسح الوظيفة.') : ((e && e.message) || 'ماقدرناش نمسح الوظيفة.')), true);
     });
   };
@@ -49316,6 +49316,7 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
 <script>
 /* =====================================================================
    GLOBAL-UI (2026-12-15) — Arabic/English in-place language switch.
+   i18n: عربي/English in-place
    Ahmed's rule: switching language inside any section/activity/screen
    flips the language and EVERYTHING else stays the same — never exits
    to home, preserves screen, scroll, form state and filters.
@@ -49336,9 +49337,9 @@ var STATES = {
   loading:    {ar:'جاري التحميل…', en:'Loading…'},
   saving:     {ar:'جاري الحفظ…', en:'Saving…'},
   success:    {ar:'تم بنجاح', en:'Done successfully'},
-  offline:    {ar:'أنت غير متصل بالإنترنت — البيانات المعروضة قد لا تكون محدّثة. سنعيد الاتصال تلقائيًا.', en:'You are offline — what you see may not be up to date. We will reconnect automatically.'},
+  offline:    {ar:'أنت غير متصل بالإنترنت — البيانات المعروضة قد لا تكون محدّثة. هنرجع الاتصال لوحده.', en:'You are offline — what you see may not be up to date. We will reconnect automatically.'},
   empty:      {ar:'لا توجد نتائج هنا بعد.', en:'Nothing here yet.'},
-  permission: {ar:'ليس لديك صلاحية لتنفيذ هذا الإجراء.', en:'You do not have permission to do this.'},
+  permission: {ar:'معندكش صلاحية تعمل الإجراء ده.', en:'You do not have permission to do this.'},
   conflict:   {ar:'تغيّرت البيانات أثناء عملك — حدّث الصفحة وحاول مرة أخرى، ولن يضيع ما كتبته.', en:'The data changed while you were working — refresh and try again; what you typed is kept.'},
   error:      {ar:'حدث خطأ — حاول مرة أخرى.', en:'Something went wrong — please try again.'}
 };
@@ -49351,7 +49352,7 @@ var DICT = {
     'تسجيل حساب جديد':'Create account','تسجيل الدخول':'Sign in','تسجيل الخروج':'Sign out','حسابي':'My account',
     'مركز الإشعارات':'Notifications','تشغيل/كتم الأصوات':'Toggle sounds','تبديل المظهر (تلقائي/داكن/فاتح)':'Theme (auto/dark/light)',
     'سلة الطلبات':'Order cart','محتوى المنصة':'Platform content','سياسة الخصوصية':'Privacy policy',
-    'الرئيسية':'Home','رجوع':'Back','إلغاء':'Cancel','إغلاق':'Close','حفظ':'Save','تعديل':'Edit','حذف':'Delete',
+    'الرئيسية':'Home','رجوع':'Back','إلغاء':'Cancel','إغلاق':'Close','حفظ':'Save','تعديل':'Edit',
     'مسح':'Clear','امسح نهائي':'Delete permanently','تراجع':'Undo','إعادة المحاولة':'Retry','بحث':'Search',
     'تأكيد':'Confirm','رفض':'Reject','اعتماد':'Approve','اعتماد ونشر':'Approve & publish','إيقاف':'Stop',
     'تفعيل':'Activate','تعطيل':'Disable','إضافة':'Add','عرض':'View','فتح':'Open','إرسال':'Send','التالي':'Next',
@@ -49455,7 +49456,7 @@ var DICT = {
     'إتمام الطلب':'Checkout','تأكيد الطلب':'Confirm order','ملخص الطلب':'Order summary',
     'رسوم التوصيل':'Delivery fee','التوصيل':'Delivery','الاستلام':'Pickup','الدفع عند الاستلام':'Cash on delivery',
     'كاش عند الاستلام':'Cash on delivery','الدفع مقدّمًا':'Pay in advance','إجمالي الطلب':'Order total',
-    'عدد الأصناف':'Items','الكمية':'Quantity','احذف من السلة':'Remove from cart','السلة فاضية':'Your cart is empty',
+    'عدد الأصناف':'Items','الكمية':'Quantity','امسح من السلة':'Remove from cart','السلة فاضية':'Your cart is empty',
     'كمّل تصفح':'Keep browsing','تصفح الأقسام':'Browse sections','الأكثر طلبًا':'Most ordered',
     'عروض اليوم':'Today\'s offers','جديد عندنا':'New arrivals','الأقرب ليك':'Nearest to you',
     'مفتوح الآن':'Open now','مقفول الآن':'Closed now','مواعيد العمل':'Working hours','اتصل بينا':'Call us',
@@ -49466,17 +49467,17 @@ var DICT = {
     'اختر القسم':'Choose a section','اختر النشاط':'Choose a business','اختر طريقة الدفع':'Choose a payment method',
     'بياناتك محفوظة':'Your data is saved','تم الحفظ':'Saved','تم الإرسال':'Sent','تم بنجاح':'Done successfully',
     'طلباتي وحجوزاتي':'My orders & bookings','مدفوعاتي':'My payments','عناويني':'My addresses',
-    'بياناتي الشخصية':'My personal details','تغيير كلمة المرور':'Change password','حذف الحساب':'Delete account',
+    'بياناتي الشخصية':'My personal details','تغيير كلمة المرور':'Change password',
     'صاحب النشاط':'Business owner','صاحبة النشاط':'Business owner','إدارة':'Manage','لوحة صاحب النشاط':'Business dashboard',
-    'منتجاتي':'My products','إضافة منتج':'Add product','تعديل المنتج':'Edit product','حذف المنتج':'Delete product',
+    'منتجاتي':'My products','إضافة منتج':'Add product','تعديل المنتج':'Edit product','مسح المنتج':'Delete product',
     'إعلاناتي':'My ads','إضافة إعلان':'Add ad','موظفو نشاطي':'My business team','طلبات نشاطي':'My business orders',
     'حجوزات نشاطي':'My business bookings','مدفوعات نشاطي':'My business payments','تقارير نشاطي':'My business reports',
     'نسخ المنتج':'Copy product','عاوز تبيع حاجة؟':'Want to sell something?',
     'أضف منتج لنشاطي':'Add a product to my business','انشر إعلان في الإعلانات المبوبة':'Post a classified ad',
     'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)':'More details (optional — finish later)',
     'إخفاء التفاصيل الإضافية':'Hide extra details',
-    '١) اسم المنتج / الخدمة *':'1) Product / service name *','٢) السعر (ج.م) *':'2) Price (EGP) *',
-    '٣) صورة المنتج / الخدمة (اختياري)':'3) Product / service photo (optional)',
+    '1) اسم المنتج / الخدمة *':'1) Product / service name *','2) السعر (ج.م) *':'2) Price (EGP) *',
+    '3) صورة المنتج / الخدمة (اختياري)':'3) Product / service photo (optional)',
     'وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)':'Product description (optional — shown to customers, finish later)',
     'المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)':'Available sizes (optional — fashion only)',
     'المخزون المتاح':'Available stock','نوع الكمية':'Quantity type','نوع العنصر':'Item type',
@@ -49512,10 +49513,10 @@ var DICT = {
 'دكتور':'Doctor','طبيب':'Doctor','الأطباء':'Doctors','صيدلية':'Pharmacy','حر':'Freelance',
 'الدور':'Role','الأدوار':'Roles','صلاحية':'permission','الصلاحيات':'Permissions','صلاحيات':'permissions',
 'إدارة الأدوار والصلاحيات':'Roles & permissions','منح الصلاحيات وتغيير النشاط':'Grant permissions & change business',
-'مسموح':'Allowed','ممنوع':'Not allowed','للمالك بس':'Owner only','للمالك فقط':'Owner only',
+'مسموح':'Allowed','ممنوع':'Not allowed','للمالك بس':'Owner only',
 /* common actions */
 'إلغاء':'Cancel','إغلاق':'Close','حفظ':'Save','حفظ التعديل':'Save changes','تعديل':'Edit',
-'مسح':'Delete','حذف':'Delete','امسح نهائي':'Delete permanently','تراجع':'Undo','بحث':'Search',
+'مسح':'Delete','امسح نهائي':'Delete permanently','تراجع':'Undo','بحث':'Search',
 'إعادة المحاولة':'Try again','حاول تاني':'Try again','حاول مرة أخرى':'Try again',
 'تأكيد':'Confirm','اعتماد':'Approve','رفض':'Reject','قبول':'Accept','إضافة':'Add','أضف':'Add',
 'جديد':'New','جديدة':'New','رجوع':'Back','التالي':'Next','السابق':'Previous','إرسال':'Send',
@@ -49792,23 +49793,23 @@ var DICT = {
 'أمان':'Security','الأمان':'Security','خصوصية':'Privacy','الخصوصية':'Privacy','شروط':'Terms','الشروط':'Terms',
 'أوافق':'I agree','موافق':'OK','تم':'Done','تم بنجاح':'Done successfully','نجاح':'Success','فشل':'Failure',
 'تحذير':'Warning','تنبيه هام':'Important notice','ملحوظة':'Note','هام':'Important',
-'هل أنت متأكد؟':'Are you sure?','لا يمكن التراجع عن هذا الإجراء.':'This action cannot be undone.',
-'سيتم حذف':'will be deleted','نهائيًا':'permanently','استمرار':'Continue','متابعة':'Continue',
-'تخطي':'Skip','لاحقًا':'Later','الآن':'Now','ابدأ':'Start','بدء':'Start','انتهاء':'End','إنهاء':'Finish',
+'هل أنت متأكد؟':'Are you sure?','ماينفعش نرجع في الإجراء ده.':'This action cannot be undone.',
+'استمرار':'Continue','متابعة':'Continue',
+'تخطي':'Skip','بعدين':'Later','الآن':'Now','ابدأ':'Start','بدء':'Start','انتهاء':'End','إنهاء':'Finish',
 'إكمال':'Complete','استكمال':'Continue','حفظ كمسودة':'Save as draft','مسودة':'Draft','معاينة':'Preview',
 'مشاركة':'Share','نسخ الرابط':'Copy link','تحميل':'Download','رفع صورة':'Upload photo','اختر صورة':'Choose photo',
-'التقط صورة':'Take photo','حذف الصورة':'Delete photo','الصورة':'The photo','صور':'Photos','الصور':'Photos',
+'التقط صورة':'Take photo','مسح الصورة':'Delete photo','الصورة':'The photo','صور':'Photos','الصور':'Photos',
 'فيديو':'Video','مستند':'Document','مستندات':'Documents','ملفات':'Files','الملفات':'Files',
 'توثيق':'Verification','موثق':'Verified','تحقق':'Verify','رمز التحقق':'Verification code','كود':'Code',
 'انتهت الجلسة':'Session expired','جلسة':'Session','الجلسات':'Sessions','أجهزة':'Devices','جهاز':'Device',
 'تسجيل الدخول بكلمة المرور':'Sign in with password','نسيت كلمة المرور؟':'Forgot your password?',
-'ليس لديك حساب؟':'Do not have an account?','لديك حساب بالفعل؟':'Already have an account?',
+'معندكش حساب؟':'Do not have an account?','عندك حساب بالفعل؟':'Already have an account?',
 'إنشاء حساب':'Create account','حساب جديد':'New account','حسابك':'Your account',
 'الاسم الأول':'First name','اسم العائلة':'Last name','تاريخ الميلاد':'Date of birth','الجنس':'Gender',
 'ذكر':'Male','أنثى':'Female','الحالة الاجتماعية':'Marital status',
 'إعدادات الحساب':'Account settings','تغيير كلمة المرور':'Change password','كلمة المرور الحالية':'Current password',
 'كلمة المرور الجديدة':'New password','تأكيد كلمة المرور':'Confirm password',
-'حذف الحساب':'Delete account','تعطيل الحساب':'Disable account','إعادة تفعيل':'Reactivate',
+'تعطيل الحساب':'Disable account','إعادة تفعيل':'Reactivate',
 'الإشعارات':'Notifications','إشعارات الدفع':'Push notifications','البريد':'Email','رسائل':'Messages',
 'رسالة':'Message','المحادثات':'Conversations','محادثة':'Conversation','رد':'Reply','إرسال رسالة':'Send message',
 'اكتب رسالتك':'Write your message','متصل الآن':'Online now','آخر ظهور':'Last seen',
@@ -49831,11 +49832,11 @@ var DICT = {
 'مسؤوليات':'Responsibilities','مهام يومية':'Daily tasks','أولويات':'Priorities','موعد نهائي':'Deadline',
 'تأجيل':'Postpone','إلغاء المهمة':'Cancel task','إتمام المهمة':'Complete task','بدء المهمة':'Start task',
 'قيد الانتظار':'Waiting','في الانتظار':'Waiting','جاهز':'Ready','غير جاهز':'Not ready',
-'تم الاستلام':'Received','تم الإرسال':'Sent','تم الحفظ':'Saved','تم الحذف':'Deleted','تم التحديث':'Updated',
+'تم الاستلام':'Received','تم الإرسال':'Sent','تم الحفظ':'Saved','تم المسح':'Deleted','تم التحديث':'Updated',
 'تم الإنشاء':'Created','تم الإلغاء':'Cancelled','تم الرفض':'Rejected','تم القبول':'Accepted',
-'جارٍ الحفظ':'Saving','جارٍ الإرسال':'Sending','جارٍ التحميل':'Loading','جارٍ المعالجة':'Processing',
+'جاري الحفظ':'Saving','جاري الإرسال':'Sending','جاري التحميل':'Loading','جاري المعالجة':'Processing',
 'يرجى الانتظار':'Please wait','انتظر من فضلك':'Please wait','لحظات':'a few moments',
-'حدث خطأ':'Something went wrong','حاول مجددًا':'Try again','أعد المحاولة':'Try again',
+'حدث خطأ':'Something went wrong','حاول تاني':'Try again','أعد المحاولة':'Try again',
 'غير متصل':'Offline','متصل':'Online','انقطع الاتصال':'Connection lost','ضعف الاتصال':'Weak connection',
 'لا توجد بيانات':'No data','لا توجد نتائج':'No results','القائمة فارغة':'The list is empty',
 'السلة فارغة':'Your cart is empty','لا توجد طلبات بعد':'No orders yet','لا توجد حجوزات بعد':'No bookings yet',
@@ -49845,7 +49846,7 @@ var DICT = {
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
 function escRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
-var PHRASE_RES = KEYS.filter(function(k){return k.length>=3;}).map(function(k){
+var PHRASE_RES = KEYS.filter(function(k){return k.length>=3 && /\s/.test(k);}) /* single-word keys: whole-node exact only, never partial user text */.map(function(k){
   return {k:k, re:new RegExp('(?<![\\u0600-\\u06FF])'+escRe(k)+'(?![\\u0600-\\u06FF])','g')};
 });
 function digits(s){return s.replace(/[\u0660-\u0669]/g,function(c){return String(c.charCodeAt(0)-0x660);})
@@ -49860,6 +49861,15 @@ function translateString(s){
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
   }
+  /* Single-word keys stay whole-node-only EXCEPT numeric composites
+     («الطلبات 5» -> Orders 5) and the currency abbreviation, so user
+     names/descriptions are never partially replaced. */
+  var numMatch = out.match(/^(.+?)\s*[:：]?\s*([\d\u0660-\u0669][\d\u0660-\u0669.,%\s]*)$/);
+  if(numMatch && Object.prototype.hasOwnProperty.call(DICT, numMatch[1].trim())){
+    out = DICT[numMatch[1].trim()] + ' ' + numMatch[2].trim();
+  }
+  if(out.indexOf('ج.م') !== -1) out = out.replace(/ج\.م/g, 'EGP');
+  if(out.indexOf('المبلغ') !== -1 && out.indexOf('EGP') !== -1) out = out.replace('المبلغ', 'Amount');
   return lead + digits(out) + trail;
 }
 var lang = 'ar';
@@ -49943,6 +49953,7 @@ function updateToggle(){
     b.setAttribute('lang', lang==='en' ? 'ar' : 'en'); }
 }
 function announce(){
+  if(!document.body) return;
   var r = document.getElementById('dnLangLive');
   if(!r){ r = document.createElement('div'); r.id='dnLangLive'; r.setAttribute('aria-live','polite');
     r.setAttribute('data-no-i18n','');
@@ -49971,6 +49982,7 @@ function setLang(next, opts){
   return lang;
 }
 function updateOfflineBanner(){
+  if(!document.body) return;
   var b = document.getElementById('dnOfflineBanner');
   if(navigator && navigator.onLine === false){
     if(!b){ b = document.createElement('div'); b.id='dnOfflineBanner'; b.setAttribute('role','status');
@@ -49984,9 +49996,9 @@ window.addEventListener('offline', updateOfflineBanner);
 window.addEventListener('online', updateOfflineBanner);
 var nativeConfirm = window.confirm;
 window.confirm = function(msg){ return nativeConfirm.call(window, lang==='en' ? translateString(String(msg==null?'':msg)) : msg); };
-function fmtNumber(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG').format(v); }catch(e){ return String(v); } }
-function fmtCurrency(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG',{style:'currency',currency:'EGP'}).format(v); }catch(e){ return fmtNumber(v)+' '+(lang==='en'?'EGP':'ج.م'); } }
-function fmtDate(v){ try{ return new Intl.DateTimeFormat(lang==='en'?'en-EG':'ar-EG',{dateStyle:'medium'}).format(new Date(v)); }catch(e){ return String(v); } }
+function fmtNumber(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn').format(v); }catch(e){ return String(v); } }
+function fmtCurrency(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn',{style:'currency',currency:'EGP'}).format(v); }catch(e){ return fmtNumber(v)+' '+(lang==='en'?'EGP':'ج.م'); } }
+function fmtDate(v){ try{ return new Intl.DateTimeFormat(lang==='en'?'en-EG':'ar-EG-u-nu-latn',{dateStyle:'medium',timeZone:'Africa/Cairo'}).format(new Date(v)); }catch(e){ return String(v); } }
 window.dnI18n = { get lang(){return lang;}, setLang:setLang,
   toggle:function(){ return setLang(lang==='en'?'ar':'en'); },
   t:function(s){ return lang==='en' ? translateString(String(s)) : String(s); },

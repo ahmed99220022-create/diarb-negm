@@ -38,8 +38,8 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled } from '../rbac';
-import { parseGrantExpiry, teamGrantActive, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, } from '../rbac';
+import { parseGrantExpiry, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
 /** S3 — the owner-set default delivery fee, shared with the quote
@@ -527,7 +527,7 @@ export class OpsService {
     const team = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { vendorId: v.id, userId: user.id },
     });
-    if (team && teamGrantActive(team) && !teamRowDenies(team, 'vendor_team.manage') && !teamRowDenies(team, null)
+    if (team && teamMembershipActive(team) && !teamRowDenies(team, 'vendor_team.manage') && !teamRowDenies(team, null)
       && await teamOptionEnabled(this.ds, v.id, user.id, 'vendor_team.manage', teamRowGrants(team, 'vendor_team.manage'))) return v;
     // Phase1A.2: scoped vendors.manage holder — his vendor only
     // (was: any vendor's team/documents by direct ID).
@@ -1684,7 +1684,7 @@ export class OpsService {
         const team = await this.ds.getRepository(VendorTeamMember).findOne({
           where: { vendorId: v.id, userId: user.id },
         });
-        if (teamGrantActive(team) && teamRowEffectiveActive(team)) return true;
+        if (teamMembershipActive(team)) return true;
       }
     }
     return false;

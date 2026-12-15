@@ -49,8 +49,7 @@ import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr,
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import type { Response } from 'express';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowDenies, teamOptionEnabled, platformOptionVeto } from '../rbac';
-import { teamGrantActive } from '../grant-duration';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowDenies, teamOptionEnabled, platformOptionVeto, teamMembershipActive, } from '../rbac';
 import { activationPowersOn, normalizePendingTerms, termsDetailsAr } from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
@@ -3302,7 +3301,7 @@ export class CatalogService {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
-    if (!!row && teamGrantActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
+    if (!!row && teamMembershipActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
       && await teamOptionEnabled(this.ds, vendorId, userId, perm, teamRowGrants(row, perm))) return true;
     // Phase1A.2: scoped merchant employee — same perm, ONLY his
     // scoped vendor (products create/update/delete/import, profile,
@@ -4292,7 +4291,7 @@ export class CreateProductGuard implements CanActivate {
       const row = await this.ds.getRepository(VendorTeamMember).findOne({
         where: { userId: user.id, vendorId },
       });
-      if (row && teamGrantActive(row) && !teamRowDenies(row, 'products.create') && !teamRowDenies(row, null)
+      if (row && teamMembershipActive(row) && !teamRowDenies(row, 'products.create') && !teamRowDenies(row, null)
         && await teamOptionEnabled(this.ds, vendorId, user.id, 'products.create', teamRowGrants(row, 'products.create'))) return true;
     }
     throw new ForbiddenException(

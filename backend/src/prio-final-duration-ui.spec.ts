@@ -23,15 +23,18 @@ describe('prio final duration-picker UI wiring', () => {
   it('team invitation carries expiry input and sends expiresAt', () => {
     expect(html).toContain('id="tm-expires" type="datetime-local"');
     expect(html).toContain("dnGrantExpiryIso('tm-expires')");
-    expect(html).toContain('inviteBody.expiresAt = teamExp');
+    expect(html).toContain('body.expiresAt = teamExp');
   });
   it('suspension carries per-user expiry input, sent only when suspending', () => {
     expect(html).toContain("id=\"gr-suspend-exp-'+cu.id+'\" type=\"datetime-local\"");
     expect(html).toContain("if(next === 'suspended')");
     expect(html).toContain('statusBody.expiresAt = suspendExp');
   });
-  it('owner feature-toggle admin tab survived the ease-ui merge', () => {
-    expect(html).toContain("apiGet('/admin/feature-toggles')");
-    expect(html).toContain("apiPut('/admin/feature-toggles/'+key, body)");
+  it('ONE toggle registry: feature_toggles NOT ported, owner-options tab present', () => {
+    // Unify decision 2026-12-15: option_toggles is the timed
+    // permission-toggle engine; owner-options owns platform feature
+    // keys. The prio feature_toggles registry/tab must be absent.
+    expect(html).not.toContain('/admin/feature-toggles');
+    expect(html).toContain("apiGet('/admin/owner-options')");
   });
 });

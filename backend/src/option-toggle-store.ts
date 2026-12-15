@@ -10,8 +10,7 @@
 // this store is touched; target existence is re-validated here
 // so no caller can store a toggle pointing at nothing.
 import type { DataSource, EntityManager } from 'typeorm';
-import { teamRowEffectiveActive } from './rbac';
-import { teamGrantActive } from './grant-duration';
+import { teamRowEffectiveActive, teamMembershipActive, } from './rbac';
 import { AuditLog, OptionToggle, User, Vendor, VendorTeamMember } from './entities';
 import {
   effectiveToggleValue, planToggleWrite, presentToggle, toggleScopeId,
@@ -76,7 +75,7 @@ async function resolveTarget(
       where: { vendorId: vendorId!, userId: userId! },
     });
     // Windows + grant-duration decide membership, not raw status.
-    if (!row || !teamGrantActive(row) || !teamRowEffectiveActive(row)) {
+    if (!row || !teamMembershipActive(row) || !teamRowEffectiveActive(row)) {
       throw new Error('الموظف ده مش عضو نشط في فريق النشاط ده');
     }
   }

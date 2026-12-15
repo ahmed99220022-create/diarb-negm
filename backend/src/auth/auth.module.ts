@@ -17,7 +17,7 @@ import * as crypto from 'crypto';
 import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
-import { effectiveAccountStatus, isGrantExpired, teamGrantActive, userToggleAllowed } from '../grant-duration';
+import { effectiveAccountStatus, isGrantExpired, userToggleAllowed } from '../grant-duration';
 import { prepareNotification } from '../notification-copy';
 import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce, AppConfig } from '../entities';
 import { assertOwnerOptionEnabled } from '../owner-options';
@@ -28,7 +28,7 @@ import type { AuthedUser } from '../common';
  *  commerce (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
-import { effectivePermissions, isBaseRoleName, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows } from '../rbac';
+import { effectivePermissions, isBaseRoleName, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, teamMembershipActive, } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -435,7 +435,7 @@ export class AuthService {
       this.teamMembers?.find({
         where: { userId }, order: { createdAt: 'ASC' },
         select: { id: true, vendorId: true, role: true, permissions: true, status: true, permissionWindows: true, expiresAt: true },
-      }).then((rows) => rows.filter((r) => teamGrantActive(r))) ?? Promise.resolve([]),
+      }).then((rows) => rows.filter((r) => teamMembershipActive(r))) ?? Promise.resolve([]),
     ]);
     // خيارات بمدة: العضوية المعروضة = الفعّالة دلوقتي بس (منع
     // مؤقت/حالة غير نشطة بلا سماح = مش عضوية شغّالة)، وصلاحياتها

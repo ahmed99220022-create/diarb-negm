@@ -40,11 +40,10 @@ describe('Phase-A product/ad UX (frontend)', () => {
   });
 
   it('مسودات نموذج المنتج تُمسح بعد نجاح الإضافة والتعديل', () => {
-    expect(
-      count(
-        "w6ClearDrafts(['pf-name','pf-price','pf-old','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes'])",
-      ),
-    ).toBe(2);
+    // Unified: PF_DRAFT_FIELDS (incl. pf-quantity-type) cleared via
+    // pfDraftClear() on both add + edit success paths.
+    expect(HTML).toContain("var PF_DRAFT_FIELDS = ['pf-name','pf-price','pf-old','pf-quantity-type','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes'];");
+    expect(count("if(typeof pfDraftClear === 'function') pfDraftClear();")).toBe(2);
   });
 
   it('تحقق المنتج: رسالة لكل حقل والسعر قبل الخصم لا يُسقَط بصمت', () => {
@@ -72,8 +71,8 @@ describe('Phase-A product/ad UX (frontend)', () => {
     expect(HTML).toContain("delete IMG_TMP['lst-'+kind]");
   });
 
-  it('مقاسات الإعداد الأولي للأزياء بس وإلزامية هناك', () => {
-    expect(HTML).toContain("OB.d.cat==='fashion') ? '<div class=\"field\" style=\"margin-top:12px\"><label for=\"obp-sizes\">المقاسات المتاحة *</label>");
-    expect(HTML).toContain("OB.d.cat==='fashion' && !parseSizesList(v('obp-sizes')).length");
+  it('مقاسات الإعداد الأولي للأزياء بس واختيارية هناك (Ahmed ease)', () => {
+    expect(HTML).toContain("OB.d.cat==='fashion') ? '<div class=\"field\" style=\"margin-top:12px\"><label for=\"obp-sizes\">المقاسات المتاحة (اختياري)</label>");
+    expect(HTML).not.toContain("OB.d.cat==='fashion' && !parseSizesList(v('obp-sizes')).length");
   });
 });
