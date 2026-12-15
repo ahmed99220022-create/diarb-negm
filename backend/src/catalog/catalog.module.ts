@@ -86,6 +86,8 @@ import {
   roundPrice, isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
 } from '../product-contract';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
+import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
+import { VendorTeamInvitation, VendorVerification, VerificationDocument } from '../entities';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -1697,6 +1699,49 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     return v;
+  }
+  /** قائمة جاهزية التاجر (2026-12-15): تسلسل الإعداد مرتبًا من
+   *  الحساب للتفعيل، محسوب من الصفوف الحقيقية — إرشادي فقط،
+   *  الاعتماد والشروط والصلاحيات زي ما هي بيد المالك. صاحب
+   *  النشاط أو مالك المنصة بس (فيها نواقص إعداد مش للعملاء). */
+  async vendorReadiness(id: string, requester: AuthedUser) {
+    const v = await this.getVendorRaw(id);
+    if (!(await this.seesVendorPrivate(v, requester))) {
+      throw new ForbiddenException('قائمة الجاهزية لصاحب النشاط أو مالك المنصة بس');
+    }
+    const [owner, cat, productCount, resourceCount, teamCount, inviteCount, verification, docsPending] =
+      await Promise.all([
+        this.users.findOne({ where: { id: v.ownerId }, select: { id: true, phoneVerified: true, emailVerified: true } }),
+        v.categoryId ? this.cats.findOne({ where: { id: v.categoryId }, select: { id: true, slug: true } }) : null,
+        this.products.count({ where: { vendorId: v.id } }),
+        this.resources.count({ where: { vendorId: v.id } }),
+        this.ds.getRepository(VendorTeamMember).count({ where: { vendorId: v.id, status: 'active' } }),
+        this.ds.getRepository(VendorTeamInvitation).count({ where: { vendorId: v.id, status: 'pending' } }),
+        this.ds.getRepository(VendorVerification).findOne({ where: { vendorId: v.id }, select: { id: true, status: true } }),
+        this.ds.getRepository(VerificationDocument).count({ where: { vendorId: v.id, status: 'pending' } }),
+      ]);
+    const readiness = computeOnboardingReadiness({
+      hasOwnerAccount: !!owner,
+      ownerPhoneVerified: !!owner?.phoneVerified,
+      ownerEmailVerified: !!owner?.emailVerified,
+      hasCategory: !!v.categoryId,
+      nameAr: v.nameAr, description: v.description, imageUrl: v.imageUrl,
+      phone: v.phone, city: v.city, area: v.area,
+      lat: v.lat != null ? Number(v.lat) : null,
+      lng: v.lng != null ? Number(v.lng) : null,
+      enabledPaymentMethods: availablePaymentMethods(v.paymentDetails ?? {}, v.enabledPaymentMethods),
+      noPaymentSection: isNoPaymentCategorySlug(cat?.slug),
+      paymentMode: v.paymentMode,
+      verificationStatus: verification?.status ?? null,
+      verificationDocsPending: docsPending,
+      offeringCount: productCount + resourceCount,
+      noProductSection: isNoProductPublishCategorySlug(cat?.slug),
+      workingDays: v.workingDays, workingHours: v.workingHours, hoursText: v.hours,
+      teamMemberCount: teamCount, pendingInvitationCount: inviteCount,
+      vendorStatus: v.status,
+      powersOn: activationPowersOn(v.activationState, v.trialEndsAt, dayStr(new Date())!, v.status, normalizePendingTerms(v.pendingTerms)),
+    });
+    return { vendorId: v.id, vendorStatus: v.status, ...readiness };
   }
   /** R63 — vendor / owner payment-methods save (PATCH
    *  /vendors/:id/payment-details). Auth mirrors updateVendorProfile:
@@ -4264,6 +4309,12 @@ export class VendorsController {
     // owner / platform owner / a live-order customer (see
     // canSeeVendorFull); every other reader gets method names only.
     return this.svc.getVendor(id, u);
+  }
+  /** Onboarding readiness checklist (ordered, server-computed). */
+  @UseGuards(JwtAuthGuard)
+  @Get(':id/readiness')
+  readiness(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.vendorReadiness(id, u);
   }
   @UseGuards(JwtAuthGuard)
   @Get(':id/payment-methods') methods(@Param('id') id: string, @CurrentUser() u: AuthedUser) {

@@ -1921,7 +1921,21 @@ var DN_QUEUE_ALLOW = [
   /^\/subscriptions\/vendor\/[^/]+\/commission-cash-paid$/,
   /^\/admin\/delivery-companies\/[^/]+\/payments$/
 ];
+/* Denylist (2026-12-15, error-prevention): even if a future edit
+   widens the allowlist, these NEVER queue offline — refunds,
+   payouts/wallet moves, permission/role changes, approvals, terms
+   and status flips need a live server decision, and a queued op
+   is only ever shown as pending, never as completed. Checked
+   FIRST, before the allowlist. */
+var DN_QUEUE_DENY = [
+  /\/(refunds?|payouts?|wallet|permissions?|roles?|terms|approve|activation)(\/|$)/,
+  /\/status(\/|$)/
+];
+function dnQueueDenied(path){
+  return DN_QUEUE_DENY.some(function(re){ return re.test(String(path || '')); });
+}
 function dnQueueAllowlisted(path){
+  if(dnQueueDenied(path)) return false;
   return DN_QUEUE_ALLOW.some(function(re){ return re.test(String(path || '')); });
 }
 /* ---- D-1: encryption at rest for queued bodies ----
@@ -35071,6 +35085,7 @@ function wfinCanBannerHTML(){
 function w4EmpStatusPill(st){
   if(st === 'active') return '<span class="pill pill-paid">نشط</span>';
   if(st === 'suspended') return '<span class="pill pill-conf">موقوف</span>';
+  if(st === 'on_leave') return '<span class="pill pill-new">إجازة</span>';
   if(st === 'terminated') return '<span class="pill pill-late">منتهٍ</span>';
   return '<span class="pill">' + esc(orderStatusLabel(st)) + '</span>';
 }
@@ -35168,7 +35183,7 @@ adminRoles = function(){
     + '<div class="field"><label for="emp-f-dept">الإدارة / القسم *</label><select id="emp-f-dept"' + (!(W4.departments || []).length ? ' disabled' : '') + '>' + (W4.departments || []).map(function(d){ return '<option value="' + d.id + '">' + esc(d.nameAr || '') + '</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="emp-f-manager">المدير المباشر</label><select id="emp-f-manager"><option value="">بدون مدير مباشر</option>' + (W4.employees || []).map(function(m){ return '<option value="' + m.id + '">' + esc(w4EmpNameOf(m)) + '</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="emp-f-hire">تاريخ التعيين</label><input id="emp-f-hire" type="date" value="' + dateISO(0) + '" /></div>'
-    + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="terminated">منتهٍ</option></select></div>'
+    + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="on_leave">إجازة</option><option value="terminated">منتهٍ</option></select></div>'
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات) — من المنصة</label><select id="emp-f-role"' + (!w4StaffRoles().length ? ' disabled' : '') + '><option value="">لا دور مُسندًا — بلا صلاحيات</option>' + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '">' + esc(x.name) + '</option>'; }).join('') + '</select></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="saveEmployeeForm()"' + (!(W4.departments || []).length ? ' disabled title="أضف قسمًا الأول من «الأقسام» أعلاه — ماينفعش حفظ سجل موظف بلا قسم"' : '') + '>حفظ سجل الموظف</button>' + (!(W4.departments || []).length ? '<span class="small" style="color:#c0392b">الحفظ متوقف — لا توجد أقسام محمّلة بعد؛ أضف قسمًا الأول من «الأقسام» أعلاه، أو حدّث الصفحة وحاول تاني.</span>' : '') + '<button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + (!(W4.departments || []).length ? ((W4.departmentsLoaded ? '<div class="notice notice-gold" style="margin:8px 0 0">' + icon('info') + '<span><b>لا توجد أقسام بعد — ماينفعش حفظ سجل موظف بلا قسم.</b> أنشئ قسمًا الأول من قسم «الأقسام» أعلاه (حقل «اسم القسم الجديد» + زر «إضافة القسم»)، وبعدين احفظ سجل الموظف. <button class="btn btn-gold btn-sm" onclick="document.getElementById(\'dept-name\').scrollIntoView();document.getElementById(\'dept-name\').focus()">إنشاء قسم الآن</button></span></div>' : '<p class="small muted" style="margin:8px 0 0">جاري تحميل الأقسام…</p>')) : '')
