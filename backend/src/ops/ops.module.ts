@@ -9,7 +9,20 @@ import {
   Module, Injectable, Controller, Get, Post, Patch, Put, Delete, Param, Body,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, Query, Req, HttpException,
+  UseInterceptors, UploadedFile, Res,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import {
+  parseProductImportFile, ProductImportFileError,
+  PRODUCT_IMPORT_MAX_FILE_BYTES, PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
+} from '../catalog/product-excel';
+import {
+  planPermissionsImport, buildPermissionsTemplateXlsx,
+  PermissionImportFileError,
+} from '../permissions-excel';
+import { SENSITIVE_TEAM_PERMISSIONS } from '../role-permissions';
+import { XLSX_CONTENT_TYPE } from '../xlsx';
 import { redactLogString } from '../observability';
 import { prepareNotification, roleAr } from '../notification-copy';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
@@ -1206,6 +1219,140 @@ export class OpsService {
       deletedWindowId: windowId, window: removed,
     };
   }
+
+  /** استيراد صلاحيات الفريق من Excel (batch gaps): معاينة غير
+   *  منفذة وتطبيق الكل-أو-لا-شيء لصاحب النشاط وحده. أي رفض —
+   *  وبالذات محاولة تصعيد — يُسجَّل في التدقيق والملف كله يقف. */
+  private async permissionsImportPlan(
+    vendorId: string, user: AuthedUser,
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    members?: VendorTeamMember[],
+  ) {
+    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(teamVendor, user);
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV فيه تعديلات الصلاحيات الأول.');
+    }
+    if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
+      throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
+    }
+    const rows = members ?? await this.team.find({ where: { vendorId } });
+    const users = rows.length
+      ? await this.users.find({ where: rows.map((r) => ({ id: r.userId })) }) : [];
+    const nameById = new Map(users.map((u) => [u.id, u.fullName]));
+    try {
+      const grid = parseProductImportFile(file.buffer, file.originalname ?? '');
+      const plan = planPermissionsImport(grid, {
+        vendorId,
+        members: rows.map((r) => ({
+          id: r.id, userId: r.userId,
+          name: nameById.get(r.userId) ?? null,
+          permissions: [...(r.permissions ?? [])],
+        })),
+        grantable: TEAM_GRANTABLE_PERMISSIONS,
+        sensitive: SENSITIVE_TEAM_PERMISSIONS,
+      });
+      return { teamVendor, plan };
+    } catch (e) {
+      if (e instanceof PermissionImportFileError || e instanceof ProductImportFileError) {
+        const escalation = e instanceof PermissionImportFileError && e.escalation;
+        const actor = await this.users.findOne({ where: { id: user.id } });
+        await this.audit.save(this.audit.create({
+          actorId: user.id, actorName: actor?.fullName ?? null,
+          action: escalation
+            ? 'vendor_team.permissions_import_escalation_rejected'
+            : 'vendor_team.permissions_import_rejected',
+          resourceType: 'vendor', resourceId: vendorId,
+          resourceName: teamVendor.nameAr,
+          details: {
+            vendorId, fileName: String(file.originalname ?? '').slice(0, 200),
+            reason: e.message,
+          },
+        })).catch(() => undefined);
+        throw new BadRequestException(e.message);
+      }
+      throw e;
+    }
+  }
+
+  async previewPermissionsImport(
+    vendorId: string, user: AuthedUser,
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+  ) {
+    const { plan } = await this.permissionsImportPlan(vendorId, user, file);
+    // معاينة غير منفذة: صفر كتابة — الفرق بس.
+    return { executed: false, ...plan };
+  }
+
+  async permissionsImportTemplate(vendorId: string, user: AuthedUser) {
+    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(teamVendor, user);
+    return buildPermissionsTemplateXlsx();
+  }
+
+  async applyPermissionsImport(
+    vendorId: string, user: AuthedUser,
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+  ) {
+    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(teamVendor, user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: bulk permission grant
+    assertActivityNotFrozen(teamVendor);
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    const result = await this.ds.transaction(async (tx) => {
+      // قفل كل أعضاء الفريق بترتيب ثابت ثم إعادة التخطيط على
+      // الصفوف المقفلة — الكل أو لا شيء حتى ضد تعديل متزامن.
+      const members = await tx.find(VendorTeamMember, {
+        where: { vendorId }, order: { id: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const { plan } = await this.permissionsImportPlan(vendorId, user, file, members);
+      const byId = new Map(members.map((m) => [m.id, m]));
+      const touched = new Set<string>();
+      for (const r of plan.rows) {
+        const m = byId.get(r.memberId)!;
+        if (r.effect === 'grant' && r.changes) {
+          m.permissions = validateTeamPermissions([...(m.permissions ?? []), r.code]);
+          touched.add(m.id);
+        } else if (r.effect === 'revoke' && r.changes) {
+          m.permissions = validateTeamPermissions(
+            (m.permissions ?? []).filter((c) => c !== r.code));
+          touched.add(m.id);
+        } else if (r.effect === 'deny') {
+          const window = buildTeamPermissionWindow(
+            { code: r.code, effect: 'deny', startsAt: r.startsAt, endsAt: r.endsAt },
+            { createdBy: user.id, id: crypto.randomUUID() });
+          m.permissionWindows = mergeTeamPermissionWindow(m, window);
+          touched.add(m.id);
+        }
+      }
+      for (const id of touched) await tx.save(byId.get(id)!);
+      await tx.save(tx.create(AuditLog, {
+        actorId: user.id, actorName: actor?.fullName ?? null,
+        action: 'vendor_team.permissions_imported',
+        resourceType: 'vendor', resourceId: vendorId,
+        resourceName: teamVendor.nameAr,
+        details: {
+          vendorId, fileName: String(file?.originalname ?? '').slice(0, 200),
+          totalRows: plan.totalRows, summary: plan.summary,
+          rows: plan.rows.map((r) => ({
+            memberId: r.memberId, code: r.code, effect: r.effect,
+            sensitive: r.sensitive, startsAt: r.startsAt, endsAt: r.endsAt,
+            changes: r.changes,
+          })),
+        },
+      }));
+      return { plan, touchedUserIds: [...touched].map((id) => byId.get(id)!.userId) };
+    });
+    for (const uid of result.touchedUserIds) {
+      try { this.realtime?.closeUser(uid, 'permissions-changed'); } catch { /* */ }
+      await this.notify(uid, 'team', 'اتحدّثت صلاحياتك عند النشاط',
+        `حدّث صاحب نشاط «${teamVendor.nameAr}» صلاحيات فريقه من ملف Excel — راجع صلاحياتك الحالية في لوحة النشاط.`,
+        { vendorId, teamMemberId: null, actorId: user.id, eventId: `team-perm-import-${crypto.randomUUID()}` });
+    }
+    return { executed: true, ...result.plan };
+  }
+
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
@@ -4058,6 +4205,29 @@ export class VendorTeamController {
   }
   @Delete(':memberId/windows/:windowId') deleteWindow(@Param('vendorId') id: string, @Param('memberId') mid: string, @Param('windowId') wid: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteTeamWindow(id, mid, wid, u);
+  }
+  @Get('permissions-import/template')
+  async permissionsTemplate(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Res() res: Response) {
+    const buf = await this.svc.permissionsImportTemplate(id, u);
+    res.setHeader('Content-Type', XLSX_CONTENT_TYPE);
+    res.setHeader('Content-Disposition', 'attachment; filename="diarb-negm-team-permissions-template.xlsx"');
+    res.send(buf);
+  }
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 2, parts: 3 },
+  }))
+  @Post('permissions-import/preview')
+  previewPermissionsImport(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
+    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined) {
+    return this.svc.previewPermissionsImport(id, u, file);
+  }
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 2, parts: 3 },
+  }))
+  @Post('permissions-import')
+  applyPermissionsImport(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
+    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined) {
+    return this.svc.applyPermissionsImport(id, u, file);
   }
   @Post() add(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: TeamMemberDto) {
     return this.svc.addTeamMember(id, u, dto);

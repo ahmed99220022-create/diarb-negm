@@ -3671,7 +3671,7 @@ function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
 var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد'};
-var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق'};
+var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -9403,8 +9403,28 @@ function syncOrderFromTask(t){
   if(t.status==='delivered') o.status = 'delivered';
   else if(t.status==='picked' || t.status==='onway' || t.status==='accepted') o.status = 'with_courier';
 }
+/* TPL-DASHBOARD (batch gaps): قالب بطاقة لوحة موحّد لكل الأدوار
+   (مندوب/تاجر/عميل/شركة/مالك) — الصفر الحقيقي غير «غير متاح»
+   غير «جاري التحميل»: null/undefined/'—' = غير متاح (فشل تحميل
+   أو بلا صلاحية)، '…' = جاري التحميل، و0 يظهر صفرًا كما هو. */
+function dnDashKind(val){
+  if(val === null || val === undefined || val === '—' || val === 'غير متاح') return 'unavailable';
+  if(val === '…' || val === '...') return 'loading';
+  if(val === 0 || val === '0') return 'zero';
+  return 'value';
+}
 function statCard(ic, label, val, sub){
-  return '<div class="card stat-card"><span class="ic">'+icon(ic)+'</span><b>'+val+'</b><span>'+esc(label)+'</span><br /><span class="small">'+esc(sub)+'</span></div>';
+  var kind = dnDashKind(val);
+  var shown = kind === 'unavailable' ? 'غير متاح' : kind === 'loading' ? '…' : val;
+  var note = kind === 'unavailable' ? 'ماقدرناش نجيب الرقم ده دلوقتي — ده مش صفر' : kind === 'loading' ? 'جاري التحميل من المنصة…' : sub;
+  return '<div class="card stat-card" data-dash-state="'+kind+'"><span class="ic">'+icon(ic)+'</span><b'+(kind==='unavailable' ? ' aria-label="غير متاح"' : '')+'>'+shown+'</b><span>'+esc(label)+'</span><br /><span class="small">'+esc(note)+'</span></div>';
+}
+/* حالة قائمة لوحة: تحميل / غير متاح (خطأ) / صفر حقيقي — نص واحد
+   لكل الأدوار بدل خلط الخطأ بالفراغ. */
+function dnDashEmptyHTML(state, zeroText){
+  if(state === 'loading') return '<div class="empty" role="status">جاري التحميل من المنصة…</div>';
+  if(state === 'unavailable') return '<div class="empty" role="alert">البيانات دي غير متاحة دلوقتي — ماقدرناش نحمّلها من المنصة، وده مش معناه إنها صفر. حدّث الصفحة وحاول تاني.</div>';
+  return '<div class="empty">'+esc(zeroText)+'</div>';
 }
 
 /* ================= Admin panel ================= */
@@ -19721,7 +19741,7 @@ function adminStats(){
   if(!st.data && !st.loading && !st.err) wfinLoad('owner');
   var h = '<div class="print-only"><h2 style="margin:0">التقرير المالي — المنصة الخدمية - ديرب نجم</h2></div>'
     + '<p class="muted" style="margin-top:0">التقارير المالية — مصدر واحد بس: <b>GET /finance/report</b> (الخادم يفرض النطاق حسب دورك). الإيرادات هنا المدفوعات المؤكدة بس — لا تُحتسب المبالغ غير المسددة إيرادًا أبدًا.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'owner\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'owner\', true)">إعادة تحميل التقرير</button></div>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'owner\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="wfinExportXlsx(\'owner\')">تصدير Excel (.xlsx)</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'owner\', true)">إعادة تحميل التقرير</button></div>'
     + '<p class="small muted" style="margin:-6px 0 12px">للحفظ PDF: زر «طباعة التقرير» وبعدين اختر «حفظ كـ PDF» في نافذة الطباعة — بلا برنامج إضافي.</p>';
   h += wfinReportHTML('owner', {filters:true, person:true, costs:true, ledger:true, approvals:true, byProduct:true});
   return h;
@@ -29173,20 +29193,20 @@ function w3RefreshAll(){
      registered delivery companies — only id+name, no billing terms —
      feeds the mandatory «تبع شركة ولا حر» dropdown in the courier
      registration/setup forms. Loaded for every signed-in user. */
-  jobs.push(apiGet('/delivery-companies').then(function(l){ W3.deliveryCompanies=Array.isArray(l)?l:[]; }).catch(function(){ W3.deliveryCompanies=[]; }));
+  jobs.push(apiGet('/delivery-companies').then(function(l){ W3.deliveryCompanies=Array.isArray(l)?l:[]; W3.deliveryCompaniesErr=false; }).catch(function(){ W3.deliveryCompaniesErr=true; }));
   /* Owner only: full company rows + dues for the owner «شركات التوصيل» section. */
   if(w4IsOwner()) jobs.push(w8RefreshAdminCompanies().catch(function(){}));
-  if(w3IsCourier()) jobs.push(apiGet('/deliveries/mine').then(function(l){ W3.myDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myDeliveries=[]; }));
+  if(w3IsCourier()) jobs.push(apiGet('/deliveries/mine').then(function(l){ W3.myDeliveries=Array.isArray(l)?l:[]; W3.myDeliveriesErr=false; }).catch(function(){ W3.myDeliveriesErr=true; }));
   /* R35 (S5-D6, spec §14 «تتبع على الخريطة»): the customer's own orders'
      deliveries, so «تتبع طلباتي» can show the courier's live position —
      the tab used to read local mirrors only and never saw a server row. */
-  if(S.account) jobs.push(apiGet('/deliveries/my-orders').then(function(l){ W3.myOrderDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myOrderDeliveries=[]; }));
+  if(S.account) jobs.push(apiGet('/deliveries/my-orders').then(function(l){ W3.myOrderDeliveries=Array.isArray(l)?l:[]; W3.myOrderDeliveriesErr=false; }).catch(function(){ W3.myOrderDeliveriesErr=true; }));
   /* Finish-line onboarding: a gated pool (courier approved but delivery
      profile still incomplete) must NOT look like «no tasks» — keep the
      failure so the courier panel can point at «بيانات التوصيل» instead
      of an empty list. */
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/pool').then(function(l){ W3.pool=Array.isArray(l)?l:[]; W3.poolError=null; }).catch(function(e){ W3.pool=[]; W3.poolError=e||null; }));
-  if(S.meVendorId || S.scopeVendorId || (S.meTeamMemberships && S.meTeamMemberships.length)) jobs.push(apiGet('/deliveries/vendor').then(function(l){ W3.vendorDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.vendorDeliveries=[]; }));
+  if(S.meVendorId || S.scopeVendorId || (S.meTeamMemberships && S.meTeamMemberships.length)) jobs.push(apiGet('/deliveries/vendor').then(function(l){ W3.vendorDeliveries=Array.isArray(l)?l:[]; W3.vendorDeliveriesErr=false; }).catch(function(){ W3.vendorDeliveriesErr=true; }));
   return Promise.all(jobs).then(function(){
     W3.lastSync=Date.now(); W3.ordersBookingsCycle = (W3.ordersBookingsCycle||0)+1; W3._refreshing=false;
     /* أسعار الملاعب وأماكن الألعاب من الخادم: مزامنة بطاقات الصفحة الرئيسية من توافر كل مورد ملعب/مكان ألعاب */
@@ -37936,6 +37956,7 @@ vendorTeamTab = function(b){
       + (effStatus !== (m.active ? 'active' : 'inactive')
           ? ' <span class="pill ' + (effStatus === 'active' ? 'pill-paid' : 'pill-late') + '">الوضع دلوقتي: ' + (effStatus === 'active' ? 'نشط لفترة' : 'معطّل لفترة') + '</span>' : '')
       + ' <span class="small muted">— الدور: ' + esc(roleLabelAr(m.role || 'staff')) + '</span><br />'
+      + '<span class="small muted">رقم العضو (memberId لملف الصلاحيات): <b dir="ltr">' + esc(m.id) + '</b></span><br />'
       + '<span class="small muted">اتضاف: ' + esc(m.created) + ' — مفعّلة دلوقتي ' + effCount + ' من ' + relevant.length + ' صلاحية لقسمك</span>'
       + ((m.expiresAt || (m.server && m.server.expiresAt)) ? '<br /><span class="small">عضوية وصلاحيات العضو لحد: <b>' + esc(teamFmtCairo(m.expiresAt || m.server.expiresAt)) + ' بتوقيت القاهرة</b></span>' : '<br /><span class="small muted">عضوية العضو: دائمة (بلا تاريخ انتهاء)</span>')
       + (wholePills ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">' + wholePills + '</div>' : '')
@@ -37957,7 +37978,7 @@ vendorTeamTab = function(b){
       + '</div>'
       + '</div></div>';
   });
-  return h + eoSectionHTML(b) + '</div>';
+  return h + (typeof dnPermImportHTML === 'function' ? dnPermImportHTML(b) : '') + eoSectionHTML(b) + '</div>';
 };
 
 /* ===== خيارات فريقي كله بمدة (Team F: كانت API بس) =====
@@ -45794,9 +45815,10 @@ if(__w11orig_adminDash){
             if(redRe.test(h)) h = h.replace(redRe, green);
             else if(!greenRe.test(h)) h = green + h;
           } else if(owed > 0){
-            var graceRows = (d.overdue || []).filter(function(r){ return r && r.status === 'grace' && r.graceUntil; });
+            var graceRows = (d.overdue || []).filter(function(r){ return r && (r.phase === 'pending_grace' || (r.status === 'grace' && r.graceUntil)); });
             var graceTxt = '';
-            if(graceRows.length){ var earliestGrace = graceRows.map(function(r){ return String(r.graceUntil).slice(0, 10); }).sort()[0]; graceTxt = ' — منهم <b>' + graceRows.length + '</b> في مهلة تنتهي <b dir="ltr">' + earliestGrace + '</b>'; }
+            if(graceRows.length){ var earliestGrace = graceRows.map(function(r){ return String(r.graceUntil).slice(0, 10); }).sort()[0]; graceTxt = ' — منهم <b>' + graceRows.length + '</b> مستحق معلّق داخل المهلة (تنتهي <b dir="ltr">' + earliestGrace + '</b>)'; }
+            if(d.dueNowCount != null && Number(d.dueNowCount) > 0) graceTxt += ' — و<b>' + fmt(Number(d.dueNowCount)) + '</b> مستحق واجب الدفع دلوقتي (' + egp(Number(d.dueNowOwed || 0)) + ')';
             var alert = '<div class="notice notice-red" style="margin-bottom:12px">' + icon('bell') + '<span><b>تنبيه مستحقات:</b> يوجد مبلغ مستحق غير مسدد على أصحاب الأنشطة بقيمة <b>' + egp(owed) + '</b>' + (d.overdueCount ? ' — عدد الأنشطة المتأخرة: <b>' + fmt(Number(d.overdueCount) || 0) + '</b>' : '') + graceTxt + ' حسب المنصة' + (w11IsOwner ? ' — راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.' : '.') + '</span></div>';
             if(greenRe.test(h)) h = h.replace(greenRe, alert);
             else if(redRe.test(h)) h = h.replace(redRe, alert);
@@ -46870,7 +46892,7 @@ function w14ReportsFilterHTML(){
     + '<div class="field"><label for="w14-rep-company">شركة التوصيل (أو «حر»)</label><input id="w14-rep-company" type="text" value="' + esc(f.companyName || '') + '" /></div>'
     + '<div class="field"><label for="w14-rep-timefrom">من وقت</label><input id="w14-rep-timefrom" type="time" value="' + esc(f.timeFrom || '') + '" /></div>'
     + '<div class="field"><label for="w14-rep-timeto">إلى وقت</label><input id="w14-rep-timeto" type="time" value="' + esc(f.timeTo || '') + '" /></div>'
-    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14ReportsApply()">بحث</button><button class="btn btn-ghost" onclick="w14ReportsReset()">إعادة تعيين</button><button class="btn btn-soft" onclick="w14ReportsExportCSV()">تصدير CSV</button><button class="btn btn-ghost" onclick="w14GoTab(\'cats\')">بحث في الأنشطة</button></div></section>';
+    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14ReportsApply()">بحث</button><button class="btn btn-ghost" onclick="w14ReportsReset()">إعادة تعيين</button><button class="btn btn-soft" onclick="w14ReportsExportCSV()">تصدير CSV</button><button class="btn btn-soft" onclick="w14ReportsExportXlsx()">تصدير Excel (.xlsx)</button><button class="btn btn-ghost" onclick="w14GoTab(\'cats\')">بحث في الأنشطة</button></div></section>';
 }
 function w14ReportsApply(){
   var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
@@ -46919,6 +46941,30 @@ function w14ReportsExportCSV(){
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
     toast('تم تصدير تقرير الحجوزات كملف CSV — يظهر في التنزيلات.');
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نصدّر التقرير.', true); });
+}
+function w14ReportsExportXlsx(){
+  var f = (typeof W4 !== 'undefined' && W4 && W4.reportFilters) ? W4.reportFilters : {cat: '', vendorId: '', from: '', to: ''};
+  var parts = [];
+  if(f.cat){ var slug = f.cat; try{ if(typeof localToSlug === 'function') slug = localToSlug(f.cat); }catch(e){} parts.push('category=' + encodeURIComponent(slug)); }
+  if(f.vendorId) parts.push('vendorId=' + encodeURIComponent(f.vendorId));
+  if(f.from) parts.push('from=' + encodeURIComponent(f.from));
+  if(f.to) parts.push('to=' + encodeURIComponent(f.to));
+  ['vendorName','activity','customerName','courierName','companyName','timeFrom','timeTo'].forEach(function(k){
+    if(f[k]) parts.push(k + '=' + encodeURIComponent(f[k]));
+  });
+  var url = '/admin/reports/bookings-counts.xlsx' + (parts.length ? '?' + parts.join('&') : '');
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  fetch(API_BASE + url, {headers: tok ? {'Authorization': 'Bearer ' + tok} : {}}).then(function(res){
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    return res.blob();
+  }).then(function(blob){
+    var u = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = u; link.download = 'diarb-negm-bookings-report.xlsx';
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
+    toast('تم تصدير تقرير الحجوزات كملف Excel — يظهر في التنزيلات.');
   }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نصدّر التقرير.', true); });
 }
 function w14ReportsDetailsHTML(r){
@@ -48515,7 +48561,7 @@ function wfinLoad(view, force){
       apiGet('/finance/costs').then(function(c){ st.costs = Array.isArray(c) ? c : (c && c.items) || []; try{ render(); }catch(e){} }).catch(function(){ st.costsErr = true; });
     }
     if(view === 'owner' || view === 'employee'){
-      apiGet('/finance/ledger' + wfinQS(st)).then(function(l){ st.ledger = Array.isArray(l) ? l : (l && l.items) || []; st.ledgerTotal = Array.isArray(l) ? l.length : (l && typeof l.total === 'number' ? l.total : st.ledger.length); st.ledgerTruncated = !!(l && l.truncated); st.ledgerOffset = st.ledger.length; try{ render(); }catch(e){} }).catch(function(){ st.ledgerErr = true; });
+      apiGet('/finance/ledger' + wfinQS(st)).then(function(l){ st.ledger = Array.isArray(l) ? l : (l && l.items) || []; st.ledgerTotal = Array.isArray(l) ? l.length : (l && typeof l.total === 'number' ? l.total : st.ledger.length); st.ledgerTruncated = !!(l && l.truncated); st.ledgerOffset = st.ledger.length; st.ledgerTotals = (l && l.totals) || null; try{ render(); }catch(e){} }).catch(function(){ st.ledgerErr = true; });
     }
     wfinRerender(view);
     return st.data;
@@ -48900,7 +48946,7 @@ function wfinCostsHTML(view){
   /* تصدير التكاليف: الزر يظهر بس حين حمّل الخادم التكاليف فعلًا
      (أي حين سمح بقراءتها: مالك أو حامل budget/expenses) — فلا
      يظهر إطلاقًا لمن رفض الخادم قراءته. */
-  h += '<div class="form-actions" style="margin:12px 0 0"><button class="btn btn-green btn-sm" onclick="wfinExportCosts()">تصدير التكاليف كملف CSV</button></div>';
+  h += '<div class="form-actions" style="margin:12px 0 0"><button class="btn btn-green btn-sm" onclick="wfinExportCosts()">تصدير التكاليف كملف CSV</button> <button class="btn btn-soft btn-sm" onclick="wfinExportCostsXlsx()">تصدير التكاليف Excel (.xlsx)</button></div>';
   /* تسجيل التكاليف للمالك أو حامل budget.manage — الموظف حامل
      budget.view (قراءة بس) يرى الجدول لكن النموذج لا يظهر له أصلًا. */
   if((typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('budget', 'm'))){
@@ -48944,7 +48990,10 @@ function wfinLedgerHTML(view){
      الخادم — نُظهر «عرض X من Y» بدل اختفاء الأقدم صامتًا. */
   if(st.ledgerTruncated) h += '<p class="small muted" style="margin:0 0 8px">عرض ' + fmt(st.ledger.length) + ' من أصل ' + fmt(st.ledgerTotal) + ' عملية — توجد حركات أقدم.</p>';
   /* زر تصدير الدفتر: يظهر بس حين حُمّل الدفتر فعلًا — لا زر بلا بيانات. */
-  h += '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-green btn-sm" onclick="wfinExportLedger(\'' + view + '\')">تصدير الدفتر كملف CSV</button></div>';
+  h += '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-green btn-sm" onclick="wfinExportLedger(\'' + view + '\')">تصدير الدفتر كملف CSV</button> <button class="btn btn-soft btn-sm" onclick="wfinExportLedgerXlsx(\'' + view + '\')">تصدير الدفتر Excel (.xlsx)</button></div>';
+  /* إجماليات الدفتر على الشاشة = إجماليات الملف (كل الفترة
+     المفلترة، مش الصفحة المعروضة بس) — من الخادم. */
+  if(st.ledgerTotals) h += '<p class="small" style="margin:0 0 10px">إجمالي الداخل: <b>' + egp(Number(st.ledgerTotals.inTotal || 0)) + '</b> — إجمالي الخارج: <b>' + egp(Number(st.ledgerTotals.outTotal || 0)) + '</b> — الصافي: <b>' + egp(Number(st.ledgerTotals.net || 0)) + '</b> (' + fmt(Number(st.ledgerTotals.count || 0)) + ' حركة في الفترة)</p>';
   h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">دفتر العمليات المالية</caption><thead><tr><th scope="col">التاريخ والوقت</th><th scope="col">النوع</th><th scope="col">البيان</th><th scope="col">المبلغ</th><th scope="col">الاتجاه</th><th scope="col">المرجع</th></tr></thead><tbody>';
   st.ledger.forEach(function(e){
     h += '<tr><td>' + esc((e.date || '') + (e.time ? ' ' + e.time : '')) + '</td><td>' + esc(kindLabelAr(e.kind)) + '</td><td>' + esc(e.label || '—') + '</td><td><b>' + egp(Number(e.amount || 0)) + '</b></td><td>' + (e.direction === 'out' ? 'خارج' : 'داخل') + '</td><td>' + esc(e.ref || '') + '</td></tr>';
@@ -49021,7 +49070,7 @@ function wfinReportHTML(view, opts){
   h += wfinLinesTableHTML(d.lines || [], {hideVendor: opts.hideVendor, hideCustomer: opts.hideCustomer, vendorView: view === 'vendor', bucket: st.bucket, showFee: !!opts.showFee});
   if(opts.approvals) h += wfinApprovalsHTML(d.approvals);
   if(opts.costs) h += wfinCostsHTML(view);
-  if(opts.ledger) h += wfinLedgerHTML(view);
+  if(opts.ledger) h += wfinLedgerHTML(view) + dnWalletAccountsHTML(view);
   return h;
 }
 function wfinSetPerson(view, value){
@@ -49073,6 +49122,24 @@ function wfinExportLedger(view){
   return wfinDownloadCSV('/finance/export/ledger.csv' + wfinQS(st), 'diarb-negm-finance-ledger-' + view + '.csv');
 }
 /* تصدير ملخص المصروفات بالفئة بنفس الفترة. */
+function wfinExportXlsx(view){
+  var st = wfinState(view);
+  var q = wfinQS(st);
+  var sep = q ? '&' : '?';
+  var url = '/finance/export/report.xlsx' + q + (st.bucket ? sep + 'bucket=' + encodeURIComponent(st.bucket) : '');
+  return wfinDownloadCSV(url, 'diarb-negm-finance-report-' + view + '.xlsx');
+}
+function wfinExportLedgerXlsx(view){
+  var st = wfinState(view);
+  return wfinDownloadCSV('/finance/export/ledger.xlsx' + wfinQS(st), 'diarb-negm-finance-ledger-' + view + '.xlsx');
+}
+function wfinExportCostsXlsx(){
+  var st = wfinState('owner');
+  var q = [];
+  if(st.from) q.push('from=' + encodeURIComponent(st.from));
+  if(st.to) q.push('to=' + encodeURIComponent(st.to));
+  return wfinDownloadCSV('/finance/export/costs.xlsx' + (q.length ? '?' + q.join('&') : ''), 'diarb-negm-finance-costs.xlsx');
+}
 function wfinExportCosts(){
   var st = wfinState('owner');
   var q = [];
@@ -49091,7 +49158,7 @@ function wfinMyReportHTML(view, title){
   var multiBiz = view === 'vendor' && (S.meVendorIds || []).length > 1;
   var h = '<div class="print-only"><h2 style="margin:0">' + esc(title || 'تقاريري') + ' — المنصة الخدمية - ديرب نجم</h2></div>'
     + '<p class="muted" style="margin-top:0">' + esc(title || 'تقاريري') + ' — من المنصة على طول (GET /finance/report): المباعة والمؤكدة، والبانتظار، والمستردة، مع إجمالي كل عمود للفترة.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'' + view + '\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'' + view + '\', true)">إعادة تحميل التقرير</button></div>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'' + view + '\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="wfinExportXlsx(\'' + view + '\')">تصدير Excel (.xlsx)</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'' + view + '\', true)">إعادة تحميل التقرير</button></div>'
     + '<p class="small muted" style="margin:-6px 0 12px">للحفظ PDF: زر «طباعة التقرير» وبعدين اختر «حفظ كـ PDF» في نافذة الطباعة — بلا برنامج إضافي.</p>';
   return h + wfinReportHTML(view, {filters:true, vendorPerson: view === 'vendor', hideVendor: view === 'vendor' && !(multiBiz && !st.personId), hideCustomer: view === 'customer'});
 }
@@ -49178,7 +49245,7 @@ function adminBudgetPL(){
   var st = wfinState('budget');
   if(!st.data && !st.loading && !st.err) wfinLoad('budget');
   var h = '<p class="muted" style="margin-top:0">قائمة الدخل — إيرادات مقابل مصروفات = صافي الربح/الخسارة. المصدر واحد بس: <b>GET /finance/report</b> (الإجماليات) + <b>GET /finance/costs</b> (تفصيل التكاليف) — الخادم يفرض النطاق حسب دورك، والمعادلة ثابتة لا تتغير.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'budget\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'budget\', true)">إعادة تحميل التقرير</button></div>';
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green" onclick="wfinExportCSV(\'budget\')">تصدير التقرير كملف CSV</button> <button class="btn btn-soft" onclick="wfinExportXlsx(\'budget\')">تصدير Excel (.xlsx)</button> <button class="btn btn-soft" onclick="window.print()">طباعة التقرير</button> <button class="btn btn-soft" onclick="wfinLoad(\'budget\', true)">إعادة تحميل التقرير</button></div>';
   if(st.loading && !st.data) return h + '<div class="empty">جاري تحميل قائمة الدخل من المنصة…</div>';
   if(st.err === 'forbidden') return h + '<div class="empty">لا تملك صلاحية عرض قائمة الدخل (يلزم budget.view) — اطلبها من مالك المنصة.</div>';
   if(st.err) return h + '<div class="empty">ماقدرناش نحمّل قائمة الدخل من المنصة (' + esc(String(st.err)) + '). <button class="btn btn-soft btn-sm" onclick="wfinLoad(\'budget\', true)">إعادة المحاولة</button></div>';
@@ -49242,7 +49309,11 @@ function wfinCourierTasksHTML(){
     + '<button class="tab-btn' + (f === 'active' ? ' active' : '') + '"' + (f === 'active' ? ' aria-current="true"' : '') + ' data-focus-key="wfin-courier-active" onclick="WFIN_COURIER_FILTER=\'active\';render()">نشطة (' + mine.filter(function(d){ return ['accepted', 'picked_up', 'on_way'].indexOf(d.status) > -1; }).length + ')</button>'
     + '<button class="tab-btn' + (f === 'done' ? ' active' : '') + '"' + (f === 'done' ? ' aria-current="true"' : '') + ' data-focus-key="wfin-courier-done" onclick="WFIN_COURIER_FILTER=\'done\';render()">مكتملة (' + mine.filter(function(d){ return d.status === 'delivered'; }).length + ')</button>'
     + '</div>';
-  if(!list.length) return h + '<div class="empty">لا توجد مهام في هذا الفلتر بعد.</div>';
+  if(!list.length){
+    if(typeof W3 !== 'undefined' && W3 && W3.myDeliveriesErr) return h + dnDashEmptyHTML('unavailable');
+    if(typeof W3 !== 'undefined' && W3 && !(W3.lastSync > 0)) return h + dnDashEmptyHTML('loading');
+    return h + dnDashEmptyHTML('zero', 'لا توجد مهام في هذا الفلتر بعد — ده صفر حقيقي من المنصة.');
+  }
   /* F32 (search-export) مسترجعة: بحث داخل «مهامي» — برقم الطلب أو اسم
      العميل؛ النطاق شبكة المهام وحدها. */
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-mytasks-q">بحث داخل مهامي</label><input id="w45-mytasks-q" placeholder="ابحث برقم الطلب أو اسم العميل…" oninput="w45FilterCards(this, \'.row-card\', \'#wfin-mytasks-grid\')" /></div></section>';
@@ -50453,7 +50524,8 @@ var DICT = {
 'حجوزات تحتاج تدخلًا':'Bookings needing attention','فتح تبويب التوصيل':'Open delivery tab','بسعر':'for',
 'إسناد المهمة إليه':'Assign the task to them','عرض المتاحين':'View available',
 'لا يوجد مسؤول توصيل متاح دلوقتي.':'No delivery manager is available right now.',
-'تصدير التقرير كملف CSV':'Export report as CSV','طباعة التقرير':'Print report',
+'تصدير التقرير كملف CSV':'Export report as CSV',
+'تصدير Excel (.xlsx)':'Export Excel (.xlsx)','تصدير الدفتر Excel (.xlsx)':'Export ledger Excel (.xlsx)','تصدير التكاليف Excel (.xlsx)':'Export costs Excel (.xlsx)','حسابات المحفظة':'Wallet accounts','غير متاح':'Unavailable','استيراد صلاحيات الفريق من Excel':'Import team permissions from Excel','معاينة بلا تنفيذ':'Preview without applying','تطبيق الكل دلوقتي':'Apply all now','طباعة التقرير':'Print report',
 'إعادة تحميل التقرير':'Reload report','الانضمام للمنصة':'Join the platform',
 'رقم الموبايل للتواصل *':'Mobile number for contact *','رقم الموبايل *':'Mobile number *',
 'لا توجد طلبات انضمام بعد.':'No join requests yet.','القسم الذي طلبه:':'Requested section:',
@@ -50977,6 +51049,128 @@ function init(){
 }
 if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
+</script>
+
+
+<script>
+/* Batch gaps: ADM-018 حسابات المحفظة (من دفتر المحفظة الحقيقي
+   بس) + استيراد صلاحيات الفريق من Excel (معاينة غير منفذة ثم
+   تطبيق الكل أو لا شيء). حالات التحميل/غير متاح/صفر مميزة. */
+var DN_WALLET_ACCOUNTS = { loading:false, loaded:false, err:false, data:null };
+function dnWalletAccountsHTML(view){
+  if(view !== 'owner' && view !== 'employee' && view !== 'vendor' && view !== 'customer') return '';
+  var st = DN_WALLET_ACCOUNTS;
+  if(!st.loaded && !st.loading){
+    st.loading = true;
+    apiGet('/finance/wallet-accounts').then(function(r){
+      st.loading = false; st.loaded = true; st.err = false; st.data = r;
+      try{ render(); }catch(e){}
+    }).catch(function(){
+      st.loading = false; st.loaded = true; st.err = true;
+      try{ render(); }catch(e){}
+    });
+  }
+  var h = '<div class="sec-head"><h2>حسابات المحفظة</h2><span class="line"></span></div>'
+    + '<p class="small muted" style="margin:-6px 0 10px">رصيد كل حساب = مجموع حركات دفتر المحفظة الحقيقية لعميل عند نشاط — مفيش رصيد مخزّن أو مقدّر.</p>';
+  if(st.loading || !st.loaded) return h + dnDashEmptyHTML('loading');
+  if(st.err || !st.data) return h + dnDashEmptyHTML('unavailable');
+  var accounts = st.data.accounts || [];
+  var t = st.data.totals || {};
+  if(!accounts.length) return h + dnDashEmptyHTML('zero', 'لا توجد حسابات محفظة بعد — مفيش أي حركة دفتر محفظة في نطاقك.');
+  h += '<p class="small" style="margin:0 0 10px">الحسابات: <b>' + fmt(Number(t.accounts || 0)) + '</b> — إجمالي الأرصدة: <b>' + egp(Number(t.totalBalance || 0)) + '</b> (داخل ' + egp(Number(t.totalCredit || 0)) + ' − خارج ' + egp(Number(t.totalDebit || 0)) + ')' + (Number(t.negativeAccounts || 0) > 0 ? ' — <b style="color:#b3261e">' + fmt(Number(t.negativeAccounts)) + ' حساب بالسالب يحتاج مراجعة</b>' : '') + '</p>';
+  h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">حسابات المحفظة</caption><thead><tr><th scope="col">العميل</th><th scope="col">النشاط</th><th scope="col">الرصيد</th><th scope="col">داخل</th><th scope="col">خارج</th><th scope="col">حركات</th><th scope="col">آخر حركة</th></tr></thead><tbody>';
+  accounts.forEach(function(a){
+    h += '<tr><td>' + esc(a.customerName || '—') + '</td><td>' + esc(a.vendorName || '—') + '</td><td><b' + (a.negative ? ' style="color:#b3261e"' : '') + '>' + egp(Number(a.balance || 0)) + '</b></td><td>' + egp(Number(a.credits || 0)) + '</td><td>' + egp(Number(a.debits || 0)) + '</td><td>' + fmt(Number(a.entries || 0)) + '</td><td>' + esc(a.lastEntryAt ? String(a.lastEntryAt).slice(0, 10) : '—') + '</td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+
+var DN_PERM_IMPORT = { file:null, preview:null, error:'', busy:false, bizId:null };
+function dnPermImportHTML(b){
+  if(!b) return '';
+  try{ if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(b.id)) return ''; }catch(e){}
+  try{ if(b.ownerId && S.currentCustomerId && b.ownerId !== S.currentCustomerId) return ''; }catch(e){}
+  if(DN_PERM_IMPORT.bizId !== b.id){ DN_PERM_IMPORT = { file:null, preview:null, error:'', busy:false, bizId:b.id }; }
+  var st = DN_PERM_IMPORT;
+  var h = '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 6px">استيراد صلاحيات الفريق من Excel</h3>'
+    + '<p class="small muted" style="margin:0 0 10px">عدّل صلاحيات أعضاء فريقك الحاليين بملف واحد: نزّل القالب، املا رقم العضو (memberId ظاهر على بطاقة كل عضو) وكود الصلاحية والإجراء (منح/سحب/منع مؤقت). المعاينة الأول بلا أي تنفيذ، والتطبيق الكل أو لا شيء — أي صف غلط أو صلاحية بره نطاق نشاطك ترفض الملف كله. الحساسة مقفولة افتراضيًا ولازم تأكيد صريح «نعم» في عمودها.</p>'
+    + '<div class="form-actions" style="flex-wrap:wrap;gap:8px">'
+    + '<button type="button" class="btn btn-soft btn-sm" style="min-height:44px" onclick="dnPermImportTemplate(\'' + escJs(b.id) + '\')">تنزيل قالب الصلاحيات (.xlsx)</button>'
+    + '<button type="button" class="btn btn-ghost btn-sm" style="min-height:44px" onclick="document.getElementById(\'dn-perm-import-file\').click()">اختر ملف Excel أو CSV</button>'
+    + '<input id="dn-perm-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="dnPermImportChosen(this)" aria-label="اختر ملف صلاحيات الفريق" />'
+    + '<span class="small muted" id="dn-perm-import-name">' + esc(st.file ? st.file.name : 'لسه ما اخترتش ملف') + '</span>'
+    + '<button type="button" class="btn btn-green btn-sm" style="min-height:44px" ' + (st.busy ? 'disabled' : '') + ' onclick="dnPermImportPreview(\'' + escJs(b.id) + '\')">معاينة بلا تنفيذ</button>'
+    + (st.preview ? '<button type="button" class="btn btn-danger btn-sm" style="min-height:44px" ' + (st.busy ? 'disabled' : '') + ' onclick="dnPermImportApply(\'' + escJs(b.id) + '\')">تطبيق الكل دلوقتي</button>' : '')
+    + '</div>';
+  if(st.error) h += '<div class="notice notice-red" role="alert" style="margin-top:10px">' + icon('info') + '<span>' + esc(st.error) + '</span></div>';
+  if(st.preview){
+    var p = st.preview, sum = p.summary || {};
+    h += '<div class="notice notice-gold" style="margin-top:10px">' + icon('info') + '<span><b>معاينة بس — لسه مفيش أي صلاحية اتغيّرت.</b> منح جديد: <b>' + fmt(Number(sum.grants || 0)) + '</b> — سحب: <b>' + fmt(Number(sum.revokes || 0)) + '</b> — منع مؤقت: <b>' + fmt(Number(sum.denies || 0)) + '</b> — بلا تغيير: <b>' + fmt(Number(sum.noChange || 0)) + '</b>' + (Number(sum.sensitiveGrants || 0) > 0 ? ' — منها منح حساس صريح: <b>' + fmt(Number(sum.sensitiveGrants)) + '</b>' : '') + '</span></div>';
+    h += '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><thead><tr><th scope="col">صف</th><th scope="col">العضو</th><th scope="col">الصلاحية</th><th scope="col">الإجراء</th><th scope="col">ملحوظة</th></tr></thead><tbody>';
+    (p.rows || []).forEach(function(r){
+      h += '<tr><td>' + fmt(Number(r.row || 0)) + '</td><td>' + esc(r.memberName || r.memberId || '') + '</td><td dir="ltr">' + esc(r.code || '') + (r.sensitive ? ' <span class="pill pill-late">حساسة</span>' : '') + '</td><td>' + esc(r.effect === 'grant' ? 'منح' : r.effect === 'revoke' ? 'سحب' : 'منع مؤقت') + '</td><td>' + esc(r.noteAr || '') + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+  }
+  return h + '</section>';
+}
+function dnPermImportChosen(input){
+  DN_PERM_IMPORT.file = (input.files && input.files[0]) || null;
+  DN_PERM_IMPORT.preview = null;
+  DN_PERM_IMPORT.error = '';
+  render();
+}
+function dnPermImportTemplate(bizId){
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  fetch(API_BASE + '/vendors/' + bizId + '/team/permissions-import/template', {
+    headers: tok ? {'Authorization': 'Bearer ' + tok} : {}
+  }).then(function(res){
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    return res.blob();
+  }).then(function(blob){
+    var u = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = u; link.download = 'قالب-صلاحيات-الفريق.xlsx';
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش ننزّل القالب.', true); });
+}
+function dnPermImportSend(bizId, apply){
+  var st = DN_PERM_IMPORT;
+  if(!st.file){ st.error = 'اختر ملف Excel ‏(.xlsx) أو CSV الأول.'; render(); return; }
+  if(apply && !confirm('تطبيق كل تعديلات الصلاحيات في الملف دلوقتي؟ التطبيق الكل أو لا شيء وهيتسجل في سجل التدقيق.')) return;
+  st.busy = true; st.error = ''; render();
+  var fd = new FormData();
+  fd.append('file', st.file);
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  fetch(API_BASE + '/vendors/' + bizId + '/team/permissions-import' + (apply ? '' : '/preview'), {
+    method: 'POST',
+    headers: tok ? {'Authorization': 'Bearer ' + tok} : {},
+    body: fd
+  }).then(function(res){
+    return res.json().catch(function(){ return {}; }).then(function(d){
+      if(!res.ok) throw new Error((d && (Array.isArray(d.message) ? d.message.join('، ') : d.message)) || ('HTTP ' + res.status));
+      return d;
+    });
+  }).then(function(d){
+    st.busy = false;
+    if(apply){
+      st.preview = null; st.file = null;
+      toast('اتطبّقت تعديلات الصلاحيات كلها واتسجلت في سجل التدقيق.');
+      if(typeof teamResyncThenRender === 'function') teamResyncThenRender(bizId); else render();
+    } else {
+      st.preview = d;
+      render();
+    }
+  }).catch(function(e){
+    st.busy = false;
+    st.preview = null;
+    st.error = (e && e.message) || 'ماقدرناش نقرا الملف.';
+    render();
+  });
+}
+function dnPermImportPreview(bizId){ dnPermImportSend(bizId, false); }
+function dnPermImportApply(bizId){ dnPermImportSend(bizId, true); }
 </script>
 
 </body>

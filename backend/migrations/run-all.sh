@@ -102,6 +102,9 @@ FILES=(
 
 CONVERGENT=(
   ultimate-db-hardening.sql
+  # Audit append-only triggers: re-asserted every run (a dropped
+  # trigger must not stay dropped because the file once applied).
+  audit-append-only.sql
 )
 
 # Phase8-C fresh-DB preflight: the chain's uuid PK defaults call

@@ -10,6 +10,8 @@
 // الصيغة: UTF-8 BOM + CRLF + اقتباس عند الحاجة (RFC 4180) حتى
 // يفتح Excel الملف عربيًا سليمًا؛ المبالغ برقمين عشريين دائمًا.
 import { formatMoney, round2 } from '../money';
+import { buildXlsx } from '../xlsx';
+import type { XlsxCell } from '../xlsx';
 import type { MoneyInput } from '../money';
 
 /** الفئة الافتراضية للتكاليف: جدول PlatformCost على main بلا حقل
@@ -126,7 +128,7 @@ export interface ExportCostRow {
 // والتجميعات تبقى إجماليات الفترة كلها، كما يفعل فلتر المسار على
 // الشاشة (wfinBucketFilter). سطر التعريف يذكر المسار صراحةً فلا
 // يظن قارئ الملف أن الإجماليات مصفّاة.
-export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): string {
+export function reportExportRows(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): unknown[][] {
   const bucket = opts?.bucket ?? '';
   const lines = bucket ? report.lines.filter((l) => l.bucket === bucket) : report.lines;
   const t = report.totals;
@@ -214,14 +216,18 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
   for (const a of report.approvals) {
     rows.push([a.time, a.actorName ?? '', a.actorRole ?? '', a.action, a.resourceName ?? '']);
   }
-  return csvBuild(rows);
+  return rows;
+}
+
+export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): string {
+  return csvBuild(reportExportRows(report, opts));
 }
 
 // ---- دفتر العمليات المالية ----
 // المبلغ موجب دائمًا وعمود «الاتجاه» يفرّق الداخل عن الخارج —
 // نفس شكل صفوف GET /finance/ledger. صفوف الإجمالي في آخر الملف
 // من الصفوف نفسها (لا مصدر ثانٍ).
-export function ledgerExportCsv(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): string {
+export function ledgerExportRows(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): unknown[][] {
   const rows: unknown[][] = [];
   rows.push(['دفتر العمليات المالية — المنصة الخدمية - ديرب نجم']);
   rows.push(['الفترة من', opts?.from ?? 'البداية']);
@@ -248,14 +254,18 @@ export function ledgerExportCsv(rowsIn: ExportLedgerRow[], opts?: { from?: strin
   rows.push(['إجمالي الداخل (ج.م)', fmtMoney(inTotal)]);
   rows.push(['إجمالي الخارج (ج.م)', fmtMoney(outTotal)]);
   rows.push(['الصافي — داخل ناقص خارج (ج.م)', fmtMoney(round2(inTotal - outTotal))]);
-  return csvBuild(rows);
+  return rows;
+}
+
+export function ledgerExportCsv(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): string {
+  return csvBuild(ledgerExportRows(rowsIn, opts));
 }
 
 // ---- ملخص المصروفات (التكاليف) بالفئة ----
 // الصفوف من GET /finance/costs في الفترة نفسها؛ الملخص يجمع حسب
 // الفئة. على main لا فئة في PlatformCost، فكل الصفوف «غير مصنّف»
 // وصف الملخص واحد — الشكل جاهز للفئات حين تُدمج.
-export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?: string | null): string {
+export function costsExportRows(costs: ExportCostRow[], from?: string | null, to?: string | null): unknown[][] {
   const rows: unknown[][] = [];
   rows.push(['ملخص المصروفات — المنصة الخدمية - ديرب نجم']);
   rows.push(['الفترة من', from ?? 'البداية']);
@@ -281,5 +291,35 @@ export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?
     rows.push([name, agg.count, fmtMoney(agg.total)]);
   }
   rows.push(['الإجمالي العام', costs.length, fmtMoney(total)]);
-  return csvBuild(rows);
+  return rows;
+}
+
+export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?: string | null): string {
+  return csvBuild(costsExportRows(costs, from, to));
+}
+
+// ---- .xlsx حرفي (batch gaps): نفس صفوف CSV بالحرف، فلا رقم
+// جديد ولا إجمالي مختلف عن الشاشة. السلاسل الرقمية الصرفة
+// (مبالغ fmtMoney برقمين عشريين) تتحول لخلايا رقمية حقيقية
+// حتى تجمعها Excel؛ أي نص آخر يبقى نصًا محميًا من المعادلات.
+export function exportRowsToXlsx(sheetName: string, rows: unknown[][]): Buffer {
+  const cells: XlsxCell[][] = rows.map((r) => r.map((v) => {
+    if (typeof v === 'number') return v;
+    // Money only (fmtMoney 2dp): a bare integer STRING is an
+    // identifier (phone/order no) — numeric conversion would eat
+    // its leading zero. Real counts already arrive as numbers.
+    if (typeof v === 'string' && /^[+-]?\d+\.\d{2}$/.test(v.trim())) return Number(v);
+    return v == null ? '' : String(v);
+  }));
+  return buildXlsx([{ name: sheetName, rows: cells }]);
+}
+
+export function reportExportXlsx(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): Buffer {
+  return exportRowsToXlsx('التقرير المالي', reportExportRows(report, opts));
+}
+export function ledgerExportXlsx(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): Buffer {
+  return exportRowsToXlsx('دفتر العمليات', ledgerExportRows(rowsIn, opts));
+}
+export function costsExportXlsx(costs: ExportCostRow[], from?: string | null, to?: string | null): Buffer {
+  return exportRowsToXlsx('المصروفات', costsExportRows(costs, from, to));
 }
