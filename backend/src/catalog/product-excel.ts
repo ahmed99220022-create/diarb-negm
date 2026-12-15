@@ -66,11 +66,22 @@ export interface ImportedProductData {
 
 export interface ImportRowError { row: number; name: string; errors: string[] }
 export interface ImportRowWarning { row: number; name: string; warnings: string[] }
+export type ProductImportField = 'nameAr' | 'price' | 'oldPrice' | 'description'
+  | 'quantityType' | 'stock' | 'unit' | 'imageUrl' | 'sizes' | 'kind'
+  | 'isAvailable' | 'category';
+export const PRODUCT_IMPORT_FIELDS: ProductImportField[] = [
+  'nameAr','price','oldPrice','description','quantityType','stock','unit',
+  'imageUrl','sizes','kind','isAvailable','category',
+];
 export interface ImportValidation {
   totalRows: number;
   valid: Array<{ row: number; data: ImportedProductData }>;
   errors: ImportRowError[];
   warnings: ImportRowWarning[];
+  /** مطابقة الأعمدة المكتشفة/المختارة: حقل -> رقم عمود (0-based) وعنوانه. */
+  mapping: Partial<Record<ProductImportField, { column: number; header: string }>>;
+  detectedHeaders: string[];
+  unmappedHeaders: Array<{ column: number; header: string }>;
 }
 
 /** خطأ ملف كامل (مش صف) — رسالته عربية جاهزة للعرض على التاجر. */
@@ -495,8 +506,7 @@ export function buildProductTemplateXlsx(): Buffer {
 
 /* ---------------- تحقق الصفوف ---------------- */
 
-type Field = 'nameAr' | 'price' | 'oldPrice' | 'description' | 'quantityType' | 'stock'
-  | 'unit' | 'imageUrl' | 'sizes' | 'kind' | 'isAvailable' | 'category';
+type Field = ProductImportField;
 
 const HEADER_ALIASES: Record<string, Field> = {};
 function alias(field: Field, names: string[]) {
@@ -526,6 +536,9 @@ export interface ImportValidateContext {
   /** قسم النشاط (اسم وسلاج) — عمود القسم لو اتملى لازم يطابقه. */
   categoryName?: string | null;
   categorySlug?: string | null;
+  /** مطابقة يدوية من شاشة المعاينة: حقل -> رقم عمود 0-based.
+   *  تكسب على العناوين المعروفة؛ -1 يعني تجاهل الحقل. */
+  mapping?: Partial<Record<ProductImportField, number>>;
 }
 
 /** تحقق شبكة مقروءة صفًا صفًا. أخطاء الملف الكلي ترمي
@@ -556,6 +569,24 @@ export function validateProductImport(
   });
   if (duplicateHeaders.length) throw new ProductImportFileError(
     `عمود «${duplicateHeaders.join('» و«')}» مكرر في الصف الأول — كل عمود يظهر مرة واحدة بس. احذف العمود المكرر من الملف وحاول تاني — مفيش أي منتج اتضاف.`);
+  // مطابقة يدوية (خطوة ٤): التاجر يربط أعمدة ملفه بنفسه من المعاينة.
+  if (ctx.mapping) {
+    const usedCols = new Map<number, Field>();
+    for (const [field, col] of Object.entries(ctx.mapping) as Array<[Field, number]>) {
+      if (!PRODUCT_IMPORT_FIELDS.includes(field)) continue;
+      if (col === -1) { colOf.delete(field); continue; }
+      if (!Number.isInteger(col) || col < 0 || col >= grid[headerIdx].length) {
+        throw new ProductImportFileError('مطابقة الأعمدة فيها عمود مش موجود في الملف — راجع المطابقة وحاول تاني.');
+      }
+      const other = usedCols.get(col);
+      if (other && other !== field) {
+        throw new ProductImportFileError('نفس العمود مربوط بحقلين — كل عمود يروح لحقل واحد بس.');
+      }
+      usedCols.set(col, field);
+      colOf.set(field, col);
+      headerOf.set(field, String(grid[headerIdx][col] ?? '').trim());
+    }
+  }
   if (!colOf.has('nameAr') || !colOf.has('price')) {
     throw new ProductImportFileError(
       'ماقدرناش نلاقي عمودي «اسم المنتج» و«السعر» في الصف الأول — متغيّرش أسماء أعمدة القالب، أو نزّل القالب من هنا واملاه.');
@@ -700,5 +731,14 @@ export function validateProductImport(
       if (warns.length) warnings.push({ row, name: nameAr, warnings: warns });
     }
   }
-  return { totalRows: dataRows.length, valid, errors, warnings };
+  const mappedCols = new Set(colOf.values());
+  return {
+    totalRows: dataRows.length, valid, errors, warnings,
+    mapping: Object.fromEntries([...colOf.entries()].map(([f, c]) =>
+      [f, { column: c, header: String(grid[headerIdx][c] ?? '').trim() }])),
+    detectedHeaders: grid[headerIdx].map((h) => String(h ?? '').trim()),
+    unmappedHeaders: grid[headerIdx]
+      .map((h, c) => ({ column: c, header: String(h ?? '').trim() }))
+      .filter(({ column, header }) => header && !mappedCols.has(column)),
+  };
 }

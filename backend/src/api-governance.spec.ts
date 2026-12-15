@@ -27,10 +27,10 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (516 routes; unification re-sum 2026-12-15: +6 option-toggles/employee-options, +2 money catalog/reconciliation, +1 role-templates, vendor windows/options, -2 removed timed-options)', () => {
-    expect(inv.summary.total).toBe(516);
+  it('pins the total surface (518 routes: +2 excel preview/undo; unification re-sum 2026-12-15: +6 option-toggles/employee-options, +2 money catalog/reconciliation, +1 role-templates, vendor windows/options, -2 removed timed-options)', () => {
+    expect(inv.summary.total).toBe(518);
     expect(inv.summary.byMethod).toEqual({
-      POST: 200, GET: 201, PATCH: 57, DELETE: 55, PUT: 3,
+      POST: 202, GET: 201, PATCH: 57, DELETE: 55, PUT: 3,
     });
     expect(inv.summary.controllers).toBe(64);
     expect(inv.summary.duplicates).toEqual([]);
@@ -38,7 +38,7 @@ describe('api-governance: route inventory', () => {
   });
 
   it('auth classification: no permissions-only or custom-guard surprises', () => {
-    expect(inv.summary.byAuth).toEqual({ required: 462, public: 40, optional: 14 });
+    expect(inv.summary.byAuth).toEqual({ required: 464, public: 40, optional: 14 });
     expect(inv.summary.withPermissions).toBe(345);
   });
 
@@ -90,7 +90,7 @@ describe('api-governance: route inventory', () => {
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(144); // +TeamWindowDto +2 option-toggle DTOs
+    expect(inv.summary.withBodyDto).toBe(146); // +2 excel preview/undo bodies
     expect(inv.summary.withInlineBody).toBe(55); // +1 logout-pending inline body
   });
 
@@ -99,7 +99,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(516);
+    expect(ops).toBe(518);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

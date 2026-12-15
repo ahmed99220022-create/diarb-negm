@@ -8814,7 +8814,7 @@ function vendorProducts(b){
       + '<button class="btn btn-soft" type="button" onclick="downloadProductTemplate()">تنزيل قالب Excel الجاهز</button>'
       + '<button class="btn btn-ghost" type="button" id="pf-import-btn" onclick="document.getElementById(\'pf-import-file\').click()">اختر ملف Excel أو CSV</button><input id="pf-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="prodImportFileChosen(this)" aria-label="اختر ملف Excel أو CSV لاستيراد المنتجات" />'
       + '<span class="small muted" id="pf-import-filename" aria-live="polite">لسه ما اخترتش ملف</span>'
-      + '<button class="btn btn-green" type="button" onclick="importProductsExcel()">رفع واستيراد المنتجات</button></div>'
+      + '<button class="btn btn-green" type="button" onclick="importProductsExcel()">معاينة الملف قبل الاستيراد</button></div>'
       + '<p class="small muted" style="margin:8px 0 0">الحد الأقصى 500 منتج و2 ميجا في المرة الواحدة. القالب فيه ورقة «الشرح والمثال» بتشرح كل عمود.</p>'
       + (typeof prodImportResultHTML === 'function' ? prodImportResultHTML() : '')
       + '</section>';
@@ -48765,8 +48765,15 @@ function prodImportBiz(){
   return b;
 }
 function prodImportFileChosen(input){
+  var f = input.files && input.files[0];
+  window.__prodImportFileObj = f || null;
+  window.__prodImportPreview = null;
+  window.__prodImportMapping = null;
+  window.__prodImportError = null;
   var label = document.getElementById('pf-import-filename');
-  if(label) label.textContent = (input.files && input.files[0]) ? input.files[0].name : 'لسه ما اخترتش ملف';
+  if(label) label.textContent = f
+    ? f.name + ' (' + Math.max(1, Math.round(f.size / 1024)) + ' كيلوبايت)'
+    : 'لسه ما اخترتش ملف';
 }
 function downloadProductTemplate(){
   var b = prodImportBiz(); if(!b) return;
@@ -48791,63 +48798,234 @@ function downloadProductTemplate(){
     toast('نزّلنا قالب Excel — املاه وارفعه من هنا، وورقة «الشرح والمثال» جواه بتشرح كل عمود.');
   }).catch(function(err){ toast((err && err.message) || 'ماقدرناش ننزّل القالب — حاول مرة أخرى.', true); });
 }
+/* دورة الاستيراد الكاملة: معاينة -> مطابقة أعمدة -> تأكيد ->
+   تقدم رفع -> تقرير لكل صف -> تنزيل الفاشل للإصلاح -> تراجع. */
+function prodImportFile(){
+  var input = document.getElementById('pf-import-file');
+  var file = (input && input.files && input.files[0]) || window.__prodImportFileObj;
+  if(!file){ toast('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.', true); return null; }
+  if(!/\.(xlsx|csv)$/i.test(file.name)){ toast('نوع الملف مش مدعوم — ارفع ملف Excel ‏(.xlsx) أو CSV بس.', true); return null; }
+  if(file.size > 2 * 1024 * 1024){ toast('الملف كبير أوي — الحد الأقصى 2 ميجا. قسّم المنتجات على ملفات أصغر.', true); return null; }
+  window.__prodImportFileObj = file;
+  return file;
+}
+function prodImportUpload(url, file, extra, onProgress){
+  return new Promise(function(resolve, reject){
+    var fd = new FormData(); fd.append('file', file, file.name);
+    Object.keys(extra || {}).forEach(function(k){ fd.append(k, extra[k]); });
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', API_BASE + url);
+    var tok = (typeof getToken === 'function') ? getToken() : '';
+    if(tok) xhr.setRequestHeader('Authorization', 'Bearer ' + tok);
+    xhr.timeout = 120000;
+    if(xhr.upload) xhr.upload.onprogress = function(e){
+      if(e.lengthComputable && onProgress) onProgress(Math.round(e.loaded * 100 / e.total));
+    };
+    xhr.onload = function(){
+      var data = null; try{ data = JSON.parse(xhr.responseText || 'null'); }catch(e){}
+      if(xhr.status >= 200 && xhr.status < 300 && data) resolve(data);
+      else reject(new Error((data && data.message)
+        ? String(Array.isArray(data.message) ? data.message.join('، ') : data.message)
+        : 'ماقدرناش نكمل الاستيراد (' + xhr.status + ') — حاول مرة أخرى.'));
+    };
+    xhr.onerror = function(){ reject(new Error('الاتصال قطع أثناء الرفع — اتأكد من النت وحاول مرة أخرى.')); };
+    xhr.ontimeout = function(){ reject(new Error('الرفع أخد وقت طويل أوي — حاول مرة أخرى بملف أصغر.')); };
+    xhr.send(fd);
+  });
+}
+function prodImportSetProgress(pct, label){
+  window.__prodImportProgress = { pct: pct, label: label };
+  var bar = document.getElementById('pf-import-progress-bar');
+  var txt = document.getElementById('pf-import-progress-label');
+  if(bar) bar.style.width = pct + '%';
+  if(txt) txt.textContent = label + ' ' + pct + '%';
+}
 function importProductsExcel(){
   var b = prodImportBiz(); if(!b) return;
   if(typeof firstPayGuard === 'function' && firstPayGuard()) return;
-  var input = document.getElementById('pf-import-file');
-  var file = input && input.files && input.files[0];
-  if(!file){ toast('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.', true); var _pfBtn = document.getElementById('pf-import-btn'); if(_pfBtn) _pfBtn.focus(); return; }
-  if(!/\.(xlsx|csv)$/i.test(file.name)){
-    toast('نوع الملف مش مدعوم — ارفع ملف Excel ‏(.xlsx) أو CSV بس.', true); return;
-  }
-  if(file.size > 2 * 1024 * 1024){
-    toast('الملف كبير أوي — الحد الأقصى 2 ميجا. قسّم المنتجات على ملفات أصغر.', true); return;
-  }
+  var file = prodImportFile(); if(!file) return;
   if(window.__importingProducts) return;
   window.__importingProducts = true;
-  var fd = new FormData();
-  fd.append('file', file, file.name);
-  /* دفعات متكررة مسموحة؛ التكرار المرفوض داخل نفس الملف بس. */
-  var tok = (typeof getToken === 'function') ? getToken() : '';
-  /* لا Content-Type هنا عمدًا: المتصفح يضبط multipart boundary بنفسه.
-     مفيش إعادة محاولة تلقائية: الرفع بينشئ منتجات، وإعادة الإرسال
-     الأعمى ممكن يكررها في دفعة تانية (الدفعات المتكررة مسموحة). */
-  fetch(API_BASE + '/vendors/' + b.id + '/products/import', {
-    method: 'POST',
-    headers: tok ? {'Authorization': 'Bearer ' + tok} : {},
-    body: fd
-  }).then(function(res){
-    return res.text().then(function(txt){
-      var data = null;
-      try{ data = txt ? JSON.parse(txt) : null; }catch(e){ data = null; }
-      if(!res.ok){
-        var msg = (data && data.message) ? String(Array.isArray(data.message) ? data.message.join('، ') : data.message)
-          : ('ماقدرناش نستورد الملف (' + res.status + ')');
-        throw new Error(msg);
-      }
-      return data;
-    });
-  }).then(function(result){
+  window.__prodImportResult = null;
+  var mapping = window.__prodImportMapping || null;
+  prodImportSetProgress(0, 'بنرفع الملف للمعاينة…');
+  prodImportUpload('/vendors/' + b.id + '/products/import/preview', file,
+    mapping ? { mapping: JSON.stringify(mapping) } : {},
+    function(pct){ prodImportSetProgress(pct, 'بنرفع الملف للمعاينة…'); }
+  ).then(function(preview){
     window.__importingProducts = false;
-    window.__prodImportResult = result;
-    if(result && result.createdCount > 0 && typeof refreshServerProducts === 'function'){
-      refreshServerProducts(b.id).then(function(){ render(); });
-    } else render();
-    if(result && result.failedCount > 0){
-      toast('اتضاف ' + result.createdCount + ' منتج، و' + result.failedCount + ' صف فشل — شوف السبب لكل صف تحت وصلّحه وارفعه لوحده.', true);
-    } else if(result){
-      toast('تمام — اتضاف ' + result.createdCount + ' منتج من الملف.');
+    window.__prodImportProgress = null;
+    window.__prodImportPreview = { vendorId: b.id, fileName: file.name, data: preview };
+    if(!mapping){
+      window.__prodImportMapping = {};
+      Object.keys(preview.mapping || {}).forEach(function(f){
+        window.__prodImportMapping[f] = preview.mapping[f].column;
+      });
     }
+    render();
+    toast('المعاينة جاهزة: ' + preview.validCount + ' صف سليم و'
+      + preview.failedCount + ' صف فيه مشكلة — راجع وبعدين أكّد الاستيراد.');
   }).catch(function(err){
     window.__importingProducts = false;
-    toast((err && err.message) || 'ماقدرناش نستورد الملف — حاول مرة أخرى.', true);
+    window.__prodImportProgress = null;
+    window.__prodImportError = { vendorId: b.id, message: (err && err.message) || 'ماقدرناش نعاين الملف.' };
+    render();
+    toast(window.__prodImportError.message, true);
   });
 }
-function prodImportResultHTML(){
+function prodImportMappingChanged(sel){
+  window.__prodImportMapping = window.__prodImportMapping || {};
+  window.__prodImportMapping[sel.getAttribute('data-field')] = parseInt(sel.value, 10);
+}
+function prodImportConfirm(){
+  var b = prodImportBiz(); if(!b) return;
+  var pv = window.__prodImportPreview;
+  if(!pv || pv.vendorId !== b.id){ toast('اعمل معاينة للملف الأول.', true); return; }
+  var file = prodImportFile(); if(!file) return;
+  if(window.__importingProducts) return;
+  var onlyRows = [];
+  document.querySelectorAll('.pf-import-row-check:checked').forEach(function(c){
+    onlyRows.push(parseInt(c.value, 10));
+  });
+  var stratEl = document.getElementById('pf-import-existing-strategy');
+  window.__importingProducts = true;
+  prodImportSetProgress(0, 'بنستورد المنتجات…');
+  prodImportUpload('/vendors/' + b.id + '/products/import', file, {
+    mapping: JSON.stringify(window.__prodImportMapping || {}),
+    duplicateStrategy: stratEl ? stratEl.value : 'allow',
+    onlyRows: JSON.stringify(onlyRows),
+  }, function(pct){ prodImportSetProgress(pct, 'بنستورد المنتجات…'); }
+  ).then(function(result){
+    window.__importingProducts = false;
+    window.__prodImportProgress = null;
+    window.__prodImportPreview = null;
+    window.__prodImportResult = Object.assign({ vendorId: b.id, fileName: file.name }, result);
+    if(result.createdCount > 0 && typeof refreshServerProducts === 'function'){
+      refreshServerProducts(b.id).then(function(){ render(); });
+    } else render();
+    toast(result.failedCount > 0
+      ? 'اتضاف ' + result.createdCount + ' منتج، و' + result.failedCount + ' صف فشل — شوف السبب تحت.'
+      : 'تمام — اتضاف ' + result.createdCount + ' منتج من الملف.', result.failedCount > 0);
+  }).catch(function(err){
+    window.__importingProducts = false;
+    window.__prodImportProgress = null;
+    window.__prodImportError = { vendorId: b.id, message: (err && err.message) || 'ماقدرناش نستورد الملف.' };
+    render();
+    toast(window.__prodImportError.message, true);
+  });
+}
+function prodImportUndo(){
+  var b = prodImportBiz(); if(!b) return;
   var r = window.__prodImportResult;
-  if(!r) return '';
-  var h = '<div class="notice" style="margin-top:12px"><b>نتيجة آخر استيراد:</b> '
+  if(!r || r.vendorId !== b.id || !(r.created || []).length) return;
+  if(!confirm('نتراجع عن استيراد الدفعة دي ونحذف ' + r.created.length + ' منتج اتضافوا منها؟')) return;
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  fetch(API_BASE + '/vendors/' + b.id + '/products/import/undo', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' },
+      tok ? { 'Authorization': 'Bearer ' + tok } : {}),
+    body: JSON.stringify({ productIds: r.created.map(function(c){ return c.id; }) }),
+  }).then(function(res){ return res.json().then(function(d){
+    if(!res.ok) throw new Error((d && d.message) || 'ماقدرناش نتراجع عن الدفعة.');
+    return d;
+  }); }).then(function(out){
+    toast('اتحذف ' + out.deletedCount + ' منتج من الدفعة'
+      + (out.skipped.length ? '، و' + out.skipped.length + ' ما اتحذفش لأنه مرتبط بطلب أو حجز.' : '.'));
+    window.__prodImportResult = null;
+    if(typeof refreshServerProducts === 'function') refreshServerProducts(b.id).then(function(){ render(); });
+    else render();
+  }).catch(function(err){ toast((err && err.message) || 'ماقدرناش نتراجع عن الدفعة.', true); });
+}
+function prodImportDownloadFailed(){
+  var src = window.__prodImportResult || (window.__prodImportPreview && window.__prodImportPreview.data);
+  if(!src || !(src.errors || []).length) return;
+  var lines = ['الصف,اسم المنتج,المشكلة'];
+  src.errors.forEach(function(e){
+    lines.push([e.row, '"' + String(e.name || '').replace(/"/g, '""') + '"',
+      '"' + String((e.errors || []).join(' ')).replace(/"/g, '""') + '"'].join(','));
+  });
+  var blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  var url = URL.createObjectURL(blob);
+  var link = document.createElement('a');
+  link.href = url; link.download = 'صفوف-محتاجة-إصلاح.csv';
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+}
+var PROD_IMPORT_FIELD_LABELS = {
+  nameAr: 'اسم المنتج *', price: 'السعر *', oldPrice: 'السعر قبل الخصم',
+  description: 'الوصف', quantityType: 'نوع الكمية', stock: 'الكمية بالمخزون',
+  unit: 'وحدة البيع', imageUrl: 'رابط الصورة', sizes: 'المقاسات',
+  kind: 'النوع', isAvailable: 'متاح للبيع؟', category: 'القسم',
+};
+function prodImportPreviewHTML(b){
+  var pv = window.__prodImportPreview;
+  if(!pv || pv.vendorId !== b.id) return '';
+  var d = pv.data;
+  var h = '<div class="notice" style="margin-top:12px" role="status"><b>معاينة «'
+    + esc(pv.fileName) + '» قبل الاستيراد:</b> ' + d.validCount + ' صف سليم، '
+    + d.failedCount + ' صف فيه مشكلة، من أصل ' + d.totalRows + '. لسه مفيش حاجة اتضافت.</div>';
+  if((d.unmappedHeaders || []).length){
+    h += '<p class="small muted">أعمدة في ملفك مش مربوطة بحقل وهتتجاهل: '
+      + d.unmappedHeaders.map(function(u){ return esc(u.header); }).join('، ')
+      + ' — اربطها من تحت لو محتاجها.</p>';
+  }
+  h += '<div class="form-grid" style="margin-top:8px">';
+  Object.keys(PROD_IMPORT_FIELD_LABELS).forEach(function(f){
+    var cur = (window.__prodImportMapping || {})[f];
+    h += '<div class="field"><label>' + PROD_IMPORT_FIELD_LABELS[f] + '</label>'
+      + '<select data-field="' + f + '" onchange="prodImportMappingChanged(this)">'
+      + '<option value="-1"' + (cur === undefined || cur === -1 ? ' selected' : '') + '>— مش موجود في الملف —</option>'
+      + (d.detectedHeaders || []).map(function(hdr, i){
+          return '<option value="' + i + '"' + (cur === i ? ' selected' : '') + '>' + esc(hdr || ('عمود ' + (i + 1))) + '</option>';
+        }).join('')
+      + '</select></div>';
+  });
+  h += '</div><div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
+    + '<button class="btn btn-soft" type="button" onclick="importProductsExcel()">تطبيق المطابقة وإعادة المعاينة</button></div>';
+  h += '<div style="max-height:320px;overflow:auto;margin-top:8px"><table class="tbl"><thead><tr>'
+    + '<th>استورد؟</th><th>الصف</th><th>المنتج</th><th>السعر</th><th>الحالة</th></tr></thead><tbody>';
+  (d.rows || []).forEach(function(r){
+    h += '<tr><td>' + (r.status === 'valid'
+        ? '<input type="checkbox" class="pf-import-row-check" value="' + r.row + '" checked aria-label="استيراد الصف ' + r.row + '" />' : '—')
+      + '</td><td>' + r.row + '</td><td>' + esc(r.name || '—')
+      + (r.existingDuplicate ? ' <span class="badge">موجود عندك من قبل</span>' : '')
+      + '</td><td>' + (r.price === null || r.price === undefined ? '—' : esc(String(r.price))) + '</td><td>'
+      + (r.status === 'valid' ? 'سليم' : esc((r.errors || []).join(' ')))
+      + ((r.warnings || []).length ? ' ' + esc(r.warnings.join(' ')) : '')
+      + '</td></tr>';
+  });
+  h += '</tbody></table></div>';
+  h += '<div class="field" style="margin-top:8px"><label for="pf-import-existing-strategy">لو الاسم موجود عندك من قبل؟</label>'
+    + '<select id="pf-import-existing-strategy"><option value="allow">ضيفه تاني كدفعة جديدة</option>'
+    + '<option value="skip_existing">تخطى الصفوف الموجودة</option></select></div>';
+  h += '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
+    + '<button class="btn btn-green" type="button" onclick="prodImportConfirm()">تأكيد استيراد الصفوف السليمة المختارة</button>'
+    + (d.failedCount ? '<button class="btn btn-ghost" type="button" onclick="prodImportDownloadFailed()">تنزيل الصفوف الفاشلة للإصلاح</button>' : '')
+    + '</div>';
+  return h;
+}
+function prodImportResultHTML(){
+  var b = (typeof bizOf === 'function') ? bizOf(VENDOR_BIZ) : null;
+  var h = '';
+  var prog = window.__prodImportProgress;
+  if(prog){
+    h += '<div style="margin-top:12px" aria-live="polite"><div class="small" id="pf-import-progress-label">'
+      + esc(prog.label) + ' ' + prog.pct + '%</div>'
+      + '<div style="height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden">'
+      + '<div id="pf-import-progress-bar" style="height:100%;width:' + prog.pct + '%;background:#11603f;transition:width .2s"></div></div></div>';
+  }
+  var err = window.__prodImportError;
+  if(err && b && err.vendorId === b.id){
+    h += '<div class="notice notice-red" style="margin-top:12px" role="alert">' + esc(err.message)
+      + ' <button class="btn btn-ghost" type="button" onclick="importProductsExcel()">حاول مرة أخرى</button></div>';
+  }
+  if(b) h += prodImportPreviewHTML(b);
+  var r = window.__prodImportResult;
+  if(!r || (b && r.vendorId && r.vendorId !== b.id)) return h;
+  h += '<div class="notice" style="margin-top:12px" role="status"><b>نتيجة آخر استيراد'
+    + (r.fileName ? ' («' + esc(r.fileName) + '»)' : '') + ':</b> '
     + 'اتضاف ' + (r.createdCount || 0) + ' من ' + (r.totalRows || 0) + ' منتج'
+    + (r.skippedCount ? ' — واتخطى ' + r.skippedCount + ' موجود من قبل' : '')
     + (r.failedCount ? ' — و' + r.failedCount + ' صف ما اتضافش:' : ' — وكل الصفوف نجحت.') + '</div>';
   (r.errors || []).forEach(function(e){
     h += '<div class="notice notice-red" style="margin-top:8px">صف ' + e.row
@@ -48859,7 +49037,11 @@ function prodImportResultHTML(){
   });
   if((r.created || []).length){
     h += '<p class="small muted" style="margin:8px 0 0">اللي اتضاف: '
-      + r.created.map(function(c){ return esc(c.name); }).join('، ') + '</p>';
+      + r.created.map(function(c){ return 'صف ' + c.row + ' «' + esc(c.name) + '»'; }).join('، ') + '</p>'
+      + '<div class="form-actions" style="justify-content:flex-start;gap:8px;margin-top:8px">'
+      + '<button class="btn btn-ghost" type="button" onclick="prodImportUndo()">التراجع عن الدفعة دي</button>'
+      + (r.failedCount ? '<button class="btn btn-soft" type="button" onclick="prodImportDownloadFailed()">تنزيل الصفوف الفاشلة للإصلاح</button>' : '')
+      + '</div>';
   }
   return h;
 }
@@ -49346,6 +49528,16 @@ var STATES = {
 /* AR -> EN dictionary. Exact whole-string match first, then longest-first
    word-boundary phrase replacement, so composite labels compose. */
 var DICT = {
+'معاينة الملف قبل الاستيراد':'Preview file before importing',
+'تأكيد استيراد الصفوف السليمة المختارة':'Confirm importing selected valid rows',
+'تطبيق المطابقة وإعادة المعاينة':'Apply mapping and preview again',
+'تنزيل الصفوف الفاشلة للإصلاح':'Download failed rows to fix',
+'التراجع عن الدفعة دي':'Undo this batch',
+'لو الاسم موجود عندك من قبل؟':'If the name already exists?',
+'ضيفه تاني كدفعة جديدة':'Add it again as a new batch',
+'تخطى الصفوف الموجودة':'Skip existing rows',
+'موجود عندك من قبل':'Already exists',
+'حاول مرة أخرى':'Try again',
 /* merged entries from in-place switch (unify) */
     'المنصة الخدمية':'Diarb Negm Services','مدينة ديرب نجم':'Diarb Negm City','ديرب نجم':'Diarb Negm',
     'البيانات المعروضة محفوظة على المنصة':'Data shown is saved on the platform',

@@ -78,7 +78,8 @@ import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.
 import {
   buildProductTemplateXlsx, parseProductImportFile, validateProductImport,
   ProductImportFileError, PRODUCT_IMPORT_MAX_FILE_BYTES,
-  PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
+  PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR, normalizeAr,
+  type ProductImportField,
 } from './product-excel';
 // عقد المنتج (جولة ١ F1): سعر>0 + وصف إجباري + oldPrice>السعر +
 // صورة https آمنة أو افتراضي داخلي — انظر product-contract.ts.
@@ -3469,11 +3470,8 @@ export class CatalogService {
     }
   }
 
-  async importProducts(
-    vendorId: string, ownerId: string,
-    file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    _allowDuplicates: boolean, isAdmin = false,
-  ) {
+  /** بوابات الاستيراد المشتركة (معاينة وتأكيد بنفس الحكم). */
+  private async assertImportGates(vendorId: string, ownerId: string, isAdmin: boolean) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -3483,45 +3481,116 @@ export class CatalogService {
     }
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
     if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
-    // تجميد النشاط (أحمد 2026-12-11): قراءة فقط — لا رفع منتجات
-    // (إنشاء/استيراد) للتاجر وفريقه؛ المالك مستثنى.
     if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
     if (isNoProductPublishCategorySlug(cat?.slug)) {
       throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
     }
+    return { v, cat };
+  }
+
+  private parseAndValidateImport(
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    cat: { nameAr?: string | null; slug?: string | null } | null,
+    mapping?: Partial<Record<ProductImportField, number>>,
+  ) {
     if (!file || !file.buffer?.length) {
       throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.');
     }
-    await this.assertImportRate(ownerId);
     if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
       throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
     }
-    let grid: string[][];
     try {
-      grid = parseProductImportFile(file.buffer, file.originalname || '');
-    } catch (e) {
-      if (e instanceof ProductImportFileError) throw new BadRequestException(e.message);
-      throw e;
-    }
-    let result;
-    try {
-      result = validateProductImport(grid, {
-        categoryName: cat?.nameAr ?? null,
-        categorySlug: cat?.slug ?? null,
+      const grid = parseProductImportFile(file.buffer, file.originalname || '');
+      return validateProductImport(grid, {
+        categoryName: cat?.nameAr ?? null, categorySlug: cat?.slug ?? null, mapping,
       });
     } catch (e) {
       if (e instanceof ProductImportFileError) throw new BadRequestException(e.message);
       throw e;
     }
+  }
+
+  /** أسماء منتجات النشاط الحالية (لتنبيه التكرار في المعاينة بس —
+   *  قاعدة أحمد: التكرار عبر الدفعات مسموح ما لم يختر التاجر التخطي). */
+  private async existingProductNames(vendorId: string): Promise<Set<string>> {
+    const rows = await this.products.find({
+      where: { vendorId }, select: { nameAr: true },
+    });
+    return new Set(rows.map((r) => normalizeAr(r.nameAr)));
+  }
+
+  /** خطوة المعاينة (٥): تحقق كامل بلا أي كتابة — مطابقة أعمدة،
+   *  صفوف سليمة/فاشلة، تكرار داخل الملف ومقابل الموجود. */
+  async previewImportProducts(
+    vendorId: string, ownerId: string,
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    mapping?: Partial<Record<ProductImportField, number>>, isAdmin = false,
+  ) {
+    const { cat } = await this.assertImportGates(vendorId, ownerId, isAdmin);
+    await this.assertImportRate(ownerId);
+    const result = this.parseAndValidateImport(file, cat, mapping);
+    const existing = await this.existingProductNames(vendorId);
+    const warnByRow = new Map(result.warnings.map((w) => [w.row, w.warnings]));
+    return {
+      totalRows: result.totalRows,
+      validCount: result.valid.length,
+      failedCount: result.errors.length,
+      mapping: result.mapping,
+      detectedHeaders: result.detectedHeaders,
+      unmappedHeaders: result.unmappedHeaders,
+      rows: [
+        ...result.valid.map(({ row, data }) => ({
+          row, status: 'valid' as const, name: data.nameAr, price: data.price,
+          existingDuplicate: existing.has(normalizeAr(data.nameAr)),
+          warnings: warnByRow.get(row) ?? [], errors: [] as string[],
+        })),
+        ...result.errors.map((e) => ({
+          row: e.row, status: 'error' as const, name: e.name, price: null,
+          existingDuplicate: !!e.name && existing.has(normalizeAr(e.name)),
+          warnings: [] as string[], errors: e.errors,
+        })),
+      ].sort((a, b) => a.row - b.row),
+      errors: result.errors,
+      warnings: result.warnings,
+    };
+  }
+
+  async importProducts(
+    vendorId: string, ownerId: string,
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    _allowDuplicates: boolean, isAdmin = false,
+    options?: {
+      mapping?: Partial<Record<ProductImportField, number>>;
+      duplicateStrategy?: 'allow' | 'skip_existing';
+      onlyRows?: number[];
+    },
+  ) {
+    const { v, cat } = await this.assertImportGates(vendorId, ownerId, isAdmin);
+    await this.assertImportRate(ownerId);
+    const result = this.parseAndValidateImport(file, cat, options?.mapping);
+    let valid = result.valid;
+    const skipped: Array<{ row: number; name: string; reason: string }> = [];
+    if (options?.onlyRows?.length) {
+      const keep = new Set(options.onlyRows);
+      valid = valid.filter(({ row }) => keep.has(row));
+    }
+    if (options?.duplicateStrategy === 'skip_existing') {
+      const existing = await this.existingProductNames(vendorId);
+      valid = valid.filter(({ row, data }) => {
+        if (existing.has(normalizeAr(data.nameAr))) {
+          skipped.push({ row, name: data.nameAr, reason: 'الاسم موجود عندك من قبل — اتخطى حسب اختيارك.' });
+          return false;
+        }
+        return true;
+      });
+    }
     const created: Array<{ row: number; id: string; name: string }> = [];
-    if (result.valid.length) {
+    if (valid.length) {
       const saved = await this.ds.transaction(async (manager) => {
         const repo = manager.getRepository(Product);
-        return repo.save(result.valid.map(({ data }) => repo.create({
+        return repo.save(valid.map(({ data }) => repo.create({
           ...data, vendorId, categoryId: v.categoryId,
-          // صف بلا صورة يُقبل ويأخذ افتراضيًا مناسبًا؛ صاحب الصورة
-          // (رابط https سليم في الملف) يحتفظ بها.
           imageUrl: resolveProductImageForWrite(data.imageUrl, {
             nameAr: data.nameAr, description: data.description,
             categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
@@ -3529,18 +3598,57 @@ export class CatalogService {
           }),
         })));
       });
-      saved.forEach((p, i) => created.push({
-        row: result.valid[i].row, id: p.id, name: p.nameAr,
+      saved.forEach((prod, i) => created.push({
+        row: valid[i].row, id: prod.id, name: prod.nameAr,
       }));
     }
     return {
       totalRows: result.totalRows,
       createdCount: created.length,
       failedCount: result.errors.length,
-      created,
+      skippedCount: skipped.length,
+      created, skipped,
       errors: result.errors,
       warnings: result.warnings,
+      mapping: result.mapping,
+      unmappedHeaders: result.unmappedHeaders,
     };
+  }
+
+  /** تراجع عن دفعة استيراد (خطوة ١١): حذف منتجات الدفعة نفسها
+   *  بمعرّفاتها الراجعة من التأكيد، داخل نفس النشاط وبصلاحية حذف.
+   *  منتج اتطلب/اتحجز لا يُحذف — يرجع في skipped بسببه. */
+  async undoImportProducts(
+    vendorId: string, ownerId: string, productIds: unknown, isAdmin = false,
+  ) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    if (v.ownerId !== ownerId && !isAdmin
+      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.delete'))) {
+      throw new ForbiddenException('النشاط ده مش بتاعك');
+    }
+    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    const ids = Array.isArray(productIds)
+      ? [...new Set(productIds.filter((x): x is string =>
+          typeof x === 'string' && UUID_RE.test(x)))].slice(0, 500)
+      : [];
+    if (!ids.length) throw new BadRequestException('مفيش منتجات من الدفعة دي للتراجع عنها.');
+    const rows = await this.products.find({ where: ids.map((id) => ({ id, vendorId })) });
+    const found = new Set(rows.map((r) => r.id));
+    const deleted: string[] = [];
+    const skipped: Array<{ id: string; reason: string }> = ids
+      .filter((id) => !found.has(id))
+      .map((id) => ({ id, reason: 'المنتج مش موجود في نشاطك (اتحذف قبل كده أو مش من الدفعة).' }));
+    for (const prod of rows) {
+      try {
+        await this.products.remove(prod);
+        deleted.push(prod.id);
+      } catch {
+        skipped.push({ id: prod.id, reason: 'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.' });
+      }
+    }
+    return { deletedCount: deleted.length, deleted, skipped };
   }
   /** F32 DISCOVERY — star + bell state on product rows: isFavorite
    *  (pinned by this caller) and watchingStock («notify me» active).
@@ -4514,13 +4622,54 @@ export class VendorsController {
   @UseInterceptors(FileInterceptor('file', {
     limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
   }))
+  private parseImportOptions(body: Record<string, unknown> | undefined) {
+    const parseJson = (raw: unknown) => {
+      if (typeof raw !== 'string' || !raw.trim()) return undefined;
+      try { return JSON.parse(raw); } catch { return undefined; }
+    };
+    const mapping = parseJson(body?.mapping);
+    const onlyRows = parseJson(body?.onlyRows);
+    return {
+      mapping: mapping && typeof mapping === 'object' ? mapping : undefined,
+      duplicateStrategy: body?.duplicateStrategy === 'skip_existing'
+        ? 'skip_existing' as const : 'allow' as const,
+      onlyRows: Array.isArray(onlyRows)
+        ? onlyRows.filter((n): n is number => Number.isInteger(n)) : undefined,
+    };
+  }
+  /** معاينة الاستيراد بلا كتابة (مطابقة + تحقق + تكرار). */
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @UseFilters(ProductImportMulterFilter)
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
+  }))
+  @Post(':id/products/import/preview')
+  previewImport(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    @Body() body: Record<string, unknown>) {
+    return this.svc.previewImportProducts(
+      id, u.id, file, this.parseImportOptions(body).mapping, u.role === 'admin');
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @UseFilters(ProductImportMulterFilter)
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
+  }))
   @Post(':id/products/import')
   importProducts(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    @Body() body: { allowDuplicates?: unknown }) {
+    @Body() body: Record<string, unknown>) {
     const allow = body?.allowDuplicates === true
       || body?.allowDuplicates === 'true' || body?.allowDuplicates === '1';
-    return this.svc.importProducts(id, u.id, file, allow, u.role === 'admin');
+    return this.svc.importProducts(
+      id, u.id, file, allow, u.role === 'admin', this.parseImportOptions(body));
+  }
+  /** تراجع عن دفعة الاستيراد بمعرّفات منتجاتها. */
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Post(':id/products/import/undo')
+  undoImport(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() body: { productIds?: unknown }) {
+    return this.svc.undoImportProducts(id, u.id, body?.productIds, u.role === 'admin');
   }
 }
 

@@ -250,7 +250,12 @@ function makeService(opts: {
     {} as any,
     { findOne: async () => opts.cat ?? { id: 'cat-1', slug: 'restaurants', nameAr: 'مطاعم' } } as any,
     { findOne: async () => vendor } as any,
-    { find: async () => opts.existing ?? [] } as any,
+    { find: async (arg?: any) => Array.isArray(arg?.where)
+        ? (opts.existing ?? []).filter((r: any) =>
+            arg.where.some((w: any) => w.id === r.id && w.vendorId === r.vendorId))
+        : (opts.existing ?? []),
+      remove: async (row: any) => { (opts.existing as any[])?.splice(
+        (opts.existing as any[]).findIndex((r: any) => r.id === row.id), 1); } } as any,
     {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
     ds, people, {} as any, {} as any, {} as any,
   );
@@ -386,5 +391,51 @@ describe('R3-D303/D304 — حجم الملف والعمود المكرر', () =>
     await expect(svc.importProducts(VENDOR_ID, 'owner-1', big, false))
       .rejects.toThrow(/2 ميجابايت \(2MB\) و500 منتج/);
     expect(saved).toEqual([]);
+  });
+});
+
+describe('دورة الاستيراد الكاملة — معاينة/مطابقة/تخطي/تراجع', () => {
+  it('المعاينة تتحقق بلا كتابة وتنبه لتكرار موجود وأعمدة غير مربوطة', async () => {
+    const { svc, saved } = makeService({ existing: [{ nameAr: 'كفتة' }] });
+    const csv = 'اسم المنتج,السعر,باركود\nكفتة,320,123\n,50,456';
+    const out = await svc.previewImportProducts(VENDOR_ID, 'owner-1', FILE(csv));
+    expect(saved).toHaveLength(0);
+    expect(out).toMatchObject({ totalRows: 2, validCount: 1, failedCount: 1 });
+    expect(out.rows[0]).toMatchObject({ row: 2, status: 'valid', existingDuplicate: true });
+    expect(out.unmappedHeaders).toEqual([{ column: 2, header: 'باركود' }]);
+    expect(out.mapping.nameAr).toEqual({ column: 0, header: 'اسم المنتج' });
+  });
+  it('مطابقة يدوية تربط عناوين غريبة، ونفس العمود لحقلين يترفض', async () => {
+    const { svc, saved } = makeService();
+    const csv = 'item,cost\nكفتة,320';
+    const out = await svc.importProducts(VENDOR_ID, 'owner-1', FILE(csv), false, false,
+      { mapping: { nameAr: 0, price: 1 } });
+    expect(out.createdCount).toBe(1);
+    expect(saved[0]).toMatchObject({ nameAr: 'كفتة', price: 320 });
+    await expect(svc.previewImportProducts(VENDOR_ID, 'owner-1', FILE(csv),
+      { nameAr: 0, price: 0 })).rejects.toThrow(/نفس العمود/);
+  });
+  it('اختيار تخطي الموجود + اختيار صفوف بعينها', async () => {
+    const { svc, saved } = makeService({ existing: [{ nameAr: 'كفتة' }] });
+    const csv = `${HEADER}\nكفتة,320,,,,,,,,,,\nعصير,50,,,,,,,,,,\nشاي,30,,,,,,,,,,`;
+    const out = await svc.importProducts(VENDOR_ID, 'owner-1', FILE(csv), false, false,
+      { duplicateStrategy: 'skip_existing', onlyRows: [2, 3] });
+    expect(out).toMatchObject({ createdCount: 1, skippedCount: 1 });
+    expect(saved.map((r: any) => r.nameAr)).toEqual(['عصير']);
+  });
+  it('التراجع يحذف منتجات الدفعة بس داخل النشاط', async () => {
+    const id1 = '22222222-2222-4222-8222-222222222222';
+    const id2 = '33333333-3333-4333-8333-333333333333';
+    const existing: any[] = [
+      { id: id1, nameAr: 'كفتة', vendorId: VENDOR_ID },
+      { id: id2, nameAr: 'عصير', vendorId: 'other-vendor' },
+    ];
+    const { svc } = makeService({ existing });
+    const out = await svc.undoImportProducts(VENDOR_ID, 'owner-1', [id1, id2]);
+    expect(out.deleted).toEqual([id1]);
+    expect(out.skipped).toHaveLength(1);
+    expect(existing.map((r) => r.id)).toEqual([id2]);
+    await expect(svc.undoImportProducts(VENDOR_ID, 'stranger', [id2]))
+      .rejects.toMatchObject({ status: 403 });
   });
 });
