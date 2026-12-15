@@ -3567,6 +3567,12 @@ function actAsBarHTML(){
    وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+/* User-generated content (business/product/ad names, descriptions, areas,
+   hours, review text): escaped AND wrapped in data-no-i18n so the EN
+   dictionary partial-replacement can never mangle a name the user wrote
+   (e.g. «منتجات طازة» must not become «Products طازة»). Text nodes only —
+   never use inside an attribute value. */
+function escU(s){ return '<span data-no-i18n>'+esc(s)+'</span>'; }
 /* Ultimate-security: esc() does NOT make a value safe inside a
    single-quoted JS string in an inline handler
    (onclick="fn('"+escJs(x)+"')"): a stored value containing '
@@ -4824,14 +4830,14 @@ function bizCard(b){
     + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
     + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
     + trustBadgeHTML(b.id)
-    + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
+    + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+escU(b.name)+'</b></div>'
     + '<div class="biz-body">'
-    + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span>'+bizDistanceLabelHTML(b)+'</div>'
+    + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+escU(b.area)+'</span>'+bizDistanceLabelHTML(b)+'</div>'
     /* قسم الخروجات والألعاب (2026-12-09): سعر الساعة على البطاقة نفسها
        (نهاري/ليلي) — بطاقات باقي الأقسام مبتتغيرش. */
     + ((S.outings && S.outings[b.id]) ? '<div class="biz-meta"><span>'+icon('games')+'سعر الساعة: '+((S.outings[b.id].dayPrice!=null && Number(S.outings[b.id].dayPrice)>0) ? egp(S.outings[b.id].dayPrice) : '…')+' نهاري / '+((S.outings[b.id].nightPrice!=null && Number(S.outings[b.id].nightPrice)>0) ? egp(S.outings[b.id].nightPrice) : '…')+' ليلي — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</span></div>' : '')
-    + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<span>'+icon('tel')+ltr(b.phone)+'</span>' : ''; })()+openNowBadgeHTML(b)+'</div>'
-    + '<p>'+esc(b.desc)+'</p>'
+    + '<div class="biz-meta"><span>'+icon('clock')+escU(b.hours)+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<span>'+icon('tel')+ltr(b.phone)+'</span>' : ''; })()+openNowBadgeHTML(b)+'</div>'
+    + '<p>'+escU(b.desc)+'</p>'
     + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">'+(b.cat==='gov'?'عرض بيانات الجهة':'عرض النشاط والمنتجات')+'</button></div>'
     + '</div></article>';
 }
@@ -4943,8 +4949,8 @@ function renderMapPage(){
     list.forEach(function(b){
       var z = bizZoneId(b);
       h += '<article class="card biz-card">' + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-body">'
-        + '<b>' + esc(b.name) + '</b>' + openNowBadgeHTML(b)
-        + '<div class="biz-meta"><span>' + icon('pin') + esc(b.area) + '</span></div>'
+        + '<b>' + escU(b.name) + '</b>' + openNowBadgeHTML(b)
+        + '<div class="biz-meta"><span>' + icon('pin') + escU(b.area) + '</span></div>'
         + '<div class="biz-meta"><span>المنطقة: ' + esc(z ? zoneName(z) : 'غير محددة من اسم المكان') + '</span>'
         + (z ? '<span>رسوم التوصيل ' + egp(zoneFee(z)) + ' — ≈ ' + zoneEtaMin(z) + ' دقيقة</span>' : '') + '</div>'
         + '<p class="muted small" style="margin:6px 0 0">' + (hasRealCoords(b) ? 'موقع مسجّل على الخريطة.' : 'الموقع الدقيق يظهر بعد تسجيل صاحب النشاط لإحداثياته.') + '</p>'
@@ -5168,7 +5174,7 @@ function openCart(){
     _guestLines.forEach(function(c, i){
       var p = prodOf(c.pid); if(!p) return;
       var b = bizOf(p.biz);
-      h += '<div class="kv"><span><b>'+esc(p.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+egp(lineUnit(c))+(unitLabel(p.unit)?' / '+unitLabel(p.unit):'')+' × '+c.qty+'</span>'
+      h += '<div class="kv"><span><b>'+escU(p.name)+'</b><br /><span class="small muted">'+escU(b?b.name:'')+' — '+egp(lineUnit(c))+(unitLabel(p.unit)?' / '+unitLabel(p.unit):'')+' × '+c.qty+'</span>'
          + (c.extras && c.extras.length ? '<br /><span class="small">إضافات: '+esc(c.extras.join('، '))+' (+ '+egp(c.extrasTotal)+')</span>' : '')
          + (c.size ? '<br /><span class="small">المقاس: '+esc(c.size)+'</span>' : '')
          + (c.note ? '<br /><span class="small muted">ملاحظات: '+esc(c.note)+'</span>' : '')
@@ -5182,7 +5188,7 @@ function openCart(){
     S.cart.forEach(function(c, i){
       var p = prodOf(c.pid); if(!p) return;
       var b = bizOf(p.biz);
-      h += '<div class="kv"><span><b>'+esc(p.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+egp(lineUnit(c))+(unitLabel(p.unit)?' / '+unitLabel(p.unit):'')+' × '+c.qty+'</span>'
+      h += '<div class="kv"><span><b>'+escU(p.name)+'</b><br /><span class="small muted">'+escU(b?b.name:'')+' — '+egp(lineUnit(c))+(unitLabel(p.unit)?' / '+unitLabel(p.unit):'')+' × '+c.qty+'</span>'
          + (c.extras && c.extras.length ? '<br /><span class="small">إضافات: '+esc(c.extras.join('، '))+' (+ '+egp(c.extrasTotal)+')</span>' : '')
          + (c.size ? '<br /><span class="small">المقاس: '+esc(c.size)+'</span>' : '')
          + (c.note ? '<br /><span class="small muted">ملاحظات: '+esc(c.note)+'</span>' : '')
@@ -10346,7 +10352,7 @@ function openPayment(ctx){
      simulation: it wrote a local S.payments row and flipped the local
      order to «awaiting confirmation» with NO server record, so the
      vendor could never confirm it server-side while the customer
-     believed he had paid; and payAttempt/applyPaid could flip an
+     believed he had paid; and the old simulation could flip an
      order to «paid» with one click and no money moving. ALL of that
      is deleted. The ONLY payment path for an order/booking is the
      server receipt modal: w3ShowPayDetail → w3SubmitReceipt →
@@ -10521,7 +10527,7 @@ function showTransferAwaiting(pay){
    confirm-receipt; confirmPaymentReceived below runs ONLY for a
    record with no server entry (a local-only record from before the
    platform migration, or demo data). The local direct-transfer flow
-   above (showDirectDetail / submitDirectTransfer / applyPaid) is
+   above (showDirectDetail / submitDirectTransfer) is
    retained as the fallback path for those records — it never flips a
    server-backed order to «paid» without a server receipt
    confirmation. The vendor checks the transfer in his own
@@ -10686,9 +10692,10 @@ async function submitSubReceipt(){
   }
 }
 function runAfterPay(){ var f = window.__afterPay; window.__afterPay = null; if(f) f(); }
-/* Dead local payment simulation (applyPaid/payAttempt/completePending)
-   removed 2026-12-15: it flipped orders to paid with no server record.
-   The only payment path is the server receipt flow. */
+/* Dead local payment-simulation (payAttempt/applyPaid/showPayPending/
+   showPayFailed/completePending + receipt modal) deleted 2026-12-15:
+   no caller remained; payment only settles via the server receipt flow
+   or the direct-to-vendor transfer + vendor confirmation above. */
 function retryPayment(payId){
   var pay = null; S.payments.forEach(function(p){ if(p.id===payId) pay=p; });
   if(!pay) return;
@@ -14135,7 +14142,7 @@ function renderSearchPage(){
   }
   if(adRes.length){
     h += '<h3 style="margin:20px 0 10px">إعلانات ممولة</h3><div class="grid" style="gap:10px">';
-    adRes.forEach(function(a){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> <span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span><br /><span class="small muted">'+esc(a.text||'')+'</span></div></div>'; });
+    adRes.forEach(function(a){ h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(a.title)+'</b> <span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span><br /><span class="small muted">'+escU(a.text||'')+'</span></div></div>'; });
     h += '</div>';
   }
   if(tchRes.length){
@@ -14270,7 +14277,7 @@ function mobilesExtraHTML(){
     h += '<div class="grid" style="gap:10px">';
     svcs.forEach(function(p){
       var b = bizOf(p.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.name)+'</b> <span class="price">'+egp(p.price)+'</span><br /><span class="small muted">'+esc(b?b.name:'')+(p.desc ? ' — '+esc(p.desc) : '')+'</span></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="openSvcBooking(\''+p.id+'\')">احجز صيانة</button></div></div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(p.name)+'</b> <span class="price">'+egp(p.price)+'</span><br /><span class="small muted">'+escU(b?b.name:'')+(p.desc ? ' — '+escU(p.desc) : '')+'</span></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="openSvcBooking(\''+p.id+'\')">احجز صيانة</button></div></div>';
     });
     h += '</div>';
   }
@@ -22888,9 +22895,9 @@ function prodCard(p, showBiz){
   }
   return '<article class="card prod-card">'
     + '<div class="prod-img" style="background:linear-gradient(140deg,'+(p.color||'#11603f')+','+shade(p.color||'#11603f')+')">'+off+imgHtml+'</div>'
-    + '<div class="prod-body"><b>'+esc(p.name)+'</b> '+_pstar
-    + (showBiz && b ? '<span class="prod-biz">'+esc(b.name)+'</span>' : '')
-    + '<p>'+esc(p.desc)+'</p>'
+    + '<div class="prod-body"><b>'+escU(p.name)+'</b> '+_pstar
+    + (showBiz && b ? '<span class="prod-biz">'+escU(b.name)+'</span>' : '')
+    + '<p>'+escU(p.desc)+'</p>'
     + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+p.id+'">المقاس</label><select id="size-'+p.id+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+s+'">'+s+'</option>'; }).join('')+'</select></div>' : '')
     + '<div class="prod-foot"><span class="price">'+egp(p.price)+'</span>'+(unitLabel(p.unit)?' <span class="small muted">/ '+unitLabel(p.unit)+'</span>':'')
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
@@ -22982,17 +22989,17 @@ function renderBizPage(){
      لوحة صاحب النشاط نفسه (vendorTab products) لا تمر من هنا أصلًا. */
   var w23OwnBizPage = (typeof w4IsOwner === 'function' && w4IsOwner()) || (b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId);
   var prods = (!b.active && !w23OwnBizPage) ? [] : S.products.filter(function(p){return p.biz===b.id && prodVisible(p);});
-  var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+b.cat+'\')">'+esc(c?c.name:'')+'</button> ‹ <span>'+esc(b.name)+'</span></nav>';
+  var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+b.cat+'\')">'+esc(c?c.name:'')+'</button> ‹ <span>'+escU(b.name)+'</span></nav>';
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
   h += '<section class="card" style="overflow:hidden">'
      + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
      + '<div class="biz-band" style="background:linear-gradient(140deg,'+(c?c.color:'#11603f')+','+shade(c?c.color:'#11603f')+');height:auto;padding:20px 18px">'
      + '<span class="bic">'+icon(c?c.icon:'store')+'</span>'
-     + '<div><b style="font-size:1.3rem">'+esc(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
+     + '<div><b style="font-size:1.3rem">'+escU(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
      + trustBadgeRowHTML(b.id)
      + '<div style="padding:16px 18px">'
-     + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span>'+bizDistanceLabelHTML(b)+'<span>'+icon('clock')+esc(b.hours)+'</span></div>'
-     + '<p style="margin:10px 0 0;color:var(--ink-2)">'+esc(b.desc)+'</p>'
+     + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+escU(b.area)+'</span>'+bizDistanceLabelHTML(b)+'<span>'+icon('clock')+escU(b.hours)+'</span></div>'
+     + '<p style="margin:10px 0 0;color:var(--ink-2)">'+escU(b.desc)+'</p>'
      + '<div class="form-actions" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' + locationLinkHTML(b)
      + (function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<button class="btn btn-soft btn-sm" onclick="trackContact(\'biz\',\''+b.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>' : ''; })()
      + '<button class="btn '+(((S.favVendors||[]).indexOf(b.id)>-1)?'btn-gold':'btn-soft')+' btn-sm" onclick="toggleFavVendor(\''+b.id+'\')">'+(((S.favVendors||[]).indexOf(b.id)>-1)?'★ في مفضلتك — إزالة':'☆ ثبّت النشاط في مفضلتي')+'</button>'
@@ -25472,9 +25479,9 @@ function adCardHTML(a, label){
   /* الإعلان المجاني يُوسم «إعلان» بس — بلا «ممول» وبلا شارة عدّادات تجريبية */
   var lbl = a.isFree ? 'إعلان' : label;
   return '<div class="card" style="padding:16px 18px;border-inline-start:5px solid #c19a3f;cursor:pointer" onclick="adClick(\''+a.id+'\')">'
-    + '<b style="font-size:1.08rem;color:var(--warn)">'+esc(a.title)+'</b> <span class="pill" style="background:var(--warn-bg);color:var(--warn)">'+lbl+'</span>'
-    + '<p style="margin:5px 0 0;color:var(--ink-2)">'+esc(a.text||'')+'</p>'
-    + '<p class="small muted" style="margin:6px 0 0">'+esc(adPublicOwnerName(who))+(c ? ' — '+esc(c.name) : '')+' — '+esc(adZoneLabel(a.zone))+(a.img ? ' — صورة: '+esc(a.img) : '')+'</p>'
+     + '<b style="font-size:1.08rem;color:var(--warn)">'+escU(a.title)+'</b> <span class="pill" style="background:var(--warn-bg);color:var(--warn)">'+lbl+'</span>'
+    + '<p style="margin:5px 0 0;color:var(--ink-2)">'+escU(a.text||'')+'</p>'
+    + '<p class="small muted" style="margin:6px 0 0">'+escU(adPublicOwnerName(who))+(c ? ' — '+esc(c.name) : '')+' — '+esc(adZoneLabel(a.zone))+(a.img ? ' — صورة: '+esc(a.img) : '')+'</p>'
     + '<div style="margin-top:10px"><button type="button" class="btn btn-soft btn-sm" aria-label="فتح الإعلان: '+esc(a.title)+'" onclick="event.stopPropagation();adClick(\''+a.id+'\')">فتح الإعلان</button></div></div>';
 }
 function adClick(id){
@@ -49007,9 +49014,41 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
     'اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.':'Saved to your cart — keep browsing; when you open the cart to check out we will ask you to register just once.',
     'تسجيل الحساب لإتمام الطلب':'Register to complete your order','متابعة التسوق':'Continue shopping',
     'سلة الطلبات وإتمام الطلب':'Order cart & checkout','تخطَّ إلى المحتوى':'Skip to content',
-    'شاشة افتتاحية':'Welcome screen','عرض النشاط والمنتجات':'View business & products',
+    'شاشة افتتاحية':'Welcome screen',
     'بحث داخل القسم':'Search in this section','فاتح دلوقتي':'Open now','الأقرب ليك الأول':'Nearest to you first',
-    'صاحب النشاط':'Business owner','نشاط':'business','ماقدرناش نتصل بالمنصة… حاول تاني':'We could not reach the platform… please try again'
+    'نشاط':'business','ماقدرناش نتصل بالمنصة… حاول تاني':'We could not reach the platform… please try again',
+    'كوبون خصم':'Discount coupon','كوبون خصم (تديره الإدارة)':'Discount coupon (managed by admin)',
+    'تطبيق الكوبون':'Apply coupon','إزالة الكوبون':'Remove coupon','أدخل كود الكوبون':'Enter coupon code',
+    'الكوبون المطبق:':'Applied coupon:','عرض النشاط والمنتجات':'View business & products','عرض بيانات الجهة':'View entity details',
+    'أضف للسلة':'Add to cart','نفد المخزون':'Out of stock','المخزون المتاح:':'Available stock:',
+    'كمية مفتوحة — يُجهَّز عند الطلب':'Open quantity — prepared on order','ادفع الآن':'Pay now',
+    'لم يتم الدفع بعد':'Not paid yet','فتح الإعلان':'Open ad','إعلان مدفوع':'Paid ad','ممول':'Sponsored',
+    'المفضلة':'Favourites','إضافة إلى المفضلة':'Add to favourites','إزالة من المفضلة':'Remove from favourites',
+    'نبّهني عند التوفر':'Notify me when available','قارن السعر في المحلات الأخرى':'Compare price at other shops',
+    'إضافات وملاحظات لكل منتج':'Extras & notes per item','اطلب هذه الخدمة':'Request this service',
+    'تواصل مع صاحب النشاط على طول — هذا القسم بلا دفع داخل التطبيق':'Contact the business directly — no in-app payment in this section',
+    'سعر الساعة:':'Hourly price:','إنشاء حساب':'Create account','رقم الموبايل':'Mobile number',
+    'اسم المستخدم':'Username','الاسم بالكامل':'Full name','تأكيد كلمة المرور':'Confirm password',
+    'نسيت كلمة المرور؟':'Forgot your password?','سجّل دخولك':'Sign in','أهلًا بيك':'Welcome',
+    'إتمام الطلب':'Checkout','تأكيد الطلب':'Confirm order','ملخص الطلب':'Order summary',
+    'رسوم التوصيل':'Delivery fee','التوصيل':'Delivery','الاستلام':'Pickup','الدفع عند الاستلام':'Cash on delivery',
+    'كاش عند الاستلام':'Cash on delivery','الدفع مقدّمًا':'Pay in advance','إجمالي الطلب':'Order total',
+    'عدد الأصناف':'Items','الكمية':'Quantity','احذف من السلة':'Remove from cart','السلة فاضية':'Your cart is empty',
+    'كمّل تصفح':'Keep browsing','تصفح الأقسام':'Browse sections','الأكثر طلبًا':'Most ordered',
+    'عروض اليوم':'Today\'s offers','جديد عندنا':'New arrivals','الأقرب ليك':'Nearest to you',
+    'مفتوح الآن':'Open now','مقفول الآن':'Closed now','مواعيد العمل':'Working hours','اتصل بينا':'Call us',
+    'راسلنا واتساب':'Message us on WhatsApp','الموقع على الخريطة':'Location on map','الاتجاهات':'Directions',
+    'اكتب تقييمك':'Write your review','قيّم النشاط':'Rate this business','شكرًا ليك':'Thank you',
+    'حصل خطأ، جرّب تاني':'Something went wrong, please try again','مفيش نتائج':'No results',
+    'جرّب كلمة تانية':'Try another word','عرض الكل':'View all','عرض المزيد':'Show more','إخفاء':'Hide',
+    'اختر القسم':'Choose a section','اختر النشاط':'Choose a business','اختر طريقة الدفع':'Choose a payment method',
+    'بياناتك محفوظة':'Your data is saved','تم الحفظ':'Saved','تم الإرسال':'Sent','تم بنجاح':'Done successfully',
+    'طلباتي وحجوزاتي':'My orders & bookings','مدفوعاتي':'My payments','عناويني':'My addresses',
+    'بياناتي الشخصية':'My personal details','تغيير كلمة المرور':'Change password','حذف الحساب':'Delete account',
+    'صاحب النشاط':'Business owner','صاحبة النشاط':'Business owner','إدارة':'Manage','لوحة صاحب النشاط':'Business dashboard',
+    'منتجاتي':'My products','إضافة منتج':'Add product','تعديل المنتج':'Edit product','حذف المنتج':'Delete product',
+    'إعلاناتي':'My ads','إضافة إعلان':'Add ad','موظفو نشاطي':'My business team','طلبات نشاطي':'My business orders',
+    'حجوزات نشاطي':'My business bookings','مدفوعات نشاطي':'My business payments','تقارير نشاطي':'My business reports'
   };
   var KEYS = Object.keys(DICT).sort(function(a,b){ return b.length - a.length; });
   var origText = (typeof WeakMap === 'function') ? new WeakMap() : null;
