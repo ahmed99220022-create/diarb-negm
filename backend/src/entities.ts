@@ -3876,6 +3876,7 @@ export class LogoutNonce {
  *  New table: RLS enabled in its own migration
  *  (option-toggles.sql) per AGENTS.md, plus boot discovery. */
 @Entity('option_toggles')
+@Check('CHK_option_toggles_scope', `"scope" IN ('global', 'vendor', 'user', 'employee')`)
 @Index('IDX_option_toggles_key_scope', ['optionKey', 'scope', 'scopeId'], { unique: true })
 @Index('IDX_option_toggles_vendor', ['vendorId'])
 @Index('IDX_option_toggles_user', ['userId'])
