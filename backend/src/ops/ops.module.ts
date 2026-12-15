@@ -38,7 +38,7 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, isTeamSensitivePermission, } from '../rbac';
 import { parseGrantExpiry, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
@@ -332,6 +332,9 @@ export class EmployeeOptionDto {
   @IsBoolean() enabled!: boolean;
   @IsOptional() @IsNumber() durationMinutes?: number | null;
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
+  /** Sensitive (money) codes are default OFF: enabling one needs an
+   *  explicit owner confirmation flag (reserved policy, Ahmed). */
+  @IsOptional() @IsBoolean() confirmSensitive?: boolean;
 }
 export class UpdateTaskDto {
   // R4-D462 (train 19): same caps as CreateTaskDto.
@@ -1416,6 +1419,13 @@ export class OpsService {
     if (!TEAM_GRANTABLE_PERMISSIONS.has(optionKey)) {
       throw new BadRequestException(
         `الخيار «${optionKey}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`);
+    }
+    // Sensitive money codes default OFF (reserved Ahmed policy):
+    // enabling needs the owner's explicit confirmation flag, so a
+    // stray/default UI state can never switch one on.
+    if (dto.enabled && isTeamSensitivePermission(optionKey) && dto.confirmSensitive !== true) {
+      throw new BadRequestException(
+        `«${optionKey}» صلاحية حساسة وموقوفة افتراضيًا — فعّلها بس بتأكيد صريح من صاحب النشاط`);
     }
     let saved;
     try {

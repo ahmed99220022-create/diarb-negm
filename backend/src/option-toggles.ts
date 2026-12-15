@@ -115,9 +115,16 @@ export function effectiveToggleValue(
   now: Date = new Date(),
 ): boolean | null {
   if (!row) return null;
-  const exp = row.expiresAt ? new Date(row.expiresAt).getTime() : null;
-  if (exp !== null && Number.isFinite(exp) && now.getTime() >= exp) {
-    return row.revertTo ?? null;
+  // Corrupt rows grant/veto nothing (Team F audit): a non-boolean
+  // enabled or an unparseable expiry must never read as a permanent
+  // enable — same fail-safe as corrupt permission windows.
+  if (typeof row.enabled !== 'boolean') return null;
+  if (row.expiresAt) {
+    const exp = new Date(row.expiresAt).getTime();
+    if (!Number.isFinite(exp)) return null;
+    if (now.getTime() >= exp) {
+      return typeof row.revertTo === 'boolean' ? row.revertTo : null;
+    }
   }
   return row.enabled;
 }

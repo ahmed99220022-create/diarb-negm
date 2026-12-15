@@ -35206,8 +35206,95 @@ function ooSectionHTML(){
         + '</div></div>';
     });
   }
+  h += otSectionHTML();
   h += '</section>';
   return h;
+}
+
+/* ===== مفاتيح الخيارات بمدة — واجهة المالك (Team F: كانت API بس) =====
+   النطاق: المنصة كلها / نشاط / مستخدم / موظف نشاط. التسلسل:
+   المنصة > النشاط > الموظف/المستخدم، وأي إيقاف صريح يوقف الخيار.
+   الصلاحيات الحساسة موقوفة افتراضيًا ولا تُفعَّل إلا بتأكيد صريح. */
+var __otState = { loaded:false, loading:false, error:'', rows:[] };
+function otLoad(){
+  if(__otState.loading) return;
+  __otState.loading = true; __otState.error = '';
+  apiGet('/admin/option-toggles').then(function(r){
+    __otState.loading = false; __otState.loaded = true;
+    __otState.rows = Array.isArray(r) ? r : ((r && r.rows) || []);
+    try{ render(); }catch(e){}
+  }).catch(function(){
+    __otState.loading = false; __otState.loaded = true;
+    __otState.error = 'ماقدرناش نحمّل مفاتيح الخيارات من المنصة.';
+    try{ render(); }catch(e){}
+  });
+}
+function otScopeAr(scope){
+  return {global:'المنصة كلها', vendor:'نشاط', user:'مستخدم', employee:'موظف نشاط'}[scope] || scope;
+}
+function otSectionHTML(){
+  if(!(typeof w4IsOwner === 'function' && w4IsOwner())) return '';
+  if(!__otState.loaded && !__otState.loading) otLoad();
+  var h = '<div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">'
+    + '<h4 style="margin:0 0 4px">مفاتيح خيارات بمدة — منصة / نشاط / مستخدم / موظف</h4>'
+    + '<p class="small muted" style="margin:0 0 10px">كل خيار (كود صلاحية) يتشغّل أو يتوقف دائمًا أو لمدة وبعدها يرجع لوحده. إيقاف المنصة يغلب أي تشغيل تحتها، وإيقاف النشاط يغلب تشغيل الموظف. التنفيذ على الخادم وكل تعديل بيتسجّل.</p>';
+  if(__otState.error) h += '<div class="empty">' + esc(__otState.error) + ' <button class="btn btn-soft btn-sm" style="min-height:44px" onclick="__otState.loaded=false;otLoad()">إعادة المحاولة</button></div>';
+  else if(!__otState.loaded) h += '<div class="empty">جاري تحميل مفاتيح الخيارات…</div>';
+  else if(!__otState.rows.length) h += '<p class="small muted">لا توجد مفاتيح مضبوطة دلوقتي — كل الخيارات على حالتها الأساسية.</p>';
+  else{
+    __otState.rows.forEach(function(r, i){
+      var eff = r.effectiveEnabled === null || r.effectiveEnabled === undefined ? 'يرجع للأساسي' : (r.effectiveEnabled ? 'شغال دلوقتي' : 'موقوف دلوقتي');
+      h += '<div style="border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px">'
+        + '<b dir="ltr">' + esc(r.optionKey) + '</b> — ' + esc(otScopeAr(r.scope))
+        + (r.scopeId ? ' <span class="small muted" dir="ltr">' + esc(r.scopeId) + '</span>' : '')
+        + '<div class="small muted">' + esc(eff) + (r.expired ? ' (المدة خلصت ورجع لوحده)' : (r.expiresAt ? ' — لحد ' + esc(ooFmtTime(r.expiresAt)) : ' — دائم')) + '</div>'
+        + '<button class="btn btn-soft btn-sm" style="min-height:44px" onclick="otClear(' + i + ')">إلغاء المفتاح والرجوع للأساسي</button></div>';
+    });
+  }
+  h += '<div class="form-grid">'
+    + '<div class="field"><label for="ot-key">كود الخيار/الصلاحية</label><input id="ot-key" dir="ltr" placeholder="orders.view" /></div>'
+    + '<div class="field"><label for="ot-scope">النطاق</label><select id="ot-scope"><option value="global">المنصة كلها</option><option value="vendor">نشاط</option><option value="user">مستخدم</option><option value="employee">موظف نشاط</option></select></div>'
+    + '<div class="field"><label for="ot-vendor">معرّف النشاط (للنشاط/الموظف)</label><input id="ot-vendor" dir="ltr" /></div>'
+    + '<div class="field"><label for="ot-user">معرّف المستخدم (للمستخدم/الموظف)</label><input id="ot-user" dir="ltr" /></div>'
+    + '<div class="field"><label for="ot-dur">المدة</label><select id="ot-dur"><option value="">دائم</option><option value="60">ساعة</option><option value="1440" selected>يوم</option><option value="10080">أسبوع</option><option value="43200">شهر</option></select></div>'
+    + '</div><div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + '<button class="btn btn-green btn-sm" style="min-height:44px" onclick="otSet(true)">تشغيل</button>'
+    + '<button class="btn btn-danger btn-sm" style="min-height:44px" onclick="otSet(false)">إيقاف</button>'
+    + '</div></div>';
+  return h;
+}
+function otBody(){
+  var scope = (document.getElementById('ot-scope') || {}).value || 'global';
+  var body = { optionKey: ((document.getElementById('ot-key') || {}).value || '').trim(), scope: scope };
+  var v = ((document.getElementById('ot-vendor') || {}).value || '').trim();
+  var u = ((document.getElementById('ot-user') || {}).value || '').trim();
+  if(scope === 'vendor' || scope === 'employee') body.vendorId = v || null;
+  if(scope === 'user' || scope === 'employee') body.userId = u || null;
+  return body;
+}
+function otSet(enabled){
+  if(guardOwnerOnly('تعديل مفاتيح الخيارات')) return;
+  var body = otBody();
+  if(!body.optionKey){ toast('اكتب كود الخيار الأول.', true); return; }
+  if(!enabled && !confirm('إيقاف «' + body.optionKey + '» على نطاق ' + otScopeAr(body.scope) + '؟')) return;
+  body.enabled = !!enabled;
+  var dur = (document.getElementById('ot-dur') || {}).value || '';
+  if(dur) body.durationMinutes = parseInt(dur, 10);
+  apiPut('/admin/option-toggles', body).then(function(){
+    toast('اتحفظ مفتاح الخيار على المنصة.');
+    __otState.loaded = false; otLoad();
+  }).catch(function(e){ toast((e && e.message) ? e.message : 'ماقدرناش نحفظ المفتاح — حاول تاني.', true); });
+}
+function otClear(i){
+  if(guardOwnerOnly('تعديل مفاتيح الخيارات')) return;
+  var r = __otState.rows[i]; if(!r) return;
+  var q = '?optionKey=' + encodeURIComponent(r.optionKey) + '&scope=' + encodeURIComponent(r.scope)
+    + (r.vendorId ? '&vendorId=' + encodeURIComponent(r.vendorId) : '')
+    + (r.userId ? '&userId=' + encodeURIComponent(r.userId) : '');
+  apiDelete('/admin/option-toggles' + q).then(function(){
+    toast('اتلغى المفتاح ورجع الخيار لحالته الأساسية.');
+    __otState.loaded = false; otLoad();
+  }).catch(function(e){ toast((e && e.message) ? e.message : 'ماقدرناش نلغي المفتاح — حاول تاني.', true); });
 }
 function ooSet(key, enabled, mode){
   if(guardOwnerOnly('تعديل خيارات المالك')) return;
@@ -37579,8 +37666,86 @@ vendorTeamTab = function(b){
       + '</div>'
       + '</div></div>';
   });
-  return h + '</div>';
+  return h + eoSectionHTML(b) + '</div>';
 };
+
+/* ===== خيارات فريقي كله بمدة (Team F: كانت API بس) =====
+   مفتاح على مستوى النشاط كله فوق مفاتيح كل موظف: إيقاف النشاط
+   يغلب تشغيل أي موظف، وإيقاف المنصة يغلب الكل. لصاحب النشاط بس
+   وعلى نشاطه هو. الحساس موقوف افتراضيًا وبتأكيد صريح بس. */
+var __eoState = {};
+function eoLoad(bizId){
+  var st = __eoState[bizId];
+  if(st && (st.loading || st.loaded)) return;
+  __eoState[bizId] = { loading:true, loaded:false, error:'', rows:[] };
+  apiGet('/vendors/' + bizId + '/employee-options').then(function(r){
+    __eoState[bizId] = { loading:false, loaded:true, error:'', rows: Array.isArray(r) ? r : [] };
+    try{ render(); }catch(e){}
+  }).catch(function(){
+    __eoState[bizId] = { loading:false, loaded:true, error:'ماقدرناش نحمّل خيارات الفريق كله.', rows:[] };
+    try{ render(); }catch(e){}
+  });
+}
+function eoSectionHTML(b){
+  var bizId = b.id;
+  eoLoad(bizId);
+  var st = __eoState[bizId] || { rows:[] };
+  var relevant = teamBizRelevantPerms(b);
+  var h = '<div style="border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0">'
+    + '<h4 style="margin:0 0 4px">خيارات فريقي كله — تشغيل وإيقاف بمدة</h4>'
+    + '<p class="small muted" style="margin:0 0 10px">المفتاح هنا على فريق نشاطك كله: إيقافه يوقف الخيار عن كل موظفينك حتى لو مفعّل لواحد منهم، وبعد المدة يرجع لوحده. الصلاحيات الحساسة موقوفة افتراضيًا ومش هتشتغل إلا بتأكيدك الصريح.</p>';
+  if(st.error) h += '<div class="empty">' + esc(st.error) + '</div>';
+  else if(!st.loaded) h += '<div class="empty">جاري تحميل خيارات الفريق…</div>';
+  else{
+    var vendorRows = (st.rows || []).filter(function(r){ return r.scope === 'vendor'; });
+    if(!vendorRows.length) h += '<p class="small muted">لا توجد مفاتيح على الفريق كله دلوقتي.</p>';
+    vendorRows.forEach(function(r){
+      var eff = r.effectiveEnabled === null || r.effectiveEnabled === undefined ? 'يرجع للأساسي' : (r.effectiveEnabled ? 'شغال دلوقتي' : 'موقوف دلوقتي');
+      h += '<div class="small" style="margin-bottom:6px"><b>' + esc(teamLabelForCode(r.optionKey)) + '</b> — ' + esc(eff)
+        + (r.expired ? ' (المدة خلصت)' : (r.expiresAt ? ' — لحد ' + esc(ooFmtTime(r.expiresAt)) : ' — دائم'))
+        + ' <button class="btn btn-soft btn-sm" style="min-height:44px" onclick="eoClear(\'' + escJs(bizId) + '\',\'' + escJs(r.optionKey) + '\')">إلغاء</button></div>';
+    });
+  }
+  h += '<div class="form-grid">'
+    + '<div class="field"><label for="eo-perm">الخيار</label><select id="eo-perm">'
+    + relevant.map(function(p){ return '<option value="' + esc(p.code) + '">' + esc(p.label) + (p.sensitive ? ' (حساسة)' : '') + '</option>'; }).join('')
+    + '</select></div>'
+    + '<div class="field"><label for="eo-dur">المدة</label><select id="eo-dur"><option value="">دائم</option><option value="60">ساعة</option><option value="1440" selected>يوم</option><option value="10080">أسبوع</option><option value="43200">شهر</option></select></div>'
+    + '</div><div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + '<button class="btn btn-green btn-sm" style="min-height:44px" onclick="eoSet(\'' + escJs(bizId) + '\',true)">تشغيل للفريق كله</button>'
+    + '<button class="btn btn-danger btn-sm" style="min-height:44px" onclick="eoSet(\'' + escJs(bizId) + '\',false)">إيقاف عن الفريق كله</button>'
+    + '</div></div>';
+  return h;
+}
+function eoSet(bizId, enabled){
+  if(guardVendorOwner('تعديل خيارات الفريق')) return;
+  var sel = document.getElementById('eo-perm');
+  var code = sel ? sel.value : '';
+  if(!code){ toast('اختر الخيار الأول.', true); return; }
+  var label = teamLabelForCode(code);
+  var body = { optionKey: code, enabled: !!enabled };
+  var dur = (document.getElementById('eo-dur') || {}).value || '';
+  if(dur) body.durationMinutes = parseInt(dur, 10);
+  if(enabled){
+    var meta = null;
+    teamAllPermMetas().forEach(function(p){ if(p.code === code) meta = p; });
+    if(meta && meta.sensitive){
+      if(!confirm('«' + label + '» صلاحية حساسة وموقوفة افتراضيًا. تشغّلها لفريقك كله بتأكيدك الصريح؟')) return;
+      body.confirmSensitive = true;
+    }
+  } else if(!confirm('إيقاف «' + label + '» عن فريقك كله؟')) return;
+  apiPut('/vendors/' + bizId + '/employee-options', body).then(function(){
+    toast('اتحفظ خيار الفريق كله على المنصة.');
+    delete __eoState[bizId]; eoLoad(bizId);
+  }).catch(function(e){ toast((e && e.message) ? e.message : 'ماقدرناش نحفظ الخيار — حاول تاني.', true); });
+}
+function eoClear(bizId, code){
+  if(guardVendorOwner('تعديل خيارات الفريق')) return;
+  apiDelete('/vendors/' + bizId + '/employee-options?optionKey=' + encodeURIComponent(code)).then(function(){
+    toast('اتلغى مفتاح الفريق كله ورجع الخيار لأساسه.');
+    delete __eoState[bizId]; eoLoad(bizId);
+  }).catch(function(e){ toast((e && e.message) ? e.message : 'ماقدرناش نلغي المفتاح — حاول تاني.', true); });
+}
 function teamResyncThenRender(bizId){
   return w4SyncTeam(bizId).then(function(){ render(); });
 }
