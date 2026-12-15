@@ -39,7 +39,8 @@ import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompat
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
+import { effectiveTeamPermissions, teamEffectiveStatus, validateTeamPermissionWindows } from '../team-permission-windows';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -287,6 +288,7 @@ export class CompanyAddCourierDto {
   @IsString() @IsNotEmpty() @MaxLength(255) name!: string;
   @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(50) permissionWindows?: unknown[];
 }
 /** دعوة فريق نشاط عامة (كل التجار): اسم كامل + موبايل بالظبط، دور،
  *  وصلاحيات جانب التاجر المعروضة مع الدعوة. */
@@ -295,6 +297,7 @@ export class TeamInvitationDto {
   @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
   @IsOptional() @IsString() @MaxLength(255) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(50) permissionWindows?: unknown[];
 }
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
@@ -1522,8 +1525,8 @@ export class PeopleService {
     if (vendor.ownerId === user.id) return vendor;
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return vendor;
-    const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } });
-    if (Array.isArray(teamRow?.permissions) && teamRow.permissions.includes('vendor_team.manage')) return vendor;
+    const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
+    if (effectiveTeamPermissions(teamRow, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes('vendor_team.manage')) return vendor;
     // Phase1A.2: scoped vendors.manage holder — his vendor only.
     await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['vendors.manage']);
     return vendor;
@@ -1551,7 +1554,9 @@ export class PeopleService {
   private invitationView(inv: VendorTeamInvitation, inviteeName?: string | null, vendorName?: string | null) {
     return {
       id: inv.id, vendorId: inv.vendorId, role: inv.role,
-      permissions: inv.permissions ?? [], status: inv.status,
+      permissions: inv.permissions ?? [],
+      permissionWindows: Array.isArray(inv.permissionWindows) ? inv.permissionWindows : [],
+      status: inv.status,
       inviteeName: inviteeName ?? null, vendorName: vendorName ?? null,
       createdAt: inv.createdAt, respondedAt: inv.respondedAt ?? null,
     };
@@ -1567,6 +1572,7 @@ export class PeopleService {
    *  الدعوة المعلّقة ما تمنحش أي حاجة لحد ما العميل يقبلها. */
   async inviteTeamMember(vendorId: string, user: AuthedUser, dto: {
     name?: string; phone?: string; role?: string; permissions?: string[];
+    permissionWindows?: unknown;
   }) {
     // Tier-1 step-up (auth/stepup-coverage): inviting a team member
     // with permissions is a grant — stale vendor session must re-prove.
@@ -1585,6 +1591,14 @@ export class PeopleService {
     // قراءة فقط وقت التجميد لحد سداد المستحقات.
     assertActivityNotFrozen(vendor);
     const permissions = this.cleanTeamPermissions(dto.permissions);
+    let permissionWindows: ReturnType<typeof validateTeamPermissionWindows>;
+    try {
+      permissionWindows = validateTeamPermissionWindows(
+        dto.permissionWindows, TEAM_GRANTABLE_PERMISSIONS, new Date(),
+        () => randomUUID());
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
     // فكرة 1 (تحقق مالي 2026-12-10): عقد البحث هو الطريق الوحيد —
     // موبايل مطابق 100٪ + اسم بتشابه ≥70٪. مسار userId القديم اتقفل:
     // معرفة UUID العميل ما تعفيش من إثبات الاسم+الرقم.
@@ -1605,16 +1619,18 @@ export class PeopleService {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
         [`team-invite:${vendor.id}:${target.id}`]);
       const existingMember = await tx.findOne(VendorTeamMember, {
-        where: { vendorId: vendor.id, userId: target.id, status: 'active' },
+        where: { vendorId: vendor.id, userId: target.id },
       });
-      if (existingMember) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+      if (existingMember && teamEffectiveStatus(existingMember) === 'active') {
+        throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+      }
       const pending = await tx.findOne(VendorTeamInvitation, {
         where: { vendorId: vendor.id, inviteeUserId: target.id, status: 'pending' },
       });
       if (pending) throw new ConflictException('في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله');
       return tx.save(tx.create(VendorTeamInvitation, {
         vendorId: vendor.id, inviteeUserId: target.id, invitedBy: user.id,
-        role, permissions, status: 'pending',
+        role, permissions, permissionWindows, status: 'pending',
       }));
     });
     await this.notify(target.id, 'team_invitation',
@@ -1627,7 +1643,7 @@ export class PeopleService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'vendor_team.invitation_sent', resourceType: 'vendor_team_invitation',
       resourceId: inv.id, resourceName: vendor.nameAr,
-      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions },
+      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions, permissionWindows },
     }));
     return this.invitationView(inv, target.fullName, vendor.nameAr);
   }
@@ -1800,6 +1816,9 @@ export class PeopleService {
         }
       }
       const permissions = this.cleanTeamPermissions(inv.permissions ?? []);
+      const permissionWindows = validateTeamPermissionWindows(
+        inv.permissionWindows ?? [], TEAM_GRANTABLE_PERMISSIONS, new Date(),
+        () => randomUUID());
       let teamRow = await tx.findOne(VendorTeamMember, {
         where: { vendorId: vendor.id, userId: user.id },
         lock: { mode: 'pessimistic_write' },
@@ -1807,12 +1826,13 @@ export class PeopleService {
       if (teamRow) {
         teamRow.role = inv.role;
         teamRow.permissions = permissions;
+        teamRow.permissionWindows = permissionWindows;
         teamRow.status = 'active';
         teamRow = await tx.save(teamRow);
       } else {
         teamRow = await tx.save(tx.create(VendorTeamMember, {
           vendorId: vendor.id, userId: user.id, role: inv.role,
-          permissions, status: 'active', addedBy: inv.invitedBy,
+          permissions, permissionWindows, status: 'active', addedBy: inv.invitedBy,
         }));
       }
       inv.status = 'accepted';
@@ -1855,12 +1875,13 @@ export class PeopleService {
   async inviteCompanyCourier(vendorId: string, user: AuthedUser, dto: CompanyAddCourierDto) {
     return this.inviteTeamMember(vendorId, user, {
       name: dto.name, phone: dto.phone, role: 'courier', permissions: dto.permissions,
+      permissionWindows: dto.permissionWindows,
     });
   }
   /** الشركة/التاجر يضبط صلاحيات موظفه/مندوبه التابع بكامل حريته
    *  ضمن جانب التاجر — admin-only مرفوضة عند الكتابة. الإشعار
    *  يوصل الموظف، ونسخته للشركة ما تتكررش لصاحبها الفاعل. */
-  async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown) {
+  async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown, permissionWindows?: unknown) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
     // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
@@ -1869,15 +1890,25 @@ export class PeopleService {
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
     const clean = this.cleanTeamPermissions(permissions);
+    let windows: ReturnType<typeof validateTeamPermissionWindows> | undefined;
+    if (permissionWindows !== undefined) {
+      try {
+        windows = validateTeamPermissionWindows(
+          permissionWindows, TEAM_GRANTABLE_PERMISSIONS, new Date(), () => randomUUID());
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
+    }
     let row = await this.team.findOne({ where: { vendorId: vendor.id, userId: courier.userId } });
     if (row) {
       row.permissions = clean;
+      if (windows !== undefined) row.permissionWindows = windows;
       row.status = 'active';
       row = await this.team.save(row);
     } else {
       row = await this.team.save(this.team.create({
         vendorId: vendor.id, userId: courier.userId, role: 'courier',
-        permissions: clean, status: 'active', addedBy: user.id,
+        permissions: clean, permissionWindows: windows ?? [], status: 'active', addedBy: user.id,
       }));
     }
     try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
@@ -1888,9 +1919,11 @@ export class PeopleService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'delivery_company.courier_permissions_set', resourceType: 'delivery_company',
       resourceId: company.id, resourceName: company.name,
-      details: { vendorId: vendor.id, courierId: courier.id, permissions: clean },
+      details: { vendorId: vendor.id, courierId: courier.id, permissions: clean, permissionWindows: row.permissionWindows ?? [] },
     }));
-    return { courierId: courier.id, teamMemberId: row.id, permissions: clean };
+    return { courierId: courier.id, teamMemberId: row.id, permissions: clean,
+      permissionWindows: row.permissionWindows ?? [],
+      effectivePermissions: effectiveTeamPermissions(row, new Date(), TEAM_GRANTABLE_PERMISSIONS) };
   }
   /** الشركة تشيل مندوبها: يرجع «حر» فورًا (انتماء فاضي ظاهر)، صف
    *  فريقه عند النشاط يتشال، ويوصله إشعار. مهمة شغالة في إيده تفضل
@@ -3136,8 +3169,8 @@ export class PeopleService {
     // فكرة 1 (تحقق مالي 2026-12-10): موظف النشاط صاحب payments.view
     // الصريحة يقرأ دفتر نشاطه (عمولة/اشتراك/استردادات معلّقة) —
     // من غيرها 403، وبلا عضوية عند النشاط ده بالذات 403 برضه.
-    const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
-    const perms = Array.isArray(teamRow?.permissions) ? teamRow.permissions : [];
+    const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id } });
+    const perms = effectiveTeamPermissions(teamRow, new Date(), TEAM_GRANTABLE_PERMISSIONS);
     if (perms.includes('payments.view') || perms.includes('subscriptions.view')) return;
     throw new ForbiddenException('الاشتراك ده مش بتاعك');
   }
@@ -3258,10 +3291,10 @@ export class PeopleService {
         const found = await this.vendors.find({ where: ids.map((id) => ({ id })) });
         // فكرة 1: عضوية payments.view عند النشاط تفتح صفه في الدفعة
         // زي القراءة المفردة بالظبط.
-        const teamRows = await this.team.find({ where: { userId: caller.id, status: 'active' } });
+        const teamRows = await this.team.find({ where: { userId: caller.id } });
         const teamOk = new Set(teamRows
-          .filter((r) => Array.isArray(r.permissions)
-            && (r.permissions.includes('payments.view') || r.permissions.includes('subscriptions.view')))
+          .filter((r) => { const e = effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS);
+            return e.includes('payments.view') || e.includes('subscriptions.view'); })
           .map((r) => r.vendorId));
         const eff = await effectivePermissions(this.ds, caller);
         const ok = new Set(found
@@ -5010,9 +5043,9 @@ export class PeopleService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (caller) {
       const me = await users.findOne({ where: { id: caller.id } });
-      const teamRow = await team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
-      const teamOk = Array.isArray(teamRow?.permissions)
-        && (teamRow.permissions.includes('payments.view') || teamRow.permissions.includes('subscriptions.view'));
+      const teamRow = await team.findOne({ where: { vendorId, userId: caller.id } });
+      const _eff = effectiveTeamPermissions(teamRow, new Date(), TEAM_GRANTABLE_PERMISSIONS);
+      const teamOk = _eff.includes('payments.view') || _eff.includes('subscriptions.view');
       if (me?.role !== 'admin' && v.ownerId !== caller.id && !teamOk) {
         // موظف منصة ممنوح subscriptions.manage يقرأ الحالة برضه.
         await this.assertOwnerTx(tx, caller, 'subscriptions.manage');
@@ -6603,8 +6636,8 @@ export class PeopleService {
     if (user.role !== 'admin' && v.ownerId !== user.id) {
       // فكرة 1: موظف payments.view يقرأ كشوف عمولة نشاطه (إشعاراتها
       // بتوصله أصلًا) — نفس قاعدة دفتر الاشتراك.
-      const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } });
-      const perms = Array.isArray(teamRow?.permissions) ? teamRow.permissions : [];
+      const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
+      const perms = effectiveTeamPermissions(teamRow, new Date(), TEAM_GRANTABLE_PERMISSIONS);
       if (!perms.includes('payments.view') && !perms.includes('subscriptions.view')) {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
@@ -6867,9 +6900,10 @@ export class PeopleService {
     data: Record<string, unknown>,
   ): Promise<void> {
     await this.notify(v.ownerId, type, titleAr, bodyAr, { ...data, vendorId: v.id, senderName: 'مالك المنصة' });
-    const rows = await this.team.find({ where: { vendorId: v.id, status: 'active' } });
+    const rows = await this.team.find({ where: { vendorId: v.id } });
     for (const row of rows) {
       if (row.userId === v.ownerId) continue;
+      if (teamEffectiveStatus(row) !== 'active') continue;
       await this.notify(row.userId, type, titleAr, bodyAr, { ...data, vendorId: v.id, senderName: 'مالك المنصة' });
     }
   }
@@ -6965,9 +6999,9 @@ export class PeopleService {
       ok = !!own;
     }
     if (!ok) {
-      const rows = await this.team.find({ where: { userId: user.id, status: 'active' } });
-      ok = rows.some((r) => Array.isArray(r.permissions)
-        && (r.permissions.includes('payments.view') || r.permissions.includes('subscriptions.view')));
+      const rows = await this.team.find({ where: { userId: user.id } });
+      ok = rows.some((r) => { const e = effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS);
+        return e.includes('payments.view') || e.includes('subscriptions.view'); });
     }
     if (!ok && permissions.includes('subscriptions.view')) {
       // صلاحية اشتراكات بلا نشاط ولا فريق = موظف منصة مخوّل من المالك.
@@ -8401,10 +8435,10 @@ export class PeopleService {
   ): Promise<void> {
     const run = async (t?: TermsTx) => {
       const team = t ? t.mgr.getRepository(VendorTeamMember) : this.team;
-      const rows = await team.find({ where: { vendorId: vendor.id, status: 'active' } });
+      const rows = await team.find({ where: { vendorId: vendor.id } });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
-        if (!Array.isArray(row.permissions) || !row.permissions.includes('payments.view')) continue;
+        if (!effectiveTeamPermissions(row, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes('payments.view')) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId }, t);
       }
@@ -8738,8 +8772,8 @@ export class VendorDeliveryCompanyController {
   }
   @Patch('couriers/:courierId/permissions') permissions(@Param('vendorId') vendorId: string,
     @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { permissions?: string[] }) {
-    return this.svc.setCompanyCourierPermissions(vendorId, u, courierId, b?.permissions);
+    @Body() b: { permissions?: string[]; permissionWindows?: unknown }) {
+    return this.svc.setCompanyCourierPermissions(vendorId, u, courierId, b?.permissions, b?.permissionWindows);
   }
   @Delete('couriers/:courierId') remove(@Param('vendorId') vendorId: string,
     @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser) {

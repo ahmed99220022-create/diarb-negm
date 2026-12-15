@@ -7166,7 +7166,7 @@ function teamCan(perm){
   try{
     if(typeof VENDOR_BIZ !== 'undefined' && isTeamEmployeeOf(VENDOR_BIZ)){
       var mem = teamMembershipFor(VENDOR_BIZ);
-      var codes = (mem && mem.permissions) || [];
+      var codes = (mem && (mem.effectivePermissions || mem.permissions)) || [];
       var map = (typeof W4_TEAM_PERM !== 'undefined' && W4_TEAM_PERM) ? W4_TEAM_PERM : {};
       var want = map[perm];
       if(!want) return false;
@@ -33082,6 +33082,9 @@ function w4MapTeamMember(m){
     id: m.id, userId: m.userId, name: name || 'عضو فريق',
     source: 'customer', customerId: m.userId, role: m.role || 'staff',
     perms: perms, codes: codes.slice(), active: m.status === 'active',
+    permissionWindows: Array.isArray(m.permissionWindows) ? m.permissionWindows : [],
+    effectivePermissions: Array.isArray(m.effectivePermissions) ? m.effectivePermissions : null,
+    effectiveStatus: m.effectiveStatus || null,
     created: m.createdAt ? w3FmtCairo(m.createdAt) : '',
     activity: [], server: m
   };
@@ -36685,6 +36688,13 @@ vendorTeamTab = function(b){
     + '<div style="display:flex;gap:14px;flex-wrap:wrap">'
     + TEAM_PERMS.map(function(p){ return '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:700"><input type="checkbox" id="tm-perm-' + p.key + '"' + (p.key === 'viewOrders' ? ' checked' : '') + ' /> ' + esc(p.label) + '</label>'; }).join('')
     + '</div>'
+    + '<div class="form-grid" style="margin-top:10px">'
+    + '<div class="field"><label for="tm-temp-perm">صلاحية مؤقتة مع الدعوة (اختياري)</label><select id="tm-temp-perm"><option value="">بدون صلاحية مؤقتة</option>'
+    + TEAM_PERMS.map(function(p){ return '<option value="' + p.key + '">' + esc(p.label) + '</option>'; }).join('')
+    + '</select></div>'
+    + '<div class="field"><label for="tm-temp-effect">نوع المدة</label><select id="tm-temp-effect"><option value="allow">تفعيل مؤقت</option><option value="deny">تعطيل مؤقت</option></select></div>'
+    + '<div class="field"><label for="tm-temp-duration">المدة</label><select id="tm-temp-duration"><option value="1">ساعة</option><option value="24">يوم</option><option value="72">٣ أيام</option><option value="168" selected>أسبوع</option><option value="720">شهر</option></select></div>'
+    + '</div><p class="small muted">المدة المؤقتة فوق الصلاحيات الدائمة: بعد انتهائها ترجع الصلاحية لوضعها الدائم لوحدها.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="addTeamMember()">إضافة عضو الفريق</button></div></section>';
   if(!team.length){
     h += '<div class="empty">لا يوجد أعضاء في فريقك بعد — أضف أول عضو من النموذج أعلاه.</div>';
@@ -36699,6 +36709,7 @@ vendorTeamTab = function(b){
       + TEAM_PERMS.map(function(p){
           return '<label style="display:inline-flex;gap:5px;align-items:center;font-weight:700;font-size:.85rem;margin-inline-end:10px"><input type="checkbox" ' + (teamPermOn(m, p.key) ? 'checked' : '') + ' onchange="setTeamPerm(\'' + m.id + '\',\'' + p.key + '\',this.checked)" /> ' + esc(p.label) + '</label>';
         }).join('')
+      + teamWindowsHTML(m)
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
       + '<button class="btn btn-soft btn-sm" onclick="resetTeamPass(\'' + m.id + '\')">إعادة تعيين كلمة المرور</button>'
       + '<button class="btn ' + (m.active ? 'btn-ghost' : 'btn-green') + ' btn-sm" onclick="toggleTeamMember(\'' + m.id + '\',' + (!m.active) + ')">' + (m.active ? 'تعطيل العضو' : 'تفعيل العضو') + '</button>'
@@ -36723,7 +36734,15 @@ addTeamMember = function(){
     var el = document.getElementById('tm-perm-' + p.key);
     if(el && el.checked && W4_TEAM_PERM[p.key]) perms = perms.concat(W4_TEAM_PERM[p.key]);
   });
-  dnCreatePost('/vendors/' + bizId + '/team-invitations', {name: empName, phone: empPhone, role: role, permissions: perms}).then(function(){
+  var body = {name: empName, phone: empPhone, role: role, permissions: perms};
+  var tempKey = ((document.getElementById('tm-temp-perm') || {}).value || '');
+  if(tempKey && W4_TEAM_PERM[tempKey]){
+    var hours = Number(((document.getElementById('tm-temp-duration') || {}).value || '168')) || 168;
+    body.permissionWindows = [{code: W4_TEAM_PERM[tempKey][0],
+      effect: ((document.getElementById('tm-temp-effect') || {}).value || 'allow'),
+      endsAt: new Date(Date.now() + hours * 3600000).toISOString()}];
+  }
+  dnCreatePost('/vendors/' + bizId + '/team-invitations', body).then(function(){
     toast('اتبعتت دعوة الانضمام — العضو ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه.');
     w4SyncTeam(bizId).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
@@ -36784,6 +36803,71 @@ toggleTeamMember = function(memberId, on){
     w4SyncTeam(bizId).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 };
+/* مدد مؤقتة لعضو فريق: تفعيل/تعطيل صلاحية أو العضوية كلها لمدة،
+   فوق الوضع الدائم — الخادم يحسم الفعلي ويرجع الدائم عند الانتهاء. */
+function teamWindowLabelAr(w){
+  var what = !w.code ? 'العضوية كلها' : (function(){
+    var label = w.code;
+    TEAM_PERMS.forEach(function(p){
+      if(W4_TEAM_PERM[p.key] && W4_TEAM_PERM[p.key].indexOf(w.code) > -1) label = p.label;
+    });
+    return label;
+  })();
+  return (w.effect === 'deny' ? 'تعطيل مؤقت: ' : 'تفعيل مؤقت: ') + what
+    + ' حتى ' + w3FmtCairo(w.endsAt);
+}
+function teamWindowsHTML(m){
+  var wins = (m.permissionWindows || []).filter(function(w){
+    return w && w.endsAt && new Date(w.endsAt).getTime() > Date.now();
+  });
+  var h = '<div style="margin-top:8px"><span class="small"><b>مدد مؤقتة:</b></span> ';
+  h += wins.length ? wins.map(function(w){
+      return '<span class="pill pill-conf" style="margin-inline-end:6px">' + esc(teamWindowLabelAr(w))
+        + ' <button class="btn btn-ghost btn-sm" onclick="endTeamWindow(\'' + m.id + '\',\'' + w.id + '\')">إنهاء الآن</button></span>';
+    }).join('')
+    : '<span class="small muted">لا توجد مدد مؤقتة شغالة</span>';
+  h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center">'
+    + '<select id="tm-win-perm-' + m.id + '" aria-label="صلاحية المدة المؤقتة"><option value="">العضوية كلها</option>'
+    + TEAM_PERMS.map(function(p){ return '<option value="' + p.key + '">' + esc(p.label) + '</option>'; }).join('')
+    + '</select>'
+    + '<select id="tm-win-effect-' + m.id + '" aria-label="نوع المدة المؤقتة"><option value="allow">تفعيل مؤقت</option><option value="deny">تعطيل مؤقت</option></select>'
+    + '<select id="tm-win-duration-' + m.id + '" aria-label="مدة التفعيل أو التعطيل المؤقت"><option value="1">ساعة</option><option value="24">يوم</option><option value="72">٣ أيام</option><option value="168" selected>أسبوع</option><option value="720">شهر</option></select>'
+    + '<button class="btn btn-soft btn-sm" onclick="setTeamWindow(\'' + m.id + '\')">تطبيق المدة</button>'
+    + '</div></div>';
+  return h;
+}
+function patchTeamWindows(memberId, windows, okMsg){
+  var bizId = null;
+  try{ bizId = VENDOR_BIZ; }catch(e){}
+  if(!bizId) return;
+  apiPatch('/vendors/' + bizId + '/team/' + memberId, {permissionWindows: windows}).then(function(){
+    toast(okMsg);
+    w4SyncTeam(bizId).then(function(){ render(); });
+  }).catch(function(e){ w4Err(e); render(); });
+}
+function setTeamWindow(memberId){
+  if(guardVendorOwner('ضبط مدد صلاحيات أعضاء الفريق')){ render(); return; }
+  var m = teamMemberOf(VENDOR_BIZ, memberId);
+  if(!m){ toast('ماقدرناش نلاقي هذا العضو.', true); return; }
+  var key = ((document.getElementById('tm-win-perm-' + memberId) || {}).value || '');
+  var effect = ((document.getElementById('tm-win-effect-' + memberId) || {}).value || 'allow');
+  var hours = Number(((document.getElementById('tm-win-duration-' + memberId) || {}).value || '168')) || 168;
+  var code = key && W4_TEAM_PERM[key] ? W4_TEAM_PERM[key][0] : null;
+  var wins = (m.permissionWindows || []).filter(function(w){
+    return w && new Date(w.endsAt).getTime() > Date.now()
+      && !(String(w.code || '') === String(code || '') && w.effect === effect);
+  });
+  wins.push({code: code, effect: effect,
+    endsAt: new Date(Date.now() + hours * 3600000).toISOString()});
+  patchTeamWindows(memberId, wins, 'اتطبقت المدة المؤقتة على «' + m.name + '» — وبعد انتهائها يرجع وضعه الدائم.');
+}
+function endTeamWindow(memberId, windowId){
+  if(guardVendorOwner('إنهاء مدد صلاحيات أعضاء الفريق')){ render(); return; }
+  var m = teamMemberOf(VENDOR_BIZ, memberId);
+  if(!m) return;
+  var wins = (m.permissionWindows || []).filter(function(w){ return w && w.id !== windowId; });
+  patchTeamWindows(memberId, wins, 'انتهت المدة المؤقتة — رجع العضو لوضعه الدائم.');
+}
 resetTeamPass = function(memberId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>كلمة مرور عضو الفريق</h3>'
     + '<div class="notice notice-gold">' + icon('info') + '<span>أعضاء الفريق يدخلون <b>بحساباتهم الخاصة</b> على المنصة — لا توجد كلمة مرور مؤقتة يمنحها صاحب النشاط. إن نسي العضو كلمة مروره، يغيّرها بنفسه من «حسابي ← تغيير الرقم السري».</span></div>'

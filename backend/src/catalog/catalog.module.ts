@@ -49,7 +49,8 @@ import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr,
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import type { Response } from 'express';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf, assertNotSelfDealing } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf, assertNotSelfDealing, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
+import { effectiveTeamPermissions } from '../team-permission-windows';
 import { activationPowersOn, normalizePendingTerms, termsDetailsAr } from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
@@ -3234,9 +3235,9 @@ export class CatalogService {
   /** فكرة 1: موظف فريق بصلاحية منتجات صريحة عند النشاط ده. */
   private async teamHasProductPerm(userId: string, vendorId: string, perm: string): Promise<boolean> {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
-      where: { userId, vendorId, status: 'active' },
+      where: { userId, vendorId },
     });
-    if (!!row && Array.isArray(row.permissions) && row.permissions.includes(perm)) return true;
+    if (effectiveTeamPermissions(row, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes(perm)) return true;
     // Phase1A.2: scoped merchant employee — same perm, ONLY his
     // scoped vendor (products create/update/delete/import, profile,
     // prep, emergency closure). Other vendor: false -> 403.
@@ -4180,9 +4181,9 @@ export class CreateProductGuard implements CanActivate {
       if (v && v.ownerId === user.id && v.status === 'pending') return true;
       // فكرة 1: موظف فريق بصلاحية products.create عند النشاط ده.
       const row = await this.ds.getRepository(VendorTeamMember).findOne({
-        where: { userId: user.id, vendorId, status: 'active' },
+        where: { userId: user.id, vendorId },
       });
-      if (row && Array.isArray(row.permissions) && row.permissions.includes('products.create')) return true;
+      if (effectiveTeamPermissions(row, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes('products.create')) return true;
     }
     throw new ForbiddenException(
       `ماعندكش صلاحية إضافة منتجات (الصلاحية المطلوبة: products.create)`,

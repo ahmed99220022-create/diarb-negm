@@ -2195,6 +2195,10 @@ export class VendorTeamMember {
   @Column() userId!: string;
   @Column({ default: 'staff' }) role!: string; // manager | cashier | receptionist | staff
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
+  /** مدد مؤقتة (تفعيل/تعطيل صلاحية أو العضوية كلها) فوق الوضع
+   *  الدائم — الحسم عند القراءة في team-permission-windows.ts،
+   *  والانتهاء يرجّع الدائم بلا مهمة مجدولة. */
+  @Column({ type: 'jsonb', default: [] }) permissionWindows!: import('./team-permission-windows').TeamPermissionWindow[];
   @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
   @Column({ nullable: true }) addedBy?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -2227,6 +2231,9 @@ export class VendorTeamInvitation {
   /** الصلاحيات المعروضة مع الدعوة — من جانب التاجر بس، وadmin-only
    *  مرفوضة عند الإنشاء (قائمة rbac القابلة للمنح). */
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
+  /** مدد مؤقتة معروضة مع الدعوة — تنتقل لصف الفريق لحظة القبول
+   *  كما هي (الانتهاء محسوب من وقت الانتهاء المطلق، لا من القبول). */
+  @Column({ type: 'jsonb', default: [] }) permissionWindows!: import('./team-permission-windows').TeamPermissionWindow[];
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'cancelled';
   @Column({ type: 'timestamptz', nullable: true }) respondedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
