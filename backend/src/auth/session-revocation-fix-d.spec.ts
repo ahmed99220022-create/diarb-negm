@@ -79,7 +79,7 @@ describe('Fix D §7: updateRole SSE resync', () => {
 describe('Fix D §7: company-courier SSE resync', () => {
   const world = () => {
     const closeUser = jest.fn();
-    const user = { id: OWNER, role: 'vendor' };
+    const user = { id: OWNER, role: 'vendor', sid: OWNER_SID };
     const courier = { id: COURIER_ID, userId: EMP, companyId: 'co-1', company: 'x', affiliationSource: 'company' };
     const fakeThis: Record<string, unknown> = {
       vendorCompanyOrThrow: async () => ({
@@ -95,7 +95,9 @@ describe('Fix D §7: company-courier SSE resync', () => {
       cleanTeamPermissions: () => [],
       // Unified locked-tx path: ds.transaction with advisory lock +
       // pessimistic row lock; fake tx mirrors the team/audit repos.
+      // ds.query serves the Tier-1 step-up session lookup (fresh).
       ds: {
+        query: async () => [{ authTimeAt: new Date(), stepUpRequired: false, revokedAt: null, expiresAt: new Date(Date.now() + 1e9), createdAt: new Date(), lastUsedAt: new Date(), userRole: 'vendor' }],
         transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
           query: async () => [],
           findOne: async () => ({ id: 't-1', vendorId: 'v-1', userId: EMP, role: 'courier', permissions: [], permissionWindows: [], status: 'active', expiresAt: null }),

@@ -1975,12 +1975,25 @@ export class PeopleService {
   async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown, permissionWindows?: unknown, expiresAtInput?: unknown) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
+    // Tier-1 step-up: company-courier permission grant/revoke is the
+    // same sensitive write as updateTeamMember/createTeamWindow —
+    // a stale company-owner session must re-prove before it lands.
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
     assertActivityNotFrozen(vendor);
     if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
     const clean = this.cleanTeamPermissions(permissions);
+    // Timed allow/deny windows (same rbac engine as vendor-team —
+    // deny wins, [startsAt,endsAt), auto-revert at read time; no
+    // second engine). undefined = preserve the courier's existing
+    // windows (the company-card PATCH sends permissions only and
+    // must never silently wipe a deny); an explicit list replaces
+    // them, [] clears them — updateTeamMember semantics exactly.
+    const cleanWindows = permissionWindows === undefined
+      ? undefined
+      : this.cleanTeamWindows(permissionWindows, user.id);
     let grantExpiresAt: Date | null | undefined;
     if (expiresAtInput !== undefined) {
       try {
@@ -2007,16 +2020,18 @@ export class PeopleService {
       const before = existing ? {
         role: existing.role, permissions: [...(existing.permissions ?? [])],
         status: existing.status, permissionWindows: visibleTeamWindows(existing),
+        expiresAt: existing.expiresAt ?? null,
       } : null;
       if (existing) {
         existing.permissions = clean;
         existing.status = 'active';
+        if (cleanWindows !== undefined) existing.permissionWindows = cleanWindows;
         if (grantExpiresAt !== undefined) existing.expiresAt = grantExpiresAt;
         existing = await tx.save(existing);
       } else {
         existing = await tx.save(tx.create(VendorTeamMember, {
           vendorId: vendor.id, userId: courier.userId, role: 'courier',
-          permissions: clean, permissionWindows: [], status: 'active', addedBy: user.id, expiresAt: grantExpiresAt ?? null,
+          permissions: clean, permissionWindows: cleanWindows ?? [], status: 'active', addedBy: user.id, expiresAt: grantExpiresAt ?? null,
         }));
       }
       await tx.save(tx.create(AuditLog, {
@@ -2028,16 +2043,22 @@ export class PeopleService {
           after: {
             role: existing.role, permissions: [...(existing.permissions ?? [])],
             status: existing.status, permissionWindows: visibleTeamWindows(existing),
+            expiresAt: existing.expiresAt ?? null,
             effectivePermissions: effectiveTeamPermissions(existing),
-            effectiveStatus: teamRowEffectiveActive(existing) ? 'active' : 'inactive',
+            effectiveStatus: teamMembershipActive(existing) ? 'active' : 'inactive',
           },
         },
       }));
       return existing;
     });
     try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
+    const windowNote = cleanWindows !== undefined
+      ? (cleanWindows.length
+        ? ` ومعاها ${cleanWindows.map((w) => `${w.effect === 'deny' ? 'تعطيل' : 'تفعيل'} مؤقت لـ${w.code === null ? 'عضويتك كلها' : `صلاحية «${teamPermissionLabelAr(w.code)}»`} لحد ${w.endsAt} وبعدها يرجع زي ما كان`).join('، ')}.`
+        : ' واتشالت أي مدد مؤقتة كانت عليك — رجعت للوضع الدائم.')
+      : '';
     await this.notify(courier.userId, 'team', 'اتحدّثت صلاحياتك عند الشركة',
-      `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)} (${grantExpiryLabelAr(row.expiresAt)}).`,
+      `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)} (${grantExpiryLabelAr(row.expiresAt)}).${windowNote}`,
       { vendorId: vendor.id, merchantName: company.name, courierId: courier.id, senderName: company.name, actorId: user.id });
     return {
       courierId: courier.id, teamMemberId: row.id, permissions: clean,
@@ -2055,6 +2076,10 @@ export class PeopleService {
   async removeCompanyCourier(vendorId: string, user: AuthedUser, courierId: string) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
+    // Tier-1 step-up: removal revokes affiliation + every company
+    // permission/window at once — same sensitive class as setting
+    // them, so a stale company-owner session must re-prove first.
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
     assertActivityNotFrozen(vendor);
     if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
@@ -2062,6 +2087,10 @@ export class PeopleService {
     if (!courier || courier.companyId !== company.id) {
       throw new NotFoundException('المندوب ده مش تابع لشركتك');
     }
+    // Snapshot what removal revokes, for the audit row below.
+    const teamRowBefore = await this.team.findOne({
+      where: { vendorId: vendor.id, userId: courier.userId, role: 'courier' },
+    });
     courier.companyId = null;
     courier.company = null;
     courier.affiliationSource = null;
@@ -2084,7 +2113,17 @@ export class PeopleService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'delivery_company.courier_removed', resourceType: 'delivery_company',
       resourceId: company.id, resourceName: company.name,
-      details: { vendorId: vendor.id, courierId: courier.id, courierUserId: courier.userId },
+      details: {
+        vendorId: vendor.id, courierId: courier.id, courierUserId: courier.userId,
+        before: teamRowBefore ? {
+          role: teamRowBefore.role,
+          permissions: [...(teamRowBefore.permissions ?? [])],
+          status: teamRowBefore.status,
+          permissionWindows: visibleTeamWindows(teamRowBefore),
+          expiresAt: teamRowBefore.expiresAt ?? null,
+        } : null,
+        after: null,
+      },
     }));
     return { ...this.courierView(saved), removed: true };
   }
