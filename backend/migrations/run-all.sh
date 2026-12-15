@@ -102,6 +102,7 @@ FILES=(
   split-online-order-balance-paid.sql
   points-ledger.sql
   ai-product-image-variants.sql
+  notification-en-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

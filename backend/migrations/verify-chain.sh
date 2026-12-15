@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 59 chain files + 2 convergent and skips
+#     run-all.sh records all 60 chain files + 2 convergent and skips
 #     the chain on the second run (convergent re-runs by design).
 #     D-4 future-table proof: a PUBLIC default-privilege grant is
 #     planted before the chain; after it, a newly created table /
@@ -119,6 +119,7 @@ FILES=(
   split-online-order-balance-paid.sql
   points-ledger.sql
   ai-product-image-variants.sql
+  notification-en-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql
@@ -137,14 +138,22 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records 59 chain + 2 convergent = 61,
-# then skips the 59 chain files (convergent re-runs). Merge 2026-12-15:
+# run-all.sh on the empty DB records 60 chain + 2 convergent = 62,
+# then skips the 60 chain files (convergent re-runs). Merge 2026-12-15:
 # +delivery-fee-place-name-en +design216 order-extras +content-i18n in
 # chain, +audit-append-only convergent.
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 61 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 62 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 59 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 60 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+# run-all.sh on the empty DB records 57 chain + 2 convergent = 59,
+# then skips the 57 chain files (convergent re-runs). Merge 2026-12-15:
+# +delivery-fee-place-name-en +design216 order-extras +content-i18n in
+# chain, +audit-append-only convergent.
+if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
+check "schema_migrations rows after run-all" 59 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
+  check "run-all.sh second run skips" 57 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 # Deny-all sweep (file 49, penultimate chain file): every public table the chain built has RLS on.
 check "public tables with RLS off after chain" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity;")"

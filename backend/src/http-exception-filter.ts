@@ -22,6 +22,7 @@ import {
   ExceptionFilter, Catch, ArgumentsHost, HttpException,
 } from '@nestjs/common';
 import { logSafePath, redactLogString } from './observability';
+import { translateArToEn } from './content-i18n';
 
 const ARABIC = /[؀-ۿ]/;
 const LATIN = /[A-Za-z]/;
@@ -230,6 +231,14 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     if (typeof body === 'object' && body !== null) {
       const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
       if ('message' in out) out.message = arabicUserMessage(status, out.message);
+      // EN residue 2026-12-15: additive English twin of the final
+      // Arabic user message; Arabic `message` contract unchanged,
+      // EN-screen clients pick messageEn. Arrays map elementwise.
+      if ('message' in out && !('messageEn' in out)) {
+        out.messageEn = Array.isArray(out.message)
+          ? out.message.map((m) => (typeof m === 'string' ? translateArToEn(m) : m))
+          : typeof out.message === 'string' ? translateArToEn(out.message) : out.message;
+      }
       // R4-D502: 5xx free-text `error` (e.g. reset's raw reason)
       // must not leak English/internal detail; code-like values
       // and <500 bodies keep their exact contract.
@@ -249,8 +258,10 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       }
       res.status(status).json(out);
     } else {
+      const arMsg = arabicUserMessage(status, body);
       res.status(status).json({
-        statusCode: status, message: arabicUserMessage(status, body),
+        statusCode: status, message: arMsg,
+        messageEn: typeof arMsg === 'string' ? translateArToEn(arMsg) : arMsg,
         ...(req.requestId ? { requestId: req.requestId } : {}),
       });
     }
