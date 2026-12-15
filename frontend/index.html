@@ -31688,6 +31688,11 @@ function w3CourierStepsHTML(c){
 }
 function w3ToggleCourierAvail(){
   if(!W3.myCourier) return;
+  /* B03 COU-003: offline => reject immediately, never queue. */
+  if(typeof navigator !== 'undefined' && navigator.onLine === false){
+    toast('مفيش اتصال — تغيير الحالة اترفض ومش هيتخزن لوقت تاني. جرّب لما النت يرجع.', true);
+    return;
+  }
   var next = (W3.myCourier.availability==='busy') ? 'available' : 'busy';
   if(next==='busy'){
     w3GeoWatchStop();
@@ -31698,16 +31703,13 @@ function w3ToggleCourierAvail(){
     }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نغيّر الحالة.', true); });
     return;
   }
-  /* التحوّل إلى «متاح» مشروط بإذن الموقع: بدونه لا يُفعَّل التوفر */
-  w3GeoRequest().then(function(ok){
-    if(!ok){ toast(W3_GEO_DENIED_MSG, true); try{ render(); }catch(e){} return; }
-    apiPatch('/couriers/me/availability', {availability:'available'}).then(function(c){
-      W3.myCourier = c||W3.myCourier;
-      w3GeoWatchStart();
-      toast('بقىت متاحًا لاستقبال المهام — موقعك يُشارَك حيًا.');
-      w3RefreshAll().then(function(){ render(); });
-    }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نغيّر الحالة.', true); });
-  });
+  /* B03 COU-003: location OPEN POLICY, default OFF — availability
+     never requires or starts live location sharing. */
+  apiPatch('/couriers/me/availability', {availability:'available'}).then(function(c){
+    W3.myCourier = c||W3.myCourier;
+    toast('بقىت متاحًا لاستقبال المهام.');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نغيّر الحالة.', true); });
 }
 function w3CourierAccept(id){
   if(W3._accepting){ return; }

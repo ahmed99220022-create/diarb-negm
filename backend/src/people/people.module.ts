@@ -2348,12 +2348,26 @@ export class PeopleService {
     return { deleted: true, courierId: id };
   }
   async setAvailability(userId: string, availability: 'available' | 'busy') {
+    if (availability !== 'available' && availability !== 'busy') {
+      throw new BadRequestException('حالة التوفر لازم تكون متاح أو مشغول');
+    }
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('ملف المندوب غير موجود');
-    // Manual toggle (courier going off duty) — never auto-healed by the
-    // effective-availability read (see effectiveAvailability).
+    // B03 COU-003: backend authoritative — an active delivery means
+    // busy; 'available' is rejected, never queued or stored.
+    if (availability === 'available') {
+      const eff = await this.effectiveAvailability([c]);
+      if (eff.get(c.id)?.hasActiveDelivery) {
+        throw new ConflictException('عندك توصيلة شغالة دلوقتي — حالتك مشغول لحد ما تخلّصها');
+      }
+    }
     c.availability = availability; c.availabilitySource = 'manual';
-    return this.courierView(await this.couriers.save(c));
+    const saved = await this.couriers.save(c);
+    await this.audit.save(this.audit.create({
+      actorId: userId, action: 'courier.availability_changed', resourceType: 'courier', resourceId: c.id,
+      details: { availability, self: true },
+    }));
+    return this.courierView(saved);
   }
   /** Fix round 18 (B-07, A-05) — the OWNER sets a courier's availability
    *  by courier id (the only route before this was the courier's own
@@ -2364,6 +2378,12 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
+    if (availability === 'available') {
+      const eff = await this.effectiveAvailability([c]);
+      if (eff.get(c.id)?.hasActiveDelivery) {
+        throw new ConflictException('المندوب عنده توصيلة شغالة — حالته مشغول لحد ما يخلّصها');
+      }
+    }
     c.availability = availability; c.availabilitySource = 'manual';
     const saved = await this.couriers.save(c);
     await this.audit.save(this.audit.create({

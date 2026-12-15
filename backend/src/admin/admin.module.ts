@@ -148,10 +148,23 @@ export class DeliveryFeeMatrixDto {
   @IsIn(DELIVERY_ZONE_IDS) destinationZoneId!: string;
   @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) fee!: number;
 }
+export const CONFIG_SECRET_MASK = '••••••••';
+export function maskConfigSecrets(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  for (const k of Object.keys(out)) {
+    if (/token|secret|password|api[_-]?key/i.test(k) && typeof out[k] === 'string' && out[k]) {
+      out[k] = CONFIG_SECRET_MASK;
+    }
+  }
+  return out;
+}
 export class ConfigDto {
   @IsString() @MaxLength(128) key!: string;
   @IsObject() value!: unknown;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  // B04 ADM-026 concurrent-edit guard: ISO updatedAt the editor saw.
+  @IsOptional() @IsString() @MaxLength(64) expectedUpdatedAt?: string;
 }
 /** Timed option toggle (Ahmed 2026-12-15): enable/disable an
  *  option (permission code), permanently or for a duration
@@ -2050,7 +2063,11 @@ export class AdminService {
   }
 
   // ---- app config (owner-changeable settings) ----
-  listConfig() { return this.config.find(); }
+  async listConfig() {
+    const rows = await this.config.find();
+    // B04 ADM-026: secrets never displayed — mask secret-shaped fields.
+    return rows.map((r) => ({ ...r, value: maskConfigSecrets(r.value) }));
+  }
   async setConfig(dto: ConfigDto, admin: AuthedUser) {
     // R35 (D-65) — app config is an admin.* setter: the route's
     // `admin.config` guard alone is not the check; only the DB-role
@@ -2068,7 +2085,26 @@ export class AdminService {
     if (dto.key === 'timed_option_overrides') {
       throw new ForbiddenException('الخيارات المؤقتة بتتعدّل من قسم «الخيارات المؤقتة» بس');
     }
-    this.validateConfigValue(dto.key, dto.value);    const existing = await this.config.findOne({ where: { key: dto.key } });
+    const existing = await this.config.findOne({ where: { key: dto.key } });
+    // B04 ADM-026: concurrent edit — stale editor gets 409 + current
+    // (masked) value so the UI can show a draft diff, never silent overwrite.
+    if (dto.expectedUpdatedAt && existing
+      && new Date(dto.expectedUpdatedAt).getTime() !== new Date(existing.updatedAt).getTime()) {
+      throw new ConflictException(
+        'الإعداد ده اتعدّل من حد تاني وانت بتعدّل — راجع الفرق قبل الحفظ. القيمة الحالية: '
+        + JSON.stringify(maskConfigSecrets(existing.value)));
+    }
+    // Masked secret round-trip keeps the stored secret.
+    if (existing && dto.value && typeof dto.value === 'object' && !Array.isArray(dto.value)
+      && existing.value && typeof existing.value === 'object' && !Array.isArray(existing.value)) {
+      const incoming = { ...(dto.value as Record<string, unknown>) };
+      const stored = existing.value as Record<string, unknown>;
+      for (const k of Object.keys(incoming)) {
+        if (incoming[k] === CONFIG_SECRET_MASK && typeof stored[k] === 'string') incoming[k] = stored[k];
+      }
+      dto = { ...dto, value: incoming };
+    }
+    this.validateConfigValue(dto.key, dto.value);
     const saved = existing
       ? await this.config.save(Object.assign(existing, { value: dto.value }))
       : await this.config.save(this.config.create(dto));
@@ -2083,7 +2119,12 @@ export class AdminService {
       }
       await syncNewsSectionBase(this.config, !!(dto.value as any).visible, admin.id);
     }
-    return saved;
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'admin.config_changed', resourceType: 'app_config',
+      resourceId: saved.id, resourceName: dto.key,
+      details: { key: dto.key, before: maskConfigSecrets(existing?.value ?? null), after: maskConfigSecrets(dto.value) },
+    }));
+    return { ...saved, value: maskConfigSecrets(saved.value) };
   }
 
   // ---- timed option toggles (Ahmed 2026-12-15) ----
