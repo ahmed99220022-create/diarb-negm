@@ -3,7 +3,7 @@
 // analysis where practical). Money is stored as integer piasters? No — as numeric
 // EGP with 2 decimals (type 'decimal'), matching the spec currency EGP.
 import {
-  Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn,
+  Entity, PrimaryGeneratedColumn, PrimaryColumn, Column, CreateDateColumn, UpdateDateColumn,
   Index, Unique, Check, ManyToOne, OneToMany, JoinColumn,
 } from 'typeorm';
 
@@ -3716,7 +3716,31 @@ export class AuthSession {
   @Column({ type: 'timestamptz', nullable: true }) lastUsedAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) revokedAt?: Date | null;
   @Column({ type: 'varchar', nullable: true }) revokeReason?: string | null;
+  /** Fix D: users.tokenVersion at mint. Guard + refresh require
+   *  equality, so a session created by a login that raced a
+   *  central revoke (snapshot missed its row, tv then bumped)
+   *  can never refresh into the new version. Nullable only for
+   *  pre-migration rows — the fix-D migration backfills from
+   *  users; code always writes it. */
+  @Column({ type: 'int', nullable: true }) tokenVersion?: number | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** Fix D: DB-backed login-lockout counters — one row per hashed
+ *  limiter key, so the 5/15-min budget is shared by every replica
+ *  and survives restarts even with scale flags OFF (Redis limiter
+ *  still takes over when SCALE_RATE_LIMIT_REDIS is on). Keys are
+ *  sha256 hashes only: no phone/email/IP in cleartext. RLS is
+ *  enabled in the creating migration (fix-d-session-revocation.sql)
+ *  and re-asserted by the boot sweep. */
+@Entity('auth_lockout_counters')
+@Index('IDX_auth_lockout_window', ['windowStart'])
+export class AuthLockoutCounter {
+  @PrimaryColumn({ type: 'varchar', length: 64 }) keyHash!: string;
+  @Column({ type: 'int', default: 0 }) count!: number;
+  @Column({ type: 'timestamptz' }) windowStart!: Date;
+  @Column({ type: 'int' }) windowMs!: number;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
@@ -3806,4 +3830,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter,];
