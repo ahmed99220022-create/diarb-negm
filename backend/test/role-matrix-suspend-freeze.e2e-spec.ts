@@ -115,7 +115,7 @@ async function freshEmployee(owner: string) {
   expect([200, 201]).toContain(ch.status);
   l = await req('POST', '/auth/login', undefined, { phone, password: newPw });
   expect([200, 201]).toContain(l.status);
-  return { token: l.body.token as string, employeeId, userId, phone };
+  return { token: l.body.token as string, employeeId, userId, phone, password: newPw };
 }
 async function seededRestaurant() {
   const vendors = await get('/vendors');
@@ -168,22 +168,27 @@ describe('F32 — suspended employee loses staff powers until re-activated', () 
       r = await get('/deliveries', staff.token);
       expect(r.status).toBe(200);
 
-      // SUSPEND — same token, no re-login: the freeze must bite at once.
+      // SUSPEND — dc roles suspend-revoke (unified): sessions are
+      // revoked at once, so the same token is 401 everywhere (stronger
+      // than the old 403 freeze; staff powers cannot apply).
       const susp = await reqRetry('PATCH', `/admin/employees/${staff.employeeId}`, owner, { accountStatus: 'suspended' });
       expect(susp.status).toBe(200);
       r = await get('/orders', staff.token);
-      expect(r.status).toBe(200);
-      expect(listOf(r.body).map((o: any) => o.id)).not.toContain(orderId);
+      expect(r.status).toBe(401);
       r = await get(`/orders/${orderId}`, staff.token);
-      expect(r.status).toBe(403);
+      expect(r.status).toBe(401);
       r = await get('/admin/reports/dashboard-counters', staff.token);
-      expect(r.status).toBe(403);
+      expect(r.status).toBe(401);
       r = await get('/deliveries', staff.token);
-      expect(r.status).toBe(403);
+      expect(r.status).toBe(401);
 
-      // RE-ACTIVATE — the role comes back on its own, no re-assignment.
+      // RE-ACTIVATE — role restored without re-assignment; revoked
+      // session stays revoked, fresh login carries the role again.
       const react = await reqRetry('PATCH', `/admin/employees/${staff.employeeId}`, owner, { accountStatus: 'active' });
       expect(react.status).toBe(200);
+      const relogin = await req('POST', '/auth/login', undefined, { phone: staff.phone, password: staff.password });
+      expect([200, 201]).toContain(relogin.status);
+      staff.token = relogin.body.token as string;
       r = await get('/orders', staff.token);
       expect(r.status).toBe(200);
       expect(listOf(r.body).map((o: any) => o.id)).toContain(orderId);
