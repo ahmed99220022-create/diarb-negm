@@ -318,7 +318,7 @@ describe('security-finish: temp passwords', () => {
 });
 
 describe('security-finish: suspend / terminate revoke staff powers immediately', () => {
-  it('suspend freezes admin.reports powers on the SAME token; re-activate restores them', async () => {
+  it('suspend revokes sessions at once (401); re-activate + fresh login restores powers', async () => {
     const owner = await ownerToken();
     const emp = await freshEmployee('محاسب اختبار أمني');
     const accountantRoleId = await roleIdByName('role-accountant');
@@ -349,29 +349,27 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     const linesBefore = (before.body.lines ?? []) as any[];
     expect(linesBefore.length).toBeGreaterThan(0);
     expect(linesBefore.some((l: any) => l.no === orderNumber)).toBe(true);
-    // Suspend: the SAME token must lose the platform-wide view at once.
+    // Suspend: ALL sessions revoked at once (2026-12-15) — the SAME
+    // token is dead (401), stronger than merely losing the view.
     const susp = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'suspended' });
     expect(susp.status).toBe(200);
     const during = await get('/finance/report', staffTok);
-    expect(during.status).toBe(200);
-    const linesDuring = (during.body.lines ?? []) as any[];
-    expect(linesDuring.length).toBe(0);
-    expect(linesDuring.some((l: any) => l.no === orderNumber)).toBe(false);
-    expect(linesDuring.every((l: any) => l.customerId !== emp.userId)).toBe(true);
-    // Re-activate: powers return with no re-assignment.
+    expect(during.status).toBe(401);
+    // Re-activate: old sessions stay dead; fresh login regains the
+    // platform-wide view with no re-assignment.
     const react = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'active' });
     expect(react.status).toBe(200);
-    const after = await get('/finance/report', staffTok);
+    expect((await get('/finance/report', staffTok)).status).toBe(401);
+    const afterTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body.token as string;
+    const after = await get('/finance/report', afterTok);
     expect(after.status).toBe(200);
     expect(((after.body.lines ?? []) as any[]).length).toBeGreaterThan(0);
     expect(((after.body.lines ?? []) as any[]).some((l: any) => l.no === orderNumber)).toBe(true);
-    // Terminate: role cleared permanently; platform view gone for good.
+    // Terminate: role cleared permanently; sessions revoked again.
     const term = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'terminated' });
     expect(term.status).toBe(200);
-    const gone = await get('/finance/report', staffTok);
-    expect(gone.status).toBe(200);
-    expect(((gone.body.lines ?? []) as any[]).length).toBe(0);
-    expect(((gone.body.lines ?? []) as any[]).some((l: any) => l.no === orderNumber)).toBe(false);
+    const gone = await get('/finance/report', afterTok);
+    expect(gone.status).toBe(401);
     const users = await get('/admin/users', owner);
     expect(users.status).toBe(200);
     const row = (Array.isArray(users.body) ? users.body : users.body.users ?? [])

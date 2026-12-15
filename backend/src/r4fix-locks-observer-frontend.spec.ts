@@ -200,12 +200,14 @@ describe('R4-D465 — no permanent observer / full-page scan', () => {
     expect(HTML).not.toContain('__w5obs');
     expect(HTML).not.toContain('w5ScheduleSweep');
     expect(HTML).not.toContain('document.body.textContent');
-    // two MutationObservers: the short-lived modal one that
-    // disconnects itself on success, plus the i18n in-place switch
-    // observer (69f4e81+5b2c698) — no-op in Arabic, subtree-scoped
-    // apply in English, own-write filtering, disconnects while applying
+    // Two observers only: the short-lived modal one that disconnects
+    // itself on success, and the AR/EN i18n one (2026-12-15) which
+    // runs ONLY while English is active — disconnected in Arabic,
+    // callback no-ops unless lang==='en', never a full-page scan.
     expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(2);
     expect(HTML).toContain('obs.disconnect()');
+    expect(HTML).toContain("if(lang !== 'en' || applying) return;");
+    expect(HTML).toContain('function stopObserver()');
   });
 
   it('copy is fixed at the template source and patched targetedly', () => {
@@ -269,7 +271,7 @@ describe('script blocks', () => {
       else if (cur) cur.push(line);
       else if (t.startsWith('<script>') && t.endsWith('</script>')) blocks.push(t.slice(8, -9));
     }
-    expect(blocks).toHaveLength(43); // 41 base + owner-options + i18n
+    expect(blocks).toHaveLength(43); // +AR/EN head+i18n blocks 2026-12-15
     for (const b of blocks) expect(() => new vm.Script(b)).not.toThrow();
   });
 });

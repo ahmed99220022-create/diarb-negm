@@ -39,6 +39,7 @@ import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompat
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
+import { employeeTemplatePermissions } from '../role-permissions';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
@@ -1588,8 +1589,8 @@ export class PeopleService {
     // with permissions is a grant — stale vendor session must re-prove.
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const role = dto.role?.trim() || 'staff';
-    if (!['manager', 'cashier', 'receptionist', 'staff', 'courier'].includes(role)) {
-      throw new BadRequestException('الدور لازم يكون مدير أو كاشير أو موظف استقبال أو موظف أو مندوب');
+    if (!['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier'].includes(role)) {
+      throw new BadRequestException('الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب');
     }
     // دور المندوب لشركة توصيل معتمَدة بس (بوابة القسم والاعتماد).
     const vendor = role === 'courier'
@@ -1600,7 +1601,12 @@ export class PeopleService {
     // تجميد النشاط: دعوة موظف/مندوب ومنح صلاحيات كتابة نشاط —
     // قراءة فقط وقت التجميد لحد سداد المستحقات.
     assertActivityNotFrozen(vendor);
-    const permissions = this.cleanTeamPermissions(dto.permissions);
+    // Employee role templates (2026-12-15): omitting permissions
+    // applies the role's template; an explicit list (incl. []) is
+    // the owner's exact choice and is never widened by a template.
+    const permissions = dto.permissions === undefined
+      ? this.cleanTeamPermissions(employeeTemplatePermissions(role) ?? [])
+      : this.cleanTeamPermissions(dto.permissions);
     const permissionWindows = this.cleanTeamWindows(dto.permissionWindows, user.id);
     // فكرة 1 (تحقق مالي 2026-12-10): عقد البحث هو الطريق الوحيد —
     // موبايل مطابق 100٪ + اسم بتشابه ≥70٪. مسار userId القديم اتقفل:
@@ -7582,6 +7588,10 @@ export class PeopleService {
       throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
         r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
     }
+    // No self-approval (2026-12-15): a delegated holder never
+    // confirms his own activity's subscription/commission receipt.
+    const receiptVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
+    await assertNotSelfDealing(this.ds, admin, receiptVendor?.ownerId);
     if ((r as SubscriptionPaymentReceipt).kind === 'commission') {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -7781,6 +7791,8 @@ export class PeopleService {
       throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
         r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
     }
+    const rejectVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
+    await assertNotSelfDealing(this.ds, admin, rejectVendor?.ownerId);
     await this.claimSubReceipt(r, 'rejected', { rejectReason: String(reason ?? '').trim() || null });
     // R65 — a commission receipt is rejected with commission wording
     // and its own audit action (the money never moved either way).

@@ -126,8 +126,8 @@ export class SettlementsService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    // Self-dealing (roles audit 2026-12-15): a delegated holder may
-    // never decide his OWN activity's money/status — owner exempt.
+    // No self-dealing (2026-12-15): a delegated holder never creates
+    // a settlement for his own activity.
     await assertNotSelfDealing(this.ds, u, v.ownerId);
     // Phase1A.2: scoped holder creates settlements for his vendor only.
     const effCreate = await effectivePermissions(this.ds, u);
@@ -216,12 +216,14 @@ export class SettlementsService {
   async markPaid(id: string, u: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('التسوية غير موجودة');
-    // Self-dealing (roles audit 2026-12-15): a delegated holder may
-    // never decide his OWN activity's money/status — owner exempt.
-    const _pre = await this.settlements.findOne({ where: { id } });
-    if (_pre) {
-      const _v = await this.vendors.findOne({ where: { id: _pre.vendorId } });
-      if (_v) await assertNotSelfDealing(this.ds, u, _v.ownerId);
+    // No self-approval (2026-12-15): neither the settlement's creator
+    // (four-eyes) nor the vendor owner himself may mark it paid with
+    // a delegated permission; the platform owner is exempt.
+    const pre = await this.settlements.findOne({ where: { id } });
+    if (pre) {
+      await assertNotSelfDealing(this.ds, u, pre.createdBy);
+      const sv = await this.vendors.findOne({ where: { id: pre.vendorId } });
+      await assertNotSelfDealing(this.ds, u, sv?.ownerId);
     }
     // R3-D121: انتقال شرطي ذرّي واحد — UPDATE ... WHERE status=
     // 'review' فقط. كان قراءة-ثم-حفظًا فنجح mark-paid 4/4 متزامنًا.

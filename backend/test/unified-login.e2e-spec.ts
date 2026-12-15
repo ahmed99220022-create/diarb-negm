@@ -172,12 +172,13 @@ describe('unified login — one login for everyone', () => {
     const term = await req('PATCH', `/admin/employees/${employeeId}`, admin, { accountStatus: 'terminated' });
     expect(term.status).toBe(200);
     expect(term.body.accountStatus).toBe('terminated');
-    // The role is gone from the directory, and the same token loses the
-    // accountant-only surface on its very next call (no re-login needed).
+    // The role is gone from the directory, and termination revokes
+    // ALL sessions at once (2026-12-15): the same token is dead
+    // (401), not merely powerless (403).
     const rowAfter = await findByPhone();
     expect(rowAfter?.customRoleId).toBeNull();
     const duesAfter = await req('GET', '/admin/reports/dues', tok);
-    expect(duesAfter.status).toBe(403);
+    expect(duesAfter.status).toBe(401);
     // The account itself still signs in as a plain customer.
     const again = await req('POST', '/auth/login', undefined, { phone, password: 'RoleRevoke123' });
     expect([200, 201]).toContain(again.status);
@@ -209,17 +210,21 @@ describe('unified login — one login for everyone', () => {
     expect([200, 201]).toContain(relogin.status);
     const tok = relogin.body.token as string;
     expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(200);
-    // Suspend: the role stays assigned in the directory, but its powers
-    // stop on the very next call with the same token.
+    // Suspend: the role stays assigned in the directory, and all
+    // sessions are revoked at once (2026-12-15) — same token 401.
     const susp = await req('PATCH', `/admin/employees/${employeeId}`, admin, { accountStatus: 'suspended' });
     expect(susp.status).toBe(200);
     expect(susp.body.accountStatus).toBe('suspended');
     expect((await findByPhone())?.customRoleId).toBeTruthy();
-    expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(403);
-    // Re-activate: the same role's powers return with no re-assignment.
+    expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(401);
+    // Re-activate: old sessions stay dead; a fresh login gets the
+    // same role's powers back with no re-assignment.
     const react = await req('PATCH', `/admin/employees/${employeeId}`, admin, { accountStatus: 'active' });
     expect(react.status).toBe(200);
-    expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(200);
+    expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(401);
+    const relogin2 = await req('POST', '/auth/login', undefined, { phone, password: 'RoleSusp123' });
+    expect([200, 201]).toContain(relogin2.status);
+    expect((await req('GET', '/admin/reports/dues', relogin2.body.token as string)).status).toBe(200);
   }, 60000);
 
   it('terminated employee who is ALSO a vendor keeps the vendor session — employee:null, vendorId kept', async () => {

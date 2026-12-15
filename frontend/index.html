@@ -44,6 +44,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="ديرب نجم" />
     <title>المنصة الخدمية - ديرب نجم</title>
+    <script>try{var _l=localStorage.getItem('dn-lang');if(_l==='en'){document.documentElement.setAttribute('lang','en');document.documentElement.setAttribute('dir','ltr');}}catch(e){}</script>
     <script>try{var _t=localStorage.getItem('dn-theme');if(_t==='dark')document.documentElement.setAttribute('data-theme','dark');else if(_t==='light')document.documentElement.setAttribute('data-theme','light');}catch(e){}</script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -103,6 +104,12 @@
       img{max-width:100%}
       a{color:var(--link)}
       .wrap{max-width:1180px;margin:0 auto;padding:0 16px}
+
+      /* GLOBAL-UI i18n: LTR mirror + visible focus (WCAG 2.2 AA) */
+      html[dir="ltr"] body{text-align:left}
+      html[dir="ltr"] .crumb{direction:ltr}
+      #langBtn{min-height:2.75rem;font-weight:800}
+      :focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
       /* ---------- Splash ---------- */
       #splash{position:fixed;inset:0;z-index:400;background:radial-gradient(120% 120% at 50% 0%,var(--green-800),var(--green-950) 70%);display:flex;align-items:center;justify-content:center;padding:24px;transition:opacity .5s ease,visibility .5s}
@@ -701,7 +708,7 @@
           <span class="brand-txt"><b>المنصة الخدمية</b><span class="brand-city">مدينة ديرب نجم</span></span>
         </a>
         <div class="top-actions">
-          <button class="cart-btn" id="langBtn" onmousedown="event.preventDefault()" onclick="dnToggleLang()" aria-label="Switch to English" lang="en">EN</button>
+          <button class="cart-btn" id="langBtn" type="button" data-no-i18n lang="en" aria-label="Switch to English">English</button>
           <button class="cart-btn" id="bellBtn" onclick="openNotifications()" aria-label="مركز الإشعارات" style="display:none"></button>
           <button class="cart-btn" id="soundBtn" onclick="toggleSounds()" aria-label="تشغيل/كتم الأصوات">♪</button>
           <button class="cart-btn" id="themeBtn" onclick="cycleTheme()" aria-label="تبديل المظهر (تلقائي/داكن/فاتح)">◐ تلقائي</button>
@@ -1924,7 +1931,21 @@ var DN_QUEUE_ALLOW = [
   /^\/subscriptions\/vendor\/[^/]+\/commission-cash-paid$/,
   /^\/admin\/delivery-companies\/[^/]+\/payments$/
 ];
+/* Denylist (2026-12-15, error-prevention): even if a future edit
+   widens the allowlist, these NEVER queue offline — refunds,
+   payouts/wallet moves, permission/role changes, approvals, terms
+   and status flips need a live server decision, and a queued op
+   is only ever shown as pending, never as completed. Checked
+   FIRST, before the allowlist. */
+var DN_QUEUE_DENY = [
+  /\/(refunds?|payouts?|wallet|permissions?|roles?|terms|approve|activation)(\/|$)/,
+  /\/status(\/|$)/
+];
+function dnQueueDenied(path){
+  return DN_QUEUE_DENY.some(function(re){ return re.test(String(path || '')); });
+}
 function dnQueueAllowlisted(path){
+  if(dnQueueDenied(path)) return false;
   return DN_QUEUE_ALLOW.some(function(re){ return re.test(String(path || '')); });
 }
 /* ---- D-1: encryption at rest for queued bodies ----
@@ -3641,7 +3662,7 @@ function enumLabelAr(map, v, fallback){
 }
 var STATUS_AR = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', on_way:'في الطريق', onway:'في الطريق', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'مفتوح', pending:'قيد الانتظار', pending_payment:'بانتظار الدفع', pending_cod:'الدفع عند الاستلام', pending_approval:'بانتظار الاعتماد', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', receipt_submitted:'تم إرسال الإيصال', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', approved:'معتمد', accepted:'مقبول', assigned:'مُسند', chosen:'تم الاختيار', withdrawn:'مسحوب', void:'لاغي', no_show:'لم يحضر', paid:'مدفوع', partially_paid:'مدفوع جزئيًا', partial:'جزئي', unpaid:'غير مدفوع', picked:'تم الاستلام', picked_up:'تم الاستلام من النشاط', active:'نشط', inactive:'غير نشط', suspended:'موقوف', blocked:'محظور', banned:'محظور', stopped:'موقوف', expired:'منتهي', terminated:'منتهي', onleave:'إجازة', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', due:'مستحق', overdue:'متأخر', due_soon:'يستحق قريبًا', none:'لا يوجد', review:'قيد المراجعة', reviewing:'قيد المراجعة', under_review:'قيد المراجعة', processing:'قيد المعالجة', in_progress:'قيد التنفيذ', waiting:'بانتظار', waiting_customer:'بانتظار العميل', resolved:'تم الحل', closed:'مغلق', done:'مكتمل', doing:'قيد التنفيذ', actioned:'تم اتخاذ إجراء', dismissed:'تم التجاهل', unverified:'غير موثّق', docs_pending:'بانتظار المستندات', verified:'موثّق', trusted:'موثوق', premium_partner:'شريك مميز', success:'ناجحة', failed:'فاشلة', ok:'يعمل', error:'خطأ', down:'متوقف', available:'متاح', busy:'مشغول', offline:'غير متاح', online:'متاح', cash_pending_admin:'بانتظار صرف الإدارة', settled_cash:'تم الصرف كاش', settled_wallet:'تم التسوية في المحفظة', settled_customer:'تم التسليم للعميل', disputed:'متنازع عليه', recorded:'مسجل', warning:'تحذير', over:'تجاوز الحد'};
 function statusLabelAr(v){ return enumLabelAr(STATUS_AR, v); }
-var ROLE_AR = {staff:'موظف', manager:'مدير', cashier:'كاشير', receptionist:'موظف استقبال', courier:'مسؤول توصيل', customer:'عميل', vendor:'صاحب نشاط', admin:'مالك المنصة', owner:'مالك المنصة', employee:'موظف', delivery_company:'شركة توصيل', company:'شركة توصيل', guest:'زائر', user:'مستخدم'};
+var ROLE_AR = {staff:'موظف', manager:'مدير', supervisor:'مشرف', sales:'موظف مبيعات', cashier:'كاشير', accountant:'محاسب', receptionist:'موظف استقبال', courier:'مسؤول توصيل', customer:'عميل', vendor:'صاحب نشاط', admin:'مالك المنصة', owner:'مالك المنصة', employee:'موظف', delivery_company:'شركة توصيل', company:'شركة توصيل', guest:'زائر', user:'مستخدم'};
 function roleLabelAr(v){ return enumLabelAr(ROLE_AR, v); }
 var SEVERITY_AR = {minor:'بسيطة', major:'كبيرة', critical:'حرجة', low:'منخفضة', medium:'متوسطة', high:'عالية', urgent:'عاجلة'};
 function severityLabelAr(v){ return enumLabelAr(SEVERITY_AR, v); }
@@ -3653,7 +3674,7 @@ var DOC_TYPE_AR = {national_id:'بطاقة الرقم القومي', trade_licen
 function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
-var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', owner_option:'خيار المالك', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد'};
+var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد'};
 var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'حذف مدة مؤقتة لعضو الفريق'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
@@ -35464,6 +35485,7 @@ function wfinCanBannerHTML(){
 function w4EmpStatusPill(st){
   if(st === 'active') return '<span class="pill pill-paid">نشط</span>';
   if(st === 'suspended') return '<span class="pill pill-conf">موقوف</span>';
+  if(st === 'on_leave') return '<span class="pill pill-new">إجازة</span>';
   if(st === 'terminated') return '<span class="pill pill-late">منتهٍ</span>';
   return '<span class="pill">' + esc(orderStatusLabel(st)) + '</span>';
 }
@@ -35561,7 +35583,7 @@ adminRoles = function(){
     + '<div class="field"><label for="emp-f-dept">الإدارة / القسم *</label><select id="emp-f-dept"' + (!(W4.departments || []).length ? ' disabled' : '') + '>' + (W4.departments || []).map(function(d){ return '<option value="' + d.id + '">' + esc(d.nameAr || '') + '</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="emp-f-manager">المدير المباشر</label><select id="emp-f-manager"><option value="">بدون مدير مباشر</option>' + (W4.employees || []).map(function(m){ return '<option value="' + m.id + '">' + esc(w4EmpNameOf(m)) + '</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="emp-f-hire">تاريخ التعيين</label><input id="emp-f-hire" type="date" value="' + dateISO(0) + '" /></div>'
-    + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="terminated">منتهٍ</option></select></div>'
+    + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="on_leave">إجازة</option><option value="terminated">منتهٍ</option></select></div>'
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات) — من المنصة</label><select id="emp-f-role"' + (!w4StaffRoles().length ? ' disabled' : '') + '><option value="">لا دور مُسندًا — بلا صلاحيات</option>' + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '">' + esc(x.name) + '</option>'; }).join('') + '</select></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="saveEmployeeForm()"' + (!(W4.departments || []).length ? ' disabled title="أضف قسمًا الأول من «الأقسام» أعلاه — ماينفعش حفظ سجل موظف بلا قسم"' : '') + '>حفظ سجل الموظف</button>' + (!(W4.departments || []).length ? '<span class="small" style="color:#c0392b">الحفظ متوقف — لا توجد أقسام محمّلة بعد؛ أضف قسمًا الأول من «الأقسام» أعلاه، أو حدّث الصفحة وحاول تاني.</span>' : '') + '<button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + (!(W4.departments || []).length ? ((W4.departmentsLoaded ? '<div class="notice notice-gold" style="margin:8px 0 0">' + icon('info') + '<span><b>لا توجد أقسام بعد — ماينفعش حفظ سجل موظف بلا قسم.</b> أنشئ قسمًا الأول من قسم «الأقسام» أعلاه (حقل «اسم القسم الجديد» + زر «إضافة القسم»)، وبعدين احفظ سجل الموظف. <button class="btn btn-gold btn-sm" onclick="document.getElementById(\'dept-name\').scrollIntoView();document.getElementById(\'dept-name\').focus()">إنشاء قسم الآن</button></span></div>' : '<p class="small muted" style="margin:8px 0 0">جاري تحميل الأقسام…</p>')) : '')
@@ -37243,7 +37265,7 @@ vendorTeamTab = function(b){
     + '<div class="form-grid">'
     + '<div class="field"><label for="tm-name">اسم الموظف (زي ما هو مسجّل تقريبًا)</label><input id="tm-name" data-focus-key="team-invite-name" placeholder="الاسم الكامل للعميل" /></div>'
     + '<div class="field"><label for="tm-phone">رقم الموبايل المسجّل (بالظبط)</label><input id="tm-phone" data-focus-key="team-invite-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="tm-role">دور العضو — بيضبط صلاحيات بداية لقسمك وتقدر تعدّلها</label><select id="tm-role" data-focus-key="team-invite-role" onchange="applyTeamInvitePreset(this.value)"><option value="staff">موظف</option><option value="manager">مدير نشاط</option><option value="cashier">كاشير</option><option value="receptionist">استقبال</option></select></div>'
+    + '<div class="field"><label for="tm-role">دور العضو — بيضبط صلاحيات بداية لقسمك وتقدر تعدّلها</label><select id="tm-role" data-focus-key="team-invite-role" onchange="applyTeamInvitePreset(this.value)"><option value="staff">موظف</option><option value="manager">مدير نشاط</option><option value="supervisor">مشرف</option><option value="sales">مبيعات</option><option value="cashier">كاشير</option><option value="accountant">محاسب</option><option value="receptionist">استقبال</option></select></div>'
     + '</div>'
     + '<div class="form-actions"><button type="button" class="btn btn-soft" style="min-height:44px" data-focus-key="team-invite-search" onclick="i1SearchEmployee(\'' + escJs(bizId) + '\')">بحث بالاسم والموبايل معًا</button></div>'
     + '<div id="tm-search-result" class="small" style="margin-top:8px"></div>'
@@ -49044,15 +49066,38 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
 </script>
 
 <script>
-/* ================= i18n: عربي/English in-place (Ahmed 2026-12-15) =================
-   Switching language NEVER navigates: same section/activity/screen, same
-   view/role/tabs/hash/scroll, unsaved form values + focus/caret restored.
-   Arabic is the source UI; English is a dictionary layer over rendered
-   text nodes + placeholder/title/aria-label. User-entered values (input
-   values, business/product names typed by people) are never rewritten —
-   only known UI phrases translate, unknown text stays as-is. */
+/* =====================================================================
+   GLOBAL-UI (2026-12-15) — Arabic/English in-place language switch.
+   Ahmed's rule: switching language inside any section/activity/screen
+   flips the language and EVERYTHING else stays the same — never exits
+   to home, preserves screen, scroll, form state and filters.
+   How: NO re-render, NO navigation, NO reload. We translate the live
+   DOM text nodes + translatable attributes in place, remember every
+   original (WeakMap), and restore them exactly when switching back.
+   A MutationObserver translates anything the app renders later while
+   English is active (toasts, modals, re-renders, live updates).
+   User-generated content: input/textarea values are never touched;
+   anything marked [data-user-content] or [data-no-i18n] is skipped.
+   Choice persists in localStorage 'dn-lang'; an early <head> script
+   sets lang/dir before first paint so refresh keeps the same screen
+   (existing hash routing) in the chosen language.
+   ===================================================================== */
 (function(){
-  var DICT = {
+'use strict';
+var STATES = {
+  loading:    {ar:'جاري التحميل…', en:'Loading…'},
+  saving:     {ar:'جاري الحفظ…', en:'Saving…'},
+  success:    {ar:'تم بنجاح', en:'Done successfully'},
+  offline:    {ar:'أنت غير متصل بالإنترنت — البيانات المعروضة قد لا تكون محدّثة. سنعيد الاتصال تلقائيًا.', en:'You are offline — what you see may not be up to date. We will reconnect automatically.'},
+  empty:      {ar:'لا توجد نتائج هنا بعد.', en:'Nothing here yet.'},
+  permission: {ar:'ليس لديك صلاحية لتنفيذ هذا الإجراء.', en:'You do not have permission to do this.'},
+  conflict:   {ar:'تغيّرت البيانات أثناء عملك — حدّث الصفحة وحاول مرة أخرى، ولن يضيع ما كتبته.', en:'The data changed while you were working — refresh and try again; what you typed is kept.'},
+  error:      {ar:'حدث خطأ — حاول مرة أخرى.', en:'Something went wrong — please try again.'}
+};
+/* AR -> EN dictionary. Exact whole-string match first, then longest-first
+   word-boundary phrase replacement, so composite labels compose. */
+var DICT = {
+/* merged entries from in-place switch (unify) */
     'المنصة الخدمية':'Diarb Negm Services','مدينة ديرب نجم':'Diarb Negm City','ديرب نجم':'Diarb Negm',
     'البيانات المعروضة محفوظة على المنصة':'Data shown is saved on the platform',
     'تسجيل حساب جديد':'Create account','تسجيل الدخول':'Sign in','تسجيل الخروج':'Sign out','حسابي':'My account',
@@ -49188,229 +49233,529 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
     'المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)':'Available sizes (optional — fashion only)',
     'المخزون المتاح':'Available stock','نوع الكمية':'Quantity type','نوع العنصر':'Item type',
     'امسح المسودة وابدأ من جديد':'Discard draft and start over'
-  };
-  var KEYS = Object.keys(DICT).sort(function(a,b){ return b.length - a.length; });
-  var origText = (typeof WeakMap === 'function') ? new WeakMap() : null;
-  var origAttr = (typeof WeakMap === 'function') ? new WeakMap() : null;
-  function escRe(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-  var RE_CACHE = {};
-  /* One combined alternation (longest key first) = single pass per string
-     instead of 311 indexOf + regex compiles (~0.9ms/string before). */
-  var BIG_RE = null;
-  /* Substring pass: multi-word UI phrases only. Single dict words
-     (طلبات/يوم/ساعة…) translate solely as a whole text node via the
-     exact-match branch above — otherwise a user/vendor/product name
-     containing such a word would be mangled (data-no-i18n sites are
-     the second line of defence). */
-  var PHRASE_KEYS = KEYS.filter(function(k){ return k.indexOf(' ') > -1; });
-  try{ BIG_RE = new RegExp('(?<![\\u0600-\\u06FF])(' + PHRASE_KEYS.map(escRe).join('|') + ')(?![\\u0600-\\u06FF])', 'g'); }catch(e){ BIG_RE = null; }
-  var T_CACHE = (typeof Map === 'function') ? new Map() : null;
-  function keyRe(k){
-    if(!(k in RE_CACHE)){
-      try{ RE_CACHE[k] = new RegExp('(?<![\\u0600-\\u06FF])' + escRe(k) + '(?![\\u0600-\\u06FF])', 'g'); }
-      catch(e){ RE_CACHE[k] = null; }
-    }
-    return RE_CACHE[k];
+/* brand / chrome */
+'المنصة الخدمية':'Diarb Negm Services','مدينة ديرب نجم':'Diarb Negm City','ديرب نجم':'Diarb Negm',
+'البيانات المعروضة محفوظة على المنصة':'Data shown is saved on the platform',
+'كل احتياجاتك في مكان واحد':'Everything you need in one place',
+'مركز الإشعارات':'Notifications','تشغيل/كتم الأصوات':'Turn sounds on/off',
+'تبديل المظهر (تلقائي/داكن/فاتح)':'Theme (auto/dark/light)','سلة الطلبات':'Cart',
+'تسجيل حساب جديد':'Create account','تسجيل الدخول':'Sign in','تسجيل الخروج':'Sign out',
+'حسابي':'My account','الرئيسية':'Home','سياسة الخصوصية':'Privacy policy',
+'محتوى المنصة':'Platform content','تلقائي':'Auto','داكن':'Dark','فاتح':'Light',
+'اللغة':'Language',
+/* sections (19) */
+'الملاعب والرياضة':'Sports & pitches','المطاعم والكافيهات':'Restaurants & cafés',
+'الملابس والأزياء':'Clothing & fashion','الموبايلات والإلكترونيات':'Phones & electronics',
+'الأطباء والعيادات':'Doctors & clinics','الصيدليات':'Pharmacies',
+'السوبر ماركت والمواد الغذائية':'Supermarket & groceries','العقارات':'Real estate',
+'السيارات والمركبات':'Cars & vehicles','الوظائف والتوظيف':'Jobs & hiring',
+'التعليم':'Education','الخدمات المنزلية':'Home services','المناسبات والأفراح':'Events & weddings',
+'النقل والتوصيل':'Transport & delivery','المحلات والمولات':'Shops & malls',
+'الخدمات الحكومية والمجتمعية':'Government & community services',
+'الإعلانات المبوبة':'Classified ads','الأخبار والفعاليات المحلية':'Local news & events',
+'الخروجات والألعاب':'Outings & games','كل الأقسام':'All sections','الأقسام':'Sections','القسم':'Section',
+/* roles */
+'مالك المنصة':'Platform owner','صاحب النشاط':'Business owner','التاجر':'Merchant','التاجرة':'Merchant',
+'موظف':'Employee','الموظف':'The employee','موظفون':'Employees','الموظفون':'Employees',
+'عميل':'Customer','العميل':'The customer','عملاء':'Customers','مستخدم':'User','المستخدم':'The user',
+'مستخدمون':'Users','مسؤول التوصيل':'Delivery manager','مسؤول توصيل':'Delivery manager',
+'مندوب التوصيل':'Courier','مندوب':'Courier','شركة توصيل':'Delivery company','شركة التوصيل':'The delivery company',
+'زائر':'Guest','ضيف':'Guest','موظف المنصة':'Platform staff','موظف استقبال':'Receptionist',
+'دكتور':'Doctor','طبيب':'Doctor','الأطباء':'Doctors','صيدلية':'Pharmacy','حر':'Freelance',
+'الدور':'Role','الأدوار':'Roles','صلاحية':'permission','الصلاحيات':'Permissions','صلاحيات':'permissions',
+'إدارة الأدوار والصلاحيات':'Roles & permissions','منح الصلاحيات وتغيير النشاط':'Grant permissions & change business',
+'مسموح':'Allowed','ممنوع':'Not allowed','للمالك بس':'Owner only','للمالك فقط':'Owner only',
+/* common actions */
+'إلغاء':'Cancel','إغلاق':'Close','حفظ':'Save','حفظ التعديل':'Save changes','تعديل':'Edit',
+'مسح':'Delete','حذف':'Delete','امسح نهائي':'Delete permanently','تراجع':'Undo','بحث':'Search',
+'إعادة المحاولة':'Try again','حاول تاني':'Try again','حاول مرة أخرى':'Try again',
+'تأكيد':'Confirm','اعتماد':'Approve','رفض':'Reject','قبول':'Accept','إضافة':'Add','أضف':'Add',
+'جديد':'New','جديدة':'New','رجوع':'Back','التالي':'Next','السابق':'Previous','إرسال':'Send',
+'أرسل':'Send','عرض':'View','فتح':'Open','اختر':'Choose','اختيار':'Choose','تفعيل':'Activate',
+'فعّل':'Activate','عطّل':'Disable','تعطيل':'Disable','إيقاف':'Suspend','تشغيل':'Turn on',
+'إعادة تعيين':'Reset','تحديث':'Refresh','نشر':'Publish','اعتماد ونشر':'Approve & publish',
+'تمييز كمقروء':'Mark as read','الكل':'All','نعم':'Yes','أخرى':'Other',
+'إجراءات':'Actions','تفاصيل':'Details','المزيد':'More','تصفح':'Browse',
+'طلب':'Order','اطلب':'Order now','حجز':'Booking','احجز':'Book now','شراء':'Buy','بيع':'Sell',
+'دفع':'Pay','ادفع':'Pay now','استلام':'Receive','تسليم':'Deliver','توصيل':'Delivery',
+'إلغاء الطلب':'Cancel order','إلغاء الحجز':'Cancel booking','إلغاء الحجوزات':'Cancel bookings',
+'تأكيد الإلغاء':'Confirm cancellation','رفض الطلب':'Reject order','رفض مع سبب':'Reject with a reason',
+'تأكيد الرفض':'Confirm rejection','فتح الطلب':'Open order','عرض حجوزاتي':'View my bookings',
+'عرض حسابي':'View my account','تصفح الأنشطة':'Browse businesses','إلغاء التعديل':'Cancel editing',
+'حفظ على المنصة':'Save to platform','تحويل إلى مهمة':'Convert to a task','كشف جديد':'New statement',
+'تعديل المنتجات':'Edit products','مسح المنتجات':'Delete products','تحديث حالة الطلبات':'Update order statuses',
+'إدارة نشاطي':'Manage my business','تقاريري':'My reports','التقارير':'Reports','تقرير':'Report',
+'لوحة تحكم المنصة':'Platform dashboard','نظرة عامة':'Overview','المهام':'Tasks','مهمة':'Task',
+'الجدول':'Schedule','الحضور':'Attendance','الملف الشخصي':'Profile','الفروع':'Branches','فرع':'Branch',
+'المالية':'Finance','الإعدادات':'Settings','الخدمات والمنتجات':'Services & products',
+'الخدمات':'Services','خدمة':'Service','المنتجات':'Products','منتج':'Product','الأنشطة':'Businesses',
+'نشاط':'Business','النشاط':'The business','إعلانات':'Ads','إعلان':'Ad',
+'الإعلانات':'Ads','الإشعارات':'Notifications','إشعار':'Notification',
+/* statuses */
+'الحالة':'Status','نشط':'Active','مفعّل':'Enabled','معطّل':'Disabled','مؤكد':'Confirmed',
+'ملغي':'Cancelled','ملغاة':'Cancelled','مرفوض':'Rejected','مقبول':'Accepted','معتمد':'Approved',
+'قيد المراجعة':'Under review','قيد التحضير':'Being prepared','قيد التنفيذ':'In progress',
+'قيد المعالجة':'Processing','بانتظار الدفع':'Awaiting payment','بانتظار الاعتماد':'Awaiting approval',
+'بانتظار التفعيل':'Awaiting activation','بانتظار تأكيد الدفع':'Awaiting payment confirmation',
+'بانتظار تأكيد استلام الدفع':'Awaiting payment-receipt confirmation',
+'بانتظار اختيار عرض':'Awaiting offer selection','في الطريق':'On the way','خرج للتوصيل':'Out for delivery',
+'تم التسليم':'Delivered','تم التوصيل':'Delivered','تم الاستلام':'Received','مكتمل':'Completed',
+'مدفوع':'Paid','لم يدفع بعد':'Not paid yet','مستحق':'Due','متأخر':'Overdue','موقوف':'Suspended',
+'موقوف مؤقت':'Temporarily suspended','محظور':'Blocked','متاح':'Available','غير متاح':'Unavailable',
+'مفتوح':'Open','مغلق':'Closed','مقفول':'Closed','غير مُسندة':'Unassigned',
+'عاجلة':'Urgent','عالية':'High','منخفضة':'Low','عادية':'Normal','الأولوية':'Priority',
+'في فترة السماح':'In grace period','تم إلغاء الحجز':'Booking cancelled',
+'تم إلغاء حجز الطاولة':'Table booking cancelled','محجوزة بالفعل':'Already booked',
+'متقطع':'Intermittent','مستمر':'Ongoing','إجازة':'Leave','عام':'General',
+/* money / payment */
+'المبلغ':'Amount','المبلغ:':'Amount:','بمبلغ':'for','الإجمالي':'Total','السعر':'Price','السعر:':'Price:',
+'السعر (ج.م) *':'Price (EGP) *','ج.م':'EGP','جنيه':'EGP','طريقة الدفع':'Payment method',
+'طريقة الدفع *':'Payment method *','وسيلة الدفع':'Payment method','الدفع':'Payment',
+'الدفع عند الاستلام':'Cash on delivery','نقدي':'Cash','كاش':'Cash','كاش في الموقع':'Cash on site',
+'محفظة':'Wallet','المحفظة':'Wallet','إنستا باي':'InstaPay','إنستاباي':'InstaPay',
+'حساب بنكي':'Bank account','تحويل بنكي':'Bank transfer','البنك':'Bank',
+'فودافون كاش':'Vodafone Cash','اتصالات كاش':'Etisalat Cash','أورانج كاش':'Orange Cash',
+'حالة الدفع':'Payment status','بيانات الدفع':'Payment details','بيانات الدفع الخاصة بي':'My payment details',
+'بيانات الدفع —':'Payment details —','عمولة':'Commission','اشتراك':'Subscription',
+'الاشتراك الشهري':'Monthly subscription','لا يوجد اشتراك':'No subscription','/شهر':'/month',
+'الشهر الحالي':'This month','استرداد':'Refund','الاسترداد':'Refund',
+'تأكيد دفع كاش':'Confirm cash payment','لم يصلني الدفع':'I did not receive the payment',
+'صورة الإيصال':'Receipt photo','إيصال':'receipt','رقم الإيصال':'Receipt number',
+'الرصيد':'Balance','الاستضافة والرصيد':'Hosting & balance','خصم':'Discount','رسوم':'Fees',
+'رسوم التوصيل':'Delivery fee','مجاني':'Free','مجانًا':'Free','ضريبة':'Tax','فاتورة':'Invoice',
+'كشف حساب':'Statement','البيان':'Description','التاريخ':'Date','الوقت':'Time','الموعد':'Appointment',
+'من تاريخ':'From date','إلى تاريخ':'To date','اليوم':'Today','غدًا':'Tomorrow','أمس':'Yesterday',
+'الساعة':'at','صباحًا':'AM','مساءً':'PM','ظهرًا':'noon','عصرًا':'PM','منتصف الليل':'midnight',
+'يوم':'day','أيام':'days','ساعة':'hour','ساعات':'hours','دقيقة':'minute','دقائق':'minutes',
+'الوقت المتوقع (دقيقة)':'Estimated time (minutes)',
+'يناير':'January','فبراير':'February','مارس':'March','أبريل':'April','مايو':'May','يونيو':'June',
+'يوليو':'July','أغسطس':'August','سبتمبر':'September','أكتوبر':'October','نوفمبر':'November','ديسمبر':'December',
+'السبت':'Saturday','الأحد':'Sunday','الاثنين':'Monday','الثلاثاء':'Tuesday','الأربعاء':'Wednesday',
+'الخميس':'Thursday','الجمعة':'Friday',
+/* forms / fields */
+'الاسم':'Name','رقم الهاتف':'Phone number','رقم الهاتف *':'Phone number *',
+'الهاتف':'Phone','البريد الإلكتروني':'Email','الإيميل':'Email','كلمة المرور':'Password',
+'إعادة تعيين كلمة المرور':'Reset password','العنوان':'Address','الوصف':'Description',
+'النوع':'Type','الفئة':'Category','المنطقة':'Area','المدينة':'City','سبب الزيارة':'Reason for visit',
+'سبب الرفض من الإدارة:':'Rejection reason from management:','السبب':'Reason','ملاحظات':'Notes',
+'تعليق':'Comment','تقييم':'Rating','تقييمك بالنجوم':'Your star rating','شكوى':'Complaint',
+'اقتراح':'Suggestion','تذكرة':'Ticket','البلاغ':'Report','خط العرض':'Latitude','خط الطول':'Longitude',
+'الموقع':'Location','الخريطة':'Map','الموقع في جوجل مابس':'Location on Google Maps',
+'نوع الخدمة':'Service type','عنوان الإعلان *':'Ad title *','تاريخ التعيين':'Assignment date',
+'حالة الحساب':'Account status','تفعيل الحساب':'Activate account','حسابك واحد لكل شيء:':'One account for everything:',
+'بدء إعداد النشاط التجاري':'Start setting up your business',
+'أنا صاحب نشاط — أريد الإعلان عن منتجاتي':'I own a business — I want to list my products',
+'تصفح واطلب من الأقسام الأخرى':'Browse and order from other sections',
+'منطقة تغطيتك:':'Your coverage area:','حجز خدمة':'Book a service','حجوزات الطاولات':'Table bookings',
+'تأكيد حجز الطاولة':'Confirm table booking','إلغاء الحجز وتحرير الفترة':'Cancel booking and free the slot',
+'مهام التوصيل':'Delivery tasks','صاحب الطلب':'Customer','صاحب الطلب:':'Customer:',
+'الطلب':'The order','الطلب:':'Order:','الطلبات':'Orders','الحجوزات':'Bookings','الحجز':'The booking',
+'السلة':'Cart','إضافة إلى السلة':'Add to cart','إتمام الطلب':'Checkout','تأكيد الطلب':'Confirm order',
+'اعتماد طلبات الانضمام':'Approve join requests','طلبات الانضمام':'Join requests',
+'إدارة الموارد والمواعيد':'Resources & schedules','إدارة':'Manage','إدارة الموظفين':'Manage employees',
+'الموظفون والصلاحيات':'Employees & permissions',
+/* vehicles / misc nouns */
+'موتوسيكل':'Motorcycle','سيارة':'Car','دراجة':'Bicycle','توكتوك':'Tuk-tuk',
+'سيرًا على الأقدام':'On foot','وسيلة النقل':'Transport','— وسيلة النقل:':'— Transport:',
+'مبوبة':'Classifieds','سيارات ومركبات':'Cars & vehicles',
+'سيارات جديدة':'New cars','الملعب':'The pitch','ملعب':'Pitch','مكان الألعاب':'Games venue',
+'بلايستيشن':'PlayStation','بولينج':'Bowling','البيت':'Home','العمل':'Work',
+'وسط البلد':'Downtown','شارع الجمهورية':'El-Gomhoreya St.','شارع النصر':'El-Nasr St.',
+'صفط زريق':'Saft Zureik',
+/* states / messages */
+'جاري التحميل…':'Loading…','جاري تحميل السعر…':'Loading price…',
+'جاري تحميل رسوم التوصيل من المنصة…':'Loading the delivery fee…',
+'لا توجد بيانات بعد.':'No data yet.','لا توجد نتائج مطابقة.':'No matching results.',
+'لا توجد جلسات نشطة.':'No active sessions.','خطأ غير معروف':'Unknown error',
+'ماقدرناش نعرض هذه الصفحة':'We could not show this page',
+'حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.':'Something went wrong showing this page — try again, and if it repeats tell management.',
+'ماقدرناش نلاقي هذا النشاط.':'We could not find this business.',
+'ماقدرناش نلاقي هذا الطلب.':'We could not find this order.',
+'ماقدرناش نلاقي هذا الطلب/الحجز.':'We could not find this order/booking.',
+'ماقدرناش نلاقي حسابك.':'We could not find your account.',
+'ماقدرناش نلاقي هذا الموظف.':'We could not find this employee.',
+'ماقدرناش نلاقي هذا القسم.':'We could not find this section.',
+'ماقدرناش نلاقي هذه التذكرة.':'We could not find this ticket.',
+'ماقدرناش نحدّد نشاطك.':'We could not identify your business.',
+'ماقدرناش نلغي الحجز.':'We could not cancel the booking.',
+'ماقدرناش نلغي الطلب.':'We could not cancel the order.',
+'ماقدرناش نتصل بالمنصة… حاول تاني':'We could not reach the platform… try again',
+'المسح النهائي متاح لمالك المنصة بس.':'Permanent deletion is available to the platform owner only.',
+'إعادة تعيين بيانات المنصة متاحة لمالك المنصة بس.':'Resetting platform data is available to the platform owner only.',
+'ماينفعش مسح حساب مالك المنصة.':'The platform owner account cannot be deleted.',
+'ماقدرناش نفتح تأكيد المسح — حدّث الصفحة وحاول تاني.':'We could not open the delete confirmation — refresh and try again.',
+'اختر طريقة الدفع الأول.':'Choose a payment method first.',
+'اختر باقة إعلانية الأول.':'Choose an ad package first.',
+'اكتب عنوان الإعلان الأول.':'Write the ad title first.',
+'أدخل نسبة عمولة صحيحة.':'Enter a valid commission percentage.',
+'المحل مقفول دلوقتي.':'The shop is closed right now.',
+'انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة.':'Internet connection lost — what you see may not be up to date.',
+'رجع الاتصال بالإنترنت.':'Internet connection restored.',
+'هذا الطلب غير موجود أو سبق البت فيه.':'This order does not exist or was already decided.',
+'إعلان مدفوع':'Paid ad','إعادة رقم':'Re-enter the number','عبر':'via','إلى':'to',
+'أنت':'You','تم اعتماد':'Approved','أكمل':'Complete','🎤 صوت':'🎤 Voice',
+'بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.':'Waiting for the receipt number or photo from the customer — the confirm button appears as soon as they send it.',
+'اشترك وبعدين توقف':'Subscribe, then stop',
+'عقارات':'Real estate','أنشطة':'Businesses','لا':'No','من':'from','بس':'only','الآن':'now',
+'بعد':'after','قبل':'before','عند':'at','كل':'all','هذا':'this','هذه':'this','الذي':'that',
+'في':'in','على':'on','إلى':'to','مع':'with','بدون':'without','بلا':'without','غير':'not',
+'نهائي':'permanently','مسح نهائي':'Delete permanently','مسح النشاط نهائي':'Delete business permanently',
+'الحساب البنكي':'Bank account','رقم الحساب البنكي':'Bank account number','التاريخ والوقت':'Date & time',
+'والوقت':'and time','والدفع':'and payment','والحجز':'and booking','والمنتجات':'and products',
+'والخدمات':'and services','والموظفون':'and employees','والصلاحيات':'and permissions',
+'مدفوعة':'Paid','مدفوع مقدّم':'Prepaid','إسناد المهمة':'Assign task','إسناد':'Assign','استئناف':'Resume',
+'المدير المباشر':'Direct manager','بدون مدير مباشر':'No direct manager','المسمى الوظيفي':'Job title',
+'المسمى الوظيفي *':'Job title *','ممول':'Sponsored','إعلانات ممولة':'Sponsored ads','سعر الكشف':'Consultation fee',
+'حفلة نهارية':'Daytime party','فرح ليلي':'Evening wedding','التخصص':'Specialty','رفض الإعلان':'Reject ad',
+'تم الحل':'Resolved','بانتظار':'Awaiting','ذكر':'Male','أنثى':'Female','ممنوحة':'Granted',
+'مسموحة':'Allowed','ممنوعة':'Not allowed','مستعملة':'Used','مدينة':'City','نموذج الإيراد':'Revenue model',
+'نظام الإيراد:':'Revenue model:','فريق التوصيل':'Delivery team','العدد':'Count','الإجمالي الشهري':'Monthly total',
+'مسترد':'Refunded','المنتج':'The product','أونلاين':'Online','محاسب':'Accountant',
+'إدارة الاشتراكات':'Manage subscriptions','بانتظار القبول':'Awaiting acceptance','مقبولة':'Accepted',
+'مكان ألعاب':'Games venue','صاحب مكان الألعاب':'Games venue owner','صاحب الملعب':'Pitch owner',
+'إسناد مسؤولي التوصيل':'Assign delivery managers','إعادة جدولة الحجوزات':'Reschedule bookings',
+'الشكوى':'The complaint','أوقف':'Stop','بنوك':'Banks','أجهزتي المسجّلة':'My registered devices',
+'جاري الاتصال بالمنصة…':'Connecting to the platform…','متاحة':'Available','التوصيل':'Delivery',
+'منتجات وخدمات':'Products & services','الكمية':'Quantity','خارج ساعات العمل':'Outside working hours',
+'المطعم':'The restaurant','العربون':'Deposit','ملغى':'Cancelled','الأصناف':'Items',
+'عنوان التوصيل':'Delivery address','طلباتي وحجوزاتي':'My orders & bookings','الانتماء':'Affiliation',
+'— الانتماء:':'— Affiliation:','التفاصيل':'Details','وقت الإنشاء':'Created at',
+'مدفوعات نشاطي والتسويات':'My business payments & settlements','مواعيدي وحجوزات المرضى':'My appointments & patient bookings',
+'نوع المكان':'Venue type','ملاهي أطفال':'Kids play area','خدمة قابلة للحجز':'Bookable service',
+'غير مدفوع بعد':'Not paid yet','رقم إيصال الدفع *':'Payment receipt number *','قبول المهمة':'Accept task',
+'إعدادات المنصة':'Platform settings','نسخ':'Copy','المستحقات:':'Dues:','المستحقات':'Dues',
+'حالة سداد أصحاب الأنشطة':'Business owners payment status','تعطيل مؤقت':'Temporary disable',
+'إيقاف مؤقت':'Temporary suspension','تمديد السماح':'Extend grace','تمديد':'Extend',
+'قيد مراجعة الإدارة':'Under management review','اعتماد وتفعيل':'Approve & activate','مشغول':'Busy',
+'الرسوم (ج.م)':'Fees (EGP)','الرسوم':'Fees','جاري تحميل المحادثة…':'Loading conversation…','فهمت':'Got it',
+'إسناد دور':'Assign role','إعادة تعيين البيانات':'Reset data','الخدمة':'The service',
+'لا توجد طريقة دفع متاحة':'No payment method available','المساعد الذكي':'Smart assistant','وظائف':'Jobs',
+'إعادة':'Redo','الصيدلية':'The pharmacy','كل الأنواع':'All types','كل الحالات':'All statuses',
+'كل الموظفين':'All employees','مراجعة إدارية قبل النشر':'Management review before publishing',
+'رقم التواصل *':'Contact number *','الاسم بالكامل *':'Full name *','اختيار هذا العرض':'Choose this offer',
+'طلب موعد معاينة':'Request a viewing appointment','إبلاغ عن محتوى مخالف':'Report violating content',
+'نشر التقييم':'Post review','استفسار':'Inquiry','إضافة وظيفة جديدة':'Add a new job',
+'عنوان الوظيفة *':'Job title *','وصف الوظيفة ومتطلباتها':'Job description & requirements',
+'بانتظار المستخدم':'Awaiting user','مغلقة':'Closed','مكتملة':'Completed',
+'حجوزات تحتاج تدخلًا':'Bookings needing attention','فتح تبويب التوصيل':'Open delivery tab','بسعر':'for',
+'إسناد المهمة إليه':'Assign the task to them','عرض المتاحين':'View available',
+'لا يوجد مسؤول توصيل متاح دلوقتي.':'No delivery manager is available right now.',
+'تصدير التقرير كملف CSV':'Export report as CSV','طباعة التقرير':'Print report',
+'إعادة تحميل التقرير':'Reload report','الانضمام للمنصة':'Join the platform',
+'رقم الموبايل للتواصل *':'Mobile number for contact *','رقم الموبايل *':'Mobile number *',
+'لا توجد طلبات انضمام بعد.':'No join requests yet.','القسم الذي طلبه:':'Requested section:',
+'قسم النشر عند القبول':'Publishing section on acceptance','مسح الحساب':'Delete account',
+'فك تجميد النشاط':'Unfreeze business','تجميد النشاط':'Freeze business',
+'لا توجد إشعارات بعد — هتظهر هنا الأحداث أول بأول.':'No notifications yet — events will appear here as they happen.',
+'مشويات':'Grills','إجمالي المصروفات':'Total expenses','المصروفات':'Expenses','الإيصال':'The receipt',
+'الشهر':'Month','تجاوز الميزانية':'Over budget','الميزانية':'Budget','المبلغ الشهري':'Monthly amount',
+'فحص التنبيهات':'Check alerts','المنطقة المستهدفة':'Target area','وسيلة التوصيل':'Delivery method',
+'كاش عند الحضور':'Cash on arrival','قرية':'Village','عزبة':'Hamlet','فتح التذكرة':'Open ticket',
+'تحديث القائمة':'Refresh list','أورنج كاش':'Orange Cash','منتهٍ':'Expired','منتهي':'Expired',
+'إنهاء خدمة موظف':'End employee service','مسح سجل موظف':'Delete employee record','كاشير':'Cashier',
+'البند':'Item','القيمة:':'Value:','القيمة':'Value','اسم النشاط':'Business name',
+'مراجعة رفض الإيصالات':'Review receipt rejections','الفترة:':'Period:','الفترة':'Period',
+'الداخل':'In','الخارج':'Out','المسار':'Route','معلّق':'Pending','تكاليف المنصة':'Platform costs',
+'حدّد موقعي الحالي (GPS)':'Use my current location (GPS)','اختيار الدبوس من جوجل مابس':'Pick the pin from Google Maps',
+'الهاتف موثَّق':'Phone verified','موثَّق':'Verified','تمييز الكل كمقروء':'Mark all as read',
+'تحديث الآن':'Refresh now','آخر تحديث:':'Last updated:','آخر':'Last','اشتراك بس':'Subscription only',
+'عمولة بس':'Commission only','طلب دواء':'Order medicine','دواء':'Medicine',
+'تفعيل الحساب — أدخل كود التفعيل':'Activate account — enter the activation code','كود التفعيل':'Activation code',
+'جاري إرسال إعلانك — انتظر لحظة.':'Sending your ad — please wait a moment.',
+'أجهزتي':'My devices','المحادثة':'Conversation','البلاغات':'Reports','لوحة الإدارة':'Management panel',
+'الإدارة':'Management','المسؤول':'Manager','مسؤول':'Manager','المالك':'The owner','أصحاب الأنشطة':'Business owners',
+'صاحب':'Owner','أصحاب':'Owners','الفترات المتاحة':'Available slots','الفترات':'Slots',
+'عرض الفترات المتاحة والحجز':'View available slots & book','مهمة التوصيل:':'Delivery task:',
+'المبلغ الذي تحوّله أونلاين':'The amount you transfer online','— بدون تحديد —':'— Not specified —',
+'هذا القسم خاص بمالك المنصة بس.':'This section is for the platform owner only.',
+'مالك المنصة بس':'Platform owner only','اختر مسؤول توصيلًا متاحًا':'Choose an available delivery manager',
+'بانتظار تأكيد صاحب النشاط لاستلام الدفع':'Awaiting business owner confirmation of payment receipt',
+'بانتظار تأكيد صاحب النشاط':'Awaiting business owner confirmation',
+'تأكيد الحجز والدفع المباشر لصاحب النشاط':'Confirm booking & pay the business owner directly',
+'الدفع المباشر':'Direct payment','مباشر':'Direct','لصاحب':'to the owner of','للمستخدمين':'to users',
+'يظهر الآن':'now visible','مثال:':'Example:','مثال':'Example','سعرًا':'price','صحيحًا':'valid',
+'أكبر من صفر':'greater than zero','صفر':'zero','أدخل':'Enter','اكتب':'Write','حط':'Enter',
+'رقم موبايل صحيح':'a valid mobile number','للتواصل':'for contact','يبدأ بـ':'starts with','مكوّن من':'consisting of',
+'رقمًا':'digits','قيمة':'value','صحيحة':'valid','انتظر لحظة':'please wait a moment','لحظة':'a moment',
+'صورة':'Photo','رفع':'Upload','تحميل':'Loading','جاري':'In progress','الاتصال':'Connection',
+'بالمنصة':'to the platform','من المنصة':'from the platform','المنصة':'The platform','منصة':'platform',
+'حسابك':'Your account','حسابي':'My account','نشاطي':'My business','إعلانك':'Your ad','طلبك':'Your order',
+'حجزك':'Your booking','بياناتك':'Your data','بيانات':'Data','البيانات':'Data','سجل':'Record','السجل':'The record',
+'قائمة':'List','القائمة':'The list','تبويب':'Tab','صفحة':'Page','الصفحة':'The page','شاشة':'Screen',
+'زر':'Button','الزر':'The button','رابط':'Link','ملف':'File','طباعة':'Print','تصدير':'Export',
+'استيراد':'Import','نسخة':'Copy','أصلي':'Original','جديد':'New','قديم':'Old','حالي':'Current',
+'الحالي':'Current','السابق':'Previous','التالي':'Next','الأول':'First','الأخير':'Last','الأولى':'First',
+'يومي':'Daily','أسبوعي':'Weekly','شهري':'Monthly','الشهري':'Monthly','سنوي':'Yearly','السنوي':'Yearly',
+'الراتب':'Salary','رواتب':'Salaries','الرواتب':'Salaries','أجر':'Wage','مكافأة':'Bonus','خصومات':'Deductions',
+'حضور':'Attendance','انصراف':'Check-out','غياب':'Absence','تأخير':'Late','وردية':'Shift','الورديات':'Shifts',
+'جدول':'Schedule','مواعيد':'Appointments','المواعيد':'Appointments','موعد':'Appointment',
+'عيادة':'Clinic','العيادة':'The clinic','مريض':'Patient','المرضى':'Patients','كشف':'Consultation',
+'روشتة':'Prescription','تحاليل':'Lab tests','أشعة':'X-ray','عملية':'Operation','طوارئ':'Emergency',
+'مطعم':'Restaurant','كافيه':'Café','منيو':'Menu','القائمة':'Menu','وجبة':'Meal','مشروبات':'Drinks',
+'حلويات':'Desserts','فطار':'Breakfast','غداء':'Lunch','عشاء':'Dinner','طاولة':'Table','طاولات':'Tables',
+'ملعب':'Pitch','مباراة':'Match','فريق':'Team','لاعب':'Player','تدريب':'Training','أكاديمية':'Academy',
+'عقار':'Property','شقة':'Apartment','فيلا':'Villa','محل':'Shop','مكتب':'Office','أرض':'Land',
+'للبيع':'For sale','للإيجار':'For rent','تأجير':'Rental','إيجار':'Rent','تمليك':'Ownership',
+'عربية':'Car','سيارات':'Cars','مركبة':'Vehicle','مركبات':'Vehicles','موديل':'Model','سنة الصنع':'Year',
+'كيلومترات':'Kilometres','بنزين':'Petrol','ديزل':'Diesel','أوتوماتيك':'Automatic','مانيوال':'Manual',
+'وظيفة':'Job','الوظيفة':'The job','توظيف':'Hiring','خبرة':'Experience','مؤهل':'Qualification',
+'راتب':'Salary','دوام كامل':'Full-time','دوام جزئي':'Part-time','عن بُعد':'Remote','تقديم':'Apply',
+'مدرسة':'School','جامعة':'University','كورس':'Course','درس':'Lesson','طالب':'Student','مدرس':'Teacher',
+'سباكة':'Plumbing','كهرباء':'Electrical','نجارة':'Carpentry','دهان':'Painting','تنظيف':'Cleaning',
+'صيانة':'Maintenance','تركيب':'Installation','إصلاح':'Repair','فني':'Technician','حرفي':'Craftsman',
+'فرح':'Wedding','مناسبة':'Event','قاعة':'Hall','تصوير':'Photography','ديكور':'Decoration','بوفيه':'Buffet',
+'خبر':'News','أخبار':'News','فعالية':'Event','فعاليات':'Events','محلي':'Local','محلية':'Local',
+'حكومي':'Government','حكومية':'Government','مجتمعي':'Community','مجتمعية':'Community','خدمات':'Services',
+'مول':'Mall','محلات':'Shops','متجر':'Store','سوبر ماركت':'Supermarket','بقالة':'Grocery',
+'ملابس':'Clothing','أزياء':'Fashion','فساتين':'Dresses','عبايات':'Abayas','رجالي':'Men','حريمي':'Women','أطفال':'Kids',
+'موبايلات':'Phones','موبايل':'Mobile','إلكترونيات':'Electronics','سماعات':'Headphones','شاشة':'Screen',
+'بطارية':'Battery','شاحن':'Charger','إكسسوارات':'Accessories','ضمان':'Warranty',
+'رياضة':'Sports','الرياضة':'Sports','كرة قدم':'Football','جيم':'Gym','سباحة':'Swimming',
+'خروجات':'Outings','ألعاب':'Games','ملاهي':'Playground','ترامبولين':'Trampoline',
+'بحث ذكي':'Smart search','البحث الذكي':'Smart search','نتائج البحث':'Search results','نتائج':'Results',
+'لا توجد نتائج مطابقة':'No matching results','جرّب':'Try','كلمات مثل':'words like',
+'تقييمات':'Reviews','التقييمات':'Reviews','مركز المساعدة':'Help centre','مساعدة':'Help',
+'دعم فني':'Technical support','الدعم':'Support','تواصل معنا':'Contact us','اتصل':'Call','اتصال':'Call',
+'واتساب':'WhatsApp','فيسبوك':'Facebook','جوجل':'Google','مابس':'Maps',
+'الموقع الحالي':'Current location','موقعي':'My location','قريب مني':'Near me','الأقرب':'Nearest',
+'المسافة':'Distance','كم':'km','متر':'m','اتجاهات':'Directions','افتح في الخرائط':'Open in Maps',
+'ساعات العمل':'Working hours','مواعيد العمل':'Working hours','يفتح':'Opens','يغلق':'Closes',
+'مفتوح الآن':'Open now','مغلق الآن':'Closed now','على مدار الساعة':'24 hours',
+'العروض':'Offers','عرض':'Offer','تخفيضات':'Sale','الأكثر مبيعًا':'Best sellers','الأعلى تقييمًا':'Top rated',
+'الأحدث':'Newest','الأرخص':'Cheapest','الأغلى':'Most expensive','ترتيب':'Sort','فلترة':'Filter','فلتر':'Filter',
+'التصنيف':'Category','تصنيفات':'Categories','علامة تجارية':'Brand','الماركة':'Brand','اللون':'Colour','المقاس':'Size',
+'متوفر':'In stock','غير متوفر':'Out of stock','نفدت الكمية':'Out of stock','المخزون':'Stock','كمية':'Quantity',
+'الحد الأدنى':'Minimum','الحد الأقصى':'Maximum','حد أدنى للطلب':'Minimum order',
+'توصيل مجاني':'Free delivery','استلام من المحل':'Pickup from shop','توصيل للمنزل':'Home delivery',
+'عنواني':'My address','عناويني':'My addresses','أضف عنوان':'Add address','حفظ العنوان':'Save address',
+'المحافظة':'Governorate','المركز':'District','الحي':'Neighbourhood','الشارع':'Street','شارع':'Street',
+'رقم المبنى':'Building number','الدور':'Floor','الشقة':'Apartment','علامة مميزة':'Landmark',
+'كوبون':'Coupon','كود الخصم':'Discount code','نقاط':'Points','النقاط':'Points','مكافآت':'Rewards',
+'هدية':'Gift','قسيمة':'Voucher','رصيد المحفظة':'Wallet balance','شحن المحفظة':'Top up wallet',
+'سحب':'Withdraw','إيداع':'Deposit','تحويل':'Transfer','عملية':'Transaction','معاملات':'Transactions',
+'كشف الحساب':'Account statement','الرصيد الحالي':'Current balance','الرصيد المتاح':'Available balance',
+'إيرادات':'Revenue','الإيرادات':'Revenue','أرباح':'Profits','خسائر':'Losses','مبيعات':'Sales','المبيعات':'Sales',
+'مشتريات':'Purchases','تكاليف':'Costs','التكاليف':'Costs','صافي':'Net','إجمالي':'Total','المجموع':'Total',
+'متوسط':'Average','المتوسط':'Average','أعلى':'Highest','أدنى':'Lowest','نسبة':'Percentage','النسبة':'Percentage',
+'مقارنة':'Comparison','الفترة السابقة':'Previous period','نمو':'Growth','انخفاض':'Decline',
+'اليوم':'Today','أمس':'Yesterday','هذا الأسبوع':'This week','هذا الشهر':'This month','هذه السنة':'This year',
+'آخر 7 أيام':'Last 7 days','آخر 30 يومًا':'Last 30 days','منذ':'since','حتى':'until','خلال':'within',
+'تذكير':'Reminder','تنبيه':'Alert','تنبيهات':'Alerts','التنبيهات':'Alerts','فحص':'Check',
+'أمان':'Security','الأمان':'Security','خصوصية':'Privacy','الخصوصية':'Privacy','شروط':'Terms','الشروط':'Terms',
+'أوافق':'I agree','موافق':'OK','تم':'Done','تم بنجاح':'Done successfully','نجاح':'Success','فشل':'Failure',
+'تحذير':'Warning','تنبيه هام':'Important notice','ملحوظة':'Note','هام':'Important',
+'هل أنت متأكد؟':'Are you sure?','لا يمكن التراجع عن هذا الإجراء.':'This action cannot be undone.',
+'سيتم حذف':'will be deleted','نهائيًا':'permanently','استمرار':'Continue','متابعة':'Continue',
+'تخطي':'Skip','لاحقًا':'Later','الآن':'Now','ابدأ':'Start','بدء':'Start','انتهاء':'End','إنهاء':'Finish',
+'إكمال':'Complete','استكمال':'Continue','حفظ كمسودة':'Save as draft','مسودة':'Draft','معاينة':'Preview',
+'مشاركة':'Share','نسخ الرابط':'Copy link','تحميل':'Download','رفع صورة':'Upload photo','اختر صورة':'Choose photo',
+'التقط صورة':'Take photo','حذف الصورة':'Delete photo','الصورة':'The photo','صور':'Photos','الصور':'Photos',
+'فيديو':'Video','مستند':'Document','مستندات':'Documents','ملفات':'Files','الملفات':'Files',
+'توثيق':'Verification','موثق':'Verified','تحقق':'Verify','رمز التحقق':'Verification code','كود':'Code',
+'انتهت الجلسة':'Session expired','جلسة':'Session','الجلسات':'Sessions','أجهزة':'Devices','جهاز':'Device',
+'تسجيل الدخول بكلمة المرور':'Sign in with password','نسيت كلمة المرور؟':'Forgot your password?',
+'ليس لديك حساب؟':'Do not have an account?','لديك حساب بالفعل؟':'Already have an account?',
+'إنشاء حساب':'Create account','حساب جديد':'New account','حسابك':'Your account',
+'الاسم الأول':'First name','اسم العائلة':'Last name','تاريخ الميلاد':'Date of birth','الجنس':'Gender',
+'ذكر':'Male','أنثى':'Female','الحالة الاجتماعية':'Marital status',
+'إعدادات الحساب':'Account settings','تغيير كلمة المرور':'Change password','كلمة المرور الحالية':'Current password',
+'كلمة المرور الجديدة':'New password','تأكيد كلمة المرور':'Confirm password',
+'حذف الحساب':'Delete account','تعطيل الحساب':'Disable account','إعادة تفعيل':'Reactivate',
+'الإشعارات':'Notifications','إشعارات الدفع':'Push notifications','البريد':'Email','رسائل':'Messages',
+'رسالة':'Message','المحادثات':'Conversations','محادثة':'Conversation','رد':'Reply','إرسال رسالة':'Send message',
+'اكتب رسالتك':'Write your message','متصل الآن':'Online now','آخر ظهور':'Last seen',
+'حظر':'Block','إلغاء الحظر':'Unblock','إبلاغ':'Report','تم الإبلاغ':'Reported',
+'المفضلة':'Favourites','أضف للمفضلة':'Add to favourites','إزالة من المفضلة':'Remove from favourites',
+'قائمة الرغبات':'Wishlist','شوهد مؤخرًا':'Recently viewed','اقتراحات لك':'Suggested for you',
+'الأقسام الرئيسية':'Main sections','تصفح الكل':'Browse all','عرض الكل':'View all','شاهد المزيد':'See more',
+'حمل التطبيق':'Download the app','تابعنا':'Follow us','حقوق النشر':'Copyright','كل الحقوق محفوظة':'All rights reserved',
+'من نحن':'About us','اتصل بنا':'Contact us','الأسئلة الشائعة':'FAQ','الوظائف الشاغرة':'Vacancies',
+'شركاؤنا':'Our partners','انضم إلينا':'Join us','سجل نشاطك':'Register your business',
+'لوحة التحكم':'Dashboard','نظرة عامة':'Overview','إحصائيات':'Statistics','رسوم بيانية':'Charts',
+'أداء':'Performance','الأداء':'Performance','هدف':'Target','الأهداف':'Targets','خطة':'Plan','الخطة':'The plan',
+'باقة':'Package','الباقة':'The package','باقات':'Packages','ترقية':'Upgrade','تجديد':'Renew','تجديد الاشتراك':'Renew subscription',
+'انتهاء الاشتراك':'Subscription expiry','فترة تجريبية':'Trial period','تجربة مجانية':'Free trial',
+'فاتورة ضريبية':'Tax invoice','رقم الفاتورة':'Invoice number','تاريخ الاستحقاق':'Due date',
+'دفعة':'Payment','دفعات':'Payments','أقساط':'Instalments','قسط':'Instalment','مقدم':'Down payment',
+'المتبقي':'Remaining','المبلغ المتبقي':'Remaining amount','المدفوع':'Paid','المستحق':'Due',
+'تسوية':'Settlement','التسويات':'Settlements','تسويات':'Settlements','مطابقة':'Reconciliation',
+'مراجعة':'Review','المراجعة':'The review','تدقيق':'Audit','اعتماد نهائي':'Final approval',
+'مسؤوليات':'Responsibilities','مهام يومية':'Daily tasks','أولويات':'Priorities','موعد نهائي':'Deadline',
+'تأجيل':'Postpone','إلغاء المهمة':'Cancel task','إتمام المهمة':'Complete task','بدء المهمة':'Start task',
+'قيد الانتظار':'Waiting','في الانتظار':'Waiting','جاهز':'Ready','غير جاهز':'Not ready',
+'تم الاستلام':'Received','تم الإرسال':'Sent','تم الحفظ':'Saved','تم الحذف':'Deleted','تم التحديث':'Updated',
+'تم الإنشاء':'Created','تم الإلغاء':'Cancelled','تم الرفض':'Rejected','تم القبول':'Accepted',
+'جارٍ الحفظ':'Saving','جارٍ الإرسال':'Sending','جارٍ التحميل':'Loading','جارٍ المعالجة':'Processing',
+'يرجى الانتظار':'Please wait','انتظر من فضلك':'Please wait','لحظات':'a few moments',
+'حدث خطأ':'Something went wrong','حاول مجددًا':'Try again','أعد المحاولة':'Try again',
+'غير متصل':'Offline','متصل':'Online','انقطع الاتصال':'Connection lost','ضعف الاتصال':'Weak connection',
+'لا توجد بيانات':'No data','لا توجد نتائج':'No results','القائمة فارغة':'The list is empty',
+'السلة فارغة':'Your cart is empty','لا توجد طلبات بعد':'No orders yet','لا توجد حجوزات بعد':'No bookings yet',
+'ابدأ التسوق':'Start shopping','تصفح الأقسام':'Browse sections','اكتشف المزيد':'Discover more','ابحث':'Search','ابحث عن':'Search for','اكتب هنا':'Type here','اختر من القائمة':'Choose from the list'
+
+};
+var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
+var AR = /[\u0600-\u06FF]/;
+function escRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
+var PHRASE_RES = KEYS.filter(function(k){return k.length>=3;}).map(function(k){
+  return {k:k, re:new RegExp('(?<![\\u0600-\\u06FF])'+escRe(k)+'(?![\\u0600-\\u06FF])','g')};
+});
+function digits(s){return s.replace(/[\u0660-\u0669]/g,function(c){return String(c.charCodeAt(0)-0x660);})
+  .replace(/[\u06F0-\u06F9]/g,function(c){return String(c.charCodeAt(0)-0x6F0);})
+  .replace(/\u066B/g,'.').replace(/\u066C/g,',').replace(/،/g,', ');}
+function translateString(s){
+  if(!s || !AR.test(s)) return s;
+  var lead = (s.match(/^\s*/) || [''])[0], trail = (s.match(/\s*$/) || [''])[0];
+  var core = s.trim();
+  if(Object.prototype.hasOwnProperty.call(DICT, core)) return lead + DICT[core] + trail;
+  var out = core;
+  for(var i=0;i<PHRASE_RES.length;i++){
+    if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
   }
-  function translateString(s){
-    if(!s || !/[\u0600-\u06FF]/.test(s)) return s;
-    if(T_CACHE && T_CACHE.has(s)) return T_CACHE.get(s);
-    var trimmed = s.trim();
-    var out;
-    if(DICT[trimmed]){ out = s.replace(trimmed, DICT[trimmed]); }
-    else if(/^[^\s:]+[:\uFF1A]?\s+[\d\u0660-\u0669][\d\u0660-\u0669.,]*\s*(\u062C\.\u0645)?$/.test(trimmed)
-      && DICT[trimmed.split(/[:\uFF1A\s]/)[0]]){
-      /* Label + number only (الطلبات 5 / المبلغ: 50 ج.م): a UI count,
-         never a user name — single-word keys stay whole-node-only
-         otherwise, so names containing a dict word are not mangled. */
-      var lw = trimmed.split(/[:\uFF1A\s]/)[0];
-      out = s.replace(lw, DICT[lw]).replace('ج.م', 'EGP');
-    }
-    else if(BIG_RE){
-      BIG_RE.lastIndex = 0;
-      out = s.replace(BIG_RE, function(m){ return DICT[m] || m; });
-    }
-    else{
-      out = s;
-      for(var i=0;i<KEYS.length;i++){
-        var k = KEYS[i];
-        if(out.indexOf(k) === -1) continue;
-        var re = keyRe(k);
-        if(re){ re.lastIndex = 0; out = out.replace(re, DICT[k]); }
-        else out = out.split(k).join(DICT[k]);
+  return lead + digits(out) + trail;
+}
+var lang = 'ar';
+try{ var saved = localStorage.getItem('dn-lang') || localStorage.getItem('dn_lang'); if(saved==='en'||saved==='ar') lang = saved; }catch(e){}
+var origText = new WeakMap(), origAttr = new WeakMap(), tracked = [];
+var ATTRS = ['placeholder','title','aria-label','alt'];
+function skipped(el){
+  return !el || (el.closest && el.closest('[data-no-i18n],[data-user-content],script,style,textarea,[contenteditable="true"]'));
+}
+function translateNode(root){
+  if(!root) return;
+  var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  var n;
+  while((n = walker.nextNode())){
+    if(skipped(n.parentElement)) continue;
+    if(!AR.test(n.nodeValue)) continue;
+    if(!origText.has(n)){ origText.set(n, n.nodeValue); tracked.push(n); }
+    var t = translateString(origText.get(n));
+    if(t !== n.nodeValue) n.nodeValue = t;
+  }
+  var els = root.querySelectorAll ? root.querySelectorAll('*') : [];
+  for(var i=0;i<els.length;i++){
+    var el = els[i];
+    if(skipped(el)) continue;
+    for(var j=0;j<ATTRS.length;j++){
+      var a = ATTRS[j], v = el.getAttribute && el.getAttribute(a);
+      if(v && AR.test(v)){
+        var m = origAttr.get(el); if(!m){ m = {}; origAttr.set(el, m); if(tracked.indexOf(el)===-1) tracked.push(el); }
+        if(!(a in m)) m[a] = v;
+        var tv = translateString(m[a]);
+        if(tv !== v) el.setAttribute(a, tv);
       }
     }
-    if(T_CACHE){ if(T_CACHE.size > 2000) T_CACHE.clear(); T_CACHE.set(s, out); }
-    return out;
   }
-  function skipNode(n){
-    var p = n.parentNode;
-    while(p){
-      var t = (p.tagName || '').toUpperCase();
-      if(t === 'SCRIPT' || t === 'STYLE' || t === 'TEXTAREA' || t === 'CODE') return true;
-      if(p.getAttribute && p.getAttribute('data-no-i18n') !== null) return true;
-      p = p.parentNode;
-    }
-    return false;
+}
+function restoreAll(){
+  for(var i=0;i<tracked.length;i++){
+    var x = tracked[i];
+    if(x.nodeType === 3){ if(origText.has(x)) x.nodeValue = origText.get(x); }
+    else { var m = origAttr.get(x); if(m) for(var a in m) x.setAttribute(a, m[a]); }
   }
-  function applyTo(root){
-    if(!root) return;
-    var en = (window.DN_LANG === 'en');
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
-    var nodes = [], n;
-    while((n = walker.nextNode())) nodes.push(n);
-    nodes.forEach(function(node){
-      if(skipNode(node)) return;
-      var rec = origText ? origText.get(node) : null;
-      /* If the app changed this node since we last wrote it (live counts,
-         prices, timers), the CURRENT value is the new source — never
-         revert it to the stale captured original. */
-      if(!rec || node.nodeValue !== rec.applied) rec = {src: node.nodeValue, applied: node.nodeValue};
-      var next = en ? translateString(rec.src) : rec.src;
-      if(node.nodeValue !== next) node.nodeValue = next;
-      rec.applied = next;
-      if(origText) origText.set(node, rec);
-    });
-    var els = root.querySelectorAll ? Array.prototype.slice.call(root.querySelectorAll('[placeholder],[title],[aria-label],[alt]')) : [];
-    if(root.nodeType === 1 && root.hasAttribute && (root.hasAttribute('placeholder') || root.hasAttribute('title') || root.hasAttribute('aria-label') || root.hasAttribute('alt'))) els.unshift(root);
-    els.forEach(function(el){
-      if(el.closest && el.closest('[data-no-i18n]')) return;
-      ['placeholder','title','aria-label','alt'].forEach(function(attr){
-        if(!el.hasAttribute(attr)) return;
-        var store = origAttr ? origAttr.get(el) : null;
-        if(origAttr && !store){ store = {}; origAttr.set(el, store); }
-        var cur = el.getAttribute(attr);
-        var rec = store ? store[attr] : null;
-        if(!rec || cur !== rec.applied) rec = {src: cur, applied: cur};
-        var next = en ? translateString(rec.src) : rec.src;
-        if(cur !== next) el.setAttribute(attr, next);
-        rec.applied = next;
-        if(store) store[attr] = rec;
-      });
-    });
-  }
-  function captureForms(){
-    var saved = [];
-    var nameSeen = {};
-    Array.prototype.forEach.call(document.querySelectorAll('input,select,textarea'), function(el, idx){
-      var nm = el.name || '';
-      var occ = nm ? (nameSeen[nm] = (nameSeen[nm] || 0) + 1) - 1 : 0;
-      saved.push({id: el.id || '', name: nm, idx: idx, occ: occ,
-        value: el.value, checked: !!el.checked,
-        type: (el.type || '').toLowerCase()});
-    });
-    var ae = document.activeElement;
-    var focusIdx = -1;
-    if(ae){ var all = document.querySelectorAll('input,select,textarea');
-      for(var i=0;i<all.length;i++) if(all[i] === ae){ focusIdx = i; break; } }
-    return {fields: saved,
-      focusId: (ae && ae.id) ? ae.id : '',
-      focusIdx: focusIdx,
-      selStart: (ae && typeof ae.selectionStart === 'number') ? ae.selectionStart : null,
-      selEnd: (ae && typeof ae.selectionEnd === 'number') ? ae.selectionEnd : null,
-      scrollY: window.scrollY || 0,
-      hash: location.hash || ''};
-  }
-  function restoreForms(cap){
-    var els = document.querySelectorAll('input,select,textarea');
-    function resolveField(f){
-      var el = f.id ? document.getElementById(f.id) : null;
-      if(!el && f.name){
-        var byName = document.querySelectorAll('[name="' + f.name.replace(/"/g,'') + '"]');
-        if(f.type === 'radio' || f.type === 'checkbox'){
-          for(var i=0;i<byName.length;i++) if(byName[i].value === f.value){ el = byName[i]; break; }
+}
+var observer = null, applying = false;
+function startObserver(){
+  if(observer || typeof MutationObserver === 'undefined') return;
+  observer = new MutationObserver(function(muts){
+    if(lang !== 'en' || applying) return;
+    applying = true;
+    try{
+      for(var i=0;i<muts.length;i++){
+        var mu = muts[i];
+        if(mu.type === 'characterData'){
+          var n = mu.target;
+          if(skipped(n.parentElement)) continue;
+          if(AR.test(n.nodeValue) && n.nodeValue !== translateString(origText.get(n) || '')){
+            origText.set(n, n.nodeValue); if(tracked.indexOf(n)===-1) tracked.push(n);
+            n.nodeValue = translateString(n.nodeValue);
+          }
+        } else {
+          for(var k=0;k<mu.addedNodes.length;k++){
+            var a = mu.addedNodes[k];
+            if(a.nodeType === 3){ if(!skipped(a.parentElement) && AR.test(a.nodeValue)){
+              origText.set(a, a.nodeValue); tracked.push(a); a.nodeValue = translateString(a.nodeValue); } }
+            else if(a.nodeType === 1) translateNode(a);
+          }
         }
-        if(!el) el = byName[f.occ || 0] || null;
       }
-      if(!el) el = els[f.idx] || null;
-      return el;
-    }
-    cap.fields.forEach(function(f){
-      var el = resolveField(f);
-      if(!el) return;
-      if(f.type === 'checkbox' || f.type === 'radio'){ if(el.checked !== f.checked) el.checked = f.checked; }
-      else if(el.value !== f.value){ try{ el.value = f.value; }catch(e){} }
-    });
-    var fe = cap.focusId ? document.getElementById(cap.focusId) : null;
-    if(!fe && cap.focusIdx >= 0 && cap.fields[cap.focusIdx]) fe = resolveField(cap.fields[cap.focusIdx]);
-    if(fe){
-      if(fe){ try{ fe.focus({preventScroll:true}); }catch(e){ try{ fe.focus(); }catch(e2){} }
-        if(cap.selStart !== null && fe.setSelectionRange){ try{ fe.setSelectionRange(cap.selStart, cap.selEnd); }catch(e){} } }
-    }
-    try{ window.scrollTo(0, cap.scrollY); }catch(e){}
-  }
-  function syncButton(){
-    var b = document.getElementById('langBtn');
-    if(b){
-      b.textContent = (window.DN_LANG === 'en') ? 'عربي' : 'EN';
-      b.setAttribute('aria-label', (window.DN_LANG === 'en') ? 'التبديل إلى العربية' : 'Switch to English');
-      b.setAttribute('lang', (window.DN_LANG === 'en') ? 'ar' : 'en');
-    }
-  }
-  window.dnSetLang = function(lang){
-    lang = (lang === 'en') ? 'en' : 'ar';
-    if(lang === window.DN_LANG){ syncButton(); return window.DN_LANG; }
-    var cap = captureForms();
-    window.DN_LANG = lang;
-    try{ localStorage.setItem('dn_lang', lang); }catch(e){}
-    document.documentElement.lang = lang;
-    document.documentElement.dir = (lang === 'en') ? 'ltr' : 'rtl';
-    /* Re-render the CURRENT screen only — view/role/tabs/hash untouched,
-       so the user stays in the same section/activity (Ahmed's rule). */
-    try{ if(typeof render === 'function') render(); }catch(e){}
-    applyTo(document.body);
-    restoreForms(cap);
-    syncButton();
-    return window.DN_LANG;
-  };
-  window.dnToggleLang = function(){ return window.dnSetLang(window.DN_LANG === 'en' ? 'ar' : 'en'); };
-  window.dnTranslateString = translateString;
-  var initial = 'ar';
-  try{ initial = localStorage.getItem('dn_lang') === 'en' ? 'en' : 'ar'; }catch(e){}
-  window.DN_LANG = initial;
-  document.documentElement.lang = initial;
-  document.documentElement.dir = (initial === 'en') ? 'ltr' : 'rtl';
-  function boot(){
-    syncButton();
-    if(window.DN_LANG === 'en') applyTo(document.body);
-    if(typeof MutationObserver === 'function' && document.body){
-      var pending = false, queued = [];
-      var mo = new MutationObserver(function(records){
-        if(window.DN_LANG !== 'en') return;
-        records.forEach(function(r){
-          if(r.type === 'childList'){ Array.prototype.forEach.call(r.addedNodes, function(n){ queued.push(n); }); return; }
-          if(!r.target) return;
-          /* Ignore our own writes: value already equals what we applied. */
-          if(r.type === 'characterData' && origText){
-            var rec = origText.get(r.target);
-            if(rec && r.target.nodeValue === rec.applied) return;
-          }
-          if(r.type === 'attributes' && origAttr){
-            var store = origAttr.get(r.target);
-            var arec = store && store[r.attributeName];
-            if(arec && r.target.getAttribute(r.attributeName) === arec.applied) return;
-          }
-          queued.push(r.target.nodeType === 3 ? r.target.parentNode : r.target);
-        });
-        if(pending || !queued.length) return;
-        pending = true;
-        setTimeout(function(){
-          pending = false;
-          var nodes = queued; queued = [];
-          mo.disconnect();
-          try{ nodes.forEach(function(n){ if(n && n.isConnected !== false) applyTo(n.nodeType === 3 ? n.parentNode : n); }); }catch(e){}
-          observe();
-        }, 30);
-      });
-      function observe(){
-        mo.observe(document.body, {childList:true, subtree:true, characterData:true,
-          attributes:true, attributeFilter:['placeholder','title','aria-label','alt']});
-      }
-      observe();
-    }
-  }
-  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
+    }catch(e){}
+    applying = false;
+  });
+  observer.observe(document.body, {childList:true, subtree:true, characterData:true});
+}
+function stopObserver(){
+  if(observer){ try{ observer.disconnect(); }catch(e){} observer = null; }
+}
+var origTitle = document.title;
+function updateToggle(){
+  var b = document.getElementById('langBtn');
+  if(b){ b.textContent = lang==='en' ? 'العربية' : 'English';
+    b.setAttribute('aria-label', lang==='en' ? 'التبديل إلى العربية' : 'Switch to English');
+    b.setAttribute('lang', lang==='en' ? 'ar' : 'en'); }
+}
+function announce(){
+  var r = document.getElementById('dnLangLive');
+  if(!r){ r = document.createElement('div'); r.id='dnLangLive'; r.setAttribute('aria-live','polite');
+    r.setAttribute('data-no-i18n','');
+    r.style.cssText='position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)';
+    document.body.appendChild(r); }
+  r.textContent = lang==='en' ? 'Language switched to English. You are on the same screen.'
+                              : 'تم التبديل إلى العربية. أنت في نفس الشاشة.';
+}
+function setLang(next, opts){
+  opts = opts || {};
+  if(next !== 'en' && next !== 'ar') return lang;
+  var sx = window.scrollX, sy = window.scrollY;
+  lang = next;
+  try{ localStorage.setItem('dn-lang', lang); localStorage.setItem('dn_lang', lang); }catch(e){} window.DN_LANG = lang;
+  document.documentElement.setAttribute('lang', lang);
+  document.documentElement.setAttribute('dir', lang==='en' ? 'ltr' : 'rtl');
+  applying = true;
+  try{
+    if(lang === 'en'){ translateNode(document.body); document.title = translateString(origTitle); startObserver(); }
+    else { stopObserver(); restoreAll(); document.title = origTitle; }
+  }catch(e){}
+  applying = false;
+  updateToggle(); updateOfflineBanner();
+  if(!opts.silent) announce();
+  try{ window.scrollTo(sx, sy); }catch(e){}
+  return lang;
+}
+function updateOfflineBanner(){
+  var b = document.getElementById('dnOfflineBanner');
+  if(navigator && navigator.onLine === false){
+    if(!b){ b = document.createElement('div'); b.id='dnOfflineBanner'; b.setAttribute('role','status');
+      b.setAttribute('data-no-i18n','');
+      b.style.cssText='position:sticky;top:0;z-index:390;background:var(--warn-bg,#fdf3d7);color:var(--warn,#8a5f0e);padding:10px 16px;text-align:center;font-weight:700';
+      document.body.insertBefore(b, document.body.firstChild); }
+    b.textContent = STATES.offline[lang];
+  } else if(b){ b.remove(); }
+}
+window.addEventListener('offline', updateOfflineBanner);
+window.addEventListener('online', updateOfflineBanner);
+var nativeConfirm = window.confirm;
+window.confirm = function(msg){ return nativeConfirm.call(window, lang==='en' ? translateString(String(msg==null?'':msg)) : msg); };
+function fmtNumber(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG').format(v); }catch(e){ return String(v); } }
+function fmtCurrency(v){ try{ return new Intl.NumberFormat(lang==='en'?'en-EG':'ar-EG',{style:'currency',currency:'EGP'}).format(v); }catch(e){ return fmtNumber(v)+' '+(lang==='en'?'EGP':'ج.م'); } }
+function fmtDate(v){ try{ return new Intl.DateTimeFormat(lang==='en'?'en-EG':'ar-EG',{dateStyle:'medium'}).format(new Date(v)); }catch(e){ return String(v); } }
+window.dnI18n = { get lang(){return lang;}, setLang:setLang,
+  toggle:function(){ return setLang(lang==='en'?'ar':'en'); },
+  t:function(s){ return lang==='en' ? translateString(String(s)) : String(s); },
+  state:function(k){ return STATES[k] ? STATES[k][lang] : ''; },
+  states:STATES, dict:DICT, fmtNumber:fmtNumber, fmtCurrency:fmtCurrency, fmtDate:fmtDate };
+window.dnSetLang = setLang;
+window.dnTranslateString = function(s){ return translateString(String(s)); };
+window.dnToggleLang = function(){ return setLang(lang==='en'?'ar':'en'); };
+window.DN_LANG = lang;
+function init(){
+  var b = document.getElementById('langBtn');
+  if(b) b.addEventListener('click', function(){ window.dnI18n.toggle(); });
+  // Observer runs only while English is active (setLang starts it);
+  // Arabic default pays no MutationObserver cost.
+  if(lang === 'en') setLang('en', {silent:true}); else { updateToggle(); updateOfflineBanner(); }
+}
+if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
 </script>
 

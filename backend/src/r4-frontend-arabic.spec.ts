@@ -12,6 +12,13 @@ import * as path from 'path';
 
 const html = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+// AR/EN in-place switch (2026-12-15): the embedded i18n dictionary
+// legitimately holds English VALUES (e.g. 'فودافون كاش':'Vodafone Cash')
+// shown only after the user switches to English. The Arabic-default
+// surface must still carry no English — so absence checks run on the
+// file with the DICT block removed, never weakened for the rest.
+const htmlNoDict = html.replace(/var DICT = \{[\s\S]*?\n\};/, 'var DICT = {};');
+if (htmlNoDict === html) throw new Error('i18n DICT block not found');
 
 // i18n (2026-12-15): the ar/en dictionary block legitimately contains
 // English payment names for English mode; the Arabic-first guard below
@@ -40,7 +47,7 @@ describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قو�
   it('المرشحات الستة غائبة من النص الظاهر', () => {
     for (const gone of ['(TOTAL)', '(No-Show)', '(Latitude)',
       '(Longitude)', 'قبول COD', 'بس (coupons.manage)']) {
-      expect(html).not.toContain(gone);
+      expect(htmlNoDict).not.toContain(gone);
     }
     expect(html).toContain('<b>الإجمالي</b>');
     expect(html).toContain('عدم الحضور أو الإلغاء');
@@ -53,7 +60,7 @@ describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قو�
   it('أسماء طرق الدفع عربية بصياغة W3_METHOD_AR في كل الأسطح', () => {
     for (const gone of ['Vodafone Cash', 'Etisalat Cash',
       'Orange Cash', '>InstaPay<', "name:'InstaPay'"]) {
-      expect(htmlAr).not.toContain(gone);
+      expect(htmlNoDict).not.toContain(gone);
     }
     // PAY_METHODS + خريطة الاسترداد + خيارات وسيلة الاسترداد
     expect(html).toContain("{id:'vodafone',   name:'فودافون كاش',");
@@ -196,13 +203,15 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
     }
   });
   it('بنية HTML: كتل سكربت 43/43 وإغلاق واحد', () => {
+    // 41 + AR/EN switch (2026-12-15): early <head> lang/dir script
+    // (_l, same one-line shape as theme _t) + the i18n engine block.
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
-    const opens = lines.filter((l) => l === '<script>').length
-      + (html.includes('<script>try{var _t') ? 1 : 0);
-    const closes = lines.filter((l) => l === '</script>').length
-      + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
+    const inline = (html.includes('<script>try{var _t') ? 1 : 0)
+      + (html.includes('<script>try{var _l') ? 1 : 0);
+    const opens = lines.filter((l) => l === '<script>').length + inline;
+    const closes = lines.filter((l) => l === '</script>').length + inline;
     expect(opens).toBe(43);
     expect(closes).toBe(43);
   });
@@ -413,7 +422,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(250); // 246 + vendor_team.window_created/window_deleted/member_removed/invitation_cancelled (vendor backend 3ed0118); Arabic labels added at final merge
+    expect(codes.size).toBe(251); // union: vendor_team 4 + timed_options.updated (unify merge)
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);

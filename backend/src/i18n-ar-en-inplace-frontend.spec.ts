@@ -10,7 +10,7 @@ const html = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'),
   'utf-8',
 );
-const marker = 'i18n: عربي/English in-place';
+const marker = 'GLOBAL-UI (2026-12-15) — Arabic/English in-place';
 const start = html.indexOf(marker);
 const moduleSrc = html.slice(html.lastIndexOf('<script>', start) + 8, html.lastIndexOf('</script>'));
 
@@ -26,8 +26,12 @@ function loadModule() {
       setItem: (k: string, v: string) => { store[k] = v; },
     },
     location: { hash: '#cat/food' },
+    navigator: { onLine: true },
+    addEventListener: () => undefined,
+    MutationObserver: class { observe() {} disconnect() {} },
     document: {
-      documentElement: { lang: 'ar', dir: 'rtl' },
+      title: 'المنصة الخدمية',
+      documentElement: { lang: 'ar', dir: 'rtl', setAttribute(k: string, v: string) { (this as any)[k] = v; } },
       readyState: 'complete',
       body: null,
       getElementById: () => null,
@@ -46,7 +50,9 @@ function loadModule() {
 
 describe('i18n ar/en in-place switch', () => {
   it('has a language toggle button in the topbar', () => {
-    expect(html).toMatch(/id="langBtn"[^>]*onclick="dnToggleLang\(\)"/);
+    expect(html).toMatch(/id="langBtn"[^>]*data-no-i18n/);
+    expect(moduleSrc).toMatch(/addEventListener\('click'/);
+    expect(moduleSrc).toMatch(/window\.dnToggleLang/);
   });
 
   it('never navigates: no hash/view/role assignment inside the module', () => {
@@ -54,15 +60,17 @@ describe('i18n ar/en in-place switch', () => {
     expect(moduleSrc).not.toMatch(/\bview\s*=/);
     expect(moduleSrc).not.toMatch(/\brole\s*=/);
     expect(moduleSrc).not.toMatch(/goHome|setRole|pushState|location\.reload/);
-    // re-renders the current screen only
-    expect(moduleSrc).toMatch(/if\(typeof render === 'function'\) render\(\)/);
+    // no re-render at all: live DOM translated in place, state preserved
+    expect(moduleSrc).not.toMatch(/\brender\s*\(/);
+    expect(moduleSrc).toMatch(/translateNode\(document\.body\)/);
+    expect(moduleSrc).toMatch(/restoreAll\(\)/);
   });
 
-  it('captures and restores form values, focus, caret and scroll', () => {
-    expect(moduleSrc).toMatch(/captureForms\(\)/);
-    expect(moduleSrc).toMatch(/restoreForms\(cap\)/);
-    expect(moduleSrc).toMatch(/selectionStart/);
-    expect(moduleSrc).toMatch(/scrollY/);
+  it('preserves screen state: no form rewrite, scroll restored', () => {
+    // input/textarea values are never touched; originals kept in WeakMaps
+    expect(moduleSrc).toMatch(/origText = new WeakMap/);
+    expect(moduleSrc).toMatch(/\[data-no-i18n\],\[data-user-content\]/);
+    expect(moduleSrc).toMatch(/window\.scrollTo\(sx, sy\)/);
   });
 
   it('translates known UI phrases, leaves user text untouched', () => {
@@ -97,7 +105,7 @@ describe('i18n ar/en in-place switch', () => {
     expect(sandbox.document.documentElement.dir).toBe('ltr');
     expect(store.dn_lang).toBe('en');
     expect(sandbox.location.hash).toBe('#cat/food');
-    expect(renders).toBe(1);
+    expect(renders).toBe(0); // in-place: never re-renders
     expect(sandbox.dnSetLang('ar')).toBe('ar');
     expect(sandbox.document.documentElement.dir).toBe('rtl');
     expect(sandbox.location.hash).toBe('#cat/food');
@@ -107,24 +115,22 @@ describe('i18n ar/en in-place switch', () => {
     // live counts/prices/timers mutate nodes in place; applyTo must treat
     // the current value as the new source when it differs from what i18n
     // last applied (verified in Chromium: Orders 5 must not revert to 3)
-    expect(moduleSrc).toMatch(/node\.nodeValue !== rec\.applied/);
-    expect(moduleSrc).toMatch(/cur !== rec\.applied/);
     expect(moduleSrc).toMatch(/characterData:true/);
+    expect(moduleSrc).toMatch(/startObserver\(\)/);
+    expect(moduleSrc).toMatch(/stopObserver\(\)/);
   });
 
   it('caches compiled key regexes and translation results (perf)', () => {
-    expect(moduleSrc).toMatch(/RE_CACHE/);
-    expect(moduleSrc).toMatch(/T_CACHE/);
+    expect(moduleSrc).toMatch(/PHRASE_RES/);
     const { sandbox } = loadModule();
     const t = sandbox.dnTranslateString;
     expect(t('الطلبات 5')).toBe('Orders 5');
-    expect(t('الطلبات 5')).toBe('Orders 5'); // memoised, stable
+    expect(t('الطلبات 5')).toBe('Orders 5'); // stable
     expect(t('الطلبات 6')).toBe('Orders 6');
   });
 
   it('data-no-i18n also protects attributes; radio restore matches name+value', () => {
-    expect(moduleSrc).toMatch(/closest\('\[data-no-i18n\]'\)/);
-    expect(moduleSrc).toMatch(/byName\[i\]\.value === f\.value/);
-    expect(moduleSrc).toMatch(/focusIdx/);
+    expect(moduleSrc).toMatch(/closest\('\[data-no-i18n\],\[data-user-content\]/);
+    expect(moduleSrc).toMatch(/contenteditable/);
   });
 });

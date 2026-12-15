@@ -148,6 +148,9 @@ describe('Task-B commission cash piastre + exact cap', () => {
   function build(owed: number) {
     const recorded: Record<string, unknown>[] = [];
     const s = svc(PeopleService, {
+      // self-dealing guard (2026-12-15) reads DB role: actor is the
+      // platform owner, exempt; piastre/cap rules then decide.
+      ds: { getRepository: () => ({ findOne: async () => ({ id: UID, role: 'admin' }) }) },
       assertOwner: async () => undefined,
       vendors: {
         findOne: async () => ({

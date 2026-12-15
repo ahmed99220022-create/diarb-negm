@@ -1,0 +1,64 @@
+<!doctype html><meta charset="utf-8"><title>i18n harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html#cat/food" width="1100" height="800"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  log('boot-ar-rtl', d.documentElement.lang==='ar'&&d.documentElement.dir==='rtl', d.documentElement.lang+'/'+d.documentElement.dir);
+  log('lang-button-present', !!d.getElementById('langBtn'));
+  /* simulate being deep in a screen with form state + scroll + filter */
+  var hashBefore=w.location.hash;
+  var probe=d.createElement('div');probe.id='probe';
+  probe.innerHTML='<h2>الطلبات</h2><label>طريقة الدفع</label>'+
+    '<input id="probeInput" placeholder="ابحث" value="">'+
+    '<select id="probeSel"><option value="a">الكل</option><option value="b" selected>مدفوع</option></select>'+
+    '<div data-user-content id="probeUser">محفظة</div><div style="height:2000px"></div><p id="probeEnd">الإجمالي: ١٢٣ ج.م</p>';
+  d.getElementById('app').appendChild(probe);
+  d.getElementById('probeInput').value='نص المستخدم 123';
+  d.body.classList.remove('page-open');d.documentElement.style.overflow='auto';d.body.style.overflow='auto';d.documentElement.style.scrollBehavior='auto'; d.documentElement.scrollTop=600; await sleep(100);
+  var scrollBefore=w.scrollY;
+  d.getElementById('langBtn').click(); await sleep(300);
+  log('switch-en-ltr', d.documentElement.lang==='en'&&d.documentElement.dir==='ltr');
+  log('hash-preserved', w.location.hash===hashBefore, hashBefore+' -> '+w.location.hash);
+  log('screen-preserved', !!d.getElementById('probe')&&!!d.getElementById('app'));
+  log('form-value-preserved', d.getElementById('probeInput').value==='نص المستخدم 123', d.getElementById('probeInput').value);
+  log('filter-preserved', d.getElementById('probeSel').value==='b');
+  log('scroll-preserved', scrollBefore>0&&Math.abs(w.scrollY-scrollBefore)<=2, scrollBefore+' -> '+w.scrollY);
+  log('ui-translated', probe.querySelector('h2').textContent==='Orders'&&probe.querySelector('label').textContent==='Payment method',
+      probe.querySelector('h2').textContent+' / '+probe.querySelector('label').textContent);
+  log('placeholder-translated', d.getElementById('probeInput').placeholder==='Search');
+  log('option-translated-value-kept', d.getElementById('probeSel').options[1].textContent==='Paid'&&d.getElementById('probeSel').value==='b');
+  log('user-content-untouched', d.getElementById('probeUser').textContent==='محفظة');
+  log('numbers-currency-localized', d.getElementById('probeEnd').textContent.indexOf('123')!==-1&&d.getElementById('probeEnd').textContent.indexOf('EGP')!==-1, d.getElementById('probeEnd').textContent);
+  log('persisted', w.localStorage.getItem('dn-lang')==='en');
+  /* dynamic render while EN (toast/modal/re-render) */
+  var dyn=d.createElement('div');dyn.id='dyn';dyn.textContent='تم الاستلام';d.body.appendChild(dyn);
+  await sleep(300);
+  log('dynamic-node-translated', dyn.textContent==='Received', dyn.textContent);
+  log('state-wording', w.dnI18n.state('offline').indexOf('offline')!==-1&&w.dnI18n.state('permission').indexOf('permission')!==-1);
+  log('fmt-currency-en', /EGP|£/.test(w.dnI18n.fmtCurrency(1234.5)), w.dnI18n.fmtCurrency(1234.5));
+  /* switch back: exact Arabic restored, state still intact */
+  d.getElementById('langBtn').click(); await sleep(300);
+  log('switch-back-ar-rtl', d.documentElement.lang==='ar'&&d.documentElement.dir==='rtl');
+  log('arabic-restored', probe.querySelector('h2').textContent==='الطلبات'&&dyn.textContent==='تم الاستلام'&&d.getElementById('probeEnd').textContent.indexOf('١٢٣')!==-1,
+      probe.querySelector('h2').textContent+' / '+dyn.textContent+' / '+d.getElementById('probeEnd').textContent);
+  log('form-still-preserved', d.getElementById('probeInput').value==='نص المستخدم 123'&&d.getElementById('probeSel').value==='b'&&w.location.hash===hashBefore);
+ /* refresh keeps same screen + language */
+  w.dnI18n.setLang('en',{silent:true});
+  await new Promise(function(r){f.onload=r; w.location.reload();});
+  await sleep(3000);
+  var d2=f.contentDocument,w2=f.contentWindow;
+  log('refresh-keeps-en-ltr', d2.documentElement.lang==='en'&&d2.documentElement.dir==='ltr', d2.documentElement.lang+'/'+d2.documentElement.dir);
+  log('refresh-keeps-screen-hash', w2.location.hash==='#cat/food', w2.location.hash);
+  log('refresh-toggle-label-arabic', d2.getElementById('langBtn').textContent==='العربية');
+ }catch(e){ log('exception',false,String(e&&e.stack||e)); }
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>

@@ -279,6 +279,7 @@ describe('R4 accessibility A7 — programmatic labels on money/recurring/code/ch
 
 describe('R4 accessibility — invariants kept', () => {
   it('43 script blocks, Arabic RTL document', () => {
+    // 41 + AR/EN switch head script + i18n engine block (2026-12-15)
     expect((html.match(/<\/script>/g) || []).length).toBe(43);
     expect(html).toContain('<html lang="ar" dir="rtl">');
   });

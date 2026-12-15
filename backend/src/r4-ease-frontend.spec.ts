@@ -326,13 +326,14 @@ describe('R4-D607 — مقاسات الأزياء اختيارية (Ahmed 2026-1
 
 describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body', () => {
   it('إغلاق body/html واحد وكتل سكربت 43/43', () => {
+    // 41 + AR/EN switch head script (_l) + i18n engine block (2026-12-15)
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
-    const opens = lines.filter((l) => l === '<script>').length
-      + (html.includes('<script>try{var _t') ? 1 : 0);
-    const closes = lines.filter((l) => l === '</script>').length
-      + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
+    const inline = (html.includes('<script>try{var _t') ? 1 : 0)
+      + (html.includes('<script>try{var _l') ? 1 : 0);
+    const opens = lines.filter((l) => l === '<script>').length + inline;
+    const closes = lines.filter((l) => l === '</script>').length + inline;
     expect(opens).toBe(43);
     expect(closes).toBe(43);
     // لا محتوى بعد </html> إلا فراغ
