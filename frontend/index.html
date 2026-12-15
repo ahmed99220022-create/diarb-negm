@@ -23446,7 +23446,7 @@ function renderCatPage(){
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
   if(c.id==='doctors' || c.id==='outings'){ h += extras; }
   if(!list.length && c.id!=='doctors' && c.id!=='outings' && !(c.id==='cars' && CARS_KIND_FILTER)){ h += '<div class="empty">لا توجد أنشطة مفعّلة في هذا القسم بعد. يمكن للإدارة إضافة صاحب نشاط جديد من لوحة تحكم المنصة.</div>'; if(c.id!=='doctors' && c.id!=='outings') h += extras; return h; }
-  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this, '.biz-card', '.biz-grid')" /></div>'
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this, \'.biz-card\', \'.biz-grid\')" /></div>'
     /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
   h += (typeof nearSortControlHTML==='function' ? nearSortControlHTML() : '');
