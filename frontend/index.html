@@ -32516,6 +32516,10 @@ function w4SyncReports(){
     if(w14f.vendorId) w14parts.push('vendorId=' + encodeURIComponent(w14f.vendorId));
     if(w14f.from) w14parts.push('from=' + encodeURIComponent(w14f.from));
     if(w14f.to) w14parts.push('to=' + encodeURIComponent(w14f.to));
+    /* Phase8-A (أحمد 2026-12-15): اسم التاجر/النشاط/العميل/المندوب/الشركة/الوقت */
+    ['vendorName','activity','customerName','courierName','companyName','timeFrom','timeTo'].forEach(function(k){
+      if(w14f[k]) w14parts.push(k + '=' + encodeURIComponent(w14f[k]));
+    });
     if(w14parts.length) w14qs = '?' + w14parts.join('&');
   }
   /* R38 (reportsreset): علم جلب واحد مشترك لكل مسارات جلب التقرير —
@@ -45153,12 +45157,19 @@ function w14ReportsFilterHTML(){
     + '<div class="field"><label for="w14-rep-vendor">صاحب النشاط</label><select id="w14-rep-vendor">' + vendOpts + '</select></div>'
     + '<div class="field"><label for="w14-rep-from">من تاريخ</label><input id="w14-rep-from" type="date" value="' + esc(f.from || '') + '" /></div>'
     + '<div class="field"><label for="w14-rep-to">إلى تاريخ</label><input id="w14-rep-to" type="date" value="' + esc(f.to || '') + '" /></div>'
+    + '<div class="field"><label for="w14-rep-vendorname">اسم التاجر</label><input id="w14-rep-vendorname" type="text" value="' + esc(f.vendorName || '') + '" /></div>'
+    + '<div class="field"><label for="w14-rep-activity">اسم النشاط</label><input id="w14-rep-activity" type="text" value="' + esc(f.activity || '') + '" /></div>'
+    + '<div class="field"><label for="w14-rep-customer">العميل</label><input id="w14-rep-customer" type="text" value="' + esc(f.customerName || '') + '" /></div>'
+    + '<div class="field"><label for="w14-rep-courier">المندوب</label><input id="w14-rep-courier" type="text" value="' + esc(f.courierName || '') + '" /></div>'
+    + '<div class="field"><label for="w14-rep-company">شركة التوصيل (أو «حر»)</label><input id="w14-rep-company" type="text" value="' + esc(f.companyName || '') + '" /></div>'
+    + '<div class="field"><label for="w14-rep-timefrom">من وقت</label><input id="w14-rep-timefrom" type="time" value="' + esc(f.timeFrom || '') + '" /></div>'
+    + '<div class="field"><label for="w14-rep-timeto">إلى وقت</label><input id="w14-rep-timeto" type="time" value="' + esc(f.timeTo || '') + '" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14ReportsApply()">بحث</button><button class="btn btn-ghost" onclick="w14ReportsReset()">إعادة تعيين</button><button class="btn btn-soft" onclick="w14ReportsExportCSV()">تصدير CSV</button><button class="btn btn-ghost" onclick="w14GoTab(\'cats\')">بحث في الأنشطة</button></div></section>';
 }
 function w14ReportsApply(){
   var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
   if(typeof W4 !== 'undefined' && W4){
-    W4.reportFilters = {cat: g('w14-rep-cat'), vendorId: g('w14-rep-vendor'), from: g('w14-rep-from'), to: g('w14-rep-to')};
+    W4.reportFilters = {cat: g('w14-rep-cat'), vendorId: g('w14-rep-vendor'), from: g('w14-rep-from'), to: g('w14-rep-to'), vendorName: g('w14-rep-vendorname').trim(), activity: g('w14-rep-activity').trim(), customerName: g('w14-rep-customer').trim(), courierName: g('w14-rep-courier').trim(), companyName: g('w14-rep-company').trim(), timeFrom: g('w14-rep-timefrom'), timeTo: g('w14-rep-timeto')};
     W4.reports = null;
     /* R38 (reportsreset): بحث جديد = ميزانية إعادة محاولة جديدة — وإلا
        بقيت ميزانية مستنفدة من فشل سابق تمنع تعافي هذا البحث. */
@@ -45168,10 +45179,10 @@ function w14ReportsApply(){
   render();
 }
 function w14ReportsReset(){
-  if(typeof W4 !== 'undefined' && W4){ W4.reportFilters = {cat: '', vendorId: '', from: '', to: ''}; W4.reports = null; W4._reportsRetries = 0; W4._reportsRetryAt = 0; }
+  if(typeof W4 !== 'undefined' && W4){ W4.reportFilters = {cat: '', vendorId: '', from: '', to: '', vendorName: '', activity: '', customerName: '', courierName: '', companyName: '', timeFrom: '', timeTo: ''}; W4.reports = null; W4._reportsRetries = 0; W4._reportsRetryAt = 0; }
   /* R37 (U2): نفس فئة w6SubsReset — احذف مسودات R15 لحقول الفلتر قبل
      الرسم وإلا أعاد w6AfterRender حقن القيم القديمة في الحقول. */
-  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w14-rep-cat', 'w14-rep-vendor', 'w14-rep-from', 'w14-rep-to']);
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w14-rep-cat', 'w14-rep-vendor', 'w14-rep-from', 'w14-rep-to', 'w14-rep-vendorname', 'w14-rep-activity', 'w14-rep-customer', 'w14-rep-courier', 'w14-rep-company', 'w14-rep-timefrom', 'w14-rep-timeto']);
   if(typeof w4SyncReports === 'function') w4SyncReports().then(function(){ try{ render(); }catch(e){} });
   render();
 }
@@ -45186,6 +45197,9 @@ function w14ReportsExportCSV(){
   if(f.vendorId) parts.push('vendorId=' + encodeURIComponent(f.vendorId));
   if(f.from) parts.push('from=' + encodeURIComponent(f.from));
   if(f.to) parts.push('to=' + encodeURIComponent(f.to));
+  ['vendorName','activity','customerName','courierName','companyName','timeFrom','timeTo'].forEach(function(k){
+    if(f[k]) parts.push(k + '=' + encodeURIComponent(f[k]));
+  });
   var url = '/admin/reports/bookings-counts.csv' + (parts.length ? '?' + parts.join('&') : '');
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + url, {headers: tok ? {'Authorization': 'Bearer ' + tok} : {}}).then(function(res){
