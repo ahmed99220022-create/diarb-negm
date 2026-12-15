@@ -27,6 +27,7 @@ import {
   TIMED_OPTIONS_CONFIG_KEY, normalizeTimedOverrides,
   applyTimedPermissionOverrides, type TimedOptionOverride,
 } from './timed-options';
+import { isGrantExpired, teamGrantActive, effectiveAccountStatus } from './grant-duration';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -294,7 +295,9 @@ async function effectivePermissionsInner(
   // permissions — the guard already rejects the request, but the
   // permission list itself must never grant anything to a suspended
   // user either (defence in depth; the frontend hides on this list).
-  if (dbUser.status !== 'active') return { permissions: [], scopeVendorId: null, customRoleId: null, customRolePermissions: [] };
+  // إيقاف لمدة خلصت مدته = الحساب نشط تاني (grant-duration)؛
+  // الحظر والإيقاف الدائم زي ما هما بالظبط.
+  if (effectiveAccountStatus(dbUser.status, dbUser.statusExpiresAt) !== 'active') return { permissions: [], scopeVendorId: null, customRoleId: null, customRolePermissions: [] };
   if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null, customRoleId: null, customRolePermissions: ['*'] };
   // جولة إصلاح تدقيق الأدوار (فجوة الإيقاف المؤقت): موظف موقوف أو
   // منتهٍ يحتفظ بـ customRoleId في صف المستخدم، لكن صلاحيات الدور
@@ -303,7 +306,11 @@ async function effectivePermissionsInner(
   // نطاقه؛ أما الإنهاء فيمسحه updateEmployee نفسه. قدرات
   // التاجر/الكوريير المكتسبة لا تتأثر (تُحسب من السجلات لا من الدور).
   const empRow = await ds.getRepository(Employee).findOne({ where: { userId: user.id } });
-  const staffInactive = !!empRow && empRow.accountStatus !== 'active';
+  // مدة منح الدور خلصت = الدور ونطاقه يتجاهلوا زي الموظف الموقوف
+  // بالظبط (العمود يفضل لحد ما المالك يجدد/يسحب، والقدرات
+  // المكتسبة تاجر/مندوب/عميل ترجع تشتغل عادي).
+  const roleGrantExpired = isGrantExpired(dbUser.customRoleExpiresAt);
+  const staffInactive = (!!empRow && empRow.accountStatus !== 'active') || roleGrantExpired;
   const customRoleId = staffInactive ? null : dbUser.customRoleId ?? null;
   // Team L (staff provenance): scopeVendorId is meaningful ONLY as the
   // scope of an explicit custom-role grant. A stale scope on a plain
@@ -1164,7 +1171,7 @@ export async function isManagerOf(ds: DataSource, actorId: string, targetUserId:
   // موظف تاجر -> صاحب النشاط مديره.
   const teamRows = (await ds.getRepository(VendorTeamMember).find({
     where: { userId: actorId },
-  })).filter((r) => teamRowEffectiveActive(r));
+  })).filter((r) => teamGrantActive(r) && teamRowEffectiveActive(r));
   if (teamRows.length) {
     const vendors = await ds.getRepository(Vendor).find({
       where: teamRows.map((r) => ({ id: r.vendorId })),
@@ -1469,7 +1476,7 @@ export class PermissionsGuard implements CanActivate {
     if (target?.ownerId === userId) return;
     const team = await this.ds.getRepository(VendorTeamMember)
       .findOne({ where: { userId, vendorId } }).catch(() => null);
-    if (team && teamRowEffectiveActive(team)) return;
+    if (team && teamGrantActive(team) && teamRowEffectiveActive(team)) return;
     if (!strictNoTarget && selfRow) return;
     deny();
   }
@@ -1584,7 +1591,7 @@ export class PermissionsGuard implements CanActivate {
         const rows = await this.ds.getRepository(VendorTeamMember).find({
           where: { userId },
         });
-        return rows.some((r) => teamRowGrants(r, 'deliveries.assign'));
+        return rows.some((r) => teamGrantActive(r) && teamRowGrants(r, 'deliveries.assign'));
       }
       return false;
     }
@@ -1595,6 +1602,7 @@ export class PermissionsGuard implements CanActivate {
     // يقرأ دفتر اشتراك/عمولة نشاطه (تبويب المدفوعات يعرض العمولة
     // منه) — subscriptions.view في صف الفريق أو payments.view
     // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
-    return !!row && required.every((p) => teamRowGrants(row, p));
+    return !!row && teamGrantActive(row) && required.every((p) => teamRowGrants(row, p)
+      || (p === 'subscriptions.view' && teamRowGrants(row, 'payments.view')));
   }
 }

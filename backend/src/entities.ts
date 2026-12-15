@@ -502,6 +502,10 @@ export class User {
    *  browser-only `canReview` flag could not affect what anyone else
    *  saw, because reviews never left localStorage. */
   @Column({ default: true }) canReview!: boolean;
+  /** إيقاف التقييم لمدة (أحمد 2026-12-15): تاريخ انتهاء الإيقاف —
+   *  بعده canReview يرجع مسموحًا تلقائيًا. NULL = إيقاف دائم.
+   *  Migration: prio-roles-grant-duration.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) canReviewExpiresAt?: Date | null;
   /** True once the user completed the 6-digit email activation code flow
    *  (POST /auth/verify-email). Email login is rejected until then. */
   @Column({ default: false }) emailVerified!: boolean;
@@ -550,6 +554,8 @@ export class User {
    *  owner account can never be switched off. POST /ads enforces it
    *  server-side on every create. */
   @Column({ default: true }) canAds!: boolean;
+  /** إيقاف الإعلانات لمدة — زي canReviewExpiresAt بالظبط. */
+  @Column({ type: 'timestamptz', nullable: true }) canAdsExpiresAt?: Date | null;
   /** S4b — fake-receipt strikes: how many of this customer's payment
    *  confirmations were rejected AS FAKE (reasonCode 'fake' — a forged
    *  / someone-else's receipt, not a merely unclear one). 2 strikes →
@@ -572,6 +578,17 @@ export class User {
   @Column({ type: 'varchar', nullable: true }) customRoleId?: string | null;
   /** Vendor this staff user is scoped to (null = no vendor scope). */
   @Column({ type: 'varchar', nullable: true }) scopeVendorId?: string | null;
+  /** مدة منح الدور المخصص (أحمد 2026-12-15): تاريخ انتهاء إسناد
+   *  الدور — بعده effectivePermissions تتجاهل الدور ونطاقه وصاحبه
+   *  يرجع لقدراته العادية. NULL = منح دائم (كل الصفوف القديمة).
+   *  Migration: prio-roles-grant-duration.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) customRoleExpiresAt?: Date | null;
+  /** إيقاف حساب لمدة (أحمد 2026-12-15): تاريخ انتهاء الإيقاف —
+   *  بعده الحساب يرجع نشطًا تلقائيًا (effectiveAccountStatus).
+   *  يسري على 'suspended' بس؛ الحظر ما بينتهيش من نفسه. NULL =
+   *  إيقاف دائم لحد ما المالك يفكّه. Migration:
+   *  prio-roles-grant-duration.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) statusExpiresAt?: Date | null;
   @Column({ type: 'varchar', nullable: true }) email?: string | null;
   @Column({ nullable: true }) city?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -2215,6 +2232,11 @@ export class VendorTeamMember {
    *  createdBy, createdAt} — الكتابة لصاحب النشاط بس. */
   @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
   @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
+  /** مدة منح عضوية الفريق (أحمد 2026-12-15): تاريخ انتهاء
+   *  الصلاحيات عند النشاط — بعده الصف ما يمنحش حاجة في أي نقطة
+   *  فرض (teamGrantActive) وصاحبه يفضل عميلًا عاديًا. NULL =
+   *  عضوية دائمة. Migration: prio-roles-grant-duration.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
   @Column({ nullable: true }) addedBy?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -2250,6 +2272,10 @@ export class VendorTeamInvitation {
    *  لحظة القبول بس؛ الدعوة المعلّقة ما تمنحش حاجة. */
   @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'cancelled';
+  /** مدة المنح المعروضة مع الدعوة — تنتقل لصف الفريق لحظة
+   *  القبول. NULL = عضوية دائمة. Migration:
+   *  prio-roles-grant-duration.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) respondedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;

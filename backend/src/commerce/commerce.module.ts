@@ -70,6 +70,7 @@ import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../upd
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions } from '../rbac';
+import { teamGrantActive } from '../grant-duration';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -1347,7 +1348,7 @@ export class CommerceService {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
-    return teamRowGrants(row, perm);
+    return teamGrantActive(row) && teamRowGrants(row, perm);
   }
   /** فكرة 1 (حسم أحمد 2026-12-10): تأكيد/رفض إيصال الدفع صلاحية
    *  موظف صريحة يمنحها التاجر (orders.confirm_payment /
@@ -1410,6 +1411,7 @@ export class CommerceService {
       });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
+        if (!teamGrantActive(row)) continue;
         if (excludeUserId && row.userId === excludeUserId) continue;
         if (!perms.some((x) => teamRowGrants(row, x))) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
@@ -1572,7 +1574,7 @@ export class CommerceService {
       where: { userId: user.id },
     });
     for (const row of teamRows) {
-      if (teamRowGrants(row, viewPerm) && !ids.includes(row.vendorId)) {
+      if (teamGrantActive(row) && teamRowGrants(row, viewPerm) && !ids.includes(row.vendorId)) {
         ids.push(row.vendorId);
       }
     }
@@ -6702,6 +6704,7 @@ export class CommerceService {
         where: { userId: user.id },
       });
       for (const row of teamRows) {
+        if (!teamGrantActive(row)) continue;
         const perms = effectiveTeamPermissions(row);
         const kinds = new Set<string>();
         if (perms.includes('orders.confirm_payment')) kinds.add('order');
@@ -13786,7 +13789,7 @@ export class CommerceService {
         where: { userId: user.id },
       });
       teamVendorIds = teamRows
-        .filter((r) => teamRowGrants(r, 'deliveries.assign'))
+        .filter((r) => teamGrantActive(r) && teamRowGrants(r, 'deliveries.assign'))
         .map((r) => r.vendorId)
         .filter((id) => groupVendors.some((x) => x.id === id));
       if (!teamVendorIds.length) {

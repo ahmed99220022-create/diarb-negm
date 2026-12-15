@@ -41,6 +41,7 @@ import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr } from '../rbac';
+import { parseGrantExpiry, teamGrantActive, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -289,6 +290,8 @@ export class CompanyAddCourierDto {
   @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(100) permissionWindows?: unknown[];
+  /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء العضوية/الصلاحيات (ISO) أو فاضي للدائم. */
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
 /** دعوة فريق نشاط عامة (كل التجار): اسم كامل + موبايل بالظبط، دور،
  *  وصلاحيات جانب التاجر المعروضة مع الدعوة. */
@@ -298,6 +301,8 @@ export class TeamInvitationDto {
   @IsOptional() @IsString() @MaxLength(255) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(100) permissionWindows?: unknown[];
+  /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء العضوية/الصلاحيات (ISO) أو فاضي للدائم. */
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
@@ -1529,7 +1534,7 @@ export class PeopleService {
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return vendor;
     const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
-    if (teamRowGrants(teamRow, 'vendor_team.manage')) return vendor;
+    if (teamGrantActive(teamRow) && teamRowGrants(teamRow, 'vendor_team.manage')) return vendor;
     // Phase1A.2: scoped vendors.manage holder — his vendor only.
     await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['vendors.manage']);
     return vendor;
@@ -1564,6 +1569,7 @@ export class PeopleService {
         ? invitationPermissionWindowsView(inv)
         : visibleTeamWindows(inv),
       inviteeName: inviteeName ?? null, vendorName: vendorName ?? null,
+      expiresAt: inv.expiresAt ?? null,
       createdAt: inv.createdAt, respondedAt: inv.respondedAt ?? null,
     };
   }
@@ -1587,7 +1593,7 @@ export class PeopleService {
    *  الدعوة المعلّقة ما تمنحش أي حاجة لحد ما العميل يقبلها. */
   async inviteTeamMember(vendorId: string, user: AuthedUser, dto: {
     name?: string; phone?: string; role?: string; permissions?: string[];
-    permissionWindows?: unknown;
+    permissionWindows?: unknown; expiresAt?: string | null;
   }) {
     // Tier-1 step-up (auth/stepup-coverage): inviting a team member
     // with permissions is a grant — stale vendor session must re-prove.
@@ -1612,6 +1618,13 @@ export class PeopleService {
       ? this.cleanTeamPermissions(employeeTemplatePermissions(role) ?? [])
       : this.cleanTeamPermissions(dto.permissions);
     const permissionWindows = this.cleanTeamWindows(dto.permissionWindows, user.id);
+    // مدة المنح: تاريخ انتهاء اختياري — الغلط/الماضي 400 عربي.
+    let grantExpiresAt: Date | null = null;
+    try {
+      grantExpiresAt = parseGrantExpiry(dto.expiresAt);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
     // فكرة 1 (تحقق مالي 2026-12-10): عقد البحث هو الطريق الوحيد —
     // موبايل مطابق 100٪ + اسم بتشابه ≥70٪. مسار userId القديم اتقفل:
     // معرفة UUID العميل ما تعفيش من إثبات الاسم+الرقم.
@@ -1634,7 +1647,7 @@ export class PeopleService {
       const existingMember = await tx.findOne(VendorTeamMember, {
         where: { vendorId: vendor.id, userId: target.id },
       });
-      if (teamRowEffectiveActive(existingMember)) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+      if (teamGrantActive(existingMember) && teamRowEffectiveActive(existingMember)) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
       // تدقيق العقد §5: عضو قائم عليه نافذة مؤقتة سارية/قادمة (منع
       // خصوصًا) ما يتعادش دعوته — القبول كان هيكتب فوق الصف ويمسح
       // النافذة بره سجل تدقيقها. عدّل العضو أو انهِ مدته الأول.
@@ -1647,7 +1660,7 @@ export class PeopleService {
       if (pending) throw new ConflictException('في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله');
       return tx.save(tx.create(VendorTeamInvitation, {
         vendorId: vendor.id, inviteeUserId: target.id, invitedBy: user.id,
-        role, permissions, permissionWindows, status: 'pending',
+        role, permissions, permissionWindows, status: 'pending', expiresAt: grantExpiresAt,
       }));
     });
     const invitePermText = permissions.length
@@ -1667,7 +1680,7 @@ export class PeopleService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'vendor_team.invitation_sent', resourceType: 'vendor_team_invitation',
       resourceId: inv.id, resourceName: vendor.nameAr,
-      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions, permissionWindows },
+      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions, permissionWindows, expiresAt: inv.expiresAt ?? null },
     }));
     return this.invitationView(inv, target.fullName, vendor.nameAr);
   }
@@ -1854,6 +1867,11 @@ export class PeopleService {
           courierCreated = true;
         }
       }
+      // مدة المنح خلصت قبل القبول: قبولها يولّد عضوية منتهية —
+      // رفض عربي واضح وصاحب النشاط يدعو من جديد بمدة جديدة.
+      if (isGrantExpired(inv.expiresAt)) {
+        throw new ConflictException('مدة صلاحيات الدعوة دي خلصت قبل قبولها — اطلب من صاحب النشاط دعوة جديدة');
+      }
       const permissions = this.cleanTeamPermissions(inv.permissions ?? []);
       // نوافذ الدعوة تُفعَّل لحظة القبول بس: «مدة من القبول» تبدأ
       // دلوقتي بطولها الكامل (ساعة اتدعت من يومين تفضل ساعة)،
@@ -1875,11 +1893,13 @@ export class PeopleService {
         teamRow.permissions = permissions;
         teamRow.permissionWindows = permissionWindows;
         teamRow.status = 'active';
+        teamRow.expiresAt = inv.expiresAt ?? null;
         teamRow = await tx.save(teamRow);
       } else {
         teamRow = await tx.save(tx.create(VendorTeamMember, {
           vendorId: vendor.id, userId: user.id, role: inv.role,
           permissions, permissionWindows, status: 'active', addedBy: inv.invitedBy,
+          expiresAt: inv.expiresAt ?? null,
         }));
       }
       inv.status = 'accepted';
@@ -1889,7 +1909,7 @@ export class PeopleService {
         actorId: user.id, actorName: me?.fullName ?? null,
         action: 'vendor_team.invitation_accepted', resourceType: 'vendor_team_invitation',
         resourceId: inv.id, resourceName: vendor.nameAr,
-        details: { vendorId: vendor.id, role: inv.role, permissions, permissionWindows, courierId: courier?.id ?? null, courierCreated },
+        details: { vendorId: vendor.id, role: inv.role, permissions, permissionWindows, expiresAt: inv.expiresAt ?? null, courierId: courier?.id ?? null, courierCreated },
       }));
       return { inv, me, courier, courierCreated, teamRow, permissions };
     });
@@ -1927,12 +1947,13 @@ export class PeopleService {
     return this.inviteTeamMember(vendorId, user, {
       name: dto.name, phone: dto.phone, role: 'courier', permissions: dto.permissions,
       permissionWindows: dto.permissionWindows,
+      expiresAt: dto.expiresAt,
     });
   }
   /** الشركة/التاجر يضبط صلاحيات موظفه/مندوبه التابع بكامل حريته
    *  ضمن جانب التاجر — admin-only مرفوضة عند الكتابة. الإشعار
    *  يوصل الموظف، ونسخته للشركة ما تتكررش لصاحبها الفاعل. */
-  async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown, permissionWindows?: unknown) {
+  async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown, permissionWindows?: unknown, expiresAtInput?: unknown) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
     // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
@@ -1941,6 +1962,14 @@ export class PeopleService {
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
     const clean = this.cleanTeamPermissions(permissions);
+    let grantExpiresAt: Date | null | undefined;
+    if (expiresAtInput !== undefined) {
+      try {
+        grantExpiresAt = parseGrantExpiry(expiresAtInput);
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
+    }
     // تدقيق العقد §10/§6: نفس سباق الحفظ الكامل بلا قفل — نافذة منع
     // متزامنة كانت تُمسح fail-open، والرد/التدقيق كانوا بيخفوا
     // النوافذ والحالة الفعلية. قفل استشاري على النشاط+المندوب
@@ -1963,11 +1992,12 @@ export class PeopleService {
       if (existing) {
         existing.permissions = clean;
         existing.status = 'active';
+        if (grantExpiresAt !== undefined) existing.expiresAt = grantExpiresAt;
         existing = await tx.save(existing);
       } else {
         existing = await tx.save(tx.create(VendorTeamMember, {
           vendorId: vendor.id, userId: courier.userId, role: 'courier',
-          permissions: clean, permissionWindows: [], status: 'active', addedBy: user.id,
+          permissions: clean, permissionWindows: [], status: 'active', addedBy: user.id, expiresAt: grantExpiresAt ?? null,
         }));
       }
       await tx.save(tx.create(AuditLog, {
@@ -1988,14 +2018,15 @@ export class PeopleService {
     });
     try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
     await this.notify(courier.userId, 'team', 'اتحدّثت صلاحياتك عند الشركة',
-      `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)}.`,
+      `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)} (${grantExpiryLabelAr(row.expiresAt)}).`,
       { vendorId: vendor.id, merchantName: company.name, courierId: courier.id, senderName: company.name, actorId: user.id });
     return {
       courierId: courier.id, teamMemberId: row.id, permissions: clean,
       status: row.status,
       permissionWindows: visibleTeamWindows(row),
       effectivePermissions: effectiveTeamPermissions(row),
-      effectiveStatus: teamRowEffectiveActive(row) ? 'active' : 'inactive',
+      effectiveStatus: teamGrantActive(row) && teamRowEffectiveActive(row) ? 'active' : 'inactive',
+      expiresAt: row.expiresAt ?? null,
     };
   }
   /** الشركة تشيل مندوبها: يرجع «حر» فورًا (انتماء فاضي ظاهر)، صف
@@ -5118,7 +5149,7 @@ export class PeopleService {
     if (caller) {
       const me = await users.findOne({ where: { id: caller.id } });
       const teamRow = await team.findOne({ where: { vendorId, userId: caller.id } });
-      const teamOk = teamRowGrants(teamRow, 'payments.view') || teamRowGrants(teamRow, 'subscriptions.view');
+      const teamOk = teamGrantActive(teamRow) && (teamRowGrants(teamRow, 'payments.view') || teamRowGrants(teamRow, 'subscriptions.view'));
       if (me?.role !== 'admin' && v.ownerId !== caller.id && !teamOk) {
         // موظف منصة ممنوح subscriptions.manage يقرأ الحالة برضه.
         await this.assertOwnerTx(tx, caller, 'subscriptions.manage');
@@ -8557,7 +8588,7 @@ export class PeopleService {
       const rows = await team.find({ where: { vendorId: vendor.id } });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
-        if (!teamRowGrants(row, 'payments.view')) continue;
+        if (!teamGrantActive(row) || !teamRowGrants(row, 'payments.view')) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId }, t);
       }
@@ -8891,8 +8922,8 @@ export class VendorDeliveryCompanyController {
   }
   @Patch('couriers/:courierId/permissions') permissions(@Param('vendorId') vendorId: string,
     @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { permissions?: string[]; permissionWindows?: unknown }) {
-    return this.svc.setCompanyCourierPermissions(vendorId, u, courierId, b?.permissions, b?.permissionWindows);
+    @Body() b: { permissions?: string[]; permissionWindows?: unknown; expiresAt?: string | null }) {
+    return this.svc.setCompanyCourierPermissions(vendorId, u, courierId, b?.permissions, b?.permissionWindows, b?.expiresAt);
   }
   @Delete('couriers/:courierId') remove(@Param('vendorId') vendorId: string,
     @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser) {

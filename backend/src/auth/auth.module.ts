@@ -17,6 +17,7 @@ import * as crypto from 'crypto';
 import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
+import { effectiveAccountStatus, isGrantExpired, teamGrantActive, userToggleAllowed } from '../grant-duration';
 import { prepareNotification } from '../notification-copy';
 import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce, AppConfig } from '../entities';
 import { assertOwnerOptionEnabled } from '../owner-options';
@@ -92,7 +93,7 @@ export interface SessionBinding {
    *  والواجهة تخفي ما لا صلاحية له. فاضية لغير الموظفين. */
   teamMemberships: Array<{
     id: string; vendorId: string; vendorName: string | null;
-    role: string; permissions: string[];
+    role: string; permissions: string[]; expiresAt: Date | null;
     effectivePermissions: string[]; effectiveStatus: 'active' | 'inactive';
     permissionWindows: unknown[];
   }>;
@@ -417,7 +418,7 @@ export class AuthService {
         ? Promise.resolve(preloadedUser)
         : this.users.findOne({
           where: { id: userId },
-          select: { id: true, role: true, status: true, scopeVendorId: true, customRoleId: true },
+          select: { id: true, role: true, status: true, statusExpiresAt: true, scopeVendorId: true, customRoleId: true, customRoleExpiresAt: true },
         }),
       this.employees.findOne({
         where: { userId },
@@ -433,8 +434,8 @@ export class AuthService {
       }),
       this.teamMembers?.find({
         where: { userId }, order: { createdAt: 'ASC' },
-        select: { id: true, vendorId: true, role: true, permissions: true, status: true, permissionWindows: true },
-      }) ?? Promise.resolve([]),
+        select: { id: true, vendorId: true, role: true, permissions: true, status: true, permissionWindows: true, expiresAt: true },
+      }).then((rows) => rows.filter((r) => teamGrantActive(r))) ?? Promise.resolve([]),
     ]);
     // خيارات بمدة: العضوية المعروضة = الفعّالة دلوقتي بس (منع
     // مؤقت/حالة غير نشطة بلا سماح = مش عضوية شغّالة)، وصلاحياتها
@@ -453,7 +454,8 @@ export class AuthService {
     // Phase1A.2: resolve the scoped-merchant-employee activity.
     let scopeVendorId: string | null = null;
     let scopeVendorName: string | null = null;
-    if (!isOwner && user?.status === 'active' && user.scopeVendorId && user.customRoleId
+    if (!isOwner && effectiveAccountStatus(user?.status, user?.statusExpiresAt) === 'active'
+      && user?.scopeVendorId && user.customRoleId && !isGrantExpired(user.customRoleExpiresAt)
       && !(emp && emp.accountStatus !== 'active')) {
       const roleRow = await this.roles.findOne({ where: { id: user.customRoleId } })
         ?? await this.roles.findOne({ where: { name: user.customRoleId } });
@@ -477,8 +479,9 @@ export class AuthService {
         vendorName: teamVendorName.get(r.vendorId) ?? null,
         role: r.role, permissions: effectiveTeamPermissions(r),
         effectivePermissions: effectiveTeamPermissions(r),
-        effectiveStatus: 'active' as const,
+        effectiveStatus: teamRowEffectiveActive(r) ? 'active' as const : 'inactive' as const,
         permissionWindows: visibleTeamWindows(r),
+        expiresAt: r.expiresAt ?? null,
       })),
       scopeVendorId, scopeVendorName,
       courier: cour ? {
@@ -893,7 +896,7 @@ export class AuthService {
     // configured absolute cap. The atomic claim below still decides
     // concurrent presentations of one generation.
     const u = await this.users.findOne({ where: { id: row.userId } });
-    if (!u || u.status !== 'active') throw fail();
+    if (!u || effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') throw fail();
     // Fix D: session minted under an older tokenVersion (login
     // racing logout-all/password-change/reuse-revoke) must not
     // refresh into the new version. Null = pre-migration row.
@@ -971,10 +974,10 @@ export class AuthService {
     // access token would already fail the guard's tv check, and
     // the next refresh the session-tv check — burn now instead).
     const uNow = await this.users.findOne({
-      where: { id: u.id }, select: { id: true, tokenVersion: true, status: true },
+      where: { id: u.id }, select: { id: true, tokenVersion: true, status: true, statusExpiresAt: true },
     }).catch(() => null);
     if (uNow && ((uNow.tokenVersion ?? 0) !== (u.tokenVersion ?? 0)
-      || uNow.status !== 'active')) {
+      || effectiveAccountStatus(uNow.status, uNow.statusExpiresAt) !== 'active')) {
       await this.refreshTokens.update({ id: next.id }, { usedAt: now, expiresAt: now });
       throw fail();
     }
@@ -1375,7 +1378,7 @@ export class AuthService {
       await this.releaseLoginAttempts(keys);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك');
     }
-    if (u.status !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
     await this.clearLoginAttempts(keys);
     return this.authPayload(u, 'phone', { ctx });
   }
@@ -1769,7 +1772,7 @@ export class AuthService {
       await this.releaseLoginAttempts(keys);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني');
     }
-    if (u.status !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
     await this.clearLoginAttempts(keys);
     return this.authPayload(u, 'email', { ctx });
   }
@@ -2058,7 +2061,10 @@ export class AuthService {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, status: u.status,
       gender: u.gender ?? null,
-      canAds: u.canAds ?? true,
+      // القيمة الفعّالة: إيقاف مدته خلصت = مسموح تاني (الواجهة
+      // تخفي/تظهر على دي)، وتاريخ الانتهاء للعرض.
+      canAds: userToggleAllowed(u.canAds, u.canAdsExpiresAt),
+      canAdsExpiresAt: u.canAdsExpiresAt ?? null,
       emailVerified: u.emailVerified ?? false,
       // S4b — online payment locked for this customer (3 fake-receipt
       // strikes): the UI hides online methods and checkout offers
@@ -2072,7 +2078,8 @@ export class AuthService {
       // from this instead of always claiming «مفعّل بكود التفعيل».
       activationMethod: u.activationMethod ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
-      canReview: u.canReview ?? true,
+      canReview: userToggleAllowed(u.canReview, u.canReviewExpiresAt),
+      canReviewExpiresAt: u.canReviewExpiresAt ?? null,
       ...b,
     };
   }
@@ -2149,7 +2156,10 @@ export class AuthService {
     if (!UUID_RE.test(employeeId)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id: employeeId } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
-    if (e.accountStatus !== 'active') throw new BadRequestException('حالة حساب الموظف: ' + e.accountStatus);
+    if (e.accountStatus !== 'active') throw new BadRequestException(
+      e.accountStatus === 'suspended' ? 'حساب الموظف موقوف حاليًا — فعّله الأول'
+        : e.accountStatus === 'terminated' ? 'حساب الموظف منتهٍ — ماينفعش الدخول بصفته'
+        : 'حساب الموظف غير نشط حاليًا');
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('حساب الموظف غير موجود');
     // R37 (EmpRow) — the platform owner can never be impersonated as an
@@ -2162,7 +2172,7 @@ export class AuthService {
     // (B6 pin). Refuse here, with the same 403 shape as the
     // terminate/delete guards.
     if (u.role === 'admin') throw new ForbiddenException('ماينفعش الدخول كمالك المنصة بصفة موظف');
-    if (u.status !== 'active') throw new BadRequestException(accountStatusLoginMessageAr(u.status));
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') throw new BadRequestException(accountStatusLoginMessageAr(u.status));
     const payload = await this.authPayload(u, 'impersonate', {
       impersonatedBy: admin.id, impersonatedByName: admin.fullName,
       // Fix D: adminSid was step-up-verified above; bind the imp

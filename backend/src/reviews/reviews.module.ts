@@ -30,6 +30,7 @@ import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import { JwtAuthGuard, CurrentUser } from '../common';
+import { userToggleAllowed } from '../grant-duration';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 import { isOrderReviewComplete, isReviewPromptEligible } from '../review-prompt';
@@ -275,7 +276,7 @@ export class ReviewsService {
       orderId: order.id,
       vendorId: order.vendorId,
       vendorName: vendor?.nameAr ?? null,
-      eligible: isReviewPromptEligible(order, user?.canReview),
+      eligible: isReviewPromptEligible(order, userToggleAllowed(user?.canReview, user?.canReviewExpiresAt)),
       alreadyReviewedForOrder: !!order.reviewSubmittedAt,
       completed: isOrderReviewComplete(order),
       currentStars: existing?.stars ?? null,
@@ -335,6 +336,7 @@ export class ReviewsService {
     if (!user) throw new ForbiddenException('المستخدم غير موجود');
     await assertOwnerOptionEnabled(this.ds.getRepository(AppConfig), 'reviews_new');
     if (user.canReview === false) {
+    if (!userToggleAllowed(user.canReview, user.canReviewExpiresAt)) {
       throw new ForbiddenException({
         code: 'REVIEWS_DISABLED',
         message: 'التقييمات موقوفة لحسابك من مالك المنصة',

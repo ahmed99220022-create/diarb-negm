@@ -34,6 +34,7 @@ import {
   ServiceRequest, Vendor, VendorTeamInvitation, VendorTeamMember,
 } from './entities';
 import { teamRowEffectiveActive, teamRowGrants } from './rbac';
+import { teamGrantActive } from './grant-duration';
 
 /** أنواع إشعارات الشغل اللي تتمسّخ للشركة/التاجر. الإشعارات
  *  الشخصية (محفظة، استرداد كعميل، حساب) ما تروحش لصاحب الشغل. */
@@ -209,6 +210,7 @@ export async function mirrorOwnersForWorkNotification(
         where: { userId },
       })).filter((r) => teamRowEffectiveActive(r));
       const vendorIds = teamRows
+        .filter((r) => teamGrantActive(r))
         .map((r) => r.vendorId)
         .filter((id) => String(data.vendorId) === id);
       if (vendorIds.length) {
@@ -305,6 +307,7 @@ export async function notifyVendorTeamWithPermShared(
     });
     for (const row of rows) {
       if (row.userId === vendor.ownerId) continue;
+      if (!teamGrantActive(row)) continue;
       if (excludeUserId && row.userId === excludeUserId) continue;
       if (!perms.some((x) => teamRowGrants(row, x))) continue;
       await notify(row.userId, type, titleAr, bodyAr,

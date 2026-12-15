@@ -39,6 +39,7 @@ import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInsta
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr } from '../rbac';
+import { parseGrantExpiry, teamGrantActive, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -206,6 +207,8 @@ export class TeamMemberDto {
   @IsOptional() @IsString() @MaxLength(255) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsArray() @ArrayMaxSize(100) permissionWindows?: unknown[];
+  /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء العضوية/الصلاحيات (ISO) أو فاضي للدائم. */
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
 export class CreateTaskDto {
   @IsString() @IsIn(['complaint', 'order', 'booking', 'ops_issue']) sourceType!: string;
@@ -314,6 +317,8 @@ export class UpdateTeamMemberDto {
   @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
   /** مدد مؤقتة: قائمة كاملة تحل محل الحالية ([] = إلغاء كل المدد). */
   @IsOptional() @IsArray() @ArrayMaxSize(50) permissionWindows?: unknown[];
+  /** مدة المنح: غائبة = زي ما هي، فاضية = دائمة، تاريخ = لمدة. */
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
 export class UpdateTaskDto {
   // R4-D462 (train 19): same caps as CreateTaskDto.
@@ -509,7 +514,7 @@ export class OpsService {
     const team = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { vendorId: v.id, userId: user.id },
     });
-    if (teamRowGrants(team, 'vendor_team.manage')) return v;
+    if (teamGrantActive(team) && teamRowGrants(team, 'vendor_team.manage')) return v;
     // Phase1A.2: scoped vendors.manage holder — his vendor only
     // (was: any vendor's team/documents by direct ID).
     try {
@@ -1191,6 +1196,7 @@ export class OpsService {
     return this.people.inviteTeamMember(vendorId, user, {
       name: dto.name, phone: dto.phone, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
       permissionWindows: dto.permissionWindows,
+      expiresAt: dto.expiresAt,
     });
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
@@ -1199,7 +1205,7 @@ export class OpsService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team permission grant
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
-    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows']);
+    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows', 'expiresAt']);
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     // تدقيق العقد 2026-12-15 §10 (عالي): التعديل كان يقرأ الصف بلا
     // قفل ويحفظ الكيان كله — نافذة منع تُنشأ متزامنة بين القراءة
@@ -1254,6 +1260,13 @@ export class OpsService {
           throw new BadRequestException((e as Error).message);
         }
       }
+      if (dto.expiresAt !== undefined) {
+        try {
+          m.expiresAt = parseGrantExpiry(dto.expiresAt);
+        } catch (e) {
+          throw new BadRequestException((e as Error).message);
+        }
+      }
       const row = await tx.save(m);
       await tx.save(tx.create(AuditLog, {
         actorId: user.id, actorName: actor?.fullName ?? null,
@@ -1263,7 +1276,7 @@ export class OpsService {
           vendorId, memberUserId: row.userId, nameAr: teamVendor.nameAr, before,
           after: {
             role: row.role, permissions: [...(row.permissions ?? [])],
-            status: row.status, permissionWindows: visibleTeamWindows(row),
+            status: row.status, permissionWindows: visibleTeamWindows(row), expiresAt: row.expiresAt ?? null,
           },
         },
       }));
@@ -1276,7 +1289,7 @@ export class OpsService {
     try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
     await this.notify(saved.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
-      `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}).`,
+      `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}، ${grantExpiryLabelAr(saved.expiresAt)}).`,
       { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-update-${crypto.randomUUID()}` });
     return this.teamMemberView(saved, memberUser?.fullName ?? null, memberUser?.phone ?? null);
   }
@@ -1573,7 +1586,7 @@ export class OpsService {
         const team = await this.ds.getRepository(VendorTeamMember).findOne({
           where: { vendorId: v.id, userId: user.id },
         });
-        if (teamRowEffectiveActive(team)) return true;
+        if (teamGrantActive(team) && teamRowEffectiveActive(team)) return true;
       }
     }
     return false;
@@ -1804,7 +1817,7 @@ export class OpsService {
     // HERE, server-side, on every create — the frontend's local
     // `cu.canAds` mirror alone could never stop another device.
     const caller = await this.users.findOne({ where: { id: user.id } });
-    if (caller && caller.canAds === false) {
+    if (caller && !userToggleAllowed(caller.canAds, caller.canAdsExpiresAt)) {
       throw new ForbiddenException('الإعلانات موقوفة لحسابك من مالك المنصة');
     }
     // Owner options: pausing new ads applies to everyone but the owner.
@@ -3205,6 +3218,7 @@ export class OpsService {
         roleCleared = true;
         linked.customRoleId = null;
         linked.scopeVendorId = null;
+        linked.customRoleExpiresAt = null;
         await this.users.save(linked);
       }
     }
@@ -3265,6 +3279,7 @@ export class OpsService {
       roleCleared = true;
       linked.customRoleId = null;
       linked.scopeVendorId = null;
+      linked.customRoleExpiresAt = null;
       await this.users.save(linked);
     }
     try { this.realtime?.closeUser(e.userId, 'permissions-changed'); } catch { /* */ }

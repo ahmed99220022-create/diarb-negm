@@ -93,6 +93,7 @@ FILES=(
   taskd-legacy-tables-rls.sql
   fix-d-session-revocation.sql
   vendor-team-permission-windows.sql
+  prio-roles-grant-duration.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

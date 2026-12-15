@@ -17,6 +17,7 @@ import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty, Min, ArrayMaxSize, Max, MaxLength } from 'class-validator';
 import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
 import { suspensionNoticeFor } from '../account-suspension';
+import { parseGrantExpiry, grantExpiryLabelAr } from '../grant-duration';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { sessionPolicyExpired } from '../auth/session-policy';
 import { assertMoneyCap, assertNumericCap, clampOffset, isRealDateStr } from '../input-limits';
@@ -102,6 +103,10 @@ export class GrantDto {
 export class AssignRoleDto {
   @IsOptional() @IsString() @MaxLength(128) customRoleId?: string | null;
   @IsOptional() @IsString() @MaxLength(128) scopeVendorId?: string | null;
+  /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء إسناد الدور
+   *  (ISO) — بعده الدور يقف لوحده. فاضي/غائب = دائم. مع سحب
+   *  الدور (customRoleId فاضي) أي تاريخ مرفوض. */
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
 export class DeliveryFeeDto {
   @IsString() @MaxLength(255) placeName!: string;
@@ -656,11 +661,23 @@ export class AdminService {
       throw new BadRequestException(
         'صلاحية النسخ الاحتياطي تُمنح بدور مخصص غير مقيد بنطاق تاجر بس');
     }
+    // مدة المنح: تاريخ انتهاء اختياري مع الدور بس — سحب الدور
+    // بتاريخ مرفوض صراحةً بدل تخزين صامت بلا معنى.
+    let roleExpiresAt: Date | null = null;
+    try {
+      roleExpiresAt = parseGrantExpiry(dto.expiresAt);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    if (roleExpiresAt && !role) {
+      throw new BadRequestException('تاريخ انتهاء الصلاحية لازم يكون مع دور ممنوح — من غير دور مفيش مدة');
+    }
     const prevRole = u.customRoleId ? await this.resolveRole(u.customRoleId) : null;
     // Explicit null (not undefined): revoking must CLEAR the column.
     // `?? undefined` used to leave the old role in place on revoke.
     u.customRoleId = role ? role.id : null;
     u.scopeVendorId = dto.scopeVendorId ?? null;
+    u.customRoleExpiresAt = role ? roleExpiresAt : null;
     const saved = await this.users.save(u);
     // Role assign/revoke: force open streams to reconnect+resync
     // under the new permission set (retryable, not dead-token).
@@ -669,7 +686,7 @@ export class AdminService {
       actorId: admin.id,
       action: role ? 'user.role_assigned' : 'user.role_revoked',
       resourceType: 'user',
-      resourceId: userId, details: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: dto.scopeVendorId },
+      resourceId: userId, details: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: dto.scopeVendorId, expiresAt: saved.customRoleExpiresAt ?? null },
     }));
     // النسخ الاحتياطي: إسناد/سحب دور يحمل admin.backup حدث منح/سحب
     // للصلاحية نفسها يُدقَّق باسمه (backup.permission_granted/_revoked).
@@ -694,12 +711,12 @@ export class AdminService {
       userId, type: 'role',
       titleAr: role ? 'تم منحك دورًا وظيفيًا' : 'تم سحب دورك الوظيفي',
       bodyAr: role
-        ? `منحك مالك المنصة الدور «${role.name}» — صلاحياتك في اللوحة تغيّرت وفق هذا الدور`
+        ? `منحك مالك المنصة الدور «${role.name}» (${grantExpiryLabelAr(saved.customRoleExpiresAt)}) — صلاحياتك في اللوحة تغيّرت وفق هذا الدور`
         : 'سحب مالك المنصة دورك الوظيفي — عادت صلاحياتك إلى حساب عميل عادي',
-      data: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, senderName: 'مالك المنصة' },
+      data: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, expiresAt: saved.customRoleExpiresAt ?? null, senderName: 'مالك المنصة' },
     }));
     try { this.realtime?.emit(userId, { kind: 'notification', tag: 'role', at: Date.now() }); } catch { /* */ }
-    return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId };
+    return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId, customRoleExpiresAt: saved.customRoleExpiresAt ?? null };
   }
 
   // ---- grants (B15-2) ----
@@ -1170,11 +1187,22 @@ export class AdminService {
    *  restores it. R4-D421: a real transition into suspended/banned
    *  also writes one generic Arabic bell record for the user
    *  (no reason/duration/appeal — Ahmed's policy decision). */
-  async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
+  async setUserStatus(id: string, status: User['status'], admin: AuthedUser, expiresAtInput?: unknown) {
     await this.assertOwner(admin, 'admin.users');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1: disable AND reactivation
     if (status !== 'active' && status !== 'suspended' && status !== 'banned')
       throw new BadRequestException("الحالة لازم تكون نشط أو موقوف أو محظور");
+    // إيقاف لمدة (أحمد 2026-12-15): تاريخ الانتهاء للإيقاف بس —
+    // الحظر ما بينتهيش من نفسه، والتفعيل بيمسح أي مدة قديمة.
+    let statusExpiresAt: Date | null = null;
+    try {
+      statusExpiresAt = parseGrantExpiry(expiresAtInput);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    if (statusExpiresAt && status !== 'suspended') {
+      throw new BadRequestException('مدة الإيقاف للإيقاف المؤقت بس — الحظر دائم لحد ما تفكّه بنفسك');
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
@@ -1185,7 +1213,9 @@ export class AdminService {
     // ولا موظف صلاحياته أعلى منه.
     await assertCanActOnUser(this.ds, admin, u.id);
     const from = u.status;
-    u.status = status; await this.users.save(u);
+    u.status = status;
+    u.statusExpiresAt = status === 'suspended' ? statusExpiresAt : null;
+    await this.users.save(u);
     // Continuous sessions: disabling an account centrally revokes
     // every device session at once (guard + refresh both die now,
     // not at some token expiry). Re-activation does not resurrect
@@ -1201,7 +1231,7 @@ export class AdminService {
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: `user.${status}`, resourceType: 'user', resourceId: id,
-      resourceName: u.fullName, details: { from, to: status },
+      resourceName: u.fullName, details: { from, to: status, statusExpiresAt: u.statusExpiresAt ?? null },
     }));
     // R4-D421: التعليق/الحظر ما يبقاش صامت — إشعار عربي عام
     // واحد في سجل/جرس صاحب الحساب نفسه عند الانتقال الفعلي
@@ -1214,7 +1244,7 @@ export class AdminService {
       await this.notifyUser(id, 'account', notice.titleAr, notice.bodyAr,
         { actionKind: notice.actionKind, senderName: 'مالك المنصة' });
     }
-    return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, previousStatus: from };
+    return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, statusExpiresAt: u.statusExpiresAt ?? null, previousStatus: from };
   }
   /** R45 (owner-options G2-1/G9-1) — PATCH /admin/users/:id
    *  {fullName?, phone?, email?, city?}: the owner edits a member's
@@ -1303,7 +1333,7 @@ export class AdminService {
    *  S.customers mirror (which cannot see server-only users and never
    *  reached any other browser). POST /reviews reads this flag
    *  server-side on every submit. */
-  async setUserCanReview(id: string, canReview: boolean, admin: AuthedUser) {
+  async setUserCanReview(id: string, canReview: boolean, admin: AuthedUser, expiresAtInput?: unknown) {
     await this.assertGrantOwnerOnly(admin);
     if (typeof canReview !== 'boolean')
       throw new BadRequestException('صلاحية التقييم لازم تكون نعم أو لا');
@@ -1313,21 +1343,30 @@ export class AdminService {
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new ForbiddenException('حساب المالك دايمًا عنده صلاحية التقييم');
     if (u.id === admin.id) throw new ForbiddenException('ماينفعش تغيّر صلاحية التقييم بتاعتك بنفسك');
+    // إيقاف لمدة: التاريخ مع الإيقاف بس، والتفعيل يمسحه.
+    let offExpiresAt: Date | null = null;
+    try { offExpiresAt = parseGrantExpiry(expiresAtInput); }
+    catch (e) { throw new BadRequestException((e as Error).message); }
+    if (offExpiresAt && canReview) {
+      throw new BadRequestException('مدة الإيقاف مع إيقاف الصلاحية بس — التفعيل دائم');
+    }
     const from = u.canReview ?? true;
-    u.canReview = canReview; await this.users.save(u);
+    u.canReview = canReview;
+    u.canReviewExpiresAt = canReview ? null : offExpiresAt;
+    await this.users.save(u);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: `user.canReview.${canReview ? 'allow' : 'deny'}`,
       resourceType: 'user', resourceId: id,
-      resourceName: u.fullName, details: { from, to: canReview },
+      resourceName: u.fullName, details: { from, to: canReview, expiresAt: u.canReviewExpiresAt ?? null },
     }));
     // Sections audit: losing/gaining review rights was silent.
     if (from !== canReview) {
       await this.notifyUser(id, 'account',
         canReview ? 'رجعتلك صلاحية التقييم' : 'اتوقفت صلاحية التقييم عندك',
-        canReview ? 'تقدر تقيّم الأنشطة تاني' : 'مالك المنصة وقف صلاحية التقييم على حسابك',
+        canReview ? 'تقدر تقيّم الأنشطة تاني' : `مالك المنصة وقف صلاحية التقييم على حسابك (${grantExpiryLabelAr(u.canReviewExpiresAt)})`,
         { senderName: 'مالك المنصة' });
     }
-    return { id: u.id, fullName: u.fullName, canReview: u.canReview };
+    return { id: u.id, fullName: u.fullName, canReview: u.canReview, canReviewExpiresAt: u.canReviewExpiresAt ?? null };
   }
   /** R35 F-Ads — owner toggle for one user's right to post ads:
    *  PATCH /admin/users/:id/can-ads {canAds: boolean}. Owner-only
@@ -1335,7 +1374,7 @@ export class AdminService {
    *  the signed-in account, audit-logged. Mirrors F-Reviews'
    *  setUserCanReview exactly (same guards, same audit shape).
    *  POST /ads reads this flag server-side on every create. */
-  async setUserCanAds(id: string, canAds: boolean, admin: AuthedUser) {
+  async setUserCanAds(id: string, canAds: boolean, admin: AuthedUser, expiresAtInput?: unknown) {
     await this.assertGrantOwnerOnly(admin);
     if (typeof canAds !== 'boolean')
       throw new BadRequestException('صلاحية الإعلانات لازم تكون نعم أو لا');
@@ -1345,20 +1384,28 @@ export class AdminService {
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new ForbiddenException('حساب المالك دايمًا عنده صلاحية الإعلانات');
     if (u.id === admin.id) throw new ForbiddenException('ماينفعش تغيّر صلاحية الإعلانات بتاعتك بنفسك');
+    let offExpiresAt: Date | null = null;
+    try { offExpiresAt = parseGrantExpiry(expiresAtInput); }
+    catch (e) { throw new BadRequestException((e as Error).message); }
+    if (offExpiresAt && canAds) {
+      throw new BadRequestException('مدة الإيقاف مع إيقاف الصلاحية بس — التفعيل دائم');
+    }
     const from = u.canAds ?? true;
-    u.canAds = canAds; await this.users.save(u);
+    u.canAds = canAds;
+    u.canAdsExpiresAt = canAds ? null : offExpiresAt;
+    await this.users.save(u);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: `user.canAds.${canAds ? 'allow' : 'deny'}`,
       resourceType: 'user', resourceId: id,
-      resourceName: u.fullName, details: { from, to: canAds },
+      resourceName: u.fullName, details: { from, to: canAds, expiresAt: u.canAdsExpiresAt ?? null },
     }));
     if (from !== canAds) {
       await this.notifyUser(id, 'account',
         canAds ? 'رجعتلك صلاحية نشر الإعلانات' : 'اتوقفت صلاحية نشر الإعلانات عندك',
-        canAds ? 'تقدر تنشر إعلانات تاني' : 'مالك المنصة وقف صلاحية نشر الإعلانات على حسابك',
+        canAds ? 'تقدر تنشر إعلانات تاني' : `مالك المنصة وقف صلاحية نشر الإعلانات على حسابك (${grantExpiryLabelAr(u.canAdsExpiresAt)})`,
         { senderName: 'مالك المنصة' });
     }
-    return { id: u.id, fullName: u.fullName, canAds: u.canAds };  }
+    return { id: u.id, fullName: u.fullName, canAds: u.canAds, canAdsExpiresAt: u.canAdsExpiresAt ?? null };  }
 
   /** S4b — owner unlocks a customer's online payment after the
    *  automatic 3-strike lock (POST /admin/users/:id/unlock-online-pay).
@@ -3637,17 +3684,17 @@ export class AdminController {
    *  `ownerToggleCustomer` must call instead of flipping its local
    *  S.customers mirror (which cannot see server-only users). */
   @RequirePermissions('admin.users') @Patch('users/:id/status')
-  setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @CurrentUser() u: AuthedUser) {
-    return this.svc.setUserStatus(id, status, u);
+  setUserStatus(@Param('id') id: string, @Body('status') status: User['status'], @Body('expiresAt') expiresAt: string | null, @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserStatus(id, status, u, expiresAt);
   }  /** R35 (D-23) — owner toggle for review permission (see service). */
   @RequirePermissions('admin.users') @Patch('users/:id/can-review')
-  setUserCanReview(@Param('id') id: string, @Body('canReview') canReview: boolean, @CurrentUser() u: AuthedUser) {
-    return this.svc.setUserCanReview(id, canReview, u);
+  setUserCanReview(@Param('id') id: string, @Body('canReview') canReview: boolean, @Body('expiresAt') expiresAt: string | null, @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserCanReview(id, canReview, u, expiresAt);
   }
   /** R35 F-Ads — owner toggle for ads permission (see service). */
   @RequirePermissions('admin.users') @Patch('users/:id/can-ads')
-  setUserCanAds(@Param('id') id: string, @Body('canAds') canAds: boolean, @CurrentUser() u: AuthedUser) {
-    return this.svc.setUserCanAds(id, canAds, u);  }
+  setUserCanAds(@Param('id') id: string, @Body('canAds') canAds: boolean, @Body('expiresAt') expiresAt: string | null, @CurrentUser() u: AuthedUser) {
+    return this.svc.setUserCanAds(id, canAds, u, expiresAt);  }
   /** S4b — owner unlocks a customer's online payment after the
    *  automatic 3-strike lock (clears the lock + resets strikes). */
   @RequirePermissions('admin.users') @Post('users/:id/unlock-online-pay')

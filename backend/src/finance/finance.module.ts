@@ -32,6 +32,7 @@ import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions, PermissionsGuard, RequirePermissions, teamRowGrants } from '../rbac';
+import { teamGrantActive } from '../grant-duration';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import { computeCourierStatement } from '../people/courier-statement';
 
@@ -498,7 +499,7 @@ export class FinanceService {
       where: { userId: user.id },
     });
     const teamVendorIds = teamRows
-      .filter((r) => teamRowGrants(r, 'payments.view'))
+      .filter((r) => teamGrantActive(r) && teamRowGrants(r, 'payments.view'))
       .map((r) => r.vendorId);
     const vendorIds = [...new Set([...mine.map((v) => v.id), ...teamVendorIds])];
     if (vendorIds.length) {

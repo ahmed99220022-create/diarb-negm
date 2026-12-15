@@ -103,7 +103,7 @@ describe('كتم إشعارات النشاط وقت التجميد', () => {
     await expect(shouldSuppressFrozenNotification(
       mgrLike(frozen, null), ownerId, 'order', { vendorId })).resolves.toBe(true);
     await expect(shouldSuppressFrozenNotification(
-      mgrLike(frozen, { id: 't1', status: 'active', permissions: [], permissionWindows: [] }), '33333333-3333-4333-8333-333333333333',
+      mgrLike(frozen, { id: 't1', status: 'active', permissions: [], permissionWindows: [], expiresAt: null }), '33333333-3333-4333-8333-333333333333',
       'order', { vendorId })).resolves.toBe(true);
     await expect(shouldSuppressFrozenNotification(
       mgrLike({ ...frozen, activityFrozen: false }, null), ownerId,

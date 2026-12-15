@@ -14,6 +14,8 @@ import type { Role } from './entities';
 import { User, Employee, AuthSession, LogoutNonce } from './entities';
 import { sessionPolicyExpired } from './auth/session-policy';
 import { hashLogoutNonce } from './auth/logout-nonce';
+import { effectiveAccountStatus } from './grant-duration';
+import { accountStatusLoginMessageAr } from './account-suspension';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
@@ -118,7 +120,7 @@ const GUARD_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 export interface GuardAuthRows {
   user: {
-    id: string; status: string; tokenVersion: number;
+    id: string; status: string; statusExpiresAt?: Date | string | null; tokenVersion: number;
     mustChangePassword: boolean; role: Role;
     emailVerified: boolean; phoneVerified: boolean; phone: string | null;
   } | null;
@@ -185,6 +187,7 @@ export async function loadGuardAuthRows(
     }
     const rows = await ds.query(
       `SELECT u.id AS "u_id", u.status AS "u_status",
+              u."statusExpiresAt" AS "u_statusExpiresAt",
               u."tokenVersion" AS "u_tokenVersion",
               u."mustChangePassword" AS "u_mustChangePassword",
               u.role AS "u_role", u."emailVerified" AS "u_emailVerified",
@@ -213,7 +216,7 @@ export async function loadGuardAuthRows(
     if (!r) return { user: null, session: null, loLive: payload.lo ? false : null };
     return {
       user: {
-        id: r.u_id, status: r.u_status, tokenVersion: r.u_tokenVersion,
+        id: r.u_id, status: r.u_status, statusExpiresAt: r.u_statusExpiresAt ?? null, tokenVersion: r.u_tokenVersion,
         mustChangePassword: r.u_mustChangePassword, role: r.u_role,
         emailVerified: r.u_emailVerified, phoneVerified: r.u_phoneVerified,
         phone: r.u_phone ?? null,
@@ -242,7 +245,7 @@ export async function loadGuardAuthRows(
   }
   const user = await ds.getRepository(User).findOne({
     where: { id: payload.sub },
-    select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
+    select: { id: true, status: true, statusExpiresAt: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
   }) as GuardAuthRows['user'];
   let session: GuardAuthRows['session'] = null;
   if (!payload.imp && payload.typ === 'access' && payload.sid) {
@@ -318,7 +321,11 @@ export class JwtAuthGuard implements CanActivate {
     const gate = await loadGuardAuthRows(ds, payload);
     const u = gate.user;
     if (!u) throw new UnauthorizedException('الحساب ده لم يعد موجودًا');
-    if (u.status !== 'active') throw new UnauthorizedException('حالة حسابك دلوقتي: ' + u.status);
+    // إيقاف لمدة خلصت = نشط تاني؛ والرسالة عربية عامة (كانت
+    // الحالة الخام بالإنجليزية بتظهر للمستخدم).
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') {
+      throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
+    }
     // R56 (NEW-3) — logout revocation: the token's version must match
     // the user's live tokenVersion, which POST /auth/logout increments.
     // A token without `tv` (issued before this change) counts as 0, so
@@ -451,7 +458,7 @@ export class OptionalJwtGuard implements CanActivate {
             && (sess.tokenVersion == null
               || sess.tokenVersion === (u?.tokenVersion ?? 0));
         }
-        if (u && u.status === 'active' && sessionOk
+        if (u && effectiveAccountStatus(u.status, u.statusExpiresAt) === 'active' && sessionOk
           && (payload.tv ?? 0) === (u.tokenVersion ?? 0)
           && (!payload.lo || gate.loLive)
           && !u.mustChangePassword) {
