@@ -678,6 +678,74 @@ export function visibleTeamWindows(
     }));
 }
 
+/** نوافذ دعوة معلّقة كما تُعرض على صاحب النشاط والمدعو قبل القبول:
+ *  النافذة اللي بدايتها مش مستقبلية عن لحظة إنشاء الدعوة هي «مدة
+ *  من القبول» (واجهة الدعوة تعد بكده: «من أول ما يقبل الدعوة»)،
+ *  فتفضل ظاهرة حتى لو نهايتها المخزنة عدّت وهي مستنية القبول —
+ *  إخفاؤها كان بيخلي المدعو يقبل على عماه والمدة تضيع بصمت.
+ *  النافذة المستقبلية البداية مطلقة التوقيت: منتهية = ما تتعرضش. */
+export function invitationPermissionWindowsView(
+  row: (TeamRowLike & { createdAt?: unknown }) | null | undefined,
+  now?: Date | number,
+): TeamPermissionWindow[] {
+  const nowMs = nowMsOf(now);
+  const createdMs = row?.createdAt instanceof Date
+    ? row.createdAt.getTime()
+    : typeof row?.createdAt === 'string' ? Date.parse(row.createdAt) : NaN;
+  return parseTeamPermissionWindows(row)
+    .filter((w) => w.wellFormed && (w.endsMs > nowMs
+      || (Number.isFinite(createdMs) && w.startsMs <= createdMs + 60_000)))
+    .sort((a, b) => a.startsMs - b.startsMs)
+    .map((w) => ({
+      id: String(w.raw.id),
+      code: w.code,
+      effect: w.effect,
+      startsAt: new Date(w.startsMs).toISOString(),
+      endsAt: new Date(w.endsMs).toISOString(),
+      createdBy: String(w.raw.createdBy),
+      createdAt: new Date(Date.parse(String(w.raw.createdAt))).toISOString(),
+    }));
+}
+
+/** تحويل نوافذ الدعوة لصف الفريق لحظة القبول: «مدة من القبول»
+ *  (بداية مش مستقبلية عن إنشاء الدعوة) تبدأ دلوقتي وتنتهي بعد
+ *  نفس طولها — ساعة دعوة اتقبلت بعد يومين تفضل ساعة شغل، لا
+ *  تختفي ولا تنكمش. النافذة المستقبلية البداية تفضل بتوقيتها
+ *  المطلق، والمنتهية منها تُسقط. المشوّهة ما تتنقلش ولا تمنح. */
+export function materializeInvitationPermissionWindows(
+  row: (TeamRowLike & { createdAt?: unknown }) | null | undefined,
+  now?: Date | number,
+): TeamPermissionWindow[] {
+  const nowMs = nowMsOf(now);
+  const createdMs = row?.createdAt instanceof Date
+    ? row.createdAt.getTime()
+    : typeof row?.createdAt === 'string' ? Date.parse(row.createdAt) : NaN;
+  const out: TeamPermissionWindow[] = [];
+  for (const w of parseTeamPermissionWindows(row)) {
+    if (!w.wellFormed) continue;
+    const durationWindow = Number.isFinite(createdMs)
+      && w.startsMs <= createdMs + 60_000;
+    let startsMs = w.startsMs;
+    let endsMs = w.endsMs;
+    if (durationWindow) {
+      startsMs = nowMs;
+      endsMs = nowMs + (w.endsMs - w.startsMs);
+    } else if (endsMs <= nowMs) {
+      continue;
+    }
+    out.push({
+      id: String(w.raw.id),
+      code: w.code,
+      effect: w.effect,
+      startsAt: new Date(startsMs).toISOString(),
+      endsAt: new Date(endsMs).toISOString(),
+      createdBy: String(w.raw.createdBy),
+      createdAt: new Date(Date.parse(String(w.raw.createdAt))).toISOString(),
+    });
+  }
+  return out.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
+}
+
 export const TEAM_WINDOW_MAX_DURATION_MS = 366 * 24 * 60 * 60 * 1000;
 export const TEAM_WINDOW_MAX_NON_EXPIRED = 50;
 
@@ -871,15 +939,17 @@ const TEAM_OPTION_COMMON = [
   'vendor_team.manage', 'payments.view', 'subscriptions.view',
   'ads.view', 'ads.create', 'jobs.create',
 ];
+// refunds.create صلاحية عميل (هو اللي يطلب الاسترداد) مش جانب
+// تاجر قابل للمنح — برّه كتالوج الموظفين عمدًا، لا وعد كاذب.
 const TEAM_OPTION_ORDERS = [
   'orders.view', 'orders.update_status', 'orders.confirm_payment',
-  'orders.cancel', 'refunds.view', 'refunds.create',
+  'orders.cancel', 'refunds.view',
   'refunds.cash_proof', 'wallet.view',
 ];
 const TEAM_OPTION_BOOKINGS = [
   'bookings.view', 'bookings.confirm_payment', 'bookings.cancel',
   'bookings.reschedule', 'resources.create', 'refunds.view',
-  'refunds.create', 'refunds.cash_proof', 'wallet.view',
+  'refunds.cash_proof', 'wallet.view',
 ];
 const TEAM_OPTION_PRODUCTS = [
   'products.view', 'products.create', 'products.update', 'products.delete',
@@ -943,6 +1013,13 @@ export function teamPermissionOptionsForActivity(
     out.push({ code, labelAr, groupAr, moneySensitive });
   }
   return out;
+}
+/** الاسم العربي لخيار موظف (للإشعارات): من نفس كتالوج الخيارات،
+ *  والعضوية كلها (code=null) اسمها صريح. كود بلا اسم في الكتالوج
+ *  يرجع الكود نفسه بدل اسم مخترع. */
+export function teamPermissionLabelAr(code: string | null | undefined): string {
+  if (!code) return 'عضوية فريق النشاط كلها';
+  return TEAM_OPTION_LABELS[code]?.[0] ?? code;
 }
 /** تفويض الصلاحيات الكامل (أحمد 2026-12-10): أي صلاحية عند المالك
  *  يمنحها لموظف منصة لازم تشتغل فعليًا في الـAPI. قيود

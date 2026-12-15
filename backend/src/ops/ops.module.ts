@@ -38,7 +38,7 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -81,6 +81,21 @@ const TICKET_TYPE_ALIASES: Record<string, SupportTicket['type']> = {
   complaint: 'other', suggestion: 'other', inquiry: 'other',
 };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** نهاية نافذة مؤقتة كما يقرأها الموظف: تاريخ ووقت بتوقيت القاهرة
+ *  صراحةً (لا ISO خام بتوقيت UTC في نص الإشعار — تدقيق العقد §6). */
+function teamWindowEndCairoAr(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(d);
+  const got: Record<string, string> = {};
+  for (const x of parts) got[x.type] = x.value;
+  const hour = got.hour === '24' ? '00' : got.hour;
+  return `${got.year}-${got.month}-${got.day} ${hour}:${got.minute} بتوقيت القاهرة`;
+}
 
 /** F32 api-contract (F3) — the PUBLIC ad shape. A paid campaign's
  *  receipt evidence (reference number, method, amount, status,
@@ -1104,13 +1119,13 @@ export class OpsService {
     try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
     const what = window.code === null
-      ? 'عضويتك في فريق النشاط'
-      : 'خيار من خيارات شغلك عند النشاط';
+      ? 'عضويتك في فريق النشاط كلها'
+      : `صلاحية «${teamPermissionLabelAr(window.code)}»`;
     await this.notifyTeamWindow(teamVendor, saved, user.id,
       window.effect === 'allow' ? 'اتفعّل لك خيار مؤقت' : 'اتعطّل عندك خيار مؤقت',
       window.effect === 'allow'
-        ? `فعّل صاحب نشاط «${teamVendor.nameAr}» ${what} مؤقتًا لحد ${window.endsAt}.`
-        : `عطّل صاحب نشاط «${teamVendor.nameAr}» ${what} مؤقتًا لحد ${window.endsAt}، وبعدها يرجع زي ما كان.`,
+        ? `فعّل صاحب نشاط «${teamVendor.nameAr}» ${what} مؤقتًا لحد ${teamWindowEndCairoAr(window.endsAt)}.`
+        : `عطّل صاحب نشاط «${teamVendor.nameAr}» ${what} مؤقتًا لحد ${teamWindowEndCairoAr(window.endsAt)}، وبعدها يرجع زي ما كان.`,
       `team-window-${window.id}`);
     return { ...this.teamMemberView(saved, memberUser?.fullName ?? null, memberUser?.phone ?? null), window };
   }
@@ -1150,9 +1165,13 @@ export class OpsService {
     });
     try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
+    const removedCode = (removed as { code?: unknown })?.code;
+    const removedWhat = removedCode === null || removedCode === undefined
+      ? 'عضويتك في فريق النشاط كلها'
+      : `صلاحية «${teamPermissionLabelAr(String(removedCode))}»`;
     await this.notifyTeamWindow(teamVendor, saved, user.id,
       'اتشالت نافذة مؤقتة من خياراتك',
-      `شال صاحب نشاط «${teamVendor.nameAr}» نافذة مؤقتة من خياراتك — الخيار رجع لحالته الأساسية فورًا.`,
+      `شال صاحب نشاط «${teamVendor.nameAr}» النافذة المؤقتة عن ${removedWhat} — رجع لحالته الأساسية فورًا.`,
       `team-window-delete-${windowId}-${crypto.randomUUID()}`);
     return {
       ...this.teamMemberView(saved, memberUser?.fullName ?? null, memberUser?.phone ?? null),
@@ -1182,63 +1201,81 @@ export class OpsService {
     assertActivityNotFrozen(teamVendor);
     const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows']);
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
-    const m = await this.team.findOne({ where: { id: memberId, vendorId } });
-    if (!m) throw new NotFoundException('عضو الفريق غير موجود');
-    const before = {
-      role: m.role, permissions: [...(m.permissions ?? [])], status: m.status,
-      permissionWindows: visibleTeamWindows(m),
-    };
-    // R1of3 (جولة موظفي التاجر): الدور كان نصًا حرًا عند التعديل —
-    // «garbage»/«owner» تتخزن، و«courier» عند نشاط غير شركة توصيل
-    // تتخزن بلا بوابة الشركة ولا فحص انتماء/إيقاف الدعوة. الدور من
-    // قائمة الدعوة نفسها، والتحول من/إلى مندوب من مسار دعوة الشركة
-    // بس (القبول وحده يربط الانتماء) — لا من تعديل عضو قائم.
-    if (dto.role !== undefined) {
-      if (!['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier'].includes(dto.role)) {
-        throw new BadRequestException('الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب');
+    // تدقيق العقد 2026-12-15 §10 (عالي): التعديل كان يقرأ الصف بلا
+    // قفل ويحفظ الكيان كله — نافذة منع تُنشأ متزامنة بين القراءة
+    // والحفظ كانت تُمسح بصمت (fail-open). دلوقتي نفس قفل إنشاء/
+    // حذف النافذة (pessimistic_write داخل معاملة، إعادة قراءة داخل
+    // القفل، والتدقيق داخل نفس المعاملة) فالتعديل والنافذة
+    // يتسلسلوا وكلاهما يعيش، وbefore/after في التدقيق حقيقيان.
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    const saved = await this.ds.transaction(async (tx) => {
+      const m = await tx.findOne(VendorTeamMember, {
+        where: { id: memberId, vendorId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!m) throw new NotFoundException('عضو الفريق غير موجود');
+      const before = {
+        role: m.role, permissions: [...(m.permissions ?? [])], status: m.status,
+        permissionWindows: visibleTeamWindows(m),
+      };
+      // R1of3 (جولة موظفي التاجر): الدور كان نصًا حرًا عند التعديل —
+      // «garbage»/«owner» تتخزن، و«courier» عند نشاط غير شركة توصيل
+      // تتخزن بلا بوابة الشركة ولا فحص انتماء/إيقاف الدعوة. الدور من
+      // قائمة الدعوة نفسها، والتحول من/إلى مندوب من مسار دعوة الشركة
+      // بس (القبول وحده يربط الانتماء) — لا من تعديل عضو قائم.
+      if (dto.role !== undefined) {
+        if (!['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier'].includes(dto.role)) {
+          throw new BadRequestException('الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب');
+        }
+        if ((dto.role === 'courier') !== (m.role === 'courier')) {
+          throw new BadRequestException('تحويل العضو من/إلى مندوب توصيل من دعوة شركة التوصيل وقبول المندوب بس — مش من تعديل الدور');
+        }
       }
-      if ((dto.role === 'courier') !== (m.role === 'courier')) {
-        throw new BadRequestException('تحويل العضو من/إلى مندوب توصيل من دعوة شركة التوصيل وقبول المندوب بس — مش من تعديل الدور');
+      // التاجر له كامل الصلاحية على صلاحيات موظفينه ضمن جانب التاجر —
+      // admin-only مرفوضة عند الكتابة، وحقول الهوية (userId/vendorId)
+      // ما تتعدلش من هنا أبدًا.
+      if (dto.permissions !== undefined) {
+        try {
+          m.permissions = validateTeamPermissions(dto.permissions);
+        } catch (e) {
+          throw new BadRequestException((e as Error).message);
+        }
       }
-    }
-    // التاجر له كامل الصلاحية على صلاحيات موظفينه ضمن جانب التاجر —
-    // admin-only مرفوضة عند الكتابة، وحقول الهوية (userId/vendorId)
-    // ما تتعدلش من هنا أبدًا.
-    if (dto.permissions !== undefined) {
-      try {
-        m.permissions = validateTeamPermissions(dto.permissions);
-      } catch (e) {
-        throw new BadRequestException((e as Error).message);
+      if (dto.status !== undefined && dto.status !== 'active' && dto.status !== 'inactive') {
+        throw new BadRequestException('حالة العضو لازم تكون نشط أو غير نشط بس');
       }
-    }
-    if (dto.status !== undefined && dto.status !== 'active' && dto.status !== 'inactive') {
-      throw new BadRequestException('حالة العضو لازم تكون نشط أو غير نشط بس');
-    }
-    if (dto.role !== undefined) m.role = dto.role;
-    if (dto.status !== undefined) m.status = dto.status as 'active' | 'inactive';
-    if (dto.permissionWindows !== undefined) {
-      try {
-        m.permissionWindows = buildTeamPermissionWindows(
-          dto.permissionWindows, { createdBy: user.id, newId: () => crypto.randomUUID() });
-      } catch (e) {
-        throw new BadRequestException((e as Error).message);
+      if (dto.role !== undefined) m.role = dto.role;
+      if (dto.status !== undefined) m.status = dto.status as 'active' | 'inactive';
+      if (dto.permissionWindows !== undefined) {
+        try {
+          m.permissionWindows = buildTeamPermissionWindows(
+            dto.permissionWindows, { createdBy: user.id, newId: () => crypto.randomUUID() });
+        } catch (e) {
+          throw new BadRequestException((e as Error).message);
+        }
       }
-    }
-    const saved = await this.team.save(m);
-    await this.log(user.id, 'vendor_team.member_updated', 'vendor_team_member', saved.id, {
-      vendorId, memberUserId: saved.userId, nameAr: teamVendor.nameAr, before,
-      after: {
-        role: saved.role, permissions: [...(saved.permissions ?? [])],
-        status: saved.status, permissionWindows: visibleTeamWindows(saved),
-      },
+      const row = await tx.save(m);
+      await tx.save(tx.create(AuditLog, {
+        actorId: user.id, actorName: actor?.fullName ?? null,
+        action: 'vendor_team.member_updated', resourceType: 'vendor_team_member',
+        resourceId: row.id, resourceName: teamVendor.nameAr,
+        details: {
+          vendorId, memberUserId: row.userId, nameAr: teamVendor.nameAr, before,
+          after: {
+            role: row.role, permissions: [...(row.permissions ?? [])],
+            status: row.status, permissionWindows: visibleTeamWindows(row),
+          },
+        },
+      }));
+      return row;
     });
     // Permission/role/status change: force the member's open
     // streams to reconnect+resync (retryable reason — the token
     // stays valid as a plain customer) BEFORE the notify signal,
     // so no vendor signal reaches the pre-change subscription.
-    try { this.realtime?.closeUser(m.userId, 'permissions-changed'); } catch { /* */ }
+    try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
-    await this.notify(m.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
+    await this.notify(saved.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
       `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}).`,
       { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-update-${crypto.randomUUID()}` });
     return this.teamMemberView(saved, memberUser?.fullName ?? null, memberUser?.phone ?? null);
@@ -1250,16 +1287,30 @@ export class OpsService {
     assertActivityNotFrozen(teamVendor);
     // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
-    const m = await this.team.findOne({ where: { id: memberId, vendorId } });
-    if (!m) throw new NotFoundException('عضو الفريق غير موجود');
-    const beforeRemove = {
-      role: m.role, permissions: [...(m.permissions ?? [])], status: m.status,
-      permissionWindows: visibleTeamWindows(m),
-    };
-    await this.team.remove(m);
-    await this.log(user.id, 'vendor_team.member_removed', 'vendor_team_member', memberId, {
-      vendorId, memberUserId: m.userId, nameAr: teamVendor.nameAr,
-      before: beforeRemove, after: null,
+    // نفس قفل النوافذ/التعديل: حذف متزامن مع إنشاء نافذة أو تعديل
+    // صلاحيات يتسلسل معهما بدل سباق حفظ كيان كامل (§10).
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    const m = await this.ds.transaction(async (tx) => {
+      const row = await tx.findOne(VendorTeamMember, {
+        where: { id: memberId, vendorId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!row) throw new NotFoundException('عضو الفريق غير موجود');
+      const beforeRemove = {
+        role: row.role, permissions: [...(row.permissions ?? [])], status: row.status,
+        permissionWindows: visibleTeamWindows(row),
+      };
+      await tx.remove(row);
+      await tx.save(tx.create(AuditLog, {
+        actorId: user.id, actorName: actor?.fullName ?? null,
+        action: 'vendor_team.member_removed', resourceType: 'vendor_team_member',
+        resourceId: memberId, resourceName: teamVendor.nameAr,
+        details: {
+          vendorId, memberUserId: row.userId, nameAr: teamVendor.nameAr,
+          before: beforeRemove, after: null,
+        },
+      }));
+      return row;
     });
     try { this.realtime?.closeUser(m.userId, 'permissions-changed'); } catch { /* */ }
     // فكرة 2: إزالة مندوب شركة من فريق نشاطها تفك انتماءه كمان —

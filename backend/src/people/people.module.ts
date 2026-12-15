@@ -40,7 +40,7 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, daySt
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -1558,7 +1558,11 @@ export class PeopleService {
     return {
       id: inv.id, vendorId: inv.vendorId, role: inv.role,
       permissions: inv.permissions ?? [], status: inv.status,
-      permissionWindows: visibleTeamWindows(inv),
+      // دعوة معلّقة: نوافذ «مدة من القبول» تظهر حتى لو نهايتها
+      // المخزنة عدّت وهي مستنية — المدعو يشوف اللي هيقبله (§5).
+      permissionWindows: inv.status === 'pending'
+        ? invitationPermissionWindowsView(inv)
+        : visibleTeamWindows(inv),
       inviteeName: inviteeName ?? null, vendorName: vendorName ?? null,
       createdAt: inv.createdAt, respondedAt: inv.respondedAt ?? null,
     };
@@ -1631,6 +1635,12 @@ export class PeopleService {
         where: { vendorId: vendor.id, userId: target.id },
       });
       if (teamRowEffectiveActive(existingMember)) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+      // تدقيق العقد §5: عضو قائم عليه نافذة مؤقتة سارية/قادمة (منع
+      // خصوصًا) ما يتعادش دعوته — القبول كان هيكتب فوق الصف ويمسح
+      // النافذة بره سجل تدقيقها. عدّل العضو أو انهِ مدته الأول.
+      if (existingMember && visibleTeamWindows(existingMember).length) {
+        throw new ConflictException('العميل ده عضو في فريق النشاط وعليه مدة مؤقتة شغالة أو جاية — عدّل صلاحياته أو انهِ المدة من بطاقة العضو بدل دعوة جديدة تمسحها');
+      }
       const pending = await tx.findOne(VendorTeamInvitation, {
         where: { vendorId: vendor.id, inviteeUserId: target.id, status: 'pending' },
       });
@@ -1640,11 +1650,18 @@ export class PeopleService {
         role, permissions, permissionWindows, status: 'pending',
       }));
     });
+    const invitePermText = permissions.length
+      ? ` الصلاحيات المعروضة عليك: ${permissions.map((c) => teamPermissionLabelAr(c)).join('، ')}.`
+      : ' من غير صلاحيات لوحة معروضة.';
+    const inviteWindowText = permissionWindows.length
+      ? ` ومعاها ${permissionWindows.map((w) => `${w.effect === 'deny' ? 'تعطيل' : 'تفعيل'} مؤقت لـ${w.code === null ? 'عضويتك كلها' : `صلاحية «${teamPermissionLabelAr(w.code)}»`} لمدة ${Math.round((Date.parse(w.endsAt) - Date.parse(w.startsAt)) / 3600000)} ساعة من أول ما تقبل الدعوة`).join('، ')}.`
+      : '';
     await this.notify(target.id, 'team_invitation',
       role === 'courier' ? 'دعوة للانضمام مندوبًا لشركة توصيل' : 'دعوة للانضمام لفريق نشاط',
-      role === 'courier'
+      (role === 'courier'
         ? `دعتك شركة «${vendor.nameAr}» للانضمام مندوبًا تابعًا لها. اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش تابعًا لها ولا يظهر انتماؤك باسمها.`
-        : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${roleAr(role)}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`,
+        : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${roleAr(role)}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`)
+        + invitePermText + inviteWindowText,
       { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role, senderName: vendor.nameAr });
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
@@ -1838,13 +1855,21 @@ export class PeopleService {
         }
       }
       const permissions = this.cleanTeamPermissions(inv.permissions ?? []);
-      // نوافذ الدعوة تُنسخ لصف الفريق لحظة القبول بس (السليمة غير
-      // المنتهية — المشوّهة المخزنة ما تتنقلش ولا تمنح).
-      const permissionWindows = visibleTeamWindows(inv);
+      // نوافذ الدعوة تُفعَّل لحظة القبول بس: «مدة من القبول» تبدأ
+      // دلوقتي بطولها الكامل (ساعة اتدعت من يومين تفضل ساعة)،
+      // والمستقبلية البداية بتوقيتها المطلق — المشوّهة ما تتنقلش
+      // ولا تمنح (تدقيق العقد §5).
+      const permissionWindows = materializeInvitationPermissionWindows(inv);
       let teamRow = await tx.findOne(VendorTeamMember, {
         where: { vendorId: vendor.id, userId: user.id },
         lock: { mode: 'pessimistic_write' },
       });
+      // صف قائم ظهرت عليه مدة مؤقتة بعد إرسال الدعوة: القبول ما
+      // يمسحاش بصمت — الدعوة تفضل معلّقة وصاحب النشاط ينهي المدة
+      // أو يعدّل العضو الأول (§5).
+      if (teamRow && visibleTeamWindows(teamRow).length) {
+        throw new ConflictException('عليك مدة مؤقتة شغالة أو جاية عند النشاط ده — صاحب النشاط ينهيها أو يعدّل عضويتك الأول وبعدين تقبل الدعوة، عشان ما تتمسحش من غير ما حد ياخد باله');
+      }
       if (teamRow) {
         teamRow.role = inv.role;
         teamRow.permissions = permissions;
@@ -1877,6 +1902,10 @@ export class PeopleService {
         { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
       return this.invitationView(inv, me?.fullName ?? null, vendor.nameAr);
     }
+    // قبول الدعوة غيّر صلاحيات المدعو فورًا: اقفل بثه المفتوح
+    // فيعيد الاتصال والمزامنة بنطاقه الجديد (تدقيق العقد §6) —
+    // قبل إشعار القبول زي باقي مسارات تغيير الصلاحيات.
+    try { this.realtime?.closeUser(user.id, 'permissions-changed'); } catch { /* */ }
     await this.notify(vendor.ownerId, 'team_invitation', 'قُبلت دعوة انضمام',
       `قبل «${me?.fullName ?? 'العميل'}» دعوة الانضمام لنشاط «${vendor.nameAr}» بدور «${roleAr(inv.role)}» وبقى تابعًا له.`,
       { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
@@ -1912,40 +1941,62 @@ export class PeopleService {
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
     const clean = this.cleanTeamPermissions(permissions);
-    let windows: ReturnType<typeof buildTeamPermissionWindows> | undefined;
-    if (permissionWindows !== undefined) {
-      try {
-        windows = buildTeamPermissionWindows(
-          permissionWindows, { createdBy: user.id, newId: () => randomUUID() });
-      } catch (e) {
-        throw new BadRequestException((e as Error).message);
+    // تدقيق العقد §10/§6: نفس سباق الحفظ الكامل بلا قفل — نافذة منع
+    // متزامنة كانت تُمسح fail-open، والرد/التدقيق كانوا بيخفوا
+    // النوافذ والحالة الفعلية. قفل استشاري على النشاط+المندوب
+    // (يسلسل الإنشاء مع الدعوة) + قفل صف + تدقيق داخل المعاملة،
+    // والرد يحمل permissionWindows/effective* صراحةً. الحالة
+    // الدائمة تفضل active كما كانت، بس منع العضوية المؤقت يفضل
+    // قافل فعليًا ويظهر في effectiveStatus بدل ما يتخفى.
+    const actorName = await this.auditActorName(user.id);
+    const row = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`team-invite:${vendor.id}:${courier.userId}`]);
+      let existing = await tx.findOne(VendorTeamMember, {
+        where: { vendorId: vendor.id, userId: courier.userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const before = existing ? {
+        role: existing.role, permissions: [...(existing.permissions ?? [])],
+        status: existing.status, permissionWindows: visibleTeamWindows(existing),
+      } : null;
+      if (existing) {
+        existing.permissions = clean;
+        existing.status = 'active';
+        existing = await tx.save(existing);
+      } else {
+        existing = await tx.save(tx.create(VendorTeamMember, {
+          vendorId: vendor.id, userId: courier.userId, role: 'courier',
+          permissions: clean, permissionWindows: [], status: 'active', addedBy: user.id,
+        }));
       }
-    }
-    let row = await this.team.findOne({ where: { vendorId: vendor.id, userId: courier.userId } });
-    if (row) {
-      row.permissions = clean;
-      if (windows !== undefined) row.permissionWindows = windows;
-      row.status = 'active';
-      row = await this.team.save(row);
-    } else {
-      row = await this.team.save(this.team.create({
-        vendorId: vendor.id, userId: courier.userId, role: 'courier',
-        permissions: clean, permissionWindows: windows ?? [], status: 'active', addedBy: user.id,
+      await tx.save(tx.create(AuditLog, {
+        actorId: user.id, actorName,
+        action: 'delivery_company.courier_permissions_set', resourceType: 'delivery_company',
+        resourceId: company.id, resourceName: company.name,
+        details: {
+          vendorId: vendor.id, courierId: courier.id, permissions: clean, before,
+          after: {
+            role: existing.role, permissions: [...(existing.permissions ?? [])],
+            status: existing.status, permissionWindows: visibleTeamWindows(existing),
+            effectivePermissions: effectiveTeamPermissions(existing),
+            effectiveStatus: teamRowEffectiveActive(existing) ? 'active' : 'inactive',
+          },
+        },
       }));
-    }
+      return existing;
+    });
     try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
     await this.notify(courier.userId, 'team', 'اتحدّثت صلاحياتك عند الشركة',
       `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)}.`,
       { vendorId: vendor.id, merchantName: company.name, courierId: courier.id, senderName: company.name, actorId: user.id });
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: await this.auditActorName(user.id),
-      action: 'delivery_company.courier_permissions_set', resourceType: 'delivery_company',
-      resourceId: company.id, resourceName: company.name,
-      details: { vendorId: vendor.id, courierId: courier.id, permissions: clean, permissionWindows: row.permissionWindows ?? [] },
-    }));
-    return { courierId: courier.id, teamMemberId: row.id, permissions: clean,
-      permissionWindows: row.permissionWindows ?? [],
-      effectivePermissions: effectiveTeamPermissions(row) };
+    return {
+      courierId: courier.id, teamMemberId: row.id, permissions: clean,
+      status: row.status,
+      permissionWindows: visibleTeamWindows(row),
+      effectivePermissions: effectiveTeamPermissions(row),
+      effectiveStatus: teamRowEffectiveActive(row) ? 'active' : 'inactive',
+    };
   }
   /** الشركة تشيل مندوبها: يرجع «حر» فورًا (انتماء فاضي ظاهر)، صف
    *  فريقه عند النشاط يتشال، ويوصله إشعار. مهمة شغالة في إيده تفضل

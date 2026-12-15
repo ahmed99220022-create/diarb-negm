@@ -9,6 +9,8 @@ import {
   teamRowDenies, visibleTeamWindows, buildTeamPermissionWindow,
   buildTeamPermissionWindows, mergeTeamPermissionWindow,
   teamPermissionOptionsForActivity, TEAM_GRANTABLE_PERMISSIONS,
+  invitationPermissionWindowsView, materializeInvitationPermissionWindows,
+  teamPermissionLabelAr,
 } from './rbac';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
@@ -356,5 +358,66 @@ describe('architecture: no direct team-row decisions outside rbac helpers', () =
     expect(ops).toContain("@Get('permission-options')");
     expect(ops).toContain("@Post(':memberId/windows')");
     expect(ops).toContain("@Delete(':memberId/windows/:windowId')");
+  });
+});
+
+describe('team windows — invitation duration from accept (contract audit §5)', () => {
+  const invitedAt = NOW.getTime() - 48 * H; // دعوة من يومين
+  const invRow = (windows: unknown[]) => ({
+    status: 'pending', permissions: [], permissionWindows: windows,
+    createdAt: new Date(invitedAt),
+  });
+  it('a 1-hour invite window accepted 2 days later runs a full hour from accept', () => {
+    const w = win('payments.view', 'allow', invitedAt, invitedAt + H);
+    // ظاهرة للمدعو قبل القبول رغم إن نهايتها المخزنة عدّت
+    expect(invitationPermissionWindowsView(invRow([w]), NOW)).toHaveLength(1);
+    expect(visibleTeamWindows(invRow([w]), NOW)).toHaveLength(0);
+    const out = materializeInvitationPermissionWindows(invRow([w]), NOW);
+    expect(out).toHaveLength(1);
+    expect(out[0].startsAt).toBe(iso(NOW.getTime()));
+    expect(out[0].endsAt).toBe(iso(NOW.getTime() + H));
+    expect(teamRowGrants(row({ permissionWindows: out }), 'payments.view', NOW)).toBe(true);
+  });
+  it('future-dated invite windows keep absolute timing; expired future ones drop', () => {
+    const fut = win('orders.view', 'deny', NOW.getTime() + H, NOW.getTime() + 2 * H);
+    const out = materializeInvitationPermissionWindows(invRow([fut]), NOW);
+    expect(out[0].startsAt).toBe(iso(NOW.getTime() + H));
+    expect(out[0].endsAt).toBe(iso(NOW.getTime() + 2 * H));
+    const dead = win('orders.view', 'deny', invitedAt + 24 * H, invitedAt + 25 * H);
+    // بداية مستقبلية عن الدعوة ونهاية عدّت قبل القبول = مطلقة منتهية
+    expect(materializeInvitationPermissionWindows(invRow([dead]), NOW)).toEqual([]);
+    expect(invitationPermissionWindowsView(invRow([dead]), NOW)).toEqual([]);
+  });
+  it('whole-member deny duration materializes and Arabic labels name the option', () => {
+    const w = win(null, 'deny', invitedAt, invitedAt + 7 * 24 * H);
+    const out = materializeInvitationPermissionWindows(invRow([w]), NOW);
+    expect(teamRowEffectiveActive(row({ permissionWindows: out }), NOW)).toBe(false);
+    expect(teamPermissionLabelAr(null)).toContain('كلها');
+    expect(teamPermissionLabelAr('payments.view')).toContain('مدفوعات');
+    expect(teamPermissionLabelAr('wallet.view')).toContain('محفظة');
+    // كتالوج المطعم: كل كود فيه قابل للمنح فعلًا، والمحفظة موجودة،
+    // وrefunds.create (صلاحية عميل) مش معروضة كخيار موظف
+    const rest = teamPermissionOptionsForActivity('restaurants');
+    expect(rest.every((o) => TEAM_GRANTABLE_PERMISSIONS.has(o.code))).toBe(true);
+    expect(rest.map((o) => o.code)).toContain('wallet.view');
+    expect(rest.map((o) => o.code)).not.toContain('refunds.create');
+  });
+  it('concurrency writers lock the team row in a transaction (contract audit §10)', () => {
+    const ops = readFileSync(join(__dirname, 'ops', 'ops.module.ts'), 'utf8');
+    const people = readFileSync(join(__dirname, 'people', 'people.module.ts'), 'utf8');
+    const segment = (text: string, from: string, to: string) =>
+      text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from)));
+    const upd = segment(ops, 'async updateTeamMember', 'async removeTeamMember');
+    expect(upd).toContain("lock: { mode: 'pessimistic_write' }");
+    expect(upd).toContain('this.ds.transaction');
+    expect(upd).not.toContain('this.team.save');
+    const courier = segment(people, 'async setCompanyCourierPermissions', 'async removeCompanyCourier');
+    expect(courier).toContain("lock: { mode: 'pessimistic_write' }");
+    expect(courier).toContain('effectiveStatus');
+    expect(courier).not.toContain('this.team.save');
+    // accept resyncs the invitee stream (§6)
+    const respond = segment(people, 'async respondInvitation', 'async inviteCompanyCourier');
+    expect(respond).toContain("closeUser(user.id, 'permissions-changed')");
+    expect(respond).toContain('materializeInvitationPermissionWindows(inv)');
   });
 });

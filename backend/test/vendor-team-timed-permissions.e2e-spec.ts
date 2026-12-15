@@ -345,4 +345,61 @@ describe('vendor team timed permission windows', () => {
     const ownerHold = await req('POST', `/refunds/${refundId}/cash-hold`, ownerA.token, {});
     expect([200, 201]).toContain(ownerHold.status);
   });
+
+  it('concurrency: PATCH permissions + POST deny window both survive (audit §10)', async () => {
+    // التعديل والنافذة على نفس الصف في نفس اللحظة: القفل يسلّسلهما
+    // فلا المنع يتمسح (fail-open) ولا تعديل الصلاحيات يضيع.
+    const [patch, deny] = await Promise.all([
+      req('PATCH', `/vendors/${vendorA.id}/team/${mRowId}`, ownerA.token,
+        { permissions: ['orders.view', 'payments.view', 'products.view'] }),
+      req('POST', `/vendors/${vendorA.id}/team/${mRowId}/windows`, ownerA.token,
+        activeWin('payments.view', 'deny')),
+    ]);
+    expect([200, 201]).toContain(patch.status);
+    expect([200, 201]).toContain(deny.status);
+    const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
+    const row = (team.body as any[]).find((x: any) => x.id === mRowId);
+    expect(row.permissions).toEqual(expect.arrayContaining(
+      ['orders.view', 'payments.view', 'products.view']));
+    expect(row.permissionWindows.some((w: any) => w.id === deny.body.window.id)).toBe(true);
+    expect(row.effectivePermissions).not.toContain('payments.view');
+    expect((await req('GET', `/payments/vendor?vendorId=${vendorA.id}`, m.token)).status).toBe(403);
+    // إعادة دعوة عضو عليه منع سارٍ مرفوضة ولا تمسح المنع (§5)
+    const reinvite = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      name: m.name, phone: m.phone, role: 'staff', permissions: ['payments.view'],
+    });
+    expect(reinvite.status).toBe(409);
+    expect((await req('GET', `/payments/vendor?vendorId=${vendorA.id}`, m.token)).status).toBe(403);
+    const del = await req('DELETE',
+      `/vendors/${vendorA.id}/team/${mRowId}/windows/${deny.body.window.id}`, ownerA.token);
+    expect([200, 201]).toContain(del.status);
+    expect((await req('GET', `/payments/vendor?vendorId=${vendorA.id}`, m.token)).status).toBe(200);
+  });
+
+  it('invitation window duration runs from accept, not from invite (audit §5)', async () => {
+    const invUser = await freshUser();
+    // نافذة طولها ساعتين بدأت قبل الدعوة بساعة: لو الساعة من
+    // الدعوة لانتهت بعد ساعة من القبول؛ من القبول تنتهي بعد ساعتين.
+    const inv = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      name: invUser.name, phone: invUser.phone, role: 'staff',
+      permissions: ['orders.view'],
+      permissionWindows: [activeWin('payments.view', 'allow')],
+    });
+    expect([200, 201]).toContain(inv.status);
+    // المدعو يشوف المعروض عليه قبل القبول
+    const mine = await req('GET', '/team-invitations/mine', invUser.token);
+    const card = (mine.body as any[]).find((x: any) => x.id === inv.body.id);
+    expect(card.permissions).toContain('orders.view');
+    expect(card.permissionWindows).toHaveLength(1);
+    const beforeAccept = Date.now();
+    const acc = await req('POST', `/team-invitations/${inv.body.id}/accept`, invUser.token, {});
+    expect([200, 201]).toContain(acc.status);
+    const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
+    const row = (team.body as any[]).find((x: any) => x.userId === invUser.id);
+    const w = row.permissionWindows.find((x: any) => x.code === 'payments.view');
+    expect(w).toBeTruthy();
+    expect(Date.parse(w.startsAt)).toBeGreaterThanOrEqual(beforeAccept - 5000);
+    expect(Date.parse(w.endsAt) - Date.parse(w.startsAt)).toBe(2 * H);
+    expect((await req('GET', `/payments/vendor?vendorId=${vendorA.id}`, invUser.token)).status).toBe(200);
+  });
 });
