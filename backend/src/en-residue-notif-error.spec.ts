@@ -86,3 +86,32 @@ describe('DICT burn-down', () => {
     }
   });
 });
+
+describe('EN residue next chunk (largest surfaces)', () => {
+  const m = html.match(/var DICT = (\{[\s\S]*?\n\});/);
+  // eslint-disable-next-line no-eval
+  const DICT: Record<string, string> = eval('(' + (m as RegExpMatchArray)[1] + ')');
+  const KEYS = Object.keys(DICT).sort((a, b) => b.length - a.length);
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const RES = KEYS.filter((k) => k.length >= 3 && /\s/.test(k))
+    .map((k) => ({ k, re: new RegExp('(?<![\\u0600-\\u06FF])' + esc(k) + '(?![\\u0600-\\u06FF])', 'g') }));
+  const tr = (s: string) => {
+    if (s in DICT) return DICT[s];
+    let out = s;
+    for (const { k, re } of RES) if (out.includes(k)) out = out.replace(re, DICT[k]);
+    return out;
+  };
+  it.each([
+    'رسوم التوصيل (ج.م)', '10 صباحًا — 10 مساءً', 'إدارة الأقسام',
+    'طلبات الخدمات المنزلية', 'جاري تحميل الكوبونات من المنصة…',
+    'إجمالي العمولات', 'حفظ إعدادات المنصة', 'تتبع الطلب',
+    'لا تملك صلاحية عرض قائمة الدخل (يلزم budget.view) — اطلبها من مالك المنصة.',
+    'ماقدرناش نحمّل بيانات التحويل لهذا الطلب/الحجز — أعد المحاولة بعد لحظات.',
+  ])('fully translates %s', (s) => {
+    expect(tr(s)).not.toMatch(/[\u0600-\u06FF]/);
+  });
+  it('person names are not dictionary-mangled', () => {
+    expect(DICT['محمد السيد']).toBeUndefined();
+    expect(DICT['سارة عبد الله']).toBeUndefined();
+  });
+});
