@@ -99,7 +99,8 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 9 for continuous-session registry: AuthSession.authTimeAt/
     // expiresAt/lastUsedAt/revokedAt/createdAt/updatedAt (6) +
     // AuthRefreshToken.expiresAt/usedAt/createdAt (3) = 204.
-    expect(timestamptz).toBe(204);
+    // + 2 for Fix D AuthLockoutCounter.windowStart/updatedAt = 206.
+    expect(timestamptz).toBe(206);
     await ds.destroy().catch(() => undefined);
   });
 });

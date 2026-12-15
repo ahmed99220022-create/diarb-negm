@@ -138,6 +138,6 @@ describe('db constraints coverage', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
     expect(fkRows.length).toBe(23);
-    expect(ckRows.length).toBe(118);
+    expect(ckRows.length).toBe(121);
   });
 });
