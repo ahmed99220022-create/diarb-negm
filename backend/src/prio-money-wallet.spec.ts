@@ -24,6 +24,7 @@ import { sha256Hex } from './receipt-antifraud';
 
 const UUID = '11111111-1111-4111-8111-111111111111';
 const UUID2 = '22222222-2222-4222-8222-222222222222';
+const ADMIN = '33333333-3333-4333-8333-333333333333';
 
 function commerceSvc(): any {
   return Object.create(CommerceService.prototype);
@@ -163,7 +164,7 @@ describe('prio-money 3 — atomic money tails (people)', () => {
         findOne: async () => null,
       }),
     };
-    s.ds = { transaction: async (fn: any) => { txUsed = true; return fn(em); } };
+    s.ds = { transaction: async (fn: any) => { txUsed = true; return fn(em); }, getRepository: () => ({ findOne: async () => ({ id: ADMIN, role: 'admin' }) }) };
     s.assertOwner = async () => undefined;
     s.vendors = { findOne: async () => ({ id: UUID, ownerId: UUID2, nameAr: 'نشاط', commissionPercent: 10, revenueModel: 'commission' }) };
     s.priorIdempotentAudit = async () => null;
@@ -173,7 +174,7 @@ describe('prio-money 3 — atomic money tails (people)', () => {
     s.notifyTeamPaymentsView = async () => { notified++; };
     s.notifyAdmins = async () => { notified++; };
     s.maybeUnfreezeAfterCommissionPayment = async () => false;
-    await expect(s.markCommissionCashPaidLocked(UUID, { id: UUID2 }, 50, 'cash'))
+    await expect(s.markCommissionCashPaidLocked(UUID, { id: ADMIN }, 50, 'cash'))
       .rejects.toThrow('audit down');
     expect(txUsed).toBe(true);
     // Ledger write was attempted INSIDE the tx (rolls back with it
@@ -194,7 +195,7 @@ describe('prio-money 3 — atomic money tails (people)', () => {
         findOne: async () => null,
       }),
     };
-    s.ds = { transaction: async (fn: any) => fn(em) };
+    s.ds = { transaction: async (fn: any) => fn(em), getRepository: () => ({ findOne: async () => ({ id: ADMIN, role: 'admin' }) }) };
     s.assertOwner = async () => undefined;
     s.vendors = { findOne: async () => ({ id: UUID, ownerId: UUID2, nameAr: 'نشاط', commissionPercent: 10, revenueModel: 'commission' }) };
     s.priorIdempotentAudit = async () => null;
@@ -204,7 +205,7 @@ describe('prio-money 3 — atomic money tails (people)', () => {
     s.notifyTeamPaymentsView = async () => { notified++; };
     s.notifyAdmins = async () => { notified++; };
     s.maybeUnfreezeAfterCommissionPayment = async () => false;
-    const out = await s.markCommissionCashPaidLocked(UUID, { id: UUID2 }, 50, 'instapay');
+    const out = await s.markCommissionCashPaidLocked(UUID, { id: ADMIN }, 50, 'instapay');
     expect(out.amount).toBe(50);
     expect(writes).toEqual(expect.arrayContaining(['SubscriptionPayment', 'AuditLog']));
     expect(notified).toBe(3);

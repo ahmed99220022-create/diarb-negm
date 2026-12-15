@@ -10,6 +10,8 @@
 // this store is touched; target existence is re-validated here
 // so no caller can store a toggle pointing at nothing.
 import type { DataSource, EntityManager } from 'typeorm';
+import { teamRowEffectiveActive } from './rbac';
+import { teamGrantActive } from './grant-duration';
 import { AuditLog, OptionToggle, User, Vendor, VendorTeamMember } from './entities';
 import {
   effectiveToggleValue, planToggleWrite, presentToggle, toggleScopeId,
@@ -71,9 +73,12 @@ async function resolveTarget(
   }
   if (scope === 'employee') {
     const row = await ds.getRepository(VendorTeamMember).findOne({
-      where: { vendorId: vendorId!, userId: userId!, status: 'active' },
+      where: { vendorId: vendorId!, userId: userId! },
     });
-    if (!row) throw new Error('الموظف ده مش عضو نشط في فريق النشاط ده');
+    // Windows + grant-duration decide membership, not raw status.
+    if (!row || !teamGrantActive(row) || !teamRowEffectiveActive(row)) {
+      throw new Error('الموظف ده مش عضو نشط في فريق النشاط ده');
+    }
   }
   const vId = needVendor ? vendorId! : null;
   const uId = needUser ? userId! : null;

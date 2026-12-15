@@ -1057,7 +1057,9 @@ export async function optionToggleRows(
 ): Promise<OptionToggleRow[]> {
   if (!optionKeys.length || !clauses.length) return [];
   try {
-    return await ds.getRepository(OptionToggle).find({
+    const repo = ds.getRepository(OptionToggle) as any;
+    if (!repo || typeof repo.find !== 'function') return [];
+    return await repo.find({
       where: clauses.map((c) => ({
         optionKey: In(optionKeys), scope: c.scope, scopeId: c.scopeId,
       })),

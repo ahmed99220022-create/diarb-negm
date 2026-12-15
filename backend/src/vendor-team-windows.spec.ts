@@ -320,10 +320,13 @@ describe('architecture: no direct team-row decisions outside rbac helpers', () =
       'rbac.ts', 'auth/auth.module.ts', 'catalog/catalog.module.ts',
       'commerce/commerce.module.ts', 'finance/finance.module.ts',
       'ops/ops.module.ts', 'people/people.module.ts',
-      'company-notify.ts', 'commission-freeze.ts',
+      'company-notify.ts', 'commission-freeze.ts', 'option-toggle-store.ts',
     ];
     const nonDecision = [
       'entities.ts', 'admin/admin.module.ts', 'reset/reset.module.ts', 'seed.ts',
+      // comment-only mentions (grant-duration expiry column doc,
+      // workflow status-engine lifecycle doc) — no queries/decisions.
+      'grant-duration.ts', 'workflow/status-engine.ts',
     ];
     const touching = files
       .filter((f) => readFileSync(f, 'utf8').includes('VendorTeamMember'))
