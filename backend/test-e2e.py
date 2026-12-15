@@ -695,7 +695,7 @@ check("owner sets terms: commission 10 + 500 sub", s == 200 and float(terms["ven
 # فلا تصلح سماح نشر هنا: كانت هتصفّر عمولة D8c تحت.
 call("POST", f"/subscriptions/vendor/{jv_id}/agree-terms", customer, {})
 s, _pf_rec = call("POST", f"/subscriptions/vendor/{jv_id}/submit-receipt", customer, {"method": "cash", "amount": 500})
-s, _pf_allow = call("POST", f"/subscriptions/receipts/{_pf_rec.get('id')}/confirm", admin, {})
+s, _pf_allow = call("POST", f"/subscriptions/receipts/{_pf_rec.get('id')}/confirm", admin, {"reason": "تحقق من إيصال المستحقات"})
 check("pay-first: vendor agrees + pays first subscription, owner confirms (powers on)", s in (200, 201) and _pf_allow.get("status") == "confirmed", _pf_allow)
 s, audit = call("GET", "/admin/audit-log", admin)
 check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") == "vendor.approved" for a in audit) and any(a.get("action") == "vendor.terms_set" for a in audit), len(audit))
@@ -7550,7 +7550,7 @@ s, _r17_login = call("POST", "/auth/login-email", body={"email": _r17_mail, "pas
 check("R17 deleted user can no longer log in", s == 401, f"got {s}")
 s, _r17_audit = call("GET", "/admin/audit-log", admin)
 _r17_arow = next((a for a in (_r17_audit if isinstance(_r17_audit, list) else []) if a.get("action") == "user.deleted" and a.get("resourceId") == _r17_uid), None) if s == 200 else None
-check("R17 user.deleted audit row carries id + email + name", _r17_arow is not None and (_r17_arow.get("details") or {}).get("email") == _r17_mail and _r17_arow.get("resourceName") == _pad_name("مستخدم حذف R17"), _r17_arow)
+check("R17 user.deleted audit row carries id + name, email redacted on read", _r17_arow is not None and (_r17_arow.get("details") or {}).get("email") == "[redacted]" and _r17_mail not in str(_r17_arow) and _r17_arow.get("resourceName") == _pad_name("مستخدم حذف R17"), _r17_arow)
 
 # --- R17 user delete: a suspended account deletes fine (live r16-courier1 case) ---
 _r17s_tok, _r17s_uid, _r17s_mail = _mk_email_user("r17susp", "مستخدم موقوف R17")
@@ -9771,7 +9771,7 @@ check("R35 frontend: vendor GPS capture at registration (S3)", "function w3Vendo
 check("R35 frontend: distance label + vendorId passthrough (D4)", "function w3CourierDistanceLabel" in _fx35 and "vendorId=" in _fx35 and "على بُعد" in _fx35, "")
 check("R35 frontend: no-live-location badge on delivery rows (D5)", "courierHasFreshLocation===false" in _fx35, "")
 check("R35 frontend: w11 join returns early when GPS denied (Fees D6)", "لم يُرسَل طلبك" in _fx35 and "function w11SubmitDeliverJoin" in _fx35, "")
-check("R35 frontend: tracking shows the courier live position (S5-D6)", "function w3CourierLivePositionHTML" in _fx35 and "/deliveries/my-orders" in _fx35 and "افتح موقعه الآن في جوجل مابس" in _fx35 and "_srvCourierName" in _fx35, "")
+check("R35 frontend: tracking shows the courier live position (S5-D6)", "function w3CourierLivePositionHTML" in _fx35 and "/deliveries/my-orders" in _fx35 and "افتح موقعه المُبلَّغ في جوجل مابس" in _fx35 and "_srvCourierName" in _fx35, "")
 check("R35 frontend: no fabricated courier street in tracking text (S5-D6)", "موقعه الحالي: شارع النصر" not in _fx35 and "التتبع اللحظي على خريطة حية غير مفعّل" not in _fx35, "")
 check("R35 frontend: vendor mirror coerces lat/lng to numbers (decimal-string trap)", "lat: (v.lat == null ? null : Number(v.lat))" in _fx35, "")
 
@@ -11194,7 +11194,7 @@ check("R64 (g) password value absent from every admin.reset audit row",
 # Uses fresh email users (like the S2 section) so it is safe in any
 # order and re-runnable against the same DB.
 s, _r65_cats = call("GET", "/categories")
-check("R65 categories re-fetched after R64 resets", s == 200 and len(_r65_cats) == 19, len(_r65_cats) if isinstance(_r65_cats, list) else _r65_cats)
+check("R65 categories re-fetched after R64 resets (guest: 18 active, hidden news absent)", s == 200 and len(_r65_cats) == 18 and not any(c.get("slug") == "news" for c in _r65_cats), len(_r65_cats) if isinstance(_r65_cats, list) else _r65_cats)
 _r65_rest = next((c for c in _r65_cats if c.get("slug") == "restaurants"), None)
 _r65_docs = next((c for c in _r65_cats if c.get("slug") == "doctors"), None)
 assert _r65_rest and _r65_docs, "restaurants/doctors categories missing"
@@ -11283,11 +11283,11 @@ s, _r65_rec = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/submit-commis
 check("R65 commission receipt submitted pending, kind commission", s in (200, 201) and _r65_rec.get("kind") == "commission" and _r65_rec.get("status") == "pending", _r65_rec)
 s, _r65_rec2 = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/submit-commission-receipt", _r65_tok_a, {"method": "cash", "amount": 1})
 check("R65 second pending commission receipt -> 409", s == 409, _r65_rec2)
-s, _r65_conf = call("POST", f"/subscriptions/receipts/{_r65_rec['id']}/confirm", _r65_admin, {})
+s, _r65_conf = call("POST", f"/subscriptions/receipts/{_r65_rec['id']}/confirm", _r65_admin, {"reason": "تحقق من إيصال المستحقات"})
 check("R65 commission receipt confirm -> confirmed", s in (200, 201) and _r65_conf.get("status") == "confirmed", _r65_conf)
 s, _r65_ca2 = call("GET", f"/subscriptions/vendor/{_r65_va['id']}/commission", _r65_admin)
 check("R65 after confirm: owed 0, paid = amount", s == 200 and float(_r65_ca2.get("owed")) == 0 and abs(float(_r65_ca2.get("paid")) - _r65_exp_a) < 0.01, _r65_ca2)
-s, _r65_reconf = call("POST", f"/subscriptions/receipts/{_r65_rec['id']}/confirm", _r65_admin, {})
+s, _r65_reconf = call("POST", f"/subscriptions/receipts/{_r65_rec['id']}/confirm", _r65_admin, {"reason": "تحقق من إيصال المستحقات"})
 check("R65 re-confirm -> 409", s == 409, _r65_reconf)
 s, _r65_overpaid = call("POST", f"/subscriptions/vendor/{_r65_va['id']}/commission-cash-paid", _r65_admin, {"amount": 1, "method": "cash"})
 check("R65 cash-paid over owed (0) -> 400", s == 400, _r65_overpaid)
@@ -11314,7 +11314,7 @@ check("R65 subscription-only approve reports model subscription", s in (200, 201
 # التجربة بلا رسوم فكانت هتصفّر المستحق والعمولة معًا.
 call("POST", f"/subscriptions/vendor/{_r65_vd['id']}/agree-terms", _r65_tok_d, {})
 s, _r65_rec = call("POST", f"/subscriptions/vendor/{_r65_vd['id']}/submit-receipt", _r65_tok_d, {"method": "cash", "amount": 500})
-s, _b = call("POST", f"/subscriptions/receipts/{_r65_rec.get('id')}/confirm", _r65_admin, {})
+s, _b = call("POST", f"/subscriptions/receipts/{_r65_rec.get('id')}/confirm", _r65_admin, {"reason": "تحقق من إيصال المستحقات"})
 check("R65 subscription-only vendor activates by paying first subscription", s in (200, 201) and _b.get("status") == "confirmed", _b)
 psql(f"UPDATE subscription_payments SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"periodStart\"=(date_trunc('month', CURRENT_DATE) - interval '1 month')::date, \"periodEnd\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_vd['id']}' AND kind='subscription'; UPDATE subscriptions SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"endsAt\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_vd['id']}';")
 _r65_paydetails(_r65_tok_d, _r65_vd["id"])
@@ -11337,7 +11337,7 @@ check("R65 both approve: model both + subscription row exists", s in (200, 201) 
 # التجربة بلا رسوم فكانت هتصفّر المستحق والعمولة معًا.
 call("POST", f"/subscriptions/vendor/{_r65_ve['id']}/agree-terms", _r65_tok_e, {})
 s, _r65_rec = call("POST", f"/subscriptions/vendor/{_r65_ve['id']}/submit-receipt", _r65_tok_e, {"method": "cash", "amount": 500})
-s, _b = call("POST", f"/subscriptions/receipts/{_r65_rec.get('id')}/confirm", _r65_admin, {})
+s, _b = call("POST", f"/subscriptions/receipts/{_r65_rec.get('id')}/confirm", _r65_admin, {"reason": "تحقق من إيصال المستحقات"})
 check("R65 both vendor activates by paying first subscription", s in (200, 201) and _b.get("status") == "confirmed", _b)
 psql(f"UPDATE subscription_payments SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"periodStart\"=(date_trunc('month', CURRENT_DATE) - interval '1 month')::date, \"periodEnd\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_ve['id']}' AND kind='subscription'; UPDATE subscriptions SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"endsAt\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_ve['id']}';")
 _r65_paydetails(_r65_tok_e, _r65_ve["id"])
@@ -11615,8 +11615,8 @@ check("F26-followup frontend: renderer reads only the four safe fields, never a 
       and "d.stage" in _md_span
       and not re.search(r"d\.(refreshToken|token|password|secret|clientSecret|accessToken)", _md_span)
       and not re.search(r"GMAIL_[A-Z_]+|REFRESH_TOKEN", _md_span), "")
-check("F26-followup frontend: section is owner-only (Settings tab __owner__, loader guards on owner)",
-      "settings:'__owner__'" in _md_fe and "w4IsOwner" in _md_fn_span("w4LoadMailDiag"), "")
+check("F26-followup frontend: section gated (Settings tab __owner__, loader guards on admin.config delegation)",
+      "settings:'__owner__'" in _md_fe and "hasCode('admin.config')" in _md_fn_span("w4LoadMailDiag"), "")
 # ===== S4 + S4b — receipt anti-fraud + two-sided payment protection =====
 # (Same rules as backend/test/receipt-antifraud.e2e-spec.ts, mirrored here
 # so the python FULL suite proves them too. Runs last, before the tally.)

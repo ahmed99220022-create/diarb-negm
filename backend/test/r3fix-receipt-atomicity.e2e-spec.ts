@@ -82,14 +82,14 @@ describe('R3 F1a receipt atomicity', () => {
     owner.token = login.body.token;
     return join.body;
   }
-  async function setPay(owner: any, vendorId: string) {
+  async function setPay(owner: any, vendorId: string, paymentMode = 'online_full') {
     const r = await req('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, {
       paymentDetails: {
         instapay: `r3f1a-${seq++}@instapay`, instapayName: 'أحمد محمد علي حسن',
         wallets: { vodafone: '01031009999' }, walletNames: { vodafone: 'أحمد محمد علي حسن' },
       },
       enabledPaymentMethods: ['instapay', 'vodafone_cash', 'cash_on_delivery'],
-      paymentMode: 'online_full',
+      paymentMode,
     });
     expect([200, 201]).toContain(r.status);
   }
@@ -98,9 +98,9 @@ describe('R3 F1a receipt atomicity', () => {
     expect(r.status).toBe(200);
     return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
   }
-  async function makeOrder(customer: any, method = 'instapay') {
+  async function makeOrder(customer: any, method = 'instapay', vendor: any = shop, prod: any = product) {
     const r = await req('POST', '/orders', customer.token, {
-      vendorId: shop.id, items: [{ productId: product.id, quantity: 1 }],
+      vendorId: vendor.id, items: [{ productId: prod.id, quantity: 1 }],
       deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(r.status);
@@ -277,22 +277,34 @@ describe('R3 F1a receipt atomicity', () => {
 
   it('D128: cancel-vs-confirm (PATCH) race — zero 500, final cancelled, one cancel notification, no resurrection', async () => {
     const customer = await freshUser('عميل سباق إلغاء وتأكيد الأول');
-    const order = await makeOrder(customer, 'cash_on_delivery');
+    // Design216 payment policy: the shared shop is online_full, so a
+    // COD order there is a correct 400. The cancel-vs-confirm race
+    // needs a cash order the vendor can confirm directly — own
+    // cash_full vendor/product for this test only.
+    const cashOwner = await freshUser('صاحب مطعم كاش سباق الإلغاء');
+    const cashShop = await makeVendor(cashOwner, 'restaurants', uniq('مطعم كاش سباق الإلغاء'));
+    await setPay(cashOwner, cashShop.id, 'cash_full');
+    const cp = await req('POST', `/vendors/${cashShop.id}/products`, cashOwner.token, {
+      description: 'وصف منتج كاش سباق الإلغاء', nameAr: uniq('منتج كاش سباق'),
+      categoryId: cats['restaurants'], price: 100, stock: 100, kind: 'product',
+    });
+    expect([200, 201]).toContain(cp.status);
+    const order = await makeOrder(customer, 'cash_on_delivery', cashShop, cp.body);
     const results = await Promise.all([
       ...Array.from({ length: 2 }, () =>
         req('POST', `/orders/${order.id}/cancel`, customer.token, {})),
       ...Array.from({ length: 2 }, () =>
-        req('PATCH', `/orders/${order.id}/status`, shopOwner.token,
+        req('PATCH', `/orders/${order.id}/status`, cashOwner.token,
           { status: 'confirmed', prepMinutes: 0 })),
     ]);
     expect(results.some((r) => r.status >= 500)).toBe(false);
-    const after = await req('GET', `/orders/${order.id}`, shopOwner.token);
+    const after = await req('GET', `/orders/${order.id}`, cashOwner.token);
     expect(after.body.status).toBe('cancelled');
     const custBell = await bell(customer.token);
     expect(custBell.filter((n) => n.titleAr === 'تم إلغاء الطلب'
       && n.data?.orderId === order.id)).toHaveLength(1);
     // A cancelled order can never be resurrected by PATCH.
-    const resurrect = await req('PATCH', `/orders/${order.id}/status`, shopOwner.token,
+    const resurrect = await req('PATCH', `/orders/${order.id}/status`, cashOwner.token,
       { status: 'confirmed', prepMinutes: 0 });
     expect(resurrect.status).toBe(409);
     expect(msgOf(resurrect)).toMatch(ARABIC);

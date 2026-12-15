@@ -491,7 +491,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
     const fakeId = '00000000-0000-4000-8000-000000000000';
     const probes: Array<[string, string, unknown?]> = [
       ['POST', `/subscriptions/${fakeId}/record-payment`, { method: 'cash' }],
-      ['POST', `/subscriptions/receipts/${fakeId}/confirm`],
+      ['POST', `/subscriptions/receipts/${fakeId}/confirm`, { reason: 'تحقق من إيصال الاشتراك' }],
       ['POST', `/subscriptions/receipts/${fakeId}/reject`, { reason: 'probe' }],
       ['POST', '/subscriptions/admin/due-sweep', { force: false }],
     ];
@@ -503,7 +503,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
     // The owner passes the gate on the same probes (404 on the fake
     // ids; the sweep answers 200 — it may report throttled:true).
     expect((await req('POST', `/subscriptions/${fakeId}/record-payment`, owner, { method: 'cash' })).status).toBe(404);
-    expect((await req('POST', `/subscriptions/receipts/${fakeId}/confirm`, owner)).status).toBe(404);
+    expect((await req('POST', `/subscriptions/receipts/${fakeId}/confirm`, owner, { reason: 'تحقق من إيصال الاشتراك' })).status).toBe(404);
     expect((await req('POST', `/subscriptions/receipts/${fakeId}/reject`, owner, { reason: 'probe' })).status).toBe(404);
     expect((await req('POST', '/subscriptions/admin/due-sweep', owner, { force: false })).status).toBe(201); // Nest POST default
   });
