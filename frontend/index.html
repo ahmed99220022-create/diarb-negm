@@ -20865,6 +20865,7 @@ function adminGrants(){
          الحساب» above): «إلغاء الإيقاف» says what it does (lifts a
          suspension) and can no longer be read as activating a pending
          account. */
+      + (cu.status==='active' ? '<label class="small" style="font-weight:800">إيقاف لحد (اختياري — فاضي = دائم) <input id="gr-suspend-exp-'+cu.id+'" type="datetime-local" aria-label="تاريخ انتهاء إيقاف الحساب (اختياري)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>' : '')
       + (cu.status!=='banned' ? '<button class="btn btn-ghost btn-sm" onclick="ownerToggleCustomer(\''+cu.id+'\')">'+(cu.status==='active' ? 'إيقاف الحساب مؤقت' : 'إلغاء الإيقاف')+'</button>' : '')
       /* R-17 (P17-D1a): delete the account itself. Same row, same owner-only
          tab (adminGrants returns the owner-only empty state via
@@ -20955,6 +20956,16 @@ function ownerGrantToggle(userId, kind){
     apiPost('/admin/users/' + userId + '/grant', {kind: 'deliver'}).then(function(){ done('منح المالك إمكانية توصيل الطلبات لـ«' + uname + '» — منح يدوي من المالك.'); }).catch(function(e){ w4Err(e); });
   }
 }
+/* مدة المنح (أحمد 2026-12-15): حقل datetime-local اختياري — فاضي =
+   منح/إيقاف دائم، ومليان = لحد التاريخ ده وبعده يرجع لوحده.
+   يحوّل لISO؛ الخادم هو اللي يتحقق (مستقبل، أقصى 10 سنين). */
+function dnGrantExpiryIso(inputId){
+  var el = document.getElementById(inputId);
+  var v = el ? String(el.value || '').trim() : '';
+  if(!v) return null;
+  var d = new Date(v);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
 function ownerToggleCustomer(userId){
   if(guardOwnerOnly('منح الصلاحيات وتغيير النشاط')) return;
   /* Grants suspend: the user lives in W4.users (server list), never in the
@@ -20973,7 +20984,9 @@ function ownerToggleCustomer(userId){
   var next = (u.status === 'active') ? 'suspended' : 'active';
   /* Never send 'blocked' from this button: the grants UI toggles only
      active <-> suspended; 'blocked' is a different state the owner sets elsewhere. */
-  apiPatch('/admin/users/' + userId + '/status', {status: next}).then(function(res){
+  var statusBody = {status: next};
+  if(next === 'suspended'){ var suspendExp = dnGrantExpiryIso('gr-suspend-exp-' + userId); if(suspendExp) statusBody.expiresAt = suspendExp; }
+  apiPatch('/admin/users/' + userId + '/status', statusBody).then(function(res){
     var st = (res && res.status) ? res.status : next;
     try{ if(W4.users[userId]) W4.users[userId].status = st; }catch(e){}
     /* Audit-followup-3 W1 — «إلغاء الإيقاف»، لا «إعادة تفعيل»: lifting a
@@ -35725,6 +35738,7 @@ adminRoles = function(){
     + '<div class="field"><label for="emp-f-hire">تاريخ التعيين</label><input id="emp-f-hire" type="date" value="' + dateISO(0) + '" /></div>'
     + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="on_leave">إجازة</option><option value="terminated">منتهٍ</option></select></div>'
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات) — من المنصة</label><select id="emp-f-role"' + (!w4StaffRoles().length ? ' disabled' : '') + '><option value="">لا دور مُسندًا — بلا صلاحيات</option>' + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '">' + esc(x.name) + '</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="emp-f-role-expires">منح الدور لحد (اختياري — فاضي = دائم)</label><input id="emp-f-role-expires" type="datetime-local" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="saveEmployeeForm()"' + (!(W4.departments || []).length ? ' disabled title="أضف قسمًا الأول من «الأقسام» أعلاه — ماينفعش حفظ سجل موظف بلا قسم"' : '') + '>حفظ سجل الموظف</button>' + (!(W4.departments || []).length ? '<span class="small" style="color:#c0392b">الحفظ متوقف — لا توجد أقسام محمّلة بعد؛ أضف قسمًا الأول من «الأقسام» أعلاه، أو حدّث الصفحة وحاول تاني.</span>' : '') + '<button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + (!(W4.departments || []).length ? ((W4.departmentsLoaded ? '<div class="notice notice-gold" style="margin:8px 0 0">' + icon('info') + '<span><b>لا توجد أقسام بعد — ماينفعش حفظ سجل موظف بلا قسم.</b> أنشئ قسمًا الأول من قسم «الأقسام» أعلاه (حقل «اسم القسم الجديد» + زر «إضافة القسم»)، وبعدين احفظ سجل الموظف. <button class="btn btn-gold btn-sm" onclick="document.getElementById(\'dept-name\').scrollIntoView();document.getElementById(\'dept-name\').focus()">إنشاء قسم الآن</button></span></div>' : '<p class="small muted" style="margin:8px 0 0">جاري تحميل الأقسام…</p>')) : '')
     + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته (الاسم والهاتف لا يُعدَّلان من هنا — هما بيانات الحساب). عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة، ويُجبر على تغييرها عند أول دخول، وتقدر تعيد تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
@@ -35740,6 +35754,7 @@ adminRoles = function(){
     + '<div class="field"><label for="w4-mk-title">المسمى الوظيفي *</label><input id="w4-mk-title" aria-required="true" placeholder="مثال: موظف دعم" /></div>'
     + '<div class="field"><label for="w4-mk-dept">القسم</label><select id="w4-mk-dept"><option value="">بدون قسم</option>' + (W4.departments || []).map(function(d){ return '<option value="' + d.id + '">' + esc(d.nameAr || '') + '</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="w4-mk-role">الدور (الصلاحيات) *</label><select id="w4-mk-role" aria-required="true" onchange="w4MkRolePerms()"><option value="">— اختر الدور —</option>' + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '">' + esc(x.name) + ' (' + (x.permissions || []).length + ' صلاحية)</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="w4-mk-role-expires">منح الدور لحد (اختياري — فاضي = دائم)</label><input id="w4-mk-role-expires" type="datetime-local" /></div>'
     + '</div><div id="w4-mk-role-perms" class="small muted" style="margin:8px 0"></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="w4MakeEmployee()">تعيين كموظف ومنح الدور</button></div>'
     + '<p class="small muted" style="margin:8px 0 0">إن كان المستخدم موظفًا بالفعل، يُحدَّث دوره بس. لإنشاء دور جديد بصلاحيات مختلفة استخدم قسم «إنشاء دور جديد لموظف» أعلاه — الدور الجديد يظهر هنا فور إنشائه.</p></section>';
@@ -35879,7 +35894,9 @@ saveEmployeeForm = function(){
         w4SyncEmployees().then(function(){ w4SyncUsers(); render(); });
       };
       if(roleId !== undefined && e && e.userId){
-        apiPost('/admin/users/' + e.userId + '/assign-role', {customRoleId: roleId || null}).then(afterRole).catch(function(err){ w4Err(err); toast('حُفظ سجل الموظف لكن إسناد الدور فشل على المنصة — جرّب إسناده من بطاقته', true); try{ w4SyncUsers().then(function(){ render(); }); }catch(e){} });
+        var empRoleBody = {customRoleId: roleId || null};
+        var empRoleExp = roleId ? dnGrantExpiryIso('emp-f-role-expires') : null; if(empRoleExp) empRoleBody.expiresAt = empRoleExp;
+        apiPost('/admin/users/' + e.userId + '/assign-role', empRoleBody).then(afterRole).catch(function(err){ w4Err(err); toast('حُفظ سجل الموظف لكن إسناد الدور فشل على المنصة — جرّب إسناده من بطاقته', true); try{ w4SyncUsers().then(function(){ render(); }); }catch(e){} });
       } else afterRole();
     }).catch(function(e){ w4Err(e); });
     return;
@@ -35916,7 +35933,9 @@ saveEmployeeForm = function(){
       });
     };
     if(roleId && emp && emp.userId){
-      apiPost('/admin/users/' + emp.userId + '/assign-role', {customRoleId: roleId}).then(afterRole).catch(function(err){ w4Err(err); toast('اتعمل الموظف لكن إسناد الدور فشل على المنصة — جرّب إسناده من بطاقته', true); try{ w4SyncUsers().then(function(){ render(); }); }catch(e){} });
+      var newEmpRoleBody = {customRoleId: roleId};
+      var newEmpRoleExp = dnGrantExpiryIso('emp-f-role-expires'); if(newEmpRoleExp) newEmpRoleBody.expiresAt = newEmpRoleExp;
+      apiPost('/admin/users/' + emp.userId + '/assign-role', newEmpRoleBody).then(afterRole).catch(function(err){ w4Err(err); toast('اتعمل الموظف لكن إسناد الدور فشل على المنصة — جرّب إسناده من بطاقته', true); try{ w4SyncUsers().then(function(){ render(); }); }catch(e){} });
     } else afterRole();
   }).catch(function(e){ w4Err(e); });
 };
@@ -37440,6 +37459,7 @@ vendorTeamTab = function(b){
     + '<div class="field"><label for="tm-name">اسم الموظف (زي ما هو مسجّل تقريبًا)</label><input id="tm-name" data-focus-key="team-invite-name" placeholder="الاسم الكامل للعميل" /></div>'
     + '<div class="field"><label for="tm-phone">رقم الموبايل المسجّل (بالظبط)</label><input id="tm-phone" data-focus-key="team-invite-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="tm-role">دور العضو — بيضبط صلاحيات بداية لقسمك وتقدر تعدّلها</label><select id="tm-role" data-focus-key="team-invite-role" onchange="applyTeamInvitePreset(this.value)"><option value="staff">موظف</option><option value="manager">مدير نشاط</option><option value="supervisor">مشرف</option><option value="sales">مبيعات</option><option value="cashier">كاشير</option><option value="accountant">محاسب</option><option value="receptionist">استقبال</option></select></div>'
+    + '<div class="field"><label for="tm-expires">صلاحيات العضو لحد (اختياري — فاضي = دائمة)</label><input id="tm-expires" type="datetime-local" /></div>'
     + '</div>'
     + '<div class="form-actions"><button type="button" class="btn btn-soft" style="min-height:44px" data-focus-key="team-invite-search" onclick="i1SearchEmployee(\'' + escJs(bizId) + '\')">بحث بالاسم والموبايل معًا</button></div>'
     + '<div id="tm-search-result" class="small" style="margin-top:8px"></div>'
@@ -37536,6 +37556,7 @@ addTeamMember = function(){
     if(el && el.checked) perms = perms.concat(W4_TEAM_PERM[p.key] || [p.code]);
   });
   var body = {name: empName, phone: empPhone, role: role, permissions: perms};
+  var teamExp = (typeof dnGrantExpiryIso === 'function') ? dnGrantExpiryIso('tm-expires') : null; if(teamExp) body.expiresAt = teamExp;
   var tempKey = ((document.getElementById('tm-temp-perm') || {}).value || '');
   if(tempKey && teamPermMeta(tempKey)){
     var effect = ((document.getElementById('tm-temp-effect') || {}).value || 'allow');
@@ -38233,7 +38254,9 @@ function w4MakeEmployee(){
     });
   };
   var grantRole = function(msg){
-    apiPost('/admin/users/' + uid + '/assign-role', {customRoleId: roleId}).then(function(){
+    var roleBody = {customRoleId: roleId};
+    var roleExp = dnGrantExpiryIso('w4-mk-role-expires'); if(roleExp) roleBody.expiresAt = roleExp;
+    apiPost('/admin/users/' + uid + '/assign-role', roleBody).then(function(){
       verifyAndToast(msg + ' وأُسند إليه الدور.');
     }).catch(function(e){ w4Err(e); verifyAndToast(msg + ' — لكن إسناد الدور فشل.'); });
   };
