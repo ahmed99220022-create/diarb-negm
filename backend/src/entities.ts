@@ -3997,8 +3997,9 @@ export class OptionToggle {
  *  تفعيل المالك صراحة. append-only: كل حركة صف، والرصيد مجموع
  *  الحركات، والإلغاء حركة عكسية لا حذف. idempotencyKey يمنع التكرار. */
 @Entity('points_ledger_entries')
-@Index(['userId', 'createdAt'])
-@Index(['idempotencyKey'], { unique: true })
+@Index('IDX_points_ledger_user', ['userId', 'createdAt'])
+@Check('points_ledger_entries_kind_check', `"kind" IN ('earn','redeem','reverse','expire','adjust')`)
+@Check('points_ledger_entries_points_check', `"points" <> 0`)
 export class PointsLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -4008,7 +4009,7 @@ export class PointsLedgerEntry {
   @Column({ type: 'int' }) points!: number;
   @Column({ type: 'varchar', nullable: true }) sourceType: string | null;
   @Column({ type: 'varchar', nullable: true }) sourceId: string | null;
-  @Column() idempotencyKey!: string;
+  @Column({ unique: true }) idempotencyKey!: string;
   @Column({ type: 'varchar', nullable: true }) note: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
