@@ -39,6 +39,7 @@ describe('WhatsappService', () => {
     delete process.env.WHATSAPP_ACCESS_TOKEN;
     delete process.env.WHATSAPP_PHONE_NUMBER_ID;
     delete process.env.WHATSAPP_APP_ID;
+    delete process.env.WHATSAPP_APP_SECRET;
     delete process.env.PUBLIC_BACKEND_URL;
     const config: any = fakeConfigRepo(store);
     const audit: any = {
@@ -92,6 +93,7 @@ describe('WhatsappService', () => {
   it('تفعيل مع الربط: يفعّل فورًا ويُسجَّل في التدقيق', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '123456789';
+    process.env.WHATSAPP_APP_SECRET = 'test-app-secret';
     const res: any = await svc.enable(owner);
     expect(res.enabled).toBe(true);
     expect(res.connected).toBe(true);
@@ -105,6 +107,7 @@ describe('WhatsappService', () => {
   it('عدم تفعيل: يلغي فورًا ويُسجَّل في التدقيق', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '123456789';
+    process.env.WHATSAPP_APP_SECRET = 'test-app-secret';
     await svc.enable(owner);
     const res: any = await svc.disable(owner);
     expect(res.enabled).toBe(false);
@@ -126,6 +129,7 @@ describe('WhatsappService', () => {
   it('الحالة محفوظة: التفعيل يبقى بعد إعادة القراءة', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '123456789';
+    process.env.WHATSAPP_APP_SECRET = 'test-app-secret';
     await svc.enable(owner);
     const again: any = await svc.getStatus(owner);
     expect(again.enabled).toBe(true);
@@ -134,6 +138,7 @@ describe('WhatsappService', () => {
   it('إرسال الإشعار: مغلق → تخطٍّ صامت بلا أي استدعاء', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '123456789';
+    process.env.WHATSAPP_APP_SECRET = 'test-app-secret';
     const r: any = await svc.sendNotification('cust-1', 'عنوان', 'نص');
     expect(r.skipped).toBe('disabled');
     expect(senderCalls).toHaveLength(0);
@@ -142,6 +147,7 @@ describe('WhatsappService', () => {
   it('إرسال الإشعار: مفعّل + متربط → قالب عام على رقم E.164', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '999888777';
+    process.env.WHATSAPP_APP_SECRET = 'test-app-secret';
     await svc.enable(owner);
     const r: any = await svc.sendNotification('cust-1', 'تم تأكيد طلبك', 'طلبك DN-1 مؤكد');
     expect(r.ok).toBe(true);
@@ -157,6 +163,7 @@ describe('WhatsappService', () => {
   it('إرسال الإشعار: بلا هاتف → تخطٍّ صامت', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '999888777';
+    process.env.WHATSAPP_APP_SECRET = 'test-app-secret';
     await svc.enable(owner);
     const r: any = await svc.sendNotification('nophone-1', 'عنوان', 'نص');
     expect(r.skipped).toBe('no-phone');
@@ -166,6 +173,7 @@ describe('WhatsappService', () => {
   it('إرسال الإشعار: فشل المرسل لا يرمي أبدًا', async () => {
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
     process.env.WHATSAPP_PHONE_NUMBER_ID = '999888777';
+    process.env.WHATSAPP_APP_SECRET = 'test-app-secret';
     const config: any = fakeConfigRepo(store);
     const audit: any = { create: jest.fn((d: any) => d), save: jest.fn(async (r: any) => r) };
     const usersRepo: any = { findOne: jest.fn(async ({ where }: any) => users.find((u) => u.id === where.id) ?? null) };
@@ -210,5 +218,33 @@ describe('WhatsappService', () => {
     const p = svc.embeddedSignupReturnPage({ error: 'access_denied', state: 'whatsapp-activation' });
     expect(p.status).toBe(200);
     expect(p.html).toContain('أُلغيت');
+  });
+
+  it('Phase8-C: تفعيل بتوكن وهاتف بلا سر تطبيق = ممنوع، والتشيك ليست توضح', async () => {
+    process.env.WHATSAPP_ACCESS_TOKEN = 'test-token';
+    process.env.WHATSAPP_PHONE_NUMBER_ID = '123456789';
+    delete process.env.WHATSAPP_APP_SECRET;
+    const res: any = await svc.enable(owner);
+    expect(res.enabled).toBe(false);
+    expect(res.needsConnection).toBe(true);
+    expect(res.connected).toBe(true);
+    expect(res.appSecretConfigured).toBe(false);
+    expect(res.checklist.find((c: any) => c.key === 'webhook-secret').ready).toBe(false);
+    expect(senderCalls).toHaveLength(0);
+    const st: any = await svc.getStatus(owner);
+    expect(st.enabled).toBe(false);
+  });
+
+  it('Phase8-C: قيم مسافات فقط ليست ربطًا (توكن/هاتف/سر)', async () => {
+    process.env.WHATSAPP_ACCESS_TOKEN = '   ';
+    process.env.WHATSAPP_PHONE_NUMBER_ID = ' 123456789 ';
+    process.env.WHATSAPP_APP_SECRET = '   ';
+    const res: any = await svc.enable(owner);
+    expect(res.enabled).toBe(false);
+    expect(res.connected).toBe(false);
+    expect(res.appSecretConfigured).toBe(false);
+    const r: any = await svc.sendNotification('cust-1', 'عنوان', 'نص');
+    expect(r.skipped).toBe('disabled');
+    expect(senderCalls).toHaveLength(0);
   });
 });

@@ -98,6 +98,17 @@ groups:
         annotations:
           summary: "No ready backup for over 26h"
           runbook: "docs/observability-phase6.md#diarbbackupstale"
+      - alert: DiarbBackupNoReadyBackup
+        # Enabled but the age series is ABSENT (never a ready backup,
+        # or the gauge query failing): DiarbBackupStale can never
+        # fire on a missing series, so absence itself must page.
+        # unless on() = fires while no age sample exists at all.
+        expr: diarb_backup_enabled == 1 unless on() diarb_backup_last_ready_age_seconds
+        for: 30m
+        labels: { severity: page }
+        annotations:
+          summary: "Backup enabled but no ready backup age reported for 30m"
+          runbook: "docs/observability-phase6.md#diarbbackupstale"
       - alert: DiarbBackupFailures
         expr: diarb_backup_failed_last_24h > 0
         for: 15m

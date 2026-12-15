@@ -100,6 +100,14 @@ CONVERGENT=(
   ultimate-db-hardening.sql
 )
 
+# Phase8-C fresh-DB preflight: the chain's uuid PK defaults call
+# uuid_generate_v4() (uuid-ossp). Supabase provides it; a plain fresh
+# Postgres (Aiven / self-hosted restore target) does not, and the
+# chain used to die on file 1 there. Create the gen_random_uuid()
+# shim ONLY when no uuid_generate_v4() is resolvable on the current
+# search_path — never shadow a provider's function. Idempotent.
+q "DO \$\$ BEGIN IF to_regprocedure('uuid_generate_v4()') IS NULL THEN CREATE FUNCTION public.uuid_generate_v4() RETURNS uuid LANGUAGE sql VOLATILE AS \$f\$ SELECT gen_random_uuid() \$f\$; END IF; END \$\$;" || exit 1
+
 # RLS in the same breath as creation (AGENTS.md rule: every new
 # table enables RLS in its own migration) — schema_migrations is
 # not an entity table, so rls.ts at boot never covers it.

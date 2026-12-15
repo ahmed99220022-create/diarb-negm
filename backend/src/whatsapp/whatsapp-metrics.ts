@@ -112,6 +112,8 @@ export interface WhatsappChecklistItem {
 export interface WhatsappActivationPackage {
   /** هل التوكن + رقم الهاتف معرّفان في البيئة (الربط مع Meta تم)؟ */
   connected: boolean;
+  /** هل سر التطبيق WHATSAPP_APP_SECRET معرّف؟ شرط للتفعيل (Phase8-C). */
+  appSecretConfigured: boolean;
   /** صفحة التفعيل الجاهزة — Embedded Signup لو فيه APP_ID، وإلا مدير واتساب. */
   activationUrl: string;
   activationKind: 'embedded-signup' | 'manager';
@@ -133,6 +135,7 @@ export function buildActivationPackage(input: {
   senderNumber: string;
   verifyToken: string;
   connected: boolean;
+  appSecretConfigured?: boolean;
   appId?: string | null;
   publicBackendUrl?: string | null;
 }): WhatsappActivationPackage {
@@ -153,6 +156,7 @@ export function buildActivationPackage(input: {
     : WHATSAPP_MANAGER_URL;
   return {
     connected: input.connected,
+    appSecretConfigured: input.appSecretConfigured === true,
     activationUrl,
     activationKind,
     webhookUrl,
@@ -171,6 +175,12 @@ export function buildActivationPackage(input: {
       {
         key: 'webhook', labelAr: 'الـ webhook', ready: true,
         noteAr: webhookUrl,
+      },
+      {
+        key: 'webhook-secret', labelAr: 'سر الـ webhook', ready: input.appSecretConfigured === true,
+        noteAr: input.appSecretConfigured === true
+          ? 'WHATSAPP_APP_SECRET معرّف — توقيع Meta يتحقق'
+          : 'WHATSAPP_APP_SECRET مش معرّف — التفعيل ممنوع من غيره (الـ webhook يرفض Meta)',
       },
       {
         key: 'connection', labelAr: 'الربط مع Meta', ready: input.connected,
