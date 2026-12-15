@@ -1,0 +1,79 @@
+<!doctype html>
+<!-- نموذج واجهة توليد صورة المنتج بالذكاء الاصطناعي — أساس فقط،
+     غير مربوط بالتطبيق وغير مفعّل. الحالات كلها معروضة للمراجعة
+     مع ChatGPT قبل التركيب في شاشة إضافة/تعديل المنتج.
+     لا صورة تُنشر بلا موافقة صاحبها؛ البديل دائمًا: رفع صورة أو
+     الصورة الافتراضية الداخلية. -->
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>صورة المنتج بالذكاء الاصطناعي — نموذج</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;background:#f6f7f5;color:#1c2420}
+  main{max-width:560px;margin:0 auto;padding:16px}
+  .card{background:#fff;border:1px solid #dfe5df;border-radius:16px;padding:16px;margin:12px 0}
+  .preview{aspect-ratio:4/3;border-radius:12px;display:grid;place-items:center;
+    background:linear-gradient(135deg,#11603f,#0a3d28);color:#fff;font-size:64px}
+  .preview img{width:100%;height:100%;object-fit:cover;border-radius:12px}
+  .msg{line-height:1.8;margin:12px 0}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  button{min-height:44px;padding:10px 18px;border-radius:12px;border:1px solid #11603f;
+    background:#11603f;color:#fff;font-size:16px;cursor:pointer}
+  button.secondary{background:#fff;color:#11603f}
+  button.danger{background:#fff;color:#a33;border-color:#a33}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .spinner{width:44px;height:44px;border:5px solid rgba(255,255,255,.35);
+    border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.spinner{animation:none}}
+  .badge{display:inline-block;background:#eef4ef;border-radius:999px;padding:2px 10px;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+  <h1>صورة المنتج</h1>
+
+  <!-- الحالة الافتراضية: غير مفعّلة -->
+  <section class="card" aria-label="توليد صورة بالذكاء الاصطناعي">
+    <span class="badge">ذكاء اصطناعي</span>
+    <div class="preview" aria-hidden="true">🛍</div>
+    <p class="msg" role="status">توليد الصور بالذكاء الاصطناعي غير مفعّل حاليًا — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.</p>
+    <div class="row">
+      <button type="button" disabled>ولّد صورة بالذكاء الاصطناعي</button>
+      <button type="button" class="secondary">ارفع صورة بنفسك</button>
+    </div>
+  </section>
+
+  <!-- حالات عند التفعيل لاحقًا — للمراجعة فقط -->
+  <section class="card" aria-label="جارٍ التوليد">
+    <div class="preview"><div class="spinner" role="progressbar" aria-label="جارٍ توليد الصورة"></div></div>
+    <p class="msg" role="status">جارٍ توليد الصورة… استنى شوية، وتقدر تلغي في أي وقت.</p>
+    <div class="row"><button type="button" class="danger">إلغاء</button></div>
+  </section>
+
+  <section class="card" aria-label="معاينة الصورة المولّدة">
+    <div class="preview" aria-hidden="true">✦</div>
+    <p class="msg">دي الصورة المولّدة — وافق عليها لو عجبتك، أو ارفضها وولّد غيرها. مش هتتنشر من غير موافقتك.</p>
+    <div class="row">
+      <button type="button">موافق، استخدمها</button>
+      <button type="button" class="secondary">ولّد غيرها</button>
+      <button type="button" class="danger">رفض</button>
+    </div>
+  </section>
+
+  <section class="card" aria-label="فشل التوليد">
+    <p class="msg" role="alert">التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.</p>
+    <div class="row">
+      <button type="button">حاول تاني</button>
+      <button type="button" class="secondary">ارفع صورة بنفسك</button>
+    </div>
+  </section>
+
+  <section class="card" aria-label="انتهت الحصة المجانية">
+    <p class="msg" role="status">خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.</p>
+    <div class="row"><button type="button" class="secondary">ارفع صورة بنفسك</button></div>
+  </section>
+</main>
+</body>
+</html>

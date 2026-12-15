@@ -1,0 +1,160 @@
+// توليد صورة المنتج بالذكاء الاصطناعي — أساس فقط، مقفول افتراضيًا
+// (Ahmed 2026-12-15: إلزامي كقدرة، مجاني بلا بطاقة فقط، تصميم صح من
+// الأول بلا تصميم مؤقت، ولا صورة تُنشر أبدًا بلا موافقة صاحبها).
+//
+// حدود صارمة لهذه الوحدة:
+//   - لا شبكة هنا إطلاقًا: لا fetch ولا مزوّد خارجي ولا مفاتيح.
+//     المزوّد الحقيقي يُركَّب لاحقًا خلف AiImageProvider بعد إثبات
+//     مسار مجاني بلا بطاقة وموافقة أحمد على التفعيل.
+//   - الافتراضي OFF: AI_PRODUCT_IMAGE_ENABLED غير مضبوط أو أي قيمة
+//     غير 'true' بالضبط = مقفول، والواجهة تعرض حالة «غير مفعّلة»
+//     مع بقاء رفع الصورة والصورة الافتراضية الداخلية كما هما.
+//   - آلة حالات نقية: لا انتقال للموافقة إلا بفعل صريح من صاحب
+//     المنتج، و«قابلة للنشر» = approved فقط. التوليد وحده لا ينشر.
+// وحدة نقية بلا Nest/DB حتى تغطيها اختبارات وحدة مباشرة.
+
+export type AiImageState =
+  | 'disabled'        // القدرة مقفولة (الافتراضي)
+  | 'idle'            // جاهزة للبدء
+  | 'generating'      // جارٍ التوليد — انتظار قابل للإلغاء
+  | 'preview'         // معاينة بانتظار موافقة/رفض صاحبها
+  | 'approved'        // وافق صاحبها صراحة — وحدها القابلة للنشر
+  | 'rejected'        // رفضها صاحبها — لا تُنشر أبدًا
+  | 'failed'          // فشل التوليد — إعادة محاولة أو بديل
+  | 'quota_exhausted' // خلصت الحصة المجانية — بديل بلا وعد كاذب
+  | 'cancelled';      // ألغاها صاحبها أثناء الانتظار
+
+export type AiImageEvent =
+  | 'enable' | 'disable' | 'start' | 'succeed' | 'fail'
+  | 'quota' | 'cancel' | 'approve' | 'reject' | 'regenerate' | 'reset';
+
+const TRANSITIONS: Record<AiImageState, Partial<Record<AiImageEvent, AiImageState>>> = {
+  disabled: { enable: 'idle' },
+  idle: { start: 'generating', disable: 'disabled' },
+  generating: {
+    succeed: 'preview', fail: 'failed', quota: 'quota_exhausted',
+    cancel: 'cancelled', disable: 'disabled',
+  },
+  preview: {
+    approve: 'approved', reject: 'rejected',
+    regenerate: 'generating', disable: 'disabled',
+  },
+  approved: { reset: 'idle', disable: 'disabled' },
+  rejected: { regenerate: 'generating', reset: 'idle', disable: 'disabled' },
+  failed: { start: 'generating', reset: 'idle', disable: 'disabled' },
+  quota_exhausted: { reset: 'idle', disable: 'disabled' },
+  cancelled: { start: 'generating', reset: 'idle', disable: 'disabled' },
+};
+
+/** انتقال واحد؛ غير المسموح يرجع null ولا يغيّر شيئًا (fail-closed). */
+export function aiImageTransition(
+  state: AiImageState, event: AiImageEvent,
+): AiImageState | null {
+  return TRANSITIONS[state]?.[event] ?? null;
+}
+
+/** وحدها المعتمدة صراحة من صاحبها قابلة لأن تصبح صورة المنتج. */
+export function aiImagePublishable(state: AiImageState): boolean {
+  return state === 'approved';
+}
+
+export interface AiImageConfig {
+  enabled: boolean;
+  /** اسم المزوّد المجاني المختار لاحقًا؛ 'none' = لا مزوّد مركّب. */
+  provider: 'none' | 'cloudflare' | 'pollinations' | 'selfhosted';
+  /** حد يومي لكل نشاط حتى لا تُستنزف الحصة المجانية المشتركة. */
+  dailyLimitPerActivity: number;
+}
+
+// بحث 2026-12-15: Cloudflare Workers AI وحده مجاني بلا بطاقة وقابل
+// للاستخدام التجاري (~57-95 صورة/يوم للتطبيق كله)؛ Pollinations
+// بديل متدهور فقط (شعار+كاش عام)؛ Hugging Face لم يعد مجانيًا.
+const PROVIDERS = ['cloudflare', 'pollinations', 'selfhosted'] as const;
+
+/**
+ * الإعداد من البيئة — مقفول افتراضيًا بلا استثناء: التفعيل يحتاج
+ * AI_PRODUCT_IMAGE_ENABLED=true ومزوّدًا معروفًا معًا؛ أي نقص أو قيمة
+ * غريبة = مقفول. لا مفاتيح تُقرأ هنا ولا تُخزَّن.
+ */
+export function aiImageConfigFromEnv(
+  env: Record<string, string | undefined>,
+): AiImageConfig {
+  const rawProvider = (env.AI_PRODUCT_IMAGE_PROVIDER ?? '').trim().toLowerCase();
+  const provider = (PROVIDERS as readonly string[]).includes(rawProvider)
+    ? (rawProvider as AiImageConfig['provider']) : 'none';
+  const enabled = env.AI_PRODUCT_IMAGE_ENABLED === 'true' && provider !== 'none';
+  const rawLimit = Number(env.AI_PRODUCT_IMAGE_DAILY_LIMIT);
+  const dailyLimitPerActivity = Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100
+    ? rawLimit : 3; // الحصة المجانية كلها عشرات الصور يوميًا
+  return { enabled, provider: enabled ? provider : 'none', dailyLimitPerActivity };
+}
+
+export interface AiImagePromptInput {
+  nameAr: string;
+  description?: string | null;
+  categoryName?: string | null;
+}
+
+/**
+ * وصف التوليد: منتج فقط على خلفية نظيفة، بلا أشخاص وبلا نصوص وبلا
+ * شعارات — فلا صورة مخالفة ولا علامة تجارية مزيفة ولا نص مشوّه.
+ * الاسم العربي يمر كما هو (المزوّد يترجم داخليًا أو يُرفض الطلب
+ * بأمان)، والقالب الإنجليزي ثابت حتى تكون النتيجة متوقعة.
+ */
+export function buildAiImagePrompt(input: AiImagePromptInput): string | null {
+  const name = (input.nameAr ?? '').trim().slice(0, 120);
+  if (!name) return null;
+  const desc = (input.description ?? '').trim().slice(0, 240);
+  const cat = (input.categoryName ?? '').trim().slice(0, 60);
+  return [
+    `Professional e-commerce product photo of: ${name}.`,
+    desc ? `Details: ${desc}.` : '',
+    cat ? `Category: ${cat}.` : '',
+    'Single product centered on a clean light background, soft studio light,',
+    'realistic, high detail. No people, no hands, no text, no watermark, no logo.',
+  ].filter(Boolean).join(' ');
+}
+
+/** واجهة المزوّد — التركيب الحقيقي لاحقًا؛ هنا لا تنفيذ شبكي. */
+export interface AiImageProvider {
+  readonly name: AiImageConfig['provider'];
+  generate(prompt: string, signal: AbortSignal): Promise<{ imageUrl: string }>;
+}
+
+/** المزوّد الافتراضي: يرفض دائمًا برسالة عربية صادقة، بلا وعد كاذب. */
+export const disabledAiImageProvider: AiImageProvider = {
+  name: 'none',
+  async generate(): Promise<{ imageUrl: string }> {
+    throw new Error('توليد الصور بالذكاء الاصطناعي غير مفعّل حاليًا — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.');
+  },
+};
+
+/** عدّاد حصة يومي بسيط لكل نشاط (ذاكرة العملية؛ الدائم لاحقًا مع التفعيل). */
+export class AiImageDailyQuota {
+  private counts = new Map<string, number>();
+  constructor(private readonly limit: number) {}
+  /** true لو لسه فيه حصة اليوم لهذا النشاط، ويحجز محاولة واحدة. */
+  tryConsume(activityId: string, dayKey: string): boolean {
+    const key = `${activityId}|${dayKey}`;
+    const used = this.counts.get(key) ?? 0;
+    if (used >= this.limit) return false;
+    this.counts.set(key, used + 1);
+    return true;
+  }
+  remaining(activityId: string, dayKey: string): number {
+    return Math.max(0, this.limit - (this.counts.get(`${activityId}|${dayKey}`) ?? 0));
+  }
+}
+
+/** رسائل عربية لكل حالة — الواجهة تعرضها كما هي بلا اجتهاد. */
+export const AI_IMAGE_STATE_AR: Record<AiImageState, string> = {
+  disabled: 'توليد الصور بالذكاء الاصطناعي غير مفعّل حاليًا — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
+  idle: 'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر.',
+  generating: 'جارٍ توليد الصورة… استنى شوية، وتقدر تلغي في أي وقت.',
+  preview: 'دي الصورة المولّدة — وافق عليها لو عجبتك، أو ارفضها وولّد غيرها. مش هتتنشر من غير موافقتك.',
+  approved: 'تم اعتماد الصورة، وهتظهر مع المنتج.',
+  rejected: 'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.',
+  failed: 'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.',
+  quota_exhausted: 'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.',
+  cancelled: 'لغيت التوليد. ممكن تبدأ من جديد وقت ما تحب.',
+};
