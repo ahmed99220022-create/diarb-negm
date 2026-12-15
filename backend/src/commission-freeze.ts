@@ -21,7 +21,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { DataSource, EntityManager } from 'typeorm';
 import { Vendor, VendorTeamMember } from './entities';
-import { teamEffectiveStatus } from './team-permission-windows';
+import { teamRowEffectiveActive } from './rbac';
 
 /** صلاحية «التواصل مع التاجر وفريقه لمطالبتهم بالعمولة» — نفس بوابة
  *  إدارة الاشتراكات/العمولات القائمة، فمن يملكها يملك التمديد
@@ -172,7 +172,7 @@ export async function shouldSuppressFrozenNotification(
     const teamRow = await dsOrMgr.getRepository(VendorTeamMember).findOne({
       where: { vendorId, userId },
     });
-    return !!teamRow && teamEffectiveStatus(teamRow) === 'active';
+    return teamRowEffectiveActive(teamRow);
   } catch {
     return false;
   }

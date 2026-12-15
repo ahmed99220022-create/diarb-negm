@@ -155,7 +155,9 @@ describe('vendor employee options — wiring contracts', () => {
       'ops/ops.module.ts', 'people/people.module.ts', 'finance/finance.module.ts',
       'company-notify.ts', 'auth/auth.module.ts',
     ]) {
-      expect(src(p)).toContain('effectiveTeamPermissions');
+      // rbac.ts is the single home of the window semantics now
+      // (teamRowGrants/effectiveTeamPermissions); callers use either.
+      expect(src(p)).toMatch(/effectiveTeamPermissions|teamRowGrants/);
     }
     // No raw permanent-list membership check on a team row remains.
     for (const p of ['commerce/commerce.module.ts', 'catalog/catalog.module.ts',

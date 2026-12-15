@@ -27,8 +27,7 @@ import type { AuthedUser } from '../common';
  *  commerce (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
-import { effectivePermissions, isBaseRoleName, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
-import { effectiveTeamPermissions, teamEffectiveStatus } from '../team-permission-windows';
+import { effectivePermissions, isBaseRoleName, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -94,6 +93,8 @@ export interface SessionBinding {
   teamMemberships: Array<{
     id: string; vendorId: string; vendorName: string | null;
     role: string; permissions: string[];
+    effectivePermissions: string[]; effectiveStatus: 'active' | 'inactive';
+    permissionWindows: unknown[];
   }>;
   /** Phase1A.2 (merchant scope): the ONE vendor this account serves
    *  as a scoped merchant employee (custom role + scopeVendorId),
@@ -411,7 +412,7 @@ export class AuthService {
     // included) was a duplicate round trip on every login/me/refresh.
     preloadedUser?: User | null,
   ): Promise<SessionBinding> {
-    const [user, emp, mine, cour, teamRows] = await Promise.all([
+    const [user, emp, mine, cour, teamRowsAll] = await Promise.all([
       preloadedUser !== undefined
         ? Promise.resolve(preloadedUser)
         : this.users.findOne({
@@ -432,9 +433,15 @@ export class AuthService {
       }),
       this.teamMembers?.find({
         where: { userId }, order: { createdAt: 'ASC' },
-        select: { id: true, vendorId: true, role: true, permissions: true, permissionWindows: true, status: true },
+        select: { id: true, vendorId: true, role: true, permissions: true, status: true, permissionWindows: true },
       }) ?? Promise.resolve([]),
     ]);
+    // خيارات بمدة: العضوية المعروضة = الفعّالة دلوقتي بس (منع
+    // مؤقت/حالة غير نشطة بلا سماح = مش عضوية شغّالة)، وصلاحياتها
+    // الفعّالة بعد النوافذ — permissions تفضل الفعّالة زي ما
+    // الواجهة بتقراها، والأساسية في effectivePermissions مكررة
+    // للإيضاح مع النوافذ والحالة الفعّالة.
+    const teamRows = teamRowsAll.filter((r) => teamRowEffectiveActive(r));
     const teamVendorIds = [...new Set(teamRows.map((r) => r.vendorId))];
     const teamVendors = teamVendorIds.length
       ? await this.vendors.find({
@@ -465,20 +472,14 @@ export class AuthService {
       } : null,
       vendorId: primary ? primary.id : null,
       vendorIds: mine.map((v) => v.id),
-      // مدد مؤقتة: العضوية الفعّالة دلوقتي بس تظهر، بصلاحياتها
-      // الفعلية (لا الدائمة) + النوافذ لعرض «حتى كذا» في الواجهة.
-      teamMemberships: isOwner ? [] : teamRows
-        .filter((r) => teamEffectiveStatus(r) === 'active')
-        .map((r) => {
-          const eff = effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS);
-          return {
-            id: r.id, vendorId: r.vendorId,
-            vendorName: teamVendorName.get(r.vendorId) ?? null,
-            role: r.role, permissions: eff, effectivePermissions: eff,
-            permissionWindows: Array.isArray(r.permissionWindows) ? r.permissionWindows : [],
-            effectiveStatus: 'active' as const,
-          };
-        }),
+      teamMemberships: isOwner ? [] : teamRows.map((r) => ({
+        id: r.id, vendorId: r.vendorId,
+        vendorName: teamVendorName.get(r.vendorId) ?? null,
+        role: r.role, permissions: effectiveTeamPermissions(r),
+        effectivePermissions: effectiveTeamPermissions(r),
+        effectiveStatus: 'active' as const,
+        permissionWindows: visibleTeamWindows(r),
+      })),
       scopeVendorId, scopeVendorName,
       courier: cour ? {
         id: cour.id, status: cour.status, availability: cour.availability,

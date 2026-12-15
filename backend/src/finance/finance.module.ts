@@ -31,8 +31,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
-import { effectivePermissions, PermissionsGuard, RequirePermissions, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
-import { effectiveTeamPermissions } from '../team-permission-windows';
+import { effectivePermissions, PermissionsGuard, RequirePermissions, teamRowGrants } from '../rbac';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import { computeCourierStatement } from '../people/courier-statement';
 
@@ -499,7 +498,7 @@ export class FinanceService {
       where: { userId: user.id },
     });
     const teamVendorIds = teamRows
-      .filter((r) => effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes('payments.view'))
+      .filter((r) => teamRowGrants(r, 'payments.view'))
       .map((r) => r.vendorId);
     const vendorIds = [...new Set([...mine.map((v) => v.id), ...teamVendorIds])];
     if (vendorIds.length) {

@@ -51,11 +51,10 @@ function makeService(opts: {
       if (entity === VendorTeamMember) return {
         findOne: async ({ where }: any) => (opts.teamPerms
           && where.userId === 'emp-1' && where.vendorId === VENDOR_ID
-          && where.status === 'active'
-          ? { userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }
+          ? { userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms, permissionWindows: [] }
           : null),
         find: async () => (opts.teamPerms
-          ? [{ userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }]
+          ? [{ userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms, permissionWindows: [] }]
           : []),
         count: async () => (opts.teamPerms ? 1 : 0),
       };

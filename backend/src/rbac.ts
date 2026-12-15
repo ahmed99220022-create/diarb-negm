@@ -21,9 +21,8 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, type TeamPermissionWindow } from './entities';
 import type { AuthedUser } from './common';
-import { effectiveTeamPermissions, teamEffectiveStatus } from './team-permission-windows';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -479,6 +478,423 @@ export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
   [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
     .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),
 );
+
+/** خيارات موظف النشاط بمدة (أحمد 2026-12-15): صاحب النشاط يقدر
+ *  يفعّل/يعطّل كل خيار لموظفينه الخاصين بنشاطه — تفعيلًا دائمًا
+ *  (permissions/status) أو بمدة (permissionWindows: سماح/منع
+ *  مؤقت لصلاحية واحدة أو للعضوية كلها code=null). الحكم وقت
+ *  القراءة هنا بس — كل مواقع القرار تمر من المساعدات دي، والمنع
+ *  يكسب دايمًا:
+ *    effectiveActive = (status='active' أو سماح عضوية شغّال)
+ *                      وبدون منع عضوية شغّال
+ *    الصلاحية فعّالة = effectiveActive و (أساسية أو سماح شغّال)
+ *                      وبدون منع شغّال لنفس الكود
+ *  النافذة شغّالة في [startsAt, endsAt). النوافذ المشوّهة المخزنة
+ *  ما تمنحش أبدًا (fail closed): السماح الناقص يُتجاهل، والمنع
+ *  بتواريخ وكود صالحين يسري حتى لو ناقصه حقول هوية. [] القديمة
+ *  = نفس السلوك بالظبط. */
+
+export interface TeamRowLike {
+  status?: unknown;
+  permissions?: unknown;
+  permissionWindows?: unknown;
+}
+
+interface ParsedTeamPermissionWindow {
+  code: string | null;
+  effect: 'allow' | 'deny';
+  startsMs: number;
+  endsMs: number;
+  raw: Record<string, unknown>;
+  wellFormed: boolean;
+}
+
+function parseTeamPermissionWindows(row: TeamRowLike | null | undefined): ParsedTeamPermissionWindow[] {
+  const list = (row as TeamRowLike | null | undefined)?.permissionWindows;
+  if (!Array.isArray(list)) return [];
+  const out: ParsedTeamPermissionWindow[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const w = item as Record<string, unknown>;
+    if (w.effect !== 'allow' && w.effect !== 'deny') continue;
+    if (w.code !== null && typeof w.code !== 'string') continue;
+    const code = w.code as string | null;
+    // سماح بكود مش قابل للمنح (admin-only/مخترع) ما يمنحش أبدًا.
+    if (w.effect === 'allow' && code !== null && !TEAM_GRANTABLE_PERMISSIONS.has(code)) continue;
+    const startsMs = typeof w.startsAt === 'string' ? Date.parse(w.startsAt) : NaN;
+    const endsMs = typeof w.endsAt === 'string' ? Date.parse(w.endsAt) : NaN;
+    if (!Number.isFinite(startsMs) || !Number.isFinite(endsMs) || startsMs >= endsMs) continue;
+    const wellFormed = typeof w.id === 'string' && w.id.length > 0
+      && typeof w.createdBy === 'string' && w.createdBy.length > 0
+      && typeof w.createdAt === 'string' && Number.isFinite(Date.parse(w.createdAt));
+    // السماح الناقص الهوية يُتجاهل (لا منح من بيانات مشوّهة)؛
+    // المنع يسري بتواريخه وكوده — تجاهله كان هيمنح الأساسي.
+    if (w.effect === 'allow' && !wellFormed) continue;
+    out.push({ code, effect: w.effect, startsMs, endsMs, raw: w, wellFormed });
+  }
+  return out;
+}
+
+function windowActiveAt(w: ParsedTeamPermissionWindow, nowMs: number): boolean {
+  return w.startsMs <= nowMs && nowMs < w.endsMs;
+}
+
+function nowMsOf(now?: Date | number): number {
+  if (now instanceof Date) return now.getTime();
+  if (typeof now === 'number' && Number.isFinite(now)) return now;
+  return Date.now();
+}
+
+/** هل عضوية الموظف فعّالة دلوقتي (حالة أساسية/سماح مؤقت، بلا منع)؟ */
+export function teamRowEffectiveActive(
+  row: TeamRowLike | null | undefined, now?: Date | number,
+): boolean {
+  if (!row) return false;
+  const nowMs = nowMsOf(now);
+  const windows = parseTeamPermissionWindows(row);
+  if (windows.some((w) => w.code === null && w.effect === 'deny' && windowActiveAt(w, nowMs))) {
+    return false;
+  }
+  if (row.status === 'active') return true;
+  return windows.some((w) => w.code === null && w.effect === 'allow' && windowActiveAt(w, nowMs));
+}
+
+/** هل في منع شغّال دلوقتي على كود (أو على العضوية كلها بـnull)؟ */
+export function teamRowDenies(
+  row: TeamRowLike | null | undefined, code: string | null, now?: Date | number,
+): boolean {
+  if (!row) return false;
+  const nowMs = nowMsOf(now);
+  return parseTeamPermissionWindows(row).some(
+    (w) => w.code === code && w.effect === 'deny' && windowActiveAt(w, nowMs));
+}
+
+/** الصلاحيات الفعّالة لصف فريق دلوقتي — قابلة للمنح بس (كود
+ *  admin-only محشو في الصف ما يظهرش ولا يسري)، والمنع يشيل. */
+export function effectiveTeamPermissions(
+  row: TeamRowLike | null | undefined, now?: Date | number,
+): string[] {
+  if (!row || !teamRowEffectiveActive(row, now)) return [];
+  const nowMs = nowMsOf(now);
+  const windows = parseTeamPermissionWindows(row);
+  const out = new Set<string>();
+  if (Array.isArray(row.permissions)) {
+    for (const p of row.permissions) {
+      if (typeof p === 'string' && TEAM_GRANTABLE_PERMISSIONS.has(p)) out.add(p);
+    }
+  }
+  for (const w of windows) {
+    if (w.code !== null && w.effect === 'allow' && windowActiveAt(w, nowMs)) out.add(w.code);
+  }
+  for (const w of windows) {
+    if (w.code !== null && w.effect === 'deny' && windowActiveAt(w, nowMs)) out.delete(w.code);
+  }
+  return [...out].sort();
+}
+
+/** هل صف الفريق يمنح الكود دلوقتي؟ يشمل بديل payments.view ←
+ *  subscriptions.view التاريخي (تبويب المدفوعات يقرأ دفتر
+ *  الاشتراك) — ومنع أيٍّ منهما يقفل طريقه: منع payments.view
+ *  يقفل البديل، ومنع subscriptions.view يقفل الكود نفسه حتى لو
+ *  payments.view شغّالة. */
+export function teamRowGrants(
+  row: TeamRowLike | null | undefined, code: string, now?: Date | number,
+): boolean {
+  if (!row || !TEAM_GRANTABLE_PERMISSIONS.has(code)) return false;
+  const eff = effectiveTeamPermissions(row, now);
+  if (eff.includes(code)) return true;
+  if (code === 'subscriptions.view'
+    && eff.includes('payments.view')
+    && !teamRowDenies(row, 'subscriptions.view', now)) return true;
+  return false;
+}
+
+/** النوافذ السليمة غير المنتهية (شغّالة + مستقبلية) للعرض على
+ *  صاحب النشاط/الموظف — المشوّهة والمنتهية ما تتعرضش. */
+export function visibleTeamWindows(
+  row: TeamRowLike | null | undefined, now?: Date | number,
+): TeamPermissionWindow[] {
+  const nowMs = nowMsOf(now);
+  return parseTeamPermissionWindows(row)
+    .filter((w) => w.wellFormed && w.endsMs > nowMs)
+    .sort((a, b) => a.startsMs - b.startsMs)
+    .map((w) => ({
+      id: String(w.raw.id),
+      code: w.code,
+      effect: w.effect,
+      startsAt: new Date(w.startsMs).toISOString(),
+      endsAt: new Date(w.endsMs).toISOString(),
+      createdBy: String(w.raw.createdBy),
+      createdAt: new Date(Date.parse(String(w.raw.createdAt))).toISOString(),
+    }));
+}
+
+export const TEAM_WINDOW_MAX_DURATION_MS = 366 * 24 * 60 * 60 * 1000;
+export const TEAM_WINDOW_MAX_NON_EXPIRED = 50;
+
+const TEAM_WINDOW_ISO_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})$/i;
+
+function parseTeamPermissionWindowDate(value: unknown, fieldAr: string): number {
+  const m = typeof value === 'string' ? TEAM_WINDOW_ISO_RE.exec(value.trim()) : null;
+  if (!m) {
+    throw new Error(`${fieldAr} لازم يكون تاريخًا ووقتًا كاملين بتوقيت واضح (ISO)`);
+  }
+  const [, , mo, d, h, mi, sec] = m;
+  if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > 31
+    || Number(h) > 23 || Number(mi) > 59 || Number(sec ?? 0) > 59) {
+    throw new Error(`${fieldAr} مش تاريخ صحيح`);
+  }
+  const ms = Date.parse((value as string).trim());
+  if (!Number.isFinite(ms)) throw new Error(`${fieldAr} مش تاريخ صحيح`);
+  return ms;
+}
+
+/** تحقق نافذة واحدة من إدخال صاحب النشاط وبناء صفها الخادمي
+ *  (المعرّف والمنشئ والوقت من الخادم — حقول الهوية من العميل
+ *  مرفوضة، وأي حقل غريب مرفوض). يرمي Error عربي. */
+export function buildTeamPermissionWindow(
+  input: unknown,
+  opts: { createdBy: string; id: string; now?: Date | number },
+): TeamPermissionWindow {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('النافذة المؤقتة لازم تكون بيانات فيها الصلاحية ونوعها ونهايتها');
+  }
+  const dto = input as Record<string, unknown>;
+  for (const key of Object.keys(dto)) {
+    if (!['code', 'effect', 'startsAt', 'endsAt'].includes(key)) {
+      throw new Error(`الحقل «${key}» مش مسموح في النافذة المؤقتة — المعرّف والمنشئ بيتحطوا من الخادم`);
+    }
+  }
+  const code = dto.code === undefined ? null : dto.code;
+  if (code !== null && (typeof code !== 'string' || !TEAM_GRANTABLE_PERMISSIONS.has(code))) {
+    throw new Error('الصلاحية لازم تكون من صلاحيات جانب التاجر القابلة للمنح للموظفين، أو فاضية للعضوية كلها');
+  }
+  if (dto.effect !== 'allow' && dto.effect !== 'deny') {
+    throw new Error('نوع النافذة لازم يكون سماحًا مؤقتًا أو منعًا مؤقتًا');
+  }
+  const nowMs = nowMsOf(opts.now);
+  const startsMs = dto.startsAt === undefined || dto.startsAt === null
+    ? nowMs
+    : parseTeamPermissionWindowDate(dto.startsAt, 'بداية النافذة');
+  if (dto.endsAt === undefined || dto.endsAt === null) {
+    throw new Error('نهاية النافذة إجبارية — الخيار المؤقت لازم له مدة تنتهي');
+  }
+  const endsMs = parseTeamPermissionWindowDate(dto.endsAt, 'نهاية النافذة');
+  if (startsMs >= endsMs) {
+    throw new Error('بداية النافذة لازم تكون قبل نهايتها');
+  }
+  if (endsMs - startsMs > TEAM_WINDOW_MAX_DURATION_MS) {
+    throw new Error('مدة النافذة المؤقتة أقصاها سنة (٣٦٦ يوم) — جدّدها بعد كده لو لزم');
+  }
+  return {
+    id: opts.id,
+    code: code as string | null,
+    effect: dto.effect,
+    startsAt: new Date(startsMs).toISOString(),
+    endsAt: new Date(endsMs).toISOString(),
+    createdBy: opts.createdBy,
+    createdAt: new Date(nowMs).toISOString(),
+  };
+}
+
+function assertNoWindowOverlap(
+  existing: ParsedTeamPermissionWindow[], candidate: TeamPermissionWindow,
+): void {
+  const startsMs = Date.parse(candidate.startsAt);
+  const endsMs = Date.parse(candidate.endsAt);
+  const clash = existing.some((w) => w.code === candidate.code
+    && w.startsMs < endsMs && startsMs < w.endsMs);
+  if (clash) {
+    throw new Error(candidate.code === null
+      ? 'في نافذة مؤقتة للعضوية كلها بتتقاطع مع المدة دي — عدّل المدة أو احذف النافذة القديمة الأول'
+      : 'في نافذة مؤقتة لنفس الصلاحية بتتقاطع مع المدة دي — عدّل المدة أو احذف النافذة القديمة الأول');
+  }
+}
+
+/** دمج نافذة جديدة في المخزن: المنتهية السليمة تُنظَّف عند
+ *  الكتابة، والتقاطع لنفس الكود (شامل العضوية كلها) مرفوض،
+ *  والسقف ٥٠ نافذة غير منتهية للعضو. المشوّه المخزن يفضل زي ما
+ *  هو (لا حذف صامت) بس ما يمنحش. يرمي Error عربي. */
+export function mergeTeamPermissionWindow(
+  row: TeamRowLike | null | undefined, candidate: TeamPermissionWindow, now?: Date | number,
+): TeamPermissionWindow[] {
+  const nowMs = nowMsOf(now);
+  const stored = Array.isArray(row?.permissionWindows) ? row.permissionWindows : [];
+  const parsed = parseTeamPermissionWindows(row);
+  const keptParsed = parsed.filter((w) => w.endsMs > nowMs);
+  assertNoWindowOverlap(keptParsed, candidate);
+  if (keptParsed.length + 1 > TEAM_WINDOW_MAX_NON_EXPIRED) {
+    throw new Error(`أقصى عدد نوافذ مؤقتة غير منتهية للموظف ${TEAM_WINDOW_MAX_NON_EXPIRED} — احذف نافذة قديمة الأول`);
+  }
+  const expiredRaw = new Set(
+    parsed.filter((w) => w.endsMs <= nowMs).map((w) => w.raw));
+  const kept = stored.filter(
+    (item) => !(item && typeof item === 'object' && expiredRaw.has(item as Record<string, unknown>)));
+  return [...(kept as TeamPermissionWindow[]), candidate];
+}
+
+/** تحقق قائمة نوافذ دعوة كاملة (نفس قواعد النافذة الواحدة +
+ *  لا تقاطع لنفس الكود + السقف) وبناؤها بحقول خادمية. المنتهية
+ *  أصلًا تُنظَّف. يرمي Error عربي. */
+export function buildTeamPermissionWindows(
+  input: unknown,
+  opts: { createdBy: string; newId: () => string; now?: Date | number },
+): TeamPermissionWindow[] {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) {
+    throw new Error('النوافذ المؤقتة لازم تكون قائمة');
+  }
+  const nowMs = nowMsOf(opts.now);
+  const built: TeamPermissionWindow[] = [];
+  for (const item of input) {
+    const w = buildTeamPermissionWindow(item, {
+      createdBy: opts.createdBy, id: opts.newId(), now: nowMs,
+    });
+    if (Date.parse(w.endsAt) <= nowMs) continue; // منتهية: تنظيف
+    assertNoWindowOverlap(parseTeamPermissionWindows({ permissionWindows: built }), w);
+    built.push(w);
+  }
+  if (built.length > TEAM_WINDOW_MAX_NON_EXPIRED) {
+    throw new Error(`أقصى عدد نوافذ مؤقتة غير منتهية للموظف ${TEAM_WINDOW_MAX_NON_EXPIRED}`);
+  }
+  return built;
+}
+
+/** كتالوج خيارات الموظفين حسب نشاط التاجر نفسه (أحمد: «خيارات
+ *  خاصة بنشاطه هو»): الأكواد القابلة للمنح ذات الصلة بقسم
+ *  النشاط (ونوع السيارات) بأسماء عربية ومجموعات وعلامة حساسية
+ *  مالية. القسم غير المعروف = مجموعة آمنة شاملة. الأكواد
+ *  الشخصية (إنشاء نشاطه هو/طلباته هو) برّه الكتالوج لكنها تفضل
+ *  قابلة للمنح زي ما هي — منح قديم بيها ما بيبطلش. */
+export interface TeamPermissionOption {
+  code: string;
+  labelAr: string;
+  groupAr: string;
+  moneySensitive: boolean;
+}
+
+const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
+  'vendors.view': ['عرض بيانات النشاط', 'النشاط', false],
+  'vendors.update_own': ['تعديل بيانات النشاط', 'النشاط', false],
+  'categories.view': ['عرض الأقسام', 'النشاط', false],
+  'notifications.view': ['عرض إشعارات النشاط', 'النشاط', false],
+  'badges.view': ['عرض شارات النشاط', 'النشاط', false],
+  'tickets.view': ['عرض تذاكر الدعم', 'الدعم', false],
+  'vendor_team.manage': ['عرض فريق النشاط (المنح لصاحب النشاط بس)', 'الفريق', false],
+  'payments.view': ['عرض مدفوعات وتقارير النشاط المالية', 'الفلوس والتقارير', true],
+  'subscriptions.view': ['عرض اشتراك وعمولة النشاط', 'الفلوس والتقارير', true],
+  'wallet.view': ['عرض محفظة الاستردادات', 'الفلوس والتقارير', true],
+  'refunds.view': ['عرض طلبات الاسترداد', 'الاستردادات', true],
+  'refunds.create': ['إنشاء طلب استرداد', 'الاستردادات', true],
+  'refunds.cash_proof': ['إثبات دفع الاسترداد نقدًا وحجزه', 'الاستردادات', true],
+  'orders.view': ['عرض طلبات النشاط', 'الطلبات', false],
+  'orders.update_status': ['تحديث حالة الطلبات', 'الطلبات', false],
+  'orders.confirm_payment': ['تأكيد/رفض إيصالات دفع الطلبات', 'الطلبات', true],
+  'orders.cancel': ['إلغاء طلبات النشاط', 'الطلبات', true],
+  'bookings.view': ['عرض حجوزات النشاط', 'الحجوزات', false],
+  'bookings.confirm_payment': ['تأكيد/رفض إيصالات دفع الحجوزات', 'الحجوزات', true],
+  'bookings.cancel': ['إلغاء حجوزات النشاط', 'الحجوزات', true],
+  'bookings.reschedule': ['إعادة جدولة الحجوزات', 'الحجوزات', false],
+  'products.view': ['عرض منتجات/خدمات النشاط', 'المنتجات والخدمات', false],
+  'products.create': ['إضافة منتجات/خدمات', 'المنتجات والخدمات', false],
+  'products.update': ['تعديل المنتجات/الخدمات والأسعار', 'المنتجات والخدمات', false],
+  'products.delete': ['حذف منتجات/خدمات', 'المنتجات والخدمات', false],
+  'resources.create': ['إضافة موارد قابلة للحجز', 'الحجوزات', false],
+  'deliveries.view': ['عرض مهام التوصيل', 'التوصيل', false],
+  'deliveries.assign': ['إسناد مندوب لطلبات النشاط', 'التوصيل', false],
+  'deliveries.accept': ['قبول مهام توصيل (مندوب)', 'التوصيل', false],
+  'deliveries.update_status': ['تحديث حالة التوصيل (مندوب)', 'التوصيل', false],
+  'service_requests.view': ['عرض طلبات الخدمة', 'طلبات الخدمة', false],
+  'service_requests.manage': ['إدارة طلبات الخدمة وعروضها', 'طلبات الخدمة', false],
+  'hall-pricing.view': ['عرض أسعار القاعات', 'القاعات والمعاينات', false],
+  'hall-pricing.manage': ['ضبط أسعار القاعات', 'القاعات والمعاينات', true],
+  'viewing.view': ['عرض طلبات المعاينة', 'القاعات والمعاينات', false],
+  'viewing.manage': ['إدارة طلبات المعاينة ومواعيدها', 'القاعات والمعاينات', false],
+  'ads.view': ['عرض إعلانات النشاط', 'الإعلانات والوظائف', false],
+  'ads.create': ['نشر إعلانات باسم النشاط', 'الإعلانات والوظائف', false],
+  'jobs.create': ['نشر وظائف باسم النشاط', 'الإعلانات والوظائف', false],
+};
+
+const TEAM_OPTION_COMMON = [
+  'vendors.view', 'vendors.update_own', 'categories.view',
+  'notifications.view', 'badges.view', 'tickets.view',
+  'vendor_team.manage', 'payments.view', 'subscriptions.view',
+  'ads.view', 'ads.create', 'jobs.create',
+];
+const TEAM_OPTION_ORDERS = [
+  'orders.view', 'orders.update_status', 'orders.confirm_payment',
+  'orders.cancel', 'refunds.view', 'refunds.create',
+  'refunds.cash_proof', 'wallet.view',
+];
+const TEAM_OPTION_BOOKINGS = [
+  'bookings.view', 'bookings.confirm_payment', 'bookings.cancel',
+  'bookings.reschedule', 'resources.create', 'refunds.view',
+  'refunds.create', 'refunds.cash_proof', 'wallet.view',
+];
+const TEAM_OPTION_PRODUCTS = [
+  'products.view', 'products.create', 'products.update', 'products.delete',
+];
+const TEAM_OPTION_DELIVERY = ['deliveries.view', 'deliveries.assign'];
+const TEAM_OPTION_HALL = [
+  'hall-pricing.view', 'hall-pricing.manage', 'viewing.view', 'viewing.manage',
+];
+
+const TEAM_OPTION_BY_SLUG: Record<string, string[]> = {
+  restaurants: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
+  pharmacies: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
+  supermarkets: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
+  fashion: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
+  mobiles: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
+  shops: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
+  sports: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL],
+  doctors: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS],
+  education: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS],
+  events: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL],
+  outings: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS],
+  'home-services': [
+    'service_requests.view', 'service_requests.manage',
+    ...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS,
+  ],
+  transport: [
+    ...TEAM_OPTION_DELIVERY, 'deliveries.accept', 'deliveries.update_status',
+    'orders.view', 'wallet.view',
+  ],
+  'real-estate': [...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL],
+  jobs: [...TEAM_OPTION_PRODUCTS],
+  classifieds: [...TEAM_OPTION_PRODUCTS],
+  government: [],
+  news: [],
+};
+
+export function teamPermissionOptionsForActivity(
+  categorySlug: string | null | undefined,
+  carsKind?: string | null,
+): TeamPermissionOption[] {
+  let codes: string[];
+  if (categorySlug === 'cars') {
+    // تأجير السيارات قسم مدفوع بالحجز؛ المستعملة/الجديدة/الورشة
+    // بلا دفع داخل التطبيق (منتجات وإعلانات ومعاينة بس).
+    codes = carsKind === 'rental'
+      ? [...TEAM_OPTION_COMMON, ...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL]
+      : [...TEAM_OPTION_COMMON, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL];
+  } else if (categorySlug && categorySlug in TEAM_OPTION_BY_SLUG) {
+    codes = [...TEAM_OPTION_COMMON, ...TEAM_OPTION_BY_SLUG[categorySlug]];
+  } else {
+    // قسم غير معروف: مجموعة آمنة شاملة من الكتالوج كله.
+    codes = Object.keys(TEAM_OPTION_LABELS);
+  }
+  const seen = new Set<string>();
+  const out: TeamPermissionOption[] = [];
+  for (const code of codes) {
+    if (seen.has(code) || !TEAM_GRANTABLE_PERMISSIONS.has(code)) continue;
+    seen.add(code);
+    const [labelAr, groupAr, moneySensitive] = TEAM_OPTION_LABELS[code]
+      ?? [code, 'خيارات إضافية', false];
+    out.push({ code, labelAr, groupAr, moneySensitive });
+  }
+  return out;
+}
 /** تفويض الصلاحيات الكامل (أحمد 2026-12-10): أي صلاحية عند المالك
  *  يمنحها لموظف منصة لازم تشتغل فعليًا في الـAPI. قيود
  *  owner-assertions من إصلاح F32 الأمني (assertOwner: دور admin في
@@ -616,9 +1032,9 @@ export async function isManagerOf(ds: DataSource, actorId: string, targetUserId:
   const target = await ds.getRepository(User).findOne({ where: { id: targetUserId } });
   if (target?.role === 'admin') return true;
   // موظف تاجر -> صاحب النشاط مديره.
-  const teamRows = await ds.getRepository(VendorTeamMember).find({
-    where: { userId: actorId, status: 'active' },
-  });
+  const teamRows = (await ds.getRepository(VendorTeamMember).find({
+    where: { userId: actorId },
+  })).filter((r) => teamRowEffectiveActive(r));
   if (teamRows.length) {
     const vendors = await ds.getRepository(Vendor).find({
       where: teamRows.map((r) => ({ id: r.vendorId })),
@@ -923,7 +1339,7 @@ export class PermissionsGuard implements CanActivate {
     if (target?.ownerId === userId) return;
     const team = await this.ds.getRepository(VendorTeamMember)
       .findOne({ where: { userId, vendorId } }).catch(() => null);
-    if (team && teamEffectiveStatus(team) === 'active') return;
+    if (team && teamRowEffectiveActive(team)) return;
     if (!strictNoTarget && selfRow) return;
     deny();
   }
@@ -1038,7 +1454,7 @@ export class PermissionsGuard implements CanActivate {
         const rows = await this.ds.getRepository(VendorTeamMember).find({
           where: { userId },
         });
-        return rows.some((r) => effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes('deliveries.assign'));
+        return rows.some((r) => teamRowGrants(r, 'deliveries.assign'));
       }
       return false;
     }
@@ -1049,9 +1465,6 @@ export class PermissionsGuard implements CanActivate {
     // يقرأ دفتر اشتراك/عمولة نشاطه (تبويب المدفوعات يعرض العمولة
     // منه) — subscriptions.view في صف الفريق أو payments.view
     // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
-    const eff = effectiveTeamPermissions(row, new Date(), TEAM_GRANTABLE_PERMISSIONS);
-    return !!row && required.every((p) =>
-      eff.includes(p)
-      || (p === 'subscriptions.view' && eff.includes('payments.view')));
+    return !!row && required.every((p) => teamRowGrants(row, p));
   }
 }

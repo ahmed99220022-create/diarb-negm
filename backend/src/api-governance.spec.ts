@@ -27,10 +27,10 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (500 routes; + Phase6 Team D gated GET /metrics, 404 unless flag+token)', () => {
-    expect(inv.summary.total).toBe(500);
+  it('pins the total surface (503 routes; + vendor team timed windows/options, owner-only in service)', () => {
+    expect(inv.summary.total).toBe(503);
     expect(inv.summary.byMethod).toEqual({
-      POST: 197, GET: 193, PATCH: 57, DELETE: 52, PUT: 1,
+      POST: 198, GET: 194, PATCH: 57, DELETE: 53, PUT: 1,
     });
     expect(inv.summary.controllers).toBe(62);
     expect(inv.summary.duplicates).toEqual([]);
@@ -38,8 +38,8 @@ describe('api-governance: route inventory', () => {
   });
 
   it('auth classification: no permissions-only or custom-guard surprises', () => {
-    expect(inv.summary.byAuth).toEqual({ required: 446, public: 40, optional: 14 });
-    expect(inv.summary.withPermissions).toBe(333);
+    expect(inv.summary.byAuth).toEqual({ required: 449, public: 40, optional: 14 });
+    expect(inv.summary.withPermissions).toBe(336);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -90,7 +90,7 @@ describe('api-governance: route inventory', () => {
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(140);
+    expect(inv.summary.withBodyDto).toBe(141); // +1 TeamWindowDto
     expect(inv.summary.withInlineBody).toBe(55); // +1 logout-pending inline body
   });
 
@@ -99,7 +99,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(500);
+    expect(ops).toBe(503);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');
