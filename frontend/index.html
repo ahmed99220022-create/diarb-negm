@@ -38163,6 +38163,7 @@ function i2CompanyCardHTML(b){
         + '<span class="pill pill-conf">' + esc(cr.affiliationLabel || '') + '</span> '
         + '<span class="small muted">الحالة: ' + esc(statusLabelAr(cr.status)) + ' — توصيلات منفذة: ' + (cr.deliveredCount || 0) + ' — أجورها: ' + egp(cr.deliveredFees || 0) + '</span><br />'
         + '<span class="small">الصلاحيات: ' + esc((cr.permissions || []).join('، ') || 'بلا صلاحيات لوحة') + '</span>'
+        + ((cr.permissionWindows || []).length ? '<br /><span class="small">مدد مؤقتة: ' + esc(cr.permissionWindows.map(function(w){ return (w.effect === 'deny' ? 'تعطيل ' : 'تفعيل ') + (w.code || 'العضوية كلها') + ' لحد ' + w.endsAt; }).join('، ')) + ' — الفعّالة دلوقتي: ' + esc((cr.effectivePermissions || []).join('، ') || 'بلا صلاحيات') + (cr.effectiveStatus === 'inactive' ? ' (العضوية واقفة مؤقتًا)' : '') + '</span>' : '')
         + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
         + '<button class="btn btn-soft btn-sm" onclick="i2CourierPerms(\'' + b.id + '\',\'' + cr.id + '\')">ضبط الصلاحيات</button>'
         + '<button class="btn btn-danger btn-sm" onclick="i2RemoveCourier(\'' + b.id + '\',\'' + cr.id + '\')">إزالة من الشركة (يرجع حرًا)</button>'

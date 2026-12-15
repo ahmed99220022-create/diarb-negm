@@ -189,6 +189,10 @@ export const STEP_UP_TIER1_ACTIONS = [
   'hosting.payment.initiate', 'hosting.switch.request',
   'admin.seed-demo', 'courier.approve', 'courier.suspend',
   'courier.delete', 'vendor.team.grant',
+  // Company-courier permission set/remove (activity-owner only):
+  // same sensitive class as vendor.team.grant, gated in people.
+  'delivery_company.courier_permissions_set',
+  'delivery_company.courier_removed',
 ] as const;
 export const STEP_UP_TIER2_ACTIONS = [
   'auth.change-password', 'admin.reset',
