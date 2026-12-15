@@ -303,7 +303,7 @@ describe('Commission late + activity freeze (Ahmed 2026-12-11)', () => {
       method: 'cash', amount: Number(stmt.amount), kind: 'commission',
     });
     expect([200, 201]).toContain(submitted.status);
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect((await vendorView(v.id)).activityFrozen).toBe(false);
     expect(hasBell(await bells(v.ownerToken), 'activity_unfrozen', v.id)).toBe(true);

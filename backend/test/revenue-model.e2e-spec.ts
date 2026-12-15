@@ -129,7 +129,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
         method: 'cash', amount,
       });
       expect([200, 201]).toContain(submitted.status);
-      const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+      const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
       expect([200, 201]).toContain(confirmed.status);
     }
     const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
@@ -297,14 +297,14 @@ describe('R65 — per-vendor revenue-model choice', () => {
       method: 'cash', amount: 100,
     });
     expect(subSubmit.status).toBe(400);
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     const after = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
     expect(Number(after.body.owed)).toBe(0);
     expect(Number(after.body.paid)).toBeCloseTo(owed, 2);
     // Confirming again is 409; with nothing owed, any cash-paid is 400.
-    const reconfirm = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const reconfirm = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect(reconfirm.status).toBe(409);
     const overpaid = await req('POST', `/subscriptions/vendor/${comm.id}/commission-cash-paid`, admin, {
       amount: 1, method: 'cash',
@@ -574,7 +574,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
     });
     expect(second.status).toBe(409);
     // Confirm writes the ledger and clears the owed amount.
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     const after = await req('GET', `/subscriptions/vendor/${both.id}/commission`, admin);
     expect(Number(after.body.owed)).toBe(0);

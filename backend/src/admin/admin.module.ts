@@ -621,6 +621,11 @@ export class AdminService {
     if (roleExpiresAt && !role) {
       throw new BadRequestException('تاريخ انتهاء الصلاحية لازم يكون مع دور ممنوح — من غير دور مفيش مدة');
     }
+    // DESIGN AGREED batch1: إيقاف الخادم لا ينعكس بتعديل صلاحيات —
+    // منح دور لحساب موقوف/محظور مرفوض صراحةً (السحب مسموح دائمًا).
+    if (role && (u.status === 'suspended' || u.status === 'banned')) {
+      throw new ConflictException('الحساب موقوف من المنصة — ماينفعش منح دور قبل إعادة تفعيل الحساب صراحةً');
+    }
     const prevRole = u.customRoleId ? await this.resolveRole(u.customRoleId) : null;
     // Explicit null (not undefined): revoking must CLEAR the column.
     // `?? undefined` used to leave the old role in place on revoke.

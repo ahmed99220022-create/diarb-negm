@@ -92,7 +92,7 @@ async function makeVendor(ownerUser: { token: string }, name: string, cats: any)
     method: 'instapay', receiptNumber: `A2B1-SUB-${vid.slice(0, 8)}`, amount: 300,
   });
   expect([200, 201]).toContain(sub.status);
-  const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, {});
+  const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, { reason: 'تحقق' });
   expect([200, 201]).toContain(cf.status);
   const p = await req('POST', `/vendors/${vid}/products`, ownerUser.token, { description: 'وصف منتج اختبار',
     nameAr: 'فيتامين سي فريق', categoryId: cats.pharmacies, price: 60, stock: 20, kind: 'product',

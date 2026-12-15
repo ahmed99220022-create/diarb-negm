@@ -57,7 +57,7 @@ async function makeVendor(owner: { token: string }, name: string, catId: string)
     method: 'instapay', receiptNumber: `EMPOPT-${vid.slice(0, 8)}`, amount: 300,
   });
   expect([200, 201]).toContain(sub.status);
-  const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, {});
+  const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, { reason: 'تحقق' });
   expect([200, 201]).toContain(cf.status);
   return vid as string;
 }

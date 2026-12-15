@@ -237,7 +237,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect(await ledgerRowsFor(v.id)).toHaveLength(1);
     // BEFORE THE FIX this confirm 409'd with «Receipt amount 1
     // exceeds the commission owed (0)» and the receipt stayed pending.
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     expect(confirmed.body.alreadySettled).toBe(true);
@@ -263,7 +263,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     const receiptConfirmed = await auditRowsFor('commission.receipt_confirmed', (r) => r.resourceId === receiptId);
     expect(receiptConfirmed).toHaveLength(0);
     // Re-confirm is still 409.
-    const reconfirm = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const reconfirm = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect(reconfirm.status).toBe(409);
   });
 
@@ -279,7 +279,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect(row).toBeTruthy();
     expect(row.kind).toBe('commission');
     expect(row.status).toBe('pending');
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     expect(confirmed.body.alreadySettled).toBeUndefined();
@@ -313,7 +313,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     });
     expect(second.status).toBe(409);
     // Clean up: confirm the pending receipt so it does not leak.
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
   });
 
@@ -332,7 +332,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     });
     expect([200, 201]).toContain(paid4.status);
     expect(await commissionOwed(v.id)).toBeCloseTo(6, 2);
-    const refused = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const refused = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect(refused.status).toBe(409);
     expect(String(refused.body.message ?? '')).toMatch(/أكبر من العمولة المستحقة/);
     expect(await queueRowFor(receiptId)).toBeTruthy();
@@ -342,7 +342,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     });
     expect([200, 201]).toContain(paid6.status);
     expect(await commissionOwed(v.id)).toBe(0);
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.alreadySettled).toBe(true);
     expect(await queueRowFor(receiptId)).toBeUndefined();
@@ -359,7 +359,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
       method: 'cash', amount: 10,
     });
     expect([200, 201]).toContain(submitted.status);
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.alreadySettled).toBeUndefined();
     expect(await commissionOwed(v.id)).toBe(0);
@@ -391,7 +391,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect(await ledgerRowsFor(v.id)).toHaveLength(1);
     // BEFORE THE FIX this confirm 409'd with «This month is already
     // paid for this vendor» and the receipt stayed pending.
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     expect(confirmed.body.alreadySettled).toBe(true);
@@ -423,7 +423,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     });
     expect([200, 201]).toContain(submitted.status);
     const receiptId = submitted.body.id as string;
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.alreadySettled).toBeUndefined();
     expect(await ledgerRowsFor(v.id)).toHaveLength(1);

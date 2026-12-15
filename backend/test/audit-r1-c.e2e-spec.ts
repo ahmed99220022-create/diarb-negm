@@ -116,7 +116,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect([200, 201]).toContain(submitted.status);
     expect(submitted.body.status).toBe('pending');
     const receiptId = submitted.body.id as string;
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     return receiptId;

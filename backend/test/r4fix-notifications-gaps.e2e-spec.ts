@@ -536,7 +536,7 @@ describe('r4fix notifications gaps D411-D419', () => {
       { method: 'cash', amount: 50 });
     expect([200, 201]).toContain(sub2.status);
     before = await snap(people);
-    const confR = await req('POST', `/subscriptions/receipts/${sub2.body.id}/confirm`, admin, {});
+    const confR = await req('POST', `/subscriptions/receipts/${sub2.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confR.status);
     d = await delta(people, before);
     expect(d.counts).toEqual({ owner: 1, payEmp: 1 });

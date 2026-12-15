@@ -126,7 +126,7 @@ describe('r4fix feezero + suspension D420/D421', () => {
       method: 'cash', amount: 500,
     });
     expect([200, 201]).toContain(receipt.status);
-    const confirmed = await req('POST', `/subscriptions/receipts/${receipt.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receipt.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect((await activation(vendor.id, owner.token)).activationState).toBe('active');
 
@@ -248,7 +248,7 @@ describe('r4fix feezero + suspension D420/D421', () => {
     const receipt = await req('POST', `/subscriptions/vendor/${vendor.id}/submit-receipt`, owner.token, {
       method: 'cash', amount: 500,
     });
-    await req('POST', `/subscriptions/receipts/${receipt.body.id}/confirm`, admin, {});
+    await req('POST', `/subscriptions/receipts/${receipt.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect((await activation(vendor.id, owner.token)).activationState).toBe('active');
     const eff = shiftDays(cairoToday(), 7);
     const ch = await changeFees(vendor.id, { amountMonthly: 0, effectiveDate: eff });

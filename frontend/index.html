@@ -34842,7 +34842,11 @@ function w4PendingSubReceiptsHTML(){
 }
 function w4ConfirmSubReceipt(receiptId){
   if(guardOwnerOnly('تأكيد إيصال دفع اشتراك')) return;
-  apiPost('/subscriptions/receipts/' + receiptId + '/confirm', {}).then(function(){
+  var reason = prompt('سبب التأكيد (إلزامي — هيتسجّل في سجل التدقيق):', 'تم التحقق من الإيصال والمبلغ');
+  if(reason === null) return;
+  reason = String(reason).trim();
+  if(!reason){ toast('اكتب سبب التأكيد — السبب إلزامي.'); return; }
+  apiPost('/subscriptions/receipts/' + receiptId + '/confirm', {reason: reason}).then(function(){
     var _rc = null; try{ (W4_PENDING_SUB_RECEIPTS || []).forEach(function(_x){ if(_x && _x.id === receiptId) _rc = _x; }); }catch(e){}
     toast(_rc && _rc.kind === 'commission' ? 'تم تأكيد إيصال العمولة — اتسجّل الدفع.' : 'تم تأكيد الإيصال — اتسجّل الدفع ونُشّط الاشتراك.');
     W4_PENDING_SUB_RECEIPTS = undefined;
@@ -34855,7 +34859,11 @@ function w4ConfirmSubReceipt(receiptId){
 }
 function w4RejectSubReceipt(receiptId){
   if(guardOwnerOnly('رفض إيصال دفع اشتراك')) return;
-  apiPost('/subscriptions/receipts/' + receiptId + '/reject', {}).then(function(){
+  var reason = prompt('سبب الرفض (إلزامي — هيوصل لصاحب النشاط ويتسجّل):', '');
+  if(reason === null) return;
+  reason = String(reason).trim();
+  if(!reason){ toast('اكتب سبب الرفض — السبب إلزامي.'); return; }
+  apiPost('/subscriptions/receipts/' + receiptId + '/reject', {reason: reason}).then(function(){
     toast('تم رفض الإيصال — اتبلّغ صاحب النشاط ويقدر يبعت تاني بإيصال صحيح.');
     W4_PENDING_SUB_RECEIPTS = undefined;
     W4_OWNER_WALLET = undefined;

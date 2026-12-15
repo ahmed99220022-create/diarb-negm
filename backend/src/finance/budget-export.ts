@@ -126,7 +126,7 @@ export interface ExportCostRow {
 // والتجميعات تبقى إجماليات الفترة كلها، كما يفعل فلتر المسار على
 // الشاشة (wfinBucketFilter). سطر التعريف يذكر المسار صراحةً فلا
 // يظن قارئ الملف أن الإجماليات مصفّاة.
-export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: string }): string {
+export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): string {
   const bucket = opts?.bucket ?? '';
   const lines = bucket ? report.lines.filter((l) => l.bucket === bucket) : report.lines;
   const t = report.totals;
@@ -137,6 +137,9 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
   rows.push(['النطاق', report.scope]);
   rows.push(['الشخص', report.person ? `${report.person.name} (${report.person.type})` : 'الكل']);
   rows.push(['المسار', bucket ? BUCKET_AR[bucket] ?? bucket : 'الكل']);
+  rows.push(['المنطقة الزمنية', 'Africa/Cairo']);
+  rows.push(['الفلاتر المطبقة', opts?.filters ?? 'بدون فلاتر إضافية']);
+  rows.push(['أعمدة مستبعدة', opts?.includeSensitiveColumns ? 'لا شيء' : 'هاتف العميل (حساس — يحتاج صلاحية منفصلة)']);
   rows.push([]);
   // الإجماليات: نسخة حرفية من totals — لا رقم محسوب هنا.
   rows.push(['البند', 'القيمة (ج.م)']);
@@ -160,14 +163,14 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
   // سطور التقرير — نفس أعمدة التصدير القديم على الشاشة + العمولة.
   rows.push([
     'التاريخ', 'الوقت', 'النوع', 'رقم الطلب/الحجز', 'الصنف', 'النشاط',
-    'العميل', 'هاتف العميل', 'الكمية', 'البضاعة (ج.م)', 'خصم (ج.م)', 'كود الكوبون', 'التوصيل (ج.م)',
+    'العميل', ...(opts?.includeSensitiveColumns ? ['هاتف العميل'] : []), 'الكمية', 'البضاعة (ج.م)', 'خصم (ج.م)', 'كود الكوبون', 'التوصيل (ج.م)',
     'الإجمالي (ج.م)', 'طريقة الدفع', 'الحالة', 'المسار',
     'مدفوع', 'مورَّد', 'معلَّق', 'مسترد', 'عمولة (ج.م)',
   ]);
   for (const l of lines) {
     rows.push([
       l.date, l.time, REPORT_KIND_AR[l.kind] ?? l.kind, l.no, l.item,
-      l.vendorName ?? '', l.customerName ?? '', l.customerPhone ?? '',
+      l.vendorName ?? '', l.customerName ?? '', ...(opts?.includeSensitiveColumns ? [l.customerPhone ?? ''] : []),
       l.quantity, fmtMoney(l.itemsAmount), fmtMoney(l.discount ?? 0), l.couponCode ?? '', fmtMoney(l.deliveryFee), fmtMoney(l.amount),
       l.paymentMethod, l.status, BUCKET_AR[l.bucket] ?? l.bucket,
       fmtMoney(l.paid), fmtMoney(l.supplied), fmtMoney(l.hold),
@@ -218,9 +221,14 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
 // المبلغ موجب دائمًا وعمود «الاتجاه» يفرّق الداخل عن الخارج —
 // نفس شكل صفوف GET /finance/ledger. صفوف الإجمالي في آخر الملف
 // من الصفوف نفسها (لا مصدر ثانٍ).
-export function ledgerExportCsv(rowsIn: ExportLedgerRow[]): string {
+export function ledgerExportCsv(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): string {
   const rows: unknown[][] = [];
   rows.push(['دفتر العمليات المالية — المنصة الخدمية - ديرب نجم']);
+  rows.push(['الفترة من', opts?.from ?? 'البداية']);
+  rows.push(['الفترة إلى', opts?.to ?? 'اليوم']);
+  rows.push(['المنطقة الزمنية', 'Africa/Cairo']);
+  rows.push(['الفلاتر المطبقة', opts?.filters ?? 'بدون فلاتر إضافية']);
+  rows.push(['أعمدة مستبعدة', 'لا شيء']);
   rows.push([
     'التاريخ', 'الوقت', 'النوع', 'البيان', 'المبلغ (ج.م)', 'الاتجاه', 'المرجع', 'المنفذ',
   ]);

@@ -328,7 +328,7 @@ describe('R3 F1a receipt atomicity', () => {
     expect([200, 201]).toContain(sub.status);
     const rid = sub.body.id as string;
     const results = await Promise.all(Array.from({ length: 6 }, () =>
-      req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, {})));
+      req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, { reason: 'تحقق' })));
     expectOneWinner(results, 6);
     const view = await req('GET', `/subscriptions/vendor/${vendor.id}`, admin);
     expect(view.status).toBe(200);
@@ -340,7 +340,7 @@ describe('R3 F1a receipt atomicity', () => {
     const ownerBell = await bell(owner.token);
     expect(ownerBell.filter((n) => n.data?.subscriptionReceiptId === rid)).toHaveLength(1);
     // Sequential re-confirm stays the documented 409, no extra month.
-    const again = await req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, {});
+    const again = await req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, { reason: 'تحقق' });
     expect(again.status).toBe(409);
     expect(msgOf(again)).toMatch(ARABIC);
     const view2 = await req('GET', `/subscriptions/vendor/${vendor.id}`, admin);
@@ -355,7 +355,7 @@ describe('R3 F1a receipt atomicity', () => {
     const rid = sub.body.id as string;
     const tagged = await Promise.all([
       ...Array.from({ length: 2 }, () =>
-        req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, {})
+        req('POST', `/subscriptions/receipts/${rid}/confirm`, admin, { reason: 'تحقق' })
           .then((r) => ({ kind: 'confirm', ...r }))),
       ...Array.from({ length: 2 }, () =>
         req('POST', `/subscriptions/receipts/${rid}/reject`, admin, { reason: 'سباق' })

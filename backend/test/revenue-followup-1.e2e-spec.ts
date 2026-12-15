@@ -107,7 +107,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
         method: 'cash', amount,
       });
       expect([200, 201]).toContain(submitted.status);
-      const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+      const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
       expect([200, 201]).toContain(confirmed.status);
     }
     const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
@@ -215,7 +215,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
   });
 
   it('D2+D3: confirming the queue receipt settles it AND writes the ledger row', async () => {
-    const confirmed = await req('POST', `/subscriptions/receipts/${comm.receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${comm.receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     expect(await commissionOwed(comm.id)).toBe(0);
@@ -227,7 +227,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     expect(rows[0].vendorName).toBeTruthy();
     expect(rows[0].source).toBe('live');
     // Re-confirm is 409; with nothing owed, any cash-paid is 400.
-    const reconfirm = await req('POST', `/subscriptions/receipts/${comm.receiptId}/confirm`, admin, {});
+    const reconfirm = await req('POST', `/subscriptions/receipts/${comm.receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect(reconfirm.status).toBe(409);
     const overpaid = await req('POST', `/subscriptions/vendor/${comm.id}/commission-cash-paid`, admin, {
       amount: 1, method: 'cash',
@@ -280,7 +280,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     const row = (queue.body as any[]).find((r) => r.id === submitted.body.id);
     expect(row).toBeTruthy();
     expect(row.kind).toBe('subscription');
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     const rows = await ledgerRowsFor(subId);
     expect(rows).toHaveLength(1);
@@ -317,7 +317,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
       method: 'cash', amount: owed,
     });
     expect([200, 201]).toContain(submitted.status);
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(await commissionOwed(both.id)).toBe(0);
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);

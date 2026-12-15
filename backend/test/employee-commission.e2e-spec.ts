@@ -148,7 +148,7 @@ async function makeVendor(owner: { id: string; token: string }, recruiterId: str
     method: 'instapay', receiptNumber: `EMPCOMM${vendorId.replace(/-/g, '').slice(0, 8)}${Date.now()}`, amount: 100,
   });
   expect([200, 201]).toContain(sub.status);
-  const conf = await req('POST', `/subscriptions/receipts/${sub.body.id}/confirm`, admin, {});
+  const conf = await req('POST', `/subscriptions/receipts/${sub.body.id}/confirm`, admin, { reason: 'تحقق' });
   expect([200, 201]).toContain(conf.status);
   const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
     nameAr: `منتج عمولة ${tag}`, categoryId: rest.id, price: 100, stock: 100000,

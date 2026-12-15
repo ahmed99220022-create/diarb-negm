@@ -7699,8 +7699,10 @@ export class PeopleService {
    *  the same shape: a receipt whose month was settled manually after
    *  submission confirms without re-running
    *  finalizeSubscriptionPayment. */
-  async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
+  async confirmSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    // Batch2 ADM-010: confirm/reject both require a reason (audit).
+    if (!String(reason ?? '').trim()) throw new BadRequestException('اكتب سبب التأكيد — السبب إلزامي ويتسجّل في سجل التدقيق');
     // R3 F1a (D117/D204) — serialised per receipt; one winner
     // extends paidUntil by exactly one month, losers Arabic 409.
     // Also serialised per vendor against manual cash-paid /
@@ -7714,9 +7716,9 @@ export class PeopleService {
     return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
       pre ? (pre.kind === 'commission'
         ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`) : null,
-      () => this.confirmSubscriptionReceiptLocked(admin, id)));
+      () => this.confirmSubscriptionReceiptLocked(admin, id, String(reason).trim())));
   }
-  private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string) {
+  private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string, reason?: string) {
     // Security finish-32 (2026-12-08) — R35 (D-65): confirming a
     // receipt writes money to the ledger (finalizeSubscriptionPayment)
     // and re-activates the vendor: owner-only, like markCashPaid.
@@ -7780,7 +7782,7 @@ export class PeopleService {
           actorId: admin.id, actorName: await this.auditActorName(admin.id),
           action: 'commission.receipt_already_settled', resourceType: 'subscription_payment_receipt',
           resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
-            vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
+            vendorId: r.vendorId, reason: reason ?? null, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
             settledVia: 'commission.cash_paid', paidSinceSubmit: round2(paidSinceSubmit),
           },
         }));
@@ -7809,7 +7811,7 @@ export class PeopleService {
         actorId: admin.id, actorName: await this.auditActorName(admin.id),
         action: 'commission.receipt_confirmed', resourceType: 'subscription_payment_receipt',
         resourceId: r.id, resourceName: v?.nameAr ?? null,
-        details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null },
+        details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null, reason: reason ?? null },
       }));
       // F32: via notify() — adds sender + best-effort push.
       await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
@@ -7907,7 +7909,7 @@ export class PeopleService {
     await this.finalizeSubscriptionPayment(s, {
       method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
       amount: Number(r.amount),
-      auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null },
+      auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null, reason: reason ?? null },
       receiptId: r.id,
     });
     } catch (e) { await this.revertSubReceiptClaim(r); throw e; }
@@ -7917,6 +7919,7 @@ export class PeopleService {
    *  ledger write, no status change). The vendor is told why. */
   async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    if (!String(reason ?? '').trim()) throw new BadRequestException('اكتب سبب الرفض — السبب إلزامي ويتسجّل في سجل التدقيق');
     return runReceiptSerialized([`sub-receipt:${id}`],
       () => this.rejectSubscriptionReceiptLocked(admin, id, reason));
   }
@@ -9332,8 +9335,8 @@ export class SubscriptionsController {
   /** R35 (D-1) — owner confirms a pending receipt: the ledger row +
    *  paid subscription + reactivation happen here, and only here. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('receipts/:id/confirm') confirmReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.confirmSubscriptionReceipt(u, id);
+  @Post('receipts/:id/confirm') confirmReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('reason') reason?: string) {
+    return this.svc.confirmSubscriptionReceipt(u, id, reason);
   }
   /** R35 (D-1) — owner rejects a pending receipt (no money moves). */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')

@@ -74,7 +74,7 @@ async function makeVendor(owner: { token: string }, name: string, cats: any, adm
     method: 'instapay', receiptNumber: `WIN-SUB-${vid.slice(0, 8)}`, amount: 300,
   });
   expect([200, 201]).toContain(sub.status);
-  const cf = await req('POST', `/subscriptions/receipts/${sub.body.id}/confirm`, admin, {});
+  const cf = await req('POST', `/subscriptions/receipts/${sub.body.id}/confirm`, admin, { reason: 'تحقق' });
   expect([200, 201]).toContain(cf.status);
   const p = await req('POST', `/vendors/${vid}/products`, owner.token, {
     description: 'وصف منتج اختبار', nameAr: 'فيتامين نوافذ',

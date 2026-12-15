@@ -145,6 +145,16 @@ describe('budget-export — التقرير المالي', () => {
     expect(csv).toContain('منى عبد الله');
     expect(csv).toContain('order.payment_confirmed');
   });
+  it('Batch2 ADM-016: هاتف العميل مستبعد افتراضيًا + بيانات الفترة/الفلاتر', () => {
+    const csv = reportExportCsv(rep, { filters: 'from=2026-12-01' });
+    expect(csv).toContain('المنطقة الزمنية,Africa/Cairo');
+    expect(csv).toContain('الفلاتر المطبقة,from=2026-12-01');
+    expect(csv).toContain('أعمدة مستبعدة,هاتف العميل');
+    expect(csv).not.toContain(',هاتف العميل,');
+    const full = reportExportCsv(rep, { includeSensitiveColumns: true });
+    expect(full).toContain('هاتف العميل');
+    expect(full).toContain('أعمدة مستبعدة,لا شيء');
+  });
   it('تقرير بلا سطور: إجماليات صفر وعناوين موجودة بلا انهيار', () => {
     const empty: ExportReportInput = {
       ...rep, lines: [],

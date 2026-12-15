@@ -95,7 +95,7 @@ async function makeVendor(
       method: 'cash', amount,
     });
     expect([200, 201]).toContain(r.status);
-    const c = await req('POST', `/subscriptions/receipts/${r.body.id}/confirm`, admin, {});
+    const c = await req('POST', `/subscriptions/receipts/${r.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(c.status);
   }
   const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, token, {

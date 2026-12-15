@@ -3185,10 +3185,10 @@ export class OpsService {
   async listEmployees(opts: { q?: string; from?: string; to?: string } = {}) {
     const list = await this.employees.find({ order: { createdAt: 'DESC' } });
     const users = await this.users.find();
-    const uById = new Map(users.map((u) => [u.id, { phone: u.phone, fullName: u.fullName, role: u.role, status: u.status }]));
+    const uById = new Map(users.map((u) => [u.id, { phone: u.phone, fullName: u.fullName, role: u.role, status: u.status, customRoleId: u.customRoleId ?? null, customRoleExpiresAt: u.customRoleExpiresAt ?? null }]));
     const deps = await this.departments.find();
     const dById = new Map(deps.map((d) => [d.id, d.nameAr]));
-    let out = list.map((e) => ({ ...e, user: uById.get(e.userId) ?? null, departmentName: e.departmentId ? (dById.get(e.departmentId) ?? null) : null }));
+    let out = list.map((e) => ({ ...e, customRoleId: uById.get(e.userId)?.customRoleId ?? null, customRoleExpiresAt: uById.get(e.userId)?.customRoleExpiresAt ?? null, user: uById.get(e.userId) ?? null, departmentName: e.departmentId ? (dById.get(e.departmentId) ?? null) : null }));
     if (opts.q?.trim()) {
       const needle = opts.q.trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
       out = out.filter((e) =>

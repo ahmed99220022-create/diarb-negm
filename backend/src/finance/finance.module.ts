@@ -4384,19 +4384,42 @@ export class FinanceService {
   // الكل، والتاجر أنشطته، والعميل طلباته، والمندوب توصيلاته).
   // فلتر المسار يصفّي قسم السطور فقط؛ الإجماليات تبقى إجماليات
   // الفترة — نفس اتفاق فلتر الشاشة (wfinBucketFilter).
+  // Batch2 ADM-016: export is sensitive, separate from view.
+  // OPEN POLICY default OFF for employees: team-only payments.view
+  // may view own activity but never export. Owner, platform
+  // admin.reports/budget holders, and activity owners may export
+  // their scope. Sensitive columns (customer phone) only for
+  // owner / platform reports holders.
+  private async assertCanExport(user: AuthedUser): Promise<{ sensitive: boolean }> {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (dbUser?.role === 'admin') return { sensitive: true };
+    const eff = await effectivePermissions(this.ds, user);
+    if (!eff.scopeVendorId && (eff.permissions.includes('admin.reports')
+      || eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage'))) {
+      return { sensitive: true };
+    }
+    const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    if (mine.length) return { sensitive: false };
+    throw new ForbiddenException('تصدير التقارير صلاحية حساسة منفصلة عن العرض — غير مفعّلة لحسابك');
+  }
+
   async exportReport(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string } & FinanceFilterOpts) {
     if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
       throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
     }
+    const gate = await this.assertCanExport(user);
     const rep = await this.report(user, { ...q });
-    return reportExportCsv(rep, { bucket: q.bucket || undefined });
+    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
+    return reportExportCsv(rep, { bucket: q.bucket || undefined, includeSensitiveColumns: gate.sensitive, filters });
   }
 
   async exportLedger(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
     // F32: التصدير كامل دائمًا — ledgerRows بلا سقف صفحة، فلا
     // تختفي الحركات الأقدم من الملف ولا من إجمالياته فوق 500 حركة.
+    await this.assertCanExport(user);
     const rows = await this.ledgerRows(user, q);
-    return ledgerExportCsv(rows);
+    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
+    return ledgerExportCsv(rows, { from: q.from ?? null, to: q.to ?? null, filters });
   }
 
   // ملخص المصروفات بالفئة: تكاليف الفترة نفسها التي يراها

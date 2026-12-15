@@ -91,7 +91,7 @@ describe('timed option toggles + vendor employee options', () => {
         method: 'instapay', receiptNumber: `TOG-SUB-${vendorId.slice(0, 8)}`, amount: 300,
       });
     expect([200, 201]).toContain(sub.status);
-    const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, {});
+    const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(cf.status);
     const p = await createProduct(vendorOwner.token);
     expect([200, 201]).toContain(p.status);

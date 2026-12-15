@@ -272,7 +272,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     const ownerBells = await bells(admin);
     expect(ownerBells.some((n) => n.type === 'subscription' && (n.data as any)?.subscriptionReceiptId === receiptId)).toBe(true);
     // التأكيد: المحفظة تتصفّر من البند، والمحصّل يزيد، وحساب التاجر يُخصم.
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     expect(confirmed.body.status).toBe('confirmed');
     const wAfter = await wallet();
@@ -320,7 +320,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     });
     expect([200, 201]).toContain(resubmit.status);
     // تنظيف: تأكيد الإيصال الثاني حتى لا يبقى معلّقًا.
-    const confirmed = await req('POST', `/subscriptions/receipts/${resubmit.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${resubmit.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
   });
 
@@ -339,7 +339,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect(dup.status).toBe(409);
     expect(String((dup.body as any)?.error ?? '')).toBe('DUPLICATE_RECEIPT_NUMBER');
     // تنظيف: تأكيد إيصال التاجر الأول.
-    const confirmed = await req('POST', `/subscriptions/receipts/${first.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${first.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
   });
 
@@ -367,7 +367,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     expect([200, 201]).toContain(third.status);
     // تنظيف: تأكيد الإيصالين المقبولين.
     for (const id of [first.body.id, third.body.id]) {
-      const confirmed = await req('POST', `/subscriptions/receipts/${id}/confirm`, admin, {});
+      const confirmed = await req('POST', `/subscriptions/receipts/${id}/confirm`, admin, { reason: 'تحقق' });
       expect([200, 201]).toContain(confirmed.status);
     }
   });
@@ -385,7 +385,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     // قبل التأكيد: العمولة المدفوعة صفر.
     const accPending = await account(v.ownerToken, v.id);
     expect(Number(accPending.commissionPaid)).toBe(0);
-    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
     const accAfter = await account(v.ownerToken, v.id);
     expect(Number(accAfter.commissionPaid)).toBeCloseTo(10, 2);
@@ -427,7 +427,7 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     const acctAsCustomer = await req('GET', `/finance/vendor-account?vendorId=${a.id}`, customer.token);
     expect(acctAsCustomer.status).toBe(403);
     // تنظيف: تأكيد إيصال التاجر الأول.
-    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+    const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(confirmed.status);
   });
 });

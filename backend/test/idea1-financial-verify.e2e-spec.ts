@@ -196,7 +196,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       method: 'instapay', receiptNumber: `FIN-SUB-${vendor.id.slice(0, 8)}`, amount: 300,
     });
     expect([200, 201]).toContain(subRc.status);
-    const subCf = await req('POST', `/subscriptions/receipts/${subRc.body.id}/confirm`, admin, {});
+    const subCf = await req('POST', `/subscriptions/receipts/${subRc.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(subCf.status);
     const p = await req('POST', `/vendors/${vendor.id}/products`, owner.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج تحقق مالي', categoryId: cats['pharmacies'], price: 100, stock: 50, kind: 'product',
@@ -353,7 +353,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       method: 'instapay', receiptNumber: `FIN-COMM-${vendor.id.slice(0, 8)}`, amount: 10,
     });
     expect([200, 201]).toContain(rc.status);
-    const cf = await req('POST', `/subscriptions/receipts/${rc.body.id}/confirm`, admin, {});
+    const cf = await req('POST', `/subscriptions/receipts/${rc.body.id}/confirm`, admin, { reason: 'تحقق' });
     expect([200, 201]).toContain(cf.status);
     await checkpoint('commission-paid', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 10, commissionPaid: 10, refundSettledCustomer: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
     const dbSt2 = await q(`SELECT "paidAmount"::float AS p, status FROM commission_statements WHERE "vendorId"=$1::text AND period=$2::text`, [vendor.id, period]);
