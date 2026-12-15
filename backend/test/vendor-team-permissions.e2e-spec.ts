@@ -250,40 +250,63 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect((cf.body as any).status).toBe('confirmed');
   });
 
-  it('T8 — admin-only refund is NOT team-grantable: member with refunds.execute gets 403, admin refunds', async () => {
-    // Security review (audit-r2-a-fix-b1): refunds.execute is an
-    // ADMIN_PERMISSIONS-only code ("Refund a paid order (admin only,
-    // refunds.execute)") and refundOrder() has NO service-layer check
-    // — the route guard is its only gate. The B-1 guard fallback
-    // (teamGrantsAll) only blocked '*' and 'admin.*', so a team row
-    // containing 'refunds.execute' satisfied the guard and executed a
-    // real direct refund. Team membership must never grant an
-    // admin-only permission, whatever string the row carries.
+  it('T8 — refunds.execute IS team-grantable (Ahmed any-permission): member refunds own activity only, platform admin refunds separately', async () => {
+    // Ahmed 2026-12-15: «كل تاجر يقدر يدي اي صلاحيات لاي موظف عنده»
+    // — refunds.execute is grantable to a vendor's own employee,
+    // scoped to that activity (guard resolves the order's vendor;
+    // cross-activity stays 403). Platform admin refund is separate.
     const m5 = await freshUser();
-    // فكرة 2: admin-only مرفوضة عند كتابة الدعوة أصلًا (ما تتخزنش)،
-    // وحارس teamGrantsAll يفضل خط الدفاع التاني وقت القراءة.
-    const bad = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+    const inv = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
       name: m5.name, phone: m5.phone, role: 'receptionist', permissions: ['orders.view', 'refunds.execute'],
     });
-    expect(bad.status).toBe(400);
-    await addMember(ownerA.token, vendorA.id, m5, 'receptionist', ['orders.view']);
-    const o = await req('POST', '/orders', customer, {
-      vendorId: vendorA.id, items: [{ productId: vendorA.productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
-    });
-    expect([200, 201]).toContain(o.status);
-    const rc = await req('POST', `/orders/${(o.body as any).id}/receipt`, customer, {
-      method: 'instapay', receiptNumber: `A2B1-RF-${(o.body as any).id.slice(0, 8)}`, amount: 60,
-    });
-    expect([200, 201]).toContain(rc.status);
-    const ownerCf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, ownerA.token, {});
-    expect([200, 201]).toContain(ownerCf.status);
-    const one = await req('GET', `/orders/${(o.body as any).id}`, m5.token);
+    expect([200, 201]).toContain(inv.status);
+    expect((inv.body as any).status).toBe('pending');
+    const acc = await req('POST', `/team-invitations/${(inv.body as any).id}/accept`, m5.token, {});
+    expect([200, 201]).toContain(acc.status);
+    const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
+    const row = ((team.body as any[]) ?? []).find((m: any) => m.userId === m5.id);
+    expect(row).toBeTruthy();
+    expect(row.permissions).toContain('refunds.execute');
+
+    async function paidOrderA(tag: string) {
+      const o = await req('POST', '/orders', customer, {
+        vendorId: vendorA.id, items: [{ productId: vendorA.productId, quantity: 1 }],
+        deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+        // First refund credits the customer wallet; opt out so the
+        // second order still owes the full 60 online.
+        useWalletCredit: false,
+      });
+      expect([200, 201]).toContain(o.status);
+      const rc = await req('POST', `/orders/${(o.body as any).id}/receipt`, customer, {
+        method: 'instapay', receiptNumber: `A2B1-${tag}-${(o.body as any).id.slice(0, 8)}`, amount: 60,
+      });
+      expect([200, 201]).toContain(rc.status);
+      const cf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, ownerA.token, {});
+      expect([200, 201]).toContain(cf.status);
+      return (o.body as any).id as string;
+    }
+
+    // Member scoped refund works on his own activity's paid order.
+    const oid1 = await paidOrderA('RF1');
+    const one = await req('GET', `/orders/${oid1}`, m5.token);
     expect(one.status).toBe(200);
-    const rf = await req('POST', `/orders/${(o.body as any).id}/refund`, m5.token, { amount: 60 });
-    expect(rf.status).toBe(403);
-    const adminRf = await req('POST', `/orders/${(o.body as any).id}/refund`, admin, { amount: 60 });
+    const rf = await req('POST', `/orders/${oid1}/refund`, m5.token, { amount: 60, reason: 'استرداد موظف النشاط' });
+    expect([200, 201]).toContain(rf.status);
+    expect(Number((rf.body as any).refundAmount)).toBe(60);
+    expect((rf.body as any).paymentStatus).toBe('refunded');
+
+    // Scope: same member cannot refund another vendor's order.
+    const cross = await req('POST', `/orders/${orderB.id}/refund`, m5.token, { amount: 60 });
+    expect(cross.status).toBe(403);
+
+    // Ungranted member (m1 orders.view only) still 403; platform
+    // admin refunds that same order separately.
+    const oid2 = await paidOrderA('RF2');
+    const noGrant = await req('POST', `/orders/${oid2}/refund`, m1.token, { amount: 60 });
+    expect(noGrant.status).toBe(403);
+    const adminRf = await req('POST', `/orders/${oid2}/refund`, admin, { amount: 60, reason: 'استرداد إدارة المنصة' });
     expect([200, 201]).toContain(adminRf.status);
+    expect(Number((adminRf.body as any).refundAmount)).toBe(60);
   });
 
   it('T7 — deactivated member loses access (403 + absent from list)', async () => {

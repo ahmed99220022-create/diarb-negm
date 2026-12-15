@@ -991,7 +991,7 @@ export class PeopleService {
    *  بلا أي بيانات محاسبة (الأسعار والنسب للمالك وحده). */
   async listDeliveryCompanies() {
     const rows = await this.companies.find({ where: { isActive: true }, order: { name: 'ASC' } });
-    return rows.map((c) => ({ id: c.id, name: c.name }));
+    return rows.map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn ?? null }));
   }
   /** قائمة المالك: كل شركة + عدد مناديبها + مستحقاتها الحالية. */
   async listDeliveryCompaniesAdmin(admin: AuthedUser) {

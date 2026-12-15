@@ -255,6 +255,10 @@ interface FinanceScope {
   customerId: string | null;
   courierId: string | null;
   isOwnerLike: boolean;
+  /** موظف منصة مقيّد بنشاط واحد منحته المنصة admin.reports صراحةً:
+   *  يصدّر نطاق نشاطه المقيد وحده (بلا أعمدة حساسة) — تفويض صريح
+   *  من المالك، لا استنتاج من payments.view فريقية. */
+  scopedReportsDelegate?: boolean;
 }
 
 export interface ReportLine extends LineMoney {
@@ -482,6 +486,8 @@ export class FinanceService {
       return {
         kind: 'vendor', vendorIds: [eff.scopeVendorId],
         customerId: null, courierId: null, isOwnerLike: false,
+        scopedReportsDelegate: (eff.customRolePermissions ?? [])
+          .includes('admin.reports'),
       };
     }
     // Phase1A.2: scoped WITHOUT a finance code gets no vendor money
@@ -2655,7 +2661,7 @@ export class FinanceService {
       if (c.categoryId) counts.set(c.categoryId, (counts.get(c.categoryId) ?? 0) + 1);
     }
     return cats.map((c) => ({
-      id: c.id, name: c.name, isDefault: c.isDefault,
+      id: c.id, name: c.name, nameEn: c.nameEn ?? null, isDefault: c.isDefault,
       expenseCount: counts.get(c.id) ?? 0, createdAt: c.createdAt,
     }));
   }
@@ -2671,7 +2677,7 @@ export class FinanceService {
       row = await this.expenseCats.save(this.expenseCats.create({ name, isDefault: false, createdById: user.id }));
     } catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
     await this.logExpense(user, 'expense.category_created', 'expense_category', row.id, { name });
-    return { id: row.id, name: row.name, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
+    return { id: row.id, name: row.name, nameEn: row.nameEn ?? null, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
   }
 
   async updateExpenseCategory(user: AuthedUser, id: string, dto: UpdateExpenseCategoryDto) {
@@ -2686,7 +2692,7 @@ export class FinanceService {
     try { await this.expenseCats.save(row); }
     catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
     await this.logExpense(user, 'expense.category_updated', 'expense_category', row.id, { name });
-    return { id: row.id, name: row.name, isDefault: row.isDefault, createdAt: row.createdAt };
+    return { id: row.id, name: row.name, nameEn: row.nameEn ?? null, isDefault: row.isDefault, createdAt: row.createdAt };
   }
 
   async deleteExpenseCategory(user: AuthedUser, id: string) {
@@ -4528,7 +4534,7 @@ export class FinanceService {
     if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
       throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
     }
-    const gate = await this.assertCanExport(user);
+    const gate = await this.assertCanExport(user, q);
     const rep = await this.report(user, { ...q });
     const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
     return reportExportXlsx(rep, { bucket: q.bucket || undefined, includeSensitiveColumns: gate.sensitive, filters });
@@ -4592,30 +4598,66 @@ export class FinanceService {
   // الكل، والتاجر أنشطته، والعميل طلباته، والمندوب توصيلاته).
   // فلتر المسار يصفّي قسم السطور فقط؛ الإجماليات تبقى إجماليات
   // الفترة — نفس اتفاق فلتر الشاشة (wfinBucketFilter).
-  // Batch2 ADM-016: export is sensitive, separate from view.
-  // OPEN POLICY default OFF for employees: team-only payments.view
-  // may view own activity but never export. Owner, platform
-  // admin.reports/budget holders, and activity owners may export
-  // their scope. Sensitive columns (customer phone) only for
-  // owner / platform reports holders.
-  private async assertCanExport(user: AuthedUser): Promise<{ sensitive: boolean }> {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (dbUser?.role === 'admin') return { sensitive: true };
-    const eff = await effectivePermissions(this.ds, user);
-    if (!eff.scopeVendorId && (eff.permissions.includes('admin.reports')
-      || eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage'))) {
-      return { sensitive: true };
+  // Batch2 ADM-016 (نطاق التصدير مصحَّحًا 2026-12-15): التصدير
+  // الحساس هو تصدير مال الغير — لا تصدير نطاقك أنت. البوابة
+  // تقرأ نفس resolveScope الذي يبني التقرير/الدفتر (مصدر حقيقة
+  // واحد، لا قائمة صلاحيات موازية تنحرف عنه):
+  //  - نطاق المنصة الكامل (المالك أو admin.reports/budget بلا
+  //    تقييد نشاط): يصدّر، والأعمدة الحساسة (هاتف العميل) معه.
+  //  - نطاق ذاتي (عميل بطلباته — ومنه موظف expenses.view أو بلا
+  //    ميزانية أصلًا — أو مندوب بتوصيلاته): يصدّر نطاقه كما قبل
+  //    بوابة ADM-016، بلا أعمدة حساسة. حجب هذا كان يكسر
+  //    budget-export e2e: JSON بنطاقه 200 والملف نفسه 403.
+  //  - نطاق نشاط: صاحب النشاط يصدّر أنشطته هو فقط (تضييق
+  //    personId لنشاط يملكه مسموح ولو كان عضو فريق عند غيره).
+  //    المخوَّل فريقًا (payments.view في صف فريق) يرى مال النشاط
+  //    ولا يصدّره: التصدير للفريق صلاحية منفصلة غير ممنوحة
+  //    افتراضيًا (OPEN POLICY default OFF) — لا يوجد كود export
+  //    يُمنح بعد، فلا يُستنتج من payments.view أبدًا. الاستثناء
+  //    الوحيد: موظف منصة مقيّد بنشاط (scopeVendorId) منحته
+  //    المنصة admin.reports صراحةً (تفويض المالك) — يصدّر نطاق
+  //    نشاطه المقيد وحده، بلا أعمدة حساسة، وأي تضييق لنشاط آخر
+  //    يفضل 403. أكواد المنصة محجوبة عن صفوف الفريق أصلًا فلا
+  //    يقدر موظف تاجر يوصل للاستثناء ده من صف فريقه.
+  private async assertCanExport(
+    user: AuthedUser,
+    q?: { personType?: string; personId?: string },
+  ): Promise<{ sensitive: boolean }> {
+    const scope = await this.resolveScope(user);
+    if (scope.kind === 'all') return { sensitive: true };
+    if (scope.kind === 'customer' || scope.kind === 'courier') {
+      return { sensitive: false };
     }
-    const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (mine.length) return { sensitive: false };
-    throw new ForbiddenException('تصدير التقارير صلاحية حساسة منفصلة عن العرض — غير مفعّلة لحسابك');
+    // scope.kind === 'vendor': كل نشاط داخل الملف لازم يكون
+    // مملوكًا للمصدِّر نفسه — نشاط واحد مخوَّل فريقًا في النطاق
+    // (ولو معه نشاط يملكه، بلا تضييق personId إليه) يقفل الملف.
+    const owned = new Set(
+      (await this.vendors.find({ where: { ownerId: user.id } })).map((v) => v.id),
+    );
+    // تضييق لنشاط برّه النطاق أصلًا = 403 صريح، مش سقوط صامت
+    // للنطاق الكامل (الملف كان هيحمل نشاطًا ما طلبوش المصدِّر).
+    if (q?.personId && q.personType !== 'customer'
+      && !(scope.vendorIds ?? []).includes(q.personId)) {
+      throw new ForbiddenException('النشاط ده برّه نطاق تقاريرك');
+    }
+    const narrowed = q?.personId && q.personType !== 'customer'
+      ? [q.personId]
+      : (scope.vendorIds ?? []);
+    if (narrowed.length && narrowed.every((id) => owned.has(id))) {
+      return { sensitive: false };
+    }
+    if (scope.scopedReportsDelegate && narrowed.length
+      && narrowed.every((id) => (scope.vendorIds ?? []).includes(id))) {
+      return { sensitive: false };
+    }
+    throw new ForbiddenException('تصدير تقارير النشاط لصاحب النشاط بس — صلاحية العرض المخوَّلة للفريق لا تشمل التصدير');
   }
 
   async exportReport(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string } & FinanceFilterOpts) {
     if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
       throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
     }
-    const gate = await this.assertCanExport(user);
+    const gate = await this.assertCanExport(user, q);
     const rep = await this.report(user, { ...q });
     const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
     return reportExportCsv(rep, { bucket: q.bucket || undefined, includeSensitiveColumns: gate.sensitive, filters });

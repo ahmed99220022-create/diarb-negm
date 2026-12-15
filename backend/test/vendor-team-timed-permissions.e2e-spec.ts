@@ -162,9 +162,9 @@ describe('vendor team timed permission windows', () => {
     }
   });
 
-  it('validation: admin-only code, identity fields, inverted, >366d, overlap', async () => {
+  it('validation: platform-only code, identity fields, inverted, >366d, overlap; refunds.execute window grantable', async () => {
     for (const bad of [
-      activeWin('refunds.execute', 'allow'),
+      activeWin('admin.users', 'allow'),
       { ...activeWin('orders.view', 'allow'), id: 'mine' },
       { ...activeWin('orders.view', 'allow'), createdBy: m.id },
       { code: 'orders.view', effect: 'allow', startsAt: iso(H), endsAt: iso(-H) },
@@ -176,6 +176,15 @@ describe('vendor team timed permission windows', () => {
       expect(r.status).toBe(400);
       expect(JSON.stringify(r.body)).toMatch(/[\u0600-\u06FF]/);
     }
+    // Ahmed 2026-12-15: vendor may grant ANY permission to his own
+    // employee — refunds.execute timed allow is accepted (scoped to
+    // this activity), unlike platform-only admin.users above.
+    const refundWin = await req('POST', `/vendors/${vendorA.id}/team/${mRowId}/windows`, ownerA.token,
+      { code: 'refunds.execute', effect: 'allow', startsAt: iso(5 * H), endsAt: iso(6 * H) });
+    expect([200, 201]).toContain(refundWin.status);
+    const delRefundWin = await req('DELETE',
+      `/vendors/${vendorA.id}/team/${mRowId}/windows/${refundWin.body.window.id}`, ownerA.token);
+    expect([200, 201]).toContain(delRefundWin.status);
     const futureDeny = await req('POST', `/vendors/${vendorA.id}/team/${mRowId}/windows`, ownerA.token,
       { code: 'orders.view', effect: 'deny', startsAt: iso(2 * H), endsAt: iso(3 * H) });
     expect([200, 201]).toContain(futureDeny.status);

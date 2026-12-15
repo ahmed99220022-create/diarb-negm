@@ -253,14 +253,24 @@ describe('perm-owner-only (Ahmed 2026-12-11)', () => {
     expect403Ar(await req('PATCH', `/admin/users/${colleague.id}/can-ads`, staff.token, {
       canAds: false,
     }), PLATFORM_403);
-    // سجل موظف: إنشاء/تغيير حالة/مسح = مرفوض.
-    expect403Ar(await req('POST', '/admin/employees', staff.token, {
-      userId: colleague.id, jobTitle: 'موظف ممنوع',
-    }), PLATFORM_403);
-    expect403Ar(await req('PATCH', `/admin/employees/${empRec.body.id}`, staff.token, {
+    // سجل موظف: إنشاء/تعديل سجل زميله شغل employees.manage المفوَّض
+    // من المالك (تفويض صريح، والسجل وحده لا يمنح صلاحيات — إسناد
+    // الدور فوق فضل 403). حماية التسلسل: سجله هو ممنوع، ومسح سجل
+    // غير منتهي الخدمة 409.
+    const colRec = await req('POST', '/admin/employees', staff.token, {
+      userId: colleague.id, jobTitle: 'موظف زميل مفوَّض',
+    });
+    expect([200, 201]).toContain(colRec.status);
+    const colPatch = await req('PATCH', `/admin/employees/${colRec.body.id}`, staff.token, {
+      jobTitle: 'موظف زميل مفوَّض محدّث',
+    });
+    expect([200, 201]).toContain(colPatch.status);
+    const selfSuspend = await req('PATCH', `/admin/employees/${empRec.body.id}`, staff.token, {
       accountStatus: 'suspended',
-    }), PLATFORM_403);
-    expect403Ar(await req('DELETE', `/admin/employees/${empRec.body.id}`, staff.token), PLATFORM_403);
+    });
+    expect(selfSuspend.status).toBe(403);
+    const delActive = await req('DELETE', `/admin/employees/${colRec.body.id}`, staff.token);
+    expect(delActive.status).toBe(409);
     // ومنح موظف تاجر (vendors.manage معاه) = مرفوض: التاجر بس لموظفيه.
     const vOwner = await freshCustomer('صاحب نشاط منصة صلاحيات اختبار');
     const vendor = await makeVendor(vOwner, 'pharmacies', `صيدلية منصة صلاحيات ${tag}`);

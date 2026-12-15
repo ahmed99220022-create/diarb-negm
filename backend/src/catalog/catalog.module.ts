@@ -3852,12 +3852,20 @@ export class CatalogService {
       // الصورة الافتراضية المضمّنة (SVG ~1.3KB/صف) لا تسافر في
       // القوائم: imageUrl=null + imageIsDefault والواجهة تبني
       // افتراضيها المحلي. صورة صاحبها https تبقى كما هي.
-      // صف قديم قبل الترجمة: املأ الجهة الناقصة عند العرض بلا كتابة.
+      // صف قديم قبل الترجمة: املأ حقل الترجمة الناقص عند العرض
+      // بلا كتابة وبلا مساس بالأصل — الاسم/الوصف كما كتبهما
+      // صاحبهما حرفيًا في الرد أيًا كانت لغتهما، والترجمة في
+      // حقلها المنفصل (اختيار لغة المشاهد لا يدمر الأصل).
       const nm = bilingualPair(p.nameAr, p.nameEn);
       const ds = bilingualPair(p.description, p.descriptionEn);
       return slimProductForList({
-        ...p, nameAr: nm.ar || p.nameAr, nameEn: nm.en || null,
-        description: ds.ar, descriptionEn: ds.en || null,
+        ...p,
+        nameAr: p.nameAr?.trim() ? p.nameAr : (nm.ar || p.nameAr),
+        nameEn: p.nameEn?.trim() ? p.nameEn : (nm.en || null),
+        description: p.description?.trim()
+          ? p.description : (ds.ar || p.description || null),
+        descriptionEn: p.descriptionEn?.trim()
+          ? p.descriptionEn : (ds.en || null),
         imageUrl: presentProductImage({
           ...p, categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
         }),

@@ -94,6 +94,7 @@ function presentCoupon(c: Coupon) {
   return {
     id: c.id, code: c.code, type: c.type, value: Number(c.value),
     description: c.description ?? null, desc: c.description ?? null,
+    descriptionEn: c.descriptionEn ?? null,
     active: c.active, vendorId: c.vendorId ?? null,
     expiresAt: c.expiresAt ? new Date(c.expiresAt).toISOString() : null,
     createdAt: c.createdAt, updatedAt: c.updatedAt,

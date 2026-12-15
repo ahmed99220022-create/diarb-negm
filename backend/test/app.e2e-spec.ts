@@ -3035,9 +3035,27 @@ describe('F26 follow-up — mail diagnostics UI in the owner panel', () => {
     expect(span).not.toMatch(/GMAIL_[A-Z_]+|REFRESH_TOKEN/);
   });
 
-  it('the section is owner-only: Settings tab is __owner__ and the loader guards on owner', () => {
+  it('owner OR admin.config delegate: Settings tab stays __owner__, loader + backend guard on admin.config', () => {
+    // Owner-control delegation (Ahmed 2026-12-15): the Settings tab
+    // is still declared __owner__ in ADMIN_TAB_DOMAINS, but
+    // OWNER_TAB_CODES opens it to an admin.config delegate — and
+    // hasCode('admin.config') is true for the real owner always, so
+    // the loader guard covers owner OR delegate, nobody else.
     expect(fe).toContain("settings:'__owner__'");
-    expect(fnSpan('w4LoadMailDiag')).toMatch(/w4IsOwner/);
+    expect(fe).toContain("settings: ['admin.config', 'admin.delivery_fees']");
+    expect(fnSpan('w4LoadMailDiag')).toContain("hasCode('admin.config')");
+    // Auto-check on first open uses the same guard (delegate too,
+    // not only the owner), matching the loader.
+    expect(fe).toContain("hasCode('admin.config') && !W4.mailDiag");
+    // Backend stays guarded by the same code (not owner-only, not
+    // open): Jwt + PermissionsGuard + RequirePermissions.
+    const ctrl = fs.readFileSync(
+      path.join(__dirname, '..', 'src', 'mail', 'mail-admin.controller.ts'),
+      'utf-8',
+    ) as string;
+    expect(ctrl).toContain('@UseGuards(JwtAuthGuard, PermissionsGuard)');
+    expect(ctrl).toContain("@RequirePermissions('admin.config')");
+    expect(ctrl).toContain("@Get('mail-status')");
   });
 });
 

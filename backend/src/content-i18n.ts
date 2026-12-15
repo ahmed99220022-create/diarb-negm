@@ -1,8 +1,12 @@
 // ترجمة المحتوى تلقائيًا حسب لغة شاشة المشاهد (أحمد 2026-12-15):
 // أي تاجر/شركة/أي حد يضيف منتج أو خدمة أو نشاط أو إعلان أو وظيفة
 // أو فعالية بالعربي تظهر بالإنجليزي للي فاتح الشاشة بالإنجليزي،
-// والعكس صحيح. الأصل يفضل محفوظًا كما كتبه صاحبه في حقل لغته،
-// والترجمة في الحقل التاني وقابلة للتعديل من صاحبها.
+// والعكس صحيح. الأصل يفضل محفوظًا حرفيًا في الحقل اللي صاحبه
+// كتبه فيه (title/nameAr/description...) — لا يُستبدل أبدًا
+// بترجمته في الحفظ ولا في العرض — والترجمة في الحقل المنفصل
+// (*En) وقابلة للتعديل من صاحبها. لو الأصل نفسه إنجليزي فحقل
+// الإنجليزي هو الأصل حرفيًا، واختيار لغة المشاهد يعرض من
+// الحقلين من غير ما يمسح الأصل.
 //
 // الآلية بصراحة (نفس تصميم فريق مناطق التوصيل place-name-en):
 // لا خدمة ترجمة خارجية — المجاني بلا بطاقة غير مضمون الاستمرار
@@ -341,28 +345,37 @@ export function translateEnToAr(text?: string | null): string {
 
 export interface BilingualPair { ar: string; en: string }
 
+/** النسخة الإنجليزية من نص أصلي: عربي يُترجم، وإنجليزي/أرقام
+ *  يفضل حرفيًا كما كتبه صاحبه (هو نفسه النسخة الإنجليزية). */
+function englishVersionOf(primary: string): string {
+  return detectContentLang(primary) === 'ar'
+    ? translateArToEn(primary)
+    : primary;
+}
+
 /**
- * زوج (عربي، إنجليزي) من إدخال صاحب المحتوى: الأصل يفضل حرفيًا في
- * حقل لغته، والناقص يتولد. لو صاحب المحتوى كتب الاتنين بنفسه
- * يفضلوا كما هم. `arField` هو الحقل «العربي» تاريخيًا (nameAr/
- * title/description) — لو الإدخال إنجليزي يتنقل لحقل الإنجليزي
- * والعربي يتولد، فلا يظهر إنجليزي في شاشة عربي ولا العكس.
+ * زوج (أصلي، إنجليزي) من إدخال صاحب المحتوى: الأصل يفضل حرفيًا
+ * في حقله (`primaryField`: nameAr/title/description...) مهما كانت
+ * لغته — لا يُنقل ولا يُستبدل بترجمته أبدًا (وظيفة عنوانها
+ * 'R2 owner job N' ترجع بنفس العنوان، لا 'R2 owner وظيفة N').
+ * الترجمة وحدها تسكن الحقل المنفصل `enField`. لو صاحب المحتوى
+ * كتب الاتنين بنفسه يفضلوا كما هم. الحقل الأصلي الفاضي بس هو
+ * اللي يتملى من الإنجليزي المكتوب وحده (أصله محفوظ في حقل
+ * الإنجليزي، والترجمة العربية تتملى في الأصلي الفاضي).
  */
 export function bilingualPair(
-  arField?: string | null, enField?: string | null,
+  primaryField?: string | null, enField?: string | null,
 ): BilingualPair {
-  const arIn = String(arField ?? '').trim();
+  const primaryIn = String(primaryField ?? '').trim();
   const enIn = String(enField ?? '').trim();
-  if (arIn && enIn) return { ar: arIn, en: enIn };
-  if (enIn && !arIn) {
+  if (primaryIn && enIn) return { ar: primaryIn, en: enIn };
+  if (enIn && !primaryIn) {
     return detectContentLang(enIn) === 'ar'
       ? { ar: enIn, en: translateArToEn(enIn) }
       : { ar: translateEnToAr(enIn), en: enIn };
   }
-  if (!arIn) return { ar: '', en: '' };
-  return detectContentLang(arIn) === 'en'
-    ? { ar: translateEnToAr(arIn), en: arIn }
-    : { ar: arIn, en: translateArToEn(arIn) };
+  if (!primaryIn) return { ar: '', en: '' };
+  return { ar: primaryIn, en: englishVersionOf(primaryIn) };
 }
 
 /**
@@ -386,21 +399,18 @@ export function resolveBilingualUpdate(
   }
   if (arProvided && nAr !== oAr) {
     if (!nAr) return { ar: '', en: nEn };
-    if (detectContentLang(nAr) === 'en') {
-      const arWasAuto = !oAr || oAr === translateEnToAr(oEn);
-      return { en: nAr, ar: arWasAuto || !oAr ? translateEnToAr(nAr) : oAr };
-    }
-    const enWasAuto = !oEn || oEn === translateArToEn(oAr);
-    return { ar: nAr, en: enWasAuto ? translateArToEn(nAr) : oEn };
+    // الأصل الجديد يفضل حرفيًا في حقله أيًا كانت لغته؛ الإنجليزي
+    // يتجدد بس لو كان مولدًا تلقائيًا (أو صف قديم كان الأصل
+    // الإنجليزي فيه منقولًا لحقل الإنجليزي والعربي ترجمته).
+    const enWasAuto = !oEn || oEn === englishVersionOf(oAr)
+      || (!!oEn && oAr === translateEnToAr(oEn));
+    return { ar: nAr, en: enWasAuto ? englishVersionOf(nAr) : oEn };
   }
   if (enProvided && nEn !== oEn) {
-    if (!nEn) return { ar: nAr, en: nAr ? translateArToEn(nAr) : '' };
-    if (detectContentLang(nEn) === 'ar') {
-      const enWasAuto = !oEn || oEn === translateArToEn(oAr);
-      return { ar: nEn, en: enWasAuto || !oEn ? translateArToEn(nEn) : oEn };
-    }
-    const arWasAuto = !oAr || oAr === translateEnToAr(oEn);
-    return { en: nEn, ar: arWasAuto ? translateEnToAr(nEn) : oAr };
+    // تعديل الترجمة اليدوي لا يمس الأصل أبدًا: لا يُعاد ترجمته
+    // عكسيًا فوق الحقل الأصلي. مسحها = إعادة توليد من الأصل.
+    if (!nEn) return { ar: nAr, en: nAr ? englishVersionOf(nAr) : '' };
+    return { ar: nAr, en: nEn };
   }
   // بلا تغيير نصي: املأ الناقص بس (صفوف قديمة قبل الميزة).
   return bilingualPair(nAr, nEn);
@@ -450,8 +460,21 @@ export function applyContentI18n(
       ? resolveBilingualUpdate(
         old[arKey] as string | null, old[enKey] as string | null, curAr, curEn)
       : bilingualPair(curAr, curEn);
-    // لا تفرّغ حقلًا أصليًا مطلوبًا لو الترجمة رجعت فاضية.
-    if (pair.ar) entity[arKey] = pair.ar;
-    if (pair.en) entity[enKey] = pair.en;
+    // الأصل المكتوب لا يُعاد كتابته أبدًا (حرفيًا كما أُرسل،
+    // بمسافاته وحالته) — يتملى بس لو كان فاضيًا والترجمة وحدها
+    // موجودة. ولا يُكتب فوق قيمة مخزنة مطابقة في تحديث جزئي.
+    if (pair.ar && !String(curAr ?? '').trim()
+      && !(curAr == null && !(arKey in entity) && old
+        && pair.ar === String(old[arKey] ?? '').trim())) {
+      entity[arKey] = pair.ar;
+    }
+    // الترجمة تسكن حقلها المنفصل؛ المكتوبة يدويًا تفضل حرفيًا،
+    // والمولدة/المجددة بس هي اللي تُكتب. حقل حاضر بقيمة null في
+    // كيان كامل يُحفظ يتملى، وحقل غائب في تحديث جزئي لا يُلمس.
+    if (pair.en && pair.en !== String(curEn ?? '').trim()
+      && !(curEn == null && !(enKey in entity) && old
+        && pair.en === String(old[enKey] ?? '').trim())) {
+      entity[enKey] = pair.en;
+    }
   }
 }

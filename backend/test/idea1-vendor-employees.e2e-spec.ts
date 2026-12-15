@@ -157,10 +157,22 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     expect(mem).toBeTruthy();
     expect(mem.permissions).toContain('orders.confirm_payment');
     expect(mem.vendorName).toBeTruthy();
-    // admin-only مرفوضة عند كتابة الصلاحيات
+    // أكواد المنصة مرفوضة عند كتابة صلاحيات الفريق (admin.* محجوبة)
     const bad = await req('PATCH', `/vendors/${vendor.id}/team/${empBRowId}`, vendorOwner.token,
-      { permissions: ['orders.view', 'refunds.execute'] });
+      { permissions: ['orders.view', 'admin.config'] });
     expect(bad.status).toBe(400);
+    // refunds.execute بقت قابلة للمنح لموظف النشاط (أحمد 2026-12-15:
+    // التاجر يدي أي صلاحية لموظفيه، مقيدة بنشاطه) — المنح ينجح،
+    // وبعدين نرجّع صلاحياته الأصلية عشان باقي الاختبارات تعتمد عليها.
+    const origB = ['orders.view', 'bookings.view', 'payments.view',
+      'orders.confirm_payment', 'bookings.confirm_payment'];
+    const grantRefund = await req('PATCH', `/vendors/${vendor.id}/team/${empBRowId}`, vendorOwner.token,
+      { permissions: [...origB, 'refunds.execute'] });
+    expect([200, 201]).toContain(grantRefund.status);
+    expect(grantRefund.body.permissions).toContain('refunds.execute');
+    const restoreB = await req('PATCH', `/vendors/${vendor.id}/team/${empBRowId}`, vendorOwner.token,
+      { permissions: origB });
+    expect([200, 201]).toContain(restoreB.status);
   });
 
   it('(3) إيصال طلب: بلا صلاحية صريحة 403، وبيها تأكيد + إشعار مزدوج', async () => {
