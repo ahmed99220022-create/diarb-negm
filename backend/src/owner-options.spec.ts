@@ -204,6 +204,12 @@ describe('owner options — wiring pins (server-side, not UI-only)', () => {
       expect(commerce).toContain(`assertOwnerOptionEnabled(this.config, '${k}')`);
     }
     expect(commerce).toContain('assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod)');
+    // roles/permissions audit 2026-12-15: BOTH booking creation paths
+    // (createBooking + createServiceBooking) carry bookings_new and
+    // the payment-method gate — service bookings must not bypass the
+    // owner's disable. Count pins, not mere presence.
+    expect(commerce.split("assertOwnerOptionEnabled(this.config, 'bookings_new')").length - 1).toBe(2);
+    expect(commerce.split('assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod)').length - 1).toBe(3);
     expect(read('ops/ops.module.ts')).toContain("assertOwnerOptionEnabled(this.config, 'ads_new')");
     expect(read('ops/ops.module.ts')).toContain('ownerOptions');
     expect(read('reviews/reviews.module.ts')).toContain("'reviews_new'");
