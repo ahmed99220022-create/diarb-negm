@@ -87,11 +87,19 @@ export class CreateSeekerDto {
 
 // شكل الوظيفة كما تُرسل للواجهة (بلا حقول داخلية).
 function presentJob(j: Job) {
+  // الأصل حرفيًا في حقله والترجمة في حقلها المنفصل *En — اختيار
+  // لغة المشاهد يعرض من الحقلين ولا يستبدل الأصل بترجمته.
   return {
-    id: j.id, title: j.title, companyName: j.companyName, vendorId: j.vendorId,
-    location: j.location ?? null, type: j.type ?? null,
-    salaryText: j.salaryText ?? null, description: j.description ?? null,
-    specialization: j.specialization ?? null, createdAt: j.createdAt,
+    id: j.id, title: j.title, titleEn: j.titleEn ?? null,
+    companyName: j.companyName, companyNameEn: j.companyNameEn ?? null,
+    vendorId: j.vendorId,
+    location: j.location ?? null, locationEn: j.locationEn ?? null,
+    type: j.type ?? null, typeEn: j.typeEn ?? null,
+    salaryText: j.salaryText ?? null, salaryTextEn: j.salaryTextEn ?? null,
+    description: j.description ?? null,
+    descriptionEn: j.descriptionEn ?? null,
+    specialization: j.specialization ?? null,
+    specializationEn: j.specializationEn ?? null, createdAt: j.createdAt,
   };
 }
 
@@ -105,8 +113,11 @@ function presentJob(j: Job) {
 function presentSeeker(s: SeekerProfile, phoneVisible = false) {
   return {
     id: s.id, userId: s.userId, name: s.name, title: s.title,
+    titleEn: s.titleEn ?? null,
     specialization: s.specialization ?? null,
+    specializationEn: s.specializationEn ?? null,
     experience: s.experience ?? null,
+    experienceEn: s.experienceEn ?? null,
     phone: phoneVisible ? (s.phone ?? null) : null, phoneVisible,
     area: (s as SeekerProfile).area ?? null,
     notes: s.notes ?? null, note: s.notes ?? null,

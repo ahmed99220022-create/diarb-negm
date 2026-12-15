@@ -2638,7 +2638,7 @@ export class FinanceService {
       if (c.categoryId) counts.set(c.categoryId, (counts.get(c.categoryId) ?? 0) + 1);
     }
     return cats.map((c) => ({
-      id: c.id, name: c.name, isDefault: c.isDefault,
+      id: c.id, name: c.name, nameEn: c.nameEn ?? null, isDefault: c.isDefault,
       expenseCount: counts.get(c.id) ?? 0, createdAt: c.createdAt,
     }));
   }
@@ -2654,7 +2654,7 @@ export class FinanceService {
       row = await this.expenseCats.save(this.expenseCats.create({ name, isDefault: false, createdById: user.id }));
     } catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
     await this.logExpense(user, 'expense.category_created', 'expense_category', row.id, { name });
-    return { id: row.id, name: row.name, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
+    return { id: row.id, name: row.name, nameEn: row.nameEn ?? null, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
   }
 
   async updateExpenseCategory(user: AuthedUser, id: string, dto: UpdateExpenseCategoryDto) {
@@ -2669,7 +2669,7 @@ export class FinanceService {
     try { await this.expenseCats.save(row); }
     catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
     await this.logExpense(user, 'expense.category_updated', 'expense_category', row.id, { name });
-    return { id: row.id, name: row.name, isDefault: row.isDefault, createdAt: row.createdAt };
+    return { id: row.id, name: row.name, nameEn: row.nameEn ?? null, isDefault: row.isDefault, createdAt: row.createdAt };
   }
 
   async deleteExpenseCategory(user: AuthedUser, id: string) {
