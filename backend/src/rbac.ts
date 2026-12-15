@@ -890,9 +890,22 @@ export function buildTeamPermissionWindows(
   const nowMs = nowMsOf(opts.now);
   const built: TeamPermissionWindow[] = [];
   for (const item of input) {
-    const w = buildTeamPermissionWindow(item, {
-      createdBy: opts.createdBy, id: opts.newId(), now: nowMs,
-    });
+    let w: TeamPermissionWindow;
+    try {
+      w = buildTeamPermissionWindow(item, {
+        createdBy: opts.createdBy, id: opts.newId(), now: nowMs,
+      });
+    } catch (e) {
+      // An already-expired window with no explicit startsAt is dropped,
+      // not a 400 (final-gate fix 2026-12-15): the builder defaults
+      // startsAt to now, which is after a past endsAt. It grants
+      // nothing; explicit startsAt >= endsAt stays a hard error.
+      const dto = (item ?? {}) as Record<string, unknown>;
+      const endsMs = typeof dto.endsAt === 'string' ? Date.parse(dto.endsAt) : NaN;
+      if ((dto.startsAt === undefined || dto.startsAt === null)
+        && Number.isFinite(endsMs) && endsMs <= nowMs) continue;
+      throw e;
+    }
     if (Date.parse(w.endsAt) <= nowMs) continue; // منتهية: تنظيف
     assertNoWindowOverlap(parseTeamPermissionWindows({ permissionWindows: built }), w);
     built.push(w);
