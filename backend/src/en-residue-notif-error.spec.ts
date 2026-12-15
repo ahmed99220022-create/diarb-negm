@@ -114,9 +114,9 @@ describe('EN residue next chunk (largest surfaces)', () => {
     expect(DICT['محمد السيد']).toBeUndefined();
     expect(DICT['سارة عبد الله']).toBeUndefined();
   });
-  it('next chunk: dict grew past 5500 entries, samples fully translate', () => {
-    expect(Object.keys(DICT).length).toBeGreaterThanOrEqual(5500);
-    for (const s of ['مهام نشطة', 'حجز طاولة', 'بحث بالصوت', 'التقارير والإحصاءات', 'مسح منتج', 'صلاحية غير كافية', 'إغلاق كل الأجهزة التانية', 'الأماكن والمناطق', 'هتدفع كام وامتى؟']) {
+  it('next chunk: dict grew past 6500 entries, samples fully translate', () => {
+    expect(Object.keys(DICT).length).toBeGreaterThanOrEqual(6500);
+    for (const s of ['مهام نشطة', 'حجز طاولة', 'بحث بالصوت', 'التقارير والإحصاءات', 'مسح منتج', 'صلاحية غير كافية', 'إغلاق كل الأجهزة التانية', 'الأماكن والمناطق', 'هتدفع كام وامتى؟', 'رقم الطلب / الحجز', 'كاش بالكامل عند الحضور', 'توصيل إلى عنواني', 'حفظ رقمي ومتابعة الطلب']) {
       expect(tr(s)).not.toMatch(/[\u0600-\u06FF]/);
     }
   });
