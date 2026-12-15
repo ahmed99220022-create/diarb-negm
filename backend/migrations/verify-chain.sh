@@ -116,6 +116,7 @@ FILES=(
   delivery-fee-place-name-en.sql
   design216-ease-order-extras-policy.sql
   content-i18n-columns.sql
+  notification-en-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql
@@ -134,14 +135,14 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records 56 chain + 2 convergent = 58,
-# then skips the 56 chain files (convergent re-runs). Merge 2026-12-15:
+# run-all.sh on the empty DB records 57 chain + 2 convergent = 59,
+# then skips the 57 chain files (convergent re-runs). Merge 2026-12-15:
 # +delivery-fee-place-name-en +design216 order-extras +content-i18n in
 # chain, +audit-append-only convergent.
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 58 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 59 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 56 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 57 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 # Deny-all sweep (file 49, penultimate chain file): every public table the chain built has RLS on.
 check "public tables with RLS off after chain" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity;")"

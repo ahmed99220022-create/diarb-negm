@@ -1966,6 +1966,11 @@ export class Notification {
   @Column() type!: string;
   @Column() titleAr!: string;
   @Column() bodyAr!: string;
+  // EN residue 2026-12-15: English twin filled on save by
+  // ContentI18nSubscriber (titleAr/bodyAr pairs); old rows null ->
+  // frontend falls back to Arabic + DICT.
+  @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
+  @Column({ type: 'text', nullable: true }) bodyEn?: string | null;
   @Column({ type: 'jsonb', default: {} }) data!: Record<string, unknown>;
   @Column({ default: false }) isRead!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

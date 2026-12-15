@@ -99,6 +99,7 @@ FILES=(
   delivery-fee-place-name-en.sql
   design216-ease-order-extras-policy.sql
   content-i18n-columns.sql
+  notification-en-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

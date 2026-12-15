@@ -21,6 +21,7 @@
  */
 
 import { round2, parsePiastersStrict } from './money';
+import { translateArToEn } from './content-i18n';
 import type { MoneyInput } from './money';
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -319,6 +320,10 @@ export function deriveSenderName(
 export interface PreparedNotification {
   titleAr: string;
   bodyAr: string;
+  // EN twin (2026-12-15): dictionary translation of the cleaned
+  // Arabic; subscriber also fills entity titleEn/bodyEn on save.
+  titleEn: string;
+  bodyEn: string;
   data: Record<string, unknown>;
   url: string;
   tag?: string;
@@ -347,9 +352,13 @@ export function prepareNotification(
   }
   const oid = data.orderId != null ? String(data.orderId) : '';
   const bid = data.bookingId != null ? String(data.bookingId) : '';
+  const cleanTitle = cleanNotificationText(titleAr);
+  const cleanBody = cleanNotificationText(bodyAr);
   return {
-    titleAr: cleanNotificationText(titleAr),
-    bodyAr: cleanNotificationText(bodyAr),
+    titleAr: cleanTitle,
+    bodyAr: cleanBody,
+    titleEn: translateArToEn(cleanTitle),
+    bodyEn: translateArToEn(cleanBody),
     data: d,
     url: notificationDestinationUrl(dest),
     tag: oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined,
