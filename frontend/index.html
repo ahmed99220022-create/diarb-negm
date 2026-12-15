@@ -425,14 +425,6 @@
       .print-only{display:none}
       @media print{ .tabs,.tab-btn,.form-actions,button,.btn{display:none!important} body{background:#fff!important} .card{box-shadow:none!important} .print-only{display:block!important;margin:0 0 10px} @page{size:A4 landscape;margin:12mm} .fin-table{font-size:11px} .fin-table th,.fin-table td{padding:5px 6px} thead{display:table-header-group} tr{break-inside:avoid} }
       .route-box{border:1.5px dashed var(--gold);border-radius:16px;padding:16px;background:var(--gold-bg)}
-      .route-nodes{display:flex;align-items:flex-start;margin:14px 0 4px}
-      .rnode{flex:1;text-align:center;font-size:.8rem;font-weight:800;color:var(--ink-3);position:relative;padding-top:20px}
-      .rnode::before{content:"";position:absolute;top:5px;inset-inline-start:50%;transform:translateX(50%);width:13px;height:13px;border-radius:50%;background:var(--surface-2);border:2px solid var(--line)}
-      .rnode::after{content:"";position:absolute;top:11px;inset-inline-start:0;width:100%;height:3px;background:var(--line);z-index:-1}
-      .rnode:first-child::after{inset-inline-start:50%;width:50%}
-      .rnode:last-child::after{width:50%}
-      .rnode.done{color:var(--link)} .rnode.done::before{background:var(--green-700);border-color:var(--green-700)}
-      .rnode.on{color:var(--ink)} .rnode.on::before{background:var(--gold);border-color:var(--gold);box-shadow:0 0 0 5px rgba(193,154,63,.25)}
       .wallet-grid{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
       .wallet-card{padding:16px 18px;text-align:center}
       .wallet-card .amt{font-size:1.6rem;font-weight:900;display:block;line-height:1.3}
@@ -50486,7 +50478,79 @@ var DICT = {
 'الدفاتر المالية':'Financial ledgers','المستحقات وتأكيد الإيصالات':'Dues and receipt confirmation','فترة السماح':'Grace period','تاريخ الاستحقاق':'Due date',
 'تأكيد الاستلام':'Confirm receipt','رفض':'Reject','سبب الرفض':'Rejection reason','سبب التأكيد':'Confirmation reason',
 'إجمالي المستحقات':'Total dues','مستحقات معلّقة':'Pending dues','تم تأكيده':'Confirmed received','خصومات موثقة':'Documented deductions',
-'آخر تحديث':'Last updated','المنطقة الزمنية':'Timezone','كل الصفوف المطابقة':'All matching rows','لا توجد صلاحية':'No permission'
+'آخر تحديث':'Last updated','المنطقة الزمنية':'Timezone','كل الصفوف المطابقة':'All matching rows','لا توجد صلاحية':'No permission',
+
+/* DESIGN216: customer panel + tracking (full sentences, no fragments
+   that could mangle user content — names stay escU/data-no-i18n) */
+'حسابي — طلباتي وحجوزاتي ومدفوعاتي':'My account — my orders, bookings and payments',
+'مفضلتي ★':'My favourites ★','تقاريري':'My reports','مدفوعاتي':'My payments',
+'تتبع طلبي':'Track my order','محفظتي':'My wallet','نقاطي ومكافآتي':'My points & rewards',
+'عناويني':'My addresses','سلاتي المحفوظة':'My saved baskets','تقديماتي':'My applications',
+'الانضمام للمنصة':'Join the platform','عودة إلى مهام التوصيل':'Back to delivery tasks',
+'عودة إلى إدارة نشاطي':'Back to managing my business','الأصوات:':'Sounds:',
+'تعمل — نقرة خفيفة عند الضغط ونغمة نجاح عند الدفع.':'On — a soft click on tap and a success tone on payment.',
+'مكتومة دلوقتي.':'Muted right now.','كتم الأصوات':'Mute sounds','تشغيل الأصوات':'Turn sounds on',
+'حالة الحساب:':'Account status:','نشر الإعلانات المبوبة:':'Posting classified ads:',
+'كتابة التقييمات:':'Writing reviews:','سبب الإجراء:':'Reason:','حسابك المسجّل':'Your registered account',
+'أنا صاحب نشاط — أريد الإعلان عن منتجاتي':'I own a business — I want to advertise my products',
+'تعديل بياناتي':'Edit my details','أجهزتي المسجّلة':'My registered devices',
+'أنت بتتصفح دلوقتي من حساب التوصيل بتاعك — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه.':'You are browsing from your courier account — you can order and book from any other section with the same account.',
+'طلباتي — تتبع التوصيل':'My orders — delivery tracking',
+'طلبات ملغاة / مرفوضة — لا تتبع نشط لها':'Cancelled / rejected orders — no active tracking',
+'حجوزاتي — الحالة الآن':'My bookings — current status',
+'لا توجد طلبات أو حجوزات قابلة للتتبع بعد — أتمم طلب من أي مطعم أو متجر، أو احجز موعد، الأول.':'No orders or bookings to track yet — complete an order from any restaurant or shop, or book an appointment, first.',
+'اطلب الآن':'Order now','الإجمالي المستحق:':'Total due:','الوقت المتوقع للتوصيل':'Estimated delivery time',
+'لم يخرج الطلب مع مسؤول توصيل بعد — يبدأ تتبع التوصيل عند تسليم النشاط الطلب لمسؤول التوصيل.':'Your order has not left with a courier yet — delivery tracking starts when the business hands it to the courier.',
+'تفاصيل التوصيل':'Delivery details','من النشاط':'From the business','إلى':'To',
+'عنوانك (التسليم)':'Your address (delivery)','حالة الموقع':'Location status',
+'إثبات التسليم':'Proof of delivery','استلم النشاط الطلب':'Business received your order',
+'التأكيد والتحضير':'Confirmation & preparation','مع مسؤول التوصيل':'With the courier',
+'جاهز للاستلام':'Ready for pickup','استلمت الصيدلية الطلب':'Pharmacy received your order',
+'الخطوة الجاية: النشاط بيراجع تحويلك ويأكد استلامه — مش محتاج تدفع تاني.':'Next step: the business is checking your transfer and confirming receipt — you do not need to pay again.',
+'الخطوة الجاية: ادفع قيمة الطلب وابعث رقم الإيصال عشان النشاط يبدأ التحضير.':'Next step: pay for your order and send the receipt number so the business can start preparing it.',
+'تم الاستلام — بالهنا والشفا.':'Picked up — enjoy!','تم التسليم — بالهنا والشفا.':'Delivered — enjoy!',
+'الخطوة الجاية: مسؤول التوصيل وصل — أكّد الاستلام بكود التسليم اللي تحت.':'Next step: the courier has arrived — confirm receipt with the delivery code below.',
+'الخطوة الجاية: مسؤول التوصيل في الطريق إليك — جهّز كود التسليم وأي مبلغ كاش مستحق عند التسليم.':'Next step: the courier is on the way to you — have your delivery code and any cash due on delivery ready.',
+'الخطوة الجاية: مسؤول التوصيل استلم طلبك من النشاط وهو في طريقه إليك.':'Next step: the courier picked up your order from the business and is on the way to you.',
+'الخطوة الجاية: مسؤول التوصيل اتسند لطلبك وفي طريقه للنشاط عشان يستلمه.':'Next step: a courier is assigned to your order and is heading to the business to pick it up.',
+'الخطوة الجاية: طلبك جاهز — استلمه من النشاط.':'Next step: your order is ready — pick it up from the business.',
+'الخطوة الجاية: طلبك خرج مع مسؤول التوصيل وفي طريقه إليك.':'Next step: your order left with the courier and is on its way to you.',
+'الخطوة الجاية: النشاط بيحضّر طلبك، ولسه بيتم إسناد مسؤول توصيل ليه.':'Next step: the business is preparing your order, and a courier is still being assigned.',
+'الخطوة الجاية: النشاط أكّد طلبك وبيحضّره دلوقتي.':'Next step: the business confirmed your order and is preparing it now.',
+'الخطوة الجاية: النشاط بيراجع طلبك ويأكده.':'Next step: the business is reviewing and confirming your order.',
+'الفلوس وموعد الدفع:':'Money & when to pay:','قيمة الطلب':'Order value',
+'رسوم التوصيل':'Delivery fee','كاش عند التسليم':'cash on delivery',
+'هتدفع كاش عند التسليم:':'You will pay cash on delivery:',
+'هتدفع كاش عند الاستلام من النشاط:':'You will pay cash when you pick up from the business:',
+'مش محتاج تدفع حاجة دلوقتي':'you do not need to pay anything now',
+'لسه ما اتدفعتش — ادفعها أونلاين للنشاط وابعث الإيصال':'not paid yet — pay it online to the business and send the receipt',
+'اتحوّلت وبانتظار تأكيد النشاط لاستلامها':'transferred, awaiting the business to confirm receipt',
+'من غير رسوم توصيل':'with no delivery fee',
+'الاستلام من النشاط من غير رسوم توصيل':'pickup from the business with no delivery fee',
+'بعد خصم':'after a discount of','انتماء مسؤول التوصيل':'Courier affiliation',
+'لسه ما اتسندش مسؤول توصيل':'No courier assigned yet',
+'حر — لا ينتمي لشركة توصيل':'Freelance — not with a delivery company',
+'الانتماء غير مُبلَّغ بعد':'Affiliation not reported yet','شركة':'Company',
+'لسه ما وصلناش تحديث من المنصة — الحالة المعروضة ممكن تكون قديمة.':'No update has reached us from the platform yet — the status shown may be out of date.',
+'بيانات قديمة — آخر تحديث':'Out-of-date data — last updated',
+'التحديث بيتم كل دقيقتين تقريبًا، مش بث لحظي':'updates happen about every two minutes, not a live stream',
+'تتبع حالة توصيل طلباتك وحجوزاتك: المراحل بتتحدث كما يغيّرها النشاط ومسؤول التوصيل، وكل بطاقة مكتوب عليها آخر تحديث وصلنا إمتى — التحديث كل دقيقتين تقريبًا، مش بث لحظي.':'Track your orders and bookings: stages update as the business and courier change them, and each card says when we last received an update — about every two minutes, not a live stream.',
+'يظهر موقع مسؤول التوصيل المُبلَّغ هنا أول ما يتربط الطلب بمهمة توصيل على الخادم.':'The courier\u2019s reported location appears here once the order is linked to a delivery task on the server.',
+'موقع مسؤول التوصيل المُبلَّغ':'Courier\u2019s reported location',
+'قديم — ممكن يكون اتحرك من وقتها':'old — they may have moved since',
+'افتح موقعه المُبلَّغ في جوجل مابس':'Open their reported location in Google Maps',
+'مسؤول التوصيل لم يشارك موقعه بعد — بيظهر موقعه المُبلَّغ هنا أول ما يشاركه (الموقع مطلوب طول فترة التوصيل).':'The courier has not shared their location yet — their reported location appears here once they share it (location is required throughout delivery).',
+'آخر تحديث: الآن':'last updated: just now','وصل مسؤول التوصيل إلى عنوان التسليم وتم التسليم':'The courier reached the delivery address and delivered your order',
+'مسؤول التوصيل استلم الطلب وغادر النشاط للتو':'The courier picked up your order and just left the business',
+'مسؤول التوصيل في طريقه إلى النشاط للاستلام':'The courier is heading to the business for pickup',
+'بانتظار إسناد مسؤول توصيل من الإدارة أو قبول مسؤول توصيل للمهمة':'Waiting for a courier to be assigned or to accept the task',
+'كل طلباتك وحجوزاتك، مع حالة الدفع وتتبع الطلب كما يحدّثه صاحب النشاط ومسؤول التوصيل. طلب أو حجز مدفوع ماينفعش تدفع تمنه تاني.':'All your orders and bookings, with payment status and tracking as updated by the business owner and courier. A paid order or booking cannot be paid again.',
+'مفيش طلبات بعد — ضيف منتجات من أي مطعم أو متجر وكمّل الطلب من السلة.':'No orders yet — add products from any restaurant or shop and check out from the cart.',
+'تصفح الأنشطة واطلب دلوقتي':'Browse businesses and order now',
+'لم تُختَر بعد':'not chosen yet','منها توصيل كاش عند التسليم':'including delivery cash on delivery',
+'حجوزات الملاعب':'Pitch bookings','صاحب الحجز:':'Booked by:',
+'بانتظار الدفع — لا يحجب الفترة':'Awaiting payment — does not hold the slot',
+'الاسترداد حسب السياسة:':'Refund per policy:'
 
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
@@ -50510,6 +50574,28 @@ function translateStringUncached(s){
   var lead = (s.match(/^\s*/) || [''])[0], trail = (s.match(/\s*$/) || [''])[0];
   var core = s.trim();
   if(Object.prototype.hasOwnProperty.call(DICT, core)) return lead + DICT[core] + trail;
+  /* DESIGN216 counted labels: «مدفوعاتي (3)», «الانضمام للمنصة (2 قيد
+     المراجعة)», «3 طلب», «2 نشاط» — head/noun must match the UI
+     dictionary EXACTLY, so user names/content are never rewritten. */
+  var COUNTED = {'طلب':['order','orders'],'طلبات':['order','orders'],'حجز':['booking','bookings'],
+    'حجوزات':['booking','bookings'],'نشاط':['business','businesses'],'عملية':['transaction','transactions'],
+    'حدث':['event','events'],'تحويل':['transfer','transfers'],'منتج':['product','products'],
+    'إعلان':['ad','ads'],'موظف':['employee','employees'],'عميل':['customer','customers'],
+    'إشعار':['notification','notifications'],'رسالة':['message','messages'],'عنوان':['address','addresses'],
+    'مهمة':['task','tasks'],'تذكرة':['ticket','tickets'],'بلاغ':['report','reports'],
+    'شركة':['company','companies'],'مستخدم':['user','users'],'قسم':['section','sections'],
+    'خدمة':['service','services'],'صورة':['photo','photos'],'ملف':['file','files'],
+    'يوم':['day','days'],'أيام':['day','days'],'ساعة':['hour','hours'],'دقيقة':['minute','minutes'],
+    'ثانية':['second','seconds'],'قيد المراجعة':['under review','under review'],
+    'جديد':['new','new'],'نشط':['active','active'],'مدفوع':['paid','paid']};
+  var cm = core.match(/^(.+?)\s*\((\d+|…)(?:\s+(.+))?\)$/);
+  if(cm && Object.prototype.hasOwnProperty.call(DICT, cm[1].trim())
+     && (!cm[3] || COUNTED[cm[3].trim()] || Object.prototype.hasOwnProperty.call(DICT, cm[3].trim()))){
+    var tail = cm[3] ? ' ' + (COUNTED[cm[3].trim()] ? COUNTED[cm[3].trim()][cm[2]==='1'?0:1] : DICT[cm[3].trim()]) : '';
+    return lead + DICT[cm[1].trim()] + ' (' + cm[2] + tail + ')' + trail;
+  }
+  var nm = core.match(/^(\d+)\s+(.+)$/);
+  if(nm && COUNTED[nm[2].trim()]) return lead + nm[1] + ' ' + COUNTED[nm[2].trim()][nm[1]==='1'?0:1] + trail;
   var out = core;
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
@@ -50633,7 +50719,21 @@ function announce(){
 function setLang(next, opts){
   opts = opts || {};
   if(next !== 'en' && next !== 'ar') return lang;
+  /* DESIGN216 in-place preservation: no re-render ever happens here,
+     so modal + drafts (input values) are untouched by construction.
+     Additionally snapshot/restore window + inner scroll containers
+     (modal, chat, tab strip) and focus/selection, which a dir flip
+     can otherwise disturb. */
   var sx = window.scrollX, sy = window.scrollY;
+  var scrollSnap = [], focusSnap = null;
+  try{
+    var scrollers = document.querySelectorAll('.modal,.chat-msgs,.tabs,[data-preserve-scroll]');
+    for(var si=0; si<scrollers.length; si++) scrollSnap.push([scrollers[si], scrollers[si].scrollTop, scrollers[si].scrollLeft]);
+    var ae = document.activeElement;
+    if(ae && ae !== document.body) focusSnap = {el:ae,
+      start:(typeof ae.selectionStart==='number' ? ae.selectionStart : null),
+      end:(typeof ae.selectionEnd==='number' ? ae.selectionEnd : null)};
+  }catch(e){}
   lang = next;
   try{ localStorage.setItem('dn-lang', lang); localStorage.setItem('dn_lang', lang); }catch(e){} window.DN_LANG = lang;
   document.documentElement.setAttribute('lang', lang);
@@ -50647,6 +50747,13 @@ function setLang(next, opts){
   updateToggle(); updateOfflineBanner();
   if(!opts.silent) announce();
   try{ window.scrollTo(sx, sy); }catch(e){}
+  try{
+    for(var sj=0; sj<scrollSnap.length; sj++){ scrollSnap[sj][0].scrollTop = scrollSnap[sj][1]; scrollSnap[sj][0].scrollLeft = scrollSnap[sj][2]; }
+    if(focusSnap && document.activeElement !== focusSnap.el && document.contains(focusSnap.el)){
+      focusSnap.el.focus({preventScroll:true});
+      if(focusSnap.start !== null && focusSnap.el.setSelectionRange) focusSnap.el.setSelectionRange(focusSnap.start, focusSnap.end);
+    }
+  }catch(e){}
   return lang;
 }
 function updateOfflineBanner(){
