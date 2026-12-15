@@ -15,14 +15,14 @@ describe('ai-product-image foundation (OFF by default)', () => {
       AI_PRODUCT_IMAGE_ENABLED: '1', AI_PRODUCT_IMAGE_PROVIDER: 'pollinations',
     }).enabled).toBe(false);
     const on = aiImageConfigFromEnv({
-      AI_PRODUCT_IMAGE_ENABLED: 'true', AI_PRODUCT_IMAGE_PROVIDER: 'pollinations',
+      AI_PRODUCT_IMAGE_ENABLED: 'true', AI_PRODUCT_IMAGE_PROVIDER: 'cloudflare',
     });
-    expect(on).toEqual({ enabled: true, provider: 'pollinations', dailyLimitPerActivity: 10 });
+    expect(on).toEqual({ enabled: true, provider: 'cloudflare', dailyLimitPerActivity: 3 });
   });
 
   it('daily limit is bounded and defaults safely', () => {
-    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '0' }).dailyLimitPerActivity).toBe(10);
-    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '9999' }).dailyLimitPerActivity).toBe(10);
+    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '0' }).dailyLimitPerActivity).toBe(3);
+    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '9999' }).dailyLimitPerActivity).toBe(3);
     expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '25' }).dailyLimitPerActivity).toBe(25);
   });
 

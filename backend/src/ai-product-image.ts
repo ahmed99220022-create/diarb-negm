@@ -61,12 +61,15 @@ export function aiImagePublishable(state: AiImageState): boolean {
 export interface AiImageConfig {
   enabled: boolean;
   /** اسم المزوّد المجاني المختار لاحقًا؛ 'none' = لا مزوّد مركّب. */
-  provider: 'none' | 'pollinations' | 'huggingface' | 'cloudflare' | 'selfhosted';
+  provider: 'none' | 'cloudflare' | 'pollinations' | 'selfhosted';
   /** حد يومي لكل نشاط حتى لا تُستنزف الحصة المجانية المشتركة. */
   dailyLimitPerActivity: number;
 }
 
-const PROVIDERS = ['pollinations', 'huggingface', 'cloudflare', 'selfhosted'] as const;
+// بحث 2026-12-15: Cloudflare Workers AI وحده مجاني بلا بطاقة وقابل
+// للاستخدام التجاري (~57-95 صورة/يوم للتطبيق كله)؛ Pollinations
+// بديل متدهور فقط (شعار+كاش عام)؛ Hugging Face لم يعد مجانيًا.
+const PROVIDERS = ['cloudflare', 'pollinations', 'selfhosted'] as const;
 
 /**
  * الإعداد من البيئة — مقفول افتراضيًا بلا استثناء: التفعيل يحتاج
@@ -82,7 +85,7 @@ export function aiImageConfigFromEnv(
   const enabled = env.AI_PRODUCT_IMAGE_ENABLED === 'true' && provider !== 'none';
   const rawLimit = Number(env.AI_PRODUCT_IMAGE_DAILY_LIMIT);
   const dailyLimitPerActivity = Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100
-    ? rawLimit : 10;
+    ? rawLimit : 3; // الحصة المجانية كلها عشرات الصور يوميًا
   return { enabled, provider: enabled ? provider : 'none', dailyLimitPerActivity };
 }
 
