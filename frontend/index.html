@@ -49852,8 +49852,15 @@ var PHRASE_RES = KEYS.filter(function(k){return k.length>=3 && /\s/.test(k);}) /
 function digits(s){return s.replace(/[\u0660-\u0669]/g,function(c){return String(c.charCodeAt(0)-0x660);})
   .replace(/[\u06F0-\u06F9]/g,function(c){return String(c.charCodeAt(0)-0x6F0);})
   .replace(/\u066B/g,'.').replace(/\u066C/g,',').replace(/،/g,', ');}
+var translateCache = (typeof Map !== 'undefined') ? new Map() : null;
 function translateString(s){
   if(!s || !AR.test(s)) return s;
+  if(translateCache && translateCache.has(s)) return translateCache.get(s);
+  var result = translateStringUncached(s);
+  if(translateCache){ if(translateCache.size > 5000) translateCache.clear(); translateCache.set(s, result); }
+  return result;
+}
+function translateStringUncached(s){
   var lead = (s.match(/^\s*/) || [''])[0], trail = (s.match(/\s*$/) || [''])[0];
   var core = s.trim();
   if(Object.prototype.hasOwnProperty.call(DICT, core)) return lead + DICT[core] + trail;
@@ -49874,7 +49881,7 @@ function translateString(s){
 }
 var lang = 'ar';
 try{ var saved = localStorage.getItem('dn-lang') || localStorage.getItem('dn_lang'); if(saved==='en'||saved==='ar') lang = saved; }catch(e){}
-var origText = new WeakMap(), origAttr = new WeakMap(), tracked = [];
+var origText = new WeakMap(), origAttr = new WeakMap(), appliedAttr = new WeakMap(), tracked = [];
 var ATTRS = ['placeholder','title','aria-label','alt'];
 function skipped(el){
   return !el || (el.closest && el.closest('[data-no-i18n],[data-user-content],script,style,textarea,[contenteditable="true"]'));
@@ -49886,7 +49893,10 @@ function translateNode(root){
   while((n = walker.nextNode())){
     if(skipped(n.parentElement)) continue;
     if(!AR.test(n.nodeValue)) continue;
+    /* Stale-value guard (5b2c698 equivalent): a live app update that
+       differs from our applied translation is the NEW source. */
     if(!origText.has(n)){ origText.set(n, n.nodeValue); tracked.push(n); }
+    else if(n.nodeValue !== translateString(origText.get(n))) origText.set(n, n.nodeValue);
     var t = translateString(origText.get(n));
     if(t !== n.nodeValue) n.nodeValue = t;
   }
@@ -49898,8 +49908,9 @@ function translateNode(root){
       var a = ATTRS[j], v = el.getAttribute && el.getAttribute(a);
       if(v && AR.test(v)){
         var m = origAttr.get(el); if(!m){ m = {}; origAttr.set(el, m); if(tracked.indexOf(el)===-1) tracked.push(el); }
-        if(!(a in m)) m[a] = v;
-        var tv = translateString(m[a]);
+        var am = appliedAttr.get(el); if(!am){ am = {}; appliedAttr.set(el, am); }
+        if(!(a in m) || (v !== am[a] && v !== m[a])) m[a] = v;
+        var tv = translateString(m[a]); am[a] = tv;
         if(tv !== v) el.setAttribute(a, tv);
       }
     }
@@ -49928,6 +49939,17 @@ function startObserver(){
             origText.set(n, n.nodeValue); if(tracked.indexOf(n)===-1) tracked.push(n);
             n.nodeValue = translateString(n.nodeValue);
           }
+        } else if(mu.type === 'attributes'){
+          var el = mu.target, at = mu.attributeName;
+          if(skipped(el) || ATTRS.indexOf(at) === -1) continue;
+          var av = el.getAttribute && el.getAttribute(at);
+          var aam = appliedAttr.get(el);
+          if(av && AR.test(av) && !(aam && av === aam[at])){
+            var om = origAttr.get(el); if(!om){ om = {}; origAttr.set(el, om); if(tracked.indexOf(el)===-1) tracked.push(el); }
+            if(!aam){ aam = {}; appliedAttr.set(el, aam); }
+            om[at] = av; aam[at] = translateString(av);
+            if(aam[at] !== av) el.setAttribute(at, aam[at]);
+          }
         } else {
           for(var k=0;k<mu.addedNodes.length;k++){
             var a = mu.addedNodes[k];
@@ -49940,7 +49962,7 @@ function startObserver(){
     }catch(e){}
     applying = false;
   });
-  observer.observe(document.body, {childList:true, subtree:true, characterData:true});
+  observer.observe(document.body, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:ATTRS});
 }
 function stopObserver(){
   if(observer){ try{ observer.disconnect(); }catch(e){} observer = null; }
