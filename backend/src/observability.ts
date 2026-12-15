@@ -60,7 +60,7 @@ export function observabilityFlag(
 // ---------------------------------------------------------------------------
 // Redaction — the single choke point before anything reaches a log sink.
 // ---------------------------------------------------------------------------
-const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv|email|phone|mobile|whatsapp|national[_-]?id|address|verification|otp[_-]?code)/i;
+const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv|email|phone|mobile|whatsapp|national[_-]?id|address|verification|otp[_-]?code|refresh|vapid|p256dh|endpoint|dn_refresh|supabase)/i;
 const MAX_LOG_STRING = 500;
 const MAX_LOG_DEPTH = 4;
 const MAX_LOG_KEYS = 32;
@@ -71,14 +71,40 @@ const MAX_LOG_KEYS = 32;
 export function redactLogString(input: unknown, maxLength = MAX_LOG_STRING): string {
   let s = String(input ?? '');
   s = s
+    // Phase8-B L-1: this app's OWN credential shapes, bare (not only
+    // as token=…/Bearer): opaque refresh token dnr.<session>.<secret>
+    // is the highest-value session credential and must never survive
+    // an error message/stack that embeds it.
+    .replace(/\bdnr\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[redacted-refresh]')
+    // dn_refresh cookie value in a raw Cookie/Set-Cookie header, a
+    // key=value pair, or a JSON-ish "dn_refresh":"…" pair.
+    .replace(/\bdn_refresh(["']?\s*[:=]\s*["']?)[^"';\s,}\]]+/gi, 'dn_refresh$1[redacted]')
+    // Whole Cookie/Set-Cookie header value (every cookie in it, not
+    // just the first pair) when a header string slips into a log.
+    .replace(/\b(cookie|set-cookie)(\s*[:=]\s*)[^\r\n]+/gi, '$1$2[redacted]')
+    // Supabase API keys (new sb_secret_/sb_publishable_ shapes and
+    // the sbp_ personal-access-token shape); service-role JWTs are
+    // caught by the JWT rule below.
+    .replace(/\b(?:sb_(?:secret|publishable)_[A-Za-z0-9_-]{8,}|sbp_[A-Za-z0-9_-]{16,})\b/g, '[redacted-token]')
+    // Web-push endpoint URLs are capability URLs: the path alone
+    // authorises sending to that device. Keep the service host for
+    // diagnosis, drop the capability path/query entirely.
+    .replace(/(https?:\/\/(?:fcm\.googleapis\.com|android\.googleapis\.com|[A-Za-z0-9-]+\.push\.apple\.com|[A-Za-z0-9.-]+\.push\.services\.mozilla\.com|[A-Za-z0-9.-]+\.notify\.windows\.com))\/[^\s'")\]]+/gi, '$1/[redacted]')
+    // VAPID keys in key=value / JSON-ish form (a bare 43-char
+    // base64url private key is indistinguishable from any id, so
+    // the contextual form is the enforceable rule; structured logs
+    // drop vapid* keys via SENSITIVE_KEY).
+    .replace(/\b(vapid[_-]?(?:private|public)?[_-]?key|vapid_private|vapid_public)(["']?\s*[:=]\s*["']?)[A-Za-z0-9_-]{8,}/gi, '$1$2[redacted]')
     // scheme://user:pass@host (postgres/redis/https signed URLs)
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s'"]+@/gi, '$1[redacted]@')
     // Authorization: Bearer/Basic <value>, bare Bearer <jwt-ish>
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     // JWT shape
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[redacted-jwt]')
-    // key=value / key: value for sensitive keys (quoted or bare)
-    .replace(/\b(password|passwd|secret|token|api[_-]?key|otp|authorization|cookie|email|phone|mobile|iban|card(?:[_-]?number)?|cvv)\b\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi, '$1=[redacted]')
+    // key=value / key: value for sensitive keys (quoted or bare).
+    // Compound keys (refresh_token, access_token, …) named explicitly:
+    // \btoken\b never matches inside refresh_token.
+    .replace(/\b(password|passwd|secret|refresh[_-]?token|access[_-]?token|id[_-]?token|token|api[_-]?key|otp|authorization|cookie|email|phone|mobile|iban|card(?:[_-]?number)?|cvv|p256dh|endpoint)\b\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi, '$1=[redacted]')
     // query-string secrets if a full URL slipped through
     .replace(/([?&](?:token|code|otp|key|secret|signature|sig)=)[^&\s'"]+/gi, '$1[redacted]')
     // well-known secret-token shapes (provider keys in error text)

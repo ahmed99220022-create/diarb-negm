@@ -410,11 +410,27 @@ describe('M3 bucket privacy + upload hardening', () => {
     expect(sniffImageDimensions(png(20000, 20000))).toEqual({ width: 20000, height: 20000 });
     expect(imageDimensionsSafe(png(20000, 20000))).toBe(false);
     expect(imageDimensionsSafe(png(880, 660))).toBe(true);
+    // Phase8-B U-1: unreadable dimensions are rejected (fail closed)
+    // for every accepted type — truncated PNG (no IHDR), header-only
+    // JPEG (no SOF), truncated WebP (no VP8 chunk).
+    const truncPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const headerJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const truncWebp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0, 0, 0]), Buffer.from('WEBP')]);
+    expect(sniffImageDimensions(truncPng)).toBeNull();
+    expect(imageDimensionsSafe(truncPng)).toBe(false);
+    expect(imageDimensionsSafe(headerJpeg)).toBe(false);
+    expect(imageDimensionsSafe(truncWebp)).toBe(false);
     const fetchFn = async () => resp(200, bucketBody(true));
     const svc = new UploadsService(fetchFn as never);
     await expect(svc.uploadPhoto('u1', {
       buffer: png(20000, 20000), mimetype: 'image/png',
       size: 33, originalname: 'bomb.png',
+    }, 'product')).rejects.toMatchObject({ status: 400 });
+    // U-1 at the upload boundary: header-only JPEG refused 400
+    // before storage, even though magic bytes + MIME match.
+    await expect(svc.uploadPhoto('u1', {
+      buffer: headerJpeg, mimetype: 'image/jpeg',
+      size: headerJpeg.length, originalname: 'trunc.jpg',
     }, 'product')).rejects.toMatchObject({ status: 400 });
   });
 

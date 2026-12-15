@@ -177,6 +177,54 @@ export function maskPhonesForPush(text: string): string {
   );
 }
 
+/** Phase8-B P-1 (safer default, declared): lock-screen push must not
+ *  carry names, addresses or delivery/OTP codes either — masking was
+ *  identifier-shaped only (phone/payment/email). Free-text names
+ *  cannot be recognised reliably in general, so the enforceable
+ *  conservative rules are contextual + quoted-span:
+ *  - delivery/OTP/verification codes after their label,
+ *  - address values after an address label, and bare street+number,
+ *  - «quoted» spans (how notify() callers embed customer/vendor/
+ *    courier/shop/product names) except a small allowlist of fixed
+ *    UI labels the instruction itself needs («تم الاستلام»…),
+ *  - unquoted names in the narrow «إيصال من <name>» / «العميل: <name>»
+ *    shapes, and medicine names after their label.
+ *  The in-app bell row is saved BEFORE push and is never touched —
+ *  full detail stays inside the app for the authorised recipient.
+ *  Residual (declared): an unquoted free-text name outside these
+ *  shapes can still reach the lock screen; fully generic push copy
+ *  remains Ahmed's product option if he wants that stronger rule. */
+const PUSH_QUOTED_ALLOWLIST = new Set([
+  'تم الاستلام', 'موافق', 'إلغاء', 'تأكيد', 'ديرب نجم', 'مخفي',
+]);
+export function maskPrivateForPush(text: string): string {
+  return maskPhonesForPush(text)
+    // Delivery / OTP / verification codes (label + digits, any digit
+    // system). «أدخل كود التسليم في تطبيقك» has no digits — untouched.
+    .replace(/(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق)|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام)|كودك|otp|verification\s+code|delivery\s+code)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
+      '$1$2مخفي')
+    // Address value after its label, up to the clause separator.
+    .replace(/(العنوان(?:\s+التفصيلي)?|عنوان\s+(?:التوصيل|الاستلام|العميل|السكن)|عنوانه|عنوانها)(\s*[:：]\s*)[^،\n—;]+/g,
+      '$1$2مخفي')
+    .replace(/(العنوان)\s+((?:شارع|طريق|حي|قرية|عزبة|بجوار|أمام)[^،\n—;]*)/g,
+      '$1: مخفي')
+    // Bare street address with a building number.
+    .replace(/شارع\s+[^\s،,]+(?:\s+[^\s،,]+){0,3}?\s*(?:رقم|عمارة|برج|منزل|بيت)\s*[0-9٠-٩۰-۹]+/g,
+      'عنوان مخفي')
+    // Medicine after its label (rx context).
+    .replace(/(الدواء|العلاج|الروشتة|الوصفة(?:\s+الطبية)?)(\s*[:：]\s*)[^،\n—;]+/g,
+      '$1$2مخفي')
+    // Unquoted name in narrow sender shapes.
+    .replace(/(إيصال من|دفعة من|طلب من|حجز من|رسالة من|تقييم من)\s+[ء-ي]{2,}(?:\s+[ء-ي]{2,}){0,2}(?=\s*(?:\(|،|,|بقيمة|$))/g,
+      '$1 مخفي')
+    .replace(/(العميل|المستخدم|المريض|الزبون)(\s*[:：]\s*)[^\s،,—(]+(?:\s+[^\s،,—(]+){0,2}/g,
+      '$1$2مخفي')
+    // Quoted spans: embedded names/shops/products. Fixed UI labels
+    // the instruction needs stay readable.
+    .replace(/«([^»]{1,80})»/g, (whole, inner: string) =>
+      PUSH_QUOTED_ALLOWLIST.has(inner.trim()) ? whole : '«مخفي»');
+}
+
 export interface PushPayload {
   title: string;
   body: string;
@@ -1093,6 +1141,14 @@ export class PushService {
   async sendToUser(userId: string, payload: PushPayload): Promise<{
     subscriptions: number; sent: number; failed: number; results: PushSendResult[]; queued?: boolean;
   }> {
+    // P-1: mask BEFORE queueing too, so the raw private text is
+    // never stored in the queue either. Idempotent — the direct
+    // send masks again at the wire. Bell row already saved raw.
+    payload = {
+      ...payload,
+      title: maskPrivateForPush(payload.title),
+      body: maskPrivateForPush(payload.body),
+    };
     if (this.queue) {
       // Instant SSE signal now; the web-push fan-out rides the
       // queue (retry + concurrency cap). Callers get a queued ack
@@ -1139,8 +1195,8 @@ export class PushService {
     // explicit tag each send gets a fresh unique one.
     const tag = payload.tag?.trim() ? payload.tag.trim().slice(0, 100) : uniqueTag();
     const body = JSON.stringify({
-      title: maskPhonesForPush(payload.title).slice(0, 100),
-      body: maskPhonesForPush(payload.body).slice(0, 200),
+      title: maskPrivateForPush(payload.title).slice(0, 100),
+      body: maskPrivateForPush(payload.body).slice(0, 200),
       url: payload.url ?? '/',
       tag,
     });

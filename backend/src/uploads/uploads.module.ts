@@ -151,10 +151,15 @@ export function sniffImageDimensions(buf: Buffer): { width: number; height: numb
 }
 export function imageDimensionsSafe(buf: Buffer): boolean {
   const d = sniffImageDimensions(buf);
-  // Unreadable dimensions = no decodable frame header, so no
-  // decompression bomb either; the magic-byte + mime pin already
-  // applied. A PARSED size over the caps is the bomb — reject it.
-  if (!d) return true;
+  // Phase8-B U-1: unreadable dimensions are REJECTED (fail closed).
+  // The old tolerance assumed no parseable header = no decodable
+  // frame = no bomb, but a polyglot/truncated header can parse in a
+  // browser while failing here, bypassing the pixel cap entirely.
+  // Every real JPEG/PNG/WebP from a camera or editor carries a
+  // parseable SOF/IHDR/VP8 header; a file without one is corrupt or
+  // crafted, and the user can re-export/retry. (The sniff comment
+  // above always said null = تُرفض عند الرفع — now true.)
+  if (!d) return false;
   return d.width >= 1 && d.height >= 1
     && d.width <= MAX_PHOTO_DIMENSION && d.height <= MAX_PHOTO_DIMENSION
     && d.width * d.height <= MAX_PHOTO_PIXELS;
@@ -769,11 +774,12 @@ export class UploadsService {
         message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
     }
-    // M3: declared dimensions over the caps = decompression bomb.
+    // M3 + U-1: declared dimensions over the caps = decompression
+    // bomb; unreadable dimensions = corrupt/crafted — both refused.
     if (!imageDimensionsSafe(file.buffer)) {
       throw new BadRequestException({
         statusCode: 400, code: 'photo-dimensions-too-large',
-        message: 'أبعاد الصورة كبيرة أوي — صغّرها وحاول تاني',
+        message: 'الصورة مش مقروءة أو أبعادها كبيرة أوي — جرّب صورة تانية',
       });
     }
     if (!opts.rateAlreadyCounted) await this.assertUploadRate(userId);
