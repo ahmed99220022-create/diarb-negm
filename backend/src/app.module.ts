@@ -7,6 +7,7 @@ import { Module, Controller, Get, Optional, Inject, ServiceUnavailableException,
 import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
+import { ContentI18nSubscriber } from './content-i18n.subscriber';
 import { resolveSynchronize, resolveDbSsl } from './db-config';
 import { isProductionLike } from './prod-env';
 import { AuthModule } from './auth/auth.module';
@@ -162,6 +163,8 @@ export class HealthController {
       // (resolveDbSsl, db-config.ts); localhost stays plain.
       ...(resolveDbSsl() ? { ssl: resolveDbSsl() } : {}),
       entities: ALL_ENTITIES,
+      // ترجمة المحتوى عربي/إنجليزي على كل حفظ (أحمد 2026-12-15).
+      subscribers: [ContentI18nSubscriber],
       synchronize: resolveSynchronize(), // db-config.ts — prod defaults OFF, migrations own schema
       // Fix round 6, I8 — the Supabase pooler round-trip dominates every
       // heavy read, so the API keeps a larger pool (default pg max is 10:

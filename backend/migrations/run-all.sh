@@ -98,6 +98,7 @@ FILES=(
   option-toggles.sql
   delivery-fee-place-name-en.sql
   design216-ease-order-extras-policy.sql
+  content-i18n-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

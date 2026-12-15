@@ -669,11 +669,14 @@ export class Vendor {
   @Column() categoryId!: string;
   /** Short description shown on the business page (from the app's demo catalog). */
   @Column({ nullable: true }) description?: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
   /** Photo shown on the business card and business page (D9 — seed
    *  businesses reuse their verified product photos). */
   @Column({ nullable: true }) imageUrl?: string;
   /** Working hours as shown on the business page, e.g. '10 صباحًا — 10 مساءً'. */
   @Column({ nullable: true }) hours?: string;
+  @Column({ type: 'varchar', nullable: true }) hoursEn?: string | null;
   /** «فاتح دلوقتي» (better-features فكرة 5) — الحد الأدنى من ميزة
    *  «مغلق/إجازة + مواعيد عمل» (فرع fix-f32-feat-vendorops غير
    *  المدموج): workingDays أرقام أيام الأسبوع 0 = الأحد … 6 = السبت،
@@ -687,8 +690,10 @@ export class Vendor {
   @Column({ type: 'varchar', nullable: true }) closedFrom?: string | null;
   @Column({ type: 'varchar', nullable: true }) closedUntil?: string | null;
   @Column({ type: 'varchar', nullable: true }) closedReason?: string | null;
+  @Column({ type: 'varchar', nullable: true }) closedReasonEn?: string | null;
   @Column({ nullable: true }) city?: string;
   @Column({ nullable: true }) area?: string;
+  @Column({ type: 'varchar', nullable: true }) areaEn?: string | null;
   /** Business contact mobile (mandatory at join-request time: 01 + 9 digits).
    *  Shown on the business page; also the number Ahmed is notified about on
    *  ad views / contact taps. Stored separately from paymentDetails. */
@@ -851,7 +856,10 @@ export class Product {
   @Column() nameAr!: string;
   /** وصف المنتج — حده التطبيقي PRODUCT_DESCRIPTION_MAX (2000). */
   @Column({ type: 'varchar', nullable: true }) description?: string | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
+
   /** Price before discount (shown struck through on the product card). */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) oldPrice?: number | null;
   @Column({ nullable: true }) imageUrl?: string;
@@ -1258,7 +1266,9 @@ export class BookableResource {
   @Column({ type: 'int', nullable: true }) maxBookingsPerHalfHour?: number | null;
   @Column({ type: 'int', nullable: true }) maxBookingsPerHour?: number | null;
   @Column() nameAr!: string;
-  @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
+
   /** Night rate for field-type resources (e.g. floodlit hours). When set,
    *  bookings starting at/after nightFromHour are charged this instead of
    *  pricePerUnit (the daytime rate). Single source of truth for the
@@ -1547,7 +1557,9 @@ export class DeliveryCompany {
   /** Company name — unique, the same name couriers see in the
    *  registration dropdown and in their affiliation label. */
   @Column() name!: string;
-  @Column({ type: 'varchar', nullable: true }) phone?: string | null;
+  @Column({ type: 'varchar', nullable: true }) phone?: string | null;  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
+
   @Column({ type: 'varchar', nullable: true }) email?: string | null;
   @Column({ type: 'varchar', nullable: true }) address?: string | null;
   /** Billing model, exactly like a vendor's (R65): 'subscription' =
@@ -1699,6 +1711,8 @@ export class Delivery {
 export class SubscriptionPlan {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() nameAr!: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
   @Column({ nullable: true }) categoryId?: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) priceMonthly!: number;
   @Column({ type: 'jsonb', default: {} }) features!: Record<string, unknown>;
@@ -2326,6 +2340,9 @@ export class CompanyTask {
   @Column() titleAr!: string;
   @Column({ nullable: true }) description?: string;
   @Column({ nullable: true }) assigneeId?: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
   @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
   @Column({ type: 'date', nullable: true }) dueDate?: string | null;
   @Column({ type: 'varchar', default: 'open' }) status!: TaskStatus;
@@ -2380,6 +2397,9 @@ export class NewsItem {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() title!: string;
   @Column({ type: 'text' }) body!: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
+  @Column({ type: 'text', nullable: true }) bodyEn?: string | null;
   @Column() source!: string;
   @Column({ type: 'varchar', nullable: true }) cat?: string | null;
   @Column({ nullable: true }) publishedBy?: string;
@@ -2398,6 +2418,8 @@ export class AdCampaign {
   @Column({ type: 'varchar' }) package!: AdPackage; // weekly | monthly
   @Column() titleAr!: string;
   @Column({ nullable: true }) imageUrl?: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
   @Column({ nullable: true }) targetSectionId?: string;
   @Column({ nullable: true }) targetZone?: string;
   /** Fix round 14 (B4 — note 36): the «النوع» of the ad in the ONE
@@ -2428,8 +2450,12 @@ export class AdCampaign {
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true }) itemPrice?: number | null;
   @Column({ type: 'text', nullable: true }) description?: string | null;
   @Column({ type: 'varchar', nullable: true }) contactPhone?: string | null;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'text', nullable: true }) descriptionEn?: string | null;
   @Column({ type: 'int', nullable: true }) sizeSqm?: number | null;
   @Column({ type: 'text', nullable: true }) features?: string | null;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'text', nullable: true }) featuresEn?: string | null;
   /** Who submitted the ad (user id). Needed for resident listings:
    *  a listing is filed under the shared merged-ads activity (owned
    *  by the admin), so vendor ownership alone cannot show a resident
@@ -2512,6 +2538,9 @@ export class Department {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() nameAr!: string;
   @Column({ nullable: true }) description?: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -2623,6 +2652,14 @@ export class Job {
   @Column({ nullable: true }) salaryText?: string;
   @Column({ nullable: true }) description?: string;
   @Column({ nullable: true }) specialization?: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) companyNameEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) locationEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) typeEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) salaryTextEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) specializationEn?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -2660,6 +2697,8 @@ export class Coupon {
   @Column({ nullable: true }) description?: string;
   @Column({ default: true }) active!: boolean;
   @Column({ type: 'varchar', nullable: true }) vendorId?: string | null;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -2706,6 +2745,10 @@ export class SeekerProfile {
   @Column() title!: string;
   @Column({ nullable: true }) specialization?: string;
   @Column({ nullable: true }) experience?: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) specializationEn?: string | null;
+  @Column({ type: 'varchar', nullable: true }) experienceEn?: string | null;
   @Column({ nullable: true }) phone?: string;
   @Column({ nullable: true }) notes?: string;
   /** Fix round 10 (J-1/J-7): the frontend seeker form sends `area`
@@ -3346,6 +3389,9 @@ export class Banner {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() title!: string;
   @Column({ type: 'text' }) text!: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) titleEn?: string | null;
+  @Column({ type: 'text', nullable: true }) textEn?: string | null;
   @Column({ default: '#11603f' }) color!: string;
   @Column({ default: true }) active!: boolean;
   @Column({ default: 0 }) sortOrder!: number;
@@ -3461,6 +3507,8 @@ export class PlatformCost {
 export class ExpenseCategory {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'varchar', unique: true }) name!: string;
+  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
   /** true = من الخمس الجاهزة (تُزرع تلقائيًا — لا ميزة خاصة غير ذلك). */
   @Column({ type: 'boolean', default: false }) isDefault!: boolean;
   @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
