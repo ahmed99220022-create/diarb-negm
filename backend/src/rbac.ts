@@ -24,6 +24,7 @@ import { DataSource, EntityManager, In } from 'typeorm';
 import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig, type TeamPermissionWindow } from './entities';
 import type { AuthedUser } from './common';
 import { isGrantExpired, effectiveAccountStatus } from './grant-duration';
+import { SENSITIVE_TEAM_PERMISSIONS } from './role-permissions';
 import {
   resolveOptionToggle, toggleScopeId,
   type OptionToggleRow, type OptionToggleScope,
@@ -1052,8 +1053,14 @@ export function teamPermissionOptionsForActivity(
   for (const code of codes) {
     if (seen.has(code) || !TEAM_GRANTABLE_PERMISSIONS.has(code)) continue;
     seen.add(code);
-    const [labelAr, groupAr, moneySensitive] = TEAM_OPTION_LABELS[code]
+    const [labelAr, groupAr, labelledSensitive] = TEAM_OPTION_LABELS[code]
       ?? [code, 'خيارات إضافية', false];
+    // Sensitive-off-by-default (OPEN POLICY): the catalogue flag the
+    // UI presets strip on is the canonical sensitive set, so a code
+    // sensitive in the frontend (products.delete/resources.create)
+    // can never arrive here labelled safe.
+    const moneySensitive = labelledSensitive
+      || SENSITIVE_TEAM_PERMISSIONS.has(code);
     out.push({ code, labelAr, groupAr, moneySensitive });
   }
   return out;

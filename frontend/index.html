@@ -7147,7 +7147,7 @@ var TEAM_PERMS = [
   {key:'viewPayments', code:'payments.view', group:'payments', label:'عرض المدفوعات والتسويات', sensitive:true, cats:['food','fashion','mobiles','pharmacy','grocery','shops','sports','doctors','edu','homesvc','events','transport','outings']},
   {key:'confirmOrderReceipts', code:'orders.confirm_payment', group:'payments', label:'تأكيد/رفض إيصالات الطلبات', sensitive:true, cats:['food','fashion','mobiles','pharmacy','grocery','shops']},
   {key:'confirmBookingReceipts', code:'bookings.confirm_payment', group:'payments', label:'تأكيد/رفض إيصالات الحجوزات', sensitive:true, cats:['sports','doctors','events','outings','edu','food','homesvc']},
-  {key:'viewRefunds', code:'refunds.view', group:'payments', label:'عرض استردادات النشاط', cats:['food','fashion','mobiles','pharmacy','grocery','shops','sports','doctors','edu','homesvc','events','transport','outings']},
+  {key:'viewRefunds', code:'refunds.view', group:'payments', label:'عرض استردادات النشاط', sensitive:true, cats:['food','fashion','mobiles','pharmacy','grocery','shops','sports','doctors','edu','homesvc','events','transport','outings']},
   {key:'cashProofRefunds', code:'refunds.cash_proof', group:'payments', label:'إثبات دفع الاستردادات (كاش/تحويل)', sensitive:true, cats:['food','fashion','mobiles','pharmacy','grocery','shops','sports','doctors','edu','homesvc','events','transport','outings']}
 ];
 /* TEAM-OPTIONS-BEGIN — خيارات موظفين حسب نشاط التاجر + مدد مؤقتة.
@@ -7173,7 +7173,7 @@ var TEAM_ROLE_PRESETS = {
   receptionist: ['viewOrders','updateOrderStatus','viewBookings','rescheduleBookings','viewServiceRequests'],
   staff: ['viewOrders','viewBookings','viewServiceRequests']
 };
-var TEAM_UI = {busy:{}, teamLoading:{}, teamError:{}, teamAttempt:{}, optionsCatalogue:{}, optionsAttempt:{}, invitePerms:null, inviteBizId:null};
+var TEAM_UI = {busy:{}, teamLoading:{}, teamError:{}, teamAttempt:{}, optionsCatalogue:{}, optionsAttempt:{}, invitePerms:null, inviteBizId:null, inviteDraft:null, inviteError:'', inviteSearchMsg:'', inviteSearchOk:false};
 /* خيارات كتالوج الخادم اللي مالهاش خانة محلية (wallet.view/
    refunds.create/deliveries.view/…): تتسجل هنا بمفتاح srv:<code>
    وباسمها ومجموعتها وحساسيتها من الخادم نفسه، فتبقى قابلة
@@ -21962,6 +21962,9 @@ __bridge('addDept',function(){return addDept;},function(v){addDept=v;});
 __bridge('addMerchant',function(){return addMerchant;},function(v){addMerchant=v;});
 __bridge('addTeamMember',function(){return addTeamMember;},function(v){addTeamMember=v;});
 __bridge('applyTeamInvitePreset',function(){return applyTeamInvitePreset;},function(v){applyTeamInvitePreset=v;});
+__bridge('teamInviteDraftSave',function(){return teamInviteDraftSave;},function(v){teamInviteDraftSave=v;});
+__bridge('i2InviteDraftSave',function(){return i2InviteDraftSave;},function(v){i2InviteDraftSave=v;});
+__bridge('TEAM_UI',function(){return TEAM_UI;},function(v){TEAM_UI=v;});
 __bridge('applyTeamMemberPreset',function(){return applyTeamMemberPreset;},function(v){applyTeamMemberPreset=v;});
 __bridge('endTeamWindow',function(){return endTeamWindow;},function(v){endTeamWindow=v;});
 __bridge('i1CancelInvitation',function(){return i1CancelInvitation;},function(v){i1CancelInvitation=v;});
@@ -37382,13 +37385,47 @@ function teamGroupedPermsHTML(b, m, busy){
   }
   return h;
 }
+/* حالة دعوة الفريق كلها في TEAM_UI مش في DOM بس: المدخلات (اسم/
+   موبايل/دور/انتهاء/مدة مؤقتة) والمفاتيح ورسالة قناة غير متاحة
+   تنجو من أي render (مزامنة خلفية/فشل إرسال/فشل بحث) وتظهر زي
+   ما اتكتبت — والنجاح بس هو اللي يمسحها. */
+function teamInviteDraft(){
+  if(!TEAM_UI.inviteDraft) TEAM_UI.inviteDraft = {name:'', phone:'', role:'staff', expires:'', tempPerm:'', tempEffect:'allow', tempDuration:'week', tempUntil:''};
+  return TEAM_UI.inviteDraft;
+}
+function teamInviteDraftSave(){
+  var d = teamInviteDraft();
+  [['tm-name','name'],['tm-phone','phone'],['tm-role','role'],['tm-expires','expires'],
+   ['tm-temp-perm','tempPerm'],['tm-temp-effect','tempEffect'],
+   ['tm-temp-duration','tempDuration'],['tm-temp-until','tempUntil']].forEach(function(pair){
+    var el = document.getElementById(pair[0]);
+    if(el) d[pair[1]] = el.value;
+  });
+  return d;
+}
+function teamInviteReset(bizId){
+  TEAM_UI.inviteBizId = bizId; TEAM_UI.invitePerms = null;
+  TEAM_UI.inviteDraft = null; TEAM_UI.inviteError = '';
+  TEAM_UI.inviteSearchMsg = ''; TEAM_UI.inviteSearchOk = false;
+}
+function teamInviteClearDrafts(){
+  teamInviteReset(TEAM_UI.inviteBizId);
+  try{ if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['tm-name','tm-phone','tm-role','tm-expires','tm-temp-perm','tm-temp-effect','tm-temp-duration','tm-temp-until']); }catch(e){}
+}
+function teamInviteChannelError(e){
+  var st = e && e.status;
+  var msg = (e && e.message) ? String(e.message) : '';
+  var ar = /[\u0600-\u06FF]/.test(msg);
+  if(!st || st >= 500) return 'قناة الدعوة غير متاحة دلوقتي — بياناتك وصلاحياتك محفوظة زي ما هي، جرّب الإرسال تاني.' + (ar ? ' (' + msg + ')' : '');
+  return (ar ? msg : 'ماقدرناش نبعت الدعوة دلوقتي.') + ' — بياناتك وصلاحياتك محفوظة زي ما هي، عدّل وجرّب تاني.';
+}
 function teamInvitePermsHTML(b){
   var cat = teamCatOfBiz(b);
   var relevant = teamBizRelevantPerms(b);
   var defaults = teamPresetKeys('staff', cat).filter(function(k){ return relevant.some(function(p){ return p.key === k; }); });
   /* DESIGN AGREED: مفاتيح الدعوة تنجو من أي render/خطأ قناة —
      الحالة في TEAM_UI مش في DOM بس. */
-  if(TEAM_UI.inviteBizId !== b.id){ TEAM_UI.inviteBizId = b.id; TEAM_UI.invitePerms = null; }
+  if(TEAM_UI.inviteBizId !== b.id) teamInviteReset(b.id);
   if(!TEAM_UI.invitePerms){ TEAM_UI.invitePerms = {}; defaults.forEach(function(k){ TEAM_UI.invitePerms[k] = true; }); }
   var h = '';
   var groups = TEAM_PERM_GROUPS.slice();
@@ -37428,6 +37465,7 @@ function updateTeamInviteSummary(){
   el.textContent = 'مختار دلوقتي: ' + n + ' صلاحية للموظف الجديد (تقدر تعدّلها قبل الإرسال وبعده).';
 }
 function applyTeamInvitePreset(role){
+  teamInviteDraft().role = role;
   var b = null;
   try{ b = bizOf(VENDOR_BIZ); }catch(e){}
   var keys = teamPresetKeys(role, teamCatOfBiz(b));
@@ -37475,6 +37513,8 @@ vendorTeamTab = function(b){
   /* وغير صاحب النشاط نفسه (موظف منصة/مالكها) لا يرى أزرار المنح. */
   try{ if(b.ownerId && S.currentCustomerId && b.ownerId !== S.currentCustomerId) return ''; }catch(e){}
   var bizId = b.id;
+  if(TEAM_UI.inviteBizId !== bizId) teamInviteReset(bizId);
+  var invDraft = teamInviteDraft();
   var cat = teamCatOfBiz(b);
   var stale = !W4.teamLoaded[bizId] || (Date.now() - (W4.teamLoaded[bizId] || 0) > 60000);
   var attemptedRecently = TEAM_UI.teamAttempt[bizId] && (Date.now() - TEAM_UI.teamAttempt[bizId] < 15000);
@@ -37491,28 +37531,29 @@ vendorTeamTab = function(b){
   var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">فريقي — موظفو نشاطي بصلاحيات محددة <span class="demo-badge">للمالك بس</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">الخيارات اللي تحت دي بتاعة شغل نشاطك' + (catName ? ' في قسم «' + esc(catName) + '»' : '') + ' بس (' + relevant.length + ' صلاحية)، مجمّعة عشان توصل بسرعة. كل صلاحية تقدر تفعّلها أو تعطّلها على طول، أو <b>لمدة</b> وترجع لوحدها. الموظف يسجّل كعميل الأول، وانت تبحث عنه <b>بالاسم ورقم الموبايل معًا</b> وتبعتله دعوة — ما يبقاش في فريقك إلا بعد ما يقبلها. <b>مايقدرش أي عضو</b> إدارة الفريق أو الاشتراك أو بيانات الدفع (دي لك وحدك).</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="tm-name">اسم الموظف (زي ما هو مسجّل تقريبًا)</label><input id="tm-name" data-focus-key="team-invite-name" placeholder="الاسم الكامل للعميل" /></div>'
-    + '<div class="field"><label for="tm-phone">رقم الموبايل المسجّل (بالظبط)</label><input id="tm-phone" data-focus-key="team-invite-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="tm-role">دور العضو — بيضبط صلاحيات بداية لقسمك وتقدر تعدّلها</label><select id="tm-role" data-focus-key="team-invite-role" onchange="applyTeamInvitePreset(this.value)"><option value="staff">موظف</option><option value="manager">مدير نشاط</option><option value="supervisor">مشرف</option><option value="sales">مبيعات</option><option value="cashier">كاشير</option><option value="accountant">محاسب</option><option value="receptionist">استقبال</option></select></div>'
-    + '<div class="field"><label for="tm-expires">صلاحيات العضو لحد (اختياري — فاضي = دائمة)</label><input id="tm-expires" type="datetime-local" /></div>'
+    + '<div class="field"><label for="tm-name">اسم الموظف (زي ما هو مسجّل تقريبًا)</label><input id="tm-name" data-focus-key="team-invite-name" placeholder="الاسم الكامل للعميل" value="' + esc(invDraft.name) + '" oninput="teamInviteDraftSave()" /></div>'
+    + '<div class="field"><label for="tm-phone">رقم الموبايل المسجّل (بالظبط)</label><input id="tm-phone" data-focus-key="team-invite-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(invDraft.phone) + '" oninput="teamInviteDraftSave()" /></div>'
+    + '<div class="field"><label for="tm-role">دور العضو — بيضبط صلاحيات بداية لقسمك وتقدر تعدّلها</label><select id="tm-role" data-focus-key="team-invite-role" onchange="applyTeamInvitePreset(this.value)">' + [['staff','موظف'],['manager','مدير نشاط'],['supervisor','مشرف'],['sales','مبيعات'],['cashier','كاشير'],['accountant','محاسب'],['receptionist','استقبال']].map(function(r){ return '<option value="' + r[0] + '"' + (invDraft.role === r[0] ? ' selected' : '') + '>' + r[1] + '</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="tm-expires">صلاحيات العضو لحد (اختياري — فاضي = دائمة)</label><input id="tm-expires" type="datetime-local" value="' + esc(invDraft.expires) + '" onchange="teamInviteDraftSave()" /></div>'
     + '</div>'
     + '<div class="form-actions"><button type="button" class="btn btn-soft" style="min-height:44px" data-focus-key="team-invite-search" onclick="i1SearchEmployee(\'' + escJs(bizId) + '\')">بحث بالاسم والموبايل معًا</button></div>'
-    + '<div id="tm-search-result" class="small" style="margin-top:8px"></div>'
+    + '<div id="tm-search-result" class="small" style="margin-top:8px">' + (TEAM_UI.inviteSearchMsg ? '<span class="pill ' + (TEAM_UI.inviteSearchOk ? 'pill-paid' : 'pill-late') + '" role="' + (TEAM_UI.inviteSearchOk ? 'status' : 'alert') + '">' + esc(TEAM_UI.inviteSearchMsg) + '</span>' : '') + '</div>'
     + '<div class="sec-head" style="margin-top:10px"><h2>صلاحيات الموظف الجديد في نشاطك</h2><span class="line"></span></div>'
-    + '<p id="tm-perm-summary" class="small" role="status">مختار دلوقتي: ' + teamPresetKeys('staff', cat).length + ' صلاحية للموظف الجديد (تقدر تعدّلها قبل الإرسال وبعده).</p>'
+    + '<p id="tm-perm-summary" class="small" role="status">مختار دلوقتي: ' + (TEAM_UI.invitePerms ? Object.keys(TEAM_UI.invitePerms).filter(function(k){ return TEAM_UI.invitePerms[k]; }).length : teamPresetKeys('staff', cat).length) + ' صلاحية للموظف الجديد (تقدر تعدّلها قبل الإرسال وبعده).</p>'
     + (relevant.length ? '' : '<div class="notice notice-gold">' + icon('info') + '<span>قسم نشاطك مالوش صلاحيات موظفين في اللوحة دلوقتي — تبويباته للمالك بس. تقدر تبعت دعوة، وأي صلاحية ممنوحة من قبل هتفضل ظاهرة ومحفوظة في بطاقة العضو.</span></div>')
     + teamInvitePermsHTML(b)
     + '<fieldset style="border:1px dashed var(--line,#e5e0d5);border-radius:12px;padding:8px 12px;margin:10px 0">'
     + '<legend style="font-weight:800;padding:0 6px">صلاحية مؤقتة مع الدعوة (اختياري)</legend>'
     + '<p class="small muted" style="margin:0 0 8px">لو عاوز صلاحية تشتغل أو تقف لمدة بس من أول ما يقبل الدعوة، اختارها هنا. وبعد القبول تقدر تضبط مدد لأي صلاحية من بطاقة العضو.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="tm-temp-perm">الصلاحية المؤقتة</label><select id="tm-temp-perm" data-focus-key="team-invite-temp-perm"><option value="">بدون صلاحية مؤقتة</option>'
-    + relevant.map(function(p){ return '<option value="' + p.key + '">' + esc(p.label) + '</option>'; }).join('')
+    + '<div class="field"><label for="tm-temp-perm">الصلاحية المؤقتة</label><select id="tm-temp-perm" data-focus-key="team-invite-temp-perm" onchange="teamInviteDraftSave()"><option value="">بدون صلاحية مؤقتة</option>'
+    + relevant.map(function(p){ return '<option value="' + p.key + '"' + (invDraft.tempPerm === p.key ? ' selected' : '') + '>' + esc(p.label) + '</option>'; }).join('')
     + '</select></div>'
-    + '<div class="field"><label for="tm-temp-effect">الاتجاه</label><select id="tm-temp-effect" data-focus-key="team-invite-temp-effect"><option value="allow">تفعيل مؤقت</option><option value="deny">تعطيل مؤقت</option></select></div>'
-    + '<div class="field"><label for="tm-temp-duration">المدة</label><select id="tm-temp-duration" data-focus-key="team-invite-temp-duration"><option value="hour">ساعة</option><option value="dayEnd">لآخر اليوم</option><option value="d3">3 أيام</option><option value="week" selected>أسبوع</option><option value="month">شهر</option><option value="custom">حتى تاريخ ووقت</option></select></div>'
-    + '<div class="field"><label for="tm-temp-until">حتى (بتوقيت القاهرة — لو اخترت تاريخ)</label><input id="tm-temp-until" data-focus-key="team-invite-temp-until" type="datetime-local" /></div>'
+    + '<div class="field"><label for="tm-temp-effect">الاتجاه</label><select id="tm-temp-effect" data-focus-key="team-invite-temp-effect" onchange="teamInviteDraftSave()"><option value="allow"' + (invDraft.tempEffect === 'allow' ? ' selected' : '') + '>تفعيل مؤقت</option><option value="deny"' + (invDraft.tempEffect === 'deny' ? ' selected' : '') + '>تعطيل مؤقت</option></select></div>'
+    + '<div class="field"><label for="tm-temp-duration">المدة</label><select id="tm-temp-duration" data-focus-key="team-invite-temp-duration" onchange="teamInviteDraftSave()">' + [['hour','ساعة'],['dayEnd','لآخر اليوم'],['d3','3 أيام'],['week','أسبوع'],['month','شهر'],['custom','حتى تاريخ ووقت']].map(function(r){ return '<option value="' + r[0] + '"' + (invDraft.tempDuration === r[0] ? ' selected' : '') + '>' + r[1] + '</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="tm-temp-until">حتى (بتوقيت القاهرة — لو اخترت تاريخ)</label><input id="tm-temp-until" data-focus-key="team-invite-temp-until" type="datetime-local" value="' + esc(invDraft.tempUntil) + '" onchange="teamInviteDraftSave()" /></div>'
     + '</div></fieldset>'
+    + (TEAM_UI.inviteError ? '<div class="notice notice-red" role="alert" style="margin-top:10px">' + icon('info') + '<span>' + esc(TEAM_UI.inviteError) + '</span></div>' : '')
     + '<div class="form-actions"><button type="button" class="btn btn-green" style="min-height:44px" data-focus-key="team-invite-send" onclick="addTeamMember()">إرسال دعوة الانضمام</button></div></section>';
   /* الدعوات المعلّقة ظاهرة فعلًا بحالات تحميل/فراغ/خطأ وإلغاء. */
   try{ if(typeof i1PendingInvitationsHTML === 'function') h += i1PendingInvitationsHTML(bizId); }catch(e){}
@@ -37581,6 +37622,8 @@ addTeamMember = function(){
   try{ bizId = VENDOR_BIZ; }catch(e){}
   if(!bizId){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
   if(TEAM_UI.busy.__invite) return;
+  if(!TEAM_UI.inviteBizId) TEAM_UI.inviteBizId = bizId;
+  teamInviteDraftSave();
   var empName = ((document.getElementById('tm-name') || {value: ''}).value || '').trim();
   var empPhone = ((document.getElementById('tm-phone') || {value: ''}).value || '').trim();
   if(!empName || !empPhone){ toast('ابحث بالاسم ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
@@ -37618,12 +37661,15 @@ addTeamMember = function(){
     var extra = body.permissionWindows
       ? (' ومعاها «' + teamPermMeta(tempKey).label + '» ' + (body.permissionWindows[0].effect === 'deny' ? 'معطّلة' : 'مفعّلة') + ' لفترة من أول ما يقبل الدعوة ولمدة ' + Math.max(1, Math.round((new Date(body.permissionWindows[0].endsAt).getTime() - Date.now()) / 3600000)) + ' ساعة.')
       : '';
-    TEAM_UI.invitePerms = null;
+    teamInviteClearDrafts();
     toast('اتبعتت دعوة الانضمام — العضو ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه.' + extra);
     try{ I1.pendingAt[bizId] = 0; }catch(e){}
     teamResyncThenRender(bizId);
   }).catch(function(e){
     TEAM_UI.busy.__invite = false;
+    /* قناة الدعوة غير متاحة/رفض: حالة ثابتة في النموذج والمدخلات
+       والمفاتيح محفوظة — إعادة المحاولة من نفس البيانات. */
+    TEAM_UI.inviteError = teamInviteChannelError(e);
     w4Err(e);
     teamResyncThenRender(bizId);
   });
@@ -37888,7 +37934,21 @@ resetTeamPass = function(memberId){
    رقم الموبايل معًا بالظبط (النتيجة الاسم بس)، تبعت دعوة، وقبول
    العميل وحده يفعّله مندوبًا تابعًا. المندوب الحر كشفه المنفصل
    وذمته في لوحته، والدعوات الواردة يقبلها/يرفضها بنفسه. */
-var I2 = { company: null, companyBiz: null, companyAt: 0, statement: null, statementAt: 0, invitations: null, invitationsAt: 0, searchHit: null };
+var I2 = { company: null, companyBiz: null, companyAt: 0, statement: null, statementAt: 0, invitations: null, invitationsAt: 0, searchHit: null, inviteDraft: null, inviteBizId: null, inviteError: '', inviteSearchMsg: '', inviteSearchOk: false };
+function i2InviteDraft(){
+  if(!I2.inviteDraft) I2.inviteDraft = {name:'', phone:''};
+  return I2.inviteDraft;
+}
+function i2InviteDraftSave(){
+  var d = i2InviteDraft();
+  var n = document.getElementById('i2-name'); if(n) d.name = n.value;
+  var p = document.getElementById('i2-phone'); if(p) d.phone = p.value;
+  return d;
+}
+function i2InviteClearDrafts(){
+  I2.inviteDraft = null; I2.inviteError = ''; I2.inviteSearchMsg = ''; I2.inviteSearchOk = false;
+  try{ if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['i2-name','i2-phone']); }catch(e){}
+}
 function i2FetchCompany(bizId){
   if(I2.companyBiz === bizId && Date.now() - I2.companyAt < 30000) return;
   I2.companyBiz = bizId; I2.companyAt = Date.now();
@@ -37902,16 +37962,19 @@ function i2CompanyCardHTML(b){
   try{ if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(b.id)) return ''; }catch(e){}
   try{ if(b.ownerId && S.currentCustomerId && b.ownerId !== S.currentCustomerId) return ''; }catch(e){}
   i2FetchCompany(b.id);
+  if(I2.inviteBizId !== b.id){ I2.inviteBizId = b.id; i2InviteClearDrafts(); }
+  var i2Draft = i2InviteDraft();
   var c = I2.company;
   var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">مناديب شركتي — موظفون تابعون لها</h3>'
     + '<p class="small muted" style="margin:0 0 12px">المندوب يسجّل كعميل عادي الأول، وانت تبحث عنه <b>بالاسم الكامل ورقم الموبايل معًا بالظبط</b> وتبعتله دعوة — ما يبقاش تابعًا لشركتك إلا بعد ما يقبلها بنفسه. الرقم لازم يطابق 100% والاسم قريب من المسجّل. إشعارات شغله توصله وتوصلك معًا، وانت اللي تضبط صلاحياته ضمن صلاحيات جانب التاجر.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="i2-name">الاسم الكامل للعميل</label><input id="i2-name" placeholder="الاسم زي ما هو مسجّل بالظبط" /></div>'
-    + '<div class="field"><label for="i2-phone">رقم الموبايل المسجّل</label><input id="i2-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="i2-name">الاسم الكامل للعميل</label><input id="i2-name" placeholder="الاسم زي ما هو مسجّل بالظبط" value="' + esc(i2Draft.name) + '" oninput="i2InviteDraftSave()" /></div>'
+    + '<div class="field"><label for="i2-phone">رقم الموبايل المسجّل</label><input id="i2-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="' + esc(i2Draft.phone) + '" oninput="i2InviteDraftSave()" /></div>'
     + '</div>'
+    + (I2.inviteError ? '<div class="notice notice-red" role="alert" style="margin-top:10px">' + icon('info') + '<span>' + esc(I2.inviteError) + '</span></div>' : '')
     + '<div class="form-actions"><button class="btn btn-soft" onclick="i2SearchCourier(\'' + b.id + '\')">بحث بالاسم والموبايل معًا</button>'
     + '<button class="btn btn-green" onclick="i2InviteCourier(\'' + b.id + '\')">إرسال دعوة مندوب</button></div>'
-    + '<div id="i2-search-result" class="small" style="margin-top:8px"></div>';
+    + '<div id="i2-search-result" class="small" style="margin-top:8px">' + (I2.inviteSearchMsg ? '<span class="pill ' + (I2.inviteSearchOk ? 'pill-paid' : 'pill-late') + '" role="' + (I2.inviteSearchOk ? 'status' : 'alert') + '">' + esc(I2.inviteSearchMsg) + '</span>' : '') + '</div>';
   if(c){
     if((c.pendingInvitations || []).length){
       h += '<div class="sec-head" style="margin-top:12px"><h2>دعوات معلّقة — مستنية قبول العميل</h2><span class="line"></span></div>';
@@ -37936,6 +37999,7 @@ function i2CompanyCardHTML(b){
 }
 function i2SearchCourier(bizId){
   if(guardVendorOwner('بحث إضافة مندوب')) return;
+  i2InviteDraftSave();
   var name = ((document.getElementById('i2-name') || {}).value || '').trim();
   var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
   var box = document.getElementById('i2-search-result');
@@ -37943,21 +38007,39 @@ function i2SearchCourier(bizId){
   apiGet('/vendors/' + bizId + '/delivery-company/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
     .then(function(r){
       I2.searchHit = r && r.found ? r.name : null;
+      I2.inviteSearchOk = !!(r && r.found);
+      I2.inviteSearchMsg = r && r.found
+        ? 'لقينا العميل: ' + r.name + ' — ابعتله الدعوة وهيقبّلها من حسابه.'
+        : 'لا نتيجة — رقم الموبايل لازم يطابق المسجّل بالظبط والاسم يكون قريب من المسجّل.';
       if(box) box.innerHTML = r && r.found
         ? '<span class="pill pill-paid">لقينا العميل: ' + esc(r.name) + '</span> — ابعتله الدعوة وهيقبّلها من حسابه.'
         : '<span class="pill pill-late">لا نتيجة</span> — رقم الموبايل لازم يطابق المسجّل بالظبط والاسم يكون قريب من المسجّل.';
-    }).catch(function(e){ w4Err(e); });
+    }).catch(function(e){
+      /* قناة البحث غير متاحة: المدخلات محفوظة والحالة ثابتة. */
+      I2.inviteSearchOk = false;
+      I2.inviteSearchMsg = 'قناة البحث غير متاحة دلوقتي — بياناتك محفوظة، جرّب تاني.';
+      if(box) box.innerHTML = '<span class="pill pill-late" role="alert">قناة البحث غير متاحة دلوقتي — بياناتك محفوظة، جرّب تاني.</span>';
+      w4Err(e);
+    });
 }
 function i2InviteCourier(bizId){
   if(guardVendorOwner('دعوة مندوبين الشركة')) return;
+  i2InviteDraftSave();
   var name = ((document.getElementById('i2-name') || {}).value || '').trim();
   var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
   if(!name || !phone){ toast('اكتب الاسم الكامل ورقم الموبايل معًا الأول.', true); return; }
   dnCreatePost('/vendors/' + bizId + '/delivery-company/couriers', {name: name, phone: phone, permissions: []})
     .then(function(){
+      i2InviteClearDrafts();
       toast('اتبعتت الدعوة — المندوب ما يبقاش تابعًا لشركتك إلا بعد ما يقبلها من حسابه.');
       I2.companyAt = 0; i2FetchCompany(bizId); render();
-    }).catch(function(e){ w4Err(e); });
+    }).catch(function(e){
+      /* قناة الدعوة غير متاحة/رفض: حالة ثابتة والمدخلات محفوظة. */
+      I2.inviteError = (typeof teamInviteChannelError === 'function')
+        ? teamInviteChannelError(e)
+        : 'قناة الدعوة غير متاحة دلوقتي — بياناتك محفوظة زي ما هي، جرّب الإرسال تاني.';
+      w4Err(e); render();
+    });
 }
 function i2RemoveCourier(bizId, courierId){
   if(guardVendorOwner('إزالة مندوبين الشركة')) return;
@@ -38054,18 +38136,28 @@ if(__i2orig_renderCourier){
 var I1 = { invitations: null, invitationsAt: 0, pending: {}, pendingAt: {}, pendingState: {}, pendingBusy: {} };
 function i1SearchEmployee(bizId){
   if(guardVendorOwner('بحث إضافة موظف')) return;
+  if(!TEAM_UI.inviteBizId) TEAM_UI.inviteBizId = bizId;
+  try{ teamInviteDraftSave(); }catch(e){}
   var name = ((document.getElementById('tm-name') || {}).value || '').trim();
   var phone = ((document.getElementById('tm-phone') || {}).value || '').trim();
   var box = document.getElementById('tm-search-result');
   if(!name || !phone){ toast('البحث بالاسم ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
+  TEAM_UI.inviteSearchMsg = 'جاري البحث…'; TEAM_UI.inviteSearchOk = true;
   if(box) box.innerHTML = '<span class="pill" role="status">جاري البحث…</span>';
   apiGet('/vendors/' + bizId + '/team-invitations/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
     .then(function(r){
+      TEAM_UI.inviteSearchOk = !!(r && r.found);
+      TEAM_UI.inviteSearchMsg = r && r.found
+        ? 'لقينا العميل: ' + r.name + ' — ابعتله الدعوة وهيقبّلها من حسابه.'
+        : 'لا نتيجة — رقم الموبايل لازم يطابق المسجّل بالظبط والاسم يكون قريب من المسجّل.';
       if(box) box.innerHTML = r && r.found
         ? '<span class="pill pill-paid">لقينا العميل: <span data-no-i18n>' + esc(r.name) + '</span></span> — ابعتله الدعوة وهيقبّلها من حسابه.'
         : '<span class="pill pill-late">لا نتيجة</span> — رقم الموبايل لازم يطابق المسجّل بالظبط والاسم يكون قريب من المسجّل.';
     }).catch(function(e){
-      /* قناة البحث غير متاحة: المدخلات والمفاتيح تفضل زي ما هي. */
+      /* قناة البحث غير متاحة: حالة ثابتة تنجو من أي render،
+         والمدخلات والمفاتيح تفضل زي ما هي. */
+      TEAM_UI.inviteSearchOk = false;
+      TEAM_UI.inviteSearchMsg = 'قناة البحث غير متاحة دلوقتي — بياناتك ومفاتيح الصلاحيات محفوظة، جرّب تاني.';
       if(box) box.innerHTML = '<span class="pill pill-late" role="alert">قناة البحث غير متاحة دلوقتي — بياناتك ومفاتيح الصلاحيات محفوظة، جرّب تاني.</span>';
       w4Err(e);
     });
@@ -49891,7 +49983,7 @@ var DICT = {
 'لا توجد بيانات':'No data','لا توجد نتائج':'No results','القائمة فارغة':'The list is empty',
 'السلة فارغة':'Your cart is empty','لا توجد طلبات بعد':'No orders yet','لا توجد حجوزات بعد':'No bookings yet',
 'ابدأ التسوق':'Start shopping','تصفح الأقسام':'Browse sections','اكتشف المزيد':'Discover more','ابحث':'Search','ابحث عن':'Search for','اكتب هنا':'Type here','اختر من القائمة':'Choose from the list'
-,'حساسة':'Sensitive','لمدة…':'For a period…','إنهاء المدة':'End period','دعوات معلّقة — مستنية قبول العميل':'Pending invitations — waiting for the customer to accept',
+ ,'قناة الدعوة غير متاحة دلوقتي — بياناتك وصلاحياتك محفوظة زي ما هي، جرّب الإرسال تاني':'Invitation channel unavailable right now — your data and permissions are kept as they are, try sending again','قناة البحث غير متاحة دلوقتي — بياناتك ومفاتيح الصلاحيات محفوظة، جرّب تاني':'Search channel unavailable right now — your data and permission switches are kept, try again','قناة البحث غير متاحة دلوقتي — بياناتك محفوظة، جرّب تاني':'Search channel unavailable right now — your data is kept, try again','بياناتك وصلاحياتك محفوظة زي ما هي، عدّل وجرّب تاني':'your data and permissions are kept as they are, edit and try again','حساسة':'Sensitive','لمدة…':'For a period…','إنهاء المدة':'End period','دعوات معلّقة — مستنية قبول العميل':'Pending invitations — waiting for the customer to accept',
 'أدوار الموظفين وصلاحياتها':'Employee roles and their permissions','عرض المدفوعات والتسويات':'View payments and settlements',
 'فريقي — موظفو نشاطي بصلاحيات محددة':'My team — my business employees with defined permissions','للمالك بس':'Owner only',
 'اسم الموظف (زي ما هو مسجّل تقريبًا)':'Employee name (approximately as registered)','رقم الموبايل المسجّل (بالظبط)':'Registered mobile number (exact)',
