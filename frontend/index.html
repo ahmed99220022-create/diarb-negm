@@ -211,10 +211,10 @@
       .pill-done{background:var(--ok-bg);color:var(--ok)} .pill-off{background:var(--surface-2);color:var(--ink-3)}
       .empty{padding:34px 18px;text-align:center;color:var(--ink-3);border:1.5px dashed var(--line);border-radius:var(--radius);background:var(--surface)}
       .grid{display:grid;gap:14px}
-      .toast-zone{position:fixed;bottom:18px;inset-inline-start:18px;z-index:300;display:flex;flex-direction:column;gap:8px;max-width:min(92vw,380px)}
+      .toast-zone{position:fixed;bottom:18px;inset-inline-start:18px;z-index:300;pointer-events:none;display:flex;flex-direction:column;gap:8px;max-width:min(92vw,380px)}
       .toast{background:var(--green-950);color:#eef6ef;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
       .toast.err{background:#4a1712}
-      .toast .toast-x{margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none;min-width:44px;min-height:44px}
+      .toast .toast-x{pointer-events:auto;margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none;min-width:44px;min-height:44px}
 
       /* ---------- Hero / search ---------- */
       .hero{background:linear-gradient(150deg,var(--green-800),var(--green-950));border-radius:22px;color:#fff;padding:28px 24px;position:relative;overflow:hidden}
@@ -3947,7 +3947,7 @@ function trackSteps(st){
   if(st==='rejected') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>رفض النشاط هذا الطلب. تقدر تطلب من نشاط تاني.</span></div>';
   if(st==='cancelled') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>هذا الطلب ملغي — لا يوجد تتبع نشط له.</span></div>';
   var steps = ['جديد','قيد التحضير','خرج للتوصيل','تم التسليم'];
-  var idx = {new:0, received:0, preparing:1, with_courier:2, delivered:3}[st];
+  var idx = {new:0, received:0, awaiting_payment_confirmation:0, confirmed:1, preparing:1, with_courier:2, delivered:3}[st];
   if(idx===undefined) return '<div class="notice" style="margin-top:8px"><span>الحالة الحالية: <b>'+esc(orderStatusLabel(st))+'</b></span></div>';
   var h = '<div class="track-steps" role="img" aria-label="حالة الطلب: '+steps[idx]+'">';
   steps.forEach(function(s, i){
@@ -5219,7 +5219,10 @@ function openCart(){
          + '</span>'
          + '<span class="qty-ctl"><button class="btn btn-ghost btn-sm" onclick="w9GuestCartQty('+i+',-1)" aria-label="تقليل الكمية">−</button><b>'+c.qty+'</b><button class="btn btn-ghost btn-sm" onclick="w9GuestCartQty('+i+',1)" aria-label="زيادة الكمية">+</button><button class="btn btn-danger btn-sm" onclick="w9GuestCartQty('+i+',0)">مسح</button></span></div>';
     });
-    h += '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span>هذه منتجات حفظتها قبل التسجيل — سجّل حسابك لإتمام الطلب، وستنتقل إلى سلتك لوحده بعد التفعيل.</span></div>'
+    var _guestSub = _guestLines.reduce(function(a,c){ return a + lineUnit(c)*c.qty; },0);
+    h += '<div class="kv" style="font-size:1.08rem"><span>المجموع الفرعي (قبل رسوم التوصيل)</span><b class="price">'+egp(_guestSub)+'</b></div>'
+       + '<p class="small muted" style="margin:4px 0 0">رسوم التوصيل وطريقة الدفع بيظهروا بعد التسجيل حسب عنوانك وكل صاحب نشاط.</p>'
+       + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span>هذه منتجات حفظتها قبل التسجيل — سجّل حسابك لإتمام الطلب، وستنتقل إلى سلتك لوحده بعد التفعيل.</span></div>'
        + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();openRegister(\'لطلب المنتجات سجّل حسابك الأول بالاسم والإيميل وفعّله بكود التفعيل الذي يصلك على الإيميل — التسجيل مرة واحدة بس.\')">تسجيل الحساب لإتمام الطلب</button><button class="btn btn-ghost" onclick="closeModal()">متابعة التسوق</button></div>';
   }
   else{
@@ -23457,7 +23460,7 @@ function renderCatPage(){
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
   if(c.id==='doctors' || c.id==='outings'){ h += extras; }
   if(!list.length && c.id!=='doctors' && c.id!=='outings' && !(c.id==='cars' && CARS_KIND_FILTER)){ h += '<div class="empty">لا توجد أنشطة مفعّلة في هذا القسم بعد. يمكن للإدارة إضافة صاحب نشاط جديد من لوحة تحكم المنصة.</div>'; if(c.id!=='doctors' && c.id!=='outings') h += extras; return h; }
-  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this)" /></div>'
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this, \'.biz-card\', \'.biz-grid\')" /></div>'
     /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
   h += (typeof nearSortControlHTML==='function' ? nearSortControlHTML() : '');
@@ -28327,20 +28330,23 @@ function w3RenderFeeLines(){
     var bid = el.getAttribute('data-biz'); if(!bid) return;
     var leg = w3FeeLegFor(bid); if(leg) el.textContent = egp(leg.fee);
   });
-  document.querySelectorAll('.w3-total-line').forEach(function(el){
+  /* Team E: coupon rides on the FIRST vendor order — fee-quote re-render
+     must not erase it (totals jumped up when the quote landed). */
+  var _disc = 0; try{ _disc = (typeof couponDiscount==='function') ? couponDiscount() : 0; }catch(e){}
+  document.querySelectorAll('.w3-total-line').forEach(function(el, idx){
     var bid = el.getAttribute('data-biz'); if(!bid) return;
     var leg = w3FeeLegFor(bid); if(!leg) return;
     var sub = parseFloat(el.getAttribute('data-sub'))||0;
-    el.textContent = egp(sub);
+    el.textContent = egp(idx===0 ? Math.max(0, sub - _disc) : sub);
   });
-  document.querySelectorAll('.w3-grand-line').forEach(function(el){
+  document.querySelectorAll('.w3-grand-line').forEach(function(el, idx){
     var bid = el.getAttribute('data-biz'); if(!bid) return;
     var leg = w3FeeLegFor(bid); if(!leg) return;
     var sub = parseFloat(el.getAttribute('data-sub'))||0;
-    el.textContent = egp(sub + leg.fee);
+    el.textContent = egp((idx===0 ? Math.max(0, sub - _disc) : sub) + leg.fee);
   });
   var gt = document.getElementById('w3-grand-cod'); if(gt){ gt.textContent = w3GrandCodText(); }
-  var gt2 = document.getElementById('w3-grand-online'); if(gt2){ gt2.textContent = egp(cartSubtotal()); }
+  var gt2 = document.getElementById('w3-grand-online'); if(gt2){ gt2.textContent = egp(Math.max(0, cartSubtotal() - _disc)); }
   /* R16 (R-12): السلة أيضًا — نفس عرض المنصة (انظر P12-3). */
   var cf = document.getElementById('co-fee'); if(cf){ var bd0 = window.__w3feeQuote; if(bd0) cf.textContent = egp(bd0.totalFee); else if(window.__w3feeFailed){ var lb0 = null; try{ lb0 = w3DeliveryBreakdown(); }catch(e){} if(lb0) cf.textContent = egp(lb0.totalFee); } }
   var cc = document.getElementById('co-cod-total'); if(cc){ var bd1 = window.__w3feeQuote; if(bd1) cc.textContent = egp(bd1.totalFee); else if(window.__w3feeFailed){ var lb1 = null; try{ lb1 = w3DeliveryBreakdown(); }catch(e){} if(lb1) cc.textContent = egp(lb1.totalFee); } }
@@ -29911,6 +29917,7 @@ function w3OrderPhonesInline(o){
 }
 var __w3orig_placeOrder = placeOrder;
 placeOrder = function(){
+  if(window.__placeOrderBusy) return;
   if(!S.cart.length) return;
   if(guardCustomerAction('إتمام الطلب')) return;
   var addr = selectedCheckoutAddress() || defaultAddress();
@@ -29933,6 +29940,7 @@ placeOrder = function(){
   window.__w3feeQuote = null;
   try{ if(addr) w3FetchFeeQuote(bizIds, placeName, w3ServerAddrId(addr)); }catch(e){}
   /* طرق دفع كل نشاط + رسوم الأماكن — ثم نافذة تأكيد واحدة */
+  window.__placeOrderBusy = true;
   Promise.all(bizIds.map(function(bid){ return w3VendorMethods(bid); })).then(function(methodsList){
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد طلبك — الدفع مباشر لصاحب النشاط</h3>'
       + '<div class="notice notice-gold">'+icon('info')+'<span>ستدفع <b>على طول لكل صاحب نشاط</b> ببيانات دفعه الخاصة — اختار طريقة الدفع لكل نشاط، وهتظهر لك بيانات التحويل بتاعتها بس بعد التأكيد.</span></div>'
@@ -29969,7 +29977,7 @@ placeOrder = function(){
     openModal(h);
   }).catch(function(e){
     toast((e&&e.message)||'ماقدرناش نحمّل طرق الدفع — حاول تاني.', true);
-  });
+  }).then(function(){ window.__placeOrderBusy = false; });
 };
 function w3CheckoutFeeUpdate(){
   var sel = document.getElementById('w3-place');
@@ -30115,6 +30123,7 @@ function w3SubmitCheckout(){
       });
     });
   });
+  seq.catch(function(){ dnSubmitUnlock('checkout'); });
   seq.then(function(){
     dnSubmitUnlock('checkout');
     /* السلة: تُمسح أصناف الناجح بس — الفاشل يبقى لتعيد المحاولة.
