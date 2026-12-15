@@ -413,7 +413,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(244); // +refund.cash_proof_rejected, +1 merged audit code (Team Q), +user.sessions_revoked (continuous sessions, label added), +4 audit-unified 2026-12-14 (order.sequence_forced, settlement.created, settlement.marked_paid, +1 sections/perm code; labels added)
+    expect(codes.size).toBe(246); // 244 + owner_option.updated (owner-options 9fc607c) + vendor_team.member_updated (vendor-employee 89767c3); Arabic labels added in merge fix
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);
