@@ -22,7 +22,7 @@ import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
   SubscriptionPlan, PlanPriceHistory, Settlement, Employee, AdPayment, AdCampaign, Vendor, Category,
-  User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
+  User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, WalletLedgerEntry,
   DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, ReceivableAlert, Notification, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
   EmployeeCommissionRate, VendorTeamMember,
@@ -55,6 +55,8 @@ import {
 import {
   reportExportCsv, ledgerExportCsv, costsExportCsv,
 } from './budget-export';
+import { reconcileWalletLedger } from './wallet-reconciliation';
+import { reportCatalog } from './report-catalog';
 import {
   isValidMonth, currentBudgetMonth, monthRangeOf,
   budgetComparison, budgetComparisonRow, mergeBudgetRows,
@@ -4181,6 +4183,51 @@ export class FinanceService {
     return this.listApprovalsInternal(user, q);
   }
 
+  // ---- كتالوج التقارير + مطابقة دفتر المحفظة (global money 2026-12-15) ----
+  /** Server-owned catalog: every money report/export + whether THIS
+   *  caller may open/export it. Grants nothing — endpoints enforce. */
+  async catalog(user: AuthedUser) {
+    const scope = await this.resolveScope(user);
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    const eff = await effectivePermissions(this.ds, user);
+    return {
+      scope: scope.kind,
+      reports: reportCatalog({
+        scopeKind: scope.kind,
+        permissions: eff.permissions,
+        scopeVendorId: eff.scopeVendorId,
+        isAdmin: dbUser?.role === 'admin',
+      }),
+    };
+  }
+
+  /** Read-only wallet-ledger reconciliation, confined to the same
+   *  server scope as report/ledger: owner/admin.reports all, vendor
+   *  his activities, customer his own wallet; courier 403 (no
+   *  wallet). A vendor-scoped employee is confined to his vendor
+   *  even if resolveScope ever widened — defence in depth. */
+  async walletReconciliation(user: AuthedUser) {
+    const scope = await this.resolveScope(user);
+    if (scope.kind === 'courier') {
+      throw new ForbiddenException('مطابقة دفتر المحفظة مش متاحة لحساب المندوب');
+    }
+    const eff = await effectivePermissions(this.ds, user);
+    const repo = this.ds.getRepository(WalletLedgerEntry);
+    const qb = repo.createQueryBuilder('w')
+      .select(['w.id', 'w.userId', 'w.vendorId', 'w.refundRequestId', 'w.orderId', 'w.kind', 'w.amount', 'w.balanceAfter', 'w.createdAt'])
+      .orderBy('w.createdAt', 'ASC').addOrderBy('w.id', 'ASC');
+    if (eff.scopeVendorId) {
+      qb.where('w.vendorId = :vid', { vid: eff.scopeVendorId });
+    } else if (scope.kind === 'vendor') {
+      if (!scope.vendorIds?.length) return { scope: scope.kind, ...reconcileWalletLedger([]) };
+      qb.where('w.vendorId IN (:...vids)', { vids: scope.vendorIds });
+    } else if (scope.kind === 'customer') {
+      qb.where('w.userId = :uid', { uid: user.id });
+    }
+    const rows = await qb.getMany();
+    return { scope: scope.kind, ...reconcileWalletLedger(rows) };
+  }
+
   // ---- تصدير CSV (شريحة ميزانية الشركة — تصدير التقارير) ----
   // نفس الردود القانونية بصيغة ملف: التقرير يبنيه report()
   // والدفتر تبنيه ledgerRows() كاملًا بلا سقف صفحة — فلا رقم في الملف إلا من التقرير
@@ -4236,6 +4283,18 @@ export class FinanceService {
 @Controller('finance')
 export class FinanceController {
   constructor(private svc: FinanceService) {}
+
+  @UseGuards(JwtAuthGuard)
+  @Get('catalog')
+  catalog(@CurrentUser() u: AuthedUser) {
+    return this.svc.catalog(u);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('wallet-reconciliation')
+  walletReconciliation(@CurrentUser() u: AuthedUser) {
+    return this.svc.walletReconciliation(u);
+  }
 
   @UseGuards(JwtAuthGuard)
   @Get('report')

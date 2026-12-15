@@ -3258,6 +3258,15 @@ export class PartialOffer {
 // Finance audit #12: one refund_credit per refund request, ever.
 @Index('UQ_wallet_ledger_refund_credit', ['refundRequestId'],
   { unique: true, where: `"kind" = 'refund_credit' AND "refundRequestId" IS NOT NULL` })
+// Global money (2026-12-15): idempotency backstops — one wallet
+// spend and one spend reversal per (order, refund request), ever.
+// Payout kinds stay non-unique (a reversal can reopen a settled
+// request; a second payout is then legitimate). Migration twin:
+// migrations/global-money-wallet-ledger-immutable.sql.
+@Index('UQ_wallet_ledger_wallet_spend', ['orderId', 'refundRequestId'],
+  { unique: true, where: `"kind" = 'wallet_spend' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL` })
+@Index('UQ_wallet_ledger_spend_reversal', ['orderId', 'refundRequestId'],
+  { unique: true, where: `"kind" = 'spend_reversal' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL` })
 export class WalletLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;

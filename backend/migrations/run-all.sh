@@ -94,6 +94,7 @@ FILES=(
   fix-d-session-revocation.sql
   vendor-team-permission-windows.sql
   prio-roles-grant-duration.sql
+  global-money-wallet-ledger-immutable.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
