@@ -307,7 +307,7 @@ export class UpdateEmployeeDto {
   @IsOptional() @IsString() @MaxLength(128) departmentId?: string | null;
   @IsOptional() @IsString() @MaxLength(128) managerId?: string | null;
   @IsOptional() @IsDateString() hireDate?: string | null;
-  @IsOptional() @IsIn(['active', 'suspended', 'terminated']) accountStatus?: Employee['accountStatus'];
+  @IsOptional() @IsIn(['active', 'suspended', 'on_leave', 'terminated']) accountStatus?: Employee['accountStatus'];
 }
 /** Owner creates an employee WITH the login account in one call (the app's
  *  employee form: name + phone + job). A temporary password is generated
@@ -2869,6 +2869,14 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
+    // دورة حياة الموظف (2026-12-15): إنهاء الخدمة نهائي — الرجوع
+    // للعمل إعادة تعيين صريحة (سجل/دعوة جديدة + إسناد دور)، مش قلب
+    // الحالة لـ active في صمت بعد ما الإنهاء سحب الدور. تكرار
+    // terminated نفسه مسموح (idempotent، بيفرض سحب الدور كل مرة).
+    if (e.accountStatus === 'terminated' && dto.accountStatus !== undefined
+      && dto.accountStatus !== 'terminated') {
+      throw new ConflictException('خدمة الموظف منتهية — الرجوع للعمل يكون بتعيين جديد صريح، مش بتفعيل السجل القديم');
+    }
     // سقف التسلسل (2026-12-11): تغيير managerId إعادة رسم للتسلسل
     // نفسه — كان الموظف الممنوح employees.manage يمسح مديره من
     // سجله (managerId: null) ففحص isManagerOf يبقى false وبعدين

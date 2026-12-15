@@ -106,7 +106,7 @@ export const AD_TYPES: string[] = [
  *  the slot) / cancelled (customer or owner cancelled) / rejected
  *  (owner declined). Only pending/confirmed block the slot. */
 export type ViewingStatus = 'pending' | 'confirmed' | 'cancelled' | 'rejected';
-export type EmployeeAccountStatus = 'active' | 'suspended' | 'terminated';
+export type EmployeeAccountStatus = 'active' | 'suspended' | 'on_leave' | 'terminated';
 
 /** Vendor direct-payment details (Ahmed 2026-11-25 20:07).
  *  The vendor registers ONLY the methods he actually has. Money goes
