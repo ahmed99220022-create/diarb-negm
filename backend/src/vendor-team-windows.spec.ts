@@ -113,13 +113,26 @@ describe('team windows — legacy + truth table', () => {
     expect(teamRowGrants(allowPay, 'subscriptions.view', NOW)).toBe(true);
   });
 
-  it('admin-only / invented codes never grant, base or window', () => {
+  it('own-activity codes grant (Ahmed 2026-12-15); platform / invented codes never grant, base or window', () => {
     const r = row({
-      permissions: ['refunds.execute', 'admin.reports', '*', 'orders.fly'],
-      permissionWindows: [active('refunds.execute', 'allow'), active('*', 'allow')],
+      permissions: [
+        'refunds.execute', 'coupons.manage', 'ads.manage',
+        'admin.reports', 'subscriptions.manage', 'vendors.manage',
+        '*', 'orders.fly',
+      ],
+      permissionWindows: [
+        active('refunds.execute', 'allow'), active('*', 'allow'),
+        active('admin.reports', 'allow'),
+      ],
     });
-    expect(effectiveTeamPermissions(r, NOW)).toEqual([]);
-    expect(teamRowGrants(r, 'refunds.execute', NOW)).toBe(false);
+    expect(effectiveTeamPermissions(r, NOW).sort())
+      .toEqual(['ads.manage', 'coupons.manage', 'refunds.execute']);
+    expect(teamRowGrants(r, 'refunds.execute', NOW)).toBe(true);
+    expect(teamRowGrants(r, 'coupons.manage', NOW)).toBe(true);
+    expect(teamRowGrants(r, 'ads.manage', NOW)).toBe(true);
+    expect(teamRowGrants(r, 'admin.reports', NOW)).toBe(false);
+    expect(teamRowGrants(r, 'subscriptions.manage', NOW)).toBe(false);
+    expect(teamRowGrants(r, 'vendors.manage', NOW)).toBe(false);
     expect(teamRowGrants(r, '*', NOW)).toBe(false);
   });
 });
@@ -183,7 +196,8 @@ describe('team windows — write validation', () => {
     for (const bad of [
       { ...base, id: 'mine' }, { ...base, createdBy: 'me' },
       { ...base, userId: 'x' }, { ...base, vendorId: 'x' }, { ...base, extra: 1 },
-      { ...base, code: 'refunds.execute' }, { ...base, code: 'admin.reports' },
+      { ...base, code: 'admin.reports' }, { ...base, code: 'admin.config' },
+      { ...base, code: 'subscriptions.manage' }, { ...base, code: 'vendors.manage' },
       { ...base, code: 5 }, { ...base, effect: 'maybe' },
       { ...base, endsAt: undefined }, { ...base, endsAt: 'tomorrow' },
       { ...base, endsAt: '2026-12-16' }, // no time/timezone
@@ -196,6 +210,10 @@ describe('team windows — write validation', () => {
     // exactly 366 days is allowed
     expect(buildTeamPermissionWindow(
       { ...base, endsAt: iso(NOW.getTime() + 366 * 24 * H) }, opts).effect).toBe('allow');
+    // own-activity codes are valid window codes (Ahmed 2026-12-15)
+    for (const code of ['refunds.execute', 'coupons.manage', 'ads.manage', 'ads.delete']) {
+      expect(buildTeamPermissionWindow({ ...base, code }, opts).code).toBe(code);
+    }
   });
 
   it('merge rejects same-code overlap (incl. whole member), prunes expired, caps at 50', () => {
@@ -247,6 +265,14 @@ describe('team permission catalogue by activity', () => {
     expect(c).not.toContain('deliveries.accept');
     expect(c).not.toContain('hall-pricing.manage');
     expect(c).not.toContain('bookings.view');
+    // Own-activity delegation (2026-12-15) is in the catalogue;
+    // platform codes never are.
+    for (const code of ['coupons.manage', 'refunds.execute', 'ads.manage', 'ads.delete']) {
+      expect(c).toContain(code);
+    }
+    for (const code of ['admin.config', 'subscriptions.manage', 'vendors.manage']) {
+      expect(c).not.toContain(code);
+    }
   });
   it('transport gets courier codes; cars rental gets bookings, used cars do not', () => {
     expect(codes('transport')).toContain('deliveries.accept');

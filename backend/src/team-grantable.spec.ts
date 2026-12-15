@@ -1,6 +1,9 @@
-// صلاحيات الفريق القابلة للمنح (فكرة 2 — توضيحات أحمد 2026-12-10):
-// التاجر/الشركة له كامل الصلاحية يدي صلاحيات إيه ولمين ضمن جانب
-// التاجر، وadmin-only محجوبة عند الكتابة أصلًا.
+// صلاحيات الفريق القابلة للمنح (فكرة 2 — توضيحات أحمد 2026-12-10؛
+// سياسة 2026-12-15: «كل تاجر يقدر يدي أي صلاحيات لأي موظف عنده»):
+// التاجر يمنح موظفيه أي صلاحية تخص نشاطه هو — بما فيها
+// coupons.manage/refunds.execute/ads.* scoped لصفوف نشاطه —
+// وصلاحيات المنصة (admin.* وsubscriptions.manage وvendors.manage
+// وأخواتها) محجوبة عند الكتابة أصلًا.
 import { TEAM_GRANTABLE_PERMISSIONS, validateTeamPermissions } from './rbac';
 import { WORK_NOTIFICATION_TYPES, mirrorEventKey } from './company-notify';
 
@@ -9,8 +12,22 @@ describe('validateTeamPermissions', () => {
     expect(validateTeamPermissions(['orders.view', 'deliveries.accept', 'vendor_team.manage']))
       .toEqual(['orders.view', 'deliveries.accept', 'vendor_team.manage']);
   });
-  it('admin-only مرفوضة', () => {
-    for (const p of ['refunds.execute', 'admin.reports', 'couriers.approve', 'vendors.approve', '*', 'deliveries.delete', 'coupons.manage']) {
+  it('صلاحيات النشاط نفسه قابلة للمنح (2026-12-15): كوبونات/استرداد/إعلانات/حذف', () => {
+    const own = [
+      'coupons.manage', 'refunds.execute',
+      'ads.view', 'ads.create', 'ads.manage', 'ads.delete',
+      'orders.delete', 'bookings.delete', 'deliveries.delete',
+      'service_requests.delete', 'reviews.delete',
+    ];
+    expect(validateTeamPermissions(own)).toEqual(own);
+    for (const p of own) expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(true);
+  });
+  it('صلاحيات المنصة مرفوضة', () => {
+    for (const p of [
+      'admin.reports', 'admin.config', 'admin.roles',
+      'subscriptions.manage', 'vendors.manage', 'vendors.approve',
+      'couriers.approve', 'couriers.manage', '*',
+    ]) {
       expect(() => validateTeamPermissions([p])).toThrow();
       expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(false);
     }

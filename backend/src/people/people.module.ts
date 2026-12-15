@@ -40,7 +40,7 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, daySt
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled, teamMembershipActive, } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled, teamMembershipActive, } from '../rbac';
 import { parseGrantExpiry, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
@@ -994,8 +994,18 @@ export class PeopleService {
   }
   /** قائمة المالك: كل شركة + عدد مناديبها + مستحقاتها الحالية. */
   async listDeliveryCompaniesAdmin(admin: AuthedUser) {
-    await this.assertOwner(admin, 'couriers.manage');
-    const rows = await this.companies.find({ order: { createdAt: 'DESC' } });
+    // Readable by the owner, a couriers.manage delegate, OR a
+    // subscriptions.manage holder (company billing is subscription
+    // money). A vendor-scoped holder is confined to his own
+    // activity's company — the billing read inside the loop already
+    // enforces that per row, and the filter keeps other companies'
+    // terms out of his list entirely.
+    await this.assertOwner(admin, 'couriers.manage', 'subscriptions.manage');
+    const effCompanies = await effectivePermissions(this.ds, admin);
+    const allRows = await this.companies.find({ order: { createdAt: 'DESC' } });
+    const rows = effCompanies.scopeVendorId
+      ? allRows.filter((c) => c.vendorId === effCompanies.scopeVendorId)
+      : allRows;
     const out: any[] = [];
     for (const c of rows) {
       const billing = await this.getDeliveryCompanyBilling(c.id, admin, null, null);
@@ -1751,6 +1761,11 @@ export class PeopleService {
    *  عربي واضح، وإشعار الإلغاء يطلع مرة واحدة من الفائز بعد الالتزام. */
   async cancelInvitation(vendorId: string, user: AuthedUser, invitationId: string) {
     const vendor = await this.vendorGrantOwnerOnly(vendorId, user);
+    // Tier-1 step-up (auth/stepup-coverage): cancelling a pending
+    // invitation revokes a permission grant before it lands — same
+    // sensitive class as invite/set-permissions/remove, so a stale
+    // activity-owner session must re-prove first.
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     // تجميد النشاط: إدارة دعوات الفريق كتابة نشاط وقت التجميد.
     assertActivityNotFrozen(vendor);
     if (!UUID_RE.test(invitationId)) throw new NotFoundException('الدعوة غير موجودة');
@@ -2137,7 +2152,11 @@ export class PeopleService {
    *  بس — أجورها مستحقاته، ونقدية COD اللي لسه بحوزته ذمته للتجار.
    *  الحر كشفه لوحده تمامًا (ما يدخلش كشف شركة، ولا كشف تاجر)؛
    *  ومندوب الشركة كشفه الشخصي نفس الشكل بانتمائه ظاهر. القراءة:
-   *  المندوب نفسه، أو مالك المنصة، أو صاحب شركته. */
+   *  المندوب نفسه، أو مالك المنصة، أو صاحب شركته، أو موظف منصة
+   *  منحه المالك couriers.manage أو subscriptions.manage (أحمد
+   *  2026-12-15: يقدر يفوّض أي حاجة لموظفينه). المقيّد بنطاق نشاط
+   *  لا يقرأ كشف مندوب منصة — الكود لازم يكون بلا نطاق، والفيتو
+   *  المؤقت (option toggle) يسري عبر effectivePermissions. */
   async courierStatement(courierId: string, user: AuthedUser, from: string | null, to: string | null) {
     if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
@@ -2148,7 +2167,18 @@ export class PeopleService {
       const company = await this.companies.findOne({ where: { id: courier.companyId } });
       allowed = !!company && company.ownerUserId === user.id;
     }
-    if (!allowed) throw new ForbiddenException('كشف المندوب له ولمالك المنصة وصاحب شركته بس');
+    if (!allowed) {
+      // Delegated platform staff (unscoped only): a vendor-scoped
+      // holder of subscriptions.manage must not read every
+      // courier's cash position. effectivePermissions is already
+      // toggle-veto filtered, so a disabled code opens nothing.
+      const eff = await effectivePermissions(this.ds, user);
+      allowed = !eff.scopeVendorId
+        && (eff.permissions.includes('*')
+          || eff.permissions.includes('couriers.manage')
+          || eff.permissions.includes('subscriptions.manage'));
+    }
+    if (!allowed) throw new ForbiddenException('كشف المندوب له ولمالك المنصة وصاحب شركته أو من منحه المالك صلاحية المندوبين/الاشتراكات بس');
     if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
       throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
     }
@@ -7242,7 +7272,7 @@ export class PeopleService {
    *  returned; an empty object means Ahmed has not registered his
    *  details yet and the merchant must coordinate with him. */
   /** قراءة بيانات دفع المالك لمن سيدفع له فعلًا بس (انظر الفحص
-   *  داخل الدالة). الكتابة للمالك بس كما هي. */
+   *  داخل الدالة). الكتابة للمالك أو من منحه subscriptions.manage. */
   async getOwnerPaymentDetailsFor(user: AuthedUser) {
     // تدقيق أمني 2026-12-12 — ads.create عند كل عميل مسجل، فكانت
     // بيانات دفع المالك (بنك/محافظ/إنستاباي) مكشوفة لأي حساب.
@@ -7285,13 +7315,16 @@ export class PeopleService {
       configured: !!(String(v?.bankAccount ?? '').trim() || String(v?.instapay ?? '').trim() || Object.keys(wallets).length),
     };
   }
-  /** Owner-only: register / replace Ahmed's payment details. Blanks
-   *  are dropped (never stored); unknown keys are ignored. */
+  /** Register / replace Ahmed's payment details. Blanks are
+   *  dropped (never stored); unknown keys are ignored. */
   async setOwnerPaymentDetails(admin: AuthedUser, dto: OwnerPaymentDetailsDto) {
-    // Finance audit #9: replacing where ALL future dues land is
-    // platform-owner-only — a subscriptions.manage delegate must
-    // not redirect transfers.
-    await assertPlatformOwnerOnly(this.ds, admin);
+    // Owner control (Ahmed 2026-12-15): delegable via
+    // subscriptions.manage — Ahmed may grant any of his powers to
+    // his employees. Replacing where ALL future dues land keeps
+    // Tier-1 step-up and the masked before/after audit row below,
+    // so a delegate's redirect is always attributable. Granting
+    // permissions itself stays owner-only (2026-12-11 rule).
+    await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
     const wallets: Record<string, string> = {};
@@ -7310,13 +7343,16 @@ export class PeopleService {
     if (instapay) value.instapay = instapay;
     if (Object.keys(wallets).length) value.wallets = wallets;
     const existing = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
+    // Snapshot BEFORE the save mutates `existing` in place — the
+    // audit row's maskedOld must be the previous details, not a
+    // copy of the new ones.
+    const oldV = { ...((existing?.value ?? {}) as Record<string, any>) };
     if (existing) { existing.value = value; await this.appConfig.save(existing); }
     else await this.appConfig.save(this.appConfig.create({
       key: 'owner_payment_details', value,
       description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
     }));
     const mask = (x: unknown) => { const str = String(x ?? '').trim(); return str ? `***${str.slice(-4)}` : null; };
-    const oldV = (existing?.value ?? {}) as Record<string, any>;
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'owner_payment_details.updated', resourceType: 'app_config',
       resourceId: 'owner_payment_details',
@@ -9346,8 +9382,9 @@ export class SubscriptionsController {
   }
   /** R35 (D-1) — Ahmed's registered payment details (bank / wallets /
    *  InstaPay) a merchant pays his subscription TO. Any signed-in
-   *  vendor can read them (subscriptions.view); only the owner can
-   *  change them. */
+   *  vendor can read them (subscriptions.view); the owner or a
+   *  subscriptions.manage delegate can change them (step-up +
+   *  masked audit row in the service). */
   // بلا RequirePermissions هنا عمدًا: البوابة OR (subscriptions.view
   // أو ads.create) والحارس يفرض AND — الفحص في الخدمة.
   @Get('owner-payment-details') ownerPaymentDetails(@CurrentUser() u: AuthedUser) {

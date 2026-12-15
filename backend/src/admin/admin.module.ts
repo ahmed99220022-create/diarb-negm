@@ -1885,6 +1885,31 @@ export class AdminService {
 
   // ---- delivery fees (fixed per place) ----
   listFees() { return this.fees.find({ order: { placeName: 'ASC' } }); }
+  /** Fee/matrix writes are money config a delegate
+   *  (admin.delivery_fees) may now exercise — every write leaves an
+   *  audit row naming the actor, before/after included. Reuses the
+   *  existing labelled `admin.config_changed` code (resourceType
+   *  distinguishes delivery_fee / delivery_fee_matrix) so no new
+   *  unlabelled audit code is minted. */
+  private async auditFeeWrite(
+    admin: AuthedUser, resourceType: string, resourceId: string,
+    resourceName: string, details: Record<string, unknown>,
+  ) {
+    // DI always injects the audit repo in production (boot fails
+    // without it); `?.` only keeps bare unit fakes that construct
+    // the service by hand from crashing on the new row.
+    await this.audit?.save(this.audit.create({
+      actorId: admin.id, action: 'admin.config_changed',
+      resourceType, resourceId, resourceName, details,
+    }));
+  }
+  private feeSnapshot(r: DeliveryFee | null | undefined) {
+    return r ? {
+      placeName: r.placeName, placeType: r.placeType,
+      fee: Number(r.fee), isActive: r.isActive,
+      zoneId: r.zoneId ?? null, etaMin: r.etaMin ?? null,
+    } : null;
+  }
   /** Fix round 32 (orders-deep, D5) — same-zone tier rows are ONE tier:
    *  the seed carries two z-city rows («داخل مدينة ديرب نجم» and
    *  «ديرب نجم») and the owner's zone UI edits the one named by the
@@ -1927,6 +1952,7 @@ export class AdminService {
     if (dto.etaMin !== undefined && dto.etaMin !== null) assertMoneyNotNegative(dto.etaMin, 'وقت التوصيل المتوقع');
     const existing = await this.fees.findOne({ where: { placeName: dto.placeName } });
     if (existing) {
+      const before = this.feeSnapshot(existing);
       existing.fee = dto.fee;
       if (dto.placeType !== undefined) {
         existing.placeType = dto.placeType;
@@ -1942,6 +1968,9 @@ export class AdminService {
       // Zone-to-zone (2026-12-08): a tier-row edit is a city → zone
       // price edit — the (z-city → zone) matrix cell follows it.
       await this.syncTierToCityCell(saved);
+      await this.auditFeeWrite(admin, 'delivery_fee', saved.id, saved.placeName, {
+        kind: 'delivery_fee.updated', before, after: this.feeSnapshot(saved),
+      });
       return saved;
     }
     const row = this.fees.create(dto);
@@ -1951,6 +1980,9 @@ export class AdminService {
     // Fix round 32 (D5): a tier fee write moves the whole tier.
     await this.syncTierFee(savedRow);
     await this.syncTierToCityCell(savedRow);
+    await this.auditFeeWrite(admin, 'delivery_fee', savedRow.id, savedRow.placeName, {
+      kind: 'delivery_fee.created', before: null, after: this.feeSnapshot(savedRow),
+    });
     return savedRow;
   }
   async updateFee(id: string, rawDto: UpdateDeliveryFeeDto, admin: AuthedUser) {
@@ -1968,6 +2000,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('رسوم التوصيل غير موجودة');
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('رسوم التوصيل غير موجودة');
+    const before = this.feeSnapshot(f);
     Object.assign(f, dto);
     // R35 (S12/F-D6): a type change re-derives the explicit zone link.
     if (dto.placeType !== undefined) f.zoneId = zoneIdFromPlaceType(dto.placeType);
@@ -1979,6 +2012,9 @@ export class AdminService {
     // Zone-to-zone (2026-12-08): see createFee — a tier-row edit moves
     // the (z-city → zone) matrix cell with it.
     await this.syncTierToCityCell(savedFee);
+    await this.auditFeeWrite(admin, 'delivery_fee', savedFee.id, savedFee.placeName, {
+      kind: 'delivery_fee.updated', before, after: this.feeSnapshot(savedFee),
+    });
     return savedFee;
   }
   async deleteFee(id: string, admin: AuthedUser) {
@@ -1989,7 +2025,12 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('رسوم التوصيل غير موجودة');
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('رسوم التوصيل غير موجودة');
-    await this.fees.remove(f); return { deleted: true };
+    const before = this.feeSnapshot(f);
+    await this.fees.remove(f);
+    await this.auditFeeWrite(admin, 'delivery_fee', f.id, f.placeName, {
+      kind: 'delivery_fee.deleted', before, after: null,
+    });
+    return { deleted: true };
   }
 
   // ---- zone-to-zone delivery fee matrix (2026-12-08) ----
@@ -2031,7 +2072,8 @@ export class AdminService {
       await repo.save(repo.create({ originZoneId: 'z-city', destinationZoneId: destZoneId, fee: Number(row.fee) }));
     }
   }
-  /** Upsert one matrix cell (owner-only). An explicit cell always wins
+  /** Upsert one matrix cell (owner or admin.delivery_fees delegate).
+   *  An explicit cell always wins
    *  over the fallback chain; deleting a cell (DELETE below) returns
    *  the pair to the fallback. Writing a city-row cell also writes the
    *  tier row for that zone (see syncCityCellToTier) — one number. */
@@ -2048,13 +2090,30 @@ export class AdminService {
     assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462
     const repo = this.matrixRepo();
     const existing = await repo.findOne({ where: { originZoneId: dto.originZoneId, destinationZoneId: dto.destinationZoneId } });
+    const before = existing ? {
+      originZoneId: existing.originZoneId,
+      destinationZoneId: existing.destinationZoneId,
+      fee: Number(existing.fee), isActive: existing.isActive,
+    } : null;
     const saved = existing
       ? await repo.save(Object.assign(existing, { fee: dto.fee, isActive: true }))
       : await repo.save(repo.create({ ...dto, isActive: true }));
     if (dto.originZoneId === 'z-city') await this.syncCityCellToTier(dto.destinationZoneId, dto.fee);
+    await this.auditFeeWrite(
+      admin, 'delivery_fee_matrix', saved.id,
+      `${dto.originZoneId}->${dto.destinationZoneId}`, {
+        kind: before ? 'delivery_fee_matrix.updated' : 'delivery_fee_matrix.created',
+        before,
+        after: {
+          originZoneId: saved.originZoneId,
+          destinationZoneId: saved.destinationZoneId,
+          fee: Number(saved.fee), isActive: saved.isActive,
+        },
+      });
     return saved;
   }
-  /** Delete one matrix cell (owner-only): the pair returns to the
+  /** Delete one matrix cell (owner or admin.delivery_fees delegate):
+   *  the pair returns to the
    *  fallback chain (same-zone rate / reverse pair / city → destination
    *  fee) — never to a silent 0. */
   // حذف خلية مصفوفة — يعود الزوج للقاعدة الاحتياطية.
@@ -2066,7 +2125,18 @@ export class AdminService {
     const repo = this.matrixRepo();
     const cell = await repo.findOne({ where: { id } });
     if (!cell) throw new NotFoundException('خلية مصفوفة رسوم التوصيل غير موجودة');
-    await repo.remove(cell); return { deleted: true };
+    const before = {
+      originZoneId: cell.originZoneId,
+      destinationZoneId: cell.destinationZoneId,
+      fee: Number(cell.fee), isActive: cell.isActive,
+    };
+    await repo.remove(cell);
+    await this.auditFeeWrite(
+      admin, 'delivery_fee_matrix', cell.id,
+      `${cell.originZoneId}->${cell.destinationZoneId}`, {
+        kind: 'delivery_fee_matrix.deleted', before, after: null,
+      });
+    return { deleted: true };
   }
 
   // ---- app config (owner-changeable settings) ----
@@ -2076,10 +2146,14 @@ export class AdminService {
     return rows.map((r) => ({ ...r, value: maskConfigSecrets(r.value) }));
   }
   async setConfig(dto: ConfigDto, admin: AuthedUser) {
-    // R35 (D-65) — app config is an admin.* setter: the route's
-    // `admin.config` guard alone is not the check; only the DB-role
-    // owner may write it (same hardening as deleteUser, R17).
-    await assertPlatformOwnerOnly(this.ds, admin);
+    // Owner control (Ahmed 2026-12-15): app config is delegable —
+    // the owner, or a platform employee he granted `admin.config`
+    // explicitly (assertOwnerOrGranted re-checks the DB/effective
+    // set, toggle veto included; a vendor-scoped holder's admin.*
+    // code is not exercisable). Step-up + audit row below stay.
+    // Granting permissions itself stays owner-only
+    // (assertGrantOwnerOnly, 2026-12-11 rule) — untouched here.
+    await this.assertOwner(admin, 'admin.config');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // Owner options registry is written only through its own audited
     // endpoint — never as a raw config blob.
@@ -2139,9 +2213,10 @@ export class AdminService {
    *  duration or disable for a duration (auto-revert on expiry),
    *  at global / vendor / user / employee scope — hierarchy
    *  global > vendor > employee/user, veto semantics
-   *  (option-toggles.ts). Writes are owner-only like app config
-   *  (admin.config grant + DB-role owner via assertOwner, Tier-1
-   *  step-up); the guard enforces the result on every request.
+   *  (option-toggles.ts). Writes are delegable like app config
+   *  (owner or explicit admin.config grant via assertOwner,
+   *  Tier-1 step-up, audit row in the toggle store); the guard
+   *  enforces the result on every request.
    *  Vendor/employee scope keys stay team-grantable codes only —
    *  even the owner cannot mint an admin.* team grant through a
    *  toggle (that path is a custom role, deliberately). */
@@ -2168,9 +2243,13 @@ export class AdminService {
     }
   }
   async setOptionToggle(dto: OptionToggleDto, admin: AuthedUser) {
-    // Batch1 P1: toggle enable is a grant — platform owner only,
-    // delegated admin.config never grants/vetoes.
-    await assertPlatformOwnerOnly(this.ds, admin);
+    // Owner control (Ahmed 2026-12-15): set/clear delegable via
+    // admin.config (owner or explicit grant). Step-up stays, and
+    // the toggle store writes the option_toggle.set audit row.
+    // This is exercising a granted power, not granting permissions
+    // to platform employees — that stays owner-only
+    // (assertGrantOwnerOnly, 2026-12-11 rule).
+    await this.assertOwner(admin, 'admin.config');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     this.assertToggleKeyAllowed(dto.optionKey?.trim(), dto.scope);
     try {
@@ -2190,7 +2269,9 @@ export class AdminService {
     q: { optionKey?: string; scope?: string; vendorId?: string; userId?: string },
     admin: AuthedUser,
   ) {
-    await assertPlatformOwnerOnly(this.ds, admin);
+    // Delegable via admin.config like set (see above); step-up
+    // stays, toggle store writes the option_toggle.clear audit row.
+    await this.assertOwner(admin, 'admin.config');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     this.assertToggleKeyAllowed(q.optionKey?.trim(), q.scope);
     try {

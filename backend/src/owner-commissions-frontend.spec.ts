@@ -40,6 +40,9 @@ function runComm(opts: {
     icon: () => '',
     globalCommRate: () => opts.rate,
     guardOwnerOnly: () => false,
+    guardCode: () => false,
+    hasCode: () => true,
+    hasAnyCode: () => true,
     addLog: () => undefined,
     saveState: () => undefined,
     bizRevenueModel: () => 'both',
@@ -150,6 +153,7 @@ describe('w4SyncConfig — global commission rate resolution', () => {
     const sandbox: any = {
       console, setTimeout, Promise, Date,
       w4IsOwner: () => true,
+      hasCode: () => true,
       apiGet: () => Promise.resolve(list),
       w4LogErr: () => undefined,
       applyCitySettings: () => undefined,

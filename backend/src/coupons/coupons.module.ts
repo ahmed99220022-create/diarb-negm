@@ -24,7 +24,7 @@ import { IsString, IsOptional, IsNumber, IsBoolean, IsIn, MinLength, MaxLength, 
 import { Coupon, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGrantedForVendor, effectivePermissions } from '../rbac';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
 
@@ -154,12 +154,29 @@ export class CouponsService {
     }
     return rows.map(presentCoupon);
   }
+  /** Own-activity delegation (coupons.manage): the platform owner and
+   *  an unscoped platform delegate act on any coupon (incl. the
+   *  platform-wide vendor-less one); a scoped holder only on his
+   *  vendor's; a team employee ONLY on an explicit coupons.manage
+   *  grant at that coupon's vendor — platform/other-activity = 403. */
   private async assertCouponScope(user: AuthedUser | undefined, vendorId: string | null | undefined) {
     if (!user) return;
+    await assertOwnerOrGrantedForVendor(this.ds, user, vendorId ?? null, ['coupons.manage']);
+  }
+
+  /** Reassigning a coupon's vendorId (to the platform or another
+   *  activity) is a platform act: owner / UNSCOPED coupons.manage
+   *  delegate only. A team grant or a scoped role manages his own
+   *  activity's coupons in place — he never moves one out of (or
+   *  into) his activity. */
+  private async assertCouponReassign(user: AuthedUser | undefined) {
+    if (!user) return;
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (db?.role === 'admin') return;
     const eff = await effectivePermissions(this.ds, user);
-    if (eff.scopeVendorId && vendorId !== eff.scopeVendorId) {
-      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — الكوبون ده بره نطاقك');
-    }
+    if (!eff.scopeVendorId
+      && (eff.permissions.includes('*') || eff.permissions.includes('coupons.manage'))) return;
+    throw new ForbiddenException('نقل الكوبون لنشاط تاني أو للمنصة لمالك المنصة أو موظفها المفوَّض بس — موظف النشاط يدير كوبونات نشاطه في مكانها');
   }
 
   private async assertVendorScope(vendorId?: string | null) {
@@ -237,8 +254,10 @@ export class CouponsService {
     const c = await this.coupons.findOne({ where: { id } });
     if (!c) throw new NotFoundException('الكوبون غير موجود');
     await this.assertCouponScope(user, c.vendorId);
-    if (dto.vendorId !== undefined) {
-      await this.assertCouponScope(user, dto.vendorId || null);
+    if (dto.vendorId !== undefined && (dto.vendorId || null) !== (c.vendorId ?? null)) {
+      // No vendorId reassignment to platform/other on a team grant
+      // (or scoped role) — platform actor only (see helper).
+      await this.assertCouponReassign(user);
     }
     if (dto.code !== undefined) {
       const code = normalizeCouponCode(dto.code);
@@ -272,14 +291,15 @@ export class CouponsService {
    *  line), with an audit row after the delete. */
   // احذف كوبونًا — المالك فقط.
   async remove(id: string, user: AuthedUser) {
-    // R1-D401: coupons.manage الممنوحة لدور منصة تعمل فعليًا —
-    // الحذف للمالك أو حامل الصلاحية الممنوحة (تفويض كامل).
-    await assertOwnerOrGranted(this.ds, user, ['coupons.manage']);
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الكوبون غير موجود');
     const c = await this.coupons.findOne({ where: { id } });
     if (!c) throw new NotFoundException('الكوبون غير موجود');
+    // R1-D401 + own-activity delegation: owner / platform delegate
+    // unchanged; explicit coupons.manage team grant at THIS
+    // coupon's vendor passes — platform coupon / other activity 403.
+    await this.assertCouponScope(user, c.vendorId);
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
     await this.coupons.remove(c);
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: dbUser?.fullName ?? null,

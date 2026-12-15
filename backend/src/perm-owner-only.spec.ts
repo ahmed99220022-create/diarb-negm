@@ -48,9 +48,11 @@ describe('perm-owner-only — حرّاس الخادم', () => {
 });
 
 describe('perm-owner-only — الواجهة لا تعرض أزرار منح للموظفين', () => {
-  it('تبويبا الأدوار ومنح الصلاحيات للمالك بس في لوحة المنصة', () => {
+  it('تبويبا الأدوار ومنح الصلاحيات بكوديهما الحقيقيين (والمالك دائمًا)', () => {
     expect(html).toContain("roles:'__owner__'");
     expect(html).toContain("grants:'__owner__'");
+    expect(html).toContain("roles: ['admin.roles']");
+    expect(html).toContain("grants: ['admin.users', 'vendors.manage']");
   });
 
   it('شاشة فريق التاجر وبطاقة مناديب الشركة مخفيتان عن الموظف وغير صاحب النشاط', () => {
@@ -74,10 +76,10 @@ describe('perm-owner-only — الواجهة لا تعرض أزرار منح ل�
     }
   });
 
-  it('إعادة تسمية دور وتعديل صلاحيات مستخدم للمالك بس', () => {
+  it('إعادة تسمية دور وتعديل صلاحيات مستخدم بكوديهما الحقيقيين', () => {
     const i = html.indexOf('function w45RenameRole(roleId){');
-    expect(html.slice(i, i + 300)).toContain("guardOwnerOnly('إدارة الأدوار والصلاحيات')");
+    expect(html.slice(i, i + 300)).toContain("guardCode('admin.roles','إدارة الأدوار والصلاحيات')");
     const j = html.indexOf('function saveCustomerPerms(cuId){');
-    expect(html.slice(j, j + 300)).toContain("guardOwnerOnly('تعديل صلاحيات المستخدمين')");
+    expect(html.slice(j, j + 300)).toContain("guardCode('admin.users','تعديل صلاحيات المستخدمين')");
   });
 });

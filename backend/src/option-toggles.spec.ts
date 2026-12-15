@@ -239,10 +239,16 @@ describe('option toggles — PermissionsGuard enforcement', () => {
 });
 
 describe('option toggles — key allowlists', () => {
-  it('vendor/employee scope is team-grantable only; admin.* never team-grantable', () => {
+  it('vendor/employee scope is team-grantable only; own-activity grantable, platform never (Ahmed 2026-12-15)', () => {
     expect(TEAM_GRANTABLE_PERMISSIONS.has('orders.view')).toBe(true);
-    expect(TEAM_GRANTABLE_PERMISSIONS.has('admin.config')).toBe(false);
-    expect(TEAM_GRANTABLE_PERMISSIONS.has('refunds.execute')).toBe(false);
+    // Own-activity codes are team-grantable (scoped to his activity).
+    for (const p of ['coupons.manage', 'refunds.execute', 'ads.manage', 'ads.delete']) {
+      expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(true);
+    }
+    // Platform codes stay withheld from vendor/employee scope.
+    for (const p of ['admin.config', 'admin.reports', 'subscriptions.manage', 'vendors.manage']) {
+      expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(false);
+    }
     expect(KNOWN_OPTION_KEYS.has('admin.config')).toBe(true);
     expect(KNOWN_OPTION_KEYS.has('*')).toBe(false);
   });

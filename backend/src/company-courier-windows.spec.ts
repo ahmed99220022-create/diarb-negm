@@ -153,7 +153,7 @@ describe('company-courier windows: timed allow/deny via the rbac engine', () => 
   it('invalid windows are 400 and mutate nothing', async () => {
     const w = world();
     await expect(w.setPerms(w.owner, ['orders.view'],
-      [{ code: 'refunds.execute', effect: 'allow', endsAt: iso(Date.now() + H) }]))
+      [{ code: 'admin.config', effect: 'allow', endsAt: iso(Date.now() + H) }]))
       .rejects.toThrow();
     await expect(w.setPerms(w.owner, ['orders.view'],
       [{ code: 'orders.view', effect: 'deny' }])).rejects.toThrow();

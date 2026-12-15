@@ -583,6 +583,15 @@ export const SENSITIVE_TEAM_PERMISSIONS: ReadonlySet<string> = new Set([
   'bookings.confirm_payment', 'refunds.view', 'refunds.create',
   'refunds.cash_proof', 'subscriptions.view', 'wallet.view',
   'hall-pricing.manage',
+  // Own-activity delegation (Ahmed 2026-12-15: a vendor may grant ANY
+  // permission to his own employees, scoped to his activity): these
+  // destructive/money codes are team-grantable ONLY through an
+  // explicit grant on that activity's team row (rbac TEAM_GRANTABLE +
+  // teamGrantsAll row scoping) and are sensitive, so templates/
+  // presets/defaults never carry them.
+  'coupons.manage', 'orders.delete', 'bookings.delete',
+  'deliveries.delete', 'service_requests.delete', 'reviews.delete',
+  'ads.manage', 'ads.delete', 'refunds.execute',
 ]);
 
 /** Drop every sensitive code — the disabled-by-default filter for

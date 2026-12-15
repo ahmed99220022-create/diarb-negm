@@ -56,9 +56,10 @@ export class RecurringController {
     @Body(new ValidationPipe({ whitelist: true })) dto: ConfirmDraftDto) {
     return this.svc.confirmDraft(u, id, dto);
   }
-  /** شغّل جولة توليد المسودات يدويًا (زر المالك — نفس نمط
-   *  POST /subscriptions/admin/run-daily-job): توليد المستحق +
-   *  إنهاء المنتهية، ويرجع التقرير. لا ينشئ طلبًا ولا يخصم شيئًا. */
+  /** شغّل جولة توليد المسودات يدويًا (المالك أو ممنوح ops.view):
+   *  توليد المستحق + إنهاء المنتهية، ويرجع التقرير. لا ينشئ
+   *  طلبًا ولا يخصم شيئًا. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('ops.view')
   @Post('admin/run-sweep') runSweep(@CurrentUser() u: AuthedUser) {
     return this.svc.runSweep(u);
   }
