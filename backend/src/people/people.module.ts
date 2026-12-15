@@ -6403,23 +6403,20 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('النشاط غير موجود');
-    // Self-dealing (roles audit 2026-12-15): a delegated holder may
-    // never decide his OWN activity's money/status — owner exempt.
-    await assertNotSelfDealing(this.ds, admin, v.ownerId);
-    // Phase4 money (supersedes Task-B rounding here): raw body, no
-    // DTO — piastre-exact only, same ceiling as every DTO money
-    // field. 0.001 recorded a 0.00 ledger row + audit «payment»;
-    // 10.005 split three ways (ledger rounds to 10.01, audit kept
-    // 10.005, statements round2). Reject, never silently round;
-    // the owed cap below stays exact (no +0.009 tolerance).
+    // Phase4 money: piastre-exact validation BEFORE vendor lookup and
+    // self-dealing guard (dd3ba84-line 35761ae) — sub-piastre is 400
+    // regardless of who asks.
     const amount = Number(rawAmount);
     if (!Number.isFinite(amount) || amount <= 0
       || fromPiasters(toPiasters(amount)) !== amount
       || amount > 99999999.99) {
       throw new BadRequestException('المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)');
     }
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
     if (!allowed.includes(method)) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     // R65 — cap the recorded payment at what the vendor actually

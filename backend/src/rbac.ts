@@ -582,9 +582,15 @@ function parseTeamPermissionWindows(row: TeamRowLike | null | undefined): Parsed
     const code = w.code as string | null;
     // سماح بكود مش قابل للمنح (admin-only/مخترع) ما يمنحش أبدًا.
     if (w.effect === 'allow' && code !== null && !TEAM_GRANTABLE_PERMISSIONS.has(code)) continue;
-    const startsMs = typeof w.startsAt === 'string' ? Date.parse(w.startsAt) : NaN;
     const endsMs = typeof w.endsAt === 'string' ? Date.parse(w.endsAt) : NaN;
-    if (!Number.isFinite(startsMs) || !Number.isFinite(endsMs) || startsMs >= endsMs) continue;
+    if (!Number.isFinite(endsMs)) continue;
+    // DENY with no startsAt applies from beginning of time (fail-safe,
+    // dd3ba84-line 35761ae); ALLOW requires explicit finite startsAt.
+    const startsMs = typeof w.startsAt === 'string' ? Date.parse(w.startsAt)
+      : (w.effect === 'deny' && (w.startsAt === null || w.startsAt === undefined)
+        ? Number.NEGATIVE_INFINITY : NaN);
+    if (startsMs >= endsMs) continue;
+    if (w.effect === 'allow' && !Number.isFinite(startsMs)) continue;
     const wellFormed = typeof w.id === 'string' && w.id.length > 0
       && typeof w.createdBy === 'string' && w.createdBy.length > 0
       && typeof w.createdAt === 'string' && Number.isFinite(Date.parse(w.createdAt));

@@ -10749,8 +10749,8 @@ function submitDirectTransfer(){
   if(!method){ toast('اختار طريقة الدفع الأول.', true); return; }
   if(method==='cod' || method==='cash_site'){ recordCodOrder(ctx, method); return; }
   if(ctx.prepaid && vendorDirectMethods(ctx.biz).indexOf(method)<0){ toast('طريقة الدفع المختارة غير مسجلة لدى هذا النشاط.', true); return; }
-  if(successPaymentFor(ctx.refIds[0])){ toast('تم دفع هذا الطلب بالفعل.', true); return; }
-  if(awaitingPaymentFor(ctx.refIds[0])){ toast('يوجد تحويل بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل.', true); return; }
+  if(ctx.refIds.some(function(_rid){ return successPaymentFor(_rid); })){ toast('تم دفع هذا الطلب بالفعل.', true); return; }
+  if(ctx.refIds.some(function(_rid){ return awaitingPaymentFor(_rid); })){ toast('يوجد تحويل بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل.', true); return; }
   var _rcptEl = document.getElementById('direct-receipt-no');
   var _receiptNumber = _rcptEl ? w3ValidReceiptNo(_rcptEl.value) : null;
   if(!_receiptNumber){ toast('اكتب رقم الإيصال الذي ظهر لك في تطبيق الدفع الأول.', true); return; }

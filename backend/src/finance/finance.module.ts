@@ -3544,13 +3544,34 @@ export class FinanceService {
     // query, before limit/offset — filtering in JS after paging meant
     // any newer non-approval audit rows (e.g. money2's cost.created)
     // filled the page and approvals vanished from it entirely.
+    // Global gap P0 (2026-12-15) — approval numbering AFTER scope:
+    // limit/offset used to page in SQL before the JS scope filter
+    // below, so a scoped vendor/customer got short or empty pages
+    // (newer out-of-scope approvals filled the page) and page N
+    // never lined up with his own approvals. Scoped callers now
+    // scan in batches, scope-filter each batch, and only then take
+    // their offset..offset+limit slice. Unscoped (owner/staff)
+    // keeps the single SQL-paged query exactly as before.
+    const scopedApprovals = !!scope.vendorIds
+      || (scope.kind === 'customer' && !!scope.customerId)
+      || scope.kind === 'courier';
+    if (scope.kind === 'courier') return [];
+    const needApprovals = offset + limit;
+    const batchSize = scopedApprovals ? Math.max(needApprovals, 500) : limit;
+    let scanOffset = scopedApprovals ? 0 : offset;
+    const out: {
+      id: string;
+      action: string; actorName: string | null; actorRole: string | null;
+      time: string; resourceName: string | null; details: Record<string, unknown>;
+    }[] = [];
+    for (;;) {
     const qb = this.audit.createQueryBuilder('a')
       .leftJoin('users', 'actor', 'actor.id::text = a."actorId"')
       .where('(a.action ~ :approvalRe OR actor."customRoleId" IS NOT NULL)',
         { approvalRe: APPROVAL_ACTION_RE.source })
       .orderBy('a.createdAt', 'DESC')
-      .take(limit)
-      .skip(offset);
+      .take(batchSize)
+      .skip(scanOffset);
     if (between) {
       qb.andWhere('a."createdAt" BETWEEN :rangeStart AND :rangeEnd',
         { rangeStart: between.start, rangeEnd: between.end });
@@ -3645,11 +3666,7 @@ export class FinanceService {
     if (refundIds.length) {
       for (const rf of await this.refunds.findBy({ id: In(refundIds) })) if (rf.vendorId) vendorOfResource.set(rf.id, rf.vendorId);
     }
-    const out: {
-      id: string;
-      action: string; actorName: string | null; actorRole: string | null;
-      time: string; resourceName: string | null; details: Record<string, unknown>;
-    }[] = [];
+    // `out` declared before the batch loop (numbering after scope).
     for (const r of rows) {
       const actor = r.actorId ? actorById.get(r.actorId) : undefined;
       const isStaff = !!actor?.customRoleId;
@@ -3670,7 +3687,7 @@ export class FinanceService {
       if (scope.kind === 'customer' && scope.customerId) {
         if (r.actorId !== scope.customerId) continue;
       }
-      if (scope.kind === 'courier') continue;
+      // courier scope already returned [] above (global-gap early return).
       const det = detailsOf(r);
       const storedActor = (r.actorName ?? '').trim();
       out.push({
@@ -3702,7 +3719,10 @@ export class FinanceService {
         details: r.details ?? {},
       });
     }
-    return out;
+    if (!scopedApprovals || out.length >= needApprovals || rows.length < batchSize) break;
+    scanOffset += rows.length;
+    }
+    return scopedApprovals ? out.slice(offset, offset + limit) : out;
   }
 
   // ---- GET /finance/receivables — المستحقات (ليه وعليه) ----
