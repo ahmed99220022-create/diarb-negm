@@ -1154,7 +1154,7 @@ function defaultState(){
       {id:'cp3', code:'OLD20', type:'pct', value:20, desc:'كوبون قديم معطّل من الإدارة', active:false}
     ],
     banners: [
-      {id:'bn1', title:'عروض اليوم في ' + CITY_CONFIG.nameAr, text:'خصومات على منتجات مختارة من مطاعم ومتاجر المدينة — جرّب كوبون DIARB10 في السلة.', color:'#11603f', active:true},
+      {id:'bn1', title:'عروض اليوم في ' + CITY_CONFIG.nameAr, text:'خصومات على منتجات مختارة من مطاعم ومتاجر المدينة.', color:'#11603f', active:true},
       {id:'bn2', title:'احجز ملعبك قبل الزحمة', text:'ملاعب ديرب نجم متاحة للحجز الفوري مع منع الحجز المزدوج — ادفع على طول لصاحب النشاط بأي طريقة سجّلها.', color:'#a35a10', active:true}
     ],
     policies: {
@@ -5194,7 +5194,7 @@ function openCart(){
        + '</select></div>'
        + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-soft btn-sm" onclick="openAddressForm()">+ إضافة عنوان جديد / إدارة عناويني</button></div>'
        + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span>الخطوة التالية بعد تأكيد الطلب: <b>شاشة الدفع المباشر لصاحب النشاط</b> — تختار من الطرق المسجلة لدى كل صاحب نشاط (<span id="cart-methods-label">'+w3CartMethodsLabel()+'</span>) وتحوّل إليه على طول من تطبيقك، وبعدين يؤكد صاحب النشاط استلام الدفع؛ والدفع عند الاستلام يبقى متاحًا لطلبات المنتجات غير المسبقة.</span></div>'
-       + '<div class="field" style="margin-top:12px"><label for="co-coupon">كوبون خصم (تديره الإدارة — جرّب DIARB10)</label><div style="display:flex;gap:8px"><input id="co-coupon" placeholder="أدخل كود الكوبون" value="'+esc(S.cartCoupon||'')+'" style="flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" />' + (S.cartCoupon ? '<button class="btn btn-danger btn-sm" onclick="clearCoupon()">إزالة الكوبون</button>' : '<button class="btn btn-soft btn-sm" onclick="applyCoupon()">تطبيق الكوبون</button>') + '</div>'+(S.cartCoupon ? '<span class="small">الكوبون المطبق: <b>'+esc(S.cartCoupon)+'</b> — خصم <b>'+egp(couponDiscount())+'</b></span>' : '')+'</div>'
+       + '<div class="field" style="margin-top:12px"><label for="co-coupon">كوبون خصم (تديره الإدارة)</label><div style="display:flex;gap:8px"><input id="co-coupon" placeholder="أدخل كود الكوبون" value="'+esc(S.cartCoupon||'')+'" style="flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" />' + (S.cartCoupon ? '<button class="btn btn-danger btn-sm" onclick="clearCoupon()">إزالة الكوبون</button>' : '<button class="btn btn-soft btn-sm" onclick="applyCoupon()">تطبيق الكوبون</button>') + '</div>'+(S.cartCoupon ? '<span class="small">الكوبون المطبق: <b>'+esc(S.cartCoupon)+'</b> — خصم <b>'+egp(couponDiscount())+'</b></span>' : '')+'</div>'
        + '<div class="kv" style="margin-top:12px"><span>المجموع الفرعي</span><b>'+egp(cartSubtotal())+'</b></div>'
        + '<div class="kv"><span id="co-fee-label">رسوم التوصيل — كاش لمسؤول التوصيل عند الاستلام (من المنصة — لكل صاحب نشاط حسب منطقة عنوانك)</span><b id="co-fee">'+((selectedCheckoutAddress() || defaultAddress()) ? (window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…') : '—')+'</b></div>'
        + w3FeeBreakdownHTML()
@@ -10360,7 +10360,7 @@ function openPayment(ctx){
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم الدفع بالفعل</h3><div class="notice notice-green">'+icon('check')+'<span><b>تم دفع هذا الطلب بالفعل</b> — توجد عملية دفع ناجحة مسجلة له، ومنعًا للدفع المكرر ماينفعش تعمل عملية تانية. راجع الإيصال في «مدفوعاتي» أو في سجل العمليات المالية.</span></div><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
       return;
     }
-    if(awaitingPaymentFor(ctx.refIds[i])){
+    if(ctx.refIds.some(function(rid){ return awaitingPaymentFor(rid); })){
       toast('يوجد تحويل بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل — تابع حالته من «طلباتي».', true);
       return;
     }
@@ -10686,103 +10686,10 @@ async function submitSubReceipt(){
   }
 }
 function runAfterPay(){ var f = window.__afterPay; window.__afterPay = null; if(f) f(); }
-/* تطبيق الدفع الناجح: يعلّم الطلب/الحجز «مدفوع» و«مؤكد»، يخصم المخزون، ينشئ مهمة مسؤول التوصيل، ويضيف نقاط الولاء (إن كانت مفعّلة). */
-function applyPaid(ctx, method, pay){
-  /* COD / cash-at-site never counts as paid (defence in depth for C13) */
-  if(method==='cod' || method==='cash_site'){
-    var markCod = function(list){ (list||[]).forEach(function(ent){ if(ent){ ent.payMethod = method; ent.paid = false; } }); };
-    if(ctx.refType==='order') markCod(ctx.refIds.map(function(id){ return S.orders.filter(function(o){return o.id===id;})[0]; }));
-    addLog('اتسجّل «'+ctx.label+'» للدفع عند الاستلام ('+methodLabel(method)+') — لم يُحتسب مدفوع بعد.');
-    return;
-  }
-  function mark(list){ (list||[]).forEach(function(ent){ if(ent){ ent.paid = true; ent.payMethod = method; if(ent.status==='pending_payment' || ent.status==='awaiting_payment_confirmation') ent.status = 'confirmed'; } }); }
-  if(ctx.refType==='order'){
-    var ords = ctx.refIds.map(function(id){ return S.orders.filter(function(o){return o.id===id;})[0]; });
-    mark(ords);
-    ords.forEach(function(o){ if(o){ deductStock(o); createTaskForOrder(o); } });
-  }
-  else if(ctx.refType==='rx' && S.rxOrders){
-    mark(ctx.refIds.map(function(id){ return S.rxOrders.filter(function(r){return r.id===id;})[0]; }));
-    ctx.refIds.forEach(function(id){ var r = S.rxOrders.filter(function(x){return x.id===id;})[0]; if(r){ r.status = 'received'; createTaskForRx(r); } });
-  }
-  else if(ctx.refType==='booking') mark(ctx.refIds.map(function(id){ return S.bookings.filter(function(b){return b.id===id;})[0]; }));
-  else if(ctx.refType==='table') mark(ctx.refIds.map(function(id){ return S.tableBookings.filter(function(t){return t.id===id;})[0]; }));
-  else if(ctx.refType==='med' && S.medAppts) mark(ctx.refIds.map(function(id){ return S.medAppts.filter(function(a){return a.id===id;})[0]; }));
-  else if(ctx.refType==='svc' && S.svcBookings) mark(ctx.refIds.map(function(id){ return S.svcBookings.filter(function(s){return s.id===id;})[0]; }));
-  else if(ctx.refType==='sub'){
-    var b = bizOf(ctx.biz); var sub = S.subs[ctx.biz];
-    if(sub){ sub.status='paid'; sub.graceExtra=0; }
-    if(b) b.active = true;
-    addLog('سدّد «'+(b?b.name:'')+'» اشتراكه ('+egp(ctx.amount)+') عبر '+methodLabel(method)+' — العملية '+pay.txn+' — اتعاد تفعيل الحساب.');
-    return;
-  }
-  addLog('أكّد صاحب النشاط «'+(bizOf(ctx.biz)?bizOf(ctx.biz).name:'')+'» استلام تحويل المستخدم '+egp(ctx.amount)+' ('+pay.txn+') — '+ctx.label+' — مؤكد الآن، وبدأ التجهيز/التوصيل.');
-  if(ctx.biz) notify('vendor', 'أكّدتَ استلام دفع «'+ctx.label+'» بمبلغ '+egp(ctx.amount)+' عبر '+methodLabel(method)+' — العملية '+pay.txn+' — الطلب مؤكد الآن وبدأ التجهيز.', ctx.biz);
-  /* Phase 5: loyalty points on any paid completion by the customer.
-     R35 (S12/T-D2, D-08): points accrue ONLY while the owner has the
-     program visible to this customer (loyaltyVisibleForCustomer) —
-     NEVER silently while hidden. No `|| 10` fallback: a hidden or
-     zero earn rate earns 0. */
-  if(ctx.mine && S.wallet && loyaltyVisibleForCustomer()){
-    var pts = Math.floor(ctx.amount/100)*(loyaltySettings().earnPer100||0);
-    if(pts>0){
-      S.wallet.points += pts;
-      S.wallet.txns.unshift({type:'نقاط مكتسبة', kind:'points', amount:pts, biz:ctx.biz||'', note:'نقاط ولاء عن عملية مدفوعة ('+pay.txn+') — '+loyaltySettings().earnPer100+' نقاط لكل 100 ج.م', time: nowStr()});
-    }
-  }
-}
-function payAttempt(outcome){
-  var ctx = PAYCTX; if(!ctx) return;
-  var sel = document.querySelector('input[name="pay-method"]:checked');
-  var method = sel ? sel.value : 'vodafone';
-  /* QA-fix C13: hard guard — COD / cash-at-site can never settle a prepaid flow */
-  if(ctx.prepaid && (method==='cod' || method==='cash_site')){ toast('هذا التدفق يتطلب دفعًا مقدّم إلكترونيًا — «الدفع عند الاستلام» و«كاش في الموقع» غير متاحين هنا.', true); return; }
-  /* COD for product orders: recorded as collection-on-delivery, NOT as paid */
-  if((method==='cod' || method==='cash_site') && ctx.refType==='order' && outcome==='success'){ recordCodOrder(ctx, method); return; }
-  S.seq.txn++;
-  var pay = {id:'pay'+Date.now(), txn:'TXN-'+S.seq.txn, refType:ctx.refType, refId:ctx.refIds[0], refIds:ctx.refIds.slice(), label:ctx.label, biz:ctx.biz, amount:ctx.amount, method:method, status:outcome, time: nowStr(), ts: new Date().toISOString(), customer:ctx.customer||'مستخدم', mine:!!ctx.mine};
-  S.payments.unshift(pay);
-  if(outcome==='success'){ applyPaid(ctx, method, pay); if(ctx.mine) notify('customer', 'تم دفع «'+ctx.label+'» بمبلغ '+egp(ctx.amount)+' بنجاح — رقم العملية '+pay.txn+'. الإيصال متاح في «مدفوعاتي».'); saveState(); render(); playSuccess(); showPayReceipt(pay); }
-  else if(outcome==='pending'){ addLog('عملية دفع معلّقة '+pay.txn+' — '+ctx.label+' — '+egp(ctx.amount)+' عبر '+methodLabel(method)+'.'); saveState(); render(); showPayPending(pay); }
-  else { addLog('عملية دفع فاشلة '+pay.txn+' — '+ctx.label+' — '+egp(ctx.amount)+' عبر '+methodLabel(method)+'.'); saveState(); render(); showPayFailed(pay); }
-}
-function receiptHTML(pay){
-  var b = pay.biz ? bizOf(pay.biz) : null;
-  return '<div class="receipt"><h4>إيصال إلكتروني — '+ltr(pay.txn)+'</h4>'
-    + '<div class="kv"><span>رقم العملية</span><b>'+ltr(pay.txn)+'</b></div>'
-    + '<div class="kv"><span>الطلب / الحجز المرتبط</span><b>'+esc(pay.label)+'</b></div>'
-    + (b ? '<div class="kv"><span>النشاط</span><b>'+esc(b.name)+'</b></div>' : '')
-    + '<div class="kv"><span>طريقة الدفع</span><b>'+esc(methodLabel(pay.method))+'</b></div>'
-    + '<div class="kv"><span>المبلغ</span><b class="price">'+egp(pay.amount)+'</b></div>'
-    + '<div class="kv"><span>التاريخ والوقت</span><b>'+esc(pay.time)+'</b></div>'
-    + '<div class="kv"><span>حالة العملية</span><b>'+payStatusPill(pay.status)+'</b></div>'
-    + '<p class="small muted" style="margin:8px 0 0">يظهر هذا الإيصال للمستخدم في «مدفوعاتي»، وللنشاط في «مدفوعات نشاطي»، وللإدارة في «سجل العمليات المالية» — بنفس رقم العملية.</p>'+nextStepLine(pay.refType)+'</div>';
-}
-function showPayReceipt(pay){
-  openModal('<button class="x" onclick="closeModal();runAfterPay()" aria-label="إغلاق">✕</button><h3>تم الدفع بنجاح</h3>' + receiptHTML(pay)
-    + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();runAfterPay()">إغلاق</button>'
-    + (pay.mine ? '<button class="btn btn-ghost" onclick="closeModal();window.__afterPay=null;mineTab=\'payments\';goMine()">عرض في مدفوعاتي</button>' : '')
-    + '</div>');
-}
-function showPayPending(pay){
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>العملية معلّقة</h3>'
-    + '<div class="notice notice-gold">'+icon('clock')+'<span>عملية الدفع <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' بقىت <b>معلّقة</b> بانتظار تأكيد المزوّد — لم يُحتسب الدفع بعد، وتقدر تكمله دلوقتي بمحاكاة تأكيد المزوّد أو بعدين من «مدفوعاتي».</span></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="completePending(\''+pay.id+'\',true)">محاكاة تأكيد المزوّد — إتمام الدفع</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق — أكمل بعدين</button></div>');
-}
-function showPayFailed(pay){
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>فشلت عملية الدفع (محاكاة)</h3>'
-    + '<div class="notice notice-red">'+icon('x')+'<span>فشلت العملية <b>'+esc(pay.txn)+'</b> بمبلغ <b>'+egp(pay.amount)+'</b> عبر '+esc(methodLabel(pay.method))+' — اتسجّلت في السجل المالي بحالة «فاشلة» ولم يُحتسب أي دفع. تقدر تعيد المحاولة على طول بطريقة أخرى.</span></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="openPayment(PAYCTX)">إعادة محاولة الدفع</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق — ادفع بعدين من طلباتي</button></div>');
-}
-function completePending(payId, fromModal){
-  var pay = null; S.payments.forEach(function(p){ if(p.id===payId) pay=p; });
-  if(!pay || pay.status!=='pending') return;
-  pay.status = 'success';
-  applyPaid({refType:pay.refType, refIds:pay.refIds, biz:pay.biz, amount:pay.amount, label:pay.label, mine:pay.mine}, pay.method, pay);
-  saveState(); render();
-  if(fromModal) showPayReceipt(pay);
-  else toast('اكتملت العملية '+pay.txn+' — بقىت «ناجحة» واتسجّل الدفع.');
-}function retryPayment(payId){
+/* Dead local payment simulation (applyPaid/payAttempt/completePending)
+   removed 2026-12-15: it flipped orders to paid with no server record.
+   The only payment path is the server receipt flow. */
+function retryPayment(payId){
   var pay = null; S.payments.forEach(function(p){ if(p.id===payId) pay=p; });
   if(!pay) return;
   var prepaid = ['booking','table','med','svc','rx','sub'].indexOf(pay.refType)>-1;
@@ -37243,7 +37150,7 @@ vendorTeamTab = function(b){
       return !w.code && teamWindowState(w) !== 'past';
     }).map(function(w){ return teamWindowPillHTML(bizId, m, w, busy); }).join(' ');
     h += '<div class="card row-card" style="align-items:flex-start"><div class="grow">'
-      + '<b class="t">' + esc(m.name) + '</b> <span class="demo-badge">من المستخدمين</span> '
+      + '<b class="t" data-no-i18n>' + esc(m.name) + '</b> <span class="demo-badge">من المستخدمين</span> '
       + (m.active ? '<span class="pill pill-paid">نشط دائمًا</span>' : '<span class="pill pill-late">معطَّل دائمًا</span>')
       + (effStatus !== (m.active ? 'active' : 'inactive')
           ? ' <span class="pill ' + (effStatus === 'active' ? 'pill-paid' : 'pill-late') + '">دلوقتي فعليًا: ' + (effStatus === 'active' ? 'نشط مؤقتًا' : 'معطّل مؤقتًا') + '</span>' : '')
@@ -49112,7 +49019,13 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
   /* One combined alternation (longest key first) = single pass per string
      instead of 311 indexOf + regex compiles (~0.9ms/string before). */
   var BIG_RE = null;
-  try{ BIG_RE = new RegExp('(?<![\\u0600-\\u06FF])(' + KEYS.map(escRe).join('|') + ')(?![\\u0600-\\u06FF])', 'g'); }catch(e){ BIG_RE = null; }
+  /* Substring pass: multi-word UI phrases only. Single dict words
+     (طلبات/يوم/ساعة…) translate solely as a whole text node via the
+     exact-match branch above — otherwise a user/vendor/product name
+     containing such a word would be mangled (data-no-i18n sites are
+     the second line of defence). */
+  var PHRASE_KEYS = KEYS.filter(function(k){ return k.indexOf(' ') > -1; });
+  try{ BIG_RE = new RegExp('(?<![\\u0600-\\u06FF])(' + PHRASE_KEYS.map(escRe).join('|') + ')(?![\\u0600-\\u06FF])', 'g'); }catch(e){ BIG_RE = null; }
   var T_CACHE = (typeof Map === 'function') ? new Map() : null;
   function keyRe(k){
     if(!(k in RE_CACHE)){
