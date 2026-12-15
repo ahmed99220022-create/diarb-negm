@@ -60,7 +60,7 @@ export function observabilityFlag(
 // ---------------------------------------------------------------------------
 // Redaction — the single choke point before anything reaches a log sink.
 // ---------------------------------------------------------------------------
-const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv)/i;
+const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv|email|phone|mobile|whatsapp|national[_-]?id|address|verification|otp[_-]?code)/i;
 const MAX_LOG_STRING = 500;
 const MAX_LOG_DEPTH = 4;
 const MAX_LOG_KEYS = 32;
@@ -77,13 +77,25 @@ export function redactLogString(input: unknown, maxLength = MAX_LOG_STRING): str
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     // JWT shape
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[redacted-jwt]')
-    // key=value / key: value for sensitive keys
-    .replace(/\b(password|passwd|secret|token|api[_-]?key|otp|authorization|cookie)\b\s*[:=]\s*[^\s,;'"}\]]+/gi, '$1=[redacted]')
+    // key=value / key: value for sensitive keys (quoted or bare)
+    .replace(/\b(password|passwd|secret|token|api[_-]?key|otp|authorization|cookie|email|phone|mobile|iban|card(?:[_-]?number)?|cvv)\b\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi, '$1=[redacted]')
     // query-string secrets if a full URL slipped through
     .replace(/([?&](?:token|code|otp|key|secret|signature|sig)=)[^&\s'"]+/gi, '$1[redacted]')
-    // emails + Egyptian mobiles (01xxxxxxxxx, optional +20)
+    // well-known secret-token shapes (provider keys in error text)
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[redacted-token]')
+    // emails + Egyptian mobiles (01xxxxxxxxx, optional +20, spaced)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
-    .replace(/(?:(?:\+20|0020)[\s-]?1[0125]\d{8}|\b01[0125]\d{8})\b/g, '[redacted-phone]');
+    .replace(/(?:(?:\+20|0020)[\s-]?1[0125](?:[\s-]?\d){8}|\b01[0125](?:[\s-]?\d){8})\b/g, '[redacted-phone]')
+    // other international phones (+<country><number>, 8-15 digits)
+    .replace(/\+\d[\d\s-]{7,16}\d\b/g, '[redacted-phone]')
+    // IBAN (EG + generic) and payment-card numbers (grouped or
+    // 15-19 contiguous digits — redacting a long id in a log is
+    // harmless, leaking a card number is not)
+    .replace(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b/g, '[redacted-iban]')
+    .replace(/\b(?:\d{4}[\s-]){3}\d{4}\b|\b\d{15,19}\b/g, '[redacted-card]')
+    // verification/OTP codes in prose ("code is 123456", "رمز التحقق 1234")
+    .replace(/\b(otp|verification code|code|pin)\b(\s*(?:is|:|=)?\s*)\d{4,8}\b/gi, '$1$2[redacted-code]')
+    .replace(/(رمز(?:\s+التحقق)?\s*(?:هو|:)?\s*)\d{4,8}\b/g, '$1[redacted-code]');
   const cap = Math.min(Math.max(maxLength, 0), 8000);
   if (s.length > cap) s = `${s.slice(0, cap)}…[truncated]`;
   return s;

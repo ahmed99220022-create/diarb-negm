@@ -7,6 +7,7 @@ import {
   Module, Injectable, Controller, Post, Patch, Get, Delete, Param, Res, Body, Query, BadRequestException,
   UnauthorizedException, ForbiddenException, NotFoundException,
   UseGuards, ValidationPipe, HttpException, HttpStatus, Optional, Req,} from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, IsNull, Not, LessThan, MoreThan } from 'typeorm';
@@ -394,7 +395,7 @@ export class AuthService {
         }
       }
     } catch (e) {
-      console.error('[auth] session prune failed:', (e as Error).message);
+      console.error('[auth] session prune failed:', redactLogString((e as Error).message));
     }
     return { deleted };
   }
@@ -544,7 +545,7 @@ export class AuthService {
           persisted = true;
         } catch (e) {
           if (attempt === 1) {
-            console.error('[logout-nonce] OFF-18 persist failed after retry, token issued without lo:', (e as Error).message);
+            console.error('[logout-nonce] OFF-18 persist failed after retry, token issued without lo:', redactLogString((e as Error).message));
           }
         }
       }
@@ -1038,7 +1039,7 @@ export class AuthService {
         impersonatedByName: extra.impersonatedByName ?? null,
       })));
     } catch (e) {
-      console.error('[audit-login] failed:', (e as Error).message);
+      console.error('[audit-login] failed:', redactLogString((e as Error).message));
     }
   }
   private makeCode() {
@@ -2023,7 +2024,7 @@ export class AuthService {
           await this.stampLogoutNonces(userId);
           this.closeRealtime(userId, 'logout');
         } catch (e) {
-          console.error('[logout-nonce] legacy pending revoke of sessions failed:', (e as Error).message);
+          console.error('[logout-nonce] legacy pending revoke of sessions failed:', redactLogString((e as Error).message));
         }
         return { loggedOut: true };
       }

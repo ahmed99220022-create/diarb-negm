@@ -1,4 +1,5 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import * as nodemailer from 'nodemailer';
 import * as dns from 'dns';
 import * as net from 'net';
@@ -388,7 +389,7 @@ export class MailerService {
     fullName: string,
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
     if (isProductionLike() && isUndeliverableEmailDomain(email)) {
-      this.log.warn(`activation email suppressed for undeliverable domain: ${email}`);
+      this.log.warn(`activation email suppressed for undeliverable domain: ${redactLogString(email)}`);
       throw new ServiceUnavailableException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
     }
     const subject = 'كود تفعيل حسابك في منصة ديرب نجم';
@@ -425,13 +426,13 @@ export class MailerService {
       try {
         await this.sendViaGmailApi(email, subject, text, html);
       } catch (e) {
-        this.log.warn(`activation email via Gmail API failed for ${email}: ${(e as Error)?.message ?? 'unknown error'}`);
+        this.log.warn(`activation email via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`);
         throw new ServiceUnavailableException(
           'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
         );
       }
       // Log the recipient only — never the code.
-      this.log.log(`activation email sent via Gmail API to ${email}`);
+      this.log.log(`activation email sent via Gmail API to ${redactLogString(email)}`);
       return { sent: true, transport: 'gmail-api' };
     }
 
@@ -447,13 +448,13 @@ export class MailerService {
           html,
         });
       } catch (e) {
-        this.log.warn(`activation email via SMTP failed for ${email}: ${(e as Error)?.message ?? 'unknown error'}`);
+        this.log.warn(`activation email via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`);
         throw new ServiceUnavailableException(
           'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
         );
       }
       // Log the recipient only — never the code.
-      this.log.log(`activation email sent via SMTP to ${email}`);
+      this.log.log(`activation email sent via SMTP to ${redactLogString(email)}`);
       return { sent: true, transport: 'smtp' };
     }
 
@@ -480,7 +481,7 @@ export class MailerService {
       path.join(this.outboxDir, 'outbox.jsonl'),
       JSON.stringify(entry) + '\n',
     );
-    this.log.log(`activation email written to file outbox for ${email}`);
+    this.log.log(`activation email written to file outbox for ${redactLogString(email)}`);
     return { sent: true, transport: 'file' };
   }
 

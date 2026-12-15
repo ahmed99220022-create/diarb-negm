@@ -38,6 +38,7 @@
 //    pre-ORM steps exist to protect synchronize's DDL, and that
 //    shape is single-instance by construction.
 import { Client, type ClientConfig } from 'pg';
+import { redactLogString } from './observability';
 import type { LockClient } from './scale/leader-lock';
 import { resolveDbSsl } from './db-config';
 
@@ -159,7 +160,7 @@ export async function acquireBootLeaderLock(
   } catch (e) {
     console.error(
       '[boot-leader] lock check failed — running boot work ungated:',
-      e instanceof Error ? e.message : e);
+      redactLogString(e instanceof Error ? e.message : e));
     await client.end().catch(() => undefined);
     return { runBootWork: true, reason: 'lock-error', release: noopRelease };
   }

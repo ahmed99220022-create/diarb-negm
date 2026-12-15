@@ -35,14 +35,13 @@ import { BackupModule } from './backup/backup.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import {
   collectGauges, metricsAccessAllowed, observabilitySnapshot,
-  renderPrometheusMetrics,
-} from './observability';
+  renderPrometheusMetrics, redactLogString } from './observability';
 
 // Global-scale: PgBouncer-ready pool (defaults = e3d8303 values).
 // (observabilitySnapshot import dropped by final-gate-observability:
 // counters are exposed via HostingService, not public /health.)
 const dbPool = resolveDbPoolConfig();
-for (const w of dbPool.warnings) console.warn(`[db-pool] ${w}`);
+for (const w of dbPool.warnings) console.warn(`[db-pool] ${redactLogString(w)}`);
 // D1: one visible budget line every boot — the check used to be
 // silent unless DB_POOL_CEILING+DB_REPLICAS were both set by hand,
 // so default max=10/replica vs the Supabase session-pooler ceiling

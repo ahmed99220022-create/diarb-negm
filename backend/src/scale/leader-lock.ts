@@ -13,6 +13,7 @@
 // then takes the same advisory lock on its own pg Client for the
 // run's duration. Unset = today's behaviour, byte for byte.
 import { Client } from 'pg';
+import { redactLogString } from '../observability';
 import { resolveDbSsl } from '../db-config';
 
 export interface LeaderLockResult<T> {
@@ -74,7 +75,7 @@ export async function withLeaderLock<T>(
     // fn errors propagate only when the lock WAS held (the run
     // happened); lock-infra errors fail closed.
     if (locked) throw e;
-    console.error(`[leader-lock ${name}] lock check failed:`, e instanceof Error ? e.message : e);
+    console.error(`[leader-lock ${name}] lock check failed:`, redactLogString(e instanceof Error ? e.message : e));
     return { acquired: false, reason: 'lock-error' };
   } finally {
     if (locked) {

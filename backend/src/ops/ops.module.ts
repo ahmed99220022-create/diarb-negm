@@ -10,6 +10,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, Query, Req, HttpException,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { prepareNotification, roleAr } from '../notification-copy';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -2476,7 +2477,7 @@ export class OpsService {
       checked: rows.length, orphans: orphans.length, kept: 0, deleted: toDelete.length,
       deletedAmount, keptAdId: null, keptAmount: 0,
     };
-    console.log('[ad-ledger-heal]', JSON.stringify(out));
+    console.log('[ad-ledger-heal]', redactLogString(JSON.stringify(out), 2000));
     return out;
   }
 

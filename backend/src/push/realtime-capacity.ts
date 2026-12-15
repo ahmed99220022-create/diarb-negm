@@ -69,6 +69,47 @@ export function resolveRealtimeSseMaxConnections(
   );
 }
 
+// Fix E (slow-consumer backpressure): admission caps bound the
+// connection COUNT, not the bytes buffered for a client that stops
+// reading. Before this, emit() was a synchronous subj.next() into
+// Nest's SSE writer with no writableLength check, so a stalled tab
+// under an event flood grew Node's socket buffer unboundedly.
+// Now each connection has a bounded coalescing queue in front of
+// the socket: signals are invalidation hints ({kind,tag,at}), so
+// duplicates coalesce by kind+tag and overflow drops are safe
+// (slow polling + refetch-on-signal cover the gap). Writing pauses
+// above the high-water mark; a consumer still buffered past the
+// hard cap (or queued past the grace window) is closed as a slow
+// consumer ('evicted' terminal event — the tab parks 5 min and
+// polling covers it) instead of buffering forever. Healthy
+// consumers never queue: delivery stays synchronous.
+export const REALTIME_SSE_QUEUE_MAX_EVENTS = 128;
+export const REALTIME_SSE_MAX_BUFFERED_BYTES_DEFAULT = 262_144; // 256 KiB
+export const REALTIME_SSE_MAX_BUFFERED_BYTES_MIN = 16_384;
+export const REALTIME_SSE_MAX_BUFFERED_BYTES_MAX = 4_194_304; // 4 MiB
+/** Queued-but-undeliverable for this long = slow consumer, close. */
+export const REALTIME_SSE_SLOW_CONSUMER_GRACE_MS = 10_000;
+
+/** Resolve REALTIME_SSE_MAX_BUFFERED_BYTES (per-connection socket
+ *  buffer hard cap), always within [MIN, MAX]; invalid = default,
+ *  never unlimited. */
+export function resolveRealtimeSseMaxBufferedBytes(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.REALTIME_SSE_MAX_BUFFERED_BYTES;
+  if (raw === undefined || raw.trim() === '') {
+    return REALTIME_SSE_MAX_BUFFERED_BYTES_DEFAULT;
+  }
+  const n = Number(raw);
+  if (Number.isNaN(n) || n <= 0) {
+    return REALTIME_SSE_MAX_BUFFERED_BYTES_DEFAULT;
+  }
+  return Math.min(
+    REALTIME_SSE_MAX_BUFFERED_BYTES_MAX,
+    Math.max(REALTIME_SSE_MAX_BUFFERED_BYTES_MIN, Math.floor(n)),
+  );
+}
+
 /** Thrown by RealtimeService.stream() when the global ceiling is
  *  full and admitting would grow the total. The controller maps
  *  it to 503 + Retry-After; no stream is registered for the shed
