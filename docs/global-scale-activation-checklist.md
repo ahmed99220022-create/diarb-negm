@@ -41,11 +41,16 @@ rollback ready before every production change.
       redeliver (≤5 min); Redis ≥6.2 for BLMOVE (older falls
       back to BRPOPLPUSH); alert on `:claimed`/`:processing`/
       `:dlq` list lengths, not just pending.
-- [ ] Per-process limiters (auth login/inbox/flood, import,
-      ad-bump, uploads, backup) multiply by replica count —
-      move to Redis/DB or accept the multiplied caps explicitly
-      before >1 production replica (see global-scale-ready.md
-      stateless audit).
+- [ ] Precise limiters are shared only with
+      `SCALE_RATE_LIMIT_REDIS` on (Phase6: login/inbox/flood,
+      import, ad-bump/create, uploads, backup, reports, reviews;
+      hashed keys, in-process fallback on Redis outage). With the
+      flag off they multiply by replica count — accept that
+      explicitly or flip the flag before >1 production replica.
+      Production boot now refuses an orphan sub-flag
+      (`SCALE_SSE_REDIS`/`SCALE_RATE_LIMIT_REDIS`/
+      `SCALE_CACHE_ENABLED` without `SCALE_REDIS_ENABLED`,
+      Phase7-B) instead of silently degrading per-replica.
 - [ ] Load stages 1k → 10k on staging; gates in `load/README.md`.
 
 ## 2. CDN / edge

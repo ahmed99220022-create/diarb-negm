@@ -212,6 +212,19 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   // queued push payload / SSE event in cleartext, and a missing/
   // invalid URL would silently degrade to per-replica behaviour
   // while the operator believes replicas share state.
+  // Phase7-B: a Redis sub-flag without the master flag silently
+  // degraded to per-replica behaviour in production (warning only
+  // in resolveScaleConfig) while the operator believed replicas
+  // shared SSE/limiters/cache — the exact multi-instance failure
+  // the flags exist to prevent. Refuse boot, naming each orphan.
+  // SCALE_QUEUE_ENABLED is exempt: in-process queue is a documented
+  // mode (bounded, per-replica, warned at boot in scale-config).
+  for (const sub of ['SCALE_CACHE_ENABLED', 'SCALE_RATE_LIMIT_REDIS', 'SCALE_SSE_REDIS']) {
+    if (['true', '1', 'yes', 'on'].includes(norm(env[sub]))
+      && !['true', '1', 'yes', 'on'].includes(norm(env.SCALE_REDIS_ENABLED))) {
+      problems.push(`${sub}=true requires SCALE_REDIS_ENABLED=true in production (otherwise it silently falls back to per-replica behaviour)`);
+    }
+  }
   if (['true', '1', 'yes', 'on'].includes(norm(env.SCALE_REDIS_ENABLED))) {
     const raw = (env.REDIS_URL ?? '').trim();
     let ok = false;
