@@ -159,6 +159,9 @@ describe('audit-perm — reports/finance/company isolation wiring', () => {
     expect(s).toContain('headlineVendorId: (opts as any).__scopeVendorId ?? null');
     expect(s).toContain('vis.users && !scope');
     expect(s).toContain('duesSummary(eff.scopeVendorId ?? null)');
+    // Phase8-A: CSV "today" window keeps the caller's report filters
+    // (vendor/activity/customer/courier/company/time) AND still forces
+    // the scoped caller — scope isolation must not regress to unfiltered.
     expect(s).toContain('bookingsCounts({ ...opts, from: today, to: today }, caller)');
     expect(s).toContain("RequirePermissions('admin.reports') @Get('reports/bookings-counts')");
   });

@@ -232,6 +232,11 @@ describe('sections audit — reports windows include outings + rental', () => {
       catName: new Map(), catSlug: new Map(), globalPct: 10,
       allowedVendorIds: new Set(), vendorFilterActive: false,
       matchVendor: () => true, pharmCatId: null,
+      // Phase8-A reportFilterContext shape: resolved narrow filters.
+      narrow: {
+        vendorNameIds: null, customerIds: null, courierIds: null,
+        timeFrom: null, timeTo: null, narrowActive: false,
+      },
     });
     const today = new Date().toISOString().slice(0, 10);
     svc.reportAggregates = async () => ({
