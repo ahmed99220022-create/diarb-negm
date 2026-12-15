@@ -200,10 +200,14 @@ describe('R4-D465 — no permanent observer / full-page scan', () => {
     expect(HTML).not.toContain('__w5obs');
     expect(HTML).not.toContain('w5ScheduleSweep');
     expect(HTML).not.toContain('document.body.textContent');
-    // the only remaining MutationObserver is the short-lived modal one
-    // that disconnects itself on success
-    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(1);
+    // Two observers only: the short-lived modal one that disconnects
+    // itself on success, and the AR/EN i18n one (2026-12-15) which
+    // runs ONLY while English is active — disconnected in Arabic,
+    // callback no-ops unless lang==='en', never a full-page scan.
+    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(2);
     expect(HTML).toContain('obs.disconnect()');
+    expect(HTML).toContain("if(lang !== 'en' || applying) return;");
+    expect(HTML).toContain('function stopObserver()');
   });
 
   it('copy is fixed at the template source and patched targetedly', () => {
@@ -257,7 +261,7 @@ describe('R4-D466 — bounded caches', () => {
 });
 
 describe('script blocks', () => {
-  it('all 40 frontend script blocks parse', () => {
+  it('all 43 frontend script blocks parse', () => {
     const blocks: string[] = [];
     let cur: string[] | null = null;
     for (const line of HTML.split('\n')) {
@@ -267,7 +271,7 @@ describe('script blocks', () => {
       else if (cur) cur.push(line);
       else if (t.startsWith('<script>') && t.endsWith('</script>')) blocks.push(t.slice(8, -9));
     }
-    expect(blocks).toHaveLength(41);
+    expect(blocks).toHaveLength(43); // +AR/EN head+i18n blocks 2026-12-15
     for (const b of blocks) expect(() => new vm.Script(b)).not.toThrow();
   });
 });

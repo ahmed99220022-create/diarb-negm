@@ -585,7 +585,11 @@ export async function assertNotSelfDealing(
   targetUserId: string | null | undefined,
 ): Promise<void> {
   if (!targetUserId || targetUserId !== user.id) return;
-  const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
+  // Fail closed: without a DB handle the owner exemption cannot be
+  // proven, so a delegated self-decision is refused, never crashed.
+  const db = ds?.getRepository
+    ? await ds.getRepository(User).findOne({ where: { id: user.id } })
+    : null;
   if (db?.role === 'admin') return;
   throw new ForbiddenException(
     'ماينفعش تقرّر في فلوسك أو حالتك أنت بصلاحية مفوَّضة — ده لمالك المنصة أو موظف تاني');

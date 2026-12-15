@@ -48671,6 +48671,9 @@ function startObserver(){
   });
   observer.observe(document.body, {childList:true, subtree:true, characterData:true});
 }
+function stopObserver(){
+  if(observer){ try{ observer.disconnect(); }catch(e){} observer = null; }
+}
 var origTitle = document.title;
 function updateToggle(){
   var b = document.getElementById('langBtn');
@@ -48697,8 +48700,8 @@ function setLang(next, opts){
   document.documentElement.setAttribute('dir', lang==='en' ? 'ltr' : 'rtl');
   applying = true;
   try{
-    if(lang === 'en'){ translateNode(document.body); document.title = translateString(origTitle); }
-    else { restoreAll(); document.title = origTitle; }
+    if(lang === 'en'){ translateNode(document.body); document.title = translateString(origTitle); startObserver(); }
+    else { stopObserver(); restoreAll(); document.title = origTitle; }
   }catch(e){}
   applying = false;
   updateToggle(); updateOfflineBanner();
@@ -48732,7 +48735,8 @@ window.dnSetLang = setLang;
 function init(){
   var b = document.getElementById('langBtn');
   if(b) b.addEventListener('click', function(){ window.dnI18n.toggle(); });
-  startObserver();
+  // Observer runs only while English is active (setLang starts it);
+  // Arabic default pays no MutationObserver cost.
   if(lang === 'en') setLang('en', {silent:true}); else { updateToggle(); updateOfflineBanner(); }
 }
 if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
