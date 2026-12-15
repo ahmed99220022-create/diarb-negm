@@ -98,7 +98,7 @@
       body{margin:0;font-family:"Cairo","Tajawal","Segoe UI",Tahoma,system-ui,sans-serif;background:var(--bg);color:var(--ink);line-height:1.8;-webkit-font-smoothing:antialiased}
       body.page-open{overflow:hidden}
       h1,h2,h3,h4{line-height:1.45}
-      button,[role="button"],select,summary,input:not([type="checkbox"],[type="radio"]){min-height:2.75rem} /* MOBILE-RTL-A11Y: هدف اللمس الأدنى 44px (2.75rem × 16px) */
+      button,[role="button"],select,summary,input:not([type="checkbox"],[type="radio"]){min-height:2.75rem}button{min-width:2.75rem} /* EASE-GAP: icon-only buttons (fav star, qty, close) get 44px width too */ /* MOBILE-RTL-A11Y: هدف اللمس الأدنى 44px (2.75rem × 16px) */
       button{font-family:inherit;cursor:pointer}
       input,select,textarea{font-family:inherit;font-size:1rem;color:var(--ink)}
       img{max-width:100%}
@@ -4203,8 +4203,24 @@ function dnHideStaleBanner(){
     if(/ResizeObserver loop/.test(msg)) return; /* ضجيج متصفح حميد */
     report('error', (ev && ev.error) || msg);
   });
-  window.addEventListener('offline', function(){ try{ if(typeof toast==='function') toast('انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة.', true); }catch(e){} });
-  window.addEventListener('online', function(){ try{ if(typeof toast==='function') toast('رجع الاتصال بالإنترنت.'); }catch(e){} });
+  /* EASE-GAP offline: persistent banner (a toast vanishes and the user
+     keeps tapping actions that cannot work) + auto-hide on reconnect. */
+  function dnOfflineBanner(show){
+    try{
+      var b = document.getElementById('dnOfflineBanner');
+      if(show && !b){
+        b = document.createElement('div'); b.id = 'dnOfflineBanner';
+        b.setAttribute('role','status'); b.setAttribute('aria-live','polite');
+        b.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:99998;background:#7a1f1f;color:#fff;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));font-weight:700;font-size:.95rem;text-align:center;box-shadow:0 -2px 10px rgba(0,0,0,.35)';
+        b.textContent = 'انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة، وسلتك وبياناتك محفوظة. هنكمل لوحدنا أول ما الاتصال يرجع.';
+        document.body.appendChild(b);
+      }
+      if(b) b.style.display = show ? 'block' : 'none';
+    }catch(e){}
+  }
+  window.addEventListener('offline', function(){ dnOfflineBanner(true); try{ if(typeof toast==='function') toast('انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة.', true); }catch(e){} });
+  window.addEventListener('online', function(){ dnOfflineBanner(false); try{ if(typeof toast==='function') toast('رجع الاتصال بالإنترنت.'); }catch(e){} try{ if(typeof dnEnsureCatalog==='function') dnEnsureCatalog(); }catch(e){} });
+  try{ if(typeof navigator !== 'undefined' && navigator.onLine === false) dnOfflineBanner(true); }catch(e){}
   window.addEventListener('unhandledrejection', function(ev){
     report('unhandledrejection', ev && ev.reason);
   });
@@ -4605,6 +4621,11 @@ function goCat(id){ try{ closeModal(); }catch(e){} /* R46 (owner-options S9): th
   try{ if(typeof S!=='undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){}
   view = {page:'cat', cat:(catOf(id) ? catOf(id).id : id), biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
 function goBiz(id){ try{ closeModal(); }catch(e){} view = {page:'biz', biz:id, cat:(bizOf(id)||{}).cat, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
+/* EASE-GAP product detail: one tap from any card/search result to a
+   full product screen (#product/<id> deep-link, refresh keeps it,
+   guest browses freely — register gate stays at cart/checkout). */
+function goProduct(id){ try{ closeModal(); }catch(e){} var _p = (typeof prodOf==='function') ? prodOf(id) : null; view = {page:'product', prod:id, biz:(_p?_p.biz:null), cat:(_p && bizOf(_p.biz) ? bizOf(_p.biz).cat : null), q:''}; render(); pushNavState(); window.scrollTo(0,0); }
+function dnCopyProductLink(id){ var url = location.href.split('#')[0] + '#product/' + encodeURIComponent(id); function done(){ toast('اتنسخ رابط المنتج — ابعته لأي حد وهيفتح على المنتج على طول.'); } try{ if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(url).then(done, function(){ toast(url); }); return; } }catch(e){} toast(url); }
 /* الذهاب إلى شاشة الخريطة — zoneId اختياري: معرّف منطقة لفلترة القائمة عليها، أو 'all'/فارغ لكل المناطق */
 function goMap(zoneId){ try{ closeModal(); }catch(e){} view = {page:'map', cat:null, biz:null, q:''}; if(zoneId) mapZoneFilter = zoneId; render(); pushNavState(); window.scrollTo(0,0); }
 /* فتح الخريطة مفلترة على منطقة صاحب نشاط بعينه (من صفحة النشاط) — منطقة غير محددة تعني كل المناطق */
@@ -4698,6 +4719,7 @@ function navHash(){
     if(!view) return '#home';
     if(view.page==='cat' && view.cat) return '#cat/' + encodeURIComponent(view.cat);
     if(view.page==='biz' && view.biz) return '#biz/' + encodeURIComponent(view.biz);
+    if(view.page==='product' && view.prod) return '#product/' + encodeURIComponent(view.prod);
     if(view.page==='search') return '#search?q=' + encodeURIComponent(view.q || '');
     if(view.page==='map') return '#map';
     if(view.page==='mine') return '#mine/' + dnTabOr('mine', (typeof mineTab !== 'undefined') ? mineTab : 'orders', 'orders');
@@ -4714,7 +4736,7 @@ function dnScreenTabs(kind){
 }
 function dnTabOr(kind, tab, dflt){ return dnScreenTabs(kind).indexOf(tab) > -1 ? tab : dflt; }
 function pushNavState(){
-  try{ history.pushState({dnScreen:navHash(), view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+  try{ history.pushState({dnScreen:navHash(), view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q, prod:view.prod}}, '', navHash()); }catch(e){}
   try{ dnSaveScreen(); }catch(e){}
 }
 /* عكس navHash: هاش الرابط -> وصف الشاشة. هاش فاضي/غير معروف/تبويب
@@ -4729,6 +4751,8 @@ function parseNavHash(h){
     if(m) return {page:'cat', cat:decodeURIComponent(m[1]), biz:null, q:''};
     m = h.match(/^biz\/(.+)$/);
     if(m) return {page:'biz', biz:decodeURIComponent(m[1]), cat:null, q:''};
+    m = h.match(/^product\/(.+)$/);
+    if(m) return {page:'product', prod:decodeURIComponent(m[1]), cat:null, biz:null, q:''};
     m = h.match(/^search\?q=(.*)$/);
     if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
     if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
@@ -4846,13 +4870,13 @@ function applyNavHash(replace, hashOverride){
     /* صفحة عميل: الدور عميل (التصفح من حساب تاجر/مندوب يعيده
        dnRestoreScreen من الشاشة المحفوظة إن كان هو الوضع قبل الريفريش) */
     try{ role = 'customer'; }catch(e){}
-    view = {page:v.page, cat:(v.cat || null), biz:(v.biz || null), q:(v.q || '')};
+    view = {page:v.page, cat:(v.cat || null), biz:(v.biz || null), q:(v.q || '')}; if(v.prod) view.prod = v.prod;
     if(v.page === 'mine' && v.tab){ try{ mineTab = v.tab; }catch(e){} }
     render();
     if(v.notifKind && typeof openNotifDestination === 'function'){
       try{ openNotifDestination(v.notifKind, v.notifId, null); }catch(e){}
     }
-    try{ history[replace ? 'replaceState' : 'pushState']({dnScreen:navHash(), view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+    try{ history[replace ? 'replaceState' : 'pushState']({dnScreen:navHash(), view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q, prod:view.prod}}, '', navHash()); }catch(e){}
     dnSaveScreen();
     window.scrollTo(0,0);
     return true;
@@ -4894,7 +4918,7 @@ window.addEventListener('popstate', function(ev){
     if(st && st.dnScreen){ if(applyNavHash(true, st.dnScreen)) return; }
     if(st && st.view && st.view.page){
       try{ role = 'customer'; }catch(e){}
-      view = {page:st.view.page, cat:(st.view.cat || null), biz:(st.view.biz || null), q:(st.view.q || '')};
+      view = {page:st.view.page, cat:(st.view.cat || null), biz:(st.view.biz || null), q:(st.view.q || '')}; if(st.view.prod) view.prod = st.view.prod;
       render();
       return;
     }
@@ -5017,6 +5041,7 @@ function renderCustomer(){
   if(view.page==='courier-setup') return (typeof renderCourierSetup==='function' ? renderCourierSetup() : renderHome());
   if(view.page==='cat') return renderCatPage();
   if(view.page==='biz') return renderBizPage();
+  if(view.page==='product') return (typeof renderProductPage==='function' ? renderProductPage() : renderHome());
   if(view.page==='search') return renderSearchPage();
   if(view.page==='mine') return renderMine();
   if(view.page==='map') return renderMapPage();
@@ -23353,7 +23378,7 @@ function prodCard(p, showBiz){
   var imgHtml;
   /* لا منتج بلا صورة: القديم بلا صورة يظهر بالافتراضي المناسب. */
   var _pImg = p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : '');
-  if(_pImg){ imgHtml = '<img src="'+safeHref(_pImg,{img:true})+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+p.id+'\')" />'; }
+  if(_pImg){ imgHtml = '<img loading="lazy" decoding="async" src="'+safeHref(_pImg,{img:true})+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+p.id+'\')" />'; }
   else { imgHtml = icon(p.icon||'box'); }
   var off = (p.oldPrice && p.oldPrice>p.price) ? '<span class="off">خصم '+Math.round((1-p.price/p.oldPrice)*100)+'%</span>' : '';
   var isSvc = (typeof w8IsServiceProduct === 'function') ? w8IsServiceProduct(p) : false;
@@ -23386,8 +23411,8 @@ function prodCard(p, showBiz){
     if(alts.length) extraBtns += '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="openCompare(\''+p.id+'\')">قارن السعر في المحلات الأخرى</button>';
   }
   return '<article class="card prod-card">'
-    + '<div class="prod-img" style="background:linear-gradient(140deg,'+(p.color||'#11603f')+','+shade(p.color||'#11603f')+')">'+off+imgHtml+'</div>'
-    + '<div class="prod-body"><b>'+escU(p.name)+'</b> '+_pstar
+    + '<button type="button" class="prod-img" aria-label="عرض تفاصيل: '+esc(p.name)+'" onclick="goProduct(\''+p.id+'\')" style="border:0;width:100%;cursor:pointer;background:linear-gradient(140deg,'+(p.color||'#11603f')+','+shade(p.color||'#11603f')+')">'+off+imgHtml+'</button>'
+    + '<div class="prod-body"><button type="button" onclick="goProduct(\''+p.id+'\')" style="border:0;background:none;padding:0;font:inherit;font-weight:800;color:inherit;text-align:start;cursor:pointer">'+escU(p.name)+'</button> '+_pstar
     + (showBiz && b ? '<span class="prod-biz">'+escU(b.name)+'</span>' : '')
     + '<p>'+escU(p.desc)+'</p>'
     + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+p.id+'">المقاس</label><select id="size-'+p.id+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+s+'">'+s+'</option>'; }).join('')+'</select></div>' : '')
@@ -23467,9 +23492,32 @@ function tryAlsoRowHTML(bizId){
 }
 
 /* ---------- صفحة النشاط: منتجات معتمدة بس + زر حجز للأطباء + رقم تواصل مُتتبَّع ---------- */
+function renderProductPage(){
+  var p = prodOf(view.prod);
+  if(!p || !prodVisible(p)){
+    if(!dnCatalogReady()) return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>تفاصيل المنتج</span></nav>' + dnCatalogStateHTML('جاري تحميل تفاصيل المنتج… هتظهر أول ما البيانات توصل.');
+    return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>تفاصيل المنتج</span></nav><div class="empty"><b>المنتج ده مش متاح دلوقتي.</b><br />ممكن يكون اتشال أو لسه قيد المراجعة — جرّب تتصفح الأقسام أو ابحث عن بديل.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">تصفح الأقسام</button></div>';
+  }
+  var b = bizOf(p.biz); var c = b ? catOf(b.cat) : null;
+  var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button>'
+    + (c ? ' ‹ <button onclick="goCat(\''+c.id+'\')">'+esc(c.name)+'</button>' : '')
+    + (b ? ' ‹ <button onclick="goBiz(\''+b.id+'\')">'+escU(b.name)+'</button>' : '')
+    + ' ‹ <span>'+escU(p.name)+'</span></nav>';
+  h += '<div class="panel-head"><h1>'+escU(p.name)+'</h1></div>';
+  if(b && b.closedStatus && b.closedStatus.closed) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>';
+  if(b && !b.active) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة — ماينفعش الطلب منه دلوقتي.</span></div>';
+  h += '<div style="max-width:560px">' + prodCard(p, true) + '</div>';
+  h += '<div class="form-actions" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">'
+    + (b ? '<button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">عرض كل منتجات '+escU(b.name)+'</button>' : '')
+    + '<button class="btn btn-soft" onclick="dnCopyProductLink(\''+p.id+'\')">نسخ رابط المنتج</button>'
+    + '<button class="btn btn-ghost" onclick="openCart()">فتح السلة</button></div>';
+  var sibs = S.products.filter(function(x){ return x.biz===p.biz && x.id!==p.id && prodVisible(x); }).slice(0,8);
+  if(sibs.length){ h += '<div class="sec-head"><h2>منتجات تانية من نفس النشاط</h2><span class="line"></span></div><div class="grid prod-grid">'; sibs.forEach(function(x){ h += prodCard(x,false); }); h += '</div>'; }
+  return h;
+}
 function renderBizPage(){
   var b = bizOf(view.biz);
-  if(!b) return '<div class="empty">النشاط غير موجود.</div>';
+  if(!b){ if(!dnCatalogReady()) return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>النشاط</span></nav>' + dnCatalogStateHTML('جاري تحميل بيانات النشاط… هتظهر أول ما البيانات توصل.'); return '<div class="empty"><b>النشاط غير موجود.</b><br />ممكن يكون اتشال أو الرابط قديم.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">تصفح الأقسام</button></div>'; }
   var c = catOf(b.cat);
   /* News M1: same hidden gate as the category page — the vendor page
      of a hidden category shows the notice, unless the viewer is the
@@ -23514,7 +23562,8 @@ function renderBizPage(){
        + '<section class="card form-card" id="bkZone">'+bookingHTML(b)+'</section>';
   }
   h += '<div class="sec-head"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
-  if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
+  if(!prods.length && !dnCatalogReady()){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); }
+  else if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
   else { h += '<div class="grid prod-grid">'; prods.forEach(function(p){ h += prodCard(p,false); }); h += '</div>'; }
   h += tryAlsoRowHTML(b.id);
   if(b.cat==='grocery' || b.cat==='transport' || b.cat==='mobiles'){ w8EnsureFees(); h += w3DeliveryFeesTableHTML(); }
@@ -23597,7 +23646,7 @@ function clearNearSort(){
 /* صفحة القسم: نموذج تعامل واضح، والأطباء بحجزهم في الأول */
 function renderCatPage(){
   var c = catOf(view.cat);
-  if(!c) return '<div class="empty">القسم غير موجود.</div>';
+  if(!c){ if(!dnCatalogReady()) return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>القسم</span></nav>' + dnCatalogStateHTML('جاري تحميل القسم… هيظهر أول ما البيانات توصل.'); return '<div class="empty"><b>القسم غير موجود.</b><br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">تصفح الأقسام</button></div>'; }
   if(c.id==='news' && !(S.settings && S.settings.newsVisible)) return '<div class="empty">قسم الأخبار والفعاليات مخفي دلوقتي بقرار من مالك المنصة.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">الرئيسية</button></div>';
   var list = S.businesses.filter(function(b){return b.cat===c.id && b.active && b.id!=='b-cls2' && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected';});
   /* «فاتح دلوقتي» — شريحة الفلتر بتخفي المقفولين دلوقتي من القائمة. */
@@ -49937,7 +49986,7 @@ function dnCatalogNeeded(){
     /* الشاشة هي الحكم مش الدور: بعد خروج المالك/الريفريش ممكن يفضل
        role قديم (admin/vendor) والزائر واقف على الرئيسية — لو ربطنا
        الجلب بالدور فضلت عدّادات الأقسام «جاري التحميل» للأبد. */
-    if(['home','cat','biz','search','map'].indexOf(scr.page) > -1) return true;
+    if(['home','cat','biz','product','search','map'].indexOf(scr.page) > -1) return true;
     if(scr.page === 'mine' && (scr.mineTab === 'favorites' || scr.mineTab === 'baskets')) return true;
     if(scr.role === 'admin' && scr.adminTab === 'prodreview') return true;
     return false;
@@ -50795,7 +50844,14 @@ var DICT = {
 'لم تُختَر بعد':'not chosen yet','منها توصيل كاش عند التسليم':'including delivery cash on delivery',
 'حجوزات الملاعب':'Pitch bookings','صاحب الحجز:':'Booked by:',
 'بانتظار الدفع — لا يحجب الفترة':'Awaiting payment — does not hold the slot',
-'الاسترداد حسب السياسة:':'Refund per policy:'
+'الاسترداد حسب السياسة:':'Refund per policy:',
+'تفاصيل المنتج':'Product details','المنتج ده مش متاح دلوقتي.':'This product is not available right now.',
+'ممكن يكون اتشال أو لسه قيد المراجعة — جرّب تتصفح الأقسام أو ابحث عن بديل.':'It may have been removed or is still under review — browse the sections or search for an alternative.',
+'تصفح الأقسام':'Browse sections','نسخ رابط المنتج':'Copy product link','فتح السلة':'Open cart',
+'منتجات تانية من نفس النشاط':'More products from this business','عرض كل منتجات':'View all products from',
+'النشاط غير موجود.':'This business does not exist.','القسم غير موجود.':'This section does not exist.',
+'ممكن يكون اتشال أو الرابط قديم.':'It may have been removed or the link is old.',
+'انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة، وسلتك وبياناتك محفوظة. هنكمل لوحدنا أول ما الاتصال يرجع.':'You are offline — what you see may not be up to date, and your cart and data are saved. We will continue automatically once the connection returns.'
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
