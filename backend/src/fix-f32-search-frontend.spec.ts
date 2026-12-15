@@ -31,7 +31,10 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const AUDIT_SRC = slice('function w4SyncAudit(){', '/* R19 (P19-2)');
+// w4SyncAudit now gates on the real hasCode('admin.audit') — extract it too
+// (owner sandbox below passes as a real owner session, as in the page).
+const HASCODE_SRC = slice('function hasCode(code){', 'function guardCode(code, label){');
+const AUDIT_SRC = HASCODE_SRC + slice('function w4SyncAudit(){', '/* R19 (P19-2)');
 const DIR_SRC = slice('function w4DirSearch(showAll){', 'function w4DirBaseRoleAr');
 const BELL_SRC = slice('/* F32 (search-export) مسترجعة: بحث الخادم في الجرس', '/* R18 (P18-21');
 // R4-D451: صف الاعتماد يعرض الدور/الإجراء بتسميات عربية
@@ -51,6 +54,8 @@ function baseSandbox(extra: Record<string, unknown> = {}) {
     clearTimeout,
     window: {} as Record<string, unknown>,
     W4: {} as Record<string, unknown>,
+    S: { isOwner: true },
+    actingAs: null,
     esc: (s: unknown) => String(s == null ? '' : s),
     fmt: (n: unknown) => String(n),
     egp: (n: unknown) => String(n),

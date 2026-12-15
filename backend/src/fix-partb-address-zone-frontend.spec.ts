@@ -38,7 +38,11 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const ADDR_SRC = slice('function w3AddressZoneOptionsHTML(selectedPlace){', 'function srvAddressToLocal(a){');
+// Zone options now label via the real dnPlaceName (EN placeNameEn) — extract
+// dnIsEn + dnPlaceName with the address block, as executed in the page.
+const ADDR_SRC = slice('function dnIsEn(){', 'function zoneName(id){') +
+  slice('function dnPlaceName(f){', '/* R14:') +
+  slice('function w3AddressZoneOptionsHTML(selectedPlace){', 'function srvAddressToLocal(a){');
 
 // Live-check fee table (fees are owner-configurable; the mechanism
 // is fee-agnostic, the values just make the two zones distinct).

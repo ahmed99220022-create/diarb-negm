@@ -30,6 +30,9 @@ const RESOLVER_SRC = slice('function w6ResolveDelRecord(kind, id){', '/* R9/D1: 
 const TOMBSTONE_SRC = slice('var __w9deleted = {};', 'function w6ConfirmDo(');
 const CONFIRM_SRC = slice('function w6ConfirmDo(title, textHtml, btnLabel, spec){', 'function w6AskDeleteVendor(id){');
 const DELETE_HANDLER_SRC = slice('function w6AskDeleteCompanyTask(taskId){', 'var editingNews = null;');
+// Delete handler now gates on the real guardCode/hasCode — extract both;
+// the owner sandbox below passes as a real owner session, as in the page.
+const GUARD_SRC = slice('function hasCode(code){', '/* أحمد (2026-12-15):');
 
 const TASK_UUID = 'a96d16fe-1111-4222-8333-444455556666';
 
@@ -43,7 +46,10 @@ function makeSandbox() {
   };
   const sandbox: Record<string, unknown> = {
     console,
+    actingAs: null,
+    denyPerm: () => undefined,
     S: {
+      isOwner: true,
       internalTasks: [
         { id: TASK_UUID, no: 'TSK-a96d16fe', title: 'Test task — delete check Dec 8 2026', status: 'new' },
         { id: '0caa8319-7777-4888-9999-000011112222', no: 'TSK-0caa8319', title: 'اختبار مهمة داخلية جديدة', status: 'new' },
@@ -70,7 +76,7 @@ function makeSandbox() {
     w7EffectiveOwner: () => true,
   };
   const ctx = vm.createContext(sandbox);
-  vm.runInContext(RESOLVER_SRC + '\n' + TOMBSTONE_SRC + '\n' + CONFIRM_SRC + '\n' + DELETE_HANDLER_SRC, ctx);
+  vm.runInContext(GUARD_SRC + '\n' + RESOLVER_SRC + '\n' + TOMBSTONE_SRC + '\n' + CONFIRM_SRC + '\n' + DELETE_HANDLER_SRC, ctx);
   return { ctx, calls, sandbox };
 }
 
