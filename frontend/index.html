@@ -48453,18 +48453,40 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
   var origText = (typeof WeakMap === 'function') ? new WeakMap() : null;
   var origAttr = (typeof WeakMap === 'function') ? new WeakMap() : null;
   function escRe(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  var RE_CACHE = {};
+  /* One combined alternation (longest key first) = single pass per string
+     instead of 311 indexOf + regex compiles (~0.9ms/string before). */
+  var BIG_RE = null;
+  try{ BIG_RE = new RegExp('(?<![\\u0600-\\u06FF])(' + KEYS.map(escRe).join('|') + ')(?![\\u0600-\\u06FF])', 'g'); }catch(e){ BIG_RE = null; }
+  var T_CACHE = (typeof Map === 'function') ? new Map() : null;
+  function keyRe(k){
+    if(!(k in RE_CACHE)){
+      try{ RE_CACHE[k] = new RegExp('(?<![\\u0600-\\u06FF])' + escRe(k) + '(?![\\u0600-\\u06FF])', 'g'); }
+      catch(e){ RE_CACHE[k] = null; }
+    }
+    return RE_CACHE[k];
+  }
   function translateString(s){
     if(!s || !/[\u0600-\u06FF]/.test(s)) return s;
+    if(T_CACHE && T_CACHE.has(s)) return T_CACHE.get(s);
     var trimmed = s.trim();
-    if(DICT[trimmed]) return s.replace(trimmed, DICT[trimmed]);
-    var out = s;
-    for(var i=0;i<KEYS.length;i++){
-      var k = KEYS[i];
-      if(out.indexOf(k) === -1) continue;
-      try{
-        out = out.replace(new RegExp('(?<![\\u0600-\\u06FF])' + escRe(k) + '(?![\\u0600-\\u06FF])', 'g'), DICT[k]);
-      }catch(e){ out = out.split(k).join(DICT[k]); }
+    var out;
+    if(DICT[trimmed]){ out = s.replace(trimmed, DICT[trimmed]); }
+    else if(BIG_RE){
+      BIG_RE.lastIndex = 0;
+      out = s.replace(BIG_RE, function(m){ return DICT[m] || m; });
     }
+    else{
+      out = s;
+      for(var i=0;i<KEYS.length;i++){
+        var k = KEYS[i];
+        if(out.indexOf(k) === -1) continue;
+        var re = keyRe(k);
+        if(re){ re.lastIndex = 0; out = out.replace(re, DICT[k]); }
+        else out = out.split(k).join(DICT[k]);
+      }
+    }
+    if(T_CACHE){ if(T_CACHE.size > 2000) T_CACHE.clear(); T_CACHE.set(s, out); }
     return out;
   }
   function skipNode(n){
@@ -48485,34 +48507,51 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
     while((n = walker.nextNode())) nodes.push(n);
     nodes.forEach(function(node){
       if(skipNode(node)) return;
-      if(origText && !origText.has(node)) origText.set(node, node.nodeValue);
-      var src = origText ? origText.get(node) : node.nodeValue;
-      var next = en ? translateString(src) : src;
+      var rec = origText ? origText.get(node) : null;
+      /* If the app changed this node since we last wrote it (live counts,
+         prices, timers), the CURRENT value is the new source — never
+         revert it to the stale captured original. */
+      if(!rec || node.nodeValue !== rec.applied) rec = {src: node.nodeValue, applied: node.nodeValue};
+      var next = en ? translateString(rec.src) : rec.src;
       if(node.nodeValue !== next) node.nodeValue = next;
+      rec.applied = next;
+      if(origText) origText.set(node, rec);
     });
-    var els = root.querySelectorAll ? root.querySelectorAll('[placeholder],[title],[aria-label],[alt]') : [];
-    Array.prototype.forEach.call(els, function(el){
+    var els = root.querySelectorAll ? Array.prototype.slice.call(root.querySelectorAll('[placeholder],[title],[aria-label],[alt]')) : [];
+    if(root.nodeType === 1 && root.hasAttribute && (root.hasAttribute('placeholder') || root.hasAttribute('title') || root.hasAttribute('aria-label') || root.hasAttribute('alt'))) els.unshift(root);
+    els.forEach(function(el){
+      if(el.closest && el.closest('[data-no-i18n]')) return;
       ['placeholder','title','aria-label','alt'].forEach(function(attr){
         if(!el.hasAttribute(attr)) return;
         var store = origAttr ? origAttr.get(el) : null;
         if(origAttr && !store){ store = {}; origAttr.set(el, store); }
-        if(store && !(attr in store)) store[attr] = el.getAttribute(attr);
-        var src = store ? store[attr] : el.getAttribute(attr);
-        var next = en ? translateString(src) : src;
-        if(el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+        var cur = el.getAttribute(attr);
+        var rec = store ? store[attr] : null;
+        if(!rec || cur !== rec.applied) rec = {src: cur, applied: cur};
+        var next = en ? translateString(rec.src) : rec.src;
+        if(cur !== next) el.setAttribute(attr, next);
+        rec.applied = next;
+        if(store) store[attr] = rec;
       });
     });
   }
   function captureForms(){
     var saved = [];
+    var nameSeen = {};
     Array.prototype.forEach.call(document.querySelectorAll('input,select,textarea'), function(el, idx){
-      saved.push({id: el.id || '', name: el.name || '', idx: idx,
+      var nm = el.name || '';
+      var occ = nm ? (nameSeen[nm] = (nameSeen[nm] || 0) + 1) - 1 : 0;
+      saved.push({id: el.id || '', name: nm, idx: idx, occ: occ,
         value: el.value, checked: !!el.checked,
         type: (el.type || '').toLowerCase()});
     });
     var ae = document.activeElement;
+    var focusIdx = -1;
+    if(ae){ var all = document.querySelectorAll('input,select,textarea');
+      for(var i=0;i<all.length;i++) if(all[i] === ae){ focusIdx = i; break; } }
     return {fields: saved,
       focusId: (ae && ae.id) ? ae.id : '',
+      focusIdx: focusIdx,
       selStart: (ae && typeof ae.selectionStart === 'number') ? ae.selectionStart : null,
       selEnd: (ae && typeof ae.selectionEnd === 'number') ? ae.selectionEnd : null,
       scrollY: window.scrollY || 0,
@@ -48520,19 +48559,27 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
   }
   function restoreForms(cap){
     var els = document.querySelectorAll('input,select,textarea');
-    cap.fields.forEach(function(f){
+    function resolveField(f){
       var el = f.id ? document.getElementById(f.id) : null;
       if(!el && f.name){
         var byName = document.querySelectorAll('[name="' + f.name.replace(/"/g,'') + '"]');
-        el = byName[0] || null;
+        if(f.type === 'radio' || f.type === 'checkbox'){
+          for(var i=0;i<byName.length;i++) if(byName[i].value === f.value){ el = byName[i]; break; }
+        }
+        if(!el) el = byName[f.occ || 0] || null;
       }
       if(!el) el = els[f.idx] || null;
+      return el;
+    }
+    cap.fields.forEach(function(f){
+      var el = resolveField(f);
       if(!el) return;
       if(f.type === 'checkbox' || f.type === 'radio'){ if(el.checked !== f.checked) el.checked = f.checked; }
       else if(el.value !== f.value){ try{ el.value = f.value; }catch(e){} }
     });
-    if(cap.focusId){
-      var fe = document.getElementById(cap.focusId);
+    var fe = cap.focusId ? document.getElementById(cap.focusId) : null;
+    if(!fe && cap.focusIdx >= 0 && cap.fields[cap.focusIdx]) fe = resolveField(cap.fields[cap.focusIdx]);
+    if(fe){
       if(fe){ try{ fe.focus({preventScroll:true}); }catch(e){ try{ fe.focus(); }catch(e2){} }
         if(cap.selStart !== null && fe.setSelectionRange){ try{ fe.setSelectionRange(cap.selStart, cap.selEnd); }catch(e){} } }
     }
@@ -48573,13 +48620,39 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
     syncButton();
     if(window.DN_LANG === 'en') applyTo(document.body);
     if(typeof MutationObserver === 'function' && document.body){
-      var pending = false;
-      var mo = new MutationObserver(function(){
-        if(window.DN_LANG !== 'en' || pending) return;
+      var pending = false, queued = [];
+      var mo = new MutationObserver(function(records){
+        if(window.DN_LANG !== 'en') return;
+        records.forEach(function(r){
+          if(r.type === 'childList'){ Array.prototype.forEach.call(r.addedNodes, function(n){ queued.push(n); }); return; }
+          if(!r.target) return;
+          /* Ignore our own writes: value already equals what we applied. */
+          if(r.type === 'characterData' && origText){
+            var rec = origText.get(r.target);
+            if(rec && r.target.nodeValue === rec.applied) return;
+          }
+          if(r.type === 'attributes' && origAttr){
+            var store = origAttr.get(r.target);
+            var arec = store && store[r.attributeName];
+            if(arec && r.target.getAttribute(r.attributeName) === arec.applied) return;
+          }
+          queued.push(r.target.nodeType === 3 ? r.target.parentNode : r.target);
+        });
+        if(pending || !queued.length) return;
         pending = true;
-        setTimeout(function(){ pending = false; try{ applyTo(document.body); }catch(e){} }, 30);
+        setTimeout(function(){
+          pending = false;
+          var nodes = queued; queued = [];
+          mo.disconnect();
+          try{ nodes.forEach(function(n){ if(n && n.isConnected !== false) applyTo(n.nodeType === 3 ? n.parentNode : n); }); }catch(e){}
+          observe();
+        }, 30);
       });
-      mo.observe(document.body, {childList:true, subtree:true});
+      function observe(){
+        mo.observe(document.body, {childList:true, subtree:true, characterData:true,
+          attributes:true, attributeFilter:['placeholder','title','aria-label','alt']});
+      }
+      observe();
     }
   }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

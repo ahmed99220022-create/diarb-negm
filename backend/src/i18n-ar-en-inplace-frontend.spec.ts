@@ -93,4 +93,29 @@ describe('i18n ar/en in-place switch', () => {
     expect(sandbox.document.documentElement.dir).toBe('rtl');
     expect(sandbox.location.hash).toBe('#cat/food');
   });
+
+  it('never reverts app-updated text/attrs to a stale captured original', () => {
+    // live counts/prices/timers mutate nodes in place; applyTo must treat
+    // the current value as the new source when it differs from what i18n
+    // last applied (verified in Chromium: Orders 5 must not revert to 3)
+    expect(moduleSrc).toMatch(/node\.nodeValue !== rec\.applied/);
+    expect(moduleSrc).toMatch(/cur !== rec\.applied/);
+    expect(moduleSrc).toMatch(/characterData:true/);
+  });
+
+  it('caches compiled key regexes and translation results (perf)', () => {
+    expect(moduleSrc).toMatch(/RE_CACHE/);
+    expect(moduleSrc).toMatch(/T_CACHE/);
+    const { sandbox } = loadModule();
+    const t = sandbox.dnTranslateString;
+    expect(t('الطلبات 5')).toBe('Orders 5');
+    expect(t('الطلبات 5')).toBe('Orders 5'); // memoised, stable
+    expect(t('الطلبات 6')).toBe('Orders 6');
+  });
+
+  it('data-no-i18n also protects attributes; radio restore matches name+value', () => {
+    expect(moduleSrc).toMatch(/closest\('\[data-no-i18n\]'\)/);
+    expect(moduleSrc).toMatch(/byName\[i\]\.value === f\.value/);
+    expect(moduleSrc).toMatch(/focusIdx/);
+  });
 });
