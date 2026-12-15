@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 49 chain files + 1 convergent and skips
+#     run-all.sh records all 50 chain files + 1 convergent and skips
 #     the chain on the second run (convergent re-runs by design).
 #     D-4 future-table proof: a PUBLIC default-privilege grant is
 #     planted before the chain; after it, a newly created table /
@@ -109,6 +109,7 @@ FILES=(
   fk-support-indexes.sql
   taskd-legacy-tables-rls.sql
   fix-d-session-revocation.sql
+  vendor-team-permission-windows.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql
@@ -126,16 +127,16 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records 49 chain + 1 convergent = 50,
-# then skips the 49 chain files (convergent re-runs).
+# run-all.sh on the empty DB records 50 chain + 1 convergent = 51,
+# then skips the 50 chain files (convergent re-runs).
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 50 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 51 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 49 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 50 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
-# Deny-all sweep (file 47, penultimate chain file): every public table the chain built has RLS on.
+# Deny-all sweep (file 49, penultimate chain file): every public table the chain built has RLS on.
 check "public tables with RLS off after chain" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity;")"
-# D-4 future-table proof (file 49, last chain file): objects created AFTER the chain
+# D-4 future-table proof (file 50, last chain file): objects created AFTER the chain
 # inherit no PUBLIC privileges from the planted default grant, even
 # before RLS is enabled on them (the creating migration must still
 # enable RLS — AGENTS.md rule — this proves grants alone no longer

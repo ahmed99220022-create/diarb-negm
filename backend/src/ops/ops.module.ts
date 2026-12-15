@@ -38,7 +38,8 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
+import { effectiveTeamPermissions, teamEffectiveStatus, validateTeamPermissionWindows } from '../team-permission-windows';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -190,6 +191,8 @@ export class TeamMemberDto {
   @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
   @IsOptional() @IsString() @MaxLength(255) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
+  /** مدد مؤقتة معروضة مع الدعوة (تفعيل/تعطيل لمدة) — الخدمة تتحقق. */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) permissionWindows?: unknown[];
 }
 export class CreateTaskDto {
   @IsString() @IsIn(['complaint', 'order', 'booking', 'ops_issue']) sourceType!: string;
@@ -286,6 +289,8 @@ export class UpdateTeamMemberDto {
   @IsOptional() @IsString() @MaxLength(32) @IsIn(['manager', 'cashier', 'receptionist', 'staff', 'courier']) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
+  /** مدد مؤقتة: قائمة كاملة تحل محل الحالية ([] = إلغاء كل المدد). */
+  @IsOptional() @IsArray() @ArrayMaxSize(50) permissionWindows?: unknown[];
 }
 export class UpdateTaskDto {
   // R4-D462 (train 19): same caps as CreateTaskDto.
@@ -479,9 +484,9 @@ export class OpsService {
     // تفويض كامل: موظف فريق معاه vendor_team.manage يدير الفريق فعليًا،
     // وموظف منصة معاه vendors.manage ممنوحة من المالك كمان.
     const team = await this.ds.getRepository(VendorTeamMember).findOne({
-      where: { vendorId: v.id, userId: user.id, status: 'active' },
+      where: { vendorId: v.id, userId: user.id },
     });
-    if (team && Array.isArray(team.permissions) && team.permissions.includes('vendor_team.manage')) return v;
+    if (effectiveTeamPermissions(team, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes('vendor_team.manage')) return v;
     // Phase1A.2: scoped vendors.manage holder — his vendor only
     // (was: any vendor's team/documents by direct ID).
     try {
@@ -529,8 +534,9 @@ export class OpsService {
     const docVendor = await this.vendorOrAdmin(vendorId, user);
     // تجميد النشاط: رفع مستندات توثيق كتابة جانب تاجر؛ المالك وموظف
     // المنصة المخوّل مستثنيان.
+    const _docTeam = await this.team.findOne({ where: { vendorId, userId: user.id } });
     if (docVendor.ownerId === user.id
-      || await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } })) {
+      || (_docTeam && teamEffectiveStatus(_docTeam) === 'active')) {
       assertActivityNotFrozen(docVendor, user.role === 'admin');
     }
     // Blocker-documents: a present fileUrl must be a private
@@ -1002,6 +1008,9 @@ export class OpsService {
     const byId = new Map(users.map((u) => [u.id, u]));
     return rows.map((r) => ({
       ...r,
+      permissionWindows: Array.isArray(r.permissionWindows) ? r.permissionWindows : [],
+      effectivePermissions: effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS),
+      effectiveStatus: teamEffectiveStatus(r),
       name: byId.get(r.userId)?.fullName ?? null,
       fullName: byId.get(r.userId)?.fullName ?? null,
       phone: byId.get(r.userId)?.phone ?? null,
@@ -1019,6 +1028,7 @@ export class OpsService {
     // مسار الدعوات، ومفيش طريق مختصر بـuserId.
     return this.people.inviteTeamMember(vendorId, user, {
       name: dto.name, phone: dto.phone, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
+      permissionWindows: dto.permissionWindows,
     });
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
@@ -1027,7 +1037,7 @@ export class OpsService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team permission grant
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
-    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status']);
+    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows']);
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('عضو الفريق غير موجود');
@@ -1056,6 +1066,15 @@ export class OpsService {
     }
     if (dto.role !== undefined) m.role = dto.role;
     if (dto.status !== undefined) m.status = dto.status;
+    if (dto.permissionWindows !== undefined) {
+      try {
+        m.permissionWindows = validateTeamPermissionWindows(
+          dto.permissionWindows, TEAM_GRANTABLE_PERMISSIONS, new Date(),
+          () => crypto.randomUUID());
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
+    }
     const saved = await this.team.save(m);
     // Permission/role/status change: force the member's open
     // streams to reconnect+resync (retryable reason — the token
@@ -1066,7 +1085,18 @@ export class OpsService {
     await this.notify(m.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
       `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}).`,
       { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-update-${crypto.randomUUID()}` });
-    return { ...saved, name: memberUser?.fullName ?? null, fullName: memberUser?.fullName ?? null };
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'vendor_team.member_updated',
+      resourceType: 'vendor_team_member', resourceId: saved.id,
+      resourceName: memberUser?.fullName ?? null,
+      details: { vendorId, role: saved.role, status: saved.status,
+        permissions: saved.permissions, permissionWindows: saved.permissionWindows ?? [] },
+    })).catch(() => undefined);
+    return { ...saved,
+      permissionWindows: saved.permissionWindows ?? [],
+      effectivePermissions: effectiveTeamPermissions(saved, new Date(), TEAM_GRANTABLE_PERMISSIONS),
+      effectiveStatus: teamEffectiveStatus(saved),
+      name: memberUser?.fullName ?? null, fullName: memberUser?.fullName ?? null };
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
@@ -1337,9 +1367,9 @@ export class OpsService {
       if (v && v.nameAr !== 'الإعلانات المبوبة' && powers(v)) {
         if (v.ownerId === user.id) return true;
         const team = await this.ds.getRepository(VendorTeamMember).findOne({
-          where: { vendorId: v.id, userId: user.id, status: 'active' },
+          where: { vendorId: v.id, userId: user.id },
         });
-        if (team) return true;
+        if (team && teamEffectiveStatus(team) === 'active') return true;
       }
     }
     return false;
@@ -1596,9 +1626,9 @@ export class OpsService {
       const frozenVendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
       if (frozenVendor && isActivityFrozen(frozenVendor)
         && (frozenVendor.ownerId === user.id
-          || await this.team.findOne({
-            where: { vendorId: frozenVendor.id, userId: user.id, status: 'active' },
-          }))) {
+          || await (async () => { const r = await this.team.findOne({
+            where: { vendorId: frozenVendor.id, userId: user.id },
+          }); return !!r && teamEffectiveStatus(r) === 'active'; })())) {
         throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
       }
     }

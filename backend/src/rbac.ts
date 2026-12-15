@@ -23,6 +23,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement } from './entities';
 import type { AuthedUser } from './common';
+import { effectiveTeamPermissions, teamEffectiveStatus } from './team-permission-windows';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -921,8 +922,8 @@ export class PermissionsGuard implements CanActivate {
       .findOne({ where: { id: vendorId }, select: { id: true, ownerId: true } }).catch(() => null);
     if (target?.ownerId === userId) return;
     const team = await this.ds.getRepository(VendorTeamMember)
-      .findOne({ where: { userId, vendorId, status: 'active' } }).catch(() => null);
-    if (team) return;
+      .findOne({ where: { userId, vendorId } }).catch(() => null);
+    if (team && teamEffectiveStatus(team) === 'active') return;
     if (!strictNoTarget && selfRow) return;
     deny();
   }
@@ -1035,21 +1036,22 @@ export class PermissionsGuard implements CanActivate {
       // وحدها حتى لا ينفتح أي مسار آخر بلا نطاق.
       if (required.length === 1 && required[0] === 'deliveries.assign') {
         const rows = await this.ds.getRepository(VendorTeamMember).find({
-          where: { userId, status: 'active' },
+          where: { userId },
         });
-        return rows.some((r) => Array.isArray(r.permissions) && r.permissions.includes('deliveries.assign'));
+        return rows.some((r) => effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS).includes('deliveries.assign'));
       }
       return false;
     }
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
-      where: { userId, vendorId, status: 'active' },
+      where: { userId, vendorId },
     });
     // فكرة 1 (تحقق مالي 2026-12-10): موظف payments.view عند النشاط
     // يقرأ دفتر اشتراك/عمولة نشاطه (تبويب المدفوعات يعرض العمولة
     // منه) — subscriptions.view في صف الفريق أو payments.view
     // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
-    return !!row && Array.isArray(row.permissions) && required.every((p) =>
-      row.permissions.includes(p)
-      || (p === 'subscriptions.view' && row.permissions.includes('payments.view')));
+    const eff = effectiveTeamPermissions(row, new Date(), TEAM_GRANTABLE_PERMISSIONS);
+    return !!row && required.every((p) =>
+      eff.includes(p)
+      || (p === 'subscriptions.view' && eff.includes('payments.view')));
   }
 }

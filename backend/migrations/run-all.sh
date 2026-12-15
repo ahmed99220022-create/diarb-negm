@@ -92,6 +92,7 @@ FILES=(
   fk-support-indexes.sql
   taskd-legacy-tables-rls.sql
   fix-d-session-revocation.sql
+  vendor-team-permission-windows.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

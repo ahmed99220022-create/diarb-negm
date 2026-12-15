@@ -27,7 +27,8 @@ import type { AuthedUser } from '../common';
  *  commerce (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
-import { effectivePermissions, isBaseRoleName } from '../rbac';
+import { effectivePermissions, isBaseRoleName, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
+import { effectiveTeamPermissions, teamEffectiveStatus } from '../team-permission-windows';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -430,8 +431,8 @@ export class AuthService {
         },
       }),
       this.teamMembers?.find({
-        where: { userId, status: 'active' }, order: { createdAt: 'ASC' },
-        select: { id: true, vendorId: true, role: true, permissions: true },
+        where: { userId }, order: { createdAt: 'ASC' },
+        select: { id: true, vendorId: true, role: true, permissions: true, permissionWindows: true, status: true },
       }) ?? Promise.resolve([]),
     ]);
     const teamVendorIds = [...new Set(teamRows.map((r) => r.vendorId))];
@@ -464,11 +465,20 @@ export class AuthService {
       } : null,
       vendorId: primary ? primary.id : null,
       vendorIds: mine.map((v) => v.id),
-      teamMemberships: isOwner ? [] : teamRows.map((r) => ({
-        id: r.id, vendorId: r.vendorId,
-        vendorName: teamVendorName.get(r.vendorId) ?? null,
-        role: r.role, permissions: Array.isArray(r.permissions) ? r.permissions : [],
-      })),
+      // مدد مؤقتة: العضوية الفعّالة دلوقتي بس تظهر، بصلاحياتها
+      // الفعلية (لا الدائمة) + النوافذ لعرض «حتى كذا» في الواجهة.
+      teamMemberships: isOwner ? [] : teamRows
+        .filter((r) => teamEffectiveStatus(r) === 'active')
+        .map((r) => {
+          const eff = effectiveTeamPermissions(r, new Date(), TEAM_GRANTABLE_PERMISSIONS);
+          return {
+            id: r.id, vendorId: r.vendorId,
+            vendorName: teamVendorName.get(r.vendorId) ?? null,
+            role: r.role, permissions: eff, effectivePermissions: eff,
+            permissionWindows: Array.isArray(r.permissionWindows) ? r.permissionWindows : [],
+            effectiveStatus: 'active' as const,
+          };
+        }),
       scopeVendorId, scopeVendorName,
       courier: cour ? {
         id: cour.id, status: cour.status, availability: cour.availability,
