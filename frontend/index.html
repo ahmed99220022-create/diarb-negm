@@ -170,7 +170,7 @@
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sec-head h2{color:#cfe6d6}}
       .sec-head .line{flex:1;height:2px;background:linear-gradient(to left,var(--gold-soft),transparent);border-radius:2px;min-width:40px}
       .sec-head p{margin:0;color:var(--ink-3);font-size:.92rem}
-      .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:12px;border:1px solid transparent;padding:8px 16px;font-weight:800;font-size:.95rem;text-decoration:none;transition:filter .15s,background .15s}
+      .btn{display:inline-flex;align-items:center;justify-content:center;min-height:2.75rem;gap:7px;border-radius:12px;border:1px solid transparent;padding:8px 16px;font-weight:800;font-size:.95rem;text-decoration:none;transition:filter .15s,background .15s}
       .btn:hover{filter:brightness(1.06)}
       .btn-green{background:var(--green-800);color:#fff}
       .btn-gold{background:var(--gold);color:#231a04}
@@ -279,7 +279,7 @@
       .panel-head h1{margin:0;font-size:1.5rem;font-weight:900;color:var(--green-900)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .panel-head h1{color:#cfe6d6}}
       .tabs{display:flex;gap:7px;flex-wrap:wrap;margin:14px 0 18px;border-bottom:2px solid var(--line);padding-bottom:10px}
-      .tab-btn{background:var(--surface);border:1px solid var(--line);color:var(--ink-2);border-radius:999px;padding:7px 17px;font-weight:800;font-size:.93rem}
+      .tab-btn{background:var(--surface);border:1px solid var(--line);color:var(--ink-2);border-radius:999px;padding:7px 17px;min-height:2.75rem;font-weight:800;font-size:.93rem}
       .tab-btn.active{background:var(--green-800);color:#fff;border-color:var(--green-800)}
       /* قائمة أقسام لوحة تحكم المنصة: قائمة منسدلة واحدة بسهم بدل صف طويل من الأزرار يملأ الصفحة */
       .admin-picker{margin:14px 0 20px;max-width:560px}
@@ -545,7 +545,7 @@
         <p class="splash-slogan">ديرب نجم.. كل احتياجاتك في مكان واحد.</p>
         <p class="splash-sub">المنصة الخدمية الشاملة لمدينة ديرب نجم والقرى التابعة لها — محافظة الشرقية</p>
         <button class="splash-btn" id="splashStartBtn" onclick="enterApp()" style="font-size:1.3rem;padding:16px 64px;margin-top:10px">ابدأ</button>
-        <div id="splashBoot" style="margin-top:16px"></div>
+        <div id="splashBoot" style="margin-top:16px" aria-live="polite"></div>
         <p class="splash-note">كل الأقسام واللوحات في مكان واحد — البيانات المعروضة محفوظة على المنصة، والدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة (نقدي، محفظة، إنستاباي، حساب بنكي)</p>
       </div>
     </div>
@@ -1711,7 +1711,7 @@ function apiDelete(path, opts){ return dnBumpGetGen(api(path, 'DELETE', undefine
 var __dnGetCache = {};
 var __dnGetGen = 0;
 var DN_GET_FRESH_MS = 3000;
-function dnGetDeduped(path, force){
+function dnGetDeduped(path, force, opts){
   var e = __dnGetCache[path];
   var staleGen = !!(e && e.gen !== __dnGetGen);
   if(e && !force && !staleGen){
@@ -1724,7 +1724,7 @@ function dnGetDeduped(path, force){
     return e.forceQueued;
   }
   var entry = {pending: true, at: 0, value: undefined, gen: __dnGetGen, forceQueued: null, promise: null};
-  entry.promise = apiGet(path).then(function(v){
+  entry.promise = apiGet(path, opts).then(function(v){
     entry.pending = false; entry.at = Date.now(); entry.value = v;
     return v;
   }, function(err){
@@ -2939,6 +2939,29 @@ function serverCan(domain, action){
 function splashBootUI(state, msg){
   var btn = document.getElementById('splashStartBtn');
   var box = document.getElementById('splashBoot');
+  /* EASE-UI: تنبيه بطء الاتصال — لو الإقلاع طوّل عن 7 ثوانٍ (نت بطيء
+     أو خادم بيصحى) نقول للمستخدم صراحة إننا لسه بنحاول، بدل صمت
+     «جاري الاتصال» اللي بيخليه يفتكر التطبيق علّق ويقفل. المؤقّت
+     يتلغي عند الجاهزية/الخطأ، وبداية العدّ من أول محاولة إقلاع. */
+  try{
+    if(state === 'loading'){
+      if(!window.__dnSplashLoadStart) window.__dnSplashLoadStart = Date.now();
+      if(window.__dnSplashSlowTimer) clearTimeout(window.__dnSplashSlowTimer);
+      var __slowWait = Math.max(0, 7000 - (Date.now() - window.__dnSplashLoadStart));
+      window.__dnSplashSlowTimer = setTimeout(function(){
+        try{
+          var b2 = document.getElementById('splashBoot');
+          var sp2 = document.getElementById('splash');
+          if(b2 && sp2 && !sp2.classList.contains('hide') && (b2.innerText || '').indexOf('جاري الاتصال') > -1){
+            b2.innerHTML = '<p class="splash-note" style="margin-top:0">جاري الاتصال بالمنصة…<br />الاتصال واخد وقت أطول من المعتاد — لو النت عندك بطيء استنى شوية، ولسه بنحاول نوصل.</p>';
+          }
+        }catch(e){}
+      }, __slowWait);
+    } else {
+      if(window.__dnSplashSlowTimer){ clearTimeout(window.__dnSplashSlowTimer); window.__dnSplashSlowTimer = null; }
+      window.__dnSplashLoadStart = 0;
+    }
+  }catch(e){}
   if(state === 'loading'){
     if(btn){ btn.disabled = true; btn.style.opacity = '.55'; btn.textContent = 'جاري الاتصال بالمنصة…'; }
     if(box) box.innerHTML = '<p class="splash-note" style="margin-top:0">جاري الاتصال بالمنصة…</p>';
@@ -3056,7 +3079,12 @@ function bootFromApi(){
   var __permP = __bootAuthP.then(function(r){ return (r && r.token) ? apiGet('/auth/permissions') : null; });
   if(__meP) __meP.catch(function(){});
   if(__permP) __permP.catch(function(){});
-  return Promise.all([apiGet('/categories'), dnGetDeduped('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })])
+  /* EASE-UI: سقف زمن الإقلاع — حلقة الإقلاع نفسها بتعيد المحاولة 3 مرات،
+     فكل طلب إقلاع بلا إعادة داخلية وبمهلة 10 ثوانٍ: أسوأ انتظار قبل
+     شاشة الخطأ وزر «إعادة المحاولة» ~35 ثانية بدل ~145 (15ث × 3 محاولات
+     GET × 3 جولات إقلاع) على اتصال معلّق. */
+  var __bootOpts = {timeoutMs: 10000, retries: 0};
+  return Promise.all([apiGet('/categories', __bootOpts), dnGetDeduped('/resources', false, __bootOpts), apiGet('/ads/active', __bootOpts), apiGet('/public-settings', __bootOpts).catch(function(){ return null; }), apiGet('/banners', __bootOpts).catch(function(){ return []; })])
   .then(function(res){
     buildServerState(res[0], [], [], res[1], res[2], res[4]);
     try{ applyPublicSettings(res[3]); }catch(e){}
@@ -3906,7 +3934,7 @@ function toast(msg, err){
   d.innerHTML = icon(err?'x':'check') + '<span>'+esc(isolateLtr(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   z.appendChild(d);
-  setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, err ? 6500 : 3400);
+  setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, err ? Math.max(6500, Math.min(12000, String(msg || '').length * 70)) : 3400); /* EASE-UI: رسالة خطأ طويلة تقعد على قد قراءتها */
 }
 /* R28 (F2): رسالة رفض ثابتة — لا تختفي لوحده. سببها: رفض مسحٍ
    (409) كان يُعرض toast عابرًا 3.4 ثوانٍ بس، فيفوت المستخدم إن كان
@@ -4933,7 +4961,7 @@ function renderSearchPage(){
   var q = (view.q||'').trim();
   var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>نتائج البحث</span></nav>';
   h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:18px" onsubmit="doSearch();return false" role="search">'
-     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث عن نشاط أو منتج…" aria-label="بحث شامل" /><button type="submit">بحث</button></form>'
+     + '<input id="searchInput" type="search" enterkeyhint="search" autocomplete="off" value="'+esc(q)+'" placeholder="ابحث عن نشاط أو منتج…" aria-label="بحث شامل" /><button type="submit">بحث</button></form>'
      /* «فاتح دلوقتي» — شريحة واحدة تحت صندوق البحث: الفاتحين بس. */
      + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px"><button class="btn btn-sm' + (searchOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="searchOpenNowOnly=!searchOpenNowOnly;render()">فاتح دلوقتي</button></div>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في الأنشطة والمنتجات.</div>'; return h; }
@@ -4969,8 +4997,9 @@ function addToCart(pid, extras, extrasTotal, note, size){
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:(extras||[]), extrasTotal:(extrasTotal||0), note:(note||''), size:(size||'')}); }catch(e){}
     try{ renderCartBtn(); }catch(e){}
-    toast('حُفظ المنتج في سلتك — سجّل حسابك الأول لإتمام الطلب، وستجده بانتظارك في السلة بعد التفعيل.', false);
-    openRegister('لطلب المنتجات سجّل حسابك الأول بالاسم والإيميل وفعّله بكود التفعيل الذي يصلك على الإيميل — التسجيل مرة واحدة بس.');
+    /* EASE-UI: لا مقاطعة بنافذة تسجيل عند كل إضافة — الضيف يكمّل
+       تصفحه وسلته محفوظة، وبوابة التسجيل عند فتح السلة/إتمام الطلب. */
+    toast('اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.', false);
     return;
   }
   var p = prodOf(pid); if(!p) return;
@@ -5004,8 +5033,7 @@ function w8AddToCart(pid, btn){
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:[], extrasTotal:0, note:'', size:_sz||''}); }catch(e){}
     try{ renderCartBtn(); }catch(e){}
-    toast('حُفظ المنتج في سلتك — سجّل حسابك الأول لإتمام الطلب، وهتلاقيه بانتظارك في السلة بعد التفعيل.', false);
-    try{ openRegister('لطلب المنتجات سجّل حسابك الأول بالاسم والإيميل وفعّله بكود التفعيل الذي يصلك على الإيميل — التسجيل مرة واحدة.'); }catch(e){}
+    toast('اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.', false);
     return;
   }
   addToCart(pid, [], 0, '', _sz||'');
@@ -5053,8 +5081,7 @@ function openCustomize(pid){
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:[], extrasTotal:0, note:''}); }catch(e){}
     try{ renderCartBtn(); }catch(e){}
-    toast('حُفظ المنتج في سلتك — سجّل حسابك الأول لإتمام الطلب، وهتلاقيه بانتظارك في السلة بعد التفعيل.', false);
-    try{ openRegister('لطلب المنتجات سجّل حسابك الأول بالاسم والإيميل وفعّله بكود التفعيل الذي يصلك على الإيميل — التسجيل مرة واحدة.'); }catch(e){}
+    toast('اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.', false);
     return;
   }
   custPid = pid; custQty = 1;
@@ -13909,7 +13936,7 @@ function renderSearchPage(){
   var q = (view.q||'').trim();
   var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>البحث الذكي</span></nav>';
   h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:8px" onsubmit="doSearch();return false" role="search">'
-     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
+     + '<input id="searchInput" type="search" enterkeyhint="search" autocomplete="off" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
      + '<p class="small muted">بحث ذكي في كل الأقسام: الأنشطة والمنتجات والأطباء والوظائف والعقارات والإعلانات — يتحمّل الأخطاء الإملائية الشائعة (جرّب: «دكتور اطفال»). أو اسأل <button class="btn btn-soft btn-sm" onclick="openAssistant()">المساعد الذكي</button></p>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في كل بيانات التطبيق.</div>'; return h; }
   if(!dnCatalogReady()){ h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>جاري البحث…</p></div>' + dnCatalogLoadingHTML('جاري تحميل بيانات المنصة والبحث عن «'+q+'»… النتائج هتظهر أول ما البيانات توصل.'); return h; }
@@ -22436,7 +22463,7 @@ function renderHome(){
   h += '<section class="hero"><h1>'+esc(citySlogan())+'</h1>'
      + '<p>اطلب من مطاعم ومحلات '+esc(cityName())+'، احجز ملعبًا، اعثر على طبيب أو صيدلية أو خدمة منزلية — كل أنشطة '+esc(cityCoverage())+' في تطبيق واحد.</p>'
      + '<form class="search-box" onsubmit="doSearch();return false" role="search">'
-     + '<input id="searchInput" type="search" list="search-suggest" placeholder="ابحث عن نشاط أو منتج… مثل: مشويات، صيدلية، ملعب" aria-label="بحث شامل" />'
+     + '<input id="searchInput" type="search" enterkeyhint="search" autocomplete="off" list="search-suggest" placeholder="ابحث عن نشاط أو منتج… مثل: مشويات، صيدلية، ملعب" aria-label="بحث شامل" />'
      + searchMicBtnHtml()
      + '<button type="submit">بحث</button></form>'
      + '<datalist id="search-suggest">'+(typeof searchSuggestOptions==='function' ? searchSuggestOptions() : '')+'</datalist>'
@@ -23840,7 +23867,7 @@ function renderAdmin(){
       ? '<p class="muted" style="margin-top:0">هذه أقسام اللوحة المتاحة لك حسب الصلاحيات الممنوحة لك من مالك المنصة — لا يظهر لك أي قسم أو سجل خارج نطاقك، وكل إجراء هنا يُحفظ ويُسجَّل.</p>'
       : '<p class="muted" style="margin-top:0">تحكم كامل في المنصة: الأقسام، أصحاب الأنشطة، الاشتراكات والعمولات، ومراجعة كل إضافة قبل ظهورها. كل إجراء هنا يُحفظ ويُسجَّل ويظهر أثره على طول في باقي الواجهات — وكل حدث في التطبيق بيوصلك في الإشعارات.</p>')
     + actAsBarHTML()
-    + '<div class="admin-search"><label for="panel-search">بحث داخل اللوحة</label><input id="panel-search" type="search" placeholder="ابحث عن مشترك، نشاط، طلب، حجز، إعلان، موظف، مسؤول توصيل، مستخدم، استرداد، بلاغ، شكوى، مهمة، كوبون، عملية مالية…" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelQ||'') : '')+'" oninput="w6PanelSearch(this.value)" autocomplete="off" />'
+    + '<div class="admin-search"><label for="panel-search">بحث داخل اللوحة</label><input id="panel-search" type="search" placeholder="ابحث عن مشترك، نشاط، طلب، حجز، إعلان، موظف، مسؤول توصيل، مستخدم، استرداد، بلاغ، شكوى، مهمة، كوبون، عملية مالية…" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelQ||'') : '')+'" oninput="w6PanelSearch(this.value)" autocomplete="off" enterkeyhint="search" />'
     + '<div class="admin-search-dates"><label>من <input id="panel-search-from" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelFrom||'') : '')+'" onchange="w6PanelDate()" /></label><label>إلى <input id="panel-search-to" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelTo||'') : '')+'" onchange="w6PanelDate()" /></label><button type="button" class="btn btn-ghost btn-sm" onclick="w6PanelClearDates()">مسح التاريخ — عرض الكل</button><span class="small muted">مع تحديد تاريخ، تُعرض بس الطلبات والحجوزات ذات التاريخ ضمن النطاق، والمستخدمون المسجَّلون ضمن النطاق.</span></div>'
     + '<div id="panel-search-results"></div></div>'    + '<div class="admin-picker"><label for="admin-tab-select">قسم اللوحة</label>'
     + '<div class="admin-picker-box"><select id="admin-tab-select" aria-label="قسم اللوحة" onchange="adminTab=this.value;render()">'+adminOpts+'</select>'
