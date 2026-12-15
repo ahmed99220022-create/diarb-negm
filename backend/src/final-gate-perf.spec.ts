@@ -55,9 +55,14 @@ describe('final-gate-perf: subscription summary context', () => {
     const captured: Record<string, any> = {};
     const { svc, vendor } = makeService(captured);
     await svc.subscriptionSummariesBatch([vendor], null, null);
+    // +amountDueNow/balanceDue/paymentModeSnapshot: orderMoney
+    // commission accrues on COLLECTED money only (partial/split
+    // payment), so the math reads all three.
     expect(Object.keys(captured.orders.select).sort()).toEqual([
-      'cashOnDeliveryFee', 'commissionAccruesSnapshot', 'commissionRateSnapshot',
-      'createdAt', 'deliveryFee', 'id', 'paymentMethod', 'paymentStatus',
+      'amountDueNow', 'balanceDue', 'cashOnDeliveryFee',
+      'commissionAccruesSnapshot', 'commissionRateSnapshot',
+      'createdAt', 'deliveryFee', 'id', 'paymentMethod',
+      'paymentModeSnapshot', 'paymentStatus',
       'status', 'subtotal', 'total', 'vendorId',
     ]);
     expect(Object.keys(captured.bookings.select)).toHaveLength(15);

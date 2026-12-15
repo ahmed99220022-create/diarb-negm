@@ -1,7 +1,7 @@
 // DB hardening — every relationship column must be classified in
 // backend/migrations/fk-classification.json (target table, FK class,
-// delete policy) before it ships. The app has 184 relationship
-// columns, 5 entity FKs + 23 hardening FKs (class B); the classification is the plan that
+// delete policy) before it ships. The app has 190 relationship
+// columns, 5 entity FKs + 27 hardening FKs (class B); the classification is the plan that
 // stops the next column from becoming another unexamined dangling
 // reference. Metadata-only, no DB connection.
 import { readFileSync } from 'fs';
@@ -40,7 +40,7 @@ describe('fk-classification manifest', () => {
     const unclassified = [...live].filter((k) => !classified.has(k)).sort();
     const stale = [...classified.keys()].filter((k) => !live.has(k)).sort();
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] });
-    expect(live.size).toBe(184); // +auth_sessions/auth_refresh_tokens (6) +logout_nonces.userId/sessionId +option_toggles scopeId/vendorId/userId/updatedBy (4)
+    expect(live.size).toBe(190); // +ai_product_image_variants (4) +points_ledger_entries userId/sourceId (2)
 
     // Every row carries a decision, and only D-non-fk may lack a target.
     for (const r of manifest.columns) {
@@ -49,7 +49,9 @@ describe('fk-classification manifest', () => {
     }
     const byClass = (c: string) => manifest.columns.filter((r) => r.class === c).length;
     expect(byClass('A-existing-fk')).toBe(5);
-    expect(byClass('B-uuid-ready')).toBe(25); // +auth user/session/replacedBy (4) +logout_nonces (2) +option_toggles vendorId/userId (2)
-    expect(byClass('D-non-fk')).toBe(15); // +familyId grouping keys (2) +option_toggles.scopeId composite scope key
+    expect(byClass('B-uuid-ready')).toBe(27); // +ai_product_image_variants vendorId/productId
+    expect(byClass('D-non-fk')).toBe(16); // +points_ledger_entries.sourceId polymorphic (sourceType)
+    expect(byClass('C-varchar-convert-first')).toBe(102); // +points_ledger_entries.userId varchar
+    expect(byClass('E-actor')).toBe(40); // +ai variants requestedBy/decidedBy
   });
 });

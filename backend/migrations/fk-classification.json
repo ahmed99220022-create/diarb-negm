@@ -2,17 +2,17 @@
  "_about": "FK classification for every relationship column (*Id + *By actor columns) in src/entities.ts. Generated 2026-12-12 (ultimate-db-hardening) and guarded by src/fk-classification.spec.ts: a new relationship column must be classified here before it ships.",
  "_classes": {
   "A-existing-fk": "FK already created by TypeORM relation metadata (5).",
-  "B-uuid-ready": "uuid-typed, single target: NOT VALID FK in ultimate-db-hardening.sql (convergent), VALIDATE after orphan-scan cleanup (23).",
-  "C-varchar-convert-first": "varchar holding a uuid string: cannot FK to a uuid PK. Validate values are uuid-shaped, convert column type, then FK (101).",
-  "D-non-fk": "Polymorphic / enum / grouping key / legacy mixed values: no FK ever, integrity stays in app (13 have no parent table to orphan-scan; users.customRoleId is scanned) (14).",
-  "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (37)."
+  "B-uuid-ready": "uuid-typed, single target: NOT VALID FK in ultimate-db-hardening.sql (convergent), VALIDATE after orphan-scan cleanup (27).",
+  "C-varchar-convert-first": "varchar holding a uuid string: cannot FK to a uuid PK. Validate values are uuid-shaped, convert column type, then FK (102).",
+  "D-non-fk": "Polymorphic / enum / grouping key / legacy mixed values: no FK ever, integrity stays in app (15 have no parent table to orphan-scan; users.customRoleId is scanned) (16).",
+  "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (40)."
  },
  "_counts": {
-  "D-non-fk": 14,
-  "C-varchar-convert-first": 101,
   "A-existing-fk": 5,
-  "E-actor": 37,
-  "B-uuid-ready": 23
+  "B-uuid-ready": 27,
+  "C-varchar-convert-first": 102,
+  "D-non-fk": 16,
+  "E-actor": 40
  },
  "columns": [
   {
@@ -1854,6 +1854,66 @@
    "uuidTyped": true,
    "deletePolicy": "SET NULL",
    "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "ai_product_image_variants",
+   "column": "vendorId",
+   "target": "vendors",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "pending AI variant is meaningless once the vendor is gone; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "ai_product_image_variants",
+   "column": "productId",
+   "target": "products",
+   "class": "B-uuid-ready",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "null in pre-save add flow; variant preview survives product deletion"
+  },
+  {
+   "table": "ai_product_image_variants",
+   "column": "requestedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "ai_product_image_variants",
+   "column": "decidedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "points_ledger_entries",
+   "column": "userId",
+   "target": "users",
+   "class": "C-varchar-convert-first",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup"
+  },
+  {
+   "table": "points_ledger_entries",
+   "column": "sourceId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "polymorphic (sourceType)"
   }
  ]
 }

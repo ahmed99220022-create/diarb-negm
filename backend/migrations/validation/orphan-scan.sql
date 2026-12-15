@@ -1,8 +1,8 @@
 -- validation/orphan-scan.sql — READ-ONLY. Counts, per classified
 -- relationship column that has a single parent table
--- (fk-classification.json: all A/B/C/E rows = 167 columns;
+-- (fk-classification.json: all A/B/C/E rows = 174 columns;
 -- users.customRoleId is included deliberately so legacy role-NAME
--- values show up. The 13 D-non-fk columns with no parent table
+-- values show up. The 15 D-non-fk columns with no parent table
 -- (polymorphic/grouping/zone-enum) cannot be orphan-scanned and
 -- stay app-enforced):
 --   orphans     = non-null values with no parent row
@@ -188,5 +188,10 @@ INSERT INTO dbh_orphan_scan SELECT 'logout_nonces','sessionId','auth_sessions','
 INSERT INTO dbh_orphan_scan SELECT 'option_toggles','vendorId','vendors','B-uuid-ready', (SELECT count(*) FROM "option_toggles" x WHERE x."vendorId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "vendors" p WHERE p.id = x."vendorId")), (0) WHERE to_regclass('public.option_toggles') IS NOT NULL AND to_regclass('public.vendors') IS NOT NULL;
 INSERT INTO dbh_orphan_scan SELECT 'option_toggles','userId','users','B-uuid-ready', (SELECT count(*) FROM "option_toggles" x WHERE x."userId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."userId")), (0) WHERE to_regclass('public.option_toggles') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
 INSERT INTO dbh_orphan_scan SELECT 'option_toggles','updatedBy','users','E-actor', (SELECT count(*) FROM "option_toggles" x WHERE x."updatedBy" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."updatedBy")), (0) WHERE to_regclass('public.option_toggles') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'ai_product_image_variants','vendorId','vendors','B-uuid-ready', (SELECT count(*) FROM "ai_product_image_variants" x WHERE x."vendorId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "vendors" p WHERE p.id = x."vendorId")), (0) WHERE to_regclass('public.ai_product_image_variants') IS NOT NULL AND to_regclass('public.vendors') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'ai_product_image_variants','productId','products','B-uuid-ready', (SELECT count(*) FROM "ai_product_image_variants" x WHERE x."productId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "products" p WHERE p.id = x."productId")), (0) WHERE to_regclass('public.ai_product_image_variants') IS NOT NULL AND to_regclass('public.products') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'ai_product_image_variants','requestedBy','users','E-actor', (SELECT count(*) FROM "ai_product_image_variants" x WHERE x."requestedBy" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."requestedBy")), (0) WHERE to_regclass('public.ai_product_image_variants') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'ai_product_image_variants','decidedBy','users','E-actor', (SELECT count(*) FROM "ai_product_image_variants" x WHERE x."decidedBy" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."decidedBy")), (0) WHERE to_regclass('public.ai_product_image_variants') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'points_ledger_entries','userId','users','C-varchar-convert-first', (SELECT count(*) FROM "points_ledger_entries" x WHERE x."userId" IS NOT NULL AND x."userId" <> '' AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id::text = x."userId")), (SELECT count(*) FROM "points_ledger_entries" x WHERE x."userId" IS NOT NULL AND x."userId" <> '' AND x."userId" !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') WHERE to_regclass('public.points_ledger_entries') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
 SELECT * FROM dbh_orphan_scan WHERE orphans > 0 OR non_uuid > 0 ORDER BY class, tbl, col;
 SELECT count(*) AS columns_scanned, sum(orphans) AS total_orphans, sum(non_uuid) AS total_non_uuid FROM dbh_orphan_scan;

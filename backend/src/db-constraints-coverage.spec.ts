@@ -53,7 +53,7 @@ const ckRows = [
 describe('db constraints coverage', () => {
   it('every class-B column has an FK_dbh constraint with its classified delete policy', () => {
     const classB = manifest.columns.filter((c) => c.class === 'B-uuid-ready');
-    expect(classB.length).toBe(25); // +option_toggles vendorId/userId
+    expect(classB.length).toBe(27); // +ai_product_image_variants vendorId/productId
     for (const c of classB) {
       const fk = fkRows.find(
         (f) => f.table === c.table && f.column === c.column,
@@ -73,12 +73,12 @@ describe('db constraints coverage', () => {
       ),
     );
     // All A/B/C/E rows, plus users.customRoleId (the one D row with
-    // a parent table). The other 13 D rows are polymorphic /
+    // a parent table). The other 15 D rows are polymorphic /
     // grouping / zone-enum with no parent to scan against.
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(170); // +option_toggles vendorId/userId/updatedBy
+    expect(expected.length).toBe(175); // +ai variants (4) +points userId; points sourceId is D-polymorphic, unscanned
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 
@@ -98,7 +98,11 @@ describe('db constraints coverage', () => {
   });
 
   it('every numeric entity column has a CHECK or is signed-by-design', async () => {
-    const signedByDesign = new Set(['wallet_ledger.amount', 'settlements.net']);
+    // points: signed ledger (+earn / -redeem/reverse/expire) with
+    // its own points <> 0 CHECK in migration + entity @Check.
+    const signedByDesign = new Set([
+      'wallet_ledger.amount', 'settlements.net', 'points_ledger_entries.points',
+    ]);
     const checked = new Set(ckRows.map((c) => `${c.table}.${c.column}`));
     const ds = new DataSource({
       type: 'postgres',
@@ -137,7 +141,7 @@ describe('db constraints coverage', () => {
     const names = [...fkRows.map((f) => f.name), ...ckRows.map((c) => c.name)];
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
-    expect(fkRows.length).toBe(25); // +option_toggles vendorId/userId
-    expect(ckRows.length).toBe(121);
+    expect(fkRows.length).toBe(27); // +ai_product_image_variants vendorId/productId
+    expect(ckRows.length).toBe(124); // +amountDueNow/balanceDue/extrasTotal
   });
 });

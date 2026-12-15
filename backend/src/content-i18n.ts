@@ -72,6 +72,7 @@ const PHRASES: Array<[string, string]> = [
   ['وظيفة شاغرة', 'Job Vacancy'], ['مطلوب موظف', 'Employee Wanted'],
   ['مطلوب مندوب', 'Courier Wanted'], ['دوام كامل', 'Full Time'],
   ['دوام جزئي', 'Part Time'], ['خبرة سابقة', 'Previous Experience'],
+  ['إيصال مكرر', 'Duplicate receipt'], ['الطلب غير صحيح', 'Invalid request'],
 ];
 
 /** قاموس كلمات مفردة عربي -> إنجليزي (منتجات/خدمات/محتوى عام). */
