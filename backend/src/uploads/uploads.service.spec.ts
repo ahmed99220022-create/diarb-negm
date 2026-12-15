@@ -15,7 +15,7 @@ import { validate } from 'class-validator';
 import { UploadsService, UploadPhotoDto, PHOTO_KINDS, STORAGE_KIND_PREFIXES, PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath, parseVerificationDocumentRef, rewriteSensitivePhotoUrls, isSensitivePhotoKind } from './uploads.module';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
-const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x64, 0x00, 0x64, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]);
 
 function okResponse(status = 200, body: any = {}) {
   return {
@@ -138,14 +138,21 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
 
   it('uploadPhoto() maps png/webp to the right extension', async () => {
     const { svc } = serviceWithFakeStorage(true);
-    const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    // U-1: fixtures carry parseable dimensions (PNG IHDR 100x100).
+    const pngBuf = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0);
+    pngBuf.write('IHDR', 12, 'ascii');
+    pngBuf.writeUInt32BE(100, 16); pngBuf.writeUInt32BE(100, 20);
     // Blocker-avatar-rx: png/webp extension mapping is exercised on
     // ACCEPTED kinds — 'avatar'/'rx' uploads are now rejected (matrix
     // in the blocker-avatar-rx describe below).
     const png = await svc.uploadPhoto('u1', { ...file, buffer: pngBuf, size: pngBuf.length, mimetype: 'image/png' }, 'product');
     expect(png.path).toMatch(/^product\/u1\//);
     expect(png.path).toMatch(/\.png$/);
-    const webpBuf = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0, 0, 0]), Buffer.from('WEBP')]);
+    const webpBuf = Buffer.alloc(30); // VP8X canvas 100x100
+    webpBuf.write('RIFF', 0, 'ascii'); webpBuf.write('WEBP', 8, 'ascii');
+    webpBuf.write('VP8X', 12, 'ascii');
+    webpBuf[24] = 99; webpBuf[27] = 99;
     const webp = await svc.uploadPhoto('u1', { ...file, buffer: webpBuf, size: webpBuf.length, mimetype: 'image/webp' }, 'receipt');
     expect(webp.path).toMatch(/^receipt\/u1\//);
     expect(webp.path).toMatch(/\.webp$/);

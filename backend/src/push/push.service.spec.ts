@@ -4,7 +4,7 @@
 // (test-only, never committed, never reused) — they prove the
 // service accepts a well-formed config and refuses a missing one.
 import * as webpush from 'web-push';
-import { PushService, maskPhonesForPush } from './push.module';
+import { PushService, maskPhonesForPush, maskPrivateForPush } from './push.module';
 
 function fakeRepo() {
   return {
@@ -314,6 +314,22 @@ describe('PushService (R55 VAPID web push)', () => {
     );
   });
 
+  it('P-1: wire payload carries no name/address/delivery code/phone', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    await svc.sendToUser('u1', {
+      title: 'طلب جديد من «أحمد نجاح»',
+      body: 'العنوان: شارع الجمهورية رقم 12، كود التسليم: 4821، هاتف 01012345678',
+    });
+    const payload = JSON.parse((sender.mock.calls[0] as unknown as [any, string])[1]);
+    for (const leak of ['أحمد', 'الجمهورية', '4821', '01012345678']) {
+      expect(payload.title).not.toContain(leak);
+      expect(payload.body).not.toContain(leak);
+    }
+    expect(payload.body).toContain('مخفي');
+  });
+
   it('sendTest() reports zero subscriptions when the caller has none', async () => {
     const sender = jest.fn(async () => ({ statusCode: 201 }));
     const { svc } = service(sender);
@@ -385,5 +401,46 @@ describe('maskPhonesForPush — خصوصية هاتف العميل على شاش
     expect(maskPhonesForPush('طلب DN-20261212-1234 بقيمة 1500 جنيه'))
       .toBe('طلب DN-20261212-1234 بقيمة 1500 جنيه');
     expect(maskPhonesForPush('موعدك 31/12/2026 الساعة 10')).toBe('موعدك 31/12/2026 الساعة 10');
+  });
+});
+
+describe('maskPrivateForPush — Phase8-B P-1 names/addresses/codes', () => {
+  it('masks delivery/OTP codes but keeps the instruction without digits', () => {
+    expect(maskPrivateForPush('كود التسليم: 4821 — قوله للكابتن'))
+      .toBe('كود التسليم: مخفي — قوله للكابتن');
+    expect(maskPrivateForPush('رمز التحقق ٩٨٧٦٥٤')).toBe('رمز التحقق مخفي');
+    expect(maskPrivateForPush('أدخل كود التسليم في تطبيقك لتأكيد الاستلام'))
+      .toBe('أدخل كود التسليم في تطبيقك لتأكيد الاستلام');
+    // Generic short order code (no delivery/OTP label) stays.
+    expect(maskPrivateForPush('الطلب DN-12345 وكود 4821'))
+      .toBe('الطلب DN-12345 وكود 4821');
+  });
+  it('masks addresses after their label and bare street+number', () => {
+    expect(maskPrivateForPush('العنوان: شارع الجمهورية رقم 12، ديرب نجم — هاتف 01012345678'))
+      .toBe('العنوان: مخفي، ديرب نجم — هاتف رقم مخفي');
+    expect(maskPrivateForPush('التوصيل إلى شارع البحر عمارة 7 الليلة'))
+      .toBe('التوصيل إلى عنوان مخفي الليلة');
+  });
+  it('masks quoted names/shops and narrow unquoted sender names', () => {
+    expect(maskPrivateForPush('وصل مسؤول التوصيل «محمد علي» لتسليم طلبك DN-9'))
+      .toBe('وصل مسؤول التوصيل «مخفي» لتسليم طلبك DN-9');
+    expect(maskPrivateForPush('مستخدم جديد سجّل: «أحمد نجاح» (ahmed@example.com)'))
+      .toBe('مستخدم جديد سجّل: «مخفي» (رقم مخفي)');
+    expect(maskPrivateForPush('إيصال من أحمد نجاح (01012345678) بقيمة 250 جنيه'))
+      .toBe('إيصال من مخفي (رقم مخفي) بقيمة 250 جنيه');
+    expect(maskPrivateForPush('العميل: سارة محمد، الطلب جاهز'))
+      .toBe('العميل: مخفي، الطلب جاهز');
+  });
+  it('keeps fixed UI labels and amounts/order numbers readable', () => {
+    expect(maskPrivateForPush('اضغط «تم الاستلام» بعد استلام طلبك DN-12345 بقيمة 250 جنيه'))
+      .toBe('اضغط «تم الاستلام» بعد استلام طلبك DN-12345 بقيمة 250 جنيه');
+  });
+  it('masks medicine after its label (rx context)', () => {
+    expect(maskPrivateForPush('الدواء: أموكسيسيلين 500، جاهز للاستلام'))
+      .toBe('الدواء: مخفي، جاهز للاستلام');
+  });
+  it('is idempotent (masked again at queue + wire)', () => {
+    const once = maskPrivateForPush('كود التسليم: 4821 للعميل «أحمد» 01012345678');
+    expect(maskPrivateForPush(once)).toBe(once);
   });
 });

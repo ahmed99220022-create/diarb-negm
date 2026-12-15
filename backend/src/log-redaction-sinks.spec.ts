@@ -42,6 +42,43 @@ describe('redactLogString coverage (Fix E)', () => {
     expect(out).toContain('[redacted-phone]');
   });
 
+  // Phase8-B L-1: the app's own credential shapes, BARE.
+  it('scrubs bare dnr refresh, dn_refresh cookie, Supabase keys, VAPID, push endpoints', () => {
+    const refresh = 'dnr.123e4567-e89b-12d3-a456-426614174000.AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_ab';
+    const raw = [
+      `refresh failed for ${refresh} retry`,
+      `Cookie: dn_refresh=${refresh}; other=plainvalue`,
+      `Set-Cookie: dn_refresh=${refresh}; HttpOnly; Path=/auth`,
+      '{"dn_refresh":"' + refresh + '"}',
+      'key sb_secret_AbCdEfGhIjKlMnOpQrStUv and sb_publishable_XyZ0123456789abcd',
+      'vapid_private_key=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_a',
+      'push https://fcm.googleapis.com/fcm/send/CAPABILITY-TOKEN-123 failed',
+      'push https://web.push.apple.com/QCAPABILITY456 failed',
+      'refresh_token=AbCdEfGh123456 access_token=XyZ987654321',
+    ].join('\n');
+    const out = redactLogString(raw, 4000);
+    for (const leak of [refresh, 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789',
+      'sb_secret_', 'sb_publishable_', 'CAPABILITY-TOKEN-123',
+      'QCAPABILITY456', 'plainvalue', 'AbCdEfGh123456', 'XyZ987654321']) {
+      expect(out).not.toContain(leak);
+    }
+    expect(out).toContain('[redacted-refresh]');
+    expect(out).toContain('fcm.googleapis.com/[redacted]');
+  });
+
+  it('redactForLog drops refresh/vapid/p256dh/endpoint keys entirely', () => {
+    const out = redactForLog({
+      refreshToken: 'dnr.x.y', vapidPrivateKey: 'secretkeyvalue',
+      p256dh: 'BKeyMaterial', endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+      count: 2,
+    }) as Record<string, unknown>;
+    expect(out.refreshToken).toBe('[redacted]');
+    expect(out.vapidPrivateKey).toBe('[redacted]');
+    expect(out.p256dh).toBe('[redacted]');
+    expect(out.endpoint).toBe('[redacted]');
+    expect(out.count).toBe(2);
+  });
+
   it('redactForLog drops email/phone/address keys entirely', () => {
     const out = redactForLog({
       email: EMAIL, phone: PHONE, address: '12 Secret St',
@@ -109,6 +146,38 @@ describe('captured logs carry no raw PII (Fix E)', () => {
     expect(joined).not.toContain(EMAIL);
     expect(joined).not.toContain(PHONE);
     expect(joined).not.toContain(TOKEN);
+  });
+});
+
+describe('captured logs carry no bare app credentials (Phase8-B L-1)', () => {
+  it('boot-leader sink redacts bare dnr/Supabase/push-endpoint in error', async () => {
+    const refresh = 'dnr.123e4567-e89b-12d3-a456-426614174000.SecretSecretSecret123456';
+    const lines: string[] = [];
+    const spy = jest.spyOn(console, 'error').mockImplementation(
+      (...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
+    try {
+      const gate = await acquireBootLeaderLock({
+        env: { BOOT_LEADER_LOCK: 'on', DATABASE_URL: 'postgres://u:p@h/db' },
+        factory: () => ({
+          connect: async () => {
+            throw new Error(
+              `failed ${refresh} sb_secret_AbCdEfGhIjKlMnOp ` +
+              'https://fcm.googleapis.com/fcm/send/CAPTOKEN999');
+          },
+          query: async () => ({ rows: [] }),
+          end: async () => undefined,
+        }),
+      });
+      expect(gate.reason).toBe('lock-error');
+    } finally {
+      spy.mockRestore();
+    }
+    const joined = lines.join('\n');
+    expect(joined).toContain('[boot-leader]');
+    expect(joined).not.toContain(refresh);
+    expect(joined).not.toContain('sb_secret_');
+    expect(joined).not.toContain('CAPTOKEN999');
+    expect(joined).toContain('[redacted-refresh]');
   });
 });
 
