@@ -36,7 +36,7 @@ function colName(ci: number): string {
 /** نص آمن من حقن المعادلات — مرآة csvCell في budget-export. */
 export function xlsxSafeText(value: string): string {
   if (!/^[+-]?\d+(\.\d+)?$/.test(value)
-    && /^[\t\r ]*[=+\-@|%]/.test(value)) return `'${value}`;
+    && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(value)) return `'${value}`;
   return value;
 }
 

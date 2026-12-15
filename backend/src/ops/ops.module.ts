@@ -127,10 +127,15 @@ function publicAd(a: AdCampaign, contactVisible = false): Record<string, unknown
     receiptNumber: _rn, paymentMethod: _pm, receiptMethod: _rm,
     receiptAmount: _ra, receiptStatus: _rs, receiptSubmittedAt: _rsa,
     receiptConfirmedAt: _rca, idempotencyKey: _ik, createdById: _cb,
-    reviewedBy: _rb, reviewNote: _rnote, contactPhone: _cp, ...rest
+    reviewedBy: _rb, reviewNote: _rnote, contactPhone: _cp,
+    // Privacy audit 2026-12-15: what the advertiser paid the
+    // platform (amount/when/status) is internal money — the public
+    // shape keeps only the package price + sponsored/isFree flags.
+    paidAmount: _pa, paidAt: _pat, paymentStatus: _ps, ...rest
   } = a as AdCampaign & Record<string, unknown>;
   void _rn; void _pm; void _rm; void _ra; void _rs; void _rsa;
   void _rca; void _ik; void _cb; void _rb; void _rnote; void _cp;
+  void _pa; void _pat; void _ps;
   // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
   // في الإعلان لا يظهر للضيف أبدًا — null + contactVisible: false؛
   // أي مسجَّل يشوفه زي قبل كده.
@@ -4040,6 +4045,9 @@ export class OpsService {
                   cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
                   originalTotal: refundRows.find((r) => r.orderId === o.id)?.originalTotal != null
                     ? Number(refundRows.find((r) => r.orderId === o.id)!.originalTotal) : null,
+                  paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+                  amountDueNow: o.amountDueNow ?? null,
+                  balanceDue: o.balanceDue ?? null,
                 })
                 : Number(o.total),
             })),

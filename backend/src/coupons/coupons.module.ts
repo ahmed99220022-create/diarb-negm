@@ -323,8 +323,13 @@ export class CouponsService {
     // Audit-arch: callers inside a transaction pass their manager so
     // the read rides the tx connection instead of starving the pool
     // (max=10) for a second one while holding row locks.
+    // Concurrency audit 2026-12-15: the in-tx read takes a write lock
+    // on the coupon row, so a concurrent deactivate/value-change
+    // cannot commit between validation and the order commit that
+    // spends the discount — the update waits, or it landed first and
+    // this read sees it and rejects.
     const c = manager
-      ? await manager.findOne(Coupon, { where: { code: normalized } })
+      ? await manager.findOne(Coupon, { where: { code: normalized }, lock: { mode: 'pessimistic_write' } })
       : await this.coupons.findOne({ where: { code: normalized } });
     if (!c) throw new BadRequestException('كوبون «' + normalized + '» غير موجود في كوبونات المنصة');
     if (!c.active) throw new BadRequestException('كوبون «' + c.code + '» معطّل حاليًا من الإدارة');

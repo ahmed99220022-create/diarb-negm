@@ -2901,7 +2901,10 @@ export class AdminService {
     // R2-D101: المسترد جزئيًا (paymentStatus يبقى 'paid' الآن،
     // وقديمًا 'refunded' مع حالة مسلَّمة) محصّله الصافي =
     // المستلم الأصلي − المعتمد، والكلي يصفّر بنفس المعادلة.
-    const collectedOrderTotalSql = `GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'refunded') THEN COALESCE(rf.orig, o.total) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
+    // تدقيق فلوس 2026-12-15: طلب جزئي قبل التسليم محصّله العربون
+    // (amountDueNow) لا الإجمالي — عمولة/إيراد على المحصّل بس،
+    // نفس orderCollectedAmount/orderMoney.
+    const collectedOrderTotalSql = `GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'refunded') THEN (CASE WHEN o."paymentModeSnapshot" IN ('split_cash', 'split_online') THEN (CASE WHEN o.status = 'delivered' THEN GREATEST(o.total, COALESCE(o."amountDueNow", 0) + COALESCE(o."balanceDue", 0)) ELSE o."amountDueNow" END) WHEN o.status <> 'delivered' AND o."paymentModeSnapshot" = 'cash_full' THEN 0 WHEN o.status <> 'delivered' AND COALESCE(o."amountDueNow", 0) > 0 THEN o."amountDueNow" ELSE COALESCE(rf.orig, o.total) END) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
     const refundJoinSql = (idExpr: string) => `LEFT JOIN (SELECT "orderId", "bookingId", SUM(amount) AS amt, MAX("originalTotal") AS orig FROM refund_requests WHERE status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed') GROUP BY "orderId", "bookingId") rf ON rf.${idExpr}`;
     // R2-D102: ROUND لكل سطر قبل الجمع (10.05×10%=1.01) — نفس
     // commissionOf في money.ts، فلا قرش يختلف بين API وSQL وCSV.
@@ -3817,7 +3820,7 @@ export class AdminService {
     const cell = (val: unknown): string => {
       let s = val == null ? '' : String(val);
       if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
-        && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
+        && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     // BOM so Excel opens the Arabic text as UTF-8.

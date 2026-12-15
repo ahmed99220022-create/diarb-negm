@@ -35,7 +35,7 @@ export function csvCell(value: unknown): string {
   // amount into text (budget-export e2e: Number('...') = NaN).
   // '-2+5' is not pure numeric and stays neutralised.
   if (typeof value === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
-    && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
+    && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

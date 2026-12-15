@@ -201,8 +201,18 @@ export function maskPrivateForPush(text: string): string {
   return maskPhonesForPush(text)
     // Delivery / OTP / verification codes (label + digits, any digit
     // system). «أدخل كود التسليم في تطبيقك» has no digits — untouched.
-    .replace(/(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق)|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام)|كودك|otp|verification\s+code|delivery\s+code)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
+    // Privacy audit 2026-12-15: plain «الكود 123456» / «كود: …» /
+    // bare «رمز 1234» reached the lock screen. Generic «وكود 4821»
+    // (order code, no separator) deliberately stays — pinned spec.
+    .replace(/(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل)|الكود|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام)|رمز|كودك|otp|verification\s+code|delivery\s+code)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
       '$1$2مخفي')
+    .replace(/(كود)(\s*[:：=]\s*)[0-9٠-٩۰-۹]{3,8}/g, '$1$2مخفي')
+    // Labelled short wallet/account number (below the >=11 bare-run
+    // rule in maskPhonesForPush): «المحفظة: 12345678».
+    .replace(/(المحفظة|محفظة|رقم الحساب|الحساب البنكي|حساب بنكي)(\s*[:：]?\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/]{4,}[0-9٠-٩۰-۹])/g,
+      (whole, label: string, sep: string, token: string) =>
+        normalizeDigits(token).replace(/[\s.\-/]/g, '').length >= 6
+          ? `${label}${sep}رقم مخفي` : whole)
     // Address value after its label, up to the clause separator.
     .replace(/(العنوان(?:\s+التفصيلي)?|عنوان\s+(?:التوصيل|الاستلام|العميل|السكن)|عنوانه|عنوانها)(\s*[:：]\s*)[^،\n—;]+/g,
       '$1$2مخفي')

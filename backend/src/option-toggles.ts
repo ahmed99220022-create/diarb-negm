@@ -121,7 +121,7 @@ export function effectiveToggleValue(
   if (typeof row.enabled !== 'boolean') return null;
   if (row.expiresAt) {
     const exp = new Date(row.expiresAt).getTime();
-    if (!Number.isFinite(exp)) return null;
+    if (!Number.isFinite(exp)) return row.enabled === false ? false : null;
     if (now.getTime() >= exp) {
       return typeof row.revertTo === 'boolean' ? row.revertTo : null;
     }

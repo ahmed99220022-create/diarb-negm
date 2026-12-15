@@ -20,6 +20,7 @@
 
 /** حُزم التقرير: مباع / معلّق / مسترد / ملغي. */
 import { round2, commissionOf, sumMoney, subMoney, toPiasters, fromPiasters } from '../money';
+import { orderCollectedAmount } from '../refund-rules';
 
 export { round2, commissionOf };
 
@@ -100,6 +101,12 @@ export interface OrderMoneyInput {
    *  الإجمالي الأصلي قبل تقليل الطلب، فيبقى paid هو ما استلمه
    *  التاجر فعلًا ويُخصم المرتجع منه مرة واحدة فقط (لا مرتين). */
   paidTotal?: number;
+  /** لقطة سياسة الدفع الجزئي: قبل التسليم المحصّل هو العربون
+   *  (amountDueNow) والباقي (balanceDue) معلّق — لا الإجمالي كله
+   *  مدفوعًا ولا عمولة عليه (تدقيق فلوس 2026-12-15). */
+  paymentModeSnapshot?: string | null;
+  amountDueNow?: number | string | null;
+  balanceDue?: number | string | null;
 }
 
 export interface LineMoney {
@@ -141,24 +148,47 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const sold = isSoldOrderStatus(o.status);
   const cod = isCodPaymentMethod(o.paymentMethod);
   const grossReceived = round2(o.paidTotal ?? total);
+  const split = o.paymentModeSnapshot === 'split_cash'
+    || o.paymentModeSnapshot === 'split_online';
+  // المحصّل فعلًا: جزئي قبل التسليم = العربون فقط (orderCollectedAmount)،
+  // وإلا المستلم الأصلي (لقطة الجزئي) كما كان.
+  const collectedCap = split
+    ? orderCollectedAmount(o) : grossReceived;
   const paid = o.paymentStatus === 'paid' || o.paymentStatus === 'refunded'
-    ? grossReceived
+    ? Math.min(grossReceived, collectedCap)
     : cod && o.status === 'delivered'
       ? total
       : 0;
   const supplied = sold ? subtotal : 0;
+  const splitBalance = split && o.status !== 'delivered'
+    && (o.paymentStatus === 'paid' || o.paymentStatus === 'refunded')
+    ? Math.max(0, round2(Number(o.balanceDue ?? round2(total - paid))))
+    : 0;
   const hold = o.status === 'cancelled'
     ? 0
-    : o.paymentStatus === 'receipt_submitted' || o.paymentStatus === 'awaiting_payment_confirmation'
-      ? total
-      : cod && o.status !== 'delivered'
+    : splitBalance > 0
+      ? splitBalance
+      : o.paymentStatus === 'receipt_submitted' || o.paymentStatus === 'awaiting_payment_confirmation'
         ? total
-        : 0;
+        : cod && o.status !== 'delivered'
+          ? total
+          : 0;
   // تقسيمة الطلبات: الكاش أونلاين/كاش حسب طريقة الدفع (COD = كاش).
-  const paidOnline = paid > 0 && !cod ? paid : 0;
-  const paidCash = paid > 0 && cod ? paid : 0;
-  const holdOnline = hold > 0 && !cod ? hold : 0;
-  const holdCash = hold > 0 && cod ? hold : 0;
+  // جزئي مسلَّم: العربون أونلاين والباقي حسب وسيلته (كاش/أونلاين).
+  const splitDeposit = split ? Math.min(paid, Math.max(0, round2(Number(o.amountDueNow ?? 0)))) : 0;
+  const paidOnline = split
+    ? (o.status === 'delivered' && o.paymentModeSnapshot === 'split_online' ? paid : splitDeposit)
+    : paid > 0 && !cod ? paid : 0;
+  const paidCash = split ? round2(paid - paidOnline) : paid > 0 && cod ? paid : 0;
+  const holdOnline = splitBalance > 0
+    ? (o.paymentModeSnapshot === 'split_online' ? hold : 0)
+    : split && hold > 0
+      ? (o.paymentModeSnapshot === 'split_online'
+        ? hold
+        : Math.min(hold, Math.max(0, round2(Number(o.amountDueNow ?? 0)))))
+      : hold > 0 && !cod ? hold : 0;
+  const holdCash = split && hold > 0 ? round2(hold - holdOnline)
+    : hold > 0 && cod ? hold : 0;
   // قرار منتج 2 (Subs F2): عمولة الدفع عند الاستلام تستحق عند
   // التسليم لا عند الإنشاء — طلب COD ملغي لا عمولة عليه، والمسلَّم
   // عمولته كالمدفوع أونلاين تمامًا (نفس النسبة وعلى الإجمالي).

@@ -745,6 +745,9 @@ export class FinanceService {
             subtotal: Number(o.subtotal),
             cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
             originalTotal: origByOrder.get(o.id) ?? null,
+            paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+            amountDueNow: o.amountDueNow ?? null,
+            balanceDue: o.balanceDue ?? null,
           }),
         }));
       const bookingRows = bookings
@@ -980,6 +983,9 @@ export class FinanceService {
           // للجزئي) — بلا اللقطة كان المرتجع الجزئي يُخصم مرتين
           // من رصيد حساب التاجر (total مقلَّل + returns).
           paidTotal: refunds.get(`o:${o.id}`)?.originalTotal ?? undefined,
+          paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+          amountDueNow: o.amountDueNow ?? null,
+          balanceDue: o.balanceDue ?? null,
           commissionRate: 0, commissionAccrues: false,
         });
         sales = round2(sales + m.paid);
@@ -1171,6 +1177,9 @@ export class FinanceService {
           // المرتجع السالب: paid هو المال المستلم فعلًا (لقطة الإجمالي
           // الأصلي للجزئي) — لا الإجمالي المقلَّل بعد القبول الجزئي.
           paidTotal: refundEntry?.originalTotal ?? undefined,
+          paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+          amountDueNow: o.amountDueNow ?? null,
+          balanceDue: o.balanceDue ?? null,
           commissionRate: rate, commissionAccrues: accrues,
         });
         const cu = userById.get(o.userId);
@@ -4071,6 +4080,9 @@ export class FinanceService {
                     cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
                     originalTotal: approvedRefundRows.find((r) => r.orderId === o.id)?.originalTotal != null
                       ? Number(approvedRefundRows.find((r) => r.orderId === o.id)!.originalTotal) : null,
+                    paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+                    amountDueNow: o.amountDueNow ?? null,
+                    balanceDue: o.balanceDue ?? null,
                   }),
                 })),
               ...soldBookingRows.filter((b) => b.vendorId && myVendors.includes(b.vendorId) && isSoldBookingStatus(b.status))

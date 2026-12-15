@@ -20039,7 +20039,7 @@ function exportStatsCSV(){
   rows.push([]);
   rows.push(['الإجماليات','','','','','','','','','','','','','', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
   rows.push(['الربح (عمولة + اشتراك + إعلانات − عمولة موظفين − تكاليف)', '', '', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
-  var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); if(/^[\t\r ]*[=+\-@|%]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
+  var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); if(/^[\t\r\n \ufeff\u00a0]*[=+\-@|%]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
   var link = document.createElement('a');
@@ -50083,9 +50083,12 @@ function prodImportDownloadFailed(){
   var src = window.__prodImportResult || (window.__prodImportPreview && window.__prodImportPreview.data);
   if(!src || !(src.errors || []).length) return;
   var lines = ['الصف,اسم المنتج,المشكلة'];
+  /* Privacy audit 2026-12-15: product names come from an uploaded
+     file — neutralise spreadsheet-formula cells like every other
+     CSV export here before quoting. */
+  var cell = function(v){ var s = String(v == null ? '' : v); if(/^[\t\r\n \ufeff\u00a0]*[=+\-@|%]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
   src.errors.forEach(function(e){
-    lines.push([e.row, '"' + String(e.name || '').replace(/"/g, '""') + '"',
-      '"' + String((e.errors || []).join(' ')).replace(/"/g, '""') + '"'].join(','));
+    lines.push([e.row, cell(e.name || ''), cell((e.errors || []).join(' '))].join(','));
   });
   var blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   var url = URL.createObjectURL(blob);

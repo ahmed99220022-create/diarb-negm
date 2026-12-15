@@ -1426,7 +1426,7 @@ export async function scopedStaffMayAccessVendor(
  *  - موظف منصة: مديره في سلسلة Employee.managerId (لحد آخرها)
  *    مديره، ومالك المنصة مدير الكل.
  *  المالك نفسه ما لوش مدير (وحمايته الذاتية في isProtectedUser). */
-export async function isManagerOf(ds: DataSource, actorId: string, targetUserId: string): Promise<boolean> {
+export async function isManagerOf(ds: DataSource | EntityManager, actorId: string, targetUserId: string): Promise<boolean> {
   if (!actorId || !targetUserId || actorId === targetUserId) return false;
   const actor = await ds.getRepository(User).findOne({ where: { id: actorId } });
   if (!actor || actor.role === 'admin') return false;
@@ -1495,7 +1495,7 @@ export async function assertCanActOnUser(
   if (targetDb.role === 'admin') {
     throw new ForbiddenException('ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل');
   }
-  if (ds instanceof DataSource && await isManagerOf(ds, actor.id, targetUserId)) {
+  if (await isManagerOf(ds, actor.id, targetUserId)) {
     throw new ForbiddenException('ممنوع تتصرف في حساب مديرك — حماية التسلسل');
   }
   const targetEffective = await effectivePermissions(ds, { ...actor, id: targetUserId });

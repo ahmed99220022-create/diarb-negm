@@ -273,9 +273,14 @@ function unzipEntries(buf: Buffer): Map<string, Buffer> {
 /* ---------------- XML خفيف ---------------- */
 
 function xmlDecode(s: string): string {
+  const cp = (n: number): string => {
+    if (!Number.isFinite(n) || n < 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)
+      || (n < 0x20 && n !== 0x09 && n !== 0x0a && n !== 0x0d)) throw new ProductImportFileError('ملف الإكسل فيه رموز غير صالحة');
+    return String.fromCodePoint(n);
+  };
   return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => cp(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => cp(parseInt(d, 10)))
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
     .replace(/&amp;/g, '&');
