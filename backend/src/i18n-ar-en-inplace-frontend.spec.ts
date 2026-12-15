@@ -12,7 +12,7 @@ const html = fs.readFileSync(
 );
 const marker = 'GLOBAL-UI (2026-12-15) — Arabic/English in-place';
 const start = html.indexOf(marker);
-const moduleSrc = html.slice(html.lastIndexOf('<script>', start) + 8, html.lastIndexOf('</script>'));
+const moduleSrc = html.slice(html.lastIndexOf('<script>', start) + 8, html.indexOf('</script>', start));
 
 function loadModule() {
   const store: Record<string, string> = {};

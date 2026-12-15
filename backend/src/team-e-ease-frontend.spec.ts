@@ -16,9 +16,10 @@ describe('team E ease frontend', () => {
     const body = html.slice(i, i + 4000);
     expect(body).toContain('couponDiscount()');
     expect(body).toContain('idx===0 ? Math.max(0, sub - _disc) : sub');
-    expect(body).toContain(
-      'egp(Math.max(0, cartSubtotal() - _disc))',
-    );
+    // design216: coupon-discounted tot feeds the pay-when plan;
+    // grand online is the summed due-now, never raw subtotal.
+    expect(body).toContain('dnOrderPayPlan(bizOf(bid), method, tot)');
+    expect(body).toContain('gt2.textContent = egp(_onlineNow)');
     expect(body).not.toContain('gt2.textContent = egp(cartSubtotal())');
   });
 

@@ -50723,8 +50723,7 @@ var DICT = {
 'المبلغ الذي تحوّله أونلاين دلوقتي':'Amount you transfer online now',
 'قيمة المنتجات — تدفعها أونلاين دلوقتي أو كاش عند الاستلام حسب الطريقة اللي هتختارها':'Products total — pay online now or cash on delivery, depending on the method you choose',
 'لسه مفيش أنشطة ظاهرة في هذا القسم — جرّب قسمًا تاني أو ارجع بعد شوية':'No businesses are shown in this section yet — try another section or come back later',
-'مفيش أقسام ظاهرة دلوقتي — جرّب تاني بعد شوية':'No sections are shown right now — try again later'
-'آخر تحديث':'Last updated','المنطقة الزمنية':'Timezone','كل الصفوف المطابقة':'All matching rows','لا توجد صلاحية':'No permission',
+'مفيش أقسام ظاهرة دلوقتي — جرّب تاني بعد شوية':'No sections are shown right now — try again later',
 
 /* DESIGN216: customer panel + tracking (full sentences, no fragments
    that could mangle user content — names stay escU/data-no-i18n) */
@@ -50851,6 +50850,7 @@ function translateStringUncached(s){
      && (!cm[3] || COUNTED[cm[3].trim()] || Object.prototype.hasOwnProperty.call(DICT, cm[3].trim()))){
     var tail = cm[3] ? ' ' + (COUNTED[cm[3].trim()] ? COUNTED[cm[3].trim()][cm[2]==='1'?0:1] : DICT[cm[3].trim()]) : '';
     return lead + DICT[cm[1].trim()] + ' (' + cm[2] + tail + ')' + trail;
+  }
   var nm = core.match(/^(\d+)\s+(.+)$/);
   if(nm && COUNTED[nm[2].trim()]) return lead + nm[1] + ' ' + COUNTED[nm[2].trim()][nm[1]==='1'?0:1] + trail;
   var out = core;
