@@ -10,7 +10,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
-import { redactLogString } from '../observability';
+import { redactLogString, redactAuditDetails } from '../observability';
 import {
   isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
 } from '../product-contract';
@@ -3716,7 +3716,9 @@ export class FinanceService {
           || (det.receiptNumber as string | undefined)
           || (r.resourceId ? (resNameById.get(r.resourceId) ?? null) : null)
           || null,
-        details: r.details ?? {},
+        // Gap audit 2026-12-15: never hand raw audit details to a
+        // scoped vendor/customer (or staff) — recursive redaction.
+        details: redactAuditDetails(det) as Record<string, unknown>,
       });
     }
     if (!scopedApprovals || out.length >= needApprovals || rows.length < batchSize) break;
