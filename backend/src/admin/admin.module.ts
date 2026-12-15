@@ -52,7 +52,12 @@ import {
   normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount,
   mergeRolePermissionsFromMap, dashboardCounterVisibility,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
+  PRINCIPAL_ROLES, EMPLOYEE_ROLE_TEMPLATES, isGrantablePermission,
 } from '../role-permissions';
+import {
+  TIMED_OPTIONS_CONFIG_KEY, TIMED_GRANT_FORBIDDEN,
+  normalizeTimedOverrides, type TimedOptionOverride,
+} from '../timed-options';
 // جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
 import { formatCairoDateTime, actorRoleLabel } from '../audit-format';
 import { userActivationStatus, ownerActivationFlags } from './activation';
@@ -370,6 +375,72 @@ export class AdminService {
     await this.ensureStaffRoles();
     const rows = await this.roles.find({ order: { createdAt: 'ASC' } });
     return rows.map((r) => this.presentRole(r));
+  }
+  /** ChatGPT roles plan (2026-12-15): the 8 principal roles + every
+   *  template (platform presets and vendor-team employee templates)
+   *  in one read, so the panel renders the matrix from server truth. */
+  roleTemplates() {
+    return {
+      principalRoles: PRINCIPAL_ROLES,
+      platformTemplates: STAFF_ROLE_DEFS,
+      employeeTemplates: EMPLOYEE_ROLE_TEMPLATES,
+    };
+  }
+  /** Timed enable/disable (Ahmed 2026-12-15): every option/permission
+   *  can be enabled, disabled, enabled-for-duration or
+   *  disabled-for-duration, platform-wide, per activity, or per user.
+   *  Stored as one AppConfig row; enforced in rbac.effectivePermissions
+   *  for `permission:<code>` keys. Granting is owner-only (same rule
+   *  as role grants) — a delegated admin.config holder must not reach
+   *  this through the generic config endpoint (blocked there too). */
+  async getTimedOptions(admin: AuthedUser) {
+    await this.assertGrantOwnerOnly(admin);
+    const row = await this.config.findOne({ where: { key: TIMED_OPTIONS_CONFIG_KEY } });
+    let overrides: TimedOptionOverride[] = [];
+    try { overrides = normalizeTimedOverrides(row?.value); } catch { overrides = []; }
+    return { overrides };
+  }
+  async setTimedOptions(input: unknown, admin: AuthedUser) {
+    await this.assertGrantOwnerOnly(admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    let overrides: TimedOptionOverride[];
+    try {
+      overrides = normalizeTimedOverrides(
+        (input as { overrides?: unknown })?.overrides ?? input,
+      );
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    for (const o of overrides) {
+      if (o.key.startsWith('permission:')) {
+        const code = o.key.slice('permission:'.length);
+        if (!isGrantablePermission(code)) {
+          throw new BadRequestException(`الصلاحية دي ماينفعش تتاخد لخيار مؤقت: ${code}`);
+        }
+        if (o.state === 'enabled' && TIMED_GRANT_FORBIDDEN.has(code)) {
+          throw new BadRequestException(`الصلاحية دي ما تتفعّلش مؤقتًا — دور مخصص صريح بس: ${code}`);
+        }
+      }
+      if (o.scope === 'user') {
+        if (!UUID_RE.test(o.scopeId ?? '')) throw new BadRequestException('معرّف المستخدم في الخيار المؤقت غير صحيح');
+        const u = await this.users.findOne({ where: { id: o.scopeId! } });
+        if (!u) throw new NotFoundException('المستخدم غير موجود');
+        if (u.role === 'admin') throw new BadRequestException('خيارات مالك المنصة ما تتقيّدش مؤقتًا');
+      }
+      if (o.scope === 'vendor') {
+        if (!UUID_RE.test(o.scopeId ?? '')) throw new BadRequestException('معرّف النشاط في الخيار المؤقت غير صحيح');
+        const v = await this.ds.getRepository(Vendor).findOne({ where: { id: o.scopeId! } });
+        if (!v) throw new NotFoundException('النشاط غير موجود');
+      }
+    }
+    const existing = await this.config.findOne({ where: { key: TIMED_OPTIONS_CONFIG_KEY } });
+    if (existing) await this.config.save(Object.assign(existing, { value: overrides }));
+    else await this.config.save(this.config.create({ key: TIMED_OPTIONS_CONFIG_KEY, value: overrides }));
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'timed_options.updated', resourceType: 'app_config',
+      resourceName: TIMED_OPTIONS_CONFIG_KEY, details: { overrides },
+    }));
+    return { overrides };
   }
   /** Fix round 15 follow-up (B15-6) — create was owner-only in the
    *  guard but had no audit row and a duplicate name exploded on the
@@ -1984,6 +2055,12 @@ export class AdminService {
     // owner may write it (same hardening as deleteUser, R17).
     await this.assertOwner(admin, 'admin.config');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    // Timed permission overrides are a GRANT surface — owner-only via
+    // PATCH /admin/timed-options, never through generic config (a
+    // delegated admin.config holder would bypass the grant rule).
+    if (dto.key === TIMED_OPTIONS_CONFIG_KEY) {
+      throw new ForbiddenException('الخيارات المؤقتة من مسارها المخصص لمالك المنصة بس');
+    }
     this.validateConfigValue(dto.key, dto.value);    const existing = await this.config.findOne({ where: { key: dto.key } });
     const saved = existing
       ? await this.config.save(Object.assign(existing, { value: dto.value }))
@@ -3430,6 +3507,14 @@ export class AdminController {
   @RequirePermissions('admin.roles') @Post('users/:id/assign-role')
   assignRole(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: AssignRoleDto, @CurrentUser() u: AuthedUser) {
     return this.svc.assignRole(id, dto, u);
+  }
+  @RequirePermissions('admin.roles') @Get('role-templates')
+  roleTemplates() { return this.svc.roleTemplates(); }
+  @RequirePermissions('admin.roles') @Get('timed-options')
+  getTimedOptions(@CurrentUser() u: AuthedUser) { return this.svc.getTimedOptions(u); }
+  @RequirePermissions('admin.roles') @Patch('timed-options')
+  setTimedOptions(@Body() dto: { overrides?: unknown }, @CurrentUser() u: AuthedUser) {
+    return this.svc.setTimedOptions(dto ?? {}, u);
   }
 
   // users

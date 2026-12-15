@@ -21,8 +21,12 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig } from './entities';
 import type { AuthedUser } from './common';
+import {
+  TIMED_OPTIONS_CONFIG_KEY, normalizeTimedOverrides,
+  applyTimedPermissionOverrides, type TimedOptionOverride,
+} from './timed-options';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -223,7 +227,52 @@ export async function hasActiveEmployeeRecord(ds: DataSource, userId: string): P
  *  each held role name.
  *  The `role` column stays as the display/primary role only; it no
  *  longer gates capabilities. */
+export type EffectivePermissions = {
+  permissions: string[]; scopeVendorId: string | null;
+  customRoleId: string | null; customRolePermissions: string[];
+};
+
+/** Timed enable/disable overrides (Ahmed 2026-12-15) live in one
+ *  AppConfig row — no new table. Read on every resolution so a
+ *  window starting/ending bites without a job; a missing/broken row
+ *  (or a fake DataSource in unit specs) means no overrides, never a
+ *  crash and never an invented grant. */
+export async function loadTimedOverrides(
+  ds: DataSource | EntityManager,
+): Promise<TimedOptionOverride[]> {
+  try {
+    const repo = ds.getRepository(AppConfig) as any;
+    if (!repo || typeof repo.findOne !== 'function') return [];
+    const row = await repo.findOne({ where: { key: TIMED_OPTIONS_CONFIG_KEY } });
+    if (!row) return [];
+    return normalizeTimedOverrides(row.value);
+  } catch {
+    return [];
+  }
+}
+
 export async function effectivePermissions(
+  ds: DataSource | EntityManager, user: AuthedUser,
+  preloadedDbUser?: User | null,
+): Promise<EffectivePermissions> {
+  const base = await effectivePermissionsInner(ds, user, preloadedDbUser);
+  // Owner identity is never timed away (lockout protection); an
+  // empty set (suspended/missing user) gains nothing from a grant.
+  if (base.permissions.includes('*')) return base;
+  // Suspended/missing user: empty set, no custom role — a timed grant
+  // must never revive him. (An active staff role with zero codes has
+  // a customRoleId and may receive a timed grant.)
+  if (!base.permissions.length && !base.customRoleId) return base;
+  const overrides = await loadTimedOverrides(ds);
+  if (!overrides.length) return base;
+  const applied = applyTimedPermissionOverrides(
+    base.permissions, base.customRolePermissions, overrides,
+    { userId: user.id, vendorId: base.scopeVendorId },
+  );
+  return { ...base, ...applied };
+}
+
+async function effectivePermissionsInner(
   // R4-D440: EntityManager مقبول — كل الاستعلامات getRepository،
   // فيعمل الفحص على اتصال معاملة قائمة بدل احتجاز اتصال ثانٍ.
   ds: DataSource | EntityManager, user: AuthedUser,
@@ -231,7 +280,7 @@ export async function effectivePermissions(
   // (listVendors) — reuse it instead of an identical re-load. Still
   // the DB row, never JWT claims.
   preloadedDbUser?: User | null,
-): Promise<{ permissions: string[]; scopeVendorId: string | null; customRoleId: string | null; customRolePermissions: string[] }> {
+): Promise<EffectivePermissions> {
   // The DB user is the single source of truth — the JWT only identifies the
   // user (id). The role MUST come from the DB: a token issued before Ahmed
   // approved a merchant (role customer) would otherwise keep resolving to
