@@ -5011,12 +5011,21 @@ function renderSearchPage(){
 }
 
 /* ================= Cart & checkout (Phase 3) ================= */
+/* Design216 ease (a): codes mirror the SERVER catalogue
+   (backend order-extras.ts) — display prices here, server prices
+   authoritatively at order creation and rejects a tampered total. */
 var FOOD_EXTRAS = [
-  {name:'جبنة إضافية', price:15},
-  {name:'صوص إضافي', price:10},
-  {name:'خبز بلدي إضافي', price:5},
-  {name:'مشروب غازي', price:20}
+  {code:'extra_cheese', name:'جبنة إضافية', price:15},
+  {code:'extra_sauce', name:'صوص إضافي', price:10},
+  {code:'extra_bread', name:'خبز بلدي إضافي', price:5},
+  {code:'soft_drink', name:'مشروب غازي', price:20}
 ];
+function dnExtraCodes(names){
+  return (names||[]).map(function(n){
+    var f = null; FOOD_EXTRAS.forEach(function(x){ if(x.name===n) f=x; });
+    return f ? f.code : String(n);
+  });
+}
 var custPid = null, custQty = 1;
 function lineUnit(c){ var p = prodOf(c.pid); return (p? p.price:0) + (c.extrasTotal||0); }
 /* إضافة منتج إلى السلة: يتحقق من الحظر والمخزون وتفعيل النشاط، وبعدين يضيف الكمية أو يزيدها. */
@@ -5251,7 +5260,7 @@ function openCart(){
        + (!((selectedCheckoutAddress() || defaultAddress())) ? '<p style="margin:4px 0 0">لسه ماخترتش عنوان — رسوم التوصيل هتظهر أول ما تختاره.</p>' : '')
        + w3DeliveryFeesTableHTML()
        + '<div class="kv"><span>خصم الكوبون</span><b id="co-discount">− '+egp(couponDiscount())+'</b></div>'
-       + '<div class="kv" style="font-size:1.08rem"><span>هتدفع دلوقتي أونلاين لصاحب النشاط</span><b class="price" id="co-total">'+egp(window.__API_BOOT ? Math.max(0, cartSubtotal() - couponDiscount()) : cartSubtotal())+'</b></div>'
+       + dnCartPayWhenHTML()
        + '<div class="kv"><span>هتدفع كاش عند الاستلام لمسؤول التوصيل</span><b class="price" id="co-cod-total">'+(window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…')+'</b></div>'
        + '<div class="form-actions"><button class="btn btn-green" onclick="placeOrder()">تأكيد الطلب والانتقال للدفع</button><button class="btn btn-ghost" onclick="closeModal()">متابعة التسوق</button></div>';
   }
@@ -28232,7 +28241,7 @@ function w3FeeBreakdownHTML(){
   if(!bd.legs || !bd.legs.length) return '';
   var h = '<section class="card form-card" id="w3-fee-breakdown" style="margin-top:10px"><h3 style="margin:0 0 6px">تفصيل رسوم التوصيل</h3>';
   bd.legs.forEach(function(l){
-    h += '<div class="kv"><span>'+esc(l.vendorName||'')+(l.reason==='single-trip' ? ' <span class="small muted">(مشوار واحد — مع باقي الأنشطة القريبة)</span>' : ' <span class="small muted">(مشوار مستقل)</span>')+'</span><b class="price">'+egp(l.fee)+'</b></div>';
+    h += '<div class="kv"><span>'+esc(l.vendorName||'')+(l.reason==='single-trip' ? ' <span class="small muted">(مشوار واحد — مع باقي الأنشطة القريبة)</span>' : ' <span class="small muted">(مشوار مستقل)</span>')+'</span><b class="price">'+dnFeeLegText(l)+'</b></div>';
   });
   h += '<div class="kv"><span>إجمالي رسوم التوصيل'+(bd.singleTrip ? ' — مشوار واحد بمسؤول توصيل واحد' : ' — '+bd.legs.length+' مشاوير')+'</span><b class="price">'+egp(bd.totalFee)+'</b></div>';
   if(bd.source==='client-fallback') h += '<p class="small muted" style="margin:6px 0 0">القرب هنا حسب المنطقة المسجلة لكل نشاط؛ الحساب الدقيق بالمسافة يظهر بعد تأكيد الطلب من المنصة.</p>';
@@ -28298,7 +28307,67 @@ function w3FetchFeeQuote(bizIds, placeName, addressId){
 }
 /* R16 (R-12): نص رسم رجل في شاشة التأكيد — عرض المنصة بس؛ '…' أثناء
    التحميل؛ الاحتياطي المحلي بس عند فشل طلب العرض (موسوم في التفصيل). */
-function w3FeeLegText(bid){ var l = w3FeeLegFor(bid); return l ? egp(l.fee) : '…'; }
+/* Design216 ease (b)+(c): ONE pay-what-when plan mirroring the
+   server (order-payment-policy.ts). Explicit vendor policy decides
+   full/partial for orders too; legacy vendor = chosen method
+   decides (cash = all later, never labelled online-now). */
+function dnOrderPayPlan(biz, method, total){
+  var tot = Math.max(0, Number(total)||0);
+  var mode = (biz && biz.paymentMode) || null;
+  var isCash = method==='cash_on_delivery' || method==='cash_on_site';
+  if(!mode) return isCash
+    ? {mode:null, dueNow:0, balance:tot, balanceMethod:'cash_on_delivery'}
+    : {mode:null, dueNow:tot, balance:0, balanceMethod:null};
+  if(mode==='cash_full') return {mode:mode, dueNow:0, balance:tot, balanceMethod:'cash_on_delivery'};
+  if(mode==='online_full') return {mode:mode, dueNow:tot, balance:0, balanceMethod:null};
+  var dep = Math.min(Math.max(0, Number(biz.depositAmount)||0), tot);
+  var bal = Math.max(0, tot - dep);
+  return {mode:mode, dueNow:dep, balance:bal,
+    balanceMethod: bal>0 ? (mode==='split_cash' ? 'cash_on_delivery' : 'online') : null};
+}
+function dnPayWhenLabel(plan, pickup){
+  if(plan.balance>0 && plan.dueNow>0) return 'عربون تحوّله أونلاين دلوقتي (والباقي '+egp(plan.balance)+(plan.balanceMethod==='cash_on_delivery' ? ' كاش عند '+(pickup?'الاستلام من المحل':'التسليم') : ' أونلاين عند '+(pickup?'الاستلام':'التسليم'))+')';
+  if(plan.dueNow>0) return 'المبلغ الذي تحوّله أونلاين دلوقتي';
+  return 'كاش عند '+(pickup?'الاستلام من المحل':'التسليم')+' — مفيش تحويل أونلاين دلوقتي';
+}
+/* Cart stage: no method picked yet. Explicit-policy vendors bucket
+   by their policy; legacy vendors are honestly «حسب الطريقة اللي
+   هتختارها» — never labelled online-now before the choice. */
+function dnCartPayWhenHTML(){
+  var groups = {}, order = [];
+  (S.cart||[]).forEach(function(c){ var pr = prodOf(c.pid); if(!pr) return;
+    if(!groups[pr.biz]){ groups[pr.biz]=0; order.push(pr.biz); }
+    groups[pr.biz] += lineUnit(c)*c.qty; });
+  var disc = 0; try{ disc = couponDiscount(); }catch(e){}
+  var online=0, cash=0, rem=0, unknown=0;
+  order.forEach(function(bid, i){
+    var tot = Math.max(0, groups[bid] - (i===0 ? disc : 0));
+    var b = bizOf(bid);
+    if(b && b.paymentMode){
+      var plan = dnOrderPayPlan(b, b.paymentMode==='cash_full' ? 'cash_on_delivery' : 'instapay', tot);
+      online += plan.dueNow;
+      if(plan.balanceMethod==='cash_on_delivery') cash += plan.balance;
+      else rem += plan.balance;
+    } else unknown += tot;
+  });
+  var h = '';
+  if(online>0) h += '<div class="kv" style="font-size:1.08rem"><span>هتحوّل أونلاين دلوقتي لصاحب النشاط</span><b class="price" id="co-total">'+egp(online)+'</b></div>';
+  if(cash>0) h += '<div class="kv"><span>كاش عند التسليم/الاستلام لصاحب النشاط</span><b class="price">'+egp(cash)+'</b></div>';
+  if(rem>0) h += '<div class="kv"><span>باقي أونلاين عند التسليم/الاستلام</span><b class="price">'+egp(rem)+'</b></div>';
+  if(unknown>0) h += '<div class="kv" style="font-size:1.08rem"><span>قيمة المنتجات — تدفعها أونلاين دلوقتي أو كاش عند الاستلام حسب الطريقة اللي هتختارها</span><b class="price" id="co-total">'+egp(unknown)+'</b></div>';
+  return h;
+}
+/* Design216 ease (d): a delivery leg is NEVER a silent 0. Pickup is
+   the only true 0; single-trip legs 2+ are included in the one fee;
+   an unset/unknown fee shows … until the server quote lands. */
+function dnFeeLegText(leg){
+  if(!leg) return '…';
+  if(leg.reason==='pickup') return egp(0)+' — استلام من المحل';
+  if(leg.reason==='single-trip' && !(Number(leg.fee)>0)) return 'مشمولة في مشوار واحد';
+  if(!(Number(leg.fee)>0)) return '…';
+  return egp(leg.fee);
+}
+function w3FeeLegText(bid){ return dnFeeLegText(w3FeeLegFor(bid)); }
 function w3FeeGrandText(bid, sub){ var l = w3FeeLegFor(bid); return l ? egp(sub + l.fee) : '…'; }
 function w3GrandCodText(){
   var bd = window.__w3feeQuote;
@@ -28331,25 +28400,41 @@ function w3RenderFeeLines(){
   try{ w3RefreshConfirmBtn(); }catch(e){}
   document.querySelectorAll('.w3-fee-line').forEach(function(el){
     var bid = el.getAttribute('data-biz'); if(!bid) return;
-    var leg = w3FeeLegFor(bid); if(leg) el.textContent = egp(leg.fee);
+    el.textContent = dnFeeLegText(w3FeeLegFor(bid));
   });
   /* Team E: coupon rides on the FIRST vendor order — fee-quote re-render
      must not erase it (totals jumped up when the quote landed). */
   var _disc = 0; try{ _disc = (typeof couponDiscount==='function') ? couponDiscount() : 0; }catch(e){}
+  /* Design216 ease (b): pay-when recomputed from the PICKED method +
+     vendor policy + pickup on every change — COD is cash later,
+     never online-now; split is deposit now + balance later. */
+  var _onlineNow = 0, _cashBal = 0, _remBal = 0, _sawTotal = false;
   document.querySelectorAll('.w3-total-line').forEach(function(el, idx){
     var bid = el.getAttribute('data-biz'); if(!bid) return;
-    var leg = w3FeeLegFor(bid); if(!leg) return;
+    _sawTotal = true;
     var sub = parseFloat(el.getAttribute('data-sub'))||0;
-    el.textContent = egp(idx===0 ? Math.max(0, sub - _disc) : sub);
+    var tot = idx===0 ? Math.max(0, sub - _disc) : sub;
+    var method = (typeof w3PickedMethod==='function') ? w3PickedMethod('w3m-'+bid) : null;
+    var pickup = !!(window.__w3pickupBiz && window.__w3pickupBiz[bid]);
+    var plan = dnOrderPayPlan(bizOf(bid), method, tot);
+    el.textContent = egp(plan.dueNow);
+    _onlineNow += plan.dueNow;
+    if(plan.balanceMethod==='cash_on_delivery') _cashBal += plan.balance;
+    else if(plan.balance>0) _remBal += plan.balance;
+    document.querySelectorAll('.w3-paywhen-label').forEach(function(lb){
+      if(lb.getAttribute('data-biz')===bid) lb.textContent = dnPayWhenLabel(plan, pickup);
+    });
   });
   document.querySelectorAll('.w3-grand-line').forEach(function(el, idx){
     var bid = el.getAttribute('data-biz'); if(!bid) return;
-    var leg = w3FeeLegFor(bid); if(!leg) return;
+    var leg = w3FeeLegFor(bid); if(!leg){ el.textContent = '…'; return; }
     var sub = parseFloat(el.getAttribute('data-sub'))||0;
-    el.textContent = egp((idx===0 ? Math.max(0, sub - _disc) : sub) + leg.fee);
+    el.textContent = egp((idx===0 ? Math.max(0, sub - _disc) : sub) + (Number(leg.fee)||0));
   });
   var gt = document.getElementById('w3-grand-cod'); if(gt){ gt.textContent = w3GrandCodText(); }
-  var gt2 = document.getElementById('w3-grand-online'); if(gt2){ gt2.textContent = egp(Math.max(0, cartSubtotal() - _disc)); }
+  var gt2 = document.getElementById('w3-grand-online'); if(gt2 && _sawTotal){ gt2.textContent = egp(_onlineNow); }
+  var gt3 = document.getElementById('w3-grand-cash-balance'); if(gt3 && _sawTotal){ gt3.textContent = egp(_cashBal); }
+  var gt4 = document.getElementById('w3-grand-remaining'); if(gt4 && _sawTotal){ gt4.textContent = egp(_remBal); }
   /* R16 (R-12): السلة أيضًا — نفس عرض المنصة (انظر P12-3). */
   var cf = document.getElementById('co-fee'); if(cf){ var bd0 = window.__w3feeQuote; if(bd0) cf.textContent = egp(bd0.totalFee); else if(window.__w3feeFailed){ var lb0 = null; try{ lb0 = w3DeliveryBreakdown(); }catch(e){} if(lb0) cf.textContent = egp(lb0.totalFee); } }
   var cc = document.getElementById('co-cod-total'); if(cc){ var bd1 = window.__w3feeQuote; if(bd1) cc.textContent = egp(bd1.totalFee); else if(window.__w3feeFailed){ var lb1 = null; try{ lb1 = w3DeliveryBreakdown(); }catch(e){} if(lb1) cc.textContent = egp(lb1.totalFee); } }
@@ -28566,6 +28651,10 @@ function w3MirrorOrder(o){
     cancelReason:(o.cancelReason||null), cancelledAt:(o.cancelledAt||null), cancelledBy:(o.cancelledBy||null), cancelledByName:(o.cancelledByName||null),
     refundAmount:(o.refundAmount!=null ? Number(o.refundAmount) : null),
     amountDueOnline:(o.amountDueOnline!=null ? Number(o.amountDueOnline) : (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : null)),
+    paymentModeSnapshot:(o.paymentModeSnapshot||null),
+    amountDueNow:(o.amountDueNow!=null ? Number(o.amountDueNow) : null),
+    balanceDue:(o.balanceDue!=null ? Number(o.balanceDue) : null),
+    balanceMethod:(o.balanceMethod||null),
     walletCreditApplied:(o.walletCreditApplied!=null ? Number(o.walletCreditApplied) : 0),
     receiptMethod:(o.receiptMethod||o.paymentMethod||null), sizeText:w3ExtractSizeText(o),
     /* S4b — لقطة بيانات دفع التاجر وقت الطلب (الأسماء محذوفة من
@@ -29033,7 +29122,7 @@ function w3MethodOptionsHTML(methods, radioName, prepaidOnly){
     ? 'هذا النشاط لم يسجّل أي طريقة دفع مسبق بعد، فماينفعش إتمام الحجز الآن — جرّب نشاطًا آخر أو تواصل مع صاحب النشاط.'
     : 'لا توجد طرق دفع مسجلة لهذا النشاط بعد — أضف بيانات الدفع من لوحة صاحب النشاط الأول.') + '</div>';
   return '<div class="pay-grid">' + list.map(function(m,i){
-    return '<label class="pay-card"><input type="radio" name="'+radioName+'" value="'+m+'"'+(i===0?' checked':'')+' /><span>'+esc(W3_METHOD_AR[m])+'<small>'+(m==='cash_on_delivery'?'يُحصَّل كاش عند التسليم':(m==='cash_on_site'?'يُدفع كاش داخل النشاط':'تحويل مباشر لصاحب النشاط'))+'</small></span></label>';
+    return '<label class="pay-card"><input type="radio" name="'+radioName+'" value="'+m+'"'+(i===0?' checked':'')+' onchange="if(typeof w3RenderFeeLines===\'function\')w3RenderFeeLines()" /><span>'+esc(W3_METHOD_AR[m])+'<small>'+(m==='cash_on_delivery'?'يُحصَّل كاش عند التسليم':(m==='cash_on_site'?'يُدفع كاش داخل النشاط':'تحويل مباشر لصاحب النشاط'))+'</small></span></label>';
   }).join('') + '</div>';
 }
 /* سياسة دفع التاجر في نوافذ الحجز (Ahmed 2026-12-08 20:24 + 20:29):
@@ -29047,13 +29136,14 @@ function w3BookingPayMethods(biz, methods){
   if(mode === 'cash_full') return (methods||[]).filter(function(m){ return m==='cash_on_delivery'; });
   return w3PrepaidMethods(methods);
 }
-function w3BookingPolicyNoteHTML(biz, total, depOverride){
+function w3BookingPolicyNoteHTML(biz, total, depOverride, whenAr){
   var mode = w3BookingPolicyMode(biz);
-  if(mode === 'cash_full') return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>كاش بالكامل عند الحضور</b> — مفيش تحويل مسبق؛ هتدفع '+egp(total||0)+' كاش لصاحب النشاط عند الحضور.</span></div>';
+  var when = whenAr || 'الحضور';
+  if(mode === 'cash_full') return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>كاش بالكامل عند '+when+'</b> — مفيش تحويل مسبق؛ هتدفع '+egp(total||0)+' كاش لصاحب النشاط عند '+when+'.</span></div>';
   var dep = (depOverride != null) ? Number(depOverride) : ((biz && biz.depositAmount != null) ? Number(biz.depositAmount) : null);
   if((mode === 'split_cash' || mode === 'split_online') && dep != null && dep > 0){
     var bal = Math.max(0, (Number(total)||0) - dep);
-    var restHow = (mode === 'split_cash') ? 'كاش عند الحضور' : 'أونلاين عند الحضور';
+    var restHow = (mode === 'split_cash') ? 'كاش عند '+when : 'أونلاين عند '+when;
     return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>جزئي</b>: ادفع العربون <b>'+egp(dep)+'</b> أونلاين دلوقتي، والباقي <b>'+egp(bal)+'</b> '+restHow+'.</span></div>';
   }
   return '';
@@ -29963,21 +30053,25 @@ placeOrder = function(){
         + '<div class="kv"><span>قيمة المنتجات</span><b class="price">'+egp(sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الاستلام</label><div style="display:flex;gap:14px;flex-wrap:wrap"><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="delivery" checked onchange="w3DeliveryTypeChanged()" /> توصيل إلى عنواني</label><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="pickup" onchange="w3DeliveryTypeChanged()" /> استلام من المحل — بلا رسوم توصيل</label></div><p class="small muted" id="w3dt-note-'+bid+'" style="margin:6px 0 0">'+(addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل ضيف عنوان الأول — أو اختار «استلام من المحل».')+'</p></div>'
         + '<div class="kv"><span>رسوم التوصيل — كاش لمسؤول التوصيل عند الاستلام</span><b class="price w3-fee-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeLegText(bid)+'</b></div>'        + ((i===0 && S.cartCoupon) ? '<div class="kv"><span>خصم الكوبون «'+esc(S.cartCoupon)+'»</span><b class="price">− '+egp(couponDiscount())+'</b></div>' : '')
-        + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp((i===0 && S.cartCoupon) ? Math.max(0, sub - couponDiscount()) : sub)+'</b></div>'
+        + '<div class="kv"><span class="w3-paywhen-label" data-biz="'+bid+'">المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp((i===0 && S.cartCoupon) ? Math.max(0, sub - couponDiscount()) : sub)+'</b></div>'
         + '<div class="kv"><span>الإجمالي الكامل (أونلاين + توصيل كاش)</span><b class="price w3-grand-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeGrandText(bid, sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الدفع</label>'
-        + w3MethodOptionsHTML(methodsList[i], 'w3m-'+bid, !!(b && b.cat === 'pharmacy'))
+        + ((b && b.paymentMode) ? w3BookingPolicyNoteHTML(b, Math.max(0, sub - (i===0 ? couponDiscount() : 0)), null, 'التسليم/الاستلام') : '')
+        + w3MethodOptionsHTML((b && b.paymentMode) ? w3BookingPayMethods(b, methodsList[i]) : methodsList[i], 'w3m-'+bid, !!(b && b.cat === 'pharmacy'))
         + ((b && b.cat === 'pharmacy') ? '<p class="small muted" style="margin:6px 0 0">الدفع مسبق إلزامي لطلبات الصيدلية — لا يوجد دفع عند الاستلام.</p>' : '')
         + '</div></section>';
     });
     h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">هتدفع كام وامتى؟ — ملخص الدفع</h3>'
-      + '<div class="kv"><span>إجمالي ما تحوّله لأصحاب الأنشطة (أونلاين)</span><b class="price" id="w3-grand-online">'+egp(Math.max(0, cartSubtotal() - couponDiscount()))+'</b></div>'
+      + '<div class="kv"><span>هتحوّل أونلاين دلوقتي لأصحاب الأنشطة</span><b class="price" id="w3-grand-online">'+egp(Math.max(0, cartSubtotal() - couponDiscount()))+'</b></div>'
+      + '<div class="kv"><span>كاش عند التسليم/الاستلام لأصحاب الأنشطة</span><b class="price" id="w3-grand-cash-balance">'+egp(0)+'</b></div>'
+      + '<div class="kv"><span>باقي أونلاين عند التسليم/الاستلام</span><b class="price" id="w3-grand-remaining">'+egp(0)+'</b></div>'
       + '<div class="kv"><span>إجمالي أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم</span><b class="price" id="w3-grand-cod">'+w3GrandCodText()+'</b></div>'
-      + '<p style="margin:6px 0 0">تدفع أونلاين فلوس كل صاحب نشاط لوحده دلوقتي، وتدفع أجرة التوصيل كاش لمسؤول التوصيل لما يوصّل لك الطلب.</p></section>'
+      + '<p style="margin:6px 0 0">كل صاحب نشاط لوحده: اللي مكتوب أونلاين دلوقتي يتحوّل دلوقتي، والكاش/الباقي عند التسليم أو الاستلام، وأجرة التوصيل كاش لمسؤول التوصيل.</p></section>'
       + (_closedBizNames.length ? '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي:</b> '+esc(_closedBizNames.join('، '))+' — ماينفعش الطلب منه دلوقتي. شيل منتجاته من السلة لإتمام باقي طلبك.</span></div>' : '')
       + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+(_closedBizNames.length ? ' disabled title="المحل مقفول دلوقتي"' : ((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جاري تحميل رسوم التوصيل من المنصة…"'))+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
     window.__w3checkout = {groups:groups, bizIds:bizIds, addr:addr};
     openModal(h);
+    try{ w3RenderFeeLines(); }catch(e){}
   }).catch(function(e){
     toast((e&&e.message)||'ماقدرناش نحمّل طرق الدفع — حاول تاني.', true);
   }).then(function(){ window.__placeOrderBusy = false; });
@@ -30050,7 +30144,9 @@ function w3SubmitCheckout(){
         /* R35 fix (S1-D3) — the chosen size rides on the item (stored
            server-side, swappable by the exchange flow), not only in
            the free-text notes. */
-        return {productId:g.p.id, quantity:g.c.qty, size: g.c.size || undefined};
+        return {productId:g.p.id, quantity:g.c.qty, size: g.c.size || undefined,
+          extras: (g.c.extras && g.c.extras.length) ? dnExtraCodes(g.c.extras) : undefined,
+          extrasTotal: (g.c.extras && g.c.extras.length) ? (g.c.extrasTotal||0) : undefined};
       });
       var notesParts = [];
       ctx.groups[bid].forEach(function(g){
@@ -30082,7 +30178,7 @@ function w3SubmitCheckout(){
         var _couponForThis = (!window.__w3couponSent && S.cartCoupon) ? S.cartCoupon : '';
         var _notes = notesParts.join(' | ') || '';
         var _idemFp = [bid, isPickup ? 'pickup' : 'delivery', method,
-          items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || ''); }).join(','),
+          items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || '') + ':' + ((it.extras||[]).join('+')); }).join(','),
           isPickup ? '' : (serverAddrId || ''), isPickup ? '' : (place || ''),
           _notes, delPh || '', _couponForThis].join('|');
         var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:_notes||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
@@ -30223,8 +30319,11 @@ function w3SubmitCheckout(){
       + '<div class="notice notice-green">'+icon('check')+'<span>أُفرغت سلتك من أصناف '+(done.length===1 ? 'هذا الطلب' : 'هذه الطلبات')+' — لن تُطلب مرة أخرى عند إتمام شراء جديد.</span></div>';
     done.forEach(function(m){
       var b = bizOf(m.biz);
+      var _dueNow = m.vendorPaymentDetail ? (m.amountDueOnline!=null ? Number(m.amountDueOnline) : Number(m.total||0)) : 0;
+      var _bal = (m.balanceDue!=null ? Number(m.balanceDue) : (m.vendorPaymentDetail ? 0 : Number(m.total||0)));
       h += '<section class="card form-card" style="margin-top:10px"><h3 style="margin:0 0 6px">طلب '+esc(m.no||'')+' — '+esc(b?b.name:'')+'</h3>'
-        + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price">'+egp(m.total||0)+'</b></div>'
+        + (_dueNow>0 ? '<div class="kv"><span>'+(_bal>0 ? 'عربون تحوّله أونلاين دلوقتي' : 'المبلغ الذي تحوّله أونلاين دلوقتي')+'</span><b class="price">'+egp(_dueNow)+'</b></div>' : '')
+        + (_bal>0 ? '<div class="kv"><span>'+(m.balanceMethod==='online' ? 'باقي أونلاين عند التسليم/الاستلام' : 'كاش عند التسليم/الاستلام لصاحب النشاط')+'</span><b class="price">'+egp(_bal)+'</b></div>' : '')
         + w3CodFeeLine(m)
         + w3PickupInfoHTML(m.pickupInfo);
       if(m.vendorPaymentDetail){
@@ -30240,13 +30339,13 @@ function w3SubmitCheckout(){
       }
       h += '</section>';
     });
-    h += dnPayChecklistHTML(done.map(function(m){ var b3 = bizOf(m.biz); return {name:(b3?b3.name:'')+' — '+(m.no||''), total:m.total, state:(!m.vendorPaymentDetail ? 'cod' : (m.paymentStatus==='awaiting_payment_confirmation' ? 'awaiting' : 'unpaid'))}; }));
+    h += dnPayChecklistHTML(done.map(function(m){ var b3 = bizOf(m.biz); var _dn = m.vendorPaymentDetail ? (m.amountDueOnline!=null ? Number(m.amountDueOnline) : Number(m.total||0)) : 0; var _bl = (m.balanceDue!=null ? Number(m.balanceDue) : (m.vendorPaymentDetail ? 0 : Number(m.total||0))); return {name:(b3?b3.name:'')+' — '+(m.no||''), total:(_dn>0 ? _dn : _bl), state:(!m.vendorPaymentDetail ? 'cod' : (m.paymentStatus==='awaiting_payment_confirmation' ? 'awaiting' : 'unpaid'))}; }));
     failed.forEach(function(f){
       h += '<div class="notice notice-red" style="margin-top:10px">'+icon('x')+'<span>ماقدرناش نطلب «'+esc(bizOf(f.biz)?bizOf(f.biz).name:'')+'»: '+esc(f.err)+' — بقيت أصنافه في السلة.</span></div>';
     });
     h += '<div class="form-actions">'
       + done.filter(function(m){ return m.vendorPaymentDetail && (m.paymentStatus==='awaiting_payment_confirmation'||m.paymentStatus==='pending_payment'); })
-          .map(function(m){ return '<button class="btn btn-green" onclick="closeModal();w3ShowPayDetail(\'order\',\''+m.id+'\')">أدخل رقم الإيصال — '+esc(bizOf(m.biz)?bizOf(m.biz).name:'')+' — '+egp(m.total||0)+'</button>'; }).join('')
+          .map(function(m){ return '<button class="btn btn-green" onclick="closeModal();w3ShowPayDetail(\'order\',\''+m.id+'\')">أدخل رقم الإيصال — '+esc(bizOf(m.biz)?bizOf(m.biz).name:'')+' — '+egp(m.amountDueOnline!=null ? Number(m.amountDueOnline) : (m.total||0))+'</button>'; }).join('')
       + '</div>';
     h += '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();goMine()">عرض «طلباتي وحجوزاتي»</button><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>';
     openModal(h);
