@@ -22,8 +22,20 @@ export interface ReportFilterOpts {
   __scopeVendorId?: string;
 }
 
+// Arabic-insensitive folding for owner name search (priorities
+// audit 2026-12-15): «احمد» must find «أحمد», «صيدليه» finds
+// «صيدلية», «موسى»/«موسي» and diacritics/tatweel never hide a row.
+// Folding is search-only — stored/displayed names are untouched.
 export const normName = (s: unknown): string =>
-  String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  String(s ?? '').trim().toLowerCase()
+    .replace(/[ً-ٰٟ]/g, '') // harakat / superscript alef
+    .replace(/ـ/g, '') // tatweel
+    .replace(/[إأآا]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/\s+/g, ' ');
 
 export const nameMatches = (haystack: unknown, needle: string): boolean => {
   const n = normName(needle);
@@ -121,7 +133,7 @@ export function resolveReportFilters(
   }
   if (companyRaw) {
     let byCompany: Set<string>;
-    if (companyRaw === 'حر' || normName(companyRaw) === 'freelance') {
+    if (normName(companyRaw) === 'حر' || normName(companyRaw) === 'freelance') {
       byCompany = new Set(data.couriers
         .filter((c) => !c.companyId && !(c.company ?? '').trim()).map((c) => c.id));
     } else {

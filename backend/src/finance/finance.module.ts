@@ -469,7 +469,14 @@ export class FinanceService {
     // budget.manage يرى النطاق الكامل مثل حامل admin.reports
     // (المحاسب) — وإلا ما استطاع تصدير تقرير المنصة أصلًا، ولا
     // قراءة التكاليف التي تدخل في ربحه.
-    if (eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage')) {
+    // Priorities audit 2026-12-15 (defence in depth): this branch
+    // must carry the same !scopeVendorId guard as the one above —
+    // a vendor-scoped employee must never fall through to the
+    // platform-wide scope on a budget code, whatever provenance
+    // the code arrived by. (Today budget.* only arrives via the
+    // custom role, which the scoped branch above already claims;
+    // the guard keeps that true by construction, not by luck.)
+    if (!eff.scopeVendorId && (eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage'))) {
     // التدفق النقدي (شريحة 4): حامل budget.view/budget.manage يرى
     // التقرير بالنطاق الكامل مثل حامل admin.reports — وإلا ما كان
     // لقسم «التدفق النقدي» بيانات أصلًا (نفس نمط شريحة قائمة الدخل).
