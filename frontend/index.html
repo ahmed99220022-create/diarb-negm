@@ -4810,7 +4810,7 @@ function dnCatalogStateHTML(txt){
 }
 function catCardHTML(c){
   var col = c.color || '#11603f';
-  var cnt = dnCatalogReady() ? (bizCount(c.id)+' نشاط') : (dnCatalogFailed() ? 'تعذّر التحميل — حاول تاني' : 'جاري تحميل الأنشطة…');
+  var cnt = dnCatalogReady() ? (bizCount(c.id)+' نشاط') : (dnCatalogFailed() ? 'التحميل وقف — حاول تاني' : 'جاري تحميل الأنشطة…');
   return '<button class="cat-card" onclick="goCat(\''+c.id+'\')"><span class="cat-band" style="background:linear-gradient(140deg,'+col+','+shade(col)+')"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+esc(c.name)+'</b><span>'+cnt+'</span></span></button>';
 }
 /* «فاتح دلوقتي» (better-features فكرة 5) — شارة الفاتح/المغلق على
@@ -14397,7 +14397,7 @@ function renderSearchPage(){
      + '<input id="searchInput" type="search" enterkeyhint="search" autocomplete="off" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
      + '<p class="small muted">بحث ذكي في كل الأقسام: الأنشطة والمنتجات والأطباء والوظائف والعقارات والإعلانات — يتحمّل الأخطاء الإملائية الشائعة (جرّب: «دكتور اطفال»). أو اسأل <button class="btn btn-soft btn-sm" onclick="openAssistant()">المساعد الذكي</button></p>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في كل بيانات التطبيق.</div>'; return h; }
-  if(!dnCatalogReady()){ h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+(dnCatalogFailed() ? 'تعذّر التحميل' : 'جاري البحث…')+'</p></div>' + dnCatalogStateHTML('جاري تحميل البيانات والبحث عن «'+q+'»… النتائج هتظهر أول ما البيانات توصل.'); return h; }
+  if(!dnCatalogReady()){ h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>'+(dnCatalogFailed() ? 'التحميل وقف' : 'جاري البحث…')+'</p></div>' + dnCatalogStateHTML('جاري تحميل البيانات والبحث عن «'+q+'»… النتائج هتظهر أول ما البيانات توصل.'); return h; }
   /* R56 NEW-5: the old price fallback is gone. It built numQ by stripping
      every non-digit from the query (so «abc123» → 123, «xyz999» → 999) and
      matched every product/listing priced ≤ numQ — a no-match digit query
@@ -50534,7 +50534,7 @@ var DICT = {
 'بقرار من مالك المنصة':'by the platform owner decision','عروض من أصحاب أنشطة مشتركين في المنصة':'Offers from subscribed businesses on the platform',
 'منتجات يطلبها أهل المدينة الآن':'Products people in the city are ordering now',
 'جاري تحميل الأنشطة والمنتجات':'Loading businesses and products','جاري تحميل الأنشطة':'Loading businesses',
-'تعذّر التحميل — حاول تاني':'Could not load — try again','ماقدرناش نحمّل الأنشطة والمنتجات دلوقتي':'We could not load businesses and products right now',
+'التحميل وقف — حاول تاني':'Could not load — try again','ماقدرناش نحمّل الأنشطة والمنتجات دلوقتي':'We could not load businesses and products right now',
 'اتأكد من اتصالك بالإنترنت وحاول تاني — بياناتك وسلتك محفوظة زي ما هي':'Check your connection and try again — your data and cart are kept as they are',
 'مشمولة في مشوار واحد':'Included in the single trip','كاش عند التسليم':'Cash on delivery',
 'كاش عند التسليم/الاستلام لصاحب النشاط':'Cash on delivery/pickup to the business',
