@@ -1761,6 +1761,14 @@ export class CommerceService {
       customerName: orderUser?.fullName ?? null,
       customerId: o?.userId ?? null,
       courierName: cu?.fullName ?? null,
+      // DESIGN216 tracking: affiliation is visible to the customer on
+      // his own order (company name or «حر») — same label rule as the
+      // vendor courier list; null only when no courier is assigned.
+      courierCompany: c?.company?.trim() ? c.company.trim().replace(/^شركة\s+/, '').trim() : null,
+      courierAffiliationLabel: c
+        ? (c.company?.trim() ? `شركة ${c.company.trim().replace(/^شركة\s+/, '').trim()}` : 'حر')
+        : null,
+      paymentStatus: o?.paymentStatus ?? null,
       // R35 (D5): live-location truth on the delivery row — the vendor
       // sees whether the assigned courier is sharing a live position
       // (accept deliberately proceeds without one, R15 — but the

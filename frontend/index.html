@@ -377,8 +377,11 @@
       .cmp-table th,.cmp-table td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:right;vertical-align:middle}
       .cmp-table th{color:var(--ink-2);font-size:.84rem;background:var(--surface-2)}
       .cmp-table tr.best td{background:var(--ok-bg);font-weight:800}
-      .track-steps{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
-      .track-step{flex:1;min-width:92px;text-align:center;font-size:.8rem;font-weight:800;border-radius:9px;padding:7px 4px;background:var(--surface-2);color:var(--ink-3)}
+      .track-steps{display:flex;gap:5px;flex-wrap:nowrap;margin:8px 0 0;padding:0;list-style:none}
+      .track-step{flex:1 1 0;min-width:0;text-align:center;font-size:clamp(.68rem,2.6vw,.8rem);line-height:1.35;font-weight:800;border-radius:9px;padding:7px 3px;background:var(--surface-2);color:var(--ink-3);overflow-wrap:break-word}
+      .dn-track-next{margin-top:8px;font-weight:800}
+      .dn-track-money,.dn-track-fresh{margin-top:6px}
+      .dn-track-fresh.stale{color:var(--warn);font-weight:800}
       .track-step.on{background:var(--green-800);color:#fff}
       .track-step.done{background:var(--green-100);color:var(--link)}
       /* شات الطلب (فكرة 2 — القسم (ب)): محادثة قصيرة بين العميل والمندوب
@@ -422,14 +425,6 @@
       .print-only{display:none}
       @media print{ .tabs,.tab-btn,.form-actions,button,.btn{display:none!important} body{background:#fff!important} .card{box-shadow:none!important} .print-only{display:block!important;margin:0 0 10px} @page{size:A4 landscape;margin:12mm} .fin-table{font-size:11px} .fin-table th,.fin-table td{padding:5px 6px} thead{display:table-header-group} tr{break-inside:avoid} }
       .route-box{border:1.5px dashed var(--gold);border-radius:16px;padding:16px;background:var(--gold-bg)}
-      .route-nodes{display:flex;align-items:flex-start;margin:14px 0 4px}
-      .rnode{flex:1;text-align:center;font-size:.8rem;font-weight:800;color:var(--ink-3);position:relative;padding-top:20px}
-      .rnode::before{content:"";position:absolute;top:5px;inset-inline-start:50%;transform:translateX(50%);width:13px;height:13px;border-radius:50%;background:var(--surface-2);border:2px solid var(--line)}
-      .rnode::after{content:"";position:absolute;top:11px;inset-inline-start:0;width:100%;height:3px;background:var(--line);z-index:-1}
-      .rnode:first-child::after{inset-inline-start:50%;width:50%}
-      .rnode:last-child::after{width:50%}
-      .rnode.done{color:var(--link)} .rnode.done::before{background:var(--green-700);border-color:var(--green-700)}
-      .rnode.on{color:var(--ink)} .rnode.on::before{background:var(--gold);border-color:var(--gold);box-shadow:0 0 0 5px rgba(193,154,63,.25)}
       .wallet-grid{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
       .wallet-card{padding:16px 18px;text-align:center}
       .wallet-card .amt{font-size:1.6rem;font-weight:900;display:block;line-height:1.3}
@@ -3943,17 +3938,142 @@ function refundForSvc(date, hour){
   if(hrs > 24) return {pct:100, label:'استرداد كامل (الإلغاء قبل أكثر من 24 ساعة)'};
   return {pct:0, label:'لا استرداد (الإلغاء قبل 24 ساعة أو أقل)'};
 }
-function trackSteps(st){
-  if(st==='rejected') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>رفض النشاط هذا الطلب. تقدر تطلب من نشاط تاني.</span></div>';
-  if(st==='cancelled') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>هذا الطلب ملغي — لا يوجد تتبع نشط له.</span></div>';
-  var steps = ['جديد','قيد التحضير','خرج للتوصيل','تم التسليم'];
-  var idx = {new:0, received:0, awaiting_payment_confirmation:0, confirmed:1, preparing:1, with_courier:2, delivered:3}[st];
-  if(idx===undefined) return '<div class="notice" style="margin-top:8px"><span>الحالة الحالية: <b>'+esc(orderStatusLabel(st))+'</b></span></div>';
-  var h = '<div class="track-steps" role="img" aria-label="حالة الطلب: '+steps[idx]+'">';
-  steps.forEach(function(s, i){
-    h += '<span class="track-step '+(i<idx?'done':(i===idx?'on':''))+'">'+(i<idx?'✓ ':'')+s+'</span>';
+/* DESIGN216-TRACKING: ONE stage system for every order surface.
+   The old card stacked three competing systems (order steps +
+   courier steps + a 3-node route schematic whose highlight indices
+   1/3/4 never matched its 3 nodes). Now: 4 stages only —
+   received -> confirming/preparing -> with courier (or ready for
+   pickup) -> delivered. The courier's 4 sequential job stages
+   (accepted/picked/on-way/delivered) live INSIDE stage 3 as its
+   sub-status/next-step text, never as a second stepper. */
+function dnStepperHTML(stages, idx, label){
+  var h = '<ol class="track-steps" aria-label="'+esc(label)+'">';
+  stages.forEach(function(stg, i){
+    h += '<li class="track-step '+(i<idx?'done':(i===idx?'on':''))+'"'+(i===idx?' aria-current="step"':'')+'>'+(i<idx?'✓ ':'')+esc(stg)+'</li>';
   });
-  return h + '</div>';
+  return h + '</ol>';
+}
+function dnTrackModel(o, t, d){
+  o = o || {}; t = t || null; d = d || (t && t._srv) || null;
+  var pickup = o.deliveryType==='pickup' || o.pickup===true || (d && d.isPickup===true);
+  var stages = pickup
+    ? ['استلم النشاط الطلب','التأكيد والتحضير','جاهز للاستلام','تم الاستلام']
+    : ['استلم النشاط الطلب','التأكيد والتحضير','مع مسؤول التوصيل','تم التسليم'];
+  var dst = d ? d.status : (t ? ({pending:'pending',accepted:'accepted',picked:'picked_up',onway:'on_way',delivered:'delivered'}[t.status] || '') : '');
+  var idx = {new:0, received:0, awaiting_payment_confirmation:0, pending_payment:0,
+             confirmed:1, preparing:1, with_courier:2, delivered:3}[o.status];
+  if(idx===undefined) idx = 0;
+  if(dst==='accepted' || dst==='picked_up' || dst==='on_way') idx = Math.max(idx, 2);
+  if(dst==='delivered') idx = 3;
+  if(pickup && o.status==='with_courier') idx = 2;
+  var next;
+  if(o.status==='awaiting_payment_confirmation' || o.paymentStatus==='awaiting_payment_confirmation')
+    next = 'الخطوة الجاية: النشاط بيراجع تحويلك ويأكد استلامه — مش محتاج تدفع تاني.';
+  else if(o.status==='pending_payment' || o.paymentStatus==='pending_payment')
+    next = 'الخطوة الجاية: ادفع قيمة الطلب وابعث رقم الإيصال عشان النشاط يبدأ التحضير.';
+  else if(idx===3) next = pickup ? 'تم الاستلام — بالهنا والشفا.' : 'تم التسليم — بالهنا والشفا.';
+  else if(dst==='on_way') next = (d && d.handoverPending)
+    ? 'الخطوة الجاية: مسؤول التوصيل وصل — أكّد الاستلام بكود التسليم اللي تحت.'
+    : 'الخطوة الجاية: مسؤول التوصيل في الطريق إليك — جهّز كود التسليم وأي مبلغ كاش مستحق عند التسليم.';
+  else if(dst==='picked_up') next = 'الخطوة الجاية: مسؤول التوصيل استلم طلبك من النشاط وهو في طريقه إليك.';
+  else if(dst==='accepted') next = 'الخطوة الجاية: مسؤول التوصيل اتسند لطلبك وفي طريقه للنشاط عشان يستلمه.';
+  else if(idx===2) next = pickup ? 'الخطوة الجاية: طلبك جاهز — استلمه من النشاط.' : 'الخطوة الجاية: طلبك خرج مع مسؤول التوصيل وفي طريقه إليك.';
+  else if(idx===1) next = (dst==='pending' || t)
+    ? 'الخطوة الجاية: النشاط بيحضّر طلبك، ولسه بيتم إسناد مسؤول توصيل ليه.'
+    : 'الخطوة الجاية: النشاط أكّد طلبك وبيحضّره دلوقتي.';
+  else next = 'الخطوة الجاية: النشاط بيراجع طلبك ويأكده.';
+  return {stages:stages, idx:idx, next:next, pickup:pickup, deliveryStatus:dst,
+          stageLabel:stages[idx]};
+}
+/* AT announcement: persistent live region OUTSIDE the re-rendered
+   #app, fed only when an order's stage actually changes after first
+   sight (initial render stays silent). */
+function dnTrackAnnounce(key, text){
+  try{
+    if(typeof document==='undefined' || !document.body) return;
+    window.__dnTrackSeen = window.__dnTrackSeen || {};
+    var prev = window.__dnTrackSeen[key];
+    window.__dnTrackSeen[key] = text;
+    if(prev===undefined || prev===text) return;
+    var r = document.getElementById('dnTrackLive');
+    if(!r){ r = document.createElement('div'); r.id='dnTrackLive';
+      r.setAttribute('aria-live','polite'); r.setAttribute('role','status');
+      r.style.cssText='position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)';
+      document.body.appendChild(r); }
+    r.textContent = text;
+  }catch(e){}
+}
+/* Freshness honesty: tracking refreshes on the 120s mine/panel poll
+   (plus push/return-to-tab), it is NOT a live stream. Always show
+   when the shown state was last fetched; past ~150s call it stale. */
+function dnTrackFreshnessHTML(){
+  var at = 0;
+  try{ at = Math.max((typeof W3!=='undefined' && W3 && W3.lastSync) || 0,
+                     (typeof W4!=='undefined' && W4 && W4.lastSync) || 0); }catch(e){}
+  if(!at) return '<p class="small muted dn-track-fresh stale">لسه ما وصلناش تحديث من المنصة — الحالة المعروضة ممكن تكون قديمة.</p>';
+  var ageS = Math.max(0, Math.round((Date.now()-at)/1000));
+  var ago = ageS < 60 ? ('منذ '+ageS+' ثانية') : ('منذ '+Math.round(ageS/60)+' دقيقة');
+  var when = (typeof w3FmtCairoTime==='function') ? w3FmtCairoTime(at) : '';
+  if(ageS > 150) return '<p class="small dn-track-fresh stale">بيانات قديمة — آخر تحديث '+ago+(when?' ('+esc(when)+')':'')+'. التحديث بيتم كل دقيقتين تقريبًا، مش بث لحظي.</p>';
+  return '<p class="small muted dn-track-fresh">آخر تحديث '+ago+(when?' ('+esc(when)+')':'')+' — التحديث بيتم كل دقيقتين تقريبًا، مش بث لحظي.</p>';
+}
+/* Courier affiliation: company name (user content, escU) or «حر».
+   Unknown (assigned but server sent no affiliation) is said plainly —
+   never guessed as «حر». */
+function dnTrackAffiliationHTML(o, t, d){
+  var name = (d && d.courierName) || (t && t._srvCourierName) || (t && t.courier && typeof courierName==='function' ? courierName(t.courier) : '');
+  var assigned = !!((d && (d.courierId || d.courierName)) || (t && t.courier));
+  if(!assigned) return '<div class="kv" style="margin-top:8px"><span>مسؤول التوصيل</span><b>لسه ما اتسندش مسؤول توصيل</b></div>';
+  var label = (d && d.courierAffiliationLabel) || '';
+  if(!label && t && t.courier && typeof w8CourierCompanyLabel==='function'){
+    var c = null;
+    try{ (W3.srvCouriers||[]).forEach(function(x){ if(x.id===t.courier) c=x; }); }catch(e){}
+    if(!c) try{ (S.couriers||[]).forEach(function(x){ if(x.id===t.courier) c=x; }); }catch(e){}
+    if(c) label = w8CourierCompanyLabel(c);
+  }
+  var aff = !label ? 'الانتماء غير مُبلَّغ بعد'
+    : (label==='حر' ? 'حر — لا ينتمي لشركة توصيل' : null);
+  return '<div class="kv" style="margin-top:8px"><span>مسؤول التوصيل</span><b>'+escU(name || 'مسؤول توصيل')+'</b></div>'
+    + '<div class="kv"><span>انتماء مسؤول التوصيل</span><b>'+(aff ? esc(aff) : ('شركة '+escU(String(label).replace(/^شركة\s+/,''))))+'</b></div>';
+}
+/* Money split / pay-when, from the order row only (backend truth):
+   items total vs delivery fee vs payable, and WHEN each part is due. */
+function dnTrackMoneyHTML(o, d, pickup){
+  var items = Number(o.total)||0;
+  var fee = pickup ? 0 : (o.fee!=null ? Number(o.fee)||0 : (d && d.fee!=null ? Number(d.fee)||0 : 0));
+  var payable = (typeof orderPayable==='function') ? orderPayable(o) : items+fee;
+  var method = o.payMethod || o.paymentMethod || (d && d.paymentMethod) || '';
+  var mLabel = method && typeof methodLabel==='function' ? methodLabel(method) : '';
+  var feePart = pickup ? 'الاستلام من النشاط من غير رسوم توصيل'
+    : (fee>0 ? ('رسوم التوصيل '+egp(fee)+' كاش عند التسليم') : 'من غير رسوم توصيل');
+  var line;
+  if(o.paid || o.paymentStatus==='paid')
+    line = 'قيمة الطلب '+egp(items)+' مدفوعة'+(mLabel?' ('+mLabel+')':'')+' — '+feePart+'.';
+  else if(o.status==='awaiting_payment_confirmation' || o.paymentStatus==='awaiting_payment_confirmation')
+    line = 'قيمة الطلب '+egp(items)+' اتحوّلت وبانتظار تأكيد النشاط لاستلامها — '+feePart+'.';
+  else if(method==='cod' || method==='cash_on_delivery')
+    line = 'هتدفع كاش عند التسليم: قيمة الطلب '+egp(items)+(fee>0?' + رسوم توصيل '+egp(fee):'')+' = '+egp(payable)+' — مش محتاج تدفع حاجة دلوقتي.';
+  else if(method==='cash_site' || method==='cash_on_site' || pickup)
+    line = 'هتدفع كاش عند الاستلام من النشاط: '+egp(payable)+' — مش محتاج تدفع حاجة دلوقتي.';
+  else
+    line = 'قيمة الطلب '+egp(items)+' لسه ما اتدفعتش — ادفعها أونلاين للنشاط وابعث الإيصال. '+feePart+'.';
+  return '<p class="small dn-track-money"><b>الفلوس وموعد الدفع:</b> '+esc(line)
+    + (o.discount ? ' <span class="muted">(بعد خصم '+egp(o.discount)+')</span>' : '') + '</p>';
+}
+function dnTrackTimelineHTML(o, t, d, opts){ opts = opts || {};
+  if(o.status==='rejected') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>رفض النشاط هذا الطلب. تقدر تطلب من نشاط تاني.</span></div>';
+  if(o.status==='cancelled') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>هذا الطلب ملغي — لا يوجد تتبع نشط له.</span></div>';
+  var m = dnTrackModel(o, t, d);
+  if(!opts.compact) dnTrackAnnounce(String(o.serverId || o.id || o.no || ''), 'تحديث حالة الطلب: '+m.stageLabel+'. '+m.next);
+  return '<p class="dn-track-next">'+esc(m.next)+'</p>'
+    + dnStepperHTML(m.stages, m.idx, 'حالة الطلب: '+m.stageLabel)
+    + (opts.compact ? '' : dnTrackMoneyHTML(o, d, m.pickup)
+    + (m.pickup ? '' : dnTrackAffiliationHTML(o, t, d))
+    + dnTrackFreshnessHTML());
+}
+function trackSteps(st){
+  /* Same ONE system on orders-list/vendor surfaces (order status only). */
+  return dnTrackTimelineHTML({status:st}, null, null, {compact:true});
 }
 function taskPill(st){
   var m = {pending:['pill-conf','بانتظار القبول'],accepted:['pill-new','مقبولة'],picked:['pill-prep','تم الاستلام'],onway:['pill-prep','في الطريق'],delivered:['pill-done','تم التسليم'],rejected:['pill-late','مرفوضة']};
@@ -6053,7 +6173,7 @@ function mineHead(){
     + '</div>'
     + (typeof sellRouteHTML === 'function' ? sellRouteHTML() : '');
   if(typeof COURIER_AS_CUSTOMER !== 'undefined' && COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب التوصيل بتاعك — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
-  if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب نشاطك «' + esc((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
+  if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب نشاطك «' + escU((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
   /* R9/5a: حمّل عمليات الدفع من الخادم عند فتح «حسابي» حتى يتحدث عدّاد
      «مدفوعاتي» قبل دخول التبويب نفسه */
   try{ if(typeof w8LoadMyPayments==='function' && !W8_MY_PAYMENTS && !(typeof W8_MY_PAYMENTS_ERR!=='undefined' && W8_MY_PAYMENTS_ERR) && !window.__w8PayLoading){ window.__w8PayLoading = true; w8LoadMyPayments().then(function(){ window.__w8PayLoading = false; try{ if(view.page==='mine') render(); }catch(e){} }); } }catch(e){}
@@ -6077,7 +6197,7 @@ function mineHead(){
       + '</span></section>';
   }
   if(typeof accountActive==='function' && accountActive() && S.account){
-    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+esc(S.account.name||'')+(S.account.email ? ' — '+esc(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+'</span>'
+    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+escU(S.account.name||'')+(S.account.email ? ' — '+escU(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+'</span>'
       + '<div class="form-actions" style="margin-top:10px">'
       + ((cu) ? '<button class="btn btn-gold btn-sm" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button>' : '')
       + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-gold btn-sm" onclick="dnShowSessions()">أجهزتي المسجّلة</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
@@ -6492,10 +6612,10 @@ function renderMineOrders(){
     h += '<div class="grid" style="gap:10px">';
     myOrders.forEach(function(o){
       var b = bizOf(o.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(o.isOpenRequest ? ('اطلب أي حاجة — '+(o.shopName||'')) : (b?b.name:''))+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
-        + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
-        + (o.isOpenRequest ? '<span>الطلب: <b>'+esc(o.openRequestText||'')+'</b> — من: '+esc(o.shopName||'')+'</span><br />' + w3OpenRequestMoneyLine(o) : '<span>'+esc(o.items)+'</span><br />')
-        + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — العنوان: '+esc(o.address||'—')+' — وسيلة الدفع: '+(o.payMethod? esc(methodLabel(o.payMethod)) : 'لم تُختَر بعد')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+(o.isOpenRequest ? 'اطلب أي حاجة — '+escU(o.shopName||'') : escU(b?b.name:''))+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
+        + '<span class="small"><b>صاحب الطلب:</b> '+escU((S.account && S.account.name) || '—')+'</span><br />'
+        + (o.isOpenRequest ? '<span>الطلب: <b>'+escU(o.openRequestText||'')+'</b> — من: '+escU(o.shopName||'')+'</span><br />' + w3OpenRequestMoneyLine(o) : '<span>'+escU(o.items)+'</span><br />')
+        + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — العنوان: </span>'+escU(o.address||'—')+'<span class="muted small"> — وسيلة الدفع: '+(o.payMethod? esc(methodLabel(o.payMethod)) : 'لم تُختَر بعد')+'</span><br />'
         + '<span class="muted small">الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'+(o.discount? ' <span class="muted small">(بعد خصم '+egp(o.discount)+')</span>':'')+(o.fee? '<span class="muted small"> — منها توصيل كاش عند التسليم '+egp(o.fee)+'</span>':'')
         + payLineOrder(o)
         + trackSteps(o.status)
@@ -8944,7 +9064,7 @@ function vendorOrders(myOrders){
   myOrders.forEach(function(o){
     h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+esc(o.no||'')+' — '+esc(w4TitledCustomerName(o)||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
       + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+w3OrderPhonesHTML(o)+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(safeUrl(o.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(o.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+'</span><br />'
-      + '<span>'+esc(o.items)+'</span><br />'
+      + '<span>'+escU(o.items)+'</span><br />'
       + (o.flow==='v2' ? '<span class="muted small">العنوان: '+esc(o.address||'—')+'</span><br />' : '')
       + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>'))+'<br />'
       + (o.status==='awaiting_payment_confirmation' && w3HasReceipt(o) ? '<span class="small">'+(o.receiptNumber ? 'إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.' : 'أرسل صاحب الطلب صورة الإيصال — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — افتحها وطابقها مع تحويلك قبل التأكيد.')+'</span>' + ((o.receiptPhotoUrl || o.hasReceiptPhoto) ? w3ReceiptPhotoThumb(o.receiptPhotoUrl, o) : '') + '<br />' : '')
@@ -12123,14 +12243,10 @@ function taskForOrder(orderId){
   return t;
 }
 function deliveryStepsHTML(t){
-  var steps = ['أُسند لمسؤول توصيل','استلم مسؤول التوصيل الطلب','في الطريق إليك','تم التسليم'];
-  var idx = {pending:-1, accepted:0, picked:1, onway:2, delivered:3}[t.status];
-  if(idx===undefined) idx = -1;
-  var h = '<div class="track-steps" role="img" aria-label="حالة التوصيل">';
-  steps.forEach(function(s, i){
-    h += '<span class="track-step '+(idx>i?'done':(idx===i?'on':''))+'">'+(idx>i?'✓ ':'')+s+'</span>';
-  });
-  return h + '</div>';
+  /* DESIGN216: courier stages are stage-3 sub-status in the ONE
+     timeline (dnTrackModel) — renders nothing so no second
+     stepper can creep back onto the tracking card. */
+  return '';
 }
 /* R35 (S5-D6, spec §14 «تتبع على الخريطة»): the courier's live position
    from the server delivery row (W3.myOrderDeliveries) — real coordinates
@@ -12138,18 +12254,18 @@ function deliveryStepsHTML(t){
    map per D-09). When the courier shares nothing, the text says so
    honestly — never a fabricated street or a demo pin. */
 function w3CourierLivePositionHTML(d){
-  if(!d) return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>يظهر الموقع الحي لمسؤول التوصيل هنا أول ما يتربط الطلب بمهمة توصيل على الخادم.</span></div>';
+  if(!d) return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>يظهر موقع مسؤول التوصيل المُبلَّغ هنا أول ما يتربط الطلب بمهمة توصيل على الخادم.</span></div>';
   var active = d.status==='accepted' || d.status==='picked_up' || d.status==='on_way';
   if(!active) return '';
   if(d.courierLat != null && d.courierLng != null){
     var mins = d.courierLastLocationAt ? Math.max(0, Math.round((Date.now() - new Date(d.courierLastLocationAt).getTime()) / 60000)) : null;
     var fresh = mins != null && mins < 10;
     var ago = mins == null ? '' : (mins === 0 ? ' — آخر تحديث: الآن' : (mins < 60 ? ' — آخر تحديث: منذ ' + mins + ' دقيقة' : ' — آخر تحديث: منذ أكثر من ساعة'));
-    return '<div class="notice ' + (fresh ? 'notice-green' : 'notice-gold') + '" style="margin-top:10px">' + icon('pin') + '<span><b>الموقع الحي لمسؤول التوصيل' + (fresh ? '' : ' (قد يكون غير محدّث)') + ':</b> '
-      + '<a href="https://www.google.com/maps/search/?api=1&query=' + d.courierLat + ',' + d.courierLng + '" target="_blank" rel="noopener noreferrer">افتح موقعه الآن في جوجل مابس</a>'
+    return '<div class="notice ' + (fresh ? 'notice-green' : 'notice-gold') + '" style="margin-top:10px">' + icon('pin') + '<span><b>موقع مسؤول التوصيل المُبلَّغ' + (fresh ? '' : ' (قديم — ممكن يكون اتحرك من وقتها)') + ':</b> '
+      + '<a href="https://www.google.com/maps/search/?api=1&query=' + d.courierLat + ',' + d.courierLng + '" target="_blank" rel="noopener noreferrer">افتح موقعه المُبلَّغ في جوجل مابس</a>'
       + esc(ago) + '</span></div>';
   }
-  return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>مسؤول التوصيل لم يشارك موقعه الحي بعد — بيظهر موقعه هنا أول ما يشاركه (الموقع مطلوب طول فترة التوصيل).</span></div>';
+  return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>مسؤول التوصيل لم يشارك موقعه بعد — بيظهر موقعه المُبلَّغ هنا أول ما يشاركه (الموقع مطلوب طول فترة التوصيل).</span></div>';
 }
 /* بطاقة مهمة المندوب (§5): كود التسليم في تتبع العميل — يظهر الكود
    لصاحب الطلب بس (الخادم يكشفه في /deliveries/my-orders بس)،
@@ -12178,24 +12294,18 @@ function w3ConfirmDeliveryCode(id){
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نأكد الاستلام.', true); });
 }
 function routeSchematicHTML(t){
-  var idx = {pending:0, accepted:1, picked:2, onway:3, delivered:4}[t.status] || 0;
-  function cls(nodeIdx){ return idx>nodeIdx ? 'done' : (idx===nodeIdx ? 'on' : ''); }
-  /* R35: the old onway text invented a street address for the courier —
-     a fabricated position. The real position, when shared, is shown by
-     w3CourierLivePositionHTML below from the server row. */
+  /* DESIGN216: route FACTS only. The old 3-node schematic was a
+     third stage system with mismatched highlight indices. */
   var locText = t.status==='delivered' ? 'وصل مسؤول التوصيل إلى عنوان التسليم وتم التسليم' :
     (t.status==='onway' ? 'مسؤول التوصيل في الطريق إليك' :
     (t.status==='picked' ? 'مسؤول التوصيل استلم الطلب وغادر النشاط للتو' :
     (t.status==='accepted' ? 'مسؤول التوصيل في طريقه إلى النشاط للاستلام' : 'بانتظار إسناد مسؤول توصيل من الإدارة أو قبول مسؤول توصيل للمهمة')));
-  return '<div class="route-box"><b>تتبع التوصيل</b>'
-    + '<div class="route-nodes">'
-    + '<span class="rnode '+cls(1)+'">النشاط: '+esc(t.from)+'</span>'
-    + '<span class="rnode '+cls(3)+'">مسؤول التوصيل: '+esc(t._srvCourierName || (t.courier?courierName(t.courier):'لم يُسند بعد'))+'</span>'
-    + '<span class="rnode '+cls(4)+'">عنوانك (التسليم)</span>'
-    + '</div>'
+  return '<div class="route-box"><b>تفاصيل التوصيل</b>'
+    + '<div class="kv" style="margin-top:8px"><span>من النشاط</span><b>'+escU(t.from||'')+'</b></div>'
+    + '<div class="kv"><span>إلى</span><b>عنوانك (التسليم)</b></div>'
     + '<div class="kv"><span>حالة الموقع</span><b>'+esc(locText)+'</b></div>'
     + w3CourierLivePositionHTML(t._srv || null)
-    + (t.proof ? '<div class="kv" style="margin-top:6px"><span>إثبات التسليم</span><b>'+esc(t.proof)+'</b></div>' : '')
+    + (t.proof ? '<div class="kv" style="margin-top:6px"><span>إثبات التسليم</span><b>'+escU(t.proof)+'</b></div>' : '')
     + '</div>';
 }
 /* ================= شات الطلب (فكرة 2 — القسم (ب)) =================
@@ -12242,7 +12352,7 @@ function orderChatRenderBox(orderId){
     var ms = d.messages || [];
     msgsEl.innerHTML = ms.length
       ? ms.map(function(m){
-          return '<div class="chat-msg '+(m.mine?'mine':'theirs')+'"><div>'+esc(m.body)+'</div><div class="chat-meta">'+esc(m.senderName||'')+' — '+esc(orderChatTime(m.createdAt))+'</div></div>';
+          return '<div class="chat-msg '+(m.mine?'mine':'theirs')+'"><div>'+escU(m.body)+'</div><div class="chat-meta">'+escU(m.senderName||'')+' — '+esc(orderChatTime(m.createdAt))+'</div></div>';
         }).join('')
       : '<p class="small muted">لا رسائل بعد — ابدأ المحادثة من هنا.</p>';
     try{ msgsEl.scrollTop = msgsEl.scrollHeight; }catch(e){}
@@ -12306,7 +12416,7 @@ function renderTrackingTab(){
   /* R35 (sections 48 / D-30): bookings belong here too — the tab is
      order AND booking tracking, not v2 product orders only. */
   var myBookings = mineUnifiedList().filter(function(e){ return ['field','table','med','svc','viewing','svcreq'].indexOf(e.kind) > -1 && e.status !== 'cancelled' && e.status !== 'rejected'; });
-  var h = '<p class="muted" style="margin-top:0">تتبع حي لحالة توصيل طلباتك وحجوزاتك: تتحدث المراحل كما يغيّرها النشاط ومسؤول التوصيل — من الاستلام حتى التسليم مع إثبات، وحالة كل حجز من «طلباتي وحجوزاتي».</p>';
+  var h = '<p class="muted" style="margin-top:0">تتبع حالة توصيل طلباتك وحجوزاتك: المراحل بتتحدث كما يغيّرها النشاط ومسؤول التوصيل، وكل بطاقة مكتوب عليها آخر تحديث وصلنا إمتى — التحديث كل دقيقتين تقريبًا، مش بث لحظي.</p>';
   if(!myOrders.length && !cancelledOrders.length && !myBookings.length) return h + emptyState('لا توجد طلبات أو حجوزات قابلة للتتبع بعد — أتمم طلب من أي مطعم أو متجر، أو احجز موعد، الأول.','اطلب الآن','goHome()');
   if(myOrders.length) h += '<div class="sec-head"><h2>طلباتي — تتبع التوصيل</h2><span class="line"></span><p>'+myOrders.length+'</p></div>';
   h += '<div class="grid" style="gap:12px">';
@@ -12330,15 +12440,14 @@ function renderTrackingTab(){
         if(_srvD.courierName) t._srvCourierName = _srvD.courierName;
       }
     }
-    h += '<div class="card row-card" style="display:block"><div class="grow" style="min-width:0"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?ltr(o.no):'')+'</span><br />'
-      + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
-      + '<span>'+esc(o.items)+'</span><br />'
-      + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b>'
-      + (o.status==='delivered' ? '<br /><span class="pill pill-done">✓ استلمتها — تم التسليم</span>' : '')
-      + trackSteps(o.status)
-      + (t ? '<div class="kv" style="margin-top:8px"><span>مسؤول التوصيل</span><b>'+esc(t.courier?courierName(t.courier):'بانتظار قبول مسؤول توصيل من المجمّع')+'</b></div><div class="kv"><span>الوقت المتوقع للتوصيل</span><b>'+(t.status==='delivered'?'تم التسليم':('~'+(t.etaMin||30)+' دقيقة من قبول مسؤول التوصيل — حسب منطقة عنوانك ('+esc(zoneName(t.zone||o.zone||'z-city'))+')'))+'</b></div>' : '')
-      + (t ? deliveryStepsHTML(t) + '<div style="margin-top:12px">' + routeSchematicHTML(t) + '</div>' + w3DeliveryCodeBoxHTML(_srvD)
-           : '<div class="notice notice-gold" style="margin-top:10px">'+icon('truck')+'<span>لم يخرج الطلب مع مسؤول توصيل بعد — يبدأ تتبع التوصيل عند تسليم النشاط الطلب لمسؤول التوصيل.</span></div>')
+    h += '<div class="card row-card" style="display:block"><div class="grow" style="min-width:0"><b class="t">'+escU(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?ltr(o.no):'')+'</span><br />'
+      + '<span class="small"><b>صاحب الطلب:</b> '+escU((S.account && S.account.name) || '—')+'</span><br />'
+      + '<span>'+escU(o.items)+'</span><br />'
+      + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'
+      + dnTrackTimelineHTML(o, t, _srvD)
+      + (t ? '<div class="kv"><span>الوقت المتوقع للتوصيل</span><b>'+(t.status==='delivered'?'تم التسليم':('~'+(t.etaMin||30)+' دقيقة من قبول مسؤول التوصيل — حسب منطقة عنوانك ('+esc(zoneName(t.zone||o.zone||'z-city'))+')'))+'</b></div>' : '')
+      + (t ? '<div style="margin-top:12px">' + routeSchematicHTML(t) + '</div>' + w3DeliveryCodeBoxHTML(_srvD)
+           : (o.deliveryType==='pickup' ? '' : '<div class="notice notice-gold" style="margin-top:10px">'+icon('truck')+'<span>لم يخرج الطلب مع مسؤول توصيل بعد — يبدأ تتبع التوصيل عند تسليم النشاط الطلب لمسؤول التوصيل.</span></div>'))
       /* شات الطلب (فكرة 2 — القسم (ب)): جوه بطاقة تتبع الطلب النشط
          بس — يظهر صندوق الإرسال فور إسناد مسؤول توصيل، ويبقى
          للقراءة بس بعد التسليم (بلا رسائل يُخفى الصندوق نفسه). */
@@ -12349,9 +12458,9 @@ function renderTrackingTab(){
     h += '<div class="sec-head"><h2>طلبات ملغاة / مرفوضة — لا تتبع نشط لها</h2><span class="line"></span><p>'+cancelledOrders.length+'</p></div><div class="grid" style="gap:10px">';
     cancelledOrders.forEach(function(o){
       var b2 = bizOf(o.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب — '+esc(b2?b2.name:'')+'</b> <span class="pill pill-late">'+(o.status==='cancelled'?'ملغي':'مرفوض')+'</span> <span class="demo-badge">'+(o.no?ltr(o.no):'')+'</span><br />'
-        + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
-        + '<span>'+esc(o.items)+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب — '+escU(b2?b2.name:'')+'</b> <span class="pill pill-late">'+(o.status==='cancelled'?'ملغي':'مرفوض')+'</span> <span class="demo-badge">'+(o.no?ltr(o.no):'')+'</span><br />'
+        + '<span class="small"><b>صاحب الطلب:</b> '+escU((S.account && S.account.name) || '—')+'</span><br />'
+        + '<span>'+escU(o.items)+'</span><br />'
         + '<span class="muted small">الإجمالي: </span><b class="price">'+egp(orderPayable(o))+'</b><span class="muted small"> — '+esc(o.time||'')+'</span>'
         /* شات الطلب: طلب ملغي بلا رسائل يُخفى صندوقه لوحده؛ وإن
            كانت فيه رسائل تبقى للقراءة بس. */
@@ -12363,8 +12472,8 @@ function renderTrackingTab(){
   if(myBookings.length){
     h += '<div class="sec-head"><h2>حجوزاتي — الحالة الآن</h2><span class="line"></span><p>'+myBookings.length+'</p></div><div class="grid" style="gap:10px">';
     myBookings.forEach(function(e){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.typeLabel)+' — '+esc(e.provider)+'</b> <span class="pill">'+esc(orderStatusLabel(e.status))+'</span>'+(e.no ? ' <span class="demo-badge">'+ltr(e.no)+'</span>' : '')+'<br />'
-        + '<span>'+esc(e.details)+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.typeLabel)+' — '+escU(e.provider)+'</b> <span class="pill">'+esc(orderStatusLabel(e.status))+'</span>'+(e.no ? ' <span class="demo-badge">'+ltr(e.no)+'</span>' : '')+'<br />'
+        + '<span>'+escU(e.details)+'</span><br />'
         + ((['field','table','med','svc'].indexOf(e.kind)>-1) ? w47BookingContactHTML(e.ent) : '')
         + '<span class="muted small">المبلغ: </span><b class="price">'+egp((e.amount||0)+(e.fee||0))+'</b><span class="muted small"> — '+esc(e.created||'')+'</span></div></div>';
     });
@@ -14816,11 +14925,10 @@ function rxPill(st){
 }
 function rxStepsHTML(st){
   if(st==='cancelled' || st==='rejected') return '<div class="notice notice-red" style="margin-top:8px">'+icon('x')+'<span>هذا الطلب ملغي — لا يوجد تتبع نشط له.</span></div>';
-  var steps = ['تم الاستلام','قيد التحضير','في الطريق','تم التوصيل'];
-  var idx = {received:0, confirmed:0, preparing:1, onway:2, delivered:3}[st]; if(idx===undefined) return '<div class="notice" style="margin-top:8px"><span>الحالة الحالية: <b>'+esc(orderStatusLabel(st))+'</b></span></div>';
-  var h = '<div class="track-steps">';
-  steps.forEach(function(s, i){ h += '<span class="track-step '+(i<idx?'done':(i===idx?'on':''))+'">'+(i<idx?'✓ ':'')+s+'</span>'; });
-  return h + '</div>';
+  var steps = ['استلمت الصيدلية الطلب','التأكيد والتحضير','مع مسؤول التوصيل','تم التسليم'];
+  var idx = {received:0, confirmed:1, preparing:1, onway:2, delivered:3}[st];
+  if(idx===undefined) return '<div class="notice" style="margin-top:8px"><span>الحالة الحالية: <b>'+esc(orderStatusLabel(st))+'</b></span></div>';
+  return dnStepperHTML(steps, idx, 'حالة طلب الدواء: '+steps[idx]);
 }
 var W8_DRUGS = null;
 function w8DrugMap(d){
@@ -50544,6 +50652,79 @@ var DICT = {
 'قيمة المنتجات — تدفعها أونلاين دلوقتي أو كاش عند الاستلام حسب الطريقة اللي هتختارها':'Products total — pay online now or cash on delivery, depending on the method you choose',
 'لسه مفيش أنشطة ظاهرة في هذا القسم — جرّب قسمًا تاني أو ارجع بعد شوية':'No businesses are shown in this section yet — try another section or come back later',
 'مفيش أقسام ظاهرة دلوقتي — جرّب تاني بعد شوية':'No sections are shown right now — try again later'
+'آخر تحديث':'Last updated','المنطقة الزمنية':'Timezone','كل الصفوف المطابقة':'All matching rows','لا توجد صلاحية':'No permission',
+
+/* DESIGN216: customer panel + tracking (full sentences, no fragments
+   that could mangle user content — names stay escU/data-no-i18n) */
+'حسابي — طلباتي وحجوزاتي ومدفوعاتي':'My account — my orders, bookings and payments',
+'مفضلتي ★':'My favourites ★','تقاريري':'My reports','مدفوعاتي':'My payments',
+'تتبع طلبي':'Track my order','محفظتي':'My wallet','نقاطي ومكافآتي':'My points & rewards',
+'عناويني':'My addresses','سلاتي المحفوظة':'My saved baskets','تقديماتي':'My applications',
+'الانضمام للمنصة':'Join the platform','عودة إلى مهام التوصيل':'Back to delivery tasks',
+'عودة إلى إدارة نشاطي':'Back to managing my business','الأصوات:':'Sounds:',
+'تعمل — نقرة خفيفة عند الضغط ونغمة نجاح عند الدفع.':'On — a soft click on tap and a success tone on payment.',
+'مكتومة دلوقتي.':'Muted right now.','كتم الأصوات':'Mute sounds','تشغيل الأصوات':'Turn sounds on',
+'حالة الحساب:':'Account status:','نشر الإعلانات المبوبة:':'Posting classified ads:',
+'كتابة التقييمات:':'Writing reviews:','سبب الإجراء:':'Reason:','حسابك المسجّل':'Your registered account',
+'أنا صاحب نشاط — أريد الإعلان عن منتجاتي':'I own a business — I want to advertise my products',
+'تعديل بياناتي':'Edit my details','أجهزتي المسجّلة':'My registered devices',
+'أنت بتتصفح دلوقتي من حساب التوصيل بتاعك — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه.':'You are browsing from your courier account — you can order and book from any other section with the same account.',
+'طلباتي — تتبع التوصيل':'My orders — delivery tracking',
+'طلبات ملغاة / مرفوضة — لا تتبع نشط لها':'Cancelled / rejected orders — no active tracking',
+'حجوزاتي — الحالة الآن':'My bookings — current status',
+'لا توجد طلبات أو حجوزات قابلة للتتبع بعد — أتمم طلب من أي مطعم أو متجر، أو احجز موعد، الأول.':'No orders or bookings to track yet — complete an order from any restaurant or shop, or book an appointment, first.',
+'اطلب الآن':'Order now','الإجمالي المستحق:':'Total due:','الوقت المتوقع للتوصيل':'Estimated delivery time',
+'لم يخرج الطلب مع مسؤول توصيل بعد — يبدأ تتبع التوصيل عند تسليم النشاط الطلب لمسؤول التوصيل.':'Your order has not left with a courier yet — delivery tracking starts when the business hands it to the courier.',
+'تفاصيل التوصيل':'Delivery details','من النشاط':'From the business','إلى':'To',
+'عنوانك (التسليم)':'Your address (delivery)','حالة الموقع':'Location status',
+'إثبات التسليم':'Proof of delivery','استلم النشاط الطلب':'Business received your order',
+'التأكيد والتحضير':'Confirmation & preparation','مع مسؤول التوصيل':'With the courier',
+'جاهز للاستلام':'Ready for pickup','استلمت الصيدلية الطلب':'Pharmacy received your order',
+'الخطوة الجاية: النشاط بيراجع تحويلك ويأكد استلامه — مش محتاج تدفع تاني.':'Next step: the business is checking your transfer and confirming receipt — you do not need to pay again.',
+'الخطوة الجاية: ادفع قيمة الطلب وابعث رقم الإيصال عشان النشاط يبدأ التحضير.':'Next step: pay for your order and send the receipt number so the business can start preparing it.',
+'تم الاستلام — بالهنا والشفا.':'Picked up — enjoy!','تم التسليم — بالهنا والشفا.':'Delivered — enjoy!',
+'الخطوة الجاية: مسؤول التوصيل وصل — أكّد الاستلام بكود التسليم اللي تحت.':'Next step: the courier has arrived — confirm receipt with the delivery code below.',
+'الخطوة الجاية: مسؤول التوصيل في الطريق إليك — جهّز كود التسليم وأي مبلغ كاش مستحق عند التسليم.':'Next step: the courier is on the way to you — have your delivery code and any cash due on delivery ready.',
+'الخطوة الجاية: مسؤول التوصيل استلم طلبك من النشاط وهو في طريقه إليك.':'Next step: the courier picked up your order from the business and is on the way to you.',
+'الخطوة الجاية: مسؤول التوصيل اتسند لطلبك وفي طريقه للنشاط عشان يستلمه.':'Next step: a courier is assigned to your order and is heading to the business to pick it up.',
+'الخطوة الجاية: طلبك جاهز — استلمه من النشاط.':'Next step: your order is ready — pick it up from the business.',
+'الخطوة الجاية: طلبك خرج مع مسؤول التوصيل وفي طريقه إليك.':'Next step: your order left with the courier and is on its way to you.',
+'الخطوة الجاية: النشاط بيحضّر طلبك، ولسه بيتم إسناد مسؤول توصيل ليه.':'Next step: the business is preparing your order, and a courier is still being assigned.',
+'الخطوة الجاية: النشاط أكّد طلبك وبيحضّره دلوقتي.':'Next step: the business confirmed your order and is preparing it now.',
+'الخطوة الجاية: النشاط بيراجع طلبك ويأكده.':'Next step: the business is reviewing and confirming your order.',
+'الفلوس وموعد الدفع:':'Money & when to pay:','قيمة الطلب':'Order value',
+'رسوم التوصيل':'Delivery fee','كاش عند التسليم':'cash on delivery',
+'هتدفع كاش عند التسليم:':'You will pay cash on delivery:',
+'هتدفع كاش عند الاستلام من النشاط:':'You will pay cash when you pick up from the business:',
+'مش محتاج تدفع حاجة دلوقتي':'you do not need to pay anything now',
+'لسه ما اتدفعتش — ادفعها أونلاين للنشاط وابعث الإيصال':'not paid yet — pay it online to the business and send the receipt',
+'اتحوّلت وبانتظار تأكيد النشاط لاستلامها':'transferred, awaiting the business to confirm receipt',
+'من غير رسوم توصيل':'with no delivery fee',
+'الاستلام من النشاط من غير رسوم توصيل':'pickup from the business with no delivery fee',
+'بعد خصم':'after a discount of','انتماء مسؤول التوصيل':'Courier affiliation',
+'لسه ما اتسندش مسؤول توصيل':'No courier assigned yet',
+'حر — لا ينتمي لشركة توصيل':'Freelance — not with a delivery company',
+'الانتماء غير مُبلَّغ بعد':'Affiliation not reported yet','شركة':'Company',
+'لسه ما وصلناش تحديث من المنصة — الحالة المعروضة ممكن تكون قديمة.':'No update has reached us from the platform yet — the status shown may be out of date.',
+'بيانات قديمة — آخر تحديث':'Out-of-date data — last updated',
+'التحديث بيتم كل دقيقتين تقريبًا، مش بث لحظي':'updates happen about every two minutes, not a live stream',
+'تتبع حالة توصيل طلباتك وحجوزاتك: المراحل بتتحدث كما يغيّرها النشاط ومسؤول التوصيل، وكل بطاقة مكتوب عليها آخر تحديث وصلنا إمتى — التحديث كل دقيقتين تقريبًا، مش بث لحظي.':'Track your orders and bookings: stages update as the business and courier change them, and each card says when we last received an update — about every two minutes, not a live stream.',
+'يظهر موقع مسؤول التوصيل المُبلَّغ هنا أول ما يتربط الطلب بمهمة توصيل على الخادم.':'The courier\u2019s reported location appears here once the order is linked to a delivery task on the server.',
+'موقع مسؤول التوصيل المُبلَّغ':'Courier\u2019s reported location',
+'قديم — ممكن يكون اتحرك من وقتها':'old — they may have moved since',
+'افتح موقعه المُبلَّغ في جوجل مابس':'Open their reported location in Google Maps',
+'مسؤول التوصيل لم يشارك موقعه بعد — بيظهر موقعه المُبلَّغ هنا أول ما يشاركه (الموقع مطلوب طول فترة التوصيل).':'The courier has not shared their location yet — their reported location appears here once they share it (location is required throughout delivery).',
+'آخر تحديث: الآن':'last updated: just now','وصل مسؤول التوصيل إلى عنوان التسليم وتم التسليم':'The courier reached the delivery address and delivered your order',
+'مسؤول التوصيل استلم الطلب وغادر النشاط للتو':'The courier picked up your order and just left the business',
+'مسؤول التوصيل في طريقه إلى النشاط للاستلام':'The courier is heading to the business for pickup',
+'بانتظار إسناد مسؤول توصيل من الإدارة أو قبول مسؤول توصيل للمهمة':'Waiting for a courier to be assigned or to accept the task',
+'كل طلباتك وحجوزاتك، مع حالة الدفع وتتبع الطلب كما يحدّثه صاحب النشاط ومسؤول التوصيل. طلب أو حجز مدفوع ماينفعش تدفع تمنه تاني.':'All your orders and bookings, with payment status and tracking as updated by the business owner and courier. A paid order or booking cannot be paid again.',
+'مفيش طلبات بعد — ضيف منتجات من أي مطعم أو متجر وكمّل الطلب من السلة.':'No orders yet — add products from any restaurant or shop and check out from the cart.',
+'تصفح الأنشطة واطلب دلوقتي':'Browse businesses and order now',
+'لم تُختَر بعد':'not chosen yet','منها توصيل كاش عند التسليم':'including delivery cash on delivery',
+'حجوزات الملاعب':'Pitch bookings','صاحب الحجز:':'Booked by:',
+'بانتظار الدفع — لا يحجب الفترة':'Awaiting payment — does not hold the slot',
+'الاسترداد حسب السياسة:':'Refund per policy:'
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
@@ -50579,6 +50760,27 @@ function translateStringUncached(s){
       'طلب':(n==='1'?'order':'orders'),'طلبات':'orders'}[cm[2]];
     return lead + n + ' ' + unit + trail;
   }
+  /* DESIGN216 counted labels: «مدفوعاتي (3)», «الانضمام للمنصة (2 قيد
+     المراجعة)», «3 طلب», «2 نشاط» — head/noun must match the UI
+     dictionary EXACTLY, so user names/content are never rewritten. */
+  var COUNTED = {'طلب':['order','orders'],'طلبات':['order','orders'],'حجز':['booking','bookings'],
+    'حجوزات':['booking','bookings'],'نشاط':['business','businesses'],'عملية':['transaction','transactions'],
+    'حدث':['event','events'],'تحويل':['transfer','transfers'],'منتج':['product','products'],
+    'إعلان':['ad','ads'],'موظف':['employee','employees'],'عميل':['customer','customers'],
+    'إشعار':['notification','notifications'],'رسالة':['message','messages'],'عنوان':['address','addresses'],
+    'مهمة':['task','tasks'],'تذكرة':['ticket','tickets'],'بلاغ':['report','reports'],
+    'شركة':['company','companies'],'مستخدم':['user','users'],'قسم':['section','sections'],
+    'خدمة':['service','services'],'صورة':['photo','photos'],'ملف':['file','files'],
+    'يوم':['day','days'],'أيام':['day','days'],'ساعة':['hour','hours'],'دقيقة':['minute','minutes'],
+    'ثانية':['second','seconds'],'قيد المراجعة':['under review','under review'],
+    'جديد':['new','new'],'نشط':['active','active'],'مدفوع':['paid','paid']};
+  var cm = core.match(/^(.+?)\s*\((\d+|…)(?:\s+(.+))?\)$/);
+  if(cm && Object.prototype.hasOwnProperty.call(DICT, cm[1].trim())
+     && (!cm[3] || COUNTED[cm[3].trim()] || Object.prototype.hasOwnProperty.call(DICT, cm[3].trim()))){
+    var tail = cm[3] ? ' ' + (COUNTED[cm[3].trim()] ? COUNTED[cm[3].trim()][cm[2]==='1'?0:1] : DICT[cm[3].trim()]) : '';
+    return lead + DICT[cm[1].trim()] + ' (' + cm[2] + tail + ')' + trail;
+  var nm = core.match(/^(\d+)\s+(.+)$/);
+  if(nm && COUNTED[nm[2].trim()]) return lead + nm[1] + ' ' + COUNTED[nm[2].trim()][nm[1]==='1'?0:1] + trail;
   var out = core;
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
@@ -50702,7 +50904,21 @@ function announce(){
 function setLang(next, opts){
   opts = opts || {};
   if(next !== 'en' && next !== 'ar') return lang;
+  /* DESIGN216 in-place preservation: no re-render ever happens here,
+     so modal + drafts (input values) are untouched by construction.
+     Additionally snapshot/restore window + inner scroll containers
+     (modal, chat, tab strip) and focus/selection, which a dir flip
+     can otherwise disturb. */
   var sx = window.scrollX, sy = window.scrollY;
+  var scrollSnap = [], focusSnap = null;
+  try{
+    var scrollers = document.querySelectorAll('.modal,.chat-msgs,.tabs,[data-preserve-scroll]');
+    for(var si=0; si<scrollers.length; si++) scrollSnap.push([scrollers[si], scrollers[si].scrollTop, scrollers[si].scrollLeft]);
+    var ae = document.activeElement;
+    if(ae && ae !== document.body) focusSnap = {el:ae,
+      start:(typeof ae.selectionStart==='number' ? ae.selectionStart : null),
+      end:(typeof ae.selectionEnd==='number' ? ae.selectionEnd : null)};
+  }catch(e){}
   lang = next;
   try{ localStorage.setItem('dn-lang', lang); localStorage.setItem('dn_lang', lang); }catch(e){} window.DN_LANG = lang;
   document.documentElement.setAttribute('lang', lang);
@@ -50716,6 +50932,13 @@ function setLang(next, opts){
   updateToggle(); updateOfflineBanner();
   if(!opts.silent) announce();
   try{ window.scrollTo(sx, sy); }catch(e){}
+  try{
+    for(var sj=0; sj<scrollSnap.length; sj++){ scrollSnap[sj][0].scrollTop = scrollSnap[sj][1]; scrollSnap[sj][0].scrollLeft = scrollSnap[sj][2]; }
+    if(focusSnap && document.activeElement !== focusSnap.el && document.contains(focusSnap.el)){
+      focusSnap.el.focus({preventScroll:true});
+      if(focusSnap.start !== null && focusSnap.el.setSelectionRange) focusSnap.el.setSelectionRange(focusSnap.start, focusSnap.end);
+    }
+  }catch(e){}
   return lang;
 }
 function updateOfflineBanner(){
