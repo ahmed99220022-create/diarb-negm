@@ -50,7 +50,7 @@ import {
 } from '../product-contract';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, REFUND_RULE_LABELS, hoursUntil,
-  cairoAppointmentInstant, orderMoneyCollected,
+  cairoAppointmentInstant, orderMoneyCollected, orderCollectedAmount,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails, VendorPaymentMode } from '../entities';
@@ -321,7 +321,10 @@ export function isOrderEditable(o: {
  *  مراجعة لا يُعاد طلبه بنفس المبلغ)؛ الرفض الصفري يساهم بصفر
  *  فلا يمنع شيئًا. استثناء: استرداد العرض الجزئي (partialOfferId)
  *  قلّل إجمالي الطلب نفسه وقت قبوله، فخصمه تاني من مستحق محسوب
- *  على الإجمالي المخفَّض ياكل الفلوس مرتين — لا يُحسب هنا. */
+ *  على الإجمالي المخفَّض ياكل الفلوس مرتين — لا يُحسب هنا.
+ *  (تدقيق فلوس 2026-12-15: مستحق الإلغاء صار المحصّل فعلًا ناقص
+ *  المسترد جزئيًا أصلًا — انظر orderRefundComp — فيبقى الاستثناء
+ *  صحيحًا للجزئي والكامل معًا.) */
 export function refundAccountedAmount(rows: Array<{
   amount?: number | string | null; status?: string | null;
   partialOfferId?: string | null;
@@ -3415,6 +3418,15 @@ export class CommerceService {
           extrasTotal: pricedExtras.extrasTotal,
         });
       }
+      // Concurrency audit 2026-12-15: re-validate the coupon INSIDE
+      // the transaction (row-locked via resolveForOrder's manager
+      // path). The pre-tx resolve above is only an early 400; using
+      // its stale snapshot let a coupon deactivated / re-valued /
+      // expired after that read still discount this order at the old
+      // terms. A failure here rolls the stock decrement back too.
+      if (couponCode) {
+        coupon = (await this.coupons.resolveForOrder(couponCode, subtotal, vendor.id, tx)).coupon;
+      }
       // قرار منتج 3 — لقطة شروط عمولة التاجر وقت الإنشاء (النسبة
       // الفعالة + هل تستحق): تغيير النموذج/النسبة لاحقًا لا يرجّع
       // على الطلبات القديمة — كل طلب يفضل على لقطته.
@@ -4390,10 +4402,8 @@ export class CommerceService {
       throw new BadRequestException('السبب إجباري عند إلغاء طلب مدفوع — اكتب ليه الطلب اتلغى');
     }
     const patchCancelDispatched = patchCancel ? await this.orderWasDispatched(o) : false;
-    const patchCancelComp = patchCancel ? computeOrderRefund({
+    const patchCancelComp = patchCancel ? await this.orderRefundComputation(o, {
       paid: o.paymentStatus === 'paid',
-      paidAmount: Number(o.total) - this.feePaidOnline(o),
-      deliveryFeePaidOnline: this.feePaidOnline(o),
       orderStatus: statusBefore,
       dispatched: patchCancelDispatched,
     }) : null;
@@ -5065,10 +5075,8 @@ export class CommerceService {
     }
     const statusBefore = o.status;
     const dispatched = await this.orderWasDispatched(o);
-    const comp = computeOrderRefund({
+    const comp = await this.orderRefundComputation(o, {
       paid: o.paymentStatus === 'paid',
-      paidAmount: Number(o.total) - this.feePaidOnline(o),
-      deliveryFeePaidOnline: this.feePaidOnline(o),
       orderStatus: statusBefore,
       dispatched,
       vendorRefused: opts.vendorRefused,
@@ -5386,7 +5394,9 @@ export class CommerceService {
             : 'الطلب ده مفيهوش مبلغ محصّل يتسترد — الاسترداد للطلبات المدفوعة أو المسلّمة كاش بس.');
         }
         const collectedPaymentStatus = o.paymentStatus;
-        const total = round2(Number(o.total));
+        // السقف المحصّل فعلًا (عربون الجزئي قبل التسليم) لا الإجمالي
+        // — تدقيق فلوس 2026-12-15، توأم refundBooking.
+        const total = orderCollectedAmount(o);
         const priorRows = await em.find(RefundRequest, { where: { orderId: o.id } });
         // استرداد العرض الجزئي قلّل إجمالي الطلب أصلًا — خصمه من
         // السقف تاني ياكل الباقي مرتين (إصلاح فلوس 1). يُحسب في
@@ -5394,9 +5404,7 @@ export class CommerceService {
         const priorApprovedAll = round2(priorRows
           .filter((r) => APPROVED.includes(r.status))
           .reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
-        const priorApproved = round2(priorRows
-          .filter((r) => APPROVED.includes(r.status) && !r.partialOfferId)
-          .reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
+        const priorApproved = priorApprovedAll;
         const remaining = round2(total - priorApproved);
         // MoneyWF audit: explicit raw-body amount is piastre-exact
         // or rejected (same policy as commission cash-paid) —
@@ -7512,6 +7520,39 @@ export class CommerceService {
     return diff > 0 ? diff : 0;
   }
 
+  /** رسم التوصيل المدفوع أونلاين من المحصّل فعلًا: الرسم القديم
+   *  داخل الإجمالي لا يُسترد إلا لو الإجمالي كله اتحصّل، لا من
+   *  عربون جزئي أصغر منه (تدقيق فلوس 2026-12-15). */
+  private feeCollectedOnline(o: Order): number {
+    return orderCollectedAmount(o) >= round2(Number(o.total))
+      ? this.feePaidOnline(o) : 0;
+  }
+
+  /** مستحق استرداد طلب من المحصّل فعلًا (تدقيق فلوس 2026-12-15):
+   *  عربون الجزئي قبل التسليم لا الإجمالي، ناقص ما استُرد جزئيًا
+   *  أصلًا (قبول جزئي قلّل الإجمالي ودفع/خصم جزءًا — الباقي فقط
+   *  يُسترد عند الإلغاء، لا المحصّل كله مرة تانية). */
+  private async orderRefundComputation(o: Order, extra: {
+    paid: boolean; orderStatus?: string | null;
+    dispatched?: boolean; vendorRefused?: boolean; defective?: boolean;
+  }): Promise<RefundComputation> {
+    const rows = await this.refunds.find({ where: { orderId: o.id } });
+    const partialApproved = round2(rows
+      .filter((r) => r.partialOfferId
+        && ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'].includes(r.status))
+      .reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
+    const fee = this.feeCollectedOnline(o);
+    return computeOrderRefund({
+      paid: extra.paid,
+      paidAmount: Math.max(0, round2(orderCollectedAmount(o) - partialApproved - fee)),
+      deliveryFeePaidOnline: fee,
+      orderStatus: extra.orderStatus,
+      dispatched: extra.dispatched,
+      vendorRefused: extra.vendorRefused,
+      defective: extra.defective,
+    });
+  }
+
   /** Did this order ever leave the business (picked up / on its way /
    *  delivered)? The delivery row is the signal; the status history is
    *  the backstop for orders whose delivery row is gone. */
@@ -8648,12 +8689,10 @@ export class CommerceService {
         throw new BadRequestException('الطلب المسلَّم استرداده لمنتج معيب بس (استبدال) — اكتب سبب العيب في طلب الاسترداد.');
       }
       const terminal = o.status === 'delivered' || o.status === 'cancelled';
-      const comp = computeOrderRefund({
+      const comp = await this.orderRefundComputation(o, {
         // المؤكد بس: مدفوع أونلاين أو COD مسلَّم محصَّل؛ إيصال
         // معلّق على طلب ملغي لا يُسترد قبل تأكيده (بند 3).
         paid: terminal ? orderMoneyCollected(o) : o.paymentStatus === 'paid',
-        paidAmount: Number(o.total) - this.feePaidOnline(o),
-        deliveryFeePaidOnline: this.feePaidOnline(o),
         orderStatus: o.status,
         dispatched: await this.orderWasDispatched(o),
         defective: dto.defective,
@@ -8796,13 +8835,21 @@ export class CommerceService {
         const siblings = parentId ? await qr.manager.find(RefundRequest, {
           where: r.kind === 'order' ? { orderId: parentId } : { bookingId: parentId },
         }) : [r];
-        const cap = Math.max(0, ...siblings.map((x) => Number(x.originalTotal ?? 0)),
-          Number(r.originalTotal ?? 0));
+        // سقف الطلب المحصّل فعلًا (عربون الجزئي) لا لقطة الإجمالي —
+        // تدقيق فلوس 2026-12-15. الحجز يبقى بلقطة إجماليه (مستحقه
+        // مسعَّر من paidAmount المؤكد أصلًا). الجزئي المعتمد يدخل
+        // في المحسوب: مجموع كل الاستردادات لا يعدّي المحصّل.
+        const parentOrder = r.kind === 'order' && parentId
+          ? await qr.manager.findOne(Order, { where: { id: parentId } }) : null;
+        const cap = parentOrder
+          ? orderCollectedAmount(parentOrder)
+          : Math.max(0, ...siblings.map((x) => Number(x.originalTotal ?? 0)),
+            Number(r.originalTotal ?? 0));
         const approvedOthers = siblings
-          .filter((x) => x.id !== r.id && !x.partialOfferId
+          .filter((x) => x.id !== r.id
             && ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'].includes(x.status))
           .reduce((sum, x) => sum + Number(x.amount ?? 0), 0);
-        if (cap > 0 && !r.partialOfferId
+        if (cap > 0
           && round2(approvedOthers + Number(r.amount)) > round2(cap) + 0.005) {
           throw new BadRequestException('مجموع الاستردادات هيعدّي المبلغ المدفوع أصلًا — راجع الاستردادات السابقة الأول');
         }
@@ -9772,10 +9819,18 @@ export class CommerceService {
             await tx.save(row);
           }
         }
-        const refundAmount = round2(Math.max(0, Math.min(removedTotal, Number(offerTx.proposedRefund), Number(oTx.total))));
+        // تدقيق فلوس 2026-12-15: قيمة الأصناف غير المتوفرة تخصم
+        // من الباقي غير المحصّل أولًا (balanceDue) — الاسترداد
+        // النقدي للمحفظة هو الفائض فوق الباقي بس. قبل الإصلاح كان
+        // طلب جزئي (عربون 50، باقي 150) يسترد قيمة الصنف كاملة
+        // (150) في المحفظة والباقي لسه مستحقًا كاملًا عند التسليم.
+        const removedCapped = round2(Math.max(0, Math.min(removedTotal, Number(offerTx.proposedRefund), Number(oTx.total))));
+        const balanceBefore = Math.max(0, round2(Number(oTx.balanceDue ?? 0)));
+        const refundAmount = round2(Math.max(0, removedCapped - balanceBefore));
         const totalBefore = Number(oTx.total);
-        oTx.total = round2(Number(oTx.total) - refundAmount);
-        oTx.subtotal = round2(Number(oTx.subtotal) - refundAmount);
+        oTx.total = round2(Number(oTx.total) - removedCapped);
+        oTx.subtotal = round2(Number(oTx.subtotal) - removedCapped);
+        oTx.balanceDue = round2(Math.max(0, balanceBefore - removedCapped));
         await tx.save(oTx);
         let refundRequest: RefundRequest | null = null;
         let refundCreated = false;
@@ -9798,7 +9853,7 @@ export class CommerceService {
         }
         await tx.save(AuditLog, tx.create(AuditLog, {
           actorId: user.id, action: 'order.partial_accepted', resourceType: 'order',
-          resourceId: oTx.id, details: { orderNumber: oTx.orderNumber, offerId: offerTx.id, removedTotal: refundAmount, refundRequestId: refundRequest?.id ?? null },
+          resourceId: oTx.id, details: { orderNumber: oTx.orderNumber, offerId: offerTx.id, removedTotal: removedCapped, refundAmount, balanceDueAfter: oTx.balanceDue, refundRequestId: refundRequest?.id ?? null },
         }));
         return { offer: offerTx, order: oTx, refundRequest, refundCreated, refundAmount };
       });
@@ -12135,10 +12190,20 @@ export class CommerceService {
     created = (isLesson || svcIdemKey || quote)
       ? await this.ds.transaction(async (tx) => {
           // Serialise concurrent lesson bookings for this vendor+date.
-          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${dto.date}`]);
-          const live = await tx.find(Booking, {
-            where: { vendorId: vendor.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
-          });
+          // Concurrency audit 2026-12-15: lock/read the neighbouring
+          // days too (ordered, like resource bookings) — a 23:30
+          // lesson spills past midnight and must clash with a 00:00
+          // lesson next day, which a same-date-only check missed.
+          for (const d of [shiftDateStr(dto.date, -1), dto.date, shiftDateStr(dto.date, 1)]) {
+            await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${d}`]);
+          }
+          const live: Array<Booking & { startMin: number; endMin: number }> = [];
+          for (const off of [-1, 0, 1]) {
+            const rows = await tx.find(Booking, {
+              where: { vendorId: vendor.id, date: shiftDateStr(dto.date, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+            });
+            live.push(...rows.map((b) => ({ ...b, ...bookingInterval(b, off) })));
+          }
           const sMin = minutesOf(startTime);
           const eMinRaw = minutesOf(endTime);
           const eMin = eMinRaw <= sMin ? eMinRaw + 1440 : eMinRaw;
@@ -12620,7 +12685,7 @@ export class CommerceService {
     if (!newStart) throw new BadRequestException('الفترة لازم تكون صباحي أو بعد الظهر أو مسائي أو وقت بصيغة HH:MM');
     const prepared = await this.prepareReschedule(b, vendorId, newDate, newStart);
     const updated = await this.ds.transaction(async (tx) =>
-      this.applyRescheduleInTx(tx, prepared.b, prepared.vendor, prepared.r, prepared.lessonRes, prepared.newDate, prepared.newStart, prepared.newEnd, prepared.durationMins));
+      this.applyRescheduleInTx(tx, prepared.b, prepared.vendor, prepared.r, prepared.lessonRes, prepared.newDate, prepared.newStart, prepared.newEnd, prepared.durationMins, prepared.isLesson));
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.rescheduled', resourceType: 'booking',
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId, oldDate: prepared.oldDate, oldStartTime: prepared.oldStart, newDate: prepared.newDate, newStartTime: prepared.newStart },
@@ -12679,7 +12744,7 @@ export class CommerceService {
       }
       const out: Booking[] = [];
       for (const p of sorted) {
-        out.push(await this.applyRescheduleInTx(tx, p.b, p.vendor, p.r, p.lessonRes, p.newDate, p.newStart, p.newEnd, p.durationMins));
+        out.push(await this.applyRescheduleInTx(tx, p.b, p.vendor, p.r, p.lessonRes, p.newDate, p.newStart, p.newEnd, p.durationMins, p.isLesson));
       }
       return out;
     });
@@ -12721,10 +12786,16 @@ export class CommerceService {
     const newEnd = addMinutes(newStart, durationMins);
     const slotOk = vendorSlotAvailable(vendor, newDate, newStart, newEnd);
     if (!slotOk.ok) throw new BadRequestException(`الحجز ${b.bookingNumber}: ${slotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل'}`);
-    const lessonRes = !r && (await this.isLessonBooking(vendor))
+    // Concurrency audit 2026-12-15: carry isLesson separately — an
+    // education vendor with NO lesson resource still gets capacity 1
+    // at create, but reschedule keyed the whole check on lessonRes
+    // and skipped it when the resource was absent (double-book by
+    // moving a lesson onto an occupied slot).
+    const isLesson = !r && (await this.isLessonBooking(vendor));
+    const lessonRes = isLesson
       ? await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } })
       : null;
-    return { b, vendor, r, lessonRes, newDate, newStart, newEnd, durationMins, oldDate: b.date, oldStart: b.startTime };
+    return { b, vendor, r, lessonRes, isLesson, newDate, newStart, newEnd, durationMins, oldDate: b.date, oldStart: b.startTime };
   }
 
   /** قلب إعادة الجدولة جوه معاملة: ساعات المورد + الفترة المعطّلة
@@ -12732,7 +12803,7 @@ export class CommerceService {
    *  منع الحجز المزدوج بتداخل الفترات مع قفل استشاري على
    *  (المورد + التاريخ) — وفحص تعارض الدرس لحجوزات الخدمة التعليمية
    *  (نفس فحص createServiceBooking). السعر وعدد الساعات مبيتغيروش. */
-  private async applyRescheduleInTx(tx: EntityManager, b: Booking, vendor: Vendor, r: BookableResource | null, lessonRes: BookableResource | null, newDate: string, newStart: string, newEnd: string, durationMins: number): Promise<Booking> {
+  private async applyRescheduleInTx(tx: EntityManager, b: Booking, vendor: Vendor, r: BookableResource | null, lessonRes: BookableResource | null, newDate: string, newStart: string, newEnd: string, durationMins: number, isLesson = false): Promise<Booking> {
     // R1-team15 — قفل صف الحجز وإعادة قراءته جوه المعاملة قبل أي
     // فحص/حفظ: `b` قُرئ برّه المعاملة، وحفظه كما هو كان يكتب فوق
     // إلغاء/إكمال تزامن مع النقل (إثبات: إلغاء أثناء انتظار قفل
@@ -12826,23 +12897,31 @@ export class CommerceService {
           });
         }
       }
-    } else if (lessonRes) {
+    } else if (isLesson || lessonRes) {
       // حجز خدمة تعليمي (درس): فحص ساعات الدرس + تعارض الساعة.
-      if (lessonRes.workingHours) {
+      // بلا مورد درس: السعة الافتراضية 1 زي الإنشاء بالظبط
+      // (تدقيق التزامن 2026-12-15 — كان الفحص يتخطى كله).
+      if (lessonRes?.workingHours) {
         if (newStart < lessonRes.workingHours.from || newEnd > lessonRes.workingHours.to) {
           throw new BadRequestException(`خارج مواعيد الدرس (${lessonRes.workingHours.from}–${lessonRes.workingHours.to})`);
         }
       }
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${newDate}`]);
-      const liveAll = await tx.find(Booking, {
-        where: { vendorId: vendor.id, resourceId: IsNull(), date: newDate, status: In(['confirmed', 'awaiting_payment_confirmation']) },
-      });
-      const live = liveAll.filter((x) => x.id !== b.id);
+      // أقفال/قراءة الأيام المجاورة لعابر منتصف الليل (نفس الإنشاء).
+      for (const d of [shiftDateStr(newDate, -1), newDate, shiftDateStr(newDate, 1)]) {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${d}`]);
+      }
+      const live: Array<Booking & { startMin: number; endMin: number }> = [];
+      for (const off of [-1, 0, 1]) {
+        const rows = await tx.find(Booking, {
+          where: { vendorId: vendor.id, resourceId: IsNull(), date: shiftDateStr(newDate, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+        });
+        live.push(...rows.filter((x) => x.id !== b.id).map((x) => ({ ...x, ...bookingInterval(x, off) })));
+      }
       const startMin = minutesOf(newStart);
       const endMin = startMin + 60;
       // سعة الدرس من إعداد المعلم (نفس createServiceBooking) —
       // كان النقل بمنع صلب 1 حتى لو السعة أكبر.
-      const cap = resourceCapacity(lessonRes);
+      const cap = lessonRes ? resourceCapacity(lessonRes) : { half: 1, hour: 1 };
       if (!capacityAllows(live, startMin, endMin, cap.half, cap.hour)) {
         throw new ConflictException(
           cap.half === 1 && cap.hour === 1
@@ -13807,7 +13886,7 @@ export class CommerceService {
     await this.receipts.remove(r);
     // R64 Path A (D19) — صورة الإيصال في الدلو تُحذف مع الإيصال
     // (best-effort: فشل التخزين لا يمنع حذف الصف).
-    const receiptPhotoPath = extractStoragePath(r.receiptPhotoUrl);
+    const receiptPhotoPath = extractStoragePath(r.receiptPhotoUrl, [r.userId, user.id]);
     if (receiptPhotoPath) {
       try { await this.uploads.removeObject(receiptPhotoPath); } catch { /* best effort — لا يمنع الحذف */ }
     }
@@ -14930,7 +15009,11 @@ export class CommerceService {
       // تكرر الإشعارات — الخاسر يرى الحالة النهائية.
       const handoverAt = new Date();
       const claim = await this.deliveries.update(
-        { id: d.id, status: 'on_way', handoverRequestedAt: IsNull() },
+        // Concurrency audit 2026-12-15: courierId in the CAS — a job
+        // apologized/reassigned and re-accepted by another courier
+        // back into the same status must not be advanced by the old
+        // courier's in-flight request.
+        { id: d.id, courierId: c.id, status: 'on_way', handoverRequestedAt: IsNull() },
         { handoverRequestedAt: handoverAt, ...(proofImageUrl ? { proofImageUrl } : {}) },
       );
       if (!claim.affected) {
@@ -14966,7 +15049,10 @@ export class CommerceService {
     // سباق مع اعتذار/إلغاء كان آخر كاتب يكسب ويُحيي حالة ملغاة
     // (ويكتب فوق حقول الكود القديمة). الخاسر 400 واضح بلا إشعارات.
     const stageClaim = await this.deliveries.update(
-      { id: d.id, status: stageFrom[status] as Delivery['status'] },
+      // courierId in the CAS (see handover claim above): status alone
+      // let the previous courier advance a reassigned job once the
+      // new courier had accepted it back into the same status.
+      { id: d.id, courierId: c.id, status: stageFrom[status] as Delivery['status'] },
       { status: status as Delivery['status'], ...(proofImageUrl ? { proofImageUrl } : {}) },
     );
     if (!stageClaim.affected) {

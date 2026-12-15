@@ -502,12 +502,15 @@ export class MulterErrorFilter implements ExceptionFilter {
  *  `photos` (الجزء بعد `/storage/v1/object/public/photos/` أو بعد
  *  `/storage/v1/object/photos/`). أي رابط آخر (Unsplash، data:،
  *  رابط خارجي) يعطي null — الصورة ليست في الدلو فلا تُحذف. */
-export function extractStoragePath(url: string | null | undefined): string | null {
+export const CANONICAL_STORAGE_PATH_RE = /^(receipt|product|rx|vendor|ad|avatar|document)\/([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36})\.(jpg|jpeg|png|webp)$/;
+export function extractStoragePath(url: string | null | undefined, expectedOwners?: readonly (string | null | undefined)[]): string | null {
   if (!url || typeof url !== 'string') return null;
   const m = url.match(/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(.+)$/);
   if (!m) return null;
-  const path = m[1].split('?')[0].split('#')[0].replace(/^\/+/, '');
-  if (!path || path.includes('..')) return null;
+  const path = m[1].split('?')[0].split('#')[0];
+  const cm = CANONICAL_STORAGE_PATH_RE.exec(path);
+  if (!cm) return null;
+  if (expectedOwners && expectedOwners.length && !expectedOwners.includes(cm[2])) return null;
   return path;
 }
 

@@ -388,3 +388,45 @@ export function orderMoneyCollected(o: {
   if (o.paymentStatus === 'paid') return true;
   return o.paymentStatus === 'pending_cod' && o.status === 'delivered';
 }
+
+/** Money-adversarial audit 2026-12-15 — المبلغ المحصّل فعلًا من طلب:
+ *  طلب الدفع الجزئي (split_cash/split_online) يصير paymentStatus='paid'
+ *  بعد تأكيد إيصال العربون فقط، والباقي يُحصَّل عند التسليم — فقبل
+ *  التسليم المحصّل هو العربون (amountDueNow، شاملًا رصيد المحفظة
+ *  المطبَّق لأنه مال مستحق للعميل استُهلك)، وبعد التسليم الإجمالي
+ *  كاملًا. الاسترداد والمحفظة والعمولة تُسقَّف بهذا الرقم أبدًا
+ *  بالإجمالي: قبل الإصلاح كان إلغاء طلب جزئي (إجمالي 200، عربون 50)
+ *  يسترد 200 في محفظة العميل — 150 لم تُدفع أصلًا. الطلبات القديمة
+ *  بلا لقطة سياسة والكامل أونلاين وCOD المسلَّم: الإجمالي كما كان. */
+export function orderCollectedAmount(o: {
+  status?: string | null; paymentStatus?: string | null;
+  paymentModeSnapshot?: string | null;
+  amountDueNow?: number | string | null;
+  balanceDue?: number | string | null;
+  total?: number | string | null;
+}): number {
+  const total = Math.max(0, round2(Number(o.total ?? 0)));
+  if (o.paymentStatus === 'paid' || o.paymentStatus === 'refunded') {
+    if (o.status === 'delivered') {
+      // المسلَّم: العربون + الباقي المحصّل عند التسليم (balanceDue
+      // بعد خصم القبول الجزئي) — قد يزيد عن الإجمالي الحالي
+      // المخفَّض جزئيًا، ولا يقل عنه.
+      return Math.max(total, round2(
+        Math.max(0, round2(Number(o.amountDueNow ?? 0)))
+        + Math.max(0, round2(Number(o.balanceDue ?? 0)))));
+    }
+    if (o.paymentModeSnapshot === 'cash_full') return 0;
+    // amountDueNow لقطة المستحق أونلاين وقت الإنشاء: عربون الجزئي،
+    // أو الإجمالي الأصلي للكامل أونلاين — لا يُقيَّد بالإجمالي
+    // الحالي: قبول جزئي يقلّل الإجمالي بعد التحصيل، والمحصّل
+    // التاريخي يبقى كما دُفع (والمسترد الجزئي يُخصم منه في حساب
+    // الباقي، لا يُخفى بتقليل السقف مرتين). صف قديم بلا لقطة
+    // (amountDueNow صفر وبلا وضع) يرجع للإجمالي كما كان.
+    const dueNow = Math.max(0, round2(Number(o.amountDueNow ?? 0)));
+    if (o.paymentModeSnapshot != null) return dueNow;
+    if (dueNow > 0) return dueNow;
+    return total;
+  }
+  if (o.paymentStatus === 'pending_cod' && o.status === 'delivered') return total;
+  return 0;
+}

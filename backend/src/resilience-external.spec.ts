@@ -172,9 +172,9 @@ describe('storage down', () => {
 
   it('network rejection on delete/list is 502, and removeObjects reports per-path failure', async () => {
     const svc = new UploadsService((async () => { throw new TypeError('fetch failed'); }) as any);
-    await expect(svc.removeObject('product/u1/x.jpg')).rejects.toMatchObject({ status: 502 });
+    await expect(svc.removeObject('product/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg')).rejects.toMatchObject({ status: 502 });
     await expect(svc.listObjects('product/')).rejects.toMatchObject({ status: 502 });
-    const res = await svc.removeObjects(['product/u1/x.jpg']);
+    const res = await svc.removeObjects(['product/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg']);
     expect(res.deleted).toBe(0);
     expect(res.failed).toHaveLength(1);
     expect(res.failed[0].reason).not.toContain('fetch failed');
@@ -184,7 +184,7 @@ describe('storage down', () => {
     const svc = new UploadsService((async () => ({
       ok: false, status: 503, text: async () => 'down', json: async () => ({}),
     })) as any);
-    await expect(svc.downloadPrivate('photos-private', 'receipt/u1/x.jpg'))
+    await expect(svc.downloadPrivate('photos-private', 'receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg'))
       .rejects.toMatchObject({ status: 502 });
   });
 

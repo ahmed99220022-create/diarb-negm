@@ -317,7 +317,7 @@ export class ProductDto {
   @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) descriptionEn?: string | null;
   @IsString() @MaxLength(128) categoryId!: string;
   /** السعر إجباري وأكبر من صفر (الخدمة تفرضه؛ R1-D001). */
-  @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'سعر المنتج لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى) — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
   @Max(99999999.99) price!: number;
   @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) oldPrice?: number | null;
   @IsOptional() @IsString() @MaxLength(32) unit?: string;
@@ -3973,7 +3973,7 @@ export class CatalogService {
     await this.products.remove(p);
     // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج
     // (best-effort: فشل التخزين لا يمنع حذف الصف).
-    const productPhotoPath = extractStoragePath(p.imageUrl);
+    const productPhotoPath = extractStoragePath(p.imageUrl, [v.ownerId, ownerId]);
     if (productPhotoPath) {
       try { await this.uploads.removeObject(productPhotoPath); } catch { /* best effort — لا يمنع الحذف */ }
     }

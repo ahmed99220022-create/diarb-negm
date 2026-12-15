@@ -3897,7 +3897,7 @@ export class PeopleService {
       // (orderMoney/bookingMoney) — notes/addresses/photos stay
       // in the DB instead of riding every summary load. Field
       // sets identical in final-gate-perf and global-scale.
-      () => opts?.commission === false ? Promise.resolve([] as Order[]) : repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentMethod: true, paymentStatus: true, total: true, subtotal: true, cashOnDeliveryFee: true, deliveryFee: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true } }),
+      () => opts?.commission === false ? Promise.resolve([] as Order[]) : repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentMethod: true, paymentStatus: true, total: true, subtotal: true, cashOnDeliveryFee: true, deliveryFee: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, paymentModeSnapshot: true, amountDueNow: true, balanceDue: true, createdAt: true } }),
       () => opts?.commission === false ? Promise.resolve([] as Booking[]) : repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentStatus: true, totalPrice: true, paidAmount: true, paymentMethod: true, balanceMethod: true, paidOnlineAmount: true, paidCashAmount: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true, resourceId: true, resourceType: true } }),
       () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
         .then((r: any) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
@@ -4105,6 +4105,9 @@ export class PeopleService {
         cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
         approvedRefundAmount: refundEntry?.amount ?? 0,
         paidTotal: refundEntry?.originalTotal ?? undefined,
+        paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+        amountDueNow: o.amountDueNow ?? null,
+        balanceDue: o.balanceDue ?? null,
         commissionRate: ct.rate,
         commissionAccrues: ct.accrues,
       });
@@ -5014,6 +5017,9 @@ export class PeopleService {
           cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
           approvedRefundAmount: refundEntry?.amount ?? 0,
           paidTotal: refundEntry?.originalTotal ?? undefined,
+          paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+          amountDueNow: o.amountDueNow ?? null,
+          balanceDue: o.balanceDue ?? null,
           commissionRate: orderEligible
             ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : effectivePct) : 0,
           commissionAccrues: orderEligible

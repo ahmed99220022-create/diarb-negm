@@ -60,7 +60,7 @@ export function observabilityFlag(
 // ---------------------------------------------------------------------------
 // Redaction — the single choke point before anything reaches a log sink.
 // ---------------------------------------------------------------------------
-const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv|email|phone|mobile|whatsapp|national[_-]?id|address|verification|otp[_-]?code|refresh|vapid|p256dh|endpoint|dn_refresh|supabase)/i;
+const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv|email|phone|mobile|whatsapp|national[_-]?id|address|verification|otp[_-]?code|refresh|vapid|p256dh|endpoint|dn_refresh|supabase|delivery[_-]?code|location|gps|signature|instapay|wallet|bank)/i;
 const MAX_LOG_STRING = 500;
 const MAX_LOG_DEPTH = 4;
 const MAX_LOG_KEYS = 32;
@@ -69,7 +69,15 @@ const MAX_LOG_KEYS = 32;
  *  stacks routinely embed connection strings, bearer tokens, signed
  *  URLs and user emails/phones). Bounded length, newline-safe. */
 export function redactLogString(input: unknown, maxLength = MAX_LOG_STRING): string {
-  let s = String(input ?? '');
+  // Privacy audit 2026-12-15: Arabic-Indic/Eastern digits bypassed
+  // every \d shape below (phone/OTP/national-id in ٠١٠… form leaked
+  // verbatim). Normalise to ASCII first — log diagnostics only.
+  let s = String(input ?? '')
+    .replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
+    .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
+    // Parenthesised phone head «(0101) 234 5678» — unfold so the
+    // mobile shape below can match the whole number.
+    .replace(/\((01[0125]\d{1,2})\)\s*(?=\d)/g, '$1 ');
   s = s
     // Phase8-B L-1: this app's OWN credential shapes, bare (not only
     // as token=…/Bearer): opaque refresh token dnr.<session>.<secret>
@@ -101,27 +109,34 @@ export function redactLogString(input: unknown, maxLength = MAX_LOG_STRING): str
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     // JWT shape
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[redacted-jwt]')
-    // key=value / key: value for sensitive keys (quoted or bare).
+    // key=value / key: value for sensitive keys (quoted or bare;
+    // privacy audit 2026-12-15: JSON-quoted keys "password":"…"
+    // in a stringified object bypassed this — optional quote now).
     // Compound keys (refresh_token, access_token, …) named explicitly:
     // \btoken\b never matches inside refresh_token.
-    .replace(/\b(password|passwd|secret|refresh[_-]?token|access[_-]?token|id[_-]?token|token|api[_-]?key|otp|authorization|cookie|email|phone|mobile|iban|card(?:[_-]?number)?|cvv|p256dh|endpoint)\b\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi, '$1=[redacted]')
+    .replace(/\b(password|passwd|secret|refresh[_-]?token|access[_-]?token|id[_-]?token|token|api[_-]?key|otp|authorization|cookie|email|phone|mobile|iban|card(?:[_-]?number)?|cvv|p256dh|endpoint|instapay|wallet(?:[_-]?number)?|national[_-]?id|delivery[_-]?code|verification[_-]?code|address|lat|lng|latitude|longitude|location|signature|bank[_-]?account|account(?:[_-]?(?:number|name))?|payment[_-]?details?)\b["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi, '$1=[redacted]')
     // query-string secrets if a full URL slipped through
     .replace(/([?&](?:token|code|otp|key|secret|signature|sig)=)[^&\s'"]+/gi, '$1[redacted]')
     // well-known secret-token shapes (provider keys in error text)
     .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[redacted-token]')
     // emails + Egyptian mobiles (01xxxxxxxxx, optional +20, spaced)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
-    .replace(/(?:(?:\+20|0020)[\s-]?1[0125](?:[\s-]?\d){8}|\b01[0125](?:[\s-]?\d){8})\b/g, '[redacted-phone]')
+    // InstaPay handle has no TLD dot — the email shape misses it.
+    .replace(/[A-Za-z0-9._-]+@instapay\b/gi, '[redacted-instapay]')
+    .replace(/(?:(?:\+20|0020)[\s.-]?1[0125](?:[\s.-]?\d){8}|\b01[0125](?:[\s.-]?\d){8})\b/g, '[redacted-phone]')
     // other international phones (+<country><number>, 8-15 digits)
-    .replace(/\+\d[\d\s-]{7,16}\d\b/g, '[redacted-phone]')
+    .replace(/\+\d[\d\s.-]{7,16}\d\b/g, '[redacted-phone]')
     // IBAN (EG + generic) and payment-card numbers (grouped or
     // 15-19 contiguous digits — redacting a long id in a log is
     // harmless, leaking a card number is not)
-    .replace(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b/g, '[redacted-iban]')
+    .replace(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b/gi, '[redacted-iban]')
     .replace(/\b(?:\d{4}[\s-]){3}\d{4}\b|\b\d{15,19}\b/g, '[redacted-card]')
+    // Bare 11-14 digit runs: national id (14), bank/wallet account
+    // numbers — same rule push masking already applies (>=11).
+    .replace(/\b\d{11,14}\b/g, '[redacted-number]')
     // verification/OTP codes in prose ("code is 123456", "رمز التحقق 1234")
     .replace(/\b(otp|verification code|code|pin)\b(\s*(?:is|:|=)?\s*)\d{4,8}\b/gi, '$1$2[redacted-code]')
-    .replace(/(رمز(?:\s+التحقق)?\s*(?:هو|:)?\s*)\d{4,8}\b/g, '$1[redacted-code]');
+    .replace(/((?:الكود|كود(?:\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل))?|رمز(?:\s+(?:التحقق|التأكيد|التسليم|الاستلام))?)\s*(?:هو|:|=)?\s*)\d{4,8}\b/g, '$1[redacted-code]');
   const cap = Math.min(Math.max(maxLength, 0), 8000);
   if (s.length > cap) s = `${s.slice(0, cap)}…[truncated]`;
   return s;
@@ -181,6 +196,9 @@ const AUDIT_SENSITIVE_SEGMENTS: ReadonlySet<string> = new Set([
   // details are bearer URLs — the audit list must not hand them out).
   'national', 'latitude', 'longitude', 'lat', 'lng', 'coordinates',
   'url', 'urls',
+  // Privacy audit 2026-12-15: push capability endpoint/keys, precise
+  // location object, and signature values in audit details.
+  'endpoint', 'p256dh', 'vapid', 'location', 'gps', 'signature',
 ]);
 const AUDIT_SENSITIVE_JOINED: ReadonlySet<string> = new Set([
   'apikey', 'privatekey', 'cardnumber', 'bankaccount', 'accountnumber',
@@ -188,6 +206,9 @@ const AUDIT_SENSITIVE_JOINED: ReadonlySet<string> = new Set([
   'paymentdetails', 'paymentdetail', 'verificationcode', 'accesstoken',
   'refreshtoken', 'bankaccountnumber',
   'nationalidnumber', 'accountholder', 'holdername', 'documentnumber',
+  // Privacy audit 2026-12-15: delivery OTP + private photo fields
+  // whose key carries no 'url' segment (signed/capability links).
+  'deliverycode', 'receiptphoto', 'proofphoto', 'documentphoto',
 ]);
 function isAuditSensitiveKey(key: string): boolean {
   const segments = key

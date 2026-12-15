@@ -427,8 +427,8 @@ describe('UploadsService — R64 Path A storage delete', () => {
   });
 
   it('extractStoragePath(): bucket URL ⇒ path; external/data URL ⇒ null', () => {
-    expect(extractStoragePath(`${SUPABASE_URL}/storage/v1/object/public/photos/receipt/u1/abc.jpg`)).toBe('receipt/u1/abc.jpg');
-    expect(extractStoragePath(`${SUPABASE_URL}/storage/v1/object/photos/product/u2/x.png?token=1`)).toBe('product/u2/x.png');
+    expect(extractStoragePath(`${SUPABASE_URL}/storage/v1/object/public/photos/receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg`)).toBe('receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg');
+    expect(extractStoragePath(`${SUPABASE_URL}/storage/v1/object/photos/product/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.png?token=1`)).toBe('product/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.png');
     expect(extractStoragePath('https://images.unsplash.com/photo-123?w=640')).toBeNull();
     expect(extractStoragePath('data:image/jpeg;base64,/9j/')).toBeNull();
     expect(extractStoragePath(null)).toBeNull();
@@ -454,17 +454,17 @@ describe('UploadsService — R64 Path A storage delete', () => {
 
   it('removeObject() DELETEs the object path and returns deleted:true', async () => {
     const { svc, calls } = serviceWithFakeDelete(200);
-    await expect(svc.removeObject('receipt/u1/abc.jpg')).resolves.toEqual({ deleted: true, path: 'receipt/u1/abc.jpg' });
+    await expect(svc.removeObject('receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg')).resolves.toEqual({ deleted: true, path: 'receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg' });
     // الحساس: الخاص أولًا (404 من الـfake) ثم العام القديم.
     expect(calls).toHaveLength(2);
-    expect(calls[0].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/receipt/u1/abc.jpg`);
+    expect(calls[0].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg`);
     expect(calls[1].init?.method).toBe('DELETE');
-    expect(calls[1].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/receipt/u1/abc.jpg`);
+    expect(calls[1].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg`);
   });
 
   it('removeObject() treats a 404 as already-deleted (idempotent)', async () => {
     const { svc } = serviceWithFakeDelete(404);
-    await expect(svc.removeObject('receipt/u1/abc.jpg')).resolves.toEqual({ deleted: true, path: 'receipt/u1/abc.jpg' });
+    await expect(svc.removeObject('receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg')).resolves.toEqual({ deleted: true, path: 'receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg' });
   });
 
   it('removeObject() rejects unknown prefixes and ".." with 400 before any network call', async () => {
@@ -476,21 +476,21 @@ describe('UploadsService — R64 Path A storage delete', () => {
 
   it('removeObject() maps a storage failure to 502', async () => {
     const { svc } = serviceWithFakeDelete(500);
-    await expect(svc.removeObject('receipt/u1/abc.jpg')).rejects.toMatchObject({ status: 502 });
+    await expect(svc.removeObject('receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg')).rejects.toMatchObject({ status: 502 });
   });
 
   it('removeObjects() is best-effort: one failure is reported, the rest still delete', async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      if (url.includes('good.jpg')) return okResponse(200, {});
+      if (url.includes('22222222')) return okResponse(200, {});
       return okResponse(500, { message: 'boom' });
     });
     const svc = new UploadsService(fetchFn as any);
-    const res = await svc.removeObjects(['receipt/u1/good.jpg', 'receipt/u1/bad.jpg', 'receipt/u1/good.jpg']);
+    const res = await svc.removeObjects(['receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg', 'receipt/11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333.jpg', 'receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg']);
     expect(res.deleted).toBe(1);
     expect(res.failed).toHaveLength(1);
-    expect(res.failed[0].path).toBe('receipt/u1/bad.jpg');
+    expect(res.failed[0].path).toBe('receipt/11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333.jpg');
     // R4-D502: reason is the Arabic diagnostic, never raw text.
     expect(res.failed[0].reason).toBe(
       'حذف ملف من التخزين — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم',
@@ -506,14 +506,14 @@ describe('UploadsService — R64 Path A storage delete', () => {
     const logSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     let res: Awaited<ReturnType<UploadsService['removeObjects']>>;
     try {
-      res = await svc.removeObjects(['receipt/u1/x.jpg']);
+      res = await svc.removeObjects(['receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg']);
     } finally {
       expect(logSpy.mock.calls.flat().join(' ')).toContain('fetch failed');
       logSpy.mockRestore();
     }
     expect(res.deleted).toBe(0);
     expect(res.failed).toHaveLength(1);
-    expect(res.failed[0].path).toBe('receipt/u1/x.jpg');
+    expect(res.failed[0].path).toBe('receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg');
     expect(res.failed[0].reason).toBe(
       'حذف ملف من التخزين — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم',
     );

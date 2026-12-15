@@ -167,6 +167,9 @@ export function employeeOrderCollected(o: {
   subtotal?: number;
   cashOnDeliveryFee?: number;
   originalTotal?: number | null;
+  paymentModeSnapshot?: string | null;
+  amountDueNow?: number | string | null;
+  balanceDue?: number | string | null;
 }): number {
   return orderMoney({
     status: o.status, paymentMethod: o.paymentMethod ?? null,
@@ -175,5 +178,8 @@ export function employeeOrderCollected(o: {
     cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? 0),
     approvedRefundAmount: 0, commissionRate: 0, commissionAccrues: false,
     paidTotal: o.originalTotal ?? undefined,
+    paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+    amountDueNow: o.amountDueNow ?? null,
+    balanceDue: o.balanceDue ?? null,
   }).paid;
 }
