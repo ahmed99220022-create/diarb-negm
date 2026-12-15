@@ -62,6 +62,7 @@ import { syncNewsSectionBase } from '../owner-options';
 import { parsePagination, paginateArray, slimProductForList } from '../pagination';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
+import { bilingualPair } from '../content-i18n';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
@@ -125,7 +126,10 @@ export class VendorDto {
   @IsOptional() @IsString() @MaxLength(255) nameEn?: string;
   @IsString() @MaxLength(128) categoryId!: string;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(5000) descriptionEn?: string | null;
   @IsOptional() @IsString() @MaxLength(1000) hours?: string;
+  @IsOptional() @IsString() @MaxLength(1000) hoursEn?: string | null;
+  @IsOptional() @IsString() @MaxLength(255) areaEn?: string | null;
   @IsOptional() @IsString() @MaxLength(255) city?: string;
   /** Vendor location (2026-12-08 — Ahmed: every vendor registers his
    *  EXACT place — GPS pin / map pick + area). Required on BOTH
@@ -308,6 +312,9 @@ export class ProductDto {
    *  الخدمة هي الحكم النهائي (تعديل/مسارات بلا ValidationPipe). */
   @IsOptional() @IsString({ message: 'وصف المنتج لازم يكون نصًا — اكتبه أو سيبه فاضي وكمّله بعدين.' })
   @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string | null;
+  /** ترجمة إنجليزية اختيارية — فاضية تتولد تلقائيًا (أحمد 2026-12-15). */
+  @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameEn?: string | null;
+  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) descriptionEn?: string | null;
   @IsString() @MaxLength(128) categoryId!: string;
   /** السعر إجباري وأكبر من صفر (الخدمة تفرضه؛ R1-D001). */
   @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
@@ -346,6 +353,8 @@ export class ProductDto {
 export class UpdateProductDto {
   @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameAr?: string;
   @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string;
+  @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameEn?: string | null;
+  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) descriptionEn?: string | null;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   // R4-D462 (train 19): same money caps as ProductDto (silent trap);
   // the > 0 / oldPrice > price service contract stays as it was.
@@ -1528,12 +1537,16 @@ export class CatalogService {
       // أرقام موبايل أبدًا — لا رقم التاجر ولا رقم صاحب النشاط —
       // عشان ميبقاش oracle يتأكد بيه من وجود رقم. المسجَّل بس
       // يبحث بالرقم زي قبل كده.
+      // بحث باللغتين (أحمد 2026-12-15): الاسم/الوصف عربي وإنجليزي.
+      const i18nLike = ` OR COALESCE(v."nameEn",'') ILIKE :like`
+        + ` OR COALESCE(v.description,'') ILIKE :like`
+        + ` OR COALESCE(v."descriptionEn",'') ILIKE :like`;
       qb.andWhere(
         requester
-          ? `(${nameArFold} ILIKE :like OR v.phone LIKE :like OR EXISTS (
+          ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
              AND (${ownerNameFold} ILIKE :like OR u.phone LIKE :like)))`
-          : `(${nameArFold} ILIKE :like OR EXISTS (
+          : `(${nameArFold} ILIKE :like${i18nLike} OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
              AND ${ownerNameFold} ILIKE :like))`,
         { like },
@@ -3413,7 +3426,9 @@ export class CatalogService {
       .slice(0, PRODUCT_NAME_MAX);
     return this.createProduct(vendorId, ownerId, {
       nameAr,
+      nameEn: src.nameEn ? `${src.nameEn} (Copy)`.slice(0, PRODUCT_NAME_MAX) : null,
       description: src.description ?? '',
+      descriptionEn: src.descriptionEn ?? null,
       categoryId: v.categoryId,
       price: Number(src.price),
       oldPrice: src.oldPrice != null ? Number(src.oldPrice) : null,
@@ -3667,8 +3682,12 @@ export class CatalogService {
       // الصورة الافتراضية المضمّنة (SVG ~1.3KB/صف) لا تسافر في
       // القوائم: imageUrl=null + imageIsDefault والواجهة تبني
       // افتراضيها المحلي. صورة صاحبها https تبقى كما هي.
+      // صف قديم قبل الترجمة: املأ الجهة الناقصة عند العرض بلا كتابة.
+      const nm = bilingualPair(p.nameAr, p.nameEn);
+      const ds = bilingualPair(p.description, p.descriptionEn);
       return slimProductForList({
-        ...p,
+        ...p, nameAr: nm.ar || p.nameAr, nameEn: nm.en || null,
+        description: ds.ar, descriptionEn: ds.en || null,
         imageUrl: presentProductImage({
           ...p, categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
         }),
@@ -3805,7 +3824,7 @@ export class CatalogService {
   async updateProduct(id: string, ownerId: string, rawDto: UpdateProductDto) {
     // R4-D460: whitelist before Object.assign(p, rest) below —
     // vendorId/id/createdAt can never be mass-assigned.
-    const dto = pickAllowed(rawDto, ['nameAr', 'description', 'categoryId', 'price', 'oldPrice', 'unit', 'stock', 'quantityType', 'imageUrl', 'isAvailable', 'kind', 'sizes']);
+    const dto = pickAllowed(rawDto, ['nameAr', 'description', 'nameEn', 'descriptionEn', 'categoryId', 'price', 'oldPrice', 'unit', 'stock', 'quantityType', 'imageUrl', 'isAvailable', 'kind', 'sizes']);
     this.assertProductTextLengths(dto);
     // R4-D462 (train 19): service ceiling too (direct callers bypass DTO).
     if (dto.price !== undefined) assertMoneyCap(dto.price, 'سعر المنتج');

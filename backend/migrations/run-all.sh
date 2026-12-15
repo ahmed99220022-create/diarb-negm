@@ -96,6 +96,7 @@ FILES=(
   prio-roles-grant-duration.sql
   global-money-wallet-ledger-immutable.sql
   option-toggles.sql
+  content-i18n-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

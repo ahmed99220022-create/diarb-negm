@@ -25,6 +25,7 @@ import {
 } from '../product-quantity';
 import { isSafeProductImageUrl } from '../product-contract';
 import { round2 } from '../money';
+import { bilingualPair } from '../content-i18n';
 
 export const PRODUCT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const PRODUCT_IMPORT_MAX_ROWS = 500;
@@ -47,10 +48,15 @@ export const PRODUCT_IMPORT_HEADERS = [
   'النوع',
   'متاح للبيع؟',
   'القسم',
+  'اسم المنتج بالإنجليزية (اختياري — يتولد تلقائيًا)',
+  'الوصف بالإنجليزية (اختياري — يتولد تلقائيًا)',
 ] as const;
 
 export interface ImportedProductData {
   nameAr: string;
+  /** إنجليزي مولد/مكتوب — أحمد 2026-12-15. */
+  nameEn: string;
+  descriptionEn: string;
   price: number;
   oldPrice: number | null;
   description: string;
@@ -68,7 +74,7 @@ export interface ImportRowError { row: number; name: string; errors: string[] }
 export interface ImportRowWarning { row: number; name: string; warnings: string[] }
 export type ProductImportField = 'nameAr' | 'price' | 'oldPrice' | 'description'
   | 'quantityType' | 'stock' | 'unit' | 'imageUrl' | 'sizes' | 'kind'
-  | 'isAvailable' | 'category';
+  | 'isAvailable' | 'category' | 'nameEn' | 'descriptionEn';
 export const PRODUCT_IMPORT_FIELDS: ProductImportField[] = [
   'nameAr','price','oldPrice','description','quantityType','stock','unit',
   'imageUrl','sizes','kind','isAvailable','category',
@@ -498,7 +504,7 @@ export function buildProductTemplateXlsx(): Buffer {
     { name: 'xl/styles.xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF11603F"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`) },
     { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml(
-      [[...PRODUCT_IMPORT_HEADERS]], [28, 14, 18, 36, 14, 16, 14, 30, 18, 12, 14, 16], true)) },
+      [[...PRODUCT_IMPORT_HEADERS]], [28, 14, 18, 36, 14, 16, 14, 30, 18, 12, 14, 16, 30, 36], true)) },
     { name: 'xl/worksheets/sheet2.xml', data: Buffer.from(sheetXml(help, [110])) },
   ];
   return zipStore(files);
@@ -524,6 +530,8 @@ alias('sizes', ['المقاسات', 'المقاس', 'sizes', 'size']);
 alias('kind', ['النوع', 'نوع العنصر', 'kind', 'type']);
 alias('isAvailable', ['متاح للبيع؟', 'متاح', 'متاح للبيع', 'available', 'isavailable']);
 alias('category', ['القسم', 'الفئة', 'category']);
+alias('nameEn', ['اسم المنتج بالإنجليزية', 'الاسم بالإنجليزية', 'name en', 'english name', 'nameen']);
+alias('descriptionEn', ['الوصف بالإنجليزية', 'وصف بالإنجليزية', 'description en', 'english description', 'descriptionen']);
 
 const UNIT_ALIASES: Record<string, string> = {
   [normalizeAr('قطعة')]: 'piece', piece: 'piece',
@@ -636,6 +644,10 @@ export function validateProductImport(
     // Ahmed 2026-12-15: الوصف اختياري في الاستيراد كمان (اسم+سعر بس إجباريان).
     const description = cell(cells, 'description');
     if (description.length > PRODUCT_DESCRIPTION_MAX) errs.push(`الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`);
+    const nameEnRaw = cell(cells, 'nameEn');
+    if (nameEnRaw.length > PRODUCT_NAME_MAX) errs.push(`اسم المنتج بالإنجليزية طويل أوي (أكتر من ${PRODUCT_NAME_MAX} حرف) — اختصره.`);
+    const descriptionEnRaw = cell(cells, 'descriptionEn');
+    if (descriptionEnRaw.length > PRODUCT_DESCRIPTION_MAX) errs.push(`الوصف بالإنجليزية طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`);
 
     // نوع الكمية: «مفتوحة» بلا رقم ولا حجب؛ «محدودة» (أو فاضي)
     // تتطلب مخزونًا صحيحًا >= 0، والفراغ = صفر مع تحذير ظاهر.
@@ -721,12 +733,18 @@ export function validateProductImport(
     else {
       valid.push({
         row,
-        data: {
-          nameAr, price: round2(price as number), oldPrice,
-          description, quantityType: kind === 'service' ? 'open' : quantityType,
+        data: (() => {
+          // عربي/إنجليزي أيًا كانت لغة الملف: الأصل محفوظ والترجمة مولدة.
+          const nm = bilingualPair(nameAr, nameEnRaw);
+          const ds = bilingualPair(description, descriptionEnRaw);
+          return {
+          nameAr: nm.ar, nameEn: nm.en, price: round2(price as number), oldPrice,
+          description: ds.ar, descriptionEn: ds.en,
+          quantityType: kind === 'service' ? 'open' : quantityType,
           stock, unit, imageUrl,
           sizes: sizes?.length ? sizes : null, kind, isAvailable,
-        },
+          };
+        })(),
       });
       if (warns.length) warnings.push({ row, name: nameAr, warnings: warns });
     }

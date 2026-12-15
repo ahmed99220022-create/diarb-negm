@@ -2660,7 +2660,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     var local = slugToLocal(c.slug);
     slugMap[c.slug] = local; uuidMap[local] = c.id; byUuid[c.id] = local;
     var seed = seedById[local] || {};
-    st.cats.push({id: local, uuid: c.id, slug: c.slug, name: c.nameAr || seed.name || c.slug, icon: c.icon || seed.icon || 'box', color: seed.color || '#11603f', enabled: c.isActive !== false});
+    st.cats.push({id: local, uuid: c.id, slug: c.slug, name: c.nameAr || seed.name || c.slug, nameAr: c.nameAr || seed.name || c.slug, nameEn: c.nameEn || '', icon: c.icon || seed.icon || 'box', color: seed.color || '#11603f', enabled: c.isActive !== false});
     st.tiers[local] = seed.tier || 0;
   });
   st.slugToLocal = slugMap; st.catUuid = uuidMap; st.catByUuid = byUuid;
@@ -2668,14 +2668,14 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
      banners in the shell state are demo content and must not show on
      the home page. An empty server list means no banners, not the seed. */
   st.banners = (srvBanners || []).map(function(b){
-    return {id: b.id, uuid: b.id, title: b.title, text: b.text, color: b.color || '#11603f', active: b.active !== false};
+    return {id: b.id, uuid: b.id, title: b.title, titleEn: b.titleEn || '', text: b.text, textEn: b.textEn || '', color: b.color || '#11603f', active: b.active !== false};
   });
   st.businesses = (srvVendors || []).map(function(v){
     var biz = {
       id: v.id, uuid: v.id, ownerId: v.ownerId || '', createdAt: v.createdAt || '',
-      name: v.nameAr || v.nameEn || '', cat: byUuid[v.categoryId] || '',
-      area: v.area || '', city: v.city || '', rating: parseFloat(v.ratingAvg) || 0, ratingCount: v.ratingCount || 0,
-      phone: v.phone || '', hours: v.hours || '', desc: v.description || '',
+      name: v.nameAr || v.nameEn || '', nameAr: v.nameAr || '', nameEn: v.nameEn || '', cat: byUuid[v.categoryId] || '',
+      area: v.area || '', areaEn: v.areaEn || '', city: v.city || '', rating: parseFloat(v.ratingAvg) || 0, ratingCount: v.ratingCount || 0,
+      phone: v.phone || '', hours: v.hours || '', hoursEn: v.hoursEn || '', desc: v.description || '', descEn: v.descriptionEn || '',
       active: (typeof v.active === 'boolean') ? v.active : (v.status === 'approved'), status: v.status || '',
       commissionPercent: parseFloat(v.commissionPercent) || 0,
       /* Final-audit W6 (D-W4-2) — carry the server-computed ownerTitle
@@ -2731,8 +2731,8 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     var seedCat = seedById[catLocal] || {};
     return {
       id: p.id, uuid: p.id, biz: p.vendorId, cat: catLocal,
-      name: p.nameAr || '', kind: p.kind || '', price: parseFloat(p.price) || 0, oldPrice: p.oldPrice ? (parseFloat(p.oldPrice) || 0) : 0,
-      desc: p.description || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
+      name: p.nameAr || '', nameAr: p.nameAr || '', nameEn: p.nameEn || '', kind: p.kind || '', price: parseFloat(p.price) || 0, oldPrice: p.oldPrice ? (parseFloat(p.oldPrice) || 0) : 0,
+      desc: p.description || '', descAr: p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
       color: seedCat.color || '#11603f', icon: seedCat.icon || 'box', orders: 0,
       img: p.imageUrl || '', cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : ''), active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
       sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : [])
@@ -3590,6 +3590,15 @@ function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,
    (e.g. «منتجات طازة» must not become «Products طازة»). Text nodes only —
    never use inside an attribute value. */
 function escU(s){ return '<span data-no-i18n>'+esc(s)+'</span>'; }
+/* محتوى مترجم (أحمد 2026-12-15): الاسم/الوصف بلغة الشاشة، والتبديل
+   في نفس المكان عبر data-dn-ar/en — الأصل محفوظ والترجمة من الخادم. */
+function dnLang(){ try{ return (document.documentElement.getAttribute('lang')==='en' || localStorage.getItem('dn-lang')==='en') ? 'en' : 'ar'; }catch(e){ return 'ar'; } }
+function dnPick(ar, en){ return dnLang()==='en' ? (en || ar || '') : (ar || en || ''); }
+function dnContentSpan(ar, en){ ar = ar || ''; en = en || ar;
+  return '<span data-no-i18n data-dn-ar="'+esc(ar)+'" data-dn-en="'+esc(en)+'">'+esc(dnPick(ar,en))+'</span>'; }
+function dnSwapContent(lang){ document.querySelectorAll('[data-dn-ar]').forEach(function(el){
+  el.textContent = lang==='en' ? (el.getAttribute('data-dn-en') || el.getAttribute('data-dn-ar') || '')
+                               : (el.getAttribute('data-dn-ar') || ''); }); }
 /* Ultimate-security: esc() does NOT make a value safe inside a
    single-quoted JS string in an inline handler
    (onclick="fn('"+escJs(x)+"')"): a stored value containing '
@@ -8956,6 +8965,8 @@ function vendorProducts(b){
     + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:(_pfDraft&&_pfDraft.color?_pfDraft.color:'#11603f'))+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
     + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="pf-desc" rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:(_pfDraft?_pfDraft.desc||'':''))+'</textarea></div>'
+    + '<div class="form-grid"><div class="field"><label for="pf-name-en">الاسم بالإنجليزية (اختياري — يتولد تلقائيًا وتقدر تعدّله)</label><input id="pf-name-en" dir="ltr" value="'+esc(ep?(ep.nameEn||''):'')+'" placeholder="Auto-translated if left empty" /></div>'
+    + '<div class="field"><label for="pf-desc-en">الوصف بالإنجليزية (اختياري — يتولد تلقائيًا)</label><input id="pf-desc-en" dir="ltr" value="'+esc(ep?(ep.descEn||''):'')+'" placeholder="Auto-translated if left empty" /></div></div>'
     + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" id="pf-sizes-wrap" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : (_pfDraft?_pfDraft.sizes||'':''))+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج / الخدمة')+'</button>'
@@ -14533,21 +14544,21 @@ function renderSearchPage(){
      therefore returned the whole cheap catalog (27 for «123», 79 for
      «xyz999») instead of the 0-result empty state. Search is text-only
      now: a term matches only by name/description/area/specialty text. */
-  var bizRes = S.businesses.filter(function(b){ return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (matchAr(b.name,q) || matchAr(b.desc,q) || matchAr(b.area,q) || (catOf(b.cat)&&matchAr(catOf(b.cat).name,q))); });
+  var bizRes = S.businesses.filter(function(b){ return b.active && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected' && (matchAr(b.name,q) || matchAr(b.nameEn,q) || matchAr(b.desc,q) || matchAr(b.descEn,q) || matchAr(b.area,q) || matchAr(b.areaEn,q) || (catOf(b.cat)&&(matchAr(catOf(b.cat).name,q) || matchAr(catOf(b.cat).nameEn,q)))); });
   /* Design216 ease (g): cars + education products render ONLY under
      their own headings (vehRes/tchRes) — including them here too
      duplicated every car/lesson and double-counted the total. */
-  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.desc,q)); });
+  var prodRes = S.products.filter(function(p){ if(p.active===false || p.reviewStatus==='pending' || p.reviewStatus==='rejected') return false; var b = bizOf(p.biz); if(!b || !b.active) return false; if(b.cat==='cars' || b.cat==='edu') return false; return (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); });
   var docRes = S.doctors.filter(function(d){ return matchAr(d.name,q) || matchAr(d.spec,q) || matchAr('دكتور '+d.spec,q); });
   var jobRes = S.jobsList.filter(function(j){ return matchAr(j.title,q) || matchAr(j.spec,q) || matchAr(j.area,q); });
   var lstRes = S.listings.filter(function(l){ return l.status==='approved' && l.kind!=='cars' && (matchAr(l.title,q) || matchAr(l.desc,q) || matchAr(l.type,q) || matchAr(l.areaName,q)); });
-  var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
+  var vehRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='cars' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ return {title:p.name, kind:'سيارات وخدمات', price:p.price, biz:p.biz, pid:p.id}; });
   /* C4: المركبات المخزنة كإعلانات (S.listings — صفوف محلية وإعلانات خادم
      مدمجة عبر w6MergeServerListings بشكل kind:'cars') تُبحث هنا أيضًا
      بنفس بوابة الاعتماد، وبلا تكرار بالعنوان مع نتائج المنتجات. */
   var vehSeen = {}; vehRes.forEach(function(v){ vehSeen[v.title] = 1; });
   (S.listings||[]).filter(function(l){ return l.kind==='cars' && l.status==='approved' && (matchAr(l.title,q) || matchAr(l.desc,q)); }).forEach(function(l){ if(!vehSeen[l.title]){ vehSeen[l.title] = 1; vehRes.push({title:l.title, kind:'سيارات وخدمات', price:l.price}); } });
-  var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.desc,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price, biz:p.biz, pid:p.id}; });
+  var tchRes = (S.products||[]).filter(function(p){ var b=bizOf(p.biz); return b && b.cat==='edu' && prodVisible(p) && (matchAr(p.name,q) || matchAr(p.nameEn,q) || matchAr(p.desc,q) || matchAr(p.descEn,q)); }).map(function(p){ var tk = w8EduTokens(p); return {name:p.name, subject:(bizOf(p.biz)||{}).name||'', stage:tk.stage, subtype:tk.subtype, price:p.price, biz:p.biz, pid:p.id}; });
   var newsRes = (S.newsItems||[]).filter(function(n){ return matchAr(n.title,q) || matchAr(n.body,q) || matchAr(n.cat,q) || matchAr(n.source,q); });
   var adRes = (S.adCampaigns||[]).filter(function(a){ return a.status==='active' && a.kind!=='listing' && (matchAr(a.title,q) || matchAr(a.text,q) || matchAr(a.type,q)); });
   var total = bizRes.length+prodRes.length+docRes.length+jobRes.length+lstRes.length+vehRes.length+tchRes.length+newsRes.length+adRes.length;
@@ -23387,9 +23398,9 @@ function prodCard(p, showBiz){
   }
   return '<article class="card prod-card">'
     + '<div class="prod-img" style="background:linear-gradient(140deg,'+(p.color||'#11603f')+','+shade(p.color||'#11603f')+')">'+off+imgHtml+'</div>'
-    + '<div class="prod-body"><b>'+escU(p.name)+'</b> '+_pstar
-    + (showBiz && b ? '<span class="prod-biz">'+escU(b.name)+'</span>' : '')
-    + '<p>'+escU(p.desc)+'</p>'
+    + '<div class="prod-body"><b>'+dnContentSpan(p.nameAr || p.name, p.nameEn)+'</b> '+_pstar
+    + (showBiz && b ? '<span class="prod-biz">'+dnContentSpan(b.nameAr || b.name, b.nameEn)+'</span>' : '')
+    + '<p>'+dnContentSpan(p.descAr != null ? p.descAr : p.desc, p.descEn)+'</p>'
     + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+p.id+'">المقاس</label><select id="size-'+p.id+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+s+'">'+s+'</option>'; }).join('')+'</select></div>' : '')
     + '<div class="prod-foot"><span class="price">'+egp(p.price)+'</span>'+(unitLabel(p.unit)?' <span class="small muted">/ '+unitLabel(p.unit)+'</span>':'')
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
@@ -23419,7 +23430,7 @@ function tryAlsoCartIds(bizId){
 /* ملخص منتج من الخادم (nameAr/imageUrl) -> شكل منتج محلي (name/img)
    عشان prodCard و«أضف للسلة» يشتغلوا عليه زي أي منتج في الصفحة. */
 function tryAlsoLocalProduct(s, bizId){
-  return {id:s.id, biz:bizId, name:s.nameAr, desc:s.description||'', price:s.price, oldPrice:(s.oldPrice==null?null:s.oldPrice), img:s.imageUrl || defaultProductImg({name:s.nameAr, desc:s.description||'', biz:bizId, kind:s.kind}), unit:s.unit, stock:s.stock, quantityType:(s.quantityType==='open'?'open':'limited'), kind:s.kind, active:true, reviewStatus:'approved'};
+  return {id:s.id, biz:bizId, name:s.nameAr, nameAr:s.nameAr||'', nameEn:s.nameEn||'', desc:s.description||'', descAr:s.description||'', descEn:s.descriptionEn||'', price:s.price, oldPrice:(s.oldPrice==null?null:s.oldPrice), img:s.imageUrl || defaultProductImg({name:s.nameAr, desc:s.description||'', biz:bizId, kind:s.kind}), unit:s.unit, stock:s.stock, quantityType:(s.quantityType==='open'?'open':'limited'), kind:s.kind, active:true, reviewStatus:'approved'};
 }
 function tryAlsoFetch(bizId){
   if(!bizId || TRY_ALSO.biz===bizId) return;
@@ -27134,8 +27145,8 @@ function srvProductToLocal(p){
   var ex = prodOf(p.id);
   return {
     id: p.id, uuid: p.id, biz: p.vendorId, cat: catLocal,
-    name: p.nameAr || '', kind: p.kind || (ex && ex.kind) || '', price: parseFloat(p.price) || 0, oldPrice: p.oldPrice ? (parseFloat(p.oldPrice) || 0) : 0,
-    desc: p.description || '', stock: (p.stock == null ? 0 : p.stock),
+    name: p.nameAr || '', nameAr: p.nameAr || '', nameEn: p.nameEn || '', kind: p.kind || (ex && ex.kind) || '', price: parseFloat(p.price) || 0, oldPrice: p.oldPrice ? (parseFloat(p.oldPrice) || 0) : 0,
+    desc: p.description || '', descAr: p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock),
     quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
     color: (ex && ex.color) || (seedCat ? seedCat.color : '#11603f'), icon: (seedCat ? seedCat.icon : 'box'), orders: (ex && ex.orders) || 0,
     img: p.imageUrl || (ex && ex.img ? ex.img : defaultProductImg({name: p.nameAr || '', desc: p.description || '', cat: catLocal, kind: p.kind || ''})), cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : '') || (ex && ex.cmp) || '', active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
@@ -27843,7 +27854,7 @@ saveProduct = function(ev){
   var __doneSaving = function(){ window.__savingProduct = false; };
   resolvePhotoValue(img, 'product', 'pf').then(function(uploadedUrl){
   img = uploadedUrl || '';
-  var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, quantityType: quantityType, imageUrl: img, sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
+  var payload = {nameAr: name, description: desc, nameEn: ((document.getElementById('pf-name-en')||{}).value||'').trim() || null, descriptionEn: ((document.getElementById('pf-desc-en')||{}).value||'').trim() || null, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, quantityType: quantityType, imageUrl: img, sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;  if(editingProd){
     var pid = editingProd;
     apiPatch('/products/' + pid, payload).then(function(){
@@ -50999,6 +51010,7 @@ function setLang(next, opts){
   try{
     if(lang === 'en'){ translateNode(document.body); document.title = translateString(origTitle); startObserver(); }
     else { stopObserver(); restoreAll(); document.title = origTitle; }
+    if(typeof dnSwapContent === 'function') dnSwapContent(lang);
   }catch(e){}
   applying = false;
   updateToggle(); updateOfflineBanner();
