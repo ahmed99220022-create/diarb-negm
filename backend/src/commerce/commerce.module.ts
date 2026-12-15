@@ -1327,6 +1327,24 @@ export class CommerceService {
     return u?.fullName ?? null;
   }
 
+  /** Prio-money (2026-12-15) — atomic money tails, commerce side:
+   *  the payment-confirm doors claimed the order, confirmed the
+   *  receipt, wrote history/audit/idempotency as separate commits —
+   *  a crash mid-tail left a paid+confirmed order whose receipt row
+   *  stayed pending (or no audit/idempotency record for the retry).
+   *  moneyTx commits the critical writes together; delivery +
+   *  notifications stay after commit (delivery creation is
+   *  idempotent by the unique orderId and healed on replay).
+   *  Unit fakes without ds.transaction get em=null + injected
+   *  repositories, identical legacy behaviour. */
+  private async moneyTx<T>(fn: (em: EntityManager | null) => Promise<T>): Promise<T> {
+    if (typeof (this.ds as any)?.transaction !== 'function') return fn(null);
+    return this.ds.transaction(async (tx) => fn(tx));
+  }
+  private moneyRepo(em: EntityManager | null, entity: any, fallback: any): any {
+    return em ? em.getRepository(entity) : fallback;
+  }
+
   /** R35 (D-62) — scoped-employee read check for one vendor's rows.
    *  The employee's EFFECTIVE permissions (DB-resolved, never the JWT
    *  claim) must include the view permission AND his scopeVendorId must
@@ -4012,35 +4030,55 @@ export class CommerceService {
     // alias with the same receipt requirement (fix round 15, R-30).
     // R3 F1a — conditional claim: only the request that flips
     // awaiting+pending → confirmed runs the side effects below.
-    const claim = await this.orders.update(
-      { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
-      { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt ?? undefined });
-    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-    await this.markOrderReceiptConfirmed(o, user);
-    await this.orders.save(o);
-    if (idempotencyKey) {
-      try {
-        await this.idem.save(this.idem.create({
-          kind: 'payment_confirmation', orderId: o.id, idempotencyKey,
-          actorId: user.id, amount: Number(o.total),
-        }));
-      } catch (e) {
-        // Race: another request already recorded this key — treat as replay.
-        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-          return this.getOrder(orderId, user);
+    // Prio-money: claim + receipt confirm + idempotency + history +
+    // audit commit or roll back together; delivery/notify after.
+    const actorName = await this.auditActorName(user.id);
+    let idemReplay = false;
+    await this.moneyTx(async (em) => {
+      const orders = this.moneyRepo(em, Order, this.orders);
+      const claim = await orders.update(
+        { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
+        { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt ?? undefined });
+      if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
+      await this.markOrderReceiptConfirmed(o, user, em);
+      await orders.save(o);
+      if (idempotencyKey) {
+        const idem = this.moneyRepo(em, PaymentConfirmation, this.idem);
+        // Savepoint: a 23505 inside the transaction would abort it
+        // (25P02 on every later write); rolling back to the
+        // savepoint keeps the claim committable, as before.
+        if (em) await em.query('SAVEPOINT confirm_payment_idem');
+        try {
+          await idem.save(idem.create({
+            kind: 'payment_confirmation', orderId: o.id, idempotencyKey,
+            actorId: user.id, amount: Number(o.total),
+          }));
+          if (em) await em.query('RELEASE SAVEPOINT confirm_payment_idem');
+        } catch (e) {
+          if (em) {
+            await em.query('ROLLBACK TO SAVEPOINT confirm_payment_idem').catch(() => undefined);
+            await em.query('RELEASE SAVEPOINT confirm_payment_idem').catch(() => undefined);
+          }
+          // Race: another request already recorded this key — replay.
+          if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+            idemReplay = true;
+            return;
+          }
+          throw e;
         }
-        throw e;
       }
-    }
-    await this.orders.manager.save(OrderStatusHistory, {
-      orderId: o.id, status: 'confirmed', changedBy: user.id, note: 'Vendor confirmed payment receipt',
+      const history = { orderId: o.id, status: 'confirmed', changedBy: user.id, note: 'Vendor confirmed payment receipt' };
+      if (em) await em.save(OrderStatusHistory, history);
+      else await this.orders.manager.save(OrderStatusHistory, history);
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      await audit.save(audit.create({
+        actorId: user.id, actorName,
+        action: 'order.payment_confirmed', resourceType: 'order',
+        resourceId: o.id, resourceName: o.orderNumber,
+        details: { orderNumber: o.orderNumber, amount: Number(o.total), viaTeamMember: actorKind === 'team' },
+      }));
     });
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: await this.auditActorName(user.id),
-      action: 'order.payment_confirmed', resourceType: 'order',
-      resourceId: o.id, resourceName: o.orderNumber,
-      details: { orderNumber: o.orderNumber, amount: Number(o.total), viaTeamMember: actorKind === 'team' },
-    }));
+    if (idemReplay) return this.getOrder(orderId, user);
     // Paid order goes straight to the vendor + courier pool — NO admin review.
     // Fix round 14: a NEAR multi-merchant group joins ONE job (one
     // courier, one cash fee) instead of spawning a job per merchant.
@@ -5577,6 +5615,26 @@ export class CommerceService {
         message: 'صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني — كل عملية دفع ليها إيصالها الخاص',
       });
     }
+    // Prio-money (2026-12-15) — cross-table photo dedup, the missing
+    // direction: the dues side (people.checkDuesReceiptPhotoHash)
+    // already checks payment_receipts, but an order/booking submit
+    // never checked subscription_payment_receipts — a photo that
+    // proved a subscription/commission payment could prove a
+    // customer order payment too (one transfer, two settlements).
+    // Same S4 semantics: live row blocks anyone; a rejected row
+    // frees the image for its own submitter only.
+    const subRepo = (this.ds as any)?.manager?.getRepository?.(SubscriptionPaymentReceipt);
+    if (subRepo) {
+      const subRows = await subRepo.find({ where: { receiptPhotoHash: hash } });
+      const subClash = subRows.find((r: any) => r.status !== 'rejected'
+        || r.submittedBy !== customerId);
+      if (subClash) {
+        throw new ConflictException({
+          error: 'DUPLICATE_RECEIPT_PHOTO',
+          message: 'صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني — كل عملية دفع ليها إيصالها الخاص',
+        });
+      }
+    }
     return hash;
   }
 
@@ -6238,11 +6296,11 @@ export class CommerceService {
    *  path), stamps the payment date, and puts the order into the
    *  courier pool via the shared group delivery (round 14). Used by
    *  confirmPayment (legacy direct confirm) and confirmOrderReceipt. */
-  private async markOrderReceiptConfirmed(o: Order, user: AuthedUser) {
+  private async markOrderReceiptConfirmed(o: Order, user: AuthedUser, em?: EntityManager | null) {
     if (o.receiptStatus === 'pending') {
       o.receiptStatus = 'confirmed';
       o.receiptConfirmedAt = new Date();
-      await this.receipts.update(
+      await this.moneyRepo(em ?? null, PaymentReceipt, this.receipts).update(
         { kind: 'order', orderId: o.id, status: 'pending' },
         { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
       );
@@ -6286,6 +6344,12 @@ export class CommerceService {
         o.status = 'confirmed';
         await this.orders.save(o);
       }
+      // Prio-money heal: a crash after the confirm commit but
+      // before createDeliveryForOrder left a paid+confirmed order
+      // with no courier task and no retry path. Delivery creation
+      // is idempotent (unique orderId; group-join returns the
+      // existing job), so a sequential replay safely ensures it.
+      if (o.status === 'confirmed') await this.createDeliveryForOrder(o, v);
       return this.presentOrderLoaded(o);
     }
     // Fix round 38 (Side finding C) — a cancelled (or otherwise
@@ -6316,23 +6380,32 @@ export class CommerceService {
     }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
     if (!o.paidAt) o.paidAt = new Date();
-    // R3 F1a — conditional claim (multi-instance backstop).
-    const claim = await this.orders.update(
-      { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
-      { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt });
-    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-    await this.markOrderReceiptConfirmed(o, user);
-    await this.orders.save(o);
-    await this.orders.manager.save(OrderStatusHistory, {
-      orderId: o.id, status: 'confirmed', changedBy: user.id,
-      note: `Vendor confirmed receipt ${o.receiptNumber ?? ''} (${o.receiptMethod ?? ''}, ${o.receiptAmount ?? ''} EGP)`,
+    // Prio-money: claim + receipt confirm + history + audit in ONE
+    // transaction (delivery/notify after commit, healed on replay).
+    const actorName = await this.auditActorName(user.id);
+    await this.moneyTx(async (em) => {
+      const orders = this.moneyRepo(em, Order, this.orders);
+      // R3 F1a — conditional claim (multi-instance backstop).
+      const claim = await orders.update(
+        { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
+        { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt });
+      if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
+      await this.markOrderReceiptConfirmed(o, user, em);
+      await orders.save(o);
+      const history = {
+        orderId: o.id, status: 'confirmed', changedBy: user.id,
+        note: `Vendor confirmed receipt ${o.receiptNumber ?? ''} (${o.receiptMethod ?? ''}, ${o.receiptAmount ?? ''} EGP)`,
+      };
+      if (em) await em.save(OrderStatusHistory, history);
+      else await this.orders.manager.save(OrderStatusHistory, history);
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      await audit.save(audit.create({
+        actorId: user.id, actorName,
+        action: 'order.receipt_confirmed', resourceType: 'order',
+        resourceId: o.id, resourceName: o.orderNumber,
+        details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total), viaTeamMember: actorKind === 'team' },
+      }));
     });
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: await this.auditActorName(user.id),
-      action: 'order.receipt_confirmed', resourceType: 'order',
-      resourceId: o.id, resourceName: o.orderNumber,
-      details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total), viaTeamMember: actorKind === 'team' },
-    }));
     await this.createDeliveryForOrder(o, v);
     // R60 (D2) — product orders: «استلم المبلغ وجاري تجهيز طلبك»
     // (same wording as the legacy confirmPayment alias above).
@@ -8709,6 +8782,8 @@ export class CommerceService {
       if (others.some((x) => x.id !== r.id)) {
         throw new ConflictException('صورة إثبات الكاش دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إثباتها الخاص');
       }
+      // Prio-money: nor may it reuse a customer/dues receipt photo.
+      await this.assertPayoutProofFreeCrossTable('', null, photoSha, user.id);
     }
     await this.mutateApprovedRefund(r,
       'إثبات الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.',
@@ -8726,6 +8801,7 @@ export class CommerceService {
         if (clash.some((x) => x.id !== r.id)) {
           throw new ConflictException('صورة إثبات الكاش دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إثباتها الخاص');
         }
+        await this.assertPayoutProofFreeCrossTable('', null, photoSha, user.id, tx);
       } : undefined);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'refund.cash_proof_submitted', resourceType: 'refund_request',
@@ -8946,6 +9022,49 @@ export class CommerceService {
    *  الرصيد تلقائيًا (cashHold) حتى يؤكد العميل — نفس نافذة الدفع
    *  المزدوج R35 D7: العميل لا يصرف الرصيد بين التحويل والتأكيد.
    *  الحالة تبقى approved (المال لسه في المحفظة حتى تأكيد العميل). */
+  /** Prio-money (2026-12-15) — payout-proof evidence must be a NEW
+   *  transfer: its reference/photo may not already prove a customer
+   *  payment (payment_receipts) or a dues payment
+   *  (subscription_payment_receipts). Before this, dedup ran only
+   *  between refund requests, so the customer's OWN original receipt
+   *  photo/number could be re-attached as the vendor's payout proof
+   *  and settle the refund with no money moving back. Same S4
+   *  semantics: a live compatible-method reference blocks; a
+   *  rejected row frees the evidence for its own submitter only;
+   *  the photo blocks across all methods. `em` = the caller's
+   *  transaction manager (guard re-check under the proof locks). */
+  private async assertPayoutProofFreeCrossTable(
+    method: string, receiptNumber: string | null, photoSha: string | null,
+    actorId: string, em?: EntityManager,
+  ): Promise<void> {
+    const mgr: any = em ?? (this.ds as any)?.manager;
+    if (!mgr?.getRepository) return;
+    const norm = receiptNumber ? normalizeReceiptRef(receiptNumber) : null;
+    const tables: { entity: any; submitter: (row: any) => string }[] = [
+      { entity: PaymentReceipt, submitter: (row) => row.userId },
+      { entity: SubscriptionPaymentReceipt, submitter: (row) => row.submittedBy },
+    ];
+    for (const t of tables) {
+      const repo = mgr.getRepository(t.entity);
+      if (norm) {
+        const rows = await repo.find({ where: { receiptNumberNorm: norm } });
+        const clash = rows.find((row: any) => paymentMethodsCompatible(method, row.method)
+          && (row.status !== 'rejected' || t.submitter(row) !== actorId));
+        if (clash) {
+          throw new ConflictException('رقم الإيصال دا مستخدم قبل كده في عملية دفع تانية على نفس وسيلة الدفع — كل عملية دفع ليها إيصالها الخاص');
+        }
+      }
+      if (photoSha) {
+        const rows = await repo.find({ where: { receiptPhotoHash: photoSha } });
+        const clash = rows.find((row: any) => row.status !== 'rejected'
+          || t.submitter(row) !== actorId);
+        if (clash) {
+          throw new ConflictException('صورة الإثبات دي مستخدمة قبل كده في عملية دفع تانية — كل عملية دفع ليها إيصالها الخاص');
+        }
+      }
+    }
+  }
+
   async submitPayoutProof(id: string, user: AuthedUser, dto: PayoutProofDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
@@ -8996,6 +9115,9 @@ export class CommerceService {
         throw new ConflictException('صورة الإثبات دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إيصالها الخاص');
       }
     }
+    // Prio-money: the proof must not reuse evidence from the
+    // customer/dues receipt tables (see helper above).
+    await this.assertPayoutProofFreeCrossTable(method, receiptNumber, photoSha, user.id);
     await this.mutateApprovedRefund(r,
       'إثبات دفع الاسترداد لطلب معتمد بس — الطلب ده لسه مش معتمد.',
       (fresh) => {
@@ -9033,6 +9155,8 @@ export class CommerceService {
             throw new ConflictException('صورة الإثبات دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إيصالها الخاص');
           }
         }
+        // Prio-money: cross-table re-check inside the same locks.
+        await this.assertPayoutProofFreeCrossTable(method, receiptNumber, photoSha, user.id, tx);
       });
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'refund.payout_proof_submitted', resourceType: 'refund_request',

@@ -62,7 +62,7 @@ import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { publishInvalidation, INVALIDATE_TIERS } from '../scale/pubsub';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel, isOrderCategorySlug, bookingCommissionEligible } from '../commission';
 import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
-import { toPiasters, fromPiasters } from '../money';
+import { toPiasters, fromPiasters, sumMoney, compareMoney } from '../money';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -717,6 +717,24 @@ export class PeopleService {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
       return fn();
     });
+  }
+  /** Prio-money (2026-12-15) — atomic money tails. The vendor-money
+   *  doors wrote ledger + subscription/vendor rows + audit (the
+   *  idempotency record) as separate commits: a crash between them
+   *  left e.g. a ledger row with no audit (same-key retry could
+   *  record twice) or an extended subscription with no ledger row
+   *  (finalizeSubscriptionPayment saved the row BEFORE the ledger).
+   *  moneyTx runs the critical writes in ONE transaction; callers
+   *  notify only after it commits. Unit fakes without ds.transaction
+   *  get em=null and the injected repositories — identical legacy
+   *  behaviour, exactly like withVendorMoneyLock above. */
+  private async moneyTx<T>(fn: (em: EntityManager | null) => Promise<T>): Promise<T> {
+    if (typeof this.ds?.transaction !== 'function') return fn(null);
+    return this.ds.transaction(async (tx) => fn(tx));
+  }
+  /** Repository bound to the money transaction when present. */
+  private moneyRepo(em: EntityManager | null, entity: any, fallback: any): any {
+    return em ? em.getRepository(entity) : fallback;
   }
   /** R4-D440 — نفس assertOwner لكن على اتصال معاملة قائمة. */
   private async assertOwnerTx(tx: TermsTx | undefined, user: AuthedUser, ...granted: string[]) {
@@ -3494,14 +3512,15 @@ export class PeopleService {
     vendorId: string; subscriptionId?: string | null; kind: 'subscription' | 'commission';
     amount: number; method?: string | null; paidAt: Date; source?: 'live' | 'backfill';
     period?: { first: string; last: string } | null;
-  }) {
+  }, em?: EntityManager | null) {
     // Task-B piastre: the ledger is decimal(10,2); a sub-piastre
     // amount (0.001) must never mint a 0.00 ledger row, and every
     // stored amount is the exact rounded piastre value.
     const amount = round2(Number(p.amount));
     if (!amount || amount <= 0) return null;
     const b = p.period ?? (p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null);
-    return this.payments.save(this.payments.create({
+    const payments = this.moneyRepo(em ?? null, SubscriptionPayment, this.payments);
+    return payments.save(payments.create({
       vendorId: p.vendorId, subscriptionId: p.subscriptionId ?? null,
       kind: p.kind, amount, method: p.method ?? null,
       paidAt: p.paidAt,
@@ -6106,8 +6125,10 @@ export class PeopleService {
         settled.push({ month: first.slice(0, 7), amount: planPrice, periodStart: first, periodEnd: last });
       }
     }
-    const totalAmount = settled.reduce((a, r) => a + r.amount, 0);
-    if (opts.amount !== undefined && Math.abs(Number(opts.amount) - totalAmount) > 0.009) {
+    // Prio-money: piastre-exact totals (float reduce could drift a
+    // piastre over 24 windows and the 0.009 tolerance hid it).
+    const totalAmount = sumMoney(settled.map((r) => r.amount));
+    if (opts.amount !== undefined && compareMoney(opts.amount, totalAmount) !== 0) {
       throw new BadRequestException(
         `المبلغ ${opts.amount} مش مطابق لمجموع الشهور المسددة ${totalAmount} ` +
         `(${settled.map((r) => `${r.month}: ${r.amount}`).join('، ')}). ابعت الشهور بدل مبلغ مخصص، أو ابعت المجموع بالضبط.`,
@@ -6122,13 +6143,7 @@ export class PeopleService {
     const paidPeriodMonths = new Set(existingRows.map((p) => (p.periodStart ? dayStr(p.periodStart)?.slice(0, 7) : null)).filter(Boolean));
     const fresh = settled.filter((r) => explicit ? !paidPeriodMonths.has(r.month) : !paidStarts.has(r.periodStart));
     const paidAt = new Date();
-    for (const r of fresh) {
-      await this.recordPayment({
-        vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-        amount: r.amount, method, paidAt, period: { first: r.periodStart, last: r.periodEnd },
-      });
-    }
-    const freshTotal = fresh.reduce((a, r) => a + r.amount, 0);
+    const freshTotal = sumMoney(fresh.map((r) => r.amount));
     s.status = 'active'; s.paymentMethod = method; s.paidAt = paidAt;
     s.graceUntil = null;
     // endsAt: في المسار المتدحرج = نهاية آخر نافذة (بلا حد أدنى
@@ -6142,20 +6157,35 @@ export class PeopleService {
     } else if (fresh.length) {
       s.endsAt = fresh[fresh.length - 1].periodEnd;
     }
-    await this.subs.save(s);    // Clear the vendor-side suspension too — ordering is gated on
-    // vendors.status, so leaving it 'suspended' kept the store blocked.
-    // Fix round 6, I2 — EXCEPT when the owner switched the business off
-    // himself (manuallySuspended): a payment records the money, but it
-    // must NOT flip the activation toggle back on. The owner turns it
-    // back on with PATCH /vendors/:id/active {active:true}.
-    if (v.status === 'suspended' && !v.manuallySuspended) {
-      v.status = 'approved';
-      await this.vendors.save(v);
-    }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
-      resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), monthsCount: explicit ? fresh.length : (opts.months ?? 1), totalAmount: freshTotal, method, idempotencyKey: opts.idempotencyKey ?? null },
-    }));
+    // Prio-money: every ledger window + subscription row + vendor
+    // unsuspend + audit (idempotency record) in ONE transaction —
+    // a crash mid-loop previously left some windows paid, the row
+    // un-extended and no audit, so a same-key retry re-bought the
+    // remaining windows as a second, separate payment.
+    await this.moneyTx(async (em) => {
+      for (const r of fresh) {
+        await this.recordPayment({
+          vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
+          amount: r.amount, method, paidAt, period: { first: r.periodStart, last: r.periodEnd },
+        }, em);
+      }
+      await this.moneyRepo(em, Subscription, this.subs).save(s);
+      // Clear the vendor-side suspension too — ordering is gated on
+      // vendors.status, so leaving it 'suspended' kept the store blocked.
+      // Fix round 6, I2 — EXCEPT when the owner switched the business off
+      // himself (manuallySuspended): a payment records the money, but it
+      // must NOT flip the activation toggle back on. The owner turns it
+      // back on with PATCH /vendors/:id/active {active:true}.
+      if (v.status === 'suspended' && !v.manuallySuspended) {
+        v.status = 'approved';
+        await this.moneyRepo(em, Vendor, this.vendors).save(v);
+      }
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      await audit.save(audit.create({
+        actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
+        resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), monthsCount: explicit ? fresh.length : (opts.months ?? 1), totalAmount: freshTotal, method, idempotencyKey: opts.idempotencyKey ?? null },
+      }));
+    });
     // R35 (S11-D-06) — subscription payments were audit-only; the owner
     // is now notified too (standing order: owner notified of everything).
     // قاعدة «الصفر = سكوت» (أحمد 2026-12-09): دفعة بمبلغ 0 لا تُشعَر
@@ -6231,35 +6261,51 @@ export class PeopleService {
     const startDay = rollingWindowStart(
       trialEnd && (!existingEnd || trialEnd > existingEnd) ? trialEnd : existingEnd, now);
     const endDay = rollingWindowEnd(startDay);
+    // R18: ledger amount = receipt amount when given, else plan price.
+    const plan = await this.plans.findOne({ where: { id: s.planId } });
+    const amount = opts.amount != null ? Number(opts.amount) : Number(plan?.priceMonthly ?? 0);
+    // Prio-money (zero = silence): a zero/negative amount must never
+    // extend the subscription or notify — recordPayment would skip
+    // the ledger row while the row still flipped active+extended,
+    // inventing a paid month with no money behind it. Both callers
+    // already guard > 0; this is the last door.
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new BadRequestException('مفيش مبلغ اشتراك يتدفع — الرسوم صفر أو المبلغ غير صحيح');
+    }
     s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = now;
     s.graceUntil = null;
     s.endsAt = endDay;
-    await this.subs.save(s);
-    // R18: write the payment to the ledger (amount = the plan price).
-    const plan = await this.plans.findOne({ where: { id: s.planId } });
-    await this.recordPayment({
-      vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-      amount: opts.amount != null ? Number(opts.amount) : Number(plan?.priceMonthly ?? 0),
-      method: opts.method, paidAt: now,
-      period: { first: startDay, last: endDay },
-    });
-    // Clear the vendor-side suspension too — ordering is gated on
-    // vendors.status, so leaving it 'suspended' kept the store blocked.
-    // Fix round 6, I2 — EXCEPT when the owner switched the business off
-    // himself (manuallySuspended): a payment records the money, but it
-    // must NOT flip the activation toggle back on. The owner turns it
-    // back on with PATCH /vendors/:id/active {active:true}.
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
-    if (v && v.status === 'suspended' && !v.manuallySuspended) {
-      v.status = 'approved';
-      await this.vendors.save(v);
-    }
-    await this.audit.save(this.audit.create({
-      actorId: opts.admin.id, actorName: await this.auditActorName(opts.admin.id),
-      action: opts.auditAction, resourceType: 'subscription',
-      resourceId: s.id, resourceName: v?.nameAr ?? null,
-      details: { vendorId: s.vendorId, method: opts.method, periodStart: startDay, paidUntil: endDay, ...(opts.auditDetails ?? {}) },
-    }));
+    const actorName = await this.auditActorName(opts.admin.id);
+    // Prio-money: subscription row + ledger + vendor unsuspend +
+    // audit in ONE transaction (the row used to save BEFORE the
+    // ledger, so a crash extended coverage with no money recorded
+    // and the next payment extended again from the phantom end).
+    await this.moneyTx(async (em) => {
+      await this.moneyRepo(em, Subscription, this.subs).save(s);
+      await this.recordPayment({
+        vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
+        amount, method: opts.method, paidAt: now,
+        period: { first: startDay, last: endDay },
+      }, em);
+      // Clear the vendor-side suspension too — ordering is gated on
+      // vendors.status, so leaving it 'suspended' kept the store blocked.
+      // Fix round 6, I2 — EXCEPT when the owner switched the business off
+      // himself (manuallySuspended): a payment records the money, but it
+      // must NOT flip the activation toggle back on. The owner turns it
+      // back on with PATCH /vendors/:id/active {active:true}.
+      if (v && v.status === 'suspended' && !v.manuallySuspended) {
+        v.status = 'approved';
+        await this.moneyRepo(em, Vendor, this.vendors).save(v);
+      }
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      await audit.save(audit.create({
+        actorId: opts.admin.id, actorName,
+        action: opts.auditAction, resourceType: 'subscription',
+        resourceId: s.id, resourceName: v?.nameAr ?? null,
+        details: { vendorId: s.vendorId, method: opts.method, periodStart: startDay, paidUntil: endDay, ...(opts.auditDetails ?? {}) },
+      }));
+    });
     if (v) {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
       await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
@@ -6393,21 +6439,31 @@ export class PeopleService {
       throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
     }
     const paidAt = new Date();
-    // R18: the commission payment ALSO goes to the ledger (it used to
-    // exist only as an audit line).
-    await this.recordPayment({
-      vendorId, kind: 'commission', amount, method, paidAt,
+    // Prio-money: ledger + statement apply + audit (the idempotency
+    // record) commit or roll back together — a crash mid-tail can
+    // no longer leave a ledger row whose same-key retry records a
+    // second payment, nor statements paid with no ledger row.
+    await this.moneyTx(async (em) => {
+      // R18: the commission payment ALSO goes to the ledger (it used
+      // to exist only as an audit line).
+      await this.recordPayment({
+        vendorId, kind: 'commission', amount, method, paidAt,
+      }, em);
+      // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المسجلة تُخصم
+      // من أقدم الكشوف المعلّقة أولًا (كما في تأكيد الإيصال أعلاه).
+      await this.applyCommissionPaymentToStatements(vendorId, amount, em);
+      const audit = this.moneyRepo(em, AuditLog, this.audit);
+      await audit.save(audit.create({
+        actorId: admin.id, action: 'commission.cash_paid', resourceType: 'vendor',
+        resourceId: vendorId, details: {
+          vendorId, amount, method, paidAt: paidAt.toISOString(),
+          commissionPercent: Number(v.commissionPercent), idempotencyKey: idempotencyKey ?? null,
+        },
+      }));
     });
-    // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المسجلة تُخصم
-    // من أقدم الكشوف المعلّقة أولًا (كما في تأكيد الإيصال أعلاه).
-    await this.applyCommissionPaymentToStatements(vendorId, amount);
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'commission.cash_paid', resourceType: 'vendor',
-      resourceId: vendorId, details: {
-        vendorId, amount, method, paidAt: paidAt.toISOString(),
-        commissionPercent: Number(v.commissionPercent), idempotencyKey: idempotencyKey ?? null,
-      },
-    }));
+    // Unfreeze reads the committed ledger (deferred from the
+    // statement apply when it ran inside the money transaction).
+    try { await this.maybeUnfreezeAfterCommissionPayment(vendorId); } catch { /* الدفعة اتسجلت — الفك اليدوي موجود */ }
     // F32: via notify() — adds sender + best-effort push.
     await this.notify(v.ownerId, 'commission', 'تم تسجيل دفعة العمولة',
       `سجّل المالك استلام عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
@@ -6445,19 +6501,24 @@ export class PeopleService {
   /** خصم دفعة عمولة مؤكدة من كشوف التاجر المعلّقة — الأقدم أولًا.
    *  يُستدعى من كل مسار يكتب دفعة عمولة في الدفتر (تأكيد إيصال
    *  عمولة، تسجيل كاش). يرجع ما طُبّق على كل كشف. */
-  async applyCommissionPaymentToStatements(vendorId: string, amount: number): Promise<{ statementId: string; applied: number; status: string }[]> {
+  async applyCommissionPaymentToStatements(vendorId: string, amount: number, em?: EntityManager | null): Promise<{ statementId: string; applied: number; status: string }[]> {
     // R3-D129 — read-then-save lost updates under concurrency (two
     // commission payments for one vendor both read the same
     // paidAmount; the second save overwrote the first, so a paid
     // statement stayed pending). Serialised per vendor, and each
     // statement move is a conditional claim on the paidAmount it
     // read (retry on a fresh row) as the multi-instance backstop.
+    // Prio-money: with `em` the statement moves join the caller's
+    // money transaction (ledger + statements + audit commit or roll
+    // back together); the unfreeze check then runs after commit in
+    // the caller, since it must read the committed ledger.
     return runReceiptSerialized([`commission-apply:${vendorId}`],
-      () => this.applyCommissionPaymentToStatementsLocked(vendorId, amount));
+      () => this.applyCommissionPaymentToStatementsLocked(vendorId, amount, em));
   }
-  private async applyCommissionPaymentToStatementsLocked(vendorId: string, amount: number): Promise<{ statementId: string; applied: number; status: string }[]> {
+  private async applyCommissionPaymentToStatementsLocked(vendorId: string, amount: number, em?: EntityManager | null): Promise<{ statementId: string; applied: number; status: string }[]> {
     if (!amount || amount <= 0) return [];
-    const open = await this.commissionStatements.find({
+    const statements = this.moneyRepo(em ?? null, CommissionStatement, this.commissionStatements);
+    const open = await statements.find({
       where: { vendorId, status: In(['pending', 'partial']) },
       order: { createdAt: 'ASC' },
     });
@@ -6472,7 +6533,7 @@ export class PeopleService {
         const take = Math.min(due, remaining);
         const newPaid = round2(Number(st.paidAmount) + take);
         const newStatus = newPaid + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
-        const claim = await this.commissionStatements.update(
+        const claim = await statements.update(
           { id: st.id, paidAmount: st.paidAmount, status: In(['pending', 'partial']) },
           { paidAmount: newPaid, status: newStatus });
         if (claim.affected) {
@@ -6480,7 +6541,7 @@ export class PeopleService {
           remaining = round2(remaining - take);
           break;
         }
-        const fresh = await this.commissionStatements.findOne({ where: { id: st.id } });
+        const fresh = await statements.findOne({ where: { id: st.id } });
         if (!fresh || fresh.status === 'paid') break;
         st = fresh;
       }
@@ -6488,7 +6549,12 @@ export class PeopleService {
     // فك التجميد عند الدفع (أحمد 2026-12-11): كل مسارات دفع
     // العمولة المؤكدة (إيصال/كاش) تعدي من هنا، فالفك التلقائي
     // هنا يغطيها كلها. فشله لا يلغي الدفعة المسجلة خلاص.
-    try { await this.maybeUnfreezeAfterCommissionPayment(vendorId); } catch { /* الدفعة اتسجلت — الفك اليدوي موجود */ }
+    // Inside a caller money transaction the ledger row is not yet
+    // committed, so the unfreeze read would see stale owed — the
+    // caller runs it after commit instead.
+    if (!em) {
+      try { await this.maybeUnfreezeAfterCommissionPayment(vendorId); } catch { /* الدفعة اتسجلت — الفك اليدوي موجود */ }
+    }
     return applied;
   }
 
