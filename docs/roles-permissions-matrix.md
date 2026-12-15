@@ -4,7 +4,8 @@ ChatGPT roles plan, approved by Ahmed 2026-12-15. This file is the
 human-readable matrix; the server truth is `backend/src/rbac.ts`
 (guard + `effectivePermissions`, resolved from the DB per request),
 `backend/src/role-permissions.ts` (templates + grantable whitelist)
-and `backend/src/timed-options.ts` (timed enable/disable).
+and `backend/src/option-toggles.ts` (the ONE timed enable/disable
+registry; platform feature switches live in `owner-options.ts`).
 
 ## The 8 principal roles
 
@@ -78,23 +79,24 @@ receipts; the activity accountant only reads money (separation).
 
 ## Timed enable/disable (Ahmed: every option, for a duration too)
 
-`GET/PATCH /admin/timed-options` (platform owner only, step-up,
-audit-logged). Each override: `{key, scope, scopeId, state,
-startsAt, endsAt}` with scope `platform|vendor|user` (precedence
-user > vendor > platform). No window = plain enable/disable;
-`endsAt` = enable/disable **for a duration**; a future `startsAt`
-schedules it. Expired overrides are inert — no cleanup job needed.
-
-- `permission:<code>` keys are enforced in `effectivePermissions`:
-  disable strips the code everywhere; enable grants it (grantable
-  codes only; `admin.reset/seed_demo/storage/backup` and `*` can
-  never be timed-granted; the owner's `*` can never be timed away;
-  a grant never revives a suspended account and never widens the
-  custom-role staff-read gates).
-- Other keys are plain option keys other surfaces can resolve with
-  `isOptionEnabled()` from `timed-options.ts`.
-- The generic `/admin/config` endpoint refuses this key, so a
-  delegated `admin.config` holder cannot bypass the grant rule.
+ONE registry: `option_toggles` (`backend/src/option-toggles.ts`),
+one row per (permission code, scope global|vendor|user|employee,
+scopeId) with lazy exact auto-revert at `expiresAt`. Hierarchy
+global > vendor > employee/user with veto semantics: any explicit
+disable vetoes; a vendor/employee enable is a timed team grant
+(team-grantable codes only, activity-owner-only); a global/user
+enable never manufactures a permission. Enforced in
+`effectivePermissions` (global/user/vendor veto), the guard's team
+path and service-direct team checks (`teamOptionEnabled`), layered
+under team permission windows and grant-duration expiry (a window
+deny or expired membership wins over a toggle enable). The owner's
+`*` is never vetoed. Routes: `GET/PUT/DELETE /admin/option-toggles`
+(owner-only) and `/vendors/:vendorId/employee-options` (activity
+owner, own employees only). The earlier AppConfig timed-options
+registry and the prio feature_toggles table were dropped in
+unification as duplicate registries; platform feature switches
+(orders/bookings/payment methods/news/registration) stay in
+owner-options with their own keys and admin screen.
 - `GET /admin/role-templates` returns the 8 principal roles and all
   templates for the panel to render from server truth.
 

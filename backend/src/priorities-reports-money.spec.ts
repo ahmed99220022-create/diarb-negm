@@ -96,7 +96,7 @@ describe('admin reports: booking refunds + collected-money cards (source pins)',
     expect(admin).toContain('b."balancePaidAt"');
   });
   it('CSV carries every section bucket and the full detail columns at 2dp', () => {
-    for (const label of ['قاعات', 'دروس', 'أماكن ألعاب وخروجات', 'تأجير سيارات']) {
+    for (const label of ['قاعات', 'دروس', 'خروجات وألعاب', 'تأجير سيارات']) {
       expect(admin).toContain(`line(['${label}'`);
     }
     expect(admin).toContain("'صاحب النشاط', 'النشاط', 'القسم', 'نموذج الإيراد'");

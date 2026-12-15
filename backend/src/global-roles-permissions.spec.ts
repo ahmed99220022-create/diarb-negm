@@ -1,16 +1,12 @@
 // Global roles & permissions slice (ChatGPT plan, Ahmed approved
 // 2026-12-15): principal-role presets, employee templates, timed
-// enable/disable overrides, and the self-dealing guard they rely on.
+// enable/disable via the one option_toggles registry, self-dealing guard.
 import {
   STAFF_ROLE_DEFS, EMPLOYEE_ROLE_TEMPLATES, PRINCIPAL_ROLES,
   employeeTemplatePermissions, isGrantablePermission,
 } from './role-permissions';
-import {
-  normalizeTimedOverrides, resolveTimedOption, isOptionEnabled,
-  applyTimedPermissionOverrides,
-} from './timed-options';
 import { TEAM_GRANTABLE_PERMISSIONS, effectivePermissions, assertNotSelfDealing } from './rbac';
-import { User, Employee, RoleEntity, Vendor, Courier, AppConfig } from './entities';
+import { User, Employee, RoleEntity, Vendor, Courier, OptionToggle } from './entities';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
 const HOUR = 3600_000;
@@ -79,85 +75,38 @@ describe('employee role templates', () => {
   });
 });
 
-describe('timed enable/disable overrides', () => {
-  const base = { key: 'permission:orders.confirm_payment', scope: 'user' as const, scopeId: 'u1' };
-  it('enable-for-duration applies inside the window only', () => {
-    const o = normalizeTimedOverrides([{ ...base, state: 'enabled',
-      startsAt: new Date(NOW - HOUR).toISOString(), endsAt: new Date(NOW + HOUR).toISOString() }]);
-    expect(resolveTimedOption(o, base.key, { userId: 'u1' }, NOW)).toBe('enabled');
-    expect(resolveTimedOption(o, base.key, { userId: 'u1' }, NOW + 2 * HOUR)).toBeNull();
-    expect(resolveTimedOption(o, base.key, { userId: 'u2' }, NOW)).toBeNull();
-  });
-  it('disable-for-duration and future start are inert outside the window', () => {
-    const o = normalizeTimedOverrides([{ ...base, state: 'disabled',
-      startsAt: new Date(NOW + HOUR).toISOString(), endsAt: null }]);
-    expect(isOptionEnabled(o, base.key, { userId: 'u1' }, true, NOW)).toBe(true);
-    expect(isOptionEnabled(o, base.key, { userId: 'u1' }, true, NOW + 2 * HOUR)).toBe(false);
-  });
-  it('precedence user > vendor > platform', () => {
-    const o = normalizeTimedOverrides([
-      { key: 'feature:x', scope: 'platform', scopeId: null, state: 'disabled' },
-      { key: 'feature:x', scope: 'vendor', scopeId: 'v1', state: 'enabled' },
-      { key: 'feature:x', scope: 'user', scopeId: 'u1', state: 'disabled' },
-    ]);
-    expect(resolveTimedOption(o, 'feature:x', { userId: 'u1', vendorId: 'v1' }, NOW)).toBe('disabled');
-    expect(resolveTimedOption(o, 'feature:x', { userId: 'u2', vendorId: 'v1' }, NOW)).toBe('enabled');
-    expect(resolveTimedOption(o, 'feature:x', { userId: 'u2', vendorId: 'v2' }, NOW)).toBe('disabled');
-  });
-  it('rejects bad windows, scopes and duplicate stacking (last wins)', () => {
-    expect(() => normalizeTimedOverrides([{ ...base, state: 'enabled',
-      startsAt: new Date(NOW).toISOString(), endsAt: new Date(NOW).toISOString() }])).toThrow();
-    expect(() => normalizeTimedOverrides([{ key: 'x', scope: 'user', state: 'enabled' }])).toThrow();
-    expect(() => normalizeTimedOverrides([{ key: 'x', scope: 'platform', state: 'maybe' }])).toThrow();
-    const o = normalizeTimedOverrides([
-      { ...base, state: 'enabled' }, { ...base, state: 'disabled' },
-    ]);
-    expect(o).toHaveLength(1);
-    expect(o[0].state).toBe('disabled');
-  });
-  it('deny strips both lists; grant never widens custom-role gates or forbidden codes', () => {
-    const o = normalizeTimedOverrides([
-      { key: 'permission:orders.view', scope: 'platform', scopeId: null, state: 'disabled' },
-      { key: 'permission:refunds.execute', scope: 'user', scopeId: 'u1', state: 'enabled' },
-      { key: 'permission:admin.reset', scope: 'user', scopeId: 'u1', state: 'enabled' },
-    ]);
-    const r = applyTimedPermissionOverrides(
-      ['orders.view', 'bookings.view'], ['orders.view'], o, { userId: 'u1' }, NOW);
-    expect(r.permissions).toEqual(['bookings.view', 'refunds.execute']);
-    expect(r.customRolePermissions).toEqual([]);
-    // Owner identity untouched.
-    const owner = applyTimedPermissionOverrides(['*'], ['*'], o, { userId: 'u1' }, NOW);
-    expect(owner.permissions).toEqual(['*']);
-  });
-});
-
-describe('effectivePermissions applies timed overrides', () => {
-  function mockDs(overrides: unknown, userRow: Record<string, unknown>) {
+describe('effectivePermissions applies option-toggle vetoes (one registry)', () => {
+  function mockDs(toggleRows: unknown[], userRow: Record<string, unknown>) {
     const repos: Record<string, any> = {
       [User.name]: { findOne: async () => userRow },
       [Employee.name]: { findOne: async () => null },
       [Vendor.name]: { count: async () => 0 },
       [Courier.name]: { count: async () => 0 },
       [RoleEntity.name]: { find: async () => [], findOne: async () => null },
-      [AppConfig.name]: { findOne: async () => ({ value: overrides }) },
+      [OptionToggle.name]: { find: async () => toggleRows },
     };
     return { getRepository: (e: any) => repos[e.name] } as any;
   }
-  it('platform disable removes a base code; expired disable does not', async () => {
+  it('global disable removes a base code; expired disable does not', async () => {
     const user = { id: 'u1', status: 'active', role: 'customer', customRoleId: null, scopeVendorId: null };
-    const active = [{ key: 'permission:orders.create', scope: 'platform', scopeId: null, state: 'disabled' }];
+    const active = [{ optionKey: 'orders.create', scope: 'global', scopeId: '', enabled: false, revertTo: null, expiresAt: null }];
     const eff = await effectivePermissions(mockDs(active, user), { id: 'u1' } as any);
     expect(eff.permissions).not.toContain('orders.create');
     expect(eff.permissions).toContain('orders.view');
-    const expired = [{ ...active[0], endsAt: new Date(Date.now() - HOUR).toISOString() }];
+    const expired = [{ ...active[0], expiresAt: new Date(Date.now() - HOUR) }];
     const eff2 = await effectivePermissions(mockDs(expired, user), { id: 'u1' } as any);
     expect(eff2.permissions).toContain('orders.create');
   });
-  it('a timed grant never revives a suspended user', async () => {
-    const user = { id: 'u1', status: 'suspended', role: 'customer', customRoleId: null, scopeVendorId: null };
-    const grant = [{ key: 'permission:orders.view', scope: 'user', scopeId: 'u1', state: 'enabled' }];
-    const eff = await effectivePermissions(mockDs(grant, user), { id: 'u1' } as any);
+  it('an enable never revives a suspended user or manufactures a code', async () => {
+    const suspended = { id: 'u1', status: 'suspended', role: 'customer', customRoleId: null, scopeVendorId: null };
+    const grant = [{ optionKey: 'orders.view', scope: 'user', scopeId: 'u1', enabled: true, revertTo: null, expiresAt: null }];
+    const eff = await effectivePermissions(mockDs(grant, suspended), { id: 'u1' } as any);
     expect(eff.permissions).toEqual([]);
+    const customer = { id: 'u1', status: 'active', role: 'customer', customRoleId: null, scopeVendorId: null };
+    const eff2 = await effectivePermissions(mockDs(
+      [{ optionKey: 'admin.reset', scope: 'user', scopeId: 'u1', enabled: true, revertTo: null, expiresAt: null }],
+      customer), { id: 'u1' } as any);
+    expect(eff2.permissions).not.toContain('admin.reset');
   });
 });
 

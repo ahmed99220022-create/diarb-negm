@@ -23,10 +23,6 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig, type TeamPermissionWindow } from './entities';
 import type { AuthedUser } from './common';
-import {
-  TIMED_OPTIONS_CONFIG_KEY, normalizeTimedOverrides,
-  applyTimedPermissionOverrides, type TimedOptionOverride,
-} from './timed-options';
 import { isGrantExpired, teamGrantActive, effectiveAccountStatus } from './grant-duration';
 import {
   resolveOptionToggle, toggleScopeId,
@@ -237,44 +233,49 @@ export type EffectivePermissions = {
   customRoleId: string | null; customRolePermissions: string[];
 };
 
-/** Timed enable/disable overrides (Ahmed 2026-12-15) live in one
- *  AppConfig row — no new table. Read on every resolution so a
- *  window starting/ending bites without a job; a missing/broken row
- *  (or a fake DataSource in unit specs) means no overrides, never a
- *  crash and never an invented grant. */
-export async function loadTimedOverrides(
-  ds: DataSource | EntityManager,
-): Promise<TimedOptionOverride[]> {
-  try {
-    const repo = ds.getRepository(AppConfig) as any;
-    if (!repo || typeof repo.findOne !== 'function') return [];
-    const row = await repo.findOne({ where: { key: TIMED_OPTIONS_CONFIG_KEY } });
-    if (!row) return [];
-    return normalizeTimedOverrides(row.value);
-  } catch {
-    return [];
-  }
-}
-
+/** ONE timed-toggle registry (unification decision 2026-12-15):
+ *  option_toggles (option-toggles.ts) is the only timed
+ *  enable/disable engine for permission codes — global > vendor >
+ *  employee/user veto hierarchy, lazy auto-revert. The dc8ab63
+ *  AppConfig timed-options registry and the prio feature_toggles
+ *  table were NOT carried into the unified candidate (duplicate
+ *  registries for the same switches); platform feature switches
+ *  stay in owner-options (different keys: orders/payments/news).
+ *  At global/user/vendor scope an explicit disable vetoes the code
+ *  here; an explicit enable never manufactures a permission (the
+ *  only granting surface is the team context, teamOptionEnabled).
+ *  Owner identity ('*') is never vetoed — lockout protection. */
 export async function effectivePermissions(
   ds: DataSource | EntityManager, user: AuthedUser,
   preloadedDbUser?: User | null,
 ): Promise<EffectivePermissions> {
   const base = await effectivePermissionsInner(ds, user, preloadedDbUser);
-  // Owner identity is never timed away (lockout protection); an
-  // empty set (suspended/missing user) gains nothing from a grant.
   if (base.permissions.includes('*')) return base;
-  // Suspended/missing user: empty set, no custom role — a timed grant
-  // must never revive him. (An active staff role with zero codes has
-  // a customRoleId and may receive a timed grant.)
-  if (!base.permissions.length && !base.customRoleId) return base;
-  const overrides = await loadTimedOverrides(ds);
-  if (!overrides.length) return base;
-  const applied = applyTimedPermissionOverrides(
-    base.permissions, base.customRolePermissions, overrides,
-    { userId: user.id, vendorId: base.scopeVendorId },
-  );
-  return { ...base, ...applied };
+  if (!base.permissions.length) return base;
+  const clauses: Array<{ scope: OptionToggleScope; scopeId: string }> = [
+    { scope: 'global', scopeId: '' },
+    { scope: 'user', scopeId: user.id },
+  ];
+  if (base.scopeVendorId) {
+    clauses.push({ scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId: base.scopeVendorId }) });
+  }
+  let rows: OptionToggleRow[] = [];
+  try {
+    rows = await optionToggleRows(ds, [...new Set([...base.permissions, ...base.customRolePermissions])], clauses);
+  } catch {
+    // Fake DataSource in unit specs / pre-migration table: no vetoes,
+    // never a crash and never an invented grant. (optionToggleRows
+    // already tolerates 42P01; other shapes land here.)
+    return base;
+  }
+  if (!rows.length) return base;
+  const vetoed = (perm: string) => resolveOptionToggle(
+    rows.filter((r) => r.optionKey === perm), true).vetoed;
+  return {
+    ...base,
+    permissions: base.permissions.filter((p) => !vetoed(p)),
+    customRolePermissions: base.customRolePermissions.filter((p) => !vetoed(p)),
+  };
 }
 
 async function effectivePermissionsInner(
