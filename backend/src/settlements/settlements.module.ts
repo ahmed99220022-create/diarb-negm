@@ -26,7 +26,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions, assertNotSelfDealing } from '../rbac';
 import { assertMoneyCap } from '../input-limits';
 import { round2 } from '../money';
 
@@ -126,6 +126,9 @@ export class SettlementsService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, u, v.ownerId);
     // Phase1A.2: scoped holder creates settlements for his vendor only.
     const effCreate = await effectivePermissions(this.ds, u);
     if (effCreate.scopeVendorId && effCreate.scopeVendorId !== dto.vendorId) {
@@ -213,6 +216,13 @@ export class SettlementsService {
   async markPaid(id: string, u: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('التسوية غير موجودة');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    const _pre = await this.settlements.findOne({ where: { id } });
+    if (_pre) {
+      const _v = await this.vendors.findOne({ where: { id: _pre.vendorId } });
+      if (_v) await assertNotSelfDealing(this.ds, u, _v.ownerId);
+    }
     // R3-D121: انتقال شرطي ذرّي واحد — UPDATE ... WHERE status=
     // 'review' فقط. كان قراءة-ثم-حفظًا فنجح mark-paid 4/4 متزامنًا.
     // الآن فائز واحد (affected=1) والخاسرون affected=0 فيأخذون 409

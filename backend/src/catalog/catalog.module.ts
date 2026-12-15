@@ -1309,9 +1309,13 @@ export class CatalogService {
     if (!dto.nameAr) throw new BadRequestException('اسم النشاط مطلوب');
     await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, dto.ownerId);
     // عمولة الموظف على التجار اللي جابهم — الجالب الممرر مع الإنشاء
     // يُتحقق منه هنا (موظف نشط موجود)؛ غيابه = «مباشر».
-    await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
+    const _recruiter = await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
+    if (_recruiter) await assertNotSelfDealing(this.ds, admin, _recruiter.userId);
     // R55: non-UUID owner/category ids must 404, never reach Postgres as uuid casts and 500.
     if (!UUID_RE.test(dto.ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
     if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
@@ -2237,6 +2241,13 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    // (approve/suspend/reject own activity, or repoint it to himself).
+    if (adminId) {
+      await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, v.ownerId);
+      if (ownerId) await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, ownerId);
+    }
     // حماية التسلسل: موظف ممنوح vendors.approve/manage لا يوقف
     // ولا يرفض نشاط مديره (الحذف كان محميًا والحالة لا).
     if (adminId && status !== 'approved'
@@ -2467,6 +2478,12 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    // Checked BEFORE the recruiter/category/cars pre-mutations below,
+    // so a refused self-approval leaves the pending row untouched.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
+    if (dto.ownerId) await assertNotSelfDealing(this.ds, admin, dto.ownerId);
     if (v.status !== 'pending') {
       throw new ConflictException(`طلب انضمام النشاط حالته دلوقتي «${v.status}» أصلًا`);
     }
@@ -2490,6 +2507,8 @@ export class CatalogService {
     // الموظف المختار عند الاعتماد يُسجَّل على التاجر قبل قلب الحالة،
     // فيبقى مع الصف مهما حصل بعدها. غيابه = «مباشر» (NULL).
     const recruiter = await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
+    // Self-dealing: never assign YOURSELF as the recruiter (commission).
+    if (recruiter) await assertNotSelfDealing(this.ds, admin, recruiter.userId);
     if (recruiter || dto.recruitedByEmployeeId === null) {
       const prevRecruiterId = v.recruitedByEmployeeId ?? null;
       v.recruitedByEmployeeId = recruiter ? recruiter.id : null;
