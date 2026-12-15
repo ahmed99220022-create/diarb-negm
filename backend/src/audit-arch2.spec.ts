@@ -112,7 +112,7 @@ describe('migration chain completeness', () => {
     const verify = chainOf('verify-chain.sh');
     expect([...runAll].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAll);
-    expect(runAll.length).toBe(60); // 58 chain + 2 convergent (… content-i18n 54 + split-online 55 + points-ledger 56 + rls deny-all 57 + rls default-privileges 58 + convergent)
+    expect(runAll.length).toBe(61); // 59 chain + 2 convergent (… content-i18n 54 + split-online 55 + points-ledger 56 + ai-image variants 57 + rls deny-all 58 + rls default-privileges 59 + convergent)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

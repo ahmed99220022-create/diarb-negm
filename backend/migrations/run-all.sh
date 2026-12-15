@@ -101,6 +101,7 @@ FILES=(
   content-i18n-columns.sql
   split-online-order-balance-paid.sql
   points-ledger.sql
+  ai-product-image-variants.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

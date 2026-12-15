@@ -4006,6 +4006,37 @@ export class PointsLedgerEntry {
   @Column() idempotencyKey!: string;
   @Column({ type: 'varchar', nullable: true }) note: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+/** صورة منتج مولّدة بالذكاء الاصطناعي معلّقة للموافقة (أحمد
+ *  2026-12-15): لا تُنشر أبدًا إلا بموافقة صريحة من صاحب النشاط
+ *  (أو ممنوح صلاحية التعديل)؛ قبلها لا تصل لأي قراءة عامة ولا
+ *  تُكتب على المنتج. imageData data-URL للمعاينة فقط؛ عند الموافقة
+ *  تُرفع لتخزين الصور ويُحفظ رابطها العام في publishedUrl.
+ *  الجدول يُنشأ بهجرة ai-product-image-variants.sql مع RLS في
+ *  نفس الملف. */
+@Entity('ai_product_image_variants')
+@Check('CHK_ai_image_variant_state', `"state" IN ('preview', 'approved', 'rejected')`)
+@Index('IDX_ai_image_variants_vendor_state', ['vendorId', 'state'])
+@Index('IDX_ai_image_variants_vendor_day', ['vendorId', 'dayKey'])
+export class AiProductImageVariant {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) vendorId!: string;
+  /** المنتج المقصود عند التعديل؛ null عند الإضافة قبل الحفظ. */
+  @Column({ type: 'uuid', nullable: true }) productId?: string | null;
+  @Column({ type: 'uuid' }) requestedBy!: string;
+  @Column({ type: 'varchar', length: 16, default: 'preview' })
+  state!: 'preview' | 'approved' | 'rejected';
+  @Column({ type: 'varchar', length: 32 }) provider!: string;
+  @Column({ type: 'text' }) prompt!: string;
+  /** data-URL المعاينة المعلّقة — لا تُعرض إلا لصاحب النشاط/فريقه. */
+  @Column({ type: 'text' }) imageData!: string;
+  /** رابط التخزين العام بعد الموافقة والنشر فقط. */
+  @Column({ type: 'varchar', nullable: true }) publishedUrl?: string | null;
+  /** يوم القاهرة YYYY-MM-DD لحصة التوليد اليومية الدائمة. */
+  @Column({ type: 'varchar', length: 10 }) dayKey!: string;
+  @Column({ type: 'uuid', nullable: true }) decidedBy?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) decidedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
 export const ALL_ENTITIES = [
@@ -4030,4 +4061,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant,];
