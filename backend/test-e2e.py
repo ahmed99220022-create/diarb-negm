@@ -6477,6 +6477,11 @@ def _r15_parse_csv(text):
         if len(r) >= 2 and r[0]:
             summary[r[0]] = r[1]
     if header_i is not None:
+        # 583d1bf: resolve columns by header name, never positions.
+        _hdr = rows[header_i]
+        _col = {name: _hdr.index(name) for name in
+                ("النشاط", "القسم", "الحجوزات", "الطلبات",
+                 "إجمالي قيمة الطلبات (ج.م)", "العمولات (ج.م)", "المستردات (ج.م)")}
         for r in rows[header_i + 1:]:
             if not r or not r[0]:
                 # R35 (S12-D-08): the details table ends at the blank
@@ -6487,12 +6492,12 @@ def _r15_parse_csv(text):
             # (اللقب,صاحب النشاط,النشاط,القسم,نموذج الإيراد,الحجوزات,الطلبات,
             # إجمالي قيمة الطلبات,العمولات,المستردات,مستردات معتمدة,مستحق معلّق)
             if r[0] == "الإجمالي":
-                totals = {"bookings": int(float(r[5])), "orders": int(float(r[6])),
-                          "revenue": float(r[7]), "commissions": float(r[8]), "refunds": float(r[9])}
+                totals = {"bookings": int(float(r[_col["الحجوزات"]])), "orders": int(float(r[_col["الطلبات"]])),
+                          "revenue": float(r[_col["إجمالي قيمة الطلبات (ج.م)"]]), "commissions": float(r[_col["العمولات (ج.م)"]]), "refunds": float(r[_col["المستردات (ج.م)"]])}
             else:
-                data.append({"vendorName": r[2], "categoryName": r[3],
-                             "bookings": int(float(r[5])), "orders": int(float(r[6])),
-                             "revenue": float(r[7]), "commissions": float(r[8]), "refunds": float(r[9])})
+                data.append({"vendorName": r[_col["النشاط"]], "categoryName": r[_col["القسم"]],
+                             "bookings": int(float(r[_col["الحجوزات"]])), "orders": int(float(r[_col["الطلبات"]])),
+                             "revenue": float(r[_col["إجمالي قيمة الطلبات (ج.م)"]]), "commissions": float(r[_col["العمولات (ج.م)"]]), "refunds": float(r[_col["المستردات (ج.م)"]])})
     return summary, data, totals
 def _r15_close(a, b):
     return abs(float(a) - float(b)) < 0.01
