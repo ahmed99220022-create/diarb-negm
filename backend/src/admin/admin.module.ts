@@ -54,7 +54,7 @@ import {
   normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount, isGrantablePermission,
   mergeRolePermissionsFromMap, dashboardCounterVisibility,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
-  PRINCIPAL_ROLES, EMPLOYEE_ROLE_TEMPLATES,
+  PRINCIPAL_ROLES, EMPLOYEE_ROLE_TEMPLATES, employeeTemplatePermissions,
 } from '../role-permissions';
 // جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
 import { formatCairoDateTime, actorRoleLabel } from '../audit-format';
@@ -412,7 +412,13 @@ export class AdminService {
     return {
       principalRoles: PRINCIPAL_ROLES,
       platformTemplates: STAFF_ROLE_DEFS,
-      employeeTemplates: EMPLOYEE_ROLE_TEMPLATES,
+      // Default grant shape: sensitive codes stripped (explicit-only,
+      // OPEN POLICY) — a consumer applying a template as-is can never
+      // default an employee into money/destructive permissions.
+      employeeTemplates: Object.fromEntries(
+        Object.entries(EMPLOYEE_ROLE_TEMPLATES).map(([role, t]) => [
+          role, { ...t, permissions: employeeTemplatePermissions(role) ?? [] },
+        ])),
     };
   }
   /** منح/سحب صلاحية النسخ الاحتياطي (admin.backup) عبر دور — حدث

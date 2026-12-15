@@ -1633,6 +1633,11 @@ export class PeopleService {
     // Employee role templates (2026-12-15): omitting permissions
     // applies the role's template; an explicit list (incl. []) is
     // the owner's exact choice and is never widened by a template.
+    // Sensitive-off-by-default is enforced HERE on the backend, not
+    // just in UI presets: employeeTemplatePermissions strips every
+    // SENSITIVE_TEAM_PERMISSIONS code, so an omitted field can never
+    // default an employee into money/destructive permissions. An
+    // explicit list may still carry sensitive codes (owner's call).
     const permissions = dto.permissions === undefined
       ? this.cleanTeamPermissions(employeeTemplatePermissions(role) ?? [])
       : this.cleanTeamPermissions(dto.permissions);

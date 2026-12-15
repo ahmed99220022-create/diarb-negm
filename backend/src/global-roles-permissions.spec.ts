@@ -4,8 +4,12 @@
 import {
   STAFF_ROLE_DEFS, EMPLOYEE_ROLE_TEMPLATES, PRINCIPAL_ROLES,
   employeeTemplatePermissions, isGrantablePermission,
+  SENSITIVE_TEAM_PERMISSIONS, withoutSensitiveTeamPermissions,
 } from './role-permissions';
-import { TEAM_GRANTABLE_PERMISSIONS, effectivePermissions, assertNotSelfDealing } from './rbac';
+import {
+  TEAM_GRANTABLE_PERMISSIONS, effectivePermissions, assertNotSelfDealing,
+  teamPermissionOptionsForActivity, validateTeamPermissions,
+} from './rbac';
 import { User, Employee, RoleEntity, Vendor, Courier, OptionToggle } from './entities';
 
 const NOW = Date.parse('2026-12-15T12:00:00Z');
@@ -63,15 +67,52 @@ describe('employee role templates', () => {
       }
       expect(t.permissions).not.toContain('vendor_team.manage');
       expect(t.permissions).not.toContain('vendors.update_own');
-      expect(employeeTemplatePermissions(role)).toEqual(t.permissions);
+      // Sensitive-off-by-default (OPEN POLICY): the DEFAULT template
+      // grant the backend applies on an omitted permissions field
+      // never carries a sensitive code, for any role.
+      expect(employeeTemplatePermissions(role))
+        .toEqual(withoutSensitiveTeamPermissions(t.permissions));
+      for (const code of employeeTemplatePermissions(role)!) {
+        expect(SENSITIVE_TEAM_PERMISSIONS.has(code)).toBe(false);
+      }
     }
     expect(employeeTemplatePermissions('courier')).toBeNull();
   });
   it('cashier confirms receipts, accountant only reads money', () => {
+    // Raw templates = full role capability (explicit grant shape)…
     expect(EMPLOYEE_ROLE_TEMPLATES.cashier.permissions).toContain('orders.confirm_payment');
     expect(EMPLOYEE_ROLE_TEMPLATES.accountant.permissions).not.toContain('orders.confirm_payment');
     expect(EMPLOYEE_ROLE_TEMPLATES.accountant.permissions).toContain('payments.view');
     expect(EMPLOYEE_ROLE_TEMPLATES.receptionist.permissions).not.toContain('payments.view');
+    // …but the default grant strips sensitive for both: a cashier /
+    // accountant / manager invited without an explicit permissions
+    // list starts with sensitive OFF (backend, not just UI presets).
+    for (const role of ['cashier', 'accountant', 'manager', 'supervisor']) {
+      const def = employeeTemplatePermissions(role)!;
+      for (const code of ['payments.view', 'orders.confirm_payment',
+        'bookings.confirm_payment', 'refunds.view', 'refunds.cash_proof',
+        'wallet.view', 'subscriptions.view', 'orders.cancel',
+        'bookings.cancel', 'products.delete', 'resources.create']) {
+        expect(def).not.toContain(code);
+      }
+      expect(def.length).toBeGreaterThan(0); // non-sensitive starter stays
+    }
+  });
+  it('catalogue sensitive flag = canonical set; explicit grant still legal', () => {
+    const opts = teamPermissionOptionsForActivity('no-such-section');
+    for (const o of opts) {
+      if (SENSITIVE_TEAM_PERMISSIONS.has(o.code)) {
+        expect(o.moneySensitive).toBe(true);
+      }
+    }
+    const byCode = Object.fromEntries(opts.map((o) => [o.code, o]));
+    // Frontend-sensitive codes the backend once labelled safe:
+    expect(byCode['products.delete'].moneySensitive).toBe(true);
+    expect(byCode['resources.create'].moneySensitive).toBe(true);
+    expect(byCode['refunds.view'].moneySensitive).toBe(true);
+    // Keep-both: the owner's EXPLICIT sensitive grant is untouched.
+    expect(validateTeamPermissions(['payments.view', 'orders.confirm_payment']))
+      .toEqual(['payments.view', 'orders.confirm_payment']);
   });
 });
 

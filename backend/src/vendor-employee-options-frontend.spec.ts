@@ -97,6 +97,7 @@ function makeEnv(overrides: any = {}): any {
       teamEffectiveStatus, teamCairoWallToISO, teamDurationEndsAt,
       teamWindowSummaryText, teamTemporaryBannerText, teamBizRelevantPerms,
       vendorTeamTab, addTeamMember, removeTeamMember, setTeamPerm,
+      teamInviteDraft, teamInviteDraftSave, teamInviteChannelError,
       toggleTeamMember, applyTeamMemberPreset, applyTeamInvitePreset,
       openTeamWindowModal, saveTeamWindow, endTeamWindow,
       i1PendingInvitationsHTML, i1CancelInvitation,
@@ -149,6 +150,7 @@ describe('بيانات الصلاحيات والمجموعات والأقسام'
     expect(cashierDoc).not.toContain('confirmBookingReceipts');
     expect(cashierDoc).not.toContain('viewOrders');
     expect(e.teamPresetKeys('cashier', 'food')).not.toContain('confirmOrderReceipts');
+    expect(e.teamPresetKeys('cashier', 'food')).not.toContain('viewRefunds'); // refunds.view sensitive, aligned with backend
     expect(e.teamPresetKeys('staff', 'homesvc'))
       .toEqual(expect.arrayContaining(['viewBookings', 'viewServiceRequests']));
     expect(e.teamPresetKeys('receptionist', 'food'))
@@ -425,6 +427,56 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     expect(e.calls.dnCreatePost[0].body.permissionWindows[0].effect).toBe('allow');
     expect(new Date(e.calls.dnCreatePost[0].body.permissionWindows[0].endsAt).getTime())
       .toBeGreaterThan(Date.now());
+  });
+  it('قناة الدعوة غير متاحة: حالة ثابتة والمدخلات والمفاتيح محفوظة بعد render، والنجاح يمسح', async () => {
+    const els: any = {
+      'tm-name': { value: 'سارة أحمد' }, 'tm-phone': { value: '01000000000' },
+      'tm-role': { value: 'cashier' }, 'tm-expires': { value: '2027-01-01T10:00' },
+      'tm-perm-viewOrders': { checked: true },
+      'tm-perm-viewPayments': { checked: true },
+      'tm-temp-perm': { value: 'viewPayments' },
+      'tm-temp-effect': { value: 'deny' },
+      'tm-temp-duration': { value: 'custom' },
+      'tm-temp-until': { value: '2027-01-02T10:00' },
+    };
+    let fail = true;
+    const e = makeEnv({ team: [], biz, els, env: {
+      dnCreatePost: (p: string, body: any) => {
+        e.calls.dnCreatePost.push({ p, body });
+        return fail
+          ? Promise.reject(Object.assign(new Error('Network Error'), { status: 0 }))
+          : Promise.resolve({});
+      },
+    } });
+    e.TEAM_UI.invitePerms = { viewOrders: true, viewPayments: true };
+    e.addTeamMember();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    // Persistent Arabic unavailable state, not just a toast:
+    expect(e.TEAM_UI.inviteError).toContain('قناة الدعوة غير متاحة دلوقتي');
+    expect(e.TEAM_UI.inviteError).toContain('محفوظة زي ما هي');
+    expect(e.TEAM_UI.busy.__invite).toBeFalsy();
+    // Entered data + switches survive a full re-render:
+    e.env.W4.teamLoaded['biz-1'] = Date.now();
+    const h = e.vendorTeamTab(biz);
+    expect(h).toContain('value="سارة أحمد"');
+    expect(h).toContain('value="01000000000"');
+    expect(h).toContain('<option value="cashier" selected>');
+    expect(h).toContain('value="2027-01-01T10:00"');
+    expect(h).toContain('<option value="viewPayments" selected>');
+    expect(h).toContain('<option value="deny" selected>');
+    expect(h).toContain('<option value="custom" selected>');
+    expect(h).toContain('value="2027-01-02T10:00"');
+    expect(h).toContain('قناة الدعوة غير متاحة دلوقتي');
+    expect(h).toContain('role="alert"');
+    // Retry with the same data succeeds and clears the draft:
+    fail = false;
+    e.addTeamMember();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(e.calls.dnCreatePost).toHaveLength(2);
+    expect(e.calls.dnCreatePost[1].body.name).toBe('سارة أحمد');
+    expect(e.TEAM_UI.inviteError).toBe('');
+    expect(e.TEAM_UI.inviteDraft).toBeNull();
+    expect(e.TEAM_UI.invitePerms).toBeNull();
   });
 });
 

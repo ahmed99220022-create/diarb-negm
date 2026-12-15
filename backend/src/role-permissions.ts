@@ -487,7 +487,10 @@ export const PRINCIPAL_ROLES: {
  *  vendors.update_own: granting permissions and the activity's own
  *  identity/payment details stay with the activity owner alone.
  *  Separation: cashier confirms receipts, accountant only reads
- *  money — one person should not do both by template. */
+ *  money — one person should not do both by template. These raw
+ *  lists are the role's full capability; the DEFAULT grant
+ *  (employeeTemplatePermissions) strips every sensitive code
+ *  (SENSITIVE_TEAM_PERMISSIONS) — sensitive is explicit-only. */
 export const EMPLOYEE_ROLE_TEMPLATES: Record<string, {
   nameAr: string; description: string; permissions: string[];
 }> = {
@@ -566,11 +569,38 @@ export const EMPLOYEE_ROLE_TEMPLATES: Record<string, {
   },
 };
 
-/** Template permissions for a team role name, or null when the role
- *  has no template (courier — affiliation is its own flow). */
+/** Sensitive team permissions — disabled by default for employees
+ *  (OPEN POLICY reserved to Ahmed, DESIGN AGREED batch1). Canonical
+ *  union of the frontend TEAM_PERMS `sensitive` flags and the backend
+ *  catalogue `moneySensitive` flags (rbac.ts derives its flag from
+ *  this set, so the two cannot drift apart again). A sensitive code
+ *  reaches an employee ONLY by the activity owner's explicit grant
+ *  (an explicit permissions list / switch / timed window) — never
+ *  from a role template, preset, or an omitted permissions field. */
+export const SENSITIVE_TEAM_PERMISSIONS: ReadonlySet<string> = new Set([
+  'orders.cancel', 'products.delete', 'bookings.cancel',
+  'resources.create', 'payments.view', 'orders.confirm_payment',
+  'bookings.confirm_payment', 'refunds.view', 'refunds.create',
+  'refunds.cash_proof', 'subscriptions.view', 'wallet.view',
+  'hall-pricing.manage',
+]);
+
+/** Drop every sensitive code — the disabled-by-default filter for
+ *  any default/preset grant. Explicit owner grants do NOT pass
+ *  through here (keep-both: explicit sensitive grant stays legal). */
+export function withoutSensitiveTeamPermissions(codes: string[]): string[] {
+  return codes.filter((c) => !SENSITIVE_TEAM_PERMISSIONS.has(c));
+}
+
+/** DEFAULT template permissions for a team role name, or null when
+ *  the role has no template (courier — affiliation is its own
+ *  flow). Backend enforcement of sensitive-off-by-default: the raw
+ *  EMPLOYEE_ROLE_TEMPLATES describe the role's full capability, but
+ *  what an invitation/preset grants by default never includes a
+ *  sensitive code — the owner adds those explicitly, one by one. */
 export function employeeTemplatePermissions(role: string): string[] | null {
   const t = EMPLOYEE_ROLE_TEMPLATES[role];
-  return t ? [...t.permissions] : null;
+  return t ? withoutSensitiveTeamPermissions(t.permissions) : null;
 }
 
 /** قاعدة أحمد (2026-12-11 19:37) ألغت «سقف منح = صلاحيات المانح»
