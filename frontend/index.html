@@ -699,6 +699,7 @@
           <span class="brand-txt"><b>المنصة الخدمية</b><span class="brand-city">مدينة ديرب نجم</span></span>
         </a>
         <div class="top-actions">
+          <button class="cart-btn" id="langBtn" onclick="dnToggleLang()" aria-label="Switch to English" lang="en">EN</button>
           <button class="cart-btn" id="bellBtn" onclick="openNotifications()" aria-label="مركز الإشعارات" style="display:none"></button>
           <button class="cart-btn" id="soundBtn" onclick="toggleSounds()" aria-label="تشغيل/كتم الأصوات">♪</button>
           <button class="cart-btn" id="themeBtn" onclick="cycleTheme()" aria-label="تبديل المظهر (تلقائي/داكن/فاتح)">◐ تلقائي</button>
@@ -48163,6 +48164,234 @@ try{
 }catch(e){}
 try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(e){}
 
+</script>
+
+<script>
+/* ================= i18n: عربي/English in-place (Ahmed 2026-12-15) =================
+   Switching language NEVER navigates: same section/activity/screen, same
+   view/role/tabs/hash/scroll, unsaved form values + focus/caret restored.
+   Arabic is the source UI; English is a dictionary layer over rendered
+   text nodes + placeholder/title/aria-label. User-entered values (input
+   values, business/product names typed by people) are never rewritten —
+   only known UI phrases translate, unknown text stays as-is. */
+(function(){
+  var DICT = {
+    'المنصة الخدمية':'Diarb Negm Services','مدينة ديرب نجم':'Diarb Negm City','ديرب نجم':'Diarb Negm',
+    'البيانات المعروضة محفوظة على المنصة':'Data shown is saved on the platform',
+    'تسجيل حساب جديد':'Create account','تسجيل الدخول':'Sign in','تسجيل الخروج':'Sign out','حسابي':'My account',
+    'مركز الإشعارات':'Notifications','تشغيل/كتم الأصوات':'Toggle sounds','تبديل المظهر (تلقائي/داكن/فاتح)':'Theme (auto/dark/light)',
+    'سلة الطلبات':'Order cart','محتوى المنصة':'Platform content','سياسة الخصوصية':'Privacy policy',
+    'الرئيسية':'Home','رجوع':'Back','إلغاء':'Cancel','إغلاق':'Close','حفظ':'Save','تعديل':'Edit','حذف':'Delete',
+    'مسح':'Clear','امسح نهائي':'Delete permanently','تراجع':'Undo','إعادة المحاولة':'Retry','بحث':'Search',
+    'تأكيد':'Confirm','رفض':'Reject','اعتماد':'Approve','اعتماد ونشر':'Approve & publish','إيقاف':'Stop',
+    'تفعيل':'Activate','تعطيل':'Disable','إضافة':'Add','عرض':'View','فتح':'Open','إرسال':'Send','التالي':'Next',
+    'السابق':'Previous','تم':'Done','نعم':'Yes','لا':'No','الكل':'All','جديد':'New','اليوم':'Today',
+    'إعادة تعيين':'Reset','تحديث الآن':'Refresh now','حفظ على المنصة':'Save to platform',
+    'الملاعب والرياضة':'Sports & pitches','المطاعم والكافيهات':'Restaurants & cafés','الملابس والأزياء':'Fashion',
+    'الموبايلات والإلكترونيات':'Mobiles & electronics','الأطباء والعيادات':'Doctors & clinics','الصيدليات':'Pharmacies',
+    'السوبر ماركت والمواد الغذائية':'Supermarket & groceries','العقارات':'Real estate','السيارات والمركبات':'Cars & vehicles',
+    'الوظائف والتوظيف':'Jobs','التعليم':'Education','الخدمات المنزلية':'Home services','المناسبات والأفراح':'Events & weddings',
+    'النقل والتوصيل':'Transport & delivery','المحلات والمولات':'Shops & malls','الخدمات الحكومية والمجتمعية':'Government & community',
+    'الإعلانات المبوبة':'Classifieds','الأخبار والفعاليات المحلية':'Local news & events','الخروجات والألعاب':'Outings & games',
+    'القسم':'Section','الأقسام':'Sections','النشاط':'Business','الأنشطة':'Businesses','إدارة نشاطي':'Manage my business',
+    'طلباتي':'My orders','حجوزاتي':'My bookings','الطلب':'Order','الطلبات':'Orders','الحجز':'Booking','الحجوزات':'Bookings',
+    'المنتجات':'Products','المنتج':'Product','الخدمات':'Services','الخدمة':'Service','السلة':'Cart',
+    'المحفظة':'Wallet','محفظة':'Wallet','الرصيد':'Balance','التقارير':'Reports','التقرير':'Report',
+    'الموظفون':'Employees','الموظف':'Employee','الموظفة':'Employee','العملاء':'Customers','العميل':'Customer',
+    'المندوب':'Courier','مسؤول التوصيل':'Courier','مسؤول توصيل':'Courier','شركة التوصيل':'Delivery company',
+    'الأدوار':'Roles','الصلاحيات':'Permissions','الإعدادات':'Settings','الإشعارات':'Notifications',
+    'لوحة تحكم المنصة':'Platform dashboard','لوحة التحكم':'Dashboard','الإدارة':'Admin','مالك المنصة':'Platform owner',
+    'الحالة':'Status','النوع':'Type','الفئة':'Category','المنطقة':'Area','العنوان':'Address','المدينة':'City',
+    'التاريخ':'Date','الوقت':'Time','الموعد':'Appointment','من تاريخ':'From date','إلى تاريخ':'To date',
+    'المبلغ':'Amount','المبلغ:':'Amount:','الإجمالي':'Total','السعر':'Price','السعر:':'Price:','الوصف':'Description',
+    'البيان':'Description','طريقة الدفع':'Payment method','وسيلة الدفع':'Payment method','الدفع':'Payment',
+    'حالة الدفع':'Payment status','بيانات الدفع':'Payment details','بيانات الدفع الخاصة بي':'My payment details',
+    'نقدي':'Cash','كاش':'Cash','إنستاباي':'InstaPay','حساب بنكي':'Bank account','البنك':'Bank',
+    'فودافون كاش':'Vodafone Cash','اتصالات كاش':'Etisalat Cash','أورانج كاش':'Orange Cash','أورنج كاش':'Orange Cash',
+    'ج.م':'EGP','جنيه':'EGP','عمولة':'Commission','العمولة':'Commission','اشتراك':'Subscription','الاشتراك':'Subscription',
+    'استرداد':'Refund','الاسترداد':'Refund','إيصال':'Receipt','صورة الإيصال':'Receipt photo','رقم الإيصال':'Receipt number',
+    'مؤكد':'Confirmed','ملغي':'Cancelled','مرفوض':'Rejected','نشط':'Active','موقوف':'Suspended','محظور':'Blocked',
+    'قيد المراجعة':'Under review','مدفوع':'Paid','غير مدفوع':'Unpaid','بانتظار الدفع':'Awaiting payment',
+    'بانتظار الاعتماد':'Awaiting approval','بانتظار تأكيد استلام الدفع':'Awaiting payment confirmation',
+    'تم الاستلام':'Received','في الطريق':'On the way','خرج للتوصيل':'Out for delivery','تم التسليم':'Delivered',
+    'مكتمل':'Completed','قيد التحضير':'Preparing','قيد التنفيذ':'In progress','مفتوح':'Open','مغلق':'Closed',
+    'متاح':'Available','متاحة':'Available','غير متاح':'Unavailable','معتمد':'Approved','مقبول':'Accepted',
+    'منتهي':'Expired','إجازة':'On leave','مستحق':'Due','متأخر':'Overdue','جزئي':'Partial','مدفوع جزئيًا':'Partially paid',
+    'إلغاء الحجز':'Cancel booking','إلغاء الطلب':'Cancel order','تأكيد الإلغاء':'Confirm cancellation',
+    'تأكيد الرفض':'Confirm rejection','رفض الطلب':'Reject order','رفض مع سبب':'Reject with reason',
+    'سبب الرفض':'Rejection reason','لم يصلني الدفع':'Payment not received','تأكيد دفع كاش':'Confirm cash payment',
+    'مهام التوصيل':'Delivery tasks','عرض حجوزاتي':'View my bookings','عرض حسابي':'View my account',
+    'رقم الهاتف':'Phone number','البريد الإلكتروني':'Email','كلمة المرور':'Password','الاسم':'Name',
+    'إعادة تعيين كلمة المرور':'Reset password','تفعيل الحساب':'Activate account','حالة الحساب':'Account status',
+    'ذكر':'Male','أنثى':'Female','الأولوية':'Priority','عاجلة':'Urgent','عالية':'High','عادية':'Normal','منخفضة':'Low',
+    'إجراءات':'Actions','لا توجد بيانات بعد.':'No data yet.','جاري التحميل':'Loading','جاري تحميل السعر…':'Loading price…',
+    'ماقدرناش نعرض هذه الصفحة':'We could not show this page','حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.':'Something went wrong showing this page — please retry, and tell admin if it repeats.',
+    'صاحب الطلب:':'Customer:','الطلب:':'Order:','النشاط:':'Business:','سبب الزيارة':'Reason for visit',
+    'تاريخ التعيين':'Assignment date','المسمى الوظيفي':'Job title','المدير المباشر':'Direct manager',
+    'الشهر الحالي':'Current month','آخر 30 يومًا':'Last 30 days','نموذج الإيراد':'Revenue model',
+    'عنوان الإعلان':'Ad title','خط العرض':'Latitude','خط الطول':'Longitude',
+    'حدّد موقعي الحالي (GPS)':'Use my current location (GPS)','اختيار الدبوس من جوجل مابس':'Pick pin on Google Maps',
+    'المحل مقفول دلوقتي.':'This business is closed right now.','محجوزة بالفعل':'Already booked',
+    'تصفح واطلب من الأقسام الأخرى':'Browse and order from other sections',
+    'بدء إعداد النشاط التجاري':'Start business setup','حسابك واحد لكل شيء:':'One account for everything:',
+    'للمالك بس':'Owner only','مالك المنصة بس':'Platform owner only','هذا القسم خاص بمالك المنصة بس.':'This section is for the platform owner only.',
+    'تمييز كمقروء':'Mark as read','تمييز الكل كمقروء':'Mark all as read','فتح الطلب':'Open order','فتح الحجز':'Open booking',
+    'عرض الفترات المتاحة والحجز':'View available slots & book','المبلغ الذي تحوّله أونلاين':'Amount you transfer online',
+    '— بدون تحديد —':'— Not specified —','إلغاء التعديل':'Cancel edit','تحويل إلى مهمة':'Convert to task',
+    'إسناد المهمة':'Assign task','اختر مسؤول توصيلًا متاحًا':'Choose an available courier',
+    'عرض بيانات الدفع وإدخال رقم الإيصال':'View payment details & enter receipt number',
+    '🔒 سجّل عشان تشوف الرقم':'🔒 Sign in to see the number',
+    'تأكيد حجز الطاولة':'Confirm table booking','الوقت المتوقع (دقيقة)':'Expected time (minutes)',
+    'السعر (ج.م) *':'Price (EGP) *','المبلغ (ج.م) *':'Amount (EGP) *','طريقة الدفع *':'Payment method *',
+    'رقم الهاتف *':'Phone number *','عنوان الإعلان *':'Ad title *','البيان *':'Description *',
+    'منطقة تغطيتك:':'Your coverage area:','حفظ الاسم':'Save name','يوم':'day','أيام':'days','ساعة':'hour','دقيقة':'minute',
+    'ابحث':'Search','ابحث هنا':'Search here','اختر':'Choose','اختيار':'Choose','الكلّ':'All',
+    'طلبات':'Orders','حجوزات':'Bookings','منتجات':'Products','خدمات':'Services','تقارير':'Reports',
+    'موظفين':'Employees','عملاء':'Customers','إشعارات':'Notifications','صلاحيات':'Permissions',
+    'مبيعات':'Sales','إيرادات':'Revenue','مصروفات':'Expenses','مرتبات':'Salaries','ميزانية':'Budget',
+    'تسوية':'Settlement','مستحقات':'Receivables','كوبون':'Coupon','إعلان':'Ad','إعلانات':'Ads',
+    'تقييم':'Rating','تقييمات':'Ratings','بلاغ':'Report','بلاغات':'Reports','تذكرة':'Ticket','دعم':'Support',
+    'مساعدة':'Help','مركز المساعدة':'Help centre','البحث الذكي':'Smart search','المساعد الذكي':'Smart assistant',
+    'الولاء':'Loyalty','النقاط':'Points','العروض':'Offers','الخصم':'Discount','الكوبونات':'Coupons',
+    'فريق العمل':'Team','فريق النشاط':'Business team','دعوة':'Invitation','توثيق':'Verification',
+    'نسخة احتياطية':'Backup','سجل':'Log','تدقيق':'Audit','استضافة':'Hosting','واتساب':'WhatsApp'
+  };
+  var KEYS = Object.keys(DICT).sort(function(a,b){ return b.length - a.length; });
+  var origText = (typeof WeakMap === 'function') ? new WeakMap() : null;
+  var origAttr = (typeof WeakMap === 'function') ? new WeakMap() : null;
+  function escRe(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  function translateString(s){
+    if(!s || !/[\u0600-\u06FF]/.test(s)) return s;
+    var trimmed = s.trim();
+    if(DICT[trimmed]) return s.replace(trimmed, DICT[trimmed]);
+    var out = s;
+    for(var i=0;i<KEYS.length;i++){
+      var k = KEYS[i];
+      if(out.indexOf(k) === -1) continue;
+      try{
+        out = out.replace(new RegExp('(?<![\\u0600-\\u06FF])' + escRe(k) + '(?![\\u0600-\\u06FF])', 'g'), DICT[k]);
+      }catch(e){ out = out.split(k).join(DICT[k]); }
+    }
+    return out;
+  }
+  function skipNode(n){
+    var p = n.parentNode;
+    while(p){
+      var t = (p.tagName || '').toUpperCase();
+      if(t === 'SCRIPT' || t === 'STYLE' || t === 'TEXTAREA' || t === 'CODE') return true;
+      if(p.getAttribute && p.getAttribute('data-no-i18n') !== null) return true;
+      p = p.parentNode;
+    }
+    return false;
+  }
+  function applyTo(root){
+    if(!root) return;
+    var en = (window.DN_LANG === 'en');
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
+    var nodes = [], n;
+    while((n = walker.nextNode())) nodes.push(n);
+    nodes.forEach(function(node){
+      if(skipNode(node)) return;
+      if(origText && !origText.has(node)) origText.set(node, node.nodeValue);
+      var src = origText ? origText.get(node) : node.nodeValue;
+      var next = en ? translateString(src) : src;
+      if(node.nodeValue !== next) node.nodeValue = next;
+    });
+    var els = root.querySelectorAll ? root.querySelectorAll('[placeholder],[title],[aria-label],[alt]') : [];
+    Array.prototype.forEach.call(els, function(el){
+      ['placeholder','title','aria-label','alt'].forEach(function(attr){
+        if(!el.hasAttribute(attr)) return;
+        var store = origAttr ? origAttr.get(el) : null;
+        if(origAttr && !store){ store = {}; origAttr.set(el, store); }
+        if(store && !(attr in store)) store[attr] = el.getAttribute(attr);
+        var src = store ? store[attr] : el.getAttribute(attr);
+        var next = en ? translateString(src) : src;
+        if(el.getAttribute(attr) !== next) el.setAttribute(attr, next);
+      });
+    });
+  }
+  function captureForms(){
+    var saved = [];
+    Array.prototype.forEach.call(document.querySelectorAll('input,select,textarea'), function(el, idx){
+      saved.push({id: el.id || '', name: el.name || '', idx: idx,
+        value: el.value, checked: !!el.checked,
+        type: (el.type || '').toLowerCase()});
+    });
+    var ae = document.activeElement;
+    return {fields: saved,
+      focusId: (ae && ae.id) ? ae.id : '',
+      selStart: (ae && typeof ae.selectionStart === 'number') ? ae.selectionStart : null,
+      selEnd: (ae && typeof ae.selectionEnd === 'number') ? ae.selectionEnd : null,
+      scrollY: window.scrollY || 0,
+      hash: location.hash || ''};
+  }
+  function restoreForms(cap){
+    var els = document.querySelectorAll('input,select,textarea');
+    cap.fields.forEach(function(f){
+      var el = f.id ? document.getElementById(f.id) : null;
+      if(!el && f.name){
+        var byName = document.querySelectorAll('[name="' + f.name.replace(/"/g,'') + '"]');
+        el = byName[0] || null;
+      }
+      if(!el) el = els[f.idx] || null;
+      if(!el) return;
+      if(f.type === 'checkbox' || f.type === 'radio'){ if(el.checked !== f.checked) el.checked = f.checked; }
+      else if(el.value !== f.value){ try{ el.value = f.value; }catch(e){} }
+    });
+    if(cap.focusId){
+      var fe = document.getElementById(cap.focusId);
+      if(fe){ try{ fe.focus({preventScroll:true}); }catch(e){ try{ fe.focus(); }catch(e2){} }
+        if(cap.selStart !== null && fe.setSelectionRange){ try{ fe.setSelectionRange(cap.selStart, cap.selEnd); }catch(e){} } }
+    }
+    try{ window.scrollTo(0, cap.scrollY); }catch(e){}
+  }
+  function syncButton(){
+    var b = document.getElementById('langBtn');
+    if(b){
+      b.textContent = (window.DN_LANG === 'en') ? 'عربي' : 'EN';
+      b.setAttribute('aria-label', (window.DN_LANG === 'en') ? 'التبديل إلى العربية' : 'Switch to English');
+      b.setAttribute('lang', (window.DN_LANG === 'en') ? 'ar' : 'en');
+    }
+  }
+  window.dnSetLang = function(lang){
+    lang = (lang === 'en') ? 'en' : 'ar';
+    if(lang === window.DN_LANG){ syncButton(); return window.DN_LANG; }
+    var cap = captureForms();
+    window.DN_LANG = lang;
+    try{ localStorage.setItem('dn_lang', lang); }catch(e){}
+    document.documentElement.lang = lang;
+    document.documentElement.dir = (lang === 'en') ? 'ltr' : 'rtl';
+    /* Re-render the CURRENT screen only — view/role/tabs/hash untouched,
+       so the user stays in the same section/activity (Ahmed's rule). */
+    try{ if(typeof render === 'function') render(); }catch(e){}
+    applyTo(document.body);
+    restoreForms(cap);
+    syncButton();
+    return window.DN_LANG;
+  };
+  window.dnToggleLang = function(){ return window.dnSetLang(window.DN_LANG === 'en' ? 'ar' : 'en'); };
+  window.dnTranslateString = translateString;
+  var initial = 'ar';
+  try{ initial = localStorage.getItem('dn_lang') === 'en' ? 'en' : 'ar'; }catch(e){}
+  window.DN_LANG = initial;
+  document.documentElement.lang = initial;
+  document.documentElement.dir = (initial === 'en') ? 'ltr' : 'rtl';
+  function boot(){
+    syncButton();
+    if(window.DN_LANG === 'en') applyTo(document.body);
+    if(typeof MutationObserver === 'function' && document.body){
+      var pending = false;
+      var mo = new MutationObserver(function(){
+        if(window.DN_LANG !== 'en' || pending) return;
+        pending = true;
+        setTimeout(function(){ pending = false; try{ applyTo(document.body); }catch(e){} }, 30);
+      });
+      mo.observe(document.body, {childList:true, subtree:true});
+    }
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
 </script>
 
 </body>
