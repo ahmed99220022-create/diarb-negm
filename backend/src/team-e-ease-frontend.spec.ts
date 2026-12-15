@@ -44,7 +44,7 @@ describe('team E ease frontend', () => {
     );
   });
   it('in-section search filters vendor biz cards', () => {
-    expect(html).toContain("w45FilterCards(this, '.biz-card', '.biz-grid')");
+    expect(html).toContain("w45FilterCards(this, \\'.biz-card\\', \\'.biz-grid\\')");
   });
   it('tracking stepper covers confirmed/payment stages', () => {
     expect(html).toContain('awaiting_payment_confirmation:0, confirmed:1');
