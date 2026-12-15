@@ -1,5 +1,5 @@
 // Ahmed 2026-12-15 — سهولة رفع المنتجات: إضافة سريعة (اسم+سعر+صورة
-// اختيارية، الباقي بعدين)، مسودة تلقائية تنجو من الريفريش/النت،
+// اختيارية، الباقي بعدين)، مسودة بتتحفظ لوحدها تنجو من الريفريش/النت،
 // نسخ منتج داخل نفس النشاط، Excel بتقرير لكل صف، توجيه العميل
 // للمبوبة والتاجر لمنتجات نشاطه، وعزل صلاحيات الموظف لنشاطه بس.
 // خدمة بمستودعات وهمية + فحص واجهة ثابت — بلا DB/HTTP.
@@ -172,27 +172,27 @@ describe('Excel — قالب + تقرير لكل صف بلا إفشال الدف
 describe('واجهة — خطوات سريعة/مسودة/صورة/نسخ/توجيه (فحص ثابت)', () => {
   const html = fs.readFileSync(
     path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
-  it('٣ خطوات ظاهرة والباقي في «تفاصيل أكتر» مخفي افتراضيًا', () => {
-    expect(html).toContain('إضافة سريعة في ٣ خطوات');
-    expect(html).toContain('١) اسم المنتج / الخدمة *');
-    expect(html).toContain('٢) السعر (ج.م) *');
-    expect(html).toContain('٣) صورة المنتج / الخدمة (اختياري)');
+  it('3 خطوات ظاهرة والباقي في «تفاصيل أكتر» مخفي افتراضيًا', () => {
+    expect(html).toContain('إضافة سريعة في 3 خطوات');
+    expect(html).toContain('1) اسم المنتج / الخدمة *');
+    expect(html).toContain('2) السعر (ج.م) *');
+    expect(html).toContain('3) صورة المنتج / الخدمة (اختياري)');
     expect(html).toContain('id="pf-more"');
     expect(html).toContain('تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)');
     expect(html).not.toContain('<textarea id="pf-desc" required');
     expect(html).not.toContain('<input id="pf-stock" required');
   });
-  it('مسودة تلقائية localStorage لكل حساب+نشاط، تُستعاد وتُمسح عند الحفظ/تبديل الحساب', () => {
+  it('مسودة بتتحفظ لوحدها localStorage لكل حساب+نشاط، تُستعاد وتُمسح عند الحفظ/تبديل الحساب', () => {
     expect(html).toContain("'diarb-pf-draft-' + cid + '-' + VENDOR_BIZ");
     expect(html).toContain('function pfDraftSave()');
     expect(html).toContain('function pfDraftLoad()');
-    expect(html).toContain('رجعنا مسودتك المحفوظة تلقائيًا');
-    expect(html).toContain('اتحفظت مسودتك تلقائيًا');
+    expect(html).toContain('رجعنا مسودتك المحفوظة');
+    expect(html).toContain('اتحفظت مسودتك لوحدها');
     expect(html).toContain("k.indexOf('diarb-pf-draft-' + cid + '-') === 0");
     expect(html).toContain("window.addEventListener('beforeunload'");
   });
-  it('صورة: معاينة + ضغط تلقائي + شريط تقدّم رفع + أخطاء عربية', () => {
-    expect(html).toContain('اتضغطت الصورة تلقائيًا');
+  it('صورة: معاينة + ضغط لوحده + شريط تقدّم رفع + أخطاء عربية', () => {
+    expect(html).toContain('اتضغطت الصورة لوحدها');
     expect(html).toContain('id="imgprog-');
     expect(html).toContain('xhr.upload.onprogress');
     expect(html).toContain('بنرفع الصورة… ');

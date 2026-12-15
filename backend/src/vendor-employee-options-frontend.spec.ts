@@ -155,7 +155,7 @@ describe('بيانات الصلاحيات والمجموعات والأقسام'
 
 describe('المدد المؤقتة — حساب وملخص وفعلي', () => {
   const e = makeEnv();
-  it('بريسيت المدة: ساعة/٣ أيام/أسبوع/شهر وآخر اليوم بتوقيت القاهرة', () => {
+  it('بريسيت المدة: ساعة/3 أيام/أسبوع/شهر وآخر اليوم بتوقيت القاهرة', () => {
     const now = new Date('2026-12-15T10:00:00.000Z'); // 12:00 القاهرة شتاءً
     expect(e.teamDurationEndsAt('hour', '', now)).toBe('2026-12-15T11:00:00.000Z');
     expect(e.teamDurationEndsAt('d3', '', now)).toBe('2026-12-18T10:00:00.000Z');
@@ -173,14 +173,14 @@ describe('المدد المؤقتة — حساب وملخص وفعلي', () => {
       '2026-12-22T10:00:00.000Z', false);
     expect(s).toContain('عرض المدفوعات والتسويات');
     expect(s).toContain('سارة');
-    expect(s).toContain('هيتفعّل مؤقتًا');
+    expect(s).toContain('هيتفعّل لفترة');
     expect(s).toContain('2026-12-22 12:00');
     expect(s).toContain('بتوقيت القاهرة');
     expect(s).toContain('للوضع الدائم (معطّلة)');
     const whole = e.teamWindowSummaryText('سارة', null, 'deny',
       '2026-12-22T10:00:00.000Z', true);
     expect(whole).toContain('العضو كله');
-    expect(whole).toContain('هيتعطّل مؤقتًا');
+    expect(whole).toContain('هيتعطّل لفترة');
   });
   it('الفعلي من النوافذ: allow تضيف وdeny تشيل والمستقبل لا يشتغل والعضو كله يقفل', () => {
     const m: any = {
@@ -211,7 +211,7 @@ describe('المدد المؤقتة — حساب وملخص وفعلي', () => {
     const txt = e.teamTemporaryBannerText({
       permissionWindows: [{ id: 'w1', code: 'payments.view', effect: 'allow', endsAt: '2026-12-22T10:00:00.000Z' }],
     });
-    expect(txt).toContain('عرض المدفوعات والتسويات مفعّل مؤقتًا لحد 2026-12-22 12:00');
+    expect(txt).toContain('عرض المدفوعات والتسويات مفعّل لفترة لحد 2026-12-22 12:00');
     expect(txt).toContain('بتوقيت القاهرة');
     expect(html).toContain('teamTemporaryBannerText(_mem)');
     expect(html).toContain('teamEffectiveCodes(mem)');
@@ -268,7 +268,7 @@ describe('شاشة الفريق — مجمّعة حسب القسم وسهلة ع
   });
   it('حبة النافذة النشطة + زر إنهاء المدة', () => {
     const { h } = renderTab();
-    expect(h).toContain('عرض المدفوعات والتسويات — مفعّل مؤقتًا حتى');
+    expect(h).toContain('عرض المدفوعات والتسويات — مفعّل لفترة حتى');
     expect(h).toContain('إنهاء المدة');
     expect(h).toContain("endTeamWindow('m1','w1')");
   });
@@ -308,7 +308,7 @@ describe('مودال المدة ونداءات الـAPI', () => {
       } });
     e.openTeamWindowModal('m1', 'viewPayments');
     const modal = e.calls.modal[0];
-    for (const label of ['تفعيل مؤقت', 'تعطيل مؤقت', 'ساعة', 'لآخر اليوم', '٣ أيام', 'أسبوع', 'شهر', 'حتى تاريخ ووقت']) {
+    for (const label of ['تفعيل مؤقت', 'تعطيل مؤقت', 'ساعة', 'لآخر اليوم', '3 أيام', 'أسبوع', 'شهر', 'حتى تاريخ ووقت']) {
       expect(modal).toContain(label);
     }
     expect(modal).toContain('type="datetime-local"');
@@ -333,7 +333,7 @@ describe('مودال المدة ونداءات الـAPI', () => {
       code: 'payments.view', effect: 'allow', endsAt: '2099-01-15T10:00:00.000Z',
     });
     expect(e.calls.toast[0].msg).toContain('عرض المدفوعات والتسويات');
-    expect(e.calls.toast[0].msg).toContain('هيتفعّل مؤقتًا');
+    expect(e.calls.toast[0].msg).toContain('هيتفعّل لفترة');
     expect(e.calls.closeModal).toBe(1);
     expect(e.calls.sync).toContain('biz-1');
   });
@@ -451,7 +451,7 @@ describe('الدعوات المعلّقة — حالات وإلغاء', () => {
     expect(h).toContain('سارة');
     expect(h).toContain('دعوة معلّقة');
     expect(h).toContain('عرض المدفوعات والتسويات');
-    expect(h).toContain('عرض استردادات النشاط مفعّل مؤقتًا');
+    expect(h).toContain('عرض استردادات النشاط مفعّل لفترة');
     expect(h).toContain("i1CancelInvitation('biz-1','inv1')");
     e.i1CancelInvitation('biz-1', 'inv1');
     await Promise.resolve(); await Promise.resolve();
@@ -539,11 +539,11 @@ describe('تدقيق العقد 2026-12-15 — إصلاحات الواجهة', (
     env.env.W4.teamLoaded['biz-1'] = Date.now();
     const h = env.vendorTeamTab({ id: 'biz-1', cat: 'food', ownerId: 'owner-1' });
     expect(h).toContain('wallet.view');
-    expect(h).toContain('معطّل مؤقتًا');
+    expect(h).toContain('معطّل لفترة');
     expect(h).toContain("endTeamWindow('m9','w9')");
   });
 
-  it('فشل الكتالوج يعاد بعد ٣٠ ثانية لا يقفل الجلسة، وبطاقة المدعو تعرض المعروض عليه', () => {
+  it('فشل الكتالوج يعاد بعد 30 ثانية لا يقفل الجلسة، وبطاقة المدعو تعرض المعروض عليه', () => {
     expect(TAB_SRC).toContain('Date.now() - last < 30000');
     expect(TAB_SRC).not.toContain('optionsAttempt[bizId] = true');
     const consent = e.teamInviteConsentHTML({
@@ -552,7 +552,7 @@ describe('تدقيق العقد 2026-12-15 — إصلاحات الواجهة', (
     });
     expect(consent).toContain('عرض الطلبات');
     expect(consent).toContain('wallet.view');
-    expect(consent).toContain('معطّلة مؤقتًا');
+    expect(consent).toContain('معطّلة لفترة');
     expect(consent).toContain('من أول ما تقبل الدعوة');
     expect(html).toContain('teamInviteConsentHTML(inv)');
   });
