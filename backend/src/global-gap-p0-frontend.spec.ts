@@ -128,7 +128,9 @@ describe('global-gap P0 frontend', () => {
     expect(t('عرض النشاط والمنتجات')).toBe('View business & products');
     expect(t('طلباتي وحجوزاتي')).toBe('My orders & bookings');
     expect(t('الدفع عند الاستلام')).toBe('Cash on delivery');
-    // why escU exists: unprotected user text WOULD be partially replaced
-    expect(t('منتجات طازة')).toBe('Products طازة');
+    // Final merge (25e96df): single-word dict keys are whole-node-only,
+    // so unprotected user text is no longer partially replaced either;
+    // escU/data-no-i18n remains the explicit protection at renderers.
+    expect(t('منتجات طازة')).toBe('منتجات طازة');
   });
 });
