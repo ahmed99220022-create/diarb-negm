@@ -44,7 +44,7 @@ const ENTRIES: Omit<ReportCatalogEntry, 'allowed' | 'exportAllowed' | 'scope'>[]
   { id: 'vendor-account', titleAr: 'حساب النشاط', path: '/finance/vendor-account', exportPath: null, exportXlsxPath: null, access: 'scoped', permissions: [] },
   { id: 'finance-compare', titleAr: 'مقارنة الفترات', path: '/finance/compare', exportPath: null, exportXlsxPath: null, access: 'scoped', permissions: ['admin.reports', 'budget.view'] },
   { id: 'finance-cashflow', titleAr: 'التدفق النقدي', path: '/finance/cashflow', exportPath: null, exportXlsxPath: null, access: 'scoped', permissions: ['admin.reports', 'budget.view'] },
-  { id: 'receivables', titleAr: 'المستحقات', path: '/finance/receivables', exportPath: null, exportXlsxPath: null, access: 'scoped', permissions: ['admin.reports', 'budget.view'] },
+  { id: 'receivables', titleAr: 'المستحقات', path: '/finance/receivables', exportPath: '/finance/export/receivables.csv', exportXlsxPath: '/finance/export/receivables.xlsx', access: 'scoped', permissions: ['admin.reports', 'budget.view'] },
   { id: 'platform-costs', titleAr: 'تكاليف المنصة', path: '/finance/costs', exportPath: '/finance/export/costs.csv', exportXlsxPath: '/finance/export/costs.xlsx', access: 'costs', permissions: ['budget.view', 'budget.manage', 'expenses.view', 'expenses.manage'] },
   { id: 'company-expenses', titleAr: 'مصروفات الشركة', path: '/finance/expenses', exportPath: null, exportXlsxPath: null, access: 'expenses_view', permissions: ['expenses.view'] },
   { id: 'budget-comparison', titleAr: 'مقارنة الميزانية', path: '/finance/budget-comparison', exportPath: null, exportXlsxPath: null, access: 'budget_view', permissions: ['budget.view'] },
@@ -75,7 +75,15 @@ export function reportCatalog(caller: CatalogCaller): ReportCatalogEntry[] {
       // Export auth is the same rule as the report it derives from
       // (exportReport/exportLedger reuse report/ledgerRows scope;
       // exportCosts re-runs assertCanViewCosts) — never wider.
-      exportAllowed: allowed && e.exportPath !== null,
+      // Dues export is the exception: a separate sensitive gate
+      // (assertCanExport) — owner, unscoped platform-reports/
+      // budget holders, and activity owners only; a customer/
+      // courier/scoped employee who may VIEW his dues may not
+      // export them, so the catalog must not promise the button.
+      exportAllowed: allowed && e.exportPath !== null && (e.id !== 'receivables'
+        || caller.isAdmin || caller.permissions.includes('*')
+        || (!caller.scopeVendorId && (caller.scopeKind === 'vendor'
+          || caller.permissions.some((x) => ['admin.reports', 'budget.view', 'budget.manage'].includes(x))))),
       scope: caller.scopeKind,
     };
   });

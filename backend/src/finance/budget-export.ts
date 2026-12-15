@@ -323,3 +323,89 @@ export function ledgerExportXlsx(rowsIn: ExportLedgerRow[], opts?: { from?: stri
 export function costsExportXlsx(costs: ExportCostRow[], from?: string | null, to?: string | null): Buffer {
   return exportRowsToXlsx('المصروفات', costsExportRows(costs, from, to));
 }
+
+// ---- تصدير المستحقات (ليه وعليه) ----
+// من كائن GET /finance/receivables نفسه بعد فلاتره: العنوان
+// (totals) والتفصيل (items) والملف أرقام واحدة، وبلا مطابقة
+// صفوف صفرية صريحة. التفاصيل الخام (ملاحظة إثبات الاسترداد
+// وغيرها) عمود حساس منفصل: للمالك/تقارير المنصة بس، وصاحب
+// النشاط المصدِّر لنطاقه يأخذ الملف بلا هذا العمود.
+export interface ExportReceivablesInput {
+  asOf: string;
+  scope: string;
+  dueToUs: { total: number; count: number; items: ExportReceivableItem[] };
+  dueFromUs: { total: number; count: number; items: ExportReceivableItem[] };
+  totals: { dueToUs: number; dueFromUs: number; net: number; countToUs: number; countFromUs: number };
+}
+export interface ExportReceivableItem {
+  kind: string; side: string; amount: number;
+  dueDate: string | null; status: string;
+  debtorName: string | null; creditorName: string | null;
+  ref: string | null; label: string;
+  details?: Record<string, unknown>;
+}
+export const RECEIVABLE_KIND_AR: Record<string, string> = {
+  subscription: 'اشتراك متأخر', installment: 'باقي قسط',
+  delivery_company: 'نقدية توصيل', employee_commission: 'عمولة موظف',
+  refund: 'مسترد معلّق', salary_rent: 'راتب/إيجار', settlement: 'تسوية تاجر',
+};
+export const RECEIVABLE_STATUS_AR: Record<string, string> = {
+  overdue: 'متأخر', due: 'مستحق', due_soon: 'قرب موعده',
+};
+
+export function receivablesExportRows(
+  rep: ExportReceivablesInput,
+  opts?: { includeSensitiveColumns?: boolean; filters?: string },
+): unknown[][] {
+  const sensitive = !!opts?.includeSensitiveColumns;
+  const rows: unknown[][] = [];
+  rows.push(['المستحقات (ليه وعليه) — المنصة الخدمية - ديرب نجم']);
+  rows.push(['بتاريخ', rep.asOf]);
+  rows.push(['النطاق', rep.scope]);
+  rows.push(['المنطقة الزمنية', 'Africa/Cairo']);
+  rows.push(['الفلاتر المطبقة', opts?.filters ?? 'بدون فلاتر إضافية']);
+  rows.push(['أعمدة مستبعدة', sensitive ? 'لا شيء' : 'تفاصيل حساسة (حساسة — تحتاج صلاحية منفصلة)']);
+  rows.push([]);
+  // العنوان: نسخة حرفية من totals الشاشة (المفلترة).
+  rows.push(['البند', 'العدد', 'القيمة (ج.م)']);
+  rows.push(['ليه — مستحق للمنصة', rep.totals.countToUs, fmtMoney(rep.totals.dueToUs)]);
+  rows.push(['وعليه — مستحق على المنصة', rep.totals.countFromUs, fmtMoney(rep.totals.dueFromUs)]);
+  rows.push(['الصافي (ليه − عليه)', rep.totals.countToUs + rep.totals.countFromUs, fmtMoney(rep.totals.net)]);
+  rows.push([]);
+  const header = ['الاتجاه', 'النوع', 'البيان', 'المدين', 'الدائن', 'المرجع',
+    'تاريخ الاستحقاق', 'الحالة', 'المبلغ (ج.م)',
+    ...(sensitive ? ['تفاصيل حساسة'] : [])];
+  const section = (title: string, sideAr: string,
+    sec: { total: number; count: number; items: ExportReceivableItem[] }) => {
+    rows.push([title]);
+    rows.push(header);
+    for (const it of sec.items) {
+      rows.push([sideAr, RECEIVABLE_KIND_AR[it.kind] ?? it.kind, it.label,
+        it.debtorName ?? '', it.creditorName ?? '', it.ref ?? '',
+        it.dueDate ?? '', RECEIVABLE_STATUS_AR[it.status] ?? it.status,
+        fmtMoney(it.amount),
+        ...(sensitive ? [JSON.stringify(it.details ?? {})] : [])]);
+    }
+    // إجمالي القسم من عنوان الشاشة نفسه؛ بلا بنود = 0.00 صريح.
+    rows.push(['الإجمالي', '', '', '', '', '', '', sec.count, fmtMoney(sec.total),
+      ...(sensitive ? [''] : [])]);
+    rows.push([]);
+  };
+  section('ليه — مستحق للمنصة', 'ليه', rep.dueToUs);
+  section('وعليه — مستحق على المنصة', 'وعليه', rep.dueFromUs);
+  rows.push(['الصافي (ليه − عليه) (ج.م)', fmtMoney(rep.totals.net)]);
+  return rows;
+}
+
+export function receivablesExportCsv(
+  rep: ExportReceivablesInput,
+  opts?: { includeSensitiveColumns?: boolean; filters?: string },
+): string {
+  return csvBuild(receivablesExportRows(rep, opts));
+}
+export function receivablesExportXlsx(
+  rep: ExportReceivablesInput,
+  opts?: { includeSensitiveColumns?: boolean; filters?: string },
+): Buffer {
+  return exportRowsToXlsx('المستحقات', receivablesExportRows(rep, opts));
+}

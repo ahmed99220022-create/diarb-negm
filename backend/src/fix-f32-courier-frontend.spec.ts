@@ -39,18 +39,18 @@ describe('F32 courier-deep — frontend pins (earnings card + my-tasks filter)',
   it('F32-1: the live panel counts TODAY\'s delivered tasks in the «مستحقات اليوم» subtitle', () => {
     const panel = liveCourierPanel();
     expect(panel).toContain('var doneToday = done.filter');
-    expect(panel).toContain('var earnedToday = doneToday.reduce');
+    expect(panel).toContain('var earnedToday = dnDashSum(doneToday');
     expect(panel).toContain("'من '+doneToday.length+' توصيلة مكتملة'");
     expect(panel).not.toContain("'من '+done.length+' توصيلة مكتملة'");
     // The lifetime count keeps its own card («توصيلات مكتملة»).
-    expect(panel).toContain("statCard('check','توصيلات مكتملة', done.length, 'في سجلك')");
+    expect(panel).toContain("statCard('check','توصيلات مكتملة', _mineErr ? null : done.length, 'في سجلك')");
   });
 
   it('F32-1: the legacy demo panel is untouched (still sums all delivered, demo-only)', () => {
     const legacy = HTML.indexOf('LEGACY LOCAL-STATE courier panel');
     expect(legacy).toBeGreaterThan(-1);
     const block = HTML.slice(legacy, legacy + 2500);
-    expect(block).toContain('var earnedToday = done.reduce');
+    expect(block).toContain('var earnedToday = dnDashSum(done,');
     expect(block).not.toContain('doneToday');
   });
 
