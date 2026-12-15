@@ -8,6 +8,7 @@ import {
   Header,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
+import { redactLogString } from '../observability';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -484,7 +485,7 @@ export class AdminService {
         try { this.realtime?.closeUser(holderId, 'permissions-changed'); } catch { /* */ }
       }
     } catch (e) {
-      console.error('[admin] updateRole stream resync failed:', (e as Error).message);
+      console.error('[admin] updateRole stream resync failed:', redactLogString((e as Error).message));
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'role.updated', resourceType: 'role',

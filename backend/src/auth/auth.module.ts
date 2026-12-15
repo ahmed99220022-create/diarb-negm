@@ -730,7 +730,7 @@ export class AuthService {
         this.closeRealtime(userId, reason);
         return;
       } catch (e) {
-        console.error('[auth] central revoke transaction failed, falling back:', (e as Error).message);
+        console.error('[auth] central revoke transaction failed, falling back:', redactLogString((e as Error).message));
       }
     }
     await this.revokeSessions(userId, reason);

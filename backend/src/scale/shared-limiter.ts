@@ -24,6 +24,7 @@ import { createHash } from 'crypto';
 import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
+import { redactLogString } from '../observability';
 
 export interface SharedLimiter {
   /** Count one attempt iff the key is below `limit` in its current
@@ -212,7 +213,7 @@ export class DbSharedLimiter implements SharedLimiter {
     if (!this.warned) {
       this.warned = true;
       console.error('[auth] DB lockout counter unavailable, in-process fallback:',
-        (e as Error)?.message ?? e);
+        redactLogString((e as Error)?.message ?? String(e)));
     }
   }
   async reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
