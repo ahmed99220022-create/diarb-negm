@@ -94,7 +94,7 @@ describe('EN residue next chunk (largest surfaces)', () => {
   const KEYS = Object.keys(DICT).sort((a, b) => b.length - a.length);
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const RES = KEYS.filter((k) => k.length >= 3 && /\s/.test(k))
-    .map((k) => ({ k, re: new RegExp('(?<![\\u0600-\\u06FF])' + esc(k) + '(?![\\u0600-\\u06FF])', 'g') }));
+    .map((k) => ({ k, re: new RegExp('(?<![\u0600-\u06FF])' + esc(k) + '(?![\u0600-\u06FF])', 'g') }));
   const tr = (s: string) => {
     if (s in DICT) return DICT[s];
     let out = s;
@@ -113,5 +113,11 @@ describe('EN residue next chunk (largest surfaces)', () => {
   it('person names are not dictionary-mangled', () => {
     expect(DICT['محمد السيد']).toBeUndefined();
     expect(DICT['سارة عبد الله']).toBeUndefined();
+  });
+  it('next chunk: dict grew past 4600 entries, samples fully translate', () => {
+    expect(Object.keys(DICT).length).toBeGreaterThanOrEqual(4600);
+    for (const s of ['مهام نشطة', 'حجز طاولة', 'بحث بالصوت', 'التقارير والإحصاءات', 'مسح منتج']) {
+      expect(tr(s)).not.toMatch(/[\u0600-\u06FF]/);
+    }
   });
 });
