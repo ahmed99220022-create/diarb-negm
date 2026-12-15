@@ -364,10 +364,10 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
   });
 });
 
-describe('R4-D453 — كتل السكربت 43/43', () => {
+describe('R4-D453 — كتل السكربت 44/44', () => {
   it('43 كتلة وكلها قابلة للتحليل', () => {
     const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
-    expect(blocks.length).toBe(43); // +AR/EN head+i18n blocks 2026-12-15
+    expect(blocks.length).toBe(44); // +AR/EN head+i18n blocks; unify union of 53+dc blocks, one i18n engine
     for (const b of blocks) expect(() => new Function(b[1])).not.toThrow();
   });
 });

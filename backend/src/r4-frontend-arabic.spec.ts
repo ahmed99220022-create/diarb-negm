@@ -202,7 +202,7 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       expect(html).toContain(site);
     }
   });
-  it('بنية HTML: كتل سكربت 43/43 وإغلاق واحد', () => {
+  it('بنية HTML: كتل سكربت 44/44 وإغلاق واحد', () => {
     // 41 + AR/EN switch (2026-12-15): early <head> lang/dir script
     // (_l, same one-line shape as theme _t) + the i18n engine block.
     expect(html.split('</body>').length - 1).toBe(1);
@@ -212,8 +212,8 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       + (html.includes('<script>try{var _l') ? 1 : 0);
     const opens = lines.filter((l) => l === '<script>').length + inline;
     const closes = lines.filter((l) => l === '</script>').length + inline;
-    expect(opens).toBe(43);
-    expect(closes).toBe(43);
+    expect(opens).toBe(44); // 53-line blocks + dc i18n block, one engine (unify re-sum)
+    expect(closes).toBe(44);
   });
 });
 
@@ -422,7 +422,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(251); // union: vendor_team 4 + timed_options.updated (unify merge)
+    expect(codes.size).toBe(250); // union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);
