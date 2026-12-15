@@ -176,12 +176,18 @@ const AUDIT_SENSITIVE_SEGMENTS: ReadonlySet<string> = new Set([
   'otp', 'pin', 'cvv', 'iban', 'instapay', 'phone', 'mobile',
   'whatsapp', 'email', 'address', 'wallet', 'wallets', 'card',
   'session',
+  // Batch gaps completeness: national-id parts, precise location,
+  // and signed/capability URLs (proof/document/photo links in audit
+  // details are bearer URLs — the audit list must not hand them out).
+  'national', 'latitude', 'longitude', 'lat', 'lng', 'coordinates',
+  'url', 'urls',
 ]);
 const AUDIT_SENSITIVE_JOINED: ReadonlySet<string> = new Set([
   'apikey', 'privatekey', 'cardnumber', 'bankaccount', 'accountnumber',
   'accountname', 'walletnumber', 'nationalid', 'idempotencykey',
   'paymentdetails', 'paymentdetail', 'verificationcode', 'accesstoken',
   'refreshtoken', 'bankaccountnumber',
+  'nationalidnumber', 'accountholder', 'holdername', 'documentnumber',
 ]);
 function isAuditSensitiveKey(key: string): boolean {
   const segments = key
@@ -190,6 +196,14 @@ function isAuditSensitiveKey(key: string): boolean {
   if (segments.some((s) => AUDIT_SENSITIVE_SEGMENTS.has(s))) return true;
   return AUDIT_SENSITIVE_JOINED.has(segments.join(''));
 }
+/** Scrub a free-text audit display field (actorName/resourceName):
+ *  names survive, embedded phone/email/secret shapes do not. */
+export function redactAuditText(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const s = redactLogString(String(value), 500);
+  return s === '' ? null : s;
+}
+
 export function redactAuditDetails(
   value: unknown, depth = 0, seen: Set<object> = new Set(),
 ): unknown {

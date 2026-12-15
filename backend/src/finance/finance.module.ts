@@ -10,7 +10,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
-import { redactLogString, redactAuditDetails } from '../observability';
+import { redactLogString, redactAuditDetails, redactAuditText } from '../observability';
 import {
   isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
 } from '../product-contract';
@@ -3695,7 +3695,7 @@ export class FinanceService {
         // (search-export paging contract); additive, shape otherwise same.
         id: r.id,
         action: r.action,
-        actorName: storedActor ? storedActor : (actor?.fullName ?? null),
+        actorName: redactAuditText(storedActor ? storedActor : (actor?.fullName ?? null)),
         actorRole: actor
           ? actor.role === 'admin'
             ? 'مالك المنصة'
@@ -3704,7 +3704,7 @@ export class FinanceService {
               : actor.role === 'vendor' ? 'صاحب نشاط' : actor.role === 'courier' ? 'مندوب توصيل' : 'عميل'
           : null,
         time: r.createdAt ? new Date(r.createdAt).toISOString() : '',
-        resourceName: (r.resourceName ?? '').trim()
+        resourceName: redactAuditText((r.resourceName ?? '').trim()
           || (det.orderNumber as string | undefined)
           || (det.bookingNumber as string | undefined)
           || (det.requestNumber as string | undefined)
@@ -3715,7 +3715,7 @@ export class FinanceService {
           || (det.name as string | undefined)
           || (det.receiptNumber as string | undefined)
           || (r.resourceId ? (resNameById.get(r.resourceId) ?? null) : null)
-          || null,
+          || null),
         // Gap audit 2026-12-15: never hand raw audit details to a
         // scoped vendor/customer (or staff) — recursive redaction.
         details: redactAuditDetails(det) as Record<string, unknown>,

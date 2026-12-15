@@ -7,6 +7,7 @@ import { DataSource } from 'typeorm';
 import { Client } from 'pg';
 import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes, backfillDeliveryFeeMatrix, healCategories } from './seed';
 import { enforceRlsOnAllTables, assertRlsEnforcedForBoot } from './rls';
+import { enforceAuditAppendOnly } from './audit-append-only';
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService, schedulerEnabledFromEnv } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
@@ -554,6 +555,11 @@ async function bootstrap() {
     const rls = await enforceRlsOnAllTables(ds);
     console.log('[rls]', redactLogString(JSON.stringify(rls), 2000));
     assertRlsEnforcedForBoot(rls);
+    // Audit append-only (batch gaps): DB trigger forbids UPDATE/
+    // DELETE/TRUNCATE on audit_log — same fail-closed gate as RLS
+    // (the catch below rethrows in production-like envs).
+    const auditGuard = await enforceAuditAppendOnly(ds);
+    console.log('[audit-append-only]', redactLogString(JSON.stringify(auditGuard), 500));
   } catch (e) {
     console.error('[rls] failed:', redactLogString((e as Error).message));
     if (isProductionLike()) throw e;

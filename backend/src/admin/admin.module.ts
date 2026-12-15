@@ -8,7 +8,7 @@ import {
   Header,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
-import { redactLogString, redactAuditDetails } from '../observability';
+import { redactLogString, redactAuditDetails, redactAuditText } from '../observability';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -2485,7 +2485,7 @@ export class AdminService {
         // detail leaked it to every admin.audit holder. Recursive
         // redaction on read; stored row untouched (idempotency).
         details: redactAuditDetails(r.details ?? {}),
-        actorName: r.actorName ?? (r.actorId ? (actor?.name ?? null) : null),
+        actorName: redactAuditText(r.actorName ?? (r.actorId ? (actor?.name ?? null) : null)),
         actorRole: r.actorRole ?? (actor
           ? actorRoleLabel({
             role: actor.role,
@@ -2496,14 +2496,14 @@ export class AdminService {
         // Wall-clock Cairo time of the instant (F12c) — the display
         // value; createdAt itself stays the UTC ISO instant.
         createdAtCairo: formatCairoDateTime(r.createdAt),
-        resourceName:
+        resourceName: redactAuditText(
           r.resourceName
           ?? (r.details as any)?.nameAr
           ?? (r.details as any)?.titleAr
           ?? (r.details as any)?.vendorName
           ?? (r.details as any)?.userName
           ?? (r.details as any)?.name
-          ?? (r.resourceId ? (resById.get(r.resourceId) ?? null) : null),
+          ?? (r.resourceId ? (resById.get(r.resourceId) ?? null) : null)),
       };
     });
   }
