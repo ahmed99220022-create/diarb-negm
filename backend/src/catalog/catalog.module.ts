@@ -45,7 +45,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, cairoDayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import type { Response } from 'express';
@@ -89,8 +89,15 @@ import {
   roundPrice, isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR, isDefaultProductImage,
 } from '../product-contract';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
+// صورة المنتج بالذكاء الاصطناعي: بوابة مقفولة افتراضيًا، معاينة
+// معلّقة محفوظة، والنشر بموافقة صريحة بس (أحمد 2026-12-15).
+import { AI_IMAGE_STATE_AR, buildAiImagePrompt } from '../ai-product-image';
+import {
+  AI_IMAGE_LABEL_AR, AI_IMAGE_LABEL_EN, AiImageQuotaError,
+  resolveAiImageProvider,
+} from '../ai-image-cloudflare';
 import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
-import { VendorTeamInvitation, VendorVerification, VerificationDocument } from '../entities';
+import { VendorTeamInvitation, VendorVerification, VerificationDocument, AiProductImageVariant } from '../entities';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -3379,6 +3386,134 @@ export class CatalogService {
     }
   }
 
+  // ===== صورة المنتج بالذكاء الاصطناعي (أحمد 2026-12-15) =====
+  // بوابة مقفولة افتراضيًا: بلا تفعيل صريح + مزوّد + مفتاح لا شبكة
+  // ولا صفوف. التوليد يحفظ معاينة معلّقة (preview) في
+  // ai_product_image_variants ولا يكتب على المنتج أبدًا؛ الموافقة
+  // الصريحة وحدها ترفعها لتخزين الصور وتنشر رابطها على المنتج.
+  private aiImageRepo() { return this.ds.getRepository(AiProductImageVariant); }
+  private async assertAiImageVendor(vendorId: string, userId: string, isAdmin: boolean, perm: string) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    if (v.ownerId !== userId && !isAdmin
+      && !(await this.teamHasProductPerm(userId, vendorId, perm))) {
+      throw new ForbiddenException('النشاط ده مش بتاعك');
+    }
+    if (!isAdmin && v.status === 'suspended') {
+      throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    }
+    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    return v;
+  }
+  private aiImagePresent(row: AiProductImageVariant, quotaRemaining: number) {
+    return {
+      variantId: row.id, state: row.state, publishable: row.state === 'approved',
+      labelAr: AI_IMAGE_LABEL_AR, labelEn: AI_IMAGE_LABEL_EN,
+      messageAr: AI_IMAGE_STATE_AR[row.state === 'preview' ? 'preview' : row.state],
+      imageUrl: row.state === 'approved' ? row.publishedUrl : row.imageData,
+      productId: row.productId ?? null, quotaRemaining,
+    };
+  }
+  async aiImageStatus(vendorId: string, userId: string, isAdmin = false) {
+    await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.create');
+    const { config } = resolveAiImageProvider(process.env, fetch as never);
+    const dayKey = cairoDayStr(new Date())!;
+    const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
+    const pending = await this.aiImageRepo().find({
+      where: { vendorId, state: 'preview' }, order: { createdAt: 'DESC' }, take: 5,
+    });
+    const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
+    return {
+      state: config.enabled ? 'idle' : 'disabled', enabled: config.enabled,
+      messageAr: AI_IMAGE_STATE_AR[config.enabled ? 'idle' : 'disabled'],
+      labelAr: AI_IMAGE_LABEL_AR, labelEn: AI_IMAGE_LABEL_EN,
+      dailyLimit: config.dailyLimitPerActivity, quotaRemaining,
+      pending: pending.map((r) => this.aiImagePresent(r, quotaRemaining)),
+    };
+  }
+  async generateAiProductImage(vendorId: string, userId: string,
+    body: { nameAr?: unknown; description?: unknown; productId?: unknown }, isAdmin = false) {
+    const v = await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.create');
+    const { config, provider } = resolveAiImageProvider(process.env, fetch as never);
+    const dayKey = cairoDayStr(new Date())!;
+    const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
+    const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
+    const base = {
+      publishable: false, labelAr: AI_IMAGE_LABEL_AR, labelEn: AI_IMAGE_LABEL_EN,
+      imageUrl: null as string | null, variantId: null as string | null, quotaRemaining,
+    };
+    if (!config.enabled || provider.name === 'none') {
+      return { ...base, state: 'disabled', messageAr: AI_IMAGE_STATE_AR.disabled };
+    }
+    const nameAr = typeof body?.nameAr === 'string' ? body.nameAr.trim() : '';
+    const description = typeof body?.description === 'string' ? body.description : null;
+    let productId: string | null = null;
+    if (typeof body?.productId === 'string' && body.productId) {
+      if (!UUID_RE.test(body.productId)) throw new NotFoundException('المنتج غير موجود');
+      const p = await this.products.findOne({ where: { id: body.productId } });
+      if (!p || p.vendorId !== vendorId) throw new NotFoundException('المنتج غير موجود');
+      productId = p.id;
+    }
+    const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+    const prompt = buildAiImagePrompt({ nameAr, description, categoryName: cat?.nameAr ?? null });
+    if (!prompt) throw new BadRequestException('اكتب اسم المنتج الأول عشان نولّد له صورة.');
+    if (quotaRemaining <= 0) {
+      return { ...base, state: 'quota_exhausted', quotaRemaining: 0, messageAr: AI_IMAGE_STATE_AR.quota_exhausted };
+    }
+    let imageUrl: string;
+    try {
+      ({ imageUrl } = await provider.generate(prompt, AbortSignal.timeout(60_000)));
+    } catch (e) {
+      const state = e instanceof AiImageQuotaError ? 'quota_exhausted' : 'failed';
+      return { ...base, state, messageAr: AI_IMAGE_STATE_AR[state] };
+    }
+    const row = await this.aiImageRepo().save(this.aiImageRepo().create({
+      vendorId, productId, requestedBy: userId, state: 'preview',
+      provider: provider.name, prompt, imageData: imageUrl, dayKey,
+    }));
+    return this.aiImagePresent(row, quotaRemaining - 1);
+  }
+  private async aiImageVariantForDecision(vendorId: string, variantId: string,
+    userId: string, isAdmin: boolean) {
+    await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.update');
+    if (!UUID_RE.test(variantId)) throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    const row = await this.aiImageRepo().findOne({ where: { id: variantId } });
+    if (!row || row.vendorId !== vendorId) throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    if (row.state !== 'preview') {
+      throw new BadRequestException('الصورة دي اتاخد قرار فيها قبل كده — ولّد غيرها لو عاوز صورة جديدة.');
+    }
+    return row;
+  }
+  /** الموافقة الصريحة وحدها تنشر: رفع لتخزين الصور ثم كتابة الرابط
+   *  على المنتج (إن وُجد). فشل التخزين = تفضل معلّقة بلا نشر كاذب. */
+  async approveAiProductImage(vendorId: string, variantId: string, userId: string, isAdmin = false) {
+    const row = await this.aiImageVariantForDecision(vendorId, variantId, userId, isAdmin);
+    const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(row.imageData);
+    if (!m) throw new BadRequestException('الصورة المعلّقة مش صالحة للنشر — ولّد غيرها.');
+    const buffer = Buffer.from(m[2], 'base64');
+    const up = await this.uploads.uploadPhoto(userId, {
+      buffer, mimetype: m[1], size: buffer.length, originalname: 'ai-product-image',
+    } as never, 'product');
+    row.state = 'approved'; row.publishedUrl = up.url;
+    row.decidedBy = userId; row.decidedAt = new Date();
+    await this.aiImageRepo().save(row);
+    if (row.productId) {
+      const p = await this.products.findOne({ where: { id: row.productId } });
+      if (p && p.vendorId === vendorId) { p.imageUrl = up.url; await this.products.save(p); }
+    }
+    const dayKey = cairoDayStr(new Date())!;
+    const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
+    const { config } = resolveAiImageProvider(process.env, fetch as never);
+    return this.aiImagePresent(row, Math.max(0, config.dailyLimitPerActivity - used));
+  }
+  async rejectAiProductImage(vendorId: string, variantId: string, userId: string, isAdmin = false) {
+    const row = await this.aiImageVariantForDecision(vendorId, variantId, userId, isAdmin);
+    row.state = 'rejected'; row.decidedBy = userId; row.decidedAt = new Date();
+    await this.aiImageRepo().save(row);
+    return { ...this.aiImagePresent(row, 0), imageUrl: null, messageAr: AI_IMAGE_STATE_AR.rejected };
+  }
+
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
     this.assertProductTextLengths(dto);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -4650,6 +4785,32 @@ export class VendorsController {
   copyProduct(@Param('id') id: string, @Param('pid') pid: string,
     @CurrentUser() u: AuthedUser) {
     return this.svc.copyProduct(id, pid, u.id, u.role === 'admin');
+  }
+  /** صورة المنتج بالذكاء الاصطناعي: حالة/توليد معلّق/موافقة/رفض —
+   *  نفس حارس إنشاء المنتج، والخدمة تعيد فحص الملكية والصلاحية.
+   *  البوابة مقفولة افتراضيًا فالحالة disabled بلا شبكة. */
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Get(':id/products/ai-image/status')
+  aiImageStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.aiImageStatus(id, u.id, u.role === 'admin');
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Post(':id/products/ai-image/generate')
+  generateAiImage(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() body: { nameAr?: unknown; description?: unknown; productId?: unknown }) {
+    return this.svc.generateAiProductImage(id, u.id, body ?? {}, u.role === 'admin');
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Post(':id/products/ai-image/:variantId/approve')
+  approveAiImage(@Param('id') id: string, @Param('variantId') variantId: string,
+    @CurrentUser() u: AuthedUser) {
+    return this.svc.approveAiProductImage(id, variantId, u.id, u.role === 'admin');
+  }
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Post(':id/products/ai-image/:variantId/reject')
+  rejectAiImage(@Param('id') id: string, @Param('variantId') variantId: string,
+    @CurrentUser() u: AuthedUser) {
+    return this.svc.rejectAiProductImage(id, variantId, u.id, u.role === 'admin');
   }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin read of
   // a pending vendor's own products stays unfiltered while the

@@ -116,6 +116,7 @@ FILES=(
   delivery-fee-place-name-en.sql
   design216-ease-order-extras-policy.sql
   content-i18n-columns.sql
+  ai-product-image-variants.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

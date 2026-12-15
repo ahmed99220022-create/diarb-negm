@@ -8967,6 +8967,117 @@ function sellRouteHTML(){
     + '</span><div class="form-actions" style="justify-content:flex-start;margin-top:8px"><button class="btn btn-green btn-sm" onclick="goSell()">'
     + (vend ? 'أضف منتج لنشاطي' : 'انشر إعلان في الإعلانات المبوبة') + '</button></div></section>';
 }
+/* ===== صورة المنتج بالذكاء الاصطناعي (أحمد 2026-12-15) =====
+   مربوطة بنموذج إضافة/تعديل المنتج. البوابة مقفولة افتراضيًا:
+   الحالة disabled برسالة صادقة وزر معطّل، والبديل رفع صورة أو
+   الافتراضية الداخلية. عند التفعيل: توليد = معاينة معلّقة موسومة،
+   ولا نشر إلا بزر موافقة صريح (الخادم يرفعها وينشرها على المنتج
+   عند التعديل، أو ترجع رابطًا يُحفظ مع المنتج عند الإضافة). */
+var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:null, prod:null};
+function aiImgPanelHTML(){
+  return '<div class="field" style="grid-column:1/-1" id="pf-ai-image">'
+    + '<label>صورة بالذكاء الاصطناعي (اختياري)</label>'
+    + '<div id="pf-ai-body" aria-live="polite"><span class="small muted">جارٍ التحقق من حالة توليد الصور…</span></div></div>';
+}
+function aiImgRender(){
+  var el = document.getElementById('pf-ai-body'); if(!el) return;
+  var st = AI_IMG.state;
+  var msg = {
+    loading:'جارٍ التحقق من حالة توليد الصور…',
+    disabled:'توليد الصور بالذكاء الاصطناعي غير مفعّل حاليًا — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
+    idle:'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر.',
+    generating:'جارٍ توليد الصورة… استنى شوية.',
+    preview:'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.',
+    approved:'تم اعتماد الصورة، وهتظهر مع المنتج.',
+    rejected:'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.',
+    failed:'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.',
+    quota_exhausted:'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.'
+  }[st] || '';
+  var h = '<span class="pill pill-new">ذكاء اصطناعي</span> <span class="small">' + esc(msg) + '</span>';
+  if((st === 'preview' || st === 'approved') && AI_IMG.imageUrl){
+    h += '<div style="margin-top:8px"><img src="' + safeHref(AI_IMG.imageUrl, {img:true}) + '" alt="معاينة الصورة المولّدة بالذكاء الاصطناعي" style="max-width:220px;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:12px" onerror="window.__imgFallback(this)" /></div>';
+  }
+  h += '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px">';
+  if(st === 'preview'){
+    h += '<button type="button" class="btn btn-green" style="min-height:44px" onclick="aiImgApprove()">موافق، استخدمها</button>'
+      + '<button type="button" class="btn btn-soft" style="min-height:44px" onclick="aiImgGenerate()">ولّد غيرها</button>'
+      + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">رفض</button>';
+  } else if(st === 'generating'){
+    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>جارٍ التوليد…</button>';
+  } else if(st === 'disabled'){
+    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>ولّد صورة بالذكاء الاصطناعي</button>';
+  } else if(st !== 'loading' && st !== 'approved'){
+    h += '<button type="button" class="btn btn-green" style="min-height:44px" onclick="aiImgGenerate()">'
+      + (st === 'idle' ? 'ولّد صورة بالذكاء الاصطناعي' : 'حاول تاني') + '</button>';
+  }
+  if(AI_IMG.quotaRemaining != null && st !== 'disabled' && st !== 'loading'){
+    h += '<span class="small muted">باقي توليدات النهاردة: ' + esc(String(AI_IMG.quotaRemaining)) + '</span>';
+  }
+  h += '</div>';
+  el.innerHTML = h;
+}
+function aiImgInit(){
+  var biz = (typeof VENDOR_BIZ !== 'undefined') ? VENDOR_BIZ : null;
+  var prod = (typeof editingProd !== 'undefined' && editingProd) ? editingProd : null;
+  if(!biz || !document.getElementById('pf-ai-body')) return;
+  if(AI_IMG.biz === biz && AI_IMG.prod === prod && AI_IMG.state !== 'loading'){ aiImgRender(); return; }
+  AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:null, biz:biz, prod:prod};
+  aiImgRender();
+  apiGet('/vendors/' + biz + '/products/ai-image/status').then(function(r){
+    if(AI_IMG.biz !== biz) return;
+    AI_IMG.quotaRemaining = (r && r.quotaRemaining != null) ? r.quotaRemaining : null;
+    var pend = (r && r.pending && r.pending[0]) || null;
+    if(pend && (!prod || pend.productId === prod)){
+      AI_IMG.state = 'preview'; AI_IMG.variantId = pend.variantId; AI_IMG.imageUrl = pend.imageUrl;
+    } else {
+      AI_IMG.state = (r && r.enabled) ? 'idle' : 'disabled';
+    }
+    aiImgRender();
+  }).catch(function(){
+    if(AI_IMG.biz !== biz) return;
+    AI_IMG.state = 'disabled'; aiImgRender();
+  });
+}
+function aiImgGenerate(){
+  var nameEl = document.getElementById('pf-name');
+  var descEl = document.getElementById('pf-desc');
+  var name = nameEl ? nameEl.value.trim() : '';
+  if(!name){ toast('اكتب اسم المنتج الأول عشان نولّد له صورة.', true); return; }
+  AI_IMG.state = 'generating'; aiImgRender();
+  dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/generate', {
+    nameAr: name, description: descEl ? descEl.value.trim() : '',
+    productId: AI_IMG.prod || undefined
+  }).then(function(r){
+    AI_IMG.state = (r && r.state) || 'failed';
+    AI_IMG.variantId = (r && r.variantId) || null;
+    AI_IMG.imageUrl = (r && r.imageUrl) || null;
+    if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
+    aiImgRender();
+  }).catch(function(err){
+    AI_IMG.state = 'failed'; aiImgRender();
+    toast(srvErrMsg(err, 'التوليد ما كملش — حاول مرة أخرى.'), true);
+  });
+}
+function aiImgApprove(){
+  if(!AI_IMG.variantId) return;
+  dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/' + AI_IMG.variantId + '/approve', {})
+  .then(function(r){
+    AI_IMG.state = 'approved';
+    AI_IMG.imageUrl = (r && r.imageUrl) || AI_IMG.imageUrl;
+    if(AI_IMG.imageUrl && typeof IMG_TMP !== 'undefined') IMG_TMP.pf = AI_IMG.imageUrl;
+    if(r && r.quotaRemaining != null) AI_IMG.quotaRemaining = r.quotaRemaining;
+    aiImgRender();
+    toast('تم اعتماد الصورة المولّدة — هتظهر مع المنتج.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نعتمد الصورة — حاول مرة أخرى.'), true); });
+}
+function aiImgReject(){
+  if(!AI_IMG.variantId) return;
+  dnCreatePost('/vendors/' + AI_IMG.biz + '/products/ai-image/' + AI_IMG.variantId + '/reject', {})
+  .then(function(){
+    AI_IMG.state = 'rejected'; AI_IMG.variantId = null; AI_IMG.imageUrl = null;
+    aiImgRender();
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نرفض الصورة — حاول مرة أخرى.'), true); });
+}
 function vendorProducts(b){
   if(typeof imgCtxSwitch==='function') imgCtxSwitch('pf', 'prod:'+(editingProd||'new'));
   var prods = S.products.filter(function(p){return p.biz===VENDOR_BIZ;});
@@ -8997,6 +9108,7 @@ function vendorProducts(b){
     + '<div class="field"><label for="pf-name">1) اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:(_pfDraft?_pfDraft.name||'':''))+'" placeholder="مثال: كفتة مشوية" /></div>'
     + '<div class="field"><label for="pf-price">2) السعر (ج.م) *</label><input id="pf-price" required type="number" min="0" step="any" inputmode="decimal" value="'+esc(ep?ep.price:(_pfDraft?_pfDraft.price||'':''))+'" placeholder="100" /></div>'
     + '<div class="field" style="grid-column:1/-1"><label>3) صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:(_pfDraft?_pfDraft.img||'':'')) : '')+'</div>'
+    + aiImgPanelHTML()
     + '</div>'
     + (ep ? '' : '<div class="form-actions" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn btn-soft btn-sm" id="pf-more-btn" onclick="pfQuickToggle()">'+(_pfMoreOpen?'إخفاء التفاصيل الإضافية':'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)')+'</button><span class="small muted" id="pf-draft-status" aria-live="polite"></span></div>')
     + '<div id="pf-more"'+(_pfMoreOpen?'':' style="display:none"')+'>'
@@ -9065,7 +9177,7 @@ function vendorProducts(b){
       + '</div></div>';
   });
   h += '</div></section></div>';
-  setTimeout(function(){ try{ pfKindToggle(); }catch(e){} }, 0);
+  setTimeout(function(){ try{ pfKindToggle(); }catch(e){} try{ aiImgInit(); }catch(e){} }, 0);
   return h;
 }
 function saveProduct(ev){
@@ -50580,7 +50692,21 @@ var DICT = {
     'طلباتي وحجوزاتي':'My orders & bookings','مدفوعاتي':'My payments','عناويني':'My addresses',
     'بياناتي الشخصية':'My personal details','تغيير كلمة المرور':'Change password',
     'صاحب النشاط':'Business owner','صاحبة النشاط':'Business owner','إدارة':'Manage','لوحة صاحب النشاط':'Business dashboard',
-    'منتجاتي':'My products','إضافة منتج':'Add product','تعديل المنتج':'Edit product','مسح المنتج':'Delete product',
+    'منتجاتي':'My products','إضافة منتج':'Add product',
+    'صورة بالذكاء الاصطناعي (اختياري)':'AI image (optional)','ذكاء اصطناعي':'AI',
+    'ولّد صورة بالذكاء الاصطناعي':'Generate an AI image','موافق، استخدمها':'Approve, use it',
+    'ولّد غيرها':'Generate another','جارٍ التوليد…':'Generating…',
+    'توليد الصور بالذكاء الاصطناعي غير مفعّل حاليًا — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.':'AI image generation is not enabled right now — upload a photo or leave it and we will add a suitable default image.',
+    'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر.':'We can generate a product image with AI, and you approve it before it is published.',
+    'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.':'AI-generated image — pending your approval before publishing. It will not be published without your approval.',
+    'تم اعتماد الصورة، وهتظهر مع المنتج.':'Image approved — it will show with the product.',
+    'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.':'You rejected the image and it will not be published. Generate another or upload your own.',
+    'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.':'Generation did not finish. Try again, upload a photo, or leave it for a suitable default image.',
+    'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.':'Today\'s free generation quota is used up. Upload a photo or leave it for a default image, and try tomorrow.',
+    'جارٍ توليد الصورة… استنى شوية.':'Generating the image… please wait.',
+    'جارٍ التحقق من حالة توليد الصور…':'Checking image generation status…',
+    'باقي توليدات النهاردة:':'Generations left today:',
+    'معاينة الصورة المولّدة بالذكاء الاصطناعي':'AI-generated image preview','تعديل المنتج':'Edit product','مسح المنتج':'Delete product',
     'إعلاناتي':'My ads','إضافة إعلان':'Add ad','موظفو نشاطي':'My business team','طلبات نشاطي':'My business orders',
     'حجوزات نشاطي':'My business bookings','مدفوعات نشاطي':'My business payments','تقارير نشاطي':'My business reports',
     'نسخ المنتج':'Copy product','عاوز تبيع حاجة؟':'Want to sell something?',
