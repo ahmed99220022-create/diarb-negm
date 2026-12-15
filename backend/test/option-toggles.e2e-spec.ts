@@ -159,8 +159,15 @@ describe('timed option toggles + vendor employee options', () => {
     const sacrificial = await createProduct(vendorOwner.token);
     const pid = (sacrificial.body as any).id;
     expect((await req('DELETE', `/products/${pid}`, employee.token)).status).toBe(403);
+    // products.delete حساسة وموقوفة افتراضيًا: التفعيل من غير تأكيد
+    // صريح من صاحب النشاط = 400، وبالتأكيد = تفعيل مؤقت يشتغل.
+    const unconfirmed = await req('PUT', `/vendors/${vendorId}/employee-options`, vendorOwner.token, {
+      optionKey: 'products.delete', memberId, enabled: true, durationMinutes: 60,
+    });
+    expect(unconfirmed.status).toBe(400);
     const put = await req('PUT', `/vendors/${vendorId}/employee-options`, vendorOwner.token, {
       optionKey: 'products.delete', memberId, enabled: true, durationMinutes: 60,
+      confirmSensitive: true,
     });
     expect(put.status).toBe(200);
     expect((await req('DELETE', `/products/${pid}`, employee.token)).status).toBe(200);

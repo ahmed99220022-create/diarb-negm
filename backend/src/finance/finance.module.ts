@@ -247,6 +247,10 @@ interface FinanceScope {
   customerId: string | null;
   courierId: string | null;
   isOwnerLike: boolean;
+  /** موظف منصة مقيّد بنشاط واحد منحته المنصة admin.reports صراحةً:
+   *  يصدّر نطاق نشاطه المقيد وحده (بلا أعمدة حساسة) — تفويض صريح
+   *  من المالك، لا استنتاج من payments.view فريقية. */
+  scopedReportsDelegate?: boolean;
 }
 
 export interface ReportLine extends LineMoney {
@@ -474,6 +478,8 @@ export class FinanceService {
       return {
         kind: 'vendor', vendorIds: [eff.scopeVendorId],
         customerId: null, courierId: null, isOwnerLike: false,
+        scopedReportsDelegate: (eff.customRolePermissions ?? [])
+          .includes('admin.reports'),
       };
     }
     // Phase1A.2: scoped WITHOUT a finance code gets no vendor money
@@ -4511,11 +4517,15 @@ export class FinanceService {
   //    budget-export e2e: JSON بنطاقه 200 والملف نفسه 403.
   //  - نطاق نشاط: صاحب النشاط يصدّر أنشطته هو فقط (تضييق
   //    personId لنشاط يملكه مسموح ولو كان عضو فريق عند غيره).
-  //    المخوَّل فريقًا (payments.view في صف فريق) أو الموظف
-  //    المقيّد بنشاط (scopeVendorId) يرى مال النشاط ولا يصدّره:
-  //    التصدير للفريق صلاحية منفصلة غير ممنوحة افتراضيًا
-  //    (OPEN POLICY default OFF) — لا يوجد كود export يُمنح بعد،
-  //    فلا يُستنتج من payments.view أبدًا.
+  //    المخوَّل فريقًا (payments.view في صف فريق) يرى مال النشاط
+  //    ولا يصدّره: التصدير للفريق صلاحية منفصلة غير ممنوحة
+  //    افتراضيًا (OPEN POLICY default OFF) — لا يوجد كود export
+  //    يُمنح بعد، فلا يُستنتج من payments.view أبدًا. الاستثناء
+  //    الوحيد: موظف منصة مقيّد بنشاط (scopeVendorId) منحته
+  //    المنصة admin.reports صراحةً (تفويض المالك) — يصدّر نطاق
+  //    نشاطه المقيد وحده، بلا أعمدة حساسة، وأي تضييق لنشاط آخر
+  //    يفضل 403. أكواد المنصة محجوبة عن صفوف الفريق أصلًا فلا
+  //    يقدر موظف تاجر يوصل للاستثناء ده من صف فريقه.
   private async assertCanExport(
     user: AuthedUser,
     q?: { personType?: string; personId?: string },
@@ -4531,11 +4541,20 @@ export class FinanceService {
     const owned = new Set(
       (await this.vendors.find({ where: { ownerId: user.id } })).map((v) => v.id),
     );
+    // تضييق لنشاط برّه النطاق أصلًا = 403 صريح، مش سقوط صامت
+    // للنطاق الكامل (الملف كان هيحمل نشاطًا ما طلبوش المصدِّر).
+    if (q?.personId && q.personType !== 'customer'
+      && !(scope.vendorIds ?? []).includes(q.personId)) {
+      throw new ForbiddenException('النشاط ده برّه نطاق تقاريرك');
+    }
     const narrowed = q?.personId && q.personType !== 'customer'
-      && (scope.vendorIds ?? []).includes(q.personId)
       ? [q.personId]
       : (scope.vendorIds ?? []);
     if (narrowed.length && narrowed.every((id) => owned.has(id))) {
+      return { sensitive: false };
+    }
+    if (scope.scopedReportsDelegate && narrowed.length
+      && narrowed.every((id) => (scope.vendorIds ?? []).includes(id))) {
       return { sensitive: false };
     }
     throw new ForbiddenException('تصدير تقارير النشاط لصاحب النشاط بس — صلاحية العرض المخوَّلة للفريق لا تشمل التصدير');

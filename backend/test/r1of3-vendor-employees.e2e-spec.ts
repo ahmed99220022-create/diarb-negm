@@ -338,9 +338,13 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
       if (path === '/finance/ledger') expect([200, 403]).toContain(st3);
       else expect({ path, st3 }).toEqual({ path, st3: 403 });
     }
-    // تصدير CSV: e1 يصدّر سطور نشاطه، e3 لا يصدّر سطور النشاط
+    // تصدير CSV (ADM-016): payments.view عرض بس — موظف الفريق
+    // e1 لا يصدّر مال النشاط (403)، وصاحب النشاط يصدّر (200)،
+    // وe3 بنطاقه الذاتي لا يصدّر سطور النشاط.
     const csv1 = await req('GET', '/finance/export/report.csv', e1.token);
-    expect(csv1.status).toBe(200);
+    expect(csv1.status).toBe(403);
+    const csvOwner = await req('GET', '/finance/export/report.csv', owner.token);
+    expect(csvOwner.status).toBe(200);
     const csv3 = await req('GET', '/finance/export/report.csv', e3.token);
     expect(csv3.status).toBe(200);
     expect(JSON.stringify(csv3.body)).not.toContain(order1.orderNumber ?? 'DN-');
@@ -420,9 +424,17 @@ describe('r1of3 vendor employees (3 varied permissions)', () => {
     expect([200, 201]).toContain(revoke.status);
     const list2 = await req('GET', '/orders', e3.token);
     expect((list2.body as any[]).some((o) => o.id === order1.id)).toBe(false);
-    // admin-only عند التعديل = 400 والصلاحيات ما تتغيرش
+    // أكواد المنصة عند التعديل = 400 والصلاحيات ما تتغيرش؛
+    // وrefunds.execute قابلة للمنح لموظف النشاط (2026-12-15) ثم ترجع.
     expect((await req('PATCH', `/vendors/${vendor.id}/team/${rows.e3.id}`, owner.token,
-      { permissions: ['products.view', 'refunds.execute'] })).status).toBe(400);
+      { permissions: ['products.view', 'admin.config'] })).status).toBe(400);
+    const grantRefund = await req('PATCH', `/vendors/${vendor.id}/team/${rows.e3.id}`, owner.token,
+      { permissions: [...E3, 'refunds.execute'] });
+    expect([200, 201]).toContain(grantRefund.status);
+    expect(grantRefund.body.permissions).toContain('refunds.execute');
+    const restoreE3 = await req('PATCH', `/vendors/${vendor.id}/team/${rows.e3.id}`, owner.token,
+      { permissions: E3 });
+    expect([200, 201]).toContain(restoreE3.status);
   });
 
   it('(11) تعطيل موظف يوقف صلاحياته، وتفعيله يرجّعها', async () => {

@@ -127,10 +127,14 @@ describe('R1 F3 platform scope', () => {
     const vaAll = await get('/finance/vendor-account', emp.token);
     expect((vaAll.body.vendors as any[]).map((v) => v.vendorId)).toEqual([vA.id]);
 
+    // ADM-016: تصدير مال النشاط منفصل عن payments.view — موظف
+    // الفريق يرى ولا يصدّر (403)، وصاحب النشاط يصدّر نشاطه بس.
     const csv = await get('/finance/export/report.csv', emp.token);
-    expect(csv.status).toBe(200);
-    expect(csv.text).toContain(`${TAG} نشاط أ`);
-    expect(csv.text).not.toContain(`${TAG} نشاط ب`);
+    expect(csv.status).toBe(403);
+    const csvOwner = await get('/finance/export/report.csv', ownerA.token);
+    expect(csvOwner.status).toBe(200);
+    expect(csvOwner.text).toContain(`${TAG} نشاط أ`);
+    expect(csvOwner.text).not.toContain(`${TAG} نشاط ب`);
     const csvB = await get(`/finance/export/report.csv?personType=vendor&personId=${vB.id}`, emp.token);
     expect(csvB.status).toBe(403);
 
@@ -262,14 +266,21 @@ describe('R1 F3 platform scope', () => {
       name: `role-wild-${TAG}`, permissions: ['*'],
     });
     expect(wild.status).toBe(400);
-    // Vendor team can never be granted coupons.manage (admin-only).
+    // coupons.manage بقت قابلة للمنح لموظف النشاط (أحمد 2026-12-15:
+    // أي صلاحية لموظفيه مقيدة بنشاطه) — الدعوة تنجح، وأكواد المنصة
+    // (admin.*) تفضل محجوبة عن الفريق 400.
     const shops = await catBySlug('shops');
     const vOwner = await freshUser('teamCouponOwner');
     const v = await ownerVendor(admin, vOwner.id, shops.id, `${TAG} فريق كوبون`);
     const inv = await req('POST', `/vendors/${v.id}/team-invitations`, vOwner.token, {
       name: plain.fullName, phone: plain.phone, role: 'cashier', permissions: ['coupons.manage'],
     });
-    expect(inv.status).toBe(400);
+    expect([200, 201]).toContain(inv.status);
+    const plain2 = await freshUser('plainCoupon2');
+    const invBad = await req('POST', `/vendors/${v.id}/team-invitations`, vOwner.token, {
+      name: plain2.fullName, phone: plain2.phone, role: 'cashier', permissions: ['admin.config'],
+    });
+    expect(invBad.status).toBe(400);
     if (role.body.id) await req('DELETE', `/admin/roles/${role.body.id}`, admin);
   });
 });

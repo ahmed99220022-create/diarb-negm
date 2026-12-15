@@ -146,6 +146,15 @@ describe('assertCanExport via exportReport — نطاق التصدير', () => {
       .rejects.toMatchObject({ status: 403 });
   });
 
+  it('موظف منصة مقيّد منحته المنصة admin.reports: يصدّر نطاقه المقيد بلا هاتف، وغيره 403', async () => {
+    const scoped = { ...scope('vendor', ['v1']), scopedReportsDelegate: true };
+    const csv = await gateService(scoped, []).exportReport(u, {});
+    expect(csv).toContain('DN-1');
+    expect(csv).not.toContain(PHONE);
+    await expect(gateService(scoped, []).exportReport(u, { personType: 'vendor', personId: 'v2' }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
   it('يملك نشاطًا وعضو فريق عند آخر: بلا تضييق 403، وبالتضييق لنشاطه 200، ولنشاط غيره 403', async () => {
     const svc = () => gateService(scope('vendor', ['v1', 'v2']), ['v1']);
     await expect(svc().exportReport(u, {})).rejects.toMatchObject({ status: 403 });

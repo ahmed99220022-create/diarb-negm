@@ -170,9 +170,10 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     const hit = await search('مندوب شركة اختبار فكرة اثنين', courierUser.phone);
     expect(hit.status).toBe(200);
     expect(hit.body).toEqual({ found: true, name: 'مندوب شركة اختبار فكرة اثنين' });
-    // دعوة بصلاحيات جانب التاجر؛ admin-only مرفوضة عند الكتابة.
+    // دعوة بصلاحيات جانب التاجر؛ أكواد المنصة مرفوضة عند الكتابة
+    // (refunds.execute بقت قابلة للمنح لموظف النشاط 2026-12-15).
     const badPerm = await req('POST', `/vendors/${companyVendor.id}/delivery-company/couriers`, companyOwner.token, {
-      name: 'مندوب شركة اختبار فكرة اثنين', phone: courierUser.phone, permissions: ['refunds.execute'],
+      name: 'مندوب شركة اختبار فكرة اثنين', phone: courierUser.phone, permissions: ['admin.reports'],
     });
     expect(badPerm.status).toBe(400);
     const invite = await req('POST', `/vendors/${companyVendor.id}/delivery-company/couriers`, companyOwner.token, {
@@ -222,6 +223,17 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     });
     expect([200, 201]).toContain(setPerms.status);
     expect(setPerms.body.permissions).toEqual(['orders.view', 'deliveries.view']);
+    // refunds.execute قابلة للمنح لمندوب الشركة من صاحبها (2026-12-15)
+    // — وبعدين ترجع لصلاحيات الشغل عشان باقي الاختبارات.
+    const grantRefund = await req('PATCH', `/vendors/${companyVendor.id}/delivery-company/couriers/${courierId}/permissions`, companyOwner.token, {
+      permissions: ['orders.view', 'deliveries.view', 'refunds.execute'],
+    });
+    expect([200, 201]).toContain(grantRefund.status);
+    expect(grantRefund.body.permissions).toContain('refunds.execute');
+    const restorePerms = await req('PATCH', `/vendors/${companyVendor.id}/delivery-company/couriers/${courierId}/permissions`, companyOwner.token, {
+      permissions: ['orders.view', 'deliveries.view'],
+    });
+    expect([200, 201]).toContain(restorePerms.status);
     const badSet = await req('PATCH', `/vendors/${companyVendor.id}/delivery-company/couriers/${courierId}/permissions`, companyOwner.token, {
       permissions: ['admin.reports'],
     });
