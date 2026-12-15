@@ -9019,16 +9019,16 @@ var AI_IMG = {state:'loading', variantId:null, imageUrl:null, quotaRemaining:nul
 function aiImgPanelHTML(){
   return '<div class="field" style="grid-column:1/-1" id="pf-ai-image">'
     + '<label>صورة بالذكاء الاصطناعي (اختياري)</label>'
-    + '<div id="pf-ai-body" aria-live="polite"><span class="small muted">جارٍ التحقق من حالة توليد الصور…</span></div></div>';
+    + '<div id="pf-ai-body" aria-live="polite"><span class="small muted">بنراجع حالة توليد الصور…</span></div></div>';
 }
 function aiImgRender(){
   var el = document.getElementById('pf-ai-body'); if(!el) return;
   var st = AI_IMG.state;
   var msg = {
-    loading:'جارٍ التحقق من حالة توليد الصور…',
-    disabled:'توليد الصور بالذكاء الاصطناعي غير مفعّل حاليًا — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
+    loading:'بنراجع حالة توليد الصور…',
+    disabled:'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
     idle:'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر.',
-    generating:'جارٍ توليد الصورة… استنى شوية.',
+    generating:'بنولّد الصورة… استنى شوية.',
     preview:'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.',
     approved:'تم اعتماد الصورة، وهتظهر مع المنتج.',
     rejected:'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.',
@@ -9045,7 +9045,7 @@ function aiImgRender(){
       + '<button type="button" class="btn btn-soft" style="min-height:44px" onclick="aiImgGenerate()">ولّد غيرها</button>'
       + '<button type="button" class="btn btn-danger" style="min-height:44px" onclick="aiImgReject()">رفض</button>';
   } else if(st === 'generating'){
-    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>جارٍ التوليد…</button>';
+    h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>بنولّد…</button>';
   } else if(st === 'disabled'){
     h += '<button type="button" class="btn btn-soft" style="min-height:44px" disabled>ولّد صورة بالذكاء الاصطناعي</button>';
   } else if(st !== 'loading' && st !== 'approved'){
@@ -17957,7 +17957,7 @@ function adminInternalTasks(){
     + '<div class="grid stat-grid" style="margin-bottom:12px">'
     + statCard('doc','مهمة نشطة', list.filter(function(t){ return ['done', 'cancelled'].indexOf(t.status)===-1; }).length, 'مهام داخلية لسه شغالة')
     + statCard('clock','مهمة متأخرة عن موعدها', overdueN, 'تجاوزت موعدها النهائي')
-    + statCard('check','مهمة مكتملة', list.filter(function(t){ return t.status==='done'; }).length, 'اكتملت وسُجّلت')
+    + statCard('check','مهمة مكتملة', list.filter(function(t){ return t.status==='done'; }).length, 'خلصت واتسجلت')
     + '</div>'
     + '<div class="form-actions" style="justify-content:space-between;flex-wrap:wrap">'
     + '<button class="btn btn-green btn-sm" onclick="openTaskForm(\'ops\', null, \'\')">+ مهمة تشغيلية جديدة</button>'
@@ -37081,7 +37081,7 @@ adminInternalTasks = function(){
     + '<div class="grid stat-grid" style="margin-bottom:12px">'
     + statCard('doc','مهمة نشطة', W4.tasks ? list.filter(function(t){ return ['done', 'cancelled'].indexOf(t.status) === -1; }).length : (W4._tasksErr ? null : '…'), 'مهام داخلية لسه شغالة')
     + statCard('clock','مهمة متأخرة عن موعدها', W4.tasks ? overdueN : (W4._tasksErr ? null : '…'), 'تجاوزت موعدها النهائي')
-    + statCard('check','مهمة مكتملة', W4.tasks ? list.filter(function(t){ return t.status === 'done'; }).length : (W4._tasksErr ? null : '…'), 'اكتملت وسُجّلت')
+    + statCard('check','مهمة مكتملة', W4.tasks ? list.filter(function(t){ return t.status === 'done'; }).length : (W4._tasksErr ? null : '…'), 'خلصت واتسجلت')
     + '</div>'
     + (!W4.tasks ? dnDashEmptyHTML(W4._tasksErr ? 'unavailable' : 'loading') : '')
     + '<div class="form-actions" style="justify-content:space-between;flex-wrap:wrap">'
@@ -50861,16 +50861,16 @@ var DICT = {
     'منتجاتي':'My products','إضافة منتج':'Add product',
     'صورة بالذكاء الاصطناعي (اختياري)':'AI image (optional)','ذكاء اصطناعي':'AI',
     'ولّد صورة بالذكاء الاصطناعي':'Generate an AI image','موافق، استخدمها':'Approve, use it',
-    'ولّد غيرها':'Generate another','جارٍ التوليد…':'Generating…',
-    'توليد الصور بالذكاء الاصطناعي غير مفعّل حاليًا — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.':'AI image generation is not enabled right now — upload a photo or leave it and we will add a suitable default image.',
+    'ولّد غيرها':'Generate another','بنولّد…':'Generating…',
+    'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.':'AI image generation is not enabled right now — upload a photo or leave it and we will add a suitable default image.',
     'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر.':'We can generate a product image with AI, and you approve it before it is published.',
     'صورة مولّدة بالذكاء الاصطناعي — بانتظار موافقتك قبل النشر. مش هتتنشر من غير موافقتك.':'AI-generated image — pending your approval before publishing. It will not be published without your approval.',
     'تم اعتماد الصورة، وهتظهر مع المنتج.':'Image approved — it will show with the product.',
     'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.':'You rejected the image and it will not be published. Generate another or upload your own.',
     'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.':'Generation did not finish. Try again, upload a photo, or leave it for a suitable default image.',
     'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.':'Today\'s free generation quota is used up. Upload a photo or leave it for a default image, and try tomorrow.',
-    'جارٍ توليد الصورة… استنى شوية.':'Generating the image… please wait.',
-    'جارٍ التحقق من حالة توليد الصور…':'Checking image generation status…',
+    'بنولّد الصورة… استنى شوية.':'Generating the image… please wait.',
+    'بنراجع حالة توليد الصور…':'Checking image generation status…',
     'باقي توليدات النهاردة:':'Generations left today:',
     'معاينة الصورة المولّدة بالذكاء الاصطناعي':'AI-generated image preview','تعديل المنتج':'Edit product','مسح المنتج':'Delete product',
     'إعلاناتي':'My ads','إضافة إعلان':'Add ad','موظفو نشاطي':'My business team','طلبات نشاطي':'My business orders',
