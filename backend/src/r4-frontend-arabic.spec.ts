@@ -240,7 +240,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     expect(html).not.toContain('return rr.name;');
     // حقل إعادة التسمية يبقى يعرض الاسم المخزّن للتحرير عمدًا،
     // والإرسال كما هو {name} — الكود المخزّن لم يتغير
-    expect(html).toContain('id="w45-role-name-\' + r.id + \'" value="\' + esc(r.name)');
+    expect(html).toContain('id="w45-role-name-\' + r.id + \'" data-no-i18n value="\' + esc(r.name)');
     expect(html).toContain("apiPatch('/admin/roles/' + roleId, {name: name})");
   });
 
@@ -422,7 +422,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(250); // union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
+    expect(codes.size).toBe(251); // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);

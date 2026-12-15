@@ -517,9 +517,9 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
 });
 
 describe('R4-D439-6 — data tables captioned, column headers scoped', () => {
-  it('41 tables, 41 captions, every th scoped', () => {
-    expect((html.match(/<table(?=[ >])/g) || []).length).toBe(41);
-    expect((html.match(/<caption/g) || []).length).toBe(41);
+  it('42 tables, 42 captions, every th scoped (+1 excel import preview table, unification 2026-12-15)', () => {
+    expect((html.match(/<table(?=[ >])/g) || []).length).toBe(42);
+    expect((html.match(/<caption/g) || []).length).toBe(42);
     const ths = (html.match(/<th(?=[ >])/g) || []).length;
     const scoped = (html.match(/<th scope="(?:col|row)"/g) || []).length;
     expect(ths).toBeGreaterThan(200);
@@ -532,7 +532,7 @@ describe('R4-D439-7 — standalone perm checkboxes enlarged, label-wrapped untou
     expect(
       (html.match(/width:22px;height:22px;accent-color:var\(--link\);min-height:0;cursor:pointer/g) || []).length,
     ).toBe(2);
-    expect((html.match(/<td style="padding:10px"><input type="checkbox"/g) || []).length).toBe(2);
+    expect((html.match(/<td style="padding:10px"><input type="checkbox"/g) || []).length).toBe(1); // batch1: second renderer label-wraps 44px target
     expect(html).toContain('style="width:17px;height:17px;accent-color:var(--link)"');
   });
 });

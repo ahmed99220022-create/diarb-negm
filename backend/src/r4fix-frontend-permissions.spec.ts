@@ -320,7 +320,7 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
     const fn: any = new Function(
       'S', 'actingAs', 'EMP_SESSION', 'toast', 'addLog', 'saveState',
       'openModal', 'icon', 'esc', 'actorLabel', 'exitActAsLabel', 'W4',
-      'apiPatch', 'render', 'srvErrMsg',
+      'apiPatch', 'render', 'srvErrMsg', 'confirm',
       `${cellSrc}\n${fnBody('guardOwnerOnly')}\n${fnBody('setPerm')}; return setPerm;`)(
       { isOwner, roles: [role] }, null, false, () => undefined,
       () => undefined, () => undefined, () => undefined, () => '',
@@ -330,7 +330,7 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
         apiCalls.push({ path, body });
         return Promise.resolve({});
       },
-      () => undefined, () => 'خطأ');
+      () => undefined, () => 'خطأ', () => true); // sensitive confirm: owner explicitly confirms
     return { fn, apiCalls, role, srv };
   }
   it('المالك: الحفظ يضرب المسار الصحيح ويحفظ المنح الخارجي', async () => {
