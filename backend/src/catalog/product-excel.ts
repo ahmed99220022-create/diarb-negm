@@ -148,7 +148,7 @@ function crc32(buf: Buffer): number {
 }
 
 /** ZIP بطريقة التخزين (store) — كفاية لقالب صغير ويفتحه Excel عادي. */
-function zipStore(entries: Array<{ name: string; data: Buffer }>): Buffer {
+export function zipStore(entries: Array<{ name: string; data: Buffer }>): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -275,7 +275,7 @@ function xmlDecode(s: string): string {
     .replace(/&amp;/g, '&');
 }
 
-function xmlEscape(s: string): string {
+export function xmlEscape(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
