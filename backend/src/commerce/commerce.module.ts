@@ -4023,9 +4023,19 @@ export class CommerceService {
     // still awaiting), never a full-entity save that could resurrect
     // a concurrently cancelled/paid order or overwrite a method a
     // racing request just chose.
+    // Design216 ease (c): vendor policy snapshot for the Rx order
+    // too (split = deposit now). Pharmacy prepaid-only above wins
+    // over a cash_full policy — Rx never goes cash.
+    const _rxPlan = v.paymentMode && v.paymentMode !== 'cash_full'
+      ? resolveOrderPaymentPlan(v, paymentMethod as PaymentMethod, Number(o.total))
+      : null;
     const claim = await this.orders.update(
       { id: o.id, status: 'awaiting_payment_confirmation', paymentStatus: 'awaiting_payment_confirmation', paymentMethod: IsNull() },
-      { paymentMethod: paymentMethod as PaymentMethod, vendorPaymentDetail: detail });
+      { paymentMethod: paymentMethod as PaymentMethod, vendorPaymentDetail: detail,
+        ...(_rxPlan ? {
+          paymentModeSnapshot: _rxPlan.mode, amountDueNow: _rxPlan.dueNow,
+          balanceDue: _rxPlan.balance, balanceMethod: _rxPlan.balanceMethod,
+        } : {}) });
     if (!claim.affected) {
       throw new ConflictException('طريقة دفع الطلب ده اتحددت أو حالته اتغيّرت دلوقتي — راجع حالة الطلب');
     }
