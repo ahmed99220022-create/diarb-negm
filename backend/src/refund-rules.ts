@@ -277,7 +277,14 @@ export function parseHallDepositBands(policy?: string | null): { fullBeforeHours
 
 // احسب استرداد حجز (ملعب/قاعة/طبيب...): كامل أو نصف أو صفر حسب المدة المتبقية وسياسة العربون.
 export function computeBookingRefund(input: ComputeBookingRefundInput, bands: RefundBands = DEFAULT_REFUND_BANDS): RefundComputation {
-  const paid = round2(input.paidAmount);  const hours = hoursUntil(input.appointmentAt, input.now);
+  // Refunds only of amounts actually paid (priorities audit
+  // 2026-12-15): a negative/NaN paid amount can never price a
+  // negative refund (wallet debit by the back door), and the hall
+  // deposit/balance split is clamped inside the paid amount so an
+  // inconsistent depositPaid > paidAmount cannot refund more than
+  // was collected.
+  const paid = Math.max(0, round2(input.paidAmount));
+  const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
   if (input.resourceType === 'field' || input.resourceType === 'outings') {
     // أماكن الألعاب (2026-12-09): نفس نطاقات الملعب 48/24 — القواعد
@@ -302,8 +309,10 @@ export function computeBookingRefund(input: ComputeBookingRefundInput, bands: Re
     // owner-editable via the refund policy). Boundaries are strict on
     // the upper side, like the field bands: exactly 7d is NOT "more
     // than 7 days", so it falls in the 50% band; exactly 3d is 0.
-    const dep = round2(input.hallDeposit ? input.hallDeposit.depositPaid : Math.min(input.depositAmount ?? 0, paid));
-    const bal = round2(input.hallDeposit ? input.hallDeposit.balancePaid : paid - dep);
+    const dep = Math.min(paid, Math.max(0, round2(
+      input.hallDeposit ? input.hallDeposit.depositPaid : Math.min(input.depositAmount ?? 0, paid))));
+    const bal = Math.min(round2(paid - dep), Math.max(0, round2(
+      input.hallDeposit ? input.hallDeposit.balancePaid : paid - dep)));
     const fullH = input.depositBands?.fullBeforeHours ?? 7 * 24;
     const halfH = input.depositBands?.halfBeforeHours ?? 3 * 24;
     const depRefund = h > fullH ? dep : h > halfH ? percentOf(dep, 50) : 0;
@@ -346,8 +355,8 @@ export function computeOrderRefund(input: ComputeOrderRefundInput): RefundComput
   if (!input.paid) {
     return { amount: 0, rule: 'not_paid', ruleLabelAr: REFUND_RULE_LABELS.not_paid, deliveryFeeIncluded: false, hoursUntilAppointment: null };
   }
-  const paid = round2(input.paidAmount);
-  const feeOnline = round2(input.deliveryFeePaidOnline ?? 0);
+  const paid = Math.max(0, round2(input.paidAmount));
+  const feeOnline = Math.max(0, round2(input.deliveryFeePaidOnline ?? 0));
   /** Full refund = online amount + any delivery fee paid online. */
   const full = round2(paid + feeOnline);
   const feeIncluded = feeOnline > 0;

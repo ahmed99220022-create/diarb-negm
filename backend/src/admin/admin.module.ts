@@ -39,7 +39,7 @@ import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstan
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { OWNER_OPTIONS_KEY, syncNewsSectionBase } from '../owner-options';
 import { effectiveCommissionPercentForModel } from '../commission';
-import { round2 } from '../money';
+import { round2, formatMoney } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission, assertNotSelfDealing } from '../rbac';
@@ -2565,9 +2565,9 @@ export class AdminService {
   }): Promise<{
     headline: { total: number; bySection: { cat: string | null; rtype: string | null; n: number }[]; ordersTotal: number; ordersCancelled: number };
     ordersByVendor: { vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[];
-    bookingsByVendor: { vid: string; cat: string; bookings: number; revenue: number; commissions: number }[];
+    bookingsByVendor: { vid: string; cat: string; bookings: number; revenue: number; commissions: number; refunds: number }[];
     ordersByDay: { d: string; orders: number; refunds: number; rx: number }[];
-    bookingsByDay: { d: string; rtype: string | null; bookings: number }[];
+    bookingsByDay: { d: string; rtype: string | null; bookings: number; refunds: number }[];
     refundsOwed: { vid: string; d: string; remaining: number }[];
     pendingRefunds: { vid: string; d: string; pending: number }[];
     paidByDay: { d: string; kind: 'orders' | 'bookings'; n: number; revenue: number }[];
@@ -2688,6 +2688,7 @@ export class AdminService {
     const pPaid: unknown[] = [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat];
     const nPaidOrd = narrow(pPaid, 'order');
     const nPaidBook = narrow(pPaid, 'booking');
+    const nPaidBookRest = narrow(pPaid, 'booking');
     const [ordersByVendor, bookingsByVendor, ordersByDay, bookingsByDay, refundsOwed, pendingRefunds, paidByDay] = await Promise.all([
       this.ds.query(
         `SELECT o."vendorId" AS vid, COALESCE(v."categoryId"::text, 'unknown') AS cat,
@@ -2703,20 +2704,34 @@ export class AdminService {
          GROUP BY o."vendorId", cat`,
         pOrdVend,
       ) as Promise<{ vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[]>,
+      // Priorities audit 2026-12-15: booking refunds were invisible
+      // in every report total — this query filtered cancelled rows
+      // out (a refunded booking IS cancelled) and had no refunds
+      // column, so totals.refunds/windows.refunds counted orders
+      // only while refundsOwed (refund_requests) included bookings.
+      // Now bookings/revenue count non-cancelled rows (FILTER, same
+      // numbers as before) and refunds sums the approved refund
+      // amount over ALL rows, mirroring ordersByVendor; HAVING
+      // keeps cancelled-without-refund vendors from sprouting
+      // zero rows under a date/narrow filter.
       this.ds.query(
         `SELECT COALESCE(b."vendorId", r."vendorId") AS vid, COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') AS cat,
-                COUNT(*)::int AS bookings, COALESCE(SUM(b."totalPrice"), 0)::float AS revenue,
-                COALESCE(SUM(${bookingCommissionSql}), 0)::float AS commissions
+                COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
+                COALESCE(SUM(b."totalPrice") FILTER (WHERE b.status <> 'cancelled'), 0)::float AS revenue,
+                COALESCE(SUM(${bookingCommissionSql}), 0)::float AS commissions,
+                COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0)::float AS refunds
          FROM bookings b
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          ${refundJoinSql('"bookingId" = b.id::text')}
-         WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
+         WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookVend}
-         GROUP BY vid, cat`,
+         GROUP BY vid, cat
+         HAVING COUNT(*) FILTER (WHERE b.status <> 'cancelled') > 0
+             OR COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0) > 0`,
         pBookVend,
-      ) as Promise<{ vid: string; cat: string; bookings: number; revenue: number; commissions: number }[]>,
+      ) as Promise<{ vid: string; cat: string; bookings: number; revenue: number; commissions: number; refunds: number }[]>,
       this.ds.query(
         `SELECT ${orderDay}::text AS d,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
@@ -2729,17 +2744,23 @@ export class AdminService {
          GROUP BY d ORDER BY d`,
         pOrdDay,
       ) as Promise<{ d: string; orders: number; refunds: number; rx: number }[]>,
+      // Same booking-refund fix for the windows: refunds bucket by
+      // the booking's Cairo creation day (like orders), bookings
+      // still count non-cancelled only.
       this.ds.query(
-        `SELECT (b."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text AS d, r."type" AS rtype, COUNT(*)::int AS bookings
+        `SELECT (b."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text AS d, r."type" AS rtype,
+                COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
+                COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0)::float AS refunds
          FROM bookings b
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
+         ${refundJoinSql('"bookingId" = b.id::text')}
+         WHERE COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookDay}
          GROUP BY d, rtype ORDER BY d`,
         pBookDay,
-      ) as Promise<{ d: string; rtype: string | null; bookings: number }[]>,
+      ) as Promise<{ d: string; rtype: string | null; bookings: number; refunds: number }[]>,
       this.ds.query(
         `SELECT rr."vendorId" AS vid, (rr."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text AS d,
                 SUM(GREATEST(0, COALESCE(ls.s, 0)))::float AS remaining
@@ -2762,27 +2783,55 @@ export class AdminService {
         pRefPend,
       ) as Promise<{ vid: string; d: string; pending: number }[]>,
       this.ds.query(
-        `SELECT d, kind, n, revenue FROM (
-           SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
+        // Priorities audit 2026-12-15 — the paid cards are COLLECTED
+        // money, and two collected streams were invisible: (1) a
+        // delivered COD order (cash collected, paymentStatus stays
+        // 'pending_cod' by design — commission and vendorAccount
+        // already count it), bucketed by delivery day; (2) a
+        // partially_paid booking's confirmed deposit (and a split
+        // booking's balance on ITS day, mirroring
+        // finance bookingPaymentParts: online part at paidAt, rest
+        // at balancePaidAt; legacy paid rows with paidAmount=0 fall
+        // back to totalPrice). Refunds stay their own line (gross
+        // collected here, refunds separate — same split as
+        // vendorAccount sales/returns). Booking count n counts the
+        // booking once, on its first part.
+        `SELECT d, kind, SUM(n)::int AS n, SUM(revenue)::float AS revenue FROM (
+           SELECT ((COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
            FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
-           WHERE o."paymentStatus" = 'paid' AND o.status NOT IN ('cancelled', 'refunded')
+           WHERE (o."paymentStatus" = 'paid' OR (o."paymentStatus" = 'pending_cod' AND o.status = 'delivered'))
+             AND o.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
-             AND ($1::date IS NULL OR (COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
-             AND ($2::date IS NULL OR (COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND ($1::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(o."paidAt", (SELECT MAX(dv."deliveredAt") FROM deliveries dv WHERE dv."orderId" = o.id::text OR dv."groupOrderIds" @> jsonb_build_array(o.id::text)), o."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR o."vendorId" = ANY($4::text[])) AND NOT $5::boolean${nPaidOrd}
            GROUP BY d
            UNION ALL
-           SELECT ((COALESCE(b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, COUNT(*)::int AS n, COALESCE(SUM(b."totalPrice"), 0)::float AS revenue
+           SELECT ((COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, COUNT(*)::int AS n,
+                  COALESCE(SUM(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidOnlineAmount" WHEN COALESCE(b."paidAmount", 0) > 0 THEN b."paidAmount" ELSE b."totalPrice" END), 0)::float AS revenue
            FROM bookings b
            LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
            LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-           WHERE b."paymentStatus" = 'paid' AND b.status NOT IN ('cancelled', 'refunded')
+           WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
              AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
-             AND ($1::date IS NULL OR (COALESCE(b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
-             AND ($2::date IS NULL OR (COALESCE(b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND ($1::date IS NULL OR (COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(CASE WHEN COALESCE(b."paidOnlineAmount", 0) > 0 THEN b."paidAt" WHEN COALESCE(b."paidAmount", 0) > 0 THEN COALESCE(b."balancePaidAt", b."paidAt") ELSE b."paidAt" END, b."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
              AND (NOT $3::boolean OR COALESCE(b."vendorId", r."vendorId") = ANY($4::text[])) AND NOT $5::boolean${nPaidBook}
            GROUP BY d
-         ) u ORDER BY d, kind`,
+           UNION ALL
+           SELECT ((COALESCE(b."balancePaidAt", b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'bookings' AS kind, 0::int AS n,
+                  COALESCE(SUM(b."paidAmount" - b."paidOnlineAmount"), 0)::float AS revenue
+           FROM bookings b
+           LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+           LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+           WHERE b."paymentStatus" IN ('paid', 'partially_paid') AND b.status NOT IN ('cancelled', 'refunded')
+             AND COALESCE(b."paidOnlineAmount", 0) > 0 AND COALESCE(b."paidAmount", 0) > COALESCE(b."paidOnlineAmount", 0)
+             AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
+             AND ($1::date IS NULL OR (COALESCE(b."balancePaidAt", b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date >= $1::date)
+             AND ($2::date IS NULL OR (COALESCE(b."balancePaidAt", b."paidAt", b."createdAt") AT TIME ZONE 'Africa/Cairo')::date <= $2::date)
+             AND (NOT $3::boolean OR COALESCE(b."vendorId", r."vendorId") = ANY($4::text[])) AND NOT $5::boolean${nPaidBookRest}
+           GROUP BY d
+         ) u GROUP BY d, kind ORDER BY d, kind`,
         pPaid,
       ) as Promise<{ d: string; kind: 'orders' | 'bookings'; n: number; revenue: number }[]>,
     ]);
@@ -2961,6 +3010,7 @@ export class AdminService {
       row.bookings += b.bookings;
       row.revenue += Number(b.revenue ?? 0);
       row.commissions += Number(b.commissions ?? 0);
+      row.refunds += Number(b.refunds ?? 0);
     }
     for (const o of agg.ordersByVendor) {
       const row = ensure(o.vid, o.cat);
@@ -3051,6 +3101,7 @@ export class AdminService {
     for (const b of agg.bookingsByDay) {
       bucket(b.d, (w) => {
         w.bookings += b.bookings;
+        w.refunds += Number(b.refunds ?? 0);
         if (!b.rtype) w.sections.svc += b.bookings;
         else if (b.rtype === 'field') w.sections.fields += b.bookings;
         else if (b.rtype === 'table') w.sections.tables += b.bookings;
@@ -3063,7 +3114,7 @@ export class AdminService {
     }
     for (const w of [windows.today, windows.week, windows.all]) w.refunds = round2(w.refunds);
     return {
-      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection = totals.bookings and ordersTotal = totals.orders under the SAME filters (category/vendor/activity/date/time/customer/courier/company, incl. «حر»); ordersCancelled counts cancelled orders under those same filters; cancelled bookings excluded from total/bySection/byType. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons, outings, rental}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, outings→outings, rental→rental, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: reportFiltersEcho(opts, categoryId),    };
+      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection = totals.bookings and ordersTotal = totals.orders under the SAME filters (category/vendor/activity/date/time/customer/courier/company, incl. «حر»); ordersCancelled counts cancelled orders under those same filters; cancelled bookings excluded from total/bySection/byType. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المحصّل فعلًا فقط (بطاقات today/week/all في revenueReport: مدفوع أونلاين + COD مسلّم + عربون/باقي حجز مؤكد) — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons, outings, rental}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, outings→outings, rental→rental, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: reportFiltersEcho(opts, categoryId),    };
   }
 
   async revenueReport(opts: ReportFilterOpts = {}, caller?: AuthedUser) {
@@ -3093,7 +3144,8 @@ export class AdminService {
       all: { revenue: 0, orders: 0, bookings: 0 },
     };
     // Fix round 24 (Y1) — one shared week rule with bookingsCounts.
-    // The `acc` cards stay PAID-ONLY (paymentStatus='paid').
+    // The `acc` cards stay COLLECTED-ONLY (paid online + delivered
+    // COD + confirmed booking deposit/balance parts — see paidByDay).
     for (const p of agg.paidByDay) {
       const day = p.d;
       if (!inRange(day)) continue;
@@ -3148,6 +3200,7 @@ export class AdminService {
       row.bookings += b.bookings;
       row.bookingsAll += b.bookings;
       row.commissions += Number(b.commissions ?? 0);
+      row.refunds += Number(b.refunds ?? 0);
     }
     // R35 (D-3) — `refundsOwed`, same definition as bookingsCounts.
     for (const rr of agg.refundsOwed) {
@@ -3214,11 +3267,11 @@ export class AdminService {
     // C2-DEF-01 (audit-decisions-6): byVendor/totals revenue هنا هو
     // إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير
     // المدفوعة) — أما الإيراد القانوني (المدفوع فقط) فهو بطاقات
-    // today/week/all أعلاه (paymentStatus='paid'). الأرقام لم تتغير.
+    // today/week/all أعلاه (المحصّل فعلًا).
     return {
       ...acc, byVendor: byVendorArr, totals, byModel,
       filters: reportFiltersEcho(opts, categoryId),
-      note: 'byVendor/totals revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة)؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all، paymentStatus=\'paid\'). commissions = المحصّل من الطلبات × النسبة الفعالة (غير المدفوع صفر). refunds = المرتجع فعلًا؛ refundsOwed = المعتمد لسه ما اتدفعش؛ pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل.',
+      note: 'byVendor/totals revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة)؛ الإيراد القانوني = المحصّل فعلًا فقط (بطاقات today/week/all: مدفوع أونلاين + COD مسلّم + عربون/باقي حجز مؤكد، والمستردات سطر مستقل). commissions = المحصّل من الطلبات × النسبة الفعالة (غير المدفوع صفر). refunds = المرتجع فعلًا؛ refundsOwed = المعتمد لسه ما اتدفعش؛ pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل.',
     };
   }
 
@@ -3366,7 +3419,7 @@ export class AdminService {
     // C2-DEF-01 (audit-decisions-6): ده إجمالي قيمة طلبات/حجوزات
     // اليوم بما فيها غير المدفوع — مش الإيراد المحصّل (المدفوع
     // فقط). التسمية بس اتغيرت؛ الرقم زي ما هو.
-    out.push(line(['إجمالي قيمة طلبات/حجوزات اليوم (ج.م) — تشمل غير المدفوع', todayRep.totals.revenue]));
+    out.push(line(['إجمالي قيمة طلبات/حجوزات اليوم (ج.م) — تشمل غير المدفوع', formatMoney(todayRep.totals.revenue)]));
     out.push('');
     // Detail rows — identical to the JSON report's rows for this query.
     // Vendor titles: the old first header 'التاجر' mislabelled a
@@ -3376,11 +3429,16 @@ export class AdminService {
     // C2-DEF-01: عمود «الإيرادات» اتسمى «إجمالي قيمة الطلبات» —
     // هو إجمالي قيمة الطلبات والحجوزات غير الملغاة بما فيها غير
     // المدفوع، مش الإيراد المحصّل. الرقم زي ما هو.
-    out.push(line(['اللقب', 'النشاط', 'القسم', 'الحجوزات', 'الطلبات', 'إجمالي قيمة الطلبات (ج.م)', 'العمولات (ج.م)', 'المستردات (ج.م)']));
+    // Priorities audit 2026-12-15: the CSV detail now carries the
+    // SAME columns as the on-screen table (owner name + revenue
+    // model + pendingOwed were missing) plus refundsOwed, and every
+    // money cell is fixed 2dp (formatMoney — piastre-exact, never
+    // "15.1" for 15.10) so CSV == screen to the piastre.
+    out.push(line(['اللقب', 'صاحب النشاط', 'النشاط', 'القسم', 'نموذج الإيراد', 'الحجوزات', 'الطلبات', 'إجمالي قيمة الطلبات (ج.م)', 'العمولات (ج.م)', 'المستردات (ج.م)', 'مستردات معتمدة لسه ما اتدفعتش (ج.م)', 'مستحق معلّق (ج.م)']));
     for (const r of rep.rows) {
-      out.push(line([r.ownerTitle ?? 'صاحب النشاط', r.vendorName, r.categoryName, r.bookings, r.orders, r.revenue, r.commissions, r.refunds]));
+      out.push(line([r.ownerTitle ?? 'صاحب النشاط', r.ownerName ?? '', r.vendorName, r.categoryName, r.revenueModel, r.bookings, r.orders, formatMoney(r.revenue), formatMoney(r.commissions), formatMoney(r.refunds), formatMoney(r.refundsOwed), formatMoney(r.pendingOwed)]));
     }
-    out.push(line(['الإجمالي', '', '', rep.totals.bookings, rep.totals.orders, rep.totals.revenue, rep.totals.commissions, rep.totals.refunds]));
+    out.push(line(['الإجمالي', '', '', '', '', rep.totals.bookings, rep.totals.orders, formatMoney(rep.totals.revenue), formatMoney(rep.totals.commissions), formatMoney(rep.totals.refunds), formatMoney(rep.totals.refundsOwed), formatMoney(rep.totals.pendingOwed)]));
     out.push('');
     // R35 (S12-D-08) — the per-section table of the same reports screen
     // (fields/tables/svc/med + rx) for the same filtered set, from the
@@ -3390,26 +3448,36 @@ export class AdminService {
     // sums four — pharmacy has no row on screen, D-07, owned by
     // F-Booking — so the CSV total can exceed the screen total by the
     // pharmacy row; the rx row itself is labelled).
-    const sec = (w: { sections: { fields: number; tables: number; svc: number; med: number; rx: number } }) => w.sections;
+    // Priorities audit 2026-12-15: halls/lessons/outings/rental
+    // were missing from this table, so its TOTAL could never
+    // reconcile with windows.all.bookings + rx. All nine section
+    // buckets the windows aggregation produces are listed now.
+    const sec = (w: typeof rep.windows.today) => w.sections;
     out.push(line(['حجوزات كل قسم', 'اليوم', 'آخر 7 أيام', 'كل الفترة']));
     out.push(line(['ملاعب', sec(rep.windows.today).fields, sec(rep.windows.week).fields, sec(rep.windows.all).fields]));
     out.push(line(['طاولات مطاعم', sec(rep.windows.today).tables, sec(rep.windows.week).tables, sec(rep.windows.all).tables]));
     out.push(line(['خدمات منزلية وعامة', sec(rep.windows.today).svc, sec(rep.windows.week).svc, sec(rep.windows.all).svc]));
     out.push(line(['أطباء', sec(rep.windows.today).med, sec(rep.windows.week).med, sec(rep.windows.all).med]));
+    out.push(line(['قاعات', sec(rep.windows.today).halls, sec(rep.windows.week).halls, sec(rep.windows.all).halls]));
+    out.push(line(['دروس', sec(rep.windows.today).lessons, sec(rep.windows.week).lessons, sec(rep.windows.all).lessons]));
+    out.push(line(['أماكن ألعاب وخروجات', sec(rep.windows.today).outings, sec(rep.windows.week).outings, sec(rep.windows.all).outings]));
+    out.push(line(['تأجير سيارات', sec(rep.windows.today).rental, sec(rep.windows.week).rental, sec(rep.windows.all).rental]));
     out.push(line(['صيدلية (طلبات أدوية)', sec(rep.windows.today).rx, sec(rep.windows.week).rx, sec(rep.windows.all).rx]));
-    const secSum = (w: { sections: { fields: number; tables: number; svc: number; med: number; rx: number } }) =>
-      sec(w).fields + sec(w).tables + sec(w).svc + sec(w).med + sec(w).rx;
+    const secSum = (w: typeof rep.windows.today) =>
+      sec(w).fields + sec(w).tables + sec(w).svc + sec(w).med + sec(w).halls
+      + sec(w).lessons + sec(w).outings + sec(w).rental + sec(w).rx;
     out.push(line(['الإجمالي (مجموع الأقسام الظاهرة)', secSum(rep.windows.today), secSum(rep.windows.week), secSum(rep.windows.all)]));
     out.push('');
     // R35 (S12-D-08) — the filtered-set summary behind the screen's
     // summary cards (same totals object as the details table above).
     out.push(line(['ملخص المجموعة المفلترة', 'القيمة (ج.م)']));
-    out.push(line(['إجمالي قيمة الطلبات والحجوزات — تشمل غير المدفوع (ليست الإيراد المحصّل)', rep.totals.revenue]));
-    out.push(line(['إجمالي العمولات', rep.totals.commissions]));
-    out.push(line(['إجمالي المستردات', rep.totals.refunds]));
+    out.push(line(['إجمالي قيمة الطلبات والحجوزات — تشمل غير المدفوع (ليست الإيراد المحصّل)', formatMoney(rep.totals.revenue)]));
+    out.push(line(['إجمالي العمولات', formatMoney(rep.totals.commissions)]));
+    out.push(line(['إجمالي المستردات', formatMoney(rep.totals.refunds)]));
+    out.push(line(['مستردات معتمدة لسه ما اتدفعتش (مستحقة على الأنشطة)', formatMoney(rep.totals.refundsOwed)]));
     // F-A3 (audit-decisions-6): طلبات الاسترداد الـ pending سطر
     // مستقل «مستحق معلّق» — غير محسوبة في المستردات أعلاه.
-    out.push(line(['طلبات استرداد معلّقة — بانتظار القرار (مستحق معلّق)', rep.totals.pendingOwed]));
+    out.push(line(['طلبات استرداد معلّقة — بانتظار القرار (مستحق معلّق)', formatMoney(rep.totals.pendingOwed)]));
     out.push(line(['إجمالي الحجوزات', rep.totals.bookings]));
     out.push(line(['إجمالي الطلبات', rep.totals.orders]));
     // BOM so Excel opens the Arabic text as UTF-8.
