@@ -3393,7 +3393,16 @@ export class AdminService {
   async bookingsCountsCsv(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<string> {
     const rep = await this.bookingsCounts(opts, caller);
     const today = dayStr(new Date()) ?? '';
-    const todayRep = await this.bookingsCounts({ ...opts, from: today, to: today }, caller);
+    // Filter intersection (verify 2026-12-15): the «today» summary is
+    // today INTERSECTED with the caller's date range, never today
+    // overriding it — a past-range export used to report today's
+    // orders/revenue in the summary while every other CSV block (and
+    // the screen) showed the empty filtered set. Intersection of a
+    // range with {today} is {today} or empty.
+    const todayInRange = (!opts.from || opts.from <= today) && (!opts.to || opts.to >= today);
+    const todayRep = todayInRange
+      ? await this.bookingsCounts({ ...opts, from: today, to: today }, caller)
+      : { totals: { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0 } };
     const cell = (val: unknown): string => {
       // CSV formula injection guard (see finance/budget-export csvCell).
       let s = val == null ? '' : String(val);
