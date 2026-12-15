@@ -2148,7 +2148,16 @@ export class OpsService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
-    if (!a) throw new NotFoundException('الإعلان غير موجود');    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر العقارات اتشال —
+    if (!a) throw new NotFoundException('الإعلان غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    // A delegated ads.manage holder may not review his OWN ad (his
+    // listing, or his activity's campaign) — approval is the owner's
+    // gate, and a free listing has no payment gate behind it.
+    await assertNotSelfDealing(this.ds, user, a.createdById);
+    const _adVendor = a.vendorId ? await this.vendors.findOne({ where: { id: a.vendorId } }) : null;
+    if (_adVendor) await assertNotSelfDealing(this.ds, user, _adVendor.ownerId);
+    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر العقارات اتشال —
     // مفيش بوابة رسم هنا بعد كده؛ اعتماد إعلان عقاري زي أي إعلان
     // (المالك يعتمد/يرفض). الإعفاء بالنوع/القسم/التاجر
     // (isFreeListing — عقارات + بيع سيارات مستعملة/جديدة) — إعلان

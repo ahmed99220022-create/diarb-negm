@@ -4930,6 +4930,9 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, vendor.ownerId);
     const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const now = new Date();
     // R35 (D-06/D-16): endsAt is the last day of the CURRENT calendar
@@ -5511,6 +5514,9 @@ export class PeopleService {
     const audit = tx.mgr.getRepository(AuditLog);
     const v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
     // R1-T02: التجربة لنشاط معتمد بس — منحها لطلب pending/مرفوض
     // كان بيكتب حالة trial وإشعار «وافق المالك» قبل قرار الاعتماد
     // نفسه، ولو اتقلب approved بعدها من مسار الحالة يكمل بصلاحيات
@@ -5594,6 +5600,9 @@ export class PeopleService {
     const audit = tx.mgr.getRepository(AuditLog);
     let v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
     // R1-T02: تغيير الرسوم لنشاط معتمد بس (نفس سبب التجربة فوق) —
     // رسوم معلّقة على pending/مرفوض كانت بتتسجل وتُشعر قبل الاعتماد.
     if (v.status === 'pending' || v.status === 'rejected') {
@@ -5868,6 +5877,9 @@ export class PeopleService {
     }
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
     const priorCash = await this.priorIdempotentAudit('subscription.cash_paid', opts.idempotencyKey, {
       vendorId: s.vendorId, method,
       ...(opts.periods?.length ? { periodsCount: new Set(opts.periods).size } : {}),
@@ -6167,6 +6179,9 @@ export class PeopleService {
     });
     if (priorRec && (priorRec.details as any)?.vendorId === s.vendorId) return s;
     const vElig = await this.vendors.findOne({ where: { id: s.vendorId } });
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    if (vElig) await assertNotSelfDealing(this.ds, admin, vElig.ownerId);
     if (vElig && (vElig as Vendor).revenueModel === 'commission') {
       throw new BadRequestException('النشاط ده عمولة بس — مفيش اشتراك يتسجل له دفع');
     }
@@ -6209,6 +6224,9 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
     // Phase4 money (supersedes Task-B rounding here): raw body, no
     // DTO — piastre-exact only, same ceiling as every DTO money
     // field. 0.001 recorded a 0.00 ledger row + audit «payment»;
@@ -6818,6 +6836,9 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, actor, v.ownerId);
     const today = dayStr(new Date())!;
     let open = await this.commissionStatements.find({
       where: { vendorId, status: In(['pending', 'partial']) },
@@ -6890,6 +6911,9 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, actor, v.ownerId);
     if (typeof dto?.frozen !== 'boolean') {
       throw new BadRequestException('حدد: تجميد النشاط ولا فك تجميده؟');
     }
@@ -7505,6 +7529,10 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الاشتراك غير موجود');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('إيصال الاشتراك غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    const _rv = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (_rv) await assertNotSelfDealing(this.ds, admin, _rv.ownerId);
     if (r.status !== 'pending') {
       throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
         r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
@@ -7700,6 +7728,10 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الاشتراك غير موجود');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('إيصال الاشتراك غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    const _rv = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (_rv) await assertNotSelfDealing(this.ds, admin, _rv.ownerId);
     if (r.status !== 'pending') {
       throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
         r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
@@ -7749,6 +7781,9 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
     // Fix round 6, I2 — a business the owner switched OFF with the
     // activation toggle stays off: reactivation clears the payment
     // blocks, but only the toggle (or an approval) turns it back on.
@@ -7851,6 +7886,10 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    const _gv = await this.vendors.findOne({ where: { id: s.vendorId } });
+    if (_gv) await assertNotSelfDealing(this.ds, admin, _gv.ownerId);
     if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
     if (!Number.isInteger(days) || days < 1 || days > 60) {
       throw new BadRequestException('عدد الأيام لازم يكون عددًا صحيحًا بين 1 و60');
@@ -7897,6 +7936,9 @@ export class PeopleService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const _sv = await this.vendors.findOne({ where: { id: vendorId } });
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    if (_sv) await assertNotSelfDealing(this.ds, admin, _sv.ownerId);
     if (_sv && await isManagerOf(this.ds, admin.id, _sv.ownerId)) {
       throw new ForbiddenException('ممنوع توقف نشاط مديرك — حماية التسلسل');
     }
@@ -7923,6 +7965,9 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Self-dealing (roles audit 2026-12-15): a delegated holder may
+    // never decide his OWN activity's money/status — owner exempt.
+    await assertNotSelfDealing(this.ds, admin, v.ownerId);
     const s = await this.vendorSubscription(vendorId);
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
     if (s.status === 'cancelled') throw new ConflictException('الاشتراك ملغي أصلًا');
