@@ -1035,7 +1035,15 @@ export class CatalogService {
   }
 
   // categories
-  listCategories() { return this.cats.find({ order: { sortOrder: 'ASC' } }); }
+  // Product-rules audit 2026-12-15 (19 sections / 18 guest): a guest
+  // read returns ACTIVE sections only — the hidden news section (and
+  // any owner-disabled section) must not leak through the API while
+  // the UI hides it. Signed-in reads keep the full list (owner panel
+  // toggles disabled sections; FE filters by isActive for display).
+  async listCategories(requester?: AuthedUser) {
+    const rows = await this.cats.find({ order: { sortOrder: 'ASC' } });
+    return requester ? rows : rows.filter((c) => c.isActive !== false);
+  }
   /** OWNER-24 (2026-12-08): the panel's add-category form already
    *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
    *  بالفعل»), but the API accepted the same name with a different
@@ -1167,10 +1175,18 @@ export class CatalogService {
    *  القديمة المعتمدة أصلًا لا تُحذف ولا تُدمج صامتًا (بياناتها
    *  وإعلاناتها واشتراكاتها سليمة) — الحارس يمنع الجديد وإعادة
    *  تفعيل الموقوف منها فقط، ودمج القديم قرار مالك موثق. */
-  private async assertClassifiedsSingleActivity(categoryId: string, nameAr: string): Promise<void> {
-    if ((nameAr ?? '').trim() === MERGED_ADS_ACTIVITY_NAME) return;
+  private async assertClassifiedsSingleActivity(categoryId: string, nameAr: string, excludeVendorId?: string): Promise<void> {
     const cat = await this.cats.findOne({ where: { id: categoryId } });
     if (cat?.slug !== 'classifieds') return;
+    // Product-rules audit 2026-12-15: naming a NEW activity exactly
+    // «الإعلانات المبوبة» used to bypass the single-activity guard and
+    // mint a second merged-named row (free classifieds twice). The
+    // merged name is allowed only for the merged row itself
+    // (excludeVendorId) or when no merged row exists yet (recreate).
+    if ((nameAr ?? '').trim() === MERGED_ADS_ACTIVITY_NAME) {
+      const twins = await this.vendors.find({ where: { categoryId, nameAr: MERGED_ADS_ACTIVITY_NAME } });
+      if (!twins.some((t) => t.id !== excludeVendorId)) return;
+    }
     throw new ConflictException(
       'قسم الإعلانات المبوبة نشاط واحد مدمج «الإعلانات المبوبة» — المعلن من الأهالي ينشر إعلانه تحته مباشرة ولا يحتاج نشاطًا منفصلًا في هذا القسم.',
     );
@@ -2056,7 +2072,7 @@ export class CatalogService {
         // بوابات الأقسام: نقل نشاط لقسم معطّل مرفوض (يفعّله الأول).
         if (!isCategoryActive(cat)) throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
         if (v.status === 'approved') {
-          await this.assertClassifiedsSingleActivity(catId, v.nameAr);
+          await this.assertClassifiedsSingleActivity(catId, v.nameAr, id);
           await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
         }
         v.categoryId = catId;
@@ -2322,7 +2338,7 @@ export class CatalogService {
     // مرفوض قبل أي نقل قسم/مالك — المعلّق يفضل معلّقًا بلا تغيير.
     // المعتمد أصلًا (قديم) لا يُكسر بإعادة اعتماد صورية.
     if (status === 'approved' && prevStatus !== 'approved') {
-      await this.assertClassifiedsSingleActivity(categoryId ?? v.categoryId, v.nameAr);
+      await this.assertClassifiedsSingleActivity(categoryId ?? v.categoryId, v.nameAr, id);
     }
     // بوابات الأقسام: اعتماد جديد (أو نقل لقسم جديد مع الاعتماد) في
     // قسم معطّل مرفوض قبل أي نقل/حفظ — إعادة اعتماد صورية لمعتمد
@@ -2562,7 +2578,7 @@ export class CatalogService {
     if (dto.categoryId && !UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
     if (dto.ownerId && !UUID_RE.test(dto.ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
     // R1-D202: قبل أي تعديل (جالب/قسم) — اعتماد مبوبة غير المدمج مرفوض.
-    await this.assertClassifiedsSingleActivity(dto.categoryId ?? v.categoryId, v.nameAr);
+    await this.assertClassifiedsSingleActivity(dto.categoryId ?? v.categoryId, v.nameAr, id);
     // بوابات الأقسام: لا اعتماد انضمام في قسم معطّل (القسم النهائي
     // بعد اختيار المالك) — قبل أي نقل قسم أو قلب حالة.
     await this.assertCategoryActiveById(dto.categoryId ?? v.categoryId);
@@ -2889,7 +2905,7 @@ export class CatalogService {
       if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
-      if (v.status === 'approved') await this.assertClassifiedsSingleActivity(dto.categoryId, v.nameAr);
+      if (v.status === 'approved') await this.assertClassifiedsSingleActivity(dto.categoryId, v.nameAr, id);
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
       categoryChanged = true;
@@ -4365,7 +4381,8 @@ export class CatalogService {
 @Controller('categories')
 export class CategoriesController {
   constructor(private svc: CatalogService) {}
-  @Get() list() { return this.svc.listCategories(); }
+  @UseGuards(OptionalJwtGuard)
+  @Get() list(@CurrentUser() u?: AuthedUser) { return this.svc.listCategories(u); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
   @Post() create(@Body(new ValidationPipe({ whitelist: true })) dto: CategoryDto) {
     return this.svc.createCategory(dto);
