@@ -3705,7 +3705,7 @@ function isolateLtr(text){
   return s;
 }
 function fmt(n){ var num = Number(n||0); if(isNaN(num)) return String(n); return num.toLocaleString('en-US'); } /* R19 (P19-2): قيمة غير رقمية (مثل «…») تُعرض كما هي — لا NaN أبدًا. */
-function egp(n){ return fmt(n) + ' ج.م'; }
+function egp(n){ var num = Number(n||0); if(isNaN(num)) return String(n) + ' ج.م'; return num.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ج.م'; } /* piastre-exact: screen money always 2dp like CSV (15.10, never 15.1) */
 function catOf(id){
   if(id == null) return null;
   var i, c;
