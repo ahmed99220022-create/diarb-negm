@@ -282,7 +282,7 @@ export class EmployeeDto {
 export class UpdateTeamMemberDto {
   // R4-D462 (train 19): same caps as TeamMemberDto.
   // R1of3: الدور من قائمة الدعوة نفسها — قيمة حرة كانت تتخزن كما هي.
-  @IsOptional() @IsString() @MaxLength(32) @IsIn(['manager', 'cashier', 'receptionist', 'staff', 'courier']) role?: string;
+  @IsOptional() @IsString() @MaxLength(32) @IsIn(['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier']) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
 }
@@ -1036,8 +1036,8 @@ export class OpsService {
     // قائمة الدعوة نفسها، والتحول من/إلى مندوب من مسار دعوة الشركة
     // بس (القبول وحده يربط الانتماء) — لا من تعديل عضو قائم.
     if (dto.role !== undefined) {
-      if (!['manager', 'cashier', 'receptionist', 'staff', 'courier'].includes(dto.role)) {
-        throw new BadRequestException('الدور لازم يكون مدير أو كاشير أو موظف استقبال أو موظف أو مندوب');
+      if (!['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier'].includes(dto.role)) {
+        throw new BadRequestException('الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب');
       }
       if ((dto.role === 'courier') !== (m.role === 'courier')) {
         throw new BadRequestException('تحويل العضو من/إلى مندوب توصيل من دعوة شركة التوصيل وقبول المندوب بس — مش من تعديل الدور');
@@ -2911,8 +2911,17 @@ export class OpsService {
         cursor = await this.employees.findOne({ where: { id: cursor.managerId } });
       }
     }
+    const prevAccountStatus = e.accountStatus;
     Object.assign(e, dto);
     const saved = await this.employees.save(e);
+    // Hard rule (ChatGPT roles plan, Ahmed approved 2026-12-15):
+    // suspending/terminating an employee revokes ALL his sessions at
+    // once — like account suspension — not only his staff powers on
+    // the next request. Reactivation never resurrects old sessions.
+    if ((dto.accountStatus === 'suspended' || dto.accountStatus === 'terminated')
+      && prevAccountStatus !== dto.accountStatus) {
+      await revokeAllUserSessions(this.ds, e.userId, `employee-${dto.accountStatus}`);
+    }
     // Role-audit fix round (terminated-employee customRoleId) — a
     // terminated employee kept his directly assigned custom role
     // until the owner revoked it by hand: effectivePermissions()
@@ -2927,10 +2936,9 @@ export class OpsService {
     // to a terminated record) is revoked too. The user account itself
     // is untouched (password, base role, vendor/courier capacities
     // stay) — the person simply continues as a plain customer/vendor,
-    // and a later re-hire needs an explicit new assignment. No
-    // tokenVersion bump is needed: the JWT only identifies the user,
-    // permissions resolve from the DB on every request, so the
-    // revocation bites on the very next call.
+    // and a later re-hire needs an explicit new assignment.
+    // Permissions resolve from the DB on every request, and the
+    // suspend/terminate transition above also revokes all sessions.
     let roleCleared = false;
     if (dto.accountStatus === 'terminated') {
       const linked = await this.users.findOne({ where: { id: e.userId } });

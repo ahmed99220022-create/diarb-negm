@@ -423,7 +423,155 @@ export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: 
       'deliveries.view', 'addresses.manage', 'badges.view',
     ],
   },
+  // ChatGPT roles plan (Ahmed approved 2026-12-15): the two platform
+  // manager presets. Separation of duties is the point — operations
+  // runs the marketplace but touches no money execution/reporting;
+  // finance runs money but approves no vendor/courier and manages no
+  // categories/employees. Neither can grant permissions (owner-only
+  // grant rule), neither holds admin.users/roles/config/reset/backup
+  // or any *.delete, and self-dealing guards still block deciding
+  // their own money/status.
+  {
+    name: 'role-operations-manager',
+    description: 'مدير عمليات المنصة: اعتماد الأنشطة ومسؤولي التوصيل والأقسام والتذاكر والمهام — بلا تنفيذ مالي وبلا تقارير مالية وبلا منح صلاحيات',
+    permissions: [
+      'vendors.view', 'vendors.approve', 'vendors.manage',
+      'couriers.approve', 'couriers.manage',
+      'categories.view', 'categories.manage',
+      'orders.view', 'bookings.view', 'products.view',
+      'tickets.view', 'tickets.manage', 'tickets.assign',
+      'tasks.manage', 'ops.view', 'ads.view', 'ads.manage',
+      'badges.view', 'badges.manage', 'employees.view',
+      'notifications.view', 'deliveries.view', 'user_reports.view',
+      'user_reports.manage',
+    ],
+  },
+  {
+    name: 'role-finance-manager',
+    description: 'مدير مالية المنصة: التقارير المالية والاشتراكات والاستردادات والميزانية والمصروفات — بلا اعتماد أنشطة وبلا إدارة أقسام/موظفين وبلا منح صلاحيات',
+    permissions: [
+      'admin.reports', 'subscriptions.view', 'subscriptions.manage',
+      'refunds.view', 'refunds.execute', 'wallet.view', 'payments.view',
+      'budget.view', 'budget.manage', 'expenses.view', 'expenses.manage',
+      'settlements.view', 'receipts.view', 'employee_commissions.view',
+      'orders.view', 'bookings.view', 'vendors.view', 'products.view',
+      'notifications.view', 'deliveries.view',
+    ],
+  },
 ];
+
+// ---------------------------------------------------------------------------
+// ChatGPT roles plan (Ahmed approved 2026-12-15) — the 8 principal
+// roles and how each maps onto the EXISTING capacity model (no new
+// role column: capacities are earned records + custom roles + team
+// rows, resolved per request in rbac.effectivePermissions).
+// ---------------------------------------------------------------------------
+export const PRINCIPAL_ROLES: {
+  key: string; nameAr: string; source: string; template: string | null;
+}[] = [
+  { key: 'platform_super_admin', nameAr: 'مالك المنصة', source: "users.role='admin' → '*'", template: null },
+  { key: 'platform_operations_manager', nameAr: 'مدير عمليات المنصة', source: 'custom role (owner-assigned)', template: 'role-operations-manager' },
+  { key: 'platform_finance_manager', nameAr: 'مدير مالية المنصة', source: 'custom role (owner-assigned)', template: 'role-finance-manager' },
+  { key: 'vendor_owner', nameAr: 'صاحب النشاط', source: 'owns ≥1 approved vendor (multi-activity allowed)', template: null },
+  { key: 'vendor_manager', nameAr: 'مدير النشاط', source: 'vendor team row, role=manager', template: 'manager' },
+  { key: 'employee', nameAr: 'موظف', source: 'platform custom role OR vendor team row', template: 'staff' },
+  { key: 'customer', nameAr: 'عميل', source: 'every account base capacity', template: null },
+  { key: 'courier', nameAr: 'مسؤول توصيل', source: 'approved courier record (company or حر)', template: null },
+];
+
+/** Employee role templates for a vendor/company team (Ahmed: vendor
+ *  has options over his own employees, scoped to his work only).
+ *  Every code must stay inside TEAM_GRANTABLE_PERMISSIONS (vendor/
+ *  courier base minus admin-only) — pinned by unit test against
+ *  rbac.ts. No template carries vendor_team.manage or
+ *  vendors.update_own: granting permissions and the activity's own
+ *  identity/payment details stay with the activity owner alone.
+ *  Separation: cashier confirms receipts, accountant only reads
+ *  money — one person should not do both by template. */
+export const EMPLOYEE_ROLE_TEMPLATES: Record<string, {
+  nameAr: string; description: string; permissions: string[];
+}> = {
+  manager: {
+    nameAr: 'مدير نشاط',
+    description: 'يدير طلبات وحجوزات ومنتجات النشاط ويؤكد الإيصالات — بلا منح صلاحيات وبلا بيانات دفع النشاط',
+    permissions: [
+      'orders.view', 'orders.update_status', 'orders.cancel', 'orders.confirm_payment',
+      'bookings.view', 'bookings.cancel', 'bookings.reschedule', 'bookings.confirm_payment',
+      'products.view', 'products.create', 'products.update', 'products.delete',
+      'deliveries.view', 'deliveries.assign', 'payments.view', 'refunds.view',
+      'refunds.cash_proof', 'wallet.view', 'subscriptions.view',
+      'service_requests.view', 'service_requests.manage',
+      'hall-pricing.view', 'hall-pricing.manage', 'viewing.view', 'viewing.manage',
+      'resources.create', 'jobs.create', 'vendors.view', 'categories.view',
+      'notifications.view', 'ads.view', 'ads.create',
+    ],
+  },
+  supervisor: {
+    nameAr: 'مشرف',
+    description: 'يشرف على الطلبات والحجوزات والمنتجات والإسناد — بلا تأكيد إيصالات وبلا حذف منتجات',
+    permissions: [
+      'orders.view', 'orders.update_status', 'orders.cancel',
+      'bookings.view', 'bookings.cancel', 'bookings.reschedule',
+      'products.view', 'products.create', 'products.update',
+      'deliveries.view', 'deliveries.assign', 'payments.view', 'refunds.view',
+      'service_requests.view', 'service_requests.manage',
+      'vendors.view', 'categories.view', 'notifications.view', 'subscriptions.view',
+    ],
+  },
+  sales: {
+    nameAr: 'موظف مبيعات',
+    description: 'منتجات وطلبات وطلبات خدمة — بلا مدفوعات وبلا تأكيد إيصالات',
+    permissions: [
+      'orders.view', 'orders.update_status', 'bookings.view',
+      'products.view', 'products.create', 'products.update',
+      'service_requests.view', 'service_requests.manage',
+      'vendors.view', 'categories.view', 'notifications.view',
+      'deliveries.view', 'ads.view', 'ads.create',
+    ],
+  },
+  receptionist: {
+    nameAr: 'موظف استقبال',
+    description: 'رؤية الطلبات والحجوزات وإعادة الجدولة — بلا تأكيد دفع وبلا إيرادات',
+    permissions: [
+      'orders.view', 'bookings.view', 'bookings.create', 'bookings.reschedule',
+      'products.view', 'vendors.view', 'categories.view',
+      'notifications.view', 'deliveries.view', 'service_requests.view',
+    ],
+  },
+  cashier: {
+    nameAr: 'كاشير',
+    description: 'تأكيد إيصالات الطلبات والحجوزات وعرض المدفوعات — بلا إدارة منتجات',
+    permissions: [
+      'orders.view', 'orders.confirm_payment',
+      'bookings.view', 'bookings.confirm_payment',
+      'payments.view', 'refunds.view', 'wallet.view',
+      'products.view', 'notifications.view',
+    ],
+  },
+  accountant: {
+    nameAr: 'محاسب النشاط',
+    description: 'قراءة مدفوعات واشتراكات واستردادات النشاط فقط — بلا تأكيد إيصالات (فصل مهام عن الكاشير)',
+    permissions: [
+      'payments.view', 'subscriptions.view', 'refunds.view', 'wallet.view',
+      'orders.view', 'bookings.view', 'products.view', 'vendors.view',
+      'notifications.view',
+    ],
+  },
+  staff: {
+    nameAr: 'موظف',
+    description: 'رؤية أساسية لطلبات وحجوزات ومنتجات النشاط',
+    permissions: [
+      'orders.view', 'bookings.view', 'products.view', 'notifications.view',
+    ],
+  },
+};
+
+/** Template permissions for a team role name, or null when the role
+ *  has no template (courier — affiliation is its own flow). */
+export function employeeTemplatePermissions(role: string): string[] | null {
+  const t = EMPLOYEE_ROLE_TEMPLATES[role];
+  return t ? [...t.permissions] : null;
+}
 
 /** قاعدة أحمد (2026-12-11 19:37) ألغت «سقف منح = صلاحيات المانح»
  *  (permissionsBeyondCeiling القديمة): موظف المنصة لا يمنح أصلًا

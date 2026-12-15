@@ -81,6 +81,8 @@ export const ROLE_AR: Record<string, string> = {
   admin: 'مالك المنصة', owner: 'صاحب النشاط', vendor: 'صاحب نشاط',
   customer: 'عميل', courier: 'مسؤول توصيل', employee: 'موظف',
   staff: 'موظف', manager: 'مدير', delivery: 'مسؤول توصيل',
+  supervisor: 'مشرف', sales: 'موظف مبيعات', cashier: 'كاشير',
+  accountant: 'محاسب', receptionist: 'موظف استقبال',
 };
 export function roleAr(role: string | null | undefined): string {
   if (!role) return 'عضو فريق';
