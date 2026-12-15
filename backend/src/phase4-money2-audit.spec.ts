@@ -37,6 +37,8 @@ function adSvc(updateImpl: (where: any, patch: any) => Promise<any>) {
     remove: jest.fn(async () => undefined),
   };
   svc.isFreeListing = async () => false;
+  // reviewAd service gate (owner-control wiring): DB-role owner.
+  svc.ds = { getRepository: () => ({ findOne: async () => ({ id: 'owner-1', role: 'admin' }) }) };
   svc.log = async () => undefined;
   svc.vendors = { findOne: async () => null };
   svc.notify = async () => undefined;

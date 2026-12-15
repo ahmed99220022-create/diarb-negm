@@ -43,10 +43,10 @@ describe('WhatsApp toggle — frontend pins', () => {
     expect(HTML).toContain('window.__waBusy');
   });
 
-  it('أفعال المالك محروسة بـ guardOwnerOnly', () => {
-    expect(HTML).toContain("guardOwnerOnly('تفعيل تنبيهات واتساب')");
-    expect(HTML).toContain("guardOwnerOnly('عدم تفعيل تنبيهات واتساب')");
-    expect(HTML).toContain("guardOwnerOnly('تغيير رقم إرسال واتساب')");
+  it('أفعال واتساب محروسة بـ admin.config', () => {
+    expect(HTML).toContain("guardCode('admin.config','تفعيل تنبيهات واتساب')");
+    expect(HTML).toContain("guardCode('admin.config','عدم تفعيل تنبيهات واتساب')");
+    expect(HTML).toContain("guardCode('admin.config','تغيير رقم إرسال واتساب')");
   });
 
   it('لما يكون غير مفعّل: صفر رسايل واتساب، وإشعارات التطبيق تكمل', () => {

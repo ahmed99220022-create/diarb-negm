@@ -32,7 +32,7 @@ import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEv
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { userToggleAllowed } from '../grant-duration';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor } from '../rbac';
 import { isOrderReviewComplete, isReviewPromptEligible } from '../review-prompt';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
@@ -129,11 +129,14 @@ export class ReviewsService {
    *  is recomputed afterwards, so a deleted review stops counting
    *  at once. No status guard. */
   async deleteReview(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'reviews.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('التقييم غير موجود');
     const r = await this.reviews.findOne({ where: { id } });
     if (!r) throw new NotFoundException('التقييم غير موجود');
+    // Own-activity delegation: explicit reviews.delete team grant at
+    // THIS review's vendor passes; a courier review (vendor-less)
+    // or another activity = 403. Owner / platform delegate unchanged.
+    await assertOwnerOrGrantedForVendor(this.ds, admin, r.vendorId ?? null, ['reviews.delete']);
     const { vendorId, userId, stars } = r;
     await this.reviews.remove(r);
     // «اطلب أي حاجة»: تقييم مندوب بلا تاجر — مفيش متوسط تاجر يُعاد حسابه.

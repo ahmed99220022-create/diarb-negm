@@ -84,10 +84,11 @@ function makeTabVisible(codes: string[]): (tab: string) => boolean {
   const domains: any = new Function(
     `${extract(/var ADMIN_TAB_DOMAINS = \{[^\n]*\};/)}; return ADMIN_TAB_DOMAINS;`)();
   return new Function('canNow', 'ADMIN_TAB_DOMAINS', 'actingAs', 'EMP_SESSION', 'S',
-    'w18HasReportsPerm', 'wHostCanView', 'hasCode',
+    'w18HasReportsPerm', 'wHostCanView', 'hasCode', 'hasAnyCode',
     `${fnBody('adminTabVisible')}; return adminTabVisible;`)(
     canNow, domains, 'e1', true, { isOwner: false },
-    () => hasCode('admin.reports'), () => false, hasCode);
+    () => hasCode('admin.reports'), () => false, hasCode,
+    (cs: string[]) => cs.some((c) => hasCode(c)));
 }
 
 describe('R4-D453 تبويبات الإدارة بالأكواد الحقيقية', () => {
@@ -310,18 +311,18 @@ describe('R4-D453 دلتا مانع 1 — pendreceipts بلا انهيار لك�
   });
 });
 
-describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:id خلف guardOwnerOnly', () => {
+describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:id خلف guardCode(admin.roles)', () => {
   function makeSetPerm(isOwner: boolean) {
     const apiCalls: Array<{ path: string; body: any }> = [];
     const role: any = { id: 'role-1', perms: {} };
     const srv: any = { id: 'role-1', permissions: ['refunds.view', 'external.code'] };
     const cellSrc = `${extract(/var PERM_FULL_CODE_ROWS = \{[^\n]*\};/)}
-      ${extract(/var PERM_REAL_CODES = \{\};[\s\S]*?function permCellInert\(domain, key\)\{[\s\S]*?\n\}/)}`;
+      ${extract(/var PERM_REAL_CODES = \{\};[\s\S]*?function permCellSensitive\(domain, key\)\{[\s\S]*?\n\}/)}`;
     const fn: any = new Function(
       'S', 'actingAs', 'EMP_SESSION', 'toast', 'addLog', 'saveState',
       'openModal', 'icon', 'esc', 'actorLabel', 'exitActAsLabel', 'W4',
-      'apiPatch', 'render', 'srvErrMsg', 'confirm',
-      `${cellSrc}\n${fnBody('guardOwnerOnly')}\n${fnBody('setPerm')}; return setPerm;`)(
+      'apiPatch', 'render', 'srvErrMsg', 'confirm', 'guardCode',
+      `${cellSrc}\n${fnBody('setPerm')}; return setPerm;`)(
       { isOwner, roles: [role] }, null, false, () => undefined,
       () => undefined, () => undefined, () => undefined, () => '',
       (x: any) => String(x), () => 'موظف', () => 'خروج',
@@ -330,7 +331,8 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
         apiCalls.push({ path, body });
         return Promise.resolve({});
       },
-      () => undefined, () => 'خطأ', () => true); // sensitive confirm: owner explicitly confirms
+      () => undefined, () => 'خطأ', () => true,
+      (code: string) => !(isOwner && code === 'admin.roles')); // sensitive confirm: owner explicitly confirms
     return { fn, apiCalls, role, srv };
   }
   it('المالك: الحفظ يضرب المسار الصحيح ويحفظ المنح الخارجي', async () => {
@@ -343,7 +345,7 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
       expect.arrayContaining(['refunds.view', 'external.code', 'refunds.execute']));
     expect(srv.permissions).toContain('refunds.execute');
   });
-  it('غير المالك: guardOwnerOnly يمنع قبل أي تعديل أو نداء API', () => {
+  it('غير الحامل admin.roles: guardCode يمنع قبل أي تعديل أو نداء API', () => {
     const { fn, apiCalls, role, srv } = makeSetPerm(false);
     fn('role-1', 'refunds.execute', 'r', true);
     expect(apiCalls).toEqual([]);
@@ -354,9 +356,9 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
     const b = fnBody('setPerm');
     expect(b).toContain("apiPatch('/admin/roles/' + roleId");
     expect(b).not.toContain("apiPatch('/roles/'");
-    expect(b.indexOf("guardOwnerOnly('إدارة الأدوار والصلاحيات')"))
+    expect(b.indexOf("guardCode('admin.roles','إدارة الأدوار والصلاحيات')"))
       .toBeGreaterThan(-1);
-    expect(b.indexOf('guardOwnerOnly')).toBeLessThan(b.indexOf('apiPatch'));
+    expect(b.indexOf('guardCode')).toBeLessThan(b.indexOf('apiPatch'));
     const admin = fs.readFileSync(
       path.join(__dirname, 'admin', 'admin.module.ts'), 'utf-8');
     expect(admin).toContain("@Controller('admin')");

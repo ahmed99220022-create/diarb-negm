@@ -34,11 +34,16 @@ export class BackupGuard implements CanActivate {
     const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجل دخولك الأول');
     const dbUser = await this.ds.getRepository(User).findOne({ where: { id: user.id } });
-    // D-BK1: الحكم من الدور المخصص الفعّال نفسه لا من
-    // effectivePermissions المدمجة — إضافات صفوف الأدوار الأساسية
-    // (customer/vendor/courier) لا تُحتسب أبدًا، والمقيّد بنطاق
-    // تاجر لا يصل. effectivePermissions هنا لنشاط الدور فقط
-    // (موظف موقوف = customRoleId فعّال null) وللنطاق.
+    // D-BK1: الحكم من أكواد الدور المخصص الفعّالة
+    // (eff.customRolePermissions) لا من effectivePermissions
+    // المدمجة ولا من صف الدور الخام — إضافات صفوف الأدوار
+    // الأساسية (customer/vendor/courier) لا تُحتسب أبدًا،
+    // والمقيّد بنطاق تاجر لا يصل. الأكواد الفعّالة مرشّحة أصلًا
+    // بفيتو الخيارات المؤقتة (option toggles): تعطيل admin.backup
+    // عالميًا/للحساب يقفل الباب حتى لو صف الدور الخام لسه شايل
+    // الكود — الصف الخام كان بيتجاوز الفيتو. effectivePermissions
+    // هنا لنشاط الدور كمان (موظف موقوف = customRoleId فعّال null)
+    // وللنطاق. المالك ('*') لا يُفيتو أبدًا — حماية من القفل.
     const eff = await effectivePermissions(this.ds, user);
     let customRole: RoleEntity | null = null;
     if (eff.customRoleId) {
@@ -50,7 +55,8 @@ export class BackupGuard implements CanActivate {
       userRole: dbUser?.role ?? null,
       userStatus: dbUser?.status ?? null,
       customRoleName: customRole?.name ?? null,
-      customRolePermissions: customRole?.permissions ?? null,
+      // Toggle-veto-filtered codes, never the raw role row.
+      customRolePermissions: eff.customRolePermissions ?? null,
       scopeVendorId: eff.scopeVendorId,
     });
     if (verdict) {

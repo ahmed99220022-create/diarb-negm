@@ -203,7 +203,7 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
 
   function renderEdit(p: any): string {
     let modal = '';
-    const run = new Function('S', 'bizOf', 'esc', 'guardOwnerOnly',
+    const run = new Function('S', 'bizOf', 'esc', 'guardCode',
       'openModal', 'toast',
       `${helperSrc}\n${editSrc}\nreturn w45EditProduct;`);
     run({ products: [p] }, bizOf, esc, () => false,

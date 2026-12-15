@@ -1907,18 +1907,31 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // تغيير القسم/نوع السيارات تفويض منصة بكود vendors.manage:
+    // المالك أو ممنوحه (بلا نطاق، أو مقيّد بهذا النشاط) يدخل من
+    // هنا؛ التاجر وفريقه يدخلون بصلاحياتهم المعتادة لكن فحص
+    // القسم/النوع تحت يرفضهم بلا vendors.manage.
+    const wantsSectionOrKind = b.categoryId !== undefined
+      || (b as { carsKind?: unknown }).carsKind !== undefined;
+    let platformDelegate = false;
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
       if ((!me || me.role !== 'admin')
         && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
-        throw new ForbiddenException('النشاط ده مش بتاعك');
+        if (!wantsSectionOrKind) throw new ForbiddenException('النشاط ده مش بتاعك');
+        try {
+          await assertOwnerOrGrantedForVendor(this.ds, u, v.id, ['vendors.manage']);
+          platformDelegate = true;
+        } catch {
+          throw new ForbiddenException('النشاط ده مش بتاعك');
+        }
       }
     }
     // تجميد النشاط: كتابة جانب تاجر (ملف/إغلاق/تجهيز) — قراءة فقط
-    // للتاجر وفريقه وقت التجميد؛ مالك المنصة مستثنى.
+    // للتاجر وفريقه وقت التجميد؛ مالك المنصة ومخوّله مستثنيان.
     if (isActivityFrozen(v)) {
       const actor = await this.users.findOne({ where: { id: u.id } });
-      assertActivityNotFrozen(v, actor?.role === 'admin');
+      assertActivityNotFrozen(v, actor?.role === 'admin' || platformDelegate);
     }
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
@@ -2028,8 +2041,11 @@ export class CatalogService {
      * vendor: the target section must exist, and an approved vendor
      * keeps the no-approved-name-twin rule in the new section. */
     if (b.categoryId !== undefined) {
-      const me = await this.users.findOne({ where: { id: u.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('تغيير قسم النشاط لمالك المنصة بس');
+      try {
+        await assertOwnerOrGrantedForVendor(this.ds, u, v.id, ['vendors.manage']);
+      } catch {
+        throw new ForbiddenException('تغيير قسم النشاط لمالك المنصة بس');
+      }
       const catId = asText('categoryId', b.categoryId);
       if (!catId) throw new BadRequestException('اختر القسم الأول');
       if (catId !== v.categoryId) {
@@ -2052,8 +2068,11 @@ export class CatalogService {
      * للسيارات بلا نوع = 'used'؛ نقل قسم من السيارات لغيرها
      * بيمسح النوع (null). */
     if ((b as { carsKind?: unknown }).carsKind !== undefined) {
-      const me = await this.users.findOne({ where: { id: u.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('تغيير نوع نشاط السيارات لمالك المنصة بس');
+      try {
+        await assertOwnerOrGrantedForVendor(this.ds, u, v.id, ['vendors.manage']);
+      } catch {
+        throw new ForbiddenException('تغيير نوع نشاط السيارات لمالك المنصة بس');
+      }
       const kind = asText('carsKind', (b as { carsKind?: unknown }).carsKind);
       const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
       if (kind === null) {

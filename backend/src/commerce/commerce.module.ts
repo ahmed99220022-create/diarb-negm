@@ -71,7 +71,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled, teamMembershipActive, } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled, teamMembershipActive, teamRowGrantsWithToggles, } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -126,7 +126,7 @@ import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
   AREA_ZONE_KEYWORDS, areaZoneId, normalizeArea, namesakeZoneId, zoneIdFromPlaceType,
   defaultDeliveryFeeOf, placeZoneId, resolveRouteFee,
-  SAME_ZONE_DELIVERY_FEE_KEY, sameZoneDeliveryFeeOf, DELIVERY_ZONE_IDS, DELIVERY_ZONE_AR,
+  SAME_ZONE_DELIVERY_FEE_KEY, sameZoneDeliveryFeeOf, DELIVERY_ZONE_IDS, DELIVERY_ZONE_AR, DELIVERY_ZONE_EN,
   vendorLocationComplete, vendorDirectionsUrl,
   FRESH_LOCATION_MINUTES, sortCouriersForVendor,
 } from '../delivery-math';
@@ -1439,7 +1439,11 @@ export class CommerceService {
         if (row.userId === vendor.ownerId) continue;
         if (!teamMembershipActive(row)) continue;
         if (excludeUserId && row.userId === excludeUserId) continue;
-        if (!perms.some((x) => teamRowGrants(row, x))) continue;
+        let granted = false;
+        for (const x of perms) {
+          if (await teamRowGrantsWithToggles(this.ds, row, x)) { granted = true; break; }
+        }
+        if (!granted) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId });
       }
@@ -1614,6 +1618,48 @@ export class CommerceService {
    *  that somehow holds the permission can delete. */
   private async assertOwner(user: AuthedUser, ...granted: string[]) {
     await assertOwnerOrGranted(this.ds, user, granted);
+  }
+
+  /** Platform-delegate gate (Ahmed owner-control 2026-12-15): the
+   *  DB-role owner, OR an UNSCOPED custom-role holder whose role
+   *  itself carries EVERY route code. Provenance matters here:
+   *  orders/bookings.confirm_payment and deliveries.assign are in
+   *  the vendor BASE, so a plain effective-permissions check would
+   *  let any vendor resolve his own receipt dispute / assign any
+   *  delivery platform-wide. A scoped merchant employee is likewise
+   *  not a platform delegate. Returns true for the DB owner (the
+   *  self-dealing exemption), false for a delegate. */
+  private async assertPlatformDelegate(
+    user: AuthedUser, codes: string[], message: string,
+  ): Promise<boolean> {
+    const caller = await this.users.findOne({ where: { id: user.id } });
+    if (caller?.role === 'admin') return true;
+    const eff = await effectivePermissions(this.ds, user);
+    if (eff.permissions.includes('*')) return true;
+    if (eff.customRoleId && !eff.scopeVendorId
+      && codes.every((c) => (eff.customRolePermissions ?? []).includes(c))) {
+      return false;
+    }
+    throw new ForbiddenException(message);
+  }
+
+  /** A delegate never judges his own money: not the customer who
+   *  disputed, not the owner of the vendor in the dispute. The DB
+   *  owner is exempt (he is the principal). */
+  private async assertDelegateNotParty(
+    user: AuthedUser, isOwner: boolean,
+    partyUserIds: (string | null | undefined)[], vendorId: string | null | undefined,
+  ): Promise<void> {
+    if (isOwner) return;
+    if (partyUserIds.some((id) => !!id && id === user.id)) {
+      throw new ForbiddenException('ماينفعش تحسم نزاعك أنت بصلاحية مفوَّضة — ده لمالك المنصة أو موظف تاني');
+    }
+    if (vendorId) {
+      const v = await this.vendors.findOne({ where: { id: vendorId } });
+      if (v?.ownerId === user.id) {
+        throw new ForbiddenException('ماينفعش تحسم نزاع نشاطك أنت بصلاحية مفوَّضة — ده لمالك المنصة أو موظف تاني');
+      }
+    }
   }
 
   /** R35 courier fix (S9-D8) + R36 (Decision 9) — the ONE full
@@ -2409,13 +2455,13 @@ export class CommerceService {
   async listFeeMatrix(): Promise<{
     cells: Array<{ id: string; originZoneId: string; destinationZoneId: string; fee: number }>;
     sameZoneFee: number;
-    zones: Array<{ id: string; nameAr: string }>;
+    zones: Array<{ id: string; nameAr: string; nameEn: string }>;
   }> {
     const cells = await this.matrix.find({ where: { isActive: true }, order: { originZoneId: 'ASC', destinationZoneId: 'ASC' } });
     return {
       cells: cells.map((c) => ({ id: c.id, originZoneId: c.originZoneId, destinationZoneId: c.destinationZoneId, fee: Number(c.fee) })),
       sameZoneFee: await this.sameZoneDeliveryFee(),
-      zones: DELIVERY_ZONE_IDS.map((id) => ({ id, nameAr: DELIVERY_ZONE_AR[id] })),
+      zones: DELIVERY_ZONE_IDS.map((id) => ({ id, nameAr: DELIVERY_ZONE_AR[id], nameEn: DELIVERY_ZONE_EN[id] })),
     };
   }
 
@@ -2536,7 +2582,7 @@ export class CommerceService {
         // leg stays 0 and is labelled free; unset never reaches 0
         // (fallback chain), pickup is the only other true 0.
         includedInSingleTrip: q.singleTrip && i > 0 })),
-      fees: fees.map((f) => ({ placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee), zoneId: f.zoneId ?? null, etaMin: f.etaMin ?? null })),
+      fees: fees.map((f) => ({ placeName: f.placeName, placeNameEn: f.placeNameEn ?? null, placeType: f.placeType, fee: Number(f.fee), zoneId: f.zoneId ?? null, etaMin: f.etaMin ?? null })),
       // Zone-to-zone (2026-12-08): the active matrix + the same-zone
       // rate ride along so the checkout/owner UI never needs a local
       // copy of the price list.
@@ -5181,9 +5227,12 @@ export class CommerceService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
 
-    await this.assertOwner(user, 'orders.delete');
     const o = await this.orders.findOne({ where: { id: orderId }, relations: { items: true } });
     if (!o) throw new NotFoundException('الطلب غير موجود');
+    // Own-activity delegation: owner / platform delegate unchanged;
+    // a team employee passes ONLY on an explicit orders.delete grant
+    // at THIS order's vendor (other activity = 403).
+    await assertOwnerOrGrantedForVendor(this.ds, user, o.vendorId, ['orders.delete']);
     const orderNumber = o.orderNumber;
     const vendorId = o.vendorId;
     let courierId: string | null = null;
@@ -6875,10 +6924,9 @@ export class CommerceService {
       });
       for (const row of teamRows) {
         if (!teamMembershipActive(row)) continue;
-        const perms = effectiveTeamPermissions(row);
         const kinds = new Set<string>();
-        if (perms.includes('orders.confirm_payment')) kinds.add('order');
-        if (perms.includes('bookings.confirm_payment')) kinds.add('booking');
+        if (await teamRowGrantsWithToggles(this.ds, row, 'orders.confirm_payment')) kinds.add('order');
+        if (await teamRowGrantsWithToggles(this.ds, row, 'bookings.confirm_payment')) kinds.add('booking');
         if (kinds.size) {
           teamKinds.set(row.vendorId, kinds);
           if (!vendorIds.includes(row.vendorId)) vendorIds.push(row.vendorId);
@@ -7008,14 +7056,16 @@ export class CommerceService {
    *  sweep with a 0-hour threshold to prove the escalation without
    *  waiting an hour). Returns how many receipts were escalated. */
   async escalateStaleReceipts(olderThanHours = RECEIPT_ESCALATION_HOURS, user?: AuthedUser): Promise<{ escalated: number }> {
-    // F32 api-contract (F4) — owner-only when called through the HTTP
-    // endpoint: vendors hold the confirm permissions, but the manual
-    // escalation sweep is the owner's tool (same pattern as
+    // Owner or platform delegate when called through the HTTP
+    // endpoint: vendors hold the confirm permissions in their base,
+    // so the delegate check requires the codes from an unscoped
+    // custom role (assertPlatformDelegate — same pattern as
     // resolveReceiptDispute). The daily task calls with no user and
     // stays unaffected.
     if (user) {
-      const caller = await this.users.findOne({ where: { id: user.id } });
-      if (!caller || caller.role !== 'admin') throw new ForbiddenException('تشغيل تصعيد العمولات المتأخرة لمالك المنصة بس');
+      await this.assertPlatformDelegate(user,
+        ['orders.confirm_payment', 'bookings.confirm_payment'],
+        'تشغيل تصعيد العمولات المتأخرة لمالك المنصة بس');
     }
     const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
     // Finance audit #10: bounded, oldest-first batch — never load
@@ -7354,10 +7404,12 @@ export class CommerceService {
       () => this.resolveReceiptDisputeLocked(ticketId, user, upheld, note));
   }
   private async resolveReceiptDisputeLocked(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
-    // Owner-only: a vendor must never resolve a dispute about his
-    // own receipts.
-    const caller = await this.users.findOne({ where: { id: user.id } });
-    if (!caller || caller.role !== 'admin') throw new ForbiddenException('مالك المنصة بس هو اللي يقدر يحسم اعتراض الدفع.');
+    // Owner or platform delegate holding BOTH route codes in an
+    // unscoped custom role: a vendor (base confirm codes, no custom
+    // role) must never resolve a dispute about his own receipts.
+    const isOwner = await this.assertPlatformDelegate(user,
+      ['orders.confirm_payment', 'bookings.confirm_payment'],
+      'مالك المنصة بس هو اللي يقدر يحسم اعتراض الدفع.');
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('تذكرة الدعم غير موجودة');
     if (ticket.type !== 'payment') throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
@@ -7370,6 +7422,8 @@ export class CommerceService {
         : { kind: 'booking' as const, bookingId: ticket.bookingId },
       order: { createdAt: 'DESC' },
     });
+    await this.assertDelegateNotParty(user, isOwner,
+      [ticket.createdById, receipt?.userId], receipt?.vendorId);
     // CAS claim: exactly one resolver flips the ticket out of its
     // open status; a concurrent loser 409s BEFORE any money moves.
     const ticketClaim = await this.tickets.update(
@@ -8672,7 +8726,13 @@ export class CommerceService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const pre = await this.refunds.findOne({ where: { id } });
-    if (pre) await this.assertRefundNotSelf(admin, pre);
+    if (pre) {
+      await this.assertRefundNotSelf(admin, pre);
+      // Own-activity delegation: explicit refunds.execute team grant
+      // at THIS refund's vendor passes; other activity = 403.
+      // Owner / unscoped platform delegate unchanged.
+      await assertOwnerOrGrantedForVendor(this.ds, admin, pre.vendorId, ['refunds.execute']);
+    }
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -8802,6 +8862,7 @@ export class CommerceService {
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     await this.assertRefundNotSelf(admin, r);
+    await assertOwnerOrGrantedForVendor(this.ds, admin, r.vendorId, ['refunds.execute']);
     if (r.status !== 'pending') {
       throw new BadRequestException('طلب الاسترداد ده مش معلّق دلوقتي — اتحسم قبل كده.');
     }
@@ -9008,7 +9069,10 @@ export class CommerceService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const pre = await this.refunds.findOne({ where: { id } });
-    if (pre) await this.assertRefundNotSelf(admin, pre);
+    if (pre) {
+      await this.assertRefundNotSelf(admin, pre);
+      await assertOwnerOrGrantedForVendor(this.ds, admin, pre.vendorId, ['refunds.execute']);
+    }
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -9091,6 +9155,7 @@ export class CommerceService {
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     await this.assertRefundNotSelf(admin, r);
+    await assertOwnerOrGrantedForVendor(this.ds, admin, r.vendorId, ['refunds.execute']);
     const claim = await this.refunds.update(
       { id: r.id, status: 'cash_pending_admin' },
       { status: 'approved', proofImageUrl: null, proofNote: null, proofImageSha: null, cashHold: false });
@@ -9450,8 +9515,11 @@ export class CommerceService {
    *  vendor_payout بالمتبقي) — ذرّي بشرط disputed. رابط التذكرة
    *  يبقى على الصف للتاريخ (لا يُمسح). */
   async resolveRefundDispute(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
-    const caller = await this.users.findOne({ where: { id: user.id } });
-    if (!caller || caller.role !== 'admin') throw new ForbiddenException('مالك المنصة بس هو اللي يقدر يحسم اعتراض الاسترداد.');
+    // Route code refunds.execute, held by an unscoped custom role
+    // (platform delegate) or the DB owner — never DB-admin only.
+    const isOwner = await this.assertPlatformDelegate(user,
+      ['refunds.execute'],
+      'مالك المنصة بس هو اللي يقدر يحسم اعتراض الاسترداد.');
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('تذكرة الدعم غير موجودة');
     if (ticket.type !== 'payment') throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
@@ -9463,6 +9531,8 @@ export class CommerceService {
     if (r.status !== 'disputed') {
       throw new BadRequestException('اعتراض الاسترداد ده اتحسم قبل كده.');
     }
+    await this.assertDelegateNotParty(user, isOwner,
+      [ticket.createdById, r.userId], r.vendorId);
     const _rdMn = await this.merchantNameOf(r.vendorId);
     if (upheld) {
       const upheldClaim = await this.refunds.update(
@@ -11012,9 +11082,19 @@ export class CommerceService {
    *  showed hall requests only, and no admin list existed). Admin-only;
    *  enriched like the vendor list, plus customer + vendor names. */
   async listAllViewingRequests(user: AuthedUser) {
-    if (user.role !== 'admin') {
-      const me = await this.users.findOne({ where: { id: user.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('عرض كل طلبات المعاينة لمالك المنصة بس');
+    // Owner, or a platform employee Ahmed explicitly granted
+    // viewing.view/viewing.manage in an UNSCOPED custom role
+    // (delegation must work — the route code alone is also in the
+    // customer base, so staffMayReadAll's custom-role provenance
+    // is the check; a scoped holder reads his vendor's list via
+    // /viewing-requests/vendor/:vendorId, never the platform list).
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (!me || me.role !== 'admin') {
+      const eff = await effectivePermissions(this.ds, user);
+      if (!staffMayReadAll(eff, 'viewing.view')
+        && !staffMayReadAll(eff, 'viewing.manage')) {
+        throw new ForbiddenException('عرض كل طلبات المعاينة لمالك المنصة أو موظف ممنوح صلاحية المعاينات بس');
+      }
     }
     const list = await this.viewingRequests.find({ order: { createdAt: 'DESC' } });
     const users = list.length
@@ -11030,9 +11110,15 @@ export class CommerceService {
    *  فقط). Deleting frees the slot (the unique index covers
    *  pending/confirmed rows only); the requester is notified. */
   async deleteViewingRequest(user: AuthedUser, id: string) {
-    await this.assertOwner(user, 'viewing.delete');
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
+    // Route code == service code (viewing.delete): owner, platform
+    // delegate, scoped holder on his vendor, or a team member the
+    // activity owner explicitly granted viewing.delete for THIS
+    // activity (own-activity delegation, sensitive/explicit only).
+    // A missing row asserts against no vendor, so only owner/
+    // platform delegate reach the 404 — no existence leak.
+    await assertOwnerOrGrantedForVendor(this.ds, user, vr?.vendorId ?? null, ['viewing.delete']);
     if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     await this.viewingRequests.remove(vr);
     await this.notify(vr.userId, 'viewing', 'تم حذف طلب المعاينة',
@@ -13582,9 +13668,13 @@ export class CommerceService {
   async deleteBooking(bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
-    await this.assertOwner(user, 'bookings.delete');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('الحجز غير موجود');
+    // Own-activity delegation (bookings.delete team grant at the
+    // booking's vendor — resource/product vendor when the row
+    // itself carries none); owner / platform delegate unchanged.
+    await assertOwnerOrGrantedForVendor(
+      this.ds, user, await this.vendorIdForBooking(b), ['bookings.delete']);
     await this.bookings.remove(b);
     // Fix round 14 — the booking's receipt rows go with it (same rule
     // as deleteOrder: receipt rows are the booking's, not history).
@@ -13610,11 +13700,15 @@ export class CommerceService {
    *  لم يُسند إليها أحد بعد (العرض لا يقلب التوافر)، والمنتهية
    *  حرّرته أصلًا. */
   async deleteDelivery(id: string, user: AuthedUser) {
-    await this.assertOwner(user, 'deliveries.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d = await this.deliveries.findOne({ where: { id } });
     if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    // Own-activity delegation: the delivery's vendor is its anchor
+    // order's vendor; explicit deliveries.delete team grant there
+    // passes, other activity = 403 (group jobs still 409 below).
+    const anchor = await this.orders.findOne({ where: { id: d.orderId } });
+    await assertOwnerOrGrantedForVendor(this.ds, user, anchor?.vendorId ?? null, ['deliveries.delete']);
     if (['accepted', 'picked_up', 'on_way'].includes(d.status)) {
       throw new ConflictException('ماينفعش تمسح مهمة التوصيل دي: مندوب شايلها دلوقتي — استنى لما تتسلّم أو تتلغي');
     }
@@ -13863,8 +13957,18 @@ export class CommerceService {
     // vendor reads the same list (he assigns on the vendor's behalf).
     // The route guard requires `deliveries.assign`, so the scoping
     // check uses the same perm the guard already enforced.
+    // Platform delegate (unscoped custom role carrying the route
+    // code deliveries.assign) staffs any vendor's delivery like
+    // the owner; a scoped holder stays confined to his vendor via
+    // readableVendorIds, and a plain vendor to his own businesses
+    // (deliveries.assign in the vendor base is not a platform grant).
+    let platform = false;
+    try {
+      await this.assertPlatformDelegate(user, ['deliveries.assign'], 'حسابك مش حساب تاجر');
+      platform = true;
+    } catch { platform = false; }
     const ids = await this.readableVendorIds(user, 'deliveries.assign');
-    if (!ids.length && user.role !== 'admin') throw new ForbiddenException('حسابك مش حساب تاجر');
+    if (!ids.length && !platform) throw new ForbiddenException('حسابك مش حساب تاجر');
     // F17 — ordering prefers FRESH locations: a courier whose position
     // was reported in the last 10 minutes sorts first, then couriers
     // with any (stale) location, then couriers with no location at all.
@@ -13878,7 +13982,7 @@ export class CommerceService {
     const mine = ids.length
       ? await this.vendors.find({ where: ids.map((id) => ({ id })) })
       : [];
-    if (!mine.length && user.role !== 'admin') throw new ForbiddenException('حسابك مش حساب تاجر');
+    if (!mine.length && !platform) throw new ForbiddenException('حسابك مش حساب تاجر');
     let vendor: { lat?: number | null; lng?: number | null } | null = null;
     if (q.vendorId) {
       vendor = mine.find((v) => v.id === q.vendorId) ?? null;
@@ -13886,7 +13990,7 @@ export class CommerceService {
       // as a uuid cast (QueryFailedError → 500). Only look it up when
       // it is a UUID; otherwise it is simply "not your vendor" (403),
       // exactly like a well-formed but unknown vendorId.
-      if (!vendor && user.role === 'admin' && UUID_RE.test(q.vendorId)) {
+      if (!vendor && platform && UUID_RE.test(q.vendorId)) {
         vendor = await this.vendors.findOne({ where: { id: q.vendorId } });
       }
       if (!vendor) throw new ForbiddenException('النشاط ده مش بتاعك');
@@ -13923,7 +14027,7 @@ export class CommerceService {
       if (anchor) {
         const dv = mine.find((v) => v.id === anchor.vendorId) ?? null;
         if (dv) vendor = dv;
-        else if (user.role === 'admin') {
+        else if (platform) {
           vendor = await this.vendors.findOne({ where: { id: anchor.vendorId ?? IsNull() } });
         } else {
           throw new ForbiddenException('النشاط ده مش بتاعك');
@@ -14008,25 +14112,46 @@ export class CommerceService {
     // المجمّعة بصلاحية deliveries.assign الممنوحة صراحةً يسند زي
     // صاحب النشاط (أحمد: أي صلاحية تاجر يقدر يديها لموظفيه) —
     // قبل كده الصلاحية قابلة للمنح لكن الإسناد صاحب-بس فميتة.
+    // Platform delegate: unscoped custom role carrying the route
+    // code deliveries.assign assigns any vendor's task (the vendor
+    // base code alone is NOT a platform grant). A scoped holder
+    // assigns only his scoped vendor's tasks, like a team member.
+    let platform = false;
+    try {
+      await this.assertPlatformDelegate(user, ['deliveries.assign'],
+        'إسناد المندوب لصاحب النشاط أو موظفه بصلاحية إسناد التوصيل بس');
+      platform = true;
+    } catch { platform = false; }
     let teamVendorIds: string[] = [];
-    if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
+    if (!platform && !groupVendors.some((x) => x.ownerId === user.id)) {
       const teamRows = await this.ds.getRepository(VendorTeamMember).find({
         where: { userId: user.id },
       });
-      teamVendorIds = teamRows
-        .filter((r) => teamMembershipActive(r) && teamRowGrants(r, 'deliveries.assign'))
-        .map((r) => r.vendorId)
-        .filter((id) => groupVendors.some((x) => x.id === id));
+      teamVendorIds = [];
+      for (const r of teamRows) {
+        if (groupVendors.some((x) => x.id === r.vendorId)
+          && await teamRowGrantsWithToggles(this.ds, r, 'deliveries.assign')) {
+          teamVendorIds.push(r.vendorId);
+        }
+      }
+      if (!teamVendorIds.length) {
+        const eff = await effectivePermissions(this.ds, user);
+        if (eff.scopeVendorId
+          && (eff.customRolePermissions ?? []).includes('deliveries.assign')
+          && groupVendors.some((x) => x.id === eff.scopeVendorId)) {
+          teamVendorIds = [eff.scopeVendorId];
+        }
+      }
       if (!teamVendorIds.length) {
         throw new ForbiddenException('إسناد المندوب لصاحب النشاط أو موظفه بصلاحية إسناد التوصيل بس');
       }
     }
     // تجميد النشاط: إسناد توصيل كتابة جانب تاجر — نشاط مجمّد يملكه
-    // الفاعل ما يسندش؛ المالك مستثنى.
-    if (user.role !== 'admin') {
-      for (const gv of groupVendors) {
-        if (gv.ownerId === user.id || teamVendorIds.includes(gv.id)) assertActivityNotFrozen(gv);
-      }
+    // الفاعل ما يسندش؛ المالك/موظف المنصة المخوّل مستثنى (إلا على
+    // نشاطه هو، فالتجميد يقفله كتاجر).
+    for (const gv of groupVendors) {
+      if (platform && gv.ownerId !== user.id) continue;
+      if (gv.ownerId === user.id || teamVendorIds.includes(gv.id)) assertActivityNotFrozen(gv);
     }
     const d = await this.ds.transaction(async (tx) => {
       // Courier row locked FIRST: concurrent assigns of the same
@@ -14707,15 +14832,22 @@ export class CommerceService {
    *  deliveries.delete). يصفّر العدّاد ويرسل كودًا جديدًا للعميل. */
   async unlockDeliveryCode(deliveryId: string, user: AuthedUser) {
     if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    // F32: الدور النشط فقط — موظف موقوف دوره مجمّد ولو العمود باقٍ.
-    const eff = dbUser && dbUser.role !== 'admin'
-      ? await effectivePermissions(this.ds, user) : null;
-    if (!dbUser || (dbUser.role !== 'admin' && !eff?.customRoleId)) {
-      throw new ForbiddenException('فك قفل كود التوصيل لمالك المنصة بس');
-    }
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    // Route code deliveries.delete, service-enforced per row vendor:
+    // owner / platform delegate unchanged, explicit team grant at
+    // the delivery's vendor(s) passes (a group job spanning several
+    // vendors needs the grant at EVERY one — unlocking re-issues
+    // the code for all of them), other activity = 403.
+    const { groupOrders } = await this.deliveryVendors(d);
+    const unlockVendorIds = [...new Set(
+      groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x))];
+    if (!unlockVendorIds.length) {
+      await assertOwnerOrGrantedForVendor(this.ds, user, null, ['deliveries.delete']);
+    }
+    for (const vid of unlockVendorIds) {
+      await assertOwnerOrGrantedForVendor(this.ds, user, vid, ['deliveries.delete']);
+    }
     if (!d.deliveryCodeLockedAt) throw new BadRequestException('كود التوصيل مش مقفول أصلًا');
     d.deliveryCodeLockedAt = null;
     d.deliveryCodeAttempts = 0;
@@ -15143,9 +15275,10 @@ export class OrdersController {
   @Post(':id/cancel-stale') cancelStale(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
     return this.svc.cancelStaleOrder(id, u, b?.reason);
   }
-  /** تشغيل يدوي لفحص الطلبات المتأخرة (المالك بس — الخدمة تفرض
-   *  assertOwner؛ نفس نمط POST /bookings/expire-stale). */
-  @RequirePermissions('orders.cancel')
+  /** تشغيل يدوي لفحص الطلبات المتأخرة — المالك أو ممنوح
+   *  stale_orders.manage (نفس كود الخدمة؛ كان orders.cancel فالمنح
+   *  وحده ميت عند الحارس). */
+  @RequirePermissions('stale_orders.manage')
   @Post('admin/run-stale-order-sweep') runStaleSweep(@CurrentUser() u: AuthedUser) {
     return this.svc.runStaleOrderSweep(u);
   }
@@ -15378,7 +15511,7 @@ export class ViewingRequestsController {
   }
   /** R45 (owner-options F4) — hard-delete a viewing request. No
    *  DELETE route existed before (POST/GET/PATCH only). */
-  @RequirePermissions('viewing.manage')
+  @RequirePermissions('viewing.delete')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteViewingRequest(u, id);
   }
@@ -15497,7 +15630,7 @@ export class BookingsController {
    *  unpaid-booking expiry (same rule the daily scheduler runs).
    *  The service enforces owner-only via assertOwner (F6 pattern);
    *  the permission gate keeps the route authenticated. */
-  @RequirePermissions('bookings.cancel')
+  @RequirePermissions('stale_orders.manage')
   @Post('expire-stale') expireStale(@CurrentUser() u: AuthedUser) {
     return this.svc.runStaleBookingExpiry(u);
   }

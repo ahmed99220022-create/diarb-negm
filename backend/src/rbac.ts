@@ -441,11 +441,13 @@ async function effectivePermissionsInner(
 
 /** Admin-only permissions: codes in ADMIN_PERMISSIONS that NO base
  *  role (customer / vendor / courier) holds. Team membership must
- *  never grant one (see teamGrantsAll): a vendor owner delegating
- *  within his own business is one thing, but an admin-only financial
- *  power such as refunds.execute must stay with the owner and the
- *  custom roles he explicitly grants — never reachable by stuffing a
- *  string into a team row. */
+ *  never grant one (see teamGrantsAll) — EXCEPT the own-activity
+ *  codes in TEAM_OWN_ACTIVITY_PERMISSIONS, which a vendor may grant
+ *  his own employees for his own activity's rows only. Every other
+ *  admin-only code (admin.*, subscriptions.manage, vendors.*,
+ *  couriers.*, budget/expenses…) stays with the platform owner and
+ *  the custom roles he explicitly grants — never reachable by
+ *  stuffing a string into a team row. */
 const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
   ADMIN_PERMISSIONS.filter(
     (p) => !Object.values(BASE_ROLE_PERMISSIONS).some((base) => base.includes(p)),
@@ -534,12 +536,38 @@ export const SCOPED_NO_TARGET_PLATFORM_PERMISSIONS: ReadonlySet<string> = new Se
   'refunds.execute', 'refunds.delete', 'orders.delete',
   'bookings.delete', 'receipts.delete', 'reviews.delete',
   'settlements.delete', 'deliveries.delete', 'service_requests.delete',
+  'viewing.delete',
 ]);
 
-export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
-  [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
+/** Own-activity codes a vendor may explicitly grant his OWN employees
+ *  (Ahmed 2026-12-15: «كل تاجر يقدر يدي أي صلاحيات لأي موظف عنده»,
+ *  scoped to his activity only). These are admin-only platform-wide,
+ *  so they enter the team set ONLY via this list, and the guard
+ *  (teamGrantsAll) honours them ONLY when the route's :id row (or a
+ *  coupon-create body / :vendorId param) resolves to the team row's
+ *  vendor — platform-wide / vendor-less rows (platform coupon,
+ *  courier review, banner/report/package surfaces, broadcast service
+ *  request, refund dispute) never pass on a team grant, and a
+ *  caller-supplied ?vendorId= never establishes the target for them.
+ *  Platform codes stay withheld from teams entirely: admin.*,
+ *  subscriptions.manage, vendors.manage/approve,
+ *  couriers.approve/manage, budget/expenses codes and every other
+ *  admin-only code not listed here. All of these are sensitive
+ *  (SENSITIVE_TEAM_PERMISSIONS): explicit grant only, never a
+ *  template/preset/default. Multi-activity isolation is the team
+ *  row itself: a grant at activity A says nothing about activity B,
+ *  even for the same owner/employee. */
+export const TEAM_OWN_ACTIVITY_PERMISSIONS: ReadonlySet<string> = new Set([
+  'coupons.manage', 'orders.delete', 'bookings.delete',
+  'deliveries.delete', 'service_requests.delete', 'reviews.delete',
+  'ads.manage', 'ads.delete', 'refunds.execute', 'viewing.delete',
+]);
+
+export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set([
+  ...[...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
     .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),
-);
+  ...TEAM_OWN_ACTIVITY_PERMISSIONS,
+]);
 
 /** خيارات موظف النشاط بمدة (أحمد 2026-12-15): صاحب النشاط يقدر
  *  يفعّل/يعطّل كل خيار لموظفينه الخاصين بنشاطه — تفعيلًا دائمًا
@@ -560,6 +588,10 @@ export interface TeamRowLike {
   status?: unknown;
   permissions?: unknown;
   permissionWindows?: unknown;
+  /** Grant expiry (مدة المنح): past it the row grants nothing,
+   *  whatever status/windows say — honoured by
+   *  effectiveTeamPermissions/teamRowGrants/teamMembershipActive. */
+  expiresAt?: Date | string | null;
 }
 
 interface ParsedTeamPermissionWindow {
@@ -655,7 +687,10 @@ export function teamRowDenies(
 export function effectiveTeamPermissions(
   row: TeamRowLike | null | undefined, now?: Date | number,
 ): string[] {
-  if (!row || !teamRowEffectiveActive(row, now)) return [];
+  // Expired grant = no permissions at all (an allow window cannot
+  // revive it; renewal is the activity owner's explicit act).
+  if (!row || isGrantExpired(row.expiresAt, nowMsOf(now))) return [];
+  if (!teamRowEffectiveActive(row, now)) return [];
   const nowMs = nowMsOf(now);
   const windows = parseTeamPermissionWindows(row);
   const out = new Set<string>();
@@ -682,6 +717,7 @@ export function teamRowGrants(
   row: TeamRowLike | null | undefined, code: string, now?: Date | number,
 ): boolean {
   if (!row || !TEAM_GRANTABLE_PERMISSIONS.has(code)) return false;
+  if (isGrantExpired(row.expiresAt, nowMsOf(now))) return false;
   const eff = effectiveTeamPermissions(row, now);
   if (eff.includes(code)) return true;
   if (code === 'subscriptions.view'
@@ -961,8 +997,8 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'products.view': ['عرض منتجات/خدمات النشاط', 'المنتجات والخدمات', false],
   'products.create': ['إضافة منتجات/خدمات', 'المنتجات والخدمات', false],
   'products.update': ['تعديل المنتجات/الخدمات والأسعار', 'المنتجات والخدمات', false],
-  'products.delete': ['حذف منتجات/خدمات', 'المنتجات والخدمات', false],
-  'resources.create': ['إضافة موارد قابلة للحجز', 'الحجوزات', false],
+  'products.delete': ['حذف منتجات/خدمات', 'المنتجات والخدمات', true],
+  'resources.create': ['إضافة موارد قابلة للحجز', 'الحجوزات', true],
   'deliveries.view': ['عرض مهام التوصيل', 'التوصيل', false],
   'deliveries.assign': ['إسناد مندوب لطلبات النشاط', 'التوصيل', false],
   'deliveries.accept': ['قبول مهام توصيل (مندوب)', 'التوصيل', false],
@@ -976,17 +1012,33 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'ads.view': ['عرض إعلانات النشاط', 'الإعلانات والوظائف', false],
   'ads.create': ['نشر إعلانات باسم النشاط', 'الإعلانات والوظائف', false],
   'jobs.create': ['نشر وظائف باسم النشاط', 'الإعلانات والوظائف', false],
+  // Own-activity delegation (Ahmed 2026-12-15) — every one sensitive
+  // (explicit grant only), scoped to this activity's rows only.
+  'coupons.manage': ['إدارة كوبونات النشاط (إنشاء/تعديل/حذف كوبونات نشاطك بس)', 'الكوبونات', true],
+  'orders.delete': ['حذف طلبات النشاط نهائيًا', 'الطلبات', true],
+  'bookings.delete': ['حذف حجوزات النشاط نهائيًا', 'الحجوزات', true],
+  'deliveries.delete': ['حذف مهام توصيل طلبات النشاط وفك كود التسليم', 'التوصيل', true],
+  'service_requests.delete': ['حذف طلبات خدمة النشاط نهائيًا', 'طلبات الخدمة', true],
+  'reviews.delete': ['حذف تقييمات النشاط', 'التقييمات', true],
+  'ads.manage': ['إدارة إعلانات النشاط (مراجعة/تعديل إعلانات نشاطك بس)', 'الإعلانات والوظائف', true],
+  'ads.delete': ['حذف إعلانات النشاط نهائيًا', 'الإعلانات والوظائف', true],
+  'refunds.execute': ['تنفيذ استردادات طلبات/حجوزات النشاط واعتمادها', 'الاستردادات', true],
+  'viewing.delete': ['حذف طلبات معاينة النشاط نهائيًا', 'القاعات والمعاينات', true],
 };
 
-/** Money-sensitive team codes (catalog flag): default OFF for every
- *  employee — they exist only by explicit activity-owner grant.
+/** Money-sensitive team codes: default OFF for every employee —
+ *  they exist only by explicit activity-owner grant. The canonical
+ *  set is SENSITIVE_TEAM_PERMISSIONS (role-permissions.ts, the union
+ *  of the frontend flags and these catalogue labels); this alias and
+ *  isTeamSensitivePermission derive from it directly so the backend
+ *  flag can never drift from the canonical set again (a label-only
+ *  derivation missed products.delete/resources.create/refunds.create).
  *  Sensitive-policy defaults are reserved to Ahmed; code must never
  *  auto-enable these (Team F audit). */
-export const TEAM_SENSITIVE_PERMISSIONS: ReadonlySet<string> = new Set(
-  Object.entries(TEAM_OPTION_LABELS).filter(([, v]) => v[2]).map(([k]) => k),
-);
+export const TEAM_SENSITIVE_PERMISSIONS: ReadonlySet<string> =
+  SENSITIVE_TEAM_PERMISSIONS;
 export function isTeamSensitivePermission(code: string): boolean {
-  return TEAM_SENSITIVE_PERMISSIONS.has(code);
+  return SENSITIVE_TEAM_PERMISSIONS.has(code);
 }
 
 const TEAM_OPTION_COMMON = [
@@ -994,25 +1046,28 @@ const TEAM_OPTION_COMMON = [
   'notifications.view', 'badges.view', 'tickets.view',
   'vendor_team.manage', 'payments.view', 'subscriptions.view',
   'ads.view', 'ads.create', 'jobs.create',
+  // Own-activity sensitive codes every activity can delegate.
+  'coupons.manage', 'reviews.delete', 'ads.manage', 'ads.delete',
 ];
 // refunds.create صلاحية عميل (هو اللي يطلب الاسترداد) مش جانب
 // تاجر قابل للمنح — برّه كتالوج الموظفين عمدًا، لا وعد كاذب.
 const TEAM_OPTION_ORDERS = [
   'orders.view', 'orders.update_status', 'orders.confirm_payment',
-  'orders.cancel', 'refunds.view',
-  'refunds.cash_proof', 'wallet.view',
+  'orders.cancel', 'orders.delete', 'refunds.view',
+  'refunds.cash_proof', 'refunds.execute', 'wallet.view',
 ];
 const TEAM_OPTION_BOOKINGS = [
   'bookings.view', 'bookings.confirm_payment', 'bookings.cancel',
-  'bookings.reschedule', 'resources.create', 'refunds.view',
-  'refunds.cash_proof', 'wallet.view',
+  'bookings.delete', 'bookings.reschedule', 'resources.create',
+  'refunds.view', 'refunds.cash_proof', 'refunds.execute', 'wallet.view',
 ];
 const TEAM_OPTION_PRODUCTS = [
   'products.view', 'products.create', 'products.update', 'products.delete',
 ];
-const TEAM_OPTION_DELIVERY = ['deliveries.view', 'deliveries.assign'];
+const TEAM_OPTION_DELIVERY = ['deliveries.view', 'deliveries.assign', 'deliveries.delete'];
 const TEAM_OPTION_HALL = [
   'hall-pricing.view', 'hall-pricing.manage', 'viewing.view', 'viewing.manage',
+  'viewing.delete',
 ];
 
 const TEAM_OPTION_BY_SLUG: Record<string, string[]> = {
@@ -1029,6 +1084,7 @@ const TEAM_OPTION_BY_SLUG: Record<string, string[]> = {
   outings: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS],
   'home-services': [
     'service_requests.view', 'service_requests.manage',
+    'service_requests.delete',
     ...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS,
   ],
   transport: [
@@ -1093,6 +1149,9 @@ export function teamPermissionLabelAr(code: string | null | undefined): string {
 export const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   ...Object.values(BASE_ROLE_PERMISSIONS).flat(),
   ...ADMIN_PERMISSIONS,
+  // Route/service codes in neither list — still real, delegable
+  // options the owner must be able to switch for a duration.
+  'stale_orders.cancel', 'stale_orders.manage', 'viewing.delete',
 ].filter((p) => p !== '*'));
 
 /** Load toggle rows for the given keys/scopes in ONE indexed query.
@@ -1164,6 +1223,59 @@ export async function teamOptionEnabled(
   if (teamRowGrants) return true;
   return r.enabled && (r.source === 'vendor' || r.source === 'employee');
 }
+/** ONE team-row decision incl. timed option toggles — the helper
+ *  service/notification sites must use instead of bare
+ *  teamRowGrants (which ignores global/vendor/employee/user toggle
+ *  vetoes, so a disabled option still leaked money reads and work
+ *  notifications). Deny window + expired/inactive membership +
+ *  any toggle veto all win; a vendor/employee toggle enable is a
+ *  timed grant exactly as in the guard. */
+export async function teamRowGrantsWithToggles(
+  ds: DataSource | EntityManager,
+  row: (TeamRowLike & { vendorId: string; userId: string }) | null | undefined,
+  perm: string,
+): Promise<boolean> {
+  if (!row || !teamMembershipActive(row)) return false;
+  if (teamRowDenies(row, perm) || teamRowDenies(row, null)) return false;
+  return teamOptionEnabled(ds, row.vendorId, row.userId, perm,
+    teamRowGrants(row, perm));
+}
+
+/** Effective team permissions incl. toggles, in ONE toggle query:
+ *  row/window grants minus vetoes, plus vendor/employee toggle
+ *  enables. This is the list the employee's own UI must read —
+ *  effectiveTeamPermissions alone showed options a toggle had
+ *  disabled (visible-but-dead) and hid toggle-enabled ones. */
+export async function effectiveTeamPermissionsWithToggles(
+  ds: DataSource | EntityManager,
+  row: (TeamRowLike & { vendorId: string; userId: string }) | null | undefined,
+): Promise<string[]> {
+  if (!row || !teamMembershipActive(row)) return [];
+  const base = new Set(effectiveTeamPermissions(row));
+  let rows: OptionToggleRow[] = [];
+  try {
+    rows = await optionToggleRows(ds, [...TEAM_GRANTABLE_PERMISSIONS], [
+      { scope: 'global', scopeId: '' },
+      { scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId: row.vendorId }) },
+      { scope: 'employee', scopeId: toggleScopeId('employee', { vendorId: row.vendorId, userId: row.userId }) },
+      { scope: 'user', scopeId: row.userId },
+    ]);
+  } catch {
+    return [...base].sort();
+  }
+  const out = new Set<string>();
+  for (const perm of TEAM_GRANTABLE_PERMISSIONS) {
+    if (teamRowDenies(row, perm) || teamRowDenies(row, null)) continue;
+    const r = resolveOptionToggle(
+      rows.filter((x) => x.optionKey === perm), base.has(perm));
+    if (r.vetoed) continue;
+    if (base.has(perm) || (r.enabled && (r.source === 'vendor' || r.source === 'employee'))) {
+      out.add(perm);
+    }
+  }
+  return [...out].sort();
+}
+
 /** تفويض الصلاحيات الكامل (أحمد 2026-12-10): أي صلاحية عند المالك
  *  يمنحها لموظف منصة لازم تشتغل فعليًا في الـAPI. قيود
  *  owner-assertions من إصلاح F32 الأمني (assertOwner: دور admin في
@@ -1276,6 +1388,22 @@ export async function assertOwnerOrGrantedForVendor(
     if (vendorId && eff.scopeVendorId === vendorId
       && grantedPermissions.some((p) => !isPlatformOnlyPermission(p)
         && (eff.customRolePermissions ?? []).includes(p))) return;
+    // Own-activity delegation: an explicit team grant on THIS vendor
+    // (incl. TEAM_OWN_ACTIVITY_PERMISSIONS) satisfies the re-check
+    // for this vendor only — multi-activity isolation is the row.
+    // Platform codes are not team-grantable, so they never pass here.
+    if (vendorId) {
+      const team = await ds.getRepository(VendorTeamMember)
+        .findOne({ where: { userId: user.id, vendorId } }).catch(() => null);
+      if (team && teamMembershipActive(team)) {
+        for (const perm of grantedPermissions) {
+          if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)) continue;
+          if (teamRowDenies(team, perm) || teamRowDenies(team, null)) continue;
+          if (await teamOptionEnabled(ds, vendorId, user.id, perm,
+            teamRowGrants(team, perm))) return;
+        }
+      }
+    }
   }
   throw new ForbiddenException('الإجراء ده لمالك المنصة بس — وموظف النشاط في نطاق نشاطه بس');
 }
@@ -1459,6 +1587,12 @@ export class PermissionsGuard implements CanActivate {
       // Phase1A.3: banners / ads report / packages / review have no
       // vendor target to confine to, so the code itself is denied).
       if (required.some((p) => isPlatformOnlyPermission(p))) {
+        // A scoped custom role never exercises platform codes — but
+        // an explicit team grant from the activity owner on the
+        // target row's vendor (ads.manage/ads.delete on his own
+        // activity's ad) is the vendor's own delegation, scoped by
+        // teamGrantsAll to that row. No team grant = platform 403.
+        if (await this.teamGrantsAll(req, user.id, required)) return true;
         throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — الإجراء ده شغل إدارة منصة');
       }
       await this.assertScopeConfines(req, user.id, scopeVendorId, required);
@@ -1625,7 +1759,22 @@ export class PermissionsGuard implements CanActivate {
     if (target?.ownerId === userId) return;
     const team = await this.ds.getRepository(VendorTeamMember)
       .findOne({ where: { userId, vendorId } }).catch(() => null);
-    if (team && teamMembershipActive(team)) return;
+    // Mere team membership at the target vendor is NOT a bypass: the
+    // target activity's own team row must grant EVERY required code
+    // (explicit grant, unexpired, no deny window, option toggles
+    // honoured) — a grant at another activity of the same owner, or
+    // membership without the code, confines exactly as before. The
+    // activity-owner bypass above is unchanged.
+    if (team && teamMembershipActive(team) && required.length) {
+      let teamGrants = true;
+      for (const perm of required) {
+        if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)
+          || teamRowDenies(team, perm) || teamRowDenies(team, null)
+          || !await teamOptionEnabled(this.ds, vendorId, userId, perm,
+            teamRowGrants(team, perm))) { teamGrants = false; break; }
+      }
+      if (teamGrants) return;
+    }
     if (!strictNoTarget && selfRow) return;
     deny();
   }
@@ -1636,18 +1785,22 @@ export class PermissionsGuard implements CanActivate {
    *  team-grantable; non-UUID :id values (e.g. 'mine', 'stale') resolve
    *  to nothing and keep the original 403.
    *  Security-review fix: admin-ONLY permissions are never
-   *  team-grantable either. Blocking only the 'admin.' prefix was not
-   *  enough — most admin-only codes carry no such prefix
-   *  (refunds.execute, vendors.approve, ...), and the team-row strings
-   *  are never allowlisted, so a row carrying 'refunds.execute'
-   *  satisfied the guard on POST /orders/:id/refund and
-   *  POST /bookings/:id/refund — both guard-only services with no
-   *  service-layer check — and executed a real direct refund. Only
-   *  codes no base role holds count as admin-only here (the
-   *  refunds.view/create overlap stays team-grantable: every
-   *  customer-base user holds them platform-wide anyway). */
+   *  team-grantable either — blocking only the 'admin.' prefix was
+   *  not enough (most admin-only codes carry no such prefix).
+   *  Own-activity delegation (Ahmed 2026-12-15) narrows that rule to
+   *  an allowlist: a team row may carry ONLY TEAM_GRANTABLE codes,
+   *  and the admin-only members of that set
+   *  (TEAM_OWN_ACTIVITY_PERMISSIONS) pass ONLY scoped to the team
+   *  row's own vendor via the resolved :id row below — never
+   *  platform-wide, never on a vendor-less row, never via a
+   *  caller-supplied ?vendorId=. Everything else admin-only
+   *  (admin.*, subscriptions.manage, vendors.manage/approve,
+   *  couriers.approve/manage, budget/expenses…) still fails here
+   *  however it was stuffed into a team row. */
   private async teamGrantsAll(req: any, userId: string, required: string[]): Promise<boolean> {
-    if (required.some((p) => p === '*' || p.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(p))) return false;
+    if (!required.length
+      || required.some((p) => !TEAM_GRANTABLE_PERMISSIONS.has(p))) return false;
+    const ownActivity = required.some((p) => TEAM_OWN_ACTIVITY_PERMISSIONS.has(p));
     const params = (req?.params ?? {}) as Record<string, unknown>;
     const id = typeof params.id === 'string' ? params.id : null;
     const vendorIdParam = typeof params.vendorId === 'string' ? params.vendorId : null;
@@ -1718,7 +1871,27 @@ export class PermissionsGuard implements CanActivate {
           .findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
         if (sr) {
           if (sr.vendorId) vendorId = sr.vendorId;
-          else broadcastRow = true; // quoting a broadcast request FOR a team vendor
+          // Quoting a broadcast request FOR a team vendor is the
+          // service's call — but deleting/acting destructively on a
+          // vendor-less request is nobody's own activity: deny.
+          else if (ownActivity) return false;
+          else broadcastRow = true;
+        }
+      }
+      if (!vendorId) {
+        // Own-activity rows: coupon / review / ad campaign. A
+        // platform-wide coupon (vendorId null), a courier review
+        // (vendorId null) or a vendor-less ad is NOT any activity's
+        // own row — a team grant never reaches it, and the caller
+        // cannot re-scope it with ?vendorId= either.
+        for (const e of [Coupon, Review, AdCampaign] as any[]) {
+          const row = await this.ds.getRepository(e)
+            .findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
+          if (row) {
+            if (!row.vendorId) return false;
+            vendorId = row.vendorId;
+            break;
+          }
         }
       }
       if (!vendorId) {
@@ -1729,7 +1902,24 @@ export class PermissionsGuard implements CanActivate {
       // back to a caller-supplied vendorId (broadcast SR excepted).
       if (!vendorId && !broadcastRow) return false;
     }
-    if (!vendorId) vendorId = vendorIdParam ?? vendorIdQuery;
+    if (!vendorId && ownActivity) {
+      // No resolved row: an own-activity code may target ONLY a
+      // :vendorId route param, or the vendor a coupon-create body
+      // names (POST /coupons {vendorId} — a platform coupon with no
+      // vendorId stays owner/platform-staff only). A ?vendorId=
+      // query never establishes the target: appending it to the ads
+      // report / packages / banners / coupon-admin list must not
+      // turn a platform surface into "his activity".
+      if (vendorIdParam && UUID_RE.test(vendorIdParam)) vendorId = vendorIdParam;
+      else if (required.includes('coupons.manage')
+        && String(req?.method ?? '').toUpperCase() === 'POST'
+        && /(^|\/)coupons$/.test(String(req?.path ?? req?.url ?? '').split('?')[0].replace(/\/+$/, ''))
+        && typeof req?.body?.vendorId === 'string'
+        && UUID_RE.test(req.body.vendorId)) {
+        vendorId = req.body.vendorId;
+      }
+    }
+    if (!vendorId && !ownActivity) vendorId = vendorIdParam ?? vendorIdQuery;
     if (!vendorId) {
       // فريق ٤ جولة ١: GET /deliveries/vendor بلا أي معرّف نشاط —
       // الخدمة نفسها تنطّق الصفوف بأنشطة الموظف (readableVendorIds

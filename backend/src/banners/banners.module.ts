@@ -8,16 +8,16 @@
 // owner-only writes. No payment, no fees.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body,
-  UseGuards, NotFoundException, ForbiddenException, ValidationPipe,
+  UseGuards, NotFoundException, ForbiddenException, ValidationPipe, Optional,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, MinLength, Max, MaxLength, Matches } from 'class-validator';
 import { Banner, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 import { pickAllowed } from '../update-whitelist';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -57,6 +57,7 @@ export class BannersService {
     @InjectRepository(Banner) private banners: Repository<Banner>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @Optional() @InjectDataSource() private ds?: DataSource,
   ) {}
 
   /** Public home read: active banners only, in display order. */
@@ -99,18 +100,26 @@ export class BannersService {
     return presentBanner(await this.banners.save(b));
   }
 
-  /** R64 (D4 + D5) — حذف البانر للمالك وحده (DB role أول سطر)، مع صف
-   *  تدقيق بعد الحذف (الأسماء فقط). */
+  /** حذف البانر: المالك أو ممنوح كود المسار ads.manage (تفويض
+   *  منصة — بانر بلا نشاط، فمنح فريق تاجر ads.manage لنطاقه لا
+   *  يفتحه، وassertOwnerOrGranted يحجب المقيّد بنطاق). صف تدقيق
+   *  بعد الحذف (الأسماء فقط). */
   async remove(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('المسح لمالك المنصة بس');
+    if (this.ds) {
+      await assertOwnerOrGranted(this.ds, user, ['ads.manage']);
+    } else if (!dbUser || dbUser.role !== 'admin') {
+      // No DataSource only in direct unit construction; Nest always
+      // injects it, so production never takes this branch.
+      throw new ForbiddenException('المسح لمالك المنصة بس');
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('البانر غير موجود');
     const b = await this.banners.findOne({ where: { id } });
     if (!b) throw new NotFoundException('البانر غير موجود');
     await this.banners.remove(b);
     await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: dbUser.fullName ?? null,
+      actorId: user.id, actorName: dbUser?.fullName ?? null,
       action: 'banner.deleted', resourceType: 'banner', resourceId: id,
       resourceName: b.title, details: { title: b.title },
     }));

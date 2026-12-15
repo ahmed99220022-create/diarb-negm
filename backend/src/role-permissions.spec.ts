@@ -250,12 +250,20 @@ describe('role permissions — R35 whitelist (D-65)', () => {
     expect(rolePermissionsFromMap({ 'admin.users': { r: 1 } })).toContain('admin.users');
     expect(rolePermissionsFromMap({ 'admin.config': { r: 1 } })).toContain('admin.config');
   });
-  it('R1-D401: coupons.manage قابلة للمنح لدور منصة، ومحجوبة عن فريق التاجر', () => {
+  it('R1-D401 + Ahmed 2026-12-15: coupons.manage قابلة للمنح لدور منصة ولفريق التاجر (نشاطه بس)', () => {
     expect(isGrantablePermission('coupons.manage')).toBe(true);
     expect(normalizeRolePermissions(['coupons.manage'])).toEqual(['coupons.manage']);
     expect(rolePermissionsFromMap({ coupons: { r: 0, w: 0, a: 0, d: 0, m: 1 } }))
       .toEqual(['coupons.manage']);
-    expect(TEAM_GRANTABLE_PERMISSIONS.has('coupons.manage')).toBe(false);
+    // Own-activity delegation: the vendor grants ANY own-activity
+    // permission to his own employees, scoped to his activity.
+    for (const p of ['coupons.manage', 'refunds.execute', 'ads.manage', 'ads.delete']) {
+      expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(true);
+    }
+    // Platform codes stay withheld from vendor teams.
+    for (const p of ['admin.config', 'admin.reports', 'subscriptions.manage', 'vendors.manage']) {
+      expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(false);
+    }
   });
   it('R2-D501: حفظ المصفوفة لا يمسح أي كود مخزن، والمنح/السحب من الشاشة يعملان', () => {
     // حفظ خانة أخرى (ads) بخريطة لا تذكر الكوبونات: لا مسح صامت لأي كود

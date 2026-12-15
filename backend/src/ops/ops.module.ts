@@ -51,7 +51,7 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, isTeamSensitivePermission, } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, isTeamSensitivePermission, } from '../rbac';
 import { parseGrantExpiry, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
@@ -1466,6 +1466,7 @@ export class OpsService {
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team member removal (permission revoke)
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
     // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
@@ -2484,9 +2485,10 @@ export class OpsService {
     return this.news.save(n);
   }
   async deleteNews(id: string, user: AuthedUser) {
-    // R64 (D4) — حذف الخبر للمالك وحده (DB role أول سطر).
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    await assertOwnerOrGranted(this.ds, user, ['news.delete']);
+    // حذف الخبر بكود المسار categories.manage (كان news.delete
+    // فممنوح كود المسار يترفض في الخدمة وممنوح news.delete يترفض
+    // عند الحارس — المنح ميت في الحالتين).
+    await assertOwnerOrGranted(this.ds, user, ['categories.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الخبر غير موجود');
     const n = await this.news.findOne({ where: { id } });
@@ -2673,6 +2675,11 @@ export class OpsService {
     await assertNotSelfDealing(this.ds, user, a.createdById);
     const _adVendor = a.vendorId ? await this.vendors.findOne({ where: { id: a.vendorId } }) : null;
     if (_adVendor) await assertNotSelfDealing(this.ds, user, _adVendor.ownerId);
+    // Route code ads.manage, service-enforced per row vendor (same
+    // as updateAd/deleteAd): owner / platform delegate unchanged,
+    // explicit ads.manage team grant at THIS ad's vendor passes,
+    // other activity / vendor-less ad = 403 on a team grant.
+    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, ['ads.manage']);
     // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر العقارات اتشال —
     // مفيش بوابة رسم هنا بعد كده؛ اعتماد إعلان عقاري زي أي إعلان
     // (المالك يعتمد/يرفض). الإعفاء بالنوع/القسم/التاجر
@@ -2835,12 +2842,13 @@ export class OpsService {
     titleAr?: unknown; description?: unknown; itemPrice?: unknown; area?: unknown;
     adType?: unknown; contactPhone?: unknown; sizeSqm?: unknown; features?: unknown; imageUrl?: unknown;
   }) {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    await assertOwnerOrGranted(this.ds, user, ['ads.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
+    // كود المسار ads.manage: موظف منصة ممنوح، أو موظف فريق النشاط
+    // صاحب الإعلان بمنح صريح لنطاقه — لا غيرهما.
+    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, ['ads.manage']);
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
       if (typeof val !== 'string') throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
@@ -2885,14 +2893,14 @@ export class OpsService {
     return saved;
   }
   async deleteAd(id: string, user: AuthedUser) {
-    // R64 (D4) — حذف الإعلان للمالك وحده (DB role أول سطر؛ كان يعتمد
-    // على إذن المسار فقط).
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    await assertOwnerOrGranted(this.ds, user, ['ads.delete']);
+    // حذف الإعلان بكود المسار ads.manage (كان ads.delete في
+    // الخدمة فالمنح ميت من الطرفين): موظف منصة ممنوح، أو موظف
+    // فريق نشاط الإعلان بمنح صريح لنطاقه فقط.
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
+    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, ['ads.manage']);
     const ledgerRows = await this.adPayments.find({ where: { adId: id } });
     const reversedAmount = ledgerRows.reduce((s, p) => s + Number(p.amount), 0);
     if (ledgerRows.length) await this.adPayments.remove(ledgerRows);
@@ -3279,9 +3287,9 @@ export class OpsService {
     Object.assign(d, dto); return this.departments.save(d);
   }
   async deleteDepartment(id: string, user: AuthedUser) {
-    // R64 (D4) — حذف القسم للمالك وحده (DB role أول سطر).
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    await assertOwnerOrGranted(this.ds, user, ['departments.delete']);
+    // حذف القسم بكود المسار departments.manage (كان
+    // departments.delete فالمنح ميت من الطرفين).
+    await assertOwnerOrGranted(this.ds, user, ['departments.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإدارة غير موجودة');
     const d = await this.departments.findOne({ where: { id } });
@@ -3294,14 +3302,38 @@ export class OpsService {
     return { deleted: true };
   }
 
+  /** سقف التسلسل على إدارة الموظفين المفوَّضة (employees.manage):
+   *  الممنوح ما يتصرفش في نفسه ولا في مالك المنصة ولا في مديره
+   *  ولا في موظف صلاحياته أعلى منه (assertCanActOnUser). منح
+   *  الصلاحيات نفسه (إسناد دور/تعديل صلاحيات) يفضل لمالك المنصة
+   *  بس في مساراته — إنشاء سجل موظف لا يمنح أي صلاحية. */
+  private async assertEmployeeDelegateTarget(user: AuthedUser, targetUserId: string) {
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (me?.role === 'admin') return;
+    if (targetUserId === user.id) {
+      throw new ForbiddenException('ممنوع تتصرف في سجل موظفك أنت بصلاحية مفوَّضة — حماية التسلسل');
+    }
+    const target = await this.users.findOne({ where: { id: targetUserId } });
+    if (target?.role === 'admin') {
+      throw new ForbiddenException('ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل');
+    }
+    if (await isManagerOf(this.ds as never, user.id, targetUserId)) {
+      throw new ForbiddenException('ممنوع تتصرف في حساب مديرك — حماية التسلسل');
+    }
+    await assertCanActOnUser(this.ds, user, targetUserId);
+  }
+
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
-    // قاعدة أحمد (2026-12-11): إنشاء سجل موظف منصة خطوة منح — لمالك المنصة بس.
-    await assertPlatformOwnerOnly(this.ds, user);
+    // إنشاء سجل موظف بكود المسار employees.manage (المالك أو
+    // ممنوحه) — السجل وحده لا يمنح صلاحيات؛ إسناد الدور لمالك
+    // المنصة بس في مساره.
+    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: non-UUID user/department/manager ids must 404, never reach Postgres as uuid casts and 500.
     if (!UUID_RE.test(dto.userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
+    await this.assertEmployeeDelegateTarget(user, u.id);
     // Fix round 4, G2: one employee record per user, enforced here —
     // the entity carries no DB unique index on userId, so a second
     // create used to slip through and leave an orphan behind on
@@ -3381,11 +3413,13 @@ export class OpsService {
     // R4-D460: userId/id are NOT writable — Object.assign below only
     // ever sees this whitelist.
     const dto = pickAllowed(rawDto, ['jobTitle', 'departmentId', 'managerId', 'hireDate', 'accountStatus']);
-    // تغيير حالة حساب الموظف (تفعيل/إيقاف/إنهاء) منح/سحب صلاحيات
-    // فعلي — لمالك المنصة بس (أحمد 2026-12-11). باقي التعديلات
-    // (مسمى/إدارة) تفويض زي ما هي.
+    // تغيير حالة حساب الموظف (تفعيل/إيقاف/إنهاء) أو مديره بكود
+    // المسار employees.manage (المالك أو ممنوحه) — بسقف التسلسل
+    // تحت: لا نفسه ولا المالك ولا مديره ولا الأعلى صلاحية.
+    if (dto.accountStatus !== undefined || dto.managerId !== undefined) {
+      await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
+    }
     if (dto.accountStatus !== undefined) {
-      await assertPlatformOwnerOnly(this.ds, user);
       // Tier-1 step-up (auth/stepup-coverage): suspend/terminate/
       // reactivate an employee here must not bypass admin disable.
       await assertStepUpFor(this.ds, user.id, user.sid ?? null);
@@ -3402,14 +3436,13 @@ export class OpsService {
       && dto.accountStatus !== 'terminated') {
       throw new ConflictException('خدمة الموظف منتهية — الرجوع للعمل يكون بتعيين جديد صريح، مش بتفعيل السجل القديم');
     }
-    // سقف التسلسل (2026-12-11): تغيير managerId إعادة رسم للتسلسل
-    // نفسه — كان الموظف الممنوح employees.manage يمسح مديره من
-    // سجله (managerId: null) ففحص isManagerOf يبقى false وبعدين
-    // يعيد ضبط كلمة مرور مديره السابق ويستولي عليه. تغيير المدير
-    // لمالك المنصة بس (زي accountStatus فوق)، وتعديل سجل مدير أو
-    // موظف أعلى صلاحية ممنوع على الممنوح أصلًا.
-    if (dto.managerId !== undefined && (dto.managerId ?? null) !== (e.managerId ?? null)) {
-      await assertPlatformOwnerOnly(this.ds, user);
+    // سقف التسلسل: تغيير managerId إعادة رسم للتسلسل نفسه — الممنوح
+    // ما يمسحش مديره من سجله هو (managerId: null على نفسه) ففحص
+    // isManagerOf يبقى false وبعدين يستولي على مديره السابق، ولا
+    // يحرّك سجل مديره/المالك/الأعلى صلاحية. على مرؤوسه يقدر يعيد
+    // رسم مديره بكود employees.manage (فحص الدورات تحت زي ما هو).
+    if (dto.accountStatus !== undefined || dto.managerId !== undefined) {
+      await this.assertEmployeeDelegateTarget(user, e.userId);
     }
     await assertCanActOnUser(this.ds, user, e.userId);
     // Fix round 14, B6 (note 45) — the platform owner can never be
@@ -3504,13 +3537,15 @@ export class OpsService {
    *  never be deletable through this path either). Writes one audit
    *  entry (`employee.deleted`); the audit log itself is NEVER deleted. */
   async deleteEmployee(id: string, user: AuthedUser) {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    await assertPlatformOwnerOnly(this.ds, user);
+    // مسح سجل موظف منتهي بكود المسار employees.manage (المالك أو
+    // ممنوحه) — بسقف التسلسل: لا نفسه ولا المالك ولا مديره.
+    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
+    await this.assertEmployeeDelegateTarget(user, e.userId);
     if (e.accountStatus !== 'terminated') throw new ConflictException('مسح سجل الموظف للمنتهية خدمته بس');
     const linked = await this.users.findOne({ where: { id: e.userId } });
     if (linked?.role === 'admin') throw new ForbiddenException('ماينفعش مسح مالك المنصة');
@@ -3558,8 +3593,9 @@ export class OpsService {
     return `Diarb-Temp-${crypto.randomBytes(6).toString('base64url')}`;
   }
   async createEmployeeWithUser(user: AuthedUser, dto: EmployeeWithUserDto) {
-    // قاعدة أحمد (2026-12-11): إنشاء سجل موظف منصة خطوة منح — لمالك المنصة بس.
-    await assertPlatformOwnerOnly(this.ds, user);
+    // إنشاء موظف (سجل + حساب عند الحاجة) بكود المسار
+    // employees.manage — بلا منح صلاحيات؛ إسناد الدور للمالك بس.
+    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // Fix round 5, H9 — resolve the person FIRST. The old code looked
     // the phone up and 409'd («Phone already registered») whenever the
@@ -3599,6 +3635,8 @@ export class OpsService {
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
     }
     if (target) {
+      // ربط حساب موجود: لا نفسه ولا المالك ولا مديره ولا الأعلى.
+      await this.assertEmployeeDelegateTarget(user, target.id);
       const dup = await this.employees.findOne({ where: { userId: target.id } });
       if (dup) throw new ConflictException('المستخدم ده عنده سجل موظف أصلًا');
     }
@@ -3763,7 +3801,7 @@ export class OpsService {
   /** المالك بس: تعيين/تغيير الموظف اللي جاب التاجر (تصحيح بعد
    *  الاعتماد). employeeId null = «مباشر / مفيش موظف». تدقيق. */
   async setVendorRecruiter(vendorId: string, employeeId: string | null | undefined, admin: AuthedUser) {
-    await this.assertOwner(admin, 'vendors.manage');
+    await this.assertOwner(admin, 'employee_commissions.manage');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');

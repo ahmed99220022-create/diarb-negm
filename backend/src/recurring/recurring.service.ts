@@ -22,9 +22,10 @@ import { prepareNotification } from '../notification-copy';
 import { RealtimeService } from '../push/push.module';
 import { Optional } from '@nestjs/common';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, isActivityFrozen } from '../commission-freeze';
-import { InjectRepository } from '@nestjs/typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { assertOwnerOrGranted } from '../rbac';
 import { arabicDiagnosticError } from '../http-exception-filter';
-import { Repository, Not, IsNull } from 'typeorm';
+import { Repository, Not, IsNull, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsInt, IsArray, IsIn, Min, Max, MaxLength, ValidateNested, ArrayMaxSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -112,6 +113,7 @@ export class RecurringService {
     @InjectRepository(User) private users: Repository<User>,
     private commerce: CommerceService,
     @Optional() private realtime?: RealtimeService,
+    @Optional() @InjectDataSource() private ds?: DataSource,
   ) {}
 
   // إشعار جرس للعميل (نفس نمط commerce/jobs: صف Notification — بلا دفع وبلا طلب).
@@ -296,10 +298,21 @@ export class RecurringService {
     return { draft: presentDraft(d, vendor?.nameAr ?? null), order };
   }
 
-  /** تشغيل يدوي لجولة المسودات (المالك فقط — زر لوحة المالك، نفس
-   *  نمط run-daily-job): يمرر إلى sweep؛ غير المالك 403. */
+  /** تشغيل يدوي لجولة المسودات: المالك أو ممنوح كود المسار
+   *  ops.view (تفويض منصة — ops.view كود منصة فالمقيّد بنطاق
+   *  نشاط لا يمر). يمرر إلى sweep؛ غيرهما 403. */
   async runSweep(user: AuthedUser, now: Date = new Date()) {
-    if (user.role !== 'admin') throw new ForbiddenException('تشغيل توليد الطلبات المتكررة لمالك المنصة بس');
+    if (this.ds) {
+      try {
+        await assertOwnerOrGranted(this.ds, user, ['ops.view']);
+      } catch {
+        throw new ForbiddenException('تشغيل توليد الطلبات المتكررة لمالك المنصة بس');
+      }
+    } else if (user.role !== 'admin') {
+      // No DataSource only in direct unit construction; Nest always
+      // injects it, so production never takes this branch.
+      throw new ForbiddenException('تشغيل توليد الطلبات المتكررة لمالك المنصة بس');
+    }
     return this.sweep(now);
   }
 

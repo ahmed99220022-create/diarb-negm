@@ -28,7 +28,7 @@ import type { AuthedUser } from '../common';
  *  commerce (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
-import { effectivePermissions, isBaseRoleName, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, teamMembershipActive, } from '../rbac';
+import { effectivePermissions, isBaseRoleName, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, teamMembershipActive, effectiveTeamPermissionsWithToggles, } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -266,6 +266,9 @@ export class AuthService {
     @Optional() @InjectRepository(LogoutNonce) private logoutNonces?: Repository<LogoutNonce>,
     // Owner options: last + optional for positional unit mocks.
     @Optional() @InjectRepository(AppConfig) private appConfig?: Repository<AppConfig>,
+    // Timed-toggle truth for team effective permissions; optional
+    // for positional unit mocks (absent = row/window grants only).
+    @Optional() @InjectDataSource() private ds?: DataSource,
   ) {}
 
   /** Best-effort immediate SSE close after a DB invalidation
@@ -442,7 +445,7 @@ export class AuthService {
     // الفعّالة بعد النوافذ — permissions تفضل الفعّالة زي ما
     // الواجهة بتقراها، والأساسية في effectivePermissions مكررة
     // للإيضاح مع النوافذ والحالة الفعّالة.
-    const teamRows = teamRowsAll.filter((r) => teamRowEffectiveActive(r));
+    const teamRows = teamRowsAll.filter((r) => teamMembershipActive(r));
     const teamVendorIds = [...new Set(teamRows.map((r) => r.vendorId))];
     const teamVendors = teamVendorIds.length
       ? await this.vendors.find({
@@ -464,6 +467,12 @@ export class AuthService {
         if (scopeVendor) { scopeVendorId = scopeVendor.id; scopeVendorName = scopeVendor.nameAr ?? null; }
       }
     }
+    const teamEffective = new Map<string, string[]>();
+    for (const r of teamRows) {
+      teamEffective.set(r.id, this.ds
+        ? await effectiveTeamPermissionsWithToggles(this.ds, r)
+        : effectiveTeamPermissions(r));
+    }
     const approved = mine.filter((v) => v.status === 'approved');
     const primary = approved[0] ?? mine[0] ?? null;
     return {
@@ -477,8 +486,8 @@ export class AuthService {
       teamMemberships: isOwner ? [] : teamRows.map((r) => ({
         id: r.id, vendorId: r.vendorId,
         vendorName: teamVendorName.get(r.vendorId) ?? null,
-        role: r.role, permissions: effectiveTeamPermissions(r),
-        effectivePermissions: effectiveTeamPermissions(r),
+        role: r.role, permissions: teamEffective.get(r.id) ?? [],
+        effectivePermissions: teamEffective.get(r.id) ?? [],
         effectiveStatus: teamRowEffectiveActive(r) ? 'active' as const : 'inactive' as const,
         permissionWindows: visibleTeamWindows(r),
         expiresAt: r.expiresAt ?? null,

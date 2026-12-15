@@ -1879,6 +1879,10 @@ export class SubscriptionPaymentReceipt {
 export class DeliveryFee {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() placeName!: string; // village / hamlet / center name
+  /** الاسم بالإنجليزية (أحمد 2026-12-15): يتعبّى تلقائيًا عند
+   *  الحفظ من الاسم العربي (place-name-en.ts — قاموس + نطق)،
+   *  والمالك يقدر يعدّله. NULL في الصفوف القديمة حتى أول حفظ. */
+  @Column({ type: 'varchar', nullable: true }) placeNameEn?: string | null;
   @Column({ type: 'varchar' }) placeType!: string; // village | hamlet | center
   /** R35 (S12/F-D6, D-08/D-35) — explicit zone link (z-city /
    *  z-near / z-far / z-hamlet), derived from placeType on

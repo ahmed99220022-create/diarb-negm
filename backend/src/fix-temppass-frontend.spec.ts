@@ -88,6 +88,7 @@ function makeResetSandbox() {
     window: {},
     W4: { users: {} },
     guardOwnerOnly: () => false,
+    guardCode: () => false,
     apiPost: (p: string) => {
       const def = deferred<Record<string, unknown>>();
       posts.push({ path: p, def });

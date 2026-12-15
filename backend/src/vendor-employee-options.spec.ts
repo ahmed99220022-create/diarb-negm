@@ -101,12 +101,20 @@ describe('team permission windows — effective permissions', () => {
     expect(teamRowGrants(rowB, 'payments.view', NOW)).toBe(false);
   });
 
-  it('non-grantable codes in a hand-edited row/window never become effective', () => {
+  it('own-activity codes become effective (Ahmed 2026-12-15); platform codes in a hand-edited row/window never do', () => {
     const row = {
-      status: 'active', permissions: ['admin.reports', 'refunds.execute'],
+      status: 'active',
+      permissions: [
+        'admin.reports', 'subscriptions.manage', 'vendors.manage',
+        'refunds.execute', 'coupons.manage', 'ads.manage',
+      ],
       permissionWindows: [win('admin.roles', 'allow', H)],
     };
-    expect(effectiveTeamPermissions(row, NOW)).toEqual([]);
+    expect(effectiveTeamPermissions(row, NOW).sort())
+      .toEqual(['ads.manage', 'coupons.manage', 'refunds.execute']);
+    expect(teamRowGrants(row, 'admin.reports', NOW)).toBe(false);
+    expect(teamRowGrants(row, 'subscriptions.manage', NOW)).toBe(false);
+    expect(teamRowGrants(row, 'vendors.manage', NOW)).toBe(false);
   });
 });
 
@@ -121,11 +129,21 @@ describe('team permission windows — validation (owner writes only)', () => {
     expect(out[1].code).toBeNull();
   });
 
-  it('rejects admin-only codes, bad effect, missing/past-range ends, >1y', () => {
+  it('rejects platform codes, bad effect, missing/past-range ends, >1y; own-activity codes accepted', () => {
     const bad = (w: unknown) => () => buildTeamPermissionWindows(
       [w], { createdBy: 'owner-1', now: NOW, newId: () => 'gen-id' });
     expect(bad({ code: 'admin.roles', effect: 'allow', endsAt: at(H) })).toThrow();
-    expect(bad({ code: 'refunds.execute', effect: 'allow', endsAt: at(H) })).toThrow();
+    expect(bad({ code: 'subscriptions.manage', effect: 'allow', endsAt: at(H) })).toThrow();
+    expect(bad({ code: 'vendors.manage', effect: 'allow', endsAt: at(H) })).toThrow();
+    // Own-activity delegation (Ahmed 2026-12-15), scoped to his activity.
+    const own = buildTeamPermissionWindows([
+      { code: 'refunds.execute', effect: 'allow', endsAt: at(H) },
+      { code: 'coupons.manage', effect: 'allow', endsAt: at(H) },
+      { code: 'ads.manage', effect: 'deny', endsAt: at(H) },
+      { code: 'ads.delete', effect: 'allow', endsAt: at(H) },
+    ], { createdBy: 'owner-1', now: NOW, newId: () => 'gen-id' });
+    expect(own.map((w) => w.code))
+      .toEqual(['refunds.execute', 'coupons.manage', 'ads.manage', 'ads.delete']);
     expect(bad({ code: 'orders.view', effect: 'maybe', endsAt: at(H) })).toThrow();
     expect(bad({ code: 'orders.view', effect: 'allow' })).toThrow();
     expect(bad({ code: 'orders.view', effect: 'allow', startsAt: at(2 * H), endsAt: at(H) })).toThrow();

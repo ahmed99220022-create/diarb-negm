@@ -42,7 +42,7 @@ import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGrantedForVendor, effectivePermissions, staffMayReadAll } from '../rbac';
 import { assertMoneyCap, assertRealDateStr } from '../input-limits';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 
@@ -104,13 +104,6 @@ export class ServiceRequestsService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectDataSource() private ds: DataSource,
   ) {}
-
-  /** R64 (D1-6) — owner-only guard (F6): the DB role must be admin —
-   *  a route permission alone is not the check. */
-  private async assertOwner(user: AuthedUser, ...granted: string[]) {
-    await assertOwnerOrGranted(this.ds, user, granted);
-  }
-
 
   /** R35 (S11-D-05 / S4-D-13) — service requests had ZERO notify calls.
    *  The owner (all active admins) and every type-matching vendor
@@ -414,11 +407,31 @@ export class ServiceRequestsService {
    *  ?status=all lists every status. Any other status value filters
    *  to exactly that status. */
   async listAll(user: AuthedUser, status?: string) {
+    // Owner, unscoped platform delegate (explicit custom-role
+    // service_requests.view/manage — route code is in the customer
+    // base too, so provenance decides), or scoped holder filtered
+    // to his vendor only (multi-activity isolation).
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('عرض كل طلبات الخدمة لمالك المنصة بس');
+    let scopeVendorId: string | null = null;
+    if (!db || db.role !== 'admin') {
+      const eff = await effectivePermissions(this.ds, user);
+      if (staffMayReadAll(eff, 'service_requests.view')
+        || staffMayReadAll(eff, 'service_requests.manage')) {
+        scopeVendorId = null;
+      } else if (eff.scopeVendorId && eff.customRoleId
+        && ((eff.customRolePermissions ?? []).includes('service_requests.view')
+          || (eff.customRolePermissions ?? []).includes('service_requests.manage'))) {
+        scopeVendorId = eff.scopeVendorId;
+      } else {
+        throw new ForbiddenException('عرض كل طلبات الخدمة لمالك المنصة أو موظف ممنوح صلاحية طلبات الخدمة بس');
+      }
+    }
     const wanted = status ?? 'open';
     const rows = await this.requests.find({
-      where: wanted === 'all' ? {} : { status: wanted as ServiceRequestStatus },
+      where: {
+        ...(wanted === 'all' ? {} : { status: wanted as ServiceRequestStatus }),
+        ...(scopeVendorId ? { vendorId: scopeVendorId } : {}),
+      },
       order: { createdAt: 'DESC' },
     });
     return this.presentMany(rows);
@@ -762,11 +775,15 @@ export class ServiceRequestsService {
    *  a chosen quote's booking (if one was created) survives — the
    *  booking is its own record with its own delete. */
   async deleteServiceRequest(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'service_requests.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id } });
     if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
+    // Own-activity delegation: explicit service_requests.delete team
+    // grant at THIS request's vendor passes; a broadcast
+    // (vendor-less) request or another activity = 403.
+    // Owner / platform delegate unchanged.
+    await assertOwnerOrGrantedForVendor(this.ds, admin, r.vendorId ?? null, ['service_requests.delete']);
     const { requestNumber, type, status } = r;
     await this.ds.transaction(async (tx) => {
       await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });
