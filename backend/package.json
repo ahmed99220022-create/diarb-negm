@@ -20,7 +20,8 @@
     "test:e2e": "TZ=Africa/Cairo NODE_OPTIONS=--experimental-vm-modules jest --config ./test/jest-e2e.json",
     "api:inventory": "node tools/route-inventory.mjs",
     "api:openapi": "node tools/route-inventory.mjs --format openapi",
-    "api:check": "node tools/route-inventory.mjs --check"
+    "api:check": "node tools/route-inventory.mjs --check",
+    "env:check": "node tools/env-example-drift.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
