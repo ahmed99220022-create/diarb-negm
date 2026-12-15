@@ -43,6 +43,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
+import { assertOwnerOptionEnabled, effectiveOption, loadOwnerOptionsStore, OWNER_OPTION_DEFS } from '../owner-options';
 import { pickAllowed } from '../update-whitelist';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
@@ -1572,6 +1573,8 @@ export class OpsService {
     if (caller && caller.canAds === false) {
       throw new ForbiddenException('الإعلانات موقوفة لحسابك من مالك المنصة');
     }
+    // Owner options: pausing new ads applies to everyone but the owner.
+    if (caller?.role !== 'admin') await assertOwnerOptionEnabled(this.config, 'ads_new');
     // R35 F-Ads (R35-SCOPE): idempotency — a retry/double-click with
     // the same key returns the original campaign, never a duplicate
     // campaign or a duplicate ledger row.
@@ -1935,8 +1938,13 @@ export class OpsService {
    *  content straight from the API). Managers keep the full list
    *  through GET /news/admin below. */
   async listNews(page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
-    const row = await this.config.findOne({ where: { key: 'news_visible' } });
-    const visible = (row?.value as { visible?: unknown } | undefined)?.visible === true;
+    const store = await loadOwnerOptionsStore(this.config);
+    let visible: boolean;
+    if (store.news_section) visible = effectiveOption('news_section', store).enabled;
+    else {
+      const row = await this.config.findOne({ where: { key: 'news_visible' } });
+      visible = (row?.value as { visible?: unknown } | undefined)?.visible === true;
+    }
     if (!visible) return [];
     const pg = parsePagination(page);
     return this.news.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
@@ -3760,8 +3768,19 @@ export class PublicSettingsController {
     // price (every unmatched place quotes it), so guests get it on
     // boot and the UI never falls back to a hardcoded 15.
     const defaultDeliveryFee = defaultDeliveryFeeOf(byKey.get('default_delivery_fee'));
+    // Owner options: public effective states so the UI can hide/disable
+    // paused features; enforcement is server-side regardless.
+    const ooStore = await loadOwnerOptionsStore(this.config);
+    const ownerOptions: Record<string, boolean> = {};
+    for (const def of OWNER_OPTION_DEFS) {
+      if (def.public) ownerOptions[def.key] = effectiveOption(def.key, ooStore).enabled;
+    }
+    const newsVisible = ooStore.news_section
+      ? ownerOptions.news_section
+      : news?.visible === true;
     return {
-      newsVisible: news?.visible === true,
+      newsVisible,
+      ownerOptions,
       defaultDeliveryFee,
       vendorVisibility: vis ?? null,
       city: {

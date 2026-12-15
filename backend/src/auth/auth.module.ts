@@ -18,7 +18,8 @@ import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } 
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
 import { prepareNotification } from '../notification-copy';
-import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce } from '../entities';
+import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce, AppConfig } from '../entities';
+import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -260,6 +261,8 @@ export class AuthService {
     // optional for the same mock reason. Absent (old unit mocks) =
     // pre-registry behaviour: mint writes only the legacy slot.
     @Optional() @InjectRepository(LogoutNonce) private logoutNonces?: Repository<LogoutNonce>,
+    // Owner options: last + optional for positional unit mocks.
+    @Optional() @InjectRepository(AppConfig) private appConfig?: Repository<AppConfig>,
   ) {}
 
   /** Best-effort immediate SSE close after a DB invalidation
@@ -1256,6 +1259,7 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto) {
+    await assertOwnerOptionEnabled(this.appConfig, 'registration_new');
     assertPasswordByteCap(dto.password); // R4-D463: bcrypt 72-byte cap (set only)
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
@@ -1592,6 +1596,7 @@ export class AuthService {
   }
 
   async registerEmail(dto: RegisterEmailDto) {
+    await assertOwnerOptionEnabled(this.appConfig, 'registration_new');
     assertPasswordByteCap(dto.password); // R4-D463: bcrypt 72-byte cap (set only)
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
@@ -2533,7 +2538,7 @@ export class AuthController {
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce]),
+    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce, AppConfig]),
     MailModule,
     PushModule,
     JwtModule.registerAsync({      global: true,

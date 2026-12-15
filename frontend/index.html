@@ -34658,6 +34658,86 @@ saveBizTerms = function(bizId){
 };
 </script>
 <script>
+/* ================= خيارات المالك: تشغيل/إيقاف بمدة (2026-12-15) =================
+   سجل موحّد: كل خيار يتشغّل أو يتوقف دائمًا أو لمدة محددة وبعدها
+   يرجع لوحده لحالته الأساسية. التنفيذ على الخادم (مش واجهة بس)،
+   وكل تعديل بيتسجل في سجل العمليات. */
+var __ooState = { loaded:false, loading:false, error:'', options:[] };
+function ooLoad(){
+  if(__ooState.loading) return;
+  __ooState.loading = true; __ooState.error = '';
+  apiGet('/admin/owner-options').then(function(r){
+    __ooState.loading = false; __ooState.loaded = true;
+    __ooState.options = (r && r.options) || [];
+    try{ render(); }catch(e){}
+  }).catch(function(e){
+    __ooState.loading = false; __ooState.loaded = true;
+    __ooState.error = 'تعذّر تحميل خيارات المالك من المنصة.';
+    try{ render(); }catch(err){}
+  });
+}
+function ooFmtTime(iso){
+  try{ return new Date(iso).toLocaleString('ar-EG', {dateStyle:'medium', timeStyle:'short'}); }
+  catch(e){ return iso || ''; }
+}
+function ooSectionHTML(){
+  if(!(typeof w4IsOwner === 'function' && w4IsOwner())) return '';
+  if(!__ooState.loaded && !__ooState.loading) ooLoad();
+  var h = '<section class="card form-card" style="max-width:760px;margin-top:16px" aria-label="خيارات المالك">'
+    + '<h3 style="margin:0 0 4px">خيارات المالك — تشغيل وإيقاف بمدة</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">كل خيار تقدر تشغّله أو توقّفه دائمًا، أو لمدة محددة وبعدها يرجع لوحده لحالته الأساسية. الإيقاف بيتنفّذ على المنصة نفسها (مش إخفاء من الشاشة بس)، وكل تعديل بيتسجّل في سجل العمليات. إيقاف طريقة دفع بيأثر على الطلبات والحجوزات الجديدة بس — الفلوس والاستردادات القائمة ما بتتلمسش.</p>';
+  if(__ooState.error) h += '<div class="empty">' + esc(__ooState.error) + ' <button class="btn btn-soft btn-sm" onclick="__ooState.loaded=false;ooLoad()">إعادة المحاولة</button></div>';
+  else if(!__ooState.loaded) h += '<div class="empty">جاري تحميل خيارات المالك…</div>';
+  else{
+    var lastGroup = '';
+    __ooState.options.forEach(function(o){
+      if(o.groupAr !== lastGroup){ lastGroup = o.groupAr; h += '<h4 style="margin:14px 0 6px">' + esc(lastGroup) + '</h4>'; }
+      var state = o.enabled ? '<span class="pill pill-done">شغال دلوقتي</span>' : '<span class="pill pill-late">موقوف دلوقتي</span>';
+      var note = '';
+      if(o.override && o.overrideActive) note = ' — ' + (o.override.enabled ? 'تشغيل مؤقت' : 'إيقاف مؤقت') + ' لحد ' + ooFmtTime(o.override.endsAt) + ' وبعدها يرجع ' + (o.baseEnabled ? 'شغال' : 'موقوف');
+      else if(o.override && o.overrideUpcoming) note = ' — هيبدأ ' + (o.override.enabled ? 'تشغيل مؤقت' : 'إيقاف مؤقت') + ' من ' + ooFmtTime(o.override.startsAt) + ' لحد ' + ooFmtTime(o.override.endsAt);
+      else note = ' — الحالة الأساسية: ' + (o.baseEnabled ? 'شغال' : 'موقوف');
+      if(o.blockedBy && o.blockedBy.length) note += ' — واقف لأن خيار تاني موقوف (' + o.blockedBy.join('، ') + ')';
+      h += '<div style="border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px">'
+        + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>' + esc(o.labelAr) + '</b>' + state + '</div>'
+        + '<p class="small muted" style="margin:4px 0">' + esc(o.descriptionAr) + esc(note) + '</p>'
+        + '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
+        + '<button class="btn btn-green btn-sm" onclick="ooSet(\'' + o.key + '\',true,\'permanent\')">تشغيل دائم</button>'
+        + '<button class="btn btn-danger btn-sm" onclick="ooSet(\'' + o.key + '\',false,\'permanent\')">إيقاف دائم</button>'
+        + '<label class="small" for="oo-dur-' + o.key + '">المدة</label>'
+        + '<select id="oo-dur-' + o.key + '" aria-label="مدة خيار ' + esc(o.labelAr) + '">'
+        + '<option value="60">ساعة</option><option value="360">6 ساعات</option><option value="1440" selected>يوم</option><option value="10080">أسبوع</option><option value="43200">شهر</option></select>'
+        + '<button class="btn btn-soft btn-sm" onclick="ooSet(\'' + o.key + '\',true,\'timed\')">تشغيل لمدة</button>'
+        + '<button class="btn btn-soft btn-sm" onclick="ooSet(\'' + o.key + '\',false,\'timed\')">إيقاف لمدة</button>'
+        + (o.override ? '<button class="btn btn-soft btn-sm" onclick="ooSet(\'' + o.key + '\',true,\'clear_override\')">إلغاء المؤقت</button>' : '')
+        + '</div></div>';
+    });
+  }
+  h += '</section>';
+  return h;
+}
+function ooSet(key, enabled, mode){
+  if(guardOwnerOnly('تعديل خيارات المالك')) return;
+  var opt = null;
+  __ooState.options.forEach(function(o){ if(o.key === key) opt = o; });
+  var label = opt ? opt.labelAr : key;
+  if(mode === 'permanent' && !enabled && !confirm('إيقاف «' + label + '» دائمًا لحد ما تشغّله بنفسك؟')) return;
+  var body = { mode: mode, enabled: !!enabled };
+  if(mode === 'timed'){
+    var sel = document.getElementById('oo-dur-' + key);
+    body.durationMinutes = sel ? parseInt(sel.value, 10) : 1440;
+  }
+  apiPost('/admin/owner-options/' + key, body).then(function(r){
+    __ooState.options = (r && r.options) || __ooState.options;
+    __ooState.loaded = true;
+    toast('اتحفظ خيار «' + label + '» على المنصة.');
+    try{ render(); }catch(e){}
+  }).catch(function(e){
+    toast((e && e.message) ? e.message : 'تعذّر حفظ الخيار — حاول تاني.', true);
+  });
+}
+</script>
+<script>
 /* ================= الإعدادات — المدينة والرسوم من الخادم ================= */
 var __w4orig_adminSettings = (typeof adminSettings === 'function') ? adminSettings : null;
 var __w4orig_saveSettings = (typeof saveSettings === 'function') ? saveSettings : null;
@@ -34757,6 +34837,7 @@ adminSettings = function(){
   if(typeof w4IsOwner === 'function' && w4IsOwner() && !W4.mailDiag && !W4._mailDiagLoading && !W4.mailDiagError && typeof w4LoadMailDiag === 'function'){
     w4LoadMailDiag();
   }
+  h += ooSectionHTML();
   h += mailDiagHTML();
   return h;
 };
