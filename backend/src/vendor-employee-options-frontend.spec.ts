@@ -140,12 +140,15 @@ describe('بيانات الصلاحيات والمجموعات والأقسام'
     expect(keys('')).toHaveLength(18);
   });
   it('بريسيت الأدوار مصفّى على القسم وقابل للتعديل كنقطة بداية', () => {
+    // DESIGN AGREED batch1: sensitive permissions OFF by default in
+    // every preset (OPEN POLICY reserved to Ahmed) — manual confirm only.
     expect(e.teamPresetKeys('manager', 'doctors'))
-      .toEqual(e.teamRelevantPerms('doctors').map((p: any) => p.key));
+      .toEqual(e.teamRelevantPerms('doctors').filter((p: any) => !p.sensitive).map((p: any) => p.key));
     const cashierDoc = e.teamPresetKeys('cashier', 'doctors');
-    expect(cashierDoc).toEqual(expect.arrayContaining(['viewPayments', 'confirmBookingReceipts']));
+    expect(cashierDoc).not.toContain('viewPayments');
+    expect(cashierDoc).not.toContain('confirmBookingReceipts');
     expect(cashierDoc).not.toContain('viewOrders');
-    expect(e.teamPresetKeys('cashier', 'food')).toContain('confirmOrderReceipts');
+    expect(e.teamPresetKeys('cashier', 'food')).not.toContain('confirmOrderReceipts');
     expect(e.teamPresetKeys('staff', 'homesvc'))
       .toEqual(expect.arrayContaining(['viewBookings', 'viewServiceRequests']));
     expect(e.teamPresetKeys('receptionist', 'food'))
@@ -398,7 +401,8 @@ describe('حفظ دائم وبريسيت ودعوة — بلا مسح منح خ�
     e.applyTeamMemberPreset('m1', 'cashier');
     await Promise.resolve(); await Promise.resolve();
     const perms = e.calls.apiPatch[0].body.permissions;
-    expect(perms).toEqual(expect.arrayContaining(['orders.view', 'custom.thing', 'payments.view']));
+    expect(perms).toEqual(expect.arrayContaining(['orders.view', 'custom.thing']));
+    expect(perms).not.toContain('payments.view'); // sensitive OFF by default in presets
     expect(perms).not.toContain('manageResources'.length ? 'resources.create' : '');
   });
   it('دعوة بصلاحية مؤقتة: permissionWindows في جسم الإنشاء', async () => {

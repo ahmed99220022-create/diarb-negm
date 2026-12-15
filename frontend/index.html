@@ -108,6 +108,7 @@
       /* GLOBAL-UI i18n: LTR mirror + visible focus (WCAG 2.2 AA) */
       html[dir="ltr"] body{text-align:left}
       html[dir="ltr"] .crumb{direction:ltr}
+      html[dir="ltr"] .switch input:checked + .tr::after{transform:translateX(20px)}
       #langBtn{min-height:2.75rem;font-weight:800}
       :focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
@@ -6747,6 +6748,14 @@ function renderVendor(){
   var sub = S.subs[VENDOR_BIZ] || {status:'loading', amount:null, fromServer:false, comm:b.commissionPercent || 0, graceExtra:0, reminders:0, lastReminder:''};
   var myOrders = S.orders.filter(function(o){return o.biz===VENDOR_BIZ;});
   var newCount = myOrders.filter(function(o){return o.status==='new' || o.status==='received';}).length;
+  var _isEmpPanel = false;
+  try{ _isEmpPanel = (typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)); }catch(e){}
+  /* EMP-001 task-first: الموظف يهبط على مهامه لا المنتجات. */
+  if(_isEmpPanel && !window.__empTabChosen){
+    window.__empTabChosen = true;
+    if(typeof vendorVis === 'function' && vendorVis('orders')) vendorTab = 'orders';
+    else if(typeof vendorVis === 'function' && vendorVis('bookings')) vendorTab = 'bookings';
+  }
   var isField = !!S.fields[VENDOR_BIZ];
   /* قسم الخروجات والألعاب: مورد مكان ألعاب (S.outings)، أو نشاط قسمه
      outings بلا مورد بعد — يظهر له تبويب الأسعار/الإنشاء. */
@@ -6761,7 +6770,8 @@ function renderVendor(){
   var myBkCount = (isField || isOutings || isRentalCat) ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length
                           : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
                           : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
-  var h = '<div class="panel-head"><h1>إدارة نشاطي</h1></div>'
+  var h = '<div class="panel-head"><h1>' + (_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي') + '</h1></div>'
+    + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status"><b>محتاج إجراء دلوقتي:</b> ' + newCount + ' طلب جديد' + (typeof vendorVis === 'function' && vendorVis('bookings') ? ' — والحجوزات في تبويبها حسب صلاحيتك' : '') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</section>' : '')
     + '<p class="muted" style="margin-top:0">'+(w4VendorTitleFor(b) ? esc(w4VendorTitleFor(b))+' '+esc((S.account&&S.account.name)||'')+' — ' : '')+'نشاطك: <b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+esc(b.area)+'. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'
     + (vendorVis('products') ? '<button class="btn btn-green btn-sm" onclick="vendorTab=\'products\';render()">إضافة / إدارة منتجاتي</button>' : '')
@@ -6781,29 +6791,28 @@ function renderVendor(){
      النشاط المعروض معتمدًا ونشطًا ولم يُكمل صاحبه ورقة الإعداد بعد
      (نفس شرط بطاقة الرئيسية)، وتختفي فور اكتمال الإعداد. */
   try{
-    if(b && b.active === true && b.status === 'approved' && typeof w18OnboardingDone === 'function' && !w18OnboardingDone(b)){
+    if(!_isEmpPanel && b && b.active === true && b.status === 'approved' && typeof w18OnboardingDone === 'function' && !w18OnboardingDone(b)){
       h += '<section class="card" style="margin-bottom:14px;padding:18px"><b style="font-size:1.08rem">'+revApprovedTitle(b)+'</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(catOf(b.cat) ? ' «'+esc(catOf(b.cat).name)+'»' : '')+' — المعتمد لك: '+revTermsText(b)+'.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
     }
   }catch(e){}
-  h += '<div class="notice notice-gold">'+icon('store')+'<span><b>حسابك واحد لكل شيء:</b> من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCustomer(\'mine\')">عرض حسابي</button></span></div>';
-  h += w3VendorLocationBannerHTML(b);
-  h += vendorTrustBoxHTML(b);
+  if(!_isEmpPanel) h += '<div class="notice notice-gold">'+icon('store')+'<span><b>حسابك واحد لكل شيء:</b> من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCustomer(\'mine\')">عرض حسابي</button></span></div>';
+  if(!_isEmpPanel){ h += w3VendorLocationBannerHTML(b); h += vendorTrustBoxHTML(b); }
   /* بطاقة مهمة المندوب (§3): وقت تجهيز الطلبات ونافذة الاستلام —
      يحددهما التاجر من لوحته؛ يظهران على بطاقة المهمة في مجمّع
      المناديب، ويمنعان «تم الاستلام» قبل الجاهزية. */
-  h += '<section class="card" style="margin-bottom:14px;padding:14px"><b>وقت تجهيز الطلبات</b><p class="muted small" style="margin:4px 0 10px">الوقت الذي يحتاجه طلبك عادة ليكون جاهزًا للاستلام، ونافذة الاستلام بعده — يظهر للمندوب على بطاقة المهمة («جاهز بعد X دقيقة / الساعة HH:MM») فيقبل وهو يعرف قدامه انتظار قد إيه.</p>'
+  if(!_isEmpPanel) h += '<section class="card" style="margin-bottom:14px;padding:14px"><b>وقت تجهيز الطلبات</b><p class="muted small" style="margin:4px 0 10px">الوقت الذي يحتاجه طلبك عادة ليكون جاهزًا للاستلام، ونافذة الاستلام بعده — يظهر للمندوب على بطاقة المهمة («جاهز بعد X دقيقة / الساعة HH:MM») فيقبل وهو يعرف قدامه انتظار قد إيه.</p>'
     + '<div class="row" style="gap:10px;flex-wrap:wrap"><label class="small">وقت التجهيز (دقيقة) <input id="w3prep-min" type="number" min="0" max="480" step="1" value="'+(Number(b.prepMinutes ?? 30))+'" style="width:80px" /></label>'
     + '<label class="small">نافذة الاستلام بعد الجاهزية (دقيقة) <input id="w3prep-win" type="number" min="5" max="240" step="1" value="'+(Number(b.pickupWindowMinutes ?? 30))+'" style="width:80px" /></label>'
     + '<button class="btn btn-green btn-sm" onclick="w3SaveVendorPrep()">حفظ وقت التجهيز</button></div></section>';
   /* R18 (إصلاح 6): نشاط «قيد الانتظار» (active=false) ليس موقوفًا — لا
      اشتراك له أصلًا — فلا يظهر له تنبيه تأخر السداد؛ التنبيه للموقوف بس. */
-  if(b.status === 'suspended' || (b.active === false && b.status !== 'pending') || sub.status === 'suspended'){
+  if(!_isEmpPanel && (b.status === 'suspended' || (b.active === false && b.status !== 'pending') || sub.status === 'suspended')){
     h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>حساب نشاطك موقوف مؤقت</b> '+(revHasSub(b) ? 'بسبب تأخر سداد الاشتراك. ادفع الاشتراك من تبويب «الاشتراك» لإعادة التفعيل على طول.' : 'تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.')+'</span></div>';
   }
   /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تنبيه واضح
      للتاجر الجديد اللي لسه مدفعش أول اشتراك — النشر مقفول (منتجات/
      إعلانات/موارد) لحد ما يتأكد الدفع أو يمنح المالك سماحًا. */
-  h += dnActivationCardHTML(b);
+  if(!_isEmpPanel) h += dnActivationCardHTML(b);
   h += '<div class="tabs">'
     + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'"'+(vendorTab==='products'?' aria-current="true"':'')+' data-focus-key="vendor-products" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'"'+(vendorTab==='orders'?' aria-current="true"':'')+' data-focus-key="vendor-orders" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
@@ -7164,7 +7173,7 @@ var TEAM_ROLE_PRESETS = {
   receptionist: ['viewOrders','updateOrderStatus','viewBookings','rescheduleBookings','viewServiceRequests'],
   staff: ['viewOrders','viewBookings','viewServiceRequests']
 };
-var TEAM_UI = {busy:{}, teamLoading:{}, teamError:{}, teamAttempt:{}, optionsCatalogue:{}, optionsAttempt:{}};
+var TEAM_UI = {busy:{}, teamLoading:{}, teamError:{}, teamAttempt:{}, optionsCatalogue:{}, optionsAttempt:{}, invitePerms:null, inviteBizId:null};
 /* خيارات كتالوج الخادم اللي مالهاش خانة محلية (wallet.view/
    refunds.create/deliveries.view/…): تتسجل هنا بمفتاح srv:<code>
    وباسمها ومجموعتها وحساسيتها من الخادم نفسه، فتبقى قابلة
@@ -7233,7 +7242,9 @@ function teamRelevantPerms(cat){
   return TEAM_PERMS.filter(function(p){ return teamPermRelevant(p, cat); });
 }
 function teamPresetKeys(role, cat){
-  var relevant = teamRelevantPerms(cat).map(function(p){ return p.key; });
+  /* DESIGN AGREED batch1: الصلاحيات الحساسة معطّلة افتراضيًا في أي
+     بريسيت (سياسة مفتوحة محفوظة لأحمد) — تفعيلها يدوي بتأكيد بس. */
+  var relevant = teamRelevantPerms(cat).filter(function(p){ return !p.sensitive; }).map(function(p){ return p.key; });
   var preset = TEAM_ROLE_PRESETS[role];
   if(preset === null) return relevant.slice();
   if(!preset) preset = TEAM_ROLE_PRESETS.staff;
@@ -13325,6 +13336,8 @@ function setPerm(roleId, domain, key, on){
   try{ (W4.roles || []).forEach(function(x){ if(x.id === roleId) _bkSrv = x; }); }catch(e){}
   var _bkLocal = (S.roles || []).filter(function(x){ return x.id === roleId; })[0] || null;
   var _bkRoleName = (_bkSrv && _bkSrv.name) || (_bkLocal ? _bkLocal.name : '');
+  var _sensDomains = ['payments','refunds','wallet','admin.backup','hosting.pay','refunds.execute','refunds.cash_proof','orders.confirm_payment','bookings.confirm_payment','expenses','budget','admin.reports'];
+  if(on && _sensDomains.indexOf(domain) > -1 && !confirm('دي صلاحية حساسة في مجال «' + domain + '». تفعّلها للدور ده؟ الحساسة معطّلة افتراضيًا وتفعيلها قرار صريح.')){ render(); return; }
   if(domain === 'admin.backup' && on && ['admin','customer','vendor','courier'].indexOf(_bkRoleName) > -1){
     toast('صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي — اعمل دورًا مخصصًا وامنحها له صراحةً.', true); render(); return;
   }
@@ -35672,6 +35685,7 @@ adminRoles = function(){
      الخادم أبدًا — وإن أرسل دور «موظف استقبال» ظهر هنا كبطاقة بصلاحياته.
      المعيّنون لكل دور يُعدّون من موظفي الخادم (W4.employees عبر
      customRoleId) ومن مرآة الجلسة (S.employees عبر roleId) معًا. */
+  if(!w4StaffRoles().length) h += '<div class="empty" role="status">لا توجد أدوار موظفين بعد — أنشئ أول دور من النموذج أعلاه، وهيبدأ بلا صلاحيات.</div>';
   w4StaffRoles().forEach(function(r){
     var rp = _rolePerms(r);
     var assigned = [];
@@ -35690,19 +35704,20 @@ adminRoles = function(){
     });
     h += '<section class="card" style="padding:14px 16px;margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:1.1rem">' + esc(wfinRoleLabel(r)) + '</b>'
       + '<span class="small muted">صلاحيات مخزّنة: ' + (wfinRoleStoredCount(r) != null ? wfinRoleStoredCount(r) : '—') + ' — خانات مفعّلة في المصفوفة: ' + wfinRoleCheckedCount(r) + '</span>'
-      + '<span class="small muted">مسند إلى: ' + (assigned.length ? assigned.map(function(e){ return esc(e.name); }).join('، ') : 'لا أحد دلوقتي') + '</span>'
+      + '<span class="small muted">مسند إلى: ' + (assigned.length ? assigned.map(function(e){ return '<span data-no-i18n>' + esc(e.name) + '</span>'; }).join('، ') : 'لا أحد دلوقتي') + '</span>'
       + '<span style="flex:1"></span>'
-      + '<input id="w45-role-name-' + r.id + '" value="' + esc(r.name) + '" style="width:180px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" aria-label="اسم الدور" />'
+      + '<input id="w45-role-name-' + r.id + '" data-no-i18n value="' + esc(r.name) + '" style="width:180px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" aria-label="اسم الدور" />'
       + '<button class="btn btn-green btn-sm" onclick="w45RenameRole(\'' + r.id + '\')">حفظ الاسم</button>'
       + (assigned.length ? '<span class="small muted">ألغِ إسناد الدور من كل الموظفين قبل مسحه</span>' : '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteRole(\'' + r.id + '\')">مسح الدور</button>')
       + '</div>'
-      + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">صلاحيات أدوار الموظفين حسب المجال</caption><thead><tr><th scope="col">المجال</th>' + PERM_KEYS.map(function(k){ return '<th scope="col">' + k[1] + '</th>'; }).join('') + '</tr></thead><tbody>'
+      + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><caption class="small muted" style="text-align:start;padding:6px 0">صلاحيات أدوار الموظفين حسب المجال</caption><thead><tr><th scope="col">المجال</th>' + PERM_KEYS.map(function(k){ return '<th scope="col">' + k[1] + '</th>'; }).join('') + '</tr></thead><tbody>'
       + PERM_DOMAINS.map(function(d){
-          return '<tr><td><b>' + d[1] + '</b></td>' + PERM_KEYS.map(function(k){
+          var _sens = ['payments','refunds','wallet','admin.backup','hosting.pay','refunds.execute','refunds.cash_proof','orders.confirm_payment','bookings.confirm_payment','expenses','budget','admin.reports'].indexOf(d[0]) > -1;
+          return '<tr><td><b>' + d[1] + '</b>' + (_sens ? ' <span class="pill pill-late">حساسة</span>' : '') + '</td>' + PERM_KEYS.map(function(k){
             var on = rp[d[0]] && rp[d[0]][k[0]];
             var inert = permCellInert(d[0], k[0]);
             var cpOff = inert && !on;
-            return '<td style="padding:10px"><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"' : (inert ? ' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"' : '')) + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:22px;height:22px;accent-color:var(--link);min-height:0;cursor:pointer" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
+            return '<td style="padding:4px 10px"><label style="display:flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;cursor:pointer"><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"' : (inert ? ' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"' : '')) + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:22px;height:22px;accent-color:var(--link);min-height:0;cursor:pointer" aria-label="' + d[1] + ' — ' + k[1] + '" /></label></td>';
           }).join('') + '</tr>';
         }).join('')
       + '</tbody></table></div></section>';
@@ -35710,7 +35725,7 @@ adminRoles = function(){
   h += '</div><div class="sec-head"><h2>ما يراه صاحب النشاط في لوحته</h2><span class="demo-badge">تحكم المالك — يُطبَّق على طول</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 12px">حدّد التبويبات التي تظهر لصاحب النشاط في لوحته — التبويب غير المفعّل <b>لا يظهر أصلًا</b> في لوحته وماينفعش الوصول إليه حتى بالتعيين المباشر. التغيير يُحفظ ويُطبَّق على طول.</p>'
     + '<div class="grid" style="gap:6px">'
-    + [['products', 'المنتجات'], ['orders', 'الطلبات'], ['bookings', 'الحجوزات (ملاعب/أماكن ألعاب/طاولات)'], ['payments', 'مدفوعات نشاطي والتسويات'], ['field', 'أسعار ومواعيد الملعب / مكان الألعاب'], ['hall', 'أسعار القاعة وساعات المعاينة'], ['doctor', 'مواعيدي وحجوزات المرضى'], ['rx', 'طلبات الأدوية والروشتات'], ['jobs', 'وظائفي والتقديمات'], ['svc', 'حجوزات الخدمات الواردة'], ['sub', 'الاشتراك الشهري'], ['paydetails', 'بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ' + (vendorVis(v[0]) ? 'checked' : '') + ' onchange="setVendorVis(\'' + v[0] + '\',this.checked)" style="width:17px;height:17px;accent-color:var(--link)" /> ' + v[1] + '</label>'; }).join('')
+    + [['products', 'المنتجات'], ['orders', 'الطلبات'], ['bookings', 'الحجوزات (ملاعب/أماكن ألعاب/طاولات)'], ['payments', 'مدفوعات نشاطي والتسويات'], ['field', 'أسعار ومواعيد الملعب / مكان الألعاب'], ['hall', 'أسعار القاعة وساعات المعاينة'], ['doctor', 'مواعيدي وحجوزات المرضى'], ['rx', 'طلبات الأدوية والروشتات'], ['jobs', 'وظائفي والتقديمات'], ['svc', 'حجوزات الخدمات الواردة'], ['sub', 'الاشتراك الشهري'], ['paydetails', 'بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center;min-height:44px;cursor:pointer"><input type="checkbox" ' + (vendorVis(v[0]) ? 'checked' : '') + ' onchange="setVendorVis(\'' + v[0] + '\',this.checked)" style="width:17px;height:17px;accent-color:var(--link)" /> ' + v[1] + '</label>'; }).join('')
     + '</div></section>';
   /* الأقسام — من الخادم */
   h += '<div class="sec-head"><h2>الأقسام (إدارات الشركة) — من المنصة</h2><span class="line"></span></div>'
@@ -35769,8 +35784,9 @@ adminRoles = function(){
     var mgr = w4EmpById(e.managerId);
     var roleName = w4EmpRoleName(e);
     var rid = w4EmpCustomRoleId(e);
-    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(w4EmpNameOf(e)) + '</b> ' + w4EmpStatusPill(e.accountStatus) + '<br />'
+    h += '<div class="card row-card"><div class="grow"><b class="t" data-no-i18n>' + esc(w4EmpNameOf(e)) + '</b> ' + w4EmpStatusPill(e.accountStatus) + '<br />'
       + '<span class="small muted">المسمى الوظيفي: <b>' + esc(e.jobTitle || '—') + '</b> — القسم: <b>' + esc(e.departmentName || w4DeptName(e.departmentId)) + '</b><br />الهاتف: <b dir="ltr">' + esc(w4EmpPhoneOf(e)) + '</b> — المدير المباشر: <b>' + esc(mgr ? w4EmpNameOf(mgr) : 'بدون مدير مباشر') + '</b> — تاريخ التعيين: <b>' + esc(e.hireDate ? String(e.hireDate).slice(0, 10) : '—') + '</b><br />الدور الحالي: </span>' + (roleName ? '<span class="pill pill-new">' + esc(roleName) + '</span>' : '<span class="pill pill-off">' + esc(empDisplayRole(e)) + '</span>')
+      + ((e.customRoleExpiresAt || e.roleExpiresAt) ? '<br /><span class="small">منح الدور لحد: <b>' + esc(String(e.customRoleExpiresAt || e.roleExpiresAt).slice(0, 16).replace('T', ' ')) + '</b></span>' : (rid ? '<br /><span class="small muted">منح الدور: دائم</span>' : ''))
       + '</div>'
       + '<div class="row-actions"><label class="small muted">إسناد دور <select id="emp-role-' + e.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="">إلغاء إسناد الدور</option>'
       + w4StaffRoles().map(function(x){ return '<option value="' + x.id + '"' + (rid === x.id ? ' selected' : '') + '>' + esc(x.name) + '</option>'; }).join('')
@@ -37358,6 +37374,10 @@ function teamInvitePermsHTML(b){
   var cat = teamCatOfBiz(b);
   var relevant = teamBizRelevantPerms(b);
   var defaults = teamPresetKeys('staff', cat).filter(function(k){ return relevant.some(function(p){ return p.key === k; }); });
+  /* DESIGN AGREED: مفاتيح الدعوة تنجو من أي render/خطأ قناة —
+     الحالة في TEAM_UI مش في DOM بس. */
+  if(TEAM_UI.inviteBizId !== b.id){ TEAM_UI.inviteBizId = b.id; TEAM_UI.invitePerms = null; }
+  if(!TEAM_UI.invitePerms){ TEAM_UI.invitePerms = {}; defaults.forEach(function(k){ TEAM_UI.invitePerms[k] = true; }); }
   var h = '';
   var groups = TEAM_PERM_GROUPS.slice();
   relevant.forEach(function(p){
@@ -37376,8 +37396,8 @@ function teamInvitePermsHTML(b){
             + '<label class="switch" style="min-height:44px"><input type="checkbox" role="switch" id="' + id + '"'
             + ' data-focus-key="team-invite-' + p.key + '"'
             + ' aria-label="منح صلاحية ' + esc(p.label) + ' للموظف الجديد"'
-            + (defaults.indexOf(p.key) > -1 ? ' checked' : '')
-            + ' onchange="updateTeamInviteSummary()" /><span class="tr"></span></label>'
+            + (TEAM_UI.invitePerms[p.key] ? ' checked' : '')
+            + ' onchange="TEAM_UI.invitePerms[\'' + p.key + '\']=this.checked;updateTeamInviteSummary()" /><span class="tr"></span></label>'
             + '<label for="' + id + '" style="flex:1;font-weight:700;cursor:pointer">' + esc(p.label)
             + (p.sensitive ? ' <span class="pill pill-late">حساسة</span>' : '') + '</label></div>';
         }).join('')
@@ -37399,9 +37419,12 @@ function applyTeamInvitePreset(role){
   var b = null;
   try{ b = bizOf(VENDOR_BIZ); }catch(e){}
   var keys = teamPresetKeys(role, teamCatOfBiz(b));
-  TEAM_PERMS.forEach(function(p){
+  TEAM_UI.invitePerms = {};
+  teamAllPermMetas().forEach(function(p){
+    var on = keys.indexOf(p.key) > -1;
+    TEAM_UI.invitePerms[p.key] = on;
     var box = document.getElementById('tm-perm-' + p.key);
-    if(box) box.checked = keys.indexOf(p.key) > -1;
+    if(box) box.checked = on;
   });
   updateTeamInviteSummary();
   toast('اتضبطت صلاحيات بداية لدور «' + roleLabelAr(role) + '» حسب قسم نشاطك — عدّل أي مفتاح قبل الإرسال.');
@@ -37515,6 +37538,7 @@ vendorTeamTab = function(b){
           ? ' <span class="pill ' + (effStatus === 'active' ? 'pill-paid' : 'pill-late') + '">الوضع دلوقتي: ' + (effStatus === 'active' ? 'نشط لفترة' : 'معطّل لفترة') + '</span>' : '')
       + ' <span class="small muted">— الدور: ' + esc(roleLabelAr(m.role || 'staff')) + '</span><br />'
       + '<span class="small muted">اتضاف: ' + esc(m.created) + ' — مفعّلة دلوقتي ' + effCount + ' من ' + relevant.length + ' صلاحية لقسمك</span>'
+      + ((m.expiresAt || (m.server && m.server.expiresAt)) ? '<br /><span class="small">عضوية وصلاحيات العضو لحد: <b>' + esc(teamFmtCairo(m.expiresAt || m.server.expiresAt)) + ' بتوقيت القاهرة</b></span>' : '<br /><span class="small muted">عضوية العضو: دائمة (بلا تاريخ انتهاء)</span>')
       + (wholePills ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">' + wholePills + '</div>' : '')
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px" role="group" aria-label="بريسيت دور للموظف ' + esc(m.name) + '">'
       + '<span class="small muted" style="align-self:center">ضبط سريع حسب الدور:</span>'
@@ -37569,6 +37593,11 @@ addTeamMember = function(){
     }
     body.permissionWindows = [{code: teamPermCode(tempKey), effect: effect, endsAt: endsAt}];
   }
+  var sensitiveLabels = teamAllPermMetas().filter(function(p){
+    var el = document.getElementById('tm-perm-' + p.key);
+    return p.sensitive && el && el.checked;
+  }).map(function(p){ return p.label; });
+  if(sensitiveLabels.length && !confirm('الدعوة فيها صلاحيات حساسة: ' + sensitiveLabels.join('، ') + '. تبعتها كده؟ الحساسة معطّلة افتراضيًا وتفعيلها قرارك.')) return;
   TEAM_UI.busy.__invite = true;
   var sendBtn = document.querySelector('[data-focus-key="team-invite-send"]');
   if(sendBtn){ sendBtn.disabled = true; sendBtn.textContent = 'جاري إرسال الدعوة…'; }
@@ -37577,6 +37606,7 @@ addTeamMember = function(){
     var extra = body.permissionWindows
       ? (' ومعاها «' + teamPermMeta(tempKey).label + '» ' + (body.permissionWindows[0].effect === 'deny' ? 'معطّلة' : 'مفعّلة') + ' لفترة من أول ما يقبل الدعوة ولمدة ' + Math.max(1, Math.round((new Date(body.permissionWindows[0].endsAt).getTime() - Date.now()) / 3600000)) + ' ساعة.')
       : '';
+    TEAM_UI.invitePerms = null;
     toast('اتبعتت دعوة الانضمام — العضو ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه.' + extra);
     try{ I1.pendingAt[bizId] = 0; }catch(e){}
     teamResyncThenRender(bizId);
@@ -37608,7 +37638,7 @@ removeTeamMember = function(memberId){
 };
 setTeamPerm = function(memberId, key, on){
   if(guardVendorOwner('تغيير صلاحيات أعضاء الفريق')){ render(); return; }
-  if(TEAM_PERMS.map(function(p){ return p.key; }).indexOf(key) < 0){ toast('صلاحية غير معروفة — ماينفعش منحها.', true); return; }
+  if(!teamPermMeta(key)){ toast('صلاحية غير معروفة — ماينفعش منحها.', true); return; }
   var bizId = null;
   try{ bizId = VENDOR_BIZ; }catch(e){}
   var m = null;
@@ -37675,7 +37705,7 @@ function applyTeamMemberPreset(memberId, role){
   if(!confirm('تضبط صلاحيات «' + m.name + '» على بريسيت «' + roleLabelAr(role) + '» لقسم نشاطك (' + keys.length + ' صلاحية)؟ الصلاحيات الممنوحة خارج قسمك والأكواد بلا خانة هتفضل زي ما هي، وتقدر تعدّل أي مفتاح بعدها.')) return;
   /* البريسيت يضبط خانات القسم المعروفة بس — منح خيارات كتالوج
      الخادم والأكواد بره القسم تفضل زي ما هي (§4). */
-  var relevantCodes = bizRelevant.filter(function(p){ return !p.serverOption; })
+  var relevantCodes = bizRelevant.filter(function(p){ return !p.serverOption && !p.sensitive; })
     .map(function(p){ return p.code; });
   var preserved = teamPermanentCodes(m).filter(function(c){ return relevantCodes.indexOf(c) < 0; });
   var perms = preserved.concat(keys.map(function(k){ return teamPermCode(k); }));
@@ -37874,7 +37904,7 @@ function i2CompanyCardHTML(b){
     if((c.pendingInvitations || []).length){
       h += '<div class="sec-head" style="margin-top:12px"><h2>دعوات معلّقة — مستنية قبول العميل</h2><span class="line"></span></div>';
       c.pendingInvitations.forEach(function(inv){
-        h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span></div></div>';
+        h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b data-no-i18n>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span></div></div>';
       });
     }
     h += '<div class="sec-head" style="margin-top:12px"><h2>مناديب الشركة (' + (c.couriers || []).length + ')</h2><span class="line"></span></div>';
@@ -38016,12 +38046,17 @@ function i1SearchEmployee(bizId){
   var phone = ((document.getElementById('tm-phone') || {}).value || '').trim();
   var box = document.getElementById('tm-search-result');
   if(!name || !phone){ toast('البحث بالاسم ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
+  if(box) box.innerHTML = '<span class="pill" role="status">جاري البحث…</span>';
   apiGet('/vendors/' + bizId + '/team-invitations/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
     .then(function(r){
       if(box) box.innerHTML = r && r.found
-        ? '<span class="pill pill-paid">لقينا العميل: ' + esc(r.name) + '</span> — ابعتله الدعوة وهيقبّلها من حسابه.'
+        ? '<span class="pill pill-paid">لقينا العميل: <span data-no-i18n>' + esc(r.name) + '</span></span> — ابعتله الدعوة وهيقبّلها من حسابه.'
         : '<span class="pill pill-late">لا نتيجة</span> — رقم الموبايل لازم يطابق المسجّل بالظبط والاسم يكون قريب من المسجّل.';
-    }).catch(function(e){ w4Err(e); });
+    }).catch(function(e){
+      /* قناة البحث غير متاحة: المدخلات والمفاتيح تفضل زي ما هي. */
+      if(box) box.innerHTML = '<span class="pill pill-late" role="alert">قناة البحث غير متاحة دلوقتي — بياناتك ومفاتيح الصلاحيات محفوظة، جرّب تاني.</span>';
+      w4Err(e);
+    });
 }
 /* TEAM-PENDING-BEGIN — دعوات معلّقة ظاهرة بحالاتها وإلغائها */
 function i1FetchPending(bizId, force){
@@ -38068,6 +38103,8 @@ function i1PendingInvitationsHTML(bizId){
     h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span> <span class="small muted">الدور: ' + esc(roleLabelAr(inv.role || 'staff')) + '</span>'
       + (permLabels.length ? '<br /><span class="small">الصلاحيات: ' + esc(permLabels.join('، ')) + '</span>' : '')
       + (tempText ? '<br /><span class="small">' + esc(tempText.trim()) + '</span>' : '')
+      + (inv.expiresAt ? '<br /><span class="small">صلاحيات العضو بعد القبول لحد: <b>' + esc(teamFmtCairo(inv.expiresAt)) + ' بتوقيت القاهرة</b></span>' : '')
+      + (inv.createdAt ? '<br /><span class="small muted">اتبعتت: ' + esc(teamFmtCairo(inv.createdAt)) + ' بتوقيت القاهرة</span>' : '')
       + '</div>'
       + '<button type="button" class="btn btn-danger btn-sm" style="min-height:44px" data-focus-key="team-pending-cancel-' + esc(inv.id) + '"'
       + ' aria-label="إلغاء دعوة ' + esc(inv.inviteeName || 'العميل') + '"'
@@ -38156,6 +38193,7 @@ function i1MyTeamHTML(){
   memberships.forEach(function(m){
     h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">أنت موظف في نشاط «' + esc(m.vendorName || 'نشاط') + '»</h3>'
       + '<p class="small" style="margin:0 0 10px">ادخل لوحة النشاط بحسابك — هتشوف تبويبات وأزرار صلاحياتك بس.</p>'
+      + '<p class="small" style="margin:0 0 10px">دورك: <b>' + esc(roleLabelAr(m.role || 'staff')) + '</b> — الحالة: <b>' + (teamEffectiveStatus(m) === 'active' ? 'نشط' : 'معطّل دلوقتي') + '</b>' + (m.expiresAt ? ' — العضوية لحد: <b>' + esc(teamFmtCairo(m.expiresAt)) + ' بتوقيت القاهرة</b>' : ' — العضوية دائمة') + '</p>'
       + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="i1OpenEmployeePanel(\'' + m.vendorId + '\')">فتح لوحة النشاط</button></div></section>';
   });
   return h;
@@ -49841,6 +49879,27 @@ var DICT = {
 'لا توجد بيانات':'No data','لا توجد نتائج':'No results','القائمة فارغة':'The list is empty',
 'السلة فارغة':'Your cart is empty','لا توجد طلبات بعد':'No orders yet','لا توجد حجوزات بعد':'No bookings yet',
 'ابدأ التسوق':'Start shopping','تصفح الأقسام':'Browse sections','اكتشف المزيد':'Discover more','ابحث':'Search','ابحث عن':'Search for','اكتب هنا':'Type here','اختر من القائمة':'Choose from the list'
+,'حساسة':'Sensitive','لمدة…':'For a period…','إنهاء المدة':'End period','دعوات معلّقة — مستنية قبول العميل':'Pending invitations — waiting for the customer to accept',
+'أدوار الموظفين وصلاحياتها':'Employee roles and their permissions','عرض المدفوعات والتسويات':'View payments and settlements',
+'فريقي — موظفو نشاطي بصلاحيات محددة':'My team — my business employees with defined permissions','للمالك بس':'Owner only',
+'اسم الموظف (زي ما هو مسجّل تقريبًا)':'Employee name (approximately as registered)','رقم الموبايل المسجّل (بالظبط)':'Registered mobile number (exact)',
+'دور العضو — بيضبط صلاحيات بداية لقسمك وتقدر تعدّلها':'Member role — sets starter permissions for your section, editable',
+'صلاحيات العضو لحد (اختياري — فاضي = دائمة)':'Member permissions until (optional — empty = permanent)',
+'بحث بالاسم والموبايل معًا':'Search by name and mobile together','صلاحيات الموظف الجديد في نشاطك':'New employee permissions in your business',
+'إرسال دعوة الانضمام':'Send joining invitation','صلاحية مؤقتة مع الدعوة (اختياري)':'Temporary permission with the invitation (optional)',
+'الصلاحية المؤقتة':'Temporary permission','بدون صلاحية مؤقتة':'No temporary permission','الاتجاه':'Direction','تفعيل مؤقت':'Temporary enable','تعطيل مؤقت':'Temporary disable','المدة':'Duration',
+'ساعة':'Hour','لآخر اليوم':'Until end of day','3 أيام':'3 days','أسبوع':'Week','شهر':'Month','حتى تاريخ ووقت':'Until a date and time',
+'نشط دائمًا':'Permanently active','معطَّل دائمًا':'Permanently disabled','الوضع دلوقتي':'Current state','نشط لفترة':'Active for a period','معطّل لفترة':'Disabled for a period',
+'ضبط سريع حسب الدور':'Quick set by role','العضو كله لمدة…':'Whole member for a period…','تعطيل العضو دائمًا':'Disable member permanently','تفعيل العضو دائمًا':'Enable member permanently','مسح من الفريق':'Remove from team',
+'دعوة معلّقة':'Pending invitation','إلغاء الدعوة':'Cancel invitation','مهامي في النشاط':'My tasks in the business','محتاج إجراء دلوقتي':'Needs action now','طلب جديد':'new orders',
+'إنشاء دور جديد لموظف':'Create a new employee role','بحث داخل الأدوار':'Search roles','ابحث باسم الدور…':'Search by role name…','حفظ الاسم':'Save name','مسح الدور':'Delete role','المجال':'Area',
+'صلاحيات أدوار الموظفين حسب المجال':'Employee role permissions by area','ما يراه صاحب النشاط في لوحته':'What the business owner sees in his panel',
+'الأقسام (إدارات الشركة) — من المنصة':'Departments (company) — from the platform','إضافة القسم':'Add department',
+'تقارير':'Reports','التقارير':'Reports','لوحة التقارير':'Reports dashboard','تصدير':'Export','تصدير إكسل':'Export Excel','المحفظة':'Wallet','محفظتي':'My wallet',
+'الدفاتر المالية':'Financial ledgers','المستحقات وتأكيد الإيصالات':'Dues and receipt confirmation','فترة السماح':'Grace period','تاريخ الاستحقاق':'Due date',
+'تأكيد الاستلام':'Confirm receipt','رفض':'Reject','سبب الرفض':'Rejection reason','سبب التأكيد':'Confirmation reason',
+'إجمالي المستحقات':'Total dues','مستحقات معلّقة':'Pending dues','تم تأكيده':'Confirmed received','خصومات موثقة':'Documented deductions',
+'آخر تحديث':'Last updated','المنطقة الزمنية':'Timezone','كل الصفوف المطابقة':'All matching rows','لا توجد صلاحية':'No permission'
 
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
