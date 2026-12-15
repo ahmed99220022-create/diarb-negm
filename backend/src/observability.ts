@@ -155,6 +155,72 @@ export function redactForLog(value: unknown, depth = 0): unknown {
   return redactLogString(value);
 }
 
+/** Audit-log details redaction (gap audit 2026-12-15) — the ONE
+ *  recursive redactor for audit READ surfaces (GET /admin/audit-log,
+ *  GET /finance/approvals). Unlike redactForLog it preserves the
+ *  full shape (no key/depth truncation at log bounds): amounts,
+ *  methods, order/receipt numbers and vendor ids survive for
+ *  reconciliation, while secrets/tokens/passwords, phones/emails
+ *  and payment details (bank account, wallets, InstaPay, card, IBAN)
+ *  are masked at ANY depth, in arrays too, whatever the value type
+ *  (a numeric phone/apiKey masks like a string). Free-text strings
+ *  are scrubbed by redactLogString (embedded phone/email/JWT/card).
+ *  Read-side on purpose: stored details keep idempotencyKey etc. for
+ *  internal replay lookups, and legacy rows written before any
+ *  write-side masking are covered too. Key matching is by camelCase
+ *  segment so paymentMethod/paymentStatus/walletBalance survive
+ *  while paymentDetails/wallets/walletNumber mask. */
+const AUDIT_SENSITIVE_SEGMENTS: ReadonlySet<string> = new Set([
+  'password', 'passwd', 'secret', 'secrets', 'token', 'tokens',
+  'credential', 'credentials', 'authorization', 'cookie', 'bearer',
+  'otp', 'pin', 'cvv', 'iban', 'instapay', 'phone', 'mobile',
+  'whatsapp', 'email', 'address', 'wallet', 'wallets', 'card',
+  'session',
+]);
+const AUDIT_SENSITIVE_JOINED: ReadonlySet<string> = new Set([
+  'apikey', 'privatekey', 'cardnumber', 'bankaccount', 'accountnumber',
+  'accountname', 'walletnumber', 'nationalid', 'idempotencykey',
+  'paymentdetails', 'paymentdetail', 'verificationcode', 'accesstoken',
+  'refreshtoken', 'bankaccountnumber',
+]);
+function isAuditSensitiveKey(key: string): boolean {
+  const segments = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (segments.some((s) => AUDIT_SENSITIVE_SEGMENTS.has(s))) return true;
+  return AUDIT_SENSITIVE_JOINED.has(segments.join(''));
+}
+export function redactAuditDetails(
+  value: unknown, depth = 0, seen: Set<object> = new Set(),
+): unknown {
+  if (value === null || value === undefined) return value ?? null;
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return typeof value === 'number' && !Number.isFinite(value) ? null : value;
+  }
+  if (typeof value === 'string') return redactLogString(value, 8000);
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') {
+    if (depth >= 8 || seen.has(value)) return '[redacted]';
+    seen.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((v) => redactAuditDetails(v, depth + 1, seen));
+      }
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        out[k] = isAuditSensitiveKey(k)
+          && v !== null && v !== undefined && v !== '' && typeof v !== 'boolean'
+          ? '[redacted]'
+          : redactAuditDetails(v, depth + 1, seen);
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return redactLogString(value, 8000);
+}
+
 /** Path for logs: query stripped (codes/tokens) and id-like segments
  *  (UUID, long digits/hex) collapsed to :id so a log line never
  *  carries a user/order id and routes stay aggregatable. */

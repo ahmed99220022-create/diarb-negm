@@ -8,7 +8,7 @@ import {
   Header,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
-import { redactLogString } from '../observability';
+import { redactLogString, redactAuditDetails } from '../observability';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -43,7 +43,7 @@ import { effectiveCommissionPercentForModel } from '../commission';
 import { round2, formatMoney } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission, assertNotSelfDealing, KNOWN_OPTION_KEYS, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission, assertNotSelfDealing, KNOWN_OPTION_KEYS, TEAM_GRANTABLE_PERMISSIONS, platformOptionVeto } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
@@ -155,7 +155,8 @@ export function maskConfigSecrets(value: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     out[k] = (/token|secret|password|api[_-]?key|private|credential|auth|bearer|iban/i.test(k)
-      && typeof v === 'string' && v) ? CONFIG_SECRET_MASK : maskConfigSecrets(v);
+      && v !== null && v !== undefined && v !== '' && typeof v !== 'boolean')
+      ? CONFIG_SECRET_MASK : maskConfigSecrets(v);
   }
   return out;
 }
@@ -2479,6 +2480,11 @@ export class AdminService {
       const actor = r.actorId ? byId.get(r.actorId) : undefined;
       return {
         ...r,
+        // Gap audit 2026-12-15: details were returned raw — any
+        // writer (or legacy row) carrying a secret/phone/payment
+        // detail leaked it to every admin.audit holder. Recursive
+        // redaction on read; stored row untouched (idempotency).
+        details: redactAuditDetails(r.details ?? {}),
         actorName: r.actorName ?? (r.actorId ? (actor?.name ?? null) : null),
         actorRole: r.actorRole ?? (actor
           ? actorRoleLabel({
@@ -3501,6 +3507,23 @@ export class AdminService {
     // with his vendor-base orders.view).
     const vis = dashboardCounterVisibility(
       u.role === 'admin' ? eff.permissions : (eff.customRolePermissions ?? []));
+    // Gap audit 2026-12-15: this route carries no
+    // @RequirePermissions, so the PermissionsGuard's timed
+    // option-toggle veto never ran here — a global/user disable of
+    // admin.reports/orders.view/bookings.view still leaked the
+    // counter. Apply the same veto per counter (owner '*' exempt,
+    // exactly like the guard); a vetoed counter reads null.
+    if (!eff.permissions.includes('*')) {
+      const codes: Array<[keyof typeof vis, string]> = [
+        ['users', 'admin.reports'], ['orders', 'orders.view'],
+        ['bookings', 'bookings.view'],
+      ];
+      for (const [key, code] of codes) {
+        if (vis[key] && await platformOptionVeto(this.ds, caller.id, [code])) {
+          vis[key] = false;
+        }
+      }
+    }
     const scope = eff.scopeVendorId ?? null;
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
       vis.users && !scope ? this.users.count() : Promise.resolve(null),
