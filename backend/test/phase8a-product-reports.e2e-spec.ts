@@ -187,5 +187,11 @@ describe('phase8a product reports filters', () => {
     expect(csv.status).toBe(200);
     expect(csv.txt).toContain(actA.nameAr);
     expect(csv.txt).not.toContain(actB.nameAr);
+    // Prio-reports (2026-12-15): every windows section + owed money
+    // columns are in the file, so CSV reconciles with JSON/screen.
+    for (const label of ['قاعات', 'دروس', 'خروجات وألعاب', 'تأجير سيارات',
+      'مستردات معتمدة لسه ما اتدفعتش', 'مستحق معلّق']) {
+      expect(csv.txt).toContain(label);
+    }
   });
 });

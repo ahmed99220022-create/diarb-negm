@@ -62,6 +62,7 @@ import {
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
 import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
 import { bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus } from '../finance/finance-buckets';
+import { sumMoney } from '../money';
 import type { CommissionRateRow } from '../employee-commission';
 import { ACTIVITY_FROZEN_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 import { parseVerificationDocumentRef } from '../uploads/uploads.module';
@@ -3757,17 +3758,28 @@ export class OpsService {
           net: c.net, commission: c.commission, ratesUsed: c.ratesUsed,
         });
       }
-      const tot = perVendor.reduce((a, v) => ({
-        executedCount: a.executedCount + v.executedCount, executedTotal: a.executedTotal + v.executedTotal,
-        pendingCount: a.pendingCount + v.pendingCount, pendingTotal: a.pendingTotal + v.pendingTotal,
-        refundedCount: a.refundedCount + v.refundedCount, refundedTotal: a.refundedTotal + v.refundedTotal,
-        net: a.net + v.net, commission: a.commission + v.commission,
-      }), { executedCount: 0, executedTotal: 0, pendingCount: 0, pendingTotal: 0, refundedCount: 0, refundedTotal: 0, net: 0, commission: 0 });
+      // Prio-reports (2026-12-15): money columns sum in exact
+      // piastres (sumMoney) — plain float addition of round2 values
+      // printed e.g. 0.30000000000000004 in employee/grand totals.
+      const tot = {
+        executedCount: perVendor.reduce((a, v) => a + v.executedCount, 0),
+        executedTotal: sumMoney(perVendor.map((v) => v.executedTotal)),
+        pendingCount: perVendor.reduce((a, v) => a + v.pendingCount, 0),
+        pendingTotal: sumMoney(perVendor.map((v) => v.pendingTotal)),
+        refundedCount: perVendor.reduce((a, v) => a + v.refundedCount, 0),
+        refundedTotal: sumMoney(perVendor.map((v) => v.refundedTotal)),
+        net: sumMoney(perVendor.map((v) => v.net)),
+        commission: sumMoney(perVendor.map((v) => v.commission)),
+      };
       grand = {
-        executedCount: grand.executedCount + tot.executedCount, executedTotal: grand.executedTotal + tot.executedTotal,
-        pendingCount: grand.pendingCount + tot.pendingCount, pendingTotal: grand.pendingTotal + tot.pendingTotal,
-        refundedCount: grand.refundedCount + tot.refundedCount, refundedTotal: grand.refundedTotal + tot.refundedTotal,
-        net: grand.net + tot.net, commission: grand.commission + tot.commission,
+        executedCount: grand.executedCount + tot.executedCount,
+        executedTotal: sumMoney([grand.executedTotal, tot.executedTotal]),
+        pendingCount: grand.pendingCount + tot.pendingCount,
+        pendingTotal: sumMoney([grand.pendingTotal, tot.pendingTotal]),
+        refundedCount: grand.refundedCount + tot.refundedCount,
+        refundedTotal: sumMoney([grand.refundedTotal, tot.refundedTotal]),
+        net: sumMoney([grand.net, tot.net]),
+        commission: sumMoney([grand.commission, tot.commission]),
       };
       employeesOut.push({
         employeeId: emp.id, employeeName: await this.employeeDisplayName(emp),
