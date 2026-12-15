@@ -91,6 +91,8 @@ function makeEnv(overrides: any = {}): any {
       TEAM_PERMS, TEAM_PERM_GROUPS, TEAM_ROLE_PRESETS, TEAM_UI, W4_TEAM_PERM,
       teamPermMeta, teamPermCode, teamKeyForCode, teamPermRelevant,
       teamRelevantPerms, teamPresetKeys, teamWindowsOf, teamWindowState,
+      teamRegisterServerPerm, teamLabelForCode, teamAllPermMetas,
+      teamNextBoundaryMs, teamScheduleBoundaryResync, teamInviteConsentHTML,
       teamPermanentCodes, teamEffectiveCodes, teamEffectiveOn,
       teamEffectiveStatus, teamCairoWallToISO, teamDurationEndsAt,
       teamWindowSummaryText, teamTemporaryBannerText, teamBizRelevantPerms,
@@ -246,7 +248,7 @@ describe('شاشة الفريق — مجمّعة حسب القسم وسهلة ع
     expect(h).not.toContain('الطلبات والتوصيل (');
     expect(h).toContain('صلاحيات ممنوحة خارج قسمك (1)');
     expect(h).toContain('عرض الطلبات'); // داخل قسم خارج-القسم
-    expect(h).toContain('أكواد ممنوحة بلا خانة (1)');
+    expect(h).toContain('أكواد بلا خانة (1 دائمة، 0 مدة مؤقتة)');
     expect(h).toContain('custom.thing');
     expect(h).toContain('دعوات معلّقة — مستنية قبول العميل'); // الدعوات المعلّقة مرسومة فعلًا
   });
@@ -479,5 +481,119 @@ describe('دبابيس مصدر — مالك بس وكتالوج اختياري 
       'teamRetrySync', 'i1RetryPending', 'i1CancelInvitation']) {
       expect(html).toContain(`__bridge('${n}'`);
     }
+  });
+});
+
+describe('تدقيق العقد 2026-12-15 — إصلاحات الواجهة', () => {
+  const e = makeEnv();
+  it('المنع يكسب السماح مهما كان الترتيب، وغير النشط بلا أكواد، ونهاية مشوّهة = منتهية', () => {
+    const allow = { id: 'a', code: 'payments.view', effect: 'allow', endsAt: future(3600000) };
+    const deny = { id: 'd', code: 'payments.view', effect: 'deny', endsAt: future(3600000) };
+    for (const windows of [[allow, deny], [deny, allow]]) {
+      expect(e.teamEffectiveCodes({ active: true, codes: [], permissionWindows: windows }))
+        .not.toContain('payments.view');
+    }
+    const wholeAllow = { id: 'wa', code: null, effect: 'allow', endsAt: future(3600000) };
+    const wholeDeny = { id: 'wd', code: null, effect: 'deny', endsAt: future(3600000) };
+    for (const windows of [[wholeAllow, wholeDeny], [wholeDeny, wholeAllow]]) {
+      expect(e.teamEffectiveStatus({ active: false, codes: [], permissionWindows: windows }))
+        .toBe('inactive');
+      expect(e.teamEffectiveCodes({ active: true, codes: ['orders.view'], permissionWindows: windows }))
+        .toEqual([]);
+    }
+    // عضو معطّل دائمًا بلا سماح عضوية: أكواده الدائمة ما تظهرش فعليًا
+    expect(e.teamEffectiveCodes({ active: false, codes: ['orders.view', 'payments.view'], permissionWindows: [] }))
+      .toEqual([]);
+    // نهاية غايبة/مشوّهة لا تمنح للأبد
+    expect(e.teamWindowState({ code: 'orders.view', effect: 'allow' })).toBe('past');
+    expect(e.teamWindowState({ code: 'orders.view', effect: 'allow', endsAt: 'garbage' })).toBe('past');
+    expect(e.teamEffectiveCodes({
+      active: true, codes: [],
+      permissionWindows: [{ id: 'x', code: 'payments.view', effect: 'allow' }],
+    })).not.toContain('payments.view');
+  });
+
+  it('كتالوج الخادم: خيارات بلا خانة محلية تظهر باسمها وحساسيتها وقابلة للمدة', () => {
+    const env = makeEnv();
+    env.TEAM_UI.optionsCatalogue.biz = [
+      { code: 'orders.view', labelAr: 'عرض طلبات النشاط', groupAr: 'الطلبات', moneySensitive: false },
+      { code: 'wallet.view', labelAr: 'عرض محفظة الاستردادات', groupAr: 'الفلوس والتقارير', moneySensitive: true },
+      { code: 'refunds.create', labelAr: 'إنشاء طلب استرداد', groupAr: 'الاستردادات', moneySensitive: true },
+    ];
+    const rel = env.teamBizRelevantPerms({ id: 'biz', cat: 'food' });
+    expect(rel.map((p: any) => p.code)).toEqual(['orders.view', 'wallet.view', 'refunds.create']);
+    const wallet = rel.find((p: any) => p.code === 'wallet.view');
+    expect(wallet.label).toContain('محفظة');
+    expect(wallet.sensitive).toBe(true);
+    expect(env.teamLabelForCode('wallet.view')).toContain('محفظة');
+    expect(env.teamKeyForCode('wallet.view')).toBe('srv:wallet.view');
+  });
+
+  it('نافذة على كود بلا خانة ظاهرة بحبة وزر إنهاء حتى قبل وصول الكتالوج', () => {
+    const member: any = {
+      id: 'm9', name: 'سارة', role: 'staff', active: true, created: '2026-12-15',
+      perms: {}, codes: [], server: { permissions: [] },
+      permissionWindows: [{ id: 'w9', code: 'wallet.view', effect: 'deny', endsAt: future(86400000) }],
+    };
+    const env = makeEnv({ team: [member], biz: { id: 'biz-1', cat: 'food', ownerId: 'owner-1' } });
+    env.env.W4.teamLoaded['biz-1'] = Date.now();
+    const h = env.vendorTeamTab({ id: 'biz-1', cat: 'food', ownerId: 'owner-1' });
+    expect(h).toContain('wallet.view');
+    expect(h).toContain('معطّل مؤقتًا');
+    expect(h).toContain("endTeamWindow('m9','w9')");
+  });
+
+  it('فشل الكتالوج يعاد بعد ٣٠ ثانية لا يقفل الجلسة، وبطاقة المدعو تعرض المعروض عليه', () => {
+    expect(TAB_SRC).toContain('Date.now() - last < 30000');
+    expect(TAB_SRC).not.toContain('optionsAttempt[bizId] = true');
+    const consent = e.teamInviteConsentHTML({
+      permissions: ['orders.view', 'wallet.view'],
+      permissionWindows: [{ id: 'w1', code: 'payments.view', effect: 'deny', startsAt: new Date(Date.now() - 86400000).toISOString(), endsAt: new Date(Date.now() - 86400000 + 7 * 86400000).toISOString() }],
+    });
+    expect(consent).toContain('عرض الطلبات');
+    expect(consent).toContain('wallet.view');
+    expect(consent).toContain('معطّلة مؤقتًا');
+    expect(consent).toContain('من أول ما تقبل الدعوة');
+    expect(html).toContain('teamInviteConsentHTML(inv)');
+  });
+
+  it('حدود المدة: أقرب بداية/نهاية جاية والمؤقّت يصحّي عندها', () => {
+    const now = Date.now();
+    const rows = [{ permissionWindows: [
+      { startsAt: future(7200000), endsAt: future(10800000) },
+      { startsAt: future(-3600000), endsAt: future(3600000) },
+    ] }];
+    expect(e.teamNextBoundaryMs(rows, now)).toBeGreaterThan(now + 3500000);
+    expect(e.teamNextBoundaryMs(rows, now)).toBeLessThan(now + 3700000);
+    expect(e.teamNextBoundaryMs([{ permissionWindows: [] }], now)).toBe(0);
+    let fired = 0; let delay = 0; let cb: any = null;
+    const at = e.teamScheduleBoundaryResync(rows, () => { fired++; }, {
+      nowMs: now,
+      setTimeoutFn: (fn: any, ms: number) => { cb = fn; delay = ms; return 1; },
+      clearTimeoutFn: () => undefined,
+    });
+    expect(at).toBeGreaterThan(now);
+    expect(delay).toBeGreaterThan(3600000);
+    cb();
+    // الحد لسه في المستقبل الحقيقي: يعيد الجدولة ولا يطلق بدري
+    expect(fired).toBe(0);
+  });
+
+  it('w4Err: 403 يعرض سبب الخادم العربي ولا يفتح تسجيل الدخول، 401 وحده نهاية جلسة', () => {
+    const src = extract(/function w4Err\(e\)\{[\s\S]*?\n\}/);
+    const toasts: string[] = [];
+    let logins = 0;
+    const w4Err = new Function('toast', 'openLogin',
+      `${src}; return w4Err;`)(
+      (m: string) => toasts.push(m), () => { logins++; });
+    w4Err({ status: 403, message: 'منح الصلاحيات لصاحب النشاط بس' });
+    expect(toasts[0]).toContain('لصاحب النشاط بس');
+    expect(logins).toBe(0);
+    w4Err({ status: 403, message: 'Missing permission(s): employees.manage' });
+    expect(toasts[1]).toContain('مش مسموحة لحسابك');
+    expect(logins).toBe(0);
+    w4Err({ status: 401, message: 'Unauthorized' });
+    expect(toasts[2]).toContain('تم إنهاء جلستك');
+    expect(logins).toBe(1);
   });
 });

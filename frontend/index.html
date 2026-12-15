@@ -7145,10 +7145,41 @@ var TEAM_ROLE_PRESETS = {
   staff: ['viewOrders','viewBookings','viewServiceRequests']
 };
 var TEAM_UI = {busy:{}, teamLoading:{}, teamError:{}, teamAttempt:{}, optionsCatalogue:{}, optionsAttempt:{}};
+/* خيارات كتالوج الخادم اللي مالهاش خانة محلية (wallet.view/
+   refunds.create/deliveries.view/…): تتسجل هنا بمفتاح srv:<code>
+   وباسمها ومجموعتها وحساسيتها من الخادم نفسه، فتبقى قابلة
+   للمنح/المنع/المدة زي أي خانة — لا خيار نشاط مخفي (تدقيق §4). */
+var TEAM_SERVER_PERMS = {};
+function teamRegisterServerPerm(opt){
+  if(!opt || !opt.code) return null;
+  var known = null;
+  TEAM_PERMS.forEach(function(p){ if(p.code === opt.code) known = p; });
+  if(known) return known;
+  var key = 'srv:' + opt.code;
+  if(!TEAM_SERVER_PERMS[key]){
+    TEAM_SERVER_PERMS[key] = {
+      key: key, code: opt.code, group: opt.groupAr || 'خيارات إضافية',
+      groupAr: opt.groupAr || 'خيارات إضافية',
+      label: opt.labelAr || opt.code,
+      sensitive: !!opt.moneySensitive, serverOption: true, cats: []
+    };
+  }else{
+    if(opt.labelAr) TEAM_SERVER_PERMS[key].label = opt.labelAr;
+    if(opt.groupAr){ TEAM_SERVER_PERMS[key].group = opt.groupAr; TEAM_SERVER_PERMS[key].groupAr = opt.groupAr; }
+    TEAM_SERVER_PERMS[key].sensitive = !!opt.moneySensitive;
+  }
+  return TEAM_SERVER_PERMS[key];
+}
 function teamPermMeta(key){
   var found = null;
   TEAM_PERMS.forEach(function(p){ if(p.key === key) found = p; });
+  if(!found && key && TEAM_SERVER_PERMS[key]) found = TEAM_SERVER_PERMS[key];
   return found;
+}
+function teamAllPermMetas(){
+  var out = TEAM_PERMS.slice();
+  Object.keys(TEAM_SERVER_PERMS).forEach(function(k){ out.push(TEAM_SERVER_PERMS[k]); });
+  return out;
 }
 function teamPermCode(key){
   var p = teamPermMeta(key);
@@ -7158,8 +7189,14 @@ function teamKeyForCode(code){
   if(!code) return null;
   if(teamPermMeta(code)) return code;
   var found = null;
-  TEAM_PERMS.forEach(function(p){ if(p.code === code) found = p.key; });
+  teamAllPermMetas().forEach(function(p){ if(p.code === code) found = p.key; });
   return found;
+}
+function teamLabelForCode(code){
+  if(!code) return 'العضو كله';
+  var key = teamKeyForCode(code);
+  var meta = key ? teamPermMeta(key) : null;
+  return meta ? meta.label : code;
 }
 function teamCatOfBiz(b){
   if(!b) return '';
@@ -7195,9 +7232,13 @@ function teamWindowsOf(m){
 function teamWindowState(w, nowMs){
   var now = (typeof nowMs === 'number') ? nowMs : Date.now();
   var starts = w && w.startsAt ? new Date(w.startsAt).getTime() : 0;
-  var ends = w && w.endsAt ? new Date(w.endsAt).getTime() : 0;
-  if(ends && ends <= now) return 'past';
-  if(starts && starts > now) return 'future';
+  var ends = w && w.endsAt ? new Date(w.endsAt).getTime() : NaN;
+  /* نهاية غايبة/مشوّهة = منتهية (fail closed زي الخادم) — مش
+     «نشطة للأبد» (تدقيق العقد §3). بداية غايبة تفضل نشطة لحد
+     النهاية لأن الخادم يبعت startsAt دايمًا والعرض القديم بلا
+     بداية كان شغال كده. */
+  if(!isFinite(ends) || ends <= now) return 'past';
+  if(isFinite(starts) && starts > now) return 'future';
   return 'active';
 }
 function teamPermanentCodes(m){
@@ -7231,18 +7272,25 @@ function teamEffectiveCodes(m){
   var eff = Array.isArray(m.effectivePermissions) ? m.effectivePermissions
     : (m.server && Array.isArray(m.server.effectivePermissions) ? m.server.effectivePermissions : null);
   if(eff) return eff.slice();
+  /* نفس ترتيب الخادم بالظبط (تدقيق §3): منع العضو كله يفرّغ،
+     العضو غير النشط فعليًا بلا أكواد، وبعدين السماح يضيف
+     والمنع يشيل أخيرًا — المنع يكسب مهما كان ترتيب القائمة. */
+  if(teamEffectiveStatus(m) !== 'active') return [];
   var codes = teamPermanentCodes(m);
   var windows = teamWindowsOf(m);
-  var wholeDeny = false;
   windows.forEach(function(w){
-    if(teamWindowState(w) !== 'active') return;
-    if(!w.code){ if(w.effect === 'deny') wholeDeny = true; return; }
+    if(!w.code || w.effect !== 'allow' || teamWindowState(w) !== 'active') return;
     var key = teamKeyForCode(w.code);
     var code = key ? teamPermCode(key) : w.code;
-    if(w.effect === 'allow' && codes.indexOf(code) < 0) codes.push(code);
-    if(w.effect === 'deny') codes = codes.filter(function(c){ return c !== code; });
+    if(codes.indexOf(code) < 0) codes.push(code);
   });
-  return wholeDeny ? [] : codes;
+  windows.forEach(function(w){
+    if(!w.code || w.effect !== 'deny' || teamWindowState(w) !== 'active') return;
+    var key = teamKeyForCode(w.code);
+    var code = key ? teamPermCode(key) : w.code;
+    codes = codes.filter(function(c){ return c !== code; });
+  });
+  return codes;
 }
 function teamEffectiveOn(m, key){
   var code = teamPermCode(key);
@@ -7257,12 +7305,16 @@ function teamEffectiveStatus(m){
   /* غياب معلومة الحالة خالص (خادم قديم) = نشط كما كان، لا قفل. */
   var permanent = (m.active !== undefined) ? !!m.active
     : (statusVal ? statusVal === 'active' : true);
-  var result = permanent ? 'active' : 'inactive';
+  /* منع العضو كله يكسب سماحه مهما كان الترتيب (زي الخادم). */
+  var wholeDeny = false, wholeAllow = false;
   teamWindowsOf(m).forEach(function(w){
     if(w.code || teamWindowState(w) !== 'active') return;
-    result = (w.effect === 'deny') ? 'inactive' : 'active';
+    if(w.effect === 'deny') wholeDeny = true;
+    if(w.effect === 'allow') wholeAllow = true;
   });
-  return result;
+  if(wholeDeny) return 'inactive';
+  if(permanent || wholeAllow) return 'active';
+  return 'inactive';
 }
 /* تحويل وقت حائط القاهرة (YYYY-MM-DDTHH:mm من datetime-local) إلى ISO
    UTC — التاجر يكتب بتوقيت القاهرة مهما كان توقيت جهازه. */
@@ -7320,9 +7372,7 @@ function teamTemporaryBannerText(m){
   teamWindowsOf(m).forEach(function(w){
     var state = teamWindowState(w);
     if(state === 'past') return;
-    var key = teamKeyForCode(w.code);
-    var label = !w.code ? 'حسابك في النشاط كله' : (key ? teamPermMeta(key).label : null);
-    if(!label) return;
+    var label = !w.code ? 'حسابك في النشاط كله' : teamLabelForCode(w.code);
     var dir = (w.effect === 'deny') ? 'معطّل مؤقتًا' : 'مفعّل مؤقتًا';
     parts.push(state === 'future'
       ? (label + ' ' + dir + ' من ' + teamFmtCairo(w.startsAt) + ' لحد ' + teamFmtCairo(w.endsAt))
@@ -7330,12 +7380,71 @@ function teamTemporaryBannerText(m){
   });
   return parts.length ? (' مدد مؤقتة: ' + parts.join('؛ ') + ' بتوقيت القاهرة.') : '';
 }
+/* إعادة مزامنة عند حدود المدة (تدقيق §6): بداية/نهاية نافذة
+   تغيّر الفعلي من غير أي حدث خادم، فالمؤقّت يصحّي الشاشة عند
+   أقرب حد جاي ويعيد المزامنة بدل ما تفضل قديمة لحد تحديث يدوي. */
+var TEAM_BOUNDARY_TIMER = null;
+var TEAM_BOUNDARY_AT = 0;
+function teamNextBoundaryMs(rows, nowMs){
+  var now = (typeof nowMs === 'number') ? nowMs : Date.now();
+  var next = 0;
+  (rows || []).forEach(function(m){
+    teamWindowsOf(m).forEach(function(w){
+      [w && w.startsAt, w && w.endsAt].forEach(function(t){
+        var ms = t ? new Date(t).getTime() : NaN;
+        if(isFinite(ms) && ms > now && (!next || ms < next)) next = ms;
+      });
+    });
+  });
+  return next;
+}
+function teamScheduleBoundaryResync(rows, onBoundary, opts){
+  opts = opts || {};
+  var setFn = opts.setTimeoutFn || (typeof setTimeout === 'function' ? setTimeout : null);
+  var clearFn = opts.clearTimeoutFn || (typeof clearTimeout === 'function' ? clearTimeout : null);
+  if(!setFn) return 0;
+  var now = (typeof opts.nowMs === 'number') ? opts.nowMs : Date.now();
+  var next = teamNextBoundaryMs(rows, now);
+  if(!next){
+    if(TEAM_BOUNDARY_TIMER && clearFn) clearFn(TEAM_BOUNDARY_TIMER);
+    TEAM_BOUNDARY_TIMER = null; TEAM_BOUNDARY_AT = 0;
+    return 0;
+  }
+  if(TEAM_BOUNDARY_TIMER && TEAM_BOUNDARY_AT === next) return next;
+  if(TEAM_BOUNDARY_TIMER && clearFn) clearFn(TEAM_BOUNDARY_TIMER);
+  TEAM_BOUNDARY_AT = next;
+  /* سقف ٦ ساعات للقطعة الواحدة: مدد أطول من حد setTimeout
+     (٢٤ يوم) ما تلفش وتشتغل فورًا؛ عند الصحيان نعيد الحساب. */
+  var delay = Math.min(Math.max(next - now + 250, 250), 6 * 3600000);
+  TEAM_BOUNDARY_TIMER = setFn(function(){
+    TEAM_BOUNDARY_TIMER = null; TEAM_BOUNDARY_AT = 0;
+    if(teamNextBoundaryMs(rows) > Date.now() && next > Date.now()){
+      teamScheduleBoundaryResync(rows, onBoundary, opts);
+      return;
+    }
+    try{
+      if(typeof onBoundary === 'function') onBoundary();
+      else if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ if(typeof render === 'function') render(); });
+      else if(typeof render === 'function') render();
+    }catch(e){}
+  }, delay);
+  if(TEAM_BOUNDARY_TIMER && typeof TEAM_BOUNDARY_TIMER.unref === 'function'){
+    TEAM_BOUNDARY_TIMER.unref();
+  }
+  return next;
+}
 /* TEAM-OPTIONS-END */
 /* R4-D601: حالة صلاحية عضو كما تُعرض في خانات المنح — عضو قديم
    بخانة manageProducts الواحدة (قبل الفصل) يظهر بالثلاثة ممنوحة
    ما لم تُضبط خانة منفصلة صراحة، فلا تختفي صلاحيته من العرض. */
 function teamPermOn(m, key){
-  if(!m || !m.perms) return false;
+  if(!m) return false;
+  /* خيار كتالوج خادم بلا خانة محلية: حالته الدائمة من أكواد
+     العضو المخزنة نفسها. */
+  if(key && key.indexOf('srv:') === 0){
+    return teamPermanentCodes(m).indexOf(key.slice(4)) > -1;
+  }
+  if(!m.perms) return false;
   /* R4-D453/P-01: الحزم القديمة أسماء مستعارة للعرض فقط — منح مفرد
      واحد يكفي لظهور ما يخصه، والحزمة القديمة تعني أبناءها. */
   if(key === 'confirmReceipts') return teamPermOn(m, 'confirmOrderReceipts') || teamPermOn(m, 'confirmBookingReceipts');
@@ -7500,7 +7609,7 @@ function removeTeamMember(memberId){
 /* تغيير صلاحية واحدة لعضو فريق — للمالك بس */
 function setTeamPerm(memberId, key, on){
   if(guardVendorOwner('تغيير صلاحيات أعضاء الفريق')){ render(); return; }
-  if(TEAM_PERMS.map(function(p){ return p.key; }).indexOf(key) < 0){ toast('صلاحية غير معروفة — ماينفعش منحها.', true); return; }
+  if(!teamPermMeta(key)){ toast('صلاحية غير معروفة — ماينفعش منحها.', true); return; }
   var m = teamMemberOf(VENDOR_BIZ, memberId);
   if(!m){ toast('ماقدرناش نلاقي هذا العضو.', true); return; }
   if(!m.perms) m.perms = {};
@@ -32253,11 +32362,21 @@ function w4Err(e){
        nothing to DO, and lives only 3.4 s. Say so in Arabic and offer
        re-login instead of leaving the panel looking dead. Other statuses
        keep the existing behaviour (server message as-is). */
-    if(e && (e.status === 401 || e.status === 403)){
+    if(e && e.status === 401){
       /* R62 (D4) — sessions never expire (R59): a 401 means the session
          was ended (logout / revocation / suspension), never an expiry. */
       toast('تم إنهاء جلستك أو تغيّر الحساب المسجّل دخوله — سجّل دخولك مرة أخرى وبعدين أعد المحاولة.', true);
       try{ if(typeof openLogin === 'function') openLogin(); }catch(_){}
+      return;
+    }
+    if(e && e.status === 403){
+      /* تدقيق العقد §7: 403 مش نهاية جلسة — دي صلاحية/قاعدة عمل
+         (منح لصاحب النشاط بس، تعارض مصالح، …) ورسالة الخادم
+         العربية هي السبب الحقيقي. الإنجليزية الخام تتحول لعربي
+         واضح بدل فتح تسجيل الدخول على الفاضي. */
+      var msg403 = (e && e.message) ? String(e.message) : '';
+      toast(/[\u0600-\u06FF]/.test(msg403) ? msg403
+        : 'العملية دي مش مسموحة لحسابك الحالي — ممكن تكون لصاحب النشاط بس أو صلاحيتها مش معاك دلوقتي.', true);
       return;
     }
     toast((e && e.message) ? e.message : 'ماقدرناش نتصل بالمنصة', true);
@@ -37081,10 +37200,17 @@ var __w4orig_toggleTeamMember = (typeof toggleTeamMember === 'function') ? toggl
 function teamBizRelevantPerms(b){
   var catalogue = (b && TEAM_UI.optionsCatalogue[b.id]) || null;
   if(catalogue && catalogue.length){
-    var fromCatalogue = TEAM_PERMS.filter(function(p){
-      return catalogue.indexOf(p.code) > -1 || catalogue.indexOf(p.key) > -1;
+    /* كتالوج الخادم هو مصدر خيارات النشاط (تدقيق §4): الخانات
+       المحلية المعروفة + كل خيار خادم بلا خانة (باسمه ومجموعته
+       وحساسيته المالية من الخادم) — «كل خيار لنشاطه» فعلًا. */
+    var out = [];
+    catalogue.forEach(function(x){
+      var opt = (typeof x === 'string') ? {code: x} : x;
+      if(!opt || !opt.code) return;
+      var meta = teamRegisterServerPerm(opt);
+      if(meta && out.indexOf(meta) < 0) out.push(meta);
     });
-    if(fromCatalogue.length) return fromCatalogue;
+    if(out.length) return out;
   }
   return teamRelevantPerms(teamCatOfBiz(b));
 }
@@ -37092,7 +37218,7 @@ function teamWindowPillHTML(bizId, m, w, busy){
   var state = teamWindowState(w);
   if(state === 'past') return '';
   var key = teamKeyForCode(w.code);
-  var label = !w.code ? 'العضو كله' : (key ? teamPermMeta(key).label : 'صلاحية');
+  var label = !w.code ? 'العضو كله' : teamLabelForCode(w.code);
   var dir = (w.effect === 'deny') ? 'معطّل مؤقتًا' : 'مفعّل مؤقتًا';
   var when = (state === 'future')
     ? ('هيبدأ ' + teamFmtCairo(w.startsAt) + ' وينتهي ' + teamFmtCairo(w.endsAt))
@@ -37139,7 +37265,13 @@ function teamGroupedPermsHTML(b, m, busy){
   var relevant = teamBizRelevantPerms(b);
   var relevantKeys = relevant.map(function(p){ return p.key; });
   var h = '';
-  TEAM_PERM_GROUPS.forEach(function(g){
+  var groups = TEAM_PERM_GROUPS.slice();
+  relevant.forEach(function(p){
+    if(!groups.some(function(g){ return g.id === p.group; })){
+      groups.push({id: p.group, label: p.groupAr || p.group, desc: 'خيارات نشاطك من كتالوج المنصة'});
+    }
+  });
+  groups.forEach(function(g){
     var perms = relevant.filter(function(p){ return p.group === g.id; });
     if(!perms.length) return;
     var onCount = perms.filter(function(p){ return teamEffectiveOn(m, p.key); }).length;
@@ -37161,15 +37293,24 @@ function teamGroupedPermsHTML(b, m, busy){
       + outside.map(function(p){ return teamPermRowHTML(b, m, p, busy); }).join('')
       + '</details>';
   }
-  /* أكواد ممنوحة بلا خانة في الواجهة: تُعرض وتُحفظ، لا تُخفى. */
-  var known = TEAM_PERMS.map(function(p){ return p.code; });
+  /* أكواد بلا خانة في الواجهة (كتالوج الخادم لسه ما وصلش أو
+     كود من بره الشاشة): الدائم منها يُعرض ويُحفظ، ونوافذها
+     المؤقتة ظاهرة بحبة وزر إنهاء — مفيش منح فعلي مخفي (§4). */
+  var known = relevant.map(function(p){ return p.code; })
+    .concat(TEAM_PERMS.map(function(p){ return p.code; }));
   var unknown = teamPermanentCodes(m).filter(function(c){
     return known.indexOf(c) < 0 && ['products.manage','orders.update'].indexOf(c) < 0;
   });
-  if(unknown.length){
-    h += '<details style="margin:10px 0"><summary style="font-weight:800;min-height:44px;cursor:pointer">أكواد ممنوحة بلا خانة (' + unknown.length + ') — محفوظة كما هي</summary>'
-      + '<p class="small muted">أكواد اتمنحت من بره الشاشة دي، وهتفضل زي ما هي عند أي حفظ: '
-      + unknown.map(function(c){ return '<span dir="ltr">' + esc(c) + '</span>'; }).join('، ') + '</p></details>';
+  var unknownWindows = teamWindowsOf(m).filter(function(w){
+    return w.code && known.indexOf(w.code) < 0 && teamWindowState(w) !== 'past';
+  });
+  if(unknown.length || unknownWindows.length){
+    h += '<details open style="margin:10px 0"><summary style="font-weight:800;min-height:44px;cursor:pointer">أكواد بلا خانة (' + unknown.length + ' دائمة، ' + unknownWindows.length + ' مدة مؤقتة) — محفوظة كما هي</summary>'
+      + (unknown.length ? '<p class="small muted">أكواد اتمنحت من بره الشاشة دي، وهتفضل زي ما هي عند أي حفظ: '
+        + unknown.map(function(c){ return '<span dir="ltr">' + esc(c) + '</span>'; }).join('، ') + '</p>' : '')
+      + (unknownWindows.length ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:2px 0 8px">'
+        + unknownWindows.map(function(w){ return teamWindowPillHTML(b.id, m, w, busy); }).join(' ') + '</div>' : '')
+      + '</details>';
   }
   return h;
 }
@@ -37178,7 +37319,13 @@ function teamInvitePermsHTML(b){
   var relevant = teamBizRelevantPerms(b);
   var defaults = teamPresetKeys('staff', cat).filter(function(k){ return relevant.some(function(p){ return p.key === k; }); });
   var h = '';
-  TEAM_PERM_GROUPS.forEach(function(g){
+  var groups = TEAM_PERM_GROUPS.slice();
+  relevant.forEach(function(p){
+    if(!groups.some(function(g){ return g.id === p.group; })){
+      groups.push({id: p.group, label: p.groupAr || p.group, desc: 'خيارات نشاطك من كتالوج المنصة'});
+    }
+  });
+  groups.forEach(function(g){
     var perms = relevant.filter(function(p){ return p.group === g.id; });
     if(!perms.length) return;
     h += '<fieldset style="border:1px solid var(--line,#e5e0d5);border-radius:12px;padding:8px 12px;margin:10px 0">'
@@ -37202,7 +37349,7 @@ function updateTeamInviteSummary(){
   var el = document.getElementById('tm-perm-summary');
   if(!el) return;
   var n = 0;
-  TEAM_PERMS.forEach(function(p){
+  teamAllPermMetas().forEach(function(p){
     var box = document.getElementById('tm-perm-' + p.key);
     if(box && box.checked) n++;
   });
@@ -37228,18 +37375,24 @@ function teamRetrySync(bizId){
 /* كتالوج خيارات اختياري من الخادم: لو موجود يصفّي، ولو غايب أو
    شكله غير مفهوم التصفية المحلية حسب القسم شغالة زي ما هي. */
 function teamFetchPermissionOptions(bizId){
-  if(TEAM_UI.optionsAttempt[bizId]) return;
-  TEAM_UI.optionsAttempt[bizId] = true;
+  /* اختياري — غيابه مش خطأ، بس فشل مرة ما يقفلش الكتالوج طول
+     الجلسة (تدقيق §4): إعادة محاولة بعد ٣٠ ثانية لحد ما يوصل،
+     وبعد وصوله يفضل ثابت لنشاطه. */
+  if(TEAM_UI.optionsCatalogue[bizId]) return;
+  var last = TEAM_UI.optionsAttempt[bizId] || 0;
+  if(last && Date.now() - last < 30000) return;
+  TEAM_UI.optionsAttempt[bizId] = Date.now();
   apiGet('/vendors/' + bizId + '/team/permission-options').then(function(r){
     var list = Array.isArray(r) ? r : (r && (r.options || r.permissions || r.items));
     if(!Array.isArray(list) || !list.length) return;
-    var codes = [];
+    var options = [];
     list.forEach(function(x){
-      var code = (typeof x === 'string') ? x : (x && (x.code || x.key));
-      if(code) codes.push(code);
+      var opt = (typeof x === 'string') ? {code: x}
+        : (x && (x.code || x.key)) ? {code: x.code || x.key, labelAr: x.labelAr, groupAr: x.groupAr, moneySensitive: x.moneySensitive} : null;
+      if(opt && opt.code){ teamRegisterServerPerm(opt); options.push(opt); }
     });
-    if(codes.length){ TEAM_UI.optionsCatalogue[bizId] = codes; render(); }
-  }).catch(function(){ /* اختياري — غيابه مش خطأ */ });
+    if(options.length){ TEAM_UI.optionsCatalogue[bizId] = options; render(); }
+  }).catch(function(){ /* اختياري — غيابه مش خطأ، والمحاولة الجاية بعد ٣٠ ثانية */ });
 }
 vendorTeamTab = function(b){
   /* الموظف لا يرى شاشة منح الصلاحيات أصلًا (أحمد 2026-12-11). */
@@ -37300,6 +37453,12 @@ vendorTeamTab = function(b){
     h += '<div class="empty">لا يوجد أعضاء في فريقك بعد — ابعت أول دعوة من النموذج أعلاه، وهتظهر هنا بعد قبولها.</div>';
     return h;
   }
+  /* صحيان عند أقرب بداية/نهاية مدة وإعادة مزامنة الفريق (§6). */
+  try{ teamScheduleBoundaryResync(team, function(){
+    TEAM_UI.teamAttempt[bizId] = 0;
+    if(typeof W4 !== 'undefined' && W4.teamLoaded) W4.teamLoaded[bizId] = 0;
+    w4SyncTeam(bizId).then(function(){ try{ render(); }catch(e){} });
+  }); }catch(e){}
   h += '<div class="grid" style="gap:10px">';
   team.forEach(function(m){
     var busy = !!TEAM_UI.busy[m.id];
@@ -37351,9 +37510,9 @@ addTeamMember = function(){
   var roleEl = document.getElementById('tm-role');
   var role = roleEl ? roleEl.value : 'staff';
   var perms = [];
-  TEAM_PERMS.forEach(function(p){
+  teamAllPermMetas().forEach(function(p){
     var el = document.getElementById('tm-perm-' + p.key);
-    if(el && el.checked && W4_TEAM_PERM[p.key]) perms = perms.concat(W4_TEAM_PERM[p.key]);
+    if(el && el.checked) perms = perms.concat(W4_TEAM_PERM[p.key] || [p.code]);
   });
   var body = {name: empName, phone: empPhone, role: role, permissions: perms};
   var tempKey = ((document.getElementById('tm-temp-perm') || {}).value || '');
@@ -37374,7 +37533,7 @@ addTeamMember = function(){
   dnCreatePost('/vendors/' + bizId + '/team-invitations', body).then(function(){
     TEAM_UI.busy.__invite = false;
     var extra = body.permissionWindows
-      ? (' ومعاها «' + teamPermMeta(tempKey).label + '» ' + (body.permissionWindows[0].effect === 'deny' ? 'معطّلة' : 'مفعّلة') + ' مؤقتًا حتى ' + teamFmtCairo(body.permissionWindows[0].endsAt) + ' بتوقيت القاهرة.')
+      ? (' ومعاها «' + teamPermMeta(tempKey).label + '» ' + (body.permissionWindows[0].effect === 'deny' ? 'معطّلة' : 'مفعّلة') + ' مؤقتًا من أول ما يقبل الدعوة ولمدة ' + Math.max(1, Math.round((new Date(body.permissionWindows[0].endsAt).getTime() - Date.now()) / 3600000)) + ' ساعة.')
       : '';
     toast('اتبعتت دعوة الانضمام — العضو ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه.' + extra);
     try{ I1.pendingAt[bizId] = 0; }catch(e){}
@@ -37436,12 +37595,12 @@ setTeamPerm = function(memberId, key, on){
     : (Array.isArray(m.codes) ? m.codes : null);
   var perms;
   if(orig){
-    var keyCodes = W4_TEAM_PERM[key] || [];
+    var keyCodes = W4_TEAM_PERM[key] || [meta.code];
     perms = orig.filter(function(c){ return keyCodes.indexOf(c) < 0; });
     if(on) perms = perms.concat(keyCodes);
   }else{
     perms = [];
-    TEAM_PERMS.forEach(function(p){ if(teamPermOn(m, p.key) && W4_TEAM_PERM[p.key]) perms = perms.concat(W4_TEAM_PERM[p.key]); });
+    teamAllPermMetas().forEach(function(p){ if(teamPermOn(m, p.key)) perms = perms.concat(W4_TEAM_PERM[p.key] || [p.code]); });
   }
   m.codes = perms.slice();
   if(m.server) m.server.permissions = perms.slice();
@@ -37472,7 +37631,10 @@ function applyTeamMemberPreset(memberId, role){
   var bizRelevant = teamBizRelevantPerms(b);
   var keys = teamPresetKeys(role, cat).filter(function(k){ return bizRelevant.some(function(p){ return p.key === k; }); });
   if(!confirm('تضبط صلاحيات «' + m.name + '» على بريسيت «' + roleLabelAr(role) + '» لقسم نشاطك (' + keys.length + ' صلاحية)؟ الصلاحيات الممنوحة خارج قسمك والأكواد بلا خانة هتفضل زي ما هي، وتقدر تعدّل أي مفتاح بعدها.')) return;
-  var relevantCodes = bizRelevant.map(function(p){ return p.code; });
+  /* البريسيت يضبط خانات القسم المعروفة بس — منح خيارات كتالوج
+     الخادم والأكواد بره القسم تفضل زي ما هي (§4). */
+  var relevantCodes = bizRelevant.filter(function(p){ return !p.serverOption; })
+    .map(function(p){ return p.code; });
   var preserved = teamPermanentCodes(m).filter(function(c){ return relevantCodes.indexOf(c) < 0; });
   var perms = preserved.concat(keys.map(function(k){ return teamPermCode(k); }));
   TEAM_UI.busy[memberId] = true;
@@ -37616,8 +37778,7 @@ function endTeamWindow(memberId, windowId){
   try{ m = teamMemberOf(bizId, memberId); }catch(e){}
   var w = null;
   if(m) teamWindowsOf(m).forEach(function(x){ if(x.id === windowId) w = x; });
-  var key = w ? teamKeyForCode(w.code) : null;
-  var label = !w || !w.code ? 'العضو كله' : (key ? teamPermMeta(key).label : 'الصلاحية');
+  var label = !w || !w.code ? 'العضو كله' : teamLabelForCode(w.code);
   if(!confirm('تنهي مدة «' + label + '» للموظف «' + (m ? m.name : '') + '» دلوقتي ويرجع للوضع الدائم على طول؟')) return;
   TEAM_UI.busy[memberId] = true;
   render();
@@ -37771,6 +37932,7 @@ function i2CourierExtrasHTML(){
   (I2.invitations || []).forEach(function(inv){
     h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">دعوة انضمام واردة</h3>'
       + '<p class="small" style="margin:0 0 10px">دعاك نشاط «' + esc(inv.vendorName || 'نشاط') + '» للانضمام بدور «' + esc(roleLabelAr(inv.role)) + '». ما تبقاش تابعًا له إلا لو قبلت بنفسك.</p>'
+      + (typeof teamInviteConsentHTML === 'function' ? teamInviteConsentHTML(inv) : '')
       + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',true)">قبول الدعوة</button>'
       + '<button class="btn btn-ghost btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',false)">رفض</button></div></section>';
   });
@@ -37858,9 +38020,8 @@ function i1PendingInvitationsHTML(bizId){
   list.forEach(function(inv){
     var busy = !!(I1.pendingBusy && I1.pendingBusy[inv.id]);
     var permLabels = (inv.permissions || []).map(function(c){
-      var k = teamKeyForCode(c);
-      return k ? teamPermMeta(k).label : null;
-    }).filter(function(x){ return !!x; });
+      return teamLabelForCode(c);
+    });
     var tempText = teamTemporaryBannerText(inv);
     h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span> <span class="small muted">الدور: ' + esc(roleLabelAr(inv.role || 'staff')) + '</span>'
       + (permLabels.length ? '<br /><span class="small">الصلاحيات: ' + esc(permLabels.join('، ')) + '</span>' : '')
@@ -37894,6 +38055,34 @@ function i1CancelInvitation(bizId, invitationId){
     render();
   });
 }
+/* بطاقة قبول المدعو (§5): يشوف الصلاحيات الدائمة والمدد
+   المؤقتة المعروضة عليه قبل ما يقبل أو يرفض — لا قبول على عماه.
+   مدة الدعوة تبدأ من القبول، فتتعرض بطولها لا بنهاية مخزنة. */
+function teamInviteConsentHTML(inv){
+  var perms = (inv && inv.permissions) || [];
+  var windows = teamWindowsOf(inv || {});
+  var h = '';
+  h += '<p class="small" style="margin:0 0 6px">الصلاحيات المعروضة عليك: <b>'
+    + (perms.length ? esc(perms.map(function(c){ return teamLabelForCode(c); }).join('، ')) : 'من غير صلاحيات لوحة')
+    + '</b>.</p>';
+  windows.forEach(function(w){
+    var label = !w.code ? 'عضويتك كلها' : ('صلاحية «' + teamLabelForCode(w.code) + '»');
+    var dir = (w.effect === 'deny') ? 'معطّلة مؤقتًا' : 'مفعّلة مؤقتًا';
+    var starts = w.startsAt ? new Date(w.startsAt).getTime() : NaN;
+    var ends = w.endsAt ? new Date(w.endsAt).getTime() : NaN;
+    var when;
+    if(isFinite(starts) && starts > Date.now() + 3600000 && isFinite(ends)){
+      when = 'من ' + teamFmtCairo(w.startsAt) + ' لحد ' + teamFmtCairo(w.endsAt) + ' بتوقيت القاهرة';
+    }else if(isFinite(starts) && isFinite(ends) && ends > starts){
+      var hours = Math.round((ends - starts) / 3600000);
+      when = 'لمدة ' + (hours >= 48 ? (Math.round(hours / 24) + ' يوم') : (Math.max(1, hours) + ' ساعة')) + ' من أول ما تقبل الدعوة';
+    }else{
+      when = 'لمدة مؤقتة من أول ما تقبل الدعوة';
+    }
+    h += '<p class="small" style="margin:0 0 6px">' + esc(label) + ' هتبقى <b>' + dir + '</b> ' + esc(when) + '، وبعدها ترجع للوضع الدائم.</p>';
+  });
+  return h;
+}
 /* TEAM-PENDING-END */
 /* دعواتي الواردة + مدخل لوحة النشاط اللي أنا موظف فيه — في «حسابي» */
 function i1FetchMyInvitations(){
@@ -37912,10 +38101,16 @@ function i1MyTeamHTML(){
   (I1.invitations || []).forEach(function(inv){
     h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">دعوة انضمام لفريق نشاط</h3>'
       + '<p class="small" style="margin:0 0 10px">دعاك نشاط «' + esc(inv.vendorName || 'نشاط') + '» للانضمام لفريقه بدور «' + esc(roleLabelAr(inv.role)) + '». ما تبقاش موظفًا عنده إلا لو قبلت بنفسك — وبعد القبول تدخل لوحته بصلاحياتك بس.</p>'
+      + teamInviteConsentHTML(inv)
       + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',true)">قبول الدعوة</button>'
       + '<button class="btn btn-ghost btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',false)">رفض</button></div></section>';
   });
   var memberships = (typeof S !== 'undefined' && S.meTeamMemberships) || [];
+  /* صحيان عند حدود مددي وإعادة مزامنة حسابي (§6). */
+  try{ teamScheduleBoundaryResync(memberships, function(){
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
+    else if(typeof render === 'function') render();
+  }); }catch(e){}
   memberships.forEach(function(m){
     h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">أنت موظف في نشاط «' + esc(m.vendorName || 'نشاط') + '»</h3>'
       + '<p class="small" style="margin:0 0 10px">ادخل لوحة النشاط بحسابك — هتشوف تبويبات وأزرار صلاحياتك بس.</p>'
