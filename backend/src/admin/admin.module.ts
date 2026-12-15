@@ -54,7 +54,7 @@ import {
   normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount, isGrantablePermission,
   mergeRolePermissionsFromMap, dashboardCounterVisibility,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
-  PRINCIPAL_ROLES, EMPLOYEE_ROLE_TEMPLATES, isGrantablePermission,
+  PRINCIPAL_ROLES, EMPLOYEE_ROLE_TEMPLATES,
 } from '../role-permissions';
 // جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
 import { formatCairoDateTime, actorRoleLabel } from '../audit-format';

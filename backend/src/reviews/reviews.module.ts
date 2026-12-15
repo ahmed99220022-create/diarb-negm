@@ -335,7 +335,6 @@ export class ReviewsService {
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw new ForbiddenException('المستخدم غير موجود');
     await assertOwnerOptionEnabled(this.ds.getRepository(AppConfig), 'reviews_new');
-    if (user.canReview === false) {
     if (!userToggleAllowed(user.canReview, user.canReviewExpiresAt)) {
       throw new ForbiddenException({
         code: 'REVIEWS_DISABLED',

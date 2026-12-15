@@ -1032,6 +1032,7 @@ export function teamPermissionOptionsForActivity(
 export function teamPermissionLabelAr(code: string | null | undefined): string {
   if (!code) return 'عضوية فريق النشاط كلها';
   return TEAM_OPTION_LABELS[code]?.[0] ?? code;
+}
 
 /** Timed option toggles (Ahmed 2026-12-15, option-toggles.ts):
  *  option keys the platform owner may switch at global/user scope —
