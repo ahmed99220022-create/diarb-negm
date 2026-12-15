@@ -41,7 +41,14 @@ function qbRepo(rows: any[]) {
     createQueryBuilder: jest.fn(() => {
       const params: Record<string, unknown> = {};
       const qb: any = {
-        where: () => qb,
+        leftJoin: () => qb,
+        orderBy: () => qb,
+        take: () => qb,
+        skip: () => qb,
+        where: (_sql: string, p?: Record<string, unknown>) => {
+          Object.assign(params, p ?? {});
+          return qb;
+        },
         andWhere: (_sql: string, p?: Record<string, unknown>) => {
           Object.assign(params, p ?? {});
           return qb;
@@ -68,7 +75,7 @@ function financeSvc(over: Record<string, unknown>) {
     companyPayments: empty, companies: empty, couriers: empty,
     deliveries: empty, empCommRates: empty,
     subscriptions: empty, plans: empty, priceHistory: empty,
-    settlements: empty, employees: empty, audit: empty,
+    settlements: empty, employees: empty, audit: qbRepo([]),
     ds: { query: jest.fn(async () => []) },
     ...over,
   });

@@ -26,6 +26,9 @@ function stubRepo(extra: Record<string, unknown> = {}) {
     create: jest.fn((x: unknown) => x),
     save: jest.fn(async (x: unknown) => ({ ...(x as Record<string, unknown>), id: (x as Record<string, unknown>).id ?? 'row-1', createdAt: new Date() })),
     count: jest.fn().mockResolvedValue(0),
+    // workflow2: conditional claims (pending->confirmed/cancelled)
+    // land on the fake row; affected 1 like a winning DB update.
+    update: jest.fn(async () => ({ affected: 1 })),
     createQueryBuilder: jest.fn(() => qb),
     ...extra,
   };
@@ -279,7 +282,8 @@ describe('RecurringService — التأكيد والإلغاء', () => {
     const out = await ctx.svc.cancel(CUSTOMER, SUB_ID);
     expect(out.status).toBe('cancelled');
     expect(sub.status).toBe('cancelled');
-    const savedDraft = (ctx.drafts.save as jest.Mock).mock.calls[0][0];
-    expect(savedDraft.status).toBe('cancelled');
+    // workflow2: pending drafts cancel via conditional update.
+    expect(ctx.drafts.update).toHaveBeenCalledWith(
+      { id: DRAFT_ID, status: 'pending' }, { status: 'cancelled' });
   });
 });

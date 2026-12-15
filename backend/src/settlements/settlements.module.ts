@@ -146,6 +146,13 @@ export class SettlementsService {
     const refundsAmt = round2(dto.refundsAmt ?? 0);
     const net = round2(dto.net ?? 0);
     if (!(net > 0)) throw new BadRequestException('صافي التسوية لازم يكون أكبر من صفر');
+    // Phase4 money2: refunds cannot exceed the sales they refund —
+    // an inconsistent snapshot (sales 100, refunds 500, net 50)
+    // poisoned every report that sums the three columns. Only when
+    // sales is stated (>0): a net-only settlement stays allowed.
+    if (sales > 0 && refundsAmt > sales) {
+      throw new BadRequestException('مبلغ الاستردادات في التسوية لا يمكن أن يكون أكبر من مبلغ المبيعات');
+    }
     const period = dto.period.trim();
     // R3-D120: «تسوية واحدة لكل تاجر + فترة» كانت فحصًا ثم إنشاءً بلا
     // قفل — 6 طلبات متزامنة أنشأت 4 صفوف. الآن الفحص والإدراج داخل

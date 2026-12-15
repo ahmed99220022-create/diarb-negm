@@ -904,10 +904,22 @@ export class OpsService {
     if (!TICKET_TRANSITIONS[t.status].includes(status)) {
       throw new BadRequestException(`ماينفعش تنقل التذكرة من «${t.status}» لـ«${status}»`);
     }
+    // Phase4 workflow2: conditional claim from the read status —
+    // plain save let concurrent resolved-vs-closed both pass the
+    // transition map, last writer won, and the creator got both
+    // contradictory notifications.
+    const from = t.status;
+    const claim = await this.tickets.update(
+      { id: t.id, status: from },
+      { status,
+        ...(status === 'resolved' ? { resolvedAt: new Date() } : {}),
+        ...(status === 'closed' ? { closedAt: new Date() } : {}) });
+    if (!claim.affected) {
+      throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
+    }
     t.status = status;
     if (status === 'resolved') t.resolvedAt = new Date();
     if (status === 'closed') t.closedAt = new Date();
-    await this.tickets.save(t);
     // FINISH-LINE (notifications-audit): resolving/closing a ticket
     // told its creator nothing — he kept waiting for an answer that
     // had already been given (or a closure he never saw).
@@ -929,20 +941,19 @@ export class OpsService {
       const days = (Date.now() - new Date(t.closedAt).getTime()) / 86400000;
       if (days > 7) throw new BadRequestException('التذكرة المقفولة تتفتح تاني خلال 7 أيام من قفلها بس — افتح تذكرة جديدة');
     }
+    // Phase4 workflow2: conditional claim (resolved|closed ->
+    // in_progress) with the stamps nulled in the same write —
+    // plain save raced a concurrent close (resurrected ticket,
+    // both sides notified) and needed a second QB write to null
+    // resolvedAt/closedAt (F32-SUP: save(undefined) is skipped).
+    const claim = await this.tickets.update(
+      { id: t.id, status: t.status },
+      { status: 'in_progress', resolvedAt: null, closedAt: null } as any);
+    if (!claim.affected) {
+      throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
+    }
     t.status = 'in_progress';
-    await this.tickets.save(t);
-    // F32-SUP — the old code assigned `undefined` here, which TypeORM
-    // `save` silently skips, so a reopened ticket KEPT its old
-    // resolvedAt/closedAt: the detail showed a close stamp on an open
-    // ticket and the KPIs counted it as resolved with the stale stamp.
-    // Null them explicitly (the `() => 'NULL'` form is the
-    // QueryDeepPartialEntity-accepted way to write SQL NULL).
-    await this.tickets
-      .createQueryBuilder()
-      .update(SupportTicket)
-      .set({ resolvedAt: () => 'NULL', closedAt: () => 'NULL' })
-      .where('id = :id', { id: t.id })
-      .execute();
+    (t as any).resolvedAt = null; (t as any).closedAt = null;
     // Sections audit: reopening told the other side nothing — the
     // assignee/admins never saw the ticket come back, and a staff
     // reopen never reached the creator.
@@ -2157,8 +2168,27 @@ export class OpsService {
         a.startsAt = d.startsAt; a.endsAt = d.endsAt;
       }
     }
+    // Phase4 money2 audit: conditional claim on the status read
+    // above. Read-then-save let a concurrent approve+reject both
+    // "win": the loser's full-row save resurrected its status while
+    // the winner's ledger insert/remove had already landed, leaving
+    // an approved ad with no ad_revenue row (or a rejected ad still
+    // counted as revenue). One CAS winner proceeds; the loser 409s
+    // and re-reads. Same-status re-review still claims (status
+    // unchanged), and the adPayments unique index keeps the ledger
+    // exactly-once there.
+    const prevStatus = a.status;
+    const claim = await this.ads.update(
+      { id, status: prevStatus },
+      {
+        status, reviewedBy: user.id, reviewNote: note ?? undefined,
+        startsAt: a.startsAt ?? null, endsAt: a.endsAt ?? null,
+      },
+    );
+    if (!claim.affected) {
+      throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر');
+    }
     a.status = status; a.reviewedBy = user.id; a.reviewNote = note ?? undefined;
-    await this.ads.save(a);
     // Finance audit #4: ledger follows verification exactly once;
     // rejection/ban reverses any ledger row (re-approval recreates
     // one row only, so reject->resubmit->approve = one revenue).
@@ -2181,7 +2211,7 @@ export class OpsService {
       }
       if (a.paymentStatus !== 'verified') {
         a.paymentStatus = 'verified';
-        await this.ads.save(a);
+        await this.ads.update({ id, status }, { paymentStatus: 'verified' });
       }
     }
     if (status === 'rejected' || status === 'banned') {
@@ -2189,7 +2219,7 @@ export class OpsService {
       if (rows.length) await this.adPayments.remove(rows);
       if (a.paymentStatus === 'verified') {
         a.paymentStatus = 'receipt_submitted';
-        await this.ads.save(a);
+        await this.ads.update({ id, status }, { paymentStatus: 'receipt_submitted' });
       }
     }
     // R35 F-Ads (D-75): banning the ADVERTISER bans all of his ads —
@@ -2201,8 +2231,18 @@ export class OpsService {
         if (sib.id === id || sib.status === 'banned' || sib.status === 'rejected') continue;
         const sameOwner = (a.createdById && sib.createdById === a.createdById) || (!a.createdById && sib.vendorId === a.vendorId);
         if (!sameOwner) continue;
+        const sibPrev = sib.status;
         sib.status = 'banned'; sib.reviewedBy = user.id; sib.reviewNote = note ?? 'banned with the advertiser';
-        await this.ads.save(sib);
+        const sibClaim = await this.ads.update(
+          { id: sib.id, status: sibPrev },
+          { status: 'banned', reviewedBy: user.id, reviewNote: sib.reviewNote });
+        if (!sibClaim.affected) continue;
+        // A sibling that was revenue-bearing loses its ledger row too
+        // (same rule as the main rejected/banned branch above) —
+        // banning the advertiser must not leave banned ads counted
+        // as ad revenue.
+        const sibRows = await this.adPayments.find({ where: { adId: sib.id } });
+        if (sibRows.length) await this.adPayments.remove(sibRows);
         bannedSiblingIds.push(sib.id);
       }
     }
