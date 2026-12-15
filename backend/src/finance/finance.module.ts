@@ -47,6 +47,19 @@ import {
   isDirectPaymentMethod, isCodPaymentMethod, allocateProductAmounts,
 } from './finance-buckets';
 import { commissionOf } from '../money';
+import {
+  resolveReportFilters, financeRowMatches, hasNarrowReportFilters, reportFiltersEcho,
+} from '../report-filters';
+import type { ReportFilterOpts, ResolvedReportFilters } from '../report-filters';
+
+/** Slice B (2026-12-15): finance report/ledger narrow filters — the
+ *  same vendor/activity/customer/courier/company/time dimensions the
+ *  admin reports already honour (Ahmed: reports filter by time, date,
+ *  vendor name, activity, customer, courier and company). */
+export type FinanceFilterOpts = Pick<ReportFilterOpts,
+  'vendorName' | 'activity' | 'activityId' | 'customerId' | 'customerName'
+  | 'courierId' | 'courierName' | 'companyId' | 'companyName' | 'company'
+  | 'timeFrom' | 'timeTo'>;
 import { computeEmployeeCommission, employeeOrderCollected } from '../employee-commission';
 import {
   DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
@@ -269,6 +282,11 @@ export interface ReportLine extends LineMoney {
    *  «اشتراك» في جدول النشاط عن العمولات المسددة (كانت تُجمع فيه
    *  خطأً فتخالف totals.subscription). */
   subKind?: 'subscription' | 'commission' | null;
+  /** Slice B: courier/company attribution for the narrow filters
+   *  (order lines via their delivery, delivery lines own courier,
+   *  company-payment lines own company; null = unattributed). */
+  courierId?: string | null;
+  companyId?: string | null;
 }
 
 @Injectable()
@@ -982,7 +1000,29 @@ export class FinanceService {
 
   // ---- GET /finance/report ----
   // التقرير المالي الشامل (S1): سطور مباعة/معلّقة/مستردة بتفصيل كل سطر + إجماليات الفترة + الربح؛ النطاق يُفرض من الخادم (المالك الكل، والتاجر/العميل/المندوب بياناته فقط).
-  async report(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string }) {
+  /** Resolve narrow finance filters (null = none supplied). Scope is
+   *  already enforced by resolveScope; filters only narrow the
+   *  caller's own scoped rows, so a vendor/customer/courier can never
+   *  widen into someone else's money by naming them — they just get
+   *  an empty slice. Invalid clock values are a 400, never ignored. */
+  private async resolveFinanceFilters(
+    opts: FinanceFilterOpts,
+  ): Promise<ResolvedReportFilters | null> {
+    if (!hasNarrowReportFilters(opts)) return null;
+    const [vendors, users, couriers, companies] = await Promise.all([
+      this.vendors.find(), this.users.find(), this.couriers.find(), this.companies.find(),
+    ]);
+    try {
+      return resolveReportFilters(opts, { vendors, users, couriers, companies });
+    } catch (e) {
+      throw new BadRequestException(
+        (e as Error).message === 'INVALID_CLOCK_RANGE'
+          ? 'وقت البدء لازم يكون قبل وقت النهاية أو يساويه (HH:MM)'
+          : 'الوقت لازم يكون بصيغة HH:MM (24 ساعة)');
+    }
+  }
+
+  async report(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string } & FinanceFilterOpts) {
     const scope = await this.resolveScope(user);
     const realCustomerScope = scope.kind === 'customer' || scope.kind === 'courier';
     const range = this.parseRange(q);
@@ -1457,6 +1497,7 @@ export class FinanceService {
               : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`,
             vendorId: cpById.get(cp.companyId)?.vendorId ?? null,
             vendorName: cpNameById.get(cp.companyId) ?? null,
+            companyId: cp.companyId,
             customerId: null, customerName: null, customerPhone: null,
             quantity: 1, amount: round2(Number(cp.amount)),
             itemsAmount: round2(Number(cp.amount)), deliveryFee: 0,
@@ -1560,6 +1601,7 @@ export class FinanceService {
           date: dayStr(d.createdAt) ?? '', time: timeStr(d.createdAt),
           item: `توصيل — ${o ? dVendorById.get(o.vendorId ?? '')?.nameAr ?? 'طلب' : 'طلب'}`,
           vendorId: o?.vendorId ?? null,
+          courierId: scope.courierId,
           vendorName: o ? dVendorById.get(o.vendorId ?? '')?.nameAr ?? null : null,
           customerId: o?.userId ?? null, customerName: cu?.fullName ?? null,
           customerPhone: cu?.phone ?? null,
@@ -1583,6 +1625,47 @@ export class FinanceService {
       }
     }
 
+    // ---- Slice B: narrow filters intersect BEFORE every total ----
+    // Headline totals, byVendor/byCustomer/bySection/byProduct/daily
+    // and reconciliation all derive from `lines` below, so filtering
+    // here makes every surface agree. Subscription/ad/settled-
+    // commission totals are recomputed from the filtered lines (the
+    // running sums above counted the unfiltered set). Platform costs
+    // and employee commission are not attributable to a narrow slice
+    // (same rule as the person filter) and drop to 0 — stated in the
+    // filters echo, never silently kept.
+    const narrow = await this.resolveFinanceFilters(q);
+    if (narrow) {
+      if (narrow.courierIds && orderList.length) {
+        const dRows = await this.deliveries.find({
+          where: orderList.map((o) => ({ orderId: o.id })),
+        });
+        const courierByOrderNo = new Map<string, string>();
+        const noById = new Map(orderList.map((o) => [o.id, o.orderNumber]));
+        for (const d of dRows) {
+          const no = noById.get(d.orderId);
+          if (no && d.courierId) courierByOrderNo.set(no, d.courierId);
+        }
+        for (const l of lines) {
+          if (l.kind === 'order' && !l.courierId) {
+            l.courierId = courierByOrderNo.get(l.no) ?? null;
+          }
+        }
+      }
+      const kept = lines.filter((l) => financeRowMatches(narrow, l));
+      lines.length = 0;
+      lines.push(...kept);
+      subscriptionTotal = round2(lines
+        .filter((l) => (l.kind === 'subscription' || l.kind === 'commission') && l.subKind !== 'commission')
+        .reduce((sum, l) => sum + l.gross, 0));
+      commissionSettledTotal = round2(lines
+        .filter((l) => (l.kind === 'subscription' || l.kind === 'commission') && l.subKind === 'commission')
+        .reduce((sum, l) => sum + l.gross, 0));
+      adRevenueTotal = round2(lines
+        .filter((l) => l.kind === 'ad')
+        .reduce((sum, l) => sum + l.gross, 0));
+    }
+
     // ---- التكاليف (المالك/الموظف فقط — لا تُعرض لغيرهما) ----
     // PERF — نطاق التاريخ يُدفع إلى قاعدة البيانات بدل تحميل كل الصفوف.
     let costsTotal = 0;
@@ -1593,7 +1676,7 @@ export class FinanceService {
     // فلتر شخص واحد (تاجر/عميل) للمالك: تكاليف المنصة كلها لا
     // تُنسب لشخص بعينه — كانت تُطرح كاملة في ربح فلتره فيظهر
     // خاسرًا بتكاليف ليست له. التكاليف في تقرير المنصة الكامل بس.
-    if (scope.isOwnerLike && !person) {
+    if (scope.isOwnerLike && !person && !narrow) {
       const costQb = this.costs.createQueryBuilder('c');
       if (range.from) costQb.andWhere('c.date >= :from', { from: range.from });
       if (range.to) costQb.andWhere('c.date <= :to', { to: range.to });
@@ -1616,7 +1699,7 @@ export class FinanceService {
     // فلتر عميل واحد: عمولة الموظفين المحسوبة من كل التجار
     // المجالَبين لا تُنسب لعميل — صفر في فلتره (فلتر التاجر يبقيها
     // لأنها منسوبة لتجاره هو أصلًا عبر vendorRows المصفّاة).
-    const employeeCommission = (person?.type === 'customer'
+    const employeeCommission = (narrow || person?.type === 'customer'
       || scope.kind === 'customer' || scope.kind === 'courier')
       ? 0
       : await this.accruedEmployeeCommission(vendorRows, orderList, range);
@@ -1904,6 +1987,19 @@ export class FinanceService {
       from: range.from ?? undefined, to: range.to ?? undefined, scope,
     });
 
+    // Slice B: under a narrow filter, zero-count vendor/section rows
+    // are noise from outside the slice — prune them (counts still
+    // reconcile: they contributed 0). Unfiltered reports keep the
+    // all-vendors table exactly as before.
+    if (narrow) {
+      for (let i = byVendor.length - 1; i >= 0; i--) {
+        if (byVendor[i].count === 0) byVendor.splice(i, 1);
+      }
+      for (let i = bySection.length - 1; i >= 0; i--) {
+        if (bySection[i].count === 0) bySection.splice(i, 1);
+      }
+    }
+
     // Fix round 2 (D9b) — إثبات المطابقة في الرد نفسه: كل جدول
     // مجموعُه يساوي العنوان، وأي باقٍ غير منسوب يظهر صراحةً لا
     // صامتًا. الواجهة تعرض هذه الأرقام تحت الإجماليات.
@@ -1936,6 +2032,13 @@ export class FinanceService {
       scope: scope.kind === 'all' ? 'all' : scope.kind,
       person,
       lines, totals, byVendor, byCustomer, bySection, byProduct, daily, approvals,
+      filters: {
+        ...reportFiltersEcho(q, null), from: range.from, to: range.to,
+        narrowActive: !!narrow,
+        note: narrow
+          ? 'كل الإجماليات والجداول من السطور المصفّاة نفسها؛ تكاليف المنصة وعمولة الموظفين غير منسوبة لشريحة ضيقة فهي صفر هنا'
+          : null,
+      },
       reconciliation,
       costsByCategory,
       // شغل التوصيل (مناديب الشركات + الحر) في نفس الفترة والنطاق —
@@ -1997,7 +2100,7 @@ export class FinanceService {
   // F32 (export-ledger): بناء الصفوف كله في ledgerRows() بلا سقف —
   // ledger() يصفّح فوقها للشاشة، وexportLedger() يصدّرها كاملة
   // (كان ينادي ledger() بلا limit فيرث سقف 500 ويقطع الملف صامتًا).
-  async ledger(user: AuthedUser, q: { from?: string; to?: string; limit?: string; offset?: string }) {
+  async ledger(user: AuthedUser, q: { from?: string; to?: string; limit?: string; offset?: string } & FinanceFilterOpts) {
     const rows = await this.ledgerRows(user, q);
     const limitRaw = Number(q.limit);
     const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 500;
@@ -2007,13 +2110,17 @@ export class FinanceService {
       items,
       total: rows.length,
       truncated: offset + items.length < rows.length,
+      filters: {
+        ...reportFiltersEcho(q, null),
+        narrowActive: hasNarrowReportFilters(q),
+      },
     };
   }
 
   // كل حركات الفترة بالنطاق الذي يفرضه resolveScope، مرتبة الأحدث
   // أولًا وبلا أي سقف — المصادر تُجلب كاملة أصلًا (بلا take) ثم
   // تُصفّى بالفترة هنا، فلا تكلفة إضافية على التصدير الكامل.
-  private async ledgerRows(user: AuthedUser, q: { from?: string; to?: string }) {
+  private async ledgerRows(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
     const scope = await this.resolveScope(user);
     const range = this.parseRange(q);
     const between = this.between(range.start, range.end);
@@ -2036,6 +2143,8 @@ export class FinanceService {
       // method as structured fields (the label already carried the
       // number as text; the owner/vendor reports read these).
       receiptNumber?: string | null; method?: string | null;
+      // Slice B: narrow-filter attribution (null = unattributed).
+      customerId: string | null; courierId: string | null; companyId: string | null;
       // مصروفات الشركة — فئة التكلفة (لصفوف kind 'cost' فقط).
       category?: string | null;
     };
@@ -2064,6 +2173,10 @@ export class FinanceService {
         ? await this.users.find({ where: confirmerIds.map((id) => ({ id })) })
         : [];
       const confirmerById = new Map(confirmers.map((u) => [u.id, u]));
+      const receiptDeliveries = oIds.length
+        ? await this.deliveries.find({ where: oIds.map((id) => ({ orderId: id })) })
+        : [];
+      const courierByOrder = new Map(receiptDeliveries.map((d) => [d.orderId, d.courierId]));
       for (const r of list) {
         const at = r.confirmedAt ?? r.createdAt;
         if (!inRange(at)) continue;
@@ -2077,6 +2190,9 @@ export class FinanceService {
           amount: round2(Number(r.amount)), direction: 'in', ref,
           actorName: r.confirmedBy ? confirmerById.get(r.confirmedBy)?.fullName ?? null : null,
           receiptNumber: r.receiptNumber ?? null, method: r.method,
+          customerId: r.userId ?? o?.userId ?? b?.userId ?? null,
+          courierId: r.orderId ? courierByOrder.get(r.orderId) ?? null : null,
+          companyId: null,
         });
       }
     }
@@ -2104,6 +2220,7 @@ export class FinanceService {
             : `اشتراك شهري مسدد — ${vById.get(sp.vendorId)?.nameAr ?? ''}`,
           amount: round2(Number(sp.amount)), direction: 'in',
           ref: vById.get(sp.vendorId)?.nameAr ?? null, actorName: null,
+          customerId: null, courierId: null, companyId: null,
         });
       }
       // الإعلانات المدفوعة المؤكدة (F11).
@@ -2126,6 +2243,7 @@ export class FinanceService {
           label: `إعلان مدفوع — ${camp?.titleAr ?? ''}`,
           amount: round2(Number(ap.amount)), direction: 'in',
           ref: camp?.titleAr ?? null, actorName: null,
+          customerId: null, courierId: null, companyId: null,
         });
       }
     }
@@ -2154,6 +2272,7 @@ export class FinanceService {
           label: `استرداد معتمد ${r.requestNumber} — ${r.vendorName ?? ''}`,
           amount: round2(Number(r.amount)), direction: 'out', ref: r.requestNumber,
           actorName: r.reviewedBy ? reviewerById.get(r.reviewedBy)?.fullName ?? null : null,
+          customerId: r.userId ?? null, courierId: null, companyId: null,
         });
       }
     }
@@ -2191,6 +2310,8 @@ export class FinanceService {
           amount: Math.max(0, round2(Number(o.total) - Number(o.walletCreditApplied ?? 0))),
           direction: 'in',
           ref: o.orderNumber, actorName: null,
+          customerId: o.userId ?? null,
+          courierId: dByOrder.get(o.id)?.courierId ?? null, companyId: null,
         });
       }
     }
@@ -2223,6 +2344,7 @@ export class FinanceService {
           label: `تحصيل نقدي حجز — ${b.bookingNumber}`,
           amount: cash, direction: 'in',
           ref: b.bookingNumber, actorName: null,
+          customerId: b.userId ?? null, courierId: null, companyId: null,
         });
       }
     }
@@ -2247,6 +2369,7 @@ export class FinanceService {
             : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? ''}`,
           amount: round2(Number(cp.amount)), direction: 'in',
           ref: cpNameById.get(cp.companyId) ?? null, actorName: null,
+          customerId: null, courierId: null, companyId: cp.companyId,
         });
       }
     }
@@ -2269,12 +2392,18 @@ export class FinanceService {
           amount: round2(Number(c.amount)), direction: 'out', ref: null,
           actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
           category: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
+          customerId: null, courierId: null, companyId: null,
         });
       }
     }
 
-    rows.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-    return rows;
+    // Slice B: same narrow intersection as the finance report — a
+    // supplied filter matches only rows attributed to it; costs and
+    // other unattributed rows drop out, never leak unfiltered.
+    const narrow = await this.resolveFinanceFilters(q);
+    const kept = narrow ? rows.filter((r) => financeRowMatches(narrow, r)) : rows;
+    kept.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+    return kept;
   }
 
   // ---- GET /finance/costs + POST /finance/costs ----
@@ -4183,6 +4312,7 @@ export class FinanceService {
     return this.listApprovalsInternal(user, q);
   }
 
+
   // ---- كتالوج التقارير + مطابقة دفتر المحفظة (global money 2026-12-15) ----
   /** Server-owned catalog: every money report/export + whether THIS
    *  caller may open/export it. Grants nothing — endpoints enforce. */
@@ -4235,15 +4365,15 @@ export class FinanceService {
   // الكل، والتاجر أنشطته، والعميل طلباته، والمندوب توصيلاته).
   // فلتر المسار يصفّي قسم السطور فقط؛ الإجماليات تبقى إجماليات
   // الفترة — نفس اتفاق فلتر الشاشة (wfinBucketFilter).
-  async exportReport(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string }) {
+  async exportReport(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string } & FinanceFilterOpts) {
     if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
       throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
     }
-    const rep = await this.report(user, { from: q.from, to: q.to, personType: q.personType, personId: q.personId });
+    const rep = await this.report(user, { ...q });
     return reportExportCsv(rep, { bucket: q.bucket || undefined });
   }
 
-  async exportLedger(user: AuthedUser, q: { from?: string; to?: string }) {
+  async exportLedger(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
     // F32: التصدير كامل دائمًا — ledgerRows بلا سقف صفحة، فلا
     // تختفي الحركات الأقدم من الملف ولا من إجمالياته فوق 500 حركة.
     const rows = await this.ledgerRows(user, q);
@@ -4284,6 +4414,7 @@ export class FinanceService {
 export class FinanceController {
   constructor(private svc: FinanceService) {}
 
+
   @UseGuards(JwtAuthGuard)
   @Get('catalog')
   catalog(@CurrentUser() u: AuthedUser) {
@@ -4298,9 +4429,8 @@ export class FinanceController {
 
   @UseGuards(JwtAuthGuard)
   @Get('report')
-  report(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
-    @Query('personType') personType?: string, @Query('personId') personId?: string) {
-    return this.svc.report(u, { from, to, personType, personId });
+  report(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.report(u, q ?? {});
   }
 
   /** دفع المستحقات (أحمد 2026-12-08): حساب التاجر على السيستم —
@@ -4325,8 +4455,8 @@ export class FinanceController {
 
   @UseGuards(JwtAuthGuard)
   @Get('ledger')
-  ledger(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
-    return this.svc.ledger(u, { from, to, limit, offset });
+  ledger(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.ledger(u, q ?? {});
   }
 
   @UseGuards(JwtAuthGuard)
@@ -4415,18 +4545,16 @@ export class FinanceController {
   @Get('export/report.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-report.csv"')
-  exportReport(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
-    @Query('personType') personType?: string, @Query('personId') personId?: string,
-    @Query('bucket') bucket?: string) {
-    return this.svc.exportReport(u, { from, to, personType, personId, bucket });
+  exportReport(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.exportReport(u, q ?? {});
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('export/ledger.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-ledger.csv"')
-  exportLedger(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
-    return this.svc.exportLedger(u, { from, to });
+  exportLedger(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.exportLedger(u, q ?? {});
   }
 
   @UseGuards(JwtAuthGuard)

@@ -1,4 +1,4 @@
-import { resolveReportFilters, parseClockTime } from './report-filters';
+import { resolveReportFilters, parseClockTime, financeRowMatches, hasNarrowReportFilters } from './report-filters';
 
 const data = {
   vendors: [
@@ -80,5 +80,44 @@ describe('report-filters (Phase8-A)', () => {
     expect(() => parseClockTime('9am')).toThrow();
     expect(() => resolveReportFilters({ timeFrom: '18:00', timeTo: '09:00' }, data)).toThrow();
     expect(resolveReportFilters({ timeFrom: '09:00' }, data).narrowActive).toBe(true);
+  });
+});
+
+describe('financeRowMatches (Slice B finance report/ledger filters)', () => {
+  const orderRow = { vendorId: 'v1', customerId: 'u3', courierId: 'c1', companyId: null, time: '10:30' };
+  const costRow = { vendorId: null, customerId: null, courierId: null, companyId: null, time: '' };
+  const companyPayRow = { vendorId: null, customerId: null, courierId: null, companyId: 'co1', time: '09:00' };
+  it('hasNarrowReportFilters detects every dimension', () => {
+    expect(hasNarrowReportFilters({})).toBe(false);
+    expect(hasNarrowReportFilters({ vendorName: ' ' })).toBe(false);
+    for (const k of ['vendorName','activity','activityId','customerId','customerName',
+      'courierId','courierName','companyId','companyName','company','timeFrom','timeTo']) {
+      expect(hasNarrowReportFilters({ [k]: 'x' })).toBe(true);
+    }
+  });
+  it('vendor/activity/customer intersect on row attribution', () => {
+    expect(financeRowMatches(resolveReportFilters({ vendorName: 'أحمد' }, data), orderRow)).toBe(true);
+    expect(financeRowMatches(resolveReportFilters({ activity: 'صيدلية' }, data), orderRow)).toBe(false);
+    expect(financeRowMatches(resolveReportFilters({ customerName: 'عميل' }, data), orderRow)).toBe(true);
+    expect(financeRowMatches(resolveReportFilters({ customerName: 'محمود' }, data), orderRow)).toBe(false);
+    // Unattributed rows never match a supplied filter.
+    expect(financeRowMatches(resolveReportFilters({ vendorName: 'أحمد' }, data), costRow)).toBe(false);
+    expect(financeRowMatches(resolveReportFilters({ customerName: 'عميل' }, data), costRow)).toBe(false);
+  });
+  it('courier/company: company-only matches company payment rows, courier+company does not', () => {
+    expect(financeRowMatches(resolveReportFilters({ courierName: 'مندوب الشركة' }, data), orderRow)).toBe(true);
+    expect(financeRowMatches(resolveReportFilters({ companyName: 'حر' }, data), orderRow)).toBe(false);
+    expect(financeRowMatches(resolveReportFilters({ companyName: 'السريع' }, data), orderRow)).toBe(true);
+    expect(financeRowMatches(resolveReportFilters({ companyId: 'co1' }, data), companyPayRow)).toBe(true);
+    expect(financeRowMatches(resolveReportFilters({ companyName: 'حر' }, data), companyPayRow)).toBe(false);
+    expect(financeRowMatches(
+      resolveReportFilters({ courierId: 'c1', companyId: 'co1' }, data), companyPayRow)).toBe(false);
+    expect(financeRowMatches(resolveReportFilters({ companyName: 'لا يوجد' }, data), orderRow)).toBe(false);
+  });
+  it('time window inclusive; timeless rows excluded under a time filter', () => {
+    const f = resolveReportFilters({ timeFrom: '10:30', timeTo: '10:30' }, data);
+    expect(financeRowMatches(f, orderRow)).toBe(true);
+    expect(financeRowMatches(f, costRow)).toBe(false);
+    expect(financeRowMatches(resolveReportFilters({ timeFrom: '10:31' }, data), orderRow)).toBe(false);
   });
 });

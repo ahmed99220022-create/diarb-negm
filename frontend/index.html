@@ -47879,7 +47879,7 @@ function adminReceivables(){
 }
 var WFIN_VIEWS = {};
 function wfinState(view){
-  if(!WFIN_VIEWS[view]){ WFIN_VIEWS[view] = {data:null, loading:false, err:'', from:'', to:'', personType:'', personId:'', bucket:'', costs:null, costsErr:false, ledger:null, ledgerErr:false, ledgerTotal:0, ledgerTruncated:false};
+  if(!WFIN_VIEWS[view]){ WFIN_VIEWS[view] = {data:null, loading:false, err:'', from:'', to:'', personType:'', personId:'', bucket:'', vendorName:'', activity:'', customerName:'', courierName:'', companyName:'', timeFrom:'', timeTo:'', costs:null, costsErr:false, ledger:null, ledgerErr:false, ledgerTotal:0, ledgerTruncated:false};
     /* قائمة الدخل (شريحة 1 من 8): الفترة الافتراضية الشهر الحالي
        (من أول الشهر إلى اليوم بتوقيت القاهرة) لا كل الفترات. */
     if(view === 'budget'){ var _bt = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0); WFIN_VIEWS[view].from = _bt.slice(0, 8) + '01'; WFIN_VIEWS[view].to = _bt; }
@@ -47906,6 +47906,11 @@ function wfinQS(st){
   if(st.to) q.push('to=' + encodeURIComponent(st.to));
   if(st.personType) q.push('personType=' + encodeURIComponent(st.personType));
   if(st.personId) q.push('personId=' + encodeURIComponent(st.personId));
+  /* Slice B: نفس فلاتر تقارير الإدارة — اسم التاجر/النشاط/العميل/
+     المندوب/الشركة/الوقت، تُمرَّر للتقرير والدفتر والتصدير معًا. */
+  ['vendorName','activity','customerName','courierName','companyName','timeFrom','timeTo'].forEach(function(k){
+    if(st[k]) q.push(k + '=' + encodeURIComponent(st[k]));
+  });
   return q.length ? '?' + q.join('&') : '';
 }
 function wfinRerender(view){
@@ -48423,6 +48428,13 @@ function wfinReportHTML(view, opts){
       + (opts.person ? '<div class="field"><label for="wfin-person-' + view + '">تقرير شخص محدد (مالك/موظف بس)</label><select id="wfin-person-' + view + '" onchange="wfinSetPerson(\'' + view + '\',this.value)">' + wfinPersonOptions(st).map(function(o){ return '<option value="' + esc(o.v) + '"' + (((st.personType && st.personId) ? (st.personType + ':' + st.personId) : '') === o.v ? ' selected' : '') + '>' + esc(o.t) + '</option>'; }).join('') + '</select></div>' : '')
       + (opts.vendorPerson ? '<div class="field"><label for="wfin-person-' + view + '">النشاط — تقارير منفصلة لكل نشاط</label><select id="wfin-person-' + view + '" onchange="wfinSetPerson(\'' + view + '\',this.value)">' + wfinMyVendorOptions(st).map(function(o){ return '<option value="' + esc(o.v) + '"' + (((st.personType && st.personId) ? (st.personType + ':' + st.personId) : '') === o.v ? ' selected' : '') + '>' + esc(o.t) + '</option>'; }).join('') + '</select></div>' : '')
       + '<div class="field"><label for="wfin-bucket-' + view + '">المسار</label><select id="wfin-bucket-' + view + '" onchange="wfinSetBucket(\'' + view + '\',this.value)">' + [['', '— الكل —'], ['sold', 'مباعة / مؤكدة'], ['pending', 'بانتظار الدفع'], ['refunded', 'مستردة'], ['cancelled', 'ملغاة']].map(function(o){ return '<option value="' + o[0] + '"' + (st.bucket === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div>'
+      + '<div class="field"><label for="wfin-vendorname-' + view + '">اسم التاجر</label><input id="wfin-vendorname-' + view + '" type="text" value="' + esc(st.vendorName || '') + '" onchange="wfinSet(\'' + view + '\',\'vendorName\',this.value.trim())" /></div>'
+      + '<div class="field"><label for="wfin-activity-' + view + '">النشاط</label><input id="wfin-activity-' + view + '" type="text" value="' + esc(st.activity || '') + '" onchange="wfinSet(\'' + view + '\',\'activity\',this.value.trim())" /></div>'
+      + '<div class="field"><label for="wfin-customer-' + view + '">العميل</label><input id="wfin-customer-' + view + '" type="text" value="' + esc(st.customerName || '') + '" onchange="wfinSet(\'' + view + '\',\'customerName\',this.value.trim())" /></div>'
+      + '<div class="field"><label for="wfin-courier-' + view + '">المندوب</label><input id="wfin-courier-' + view + '" type="text" value="' + esc(st.courierName || '') + '" onchange="wfinSet(\'' + view + '\',\'courierName\',this.value.trim())" /></div>'
+      + '<div class="field"><label for="wfin-company-' + view + '">شركة التوصيل (أو حر)</label><input id="wfin-company-' + view + '" type="text" value="' + esc(st.companyName || '') + '" onchange="wfinSet(\'' + view + '\',\'companyName\',this.value.trim())" /></div>'
+      + '<div class="field"><label for="wfin-timefrom-' + view + '">من وقت</label><input id="wfin-timefrom-' + view + '" type="time" value="' + esc(st.timeFrom || '') + '" onchange="wfinSet(\'' + view + '\',\'timeFrom\',this.value)" /></div>'
+      + '<div class="field"><label for="wfin-timeto-' + view + '">إلى وقت</label><input id="wfin-timeto-' + view + '" type="time" value="' + esc(st.timeTo || '') + '" onchange="wfinSet(\'' + view + '\',\'timeTo\',this.value)" /></div>'
       + '</div><p class="small muted" style="margin:8px 0 0">الفترة: ' + esc(d.from || st.from || 'البداية') + ' → ' + esc(d.to || st.to || 'اليوم') + ' — النطاق: ' + esc(d.scope || view) + (d.person ? ' — ' + esc(d.person.name || '') : '') + '</p></section>';
   }
   h += wfinTotalsHTML(t, {extra: view === 'owner' || view === 'employee'});
@@ -48491,10 +48503,7 @@ function wfinExportCSV(view){
    يتبع نطاق التقرير نفسه). */
 function wfinExportLedger(view){
   var st = wfinState(view);
-  var q = [];
-  if(st.from) q.push('from=' + encodeURIComponent(st.from));
-  if(st.to) q.push('to=' + encodeURIComponent(st.to));
-  return wfinDownloadCSV('/finance/export/ledger.csv' + (q.length ? '?' + q.join('&') : ''), 'diarb-negm-finance-ledger-' + view + '.csv');
+  return wfinDownloadCSV('/finance/export/ledger.csv' + wfinQS(st), 'diarb-negm-finance-ledger-' + view + '.csv');
 }
 /* تصدير ملخص المصروفات بالفئة بنفس الفترة. */
 function wfinExportCosts(){

@@ -55,6 +55,11 @@ export interface ResolvedReportFilters {
   vendorNameIds: Set<string> | null;
   customerIds: string[] | null;
   courierIds: string[] | null;
+  /** Real delivery-company ids matched by companyId/companyName
+   *  (null = no company filter; «حر» matches no company row). */
+  companyIds: Set<string> | null;
+  courierFilterActive: boolean;
+  companyFilterActive: boolean;
   timeFrom: string | null;
   timeTo: string | null;
   /** Any of customer/courier/company/time active (suppresses zero rows). */
@@ -120,6 +125,9 @@ export function resolveReportFilters(
     }
   }
   const companyRaw = (opts.companyName ?? opts.company ?? '').trim();
+  const courierFilterActive = !!(opts.courierId?.trim() || opts.courierName?.trim());
+  const companyFilterActive = !!(opts.companyId?.trim() || companyRaw);
+  let companyIds: Set<string> | null = null;
   // companyId and companyName/company are SEPARATE filters and must
   // INTERSECT (audit 2026-12-15 finding 2: they used to OR-union, and
   // «حر» silently ignored a supplied companyId). Each supplied one
@@ -127,6 +135,8 @@ export function resolveReportFilters(
   if (opts.companyId?.trim()) {
     const cid = opts.companyId.trim();
     const coName = data.companies.find((co) => co.id === cid)?.name;
+    companyIds = intersect(companyIds,
+      new Set(data.companies.filter((co) => co.id === cid).map((co) => co.id)));
     courierSet = intersect(courierSet, new Set(data.couriers.filter((c) =>
       c.companyId === cid || (coName ? nameMatches(c.company, coName) : false),
     ).map((c) => c.id)));
@@ -134,14 +144,16 @@ export function resolveReportFilters(
   if (companyRaw) {
     let byCompany: Set<string>;
     if (normName(companyRaw) === 'حر' || normName(companyRaw) === 'freelance') {
+      companyIds = intersect(companyIds, new Set<string>());
       byCompany = new Set(data.couriers
         .filter((c) => !c.companyId && !(c.company ?? '').trim()).map((c) => c.id));
     } else {
-      const companyIds = new Set(data.companies.filter((co) =>
+      const matchedCompanyIds = new Set(data.companies.filter((co) =>
         co.id === companyRaw || nameMatches(co.name, companyRaw),
       ).map((co) => co.id));
+      companyIds = intersect(companyIds, matchedCompanyIds);
       byCompany = new Set(data.couriers.filter((c) =>
-        (c.companyId && companyIds.has(c.companyId))
+        (c.companyId && matchedCompanyIds.has(c.companyId))
         || nameMatches(c.company, companyRaw),
       ).map((c) => c.id));
     }
@@ -154,7 +166,8 @@ export function resolveReportFilters(
   if (timeFrom && timeTo && timeFrom > timeTo) throw new Error('INVALID_CLOCK_RANGE');
 
   return {
-    vendorNameIds, customerIds, courierIds, timeFrom, timeTo,
+    vendorNameIds, customerIds, courierIds, companyIds,
+    courierFilterActive, companyFilterActive, timeFrom, timeTo,
     narrowActive: customerIds !== null || courierIds !== null || !!timeFrom || !!timeTo,
   };
 }
@@ -173,4 +186,48 @@ export function reportFiltersEcho(opts: ReportFilterOpts, categoryId: string | n
     companyName: opts.companyName ?? opts.company ?? null,
     timeFrom: opts.timeFrom ?? null, timeTo: opts.timeTo ?? null,
   };
+}
+
+/** True when any narrow (non-date) report filter was supplied. */
+export function hasNarrowReportFilters(opts: ReportFilterOpts): boolean {
+  return !!(opts.vendorName?.trim() || opts.activity?.trim() || opts.activityId?.trim()
+    || opts.customerId?.trim() || opts.customerName?.trim()
+    || opts.courierId?.trim() || opts.courierName?.trim()
+    || opts.companyId?.trim() || opts.companyName?.trim() || opts.company?.trim()
+    || opts.timeFrom?.trim() || opts.timeTo?.trim());
+}
+
+export interface FinanceFilterRow {
+  vendorId?: string | null;
+  customerId?: string | null;
+  courierId?: string | null;
+  companyId?: string | null;
+  /** Cairo HH:MM creation/movement time; '' = unattributed. */
+  time?: string | null;
+}
+
+/** Slice B (2026-12-15): the finance report/ledger share the admin
+ *  reports' filter intersection. Every supplied dimension must match
+ *  the row's own attribution — an unattributed row (platform cost,
+ *  subscription under a customer filter, …) never matches a supplied
+ *  filter, and a filter matching nothing yields an empty report,
+ *  never the unfiltered one. A company-only filter also matches the
+ *  company's own payment rows (companyId, no courier); once a courier
+ *  filter is also supplied those rows drop out (true intersection). */
+export function financeRowMatches(f: ResolvedReportFilters, row: FinanceFilterRow): boolean {
+  if (f.vendorNameIds && !(row.vendorId && f.vendorNameIds.has(row.vendorId))) return false;
+  if (f.customerIds && !(row.customerId && f.customerIds.includes(row.customerId))) return false;
+  if (f.courierIds) {
+    const byCourier = !!(row.courierId && f.courierIds.includes(row.courierId));
+    const byCompany = !f.courierFilterActive && f.companyFilterActive
+      && !!(row.companyId && f.companyIds?.has(row.companyId));
+    if (!byCourier && !byCompany) return false;
+  }
+  if (f.timeFrom || f.timeTo) {
+    const t = (row.time ?? '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) return false;
+    if (f.timeFrom && t < f.timeFrom) return false;
+    if (f.timeTo && t > f.timeTo) return false;
+  }
+  return true;
 }

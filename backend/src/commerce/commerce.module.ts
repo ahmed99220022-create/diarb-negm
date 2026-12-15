@@ -13367,9 +13367,13 @@ export class CommerceService {
           throw new BadRequestException('الحجز ده مفيهوش مبلغ محصّل يتسترد — الاسترداد بعد تحصيل الدفع بس.');
         }
         const collectedPaymentStatus = b.paymentStatus;
-        // السقف هو المحصّل فعلًا (paidAmount) لا إجمالي الحجز.
-        const collected = round2(Number(b.paidAmount ?? 0) > 0
-          ? Number(b.paidAmount) : Number(b.totalPrice));
+        // السقف هو المحصّل فعلًا لا إجمالي الحجز — نفس الدالة
+        // القانونية لمسار الإلغاء (bookingConfirmedPaidAmount):
+        // جزئي بلا paidAmount متتبع أو إيصال لسه معلّق = صفر مؤكد،
+        // فلا يُسترد مال لم يُدفع (النسخة القديمة كانت تسقط على
+        // totalPrice كاملًا في الحالتين). القديم المدفوع كاملًا بلا
+        // paidAmount يبقى بإجماليه كما كان.
+        const collected = bookingConfirmedPaidAmount(b);
         const priorRows = await em.find(RefundRequest, { where: { bookingId: b.id } });
         const priorApproved = round2(priorRows
           .filter((r) => APPROVED.includes(r.status))
