@@ -21,6 +21,7 @@
 // gated. Idempotent replays of an existing order/booking are never
 // gated either (callers check after their replay check).
 import { ForbiddenException } from '@nestjs/common';
+import { AuditLog } from './entities';
 
 export const OWNER_OPTIONS_KEY = 'owner_options';
 
@@ -268,6 +269,16 @@ export function applyOwnerOptionUpdate(
     if (endsAt.getTime() - startsAt.getTime() > MAX_OVERRIDE_MINUTES * 60000) {
       throw new Error('المدة أقصاها سنة');
     }
+    // Verify 2026-12-15: a window already over (or starting well in
+    // the past) was silently stored as a no-op — the owner believed
+    // he had paused/enabled something that never took effect. And a
+    // start years ahead dodged the ~1-year cap in spirit. Reject
+    // both; 5 minutes of clock-skew tolerance on the start.
+    if (endsAt.getTime() <= now.getTime()) throw new Error('وقت النهاية عدّى خلاص — اختر مدة لسه جاية');
+    if (startsAt.getTime() < now.getTime() - 5 * 60000) throw new Error('وقت البداية في الماضي — اختر وقت لسه جاي');
+    if (startsAt.getTime() > now.getTime() + MAX_OVERRIDE_MINUTES * 60000) {
+      throw new Error('وقت البداية أقصاه سنة من دلوقتي');
+    }
     after = {
       baseEnabled: current.baseEnabled,
       override: { enabled: input.enabled, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() },
@@ -288,11 +299,13 @@ export async function syncNewsSectionBase(
     findOne(opts: { where: { key: string } }): Promise<any>;
     save(row: any): Promise<any>;
     create(partial: any): any;
+    manager?: { save(entity: any, row: any): Promise<any> };
   },
   visible: boolean, actorId: string | null,
 ): Promise<void> {
   const row = await repo.findOne({ where: { key: OWNER_OPTIONS_KEY } });
   const store = parseOwnerOptionsStore(row?.value);
+  const before = store.news_section ? { ...store.news_section } : null;
   store.news_section = {
     baseEnabled: visible, override: null,
     updatedBy: actorId, updatedAt: new Date().toISOString(),
@@ -300,4 +313,22 @@ export async function syncNewsSectionBase(
   const value = { options: store };
   if (row) { row.value = value; await repo.save(row); }
   else await repo.save(repo.create({ key: OWNER_OPTIONS_KEY, value, description: 'Owner feature options registry (on/off + timed overrides)' }));
+  // Verify 2026-12-15 (audit completeness): the legacy news paths
+  // also write the registry (and clear any timed override) — that
+  // write must leave the same owner_option.updated trail as the
+  // registry endpoint, with before/after. Real TypeORM repos carry
+  // a manager; bare unit mocks without one skip the audit row.
+  if (repo.manager?.save) {
+    await repo.manager.save(AuditLog, {
+      actorId: actorId ?? undefined,
+      action: 'owner_option.updated',
+      resourceType: 'owner_option',
+      resourceId: 'news_section',
+      resourceName: OWNER_OPTION_BY_KEY.get('news_section')!.labelAr,
+      details: {
+        mode: 'permanent', source: 'legacy_news_toggle',
+        before, after: store.news_section, effectiveAfter: visible,
+      },
+    });
+  }
 }

@@ -11625,6 +11625,10 @@ export class CommerceService {
         return { ...(await this.presentPriorBooking(priorSvc)), vendorName: undefined, timeSlot: dto.timeSlot, quoteId: dto.quoteId ?? null };
       }
     }
+    // Owner options (verify 2026-12-15): service bookings are new
+    // bookings too — the bookings_new pause must cover this path,
+    // not only resource bookings. Idempotent replay above ungated.
+    await assertOwnerOptionEnabled(this.config, 'bookings_new');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
@@ -11685,6 +11689,8 @@ export class CommerceService {
       quotedPrice = Number(quote.price);
     }
     assertSupportedMethod(dto.paymentMethod);
+    // Owner options: pay_* pauses cover new service bookings too.
+    await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29 — نفس قاعدة
     // createBooking): كله-كاش يرفض الأونلاين، وغيره يرفض الكاش.
     const svcMode = vendorPaymentMode(vendor);

@@ -84,6 +84,12 @@ export class OwnerOptionsService {
     const now = new Date();
     const result = await this.ds.transaction(async (mgr) => {
       const cfgRepo = mgr.getRepository(AppConfig);
+      // Verify 2026-12-15: app_config.key has no unique constraint,
+      // so SELECT ... FOR UPDATE on a not-yet-existing row locks
+      // nothing — two concurrent FIRST writes could insert duplicate
+      // owner_options rows and enforcement findOne might read the
+      // stale one. An advisory xact lock serialises first creation.
+      await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['owner_options_registry']);
       // Row lock so two owner tabs cannot lose each other's update.
       const locked = await mgr.query(
         'SELECT id, value FROM app_config WHERE key = $1 FOR UPDATE', [OWNER_OPTIONS_KEY],
@@ -106,7 +112,11 @@ export class OwnerOptionsService {
         throw new BadRequestException(e instanceof Error ? e.message : 'تعديل غير صحيح');
       }
       const value = { options: applied.store };
-      if (locked[0]) await cfgRepo.update({ id: locked[0].id }, { value });
+      // Heal any pre-existing duplicate rows to the same value so a
+      // findOne on enforcement can never read a stale copy.
+      if (locked[0]) {
+        for (const row of locked) await cfgRepo.update({ id: row.id }, { value });
+      }
       else {
         await cfgRepo.save(cfgRepo.create({
           key: OWNER_OPTIONS_KEY, value,

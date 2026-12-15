@@ -4,8 +4,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  OWNER_OPTION_DEFS, applyOwnerOptionUpdate, assertOwnerOptionEnabled,
+  OWNER_OPTION_DEFS, PAYMENT_METHOD_OPTION, applyOwnerOptionUpdate, assertOwnerOptionEnabled,
   assertPaymentMethodOptionEnabled, effectiveOption, parseOwnerOptionsStore,
+  syncNewsSectionBase,
 } from './owner-options';
 import { OwnerOptionsService } from './owner-options.module';
 
@@ -221,5 +222,181 @@ describe('owner options — wiring pins (server-side, not UI-only)', () => {
     expect(html).toContain('إيقاف لمدة');
     expect(html).toContain('إلغاء المؤقت');
     expect(html).toContain('ooSectionHTML()');
+  });
+});
+
+describe('owner options — adversarial verify 2026-12-15', () => {
+  it('rejects already-expired / past-start / far-future timed windows (no silent no-op)', () => {
+    expect(() => applyOwnerOptionUpdate({}, 'orders_new',
+      { enabled: false, mode: 'timed', startsAt: at(-120).toISOString(), endsAt: at(-60).toISOString() }, 'o', T0))
+      .toThrow('عدّى');
+    expect(() => applyOwnerOptionUpdate({}, 'orders_new',
+      { enabled: false, mode: 'timed', startsAt: at(-120).toISOString(), durationMinutes: 180 }, 'o', T0))
+      .toThrow('الماضي');
+    expect(() => applyOwnerOptionUpdate({}, 'orders_new',
+      { enabled: false, mode: 'timed', startsAt: at(400 * 24 * 60).toISOString(), durationMinutes: 60 }, 'o', T0))
+      .toThrow('سنة');
+    // small clock skew on start is tolerated and still takes effect
+    const { store } = applyOwnerOptionUpdate({}, 'orders_new',
+      { enabled: false, mode: 'timed', startsAt: at(-2).toISOString(), durationMinutes: 60 }, 'o', T0);
+    expect(effectiveOption('orders_new', store, T0).enabled).toBe(false);
+  });
+  it('expiry boundary is exact for both timed-disable and timed-enable', () => {
+    const off = applyOwnerOptionUpdate({}, 'ads_new',
+      { enabled: false, mode: 'timed', durationMinutes: 60 }, 'o', T0).store;
+    expect(effectiveOption('ads_new', off, new Date(at(60).getTime() - 1)).enabled).toBe(false);
+    expect(effectiveOption('ads_new', off, at(60)).enabled).toBe(true);
+    let on = applyOwnerOptionUpdate({}, 'ads_new', { enabled: false, mode: 'permanent' }, 'o', T0).store;
+    on = applyOwnerOptionUpdate(on, 'ads_new', { enabled: true, mode: 'timed', durationMinutes: 60 }, 'o', T0).store;
+    expect(effectiveOption('ads_new', on, new Date(at(60).getTime() - 1)).enabled).toBe(true);
+    expect(effectiveOption('ads_new', on, at(60)).enabled).toBe(false);
+  });
+  it('dependency conflict: timed-enable of open_requests cannot beat orders_new off; re-blocks on dependency expiry', () => {
+    let { store } = applyOwnerOptionUpdate({}, 'orders_new', { enabled: false, mode: 'permanent' }, 'o', T0);
+    ({ store } = applyOwnerOptionUpdate(store, 'open_requests',
+      { enabled: true, mode: 'timed', durationMinutes: 600 }, 'o', T0));
+    let eff = effectiveOption('open_requests', store, at(5));
+    expect(eff.ownEnabled).toBe(true);
+    expect(eff.enabled).toBe(false);
+    expect(eff.blockedBy).toEqual(['orders_new']);
+    // dependency timed-enabled for 30m: open flows, then re-blocks
+    ({ store } = applyOwnerOptionUpdate(store, 'orders_new',
+      { enabled: true, mode: 'timed', durationMinutes: 30 }, 'o', T0));
+    expect(effectiveOption('open_requests', store, at(10)).enabled).toBe(true);
+    eff = effectiveOption('open_requests', store, at(31));
+    expect(eff.enabled).toBe(false);
+    expect(eff.blockedBy).toEqual(['orders_new']);
+  });
+  it('every payment-method string maps to exactly its pay_* toggle', async () => {
+    expect(PAYMENT_METHOD_OPTION).toEqual({
+      cash_on_delivery: 'pay_cash', cash_on_site: 'pay_cash',
+      vodafone_cash: 'pay_wallet', etisalat_cash: 'pay_wallet', orange_cash: 'pay_wallet',
+      instapay: 'pay_instapay', bank_transfer: 'pay_bank',
+    });
+    for (const [method, key] of Object.entries(PAYMENT_METHOD_OPTION)) {
+      const off = { options: { [key]: { baseEnabled: false, override: null } } };
+      await expect(assertPaymentMethodOptionEnabled(repoOf(off), method, T0)).rejects.toBeTruthy();
+      // a different method stays usable while this one is paused
+      const other = Object.keys(PAYMENT_METHOD_OPTION).find((m) => PAYMENT_METHOD_OPTION[m] !== key)!;
+      await expect(assertPaymentMethodOptionEnabled(repoOf(off), other, T0)).resolves.toBeUndefined();
+    }
+  });
+  it('all 11 toggles enforce through the helper when off, pass when on/absent', async () => {
+    expect(OWNER_OPTION_DEFS).toHaveLength(11);
+    for (const def of OWNER_OPTION_DEFS) {
+      const off = { options: { [def.key]: { baseEnabled: false, override: null } } };
+      await expect(assertOwnerOptionEnabled(repoOf(off), def.key, T0)).rejects.toMatchObject({
+        response: { code: 'OWNER_OPTION_DISABLED', option: def.key },
+      });
+      const on = { options: { [def.key]: { baseEnabled: true, override: null },
+        orders_new: { baseEnabled: true, override: null } } };
+      await expect(assertOwnerOptionEnabled(repoOf(on), def.key, T0)).resolves.toBeUndefined();
+    }
+  });
+  it('legacy news sync writes the same audit trail and clears a timed override', async () => {
+    const audits: any[] = [];
+    let row: any = { id: 'c1', key: 'owner_options', value: { options: {
+      news_section: { baseEnabled: false, override: { enabled: true, startsAt: at(-10).toISOString(), endsAt: at(600).toISOString() } },
+    } } };
+    const repo = {
+      findOne: async () => row,
+      create: (x: any) => x,
+      save: async (r: any) => { row = r; return r; },
+      manager: { save: async (_e: any, r: any) => { audits.push(r); return r; } },
+    };
+    await syncNewsSectionBase(repo as any, true, 'owner9');
+    expect(row.value.options.news_section).toMatchObject({ baseEnabled: true, override: null, updatedBy: 'owner9' });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ actorId: 'owner9', action: 'owner_option.updated', resourceId: 'news_section' });
+    expect(audits[0].details.before.override.enabled).toBe(true);
+    expect(audits[0].details.after.baseEnabled).toBe(true);
+    expect(audits[0].details.source).toBe('legacy_news_toggle');
+  });
+  it('service-bookings path is gated; refunds/settlements/existing-payment paths are not', () => {
+    const commerce = fs.readFileSync(path.join(__dirname, 'commerce/commerce.module.ts'), 'utf-8');
+    const seg = (from: string, len: number) => commerce.slice(commerce.indexOf(from), commerce.indexOf(from) + len);
+    const svcBooking = seg('async createServiceBooking', 2500);
+    expect(svcBooking).toContain("assertOwnerOptionEnabled(this.config, 'bookings_new')");
+    expect(seg('async createServiceBooking', 9000))
+      .toContain('assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod)');
+    for (const fn of ['async refundOrder', 'async approveRefund', 'async vendorRefundSettlement',
+      'async confirmPayment(', 'async confirmRefundReceived']) {
+      const s = seg(fn, 3000);
+      expect(s).not.toContain('assertOwnerOptionEnabled');
+      expect(s).not.toContain('assertPaymentMethodOptionEnabled');
+    }
+    // advisory lock serialises first creation (no unique key constraint)
+    const mod = fs.readFileSync(path.join(__dirname, 'owner-options.module.ts'), 'utf-8');
+    expect(mod).toContain('pg_advisory_xact_lock');
+  });
+});
+
+describe('owner options — adversarial service gates/audit 2026-12-15', () => {
+  function world(role: string) {
+    const configRows = new Map<string, any>();
+    const audits: any[] = [];
+    const newsCat = { slug: 'news', isActive: false };
+    const cfgRepo = {
+      findOne: async ({ where }: any) => configRows.get(where.key) ?? null,
+      create: (x: any) => ({ id: 'cfg-' + x.key, ...x }),
+      save: async (row: any) => { configRows.set(row.key, row); return row; },
+      update: async ({ id }: any, patch: any) => {
+        for (const row of configRows.values()) if (row.id === id) Object.assign(row, patch);
+      },
+    };
+    const mgr = {
+      query: async (sql: string, [key]: string[]) => {
+        if (sql.includes('pg_advisory_xact_lock')) return [];
+        const row = configRows.get(key);
+        return row ? [{ id: row.id, value: row.value }] : [];
+      },
+      getRepository: (e: any) => {
+        if (e?.name === 'AppConfig') return cfgRepo;
+        if (e?.name === 'AuditLog') return { create: (x: any) => x, save: async (x: any) => { audits.push(x); return x; } };
+        if (e?.name === 'Category') return { findOne: async () => newsCat, save: async (x: any) => x };
+        throw new Error('unexpected repo ' + e?.name);
+      },
+    };
+    const ds: any = {
+      getRepository: () => ({ findOne: async () => ({ id: 'u1', role, status: 'active' }) }),
+      transaction: async (fn: any) => fn(mgr),
+      query: async () => [{ authTimeAt: new Date(), stepUpRequired: false, revokedAt: null, expiresAt: null, createdAt: new Date(), lastUsedAt: new Date(), userRole: role }],
+    };
+    const svc = new OwnerOptionsService(cfgRepo as any, {} as any, {} as any, ds);
+    return { svc, configRows, audits };
+  }
+  const admin: any = { id: 'u1', sid: 's1', role: 'admin' };
+
+  it.each(['customer', 'vendor', 'courier'])('unauthorized role %s cannot toggle or list; nothing written/audited', async (role) => {
+    const w = world(role);
+    await expect(w.svc.update('orders_new', { enabled: false, mode: 'permanent' } as any, admin)).rejects.toBeTruthy();
+    await expect(w.svc.list(admin)).rejects.toBeTruthy();
+    expect(w.audits).toHaveLength(0);
+    expect(w.configRows.size).toBe(0);
+  });
+  it('owner without step-up session is refused before any write/audit', async () => {
+    const w = world('admin');
+    await expect(w.svc.update('orders_new', { enabled: false, mode: 'permanent' } as any,
+      { id: 'u1', sid: null, role: 'admin' } as any)).rejects.toThrow('STEP_UP_REQUIRED');
+    expect(w.audits).toHaveLength(0);
+    expect(w.configRows.size).toBe(0);
+  });
+  it('audit is complete and chained: actor, before/after, mode, effectiveAfter, clear_override', async () => {
+    const w = world('admin');
+    await w.svc.update('pay_cash', { enabled: false, mode: 'timed', durationMinutes: 60 } as any, admin);
+    await w.svc.update('pay_cash', { enabled: true, mode: 'clear_override' } as any, admin);
+    expect(w.audits).toHaveLength(2);
+    expect(w.audits[0]).toMatchObject({
+      actorId: 'u1', action: 'owner_option.updated',
+      resourceType: 'owner_option', resourceId: 'pay_cash',
+    });
+    expect(w.audits[0].details.before).toBeNull();
+    expect(w.audits[0].details.after.override.enabled).toBe(false);
+    expect(w.audits[0].details.after.updatedBy).toBe('u1');
+    expect(w.audits[0].details.effectiveAfter).toBe(false);
+    expect(w.audits[1].details.mode).toBe('clear_override');
+    expect(w.audits[1].details.before).toEqual(w.audits[0].details.after);
+    expect(w.audits[1].details.after.override).toBeNull();
+    expect(w.audits[1].details.effectiveAfter).toBe(true);
   });
 });
