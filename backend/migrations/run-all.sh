@@ -100,6 +100,7 @@ FILES=(
   design216-ease-order-extras-policy.sql
   content-i18n-columns.sql
   split-online-order-balance-paid.sql
+  points-ledger.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

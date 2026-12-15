@@ -2101,7 +2101,8 @@ export class AppConfig {
 // ---------------------------------------------------------------------------
 // Friend-prompt expansion (2026-11-25): trusted badges, support tickets,
 // vendor team, internal company tasks, ads, employees/departments.
-// Points & rewards stay HIDDEN (Ahmed 2026-11-25 20:16) — no loyalty entities.
+// Points & rewards stay HIDDEN (Ahmed 2026-11-25 20:16) — ledger foundation
+// only (PointsLedgerEntry below), OFF, owner-only, no customer surface.
 // ---------------------------------------------------------------------------
 
 /** R35 (D-23) — a customer rating of one business. ONE review per
@@ -3985,6 +3986,28 @@ export class OptionToggle {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+
+/** دفتر نقاط الولاء — أساس خادمي فقط، مخفي ومقفل افتراضيًا بقرار
+ *  المالك (ADM-030): لا يظهر للعميل ولا يُحتسب ولا يُستبدل إلا بعد
+ *  تفعيل المالك صراحة. append-only: كل حركة صف، والرصيد مجموع
+ *  الحركات، والإلغاء حركة عكسية لا حذف. idempotencyKey يمنع التكرار. */
+@Entity('points_ledger_entries')
+@Index(['userId', 'createdAt'])
+@Index(['idempotencyKey'], { unique: true })
+export class PointsLedgerEntry {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  /** earn | redeem | reverse | expire | adjust */
+  @Column() kind!: string;
+  /** موجب كسب، سالب استبدال/انتهاء — عدد صحيح غير صفر. */
+  @Column({ type: 'int' }) points!: number;
+  @Column({ type: 'varchar', nullable: true }) sourceType: string | null;
+  @Column({ type: 'varchar', nullable: true }) sourceId: string | null;
+  @Column() idempotencyKey!: string;
+  @Column({ type: 'varchar', nullable: true }) note: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -4007,4 +4030,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry,];

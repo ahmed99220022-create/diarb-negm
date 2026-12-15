@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 56 chain files + 2 convergent and skips
+#     run-all.sh records all 57 chain files + 2 convergent and skips
 #     the chain on the second run (convergent re-runs by design).
 #     D-4 future-table proof: a PUBLIC default-privilege grant is
 #     planted before the chain; after it, a newly created table /
@@ -117,6 +117,7 @@ FILES=(
   design216-ease-order-extras-policy.sql
   content-i18n-columns.sql
   split-online-order-balance-paid.sql
+  points-ledger.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql
