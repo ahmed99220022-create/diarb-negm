@@ -13,6 +13,12 @@ import * as path from 'path';
 const html = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
 
+// i18n (2026-12-15): the ar/en dictionary block legitimately contains
+// English payment names for English mode; the Arabic-first guard below
+// scans everything EXCEPT that final dictionary script.
+const __i18nAt = html.indexOf('i18n: عربي/English in-place');
+const htmlAr = __i18nAt > 0 ? html.slice(0, html.lastIndexOf('<script>', __i18nAt)) : html;
+
 function extract(re: RegExp): string {
   const m = html.match(re);
   if (!m) throw new Error(`pattern not found: ${re}`);
@@ -47,7 +53,7 @@ describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قو�
   it('أسماء طرق الدفع عربية بصياغة W3_METHOD_AR في كل الأسطح', () => {
     for (const gone of ['Vodafone Cash', 'Etisalat Cash',
       'Orange Cash', '>InstaPay<', "name:'InstaPay'"]) {
-      expect(html).not.toContain(gone);
+      expect(htmlAr).not.toContain(gone);
     }
     // PAY_METHODS + خريطة الاسترداد + خيارات وسيلة الاسترداد
     expect(html).toContain("{id:'vodafone',   name:'فودافون كاش',");
@@ -189,7 +195,7 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       expect(html).toContain(site);
     }
   });
-  it('بنية HTML: كتل سكربت 41/41 وإغلاق واحد', () => {
+  it('بنية HTML: كتل سكربت 42/42 وإغلاق واحد', () => {
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
@@ -197,8 +203,8 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       + (html.includes('<script>try{var _t') ? 1 : 0);
     const closes = lines.filter((l) => l === '</script>').length
       + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
-    expect(opens).toBe(41);
-    expect(closes).toBe(41);
+    expect(opens).toBe(42);
+    expect(closes).toBe(42);
   });
 });
 
