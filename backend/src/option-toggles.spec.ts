@@ -279,7 +279,10 @@ describe('option toggles — wiring pins', () => {
   it('entity is registered and session policy is untouched (cap UNSET, idle OFF)', () => {
     const entities = read('entities.ts');
     expect(entities).toContain("@Entity('option_toggles')");
-    expect(entities).toContain('OptionToggle,];');
+    // Registered in ALL_ENTITIES — position-independent: later entities
+    // (PointsLedgerEntry, AiProductImageVariant) were appended after it.
+    const allEntities = entities.slice(entities.indexOf('export const ALL_ENTITIES'));
+    expect(allEntities).toMatch(/\bOptionToggle,/);
     const policy = read('auth', 'session-policy.ts');
     expect(policy).not.toContain('option_toggle');
   });

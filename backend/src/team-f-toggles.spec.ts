@@ -61,8 +61,9 @@ describe('team F — admin UI wiring for /admin/option-toggles', () => {
     expect(html).toContain('h += otSectionHTML();');
     expect(html).toContain('مفاتيح خيارات بمدة');
   });
-  it('no new script block was added (44-block pin intact)', () => {
-    expect((html.match(/<\/script>/g) || []).length).toBe(44);
+  it('no new script block was added (45-block pin intact)', () => {
+    // 45 = merge re-sum 2026-12-15 (+content-i18n block), as pinned in r4-accessibility.
+    expect((html.match(/<\/script>/g) || []).length).toBe(45);
   });
 });
 
