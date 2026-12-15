@@ -235,15 +235,12 @@ BEGIN
       ('logout_nonces', 'tokenVersion', '"tokenVersion" >= 0', 'CK_dbh_logout_nonces_tokenVersion'),
       ('auth_sessions', 'tokenVersion', '"tokenVersion" >= 0', 'CK_dbh_auth_sessions_tokenVersion'),
       ('auth_lockout_counters', 'count', '"count" >= 0', 'CK_dbh_auth_lockout_counters_count'),
-      ('auth_lockout_counters', 'windowMs', '"windowMs" > 0', 'CK_dbh_auth_lockout_counters_windowMs'),
-      -- Design216 order extras / partial-payment snapshot money
-      -- (2026-12-15): collected-now, balance and extras are never
-      -- negative. points_ledger_entries.points stays signed
-      -- (earn +, redeem/reverse/expire -) under its own <> 0 CHECK
-      -- in points-ledger.sql + entity @Check, so no CK_dbh row.
-      ('orders', 'amountDueNow', '"amountDueNow" >= 0', 'CK_dbh_orders_amountDueNow'),
-      ('orders', 'balanceDue', '"balanceDue" >= 0', 'CK_dbh_orders_balanceDue'),
-      ('order_items', 'extrasTotal', '"extrasTotal" >= 0', 'CK_dbh_order_items_extrasTotal')
+      -- points_ledger_entries.points stays signed (earn +,
+      -- redeem/reverse/expire -) under its own <> 0 CHECK in
+      -- points-ledger.sql + entity @Check, so no CK_dbh row.
+      -- (amountDueNow/balanceDue/extrasTotal CK rows are above,
+      -- beside the other orders money checks; merge dedupe.)
+      ('auth_lockout_counters', 'windowMs', '"windowMs" > 0', 'CK_dbh_auth_lockout_counters_windowMs')
     ) AS v(tbl, col, expr, conname)
   LOOP
     IF to_regclass('public.' || ck.tbl) IS NOT NULL

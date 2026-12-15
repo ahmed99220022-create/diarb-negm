@@ -17,9 +17,12 @@ const REGULAR_USER = { id: 'u-regular', role: 'customer', phone: '01012345678', 
 const REGULAR_VENDOR = { id: 'v-demo', nameAr: 'نشاط تجريبي', ownerId: 'u-regular' };
 const REGULAR_ORDER = { id: 'o-regular', orderNumber: 'DN-OTHER-0001', vendorId: 'v-demo', userId: 'u-regular' };
 const REGULAR_BOOKING = { id: 'b-regular', bookingNumber: 'BK-OTHER-0001', vendorId: 'v-demo', userId: 'u-regular', date: '2026-12-10' };
+// Canonical storage path only (adversarial storage-owner fix:
+// extractStoragePath rejects non-uuid owner/file segments, so a
+// crafted receipt URL cannot aim reset deletes at arbitrary objects).
 const BUCKET_RECEIPT = {
   id: 'r-bucket', orderId: null, bookingId: null, adId: null,
-  receiptPhotoUrl: 'https://example.supabase.co/storage/v1/object/public/photos/receipt/u1/x.jpg',
+  receiptPhotoUrl: 'https://example.supabase.co/storage/v1/object/public/photos/receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg',
 };
 const FIND_ROWS: Record<string, unknown[]> = {
   User: [ADMIN_ROW, REGULAR_USER],
@@ -118,11 +121,11 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
     const storage = out.storage as { deleted: number; failed: { path: string }[] };
     expect(storage.deleted).toBe(0);
     expect(storage.failed).toHaveLength(1);
-    expect(storage.failed[0].path).toBe('receipt/u1/x.jpg');
+    expect(storage.failed[0].path).toBe('receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg');
     const row = h.auditRows.find((r) => r.action === 'admin.reset') as unknown as { details: { storageFailed: number; storageFailedPaths: string[] } };
     expect(row).toBeTruthy();
     expect(row.details.storageFailed).toBe(1);
-    expect(row.details.storageFailedPaths).toEqual(['receipt/u1/x.jpg']);
+    expect(row.details.storageFailedPaths).toEqual(['receipt/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg']);
     expect(h.auditRows.some((r) => r.action === 'admin.reset_failed')).toBe(false);
   });
 

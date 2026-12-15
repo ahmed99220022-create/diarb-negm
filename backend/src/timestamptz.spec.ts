@@ -104,7 +104,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 6 for prio grant-duration (2026-12-15): User.customRoleExpiresAt/
     // statusExpiresAt/canReviewExpiresAt/canAdsExpiresAt (4) +
     // VendorTeamMember.expiresAt + VendorTeamInvitation.expiresAt = 215.
-    expect(timestamptz).toBe(215);
+    // + 5 (2026-12-15): Order.balancePaidAt + PointsLedgerEntry.createdAt
+    // + AiProductImageVariant.decidedAt/createdAt/updatedAt = 220.
+    expect(timestamptz).toBe(220);
     await ds.destroy().catch(() => undefined);
   });
 });

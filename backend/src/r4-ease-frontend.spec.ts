@@ -160,7 +160,8 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     // prio/ease-ui F6: aria-required mirrors the visual * on pf-kind.
     expect(html).toContain('<select id="pf-kind" onchange="pfKindToggle()" aria-required="true">');
     expect(html).toContain(
-      'setTimeout(function(){ try{ pfKindToggle(); }catch(e){} }, 0);');
+      // +aiImgInit() in the same post-render tick (AI product image).
+      'setTimeout(function(){ try{ pfKindToggle(); }catch(e){} try{ aiImgInit(); }catch(e){} }, 0);');
     for (const id of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
       'pf-unit-wrap', 'pf-color-wrap', 'pf-sizes-wrap']) {
       expect(html).toContain(`id="${id}"`);
