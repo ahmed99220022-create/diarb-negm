@@ -88,6 +88,15 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     // Redis-cached when nothing changed.
     warnings.push('SCALE_CACHE_ENABLED=true but the Redis cache seam has no production caller yet — no behaviour change (see docs/global-scale-ready.md)');
   }
+  const queueEnabled = flag(env, 'SCALE_QUEUE_ENABLED');
+  if (queueEnabled && !redisEnabled) {
+    // Phase7-B honesty, mirroring the cache-seam warning: queue ON
+    // without Redis is the bounded IN-PROCESS queue — per-replica,
+    // jobs are lost on restart/crash, nothing is shared. An operator
+    // flipping it for multi-instance durability must not believe
+    // otherwise. Behaviour unchanged.
+    warnings.push('SCALE_QUEUE_ENABLED=true but Redis is off — in-process queue only: per-replica, jobs lost on restart, not shared/durable (set SCALE_REDIS_ENABLED + REDIS_URL for the shared queue)');
+  }
   return {
     redisEnabled,
     redisUrl: usableRedis,
@@ -96,7 +105,7 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     sseRedis: sub('SCALE_SSE_REDIS'),
     // Queue also runs in-process (bounded concurrency + retry) with
     // no Redis at all; Redis only makes it shared/durable-ish.
-    queueEnabled: flag(env, 'SCALE_QUEUE_ENABLED'),
+    queueEnabled,
     queueConcurrency: intIn(env, 'SCALE_QUEUE_CONCURRENCY', 8, 1, 128, warnings),
     queueMaxPending: intIn(env, 'SCALE_QUEUE_MAX_PENDING', 10000, 1, 1000000, warnings),
     cdnEnabled: flag(env, 'SCALE_CDN_ENABLED'),
