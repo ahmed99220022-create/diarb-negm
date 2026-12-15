@@ -3524,7 +3524,7 @@ function actAsBarHTML(){
   }
   return '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">تصرّف كموظف — اختبار فرض الصلاحيات فعلًا <span class="demo-badge">موظفون مسجَّلون</span></h3>'
     + '<p class="small muted" style="margin:0 0 10px">اختر أحد الموظفين المسجلين على المنصة، فيتحول عرض لوحة الإدارة إلى وضع الموظف: ما يملك دوره صلاحيته يعمل كالمعتاد، وما لا يملكه يُمنع برسالة «ماعندكش صلاحية…» ولا يُنفَّذ.</p>'
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800">الموظف <select id="actas-emp" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800">الموظف <select id="actas-emp" aria-label="الموظف" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
     + actOpts
     + '</select></label><button class="btn btn-green" onclick="startActAs()">تصرّف كموظف</button></div></section>';
 }
@@ -23843,7 +23843,7 @@ function renderAdmin(){
     + '<div class="admin-search"><label for="panel-search">بحث داخل اللوحة</label><input id="panel-search" type="search" placeholder="ابحث عن مشترك، نشاط، طلب، حجز، إعلان، موظف، مسؤول توصيل، مستخدم، استرداد، بلاغ، شكوى، مهمة، كوبون، عملية مالية…" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelQ||'') : '')+'" oninput="w6PanelSearch(this.value)" autocomplete="off" />'
     + '<div class="admin-search-dates"><label>من <input id="panel-search-from" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelFrom||'') : '')+'" onchange="w6PanelDate()" /></label><label>إلى <input id="panel-search-to" type="date" value="'+esc(typeof W6!=='undefined' && W6 ? (W6.panelTo||'') : '')+'" onchange="w6PanelDate()" /></label><button type="button" class="btn btn-ghost btn-sm" onclick="w6PanelClearDates()">مسح التاريخ — عرض الكل</button><span class="small muted">مع تحديد تاريخ، تُعرض بس الطلبات والحجوزات ذات التاريخ ضمن النطاق، والمستخدمون المسجَّلون ضمن النطاق.</span></div>'
     + '<div id="panel-search-results"></div></div>'    + '<div class="admin-picker"><label for="admin-tab-select">قسم اللوحة</label>'
-    + '<div class="admin-picker-box"><select id="admin-tab-select" onchange="adminTab=this.value;render()">'+adminOpts+'</select>'
+    + '<div class="admin-picker-box"><select id="admin-tab-select" aria-label="قسم اللوحة" onchange="adminTab=this.value;render()">'+adminOpts+'</select>'
     + '<span class="admin-picker-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l7 7 7-7"/></svg></span></div></div>';
   if(adminTab==='dash') h += adminDash();
   else if(adminTab==='ops' && typeof adminOps==='function') h += adminOps();
@@ -37668,13 +37668,13 @@ function mineUnifiedHTML(){
   var h = '<div class="sec-head"><h2>كل طلباتي وحجوزاتي</h2><span class="demo-badge">عرض موحّد</span><span class="line"></span><p>'+list.length+' من '+all.length+'</p></div>';
   h += '<p class="muted small" style="margin-top:0">كل تعاملاتك الشخصية في مكان واحد: طلبات المطاعم والمتاجر والسوبر ماركت والصيدليات، وحجوزات الملاعب والطاولات والأطباء والخدمات والمناسبات والخدمات المنزلية — كل عنصر برقمه الفريد وسجله الزمني الكامل وتفاصيل الإلغاء والاسترداد عند وجودها.</p>';
   h += '<section class="card form-card" style="margin-bottom:12px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">'
-    + '<label class="small" style="font-weight:800">نوع الخدمة <select id="mine-f-type" onchange="setMineFilter(this.value, null)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
+    + '<label class="small" style="font-weight:800">نوع الخدمة <select id="mine-f-type" aria-label="نوع الخدمة" onchange="setMineFilter(this.value, null)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
     + [['all','كل الأنواع'],['order','طلبات المتاجر/المطاعم'],['rx','طلبات الصيدليات'],['field','حجوزات الملاعب والألعاب'],['table','حجوزات الطاولات'],['med','المواعيد الطبية'],['svc','حجوزات الخدمات والمناسبات'],['viewing','طلبات المعاينة'],['svcreq','طلبات الخدمات المنزلية']].map(function(o){ return '<option value="'+o[0]+'"'+(mineFilterType===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')
     + '</select></label>'
-    + '<label class="small" style="font-weight:800">الحالة <select id="mine-f-status" onchange="setMineFilter(null, this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
+    + '<label class="small" style="font-weight:800">الحالة <select id="mine-f-status" aria-label="حالة الطلب أو الحجز" onchange="setMineFilter(null, this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
     + [['all','كل الحالات'],['active','نشطة (قيد التنفيذ/بانتظار الدفع)'],['done','مكتملة/تم التسليم'],['cancelled','ملغاة/مرفوضة'],['refund','لها طلب استرداد']].map(function(o){ return '<option value="'+o[0]+'"'+(mineFilterStatus===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')
     + '</select></label>'
-    + '<label class="small" style="font-weight:800">بحث <input id="mine-q" placeholder="ابحث برقم الطلب/الحجز أو اسم النشاط…" oninput="w45FilterCards(this)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface);min-width:220px" /></label>'
+    + '<label class="small" style="font-weight:800">بحث <input id="mine-q" aria-label="بحث في طلباتي وحجوزاتي" placeholder="ابحث برقم الطلب/الحجز أو اسم النشاط…" oninput="w45FilterCards(this)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface);min-width:220px" /></label>'
     + '<button class="btn btn-ghost btn-sm" onclick="setMineFilter(\'all\',\'all\')">إظهار الكل</button></div></section>';
   if(!list.length) h += '<div class="empty">لا توجد عناصر مطابقة للفلتر الحالي — جرّب «إظهار الكل».</div>';
   else{
