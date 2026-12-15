@@ -35809,7 +35809,7 @@ adminSettings = function(){
      employee ever reaches this code). First open triggers one
      check; a failed call is NOT retried silently — the section
      shows the error with a manual retry button instead. */
-  if(typeof w4IsOwner === 'function' && w4IsOwner() && !W4.mailDiag && !W4._mailDiagLoading && !W4.mailDiagError && typeof w4LoadMailDiag === 'function'){
+  if(typeof hasCode === 'function' && hasCode('admin.config') && !W4.mailDiag && !W4._mailDiagLoading && !W4.mailDiagError && typeof w4LoadMailDiag === 'function'){
     w4LoadMailDiag();
   }
   h += ooSectionHTML();
@@ -35902,7 +35902,7 @@ function w4LoadMailDiag(){
 }
 function mailDiagHTML(){
   var d = (typeof W4 !== 'undefined' && W4) ? W4.mailDiag : null;
-  var h = '<section id="mail-diag" class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تشخيص البريد <span class="demo-badge">للمالك بس</span></h3>'
+  var h = '<section id="mail-diag" class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تشخيص البريد <span class="demo-badge">للمالك أو مفوّض الإعدادات</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">حالة نقل البريد الذي تُرسَل به أكواد التفعيل — الفحص لا يرسل أي بريد، ولا يعرض هنا أي سر أو توكن؛ النقل وحالته بس.</p>';
   if(typeof W4 !== 'undefined' && W4 && W4._mailDiagLoading && !d){
     h += '<div class="empty">بنفحص نقل البريد…</div>';
