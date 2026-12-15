@@ -53,20 +53,34 @@ function hhmmToMinutes(t: string): number {
   return h * 60 + m;
 }
 
+/** PHASE7-PERF: Intl.DateTimeFormat construction is ~150µs and
+ *  cairoParts runs once per vendor on every list render (100× per
+ *  GET /vendors) — CPU profile on f1cac0e put cairoParts at 34.7%
+ *  of all API CPU under auth-vendors load. Formatters are stateless
+ *  and reusable, so hoist them to module scope (same precedent as
+ *  calendar.ts cairoPartsFmt / refund-rules.ts CAIRO_FMT). Output is
+ *  byte-identical: same locales, options and time zone. */
+const CAIRO_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const CAIRO_TIME_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+const CAIRO_AR_DATE_FMT = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: 'Africa/Cairo', weekday: 'long', day: 'numeric', month: 'long',
+});
+const CAIRO_AR_TIME_FMT = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit',
+});
+
 /** أجزاء لحظة ما بتوقيت القاهرة (Intl، فقواعد التوقيت الصيفي من
  *  المنصة مش من إزاحة مكتوبة بالإيد). */
 export function cairoParts(d: Date): { date: string; weekday: number; minutes: number } {
-  const dateFmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
-  });
-  const parts = dateFmt.formatToParts(d);
+  const parts = CAIRO_DATE_FMT.formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
   const date = `${get('year')}-${get('month')}-${get('day')}`;
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-  const timeFmt = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const [hh, mm] = timeFmt.format(d).split(':').map(Number);
+  const [hh, mm] = CAIRO_TIME_FMT.format(d).split(':').map(Number);
   return { date, weekday, minutes: hh * 60 + mm };
 }
 
@@ -80,12 +94,8 @@ export function addDays(dateStr: string, n: number): string {
 /** تاريخ+وقت القاهرة كعبارة عربية، مثال «يوم الأحد 13 ديسمبر،
  *  الساعة 10:00 ص» — سطر إعادة الفتح جوه رسالة الإغلاق. */
 export function formatCairoAr(d: Date): string {
-  const date = new Intl.DateTimeFormat('ar-EG', {
-    timeZone: 'Africa/Cairo', weekday: 'long', day: 'numeric', month: 'long',
-  }).format(d);
-  const time = new Intl.DateTimeFormat('ar-EG', {
-    timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit',
-  }).format(d);
+  const date = CAIRO_AR_DATE_FMT.format(d);
+  const time = CAIRO_AR_TIME_FMT.format(d);
   return `يوم ${date}، الساعة ${time}`;
 }
 
