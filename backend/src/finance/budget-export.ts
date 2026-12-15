@@ -305,7 +305,10 @@ export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?
 export function exportRowsToXlsx(sheetName: string, rows: unknown[][]): Buffer {
   const cells: XlsxCell[][] = rows.map((r) => r.map((v) => {
     if (typeof v === 'number') return v;
-    if (typeof v === 'string' && /^[+-]?\d+(\.\d+)?$/.test(v.trim())) return Number(v);
+    // Money only (fmtMoney 2dp): a bare integer STRING is an
+    // identifier (phone/order no) — numeric conversion would eat
+    // its leading zero. Real counts already arrive as numbers.
+    if (typeof v === 'string' && /^[+-]?\d+\.\d{2}$/.test(v.trim())) return Number(v);
     return v == null ? '' : String(v);
   }));
   return buildXlsx([{ name: sheetName, rows: cells }]);
