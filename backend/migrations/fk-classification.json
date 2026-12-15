@@ -1814,6 +1814,46 @@
    "uuidTyped": true,
    "deletePolicy": "SET NULL",
    "note": "next rotation generation; history survives pruning of the successor"
+  },
+  {
+   "table": "option_toggles",
+   "column": "scopeId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "scope key: '' global, vendorId, userId, or '<vendorId>:<userId>' employee composite; canonical ids also in vendorId/userId columns"
+  },
+  {
+   "table": "option_toggles",
+   "column": "vendorId",
+   "target": "vendors",
+   "class": "B-uuid-ready",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "vendor/employee-scope toggle is meaningless once the vendor is gone; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "option_toggles",
+   "column": "userId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "user/employee-scope toggle is meaningless once the user is gone; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "option_toggles",
+   "column": "updatedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
   }
  ]
 }

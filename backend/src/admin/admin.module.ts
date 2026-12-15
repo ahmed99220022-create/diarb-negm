@@ -3,7 +3,7 @@
 // the single source of truth the PermissionsGuard enforces (see rbac.ts).
 // Also: users, delivery fees, app config, audit log, reports.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
+  Module, Injectable, Controller, Get, Post, Put, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe,
   Header,
 } from '@nestjs/common';
@@ -43,7 +43,7 @@ import { effectiveCommissionPercentForModel } from '../commission';
 import { round2, formatMoney } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission, assertNotSelfDealing } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission, assertNotSelfDealing, KNOWN_OPTION_KEYS, TEAM_GRANTABLE_PERMISSIONS } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
@@ -51,7 +51,7 @@ import { ResetModule, ResetService } from '../reset/reset.module';
 // conversion lives in a dependency-free module so the jest unit
 // suite can cover it (see src/role-permissions.ts).
 import {
-  normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount,
+  normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount, isGrantablePermission,
   mergeRolePermissionsFromMap, dashboardCounterVisibility,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
   PRINCIPAL_ROLES, EMPLOYEE_ROLE_TEMPLATES, isGrantablePermission,
@@ -71,6 +71,7 @@ import { inflightUserDeletes, resetFlight, tryPlatformDestructiveLock } from '..
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { resolveReportFilters, reportFiltersEcho } from '../report-filters';
 import type { ReportFilterOpts } from '../report-filters';
+import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -155,6 +156,19 @@ export class ConfigDto {
   @IsString() @MaxLength(128) key!: string;
   @IsObject() value!: unknown;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
+}
+/** Timed option toggle (Ahmed 2026-12-15): enable/disable an
+ *  option (permission code), permanently or for a duration
+ *  (durationMinutes XOR expiresAt), at global/vendor/user/
+ *  employee scope. Semantics in option-toggles.ts. */
+export class OptionToggleDto {
+  @IsString() @MaxLength(128) optionKey!: string;
+  @IsIn(['global', 'vendor', 'user', 'employee']) scope!: string;
+  @IsOptional() @IsString() @MaxLength(128) vendorId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) userId?: string | null;
+  @IsBoolean() enabled!: boolean;
+  @IsOptional() @IsNumber() durationMinutes?: number | null;
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
 /** R64 (D25–D27) — جسم POST /admin/reset: الوضع إجباري بلا
  *  افتراضي (demo يمسح حسب D16 ثم يبذر؛ factory يمسح كل شيء إلا
@@ -2132,6 +2146,73 @@ export class AdminService {
     return saved;
   }
 
+  // ---- timed option toggles (Ahmed 2026-12-15) ----
+  /** Every option is the owner's to enable, disable, enable for a
+   *  duration or disable for a duration (auto-revert on expiry),
+   *  at global / vendor / user / employee scope — hierarchy
+   *  global > vendor > employee/user, veto semantics
+   *  (option-toggles.ts). Writes are owner-only like app config
+   *  (admin.config grant + DB-role owner via assertOwner, Tier-1
+   *  step-up); the guard enforces the result on every request.
+   *  Vendor/employee scope keys stay team-grantable codes only —
+   *  even the owner cannot mint an admin.* team grant through a
+   *  toggle (that path is a custom role, deliberately). */
+  private assertToggleKeyAllowed(optionKey: string, scope: string): void {
+    if (optionKey === '*'
+      || (!KNOWN_OPTION_KEYS.has(optionKey) && !isGrantablePermission(optionKey))) {
+      throw new BadRequestException(`الخيار «${optionKey}» مش كود صلاحية معروف في المنصة`);
+    }
+    if ((scope === 'vendor' || scope === 'employee')
+      && !TEAM_GRANTABLE_PERMISSIONS.has(optionKey)) {
+      throw new BadRequestException(
+        `الخيار «${optionKey}» مش من صلاحيات جانب التاجر — ما يتظبطش على مستوى نشاط/موظف`);
+    }
+  }
+  async listOptionToggles(
+    admin: AuthedUser,
+    q: { scope?: string; vendorId?: string; userId?: string; optionKey?: string },
+  ) {
+    await this.assertOwner(admin, 'admin.config');
+    try {
+      return await listOptionToggles(this.ds, q);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+  }
+  async setOptionToggle(dto: OptionToggleDto, admin: AuthedUser) {
+    await this.assertOwner(admin, 'admin.config');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    this.assertToggleKeyAllowed(dto.optionKey?.trim(), dto.scope);
+    try {
+      return await setOptionToggle(this.ds, {
+        optionKey: dto.optionKey, scope: dto.scope,
+        vendorId: dto.vendorId ?? null, userId: dto.userId ?? null,
+        enabled: dto.enabled,
+        durationMinutes: dto.durationMinutes ?? undefined,
+        expiresAt: dto.expiresAt ?? undefined,
+        actorId: admin.id,
+      });
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+  }
+  async clearOptionToggle(
+    q: { optionKey?: string; scope?: string; vendorId?: string; userId?: string },
+    admin: AuthedUser,
+  ) {
+    await this.assertOwner(admin, 'admin.config');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    try {
+      return await clearOptionToggle(this.ds, {
+        optionKey: q.optionKey, scope: q.scope,
+        vendorId: q.vendorId ?? null, userId: q.userId ?? null,
+        actorId: admin.id,
+      });
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+  }
+
   /** R35 (S12-D-03/D-04/D-05) — shape validation for the structured
    *  owner settings that the frontend round-trips through /admin/config.
    *  A corrupt value here would break every boot (public-settings) or
@@ -3801,6 +3882,22 @@ export class AdminController {
   @RequirePermissions('admin.config') @Get('config') config() { return this.svc.listConfig(); }
   @RequirePermissions('admin.config') @Post('config')
   setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto, @CurrentUser() u: AuthedUser) { return this.svc.setConfig(dto, u); }
+
+  // timed option toggles (Ahmed 2026-12-15): enable/disable an
+  // option permanently or for a duration, global/vendor/user/
+  // employee scope; DELETE clears a scope back to inherit.
+  @RequirePermissions('admin.config') @Get('option-toggles')
+  optionToggles(@CurrentUser() u: AuthedUser, @Query() q: { scope?: string; vendorId?: string; userId?: string; optionKey?: string }) {
+    return this.svc.listOptionToggles(u, q ?? {});
+  }
+  @RequirePermissions('admin.config') @Put('option-toggles')
+  setOptionToggle(@Body(new ValidationPipe({ whitelist: true })) dto: OptionToggleDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.setOptionToggle(dto, u);
+  }
+  @RequirePermissions('admin.config') @Delete('option-toggles')
+  clearOptionToggle(@CurrentUser() u: AuthedUser, @Query() q: { optionKey?: string; scope?: string; vendorId?: string; userId?: string }) {
+    return this.svc.clearOptionToggle(q ?? {}, u);
+  }
 
   // audit
   @RequirePermissions('admin.audit') @Get('audit-log') audit(@Query('q') q?: string, @Query('action') action?: string, @Query('limit') limit?: string, @Query('before') before?: string, @Query('beforeId') beforeId?: string) { return this.svc.listAudit({ q, action, limit, before, beforeId }); }

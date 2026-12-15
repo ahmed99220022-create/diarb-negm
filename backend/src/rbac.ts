@@ -20,14 +20,18 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig, type TeamPermissionWindow } from './entities';
+import { DataSource, EntityManager, In } from 'typeorm';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig, type TeamPermissionWindow } from './entities';
 import type { AuthedUser } from './common';
 import {
   TIMED_OPTIONS_CONFIG_KEY, normalizeTimedOverrides,
   applyTimedPermissionOverrides, type TimedOptionOverride,
 } from './timed-options';
 import { isGrantExpired, teamGrantActive, effectiveAccountStatus } from './grant-duration';
+import {
+  resolveOptionToggle, toggleScopeId,
+  type OptionToggleRow, type OptionToggleScope,
+} from './option-toggles';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1027,6 +1031,84 @@ export function teamPermissionOptionsForActivity(
 export function teamPermissionLabelAr(code: string | null | undefined): string {
   if (!code) return 'عضوية فريق النشاط كلها';
   return TEAM_OPTION_LABELS[code]?.[0] ?? code;
+
+/** Timed option toggles (Ahmed 2026-12-15, option-toggles.ts):
+ *  option keys the platform owner may switch at global/user scope —
+ *  every code a base role or the admin set knows. (Write paths also
+ *  accept isGrantablePermission codes from role-permissions.ts, so
+ *  custom-role-only codes are switchable too; '*' never is.)
+ *  Vendor/employee scope stays TEAM_GRANTABLE only. */
+export const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
+  ...Object.values(BASE_ROLE_PERMISSIONS).flat(),
+  ...ADMIN_PERMISSIONS,
+].filter((p) => p !== '*'));
+
+/** Load toggle rows for the given keys/scopes in ONE indexed query.
+ *  A missing table (code deployed before its migration ran) reads
+ *  as "no toggles" — the same tolerate-absence rule other
+ *  best-effort schema reads use; any other DB error fails closed
+ *  by propagating. */
+export async function optionToggleRows(
+  ds: DataSource | EntityManager,
+  optionKeys: string[],
+  clauses: Array<{ scope: OptionToggleScope; scopeId: string }>,
+): Promise<OptionToggleRow[]> {
+  if (!optionKeys.length || !clauses.length) return [];
+  try {
+    return await ds.getRepository(OptionToggle).find({
+      where: clauses.map((c) => ({
+        optionKey: In(optionKeys), scope: c.scope, scopeId: c.scopeId,
+      })),
+    }) as OptionToggleRow[];
+  } catch (e) {
+    if ((e as { code?: string })?.code === '42P01') return [];
+    throw e;
+  }
+}
+
+/** Platform-scope veto (global > user): the first required
+ *  permission an explicit global/user toggle currently disables
+ *  for this user, or null. Enable at these scopes never grants —
+ *  it only lifts a veto — so only `vetoed` matters here. */
+export async function platformOptionVeto(
+  ds: DataSource | EntityManager, userId: string, perms: string[],
+  now: Date = new Date(),
+): Promise<{ perm: string; source: OptionToggleScope } | null> {
+  const rows = await optionToggleRows(ds, perms, [
+    { scope: 'global', scopeId: '' },
+    { scope: 'user', scopeId: userId },
+  ]);
+  for (const perm of perms) {
+    const r = resolveOptionToggle(
+      rows.filter((x) => x.optionKey === perm), true, now);
+    if (r.vetoed) return { perm, source: r.source as OptionToggleScope };
+  }
+  return null;
+}
+
+/** Team-context option state for ONE employee at ONE vendor:
+ *  hierarchy global > vendor > employee (user veto included for
+ *  service-direct callers). `teamRowGrants` is what the team row
+ *  itself grants (the default). A vendor/employee explicit enable
+ *  is a timed team grant; a global/user enable never grants. Any
+ *  explicit disable at any scope vetoes. */
+export async function teamOptionEnabled(
+  ds: DataSource | EntityManager,
+  vendorId: string, userId: string, perm: string,
+  teamRowGrants: boolean,
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)) return false;
+  const rows = await optionToggleRows(ds, [perm], [
+    { scope: 'global', scopeId: '' },
+    { scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId }) },
+    { scope: 'employee', scopeId: toggleScopeId('employee', { vendorId, userId }) },
+    { scope: 'user', scopeId: userId },
+  ]);
+  const r = resolveOptionToggle(rows, teamRowGrants, now);
+  if (r.vetoed) return false;
+  if (teamRowGrants) return true;
+  return r.enabled && (r.source === 'vendor' || r.source === 'employee');
 }
 /** تفويض الصلاحيات الكامل (أحمد 2026-12-10): أي صلاحية عند المالك
  *  يمنحها لموظف منصة لازم تشتغل فعليًا في الـAPI. قيود
@@ -1279,6 +1361,19 @@ export class PermissionsGuard implements CanActivate {
     const { permissions, scopeVendorId, customRolePermissions } = await effectivePermissions(this.ds, user);
     req.effectivePermissions = permissions;
     req.scopeVendorId = scopeVendorId;
+    // Timed option toggles (Ahmed 2026-12-15): a global/user disable
+    // vetoes the option for everyone it covers, team grants
+    // included — checked BEFORE the permission/team paths so no
+    // lower scope can re-open it. The platform owner ('*') is
+    // exempt: a kill-switch must never lock Ahmed out of his panel.
+    if (!permissions.includes('*')) {
+      const veto = await platformOptionVeto(this.ds, user.id, required);
+      if (veto) {
+        throw new ForbiddenException(
+          `الخيار ده معطّل حاليًا (${veto.perm}) — ${veto.source === 'global' ? 'معطّل على مستوى المنصة كلها' : 'معطّل لحسابك'}`,
+        );
+      }
+    }
     const ok = permissions.includes('*') || required.every((p) => permissions.includes(p));
     if (!ok) {
       // Round-2 audit B-1 — vendor team fallback: the route guard is
@@ -1591,18 +1686,29 @@ export class PermissionsGuard implements CanActivate {
         const rows = await this.ds.getRepository(VendorTeamMember).find({
           where: { userId },
         });
-        return rows.some((r) => teamGrantActive(r) && teamRowGrants(r, 'deliveries.assign'));
+        for (const r of rows) {
+          if (teamGrantActive(r) && !teamRowDenies(r, 'deliveries.assign') && !teamRowDenies(r, null)
+            && await teamOptionEnabled(this.ds, r.vendorId, userId, 'deliveries.assign', teamRowGrants(r, 'deliveries.assign'))) return true;
+        }
+        return false;
       }
       return false;
     }
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
+    if (!row) return false;
     // فكرة 1 (تحقق مالي 2026-12-10): موظف payments.view عند النشاط
     // يقرأ دفتر اشتراك/عمولة نشاطه (تبويب المدفوعات يعرض العمولة
     // منه) — subscriptions.view في صف الفريق أو payments.view
     // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
-    return !!row && teamGrantActive(row) && required.every((p) => teamRowGrants(row, p)
-      || (p === 'subscriptions.view' && teamRowGrants(row, 'payments.view')));
+    if (!row || !teamGrantActive(row)) return false;
+    for (const p of required) {
+      if (teamRowDenies(row, p) || teamRowDenies(row, null)) return false;
+      const rowGrants = teamRowGrants(row, p)
+        || (p === 'subscriptions.view' && teamRowGrants(row, 'payments.view'));
+      if (!await teamOptionEnabled(this.ds, vendorId, userId, p, rowGrants)) return false;
+    }
+    return true;
   }
 }

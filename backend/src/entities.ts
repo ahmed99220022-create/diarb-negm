@@ -3865,6 +3865,39 @@ export class LogoutNonce {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** Timed option toggles (Ahmed 2026-12-15 — enable / disable /
+ *  enable-for-a-duration / disable-for-a-duration, auto-reverting;
+ *  vendor options over his own employees scoped to his activity).
+ *  One row per (optionKey, scope, scopeId); optionKey is a
+ *  permission code, scope is global|vendor|user|employee
+ *  (employee scopeId = '<vendorId>:<userId>'). Engine + hierarchy
+ *  (global > vendor > employee/user, veto semantics) live in
+ *  option-toggles.ts; enforcement in rbac.ts PermissionsGuard.
+ *  New table: RLS enabled in its own migration
+ *  (option-toggles.sql) per AGENTS.md, plus boot discovery. */
+@Entity('option_toggles')
+@Index('IDX_option_toggles_key_scope', ['optionKey', 'scope', 'scopeId'], { unique: true })
+@Index('IDX_option_toggles_vendor', ['vendorId'])
+@Index('IDX_option_toggles_user', ['userId'])
+export class OptionToggle {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar', length: 128 }) optionKey!: string;
+  @Column({ type: 'varchar', length: 16 }) scope!: 'global' | 'vendor' | 'user' | 'employee';
+  /** '' for global, vendorId / userId / '<vendorId>:<userId>' —
+   *  NOT NULL so the unique index really is one row per scope
+   *  (Postgres unique indexes treat NULLs as distinct). */
+  @Column({ type: 'varchar', length: 128, default: '' }) scopeId!: string;
+  @Column({ type: 'uuid', nullable: true }) vendorId?: string | null;
+  @Column({ type: 'uuid', nullable: true }) userId?: string | null;
+  @Column({ type: 'boolean' }) enabled!: boolean;
+  /** Value the scope reverts to at expiresAt; null = inherit. */
+  @Column({ type: 'boolean', nullable: true }) revertTo?: boolean | null;
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
+  @Column({ type: 'uuid', nullable: true }) updatedBy?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -3887,4 +3920,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle,];

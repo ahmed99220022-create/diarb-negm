@@ -32,7 +32,7 @@ describe('api-governance: route inventory', () => {
     expect(inv.summary.byMethod).toEqual({
       POST: 198, GET: 194, PATCH: 57, DELETE: 53, PUT: 1,
     });
-    expect(inv.summary.controllers).toBe(62);
+    expect(inv.summary.controllers).toBe(63);
     expect(inv.summary.duplicates).toEqual([]);
     expect(inv.routes.every((r) => r.handler !== '(unknown)')).toBe(true);
   });

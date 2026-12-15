@@ -53,7 +53,7 @@ const ckRows = [
 describe('db constraints coverage', () => {
   it('every class-B column has an FK_dbh constraint with its classified delete policy', () => {
     const classB = manifest.columns.filter((c) => c.class === 'B-uuid-ready');
-    expect(classB.length).toBe(23);
+    expect(classB.length).toBe(25); // +option_toggles vendorId/userId
     for (const c of classB) {
       const fk = fkRows.find(
         (f) => f.table === c.table && f.column === c.column,
@@ -78,7 +78,7 @@ describe('db constraints coverage', () => {
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(167);
+    expect(expected.length).toBe(170); // +option_toggles vendorId/userId/updatedBy
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 
@@ -137,7 +137,7 @@ describe('db constraints coverage', () => {
     const names = [...fkRows.map((f) => f.name), ...ckRows.map((c) => c.name)];
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
-    expect(fkRows.length).toBe(23);
+    expect(fkRows.length).toBe(25); // +option_toggles vendorId/userId
     expect(ckRows.length).toBe(121);
   });
 });

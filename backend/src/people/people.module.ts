@@ -40,7 +40,7 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, daySt
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled } from '../rbac';
 import { parseGrantExpiry, teamGrantActive, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
@@ -1552,7 +1552,8 @@ export class PeopleService {
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return vendor;
     const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
-    if (teamGrantActive(teamRow) && teamRowGrants(teamRow, 'vendor_team.manage')) return vendor;
+    if (teamRow && teamGrantActive(teamRow) && !teamRowDenies(teamRow, 'vendor_team.manage') && !teamRowDenies(teamRow, null)
+      && await teamOptionEnabled(this.ds, vendorId, user.id, 'vendor_team.manage', teamRowGrants(teamRow, 'vendor_team.manage'))) return vendor;
     // Phase1A.2: scoped vendors.manage holder — his vendor only.
     await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['vendors.manage']);
     return vendor;

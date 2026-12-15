@@ -49,7 +49,7 @@ import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr,
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import type { Response } from 'express';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowDenies, teamOptionEnabled, platformOptionVeto } from '../rbac';
 import { teamGrantActive } from '../grant-duration';
 import { activationPowersOn, normalizePendingTerms, termsDetailsAr } from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -3302,7 +3302,8 @@ export class CatalogService {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
-    if (teamGrantActive(row) && teamRowGrants(row, perm)) return true;
+    if (!!row && teamGrantActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
+      && await teamOptionEnabled(this.ds, vendorId, userId, perm, teamRowGrants(row, perm))) return true;
     // Phase1A.2: scoped merchant employee — same perm, ONLY his
     // scoped vendor (products create/update/delete/import, profile,
     // prep, emergency closure). Other vendor: false -> 403.
@@ -4275,6 +4276,13 @@ export class CreateProductGuard implements CanActivate {
     const user = req.user as AuthedUser | undefined;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
     const { permissions } = await effectivePermissions(this.ds, user);
+    // Timed option toggles: a global/user disable vetoes
+    // products.create here too (this custom guard bypasses
+    // PermissionsGuard); platform owner ('*') exempt.
+    if (!permissions.includes('*')
+      && await platformOptionVeto(this.ds, user.id, ['products.create'])) {
+      throw new ForbiddenException('الخيار ده معطّل حاليًا (products.create)');
+    }
     if (permissions.includes('*') || permissions.includes('products.create')) return true;
     const vendorId = req.params?.id as string | undefined;
     if (vendorId && UUID_RE.test(vendorId)) {
@@ -4284,7 +4292,8 @@ export class CreateProductGuard implements CanActivate {
       const row = await this.ds.getRepository(VendorTeamMember).findOne({
         where: { userId: user.id, vendorId },
       });
-      if (teamGrantActive(row) && teamRowGrants(row, 'products.create')) return true;
+      if (row && teamGrantActive(row) && !teamRowDenies(row, 'products.create') && !teamRowDenies(row, null)
+        && await teamOptionEnabled(this.ds, vendorId, user.id, 'products.create', teamRowGrants(row, 'products.create'))) return true;
     }
     throw new ForbiddenException(
       `ماعندكش صلاحية إضافة منتجات (الصلاحية المطلوبة: products.create)`,

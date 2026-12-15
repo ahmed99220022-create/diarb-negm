@@ -38,9 +38,10 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled } from '../rbac';
 import { parseGrantExpiry, teamGrantActive, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
+import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
@@ -321,6 +322,17 @@ export class UpdateTeamMemberDto {
   /** مدة المنح: غائبة = زي ما هي، فاضية = دائمة، تاريخ = لمدة. */
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
 }
+/** Vendor employee option (Ahmed 2026-12-15): the activity owner
+ *  enables/disables one team-grantable option for his whole team
+ *  (no memberId) or one of his own employees (memberId), permanently
+ *  or for a duration (durationMinutes XOR expiresAt). */
+export class EmployeeOptionDto {
+  @IsString() @MaxLength(128) optionKey!: string;
+  @IsOptional() @IsString() @MaxLength(128) memberId?: string | null;
+  @IsBoolean() enabled!: boolean;
+  @IsOptional() @IsNumber() durationMinutes?: number | null;
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
+}
 export class UpdateTaskDto {
   // R4-D462 (train 19): same caps as CreateTaskDto.
   @IsOptional() @IsString() @MaxLength(255) titleAr?: string;
@@ -515,7 +527,8 @@ export class OpsService {
     const team = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { vendorId: v.id, userId: user.id },
     });
-    if (teamGrantActive(team) && teamRowGrants(team, 'vendor_team.manage')) return v;
+    if (team && teamGrantActive(team) && !teamRowDenies(team, 'vendor_team.manage') && !teamRowDenies(team, null)
+      && await teamOptionEnabled(this.ds, v.id, user.id, 'vendor_team.manage', teamRowGrants(team, 'vendor_team.manage'))) return v;
     // Phase1A.2: scoped vendors.manage holder — his vendor only
     // (was: any vendor's team/documents by direct ID).
     try {
@@ -1359,6 +1372,90 @@ export class OpsService {
         { vendorId, merchantName: _f32v.nameAr, teamMemberId: memberId, actorId: user.id, eventId: removeEventId });
     }
     return { deleted: true };
+  }
+
+  // ---- vendor employee options (Ahmed 2026-12-15) ----
+  /** Each vendor has his own options over his employees, scoped to
+   *  his own work only: enable/disable a team-grantable option for
+   *  his whole team (vendor scope) or one of his own employees
+   *  (employee scope), permanently or for a duration with
+   *  auto-revert. Same locks as team permission grants: activity
+   *  owner only (an employee never grants, even with
+   *  vendor_team.manage — Ahmed 2026-12-11), Tier-1 step-up on
+   *  writes, frozen activity is read-only, team-grantable codes
+   *  only. The platform owner's global/user toggles still veto
+   *  above these (hierarchy global > vendor > employee). */
+  private async employeeOptionTarget(
+    vendorId: string, user: AuthedUser, memberId?: string | null,
+  ) {
+    const vendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(vendor, user);
+    if (!memberId) return { vendor, member: null as VendorTeamMember | null };
+    if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
+    const member = await this.team.findOne({ where: { id: memberId, vendorId } });
+    if (!member) throw new NotFoundException('عضو الفريق غير موجود');
+    return { vendor, member };
+  }
+  async listEmployeeOptions(vendorId: string, user: AuthedUser) {
+    const vendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(vendor, user);
+    const rows = await listOptionToggles(this.ds, { vendorId });
+    return rows.filter((r) => r.scope === 'vendor' || r.scope === 'employee');
+  }
+  async setEmployeeOption(vendorId: string, user: AuthedUser, dto: EmployeeOptionDto) {
+    const { vendor, member } = await this.employeeOptionTarget(vendorId, user, dto.memberId);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+    assertActivityNotFrozen(vendor);
+    const optionKey = dto.optionKey?.trim();
+    if (!TEAM_GRANTABLE_PERMISSIONS.has(optionKey)) {
+      throw new BadRequestException(
+        `الخيار «${optionKey}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`);
+    }
+    let saved;
+    try {
+      saved = await setOptionToggle(this.ds, {
+        optionKey,
+        scope: member ? 'employee' : 'vendor',
+        vendorId, userId: member?.userId ?? null,
+        enabled: dto.enabled,
+        durationMinutes: dto.durationMinutes ?? undefined,
+        expiresAt: dto.expiresAt ?? undefined,
+        actorId: user.id,
+      });
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    if (member) {
+      try { this.realtime?.closeUser(member.userId, 'permissions-changed'); } catch { /* */ }
+      await this.notify(member.userId, 'team',
+        dto.enabled ? 'اتفعّل خيار عند النشاط' : 'اتعطّل خيار عند النشاط',
+        `${dto.enabled ? 'فعّل' : 'عطّل'} صاحب النشاط خيار «${optionKey}» لحسابك في فريقه${saved.expiresAt ? ' لفترة مؤقتة' : ''}.`,
+        { vendorId, teamMemberId: member.id, actorId: user.id, eventId: `employee-option-${crypto.randomUUID()}` });
+    }
+    return saved;
+  }
+  async clearEmployeeOption(
+    vendorId: string, user: AuthedUser,
+    q: { optionKey?: string; memberId?: string },
+  ) {
+    const { vendor, member } = await this.employeeOptionTarget(vendorId, user, q.memberId);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+    assertActivityNotFrozen(vendor);
+    let cleared;
+    try {
+      cleared = await clearOptionToggle(this.ds, {
+        optionKey: q.optionKey,
+        scope: member ? 'employee' : 'vendor',
+        vendorId, userId: member?.userId ?? null,
+        actorId: user.id,
+      });
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    if (member && cleared.cleared) {
+      try { this.realtime?.closeUser(member.userId, 'permissions-changed'); } catch { /* */ }
+    }
+    return cleared;
   }
 
   // ---------------- INTERNAL COMPANY TASKS (§27.9) ----------------
@@ -3957,6 +4054,26 @@ export class VendorTeamController {
   }
 }
 
+/** Vendor employee options (Ahmed 2026-12-15): the activity owner's
+ *  timed/permanent switches over his own team/employees. Guard is
+ *  the same vendor_team.manage as team management; the service
+ *  additionally requires the activity owner himself. */
+@Controller('vendors/:vendorId/employee-options')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermissions('vendor_team.manage')
+export class VendorEmployeeOptionsController {
+  constructor(private svc: OpsService) {}
+  @Get() list(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listEmployeeOptions(id, u);
+  }
+  @Put() set(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeOptionDto) {
+    return this.svc.setEmployeeOption(id, u, dto);
+  }
+  @Delete() clear(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Query() q: { optionKey?: string; memberId?: string }) {
+    return this.svc.clearEmployeeOption(id, u, q ?? {});
+  }
+}
+
 @Controller('tasks')
 @UseGuards(JwtAuthGuard)
 export class TasksController {
@@ -4262,7 +4379,7 @@ export class OpsAdminController {
     RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,  ])],
   providers: [OpsService],
   controllers: [
-    BadgesController, TicketsController, VendorTeamController,
+    BadgesController, TicketsController, VendorTeamController, VendorEmployeeOptionsController,
     TasksController, OpsCenterController, AdsController, NewsController,
     MyOrdersController, OpsAdminController, PublicSettingsController,
   ],

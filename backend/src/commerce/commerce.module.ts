@@ -69,7 +69,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled } from '../rbac';
 import { teamGrantActive } from '../grant-duration';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
@@ -1366,7 +1366,8 @@ export class CommerceService {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
-    return teamGrantActive(row) && teamRowGrants(row, perm);
+    return !!row && teamGrantActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
+      && await teamOptionEnabled(this.ds, vendorId, userId, perm, teamRowGrants(row, perm));
   }
   /** فكرة 1 (حسم أحمد 2026-12-10): تأكيد/رفض إيصال الدفع صلاحية
    *  موظف صريحة يمنحها التاجر (orders.confirm_payment /
@@ -1592,7 +1593,8 @@ export class CommerceService {
       where: { userId: user.id },
     });
     for (const row of teamRows) {
-      if (teamGrantActive(row) && teamRowGrants(row, viewPerm) && !ids.includes(row.vendorId)) {
+      if (!ids.includes(row.vendorId) && teamGrantActive(row) && !teamRowDenies(row, viewPerm) && !teamRowDenies(row, null)
+        && await teamOptionEnabled(this.ds, row.vendorId, user.id, viewPerm, teamRowGrants(row, viewPerm))) {
         ids.push(row.vendorId);
       }
     }

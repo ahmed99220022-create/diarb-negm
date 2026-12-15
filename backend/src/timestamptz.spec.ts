@@ -100,7 +100,8 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // expiresAt/lastUsedAt/revokedAt/createdAt/updatedAt (6) +
     // AuthRefreshToken.expiresAt/usedAt/createdAt (3) = 204.
     // + 2 for Fix D AuthLockoutCounter.windowStart/updatedAt = 206.
-    expect(timestamptz).toBe(206);
+    // + 3 for OptionToggle.expiresAt/createdAt/updatedAt = 209.
+    expect(timestamptz).toBe(209);
     await ds.destroy().catch(() => undefined);
   });
 });

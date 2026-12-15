@@ -58,7 +58,11 @@ BEGIN
       ('auth_refresh_tokens', 'userId', 'users', 'CASCADE', 'FK_dbh_auth_refresh_tokens_userId'),
       ('auth_refresh_tokens', 'replacedById', 'auth_refresh_tokens', 'SET NULL', 'FK_dbh_auth_refresh_tokens_replacedById'),
       ('logout_nonces', 'userId', 'users', 'CASCADE', 'FK_dbh_logout_nonces_userId'),
-      ('logout_nonces', 'sessionId', 'auth_sessions', 'CASCADE', 'FK_dbh_logout_nonces_sessionId')
+      ('logout_nonces', 'sessionId', 'auth_sessions', 'CASCADE', 'FK_dbh_logout_nonces_sessionId'),
+      -- Timed option toggles (2026-12-15): vendor/user-scope rows
+      -- are meaningless once their vendor/user is gone.
+      ('option_toggles', 'vendorId', 'vendors', 'CASCADE', 'FK_dbh_option_toggles_vendorId'),
+      ('option_toggles', 'userId', 'users', 'CASCADE', 'FK_dbh_option_toggles_userId')
     ) AS v(tbl, col, target, on_delete, conname)
   LOOP
     IF to_regclass('public.' || fk.tbl) IS NOT NULL
