@@ -261,7 +261,7 @@ describe('R4-D466 — bounded caches', () => {
 });
 
 describe('script blocks', () => {
-  it('all 44 frontend script blocks parse', () => {
+  it('all 45 frontend script blocks parse', () => {
     const blocks: string[] = [];
     let cur: string[] | null = null;
     for (const line of HTML.split('\n')) {
@@ -271,7 +271,7 @@ describe('script blocks', () => {
       else if (cur) cur.push(line);
       else if (t.startsWith('<script>') && t.endsWith('</script>')) blocks.push(t.slice(8, -9));
     }
-    expect(blocks).toHaveLength(44); // 43 + dc i18n block, ONE engine (unify 2026-12-15)
+    expect(blocks).toHaveLength(45); // 44 + content-i18n block, ONE engine (merge 2026-12-15)
     for (const b of blocks) expect(() => new vm.Script(b)).not.toThrow();
   });
 });

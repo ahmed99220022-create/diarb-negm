@@ -335,8 +335,8 @@ describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body'
       + (html.includes('<script>try{var _l') ? 1 : 0);
     const opens = lines.filter((l) => l === '<script>').length + inline;
     const closes = lines.filter((l) => l === '</script>').length + inline;
-    expect(opens).toBe(44); // 53-line blocks + dc i18n block, one engine (unify re-sum)
-    expect(closes).toBe(44);
+    expect(opens).toBe(45); // merge re-sum: +content-i18n block, one engine
+    expect(closes).toBe(45);
     // لا محتوى بعد </html> إلا فراغ
     expect(html.slice(html.indexOf('</html>') + '</html>'.length).trim())
       .toBe('');

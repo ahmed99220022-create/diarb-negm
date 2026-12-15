@@ -280,7 +280,7 @@ describe('R4 accessibility A7 — programmatic labels on money/recurring/code/ch
 describe('R4 accessibility — invariants kept', () => {
   it('43 script blocks, Arabic RTL document', () => {
     // 41 + AR/EN switch head script + i18n engine block (2026-12-15)
-    expect((html.match(/<\/script>/g) || []).length).toBe(44); // unify re-sum: +dc i18n block, one engine
+    expect((html.match(/<\/script>/g) || []).length).toBe(45); // merge re-sum 2026-12-15: +content-i18n block, one engine
     expect(html).toContain('<html lang="ar" dir="rtl">');
   });
 });
@@ -517,9 +517,9 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
 });
 
 describe('R4-D439-6 — data tables captioned, column headers scoped', () => {
-  it('42 tables, 42 captions, every th scoped (+1 excel import preview table, unification 2026-12-15)', () => {
-    expect((html.match(/<table(?=[ >])/g) || []).length).toBe(42);
-    expect((html.match(/<caption/g) || []).length).toBe(42);
+  it('44 tables, 44 captions, every th scoped (+excel preview +permissions preview, merge 2026-12-15)', () => {
+    expect((html.match(/<table(?=[ >])/g) || []).length).toBe(44);
+    expect((html.match(/<caption/g) || []).length).toBe(44);
     const ths = (html.match(/<th(?=[ >])/g) || []).length;
     const scoped = (html.match(/<th scope="(?:col|row)"/g) || []).length;
     expect(ths).toBeGreaterThan(200);

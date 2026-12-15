@@ -75,8 +75,8 @@ describe('global-gap P0 frontend', () => {
   it('customer-facing renderers protect user names/descriptions', () => {
     expect(fnBody('bizCard')).toContain('escU(b.name)');
     expect(fnBody('bizCard')).toContain('escU(b.desc)');
-    expect(fnBody('prodCard')).toContain('escU(p.name)');
-    expect(fnBody('prodCard')).toContain('escU(p.desc)');
+    expect(fnBody('prodCard')).toContain('dnContentSpan(p.nameAr || p.name, p.nameEn)');
+    expect(fnBody('prodCard')).toContain('dnContentSpan(p.descAr');
     expect(fnBody('adCardHTML')).toContain('escU(a.title)');
     expect(fnBody('adCardHTML')).toContain('escU(a.text');
     // cart lines (two render paths) + biz page title/breadcrumb
@@ -91,7 +91,7 @@ describe('global-gap P0 frontend', () => {
     const start = html.indexOf(marker);
     const moduleSrc = html.slice(
       html.lastIndexOf('<script>', start) + 8,
-      html.lastIndexOf('</script>'),
+      html.indexOf('</script>', start),
     );
     const store: Record<string, string> = {};
     const sandbox: any = {

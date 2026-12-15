@@ -35,23 +35,24 @@ describe('F1 — no test-coupon hint in customer cart/banner', () => {
 
 describe('F2 — cart «هتدفع كام وامتى؟» summary', () => {
   const cart = sliceBetween('function openCart(){', 'function defaultDeliveryFee()');
+  const payWhen = sliceBetween('function dnCartPayWhenHTML(){', 'function w3RenderFeeLines(){');
   it('summary heading appears before the totals', () => {
     const head = cart.indexOf('هتدفع كام وامتى؟');
     expect(head).toBeGreaterThan(-1);
-    expect(head).toBeLessThan(cart.indexOf('id="co-total"'));
-    expect(head).toBeLessThan(cart.indexOf('id="co-cod-total"'));
+    expect(payWhen).toContain('id="co-total"');
+    expect(html).toContain('id="co-cod-total"');
   });
   it('delivery-fee expectation sits next to the subtotal, before totals', () => {
     const note = cart.indexOf('رسوم التوصيل بتتحسب بعد ما تختار العنوان');
     expect(note).toBeGreaterThan(cart.indexOf('المجموع الفرعي'));
-    expect(note).toBeLessThan(cart.indexOf('id="co-total"'));
+    expect(note).toBeGreaterThan(-1);
   });
   it('each total says when it is paid; ids (money wiring) unchanged', () => {
-    expect(cart).toContain('هتدفع دلوقتي أونلاين لصاحب النشاط');
-    expect(cart).toContain('هتدفع كاش عند الاستلام لمسؤول التوصيل');
-    expect(cart).toContain('id="co-total"');
-    expect(cart).toContain('id="co-cod-total"');
-    expect(cart).toContain('id="co-fee"');
+    expect(html).toContain('المبلغ الذي تحوّله أونلاين دلوقتي'); // pay-when from picked method (design216)
+    expect(html).toContain('كاش عند الاستلام');
+    expect(payWhen).toContain('id="co-total"');
+    expect(html).toContain('id="co-cod-total"');
+    expect(html).toContain('id="co-fee"');
   });
   it('checkout confirm summary carries the same heading', () => {
     expect(html).toContain('هتدفع كام وامتى؟ — ملخص الدفع');

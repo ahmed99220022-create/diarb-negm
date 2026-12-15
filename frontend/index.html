@@ -51424,7 +51424,7 @@ function dnPermImportHTML(b){
   if(st.preview){
     var p = st.preview, sum = p.summary || {};
     h += '<div class="notice notice-gold" style="margin-top:10px">' + icon('info') + '<span><b>معاينة بس — لسه مفيش أي صلاحية اتغيّرت.</b> منح جديد: <b>' + fmt(Number(sum.grants || 0)) + '</b> — سحب: <b>' + fmt(Number(sum.revokes || 0)) + '</b> — منع مؤقت: <b>' + fmt(Number(sum.denies || 0)) + '</b> — بلا تغيير: <b>' + fmt(Number(sum.noChange || 0)) + '</b>' + (Number(sum.sensitiveGrants || 0) > 0 ? ' — منها منح حساس صريح: <b>' + fmt(Number(sum.sensitiveGrants)) + '</b>' : '') + '</span></div>';
-    h += '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><thead><tr><th scope="col">صف</th><th scope="col">العضو</th><th scope="col">الصلاحية</th><th scope="col">الإجراء</th><th scope="col">ملحوظة</th></tr></thead><tbody>';
+    h += '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><caption>معاينة استيراد الصلاحيات</caption><thead><tr><th scope="col">صف</th><th scope="col">العضو</th><th scope="col">الصلاحية</th><th scope="col">الإجراء</th><th scope="col">ملحوظة</th></tr></thead><tbody>';
     (p.rows || []).forEach(function(r){
       h += '<tr><td>' + fmt(Number(r.row || 0)) + '</td><td>' + esc(r.memberName || r.memberId || '') + '</td><td dir="ltr">' + esc(r.code || '') + (r.sensitive ? ' <span class="pill pill-late">حساسة</span>' : '') + '</td><td>' + esc(r.effect === 'grant' ? 'منح' : r.effect === 'revoke' ? 'سحب' : 'منع مؤقت') + '</td><td>' + esc(r.noteAr || '') + '</td></tr>';
     });
