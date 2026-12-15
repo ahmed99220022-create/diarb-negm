@@ -71,5 +71,45 @@ services:
       - key: GMAIL_REFRESH_TOKEN
         sync: false
       # OWNER_PASSWORD: leave UNSET, exactly as on Railway — the seed
-      # fallback applies. DB_SYNCHRONIZE: leave UNSET (same as
-      # Railway — synchronize defaults on, matching current behaviour).
+      # fallback applies.
+      # Phase8-C: the blueprint previously omitted every key below,
+      # so a Render fallback boot silently lost owner-password
+      # upsert, photo storage, web push and the public URL, and its
+      # trailing comment claimed synchronize "defaults on" (stale:
+      # production-like defaults OFF since db-config.ts). Explicit
+      # safe values first; secrets stay sync:false (dashboard only).
+      - key: DB_SYNCHRONIZE
+        value: "false"
+      - key: SCHEDULER_ENABLED
+        value: "true"
+      # Backup automation + metrics stay OFF until their separate
+      # owner-approved activations (docs/backup-automation.md,
+      # docs/observability-phase6.md). WhatsApp likewise: leave
+      # WHATSAPP_* unset here; enabling needs token + phone id +
+      # WHATSAPP_APP_SECRET together (Phase8-C gate in code).
+      - key: PLATFORM_BACKUP_ENABLED
+        value: "false"
+      - key: OBSERVABILITY_METRICS_ENABLED
+        value: "false"
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
+      # Public origin of THIS service (uploads + WhatsApp webhook
+      # URL); set to the Render/custom-domain URL at cutover.
+      - key: PUBLIC_BACKEND_URL
+        sync: false
+      - key: PUBLIC_API_URL
+        sync: false
+      # Extra https frontend origins (custom domain) comma-separated;
+      # the GitHub/Cloudflare origins are built into cors.ts.
+      - key: CORS_ORIGINS
+        sync: false

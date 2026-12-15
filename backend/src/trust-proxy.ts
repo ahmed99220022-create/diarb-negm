@@ -17,7 +17,7 @@
 // 'true' = 1 hop (never Express's trust-all, which trusts a
 // client-supplied chain of any length).
 
-import { RAILWAY_MARKERS } from './prod-env';
+import { RAILWAY_MARKERS, RENDER_MARKERS } from './prod-env';
 
 export function resolveTrustProxy(
   env: NodeJS.ProcessEnv = process.env,
@@ -35,6 +35,10 @@ export function resolveTrustProxy(
     if (Number.isInteger(n) && n > 0 && n <= 5) return n;
     return false; // unparseable/excessive: fail closed, never trust-all
   }
+  // Phase8-C: Render (documented fallback) also fronts the service
+  // with its own proxy — without this, req.ip is Render's proxy for
+  // every client and the per-IP guards collapse to one bucket there.
   if (RAILWAY_MARKERS.some((k) => (env[k] ?? '').trim() !== '')) return 1;
+  if (RENDER_MARKERS.some((k) => (env[k] ?? '').trim() !== '')) return 1;
   return false;
 }

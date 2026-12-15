@@ -20,6 +20,19 @@ export type ProdEnv = Record<string, string | undefined>;
 /** Platform-injected Railway markers (docs.railway.com/variables/
  *  reference). RAILWAY_API_TOKEN is deliberately NOT a marker: it is
  *  operator-set (hosting metrics) and may exist in a local shell. */
+/** Platform-injected Render markers (render.com/docs/environment-variables).
+ *  Render is the documented fallback host (render.yaml / MIGRATION-R50.md);
+ *  a Render deploy that forgot NODE_ENV must be production-like too, or
+ *  synchronize defaults ON and assertProductionConfig is skipped there.
+ *  RENDER_EXTERNAL_URL is set for web services; RENDER=true is set on
+ *  every Render service. Operator-set names are not markers. */
+export const RENDER_MARKERS = [
+  'RENDER',
+  'RENDER_SERVICE_ID',
+  'RENDER_EXTERNAL_URL',
+  'RENDER_INSTANCE_ID',
+] as const;
+
 export const RAILWAY_MARKERS = [
   'RAILWAY_DEPLOYMENT_ID',
   'RAILWAY_ENVIRONMENT_NAME',
@@ -35,7 +48,8 @@ const present = (v: string | undefined): boolean => (v ?? '').trim() !== '';
 
 export function isProductionLike(env: ProdEnv = process.env): boolean {
   if (norm(env.NODE_ENV) === 'production') return true;
-  return RAILWAY_MARKERS.some((k) => present(env[k]));
+  return RAILWAY_MARKERS.some((k) => present(env[k]))
+    || RENDER_MARKERS.some((k) => present(env[k]));
 }
 
 /** Explicit local development / test, and NEVER production-like.

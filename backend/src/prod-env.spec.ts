@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { JwtService } from '@nestjs/jwt';
 import {
-  RAILWAY_MARKERS, isProductionLike, isLocalDevEnv,
+  RAILWAY_MARKERS, RENDER_MARKERS, isProductionLike, isLocalDevEnv,
   testAffordancesAllowed, assertProductionConfig,
 } from './prod-env';
 import {
@@ -41,6 +41,11 @@ const PROD_SCENARIOS: Array<[string, Record<string, string>]> = [
   ['NODE_ENV=" Production " (case/space)', { NODE_ENV: ' Production ' }],
   ...RAILWAY_MARKERS.map((k): [string, Record<string, string>] =>
     [`${k} alone (NODE_ENV unset)`, { [k]: 'x' }]),
+  // Phase8-C: Render is the documented fallback host — a Render
+  // deploy that forgot NODE_ENV is production-like, never local.
+  ...RENDER_MARKERS.map((k): [string, Record<string, string>] =>
+    [`${k} alone (NODE_ENV unset)`, { [k]: 'x' }]),
+  ['Render + LOCAL_DEV=true', { RENDER: 'true', LOCAL_DEV: 'true' }],
   ['Railway + NODE_ENV=test', { RAILWAY_DEPLOYMENT_ID: 'd', NODE_ENV: 'test' }],
   ['Railway + LOCAL_DEV=true', { RAILWAY_DEPLOYMENT_ID: 'd', LOCAL_DEV: 'true' }],
   ['production + LOCAL_DEV=true', { NODE_ENV: 'production', LOCAL_DEV: 'true' }],
@@ -195,6 +200,11 @@ describe('gates that used to key off raw NODE_ENV', () => {
       expect(resolveTrustProxy({ [k]: 'x' } as never)).toBe(1);
     }
     expect(resolveTrustProxy({ RAILWAY_DEPLOYMENT_ID: 'd', TRUST_PROXY: '0' } as never)).toBe(false);
+    // Phase8-C: Render fallback proxy hop is trusted by default too.
+    for (const k of RENDER_MARKERS) {
+      expect(resolveTrustProxy({ [k]: 'x' } as never)).toBe(1);
+    }
+    expect(resolveTrustProxy({ RENDER: 'true', TRUST_PROXY: '0' } as never)).toBe(false);
     expect(resolveTrustProxy({} as never)).toBe(false);
   });
   it('hosting loopback URL allowance dies on production-like envs', () => {

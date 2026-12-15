@@ -83,8 +83,20 @@ export class WhatsappService {
 
   /** الربط مع Meta تم؟ التوكن + رقم الهاتف معرّفان في البيئة. */
   connected(): boolean {
-    return !!process.env.WHATSAPP_ACCESS_TOKEN
-      && !!process.env.WHATSAPP_PHONE_NUMBER_ID;
+    // Phase8-C: whitespace-only values (a dashboard paste artifact)
+    // are not a connection — they used to read as connected, enable
+    // succeeded, and every send then failed at Meta.
+    return !!(process.env.WHATSAPP_ACCESS_TOKEN ?? '').trim()
+      && !!(process.env.WHATSAPP_PHONE_NUMBER_ID ?? '').trim();
+  }
+
+  /** Webhook signature secret present? Required to ENABLE (Phase8-C):
+   *  enabled-without-secret fails closed at the webhook (403 to Meta),
+   *  so enabling in that state only looks done while Meta receipts
+   *  bounce and the webhook risks being disabled by Meta. Sending
+   *  capability (connected) stays token+phone only. */
+  appSecretConfigured(): boolean {
+    return !!(process.env.WHATSAPP_APP_SECRET ?? '').trim();
   }
 
   /** المالك وحده (الدور admin في قاعدة البيانات) — نفس قاعدة setConfig. */
@@ -132,7 +144,8 @@ export class WhatsappService {
       senderNumber: s.senderNumber,
       verifyToken: s.verifyToken,
       connected: this.connected(),
-      appId: process.env.WHATSAPP_APP_ID ?? null,
+      appSecretConfigured: this.appSecretConfigured(),
+      appId: (process.env.WHATSAPP_APP_ID ?? '').trim() || null,
       publicBackendUrl: process.env.PUBLIC_BACKEND_URL ?? null,
     });
   }
@@ -152,12 +165,14 @@ export class WhatsappService {
     await this.assertOwner(user, 'admin.config');
     const s = await this.ensureVerifyToken(await this.readSettings());
     const pkg = this.activationPackage(s);
-    if (!pkg.connected) {
+    if (!pkg.connected || !pkg.appSecretConfigured) {
       await this.writeSettings({ ...s, activationRequestedAt: new Date().toISOString() });
       return {
         enabled: false, ...pkg,
         needsConnection: true,
-        messageAr: 'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل مباشرة.',
+        messageAr: !pkg.connected
+          ? 'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل مباشرة.'
+          : 'ناقص سر التطبيق WHATSAPP_APP_SECRET في متغيرات البيئة — من غيره الـ webhook يرفض إشعارات Meta. ضيفه وبعدها زر «تفعيل» يفعّل مباشرة.',
       };
     }
     if (!s.enabled) {
@@ -279,8 +294,8 @@ export class WhatsappService {
   /** أرسل قالبًا لمستلم E.164 — لا يرمي أبدًا (يرجع النتيجة). */
   async sendTemplate(toE164: string, templateName: string, params: string[]): Promise<{ ok: boolean; skipped?: string; error?: string }> {
     if (!this.connected()) return { ok: false, skipped: 'not-connected' };
-    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID as string;
-    const token = process.env.WHATSAPP_ACCESS_TOKEN as string;
+    const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID as string).trim();
+    const token = (process.env.WHATSAPP_ACCESS_TOKEN as string).trim();
     const url = WHATSAPP_GRAPH_BASE + '/' + WHATSAPP_GRAPH_VERSION + '/' + phoneNumberId + '/messages';
     const body = {
       messaging_product: 'whatsapp',
