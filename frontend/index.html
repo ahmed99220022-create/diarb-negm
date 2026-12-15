@@ -133,6 +133,7 @@
       .brand-txt span{display:block;font-size:.72rem;color:var(--ink-3);letter-spacing:.18em;direction:ltr;text-align:right;font-weight:700}
       .brand-txt span.brand-city{font-size:.86rem;color:var(--ink-2);letter-spacing:0;direction:rtl;font-weight:800}
       .top-actions{margin-inline-start:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+      #langBtn{min-width:44px;min-height:44px;justify-content:center}
       .cart-btn{position:relative;background:var(--green-50);border:1px solid var(--line);border-radius:12px;padding:7px 13px;font-weight:800;color:var(--link);display:inline-flex;gap:7px;align-items:center}
       .cart-count{background:var(--gold);color:#231a04;border-radius:999px;min-width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-size:.8rem;padding:0 5px}
       .reset-btn{background:transparent;border:1px solid var(--line);color:var(--ink-2);border-radius:12px;padding:7px 13px;font-weight:700}
@@ -527,7 +528,8 @@
         .brand-txt b{white-space:nowrap;font-size:.88rem}
         #cartBtn,#bellBtn{gap:5px;padding:7px 8px}
         .top-actions{display:contents}
-        #bellBtn,#soundBtn,#themeBtn,#cartBtn{font-size:0;min-width:44px;min-height:44px;padding:7px 10px;justify-content:center}
+        #bellBtn,#soundBtn,#themeBtn,#cartBtn,#langBtn{min-width:44px;min-height:44px;padding:7px 10px;justify-content:center}
+        #bellBtn,#soundBtn,#themeBtn,#cartBtn{font-size:0}
         #soundBtn::before{content:"♪";font-size:1.05rem;line-height:1}
         #themeBtn::before{content:"◐";font-size:1.05rem;line-height:1}
         #regBtn,#loginBtn,#mineBtn,#logoutBtn{flex:1 1 40%;min-height:44px;padding-inline:8px;font-size:.92rem}
@@ -48438,6 +48440,12 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
     'السعر (ج.م) *':'Price (EGP) *','المبلغ (ج.م) *':'Amount (EGP) *','طريقة الدفع *':'Payment method *',
     'رقم الهاتف *':'Phone number *','عنوان الإعلان *':'Ad title *','البيان *':'Description *',
     'منطقة تغطيتك:':'Your coverage area:','حفظ الاسم':'Save name','يوم':'day','أيام':'days','ساعة':'hour','دقيقة':'minute',
+    'بحث شامل':'Search everything','بحث ذكي شامل':'Smart search','بحث داخل اللوحة':'Search in panel',
+    'ابحث عن نشاط أو منتج… مثل: مشويات، صيدلية، ملعب':'Search for a business or product… e.g. grills, pharmacy, stadium',
+    'ابحث عن نشاط أو منتج…':'Search for a business or product…','ابحث بالاسم أو المنطقة أو التخصص…':'Search by name, area or specialty…',
+    'ابحث عن مشترك، نشاط، طلب، حجز، إعلان، موظف، مسؤول توصيل، مستخدم، استرداد، بلاغ، شكوى، مهمة، كوبون، عملية مالية…':'Search for a subscriber, business, order, booking, ad, employee, courier, user, refund, report, complaint, task, coupon, transaction…',
+    'اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.':'Saved to your cart — keep browsing; we will ask you to register just once when you open the cart to check out.',
+    'الاتصال واخد وقت أطول من المعتاد — لو النت عندك بطيء استنى شوية، ولسه بنحاول نوصل.':'This is taking longer than usual — if your connection is slow, please wait a little; we are still trying to connect.',
     'ابحث':'Search','ابحث هنا':'Search here','اختر':'Choose','اختيار':'Choose','الكلّ':'All',
     'طلبات':'Orders','حجوزات':'Bookings','منتجات':'Products','خدمات':'Services','تقارير':'Reports',
     'موظفين':'Employees','عملاء':'Customers','إشعارات':'Notifications','صلاحيات':'Permissions',

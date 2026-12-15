@@ -330,7 +330,7 @@ describe('R4-D607 — خدمة الأزياء بلا مقاسات، ومنتجه
 });
 
 describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body', () => {
-  it('إغلاق body/html واحد وكتل سكربت 42/42', () => {
+  it('إغلاق body/html واحد وكتل سكربت 43/43', () => {
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
@@ -338,8 +338,8 @@ describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body'
       + (html.includes('<script>try{var _t') ? 1 : 0);
     const closes = lines.filter((l) => l === '</script>').length
       + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
-    expect(opens).toBe(42);
-    expect(closes).toBe(42);
+    expect(opens).toBe(43);
+    expect(closes).toBe(43);
     // لا محتوى بعد </html> إلا فراغ
     expect(html.slice(html.indexOf('</html>') + '</html>'.length).trim())
       .toBe('');
