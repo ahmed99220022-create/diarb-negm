@@ -2184,6 +2184,19 @@ export class TicketInternalNote {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** نافذة صلاحية مؤقتة لموظف نشاط (أحمد 2026-12-15): سماح أو منع
+ *  لصلاحية واحدة (code) أو للعضوية كلها (code=null) بين startsAt
+ *  وendsAt. الحكم وقت القراءة في rbac.ts — المنع يكسب دايمًا. */
+export interface TeamPermissionWindow {
+  id: string;
+  code: string | null;
+  effect: 'allow' | 'deny';
+  startsAt: string;
+  endsAt: string;
+  createdBy: string;
+  createdAt: string;
+}
+
 /** Vendor team member (friend prompt §27 item 8): staff log in with their
  *  OWN account linked to the vendor — passwords are never shared. */
 @Entity('vendor_team_members')
@@ -2195,6 +2208,12 @@ export class VendorTeamMember {
   @Column() userId!: string;
   @Column({ default: 'staff' }) role!: string; // manager | cashier | receptionist | staff
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
+  /** خيارات الموظف بمدة (أحمد 2026-12-15): نوافذ سماح/منع مؤقتة
+   *  لصلاحية واحدة أو للعضوية كلها (code=null) — الحكم وقت القراءة
+   *  في rbac (effectiveTeamPermissions)، والمنع يكسب. [] = السلوك
+   *  القديم بالظبط. الشكل: {id, code, effect, startsAt, endsAt,
+   *  createdBy, createdAt} — الكتابة لصاحب النشاط بس. */
+  @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
   @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
   @Column({ nullable: true }) addedBy?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -2227,6 +2246,9 @@ export class VendorTeamInvitation {
   /** الصلاحيات المعروضة مع الدعوة — من جانب التاجر بس، وadmin-only
    *  مرفوضة عند الإنشاء (قائمة rbac القابلة للمنح). */
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
+  /** نوافذ الصلاحيات المؤقتة المعروضة مع الدعوة — تُنسخ لصف الفريق
+   *  لحظة القبول بس؛ الدعوة المعلّقة ما تمنحش حاجة. */
+  @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'cancelled';
   @Column({ type: 'timestamptz', nullable: true }) respondedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

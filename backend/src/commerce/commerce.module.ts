@@ -69,7 +69,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -1344,9 +1344,9 @@ export class CommerceService {
   private async teamMemberHasPerm(userId: string, vendorId: string | null, perm: string): Promise<boolean> {
     if (!vendorId) return false;
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
-      where: { userId, vendorId, status: 'active' },
+      where: { userId, vendorId },
     });
-    return !!row && Array.isArray(row.permissions) && row.permissions.includes(perm);
+    return teamRowGrants(row, perm);
   }
   /** فكرة 1 (حسم أحمد 2026-12-10): تأكيد/رفض إيصال الدفع صلاحية
    *  موظف صريحة يمنحها التاجر (orders.confirm_payment /
@@ -1405,12 +1405,12 @@ export class CommerceService {
     try {
       const perms = Array.isArray(perm) ? perm : [perm];
       const rows = await this.ds.getRepository(VendorTeamMember).find({
-        where: { vendorId: vendor.id, status: 'active' },
+        where: { vendorId: vendor.id },
       });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
         if (excludeUserId && row.userId === excludeUserId) continue;
-        if (!Array.isArray(row.permissions) || !perms.some((x) => row.permissions.includes(x))) continue;
+        if (!perms.some((x) => teamRowGrants(row, x))) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId });
       }
@@ -1482,9 +1482,16 @@ export class CommerceService {
    *  بصلاحية refunds.cash_proof الصريحة — صاحب النشاط أو المالك أو
    *  موظف النشاط صاحب الصلاحية. كانت الخدمة تقفلها على صاحب النشاط
    *  بس رغم إن الصلاحية قابلة للمنح والحارس بيعدّيها. */
-  private async assertRefundSettlementActor(r: { vendorId: string }, user: AuthedUser, what: string) {
+  private async assertRefundSettlementActor(r: { vendorId: string; userId?: string }, user: AuthedUser, what: string) {
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v) throw new ForbiddenException(what);
+    // تعارض مصالح (خيارات الموظفين 2026-12-15): موظف النشاط ما
+    // يسوّيش استرداده هو (حجز كاش/إثبات دفع لنفسه) بصلاحية
+    // مفوَّضة — صاحب النشاط أو مالك المنصة أو موظف تاني. صاحب
+    // النشاط نفسه ومالك المنصة أصحاب قرار أصلًا.
+    if (r.userId && r.userId === user.id && v.ownerId !== user.id && user.role !== 'admin') {
+      throw new ForbiddenException('ماينفعش تسوّي استردادك أنت بصلاحية موظف — ده لصاحب النشاط أو موظف تاني');
+    }
     // تجميد النشاط: تسوية استرداد جانب تاجر (إثبات كاش/حجز/فك/إثبات
     // دفع) قراءة فقط للتاجر وفريقه وقت التجميد؛ المالك وموظف المنصة
     // المخوّل مستثنيان — العميل ما يتحبسش فلوسه عند نشاط مجمّد.
@@ -1557,10 +1564,10 @@ export class CommerceService {
     // Round-2 audit B-1: vendors the caller serves as an ACTIVE team
     // member with this view permission (vendor-scoped, never platform-wide).
     const teamRows = await this.ds.getRepository(VendorTeamMember).find({
-      where: { userId: user.id, status: 'active' },
+      where: { userId: user.id },
     });
     for (const row of teamRows) {
-      if (Array.isArray(row.permissions) && row.permissions.includes(viewPerm) && !ids.includes(row.vendorId)) {
+      if (teamRowGrants(row, viewPerm) && !ids.includes(row.vendorId)) {
         ids.push(row.vendorId);
       }
     }
@@ -4061,6 +4068,12 @@ export class CommerceService {
       && !(await this.teamMemberHasPerm(user.id, v.id, 'orders.cancel'))) {
       throw new ForbiddenException('تعديل الطلب ده لصاحب النشاط بس');
     }
+    // تعارض مصالح: موظف ما يلغيش طلبه المدفوع هو من مسار الموظفين
+    // (استرداد معتمد تلقائيًا لنفسه) — إلغاء العميل العادي بس،
+    // والاسترداد يعدّي بمراجعة صاحب النشاط/المالك.
+    if (statusActorKind === 'team' && status === 'cancelled' && o.userId === user.id) {
+      throw new ForbiddenException('ماينفعش تلغي طلبك أنت بصلاحية موظف — الغيه كعميل والاسترداد يتراجع من صاحب النشاط');
+    }
     // تجميد النشاط (أحمد 2026-12-11): قراءة فقط — التاجر وفريقه
     // ما يغيّروش حالة طلبات وقت التجميد؛ المالك مستثنى.
     if (statusActorKind !== 'admin' && isActivityFrozen(v)) {
@@ -4730,12 +4743,16 @@ export class CommerceService {
     // تجميد النشاط: إلغاء التاجر/فريقه كتابة نشاط مرفوضة؛ إلغاء
     // العميل لطلبه وموظف المنصة المخوّل والمالك يفضلوا شغالين.
     if (user.role !== 'admin' && v && (isVendor
-      || await this.teamMemberHasPerm(user.id, v.id, 'orders.cancel'))) {
+      || await this.teamMemberHasPerm(user.id, v.id, 'orders.cancel'))
+      && !(o.userId === user.id && !isVendor)) {
       assertActivityNotFrozen(v);
     }
     // Refund loop §1 — إلغاء التاجر/المالك/الموظف لطلب مدفوع لازم
     // سبب (إجباري)؛ إلغاء العميل يبقى السبب اختياريًا كما كان.
-    const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
+    // تعارض مصالح: موظف يلغي طلبه هو = إلغاء عميل عادي بلا اعتماد
+    // تلقائي للاسترداد لنفسه (صاحب النشاط/مالك المنصة أصحاب قرار).
+    const isStaffCancel = (user.role === 'admin' || isVendor || isEmployee)
+      && !(o.userId === user.id && !isVendor && user.role !== 'admin');
     if (isStaffCancel && (o.paymentStatus === 'paid' || o.receiptStatus === 'pending') && !(reason ?? '').trim()) {
       throw new BadRequestException('السبب إجباري عند إلغاء طلب مدفوع — اكتب ليه الطلب اتلغى');
     }
@@ -6667,10 +6684,10 @@ export class CommerceService {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       vendorIds = mine.map((v) => v.id);
       const teamRows = await this.ds.getRepository(VendorTeamMember).find({
-        where: { userId: user.id, status: 'active' },
+        where: { userId: user.id },
       });
       for (const row of teamRows) {
-        const perms = Array.isArray(row.permissions) ? row.permissions : [];
+        const perms = effectiveTeamPermissions(row);
         const kinds = new Set<string>();
         if (perms.includes('orders.confirm_payment')) kinds.add('order');
         if (perms.includes('bookings.confirm_payment')) kinds.add('booking');
@@ -12868,7 +12885,8 @@ export class CommerceService {
     // تجميد النشاط: إلغاء التاجر/فريقه كتابة نشاط؛ العميل والمالك
     // وموظف المنصة المخوّل يفضلوا شغالين.
     if (user.role !== 'admin' && v && (isVendor
-      || await this.teamMemberHasPerm(user.id, v.id, 'bookings.cancel'))) {
+      || await this.teamMemberHasPerm(user.id, v.id, 'bookings.cancel'))
+      && !(b.userId === user.id && !isVendor)) {
       assertActivityNotFrozen(v);
     }
     if (b.status === 'cancelled') {
@@ -12885,7 +12903,9 @@ export class CommerceService {
     }
     // Refund loop §1 — سبب إجباري لإلغاء حجز مدفوع من التاجر/المالك/
     // الموظف؛ إلغاء العميل يبقى السبب اختياريًا.
-    const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
+    // تعارض مصالح: موظف يلغي حجزه هو = إلغاء عميل بلا اعتماد تلقائي.
+    const isStaffCancel = (user.role === 'admin' || isVendor || isEmployee)
+      && !(b.userId === user.id && !isVendor && user.role !== 'admin');
     if (isStaffCancel && (bookingConfirmedPaidAmount(b) > 0 || b.receiptStatus === 'pending')
       && !(reason ?? '').trim()) {
       throw new BadRequestException('السبب إجباري عند إلغاء حجز مدفوع — اكتب ليه الحجز اتلغى');
@@ -13734,10 +13754,10 @@ export class CommerceService {
     let teamVendorIds: string[] = [];
     if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
       const teamRows = await this.ds.getRepository(VendorTeamMember).find({
-        where: { userId: user.id, status: 'active' },
+        where: { userId: user.id },
       });
       teamVendorIds = teamRows
-        .filter((r) => Array.isArray(r.permissions) && r.permissions.includes('deliveries.assign'))
+        .filter((r) => teamRowGrants(r, 'deliveries.assign'))
         .map((r) => r.vendorId)
         .filter((id) => groupVendors.some((x) => x.id === id));
       if (!teamVendorIds.length) {

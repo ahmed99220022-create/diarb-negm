@@ -33,6 +33,7 @@ import {
   Booking, CompanyTask, Courier, Delivery, DeliveryCompany, Order,
   ServiceRequest, Vendor, VendorTeamInvitation, VendorTeamMember,
 } from './entities';
+import { teamRowEffectiveActive, teamRowGrants } from './rbac';
 
 /** أنواع إشعارات الشغل اللي تتمسّخ للشركة/التاجر. الإشعارات
  *  الشخصية (محفظة، استرداد كعميل، حساب) ما تروحش لصاحب الشغل. */
@@ -204,9 +205,9 @@ export async function mirrorOwnersForWorkNotification(
     // منصة/عام) فلا مرآة لأصحاب كل أنشطته — كان هذا تسرب مهمة
     // المنصة وكل إشعار عام لأصحاب الأنشطة.
     if (data.vendorId) {
-      const teamRows = await ds.getRepository(VendorTeamMember).find({
-        where: { userId, status: 'active' },
-      });
+      const teamRows = (await ds.getRepository(VendorTeamMember).find({
+        where: { userId },
+      })).filter((r) => teamRowEffectiveActive(r));
       const vendorIds = teamRows
         .map((r) => r.vendorId)
         .filter((id) => String(data.vendorId) === id);
@@ -300,12 +301,12 @@ export async function notifyVendorTeamWithPermShared(
   try {
     const perms = Array.isArray(perm) ? perm : [perm];
     const rows = await ds.getRepository(VendorTeamMember).find({
-      where: { vendorId: vendor.id, status: 'active' },
+      where: { vendorId: vendor.id },
     });
     for (const row of rows) {
       if (row.userId === vendor.ownerId) continue;
       if (excludeUserId && row.userId === excludeUserId) continue;
-      if (!Array.isArray(row.permissions) || !perms.some((x) => row.permissions.includes(x))) continue;
+      if (!perms.some((x) => teamRowGrants(row, x))) continue;
       await notify(row.userId, type, titleAr, bodyAr,
         { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId, realActorId: excludeUserId ?? null });
     }

@@ -26,7 +26,7 @@ import type { AuthedUser } from '../common';
  *  commerce (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
-import { effectivePermissions, isBaseRoleName } from '../rbac';
+import { effectivePermissions, isBaseRoleName, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -92,6 +92,8 @@ export interface SessionBinding {
   teamMemberships: Array<{
     id: string; vendorId: string; vendorName: string | null;
     role: string; permissions: string[];
+    effectivePermissions: string[]; effectiveStatus: 'active' | 'inactive';
+    permissionWindows: unknown[];
   }>;
   /** Phase1A.2 (merchant scope): the ONE vendor this account serves
    *  as a scoped merchant employee (custom role + scopeVendorId),
@@ -407,7 +409,7 @@ export class AuthService {
     // included) was a duplicate round trip on every login/me/refresh.
     preloadedUser?: User | null,
   ): Promise<SessionBinding> {
-    const [user, emp, mine, cour, teamRows] = await Promise.all([
+    const [user, emp, mine, cour, teamRowsAll] = await Promise.all([
       preloadedUser !== undefined
         ? Promise.resolve(preloadedUser)
         : this.users.findOne({
@@ -427,10 +429,16 @@ export class AuthService {
         },
       }),
       this.teamMembers?.find({
-        where: { userId, status: 'active' }, order: { createdAt: 'ASC' },
-        select: { id: true, vendorId: true, role: true, permissions: true },
+        where: { userId }, order: { createdAt: 'ASC' },
+        select: { id: true, vendorId: true, role: true, permissions: true, status: true, permissionWindows: true },
       }) ?? Promise.resolve([]),
     ]);
+    // خيارات بمدة: العضوية المعروضة = الفعّالة دلوقتي بس (منع
+    // مؤقت/حالة غير نشطة بلا سماح = مش عضوية شغّالة)، وصلاحياتها
+    // الفعّالة بعد النوافذ — permissions تفضل الفعّالة زي ما
+    // الواجهة بتقراها، والأساسية في effectivePermissions مكررة
+    // للإيضاح مع النوافذ والحالة الفعّالة.
+    const teamRows = teamRowsAll.filter((r) => teamRowEffectiveActive(r));
     const teamVendorIds = [...new Set(teamRows.map((r) => r.vendorId))];
     const teamVendors = teamVendorIds.length
       ? await this.vendors.find({
@@ -464,7 +472,10 @@ export class AuthService {
       teamMemberships: isOwner ? [] : teamRows.map((r) => ({
         id: r.id, vendorId: r.vendorId,
         vendorName: teamVendorName.get(r.vendorId) ?? null,
-        role: r.role, permissions: Array.isArray(r.permissions) ? r.permissions : [],
+        role: r.role, permissions: effectiveTeamPermissions(r),
+        effectivePermissions: effectiveTeamPermissions(r),
+        effectiveStatus: 'active' as const,
+        permissionWindows: visibleTeamWindows(r),
       })),
       scopeVendorId, scopeVendorName,
       courier: cour ? {

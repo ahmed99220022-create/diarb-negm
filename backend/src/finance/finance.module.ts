@@ -31,7 +31,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
-import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
+import { effectivePermissions, PermissionsGuard, RequirePermissions, teamRowGrants } from '../rbac';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import { computeCourierStatement } from '../people/courier-statement';
 
@@ -488,10 +488,10 @@ export class FinanceService {
     // receivables وتصدير CSV المشتق منها.
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     const teamRows = await this.ds.getRepository(VendorTeamMember).find({
-      where: { userId: user.id, status: 'active' },
+      where: { userId: user.id },
     });
     const teamVendorIds = teamRows
-      .filter((r) => Array.isArray(r.permissions) && r.permissions.includes('payments.view'))
+      .filter((r) => teamRowGrants(r, 'payments.view'))
       .map((r) => r.vendorId);
     const vendorIds = [...new Set([...mine.map((v) => v.id), ...teamVendorIds])];
     if (vendorIds.length) {
