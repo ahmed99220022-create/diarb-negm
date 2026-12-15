@@ -2887,8 +2887,8 @@ export class AdminService {
       from: opts.from ?? null, to: opts.to ?? null,
       globalPct, pharmCatId: ctx.pharmCatId,
       headlineVendorId: (opts as any).__scopeVendorId ?? null,
-      customerIds: ctx.narrow.customerIds, courierIds: ctx.narrow.courierIds,
-      timeFrom: ctx.narrow.timeFrom, timeTo: ctx.narrow.timeTo,
+      customerIds: ctx.narrow?.customerIds ?? null, courierIds: ctx.narrow?.courierIds ?? null,
+      timeFrom: ctx.narrow?.timeFrom ?? null, timeTo: ctx.narrow?.timeTo ?? null,
     });
     // Unfiltered headline counts (same as before: no category/vendor/date
     // gating — only the cancelled exclusion).
@@ -2970,7 +2970,7 @@ export class AdminService {
     }
     // Fix round 14, B6 — with NO date filter, a matching merchant
     // appears even with zero bookings/orders (a zero row per activity).
-    if (!opts.from && !opts.to && !ctx.narrow.narrowActive) {
+    if (!opts.from && !opts.to && !ctx.narrow?.narrowActive) {
       const candidates = vendors.filter((v) => {
         if (categoryUnresolvable) return false;
         if (ctx.vendorFilterActive && !ctx.allowedVendorIds.has(v.id)) return false;
@@ -3051,8 +3051,8 @@ export class AdminService {
       vendorIds: [...ctx.allowedVendorIds], vendorFilterActive: ctx.vendorFilterActive,
       from: opts.from ?? null, to: opts.to ?? null,
       globalPct, pharmCatId: ctx.pharmCatId,
-      customerIds: ctx.narrow.customerIds, courierIds: ctx.narrow.courierIds,
-      timeFrom: ctx.narrow.timeFrom, timeTo: ctx.narrow.timeTo,
+      customerIds: ctx.narrow?.customerIds ?? null, courierIds: ctx.narrow?.courierIds ?? null,
+      timeFrom: ctx.narrow?.timeFrom ?? null, timeTo: ctx.narrow?.timeTo ?? null,
     });
     const inRange = (day: string | null | undefined) => {
       if (!day) return false;
@@ -3147,7 +3147,7 @@ export class AdminService {
     }
     // Fix round 14, B6 — with NO date filter, a matching merchant
     // appears even with zero bookings/orders (a zero row per activity).
-    if (!opts.from && !opts.to && !ctx.narrow.narrowActive) {
+    if (!opts.from && !opts.to && !ctx.narrow?.narrowActive) {
       const candidates = vendors.filter((v) => {
         if (categoryUnresolvable) return false;
         if (ctx.vendorFilterActive && !ctx.allowedVendorIds.has(v.id)) return false;

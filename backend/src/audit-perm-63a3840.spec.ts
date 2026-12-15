@@ -159,7 +159,7 @@ describe('audit-perm — reports/finance/company isolation wiring', () => {
     expect(s).toContain('headlineVendorId: (opts as any).__scopeVendorId ?? null');
     expect(s).toContain('vis.users && !scope');
     expect(s).toContain('duesSummary(eff.scopeVendorId ?? null)');
-    expect(s).toContain('bookingsCounts({ from: today, to: today }, caller)');
+    expect(s).toContain('bookingsCounts({ ...opts, from: today, to: today }, caller)');
     expect(s).toContain("RequirePermissions('admin.reports') @Get('reports/bookings-counts')");
   });
 
