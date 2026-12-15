@@ -8806,6 +8806,30 @@ function clearViewingHours(){
    a false empty state for a hall with no requests. The dashboard now
    renders one flat pending list through this helper; the hall tab keeps
    its per-vendor header via vendorViewingListHTML below. */
+/* viewing.delete UI gate (2026-12-15): mirrors the backend exactly —
+   DELETE /viewing-requests/:id requires viewing.delete
+   (@RequirePermissions + assertOwnerOrGrantedForVendor + audit
+   viewing_request.deleted). Platform owner/delegate via hasCode
+   (scoped holder only on his own vendor), or a team member the
+   activity owner explicitly granted viewing.delete for THIS activity.
+   A plain activity owner does NOT pass on the server, so he does not
+   see the button either. Hidden, never disabled. */
+function canViewingDelete(bizId){
+  try{
+    if(typeof hasCode === 'function' && hasCode('viewing.delete')){
+      var scope = (typeof S !== 'undefined' && S) ? S.scopeVendorId : null;
+      if(!scope || !bizId || scope === bizId) return true;
+    }
+    if(bizId && typeof teamMembershipFor === 'function'){
+      var m = teamMembershipFor(bizId);
+      if(m && (typeof teamEffectiveStatus !== 'function' || teamEffectiveStatus(m) === 'active')){
+        var codes = (typeof teamEffectiveCodes === 'function') ? teamEffectiveCodes(m) : [];
+        return codes.indexOf('viewing.delete') > -1 || codes.indexOf('viewing.*') > -1 || codes.indexOf('*') > -1;
+      }
+    }
+  }catch(e){}
+  return false;
+}
 function vendorViewingCardsHTML(list){
   var h = '<div class="grid" style="gap:10px">';
   (list || []).forEach(function(v){
@@ -8819,6 +8843,7 @@ function vendorViewingCardsHTML(list){
       + ((v.status==='pending' && v.serverId && !v.legacy) ? '<button class="btn btn-green btn-sm" onclick="w8ViewingSetStatus(\''+v.serverId+'\',\'confirmed\')">تأكيد الموعد</button>' : '')
       + ((v.status==='pending' && v.serverId && !v.legacy) ? '<button class="btn btn-ghost btn-sm" onclick="w8ViewingSetStatus(\''+v.serverId+'\',\'rejected\')">رفض الموعد</button>' : '')
       + (((v.status==='pending' || v.status==='confirmed') && v.serverId && !v.legacy) ? '<button class="btn btn-danger btn-sm" onclick="w8ViewingSetStatus(\''+v.serverId+'\',\'cancelled\')">إلغاء الموعد</button>' : '')
+      + ((v.serverId && !v.legacy && canViewingDelete(v.biz)) ? '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteViewing(\''+v.serverId+'\')">مسح</button>' : '')
       + '</div></div>';
   });
   return h + '</div>';
@@ -41203,7 +41228,7 @@ function w6ResolveDelRecord(kind, id){
      (__w45.viewing)؛ الاسم هو رقم الطلب (VW-…) — مثل الاسترداد
      (requestNumber) والتوصيل (orderNumber) — حتى يطابق فحص الاسم وقت
      التأكيد دائمًا ولو تشابهت أسماء العملاء. */
-  if(kind === 'viewing-request'){ var vw = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.viewing) || []).forEach(function(x){ if(x.id === id) vw = x; }); }catch(e){} return vw ? {name: String(vw.number || vw.requestNumber || vw.id || '')} : null; }
+  if(kind === 'viewing-request'){ var vw = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.viewing) || []).forEach(function(x){ if(x.id === id) vw = x; }); }catch(e){} if(vw) return {name: String(vw.number || vw.requestNumber || vw.id || '')}; var vm2 = null; (S.viewingRequests || []).forEach(function(x){ if(x.serverId === id) vm2 = x; }); return vm2 ? {name: String(vm2.no || vm2.serverId || '')} : null; }
   if(kind === 'settlement'){ var st = null; (S.settlements || []).forEach(function(x){ if(x.id === id) st = x; }); return st ? {name: String(st.no || '')} : null; }
   /* audit-followup-4 W2 (RP-101): بلاغ مستخدم — يُحلّ من مرآة
      S.reports التي تعرضها اللوحة؛ الاسم هو رقم البلاغ (RP-…). */
@@ -48292,7 +48317,7 @@ function w45OwnerOps(){
          يظهر في الصف (شأن طلبات الخدمة) حتى يُميَّز الصف قبل مسحه. */
       var _vwNo = v.number || v.requestNumber || '';
       return '<div class="card row-card"><div class="grow"><b class="t">' + esc(v.customerName || v.customer || '') + '</b>' + (_vwNo ? ' <span class="demo-badge">' + esc(_vwNo) + '</span>' : '') + '<br /><span class="small muted">' + esc(v.vendorName || '') + ' — ' + esc(v.date || (v.createdAt || '').slice(0, 10)) + ' ' + esc(v.startTime || '') + ' — الحالة: ' + esc(statusLabelAr(v.status)) + '</span></div>'
-        + '<div class="row-actions">' + (v.status === 'pending' ? '<button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button>' : '') + (((v.status === 'pending' || v.status === 'confirmed')) ? '<button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'cancelled\')">إلغاء</button>' : '') + '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteViewing(\'' + v.id + '\')">مسح</button></div></div>';
+        + '<div class="row-actions">' + (v.status === 'pending' ? '<button class="btn btn-green btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'confirmed\')">اعتماد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'rejected\')">رفض</button>' : '') + (((v.status === 'pending' || v.status === 'confirmed')) ? '<button class="btn btn-gold btn-sm" onclick="w46EditViewing(\'' + v.id + '\')">تغيير الموعد</button><button class="btn btn-danger btn-sm" onclick="w45SetViewingStatus(\'' + v.id + '\',\'cancelled\')">إلغاء</button>' : '') + (canViewingDelete(v.vendorId || v.biz) ? '<button class="btn btn-danger btn-sm" onclick="w45AskDeleteViewing(\'' + v.id + '\')">مسح</button>' : '') + '</div></div>';
     }).join('') + '</div>';
   /* doctors */
   h += '<div class="sec-head"><h2>الأطباء (' + __w45.doctors.length + ')</h2><span class="line"></span></div>'
@@ -48454,17 +48479,29 @@ function w46SaveViewing(id){
    (حارس المالك + حلّ السجل + حوار تأكيد + إزالة متفائلة + مقبرة +
    استرجاع عند الرفض). */
 function w45AskDeleteViewing(id){
-  if(typeof guardOwnerOnly === 'function' && guardCode('viewing.manage','مسح طلبات المعاينة')) return;
+  var rq = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.viewing) || []).forEach(function(x){ if(x.id === id) rq = x; }); }catch(e){}
+  var mirror = null; try{ (S.viewingRequests || []).forEach(function(x){ if(x.serverId === id) mirror = x; }); }catch(e){}
+  var bizId = (rq && (rq.vendorId || rq.biz)) || (mirror && mirror.biz) || null;
+  /* viewing.delete is the route+service code — viewing.manage alone
+     must not open the confirm (the server would 403 after it), and a
+     viewing.delete holder without viewing.manage must not be blocked. */
+  if(typeof canViewingDelete === 'function' && !canViewingDelete(bizId)){
+    if(typeof denyPerm === 'function') denyPerm('مسح طلبات المعاينة');
+    else toast('ماعندكش صلاحية مسح طلبات المعاينة', true);
+    return;
+  }
   var rec = (typeof w6ResolveDelRecord === 'function') ? w6ResolveDelRecord('viewing-request', id) : null;
   if(!rec){ toast('مبقاش طلب المعاينة هذا موجودًا — اتلغى المسح وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
-  var rq = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.viewing) || []).forEach(function(x){ if(x.id === id) rq = x; }); }catch(e){}
   var nm = rec.name || '';
-  var rqLine = rq ? ' من «' + esc(rq.customerName || rq.customer || '') + '» — ' + esc(rq.vendorName || '') + ' — ' + esc(rq.date || '') + ' ' + esc(rq.startTime || '') : '';
-  var frees = (rq && (rq.status === 'pending' || rq.status === 'confirmed')) ? ' وسيُحرَّر الموعد المحجوز.' : '';
+  var rqLine = rq ? ' من «' + esc(rq.customerName || rq.customer || '') + '» — ' + esc(rq.vendorName || '') + ' — ' + esc(rq.date || '') + ' ' + esc(rq.startTime || '')
+    : (mirror ? ' من «' + esc(mirror.customer || '') + '» — ' + esc(mirror.date || '') + ' ' + esc(mirror.startTime || '') : '');
+  var _st = (rq && rq.status) || (mirror && mirror.status);
+  var frees = (_st === 'pending' || _st === 'confirmed') ? ' وسيُحرَّر الموعد المحجوز.' : '';
   w6ConfirmDo('مسح طلب المعاينة نهائي', 'هيتمسح طلب المعاينة <b>' + esc(nm) + '</b>' + rqLine + ' نهائي من المنصة.' + frees + ' هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'viewing-request', id: id, name: nm, run: function(){
-    var snap = null;
+    var snap = null, snapMirror = null;
     try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.viewing)) snap = window.__w45.viewing.slice(); }catch(e){}
     try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.viewing)) window.__w45.viewing = window.__w45.viewing.filter(function(x){ return x.id !== id; }); }catch(e){}
+    try{ if(Array.isArray(S.viewingRequests)){ snapMirror = S.viewingRequests.slice(); S.viewingRequests = S.viewingRequests.filter(function(x){ return x.serverId !== id; }); } }catch(e){}
     w9Tombstone('viewing-request', id);
     closeModal();
     try{ render(); }catch(e){}
@@ -48474,6 +48511,7 @@ function w45AskDeleteViewing(id){
     }).catch(function(e){
       w9Untombstone('viewing-request', id);
       try{ if(snap && typeof window !== 'undefined' && window.__w45) window.__w45.viewing = snap; }catch(e){}
+      try{ if(snapMirror) S.viewingRequests = snapMirror; }catch(e){}
       try{ render(); }catch(e){}
       toastSticky(w9DeleteRefusalMsg(e, 'طلب المعاينة', nm));
     });
