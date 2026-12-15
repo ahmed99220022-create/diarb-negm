@@ -4397,7 +4397,7 @@ document.addEventListener('change', function(ev){
   var t = ev && ev.target;
   if(t && t.getAttribute && t.getAttribute('aria-invalid') === 'true') dnClearFieldError(t);
 });
-function closeModal(){ if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; dnRefreshBackgroundInert(); /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }function openModal(html, opts){
+function closeModal(){ try{ if(window.__dnCartOpen){ window.__dnCartOpen=false; if(location.hash==='#cart'||location.hash==='#checkout'){ var _h=(typeof navHash==='function')?navHash():'#home'; history.replaceState({dnScreen:_h},'',_h); if(typeof dnSaveScreen==='function') dnSaveScreen(); } } }catch(e){} if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; dnRefreshBackgroundInert(); /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }function openModal(html, opts){
   /* F32-PERFA11Y (A2): احفظ العنصر الذي فتح الحوار لإعادة التركيز إليه عند الإغلاق. */
   try{ var __ae = document.activeElement; var __mz0 = document.getElementById('modalZone'); if(__ae && !(__mz0 && __mz0.contains(__ae))) window.__dnLastFocus = __ae; }catch(e){}
   var title = '';
@@ -4737,6 +4737,7 @@ function navHash(){
       if(r === 'admin') return '#admin/' + dnTabOr('admin', (typeof adminTab !== 'undefined') ? adminTab : 'dash', 'dash');
       return '#courier';
     }
+    if(typeof window!=='undefined' && window.__dnCartOpen) return '#cart';
     if(!view) return '#home';
     if(view.page==='cat' && view.cat) return '#cat/' + encodeURIComponent(view.cat);
     if(view.page==='biz' && view.biz) return '#biz/' + encodeURIComponent(view.biz);
@@ -4777,6 +4778,7 @@ function parseNavHash(h){
     m = h.match(/^search\?q=(.*)$/);
     if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
     if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
+    if(h === 'cart' || h === 'checkout') return {page:'cart', cat:null, biz:null, q:''};
     if(h === 'onboarding') return {page:'onboarding', cat:null, biz:null, q:''};
     if(h === 'courier-setup') return {page:'courier-setup', cat:null, biz:null, q:''};
     m = h.match(/^mine(?:\/([a-z]+))?$/);
@@ -4888,6 +4890,15 @@ function applyNavHash(replace, hashOverride){
       return true;
     }
     if(v.page === 'cat'){ try{ if(typeof S !== 'undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){} }
+    if(v.page === 'cart'){
+      try{ role = 'customer'; }catch(e){}
+      view = {page:'home', cat:null, biz:null, q:''};
+      render();
+      if(typeof openCart === 'function') openCart();
+      try{ history[replace ? 'replaceState' : 'pushState']({dnScreen:'#cart'}, '', '#cart'); }catch(e){}
+      dnSaveScreen();
+      return true;
+    }
     /* صفحة عميل: الدور عميل (التصفح من حساب تاجر/مندوب يعيده
        dnRestoreScreen من الشاشة المحفوظة إن كان هو الوضع قبل الريفريش) */
     try{ role = 'customer'; }catch(e){}
@@ -5377,6 +5388,7 @@ function dnPayChecklistHTML(list){
 }
 function openCart(){
   if(role!=='customer'){ return; }
+  try{ window.__dnCartOpen = true; if(location.hash !== '#cart') history.replaceState({dnScreen:'#cart'}, '', '#cart'); if(typeof dnSaveScreen==='function') dnSaveScreen(); }catch(e){}
   /* Fix round 2 (D7): a coupon restored from the saved cart has no
      server-validated discount yet — re-validate it silently once per
      code, so the cart never shows a stale «applied» code with a 0
