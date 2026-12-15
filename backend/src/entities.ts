@@ -804,9 +804,9 @@ export class Vendor {
    *  'online_full' (كله أونلاين مقدمًا)، 'cash_full' (كله كاش عند
    *  الحضور)، 'split_cash' (جزء أونلاين + الباقي كاش عند الحضور)،
    *  'split_online' (جزء أونلاين + الباقي أونلاين عند الحضور).
-   *  NULL = لسه محددش = كله أونلاين (الافتراضي). الطلبات (الأونلاين)
-   *  برّه السياسة دي: بتدفع كامل أونلاين أو كاش عند الاستلام حسب
-   *  الطرق المفعّلة — التقسيم (عربون + باقي) للحجوزات بس. */
+   *  NULL = لسه محددش = كله أونلاين (الافتراضي). السياسة تسري على كل المعاملات (Design216 ease c): طلبات المنتجات
+   *  زي الحجوزات — كامل/جزئي حسب اختيار التاجر. تاجر لسه محددش
+   *  (NULL) طلباته على السلوك القديم: الطريقة اللي العميل اختارها. */
   @Column({ type: 'varchar', nullable: true }) paymentMode?: VendorPaymentMode | null;
   /** مبلغ العربون اللي التاجر حدده بنفسه (جنيه) — إجباري لما يفعّل
    *  التقسيم (split_cash / split_online)، وبيسري على الحجوزات اللي
@@ -1113,6 +1113,17 @@ export class Order {
    *  has to transfer is total − walletCreditApplied. Never set by the
    *  client — computed server-side from the wallet ledger. */
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) walletCreditApplied!: number;
+  /** Design216 ease (c) — vendor full/partial policy snapshot for
+   *  product orders (order-payment-policy.ts): the explicit mode at
+   *  creation (null = legacy vendor, method decided), the online
+   *  amount due NOW (receipt must equal amountDueNow - wallet
+   *  credit), and the balance due on delivery/pickup + how it is
+   *  collected. Legacy rows: null mode, 0 amounts — presenters fall
+   *  back to total/cash by method, exactly the old behaviour. */
+  @Column({ type: 'varchar', nullable: true }) paymentModeSnapshot?: VendorPaymentMode | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) amountDueNow!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) balanceDue!: number;
+  @Column({ type: 'varchar', nullable: true }) balanceMethod?: BalanceMethod | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @OneToMany(() => OrderItem, (i) => i.order, { cascade: true }) items!: OrderItem[];
@@ -1142,6 +1153,13 @@ export class OrderItem {
    *  التاجر غيّر نوع المنتج بعد الطلب. الافتراضي 'limited' لأن كل
    *  الطلبات القديمة حجزت من المخزون. */
   @Column({ type: 'varchar', default: 'limited' }) quantityType!: 'limited' | 'open';
+  /** Design216 ease (a) — server-priced cart extras snapshot
+   *  [{code,nameAr,price}] (order-extras.ts catalogue) + per-unit
+   *  total. Item total = (priceSnapshot + extrasTotal) x quantity;
+   *  subtotal/commission/refund all read the item total, so the
+   *  vendor is paid for extras. Null/0 = no extras (legacy rows). */
+  @Column({ type: 'jsonb', nullable: true }) extras?: { code: string; nameAr: string; price: number }[] | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) extrasTotal!: number;
 }
 
 @Entity('order_status_history')

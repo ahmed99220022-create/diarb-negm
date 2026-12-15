@@ -26,7 +26,7 @@ export const IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR =
 
 export interface OrderIdempotencyInput {
   vendorId?: unknown;
-  items?: Array<{ productId?: unknown; quantity?: unknown; size?: unknown }> | null;
+  items?: Array<{ productId?: unknown; quantity?: unknown; size?: unknown; extras?: unknown }> | null;
   addressId?: unknown;
   deliveryPhone?: unknown;
   deliveryLat?: unknown;
@@ -71,6 +71,7 @@ export interface StoredOrderItemForIdempotency {
   productId?: string | null;
   quantity?: number | string | null;
   size?: string | null;
+  extras?: Array<{ code?: string }> | null;
 }
 
 const text = (v: unknown): string | null => {
@@ -93,13 +94,20 @@ const sha256 = (s: string): string =>
 
 function canonicalItems(
   items: OrderIdempotencyInput['items'],
-): Array<[string, number, string | null]> {
+): Array<[string, number, string | null] | [string, number, string | null, string[]]> {
   return (Array.isArray(items) ? items : [])
-    .map((it) => [
-      String(it?.productId ?? ''),
-      Number(it?.quantity),
-      text(it?.size),
-    ] as [string, number, string | null])
+    .map((it) => {
+      const base: [string, number, string | null] = [
+        String(it?.productId ?? ''), Number(it?.quantity), text(it?.size),
+      ];
+      // Design216 ease (a): extras codes are content — same key with
+      // different extras is a different intent (409), not a replay.
+      // No extras keeps the legacy 3-tuple so pre-existing
+      // fingerprints still replay instead of conflicting.
+      const extras = (Array.isArray(it?.extras)
+        ? it.extras.map((x) => String(x).trim()).filter(Boolean) : []).sort();
+      return extras.length ? [...base, extras] as [string, number, string | null, string[]] : base;
+    })
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 
@@ -173,6 +181,7 @@ export function legacyOrderMatchesContent(
     productId: it.productId ?? undefined,
     quantity: it.quantity ?? undefined,
     size: it.size ?? undefined,
+    extras: (it.extras ?? []).map((x) => x.code).filter(Boolean),
   })));
   if (JSON.stringify(storedItems) !== JSON.stringify(want.items)) return false;
   if ((prior.vendorId ?? null) !== want.vendorId) return false;

@@ -65,6 +65,8 @@ import {
   legacyOrderMatchesContent, legacyOpenRequestMatchesContent,
   IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR,
 } from '../order-idempotency';
+import { priceOrderExtras } from '../order-extras';
+import { resolveOrderPaymentPlan } from '../order-payment-policy';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
@@ -892,6 +894,12 @@ export class OrderItemDto {
    *  Validated against the product's sizes list in createOrder and
    *  stored on the order item, so a size exchange can swap it later. */
   @IsOptional() @IsString() @MaxLength(64) size?: string;
+  /** Design216 ease (a) — extras CODES only; the server prices them
+   *  from its own catalogue (order-extras.ts). extrasTotal is the
+   *  client's displayed claim, verified server-side: a mismatch
+   *  (tampered/stale) is a 400, never a silent reprice. */
+  @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(64, { each: true }) @ArrayMaxSize(20) extras?: string[];
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) extrasTotal?: number;
 }
 /** R35 fix (S1-D3) — size-exchange request: swap ONE order item to a
  *  different size of the same product (same price, same product). */
@@ -2751,7 +2759,20 @@ export class CommerceService {
        *  still has to transfer online (total − credit). The delivery
        *  fee stays cash on delivery and is never covered by credit. */
       walletCreditApplied: walletCredit,
-      amountDueOnline: round2(Number(o.total) - walletCredit),
+      // Design216 ease (c): due-now follows the policy snapshot;
+      // legacy rows (no snapshot amounts) fall back to the old
+      // total-minus-credit / cash-by-method reading.
+      paymentModeSnapshot: (o as Order).paymentModeSnapshot ?? null,
+      amountDueNow: (o as Order).paymentModeSnapshot
+        ? Number((o as Order).amountDueNow ?? 0)
+        : (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? Number(o.total) : 0),
+      balanceDue: (o as Order).paymentModeSnapshot
+        ? Number((o as Order).balanceDue ?? 0)
+        : (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? 0 : Number(o.total)),
+      balanceMethod: (o as Order).balanceMethod
+        ?? (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? null : 'cash_on_delivery'),
+      amountDueOnline: round2(((o as Order).paymentModeSnapshot
+        ? Number((o as Order).amountDueNow ?? 0) : Number(o.total)) - walletCredit),
       cashOnDeliveryMessageAr: fee > 0
         ? `ادفع للمندوب ${fee} جنيه عند الاستلام`
         : null,
@@ -3128,6 +3149,16 @@ export class CommerceService {
       && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes(dto.paymentMethod)) {
       throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
+    // Design216 ease (c) — vendor full/partial policy applies to
+    // product orders too, not bookings only. Explicit policy only:
+    // cash_full rejects online, online_full/split reject cash.
+    // Legacy vendor (paymentMode null) keeps method-decides. Rx
+    // orders have no method/total yet — the policy bites when the
+    // pharmacist prices and the customer picks a method.
+    if (!isRx && dto.paymentMethod) {
+      try { resolveOrderPaymentPlan(vendor, dto.paymentMethod, 0); }
+      catch (e) { throw new BadRequestException((e as Error).message); }
+    }
     // R35 (D-13) — the prescription photo itself (resized data URL from
     // the client, max 880px JPEG): stored in the order's rxImageDataUrl
     // text column so the pharmacist opens the real image. Only for Rx
@@ -3300,7 +3331,16 @@ export class CommerceService {
         // check above), so hitting 0 is always a fresh sell-out.
         if (!isOpenQuantity(p) && p.stock === 0) p.lastStockoutAt = new Date();
         await tx.save(p);
-        const total = round2(Number(p.price) * it.quantity);
+        // Design216 ease (a) — extras priced from the SERVER
+        // catalogue; unknown/duplicate codes and a tampered claimed
+        // total are 400s. Extras exist only on food customize.
+        let pricedExtras;
+        try { pricedExtras = priceOrderExtras(it.extras, it.extrasTotal); }
+        catch (e) { throw new BadRequestException((e as Error).message); }
+        if (pricedExtras.extras.length && _orderSlug !== 'food') {
+          throw new BadRequestException('الإضافات متاحة لمنتجات المطاعم بس');
+        }
+        const total = round2((Number(p.price) + pricedExtras.extrasTotal) * it.quantity);
         subtotal = round2(subtotal + total);
         // R3-D201: إجمالي فوق سقف numeric(10,2) رفض عربي قبل
         // الكتابة (المعاملة تتراجع والمخزون يرجع كما كان).
@@ -3311,6 +3351,8 @@ export class CommerceService {
           productId: p.id, nameSnapshot: p.nameAr,
           priceSnapshot: Number(p.price), quantity: it.quantity, total,
           size: itemSize || null, quantityType: p.quantityType ?? 'limited',
+          extras: pricedExtras.extras.length ? pricedExtras.extras : null,
+          extrasTotal: pricedExtras.extrasTotal,
         });
       }
       // قرار منتج 3 — لقطة شروط عمولة التاجر وقت الإنشاء (النسبة
@@ -3373,6 +3415,20 @@ export class CommerceService {
         discount: coupon ? computeCouponDiscount(coupon, subtotal) : 0,
         couponCode: coupon ? coupon.code : null,
         total: coupon ? round2(subtotal - computeCouponDiscount(coupon, subtotal)) : subtotal,
+        // Design216 ease (c) — pay-what-when snapshot from the
+        // vendor policy (legacy: method decides). Receipt amount =
+        // amountDueNow - wallet credit; balanceDue is collected on
+        // delivery/pickup per balanceMethod.
+        ...(() => {
+          const _tot = coupon ? round2(subtotal - computeCouponDiscount(coupon, subtotal)) : subtotal;
+          const _plan = isRx
+            ? { mode: null, dueNow: 0, balance: 0, balanceMethod: null }
+            : resolveOrderPaymentPlan(vendor, dto.paymentMethod, _tot);
+          return {
+            paymentModeSnapshot: _plan.mode, amountDueNow: _plan.dueNow,
+            balanceDue: _plan.balance, balanceMethod: _plan.balanceMethod,
+          };
+        })(),
         deliveryGroupId: groupId,
         idempotencyKey: idemKey,
         idempotencyFingerprint: idemFingerprint,
@@ -3396,7 +3452,7 @@ export class CommerceService {
       // طلب كاش كان يخصم الرصيد ثم يدفع العميل الإجمالي كاملًا
       // نقدًا عند التسليم (دفع مزدوج) — الكاش لا مستحق أونلاين له.
       if (isDirect && !isRx && dto.useWalletCredit !== false) {
-        const applied = await this.applyWalletCreditTx(tx, user.id, vendor.id, o.id, Number(o.total));
+        const applied = await this.applyWalletCreditTx(tx, user.id, vendor.id, o.id, Number(o.amountDueNow ?? o.total));
         if (applied > 0) {
           o.walletCreditApplied = applied;
           await tx.save(o);
@@ -3456,7 +3512,7 @@ export class CommerceService {
     // the pool + customer notified), with the audit row saying the
     // refund credit covered the full total. Rx orders are excluded
     // (no total yet) and so are COD orders (isDirect is false).
-    if (isDirect && !isRx && round2(Number(order.total) - Number(order.walletCreditApplied ?? 0)) === 0) {
+    if (isDirect && !isRx && round2(Number(order.amountDueNow ?? order.total) - Number(order.walletCreditApplied ?? 0)) === 0) {
       await this.autoConfirmZeroAmountOrder(order, vendor, user);
     }
     return this.getOrder(order.id, user);
@@ -4622,10 +4678,11 @@ export class CommerceService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // مفتاح البند = المنتج + المقاس: نفس المنتج بمقاسين مختلفين بندان
     // مختلفان (المخزون لكل منتج، والمقاس صفة على البند).
-    const keyOf = (productId: string, size?: string | null) => `${productId}|${(size ?? '').trim()}`;
+    const keyOf = (productId: string, size?: string | null, extras?: string[] | null) =>
+      `${productId}|${(size ?? '').trim()}|${[...(extras ?? [])].sort().join(',')}`;
     const seen = new Set<string>();
     for (const it of dto.items) {
-      const k = keyOf(it.productId, it.size);
+      const k = keyOf(it.productId, it.size, it.extras);
       if (seen.has(k)) throw new BadRequestException(`المنتج مكرر في الطلب — اجمعه في سطر واحد`);
       seen.add(k);
     }
@@ -4660,11 +4717,11 @@ export class CommerceService {
       if (!oldInTx.length) {
         throw new BadRequestException('طلبات الروشتة بلا أصناف يحدد سعرها الصيدلي — لا يمكن تعديل أصنافها هنا');
       }
-      const oldByKey = new Map(oldInTx.map((i) => [keyOf(i.productId, i.size), i]));
+      const oldByKey = new Map(oldInTx.map((i) => [keyOf(i.productId, i.size, (i.extras ?? []).map((x) => x.code)), i]));
       // تحقق أولًا من كل البنود الجديدة (منتج من نفس التاجر + مقاس
       // صحيح + مخزون كافٍ للزيادة) قبل أي تغيير في المخزون.
       let subtotal = 0;
-      const lines: { p: Product; quantity: number; size: string; delta: number }[] = [];
+      const lines: { p: Product; quantity: number; size: string; delta: number; extras: { code: string; nameAr: string; price: number }[]; extrasTotal: number }[] = [];
       // Audit-arch: same global product lock order as createOrder
       // (productId ascending) — cart order deadlocks vs a reversed
       // concurrent cart/edit.
@@ -4685,7 +4742,10 @@ export class CommerceService {
         }
         // الزيادة تُخصم من المخزون الحالي (المتاح بعد حجز الكمية
         // الأصلية) — النقصان يرجّع الفرق.
-        const oldLine = oldByKey.get(keyOf(it.productId, size));
+        let pricedExtras;
+        try { pricedExtras = priceOrderExtras(it.extras, it.extrasTotal); }
+        catch (e) { throw new BadRequestException((e as Error).message); }
+        const oldLine = oldByKey.get(keyOf(it.productId, size, it.extras));
         const oldQty = oldLine?.quantity ?? 0;
         // حركة المخزون الصافية: إرجاع الحجز القديم لو كان محدودًا
         // (لقطة البند) وخصم الجديد لو المنتج محدود دلوقتي. المفتوح
@@ -4694,24 +4754,24 @@ export class CommerceService {
         const reserve = isOpenQuantity(p) ? 0 : it.quantity;
         const delta = reserve - release;
         if (delta > 0 && p.stock < delta) throw new BadRequestException(`المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`);
-        subtotal = round2(subtotal + Number(p.price) * it.quantity);
-        if (!orderTotalWithinLimit(round2(Number(p.price) * it.quantity)) || !orderTotalWithinLimit(subtotal)) {
+        subtotal = round2(subtotal + (Number(p.price) + pricedExtras.extrasTotal) * it.quantity);
+        if (!orderTotalWithinLimit(round2((Number(p.price) + pricedExtras.extrasTotal) * it.quantity)) || !orderTotalWithinLimit(subtotal)) {
           throw new BadRequestException('إجمالي الطلب كبير أوي — قلّل الكمية أو قسّم الطلب على طلبين.');
         }
-        lines.push({ p, quantity: it.quantity, size, delta });
+        lines.push({ p, quantity: it.quantity, size, delta, extras: pricedExtras.extras, extrasTotal: pricedExtras.extrasTotal });
       }
       // طبّق حركة المخزون: زيادة/نقصان للبنود الباقية، واسترجاع كامل
       // للبنود المحذوفة (غير موجودة في القائمة الجديدة).
       for (const l of lines) {
         if (l.delta !== 0) { l.p.stock -= l.delta; await tx.save(l.p); }
       }
-      const newKeys = new Set(lines.map((l) => keyOf(l.p.id, l.size)));
+      const newKeys = new Set(lines.map((l) => keyOf(l.p.id, l.size, l.extras.map((x) => x.code))));
       // Audit-arch: restock removed lines under the product row lock
       // (was an unlocked read-modify-write: a concurrent checkout's
       // decrement could be overwritten by the stale absolute value),
       // in the same global productId order.
       const removedLines = oldInTx
-        .filter((oldIt) => !newKeys.has(keyOf(oldIt.productId, oldIt.size)) && oldIt.quantityType !== 'open')
+        .filter((oldIt) => !newKeys.has(keyOf(oldIt.productId, oldIt.size, (oldIt.extras ?? []).map((x) => x.code))) && oldIt.quantityType !== 'open')
         .sort((a, b) => (a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0));
       for (const oldIt of removedLines) {
         const p = await tx.findOne(Product, {
@@ -4724,8 +4784,9 @@ export class CommerceService {
       const newItems = lines.map((l) => tx.create(OrderItem, {
         orderId: o.id, productId: l.p.id, nameSnapshot: l.p.nameAr,
         priceSnapshot: Number(l.p.price), quantity: l.quantity,
-        total: round2(Number(l.p.price) * l.quantity), size: l.size || null,
+        total: round2((Number(l.p.price) + l.extrasTotal) * l.quantity), size: l.size || null,
         quantityType: l.p.quantityType ?? 'limited',
+        extras: l.extras.length ? l.extras : null, extrasTotal: l.extrasTotal,
       }));
       await tx.save(newItems);
       // إعادة حساب الخصم: الكوبون يُعاد التحقق منه على الـ subtotal
@@ -4743,6 +4804,14 @@ export class CommerceService {
       orderInTx.subtotal = subtotal;
       orderInTx.discount = discount;
       orderInTx.total = round2(subtotal - discount);
+      if (orderInTx.paymentModeSnapshot) {
+        const _plan = resolveOrderPaymentPlan(
+          { paymentMode: orderInTx.paymentModeSnapshot, depositAmount: v.depositAmount },
+          orderInTx.paymentMethod, Number(orderInTx.total));
+        orderInTx.amountDueNow = _plan.dueNow;
+        orderInTx.balanceDue = _plan.balance;
+        orderInTx.balanceMethod = _plan.balanceMethod;
+      }
       if (newDeliveryFee !== null) {
         orderInTx.deliveryFee = newDeliveryFee;
         orderInTx.cashOnDeliveryFee = newDeliveryFee;
@@ -5394,7 +5463,10 @@ export class CommerceService {
    *  is exactly `total` — the delivery fee is NEVER in it (note 31:
    *  the fee is cash on delivery). */
   private onlinePayableForOrder(o: Order): number {
-    return Number(o.total) - Number(o.walletCreditApplied ?? 0);
+    // Design216 ease (c): a split order's receipt is the DEPOSIT
+    // (amountDueNow), not the full total; legacy rows keep total.
+    const due = o.paymentModeSnapshot ? Number(o.amountDueNow ?? 0) : Number(o.total);
+    return round2(due - Number(o.walletCreditApplied ?? 0));
   }
 
   // R60 — receipt number AND/OR receipt photo (Ahmed 2026-12-06):
