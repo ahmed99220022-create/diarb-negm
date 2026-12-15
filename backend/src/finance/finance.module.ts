@@ -59,6 +59,13 @@ export type FinanceFilterOpts = Pick<ReportFilterOpts,
   'vendorName' | 'activity' | 'activityId' | 'customerId' | 'customerName'
   | 'courierId' | 'courierName' | 'companyId' | 'companyName' | 'company'
   | 'timeFrom' | 'timeTo'>;
+/** Dues (receivables) filters — the SAME set on the screen
+ *  (GET /finance/receivables) and both exports, so headline =
+ *  detail = file under any filter; no match = zero, never the
+ *  unfiltered list. Date = dueDate; vendorId/ownerId/category
+ *  intersect on the item's vendor attribution. */
+export type ReceivablesFilterOpts = ReceivableFilterOpts & FinanceFilterOpts
+  & Pick<ReportFilterOpts, 'vendorId' | 'ownerId' | 'category'>;
 import { computeEmployeeCommission, employeeOrderCollected } from '../employee-commission';
 import {
   DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
@@ -67,6 +74,7 @@ import {
 import {
   reportExportCsv, ledgerExportCsv, costsExportCsv,
   reportExportXlsx, ledgerExportXlsx, costsExportXlsx,
+  receivablesExportCsv, receivablesExportXlsx,
 } from './budget-export';
 import { XLSX_CONTENT_TYPE } from '../xlsx';
 import { reconcileWalletLedger, walletAccountsOverview } from './wallet-reconciliation';
@@ -104,9 +112,9 @@ import type { DueSubscriptionInput } from './budget-cashflow';
 import {
   cairoToday, dayKey, subscriptionArrears, bookingInstallmentBalance,
   codCashHeld, pendingRefundItem, employeeCommissionDue, salaryRentDue,
-  receivablesTotals,
+  receivablesTotals, filterReceivableItems,
 } from './budget-receivables';
-import type { ReceivableItem } from './budget-receivables';
+import type { ReceivableItem, ReceivableFilterOpts } from './budget-receivables';
 import {
   receivableNotifyLevel, receivableNotifyParties,
   receivableAlertTitleAr, receivableAlertBodyAr,
@@ -3776,7 +3784,20 @@ export class FinanceService {
     } catch { return false; }
   }
 
-  async receivables(user: AuthedUser) {
+  async receivables(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
+    // فلاتر المستحقات (2026-12-15): تحقق صريح — قيمة فاسدة 400
+    // عربي، أبدًا تجاهل صامت يرجّع الكل. التاريخ على dueDate.
+    const range = this.parseRange(q);
+    if (q.kind && !['subscription', 'installment', 'delivery_company',
+      'employee_commission', 'refund', 'salary_rent', 'settlement'].includes(q.kind)) {
+      throw new BadRequestException('نوع المستحق غير صحيح');
+    }
+    if (q.side && !['due_to_us', 'due_from_us'].includes(q.side)) {
+      throw new BadRequestException('اتجاه المستحق لازم يكون ليه أو عليه');
+    }
+    if (q.status && !['overdue', 'due', 'due_soon'].includes(q.status)) {
+      throw new BadRequestException('حالة المستحق غير صحيحة');
+    }
     const scope = await this.resolveScope(user);
     const today = cairoToday();
     const gaps: { code: string; message: string }[] = [];
@@ -4131,15 +4152,55 @@ export class FinanceService {
       rank(a) - rank(b)
       || (a.dueDate ?? '').localeCompare(b.dueDate ?? '')
       || b.amount - a.amount);
-    const dueToUs = sortItems(items.filter((i) => i.side === 'due_to_us'));
-    const dueFromUs = sortItems(items.filter((i) => i.side === 'due_from_us'));
-    const totals = receivablesTotals(items);
+    // نفس الفلاتر على العنوان والتفصيل والتصدير: التضييق هنا
+    // مرة واحدة بعد فرض النطاق، والإجماليات من البنود المفلترة
+    // نفسها — فلتر بلا مطابقة = بنود فارغة وإجماليات صفر.
+    const narrow = await this.resolveFinanceFilters(q);
+    let allowedVendorIds: Set<string> | null = null;
+    if (q.vendorId?.trim() || q.ownerId?.trim() || q.category?.trim()) {
+      const [allVendors, cats] = await Promise.all([
+        this.vendors.find(), this.categories.find(),
+      ]);
+      let set: Set<string> | null = null;
+      const intersect = (next: Set<string>) => {
+        set = set ? new Set([...set].filter((id) => next.has(id))) : next;
+      };
+      if (q.vendorId?.trim()) {
+        const vid = q.vendorId.trim();
+        intersect(new Set(allVendors.filter((v) => v.id === vid).map((v) => v.id)));
+      }
+      if (q.ownerId?.trim()) {
+        const oid = q.ownerId.trim();
+        intersect(new Set(allVendors.filter((v) => v.ownerId === oid).map((v) => v.id)));
+      }
+      if (q.category?.trim()) {
+        const raw = q.category.trim();
+        const cat = cats.find((c) => c.id === raw
+          || c.slug.toLowerCase() === raw.toLowerCase() || c.nameAr.trim() === raw);
+        intersect(new Set(cat
+          ? allVendors.filter((v) => v.categoryId === cat.id).map((v) => v.id)
+          : []));
+      }
+      allowedVendorIds = set ?? new Set<string>();
+    }
+    const filtered = filterReceivableItems(items,
+      { from: range.from ?? undefined, to: range.to ?? undefined,
+        kind: q.kind, side: q.side, status: q.status, q: q.q },
+      narrow, allowedVendorIds);
+    const dueToUs = sortItems(filtered.filter((i) => i.side === 'due_to_us'));
+    const dueFromUs = sortItems(filtered.filter((i) => i.side === 'due_from_us'));
+    const totals = receivablesTotals(filtered);
     return {
       asOf: today,
       scope: scope.kind,
       dueToUs: { total: totals.dueToUs, count: totals.countToUs, items: dueToUs },
       dueFromUs: { total: totals.dueFromUs, count: totals.countFromUs, items: dueFromUs },
       totals,
+      filters: {
+        ...reportFiltersEcho(q, null),
+        kind: q.kind ?? null, side: q.side ?? null,
+        status: q.status ?? null, q: q.q ?? null,
+      },
       gaps, notes,
     };
   }
@@ -4468,6 +4529,26 @@ export class FinanceService {
     return ledgerExportXlsx(rows, { from: q.from ?? null, to: q.to ?? null, filters });
   }
 
+  // ---- تصدير المستحقات CSV/XLSX (2026-12-15) ----
+  // بوابة حساسة منفصلة عن العرض (assertCanExport نفسها): المالك
+  // وحاملو تقارير المنصة غير المقيّدين يصدّرون الكل مع العمود
+  // الحساس، وصاحب النشاط يصدّر نطاقه بس بلا العمود الحساس،
+  // وموظف الفريق/العميل/المندوب — وإن رأوا مستحقاتهم على
+  // الشاشة — لا يصدّرون. الملف من receivables() بنفس الفلاتر.
+  async exportReceivablesCsv(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
+    const gate = await this.assertCanExport(user);
+    const rep = await this.receivables(user, q);
+    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
+    return receivablesExportCsv(rep, { includeSensitiveColumns: gate.sensitive, filters });
+  }
+
+  async exportReceivablesXlsx(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
+    const gate = await this.assertCanExport(user);
+    const rep = await this.receivables(user, q);
+    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
+    return receivablesExportXlsx(rep, { includeSensitiveColumns: gate.sensitive, filters });
+  }
+
   async exportCostsXlsx(user: AuthedUser, q: { from?: string; to?: string }) {
     await this.assertCanViewCosts(user);
     const range = this.parseRange(q);
@@ -4753,11 +4834,31 @@ export class FinanceController {
     return new StreamableFile(await this.svc.exportCostsXlsx(u, { from, to }));
   }
 
-  // المستحقات (ليه وعليه) — قراءة فقط؛ النطاق يُفرض من الخادم.
+  // المستحقات (ليه وعليه) — قراءة فقط؛ النطاق يُفرض من الخادم،
+  // والفلاتر نفسها على الشاشة والتصدير (عنوان=تفصيل=ملف).
   @UseGuards(JwtAuthGuard)
   @Get('receivables')
-  receivables(@CurrentUser() u: AuthedUser) {
-    return this.svc.receivables(u);
+  receivables(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.receivables(u, q ?? {});
+  }
+
+  // تصدير المستحقات: بوابة حساسة منفصلة عن العرض داخل الخدمة
+  // (assertCanExport) — لا يكفي حق رؤية الشاشة.
+  @UseGuards(JwtAuthGuard)
+  @Get('export/receivables.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-dues.csv"')
+  exportReceivablesCsv(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.exportReceivablesCsv(u, q ?? {});
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('export/receivables.xlsx')
+  @Header('Content-Type', XLSX_CONTENT_TYPE)
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-dues.xlsx"')
+  async exportReceivablesXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    // StreamableFile: a bare Buffer JSON-serialises (see admin xlsx).
+    return new StreamableFile(await this.svc.exportReceivablesXlsx(u, q ?? {}));
   }
 
   // إشعارات المستحقات — فحص يدوي (مالك/manage فقط): يعيد حساب كل

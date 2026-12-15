@@ -48603,12 +48603,50 @@ function budgetCanManage(){
     return (typeof serverCan === 'function') && serverCan('budget', 'm');
   }catch(e){ return false; }
 }
-var WRC = {data:null, loading:false, err:''};
+var WRC = {data:null, loading:false, err:'', from:'', to:'', kind:'', side:'', status:'', q:'', vendorName:'', activity:'', customerName:'', courierName:'', companyName:''};
+/* فلاتر المستحقات: نفس query string للشاشة وتصدير CSV/XLSX —
+   العنوان والتفصيل والملف من رد الخادم المفلتر نفسه. */
+function wrcQS(){
+  var q = [];
+  ['from','to','kind','side','status','q','vendorName','activity','customerName','courierName','companyName'].forEach(function(k){
+    if(WRC[k]) q.push(k + '=' + encodeURIComponent(WRC[k]));
+  });
+  return q.length ? '?' + q.join('&') : '';
+}
+function wrcSet(field, value){ WRC[field] = value || ''; wrcLoad(true); }
+function wrcResetFilters(){
+  ['from','to','kind','side','status','q','vendorName','activity','customerName','courierName','companyName'].forEach(function(k){ WRC[k] = ''; });
+  wrcLoad(true);
+}
+function wrcExport(ext){
+  return wfinDownloadCSV('/finance/export/receivables.' + ext + wrcQS(), 'diarb-negm-dues.' + ext);
+}
+function wrcFiltersHTML(){
+  var inp = function(field, label, type){
+    return '<label class="small">' + esc(label) + ' <input type="' + (type || 'text') + '" value="' + esc(WRC[field] || '') + '" onchange="wrcSet(\'' + field + '\', this.value)"></label>';
+  };
+  var sel = function(field, label, opts){
+    var h = '<label class="small">' + esc(label) + ' <select onchange="wrcSet(\'' + field + '\', this.value)"><option value="">الكل</option>';
+    opts.forEach(function(o){ h += '<option value="' + esc(o[0]) + '"' + (WRC[field] === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; });
+    return h + '</select></label>';
+  };
+  return '<div class="form-actions" style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px">'
+    + inp('from', 'من تاريخ الاستحقاق', 'date') + inp('to', 'إلى', 'date')
+    + sel('side', 'الاتجاه', [['due_to_us','ليه'],['due_from_us','وعليه']])
+    + sel('kind', 'النوع', [['subscription','اشتراك متأخر'],['installment','باقي قسط'],['delivery_company','نقدية توصيل'],['employee_commission','عمولة موظف'],['refund','مسترد معلّق'],['salary_rent','راتب/إيجار'],['settlement','تسوية تاجر']])
+    + sel('status', 'الحالة', [['overdue','متأخر'],['due','مستحق'],['due_soon','قرب موعده']])
+    + inp('q', 'بحث') + inp('vendorName', 'اسم التاجر') + inp('activity', 'النشاط')
+    + inp('customerName', 'العميل') + inp('courierName', 'المندوب') + inp('companyName', 'الشركة')
+    + '<button class="btn btn-ghost btn-sm" onclick="wrcResetFilters()">إعادة تعيين الفلاتر</button>'
+    + '<button class="btn btn-green btn-sm" onclick="wrcExport(\'csv\')">تصدير المستحقات CSV</button>'
+    + '<button class="btn btn-soft btn-sm" onclick="wrcExport(\'xlsx\')">تصدير المستحقات Excel (.xlsx)</button>'
+    + '</div>';
+}
 function wrcLoad(force){
   if(!budgetCanView()) return Promise.resolve(null);
   if(WRC.loading && !force) return Promise.resolve(WRC.data);
   WRC.loading = true; WRC.err = '';
-  return apiGet('/finance/receivables').then(function(d){
+  return apiGet('/finance/receivables' + wrcQS()).then(function(d){
     WRC.data = d; WRC.loading = false;
     try{ if(typeof adminTab !== 'undefined' && adminTab === 'receivables' && typeof render === 'function') render(); }catch(e){}
     return d;
@@ -48695,6 +48733,7 @@ function adminReceivables(){
   if(!d) return '<div class="empty">لا توجد بيانات مستحقات بعد.</div>';
   var h = '<section class="card"><h3 style="margin:0 0 4px">المستحقات (ليه وعليه)</h3>'
     + '<p class="small muted" style="margin:0 0 12px">المصدر: GET /finance/receivables (الخادم يفرض النطاق حسب دورك) — بتاريخ ' + esc(d.asOf || '') + '. «ليه» ما تستحقه المنصة/التجار، و«عليه» ما تستحقه المنصة للغير. البيانات قراءة بس — بلا أي زر تعديل للبنود.</p>'
+    + wrcFiltersHTML()
     + '<div class="stat-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:8px">'
     + '<div class="stat-card"><div class="stat-label">ليه (مستحق للمنصة)</div><div class="stat-value" style="color:green">' + esc(egp(d.totals.dueToUs)) + '</div><div class="small muted">' + esc(String(d.totals.countToUs)) + ' بند</div></div>'
     + '<div class="stat-card"><div class="stat-label">وعليه (مستحق على المنصة)</div><div class="stat-value" style="color:#b3261e">' + esc(egp(d.totals.dueFromUs)) + '</div><div class="small muted">' + esc(String(d.totals.countFromUs)) + ' بند</div></div>'

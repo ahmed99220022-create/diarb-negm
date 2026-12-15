@@ -48,6 +48,8 @@ import { round2, isSoldOrderStatus } from './finance-buckets';
 import { commissionOf } from '../money';
 import { unpaidMonths, priceAtMonth } from '../people/subscription-math';
 import { subscriptionAccrues } from '../commission';
+import { nameMatches } from '../report-filters';
+import type { ResolvedReportFilters } from '../report-filters';
 
 /** اليوم بتقويم القاهرة YYYY-MM-DD. */
 // اليوم بتقويم القاهرة.
@@ -452,4 +454,85 @@ export function receivablesTotals(items: ReceivableItem[]): {
     countToUs: items.filter((i) => i.side === 'due_to_us').length,
     countFromUs: items.filter((i) => i.side === 'due_from_us').length,
   };
+}
+
+// ---- فلاتر المستحقات (تصدير 2026-12-15) ----
+// نفس فلاتر الشاشة والتصدير حرفيًا: الخدمة تبني البنود بالنطاق
+// الخادمي أولًا، ثم هذا الفلتر النقي يضيّقها، والإجماليات تُعاد
+// من البنود المفلترة نفسها (receivablesTotals) — فالعنوان =
+// التفصيل = الملف، وفلتر بلا مطابقة = صفر بند وصفر إجمالي،
+// أبدًا القائمة غير المفلترة.
+
+export interface ReceivableFilterOpts {
+  from?: string; to?: string;
+  kind?: string; side?: string; status?: string;
+  /** بحث بالاسم/البيان/المرجع (تطبيع عربي مثل باقي التقارير). */
+  q?: string;
+}
+
+/** إسناد البند لأبعاد الفلتر: أي نشاط/عميل/مندوب يخصه البند.
+ *  بند بلا إسناد لبُعد مُمرَّر لا يطابق أبدًا (نفس قاعدة
+ *  financeRowMatches للسطور غير المسندة). */
+export function receivableAttribution(item: ReceivableItem): {
+  vendorIds: string[]; customerId: string | null; courierId: string | null;
+} {
+  const d = (item.details ?? {}) as Record<string, unknown>;
+  switch (item.kind) {
+    case 'subscription': // المدين هو النشاط
+      return { vendorIds: item.debtorId ? [item.debtorId] : [], customerId: null, courierId: null };
+    case 'installment': // المدين عميل، الدائن نشاط
+      return { vendorIds: item.creditorId ? [item.creditorId] : [], customerId: item.debtorId, courierId: null };
+    case 'delivery_company': // المدين مندوب (وشركته عبر فلتر الشركة)، الدائن نشاط
+      return { vendorIds: item.creditorId ? [item.creditorId] : [], customerId: null, courierId: item.debtorId };
+    case 'refund': // المدين نشاط، الدائن عميل
+      return { vendorIds: item.debtorId ? [item.debtorId] : [], customerId: item.creditorId, courierId: null };
+    case 'settlement': // الدائن نشاط
+      return { vendorIds: item.creditorId ? [item.creditorId] : [], customerId: null, courierId: null };
+    case 'employee_commission': { // أنشطة الموظف المفصّلة في details
+      const per = Array.isArray(d.perVendor) ? d.perVendor as { vendorId?: string }[] : [];
+      return { vendorIds: per.map((v) => v.vendorId).filter((x): x is string => !!x), customerId: null, courierId: null };
+    }
+    default: // salary_rent: بلا نشاط/عميل/مندوب
+      return { vendorIds: [], customerId: null, courierId: null };
+  }
+}
+
+export function filterReceivableItems(
+  items: ReceivableItem[],
+  opts: ReceivableFilterOpts,
+  narrow?: ResolvedReportFilters | null,
+  allowedVendorIds?: Set<string> | null,
+): ReceivableItem[] {
+  const q = (opts.q ?? '').trim();
+  return items.filter((item) => {
+    if (opts.kind && item.kind !== opts.kind) return false;
+    if (opts.side && item.side !== opts.side) return false;
+    if (opts.status && item.status !== opts.status) return false;
+    if (opts.from || opts.to) {
+      if (!item.dueDate) return false;
+      if (opts.from && item.dueDate < opts.from) return false;
+      if (opts.to && item.dueDate > opts.to) return false;
+    }
+    if (q) {
+      const hay = [item.debtorName, item.creditorName, item.label, item.ref]
+        .filter(Boolean).join(' ');
+      if (!nameMatches(hay, q)) return false;
+    }
+    const att = receivableAttribution(item);
+    if (allowedVendorIds && !att.vendorIds.some((id) => allowedVendorIds.has(id))) return false;
+    if (narrow) {
+      if (narrow.vendorNameIds
+        && !att.vendorIds.some((id) => narrow.vendorNameIds!.has(id))) return false;
+      if (narrow.customerIds
+        && !(att.customerId && narrow.customerIds.includes(att.customerId))) return false;
+      // فلتر مندوب/شركة: resolveReportFilters يطوي الشركة في
+      // مجموعة المناديب («حر» included)، فإسناد المندوب يكفي.
+      if (narrow.courierIds
+        && !(att.courierId && narrow.courierIds.includes(att.courierId))) return false;
+      // بنود المستحقات بلا وقت إنشاء (تاريخ استحقاق فقط): فلتر
+      // وقت مُمرَّر لا يطابق بندًا غير مُوقَّت — صفر صريح، لا تجاهل.
+      if (narrow.timeFrom || narrow.timeTo) return false;
+    }
+    return true;
+  });
 }
