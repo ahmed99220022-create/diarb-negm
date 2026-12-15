@@ -113,6 +113,7 @@ FILES=(
   prio-roles-grant-duration.sql
   global-money-wallet-ledger-immutable.sql
   option-toggles.sql
+  delivery-fee-place-name-en.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

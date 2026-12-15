@@ -38,6 +38,7 @@ import {
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
+import { autoPlaceNameEn } from '../place-name-en';
 import { OWNER_OPTIONS_KEY, syncNewsSectionBase } from '../owner-options';
 import { effectiveCommissionPercentForModel } from '../commission';
 import { round2, formatMoney } from '../money';
@@ -107,6 +108,8 @@ export class AssignRoleDto {
 }
 export class DeliveryFeeDto {
   @IsString() @MaxLength(255) placeName!: string;
+  /** اختياري: فاضي = يتولّد تلقائيًا من العربي عند الحفظ. */
+  @IsOptional() @IsString() @MaxLength(255) placeNameEn?: string | null;
   @IsString() @MaxLength(255) placeType!: string;
   // R4-D461+D462: a delivery fee is money — never negative (0 = free),
   // never above the decimal(10,2) ceiling.
@@ -131,6 +134,8 @@ export class UpdateRoleDto {
 }
 export class UpdateDeliveryFeeDto {
   @IsOptional() @IsString() @MaxLength(255) placeName?: string;
+  /** المالك يعدّل الإنجليزي بنفسه؛ مسحه (فاضي) يعيد توليده. */
+  @IsOptional() @IsString() @MaxLength(255) placeNameEn?: string | null;
   @IsOptional() @IsString() @MaxLength(255) placeType?: string;
   @IsOptional() @IsNumber({}, { message: 'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' })
   @Min(0, { message: 'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) fee?: number;
@@ -1905,7 +1910,7 @@ export class AdminService {
   }
   private feeSnapshot(r: DeliveryFee | null | undefined) {
     return r ? {
-      placeName: r.placeName, placeType: r.placeType,
+      placeName: r.placeName, placeNameEn: r.placeNameEn ?? null, placeType: r.placeType,
       fee: Number(r.fee), isActive: r.isActive,
       zoneId: r.zoneId ?? null, etaMin: r.etaMin ?? null,
     } : null;
@@ -1954,6 +1959,13 @@ export class AdminService {
     if (existing) {
       const before = this.feeSnapshot(existing);
       existing.fee = dto.fee;
+      // الإنجليزي: تعديل المالك الصريح يكسب، وغيابه يبقي المحفوظ،
+      // والصف القديم بلا إنجليزي يتعبّى تلقائيًا أول حفظ.
+      if (dto.placeNameEn !== undefined) {
+        existing.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(existing.placeName);
+      } else if (!existing.placeNameEn) {
+        existing.placeNameEn = autoPlaceNameEn(existing.placeName);
+      }
       if (dto.placeType !== undefined) {
         existing.placeType = dto.placeType;
         // R35 (S12/F-D6): keep the explicit zone link in step with the type.
@@ -1974,6 +1986,8 @@ export class AdminService {
       return saved;
     }
     const row = this.fees.create(dto);
+    // أحمد 2026-12-15: يكتب المنطقة بالعربي بس، والإنجليزي يتولّد.
+    row.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(dto.placeName);
     // R35 (S12/F-D6): explicit zone link from the admin-chosen type.
     row.zoneId = zoneIdFromPlaceType(dto.placeType);
     const savedRow = await this.fees.save(row);
@@ -1991,7 +2005,7 @@ export class AdminService {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D460/D461: whitelist the writable columns (id/createdAt can
     // never be mass-assigned) and reject a negative fee Arabic 400.
-    const dto = pickAllowed(rawDto, ['placeName', 'placeType', 'fee', 'isActive', 'zoneId', 'etaMin']);
+    const dto = pickAllowed(rawDto, ['placeName', 'placeNameEn', 'placeType', 'fee', 'isActive', 'zoneId', 'etaMin']);
     if (dto.fee !== undefined) assertMoneyNotNegative(dto.fee, 'رسم التوصيل');
     if (dto.fee !== undefined) assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 ceiling on update too
     if (dto.etaMin !== undefined && dto.etaMin !== null) assertMoneyNotNegative(dto.etaMin, 'وقت التوصيل المتوقع');
@@ -2001,7 +2015,16 @@ export class AdminService {
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('رسوم التوصيل غير موجودة');
     const before = this.feeSnapshot(f);
+    const nameChanged = dto.placeName !== undefined && dto.placeName !== f.placeName;
     Object.assign(f, dto);
+    // الإنجليزي يتبع العربي: تعديل صريح يكسب، تغيير العربي بلا
+    // إنجليزي يعيد التوليد، ومسح الإنجليزي يعيد توليده — وتعديل
+    // السعر وحده لا يمسّ إنجليزي عدّله المالك.
+    if (dto.placeNameEn !== undefined) {
+      f.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(f.placeName);
+    } else if (nameChanged || !f.placeNameEn) {
+      f.placeNameEn = autoPlaceNameEn(f.placeName);
+    }
     // R35 (S12/F-D6): a type change re-derives the explicit zone link.
     if (dto.placeType !== undefined) f.zoneId = zoneIdFromPlaceType(dto.placeType);
     const savedFee = await this.fees.save(f);

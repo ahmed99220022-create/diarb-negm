@@ -124,7 +124,7 @@ import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
   AREA_ZONE_KEYWORDS, areaZoneId, normalizeArea, namesakeZoneId, zoneIdFromPlaceType,
   defaultDeliveryFeeOf, placeZoneId, resolveRouteFee,
-  SAME_ZONE_DELIVERY_FEE_KEY, sameZoneDeliveryFeeOf, DELIVERY_ZONE_IDS, DELIVERY_ZONE_AR,
+  SAME_ZONE_DELIVERY_FEE_KEY, sameZoneDeliveryFeeOf, DELIVERY_ZONE_IDS, DELIVERY_ZONE_AR, DELIVERY_ZONE_EN,
   vendorLocationComplete, vendorDirectionsUrl,
   FRESH_LOCATION_MINUTES, sortCouriersForVendor,
 } from '../delivery-math';
@@ -2435,13 +2435,13 @@ export class CommerceService {
   async listFeeMatrix(): Promise<{
     cells: Array<{ id: string; originZoneId: string; destinationZoneId: string; fee: number }>;
     sameZoneFee: number;
-    zones: Array<{ id: string; nameAr: string }>;
+    zones: Array<{ id: string; nameAr: string; nameEn: string }>;
   }> {
     const cells = await this.matrix.find({ where: { isActive: true }, order: { originZoneId: 'ASC', destinationZoneId: 'ASC' } });
     return {
       cells: cells.map((c) => ({ id: c.id, originZoneId: c.originZoneId, destinationZoneId: c.destinationZoneId, fee: Number(c.fee) })),
       sameZoneFee: await this.sameZoneDeliveryFee(),
-      zones: DELIVERY_ZONE_IDS.map((id) => ({ id, nameAr: DELIVERY_ZONE_AR[id] })),
+      zones: DELIVERY_ZONE_IDS.map((id) => ({ id, nameAr: DELIVERY_ZONE_AR[id], nameEn: DELIVERY_ZONE_EN[id] })),
     };
   }
 
@@ -2556,7 +2556,7 @@ export class CommerceService {
     return {
       ...q,
       legs: q.legs.map((l) => ({ ...l, reason: q.singleTrip ? 'single-trip' : 'separate-leg' })),
-      fees: fees.map((f) => ({ placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee), zoneId: f.zoneId ?? null, etaMin: f.etaMin ?? null })),
+      fees: fees.map((f) => ({ placeName: f.placeName, placeNameEn: f.placeNameEn ?? null, placeType: f.placeType, fee: Number(f.fee), zoneId: f.zoneId ?? null, etaMin: f.etaMin ?? null })),
       // Zone-to-zone (2026-12-08): the active matrix + the same-zone
       // rate ride along so the checkout/owner UI never needs a local
       // copy of the price list.

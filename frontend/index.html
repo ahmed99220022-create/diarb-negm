@@ -1049,10 +1049,10 @@ var CITY_CONFIG = {
   coverage: 'ديرب نجم والقرى التابعة', /* نطاق التغطية الظاهر للمستخدم */
   /* المناطق ورسوم التوصيل ووقت التوصيل المتوقع (بالدقائق) لكل منطقة */
   zones: [
-    {id:'z-city',  name:'داخل مدينة ديرب نجم', fee:15, etaMin:30},
-    {id:'z-near',  name:'صفط زريق والقرى القريبة', fee:25, etaMin:45},
-    {id:'z-far',   name:'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', fee:35, etaMin:60},
-    {id:'z-hamlet',name:'عزبة / تجمع سكني بعيد', fee:45, etaMin:75}
+    {id:'z-city',  name:'داخل مدينة ديرب نجم', nameEn:'Inside Diarb Negm City', fee:15, etaMin:30},
+    {id:'z-near',  name:'صفط زريق والقرى القريبة', nameEn:'Saft Zureiq and Nearby Villages', fee:25, etaMin:45},
+    {id:'z-far',   name:'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)', nameEn:'Far Villages (Bahnia — Al-Manahrit — Taha Al-Marj — Al-Asayed)', fee:35, etaMin:60},
+    {id:'z-hamlet',name:'عزبة / تجمع سكني بعيد', nameEn:'Hamlet / Far Residential Area', fee:45, etaMin:75}
   ],
   /* مركز الخريطة: إحداثيات حقيقية لوسط مدينة ديرب نجم (مخطط أماكن Meta، place_id 518257970059467).
      هذا هو الزوج الوحيد المسموح به كمركز — ولا توجد إحداثيات موثوقة لأي صاحب نشاط فردي، فلا يُرسم
@@ -1131,7 +1131,7 @@ function defaultState(){
       {id:'c2', name:'كابتن محمود سامي', phone:'0100 000 2002', status:'approved', available:true, zone:'z-near', vehicle:'موتوسيكل'},
       {id:'c3', name:'كابتن عمر فتحي', phone:'0100 000 2003', status:'approved', available:true, zone:'z-far', vehicle:'سيارة'}
     ],
-    zones: CITY_CONFIG.zones.map(function(z){ return {id:z.id, name:z.name, fee:z.fee, etaMin:z.etaMin}; }),
+    zones: CITY_CONFIG.zones.map(function(z){ return {id:z.id, name:z.name, nameEn:z.nameEn, fee:z.fee, etaMin:z.etaMin}; }),
     wallet: { real:0, promo:0, points:340, txns:[
       {type:'نقاط', kind:'points', amount:340, note:'نقاط ولاء تجريبية من مشتريات سابقة', time: nowStr()}
     ]},
@@ -4922,7 +4922,7 @@ function w3ExtraCoverageRowsHTML(){
       if(tierNames[norm(f.placeName)] || seen[key]) return;
       seen[key] = true;
       var eta = (f.etaMin != null && !isNaN(Number(f.etaMin))) ? Number(f.etaMin) : zoneEtaMin(bizZoneId({area: f.placeName}) || 'z-city');
-      out += '<tr style="border-top:1px solid var(--line)"><td style="padding:10px 12px">' + esc(f.placeName) + '</td>'
+      out += '<tr style="border-top:1px solid var(--line)"><td style="padding:10px 12px"><span data-no-i18n>' + esc(dnPlaceName(f)) + '</span></td>'
         + '<td style="padding:10px 12px;text-align:center">' + egp(Number(f.fee)) + '</td>'
         + '<td style="padding:10px 12px;text-align:center">≈ ' + eta + ' دقيقة</td>'
         + '<td style="padding:10px 12px;text-align:center">متاح</td>'
@@ -5284,7 +5284,13 @@ function openCart(){
    القيمة الحيّة بعد (قبل الإقلاع أو عند ماقدرناش نجيب)، لا سعر مُصلّب. */
 function defaultDeliveryFee(){ if(typeof S !== 'undefined' && S && typeof S.defaultDeliveryFee === 'number' && isFinite(S.defaultDeliveryFee) && S.defaultDeliveryFee >= 0) return S.defaultDeliveryFee; return 15; }
 function zoneFee(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].fee; /* R35 (D-56/D-70): unknown zone -> the LIVE default fee, never 0 — 0 is not a fee and hides the charge. S3: the default is the owner's setting, not a hardcoded 15. */ return defaultDeliveryFee(); }
-function zoneName(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return S.zones[i].name; return '—'; }
+function dnIsEn(){ try{ return (window.DN_LANG || localStorage.getItem('dn-lang')) === 'en'; }catch(e){ return false; } }
+function zoneName(id){ for(var i=0;i<S.zones.length;i++) if(S.zones[i].id===id) return (dnIsEn() && S.zones[i].nameEn) ? S.zones[i].nameEn : S.zones[i].name; return '—'; }
+/* أحمد 2026-12-15: اسم المنطقة بالإنجليزي يتولّد عند الحفظ على
+   الخادم (placeNameEn) ويُعرض في النسخة الإنجليزية؛ القيمة المرسلة
+   للخادم تبقى الاسم العربي كما هي، والسعر لا يتغيّر. بلا إنجليزي
+   محفوظ يظهر العربي كما هو — لا فراغ أبدًا. */
+function dnPlaceName(f){ if(!f) return ''; return (dnIsEn() && f.placeNameEn) ? f.placeNameEn : (f.placeName || f.name || ''); }
 /* R14: تسمية منطقة الإعلان للعرض — القيمة الفارغة تعني «الكل»،
    واسم المكان النصي يُعرض كما هو، ومعرّف نطاق الرسوم يُترجم عبر zoneName. */
 function adZoneLabel(zone){
@@ -12005,7 +12011,7 @@ function adminDelivery(){
   h += '<div class="sec-head"><h2>مناطق التغطية ورسوم التوصيل</h2><span class="demo-badge">تنعكس على طول في سلة المستخدم</span><span class="line"></span></div>'
     + '<div class="grid" style="gap:10px">';
   S.zones.forEach(function(z){
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(z.name)+'</b><br /><span class="small muted">رسوم التوصيل الحالية: '+egp(z.fee)+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(z.name)+'</b>'+(z.nameEn ? ' <span class="small muted" dir="ltr" data-no-i18n>'+esc(z.nameEn)+'</span>' : '')+'<br /><span class="small muted">رسوم التوصيل الحالية: '+egp(z.fee)+'</span></div>'
       + '<div class="row-actions"><label class="small muted">الرسوم (ج.م) <input id="zone-fee-'+z.id+'" type="number" min="0" step="5" value="'+z.fee+'" style="width:84px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveZoneFee(\''+z.id+'\')">حفظ الرسوم</button>'
       + (S.zones.length>1 ? '<button class="btn btn-danger btn-sm" onclick="deleteZone(\''+z.id+'\')">مسح المنطقة</button>' : '')
@@ -12013,7 +12019,8 @@ function adminDelivery(){
   });
   h += '</div>'
     + '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 10px">إضافة منطقة تغطية جديدة</h3><div class="form-grid">'
-    + '<div class="field"><label for="zone-name">اسم المنطقة</label><input id="zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div>'
+    + '<div class="field"><label for="zone-name">اسم المنطقة بالعربي</label><input id="zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div>'
+    + '<div class="field"><label for="zone-name-en">الاسم بالإنجليزي (اختياري — يتولّد تلقائيًا لو تركته فاضي)</label><input id="zone-name-en" dir="ltr" placeholder="Auto-generated if left empty" /></div>'
     + '<div class="field"><label for="zone-fee-new">رسوم التوصيل (ج.م)</label><input id="zone-fee-new" type="number" min="0" step="5" value="30" /></div>'
     + '<div class="field"><label for="zone-eta-new">الوقت المتوقع (دقيقة)</label><input id="zone-eta-new" type="number" min="5" step="5" value="45" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="addZone()">'+icon('plus')+' إضافة المنطقة</button></div></section>';
@@ -12064,6 +12071,8 @@ function addZone(){
   var fee = parseFloat(document.getElementById('zone-fee-new').value);
   if(!name || isNaN(fee) || fee<0){ toast('أدخل اسم المنطقة ورسمًا صحيحًا.', true); return; }
   var body = {placeName: name, placeType: 'village', fee: fee};
+  var enEl = document.getElementById('zone-name-en');
+  if(enEl && enEl.value.trim()) body.placeNameEn = enEl.value.trim();
   var etaEl = document.getElementById('zone-eta-new');
   var eta = etaEl ? parseInt(etaEl.value, 10) : NaN;
   if(!isNaN(eta) && eta>0) body.etaMin = eta;
@@ -18720,7 +18729,7 @@ function w3AddressZoneOptionsHTML(selectedPlace){
       if(!f || !f.placeName) return;
       var key = w3NormPlaceName(f.placeName);
       if(seen[key]) return; seen[key] = 1;
-      opts += '<option value="'+esc(f.placeName)+'"'+(f.placeName===selectedPlace?' selected':'')+'>'+esc(f.placeName)+' — رسوم '+egp(Number(f.fee)||0)+'</option>';
+      opts += '<option value="'+esc(f.placeName)+'"'+(f.placeName===selectedPlace?' selected':'')+'>'+esc(dnPlaceName(f))+' — رسوم '+egp(Number(f.fee)||0)+'</option>';
     });
     if(selectedPlace){
       var has = false;
@@ -18729,7 +18738,7 @@ function w3AddressZoneOptionsHTML(selectedPlace){
     }
     return opts;
   }
-  return (S.zones||[]).map(function(z){ return '<option value="'+esc(z.name)+'"'+(z.name===selectedPlace?' selected':'')+'>'+esc(z.name)+' — رسوم '+egp(z.fee)+'</option>'; }).join('');
+  return (S.zones||[]).map(function(z){ return '<option value="'+esc(z.name)+'"'+(z.name===selectedPlace?' selected':'')+'>'+esc(zoneName(z.id))+' — رسوم '+egp(z.fee)+'</option>'; }).join('');
 }
 /* the fee-table row (or zone slice) for a chosen place — the zone id
    the save sends comes from here. */
@@ -28249,14 +28258,14 @@ function w3PlaceOptionsHTML(selected){
     if(!groups[t]) return;
     out += '<optgroup label="'+esc(w3PlaceTypeAr(t))+'">';
     groups[t].forEach(function(f){
-      out += '<option value="'+esc(f.placeName)+'"'+(f.placeName===selected?' selected':'')+'>'+esc(f.placeName)+' — '+egp(Number(f.fee))+'</option>';
+      out += '<option value="'+esc(f.placeName)+'"'+(f.placeName===selected?' selected':'')+'>'+esc(dnPlaceName(f))+' — '+egp(Number(f.fee))+'</option>';
     });
     out += '</optgroup>';
   });
   Object.keys(groups).forEach(function(t){
     if(order.indexOf(t)>-1) return;
     groups[t].forEach(function(f){
-      out += '<option value="'+esc(f.placeName)+'"'+(f.placeName===selected?' selected':'')+'>'+esc(f.placeName)+' — '+egp(Number(f.fee))+'</option>';
+      out += '<option value="'+esc(f.placeName)+'"'+(f.placeName===selected?' selected':'')+'>'+esc(dnPlaceName(f))+' — '+egp(Number(f.fee))+'</option>';
     });
   });
   return out;
@@ -28468,7 +28477,7 @@ function w3DeliveryFeesTableHTML(){
     var key = norm + '|' + Number(f.fee||0);
     if(seen[key]) return; seen[key] = 1;
     var isMine = (typeof window!=='undefined' && window.__w3checkoutPlace) ? (nm===window.__w3checkoutPlace) : false;
-    rows += '<div class="kv"><span>'+esc(nm)+(f.placeType ? ' <span class="small muted">('+esc(w3PlaceTypeAr(f.placeType))+')</span>' : '')+(isMine ? ' <span class="pill pill-new">مكانك</span>' : '')+'</span><b class="price">'+egp(Number(f.fee)||0)+'</b></div>';
+    rows += '<div class="kv"><span><span data-no-i18n>'+esc(dnPlaceName(f) || nm)+'</span>'+(f.placeType ? ' <span class="small muted">('+esc(w3PlaceTypeAr(f.placeType))+')</span>' : '')+(isMine ? ' <span class="pill pill-new">مكانك</span>' : '')+'</span><b class="price">'+egp(Number(f.fee)||0)+'</b></div>';
   });
   return '<section class="card form-card" style="margin-top:14px"><h3 class="w3-fees-table-title" style="margin:0 0 6px">رسوم التوصيل — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + '</h3><p class="small muted w3-fees-table-note" style="margin:0 0 8px">' + w3TierNoteText() + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? ' طلبك الحالي مشوار واحد بمسؤول توصيل واحد.' : '') + '</p>' + rows + '</section>';
 }
@@ -32268,6 +32277,8 @@ function w3AddFee(){
 var W3_FEE_MATRIX = {loaded:false, loading:false, cells:[], sameZoneFee:10, zones:[]};
 var W3_ZONE_AR_FALLBACK = {'z-city':'داخل مدينة ديرب نجم', 'z-near':'صفط زريق والقرى القريبة', 'z-far':'القرى البعيدة', 'z-hamlet':'عزبة / تجمع سكني بعيد'};
 var W3_ZONE_SHORT = {'z-city':'المدينة', 'z-near':'القريبة', 'z-far':'البعيدة', 'z-hamlet':'العزبة'};
+var W3_ZONE_SHORT_EN = {'z-city':'City', 'z-near':'Nearby', 'z-far':'Far', 'z-hamlet':'Hamlet'};
+function w3ZoneShort(id){ return (typeof dnIsEn==='function' && dnIsEn() && W3_ZONE_SHORT_EN[id]) ? W3_ZONE_SHORT_EN[id] : (W3_ZONE_SHORT[id] || w3MatrixZoneName(id)); }
 function w3LoadFeeMatrix(){
   if(W3_FEE_MATRIX.loading) return Promise.resolve(W3_FEE_MATRIX);
   W3_FEE_MATRIX.loading = true;
@@ -32282,7 +32293,7 @@ function w3LoadFeeMatrix(){
 function w3MatrixCellFor(o, d){ var f = null; (W3_FEE_MATRIX.cells||[]).forEach(function(c){ if(c.originZoneId===o && c.destinationZoneId===d) f = c; }); return f; }
 function w3MatrixZoneName(id){
   var z = null; (W3_FEE_MATRIX.zones||[]).forEach(function(x){ if(x.id===id) z = x; });
-  if(z) return z.nameAr;
+  if(z) return (typeof dnIsEn==='function' && dnIsEn() && z.nameEn) ? z.nameEn : z.nameAr;
   var zn = ''; try{ zn = zoneName(id); }catch(e){}
   return (zn && zn !== '—') ? zn : (W3_ZONE_AR_FALLBACK[id] || (arHasArabic(id) ? String(id) : '—'));
 }
@@ -32305,10 +32316,10 @@ function w3FeeMatrixHTML(){
   var h = '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 4px">رسوم التوصيل من منطقة لمنطقة</h3>'
     + '<p class="small muted" style="margin:0 0 10px">سعر المشوار الواحد من منطقة صاحب النشاط إلى منطقة العميل. خلية فارغة تعني أن الزوج بيتسعّر لوحده: <b>خلية صريحة ← رسم المنطقة نفسها ← الزوج العكسي ← رسم المدينة→الوجهة</b> — ولا يُحاسَب أي زوج بصفر أبدًا. وصف المدينة في الجدول أعلاه هو نفسه خلايا صف المدينة هنا: عدّل أيًا منهما يتحدّث الآخر.</p>'
     + '<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:.92rem"><caption class="small muted" style="text-align:right;padding:6px 0">مصفوفة رسوم التوصيل من منطقة إلى منطقة (جنيه)</caption><thead><tr><th scope="col" style="text-align:right;padding:6px 8px;border-bottom:1.5px solid var(--line)">من \\ إلى</th>'
-    + ids.map(function(d){ return '<th scope="col" style="padding:6px 8px;border-bottom:1.5px solid var(--line)">'+esc(W3_ZONE_SHORT[d]||w3MatrixZoneName(d))+'</th>'; }).join('')
+    + ids.map(function(d){ return '<th scope="col" style="padding:6px 8px;border-bottom:1.5px solid var(--line)">'+esc(w3ZoneShort(d))+'</th>'; }).join('')
     + '</tr></thead><tbody>';
   ids.forEach(function(o){
-    h += '<tr><th scope="row" style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)">'+esc(W3_ZONE_SHORT[o]||w3MatrixZoneName(o))+'</th>';
+    h += '<tr><th scope="row" style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)">'+esc(w3ZoneShort(o))+'</th>';
     ids.forEach(function(d){
       var cell = w3MatrixCellFor(o, d);
       var fb = cell ? null : w3MatrixFallbackFee(o, d);
@@ -39451,6 +39462,7 @@ function mineUnifiedHTML(){
         /* R35 (F-D7): الوقت المتوقع للمنطقة يأتي من صف الشريحة
            المطابق (etaMin) متى وُجد، فيبقى zoneEtaMin حيًّا. */
         if(matchedRow && matchedRow.etaMin != null && !isNaN(Number(matchedRow.etaMin))) z.etaMin = Number(matchedRow.etaMin);
+        if(matchedRow && matchedRow.placeNameEn) z.nameEn = matchedRow.placeNameEn;
         applied[z.id] = fee;
       });
       /* R14/F7: احتفظ بالقائمة الكاملة لكل قرية/مكان — لا تُختزل في 4 مناطق.

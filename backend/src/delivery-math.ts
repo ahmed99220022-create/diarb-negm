@@ -145,6 +145,16 @@ export const DELIVERY_ZONE_AR: Record<string, string> = {
   'z-hamlet': 'عزبة / تجمع سكني بعيد',
 };
 
+/** English display name of each delivery zone (Ahmed 2026-12-15:
+ *  the from→to matrix labels show in English in the English UI). */
+// الاسم الإنجليزي لكل منطقة توصيل (لجدول المصفوفة بالإنجليزي).
+export const DELIVERY_ZONE_EN: Record<string, string> = {
+  'z-city': 'Inside Diarb Negm City',
+  'z-near': 'Saft Zureiq and Nearby Villages',
+  'z-far': 'Far Villages',
+  'z-hamlet': 'Hamlet / Far Residential Area',
+};
+
 /** Same-zone fee (2026-12-08): a vendor delivering inside his own
  *  zone pays the cheapest rate — the owner-set app_config
  *  `same_zone_delivery_fee` ({fee}), seeded 10 EGP. It applies ONLY
