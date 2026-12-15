@@ -2547,7 +2547,7 @@ export class AdminService {
    *    product's vendor's (bySection), else 'unknown' / 'غير مصنّف'.
    *  Filters are shared by both reports: `categoryId` is the resolved
    *  UUID (null = no filter); `unresolvable` empties every filtered
-   *  aggregate (but never the unfiltered totals); `vendorIds` is the
+   *  aggregate INCLUDING the headline counters; `vendorIds` is the
    *  allowed set (empty = no restriction). */
   private async reportAggregates(f: {
     categoryId: string | null; unresolvable: boolean; vendorIds: string[]; vendorFilterActive?: boolean;
@@ -2556,7 +2556,7 @@ export class AdminService {
     customerIds?: string[] | null; courierIds?: string[] | null;
     timeFrom?: string | null; timeTo?: string | null;
   }): Promise<{
-    unfiltered: { total: number; bySection: { cat: string | null; rtype: string | null; n: number }[]; ordersTotal: number; ordersCancelled: number };
+    headline: { total: number; bySection: { cat: string | null; rtype: string | null; n: number }[]; ordersTotal: number; ordersCancelled: number };
     ordersByVendor: { vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[];
     bookingsByVendor: { vid: string; cat: string; bookings: number; revenue: number; commissions: number }[];
     ordersByDay: { d: string; orders: number; refunds: number; rx: number }[];
@@ -2593,35 +2593,6 @@ export class AdminService {
     // rental) — لقطة قديمة true على غيره لا تستحق. وعمولة الطلب
     // لأقسام البيع الستة بس (oc.slug في استعلام الطلبات).
     const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (b."resourceType" = 'rental' OR r."type" = 'rental') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN ROUND(GREATEST(0, COALESCE(b."paidAmount", CASE WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100, 2) ELSE 0 END`;
-    const [unfTotal, unfSections, unfOrders] = await Promise.all([
-      // موظف مقيّد: العناوين «غير المفلترة» تُفلتر بنطاقه وحده،
-      // وإلا سربت عدّادات المنصة كلها رغم فلترة الصفوف.
-      this.ds.query(
-        `SELECT COUNT(*)::int AS total FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
-         WHERE b.status <> 'cancelled'
-           AND ($1::text IS NULL OR COALESCE(b."vendorId", r."vendorId") = $1::text)`,
-        [f.headlineVendorId ?? null],
-      ) as Promise<{ total: number }[]>,
-      this.ds.query(
-        `SELECT COALESCE(r."categoryId", v."categoryId", pv."categoryId") AS cat, r."type" AS rtype, COUNT(*)::int AS n
-         FROM bookings b
-         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
-         LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
-         LEFT JOIN products p ON p.id::text = b."productId"
-         LEFT JOIN vendors pv ON pv.id = p."vendorId"
-         WHERE b.status <> 'cancelled'
-           AND ($1::text IS NULL OR COALESCE(b."vendorId", r."vendorId", pv.id::text) = $1::text)
-         GROUP BY cat, rtype`,
-        [f.headlineVendorId ?? null],
-      ) as Promise<{ cat: string | null; rtype: string | null; n: number }[]>,
-      this.ds.query(
-        `SELECT COUNT(*) FILTER (WHERE status <> 'cancelled')::int AS orders_total,
-                COUNT(*) FILTER (WHERE status = 'cancelled')::int AS orders_cancelled FROM orders
-         WHERE ($1::text IS NULL OR "vendorId" = $1::text)`,
-        [f.headlineVendorId ?? null],
-      ) as Promise<{ orders_total: number; orders_cancelled: number }[]>,
-    ]);
     // One shared WHERE tail for the filtered aggregates: the creation-day
     // (orders) or slot-date (bookings) range, the vendor allow-list, the
     // category filter, and the unresolvable-category short-circuit.
@@ -2656,6 +2627,47 @@ export class AdminService {
       AND ($2::date IS NULL OR ${dayExpr} <= $2::date)
       AND (NOT $3::boolean OR ${vendorExpr} = ANY($4::text[]))
       AND NOT $5::boolean`;
+    // Headline counters (total/bySection/byType/ordersTotal/
+    // ordersCancelled) use the EXACT same filter intersection as the
+    // detail rows (audit 2026-12-15 finding 1: they used to ignore
+    // every filter except a scoped employee's vendor, so an owner
+    // filtering by customer/courier/company/time/date/vendor read a
+    // platform-wide headline). Same category gate, same date gate
+    // (bookings slot date, orders Cairo creation day), same vendor
+    // allow-list, same narrow customer/courier/company/time gate,
+    // same unresolvable short-circuit, plus the scoped-employee
+    // vendor as an extra intersection. No match = zero/empty, never
+    // unfiltered. Hence total == totals.bookings and
+    // ordersTotal == totals.orders under every filter combination.
+    const pHeadBook: unknown[] = [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat, f.headlineVendorId ?? null];
+    const nHeadBook = narrow(pHeadBook, 'booking');
+    const pHeadOrd: unknown[] = [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat, f.headlineVendorId ?? null];
+    const nHeadOrd = narrow(pHeadOrd, 'order');
+    const [headSections, headOrders] = await Promise.all([
+      this.ds.query(
+        `SELECT COALESCE(r."categoryId", v."categoryId", pv."categoryId") AS cat, r."type" AS rtype, COUNT(*)::int AS n
+         FROM bookings b
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+         LEFT JOIN products p ON p.id::text = b."productId"
+         LEFT JOIN vendors pv ON pv.id = p."vendorId"
+         WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
+           AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
+           AND ($7::text IS NULL OR COALESCE(b."vendorId", r."vendorId") = $7::text)
+           ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nHeadBook}
+         GROUP BY cat, rtype`,
+        pHeadBook,
+      ) as Promise<{ cat: string | null; rtype: string | null; n: number }[]>,
+      this.ds.query(
+        `SELECT COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders_total,
+                COUNT(*) FILTER (WHERE o.status = 'cancelled')::int AS orders_cancelled
+         FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+         WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
+           AND ($7::text IS NULL OR o."vendorId" = $7::text)
+           ${rangeTail(orderDay, 'o."vendorId"')}${nHeadOrd}`,
+        pHeadOrd,
+      ) as Promise<{ orders_total: number; orders_cancelled: number }[]>,
+    ]);
     const pOrdVend: unknown[] = [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat, f.globalPct];
     const nOrdVend = narrow(pOrdVend, 'order');
     const pBookVend: unknown[] = [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat, f.globalPct];
@@ -2768,11 +2780,11 @@ export class AdminService {
       ) as Promise<{ d: string; kind: 'orders' | 'bookings'; n: number; revenue: number }[]>,
     ]);
     return {
-      unfiltered: {
-        total: unfTotal[0]?.total ?? 0,
-        bySection: unfSections,
-        ordersTotal: unfOrders[0]?.orders_total ?? 0,
-        ordersCancelled: unfOrders[0]?.orders_cancelled ?? 0,
+      headline: {
+        total: headSections.reduce((sum, r) => sum + r.n, 0),
+        bySection: headSections,
+        ordersTotal: headOrders[0]?.orders_total ?? 0,
+        ordersCancelled: headOrders[0]?.orders_cancelled ?? 0,
       },
       ordersByVendor, bookingsByVendor, ordersByDay, bookingsByDay, refundsOwed, pendingRefunds, paidByDay,
     };
@@ -2808,15 +2820,20 @@ export class AdminService {
     // vendorId+ownerId unioned instead of intersecting. A supplied
     // filter that matches nothing must match nothing.
     // Phase8-A: vendorName/activity/customer/courier/company/time.
+    // DB loads OUTSIDE the parse-error catch (audit finding 3): a DB
+    // failure must surface as 500, not a misleading 400 "invalid time".
+    const [couriers, companies] = await Promise.all([
+      this.ds.getRepository(Courier).find(),
+      this.ds.getRepository(DeliveryCompany).find(),
+    ]);
     let narrow;
     try {
-      const [couriers, companies] = await Promise.all([
-        this.ds.getRepository(Courier).find(),
-        this.ds.getRepository(DeliveryCompany).find(),
-      ]);
       narrow = resolveReportFilters(opts, { vendors, users, couriers, companies });
-    } catch {
-      throw new BadRequestException('الوقت غير صحيح — اكتب وقتًا بصيغة HH:MM والبداية قبل النهاية أو تساويها');
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith('INVALID_CLOCK')) {
+        throw new BadRequestException('الوقت غير صحيح — اكتب وقتًا بصيغة HH:MM والبداية قبل النهاية أو تساويها');
+      }
+      throw e;
     }
     const vendorFilterActive = !!(opts.vendorId || opts.ownerId || narrow.vendorNameIds);
     let allowedVendorIds: Set<string> | null = null;
@@ -2890,12 +2907,12 @@ export class AdminService {
       customerIds: ctx.narrow?.customerIds ?? null, courierIds: ctx.narrow?.courierIds ?? null,
       timeFrom: ctx.narrow?.timeFrom ?? null, timeTo: ctx.narrow?.timeTo ?? null,
     });
-    // Unfiltered headline counts (same as before: no category/vendor/date
-    // gating — only the cancelled exclusion).
+    // Headline counts over the SAME filtered set as rows/totals
+    // (category/vendor/date/customer/courier/company/time + scope).
     let total = 0;
     const bySection: Record<string, number> = {};
     const byType: Record<string, number> = {};
-    for (const row of agg.unfiltered.bySection) {
+    for (const row of agg.headline.bySection) {
       total += row.n;
       // Fix round 2 (D9d) — the section resolves resource, then vendor,
       // then the booking product's vendor; unresolvable → «غير مصنّف».
@@ -2903,8 +2920,8 @@ export class AdminService {
       bySection[section] = (bySection[section] ?? 0) + row.n;
       if (row.rtype) byType[row.rtype] = (byType[row.rtype] ?? 0) + row.n;
     }
-    const ordersTotal = agg.unfiltered.ordersTotal;
-    const ordersCancelled = agg.unfiltered.ordersCancelled;
+    const ordersTotal = agg.headline.ordersTotal;
+    const ordersCancelled = agg.headline.ordersCancelled;
     const inRange = (day: string | null | undefined) => {
       if (!day) return false;
       const d = day.slice(0, 10);
@@ -3039,7 +3056,7 @@ export class AdminService {
     }
     for (const w of [windows.today, windows.week, windows.all]) w.refunds = round2(w.refunds);
     return {
-      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons, outings, rental}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, outings→outings, rental→rental, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: reportFiltersEcho(opts, categoryId),    };
+      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection = totals.bookings and ordersTotal = totals.orders under the SAME filters (category/vendor/activity/date/time/customer/courier/company, incl. «حر»); ordersCancelled counts cancelled orders under those same filters; cancelled bookings excluded from total/bySection/byType. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons, outings, rental}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, outings→outings, rental→rental, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: reportFiltersEcho(opts, categoryId),    };
   }
 
   async revenueReport(opts: ReportFilterOpts = {}, caller?: AuthedUser) {

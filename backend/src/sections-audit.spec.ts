@@ -240,7 +240,7 @@ describe('sections audit — reports windows include outings + rental', () => {
     });
     const today = new Date().toISOString().slice(0, 10);
     svc.reportAggregates = async () => ({
-      unfiltered: { bySection: [], ordersTotal: 0, ordersCancelled: 0 },
+      headline: { total: 0, bySection: [], ordersTotal: 0, ordersCancelled: 0 },
       ordersByVendor: [], bookingsByVendor: [], ordersByDay: [],
       bookingsByDay: [
         { d: today, rtype: 'field', bookings: 2 },

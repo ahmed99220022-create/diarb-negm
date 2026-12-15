@@ -108,20 +108,29 @@ export function resolveReportFilters(
     }
   }
   const companyRaw = (opts.companyName ?? opts.company ?? '').trim();
-  if (opts.companyId?.trim() || companyRaw) {
+  // companyId and companyName/company are SEPARATE filters and must
+  // INTERSECT (audit 2026-12-15 finding 2: they used to OR-union, and
+  // «حر» silently ignored a supplied companyId). Each supplied one
+  // narrows the courier set on its own; a mismatch matches nothing.
+  if (opts.companyId?.trim()) {
+    const cid = opts.companyId.trim();
+    const coName = data.companies.find((co) => co.id === cid)?.name;
+    courierSet = intersect(courierSet, new Set(data.couriers.filter((c) =>
+      c.companyId === cid || (coName ? nameMatches(c.company, coName) : false),
+    ).map((c) => c.id)));
+  }
+  if (companyRaw) {
     let byCompany: Set<string>;
     if (companyRaw === 'حر' || normName(companyRaw) === 'freelance') {
       byCompany = new Set(data.couriers
         .filter((c) => !c.companyId && !(c.company ?? '').trim()).map((c) => c.id));
     } else {
       const companyIds = new Set(data.companies.filter((co) =>
-        (opts.companyId?.trim() && co.id === opts.companyId.trim())
-        || (companyRaw && (co.id === companyRaw || nameMatches(co.name, companyRaw))),
+        co.id === companyRaw || nameMatches(co.name, companyRaw),
       ).map((co) => co.id));
       byCompany = new Set(data.couriers.filter((c) =>
         (c.companyId && companyIds.has(c.companyId))
-        || (opts.companyId?.trim() && c.companyId === opts.companyId.trim())
-        || (companyRaw && nameMatches(c.company, companyRaw)),
+        || nameMatches(c.company, companyRaw),
       ).map((c) => c.id));
     }
     courierSet = intersect(courierSet, byCompany);

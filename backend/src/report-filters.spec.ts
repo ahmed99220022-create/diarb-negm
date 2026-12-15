@@ -57,6 +57,22 @@ describe('report-filters (Phase8-A)', () => {
     expect(resolveReportFilters({ companyName: 'حر' }, data).courierIds).toEqual(['c2']);
     expect(resolveReportFilters({ courierId: 'c2', companyId: 'co1' }, data).courierIds).toEqual([]);
   });
+  it('companyId ∩ companyName is a true intersection (never OR-union)', () => {
+    // Both supplied and agreeing -> the company courier.
+    expect(resolveReportFilters({ companyId: 'co1', companyName: 'السريع' }, data).courierIds)
+      .toEqual(['c1']);
+    // Disagreeing name -> nothing, not the union.
+    expect(resolveReportFilters({ companyId: 'co1', companyName: 'لا يوجد' }, data).courierIds)
+      .toEqual([]);
+    // «حر» must not ignore a supplied companyId.
+    expect(resolveReportFilters({ companyId: 'co1', companyName: 'حر' }, data).courierIds)
+      .toEqual([]);
+    expect(resolveReportFilters({ companyId: 'unknown-co', companyName: 'السريع' }, data).courierIds)
+      .toEqual([]);
+    // Courier ∩ companyId ∩ companyName all intersect.
+    expect(resolveReportFilters(
+      { courierId: 'c2', companyId: 'co1', companyName: 'السريع' }, data).courierIds).toEqual([]);
+  });
   it('clock time validation', () => {
     expect(parseClockTime('09:05')).toBe('09:05');
     expect(parseClockTime('')).toBeNull();
