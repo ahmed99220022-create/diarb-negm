@@ -138,6 +138,6 @@ describe('db constraints coverage', () => {
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
     expect(fkRows.length).toBe(25); // +option_toggles vendorId/userId
-    expect(ckRows.length).toBe(121);
+    expect(ckRows.length).toBe(124); // +3 design216 amountDueNow/balanceDue/extrasTotal
   });
 });

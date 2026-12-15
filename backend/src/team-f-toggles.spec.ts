@@ -61,8 +61,8 @@ describe('team F — admin UI wiring for /admin/option-toggles', () => {
     expect(html).toContain('h += otSectionHTML();');
     expect(html).toContain('مفاتيح خيارات بمدة');
   });
-  it('no new script block was added (44-block pin intact)', () => {
-    expect((html.match(/<\/script>/g) || []).length).toBe(44);
+  it('script-block pin re-summed to 45 (content-i18n/batchgaps block; toggles UI added none — same re-sum as r4-accessibility/r4-ease)', () => {
+    expect((html.match(/<\/script>/g) || []).length).toBe(45);
   });
 });
 

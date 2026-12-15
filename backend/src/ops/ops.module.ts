@@ -24,6 +24,7 @@ import {
 import { SENSITIVE_TEAM_PERMISSIONS } from '../role-permissions';
 import { XLSX_CONTENT_TYPE } from '../xlsx';
 import { redactLogString } from '../observability';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { prepareNotification, roleAr } from '../notification-copy';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -1256,6 +1257,12 @@ export class OpsService {
     } catch (e) {
       if (e instanceof PermissionImportFileError || e instanceof ProductImportFileError) {
         const escalation = e instanceof PermissionImportFileError && e.escalation;
+        // R4-D502: audit reason must stay Arabic even if a future
+        // import error carries raw English — keep the specific
+        // Arabic message, else the generic Arabic diagnostic.
+        const reasonAr = /[\u0600-\u06FF]/.test(e.message)
+          ? e.message
+          : arabicDiagnosticError('رفض استيراد صلاحيات الفريق');
         const actor = await this.users.findOne({ where: { id: user.id } });
         await this.audit.save(this.audit.create({
           actorId: user.id, actorName: actor?.fullName ?? null,
@@ -1266,7 +1273,7 @@ export class OpsService {
           resourceName: teamVendor.nameAr,
           details: {
             vendorId, fileName: String(file.originalname ?? '').slice(0, 200),
-            reason: e.message,
+            reason: reasonAr,
           },
         })).catch(() => undefined);
         throw new BadRequestException(e.message);

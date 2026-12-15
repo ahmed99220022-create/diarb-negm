@@ -95,6 +95,16 @@ BEGIN
       ('orders', 'deliveryFee', '"deliveryFee" >= 0', 'CK_dbh_orders_deliveryFee'),
       ('orders', 'total', '"total" >= 0', 'CK_dbh_orders_total'),
       ('orders', 'walletCreditApplied', '"walletCreditApplied" >= 0', 'CK_dbh_orders_walletCreditApplied'),
+      -- Design216 ease (553ba92): server-computed split-payment
+      -- snapshot + per-unit extras total; amounts due / extras can
+      -- never be negative (legacy rows default 0). Columns added by
+      -- design216-ease-order-extras-policy.sql, chained BEFORE this
+      -- convergent file in run-all.sh; NOT VALID + column-exists
+      -- guard keep re-runs and pre-column DBs safe. No new table,
+      -- so no RLS statement (orders/order_items already RLS-on).
+      ('orders', 'amountDueNow', '"amountDueNow" >= 0', 'CK_dbh_orders_amountDueNow'),
+      ('orders', 'balanceDue', '"balanceDue" >= 0', 'CK_dbh_orders_balanceDue'),
+      ('order_items', 'extrasTotal', '"extrasTotal" >= 0', 'CK_dbh_order_items_extrasTotal'),
       ('bookings', 'totalPrice', '"totalPrice" >= 0', 'CK_dbh_bookings_totalPrice'),
       ('bookings', 'depositPaid', '"depositPaid" >= 0', 'CK_dbh_bookings_depositPaid'),
       ('bookings', 'paidAmount', '"paidAmount" >= 0', 'CK_dbh_bookings_paidAmount'),

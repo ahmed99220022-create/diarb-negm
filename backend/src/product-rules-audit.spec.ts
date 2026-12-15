@@ -61,8 +61,10 @@ describe('product rules audit 2026-12-15', () => {
     expect(src('jobs/jobs.module.ts')).toContain('phone: phoneVisible ? (s.phone ?? null) : null');
   });
 
-  it('Excel mandatory: 12 columns + 12-step template instructions', () => {
-    expect(PRODUCT_IMPORT_HEADERS).toHaveLength(12);
+  it('Excel mandatory: 14 columns (12 + 2 optional EN name/description, i18n 26d5df1) + 12-step template instructions', () => {
+    expect(PRODUCT_IMPORT_HEADERS).toHaveLength(14);
+    expect(PRODUCT_IMPORT_HEADERS[12]).toContain('بالإنجليزية');
+    expect(PRODUCT_IMPORT_HEADERS[13]).toContain('بالإنجليزية');
     const tpl = buildProductTemplateXlsx();
     expect(tpl.length).toBeGreaterThan(1000);
     expect(src('catalog/product-excel.ts')).toContain('١٢)');
