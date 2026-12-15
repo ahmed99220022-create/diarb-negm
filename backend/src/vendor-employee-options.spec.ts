@@ -6,25 +6,31 @@
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
+// Single timed-windows engine: rbac.ts (3ed0118 line). The parallel
+// 89767c3 helper (team-permission-windows.ts) was removed at final
+// merge — runtime never imported it; this spec now asserts the one
+// engine, incl. the 481bea6 isManagerOf regression tests adapted to
+// its window shape (startsAt required, server-stamped identity).
 import {
-  effectiveTeamPermissions, teamEffectiveStatus, teamRowHasPerm,
-  validateTeamPermissionWindows,
-} from './team-permission-windows';
-import { TEAM_GRANTABLE_PERMISSIONS } from './rbac';
+  effectiveTeamPermissions, teamRowEffectiveActive, teamRowGrants,
+  buildTeamPermissionWindows, isManagerOf,
+} from './rbac';
+import { User, Vendor, VendorTeamMember, Employee } from './entities';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
 const H = 3600000;
 const at = (ms: number) => new Date(NOW.getTime() + ms).toISOString();
 const win = (code: string | null, effect: 'allow' | 'deny', endsMs: number, startsMs?: number) => ({
   id: `w-${code}-${effect}-${endsMs}`, code, effect,
-  startsAt: startsMs === undefined ? null : at(startsMs), endsAt: at(endsMs),
+  startsAt: at(startsMs === undefined ? -H : startsMs), endsAt: at(endsMs),
+  createdBy: 'owner-1', createdAt: at(-H),
 });
 
 describe('team permission windows — effective permissions', () => {
   it('permanent only when no windows (legacy row unchanged)', () => {
     const row = { status: 'active', permissions: ['orders.view'], permissionWindows: [] };
-    expect(effectiveTeamPermissions(row, NOW, TEAM_GRANTABLE_PERMISSIONS)).toEqual(['orders.view']);
-    expect(teamEffectiveStatus(row, NOW)).toBe('active');
+    expect(effectiveTeamPermissions(row, NOW)).toEqual(['orders.view']);
+    expect(teamRowEffectiveActive(row, NOW)).toBe(true);
     const legacy = { status: 'active', permissions: ['orders.view'] };
     expect(effectiveTeamPermissions(legacy, NOW)).toEqual(['orders.view']);
   });
@@ -34,10 +40,10 @@ describe('team permission windows — effective permissions', () => {
       status: 'active', permissions: ['orders.view'],
       permissionWindows: [win('payments.view', 'allow', H)],
     };
-    expect(teamRowHasPerm(row, 'payments.view', NOW, TEAM_GRANTABLE_PERMISSIONS)).toBe(true);
+    expect(teamRowGrants(row, 'payments.view', NOW)).toBe(true);
     const later = new Date(NOW.getTime() + H + 1);
-    expect(teamRowHasPerm(row, 'payments.view', later, TEAM_GRANTABLE_PERMISSIONS)).toBe(false);
-    expect(teamRowHasPerm(row, 'orders.view', later, TEAM_GRANTABLE_PERMISSIONS)).toBe(true);
+    expect(teamRowGrants(row, 'payments.view', later)).toBe(false);
+    expect(teamRowGrants(row, 'orders.view', later)).toBe(true);
   });
 
   it('temporary deny removes a permanent permission until it ends', () => {
@@ -45,10 +51,10 @@ describe('team permission windows — effective permissions', () => {
       status: 'active', permissions: ['orders.view', 'orders.confirm_payment'],
       permissionWindows: [win('orders.confirm_payment', 'deny', 24 * H)],
     };
-    expect(teamRowHasPerm(row, 'orders.confirm_payment', NOW, TEAM_GRANTABLE_PERMISSIONS)).toBe(false);
-    expect(teamRowHasPerm(row, 'orders.view', NOW, TEAM_GRANTABLE_PERMISSIONS)).toBe(true);
+    expect(teamRowGrants(row, 'orders.confirm_payment', NOW)).toBe(false);
+    expect(teamRowGrants(row, 'orders.view', NOW)).toBe(true);
     const later = new Date(NOW.getTime() + 25 * H);
-    expect(teamRowHasPerm(row, 'orders.confirm_payment', later, TEAM_GRANTABLE_PERMISSIONS)).toBe(true);
+    expect(teamRowGrants(row, 'orders.confirm_payment', later)).toBe(true);
   });
 
   it('deny wins over allow on the same code; future window does not act yet', () => {
@@ -56,14 +62,13 @@ describe('team permission windows — effective permissions', () => {
       status: 'active', permissions: [],
       permissionWindows: [win('payments.view', 'allow', H), win('payments.view', 'deny', H)],
     };
-    expect(teamRowHasPerm(row, 'payments.view', NOW, TEAM_GRANTABLE_PERMISSIONS)).toBe(false);
+    expect(teamRowGrants(row, 'payments.view', NOW)).toBe(false);
     const future = {
       status: 'active', permissions: [],
       permissionWindows: [win('payments.view', 'allow', 48 * H, 24 * H)],
     };
-    expect(teamRowHasPerm(future, 'payments.view', NOW, TEAM_GRANTABLE_PERMISSIONS)).toBe(false);
-    expect(teamRowHasPerm(future, 'payments.view', new Date(NOW.getTime() + 25 * H),
-      TEAM_GRANTABLE_PERMISSIONS)).toBe(true);
+    expect(teamRowGrants(future, 'payments.view', NOW)).toBe(false);
+    expect(teamRowGrants(future, 'payments.view', new Date(NOW.getTime() + 25 * H))).toBe(true);
   });
 
   it('whole-member deny suspends everything; whole allow wakes an inactive member', () => {
@@ -71,17 +76,17 @@ describe('team permission windows — effective permissions', () => {
       status: 'active', permissions: ['orders.view'],
       permissionWindows: [win(null, 'deny', H), win('payments.view', 'allow', H)],
     };
-    expect(teamEffectiveStatus(denied, NOW)).toBe('inactive');
-    expect(effectiveTeamPermissions(denied, NOW, TEAM_GRANTABLE_PERMISSIONS)).toEqual([]);
+    expect(teamRowEffectiveActive(denied, NOW)).toBe(false);
+    expect(effectiveTeamPermissions(denied, NOW)).toEqual([]);
     const woken = {
       status: 'inactive', permissions: ['orders.view'],
       permissionWindows: [win(null, 'allow', H)],
     };
-    expect(teamEffectiveStatus(woken, NOW)).toBe('active');
-    expect(effectiveTeamPermissions(woken, NOW, TEAM_GRANTABLE_PERMISSIONS)).toEqual(['orders.view']);
-    expect(teamEffectiveStatus(woken, new Date(NOW.getTime() + H + 1))).toBe('inactive');
+    expect(teamRowEffectiveActive(woken, NOW)).toBe(true);
+    expect(effectiveTeamPermissions(woken, NOW)).toEqual(['orders.view']);
+    expect(teamRowEffectiveActive(woken, new Date(NOW.getTime() + H + 1))).toBe(false);
     const plainInactive = { status: 'inactive', permissions: ['orders.view'], permissionWindows: [] };
-    expect(effectiveTeamPermissions(plainInactive, NOW, TEAM_GRANTABLE_PERMISSIONS)).toEqual([]);
+    expect(effectiveTeamPermissions(plainInactive, NOW)).toEqual([]);
   });
 
   it('per-activity isolation: a window on activity A grants nothing on activity B', () => {
@@ -92,8 +97,8 @@ describe('team permission windows — effective permissions', () => {
       permissionWindows: [win('payments.view', 'allow', H)],
     };
     const rowB = { status: 'active', permissions: ['orders.view'], permissionWindows: [] };
-    expect(teamRowHasPerm(rowA, 'payments.view', NOW, TEAM_GRANTABLE_PERMISSIONS)).toBe(true);
-    expect(teamRowHasPerm(rowB, 'payments.view', NOW, TEAM_GRANTABLE_PERMISSIONS)).toBe(false);
+    expect(teamRowGrants(rowA, 'payments.view', NOW)).toBe(true);
+    expect(teamRowGrants(rowB, 'payments.view', NOW)).toBe(false);
   });
 
   it('non-grantable codes in a hand-edited row/window never become effective', () => {
@@ -101,39 +106,40 @@ describe('team permission windows — effective permissions', () => {
       status: 'active', permissions: ['admin.reports', 'refunds.execute'],
       permissionWindows: [win('admin.roles', 'allow', H)],
     };
-    expect(effectiveTeamPermissions(row, NOW, TEAM_GRANTABLE_PERMISSIONS)).toEqual([]);
+    expect(effectiveTeamPermissions(row, NOW)).toEqual([]);
   });
 });
 
 describe('team permission windows — validation (owner writes only)', () => {
   it('accepts allow/deny, per-code and whole-member, assigns ids', () => {
-    const out = validateTeamPermissionWindows([
+    const out = buildTeamPermissionWindows([
       { code: 'payments.view', effect: 'allow', endsAt: at(H) },
       { code: null, effect: 'deny', endsAt: at(2 * H) },
-    ], TEAM_GRANTABLE_PERMISSIONS, NOW, () => 'gen-id');
+    ], { createdBy: 'owner-1', now: NOW, newId: () => 'gen-id' });
     expect(out).toHaveLength(2);
     expect(out[0].id).toBe('gen-id');
     expect(out[1].code).toBeNull();
   });
 
   it('rejects admin-only codes, bad effect, missing/past-range ends, >1y', () => {
-    const bad = (w: unknown) => () => validateTeamPermissionWindows(
-      [w], TEAM_GRANTABLE_PERMISSIONS, NOW);
+    const bad = (w: unknown) => () => buildTeamPermissionWindows(
+      [w], { createdBy: 'owner-1', now: NOW, newId: () => 'gen-id' });
     expect(bad({ code: 'admin.roles', effect: 'allow', endsAt: at(H) })).toThrow();
     expect(bad({ code: 'refunds.execute', effect: 'allow', endsAt: at(H) })).toThrow();
     expect(bad({ code: 'orders.view', effect: 'maybe', endsAt: at(H) })).toThrow();
     expect(bad({ code: 'orders.view', effect: 'allow' })).toThrow();
     expect(bad({ code: 'orders.view', effect: 'allow', startsAt: at(2 * H), endsAt: at(H) })).toThrow();
     expect(bad({ code: 'orders.view', effect: 'allow', endsAt: at(400 * 24 * H) })).toThrow();
-    expect(() => validateTeamPermissionWindows('x', TEAM_GRANTABLE_PERMISSIONS, NOW)).toThrow();
+    expect(() => buildTeamPermissionWindows('x', { createdBy: 'owner-1', now: NOW, newId: () => 'gen-id' })).toThrow();
   });
 
   it('expired windows are dropped on write; empty list clears all', () => {
-    expect(validateTeamPermissionWindows(
-      [{ code: 'orders.view', effect: 'allow', endsAt: at(-H) }],
-      TEAM_GRANTABLE_PERMISSIONS, NOW)).toEqual([]);
-    expect(validateTeamPermissionWindows([], TEAM_GRANTABLE_PERMISSIONS, NOW)).toEqual([]);
-    expect(validateTeamPermissionWindows(undefined, TEAM_GRANTABLE_PERMISSIONS, NOW)).toEqual([]);
+    const opts = { createdBy: 'owner-1', now: NOW, newId: () => 'gen-id' };
+    expect(buildTeamPermissionWindows(
+      [{ code: 'orders.view', effect: 'allow', startsAt: at(-2 * H), endsAt: at(-H) }],
+      opts)).toEqual([]);
+    expect(buildTeamPermissionWindows([], opts)).toEqual([]);
+    expect(buildTeamPermissionWindows(undefined, opts)).toEqual([]);
   });
 });
 
@@ -193,5 +199,68 @@ describe('vendor employee options — wiring contracts', () => {
     expect(fe).toContain('تعطيل مؤقت');
     expect(fe).toContain('permissionWindows');
     expect(fe).toContain('tm-temp-perm');
+  });
+});
+
+describe('isManagerOf — hierarchy protection follows permission windows (481bea6)', () => {
+  // Regression (2026-12-15 verify B): isManagerOf filtered team rows by
+  // permanent status:'active', ignoring windows. A permanently inactive
+  // member woken by a whole-member allow window is an effective employee,
+  // yet his vendor owner was NOT recognised as his manager — so a
+  // delegated admin.users / employees.manage grant could suspend/delete/
+  // reset the owner. The rbac engine already resolves this via
+  // teamRowEffectiveActive; these tests pin it. Fake honours where.
+  const future = () => new Date(Date.now() + 3600000).toISOString();
+  const past = () => new Date(Date.now() - 3600000).toISOString();
+  const winNow = (code: string | null, effect: string, endsAt: string) => ({
+    id: 'w1', code, effect, startsAt: past(), endsAt,
+    createdBy: 'owner', createdAt: past(),
+  });
+  function fakeDs(teamRow: Record<string, unknown>) {
+    const users: Record<string, unknown> = {
+      emp: { id: 'emp', role: 'customer' },
+      owner: { id: 'owner', role: 'vendor' },
+    };
+    return {
+      getRepository: (entity: unknown) => {
+        if (entity === User) return { findOne: async ({ where }: any) => users[where.id] ?? null };
+        if (entity === VendorTeamMember) return {
+          find: async ({ where }: any) => [teamRow].filter((r: any) =>
+            (!where?.userId || r.userId === where.userId)
+            && (!where?.status || r.status === where.status)),
+        };
+        if (entity === Vendor) return { find: async () => [{ id: 'v1', ownerId: 'owner' }] };
+        if (entity === Employee) return { findOne: async () => null };
+        throw new Error('unexpected entity');
+      },
+    } as any;
+  }
+  const row = (status: string, windows: unknown[]) => ({
+    userId: 'emp', vendorId: 'v1', status, permissions: ['orders.view'],
+    permissionWindows: windows,
+  });
+
+  it('permanently active member: vendor owner is his manager', async () => {
+    await expect(isManagerOf(fakeDs(row('active', [])), 'emp', 'owner')).resolves.toBe(true);
+  });
+
+  it('inactive member woken by whole-member allow window: owner IS his manager', async () => {
+    const ds = fakeDs(row('inactive', [winNow(null, 'allow', future())]));
+    await expect(isManagerOf(ds, 'emp', 'owner')).resolves.toBe(true);
+  });
+
+  it('expired allow window on inactive member: not a manager relation', async () => {
+    const ds = fakeDs(row('inactive', [winNow(null, 'allow', past())]));
+    await expect(isManagerOf(ds, 'emp', 'owner')).resolves.toBe(false);
+  });
+
+  it('active member under whole-member deny window: membership effectively off', async () => {
+    const ds = fakeDs(row('active', [winNow(null, 'deny', future())]));
+    await expect(isManagerOf(ds, 'emp', 'owner')).resolves.toBe(false);
+  });
+
+  it('per-code deny window does not end membership: owner still manager', async () => {
+    const ds = fakeDs(row('active', [winNow('orders.view', 'deny', future())]));
+    await expect(isManagerOf(ds, 'emp', 'owner')).resolves.toBe(true);
   });
 });
