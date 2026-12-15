@@ -135,11 +135,11 @@ async function runGuard(required: string[], req: any, opts: Opts = {}) {
 }
 
 describe('own-activity codes are team-grantable, platform codes withheld', () => {
-  it('the nine own-activity codes validate as explicit team grants', () => {
+  it('the ten own-activity codes validate as explicit team grants', () => {
     expect(OWN.sort()).toEqual([
       'ads.delete', 'ads.manage', 'bookings.delete', 'coupons.manage',
       'deliveries.delete', 'orders.delete', 'refunds.execute',
-      'reviews.delete', 'service_requests.delete',
+      'reviews.delete', 'service_requests.delete', 'viewing.delete',
     ]);
     for (const code of OWN) {
       expect(TEAM_GRANTABLE_PERMISSIONS.has(code)).toBe(true);

@@ -536,6 +536,7 @@ export const SCOPED_NO_TARGET_PLATFORM_PERMISSIONS: ReadonlySet<string> = new Se
   'refunds.execute', 'refunds.delete', 'orders.delete',
   'bookings.delete', 'receipts.delete', 'reviews.delete',
   'settlements.delete', 'deliveries.delete', 'service_requests.delete',
+  'viewing.delete',
 ]);
 
 /** Own-activity codes a vendor may explicitly grant his OWN employees
@@ -559,7 +560,7 @@ export const SCOPED_NO_TARGET_PLATFORM_PERMISSIONS: ReadonlySet<string> = new Se
 export const TEAM_OWN_ACTIVITY_PERMISSIONS: ReadonlySet<string> = new Set([
   'coupons.manage', 'orders.delete', 'bookings.delete',
   'deliveries.delete', 'service_requests.delete', 'reviews.delete',
-  'ads.manage', 'ads.delete', 'refunds.execute',
+  'ads.manage', 'ads.delete', 'refunds.execute', 'viewing.delete',
 ]);
 
 export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set([
@@ -1022,6 +1023,7 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'ads.manage': ['إدارة إعلانات النشاط (مراجعة/تعديل إعلانات نشاطك بس)', 'الإعلانات والوظائف', true],
   'ads.delete': ['حذف إعلانات النشاط نهائيًا', 'الإعلانات والوظائف', true],
   'refunds.execute': ['تنفيذ استردادات طلبات/حجوزات النشاط واعتمادها', 'الاستردادات', true],
+  'viewing.delete': ['حذف طلبات معاينة النشاط نهائيًا', 'القاعات والمعاينات', true],
 };
 
 /** Money-sensitive team codes: default OFF for every employee —
@@ -1065,6 +1067,7 @@ const TEAM_OPTION_PRODUCTS = [
 const TEAM_OPTION_DELIVERY = ['deliveries.view', 'deliveries.assign', 'deliveries.delete'];
 const TEAM_OPTION_HALL = [
   'hall-pricing.view', 'hall-pricing.manage', 'viewing.view', 'viewing.manage',
+  'viewing.delete',
 ];
 
 const TEAM_OPTION_BY_SLUG: Record<string, string[]> = {
@@ -1146,6 +1149,9 @@ export function teamPermissionLabelAr(code: string | null | undefined): string {
 export const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
   ...Object.values(BASE_ROLE_PERMISSIONS).flat(),
   ...ADMIN_PERMISSIONS,
+  // Route/service codes in neither list — still real, delegable
+  // options the owner must be able to switch for a duration.
+  'stale_orders.cancel', 'stale_orders.manage', 'viewing.delete',
 ].filter((p) => p !== '*'));
 
 /** Load toggle rows for the given keys/scopes in ONE indexed query.
@@ -1217,6 +1223,59 @@ export async function teamOptionEnabled(
   if (teamRowGrants) return true;
   return r.enabled && (r.source === 'vendor' || r.source === 'employee');
 }
+/** ONE team-row decision incl. timed option toggles — the helper
+ *  service/notification sites must use instead of bare
+ *  teamRowGrants (which ignores global/vendor/employee/user toggle
+ *  vetoes, so a disabled option still leaked money reads and work
+ *  notifications). Deny window + expired/inactive membership +
+ *  any toggle veto all win; a vendor/employee toggle enable is a
+ *  timed grant exactly as in the guard. */
+export async function teamRowGrantsWithToggles(
+  ds: DataSource | EntityManager,
+  row: (TeamRowLike & { vendorId: string; userId: string }) | null | undefined,
+  perm: string,
+): Promise<boolean> {
+  if (!row || !teamMembershipActive(row)) return false;
+  if (teamRowDenies(row, perm) || teamRowDenies(row, null)) return false;
+  return teamOptionEnabled(ds, row.vendorId, row.userId, perm,
+    teamRowGrants(row, perm));
+}
+
+/** Effective team permissions incl. toggles, in ONE toggle query:
+ *  row/window grants minus vetoes, plus vendor/employee toggle
+ *  enables. This is the list the employee's own UI must read —
+ *  effectiveTeamPermissions alone showed options a toggle had
+ *  disabled (visible-but-dead) and hid toggle-enabled ones. */
+export async function effectiveTeamPermissionsWithToggles(
+  ds: DataSource | EntityManager,
+  row: (TeamRowLike & { vendorId: string; userId: string }) | null | undefined,
+): Promise<string[]> {
+  if (!row || !teamMembershipActive(row)) return [];
+  const base = new Set(effectiveTeamPermissions(row));
+  let rows: OptionToggleRow[] = [];
+  try {
+    rows = await optionToggleRows(ds, [...TEAM_GRANTABLE_PERMISSIONS], [
+      { scope: 'global', scopeId: '' },
+      { scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId: row.vendorId }) },
+      { scope: 'employee', scopeId: toggleScopeId('employee', { vendorId: row.vendorId, userId: row.userId }) },
+      { scope: 'user', scopeId: row.userId },
+    ]);
+  } catch {
+    return [...base].sort();
+  }
+  const out = new Set<string>();
+  for (const perm of TEAM_GRANTABLE_PERMISSIONS) {
+    if (teamRowDenies(row, perm) || teamRowDenies(row, null)) continue;
+    const r = resolveOptionToggle(
+      rows.filter((x) => x.optionKey === perm), base.has(perm));
+    if (r.vetoed) continue;
+    if (base.has(perm) || (r.enabled && (r.source === 'vendor' || r.source === 'employee'))) {
+      out.add(perm);
+    }
+  }
+  return [...out].sort();
+}
+
 /** تفويض الصلاحيات الكامل (أحمد 2026-12-10): أي صلاحية عند المالك
  *  يمنحها لموظف منصة لازم تشتغل فعليًا في الـAPI. قيود
  *  owner-assertions من إصلاح F32 الأمني (assertOwner: دور admin في

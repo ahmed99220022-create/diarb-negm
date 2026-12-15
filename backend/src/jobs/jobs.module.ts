@@ -13,12 +13,12 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
-import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';
+import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog, VendorTeamMember } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, scopedStaffMayAccessVendor, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, scopedStaffMayAccessVendor, effectivePermissions, staffMayReadAll, teamRowGrantsWithToggles } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 import { parsePagination } from '../pagination';
@@ -484,13 +484,29 @@ export class JobsService {
   // كل طلبات التوظيف (لصاحب الوظيفة والإدارة) — ليست لكل المستخدمين.
   async listApplications(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
     const pg = parsePagination(page, 200);
-    if (user.role === 'admin') {
+    const me = await this.ds.getRepository(User).findOne({ where: { id: user.id } });
+    const eff = await effectivePermissions(this.ds, user);
+    // Owner (DB role, not stale JWT) or unscoped platform delegate
+    // explicitly granted jobs.create in a custom role.
+    if (me?.role === 'admin' || staffMayReadAll(eff, 'jobs.create')) {
       const list = await this.apps.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
       return this.presentApplications(list);
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    // Team member explicitly granted jobs.create at an activity
+    // reads THAT activity's applications (multi-activity isolation;
+    // toggle/deny/expiry honoured).
+    const teamRows = await this.ds.getRepository(VendorTeamMember)
+      .find({ where: { userId: user.id } });
+    for (const row of teamRows) {
+      if (mine.some((v) => v.id === row.vendorId)) continue;
+      if (await teamRowGrantsWithToggles(this.ds, row, 'jobs.create')) {
+        const tv = await this.vendors.findOne({ where: { id: row.vendorId } });
+        if (tv) mine.push(tv);
+      }
+    }
     // Phase1A.2: scoped employee reads HIS vendor's applications.
-    const effApps = await effectivePermissions(this.ds, user);
+    const effApps = eff;
     if (effApps.scopeVendorId && (effApps.customRolePermissions ?? []).includes('jobs.create')
       && !mine.some((v) => v.id === effApps.scopeVendorId)) {
       const scoped = await this.vendors.findOne({ where: { id: effApps.scopeVendorId } });

@@ -31,7 +31,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
-import { effectivePermissions, PermissionsGuard, RequirePermissions, teamRowGrants, teamMembershipActive, } from '../rbac';
+import { effectivePermissions, PermissionsGuard, RequirePermissions, teamRowGrantsWithToggles, } from '../rbac';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import { computeCourierStatement } from '../people/courier-statement';
 
@@ -517,9 +517,12 @@ export class FinanceService {
     const teamRows = await this.ds.getRepository(VendorTeamMember).find({
       where: { userId: user.id },
     });
-    const teamVendorIds = teamRows
-      .filter((r) => teamMembershipActive(r) && teamRowGrants(r, 'payments.view'))
-      .map((r) => r.vendorId);
+    const teamVendorIds: string[] = [];
+    for (const r of teamRows) {
+      if (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')) {
+        teamVendorIds.push(r.vendorId);
+      }
+    }
     const vendorIds = [...new Set([...mine.map((v) => v.id), ...teamVendorIds])];
     if (vendorIds.length) {
       return {

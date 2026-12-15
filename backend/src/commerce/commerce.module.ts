@@ -69,7 +69,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled, teamMembershipActive, } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled, teamMembershipActive, teamRowGrantsWithToggles, } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -1431,7 +1431,11 @@ export class CommerceService {
         if (row.userId === vendor.ownerId) continue;
         if (!teamMembershipActive(row)) continue;
         if (excludeUserId && row.userId === excludeUserId) continue;
-        if (!perms.some((x) => teamRowGrants(row, x))) continue;
+        let granted = false;
+        for (const x of perms) {
+          if (await teamRowGrantsWithToggles(this.ds, row, x)) { granted = true; break; }
+        }
+        if (!granted) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId });
       }
@@ -6824,10 +6828,9 @@ export class CommerceService {
       });
       for (const row of teamRows) {
         if (!teamMembershipActive(row)) continue;
-        const perms = effectiveTeamPermissions(row);
         const kinds = new Set<string>();
-        if (perms.includes('orders.confirm_payment')) kinds.add('order');
-        if (perms.includes('bookings.confirm_payment')) kinds.add('booking');
+        if (await teamRowGrantsWithToggles(this.ds, row, 'orders.confirm_payment')) kinds.add('order');
+        if (await teamRowGrantsWithToggles(this.ds, row, 'bookings.confirm_payment')) kinds.add('booking');
         if (kinds.size) {
           teamKinds.set(row.vendorId, kinds);
           if (!vendorIds.includes(row.vendorId)) vendorIds.push(row.vendorId);
@@ -10983,9 +10986,19 @@ export class CommerceService {
    *  showed hall requests only, and no admin list existed). Admin-only;
    *  enriched like the vendor list, plus customer + vendor names. */
   async listAllViewingRequests(user: AuthedUser) {
-    if (user.role !== 'admin') {
-      const me = await this.users.findOne({ where: { id: user.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('عرض كل طلبات المعاينة لمالك المنصة بس');
+    // Owner, or a platform employee Ahmed explicitly granted
+    // viewing.view/viewing.manage in an UNSCOPED custom role
+    // (delegation must work — the route code alone is also in the
+    // customer base, so staffMayReadAll's custom-role provenance
+    // is the check; a scoped holder reads his vendor's list via
+    // /viewing-requests/vendor/:vendorId, never the platform list).
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (!me || me.role !== 'admin') {
+      const eff = await effectivePermissions(this.ds, user);
+      if (!staffMayReadAll(eff, 'viewing.view')
+        && !staffMayReadAll(eff, 'viewing.manage')) {
+        throw new ForbiddenException('عرض كل طلبات المعاينة لمالك المنصة أو موظف ممنوح صلاحية المعاينات بس');
+      }
     }
     const list = await this.viewingRequests.find({ order: { createdAt: 'DESC' } });
     const users = list.length
@@ -11001,9 +11014,15 @@ export class CommerceService {
    *  فقط). Deleting frees the slot (the unique index covers
    *  pending/confirmed rows only); the requester is notified. */
   async deleteViewingRequest(user: AuthedUser, id: string) {
-    await this.assertOwner(user, 'viewing.delete');
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
+    // Route code == service code (viewing.delete): owner, platform
+    // delegate, scoped holder on his vendor, or a team member the
+    // activity owner explicitly granted viewing.delete for THIS
+    // activity (own-activity delegation, sensitive/explicit only).
+    // A missing row asserts against no vendor, so only owner/
+    // platform delegate reach the 404 — no existence leak.
+    await assertOwnerOrGrantedForVendor(this.ds, user, vr?.vendorId ?? null, ['viewing.delete']);
     if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     await this.viewingRequests.remove(vr);
     await this.notify(vr.userId, 'viewing', 'تم حذف طلب المعاينة',
@@ -14012,10 +14031,13 @@ export class CommerceService {
       const teamRows = await this.ds.getRepository(VendorTeamMember).find({
         where: { userId: user.id },
       });
-      teamVendorIds = teamRows
-        .filter((r) => teamMembershipActive(r) && teamRowGrants(r, 'deliveries.assign'))
-        .map((r) => r.vendorId)
-        .filter((id) => groupVendors.some((x) => x.id === id));
+      teamVendorIds = [];
+      for (const r of teamRows) {
+        if (groupVendors.some((x) => x.id === r.vendorId)
+          && await teamRowGrantsWithToggles(this.ds, r, 'deliveries.assign')) {
+          teamVendorIds.push(r.vendorId);
+        }
+      }
       if (!teamVendorIds.length) {
         const eff = await effectivePermissions(this.ds, user);
         if (eff.scopeVendorId
@@ -15393,7 +15415,7 @@ export class ViewingRequestsController {
   }
   /** R45 (owner-options F4) — hard-delete a viewing request. No
    *  DELETE route existed before (POST/GET/PATCH only). */
-  @RequirePermissions('viewing.manage')
+  @RequirePermissions('viewing.delete')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteViewingRequest(u, id);
   }

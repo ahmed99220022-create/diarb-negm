@@ -33,7 +33,7 @@ import {
   Booking, CompanyTask, Courier, Delivery, DeliveryCompany, Order,
   ServiceRequest, Vendor, VendorTeamInvitation, VendorTeamMember,
 } from './entities';
-import { teamRowEffectiveActive, teamRowGrants, teamMembershipActive, } from './rbac';
+import { teamRowEffectiveActive, teamRowGrants, teamMembershipActive, teamRowGrantsWithToggles, } from './rbac';
 
 /** أنواع إشعارات الشغل اللي تتمسّخ للشركة/التاجر. الإشعارات
  *  الشخصية (محفظة، استرداد كعميل، حساب) ما تروحش لصاحب الشغل. */
@@ -308,7 +308,11 @@ export async function notifyVendorTeamWithPermShared(
       if (row.userId === vendor.ownerId) continue;
       if (!teamMembershipActive(row)) continue;
       if (excludeUserId && row.userId === excludeUserId) continue;
-      if (!perms.some((x) => teamRowGrants(row, x))) continue;
+      let granted = false;
+      for (const x of perms) {
+        if (await teamRowGrantsWithToggles(ds, row, x)) { granted = true; break; }
+      }
+      if (!granted) continue;
       await notify(row.userId, type, titleAr, bodyAr,
         { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId, realActorId: excludeUserId ?? null });
     }

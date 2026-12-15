@@ -347,6 +347,7 @@ describe('architecture: no direct team-row decisions outside rbac helpers', () =
       'commerce/commerce.module.ts', 'finance/finance.module.ts',
       'ops/ops.module.ts', 'people/people.module.ts',
       'company-notify.ts', 'commission-freeze.ts', 'option-toggle-store.ts',
+      'jobs/jobs.module.ts',
     ];
     const nonDecision = [
       'entities.ts', 'admin/admin.module.ts', 'reset/reset.module.ts', 'seed.ts',

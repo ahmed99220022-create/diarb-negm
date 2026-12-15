@@ -42,7 +42,7 @@ import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGrantedForVendor, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGrantedForVendor, effectivePermissions, staffMayReadAll } from '../rbac';
 import { assertMoneyCap, assertRealDateStr } from '../input-limits';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 
@@ -407,11 +407,31 @@ export class ServiceRequestsService {
    *  ?status=all lists every status. Any other status value filters
    *  to exactly that status. */
   async listAll(user: AuthedUser, status?: string) {
+    // Owner, unscoped platform delegate (explicit custom-role
+    // service_requests.view/manage — route code is in the customer
+    // base too, so provenance decides), or scoped holder filtered
+    // to his vendor only (multi-activity isolation).
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('عرض كل طلبات الخدمة لمالك المنصة بس');
+    let scopeVendorId: string | null = null;
+    if (!db || db.role !== 'admin') {
+      const eff = await effectivePermissions(this.ds, user);
+      if (staffMayReadAll(eff, 'service_requests.view')
+        || staffMayReadAll(eff, 'service_requests.manage')) {
+        scopeVendorId = null;
+      } else if (eff.scopeVendorId && eff.customRoleId
+        && ((eff.customRolePermissions ?? []).includes('service_requests.view')
+          || (eff.customRolePermissions ?? []).includes('service_requests.manage'))) {
+        scopeVendorId = eff.scopeVendorId;
+      } else {
+        throw new ForbiddenException('عرض كل طلبات الخدمة لمالك المنصة أو موظف ممنوح صلاحية طلبات الخدمة بس');
+      }
+    }
     const wanted = status ?? 'open';
     const rows = await this.requests.find({
-      where: wanted === 'all' ? {} : { status: wanted as ServiceRequestStatus },
+      where: {
+        ...(wanted === 'all' ? {} : { status: wanted as ServiceRequestStatus }),
+        ...(scopeVendorId ? { vendorId: scopeVendorId } : {}),
+      },
       order: { createdAt: 'DESC' },
     });
     return this.presentMany(rows);

@@ -40,7 +40,7 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, daySt
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled, teamMembershipActive, } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled, teamMembershipActive, teamRowGrantsWithToggles, } from '../rbac';
 import { parseGrantExpiry, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
@@ -3391,7 +3391,8 @@ export class PeopleService {
     // الصريحة يقرأ دفتر نشاطه (عمولة/اشتراك/استردادات معلّقة) —
     // من غيرها 403، وبلا عضوية عند النشاط ده بالذات 403 برضه.
     const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id } });
-    if (teamRowGrants(teamRow, 'payments.view') || teamRowGrants(teamRow, 'subscriptions.view')) return;
+    if (await teamRowGrantsWithToggles(this.ds, teamRow, 'payments.view')
+      || await teamRowGrantsWithToggles(this.ds, teamRow, 'subscriptions.view')) return;
     throw new ForbiddenException('الاشتراك ده مش بتاعك');
   }
 
@@ -3512,9 +3513,13 @@ export class PeopleService {
         // فكرة 1: عضوية payments.view عند النشاط تفتح صفه في الدفعة
         // زي القراءة المفردة بالظبط.
         const teamRows = await this.team.find({ where: { userId: caller.id } });
-        const teamOk = new Set(teamRows
-          .filter((r) => teamRowGrants(r, 'payments.view') || teamRowGrants(r, 'subscriptions.view'))
-          .map((r) => r.vendorId));
+        const teamOk = new Set<string>();
+        for (const r of teamRows) {
+          if (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')
+            || await teamRowGrantsWithToggles(this.ds, r, 'subscriptions.view')) {
+            teamOk.add(r.vendorId);
+          }
+        }
         const eff = await effectivePermissions(this.ds, caller);
         const ok = new Set(found
           .filter((v) => v.ownerId === caller.id
@@ -5267,7 +5272,8 @@ export class PeopleService {
     if (caller) {
       const me = await users.findOne({ where: { id: caller.id } });
       const teamRow = await team.findOne({ where: { vendorId, userId: caller.id } });
-      const teamOk = teamMembershipActive(teamRow) && (teamRowGrants(teamRow, 'payments.view') || teamRowGrants(teamRow, 'subscriptions.view'));
+      const teamOk = await teamRowGrantsWithToggles(tx ? tx.mgr : this.ds, teamRow, 'payments.view')
+        || await teamRowGrantsWithToggles(tx ? tx.mgr : this.ds, teamRow, 'subscriptions.view');
       if (me?.role !== 'admin' && v.ownerId !== caller.id && !teamOk) {
         // موظف منصة ممنوح subscriptions.manage يقرأ الحالة برضه.
         await this.assertOwnerTx(tx, caller, 'subscriptions.manage');
@@ -6914,12 +6920,17 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (user.role !== 'admin' && v.ownerId !== user.id) {
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (me?.role !== 'admin' && v.ownerId !== user.id) {
       // فكرة 1: موظف payments.view يقرأ كشوف عمولة نشاطه (إشعاراتها
-      // بتوصله أصلًا) — نفس قاعدة دفتر الاشتراك.
+      // بتوصله أصلًا) — نفس قاعدة دفتر الاشتراك، وبوابات المدد
+      // والخيارات المؤقتة سارية (منع/تعطيل يكسب). وموظف المنصة
+      // الممنوح subscriptions.manage صراحةً يقرأها تفويضًا.
       const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
-      if (!teamRowGrants(teamRow, 'payments.view') && !teamRowGrants(teamRow, 'subscriptions.view')) {
-        throw new ForbiddenException('النشاط ده مش بتاعك');
+      const teamOk = await teamRowGrantsWithToggles(this.ds, teamRow, 'payments.view')
+        || await teamRowGrantsWithToggles(this.ds, teamRow, 'subscriptions.view');
+      if (!teamOk) {
+        await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['subscriptions.manage']);
       }
     }
     // تسوية قبل العرض: استرداد بعد الكشف ما يسيبش متبقيًا
@@ -7286,7 +7297,10 @@ export class PeopleService {
     }
     if (!ok) {
       const rows = await this.team.find({ where: { userId: user.id } });
-      ok = rows.some((r) => teamRowGrants(r, 'payments.view') || teamRowGrants(r, 'subscriptions.view'));
+      for (const r of rows) {
+        if (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')
+          || await teamRowGrantsWithToggles(this.ds, r, 'subscriptions.view')) { ok = true; break; }
+      }
     }
     if (!ok && permissions.includes('subscriptions.view')) {
       // صلاحية اشتراكات بلا نشاط ولا فريق = موظف منصة مخوّل من المالك.
@@ -8759,7 +8773,8 @@ export class PeopleService {
       const rows = await team.find({ where: { vendorId: vendor.id } });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
-        if (!teamMembershipActive(row) || !teamRowGrants(row, 'payments.view')) continue;
+        if (!await teamRowGrantsWithToggles(
+          t ? t.mgr : this.ds, row, 'payments.view')) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId }, t);
       }

@@ -591,7 +591,7 @@ export const SENSITIVE_TEAM_PERMISSIONS: ReadonlySet<string> = new Set([
   // presets/defaults never carry them.
   'coupons.manage', 'orders.delete', 'bookings.delete',
   'deliveries.delete', 'service_requests.delete', 'reviews.delete',
-  'ads.manage', 'ads.delete', 'refunds.execute',
+  'ads.manage', 'ads.delete', 'refunds.execute', 'viewing.delete',
 ]);
 
 /** Drop every sensitive code — the disabled-by-default filter for
