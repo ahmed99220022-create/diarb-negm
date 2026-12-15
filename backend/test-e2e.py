@@ -6483,13 +6483,16 @@ def _r15_parse_csv(text):
                 # line after the TOTAL row — the per-section + summary
                 # blocks that follow are separate tables, not detail rows.
                 break
+            # Priorities audit 2026-12-15: CSV detail = on-screen columns
+            # (اللقب,صاحب النشاط,النشاط,القسم,نموذج الإيراد,الحجوزات,الطلبات,
+            # إجمالي قيمة الطلبات,العمولات,المستردات,مستردات معتمدة,مستحق معلّق)
             if r[0] == "الإجمالي":
-                totals = {"bookings": int(float(r[3])), "orders": int(float(r[4])),
-                          "revenue": float(r[5]), "commissions": float(r[6]), "refunds": float(r[7])}
+                totals = {"bookings": int(float(r[5])), "orders": int(float(r[6])),
+                          "revenue": float(r[7]), "commissions": float(r[8]), "refunds": float(r[9])}
             else:
-                data.append({"vendorName": r[1], "categoryName": r[2],
-                             "bookings": int(float(r[3])), "orders": int(float(r[4])),
-                             "revenue": float(r[5]), "commissions": float(r[6]), "refunds": float(r[7])})
+                data.append({"vendorName": r[2], "categoryName": r[3],
+                             "bookings": int(float(r[5])), "orders": int(float(r[6])),
+                             "revenue": float(r[7]), "commissions": float(r[8]), "refunds": float(r[9])})
     return summary, data, totals
 def _r15_close(a, b):
     return abs(float(a) - float(b)) < 0.01
