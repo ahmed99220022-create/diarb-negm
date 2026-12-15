@@ -379,6 +379,20 @@ export function validateVendorPaymentPolicy(
   details: PaymentDetails | null | undefined,
   enabled?: PaymentMethod[] | null,
 ): void {
+  // Gap audit 2026-12-15 (money): a deposit value being stored is
+  // bounded 10–100000 EGP whatever the mode — before this, setting
+  // depositAmount=5 (or 200000) with mode null/online_full/cash_full
+  // stored it unchecked, and it later snapshotted into split orders
+  // once the mode flipped without re-typing the amount. Null/absent
+  // stays «no deposit». A legacy out-of-bound stored value surfaces
+  // here on the next payment save with this named message (set a
+  // valid amount or clear it) instead of silently pricing orders.
+  if (depositAmount !== undefined && depositAmount !== null && depositAmount !== '') {
+    const dep = Number(depositAmount);
+    if (!Number.isFinite(dep)) throw new Error('مبلغ العربون لازم يكون رقمًا');
+    if (dep < VENDOR_DEPOSIT_MIN_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MIN_EGP} جنيه على الأقل`);
+    if (dep > VENDOR_DEPOSIT_MAX_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MAX_EGP} جنيه على الأكثر`);
+  }
   if (mode === undefined || mode === null) return;
   if (typeof mode !== 'string' || !VENDOR_PAYMENT_MODES.includes(mode as VendorPaymentMode)) {
     throw new Error(`طريقة دفع غير معروفة: ${String(mode)}`);
@@ -400,10 +414,7 @@ export function validateVendorPaymentPolicy(
     if (depositAmount === undefined || depositAmount === null || depositAmount === '') {
       throw new Error('الدفع الجزئي يحتاج مبلغ عربون — حدد مبلغ العربون');
     }
-    const dep = Number(depositAmount);
-    if (!Number.isFinite(dep)) throw new Error('مبلغ العربون لازم يكون رقمًا');
-    if (dep < VENDOR_DEPOSIT_MIN_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MIN_EGP} جنيه على الأقل`);
-    if (dep > VENDOR_DEPOSIT_MAX_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MAX_EGP} جنيه على الأكثر`);
+    // Bounds already enforced above for any stored deposit value.
   }
 }
 

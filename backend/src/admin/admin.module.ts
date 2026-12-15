@@ -5,7 +5,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Put, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe,
-  Header,
+  Header, StreamableFile,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
 import { redactLogString, redactAuditDetails, redactAuditText } from '../observability';
@@ -3720,6 +3720,93 @@ export class AdminService {
   async bookingsCountsXlsx(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<Buffer> {
     return exportRowsToXlsx('تقرير الحجوزات', await this.bookingsCountsRows(opts, caller));
   }
+
+  /** Gap audit 2026-12-15 (money/reports): the revenue report had
+   *  NO export — bookings-counts exported CSV/XLSX from the screen
+   *  object, revenue (the collected-money headline + by-vendor
+   *  detail + by-model) could not leave the screen at all, so any
+   *  spreadsheet copy was hand-typed and could drift. These build
+   *  from the SAME revenueReport() object (same filters, same
+   *  scoped-caller intersection, no-match = zero rows/totals). */
+  async revenueReportCsv(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<string> {
+    return reportRowsToCsv(revenueReportRows(await this.revenueReport(opts, caller)));
+  }
+  async revenueReportXlsx(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<Buffer> {
+    return exportRowsToXlsx('تقرير الإيرادات', revenueReportRows(await this.revenueReport(opts, caller)));
+  }
+}
+
+/** CSV cell escaping shared by the report exports (formula-injection
+ *  prefix + quoting + BOM for Excel Arabic), identical to the
+ *  bookings-counts export. */
+export function reportRowsToCsv(rows: unknown[][]): string {
+  const cell = (val: unknown): string => {
+    let s = val == null ? '' : String(val);
+    if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
+      && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+
+/** Revenue report rows: collected headline cards (today/week/all,
+ *  Cairo days inside revenueReport), then by-vendor detail, its
+ *  exact totals row, then the by-revenue-model breakdown — every
+ *  money cell formatMoney 2dp so file == screen to the piastre.
+ *  Labels keep the C2-DEF-01 distinction: headline = collected
+ *  only; detail revenue = gross non-cancelled value. */
+export function revenueReportRows(rep: {
+  today: { revenue: number; orders: number; bookings: number };
+  week: { revenue: number; orders: number; bookings: number };
+  all: { revenue: number; orders: number; bookings: number };
+  byVendor: Array<{
+    vendorName: string; ownerName: string | null; ownerTitle: string | null;
+    categoryName: string; revenueModel: string; revenue: number;
+    orders: number; bookings: number; commissions: number; refunds: number;
+    refundsOwed: number; pendingOwed: number; netDue: number;
+  }>;
+  totals: {
+    revenue: number; orders: number; bookings: number; commissions: number;
+    refunds: number; refundsOwed: number; pendingOwed: number; netDue: number;
+  };
+  byModel: Record<string, {
+    vendorCount: number; revenue: number; orders: number; bookings: number;
+    commissions: number; refunds: number; refundsOwed: number;
+    pendingOwed: number; netDue: number;
+  }>;
+}): unknown[][] {
+  const out: unknown[][] = [];
+  out.push(['الإيراد المحصّل فعلًا (المدفوع فقط)', 'الإيراد (ج.م)', 'الطلبات', 'الحجوزات']);
+  out.push(['اليوم (القاهرة)', formatMoney(rep.today.revenue), rep.today.orders, rep.today.bookings]);
+  out.push(['آخر 7 أيام (القاهرة)', formatMoney(rep.week.revenue), rep.week.orders, rep.week.bookings]);
+  out.push(['كل الفترة المفلترة', formatMoney(rep.all.revenue), rep.all.orders, rep.all.bookings]);
+  out.push([]);
+  out.push(['اللقب', 'صاحب النشاط', 'النشاط', 'القسم', 'نموذج الإيراد', 'الحجوزات', 'الطلبات',
+    'إجمالي قيمة الطلبات (ج.م) — تشمل غير المدفوع', 'العمولات (ج.م)', 'المستردات (ج.م)',
+    'مستردات معتمدة لسه ما اتدفعتش (ج.م)', 'مستحق معلّق (ج.م)', 'الصافي المستحق (ج.م)']);
+  for (const r of rep.byVendor) {
+    out.push([r.ownerTitle ?? 'صاحب النشاط', r.ownerName ?? '', r.vendorName, r.categoryName,
+      r.revenueModel, r.bookings, r.orders, formatMoney(r.revenue), formatMoney(r.commissions),
+      formatMoney(r.refunds), formatMoney(r.refundsOwed), formatMoney(r.pendingOwed),
+      formatMoney(r.netDue)]);
+  }
+  const t = rep.totals;
+  out.push(['الإجمالي', '', '', '', '', t.bookings, t.orders, formatMoney(t.revenue),
+    formatMoney(t.commissions), formatMoney(t.refunds), formatMoney(t.refundsOwed),
+    formatMoney(t.pendingOwed), formatMoney(t.netDue)]);
+  out.push([]);
+  out.push(['نموذج الإيراد', 'عدد الأنشطة', 'الحجوزات', 'الطلبات',
+    'إجمالي قيمة الطلبات (ج.م) — تشمل غير المدفوع', 'العمولات (ج.م)', 'المستردات (ج.م)',
+    'مستردات معتمدة لسه ما اتدفعتش (ج.م)', 'مستحق معلّق (ج.م)', 'الصافي المستحق (ج.م)']);
+  const modelAr: Record<string, string> = {
+    subscription: 'اشتراك بس', commission: 'عمولة بس', both: 'اشتراك وعمولة',
+  };
+  for (const [model, b] of Object.entries(rep.byModel)) {
+    out.push([modelAr[model] ?? model, b.vendorCount, b.bookings, b.orders,
+      formatMoney(b.revenue), formatMoney(b.commissions), formatMoney(b.refunds),
+      formatMoney(b.refundsOwed), formatMoney(b.pendingOwed), formatMoney(b.netDue)]);
+  }
+  return out;
 }
 
 const ADMIN = [JwtAuthGuard, PermissionsGuard];
@@ -3967,8 +4054,26 @@ export class AdminController {
   @RequirePermissions('admin.reports') @Get('reports/bookings-counts.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-report.xlsx"')
-  xlsxCounts(@Query() q: ReportFilterOpts, @CurrentUser() u?: AuthedUser) {
-    return this.svc.bookingsCountsXlsx(q ?? {}, u);
+  async xlsxCounts(@Query() q: ReportFilterOpts, @CurrentUser() u?: AuthedUser) {
+    // Gap audit 2026-12-15: a bare Buffer return is JSON-serialised
+    // by Nest ({"type":"Buffer","data":[...]}) — the downloaded
+    // .xlsx was JSON text Excel cannot open. StreamableFile sends
+    // the real zip bytes.
+    return new StreamableFile(await this.svc.bookingsCountsXlsx(q ?? {}, u));
+  }
+  /** Gap audit 2026-12-15: revenue export, same filters/permission
+   *  as reports/revenue and the bookings export. */
+  @RequirePermissions('admin.reports') @Get('reports/revenue.csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-revenue-report.csv"')
+  csvRevenue(@Query() q: ReportFilterOpts, @CurrentUser() u?: AuthedUser) {
+    return this.svc.revenueReportCsv(q ?? {}, u);
+  }
+  @RequirePermissions('admin.reports') @Get('reports/revenue.xlsx')
+  @Header('Content-Type', XLSX_CONTENT_TYPE)
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-revenue-report.xlsx"')
+  async xlsxRevenue(@Query() q: ReportFilterOpts, @CurrentUser() u?: AuthedUser) {
+    return new StreamableFile(await this.svc.revenueReportXlsx(q ?? {}, u));
   }
 }
 

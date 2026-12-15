@@ -8,7 +8,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Body, Param, Query, Header,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ValidationPipe,
+  ValidationPipe, StreamableFile,
 } from '@nestjs/common';
 import { redactLogString, redactAuditDetails, redactAuditText } from '../observability';
 import {
@@ -4713,8 +4713,9 @@ export class FinanceController {
   @Get('export/report.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-report.xlsx"')
-  exportReportXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
-    return this.svc.exportReportXlsx(u, q ?? {});
+  async exportReportXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    // StreamableFile: a bare Buffer JSON-serialises (see admin xlsx).
+    return new StreamableFile(await this.svc.exportReportXlsx(u, q ?? {}));
   }
 
   @UseGuards(JwtAuthGuard)
@@ -4729,8 +4730,8 @@ export class FinanceController {
   @Get('export/ledger.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-ledger.xlsx"')
-  exportLedgerXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
-    return this.svc.exportLedgerXlsx(u, q ?? {});
+  async exportLedgerXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return new StreamableFile(await this.svc.exportLedgerXlsx(u, q ?? {}));
   }
 
   @UseGuards(JwtAuthGuard)
@@ -4745,8 +4746,8 @@ export class FinanceController {
   @Get('export/costs.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-costs.xlsx"')
-  exportCostsXlsx(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
-    return this.svc.exportCostsXlsx(u, { from, to });
+  async exportCostsXlsx(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+    return new StreamableFile(await this.svc.exportCostsXlsx(u, { from, to }));
   }
 
   // المستحقات (ليه وعليه) — قراءة فقط؛ النطاق يُفرض من الخادم.
