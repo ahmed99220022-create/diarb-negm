@@ -7320,14 +7320,14 @@ function rescheduleAffectedBatch(bizId){
 /* ================= إدارة فريق صاحب النشاط — موظفون بصلاحيات محددة =================
    صاحب النشاط لا يشارك كلمة مروره أبدًا: كل عضو فريق يدخل بحسابه الخاص
    على المنصة بعد قبول دعوة صاحب النشاط (بلا كلمات مرور محلية).
-   الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/حذف المنتجات (كل واحدة لوحدها)،
+   الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/مسح المنتجات (كل واحدة لوحدها)،
    عرض المدفوعات. ممنوع دائمًا: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات
    الدفع، إدارة الفريق نفسه (للمالك بس). التخزين: S.vendorTeams مفتاحه
    معرّف النشاط — منفصل تمامًا عن S.employees (موظفو المنصة). */
 /* جلسة عضو الفريق الحالية — في الذاكرة بس، لا تُحفظ في localStorage */
 var vendorStaff = null;
 /* الصلاحيات المسموح منحها لعضو فريق — لا غير. R4-D601: صلاحيات
-   المنتجات ثلاث خانات منفصلة (إضافة/تعديل/حذف) فمنح «إضافة فقط»
+   المنتجات ثلاث خانات منفصلة (إضافة/تعديل/مسح) فمنح «إضافة فقط»
    ممكن من الواجهة، وكل خانة ترسل كودها وحدها. */
 var TEAM_PERMS = [
   {key:'viewOrders', code:'orders.view', group:'orders', label:'عرض الطلبات', cats:['food','fashion','mobiles','pharmacy','grocery','shops']},
@@ -7820,7 +7820,7 @@ function teamLogActivity(bizId, memberId, action){
   if(m.activity.length > 30) m.activity.length = 30;
 }
 /* D-5: النسخة المحلية التجريبية (بكلمة مؤقتة
-   مولّدة محليًا) اتحذفت — إضافة عضو الفريق من الخادم بس
+   مولّدة محليًا) اتمسحت — إضافة عضو الفريق من الخادم بس
    (دعوة بالاسم والموبايل، تعريفها في كتلة W4 تحت). الإعلان ده
    بيخلي الجسر والتعيين اللاحق شغالين زي ما هما. */
 var addTeamMember;
@@ -7863,7 +7863,7 @@ function toggleTeamMember(memberId, on){
   toast(on ? 'تم تفعيل «'+m.name+'».' : 'تم تعطيل «'+m.name+'» — مش هيقدر يدخل.');
 }
 /* D-5: إعادة التعيين المحلية ودخول عضو الفريق بكلمة مؤقتة محلية
-   اتحذفوا — العضو يدخل بحسابه الخاص على المنصة،
+   اتمسحوا — العضو يدخل بحسابه الخاص على المنصة،
    وتعريف resetTeamPass الخادمي في كتلة W4 تحت. */
 var resetTeamPass;
 /* خروج عضو الفريق والعودة إلى حساب المالك */
@@ -7896,11 +7896,11 @@ function vendorStaffBarHTML(){
     var granted = TEAM_PERMS.filter(function(p){ return teamEffectiveOn(m, p.key); }).map(function(p){ return p.label; });
     return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>أنت داخل كعضو فريق: '+esc(m ? m.name : '')+'</b> — صلاحياتك الفعلية دلوقتي بس: '+(granted.length ? esc(granted.join('، ')) : 'لا توجد صلاحيات ممنوحة')+'.'+esc(m ? teamTemporaryBannerText(m) : '')+' تبويب «فريقي» وإعدادات الاشتراك والدفع مخفية عنك تمامًا. <button class="btn btn-ghost btn-sm" onclick="staffLogout()">خروج والعودة لحساب المالك</button></span></div>';
   }
-  /* D-5: نموذج دخول عضو الفريق بكلمة مؤقتة محلية اتحذف — الموظف
+  /* D-5: نموذج دخول عضو الفريق بكلمة مؤقتة محلية اتمسح — الموظف
      الحقيقي يدخل بحسابه الخاص وجلسة الخادم هي اللي تحدد صلاحياته. */
   return '';
 }
-/* D-5: تبويب «فريقي» المحلي التجريبي اتحذف — التبويب الخادمي
+/* D-5: تبويب «فريقي» المحلي التجريبي اتمسح — التبويب الخادمي
    (دعوات/صلاحيات من الخادم) تعريفه في كتلة W4 تحت. */
 var vendorTeamTab;
 /* تنظيف حالة محفوظة قديمة: أعضاء البذر التجريبي (tm-seed1/2 بكلمات
@@ -8871,7 +8871,7 @@ function pfQtyTypeToggle(){
 
 /* ===== Ahmed 2026-12-15: إضافة منتج سريعة + مسودة تلقائية + نسخ + توجيه بيع =====
    الإضافة السريعة ٣ خطوات: الاسم، السعر، صورة اختيارية — والباقي
-   اختياري ويُكمل بعدين من «تفاصيل أكتر». المسودة تُحفظ تلقائيًا في
+   اختياري ويُكمل بعدين من «تفاصيل أكتر». المسودة تتحفظ لوحدها في
    localStorage بمفتاح لكل حساب ونشاط (تنجو من الريفريش وانقطاع النت،
    وتنتهي بعد ٧ أيام زي باقي المسودات، وتُمسح عند نجاح الحفظ أو تبديل
    الحساب). الصورة المضغوطة (data URL صغيرة) تدخل المسودة بسقف حجم. */
@@ -9008,8 +9008,8 @@ function vendorProducts(b){
     + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:(_pfDraft&&_pfDraft.color?_pfDraft.color:'#11603f'))+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
     + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="pf-desc" rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:(_pfDraft?_pfDraft.desc||'':''))+'</textarea></div>'
-    + '<div class="form-grid"><div class="field"><label for="pf-name-en">الاسم بالإنجليزية (اختياري — يتولد تلقائيًا وتقدر تعدّله)</label><input id="pf-name-en" dir="ltr" value="'+esc(ep?(ep.nameEn||''):'')+'" placeholder="Auto-translated if left empty" /></div>'
-    + '<div class="field"><label for="pf-desc-en">الوصف بالإنجليزية (اختياري — يتولد تلقائيًا)</label><input id="pf-desc-en" dir="ltr" value="'+esc(ep?(ep.descEn||''):'')+'" placeholder="Auto-translated if left empty" /></div></div>'
+    + '<div class="form-grid"><div class="field"><label for="pf-name-en">الاسم بالإنجليزية (اختياري — يتولد لوحده وتقدر تعدّله)</label><input id="pf-name-en" dir="ltr" value="'+esc(ep?(ep.nameEn||''):'')+'" placeholder="Auto-translated if left empty" /></div>'
+    + '<div class="field"><label for="pf-desc-en">الوصف بالإنجليزية (اختياري — يتولد لوحده)</label><input id="pf-desc-en" dir="ltr" value="'+esc(ep?(ep.descEn||''):'')+'" placeholder="Auto-translated if left empty" /></div></div>'
     + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" id="pf-sizes-wrap" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : (_pfDraft?_pfDraft.sizes||'':''))+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج / الخدمة')+'</button>'
@@ -12220,7 +12220,7 @@ function adminDelivery(){
   h += '</div>'
     + '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 10px">إضافة منطقة تغطية جديدة</h3><div class="form-grid">'
     + '<div class="field"><label for="zone-name">اسم المنطقة بالعربي</label><input id="zone-name" placeholder="مثال: قرية كفر الجنيدي" /></div>'
-    + '<div class="field"><label for="zone-name-en">الاسم بالإنجليزي (اختياري — يتولّد تلقائيًا لو تركته فاضي)</label><input id="zone-name-en" dir="ltr" placeholder="Auto-generated if left empty" /></div>'
+    + '<div class="field"><label for="zone-name-en">الاسم بالإنجليزي (اختياري — يتولّد لوحده لو تركته فاضي)</label><input id="zone-name-en" dir="ltr" placeholder="Auto-generated if left empty" /></div>'
     + '<div class="field"><label for="zone-fee-new">رسوم التوصيل (ج.م)</label><input id="zone-fee-new" type="number" min="0" step="5" value="30" /></div>'
     + '<div class="field"><label for="zone-eta-new">الوقت المتوقع (دقيقة)</label><input id="zone-eta-new" type="number" min="5" step="5" value="45" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="addZone()">'+icon('plus')+' إضافة المنطقة</button></div></section>';
@@ -13364,7 +13364,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق'],['coupons','الكوبونات (إدارة)'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['user_reports','بلاغات المستخدمين'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)'],['stale_orders.cancel','إلغاء الطلبات المتأخرة'],['stale_orders.manage','تشغيل فحص الطلبات/الحجوزات المتأخرة'],['viewing.delete','حذف طلبات المعاينة خالص'],['bookings.reschedule','إعادة جدولة الحجوزات'],['orders.confirm_payment','تأكيد إيصالات الطلبات'],['bookings.confirm_payment','تأكيد إيصالات الحجوزات'],['orders.update_status','تحديث حالة الطلبات'],['orders.cancel','إلغاء الطلبات'],['bookings.cancel','إلغاء الحجوزات'],['deliveries.assign','إسناد مسؤولي التوصيل'],['refunds.execute','تنفيذ الاستردادات'],['refunds.cash_proof','إثبات دفع الاستردادات'],['vendors.update_own','تعديل النشاط نفسه'],['couriers','مسؤولو التوصيل'],['departments','أقسام الشركة'],['employees','موظفو المنصة'],['jobs','الوظائف'],['seekers','الباحثون عن عمل'],['service_requests','طلبات الخدمة'],['settlements','التسويات'],['receipts','إيصالات الدفع'],['resources','موارد الحجز'],['reviews','التقييمات'],['vendor_team','فريق صاحب النشاط'],['news','الأخبار'],['company_tasks','مهام الشركة'],['admin.users','المستخدمون (إدارة المنصة)'],['admin.config','إعدادات المنصة (إدارة)'],['admin.roles','الأدوار والصلاحيات (إدارة)'],['admin.audit','سجل التدقيق'],['admin.delivery_fees','رسوم التوصيل (إدارة)'],['admin.reset','إعادة تعيين المنصة'],['admin.seed_demo','زرع البيانات التجريبية'],['admin.storage','مسح ملفات التخزين']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق'],['coupons','الكوبونات (إدارة)'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['user_reports','بلاغات المستخدمين'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)'],['stale_orders.cancel','إلغاء الطلبات المتأخرة'],['stale_orders.manage','تشغيل فحص الطلبات/الحجوزات المتأخرة'],['viewing.delete','مسح طلبات المعاينة خالص'],['bookings.reschedule','إعادة جدولة الحجوزات'],['orders.confirm_payment','تأكيد إيصالات الطلبات'],['bookings.confirm_payment','تأكيد إيصالات الحجوزات'],['orders.update_status','تحديث حالة الطلبات'],['orders.cancel','إلغاء الطلبات'],['bookings.cancel','إلغاء الحجوزات'],['deliveries.assign','إسناد مسؤولي التوصيل'],['refunds.execute','تنفيذ الاستردادات'],['refunds.cash_proof','إثبات دفع الاستردادات'],['vendors.update_own','تعديل النشاط نفسه'],['couriers','مسؤولو التوصيل'],['departments','أقسام الشركة'],['employees','موظفو المنصة'],['jobs','الوظائف'],['seekers','الباحثون عن عمل'],['service_requests','طلبات الخدمة'],['settlements','التسويات'],['receipts','إيصالات الدفع'],['resources','موارد الحجز'],['reviews','التقييمات'],['vendor_team','فريق صاحب النشاط'],['news','الأخبار'],['company_tasks','مهام الشركة'],['admin.users','المستخدمون (إدارة المنصة)'],['admin.config','إعدادات المنصة (إدارة)'],['admin.roles','الأدوار والصلاحيات (إدارة)'],['admin.audit','سجل التدقيق'],['admin.delivery_fees','رسوم التوصيل (إدارة)'],['admin.reset','إعادة تعيين المنصة'],['admin.seed_demo','زرع البيانات التجريبية'],['admin.storage','مسح ملفات التخزين']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    المسح. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -13676,7 +13676,7 @@ function clearEmployeeForm(){
   set('emp-f-manager', ''); set('emp-f-status', 'active'); set('emp-f-role', '');
   set('emp-f-commrate', ''); window.__empCommRateLoaded = null;
 }
-/* D-5: حفظ الموظف المحلي التجريبي اتحذف — إنشاء/تعديل الموظف من
+/* D-5: حفظ الموظف المحلي التجريبي اتمسح — إنشاء/تعديل الموظف من
    الخادم بس (تعريفه في كتلة W4 تحت، والكلمة المؤقتة من الخادم). */
 var saveEmployeeForm;
 /* تغيير حالة حساب موظف (نشط/موقوف/إجازة) — الإيقاف يمنعه من تنفيذ أفعال
@@ -13693,7 +13693,7 @@ function setEmpStatus(empId, st){
   toast('بقى حساب '+e.name+': '+empStatusLabel(st)+'.');
 }
 /* D-5: مولّد الكلمة المؤقتة المحلي وإعادة التعيين
-   المحلية اتحذفوا — إعادة التعيين من الخادم بس (كتلة W4 تحت). */
+   المحلية اتمسحوا — إعادة التعيين من الخادم بس (كتلة W4 تحت). */
 var resetEmpPassword;
 /* مسح موظف — يُمنع مسح من هو في وضع «تصرّف كموظف» الآن، وتُفك إدارة مرؤوسيه. */
 function deleteEmployee(empId){
@@ -15231,7 +15231,7 @@ function listingStatusPill(l){
   return '<span class="pill pill-late">مرفوض</span>';
 }
 /* أحمد 2026-12-09 (أرقام للمسجلين بس): النسخة الأولى من listingCard
-   اتحذفت — كانت بتطبع رقم التواصل على طول (l.contact) من غير أي
+   اتمسحت — كانت بتطبع رقم التواصل على طول (l.contact) من غير أي
    بوابة؛ النسخة الفعالة (التانية) بتعرض زر «إظهار رقم التواصل»
    اللي بيمر من بوابة trackContact. */
 function listingsExtraHTML(kind){
@@ -20484,7 +20484,7 @@ function imgUploadHTML(key, current){
     + '<div class="img-up-actions">'
     + '<button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById(\'imgfile-'+key+'\').click()">'+icon('plus')+' ارفع صورة</button>'
     + '<button type="button" class="btn btn-ghost btn-sm" id="imgclear-'+key+'" onclick="clearImg(\''+key+'\')"'+(src ? '' : ' style="display:none"')+'>إزالة الصورة</button>'
-    + '<span class="small muted">من الكاميرا أو المعرض أو ملفات الجهاز — المعاينة تظهر هنا قبل الحفظ، وتتضغط الصورة تلقائيًا قبل الرفع.</span>'
+    + '<span class="small muted">من الكاميرا أو المعرض أو ملفات الجهاز — المعاينة تظهر هنا قبل الحفظ، والصورة تتضغط لوحدها قبل الرفع.</span>'
     + '<div id="imgprog-'+key+'" role="progressbar" aria-label="تقدّم رفع الصورة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="display:none;width:100%;height:8px;border-radius:6px;background:var(--line);overflow:hidden"><div id="imgprogbar-'+key+'" style="height:100%;width:0;background:var(--green,#11603f);transition:width .2s"></div></div>'
     + '<span class="small muted" id="imgstat-'+key+'" aria-live="polite"></span>'
     + '</div></div>';
@@ -20495,7 +20495,7 @@ function onImgPicked(key, input){
   var _st = document.getElementById('imgstat-' + key);
   if(!/^image\//.test(f.type)){ toast('الملف المختار ليس صورة — اختر صورة (JPG أو PNG أو WebP) من الكاميرا أو المعرض.', true); if(_st) _st.textContent = 'الملف المختار ليس صورة — اختر صورة صالحة.'; return; }
   if(f.size > 15 * 1024 * 1024){ toast('الصورة كبيرة أوي (أكتر من 15 ميجا) — اختر صورة أصغر أو صوّر بجودة أقل وحاول تاني.', true); if(_st) _st.textContent = 'الصورة كبيرة أوي (أكتر من 15 ميجا) — اختر صورة أصغر.'; return; }
-  if(_st) _st.textContent = 'بنجهّز الصورة ونضغطها تلقائيًا…';
+  if(_st) _st.textContent = 'بنجهّز الصورة ونضغطها لوحدها…';
   var rd = new FileReader();
   rd.onerror = function(){ if(_st) _st.textContent = 'ماقدرناش نقرا الصورة من جهازك — جرّب صورة أخرى.'; toast('ماقدرناش نقرا الصورة من جهازك — جرّب صورة أخرى.', true); };
   rd.onload = function(){
@@ -21339,7 +21339,7 @@ function ownerToggleBiz(bizId){
    الموظف صاحب صلاحية subscriptions.manage — الخادم هو الحارس
    (POST /subscriptions/vendor/:id/freeze). التجميد: التاجر وفريقه
    قراءة بس (تقارير ومنتجات) لحد سداد المستحقات، والفك عند الدفع
-   تلقائيًا أو يدويًا من هنا. */
+   لوحده أو بإيدك من هنا. */
 function w4FreezeBiz(bizId, frozen){
   var b = bizOf(bizId); if(!b) return;
   if(!b.uuid || typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){
@@ -27165,7 +27165,7 @@ function srvErrMsg(err, fallback){
   if(/vendor not found/i.test(m) || m === 'النشاط غير موجود') return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
   /* اتحاد candidates×ease (R4-D606): حماية حساب المالك بالعربية المحمية
      «محمي وماينفعش يتمسح» أو delete إنجليزي بلا عربي — رسالة عربية فيها
-     «products.delete» هي رفض صلاحية حذف منتج، لا حماية مالك. */
+     «products.delete» هي رفض صلاحية مسح منتج، لا حماية مالك. */
   if(err && err.status === 403 && (/محمي وماينفعش يتمسح/.test(m) || (/delete/i.test(m) && !/[\u0600-\u06FF]/.test(m)))) return 'ماينفعش مسح حساب مالك المنصة';
   /* R4-D606: رسالة 403 العربية المحددة من الخادم (مثل «ماعندكش صلاحية
      إضافة منتجات (الصلاحية المطلوبة: products.create)») تظهر كما هي —
@@ -47376,7 +47376,7 @@ try{
        ازدواج تسجيل): Enter في نماذج الحوار (تسجيل/دخول/إعلان/
        رقم سري) يفعّل زر الإجراء مرة واحدة. قيد الحوار: إن تعدّد
        المرشحون داخل النطاق (غموض) لا فعل إطلاقًا. المساعد/البحث
-       لهما onkeydown مضمّن فيُتخطيان تلقائيًا. */
+       لهما onkeydown مضمّن فبيتخطوا لوحدهم. */
     var w14EnterHandler = function(ev){
       if(ev.key !== 'Enter' || ev.defaultPrevented) return;
       var t = ev.target;
@@ -49783,7 +49783,7 @@ function prodImportUndo(){
   var b = prodImportBiz(); if(!b) return;
   var r = window.__prodImportResult;
   if(!r || r.vendorId !== b.id || !(r.created || []).length) return;
-  if(!confirm('نتراجع عن استيراد الدفعة دي ونحذف ' + r.created.length + ' منتج اتضافوا منها؟')) return;
+  if(!confirm('نتراجع عن استيراد الدفعة دي ونمسح ' + r.created.length + ' منتج اتضافوا منها؟')) return;
   var tok = (typeof getToken === 'function') ? getToken() : '';
   fetch(API_BASE + '/vendors/' + b.id + '/products/import/undo', {
     method: 'POST',
@@ -49794,8 +49794,8 @@ function prodImportUndo(){
     if(!res.ok) throw new Error((d && d.message) || 'ماقدرناش نتراجع عن الدفعة.');
     return d;
   }); }).then(function(out){
-    toast('اتحذف ' + out.deletedCount + ' منتج من الدفعة'
-      + (out.skipped.length ? '، و' + out.skipped.length + ' ما اتحذفش لأنه مرتبط بطلب أو حجز.' : '.'));
+    toast('اتمسح ' + out.deletedCount + ' منتج من الدفعة'
+      + (out.skipped.length ? '، و' + out.skipped.length + ' ما اتمسحش لأنه مرتبط بطلب أو حجز.' : '.'));
     window.__prodImportResult = null;
     if(typeof refreshServerProducts === 'function') refreshServerProducts(b.id).then(function(){ render(); });
     else render();
@@ -50446,7 +50446,7 @@ var DICT = {
 'الفعّالة دلوقتي':'Effective now',
 'بلا صلاحيات':'No permissions',
 'العضوية كلها':'Whole membership',
-'حذف طلبات المعاينة خالص':'Permanently delete viewing requests',
+'مسح طلبات المعاينة خالص':'Permanently delete viewing requests',
 'معاينة الملف قبل الاستيراد':'Preview file before importing',
 'تأكيد استيراد الصفوف السليمة المختارة':'Confirm importing selected valid rows',
 'تطبيق المطابقة وإعادة المعاينة':'Apply mapping and preview again',
