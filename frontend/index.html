@@ -47030,7 +47030,7 @@ function w14ReportsFilterHTML(){
     + '<div class="field"><label for="w14-rep-company">شركة التوصيل (أو «حر»)</label><input id="w14-rep-company" type="text" value="' + esc(f.companyName || '') + '" /></div>'
     + '<div class="field"><label for="w14-rep-timefrom">من وقت</label><input id="w14-rep-timefrom" type="time" value="' + esc(f.timeFrom || '') + '" /></div>'
     + '<div class="field"><label for="w14-rep-timeto">إلى وقت</label><input id="w14-rep-timeto" type="time" value="' + esc(f.timeTo || '') + '" /></div>'
-    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14ReportsApply()">بحث</button><button class="btn btn-ghost" onclick="w14ReportsReset()">إعادة تعيين</button><button class="btn btn-soft" onclick="w14ReportsExportCSV()">تصدير CSV</button><button class="btn btn-soft" onclick="w14ReportsExportXlsx()">تصدير Excel (.xlsx)</button><button class="btn btn-ghost" onclick="w14GoTab(\'cats\')">بحث في الأنشطة</button></div></section>';
+    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14ReportsApply()">بحث</button><button class="btn btn-ghost" onclick="w14ReportsReset()">إعادة تعيين</button><button class="btn btn-soft" onclick="w14ReportsExportCSV()">تصدير الحجوزات CSV</button><button class="btn btn-soft" onclick="w14ReportsExportXlsx()">تصدير الحجوزات Excel (.xlsx)</button><button class="btn btn-soft" onclick="w14ReportsExportRevenueCSV()">تصدير الإيرادات CSV</button><button class="btn btn-soft" onclick="w14ReportsExportRevenueXlsx()">تصدير الإيرادات Excel (.xlsx)</button><button class="btn btn-ghost" onclick="w14GoTab(\'cats\')">بحث في الأنشطة</button></div></section>';
 }
 function w14ReportsApply(){
   var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
@@ -47103,6 +47103,35 @@ function w14ReportsExportXlsx(){
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
     toast('تم تصدير تقرير الحجوزات كملف Excel — يظهر في التنزيلات.');
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نصدّر التقرير.', true); });
+}
+/* Gap audit 2026-12-15: تصدير تقرير الإيرادات — نفس فلاتر الشاشة
+   إلى GET /admin/reports/revenue.csv|.xlsx (نفس كائن تقرير الشاشة). */
+function w14ReportsExportRevenueCSV(){ w14ReportsExportFile('revenue.csv', 'diarb-negm-revenue-report.csv', false, 'تم تصدير تقرير الإيرادات كملف CSV — يظهر في التنزيلات.'); }
+function w14ReportsExportRevenueXlsx(){ w14ReportsExportFile('revenue.xlsx', 'diarb-negm-revenue-report.xlsx', true, 'تم تصدير تقرير الإيرادات كملف Excel — يظهر في التنزيلات.'); }
+function w14ReportsExportFile(suffix, filename, binary, doneMsg){
+  var f = (typeof W4 !== 'undefined' && W4 && W4.reportFilters) ? W4.reportFilters : {cat: '', vendorId: '', from: '', to: ''};
+  var parts = [];
+  if(f.cat){ var slug = f.cat; try{ if(typeof localToSlug === 'function') slug = localToSlug(f.cat); }catch(e){} parts.push('category=' + encodeURIComponent(slug)); }
+  if(f.vendorId) parts.push('vendorId=' + encodeURIComponent(f.vendorId));
+  if(f.from) parts.push('from=' + encodeURIComponent(f.from));
+  if(f.to) parts.push('to=' + encodeURIComponent(f.to));
+  ['vendorName','activity','customerName','courierName','companyName','timeFrom','timeTo'].forEach(function(k){
+    if(f[k]) parts.push(k + '=' + encodeURIComponent(f[k]));
+  });
+  var url = '/admin/reports/' + suffix + (parts.length ? '?' + parts.join('&') : '');
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  fetch(API_BASE + url, {headers: tok ? {'Authorization': 'Bearer ' + tok} : {}}).then(function(res){
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    return binary ? res.blob() : res.text();
+  }).then(function(data){
+    var blob = binary ? data : new Blob([data], {type: 'text/csv;charset=utf-8'});
+    var u = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = u; link.download = filename;
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
+    toast(doneMsg);
   }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نصدّر التقرير.', true); });
 }
 function w14ReportsDetailsHTML(r){
@@ -50663,7 +50692,7 @@ var DICT = {
 'إسناد المهمة إليه':'Assign the task to them','عرض المتاحين':'View available',
 'لا يوجد مسؤول توصيل متاح دلوقتي.':'No delivery manager is available right now.',
 'تصدير التقرير كملف CSV':'Export report as CSV',
-'تصدير Excel (.xlsx)':'Export Excel (.xlsx)','تصدير الدفتر Excel (.xlsx)':'Export ledger Excel (.xlsx)','تصدير التكاليف Excel (.xlsx)':'Export costs Excel (.xlsx)','حسابات المحفظة':'Wallet accounts','غير متاح':'Unavailable','استيراد صلاحيات الفريق من Excel':'Import team permissions from Excel','معاينة بلا تنفيذ':'Preview without applying','تطبيق الكل دلوقتي':'Apply all now','طباعة التقرير':'Print report',
+'تصدير Excel (.xlsx)':'Export Excel (.xlsx)','تصدير الحجوزات CSV':'Export bookings CSV','تصدير الحجوزات Excel (.xlsx)':'Export bookings Excel (.xlsx)','تصدير الإيرادات CSV':'Export revenue CSV','تصدير الإيرادات Excel (.xlsx)':'Export revenue Excel (.xlsx)','تصدير الدفتر Excel (.xlsx)':'Export ledger Excel (.xlsx)','تصدير التكاليف Excel (.xlsx)':'Export costs Excel (.xlsx)','حسابات المحفظة':'Wallet accounts','غير متاح':'Unavailable','استيراد صلاحيات الفريق من Excel':'Import team permissions from Excel','معاينة بلا تنفيذ':'Preview without applying','تطبيق الكل دلوقتي':'Apply all now','طباعة التقرير':'Print report',
 'إعادة تحميل التقرير':'Reload report','الانضمام للمنصة':'Join the platform',
 'رقم الموبايل للتواصل *':'Mobile number for contact *','رقم الموبايل *':'Mobile number *',
 'لا توجد طلبات انضمام بعد.':'No join requests yet.','القسم الذي طلبه:':'Requested section:',
