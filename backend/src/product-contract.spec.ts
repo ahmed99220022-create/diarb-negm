@@ -122,8 +122,10 @@ describe('وحدة العقد النقية', () => {
       expect(productContractError({ ...GOOD, price })).toMatch(/أكبر من صفر/);
     }
     expect(productContractError({ ...GOOD, price: 0.001 })).toMatch(/أكبر من صفر/);
-    expect(productContractError({ ...GOOD, description: '  ' })).toMatch(/وصف المنتج إجباري/);
-    expect(productContractError({ ...GOOD, description: undefined })).toMatch(/وصف المنتج إجباري/);
+    // Ahmed 2026-12-15 إضافة سريعة: الوصف اختياري (اسم+سعر بس إجباريان)
+    expect(productContractError({ ...GOOD, description: '  ' })).toBeNull();
+    expect(productContractError({ ...GOOD, description: undefined })).toBeNull();
+    expect(productContractError({ ...GOOD, description: 5 })).toMatch(/لازم يكون نصًا/);
     expect(productContractError({ ...GOOD, oldPrice: 320 })).toMatch(/قبل الخصم/);
     expect(productContractError({ ...GOOD, oldPrice: 100 })).toMatch(/قبل الخصم/);
     expect(productContractError({ ...GOOD, oldPrice: 380 })).toBeNull();
@@ -178,10 +180,9 @@ describe('إنشاء يدوي — تاجر/موظف/مالك/خدمة', () => {
       { ...GOOD, imageUrl: 'https://example.com/k.jpg' });
     expect((withImg as any).imageUrl).toBe('https://example.com/k.jpg');
   });
-  it('سعر صفر/سالب ووصف فارغ وoldPrice أصغر وjavascript: — 400 عربي ولا حفظ', async () => {
+  it('سعر صفر/سالب وoldPrice أصغر وjavascript: — 400 عربي ولا حفظ (الوصف الفارغ سليم)', async () => {
     for (const dto of [
       { ...GOOD, price: 0 }, { ...GOOD, price: -5 },
-      { ...GOOD, description: '' }, { ...GOOD, description: undefined },
       { ...GOOD, oldPrice: 50 }, { ...GOOD, imageUrl: 'javascript:alert(1)' },
       { ...GOOD, imageUrl: 'data:image/png;base64,AAAA' },
       { ...GOOD, kind: 'service', price: 0 },
@@ -210,9 +211,9 @@ describe('إنشاء يدوي — تاجر/موظف/مالك/خدمة', () => {
 });
 
 describe('تعديل — لا تفريغ، وقديم ناقص يلزم إكماله', () => {
-  it('تفريغ الوصف أو سعر صفر/سالب أو oldPrice وهمي أو صورة خطرة — 400', async () => {
+  it('سعر صفر/سالب أو oldPrice وهمي أو صورة خطرة — 400 (تفريغ الوصف مسموح)', async () => {
     for (const dto of [
-      { description: '' }, { description: '   ' }, { price: 0 },
+      { price: 0 },
       { price: -1 }, { oldPrice: 100 }, { imageUrl: 'javascript:alert(1)' },
     ]) {
       const { svc } = makeService();
@@ -236,7 +237,7 @@ describe('تعديل — لا تفريغ، وقديم ناقص يلزم إكما
     expect(listed[0].imageIsDefault).toBe(true);
     // تعديل جزئي لا يكمل الناقص (إيقاف فقط) مرفوض عربيًا
     await expect(svc.updateProduct(PRODUCT_ID, 'owner-1',
-      { isAvailable: false } as any)).rejects.toThrow(/أكبر من صفر|وصف المنتج إجباري/);
+      { isAvailable: false } as any)).rejects.toThrow(/أكبر من صفر/);
     await expect(svc.updateProduct(PRODUCT_ID, 'owner-1',
       { description: 'وصف مكمّل' } as any)).rejects.toThrow(/أكبر من صفر/);
     const done: any = await svc.updateProduct(PRODUCT_ID, 'owner-1',
@@ -299,11 +300,11 @@ describe('واجهة GAP-UI والعقد (فحص ثابت)', () => {
     expect(html).toContain("if(!teamCan('createProducts')){ teamDeny('استيراد المنتجات من Excel'); return null; }");
     expect(html).not.toContain("teamCan('manageProducts')");
   });
-  it('وصف إجباري وصورة افتراضية في النماذج والعرض', () => {
-    expect(html).toContain('وصف المنتج (يظهر للعميل) *');
-    expect(html).toContain('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.');
+  it('وصف اختياري (إضافة سريعة) وصورة افتراضية في النماذج والعرض', () => {
+    expect(html).toContain('وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)');
+    expect(html).not.toContain('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.');
     expect(html).toContain('function defaultProductImg(p)');
-    expect(html).toContain('هنحط صورة افتراضية مناسبة');
+    expect(html).toContain('هنحط افتراضية مناسبة');
     expect(html).not.toContain('pf-import-dup');
   });
 });

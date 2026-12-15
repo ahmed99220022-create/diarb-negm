@@ -168,20 +168,19 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     expect(html).toContain(
       "if(kind === 'service'){ oldRaw = ''; oldPrice = null; stock = 0; unitVal = 'piece'; sizesArr = []; }");
     expect(html).toContain('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).');
-    expect(html).toContain('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.');
+    expect(html).toContain('الوصف اختياري في الإضافة السريعة');
   });
 });
 
-describe('R4-D603 — مقاسات الأزياء إلزامية بعلامة وتركيز', () => {
-  it('التسمية تحمل * والحقل required', () => {
+describe('R4-D603 — مقاسات الأزياء اختيارية في الإضافة السريعة (Ahmed 2026-12-15)', () => {
+  it('التسمية اختيارية والحقل بلا required', () => {
     expect(html).toContain(
-      '<label for="pf-sizes">المقاسات المتاحة * (لأقسام الملابس والعبايات بس)</label>');
-    expect(html).toContain('<input id="pf-sizes" required ');
+      '<label for="pf-sizes">المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)</label>');
+    expect(html).not.toContain('<input id="pf-sizes" required ');
   });
-  it('الرفض برسالة عربية وتركيز على الحقل', () => {
-    expect(html).toContain('منتجات الأزياء تحتاج مقاسات');
-    expect(html).toContain(
-      "var _pfSizes = document.getElementById('pf-sizes'); if(_pfSizes) _pfSizes.focus();");
+  it('لا رفض لمنتج أزياء بلا مقاسات — تُكمل بعدين', () => {
+    expect(html).toContain('المقاسات اختيارية في الإضافة السريعة');
+    expect(html).not.toContain('منتجات الأزياء تحتاج مقاسات');
   });
 });
 
@@ -232,38 +231,37 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
     return { els, toasts, closed: () => closed };
   }
 
-  it('الإلزامية لقسم الأزياء فقط (نشاط أو قسم منتج)، لا لغيره', () => {
+  it('المقاسات اختيارية للكل (Ahmed 2026-12-15 إضافة سريعة)', () => {
     const req = new Function('bizOf',
       `${helperSrc}\nreturn w45ProductSizesRequired;`)(bizOf);
-    expect(req({ biz: 'fashionBiz', cat: 'fashion' })).toBe(true);
-    expect(req({ biz: 'missing', cat: 'fashion' })).toBe(true);
+    expect(req({ biz: 'fashionBiz', cat: 'fashion' })).toBe(false);
+    expect(req({ biz: 'missing', cat: 'fashion' })).toBe(false);
     expect(req({ biz: 'foodBiz', cat: 'food' })).toBe(false);
     // R4-D607: خدمة في نشاط أزياء لا تُطالب بالمقاسات في تعديل المالك
     expect(req({ biz: 'fashionBiz', cat: 'fashion', kind: 'service' }))
       .toBe(false);
     expect(req({ biz: 'fashionBiz', cat: 'fashion', kind: 'product' }))
-      .toBe(true);
+      .toBe(false);
     expect(req({ biz: 'missing', cat: '' })).toBe(false);
     expect(req(null)).toBe(false);
   });
-  it('الأزياء: التسمية تحمل * والحقل required — غيرها بلا علامة', () => {
+  it('الأزياء: التسمية بلا * والحقل بلا required (اختيارية)', () => {
     const fashion = renderEdit(
       { id: 'p1', biz: 'fashionBiz', cat: 'fashion', name: 'عباية', desc: 'د', price: 100, stock: 5, sizes: [] });
     expect(fashion).toContain(
-      '<label for="w45-p-sizes">المقاسات المتاحة * (للملابس والعبايات — افصل بفاصلة)</label>');
-    expect(fashion).toContain('<input id="w45-p-sizes" required value=');
+      '<label for="w45-p-sizes">المقاسات المتاحة (للملابس والعبايات — افصل بفاصلة)</label>');
+    expect(fashion).not.toContain('<input id="w45-p-sizes" required');
     const food = renderEdit(
       { id: 'p2', biz: 'foodBiz', cat: 'food', name: 'كفتة', desc: 'د', price: 100, stock: 5, sizes: [] });
     expect(food).toContain(
       '<label for="w45-p-sizes">المقاسات المتاحة (للملابس والعبايات — افصل بفاصلة)</label>');
     expect(food).not.toContain('<input id="w45-p-sizes" required');
   });
-  it('حفظ أزياء بلا مقاسات: رفض عربي وتركيز ولا إغلاق — وبمقاسات يمر', () => {
+  it('حفظ أزياء بلا مقاسات يمر (تُكمل بعدين) — وبمقاسات يمر كمان', () => {
     const p = { id: 'p1', biz: 'fashionBiz', cat: 'fashion', name: 'عباية', sizes: [] as string[] };
     const bad = runSave({ ...p }, '  ، ');
-    expect(bad.toasts.join(' ')).toContain('منتجات الأزياء تحتاج مقاسات');
-    expect(bad.els['w45-p-sizes'].focused).toBe(true);
-    expect(bad.closed()).toBe(false);
+    expect(bad.toasts.join(' ')).not.toContain('تحتاج مقاسات');
+    expect(bad.closed()).toBe(true);
     const ok = runSave({ ...p }, '52، 54');
     expect(ok.closed()).toBe(true);
     expect(ok.toasts.join(' ')).toContain('تم حفظ تعديل المنتج');
@@ -316,15 +314,12 @@ describe('R4-D606 — رسالة 403 العربية المحددة تظهر كم
   });
 });
 
-describe('R4-D607 — خدمة الأزياء بلا مقاسات، ومنتجها مطالب بها', () => {
-  it('حارس الحفظ يستثني الخدمة ويبقي منتج الأزياء مطالبًا', () => {
-    expect(html).toContain(
+describe('R4-D607 — مقاسات الأزياء اختيارية (Ahmed 2026-12-15)', () => {
+  it('لا حارس مقاسات في حفظ التاجر ولا required على الحقل', () => {
+    expect(html).not.toContain(
       "if(kind !== 'service' && b.cat==='fashion' && !sizesArr.length){");
-    // الحقل نفسه داخل غلاف قابل للإخفاء وrequired لمنتج الأزياء فقط
-    // (يُعطَّل للخدمة في pfKindToggle فلا يحجب إرسال النموذج)
     expect(html).toContain('<div class="field" id="pf-sizes-wrap"');
-    expect(html).toContain('<input id="pf-sizes" required ');
-    // غير الأزياء: الحقل لا يُرسم أصلًا (شرط fashion في النموذج)
+    expect(html).not.toContain('<input id="pf-sizes" required ');
     expect(html).toContain("bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class=\"field\" id=\"pf-sizes-wrap\"");
   });
 });

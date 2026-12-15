@@ -151,15 +151,15 @@ describe('تحقق الصفوف — جزئي وبأخطاء لكل صف', () => 
       .toEqual(['كفتة مشوية', 'خدمة توصيل خاص']);
     expect(again.errors.find((e) => e.row === 9)?.errors.join(' ')).toMatch(/مكرر في الملف نفسه/);
   });
-  it('صف بلا وصف أو بسعر صفر/سالب يترفض بخطأ عربي للصف', () => {
+  it('صف بلا وصف يدخل (الوصف اختياري) وسعر صفر/سالب يترفض بخطأ عربي للصف — الباقي لا يفشل', () => {
     const o = validateProductImport(parseProductImportFile(Buffer.from(
-      `${HEADER}\nبلا وصف,50,,,,محدودة,5,,,,,\nصفر,0,,وصف,محدودة,5,,,,,\nسالب,-5,,وصف,محدودة,5,,,,,`),
+      `${HEADER}\nبلا وصف,50,,,محدودة,5,,,,,\nصفر,0,,وصف,محدودة,5,,,,,\nسالب,-5,,وصف,محدودة,5,,,,,`),
       'p.csv'), CTX);
-    expect(o.valid).toEqual([]);
-    expect(o.errors.map((e) => e.row)).toEqual([2, 3, 4]);
-    expect(o.errors[0].errors.join(' ')).toMatch(/الوصف فاضي/);
+    expect(o.valid.map((v) => v.data.nameAr)).toEqual(['بلا وصف']);
+    expect(o.valid[0].data.description).toBe('');
+    expect(o.errors.map((e) => e.row)).toEqual([3, 4]);
+    expect(o.errors[0].errors.join(' ')).toMatch(/أكبر من صفر/);
     expect(o.errors[1].errors.join(' ')).toMatch(/أكبر من صفر/);
-    expect(o.errors[2].errors.join(' ')).toMatch(/أكبر من صفر/);
   });
   it('كمية فاضية = صفر مع تحذير، مش خطأ', () => {
     const o = validateProductImport(

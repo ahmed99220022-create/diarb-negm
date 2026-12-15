@@ -84,7 +84,7 @@ import {
 // صورة https آمنة أو افتراضي داخلي — انظر product-contract.ts.
 import {
   productContractError, resolveProductImageForWrite, presentProductImage,
-  roundPrice, isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
+  roundPrice, isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR, isDefaultProductImage,
 } from '../product-contract';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 
@@ -300,12 +300,11 @@ export class ProductDto {
   @IsString({ message: 'اسم المنتج إجباري — اكتب اسم المنتج قبل الحفظ.' })
   @IsNotEmpty({ message: 'اسم المنتج إجباري — اكتب اسم المنتج قبل الحفظ.' })
   @MaxLength(PRODUCT_NAME_MAX) nameAr!: string;
-  /** وصف المنتج المعروض للعميل — إجباري (قاعدة أحمد 2026-12-10).
+  /** وصف المنتج المعروض للعميل — اختياري (Ahmed 2026-12-15 إضافة سريعة: اسم+سعر بس إجباريان).
    *  حده 2000 = حد عموده بعد التوسيع — نفس حد استيراد Excel.
    *  الخدمة هي الحكم النهائي (تعديل/مسارات بلا ValidationPipe). */
-  @IsString({ message: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.' })
-  @IsNotEmpty({ message: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.' })
-  @MaxLength(PRODUCT_DESCRIPTION_MAX) description!: string;
+  @IsOptional() @IsString({ message: 'وصف المنتج لازم يكون نصًا — اكتبه أو سيبه فاضي وكمّله بعدين.' })
+  @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string | null;
   @IsString() @MaxLength(128) categoryId!: string;
   /** السعر إجباري وأكبر من صفر (الخدمة تفرضه؛ R1-D001). */
   @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
@@ -3323,13 +3322,13 @@ export class CatalogService {
     if (isNoProductPublishCategorySlug(cat?.slug)) {
       throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
     }
-    // عقد المنتج (F1): سعر>0 + وصف إجباري + oldPrice>السعر + صورة
+    // عقد المنتج (F1): سعر>0 + وصف اختياري + oldPrice>السعر + صورة
     // آمنة — على التاجر والموظف المخول والمالك والإعداد الأولي كلهم
     // (كلهم يمرون من هنا)، فلا صفر/سالب يصل DB أو التقارير.
     const contractErr = productContractError(dto);
     if (contractErr) throw new BadRequestException(contractErr);
     const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
-    const description = rest.description.trim();
+    const description = typeof rest.description === 'string' ? rest.description.trim() : '';
     return this.products.save(this.products.create({
       ...rest, vendorId, sizes: normalizeSizes(sizes),
       nameAr: rest.nameAr.trim(),
@@ -3345,6 +3344,42 @@ export class CatalogService {
       }),
       quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
     }));
+  }
+
+  /** Ahmed 2026-12-15 — نسخ منتج: نسخة جديدة في نفس النشاط بنفس
+   *  البيانات والاسم + «(نسخة)». يمر من createProduct نفسه فكل
+   *  بوابات الإنشاء تنطبق حرفيًا (ملكية/صلاحية فريق products.create
+   *  لهذا النشاط بس، تفعيل/اشتراك، موقوف/مجمّد، قسم النشاط) —
+   *  موظف نشاط تاني أو عميل لا ينسخ منتج مش بتاعه (403)، والمنتج
+   *  الأصلي لازم يكون في نفس النشاط المطلوب النسخ إليه وإلا 404
+   *  (لا تسريب لوجود منتجات أنشطة تانية). */
+  async copyProduct(vendorId: string, productId: string, ownerId: string, isAdmin = false) {
+    if (!UUID_RE.test(vendorId) || !UUID_RE.test(productId)) {
+      throw new NotFoundException('المنتج غير موجود');
+    }
+    const src = await this.products.findOne({ where: { id: productId } });
+    if (!src || src.vendorId !== vendorId) throw new NotFoundException('المنتج غير موجود');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    const suffix = ' (نسخة)';
+    const nameAr = (src.nameAr.endsWith(suffix) ? src.nameAr : src.nameAr + suffix)
+      .slice(0, PRODUCT_NAME_MAX);
+    return this.createProduct(vendorId, ownerId, {
+      nameAr,
+      description: src.description ?? '',
+      categoryId: v.categoryId,
+      price: Number(src.price),
+      oldPrice: src.oldPrice != null ? Number(src.oldPrice) : null,
+      unit: src.unit,
+      stock: src.stock,
+      quantityType: src.quantityType,
+      // الصورة الافتراضية الداخلية لا تُنسخ كنص — createProduct
+      // يعيد توليدها؛ صورة حقيقية https تُنسخ كما هي.
+      imageUrl: src.imageUrl && !isDefaultProductImage(src.imageUrl) ? src.imageUrl : '',
+      isAvailable: src.isAvailable,
+      kind: src.kind ?? 'product',
+      sizes: src.sizes ?? null,
+    } as ProductDto, isAdmin);
   }
 
   /** Phase A-1 — قالب Excel جاهز للتنزيل. ملف فاضي لا ينشر شيئًا،
@@ -3680,7 +3715,7 @@ export class CatalogService {
     }
     Object.assign(p, rest);
     p.nameAr = (merged.nameAr as string).trim();
-    p.description = (merged.description as string).trim();
+    p.description = typeof merged.description === 'string' ? merged.description.trim() : '';
     p.price = roundPrice(merged.price as number);
     p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice as number) : null;
     p.imageUrl = resolveProductImageForWrite(merged.imageUrl, {
@@ -4385,6 +4420,13 @@ export class VendorsController {
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ProductDto) {
     return this.svc.createProduct(id, u.id, dto, u.role === 'admin');
+  }
+  /** Ahmed 2026-12-15 — نسخ منتج داخل نفس النشاط (نفس حارس الإنشاء). */
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Post(':id/products/:pid/copy')
+  copyProduct(@Param('id') id: string, @Param('pid') pid: string,
+    @CurrentUser() u: AuthedUser) {
+    return this.svc.copyProduct(id, pid, u.id, u.role === 'admin');
   }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin read of
   // a pending vendor's own products stays unfiltered while the

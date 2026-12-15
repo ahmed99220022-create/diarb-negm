@@ -5982,7 +5982,8 @@ function mineHead(){
     + '<button class="tab-btn'+(mineTab==='apps'?' active':'')+'"'+(mineTab==='apps'?' aria-current="true"':'')+' data-focus-key="mine-apps" onclick="mineTab=\'apps\';render()">تقديماتي ('+(window.__API_BOOT ? (W8_MY_APPS ? W8_MY_APPS.length : '…') : S.applications.filter(function(a){return a.mine;}).length)+')</button>'
     + '<button class="tab-btn'+(mineTab==='help'?' active':'')+'"'+(mineTab==='help'?' aria-current="true"':'')+' data-focus-key="mine-help" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
     + '<button class="tab-btn'+(mineTab==='join'?' active':'')+'"'+(mineTab==='join'?' aria-current="true"':'')+' data-focus-key="mine-join" onclick="mineTab=\'join\';render()">الانضمام للمنصة'+(myJoinPendingCount()?' ('+myJoinPendingCount()+' قيد المراجعة)':'')+'</button>'
-    + '</div>';
+    + '</div>'
+    + (typeof sellRouteHTML === 'function' ? sellRouteHTML() : '');
   if(typeof COURIER_AS_CUSTOMER !== 'undefined' && COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت تتصفح الآن من حساب التوصيل الخاص بك — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
   if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت تتصفح الآن من حساب نشاطك «' + esc((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
   /* R9/5a: حمّل عمليات الدفع من الخادم عند فتح «حسابي» حتى يتحدث عدّاد
@@ -8507,6 +8508,105 @@ function pfQtyTypeToggle(){
   stock.disabled = open;
   if(hint) hint.textContent = open ? 'الكمية المفتوحة بلا حد — المخزون مش هيتخصم ولا هيوقف الطلب.' : 'بينقص مع كل طلب وبيقف عند الصفر — عند النفاد يظهر «نفد المخزون».';
 }
+
+/* ===== Ahmed 2026-12-15: إضافة منتج سريعة + مسودة تلقائية + نسخ + توجيه بيع =====
+   الإضافة السريعة ٣ خطوات: الاسم، السعر، صورة اختيارية — والباقي
+   اختياري ويُكمل بعدين من «تفاصيل أكتر». المسودة تُحفظ تلقائيًا في
+   localStorage بمفتاح لكل حساب ونشاط (تنجو من الريفريش وانقطاع النت،
+   وتنتهي بعد ٧ أيام زي باقي المسودات، وتُمسح عند نجاح الحفظ أو تبديل
+   الحساب). الصورة المضغوطة (data URL صغيرة) تدخل المسودة بسقف حجم. */
+var PF_DRAFT_FIELDS = ['pf-name','pf-price','pf-old','pf-quantity-type','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes'];
+function pfDraftKey(){
+  var cid = (typeof jrCurrentCid === 'function') ? jrCurrentCid() : '';
+  return (cid && typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) ? ('diarb-pf-draft-' + cid + '-' + VENDOR_BIZ) : '';
+}
+function pfDraftLoad(){
+  var key = pfDraftKey(); if(!key) return null;
+  try{
+    var raw = localStorage.getItem(key); if(!raw) return null;
+    var dd = JSON.parse(raw);
+    if(!dd || typeof dd !== 'object') return null;
+    if(typeof dnDraftFresh === 'function' && !dnDraftFresh(dd, key)) return null;
+    return dd;
+  }catch(e){ return null; }
+}
+function pfDraftSave(){
+  if(typeof editingProd !== 'undefined' && editingProd) return;
+  var key = pfDraftKey(); if(!key) return;
+  if(!document.getElementById('pf-name')) return;
+  var snap = {savedAt: Date.now(), more: !!(document.getElementById('pf-more') && document.getElementById('pf-more').style.display !== 'none')};
+  PF_DRAFT_FIELDS.forEach(function(id){ var el = document.getElementById(id); snap[id.replace('pf-','')] = el ? el.value : ''; });
+  var img = (typeof IMG_TMP !== 'undefined' && IMG_TMP.pf) ? IMG_TMP.pf : '';
+  snap.img = (img && img.length <= 1500000) ? img : '';
+  var empty = !snap.name && !snap.price && !snap.desc && !snap.img;
+  try{ if(empty) localStorage.removeItem(key); else localStorage.setItem(key, JSON.stringify(snap)); }catch(e){}
+  var st = document.getElementById('pf-draft-status');
+  if(st && !empty) st.textContent = 'اتحفظت مسودتك تلقائيًا — لو قفلت الصفحة أو النت قطع هتلاقيها هنا لما ترجع.';
+}
+function pfDraftClear(){
+  var key = pfDraftKey();
+  try{ if(key) localStorage.removeItem(key); }catch(e){}
+  if(typeof w6ClearDrafts === 'function') w6ClearDrafts(PF_DRAFT_FIELDS);
+}
+function pfDraftDiscard(){
+  pfDraftClear();
+  if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
+  render(); toast('اتمسحت مسودة المنتج — النموذج فاضي دلوقتي.');
+}
+if(!window.__pfDraftBound){
+  window.__pfDraftBound = true;
+  document.addEventListener('input', function(ev){ if(ev.target && PF_DRAFT_FIELDS.indexOf(ev.target.id) > -1) pfDraftSave(); }, true);
+  document.addEventListener('change', function(ev){ if(ev.target && PF_DRAFT_FIELDS.indexOf(ev.target.id) > -1) pfDraftSave(); }, true);
+  window.addEventListener('beforeunload', function(){ try{ pfDraftSave(); }catch(e){} });
+}
+function pfQuickToggle(){
+  var m = document.getElementById('pf-more'); if(!m) return;
+  var open = m.style.display === 'none';
+  m.style.display = open ? '' : 'none';
+  var btn = document.getElementById('pf-more-btn');
+  if(btn) btn.textContent = open ? 'إخفاء التفاصيل الإضافية' : 'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)';
+  try{ pfKindToggle(); }catch(e){}
+  pfDraftSave();
+}
+/* نسخ منتج: الخادم ينسخ داخل نفس النشاط بنفس بوابات الإنشاء —
+   موظف بلا صلاحية إضافة أو من نشاط تاني يترفض خادميًا. */
+function copyProduct(pid){
+  if(!teamCan('createProducts')){ teamDeny('نسخ المنتجات'); return; }
+  var p = prodOf(pid);
+  if(!p || p.biz !== VENDOR_BIZ){ toast('ماقدرناش نلاقي هذا المنتج في نشاطك.', true); return; }
+  if(window.__copyingProduct) return;
+  window.__copyingProduct = true;
+  dnCreatePost('/vendors/' + VENDOR_BIZ + '/products/' + pid + '/copy', {}).then(function(sp){
+    if(sp && sp.id && typeof srvProductToLocal === 'function'){ var lp = srvProductToLocal(sp); if(!prodOf(lp.id)) S.products.unshift(lp); }
+    addLog('نسخ منتج «' + p.name + '» داخل نشاطه.');
+    if(typeof refreshServerProducts === 'function') refreshServerProducts(VENDOR_BIZ).then(function(){ render(); }); else render();
+    toast('اتنسخ المنتج — النسخة الجديدة ظهرت في منتجاتك، عدّل اسمها أو سعرها لو عاوز.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش ننسخ المنتج — حاول مرة أخرى.'), true); })
+    .then(function(){ window.__copyingProduct = false; }, function(){ window.__copyingProduct = false; });
+}
+/* توجيه البيع: العميل العادي ينشر في «الإعلانات المبوبة» بلا نشاط؛
+   صاحب نشاط أو موظف فريق يضيف منتجات نشاطه هو بس من لوحته. */
+function sellRouteIsVendor(){
+  try{
+    if(S.currentCustomerId && (S.businesses || []).some(function(bx){ return bx.ownerId === S.currentCustomerId; })) return true;
+    if(S.meTeamMemberships && S.meTeamMemberships.length) return true;
+    if(S.scopeVendorId) return true;
+  }catch(e){}
+  return false;
+}
+function goSell(){
+  if(sellRouteIsVendor()){ vendorTab = 'products'; if(typeof VENDOR_AS_CUSTOMER !== 'undefined') VENDOR_AS_CUSTOMER = false; w15OpenPanel('vendor'); return; }
+  goCat('classified');
+}
+function sellRouteHTML(){
+  var vend = sellRouteIsVendor();
+  return '<section class="card" style="padding:12px 16px;margin:12px 0"><b>عاوز تبيع حاجة؟</b><br />'
+    + '<span class="small muted">' + (vend
+      ? 'إنت صاحب نشاط (أو من فريقه) — منتجاتك بتتضاف لنشاطك إنت بس من «إدارة نشاطي»، في ٣ خطوات: الاسم والسعر وصورة اختيارية.'
+      : 'انشر إعلانك على طول في «الإعلانات المبوبة» بلا نشاط ولا اشتراك — منتجات الأنشطة التجارية مكانها لوحة صاحب النشاط.')
+    + '</span><div class="form-actions" style="justify-content:flex-start;margin-top:8px"><button class="btn btn-green btn-sm" onclick="goSell()">'
+    + (vend ? 'أضف منتج لنشاطي' : 'انشر إعلان في الإعلانات المبوبة') + '</button></div></section>';
+}
 function vendorProducts(b){
   if(typeof imgCtxSwitch==='function') imgCtxSwitch('pf', 'prod:'+(editingProd||'new'));
   var prods = S.products.filter(function(p){return p.biz===VENDOR_BIZ;});
@@ -8515,7 +8615,10 @@ function vendorProducts(b){
      be kind='service' to be bookable and to generate home-service
      offers; the default is 'service' for the service sections (edu /
      homesvc / cars) and 'product' elsewhere. */
-  var _pfKind = ep ? (ep.kind || 'product') : ((bizOf(VENDOR_BIZ) && ['edu','homesvc','cars'].indexOf(bizOf(VENDOR_BIZ).cat) > -1) ? 'service' : 'product');
+  var _pfDraft = ep ? null : pfDraftLoad();
+  if(_pfDraft && _pfDraft.img && typeof IMG_TMP !== 'undefined' && !('pf' in IMG_TMP)) IMG_TMP.pf = _pfDraft.img;
+  var _pfKind = ep ? (ep.kind || 'product') : ((_pfDraft && _pfDraft.kind) ? _pfDraft.kind : ((bizOf(VENDOR_BIZ) && ['edu','homesvc','cars'].indexOf(bizOf(VENDOR_BIZ).cat) > -1) ? 'service' : 'product'));
+  var _pfMoreOpen = !!ep || !!(_pfDraft && _pfDraft.more);
   var h = '<div class="grid" style="grid-template-columns:1fr;gap:16px">';
   var _suspBiz = (typeof bizOf === 'function') ? bizOf(VENDOR_BIZ) : null;
   /* R18: الحظر للموقوف بس — النشاط «قيد الانتظار» (active=false وحالته
@@ -8526,20 +8629,27 @@ function vendorProducts(b){
   if(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending'))){ h += '<section class="card form-card"><div class="notice notice-red">نشاطك موقوف دلوقتي — إضافة المنتجات وتعديلها متوقفة حتى يعيد مالك المنصة تفعيله.</div></section>'; }
   else if(ep ? !_canUpdateProd : !_canCreateProd){ h += '<section class="card form-card"><div class="notice notice-gold">ماعندكش صلاحية '+(ep?'تعديل':'إضافة')+' المنتجات في هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div></section>'; } else {
   h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل المنتج / الخدمة':'إضافة منتج أو خدمة جديدة')+'</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">الحقول اللي جنبها * إلزامية، والباقي اختياري. ارفع صورة من جهازك (كاميرا أو معرض أو ملفات) وهتظهر معاينتها قبل الحفظ — وإن لم ترفع صورة هنحط صورة افتراضية مناسبة للمنتج لوحدنا، فمفيش منتج بيظهر بلا صورة. اختر «خدمة قابلة للحجز» لو العنصر حصة أو صيانة أو خدمة منزلية، و«منتج للبيع» لو بيتباع من السلة.</p>'
+    + (ep ? '<p class="small muted" style="margin:0 0 12px">الحقول اللي جنبها * إلزامية، والباقي اختياري ويُكمل بعدين.</p>'
+      : '<p class="small muted" style="margin:0 0 12px"><b>إضافة سريعة في ٣ خطوات:</b> ١) الاسم ٢) السعر ٣) صورة (اختياري — بلا صورة هنحط افتراضية مناسبة). الباقي كله اختياري وتقدر تكمّله بعدين من «تفاصيل أكتر». مسودتك بتتحفظ تلقائيًا وانت بتكتب.</p>')
+    + (_pfDraft && (_pfDraft.name || _pfDraft.price || _pfDraft.img) ? '<div class="notice notice-gold" style="margin-bottom:12px"><span>رجعنا مسودتك المحفوظة تلقائيًا — كمّل من مكان ما وقفت، أو <button type="button" class="btn btn-ghost btn-sm" onclick="pfDraftDiscard()">امسح المسودة وابدأ من جديد</button></span></div>' : '')
     + '<form onsubmit="saveProduct(event)">'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="pf-name">اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:'')+'" placeholder="مثال: كفتة مشوية" /></div>'
-    + '<div class="field"><label for="pf-price">السعر (ج.م) *</label><input id="pf-price" required type="number" min="0" step="any" inputmode="decimal" value="'+(ep?ep.price:'')+'" placeholder="100" /></div>'
-    + '<div class="field" id="pf-old-wrap"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+(ep&&ep.oldPrice?ep.oldPrice:'')+'" placeholder="بدون خصم" /></div>'
-    + '<div class="field" id="pf-qty-wrap"><label for="pf-quantity-type">نوع الكمية *</label><select id="pf-quantity-type" onchange="pfQtyTypeToggle()"><option value="limited"'+((!ep || ep.quantityType!=='open')?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع ويقف عند الصفر</option><option value="open"'+((ep && ep.quantityType==='open')?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
-    + '<div class="field" id="pf-stock-wrap"><label for="pf-stock">المخزون المتاح *</label><input id="pf-stock" required type="number" min="0" step="1" inputmode="numeric" value="'+(ep?ep.stock:'10')+'" /><span class="small muted" id="pf-stock-hint"></span></div>'
-    + '<div class="field"><label for="pf-kind">نوع العنصر *</label><select id="pf-kind" onchange="pfKindToggle()"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" style="grid-column:1/-1"><label>صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:'') : '')+'</div>'
-    + '<div class="field" id="pf-unit-wrap"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+((!ep || !ep.unit || ep.unit==='piece')?' selected':'')+'>قطعة</option><option value="kilo"'+((ep && ep.unit==='kilo')?' selected':'')+'>كيلو</option><option value="liter"'+((ep && ep.unit==='liter')?' selected':'')+'>لتر</option><option value="pack"'+((ep && ep.unit==='pack')?' selected':'')+'>عبوة</option></select></div>'
-    + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:'#11603f')+'" style="padding:4px;height:44px" /></div>'
+    + '<div class="field"><label for="pf-name">١) اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:(_pfDraft?_pfDraft.name||'':''))+'" placeholder="مثال: كفتة مشوية" /></div>'
+    + '<div class="field"><label for="pf-price">٢) السعر (ج.م) *</label><input id="pf-price" required type="number" min="0" step="any" inputmode="decimal" value="'+esc(ep?ep.price:(_pfDraft?_pfDraft.price||'':''))+'" placeholder="100" /></div>'
+    + '<div class="field" style="grid-column:1/-1"><label>٣) صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:(_pfDraft?_pfDraft.img||'':'')) : '')+'</div>'
     + '</div>'
-    + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (يظهر للعميل) *</label><textarea id="pf-desc" required rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:'')+'</textarea></div>'
-    + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" id="pf-sizes-wrap" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة * (لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" required value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : '')+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
+    + (ep ? '' : '<div class="form-actions" style="justify-content:flex-start;margin-top:10px"><button type="button" class="btn btn-soft btn-sm" id="pf-more-btn" onclick="pfQuickToggle()">'+(_pfMoreOpen?'إخفاء التفاصيل الإضافية':'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)')+'</button><span class="small muted" id="pf-draft-status" aria-live="polite"></span></div>')
+    + '<div id="pf-more"'+(_pfMoreOpen?'':' style="display:none"')+'>'
+    + '<div class="form-grid">'
+    + '<div class="field" id="pf-old-wrap"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+esc(ep?(ep.oldPrice||''):(_pfDraft?_pfDraft.old||'':''))+'" placeholder="بدون خصم" /></div>'
+    + '<div class="field" id="pf-qty-wrap"><label for="pf-quantity-type">نوع الكمية</label><select id="pf-quantity-type" onchange="pfQtyTypeToggle()"><option value="limited"'+(((ep?ep.quantityType:(_pfDraft?_pfDraft['quantity-type']:''))!=='open')?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع ويقف عند الصفر</option><option value="open"'+(((ep?ep.quantityType:(_pfDraft?_pfDraft['quantity-type']:''))==='open')?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
+    + '<div class="field" id="pf-stock-wrap"><label for="pf-stock">المخزون المتاح</label><input id="pf-stock" type="number" min="0" step="1" inputmode="numeric" value="'+esc(ep?ep.stock:(_pfDraft&&_pfDraft.stock!==''&&_pfDraft.stock!=null?_pfDraft.stock:'10'))+'" /><span class="small muted" id="pf-stock-hint"></span></div>'
+    + '<div class="field"><label for="pf-kind">نوع العنصر</label><select id="pf-kind" onchange="pfKindToggle()"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" id="pf-unit-wrap"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:''))||'piece')==='piece'?' selected':'')+'>قطعة</option><option value="kilo"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='kilo'?' selected':'')+'>كيلو</option><option value="liter"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='liter'?' selected':'')+'>لتر</option><option value="pack"'+(((ep?ep.unit:(_pfDraft?_pfDraft.unit:'')))==='pack'?' selected':'')+'>عبوة</option></select></div>'
+    + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:(_pfDraft&&_pfDraft.color?_pfDraft.color:'#11603f'))+'" style="padding:4px;height:44px" /></div>'
+    + '</div>'
+    + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="pf-desc" rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:(_pfDraft?_pfDraft.desc||'':''))+'</textarea></div>'
+    + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" id="pf-sizes-wrap" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : (_pfDraft?_pfDraft.sizes||'':''))+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
+    + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج / الخدمة')+'</button>'
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
@@ -8549,7 +8659,7 @@ function vendorProducts(b){
      بعد إعادة الرسم من window.__prodImportResult. */
   if(_canCreateProd && !(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending')))){
     h += '<section class="card form-card"><h3 style="margin:0 0 4px">أو ضيف منتجاتك كلها مرة واحدة من ملف Excel</h3>'
-      + '<p class="small muted" style="margin:0 0 8px">عندك طريقتين تضيف بيهم منتجات: <b>منتج منتج</b> من النموذج اللي فوق، أو <b>الكل مع بعض</b> من ملف Excel: نزّل القالب الجاهز، اكتب كل منتج في صف (الاسم والسعر والوصف إجباري والسعر أكبر من صفر، والباقي اختياري ومنه الصورة — بلا صورة هنحط افتراضية مناسبة — ومنه نوع الكمية: «محدودة» بمخزون ينقص مع البيع، أو «مفتوحة» بلا حد وتُجهَّز عند الطلب، والوصف اللي يظهر للعميل)، وبعدين ارفع الملف هنا. هنقولك كل صف نجح ولا فشل وليه — الصفوف السليمة تدخل حتى لو غيرها فشل، وصلّح الفاشل وارفعه لوحده. تقدر تضيف على دفعات متكررة حتى لو الاسم موجود عندك من قبل؛ الممنوع بس تكرار نفس الاسم جوه نفس الملف.</p>'
+      + '<p class="small muted" style="margin:0 0 8px">عندك طريقتين تضيف بيهم منتجات: <b>منتج منتج</b> من النموذج اللي فوق، أو <b>الكل مع بعض</b> من ملف Excel: نزّل القالب الجاهز، اكتب كل منتج في صف (الاسم والسعر بس إجباريان والسعر أكبر من صفر، والباقي اختياري ومنه الوصف ومنه الصورة — بلا صورة هنحط افتراضية مناسبة — ومنه نوع الكمية: «محدودة» بمخزون ينقص مع البيع، أو «مفتوحة» بلا حد وتُجهَّز عند الطلب، والوصف اللي يظهر للعميل)، وبعدين ارفع الملف هنا. هنقولك كل صف نجح ولا فشل وليه — الصفوف السليمة تدخل حتى لو غيرها فشل، وصلّح الفاشل وارفعه لوحده. تقدر تضيف على دفعات متكررة حتى لو الاسم موجود عندك من قبل؛ الممنوع بس تكرار نفس الاسم جوه نفس الملف.</p>'
       + '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
       + '<button class="btn btn-soft" type="button" onclick="downloadProductTemplate()">تنزيل قالب Excel الجاهز</button>'
       + '<button class="btn btn-ghost" type="button" id="pf-import-btn" onclick="document.getElementById(\'pf-import-file\').click()">اختر ملف Excel أو CSV</button><input id="pf-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="prodImportFileChosen(this)" aria-label="اختر ملف Excel أو CSV لاستيراد المنتجات" />'
@@ -8586,6 +8696,7 @@ function vendorProducts(b){
       + ' <span class="muted small">— '+(isOpenQty(p) ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+' — مبيعات سابقة: '+(_sold === null ? (_vfin.loading ? 'جاري تحميل…' : '—') : fmt(_sold))+'</span><br />'
       + '<span class="small muted">'+esc(p.desc)+'</span></div>'
       + '<div class="row-actions">'
+      + (_canCreateProd ? '<button class="btn btn-soft btn-sm" onclick="copyProduct(\''+p.id+'\')">نسخ المنتج</button>' : '')
       + (_canUpdateProd ? '<button class="btn btn-soft btn-sm" onclick="editingProd=\''+p.id+'\';render();window.scrollTo(0,0)">'+icon('edit')+' تعديل</button>'
         + '<button class="btn '+(p.active===false?'btn-green':'btn-gold')+' btn-sm" onclick="toggleProductActive(\''+p.id+'\')">'+(p.active===false?'إعادة النشر':'إيقاف المنتج')+'</button>' : '')
       + (_canDeleteProd ? '<button class="btn btn-danger btn-sm" onclick="askDeleteProduct(\''+p.id+'\')">'+icon('trash')+' مسح</button>' : '')
@@ -8606,7 +8717,7 @@ function saveProduct(ev){
   var img = (typeof imgVal==='function') ? imgVal('pf', (editingProd && prodOf(editingProd)) ? prodOf(editingProd).img : '') : '';
   var color = document.getElementById('pf-color').value;
   var desc = document.getElementById('pf-desc').value.trim();
-  if(!name || !(price>0) || !desc){ toast('أدخل اسم المنتج وسعرًا صحيحًا أكبر من صفر ووصفًا إجباريًا.', true); return; }
+  if(!name || !(price>0)){ toast('أدخل اسم المنتج وسعرًا صحيحًا أكبر من صفر — الوصف اختياري وتقدر تكمّله بعدين.', true); return; }
   if(editingProd){
     var p = prodOf(editingProd);
     p.name=name; p.price=price; p.oldPrice=(oldPrice&&oldPrice>price)?oldPrice:null; p.stock=isNaN(stock)?0:stock; p.img=img; p.color=color; p.desc=desc;
@@ -19940,14 +20051,20 @@ function imgUploadHTML(key, current){
     + '<div class="img-up-actions">'
     + '<button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById(\'imgfile-'+key+'\').click()">'+icon('plus')+' ارفع صورة</button>'
     + '<button type="button" class="btn btn-ghost btn-sm" id="imgclear-'+key+'" onclick="clearImg(\''+key+'\')"'+(src ? '' : ' style="display:none"')+'>إزالة الصورة</button>'
-    + '<span class="small muted">من الكاميرا أو المعرض أو ملفات الجهاز — المعاينة تظهر هنا قبل الحفظ، وتُحفظ الصورة مع البيانات.</span>'
+    + '<span class="small muted">من الكاميرا أو المعرض أو ملفات الجهاز — المعاينة تظهر هنا قبل الحفظ، وتتضغط الصورة تلقائيًا قبل الرفع.</span>'
+    + '<div id="imgprog-'+key+'" role="progressbar" aria-label="تقدّم رفع الصورة" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="display:none;width:100%;height:8px;border-radius:6px;background:var(--line);overflow:hidden"><div id="imgprogbar-'+key+'" style="height:100%;width:0;background:var(--green,#11603f);transition:width .2s"></div></div>'
+    + '<span class="small muted" id="imgstat-'+key+'" aria-live="polite"></span>'
     + '</div></div>';
 }
 function onImgPicked(key, input){
   var f = input.files && input.files[0];
   if(!f) return;
-  if(!/^image\//.test(f.type)){ toast('الملف المختار ليس صورة — اختر صورة صالحة.', true); return; }
+  var _st = document.getElementById('imgstat-' + key);
+  if(!/^image\//.test(f.type)){ toast('الملف المختار ليس صورة — اختر صورة (JPG أو PNG أو WebP) من الكاميرا أو المعرض.', true); if(_st) _st.textContent = 'الملف المختار ليس صورة — اختر صورة صالحة.'; return; }
+  if(f.size > 15 * 1024 * 1024){ toast('الصورة كبيرة أوي (أكتر من 15 ميجا) — اختر صورة أصغر أو صوّر بجودة أقل وحاول تاني.', true); if(_st) _st.textContent = 'الصورة كبيرة أوي (أكتر من 15 ميجا) — اختر صورة أصغر.'; return; }
+  if(_st) _st.textContent = 'بنجهّز الصورة ونضغطها تلقائيًا…';
   var rd = new FileReader();
+  rd.onerror = function(){ if(_st) _st.textContent = 'ماقدرناش نقرا الصورة من جهازك — جرّب صورة أخرى.'; toast('ماقدرناش نقرا الصورة من جهازك — جرّب صورة أخرى.', true); };
   rd.onload = function(){
     var img = new Image();
     img.onload = function(){
@@ -19968,9 +20085,12 @@ function onImgPicked(key, input){
          إرسال الإيصال متزامنًا قبل وصولها، فبقي «أرسل الإيصال» معطّلًا
          رغم المعاينة. أعد التقييم بعد الحفظ الفعلي (لا-op بلا نموذج). */
       try{ if(typeof w3RefreshReceiptSubmit === 'function') w3RefreshReceiptSubmit(); }catch(e){}
+      var _st2 = document.getElementById('imgstat-' + key);
+      if(_st2) _st2.textContent = 'اتضغطت الصورة تلقائيًا والمعاينة جاهزة — هتترفع عند الحفظ.';
+      if(key === 'pf' && typeof pfDraftSave === 'function') pfDraftSave();
       toast('تم تحميل الصورة ومعاينتها — ستُحفظ مع البيانات عند إتمام الحفظ.');
     };
-    img.onerror = function(){ try{ if(typeof w3RefreshReceiptSubmit === 'function') w3RefreshReceiptSubmit(); }catch(e){} toast('ماقدرناش نقرا هذه الصورة — جرّب صورة أخرى.', true); };
+    img.onerror = function(){ try{ if(typeof w3RefreshReceiptSubmit === 'function') w3RefreshReceiptSubmit(); }catch(e){} var _st3 = document.getElementById('imgstat-' + key); if(_st3) _st3.textContent = 'الصورة دي تالفة أو مش مدعومة — جرّب صورة JPG أو PNG أخرى.'; toast('ماقدرناش نقرا هذه الصورة — جرّب صورة أخرى.', true); };
     img.src = rd.result;
   };
   rd.readAsDataURL(f);
@@ -20017,51 +20137,60 @@ function dataUrlToBlob(dataUrl){
     return blob;
   }catch(e){ return null; }
 }
-function uploadPhotoFile(blob, kind){
+function uploadPhotoFile(blob, kind, onProgress){
   var fd = new FormData();
   fd.append('file', blob, blob.name || 'photo.jpg');
   fd.append('kind', kind);
   var headers = {};
   var tok = (typeof getToken === 'function') ? getToken() : '';
   if(tok) headers['Authorization'] = 'Bearer ' + tok;
-  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-  var timer = null;
-  if(ctrl) timer = setTimeout(function(){ try{ ctrl.abort(); }catch(e){} }, 60000);
-  var clear = function(){ if(timer){ clearTimeout(timer); timer = null; } };
-  /* لا Content-Type هنا عمدًا: المتصفح يضبط multipart boundary بنفسه. */
-  return fetch(API_BASE + '/uploads/photo', {method: 'POST', headers: headers, body: fd, signal: ctrl ? ctrl.signal : undefined}).then(function(res){
-    clear();
-    return res.text().then(function(txt){
+  /* XHR عشان شريط تقدّم الرفع الحقيقي (fetch مفيهوش upload progress).
+     لا Content-Type: المتصفح يضبط multipart boundary بنفسه. */
+  return new Promise(function(resolve, reject){
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', API_BASE + '/uploads/photo', true);
+    Object.keys(headers).forEach(function(k){ xhr.setRequestHeader(k, headers[k]); });
+    xhr.timeout = 60000;
+    if(xhr.upload && onProgress) xhr.upload.onprogress = function(ev){
+      if(ev.lengthComputable) onProgress(Math.min(100, Math.round(ev.loaded * 100 / ev.total)));
+    };
+    xhr.onload = function(){
       var data = null;
-      try{ data = txt ? JSON.parse(txt) : null; }catch(e){ data = null; }
-      if(!res.ok){
-        var msg = (data && data.message) ? String(data.message) : ('خطأ من المنصة (' + res.status + ')');
-        var err = new Error(msg);
-        err.status = res.status;
-        throw err;
+      try{ data = xhr.responseText ? JSON.parse(xhr.responseText) : null; }catch(e){ data = null; }
+      if(xhr.status < 200 || xhr.status >= 300){
+        var err = new Error((data && data.message) ? String(data.message) : ('خطأ من المنصة (' + xhr.status + ')'));
+        err.status = xhr.status; reject(err); return;
       }
-      if(!data || !data.url) throw new Error('لم يُرجع الخادم رابطًا للصورة');
-      return data.url;
-    });
-  }).catch(function(e){
-    clear();
-    if(e && e.name === 'AbortError'){
-      var ae = new Error('انتهت مهلة رفع الصورة — تحقق من الاتصال وحاول تاني.');
-      ae.isNetwork = true;
-      throw ae;
-    }
-    throw e;
+      if(!data || !data.url){ reject(new Error('لم يُرجع الخادم رابطًا للصورة')); return; }
+      if(onProgress) onProgress(100);
+      resolve(data.url);
+    };
+    xhr.onerror = function(){ var e = new Error('ماقدرناش نوصل للمنصة لرفع الصورة — تحقق من الاتصال وحاول تاني.'); e.isNetwork = true; reject(e); };
+    xhr.ontimeout = function(){ var e = new Error('انتهت مهلة رفع الصورة — تحقق من الاتصال وحاول تاني.'); e.isNetwork = true; reject(e); };
+    xhr.send(fd);
   });
 }
 /* يحوّل قيمة صورة واحدة إلى ما يُرسَل للخادم: '' بلا صورة، ورابط http(s)/
    نسبي كما هو، وdata: URL تُرفع الأول ويُرجَع رابطها العام. يرفض الوعد
    عند فشل الرفع — على المتصل إيقاف الحفظ وإظهار الخطأ، لا الحفظ بلا صورة. */
-function resolvePhotoValue(v, kind){
+function resolvePhotoValue(v, kind, key){
   if(!v) return Promise.resolve('');
   if(String(v).indexOf('data:') !== 0) return Promise.resolve(v);
   var blob = dataUrlToBlob(v);
   if(!blob) return Promise.reject(new Error('ماقدرناش نقرا الصورة المرفوعة — أعد رفعها.'));
-  return uploadPhotoFile(blob, kind);
+  var bar = key ? document.getElementById('imgprog-' + key) : null;
+  var fill = key ? document.getElementById('imgprogbar-' + key) : null;
+  var stat = key ? document.getElementById('imgstat-' + key) : null;
+  if(bar) bar.style.display = '';
+  if(stat) stat.textContent = 'بنرفع الصورة… 0%';
+  return uploadPhotoFile(blob, kind, function(pct){
+    if(fill) fill.style.width = pct + '%';
+    if(bar) bar.setAttribute('aria-valuenow', String(pct));
+    if(stat) stat.textContent = pct >= 100 ? 'اترفعت الصورة ✓' : ('بنرفع الصورة… ' + pct + '%');
+  }).catch(function(e){
+    if(stat) stat.textContent = 'فشل رفع الصورة — ' + (e && e.message ? e.message : 'حاول تاني.');
+    throw e;
+  });
 }
 function resolvePhotoUrl(key, kind){
   var v = (typeof imgVal === 'function') ? imgVal(key, '') : '';
@@ -20120,6 +20249,7 @@ function dnClearAccountDrafts(cid){
     ['diarb-join-draft-', 'diarb-adv-draft-', 'diarb-wizard-draft-'].forEach(function(pre){
       try{ localStorage.removeItem(pre + cid); }catch(e){}
     });
+    try{ Object.keys(localStorage).forEach(function(k){ if(k.indexOf('diarb-pf-draft-' + cid + '-') === 0) localStorage.removeItem(k); }); }catch(e){}
   }catch(e){}
 }
 var JR_DRAFT_KEY = 'diarb-join-draft-';
@@ -21343,8 +21473,8 @@ function renderOnboarding(){
       + '<div class="field"><label for="obp-stock">المخزون (للكمية المحدودة بس)</label><input id="obp-stock" type="number" min="0" step="1" value="'+esc(OB.draftProd.stock || '10')+'" /></div>'
       + '<div class="field"><label for="obp-kind">نوع العنصر</label><select id="obp-kind"><option value="product"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='product' ? ' selected' : '')+'>منتج للبيع</option><option value="service"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='service' ? ' selected' : '')+'>خدمة قابلة للحجز</option></select></div>'
       + '</div>'
-      + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج (يظهر للعميل) *</label><textarea id="obp-desc" required rows="2">'+esc(OB.draftProd.desc)+'</textarea></div>'
-      + ((OB.d && OB.d.cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة *</label><input id="obp-sizes" value="'+esc(OB.draftProd.sizes)+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /><span class="small muted">منتجات الملابس والعبايات لازم لها مقاسات — أو اكتب «مقاس واحد».</span></div>' : '')
+      + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)</label><textarea id="obp-desc" rows="2">'+esc(OB.draftProd.desc)+'</textarea></div>'
+      + ((OB.d && OB.d.cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة (اختياري)</label><input id="obp-sizes" value="'+esc(OB.draftProd.sizes)+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /><span class="small muted">مقاسات الملابس والعبايات اختيارية دلوقتي وتقدر تكمّلها بعدين من «إدارة نشاطي».</span></div>' : '')
       + '<div class="field" style="margin-top:12px"><label>صورة المنتج (اختياري — بلا صورة هنحط افتراضية مناسبة)</label>'+imgUploadHTML('obp', '')+'</div>'
       + '<div class="form-actions"><button class="btn btn-soft" onclick="obAddProduct()">'+icon('plus')+' أضف هذا المنتج</button></div>';
     if(OB.products.length){
@@ -21388,9 +21518,9 @@ function obAddProduct(){
   var name = v('obp-name'), price = parseFloat(v('obp-price')), stock = parseInt(v('obp-stock'), 10);
   if(!name){ toast('اكتب اسم المنتج أو الخدمة الأول.', true); var _obN = document.getElementById('obp-name'); if(_obN) _obN.focus(); return; }
   if(!(price > 0)){ toast('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).', true); var _obP = document.getElementById('obp-price'); if(_obP) _obP.focus(); return; }
-  if(!v('obp-desc')){ toast('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.', true); var _obD = document.getElementById('obp-desc'); if(_obD) _obD.focus(); return; }
+  /* Ahmed 2026-12-15: الوصف اختياري في الإضافة السريعة — يُكمل بعدين. */
   /* Phase-A UX: نفس قاعدة لوحة التاجر — أزياء بلا مقاسات تُرفض هنا بدري بدل ما تعدي من الإعداد وتترفض بعدين في اللوحة. */
-  if(OB.d && OB.d.cat==='fashion' && !parseSizesList(v('obp-sizes')).length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد».', true); var _obS = document.getElementById('obp-sizes'); if(_obS) _obS.focus(); return; }
+  /* Ahmed 2026-12-15: المقاسات اختيارية في الإضافة السريعة — تُكمل بعدين. */
   /* R35 (S4-D08/D14): the kind rides with the draft product — a service
      section defaults to 'service', so a course / home service / car
      service added here is bookable from day one. */
@@ -27318,7 +27448,7 @@ saveProduct = function(ev){
      الكمية المفتوحة/الخدمة: المخزون معطّل فلا يُطلب رقم. */
   if(!name){ toast('اكتب اسم المنتج أو الخدمة الأول.', true); document.getElementById('pf-name').focus(); return; }
   if(!(price > 0)){ toast('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).', true); document.getElementById('pf-price').focus(); return; }
-  if(!desc){ toast('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.', true); document.getElementById('pf-desc').focus(); return; }
+  /* Ahmed 2026-12-15: الوصف اختياري في الإضافة السريعة — يُكمل بعدين. */
   if(oldRaw !== '' && !(oldPrice > price)){ toast('السعر قبل الخصم لازم يكون أكبر من السعر الحالي — عدّله أو سيبه فاضي لو مفيش خصم.', true); document.getElementById('pf-old').focus(); return; }
   if(quantityType !== 'open' && (isNaN(stock) || stock < 0)){ toast('اكتب المخزون / عدد المتاح رقمًا صحيحًا صفر أو أكثر (صفر يعني غير متاح دلوقتي).', true); document.getElementById('pf-stock').focus(); return; }
   var b = bizOf(VENDOR_BIZ);
@@ -27337,7 +27467,7 @@ saveProduct = function(ev){
      للتاجر اللي لسه مدفعش أول اشتراك — التعديل على منتج موجود مش
      نشر جديد فمبيتقفلش. */
   if(!editingProd && typeof firstPayGuard === 'function' && firstPayGuard()) return;
-  if(kind !== 'service' && b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); var _pfSizes = document.getElementById('pf-sizes'); if(_pfSizes) _pfSizes.focus(); return; }
+  /* Ahmed 2026-12-15: المقاسات اختيارية في الإضافة السريعة — تُكمل بعدين. */
   /* R56 (Defect 1): الصورة المختارة data: URL كانت تُمسح إلى imageUrl ''
      فيُحفظ المنتج بلا صورة. تُرفع الصورة الأول إلى POST /uploads/photo
      ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الحفظ برسالة صادقة
@@ -27348,7 +27478,7 @@ saveProduct = function(ev){
   if(window.__savingProduct){ return; }
   window.__savingProduct = true;
   var __doneSaving = function(){ window.__savingProduct = false; };
-  resolvePhotoValue(img, 'product').then(function(uploadedUrl){
+  resolvePhotoValue(img, 'product', 'pf').then(function(uploadedUrl){
   img = uploadedUrl || '';
   var payload = {nameAr: name, description: desc, categoryId: (S.catUuid && S.catUuid[b.cat]) || '', price: price, stock: isNaN(stock) ? 0 : stock, quantityType: quantityType, imageUrl: img, sizes: sizesArr, kind: (document.getElementById('pf-kind') ? document.getElementById('pf-kind').value : 'product'), unit: unitVal};
   if(oldPrice && oldPrice > price) payload.oldPrice = oldPrice;  if(editingProd){
@@ -27358,7 +27488,7 @@ saveProduct = function(ev){
       if(p){ p.name = name; p.price = price; p.oldPrice = (oldPrice && oldPrice > price) ? oldPrice : null; p.stock = isNaN(stock) ? 0 : stock; p.img = img || p.img || defaultProductImg(p); p.color = color; p.desc = desc; p.sizes = sizesArr; p.kind = payload.kind; p.unit = unitVal; p.quantityType = quantityType; }
       addLog('عدّل صاحب نشاط «' + b.name + '» منتجه «' + name + '» — حُفظ التعديل على المنصة.');      editingProd = null;
       /* Phase-A UX: مسح مسودات النموذج بعد النجاح وإلا أعاد الرسم حقن قيم العنصر المحفوظ في نموذج الإضافة الفارغ. */
-      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['pf-name','pf-price','pf-old','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes']);
+      if(typeof pfDraftClear === 'function') pfDraftClear();
       if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
       refreshServerProducts(b.id).then(function(){ render(); });
       toast('تم حفظ تعديلات المنتج.');
@@ -27367,7 +27497,7 @@ saveProduct = function(ev){
     dnCreatePost('/vendors/' + b.id + '/products', payload).then(function(sp){
       if(sp && sp.id){ var lp = srvProductToLocal(sp); lp.img = img || lp.img; lp.color = color; lp.sizes = sizesArr; lp.kind = kind; lp.unit = unitVal; lp.quantityType = quantityType; var exLp = prodOf(lp.id); if(exLp){ exLp.sizes = sizesArr; exLp.unit = unitVal; } else S.products.unshift(lp); }
       addLog('أضاف صاحب نشاط «' + b.name + '» منتجًا جديدًا «' + name + '» — حُفظ على المنصة ويظهر في صفحة نشاطه وقسمه والبحث.');      if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
-      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['pf-name','pf-price','pf-old','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes']);
+      if(typeof pfDraftClear === 'function') pfDraftClear();
       refreshServerProducts(b.id).then(function(){ render(); });
       toast('تمت الإضافة — يظهر الآن في صفحة نشاطك وقسمه والبحث. النموذج فاضي دلوقتي لو عاوز تضيف عنصر تاني.');
     }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نإضافة المنتج — حاول مرة أخرى.'), true); }).then(__doneSaving, __doneSaving);
@@ -27399,8 +27529,8 @@ toggleProductActive = function(pid){
   if(!teamCan('updateProducts')){ teamDeny('تعديل المنتجات'); return; }
   /* منتج قديم ناقص: أي تعديل (ومنها الإيقاف/النشر) يلزم إكمال
      الوصف والسعر الأول من نموذج التعديل — نفس قاعدة الخادم. */
-  if(!String(p.desc || '').trim() || !(Number(p.price) > 0)){
-    toast('المنتج ده قديم وناقصه ' + (!String(p.desc || '').trim() ? 'وصف' : 'سعر صحيح أكبر من صفر') + ' — كمّله من «تعديل» الأول وبعدين أوقفه أو انشره.', true);
+  if(!(Number(p.price) > 0)){
+    toast('المنتج ده قديم وناقصه سعر صحيح أكبر من صفر — كمّله من «تعديل» الأول وبعدين أوقفه أو انشره.', true);
     return;
   }
   var next = (p.active === false) ? true : false;
@@ -46659,9 +46789,9 @@ function w45InjectOpsCancel(kind, id){
    مسار التاجر pf-sizes: قسم النشاط fashion) — وباقي الأقسام اختيارية
    فلا تُحظر منتجات بلا مقاسات أصلًا. p.cat احتياط لو غاب النشاط. */
 function w45ProductSizesRequired(p){
-  if(p && p.kind === 'service') return false; /* R4-D607: الخدمة بلا مقاسات حتى في نشاط أزياء */
-  var b = (p && typeof bizOf === 'function') ? bizOf(p.biz) : null;
-  return !!((b && b.cat === 'fashion') || (p && p.cat === 'fashion'));
+  /* Ahmed 2026-12-15: المقاسات اختيارية في الإضافة السريعة وتُكمل
+     بعدين — تعديل المالك لا يحبس منتج أزياء أُضيف بلا مقاسات. */
+  return false;
 }
 function w45EditProduct(pid){
   if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل المنتجات')) return;
@@ -46672,7 +46802,7 @@ function w45EditProduct(pid){
   var sizesReq = w45ProductSizesRequired(p);
   openModal('<div class="modal-head"><h3>تعديل المنتج «' + esc(p.name || '') + '»</h3></div>'
     + '<div class="field"><label for="w45-p-name">اسم المنتج</label><input id="w45-p-name" value="' + esc(p.name || '') + '" /></div>'
-    + '<div class="field"><label for="w45-p-desc">الوصف *</label><textarea id="w45-p-desc" required rows="2">' + esc(p.desc || '') + '</textarea></div>'
+    + '<div class="field"><label for="w45-p-desc">الوصف (اختياري — يُكمل بعدين)</label><textarea id="w45-p-desc" rows="2">' + esc(p.desc || '') + '</textarea></div>'
     + '<div class="field"><label for="w45-p-price">السعر (ج.م) *</label><input id="w45-p-price" type="number" min="0" step="any" inputmode="decimal" value="' + (p.price != null ? p.price : '') + '" /></div>'
     + '<div class="field"><label for="w45-p-quantity-type">نوع الكمية</label><select id="w45-p-quantity-type"><option value="limited"' + (p.quantityType==='open' ? '' : ' selected') + '>كمية محدودة — مخزون ينقص مع البيع</option><option value="open"' + (p.quantityType==='open' ? ' selected' : '') + '>كمية مفتوحة — بلا حد</option></select></div>'
     + '<div class="field"><label for="w45-p-stock">المخزون (للكمية المحدودة بس)</label><input id="w45-p-stock" type="number" min="0" step="1" value="' + (p.stock != null ? p.stock : '') + '" /></div>'
@@ -46689,9 +46819,8 @@ function w45SaveProduct(pid, isUuid){
   if(!name){ toast('اسم المنتج مطلوب.', true); return; }
   var price = parseFloat(gv('w45-p-price'));
   if(!(price > 0)){ toast('سعر المنتج لازم يكون أكبر من صفر.', true); return; }
-  if(!gv('w45-p-desc')){ toast('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.', true); return; }
+  /* Ahmed 2026-12-15: الوصف اختياري — يُكمل بعدين. */
   /* R4-D605: نفس رفض D603 — رسالة عربية وتركيز على حقل المقاسات. */
-  if(w45ProductSizesRequired(p) && !parseSizesList(gv('w45-p-sizes')).length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); var _w45Sizes = document.getElementById('w45-p-sizes'); if(_w45Sizes) _w45Sizes.focus(); return; }
   var stockRaw = gv('w45-p-stock');
   var payload = {nameAr: name, description: gv('w45-p-desc'), price: isNaN(price) ? 0 : price, sizes: gv('w45-p-sizes'), quantityType: (gv('w45-p-quantity-type')==='open' ? 'open' : 'limited'), isAvailable: !!(document.getElementById('w45-p-avail') || {}).checked};
   if(stockRaw !== '') payload.stock = parseInt(stockRaw, 10) || 0;
@@ -49048,7 +49177,17 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
     'صاحب النشاط':'Business owner','صاحبة النشاط':'Business owner','إدارة':'Manage','لوحة صاحب النشاط':'Business dashboard',
     'منتجاتي':'My products','إضافة منتج':'Add product','تعديل المنتج':'Edit product','حذف المنتج':'Delete product',
     'إعلاناتي':'My ads','إضافة إعلان':'Add ad','موظفو نشاطي':'My business team','طلبات نشاطي':'My business orders',
-    'حجوزات نشاطي':'My business bookings','مدفوعات نشاطي':'My business payments','تقارير نشاطي':'My business reports'
+    'حجوزات نشاطي':'My business bookings','مدفوعات نشاطي':'My business payments','تقارير نشاطي':'My business reports',
+    'نسخ المنتج':'Copy product','عاوز تبيع حاجة؟':'Want to sell something?',
+    'أضف منتج لنشاطي':'Add a product to my business','انشر إعلان في الإعلانات المبوبة':'Post a classified ad',
+    'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)':'More details (optional — finish later)',
+    'إخفاء التفاصيل الإضافية':'Hide extra details',
+    '١) اسم المنتج / الخدمة *':'1) Product / service name *','٢) السعر (ج.م) *':'2) Price (EGP) *',
+    '٣) صورة المنتج / الخدمة (اختياري)':'3) Product / service photo (optional)',
+    'وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)':'Product description (optional — shown to customers, finish later)',
+    'المقاسات المتاحة (اختياري — لأقسام الملابس والعبايات بس)':'Available sizes (optional — fashion only)',
+    'المخزون المتاح':'Available stock','نوع الكمية':'Quantity type','نوع العنصر':'Item type',
+    'امسح المسودة وابدأ من جديد':'Discard draft and start over'
   };
   var KEYS = Object.keys(DICT).sort(function(a,b){ return b.length - a.length; });
   var origText = (typeof WeakMap === 'function') ? new WeakMap() : null;
