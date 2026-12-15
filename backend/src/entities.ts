@@ -1143,6 +1143,11 @@ export class Order {
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) amountDueNow!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) balanceDue!: number;
   @Column({ type: 'varchar', nullable: true }) balanceMethod?: BalanceMethod | null;
+  /** Split-online second receipt: how/when the remaining balance
+   *  was actually collected ('online' + timestamp on vendor
+   *  confirm of the balance receipt). Null until then. */
+  @Column({ type: 'varchar', nullable: true }) balancePaidMethod?: 'cash_on_delivery' | 'online' | null;
+  @Column({ type: 'timestamptz', nullable: true }) balancePaidAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
   @OneToMany(() => OrderItem, (i) => i.order, { cascade: true }) items!: OrderItem[];

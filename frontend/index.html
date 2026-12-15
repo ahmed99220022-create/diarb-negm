@@ -9120,7 +9120,7 @@ function vendorOrders(myOrders){
       + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+w3OrderPhonesHTML(o)+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(safeUrl(o.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(o.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+'</span><br />'
       + '<span>'+escU(o.items)+'</span><br />'
       + (o.flow==='v2' ? '<span class="muted small">العنوان: '+esc(o.address||'—')+'</span><br />' : '')
-      + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>'))+'<br />'
+      + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.paymentStatus==='partially_paid' ? '<span class="pill pill-conf">مدفوع جزئيًا — الباقي '+egp(o.balanceDue||0)+' أونلاين</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>')))+'<br />'
       + (o.status==='awaiting_payment_confirmation' && w3HasReceipt(o) ? '<span class="small">'+(o.receiptNumber ? 'إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.' : 'أرسل صاحب الطلب صورة الإيصال — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — افتحها وطابقها مع تحويلك قبل التأكيد.')+'</span>' + ((o.receiptPhotoUrl || o.hasReceiptPhoto) ? w3ReceiptPhotoThumb(o.receiptPhotoUrl, o) : '') + '<br />' : '')
       + (o.status==='awaiting_payment_confirmation' && !w3HasReceipt(o) ? '<span class="small muted">لم يرسل صاحب الطلب رقم الإيصال أو صورة الإيصال بعد — اطلب منه إرساله من «طلباتي وحجوزاتي» قبل تأكيد الاستلام.</span><br />' : '')
       + '<span class="muted small">'+esc(o.time)+' — الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'+(o.discount? ' <span class="muted small">(بعد خصم '+egp(o.discount)+')</span>':'')
@@ -9144,6 +9144,7 @@ function orderActions(o){
   if(o.flow==='v2'){
     var btns = '';
     if(o.status==='awaiting_payment_confirmation') btns = (_cf ? ((w3HasReceipt(o) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'order\',\''+o.id+'\')">تم استلام المبلغ — '+ltr(o.no||'')+' — '+egp(w3OnlineTotalOf(o))+'</button>' : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد أول ما يبعته.</span>')+(o.fee? '<span class="small muted">+ توصيل '+egp(o.fee)+' كاش لمسؤول التوصيل عند الاستلام (ليست من مبلغ التحويل)</span>':'')+'<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'order\',\''+o.id+'\')">لم يصلني الدفع</button>') : '')+(_cx ? '<button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>' : '');
+    else if(o.paymentStatus==='partially_paid' && o.balanceMethod==='online' && o.receiptStatus==='pending') btns = (_cf ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'order\',\''+o.id+'\')">تم استلام باقي المبلغ — '+ltr(o.no||'')+' — '+egp(o.balanceDue||0)+'</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'order\',\''+o.id+'\')">لم يصلني باقي الدفع</button>' : '');
     else if(o.status==='received') btns = (_up ? '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'preparing\')">قبول وبدء التحضير</button>' : '')+(_cx ? '<button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>' : '');
     else if(o.status==='preparing') btns = _up ? '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'with_courier\')">تسليم الطلب لمسؤول التوصيل</button>' : '';
     else if(o.status==='with_courier') btns = _up ? '<button class="btn btn-gold btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'delivered\')">تأكيد التسليم للمستخدم</button>' : '';
@@ -28936,7 +28937,7 @@ function w3MirrorOrder(o){
     paymentModeSnapshot:(o.paymentModeSnapshot||null),
     amountDueNow:(o.amountDueNow!=null ? Number(o.amountDueNow) : null),
     balanceDue:(o.balanceDue!=null ? Number(o.balanceDue) : null),
-    balanceMethod:(o.balanceMethod||null),
+    balanceMethod:(o.balanceMethod||null), balancePaidMethod:(o.balancePaidMethod||null), balancePaidAt:(o.balancePaidAt||null),
     walletCreditApplied:(o.walletCreditApplied!=null ? Number(o.walletCreditApplied) : 0),
     receiptMethod:(o.receiptMethod||o.paymentMethod||null), sizeText:w3ExtractSizeText(o),
     /* S4b — لقطة بيانات دفع التاجر وقت الطلب (الأسماء محذوفة من
@@ -29503,6 +29504,8 @@ function w3ServerMethodOf(ent){
    استرداد مطبَّق (الخادم يرفض أي مبلغ آخر). */
 function w3ReceiptAmountOf(ent){
   if(!ent) return 0;
+  /* Split-online second receipt: balance owed online after deposit. */
+  if(ent.paymentStatus==='partially_paid' && ent.balanceMethod==='online' && Number(ent.balanceDue)>0) return Number(ent.balanceDue);
   if(ent.amountDueOnline!=null) return Number(ent.amountDueOnline)||0;
   if(ent.onlineTotal!=null) return Number(ent.onlineTotal)||0;
   return w3OnlineAmount(ent);
@@ -39612,7 +39615,7 @@ function mineUnifiedHTML(){
         + (e.status==='cancelled' ? '<br /><span class="pill pill-late">ملغي — لا يظهر في التتبع النشط</span>' : '')
         + minePayLine(e) + mineRefundLine(e)
         + ((e.ent && w3HasReceipt(e.ent)) ? (function(){ var _rs = e.ent.receiptStatus || ''; var _hasNo = !!e.ent.receiptNumber; var _hasPh = !!e.ent.receiptPhotoUrl; var _what = _hasNo ? ('إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>' + (_hasPh ? ' وصورة الإيصال' : '')) : 'أرسلت صورة الإيصال'; var _rej = _hasNo ? ('الإيصال رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>') : 'صورة الإيصال'; if(_rs==='confirmed') return '<br /><span class="small muted">'+_what+' — تم تأكيد استلام الدفع.</span>'; if(_rs==='rejected') return '<br /><span class="small" style="color:#c0392b">رُفس '+_rej+' — أرسل إيصالًا صحيحًا.</span>'; return '<br /><span class="small muted">'+_what+' — بانتظار تأكيد صاحب النشاط.</span>'; })() : '')
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="openOrderTimeline(\''+e.kind+'\',\''+e.id+'\')">السجل الزمني الكامل</button>' + w4CancelBtnHTML(e) + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && (e.paymentStatus==='awaiting_payment_confirmation' || e.paymentStatus==='pending_payment')) ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">أدخل رقم الإيصال</button>' : '') + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && e.paymentStatus==='receipt_submitted') ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">عرض الإيصال المُرسل</button>' : '') + '</div></div>';
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="openOrderTimeline(\''+e.kind+'\',\''+e.id+'\')">السجل الزمني الكامل</button>' + w4CancelBtnHTML(e) + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && (e.paymentStatus==='awaiting_payment_confirmation' || e.paymentStatus==='pending_payment' || (e.paymentStatus==='partially_paid' && e.ent.balanceMethod==='online' && Number(e.ent.balanceDue)>0 && e.ent.receiptStatus!=='pending'))) ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">أدخل رقم الإيصال</button>' : '') + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && e.paymentStatus==='receipt_submitted') ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">عرض الإيصال المُرسل</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }

@@ -2829,6 +2829,8 @@ export class CommerceService {
       balanceDue: (o as Order).paymentModeSnapshot
         ? Number((o as Order).balanceDue ?? 0)
         : (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? 0 : Number(o.total)),
+      balancePaidMethod: (o as Order).balancePaidMethod ?? null,
+      balancePaidAt: (o as Order).balancePaidAt ?? null,
       balanceMethod: (o as Order).balanceMethod
         ?? (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? null : 'cash_on_delivery'),
       amountDueOnline: round2(((o as Order).paymentModeSnapshot
@@ -4137,7 +4139,8 @@ export class CommerceService {
       const freshCancelled = await this.orders.findOne({ where: { id: o.id } });
       return this.presentOrderLoaded(freshCancelled ?? o);
     }
-    if (o.status !== 'awaiting_payment_confirmation') {
+    const balanceStage = this.orderBalanceReceiptStage(o);
+    if (o.status !== 'awaiting_payment_confirmation' && !balanceStage) {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('الطلب ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الطلب.');
     }
@@ -4148,7 +4151,9 @@ export class CommerceService {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('مفيش إيصال معلّق للطلب ده — العميل لازم يبعت إيصال الدفع الأول.');
     }
-    o.status = 'confirmed'; o.paymentStatus = 'paid';
+    const priorStatus = o.status;
+    o.status = balanceStage ? o.status : 'confirmed';
+    o.paymentStatus = this.stageOrderReceiptConfirm(o);
     // Fix round 8 (D3/N8) — stamp the payment date for /payments/mine.
     if (!o.paidAt) o.paidAt = new Date();
     // Fix round 14 — a direct confirm also confirms a pending receipt
@@ -4164,8 +4169,10 @@ export class CommerceService {
     await this.moneyTx(async (em) => {
       const orders = this.moneyRepo(em, Order, this.orders);
       const claim = await orders.update(
-        { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
-        { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt ?? undefined });
+        { id: o.id, status: priorStatus, receiptStatus: 'pending' },
+        { status: o.status, paymentStatus: o.paymentStatus, paidAt: o.paidAt ?? undefined,
+          ...(o.balancePaidMethod ? { balancePaidMethod: o.balancePaidMethod } : {}),
+          ...(o.balancePaidAt ? { balancePaidAt: o.balancePaidAt } : {}) });
       if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       await this.markOrderReceiptConfirmed(o, user, em);
       await orders.save(o);
@@ -4178,7 +4185,7 @@ export class CommerceService {
         try {
           await idem.save(idem.create({
             kind: 'payment_confirmation', orderId: o.id, idempotencyKey,
-            actorId: user.id, amount: Number(o.total),
+            actorId: user.id, amount: Number(o.receiptAmount ?? o.total),
           }));
           if (em) await em.query('RELEASE SAVEPOINT confirm_payment_idem');
         } catch (e) {
@@ -4202,7 +4209,7 @@ export class CommerceService {
         actorId: user.id, actorName,
         action: 'order.payment_confirmed', resourceType: 'order',
         resourceId: o.id, resourceName: o.orderNumber,
-        details: { orderNumber: o.orderNumber, amount: Number(o.total), viaTeamMember: actorKind === 'team' },
+        details: { orderNumber: o.orderNumber, amount: Number(o.receiptAmount ?? o.total), stage: balanceStage ? 'balance' : 'initial', paymentStatus: o.paymentStatus, viaTeamMember: actorKind === 'team' },
       }));
     });
     if (idemReplay) return this.getOrder(orderId, user);
@@ -5542,6 +5549,29 @@ export class CommerceService {
     return round2(due - Number(o.walletCreditApplied ?? 0));
   }
 
+  /** Split policy snapshot with a real remaining balance. */
+  private orderHasSplitBalance(o: Order): boolean {
+    return (o.paymentModeSnapshot === 'split_online' || o.paymentModeSnapshot === 'split_cash')
+      && Number(o.balanceDue ?? 0) > 0.005;
+  }
+  /** Second stage: deposit confirmed, online balance still owed. */
+  private orderBalanceReceiptStage(o: Order): boolean {
+    return o.paymentModeSnapshot === 'split_online' && o.balanceMethod === 'online'
+      && Number(o.balanceDue ?? 0) > 0.005 && o.paymentStatus === 'partially_paid';
+  }
+  /** Payment status after a vendor-confirmed order receipt: deposit
+   *  confirm -> partially_paid (balance still owed, never 'paid');
+   *  balance confirm -> paid + balancePaidMethod/At recorded. */
+  private stageOrderReceiptConfirm(o: Order): 'paid' | 'partially_paid' {
+    if (this.orderBalanceReceiptStage(o)) {
+      o.balancePaidMethod = 'online';
+      if (!o.balancePaidAt) o.balancePaidAt = new Date();
+      return 'paid';
+    }
+    if (this.orderHasSplitBalance(o)) return 'partially_paid';
+    return 'paid';
+  }
+
   // R60 — receipt number AND/OR receipt photo (Ahmed 2026-12-06):
   // the customer may send the transfer number, a photo of the
   // receipt, or both. `receiptNumber` is required-unless-photo; at
@@ -5991,7 +6021,8 @@ export class CommerceService {
     if (orderVendor && !paymentDetailForMethod(input.method, orderVendor.paymentDetails, null)) {
       throw new BadRequestException('وسيلة الدفع دي مش مشغلة عند التاجر دلوقتي — اختار وسيلة تانية أو كلم التاجر');
     }
-    const expected = this.onlinePayableForOrder(o);
+    const balanceStage = this.orderBalanceReceiptStage(o);
+    const expected = balanceStage ? round2(Number(o.balanceDue)) : this.onlinePayableForOrder(o);
     if (Math.abs(input.amount - expected) > 0.005) {
       throw new BadRequestException(`مبلغ الإيصال لازم يساوي المبلغ المستحق أونلاين بالظبط (${expected} جنيه) — رسوم التوصيل (${Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)} جنيه) كاش عند التسليم ومش من مبلغ التحويل.`);
     }
@@ -6074,11 +6105,12 @@ export class CommerceService {
     o.receiptAmount = input.amount;
     o.receiptStatus = 'pending';
     o.receiptSubmittedAt = new Date();
-    o.paymentStatus = 'receipt_submitted';
+    // Balance receipt keeps partially_paid (deposit already confirmed).
+    o.paymentStatus = balanceStage ? 'partially_paid' : 'receipt_submitted';
     await this.orders.save(o);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'order.receipt_submitted', resourceType: 'order',
-      resourceId: o.id, details: { orderNumber: o.orderNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash, crossMethodDuplicate, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, senderMismatch: sender.mismatch, senderMismatchDetail: sender.senderName, amount: input.amount },
+      resourceId: o.id, details: { orderNumber: o.orderNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash, crossMethodDuplicate, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, senderMismatch: sender.mismatch, senderMismatchDetail: sender.senderName, amount: input.amount, stage: balanceStage ? 'balance' : 'initial' },
     }));
     const evidence = this.receiptEvidence(input);
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
@@ -6513,7 +6545,8 @@ export class CommerceService {
       const freshCancelled = await this.orders.findOne({ where: { id: o.id } });
       return this.presentOrderLoaded(freshCancelled ?? o);
     }
-    if (o.status !== 'awaiting_payment_confirmation') {
+    const balanceStage = this.orderBalanceReceiptStage(o);
+    if (o.status !== 'awaiting_payment_confirmation' && !balanceStage) {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('الطلب ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الطلب.');
     }
@@ -6524,7 +6557,9 @@ export class CommerceService {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('مفيش إيصال معلّق للطلب ده.');
     }
-    o.status = 'confirmed'; o.paymentStatus = 'paid';
+    const priorStatus = o.status;
+    o.status = balanceStage ? o.status : 'confirmed';
+    o.paymentStatus = this.stageOrderReceiptConfirm(o);
     if (!o.paidAt) o.paidAt = new Date();
     // Prio-money: claim + receipt confirm + history + audit in ONE
     // transaction (delivery/notify after commit, healed on replay).
@@ -6533,8 +6568,10 @@ export class CommerceService {
       const orders = this.moneyRepo(em, Order, this.orders);
       // R3 F1a — conditional claim (multi-instance backstop).
       const claim = await orders.update(
-        { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
-        { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt });
+        { id: o.id, status: priorStatus, receiptStatus: 'pending' },
+        { status: o.status, paymentStatus: o.paymentStatus, paidAt: o.paidAt,
+          ...(o.balancePaidMethod ? { balancePaidMethod: o.balancePaidMethod } : {}),
+          ...(o.balancePaidAt ? { balancePaidAt: o.balancePaidAt } : {}) });
       if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       await this.markOrderReceiptConfirmed(o, user, em);
       await orders.save(o);
@@ -6549,7 +6586,7 @@ export class CommerceService {
         actorId: user.id, actorName,
         action: 'order.receipt_confirmed', resourceType: 'order',
         resourceId: o.id, resourceName: o.orderNumber,
-        details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total), viaTeamMember: actorKind === 'team' },
+        details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total), stage: balanceStage ? 'balance' : 'initial', paymentStatus: o.paymentStatus, viaTeamMember: actorKind === 'team' },
       }));
     });
     await this.createDeliveryForOrder(o, v);
@@ -6597,7 +6634,8 @@ export class CommerceService {
     // flow. Mirrors confirmPayment (:1929).
     // إصلاح فلوس (3): رفض إيصال طلب ملغي مسموح لقفل الإيصال
     // المعلّق بلا استرداد (غير مؤكد) وبلا إحياء الطلب.
-    if (o.status !== 'awaiting_payment_confirmation' && o.status !== 'cancelled') {
+    const balanceStage = this.orderBalanceReceiptStage(o);
+    if (o.status !== 'awaiting_payment_confirmation' && o.status !== 'cancelled' && !balanceStage) {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('الطلب ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الطلب.');
     }
@@ -6606,11 +6644,12 @@ export class CommerceService {
       throw new BadRequestException('مفيش إيصال معلّق للطلب ده.');
     }
     o.receiptStatus = 'rejected';
-    o.paymentStatus = 'awaiting_payment_confirmation';
+    // Rejected balance receipt: deposit stays confirmed, resubmit allowed.
+    o.paymentStatus = balanceStage ? 'partially_paid' : 'awaiting_payment_confirmation';
     // R3 F1a — conditional claim: confirm-vs-reject has one winner.
     const claim = await this.orders.update(
       { id: o.id, status: o.status, receiptStatus: 'pending' },
-      { receiptStatus: 'rejected', paymentStatus: 'awaiting_payment_confirmation' });
+      { receiptStatus: 'rejected', paymentStatus: o.paymentStatus });
     if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
     await this.receipts.update(
       { kind: 'order', orderId: o.id, status: 'pending' },
@@ -6619,7 +6658,7 @@ export class CommerceService {
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'order.receipt_rejected', resourceType: 'order',
-      resourceId: o.id, resourceName: o.orderNumber, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null, viaTeamMember: actorKind === 'team' },
+      resourceId: o.id, resourceName: o.orderNumber, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null, stage: balanceStage ? 'balance' : 'initial', viaTeamMember: actorKind === 'team' },
     }));
     // S4b — a 'fake' rejection strikes the customer (2 = flagged,
     // 3 = online payment locked, cash only). Other reasons never
