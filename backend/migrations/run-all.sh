@@ -97,6 +97,7 @@ FILES=(
   global-money-wallet-ledger-immutable.sql
   option-toggles.sql
   delivery-fee-place-name-en.sql
+  design216-ease-order-extras-policy.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
@@ -107,6 +108,17 @@ CONVERGENT=(
   # trigger must not stay dropped because the file once applied).
   audit-append-only.sql
 )
+
+# Orphan guard (gap audit 2026-12-15): a migration file on disk that
+# is in neither FILES nor CONVERGENT would silently never reach a
+# synchronize-off deploy. Fail loudly; allowlist = rollback tool only.
+for _f in "$DIR"/*.sql; do
+  _b="$(basename "$_f")"
+  case " ${FILES[*]} ${CONVERGENT[*]} ultimate-db-hardening-rollback.sql " in
+    *" $_b "*) ;;
+    *) echo "FAILED orphan migration not in chain: $_b" >&2; exit 1 ;;
+  esac
+done
 
 # Phase8-C fresh-DB preflight: the chain's uuid PK defaults call
 # uuid_generate_v4() (uuid-ossp). Supabase provides it; a plain fresh
