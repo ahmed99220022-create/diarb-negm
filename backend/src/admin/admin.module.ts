@@ -2092,8 +2092,8 @@ export class AdminService {
    *  Vendor/employee scope keys stay team-grantable codes only —
    *  even the owner cannot mint an admin.* team grant through a
    *  toggle (that path is a custom role, deliberately). */
-  private assertToggleKeyAllowed(optionKey: string, scope: string): void {
-    if (optionKey === '*'
+  private assertToggleKeyAllowed(optionKey: string | undefined, scope: string | undefined): void {
+    if (!optionKey || optionKey === '*'
       || (!KNOWN_OPTION_KEYS.has(optionKey) && !isGrantablePermission(optionKey))) {
       throw new BadRequestException(`الخيار «${optionKey}» مش كود صلاحية معروف في المنصة`);
     }
@@ -2137,6 +2137,7 @@ export class AdminService {
   ) {
     await this.assertOwner(admin, 'admin.config');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    this.assertToggleKeyAllowed(q.optionKey?.trim(), q.scope);
     try {
       return await clearOptionToggle(this.ds, {
         optionKey: q.optionKey, scope: q.scope,

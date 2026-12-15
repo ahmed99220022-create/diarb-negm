@@ -977,6 +977,17 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'jobs.create': ['نشر وظائف باسم النشاط', 'الإعلانات والوظائف', false],
 };
 
+/** Money-sensitive team codes (catalog flag): default OFF for every
+ *  employee — they exist only by explicit activity-owner grant.
+ *  Sensitive-policy defaults are reserved to Ahmed; code must never
+ *  auto-enable these (Team F audit). */
+export const TEAM_SENSITIVE_PERMISSIONS: ReadonlySet<string> = new Set(
+  Object.entries(TEAM_OPTION_LABELS).filter(([, v]) => v[2]).map(([k]) => k),
+);
+export function isTeamSensitivePermission(code: string): boolean {
+  return TEAM_SENSITIVE_PERMISSIONS.has(code);
+}
+
 const TEAM_OPTION_COMMON = [
   'vendors.view', 'vendors.update_own', 'categories.view',
   'notifications.view', 'badges.view', 'tickets.view',
