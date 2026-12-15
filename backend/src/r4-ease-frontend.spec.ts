@@ -157,7 +157,8 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     expect(els['pf-old'].disabled).toBe(false);
   });
   it('الربط في النموذج والحفظ: onchange وبعد الرسم وتجاهل المخفي', () => {
-    expect(html).toContain('<select id="pf-kind" onchange="pfKindToggle()">');
+    // prio/ease-ui F6: aria-required mirrors the visual * on pf-kind.
+    expect(html).toContain('<select id="pf-kind" onchange="pfKindToggle()" aria-required="true">');
     expect(html).toContain(
       'setTimeout(function(){ try{ pfKindToggle(); }catch(e){} }, 0);');
     for (const id of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
