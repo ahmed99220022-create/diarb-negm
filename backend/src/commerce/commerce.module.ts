@@ -2521,7 +2521,13 @@ export class CommerceService {
     const matrix = await this.listFeeMatrix();
     return {
       ...q,
-      legs: q.legs.map((l) => ({ ...l, reason: q.singleTrip ? 'single-trip' : 'separate-leg' })),
+      legs: q.legs.map((l, i) => ({ ...l, reason: q.singleTrip ? 'single-trip' : 'separate-leg',
+        // Design216 ease (d): legs 2+ of a single trip are INCLUDED
+        // in the one fee — the UI labels them «مشمولة في مشوار واحد»,
+        // never a silent 0. An explicit owner-set 0 fee on a separate
+        // leg stays 0 and is labelled free; unset never reaches 0
+        // (fallback chain), pickup is the only other true 0.
+        includedInSingleTrip: q.singleTrip && i > 0 })),
       fees: fees.map((f) => ({ placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee), zoneId: f.zoneId ?? null, etaMin: f.etaMin ?? null })),
       // Zone-to-zone (2026-12-08): the active matrix + the same-zone
       // rate ride along so the checkout/owner UI never needs a local
