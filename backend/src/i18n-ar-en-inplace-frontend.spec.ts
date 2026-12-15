@@ -76,6 +76,15 @@ describe('i18n ar/en in-place switch', () => {
     expect(t('المنصة الخدمية')).toBe('Diarb Negm Services'); // not corrupted by من
   });
 
+  it('translates splash, slow-connection, guest-cart and cart-gate phrases', () => {
+    const { sandbox } = loadModule();
+    const t = sandbox.dnTranslateString;
+    expect(t('ابدأ')).toBe('Start');
+    expect(t('جاري الاتصال بالمنصة…')).toContain('Connecting');
+    expect(t('تسجيل الحساب لإتمام الطلب')).toContain('Register');
+    expect(t('اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.')).toContain('Saved to your cart');
+  });
+
   it('dnSetLang flips lang/dir, persists, keeps hash', () => {
     const { sandbox, store } = loadModule();
     let renders = 0;

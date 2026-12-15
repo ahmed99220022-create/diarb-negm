@@ -528,8 +528,8 @@
         .brand-txt b{white-space:nowrap;font-size:.88rem}
         #cartBtn,#bellBtn{gap:5px;padding:7px 8px}
         .top-actions{display:contents}
-        #bellBtn,#soundBtn,#themeBtn,#cartBtn,#langBtn{min-width:44px;min-height:44px;padding:7px 10px;justify-content:center}
-        #bellBtn,#soundBtn,#themeBtn,#cartBtn{font-size:0}
+        #bellBtn,#soundBtn,#themeBtn,#cartBtn{font-size:0;min-width:44px;min-height:44px;padding:7px 10px;justify-content:center}
+        #langBtn{min-width:44px;min-height:44px;padding:7px 10px;justify-content:center}
         #soundBtn::before{content:"♪";font-size:1.05rem;line-height:1}
         #themeBtn::before{content:"◐";font-size:1.05rem;line-height:1}
         #regBtn,#loginBtn,#mineBtn,#logoutBtn{flex:1 1 40%;min-height:44px;padding-inline:8px;font-size:.92rem}
@@ -701,7 +701,7 @@
           <span class="brand-txt"><b>المنصة الخدمية</b><span class="brand-city">مدينة ديرب نجم</span></span>
         </a>
         <div class="top-actions">
-          <button class="cart-btn" id="langBtn" onclick="dnToggleLang()" aria-label="Switch to English" lang="en">EN</button>
+          <button class="cart-btn" id="langBtn" onmousedown="event.preventDefault()" onclick="dnToggleLang()" aria-label="Switch to English" lang="en">EN</button>
           <button class="cart-btn" id="bellBtn" onclick="openNotifications()" aria-label="مركز الإشعارات" style="display:none"></button>
           <button class="cart-btn" id="soundBtn" onclick="toggleSounds()" aria-label="تشغيل/كتم الأصوات">♪</button>
           <button class="cart-btn" id="themeBtn" onclick="cycleTheme()" aria-label="تبديل المظهر (تلقائي/داكن/فاتح)">◐ تلقائي</button>
@@ -48187,7 +48187,7 @@ function dnLoadCatalog(){
       try{
         if(typeof S !== 'undefined' && S && !(S.cart && S.cart.length)){
           if(typeof w9RestoreSignedCart === 'function') w9RestoreSignedCart();
-          if(typeof w9MergeGuestCart === 'function') w9MergeGuestCart();
+          if(typeof w9MergeGuestCart === 'function' && typeof accountActive === 'function' && accountActive()) w9MergeGuestCart();
         }
       }catch(e){}
       try{ if(__dnCatalogLoaded && dnCatalogNeeded() && typeof render === 'function') render(); }catch(e){}
@@ -48455,7 +48455,15 @@ try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(
     'مساعدة':'Help','مركز المساعدة':'Help centre','البحث الذكي':'Smart search','المساعد الذكي':'Smart assistant',
     'الولاء':'Loyalty','النقاط':'Points','العروض':'Offers','الخصم':'Discount','الكوبونات':'Coupons',
     'فريق العمل':'Team','فريق النشاط':'Business team','دعوة':'Invitation','توثيق':'Verification',
-    'نسخة احتياطية':'Backup','سجل':'Log','تدقيق':'Audit','استضافة':'Hosting','واتساب':'WhatsApp'
+    'نسخة احتياطية':'Backup','سجل':'Log','تدقيق':'Audit','استضافة':'Hosting','واتساب':'WhatsApp',
+    'ابدأ':'Start','جاري الاتصال بالمنصة…':'Connecting to the platform…',
+    'الاتصال واخد وقت أطول من المعتاد — لو النت عندك بطيء استنى شوية، ولسه بنحاول نوصل.':'This is taking longer than usual — if your connection is slow, please wait a little; we are still trying to connect.',
+    'اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.':'Saved to your cart — keep browsing; when you open the cart to check out we will ask you to register just once.',
+    'تسجيل الحساب لإتمام الطلب':'Register to complete your order','متابعة التسوق':'Continue shopping',
+    'سلة الطلبات وإتمام الطلب':'Order cart & checkout','تخطَّ إلى المحتوى':'Skip to content',
+    'شاشة افتتاحية':'Welcome screen','عرض النشاط والمنتجات':'View business & products',
+    'بحث داخل القسم':'Search in this section','فاتح دلوقتي':'Open now','الأقرب ليك الأول':'Nearest to you first',
+    'صاحب النشاط':'Business owner','نشاط':'business','ماقدرناش نتصل بالمنصة… حاول تاني':'We could not reach the platform… please try again'
   };
   var KEYS = Object.keys(DICT).sort(function(a,b){ return b.length - a.length; });
   var origText = (typeof WeakMap === 'function') ? new WeakMap() : null;

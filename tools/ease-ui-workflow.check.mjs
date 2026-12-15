@@ -40,5 +40,9 @@ ok('refresh-keeps-screen restore present', s.includes('function dnRestoreScreen(
 ok('courier 4 sequential stages', s.includes("pending:['accepted','rejected'], accepted:['picked'], picked:['onway'], onway:['delivered']"));
 ok('hidden-not-disabled admin tabs', s.includes('adminTabVisible(tab) ?'));
 ok('empty/error/retry states present', s.includes('dnLoadErrHTML') && s.includes('إعادة المحاولة'));
+// verify 2026-12-15 fixes: guest cart must not merge before registration
+ok('catalog-load guest merge gated on active account', s.includes("accountActive()) w9MergeGuestCart()"));
+ok('langBtn preserves input focus (mousedown preventDefault)', s.includes('id="langBtn" onmousedown="event.preventDefault()"'));
+ok('langBtn mobile min-width 44px', s.includes('#langBtn{min-width:44px;min-height:44px'));
 console.log(`\n${pass} PASS / ${fail} FAIL`);
 process.exit(fail ? 1 : 0);
