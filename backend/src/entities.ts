@@ -4006,6 +4006,8 @@ export class PointsLedgerEntry {
   @Column() idempotencyKey!: string;
   @Column({ type: 'varchar', nullable: true }) note: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 /** صورة منتج مولّدة بالذكاء الاصطناعي معلّقة للموافقة (أحمد
  *  2026-12-15): لا تُنشر أبدًا إلا بموافقة صريحة من صاحب النشاط
  *  (أو ممنوح صلاحية التعديل)؛ قبلها لا تصل لأي قراءة عامة ولا
