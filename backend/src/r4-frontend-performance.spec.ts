@@ -142,7 +142,7 @@ describe('R4-D443 — dedupe طلبات الإقلاع المكررة', () => {
     // PERF-LAZY (2026-12-12): الإقلاع بلا كتالوج — لا /vendors ولا
     // /products ولا /news في المرحلة الأولى؛ تُجلب عند دخول شاشة
     // تحتاجها (dnLoadCatalog).
-    expect(HTML).toContain("apiGet('/categories'), dnGetDeduped('/resources'), apiGet('/ads/active')");
+    expect(HTML).toContain("apiGet('/categories', __bootOpts), dnGetDeduped('/resources', false, __bootOpts), apiGet('/ads/active', __bootOpts)");
     expect(HTML).not.toContain("apiGet('/categories'), apiGet('/vendors'), apiGet('/products')");
     expect(HTML).toContain('function dnLoadCatalog()');
     expect(HTML).toContain("dnGetDeduped('/delivery-fees', !!force)");

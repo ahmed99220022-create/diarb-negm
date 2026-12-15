@@ -200,9 +200,11 @@ describe('R4-D465 — no permanent observer / full-page scan', () => {
     expect(HTML).not.toContain('__w5obs');
     expect(HTML).not.toContain('w5ScheduleSweep');
     expect(HTML).not.toContain('document.body.textContent');
-    // the only remaining MutationObserver is the short-lived modal one
-    // that disconnects itself on success
-    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(1);
+    // two MutationObservers: the short-lived modal one that
+    // disconnects itself on success, plus the i18n in-place switch
+    // observer (69f4e81+5b2c698) — no-op in Arabic, subtree-scoped
+    // apply in English, own-write filtering, disconnects while applying
+    expect(HTML.match(/new MutationObserver/g) ?? []).toHaveLength(2);
     expect(HTML).toContain('obs.disconnect()');
   });
 
@@ -257,7 +259,7 @@ describe('R4-D466 — bounded caches', () => {
 });
 
 describe('script blocks', () => {
-  it('all 40 frontend script blocks parse', () => {
+  it('all 43 frontend script blocks parse', () => {
     const blocks: string[] = [];
     let cur: string[] | null = null;
     for (const line of HTML.split('\n')) {
@@ -267,7 +269,7 @@ describe('script blocks', () => {
       else if (cur) cur.push(line);
       else if (t.startsWith('<script>') && t.endsWith('</script>')) blocks.push(t.slice(8, -9));
     }
-    expect(blocks).toHaveLength(41);
+    expect(blocks).toHaveLength(43); // 41 base + owner-options + i18n
     for (const b of blocks) expect(() => new vm.Script(b)).not.toThrow();
   });
 });

@@ -111,7 +111,7 @@ describe('PERF-LAZY — إقلاع كسول', () => {
     expect(boot).not.toContain("apiGet('/vendors')");
     expect(boot).not.toContain("apiGet('/products')");
     expect(boot).not.toContain("dnGetDeduped('/news')");
-    expect(boot).toContain("apiGet('/categories')");
+    expect(boot).toContain("apiGet('/categories', __bootOpts)"); // ease-ui bounded boot wait
     expect(HTML).toContain('function dnLoadCatalog()');
     expect(HTML).toContain('if(__dnCatalogLoaded) return Promise.resolve(true);');
     // لا جلب قبل دخول التطبيق (شاشة البداية) — الريفريش يبقيك في شاشتك

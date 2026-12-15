@@ -160,7 +160,7 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     expect(HTML).not.toContain('egp(subRevenue())');
   });
 
-  it('all 40 frontend script blocks parse', () => {
+  it('all 43 frontend script blocks parse', () => {
     const blocks: string[] = [];
     let cur: string[] | null = null;
     for (const line of HTML.split('\n')) {
@@ -172,7 +172,7 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     }
     // 40 = 39 base + Excel import block (Phase A-1); a 41st '<script'
     // grep hit sits inside a comment, not a real block.
-    expect(blocks).toHaveLength(41);
+    expect(blocks).toHaveLength(43); // 41 base + owner-options + i18n
     for (const b of blocks) expect(() => new vm.Script(b)).not.toThrow();
   });
 });
