@@ -195,7 +195,7 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
   rows.push(['العميل', 'الهاتف', 'عدد السطور', 'مدفوع', 'مورَّد', 'معلَّق', 'مسترد', 'إجمالي']);
   for (const r of report.byCustomer) {
     rows.push([
-      r.name ?? '', r.phone ?? '', r.count, fmtMoney(r.paid), fmtMoney(r.supplied),
+      r.name ?? '', opts?.includeSensitiveColumns ? (r.phone ?? '') : '', r.count, fmtMoney(r.paid), fmtMoney(r.supplied),
       fmtMoney(r.hold), fmtMoney(r.refunded), fmtMoney(r.gross),
     ]);
   }

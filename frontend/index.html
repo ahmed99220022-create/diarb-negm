@@ -18388,7 +18388,8 @@ function adminTabVisible(tab){
      صلاحية يختفي لا يُعطَّل)؛ ولو كان مفتوحًا وسُحبت الصلاحية
      يرجع adminTab إلى 'dash' بحارس adminTabVisible القائم. */
   if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','w') || canNow('merchants','m');
-  if(d === undefined) return true;
+  if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView() && window.__backupEnabled === true;
+  if(d === undefined) return !!(typeof S !== 'undefined' && S && S.isOwner);
   if(d === null) return true;
   /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
      rule as w7Impersonating(): a deliberate act-as session (actingAs /
@@ -31793,7 +31794,8 @@ setTask = function(id, st){
 var __w3orig_toggleCourierAvail = toggleCourierAvail;
 toggleCourierAvail = function(){
   if(W3.myCourier){ w3ToggleCourierAvail(); return; }
-  return __w3orig_toggleCourierAvail();
+  /* B03: no local fake success when server sync failed. */
+  toast('بيانات التوصيل لسه ما اتزامنتش مع الخادم — حدّث الصفحة وجرّب تاني.', true);
 };
 /* ============================================================
    إسناد مسؤول توصيل من لوحة صاحب النشاط (طلب مدفوع)

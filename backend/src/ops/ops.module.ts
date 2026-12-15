@@ -1040,8 +1040,14 @@ export class OpsService {
 
   // ---------------- VENDOR TEAM (§27.8) ----------------
   async listTeam(vendorId: string, user: AuthedUser) {
-    await this.vendorOrAdmin(vendorId, user);
-    const rows = await this.team.find({ where: { vendorId }, order: { createdAt: 'ASC' } });
+    const vendor = await this.vendorOrAdmin(vendorId, user);
+    let rows = await this.team.find({ where: { vendorId }, order: { createdAt: 'ASC' } });
+    // B05: employee views never reveal colleagues — a team member
+    // (not activity owner / platform admin) sees only his own row.
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (me?.role !== 'admin' && vendor.ownerId !== user.id) {
+      rows = rows.filter((r) => r.userId === user.id);
+    }
     // فكرة 1: اسم الموظف يتحل ويظهر في قائمة الفريق — مش UUID.
     const users = rows.length
       ? await this.users.find({ where: rows.map((r) => ({ id: r.userId })) })

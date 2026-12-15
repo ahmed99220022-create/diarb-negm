@@ -2353,6 +2353,7 @@ export class PeopleService {
     }
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('ملف المندوب غير موجود');
+    if (c.status !== 'approved') throw new ForbiddenException('حساب التوصيل مش معتمد أو موقوف — ما تقدرش تغيّر حالة التوفر');
     // B03 COU-003: backend authoritative — an active delivery means
     // busy; 'available' is rejected, never queued or stored.
     if (availability === 'available') {
@@ -2485,7 +2486,10 @@ export class PeopleService {
   }
   async myCourier(userId: string) {
     const c = await this.couriers.findOne({ where: { userId } });
-    return c ? this.courierView(c) : null;
+    if (!c) return null;
+    const eff = await this.effectiveAvailability([c]);
+    return { ...this.courierView(c), availability: eff.get(c.id)?.availability ?? c.availability,
+      hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false };
   }
   /** Fix round 15 (R-38, BD-4): GET /couriers/me/location — the read
    *  twin of POST /couriers/me/location (which was the only half

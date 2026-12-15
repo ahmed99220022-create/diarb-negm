@@ -150,12 +150,12 @@ export class DeliveryFeeMatrixDto {
 }
 export const CONFIG_SECRET_MASK = '••••••••';
 export function maskConfigSecrets(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const out: Record<string, unknown> = { ...(value as Record<string, unknown>) };
-  for (const k of Object.keys(out)) {
-    if (/token|secret|password|api[_-]?key/i.test(k) && typeof out[k] === 'string' && out[k]) {
-      out[k] = CONFIG_SECRET_MASK;
-    }
+  if (Array.isArray(value)) return value.map(maskConfigSecrets);
+  if (!value || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = (/token|secret|password|api[_-]?key|private|credential|auth|bearer|iban/i.test(k)
+      && typeof v === 'string' && v) ? CONFIG_SECRET_MASK : maskConfigSecrets(v);
   }
   return out;
 }
@@ -2072,7 +2072,7 @@ export class AdminService {
     // R35 (D-65) — app config is an admin.* setter: the route's
     // `admin.config` guard alone is not the check; only the DB-role
     // owner may write it (same hardening as deleteUser, R17).
-    await this.assertOwner(admin, 'admin.config');
+    await assertPlatformOwnerOnly(this.ds, admin);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // Owner options registry is written only through its own audited
     // endpoint — never as a raw config blob.
@@ -2161,7 +2161,9 @@ export class AdminService {
     }
   }
   async setOptionToggle(dto: OptionToggleDto, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.config');
+    // Batch1 P1: toggle enable is a grant — platform owner only,
+    // delegated admin.config never grants/vetoes.
+    await assertPlatformOwnerOnly(this.ds, admin);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     this.assertToggleKeyAllowed(dto.optionKey?.trim(), dto.scope);
     try {
@@ -2181,7 +2183,7 @@ export class AdminService {
     q: { optionKey?: string; scope?: string; vendorId?: string; userId?: string },
     admin: AuthedUser,
   ) {
-    await this.assertOwner(admin, 'admin.config');
+    await assertPlatformOwnerOnly(this.ds, admin);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     try {
       return await clearOptionToggle(this.ds, {
