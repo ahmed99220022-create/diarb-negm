@@ -37,6 +37,7 @@ import {
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
+import { OWNER_OPTIONS_KEY, syncNewsSectionBase } from '../owner-options';
 import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
@@ -1984,6 +1985,11 @@ export class AdminService {
     // owner may write it (same hardening as deleteUser, R17).
     await this.assertOwner(admin, 'admin.config');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
+    // Owner options registry is written only through its own audited
+    // endpoint — never as a raw config blob.
+    if (dto.key === OWNER_OPTIONS_KEY) {
+      throw new BadRequestException('خيارات المالك بتتعدّل من قسم «خيارات المالك» بس');
+    }
     this.validateConfigValue(dto.key, dto.value);    const existing = await this.config.findOne({ where: { key: dto.key } });
     const saved = existing
       ? await this.config.save(Object.assign(existing, { value: dto.value }))
@@ -1997,6 +2003,7 @@ export class AdminService {
         news.isActive = !!(dto.value as any).visible;
         await this.categories.save(news);
       }
+      await syncNewsSectionBase(this.config, !!(dto.value as any).visible, admin.id);
     }
     return saved;
   }

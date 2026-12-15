@@ -25,7 +25,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, In, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsInt, Min, Max, MaxLength } from 'class-validator';
-import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification, Delivery } from '../entities';
+import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification, Delivery, AppConfig } from '../entities';
+import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -332,6 +333,7 @@ export class ReviewsService {
     }
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw new ForbiddenException('المستخدم غير موجود');
+    await assertOwnerOptionEnabled(this.ds.getRepository(AppConfig), 'reviews_new');
     if (user.canReview === false) {
       throw new ForbiddenException({
         code: 'REVIEWS_DISABLED',

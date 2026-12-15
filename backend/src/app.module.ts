@@ -32,6 +32,7 @@ import { FinanceModule } from './finance/finance.module';
 import { HostingModule } from './hosting/hosting.module';
 import { RecurringModule } from './recurring/recurring.module';
 import { BackupModule } from './backup/backup.module';
+import { OwnerOptionsModule } from './owner-options.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import {
   collectGauges, metricsAccessAllowed, observabilitySnapshot,
@@ -224,6 +225,7 @@ export class HealthController {
     HostingModule,
     RecurringModule,
     BackupModule,
+    OwnerOptionsModule,
   ],
   controllers: [HealthController],
 })

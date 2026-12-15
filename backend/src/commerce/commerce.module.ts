@@ -155,6 +155,7 @@ function clampPickupWindowMinutes(v: unknown): number | null {
 /** شات الطلب — القواعد النقية (طول الرسالة، منع الأرقام، سكوب
  *  الطرفين، نشط/منتهي) — انظر src/order-chat.ts. */
 import { isOrderChatActive, resolveChatAccess, validateChatBody } from '../order-chat';
+import { assertOwnerOptionEnabled, assertPaymentMethodOptionEnabled } from '../owner-options';
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -2947,6 +2948,10 @@ export class CommerceService {
         user.id, idemKey, vendor.id, idemFingerprint, legacyOrderMatch);
       if (prior) return this.getOrder(prior.id, user);
     }
+    // Owner options (2026-12-15): new orders can be paused by the
+    // owner (permanently or for a duration); idempotent replay above
+    // is never gated, existing orders are untouched.
+    await assertOwnerOptionEnabled(this.config, 'orders_new');
     if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
     // تجميد النشاط (أحمد 2026-12-11): لا استقبال طلبات/حجوزات جديدة.
     if (isActivityFrozen(vendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
@@ -3053,6 +3058,7 @@ export class CommerceService {
       throw new BadRequestException('اختر طريقة الدفع للطلب');
     }
     if (dto.paymentMethod) assertSupportedMethod(dto.paymentMethod);
+    await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     // Fix round 2 (D7) — server-side coupon: only the CODE comes from
     // the client. Existence / active / expiry / vendor scope are
     // validated here, BEFORE any stock moves; the discount itself is
@@ -3449,6 +3455,8 @@ export class CommerceService {
         user.id, idemKey, null, idemFingerprint, legacyOpenMatch);
       if (prior) return this.getOrder(prior.id, user);
     }
+    await assertOwnerOptionEnabled(this.config, 'open_requests');
+    await assertPaymentMethodOptionEnabled(this.config, 'cash_on_delivery');
     const requestText = typeof dto.requestText === 'string' ? dto.requestText.trim() : '';
     const shopName = typeof dto.shopName === 'string' ? dto.shopName.trim() : '';
     if (!isValidOpenRequestText(requestText)) {
@@ -3907,6 +3915,7 @@ export class CommerceService {
       throw new BadRequestException('اختر طريقة الدفع');
     }
     assertSupportedMethod(paymentMethod as PaymentMethod);
+    await assertPaymentMethodOptionEnabled(this.config, paymentMethod as string);
     if (!DIRECT_PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
       throw new BadRequestException('طلبات الروشتة دفع مقدّم بس — اختر طريقة دفع مباشرة');
     }
@@ -11072,6 +11081,7 @@ export class CommerceService {
         && ((b.productId ?? null) === (dto.productId ?? null)));
       if (priorBk) return this.presentPriorBooking(priorBk);
     }
+    await assertOwnerOptionEnabled(this.config, 'bookings_new');
     const r = await this.getResourceRaw(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('المورد ده مش نشط دلوقتي');
     // R35 fix (Fields D5, Doctors D10/D11) — server-side date/time
@@ -11091,6 +11101,7 @@ export class CommerceService {
     dto.startTime = startTime;
     const pastErr = bookingPastError(dto.date, startTime, cairoTodayStr(), cairoNowMinutes());
     if (pastErr) throw new BadRequestException(pastErr);    assertSupportedMethod(dto.paymentMethod);
+    await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو

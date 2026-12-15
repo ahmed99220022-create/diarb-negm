@@ -58,6 +58,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 import { assertMoneyCap } from '../input-limits';
+import { syncNewsSectionBase } from '../owner-options';
 import { parsePagination, paginateArray, slimProductForList } from '../pagination';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
@@ -1096,6 +1097,7 @@ export class CatalogService {
       const value = { visible: !!(dto as any).isActive };
       if (row) { row.value = value; await cfg.save(row); }
       else await cfg.save(cfg.create({ key: 'news_visible', value, description: 'News section visibility (mirrors the news category isActive).' }));
+      await syncNewsSectionBase(cfg, value.visible, null);
     }
     return saved;
   }
