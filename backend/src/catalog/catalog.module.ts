@@ -1062,7 +1062,7 @@ export class CatalogService {
     if (await this.categorySlugTaken(dto.slug)) throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
     return this.cats.save(this.cats.create({ ...dto, nameAr }));
   }
-  async updateCategory(id: string, rawDto: UpdateCategoryDto) {
+  async updateCategory(id: string, rawDto: UpdateCategoryDto, actorId?: string | null) {
     // R4-D460: whitelist before Object.assign below.
     let dto = pickAllowed(rawDto, ['nameAr', 'nameEn', 'slug', 'icon', 'sortOrder', 'isActive']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -1098,7 +1098,7 @@ export class CatalogService {
       const value = { visible: !!(dto as any).isActive };
       if (row) { row.value = value; await cfg.save(row); }
       else await cfg.save(cfg.create({ key: 'news_visible', value, description: 'News section visibility (mirrors the news category isActive).' }));
-      await syncNewsSectionBase(cfg, value.visible, null);
+      await syncNewsSectionBase(cfg, value.visible, actorId ?? null);
     }
     return saved;
   }
@@ -4164,8 +4164,8 @@ export class CategoriesController {
     return this.svc.createCategory(dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Patch(':id') update(@Param('id') id: string, @Body() dto: UpdateCategoryDto) {
-    return this.svc.updateCategory(id, dto);
+  @Patch(':id') update(@Param('id') id: string, @Body() dto: UpdateCategoryDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.updateCategory(id, dto, u?.id ?? null);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteCategory(id, u); }

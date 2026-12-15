@@ -11637,9 +11637,10 @@ export class CommerceService {
         return { ...(await this.presentPriorBooking(priorSvc)), vendorName: undefined, timeSlot: dto.timeSlot, quoteId: dto.quoteId ?? null };
       }
     }
-    // Owner options (roles/permissions audit 2026-12-15): service
-    // bookings are bookings — bookings_new / pay_* gate them exactly
-    // like createBooking (replay above is never gated).
+    // Owner options (roles/permissions audit + verify 2026-12-15):
+    // service bookings are bookings — bookings_new / pay_* gate them
+    // exactly like createBooking, not only resource bookings.
+    // Idempotent replay above is never gated.
     await assertOwnerOptionEnabled(this.config, 'bookings_new');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
@@ -11701,6 +11702,7 @@ export class CommerceService {
       quotedPrice = Number(quote.price);
     }
     assertSupportedMethod(dto.paymentMethod);
+    // Owner options: pay_* pauses cover new service bookings too.
     await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29 — نفس قاعدة
     // createBooking): كله-كاش يرفض الأونلاين، وغيره يرفض الكاش.
