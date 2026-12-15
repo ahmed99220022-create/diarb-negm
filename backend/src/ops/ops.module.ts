@@ -3625,7 +3625,7 @@ export class OpsService {
     }
     const tempPassword = this.makeTempPassword();
     const u = await this.users.save(this.users.create({
-      phone, email: dto.email?.trim().toLowerCase() ?? null,
+      phone, email: dto.email?.trim().toLowerCase() || null,
       passwordHash: await bcrypt.hash(tempPassword, 10),
       fullName: dto.fullName, role: 'customer', mustChangePassword: true,
       // R35 (S11-D-01): owner-created employee accounts are owner-vouched

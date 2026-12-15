@@ -1270,7 +1270,11 @@ export class AdminService {
       } else if (phone === null) { u.phone = null; changes.phone = null; }
     }
     if (dto.email !== undefined) {
-      const email = asText('email', dto.email);
+      // Product-rules audit 2026-12-15: one email = one account —
+      // canonicalise case/empty exactly like registration, else
+      // «A@x.com» bypasses the unique index beside «a@x.com».
+      const rawEmail = asText('email', dto.email);
+      const email = rawEmail ? rawEmail.toLowerCase() : null;
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
         throw new BadRequestException('اكتب بريد إلكتروني صحيح');
       if (email && email !== u.email) {
