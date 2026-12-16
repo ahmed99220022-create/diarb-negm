@@ -247,18 +247,18 @@
       .cat-grid{grid-template-columns:repeat(auto-fill,minmax(158px,1fr))}
       .cat-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:0;overflow:hidden;text-align:center;cursor:pointer;box-shadow:var(--shadow-sm);transition:transform .15s,border-color .15s,box-shadow .15s;width:100%;font-family:inherit;color:var(--ink)}
       .cat-card:hover{transform:translateY(-3px);border-color:var(--gold);box-shadow:var(--shadow-md,0 10px 24px rgba(20,40,30,.14))}
-      .cat-band{display:flex;align-items:center;justify-content:center;height:92px;filter:saturate(.72);position:relative}
-      .cat-band::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 82% 12%,rgba(255,255,255,.28),transparent 55%)}
-      .cat-ic{width:74px;height:74px;border-radius:24px;background:rgba(255,255,255,.22);border:1.5px solid rgba(255,255,255,.45);color:#fff;display:flex;align-items:center;justify-content:center;position:relative;z-index:1;box-shadow:0 6px 14px rgba(0,0,0,.18)}
+      .cat-band{display:flex;align-items:center;justify-content:center;height:92px;position:relative;background:linear-gradient(140deg,var(--green-50),var(--surface-2));border-bottom:3px solid var(--dn-accent,var(--green-700))}
+      .cat-band::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 82% 12%,rgba(79,70,229,.10),transparent 55%)}
+      .cat-ic{width:74px;height:74px;border-radius:24px;background:var(--dn-accent,var(--green-700));border:1.5px solid transparent;color:#fff;display:flex;align-items:center;justify-content:center;position:relative;z-index:1;box-shadow:0 6px 14px rgba(0,0,0,.18)}
       .cat-ic svg{width:42px;height:42px}
       .cat-meta{display:block;padding:10px 10px 13px}
       .cat-card b{display:block;font-size:.97rem;font-weight:800;line-height:1.4}
       .cat-card .cat-meta span{font-size:.8rem;color:var(--ink-3)}
-      .cat-hero{filter:saturate(.72);display:flex;gap:14px;align-items:center;color:#fff;border-radius:var(--radius);padding:18px;margin-bottom:14px;box-shadow:var(--shadow-sm);position:relative;overflow:hidden}
-      .cat-hero::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 88% 8%,rgba(255,255,255,.25),transparent 55%);pointer-events:none}
-      .cat-hero h1{margin:0;font-size:1.45rem;color:#fff;line-height:1.3}
+      .cat-hero{display:flex;gap:14px;align-items:center;color:var(--ink);background:linear-gradient(140deg,var(--green-50),var(--surface));border:1px solid var(--line);border-inline-start:6px solid var(--dn-accent,var(--green-700));border-radius:var(--radius);padding:18px;margin-bottom:14px;box-shadow:var(--shadow-sm);position:relative;overflow:hidden}
+      .cat-hero::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 88% 8%,rgba(79,70,229,.08),transparent 55%);pointer-events:none}
+      .cat-hero h1{margin:0;font-size:1.45rem;color:var(--ink);line-height:1.3}
       .cat-hero .cat-hero-sub{font-size:.88rem;opacity:.92}
-      .cat-hero-ic{width:58px;height:58px;flex:none;border-radius:16px;background:rgba(255,255,255,.2);border:1.5px solid rgba(255,255,255,.4);display:flex;align-items:center;justify-content:center;position:relative;z-index:1}
+      .cat-hero-ic{width:58px;height:58px;flex:none;border-radius:16px;background:var(--dn-accent,var(--green-700));color:#fff;border:1.5px solid transparent;display:flex;align-items:center;justify-content:center;position:relative;z-index:1}
       .cat-hero-ic svg{width:30px;height:30px}
       .reg-btn{background:var(--gold);color:#231a04;border:0;border-radius:999px;padding:8px 18px;font-weight:900;cursor:pointer;font-family:inherit;font-size:.92rem;box-shadow:0 4px 10px rgba(160,120,20,.3)}
       .reg-btn:hover{filter:brightness(1.06)}
@@ -267,11 +267,11 @@
       /* ---------- Business / product cards ---------- */
       .biz-grid{grid-template-columns:repeat(auto-fill,minmax(255px,1fr))}
       .biz-card{overflow:hidden;display:flex;flex-direction:column}
-      .biz-band{height:72px;filter:saturate(.72);display:flex;align-items:center;gap:12px;padding:0 16px;color:#fff;position:relative}
-      .biz-band .bic{width:48px;height:48px;border-radius:14px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);display:flex;align-items:center;justify-content:center;flex:none}
+      .biz-band{min-height:72px;display:flex;align-items:center;gap:12px;padding:10px 16px;color:var(--ink);position:relative;background:linear-gradient(140deg,var(--green-50),var(--surface-2));border-bottom:3px solid var(--dn-accent,var(--green-700))}
+      .biz-band .bic{width:48px;height:48px;border-radius:14px;background:var(--dn-accent,var(--green-700));color:#fff;border:1px solid transparent;display:flex;align-items:center;justify-content:center;flex:none}
       .biz-band .bic svg{width:26px;height:26px}
       .biz-band b{font-size:1.06rem;line-height:1.3;padding-inline-end:64px}
-      .biz-band .demo-badge{position:absolute;top:9px;inset-inline-end:10px;background:rgba(255,255,255,.92)}
+      .biz-band .demo-badge{position:absolute;top:9px;inset-inline-end:10px}
       .biz-body{padding:13px 16px 15px;display:flex;flex-direction:column;gap:7px;flex:1}
       .biz-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:.86rem;color:var(--ink-2)}
       .biz-meta span{display:inline-flex;gap:5px;align-items:center}
@@ -282,7 +282,7 @@
       .biz-foot .btn{flex:1}
       .prod-grid{grid-template-columns:repeat(auto-fill,minmax(215px,1fr))}
       .prod-card{overflow:hidden;display:flex;flex-direction:column}
-      .prod-img{height:104px;filter:saturate(.72);display:flex;align-items:center;justify-content:center;color:#fff;position:relative;overflow:hidden}
+      .prod-img{height:104px;display:flex;align-items:center;justify-content:center;color:var(--dn-accent,var(--green-700));position:relative;overflow:hidden;background:linear-gradient(140deg,var(--green-50),var(--surface-2))}
       .prod-img img{width:100%;height:100%;object-fit:cover}
       .prod-img svg{width:44px;height:44px;opacity:.92}
       .prod-img .off{position:absolute;top:9px;inset-inline-start:9px;background:#b3372c;color:#fff;font-size:.75rem;font-weight:800;border-radius:8px;padding:2px 8px}
@@ -336,7 +336,7 @@
       .stat-grid>.stat-card:nth-child(5n+4){border-top-color:#205c8a}
       .stat-grid>.stat-card:nth-child(5n+5){border-top-color:#b7791f}
       .stat-grid>.stat-card:nth-child(5n+2) .ic{color:var(--gold-text);background:var(--gold-bg)}
-      .stat-grid>.stat-card:nth-child(5n+3) .ic{color:#a41366;background:#fde7f3}
+      .stat-grid>.stat-card:nth-child(5n+3) .ic{color:#0f766e;background:#e0f2f1}
       .stat-grid>.stat-card:nth-child(5n+4) .ic{color:var(--info);background:var(--info-bg)}
       .stat-grid>.stat-card:nth-child(5n+5) .ic{color:var(--warn);background:var(--warn-bg)}
       .tab-btn:hover{border-color:var(--gold);color:var(--link)}
@@ -905,23 +905,23 @@ var CATS_SEED = [
   {id:'food',     name:'المطاعم والكافيهات',          icon:'food',    tier:500, color:'#c65d4e'},
   {id:'fashion',  name:'الملابس والأزياء',            icon:'shirt',   tier:300, color:'#7c6aae'},
   {id:'mobiles',  name:'الموبايلات والإلكترونيات',    icon:'phone',   tier:350, color:'#4f46e5'},
-  {id:'doctors',  name:'الأطباء والعيادات',           icon:'med',     tier:400, color:'#0f9d9a'},
-  {id:'pharmacy', name:'الصيدليات',                   icon:'pill',    tier:350, color:'#2e7d6b'},
-  {id:'grocery',  name:'السوبر ماركت والمواد الغذائية',icon:'cart',   tier:300, color:'#b7791f'},
+  {id:'doctors',  name:'الأطباء والعيادات',           icon:'med',     tier:400, color:'#0f766e'},
+  {id:'pharmacy', name:'الصيدليات',                   icon:'pill',    tier:350, color:'#0f766e'},
+  {id:'grocery',  name:'السوبر ماركت والمواد الغذائية',icon:'cart',   tier:300, color:'#8a6d3b'},
   {id:'estate',   name:'العقارات',                    icon:'home',    tier:450, color:'#5b5ea6'},
   {id:'cars',     name:'السيارات والمركبات',          icon:'car',     tier:400, color:'#475569'},
   {id:'jobs',     name:'الوظائف والتوظيف',            icon:'brief',   tier:200, color:'#8a6d3b'},
-  {id:'edu',      name:'التعليم',                     icon:'cap',     tier:300, color:'#3b5bdb'},
+  {id:'edu',      name:'التعليم',                     icon:'cap',     tier:300, color:'#4338ca'},
   {id:'homesvc',  name:'الخدمات المنزلية',            icon:'wrench',  tier:250, color:'#6d5ba8'},
   {id:'events',   name:'المناسبات والأفراح',          icon:'rings',   tier:500, color:'#b56576'},
-  {id:'transport',name:'النقل والتوصيل',              icon:'truck',   tier:300, color:'#0e7490'},
-  {id:'shops',    name:'المحلات والمولات',            icon:'store',   tier:300, color:'#c2703d'},
+  {id:'transport',name:'النقل والتوصيل',              icon:'truck',   tier:300, color:'#38618c'},
+  {id:'shops',    name:'المحلات والمولات',            icon:'store',   tier:300, color:'#8a6d3b'},
   {id:'gov',      name:'الخدمات الحكومية والمجتمعية', icon:'landmark',tier:0,   color:'#475569'},
-  {id:'classified',name:'الإعلانات المبوبة',          icon:'tag',     tier:100, color:'#a44a4a'},
+  {id:'classified',name:'الإعلانات المبوبة',          icon:'tag',     tier:100, color:'#5b5ea6'},
   {id:'news',     name:'الأخبار والفعاليات المحلية',  icon:'news',    tier:0,   color:'#38618c'},
   /* قسم الخروجات والألعاب (2026-12-09، القسم 19): آخر قسم عشان ترتيب
      القديم ميتغيرش — نفس بذرة الباك إند (CATEGORIES_19 + tier 500). */
-  {id:'outings',  name:'الخروجات والألعاب',            icon:'games',   tier:500, color:'#7c5cbf'}
+  {id:'outings',  name:'الخروجات والألعاب',            icon:'games',   tier:500, color:'#6d5ba8'}
 ];
 var BIZ_SEED = [
   ['b-sports1','ملعب النجوم الخماسي','sports','وسط البلد — شارع الجمهورية',4.8,'0100 000 0101','8 صباحًا — 12 منتصف الليل','ملعب نجيل صناعي حديث مع إضاءة ليلية وغرف تبديل ملابس. الحجز بالساعة.'],
@@ -1274,7 +1274,7 @@ function defaultState(){
     ],
     banners: [
       {id:'bn1', title:'عروض اليوم في ' + CITY_CONFIG.nameAr, text:'خصومات على منتجات مختارة من مطاعم ومتاجر المدينة — شوف العروض واطلب على طول.', color:'#4b3ca3', active:true},
-      {id:'bn2', title:'احجز ملعبك قبل الزحمة', text:'ملاعب ديرب نجم متاحة للحجز الفوري مع منع الحجز المزدوج — ادفع على طول لصاحب النشاط بأي طريقة سجّلها.', color:'#a35a10', active:true}
+      {id:'bn2', title:'احجز ملعبك قبل الزحمة', text:'ملاعب ديرب نجم متاحة للحجز الفوري مع منع الحجز المزدوج — ادفع على طول لصاحب النشاط بأي طريقة سجّلها.', color:'#8a6d3b', active:true}
     ],
     policies: {
       fieldCancel:'حجوزات الملاعب: الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد. أما باقي الحجوزات (دكتور، طاولة، قاعة، خدمة): الإلغاء قبل أكثر من 24 ساعة = استرداد كامل؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
@@ -4225,12 +4225,13 @@ function taskPill(st){
 }
 function toast(msg, err){
   var z = document.getElementById('toastZone'); if(!z) return;
-  /* نفس الرسالة ما تتكررش فوق نفسها (بانرات تحقق مكررة) */
-  try{ var _dup = false; Array.prototype.forEach.call(z.children, function(c){ if(c.getAttribute && c.getAttribute('data-toast-msg') === String(msg)) _dup = true; }); if(_dup) return; }catch(e){}
+  /* نفس الرسالة ما تتكررش فوق نفسها (بانرات مكررة) */
+  var _key = (err ? 'e:' : 'o:') + String(msg || '');
+  for(var _i=0;_i<z.children.length;_i++){ if(z.children[_i].getAttribute && z.children[_i].getAttribute('data-msg-key') === _key) return; }
   /* تنبيهات قابلة للإغلاق دايمًا (خصوصًا تنبيه GPS الطويل): زر ✕ 44px،
      وسقف 3 تنبيهات، وكلها في تدفق الصفحة فمش بتغطي الكروت ولا الشريط السفلي */
   while(z.children.length >= 3){ var _old = z.querySelector('.toast:not([data-sticky])') || z.firstChild; if(!_old) break; _old.remove(); }
-  var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status'); d.setAttribute('data-toast-msg', String(msg));
+  var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status'); d.setAttribute('data-msg-key', _key); d.setAttribute('data-toast-msg', String(msg));
   d.innerHTML = icon(err?'x':'check') + '<span>'+esc(isolateLtr(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
@@ -4328,6 +4329,7 @@ function dnRetryLoad(key, arg){
    مع كل طلب خلفي فاشل). */
 function dnShowStaleBanner(){
   try{
+    if(typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if(window.__dnStaleMutedUntil && Date.now() < window.__dnStaleMutedUntil) return;
     var b = document.getElementById('dnStaleBanner');
     if(!b){
@@ -4386,7 +4388,7 @@ function dnHideStaleBanner(){
       if(b) b.style.display = show ? 'block' : 'none';
     }catch(e){}
   }
-  window.addEventListener('offline', function(){ dnOfflineBanner(true); try{ if(typeof toast==='function') toast('انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة.', true); }catch(e){} });
+  window.addEventListener('offline', function(){ dnOfflineBanner(true); });
   window.addEventListener('online', function(){ dnOfflineBanner(false); try{ if(typeof toast==='function') toast('رجع الاتصال بالإنترنت.'); }catch(e){} try{ if(typeof dnEnsureCatalog==='function') dnEnsureCatalog(); }catch(e){} });
   try{ if(typeof navigator !== 'undefined' && navigator.onLine === false) dnOfflineBanner(true); }catch(e){}
   window.addEventListener('unhandledrejection', function(ev){
@@ -5145,7 +5147,7 @@ function dnCatalogStateHTML(txt){
 function catCardHTML(c){
   var col = c.color || '#4b3ca3';
   var cnt = dnCatalogReady() ? (bizCount(c.id)+' نشاط') : (dnCatalogFailed() ? 'التحميل وقف — حاول تاني' : 'جاري تحميل الأنشطة…');
-  return '<button class="cat-card" onclick="goCat(\''+c.id+'\')"><span class="cat-band" style="background:linear-gradient(140deg,'+col+','+shade(col)+')"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+esc(c.name)+'</b><span>'+cnt+'</span></span></button>';
+  return '<button class="cat-card" onclick="goCat(\''+c.id+'\')"><span class="cat-band" style="--dn-accent:'+col+'"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+esc(c.name)+'</b><span>'+cnt+'</span></span></button>';
 }
 /* «فاتح دلوقتي» (better-features فكرة 5) — شارة الفاتح/المغلق على
    بطاقة التاجر، من closedStatus الحي اللي الخادم بيركبه على كل قراءة
@@ -5199,7 +5201,7 @@ function bizCard(b){
   return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
     + _star
     + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" data-no-i18n alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
-    + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
+    + '<div class="biz-band" style="--dn-accent:'+b.colorFor+'">'
     + trustBadgeHTML(b.id)
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+escU(b.name)+'</b></div>'
     + '<div class="biz-body">'
@@ -8981,7 +8983,7 @@ function vendorRentalSettings(b){
     + '<div class="grid biz-grid">';
   res.forEach(function(r){
     var wh = (r.workingHours && typeof r.workingHours === 'object') ? r.workingHours : {from:'09:00', to:'21:00'};
-    h += '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(r.nameAr)+'</b></div>'
+    h += '<article class="card biz-card"><div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(r.nameAr)+'</b></div>'
       + '<div class="biz-body"><div class="form-grid">'
       + '<div class="field"><label for="rc-price-'+r.id+'">سعر اليوم (ج.م)</label><input id="rc-price-'+r.id+'" type="number" min="1" step="10" value="'+Number(r.pricePerUnit||0)+'" /></div>'
       + '<div class="field"><label for="rc-from-'+r.id+'">أول وقت استلام (ساعة 24)</label><input id="rc-from-'+r.id+'" type="number" min="0" max="23" value="'+parseInt(String(wh.from||'09:00').split(':')[0],10)+'" /></div>'
@@ -14913,14 +14915,14 @@ function JOBS_SEED(){ return [
   {id:'job4', biz:'b-edu1', employer:'مركز التفوق التعليمي', title:'مدرس لغة إنجليزية', spec:'تعليم', area:'ديرب نجم', salary:5000, desc:'مدرس لغة إنجليزية للمرحلتين الإعدادية والثانوية، خبرة لا تقل عن سنتين.'}
 ];}
 function LISTINGS_SEED(){ return [
-  {id:'lst1', kind:'estate', type:'شقة للبيع', title:'شقة 120م — وسط البلد', price:950000, size:120, areaName:'وسط البلد', desc:'شقة 3 غرف وصالة، تشطيب سوبر لوكس، الدور الثالث، قريبة من كل الخدمات.', contact:'0100 000 4001', status:'approved', owner:'معلن تجريبي (أبو أحمد)', mine:false, color:'#5d6d1e', rejectReason:'', time: nowStr()},
+  {id:'lst1', kind:'estate', type:'شقة للبيع', title:'شقة 120م — وسط البلد', price:950000, size:120, areaName:'وسط البلد', desc:'شقة 3 غرف وصالة، تشطيب سوبر لوكس، الدور الثالث، قريبة من كل الخدمات.', contact:'0100 000 4001', status:'approved', owner:'معلن تجريبي (أبو أحمد)', mine:false, color:'#5b5ea6', rejectReason:'', time: nowStr()},
   {id:'lst2', kind:'estate', type:'شقة للإيجار', title:'شقة 90م للإيجار الشهري — شارع النصر', price:2500, size:90, areaName:'شارع النصر', desc:'شقة غرفتين وصالة، دور أرضي بمدخل خاص، متاحة على طول.', contact:'0100 000 4002', status:'approved', owner:'معلن تجريبي (الحاج محمود)', mine:false, color:'#4b3ca3', rejectReason:'', time: nowStr()},
-  {id:'lst3', kind:'estate', type:'أرض للبيع', title:'قطعة أرض 300م — طريق صفط زريق', price:1800000, size:300, areaName:'طريق صفط زريق', desc:'أرض على الطريق الرئيسي، تصلح سكني أو تجاري، أوراق سليمة.', contact:'0100 000 4003', status:'approved', owner:'مكتب النجم للعقارات', mine:false, color:'#8a6d1f', rejectReason:'', time: nowStr()},
-  {id:'lst4', kind:'estate', type:'محل للإيجار', title:'محل 40م للإيجار — مول ديرب', price:4000, size:40, areaName:'مول ديرب التجاري', desc:'محل بالدور الأرضي على الواجهة الرئيسية، مناسب لكل الأنشطة.', contact:'0100 000 4004', status:'approved', owner:'معلن تجريبي (أستاذ سامح)', mine:false, color:'#205c8a', rejectReason:'', time: nowStr()},
-  {id:'lst5', kind:'classified', type:'أثاث مستعمل', title:'كنبة أنتريه 4 قطع — حالة ممتازة', price:3500, size:null, areaName:'ديرب نجم', desc:'أنتريه خشب زان قماش قطيفة، استخدام خفيف، البيع لعدم الحاجة.', contact:'0100 000 4005', status:'approved', owner:'معلنة تجريبية (أم يوسف)', mine:false, color:'#7a4a2c', rejectReason:'', time: nowStr()},
+  {id:'lst3', kind:'estate', type:'أرض للبيع', title:'قطعة أرض 300م — طريق صفط زريق', price:1800000, size:300, areaName:'طريق صفط زريق', desc:'أرض على الطريق الرئيسي، تصلح سكني أو تجاري، أوراق سليمة.', contact:'0100 000 4003', status:'approved', owner:'مكتب النجم للعقارات', mine:false, color:'#8a6d3b', rejectReason:'', time: nowStr()},
+  {id:'lst4', kind:'estate', type:'محل للإيجار', title:'محل 40م للإيجار — مول ديرب', price:4000, size:40, areaName:'مول ديرب التجاري', desc:'محل بالدور الأرضي على الواجهة الرئيسية، مناسب لكل الأنشطة.', contact:'0100 000 4004', status:'approved', owner:'معلن تجريبي (أستاذ سامح)', mine:false, color:'#38618c', rejectReason:'', time: nowStr()},
+  {id:'lst5', kind:'classified', type:'أثاث مستعمل', title:'كنبة أنتريه 4 قطع — حالة ممتازة', price:3500, size:null, areaName:'ديرب نجم', desc:'أنتريه خشب زان قماش قطيفة، استخدام خفيف، البيع لعدم الحاجة.', contact:'0100 000 4005', status:'approved', owner:'معلنة تجريبية (أم يوسف)', mine:false, color:'#8a6d3b', rejectReason:'', time: nowStr()},
   {id:'lst6', kind:'classified', type:'أجهزة مستعملة', title:'غسالة أوتوماتيك 8 كجم — تعمل بكفاءة', price:7000, size:null, areaName:'بهنيا', desc:'غسالة مستعملة بحالة جيدة جدًا، تمت صيانتها حديثًا.', contact:'0100 000 4006', status:'approved', owner:'معلن تجريبي (محمد السيد)', mine:false, color:'#4a5a6a', rejectReason:'', time: nowStr()},
-  {id:'lst7', kind:'classified', type:'مستلزمات أطفال', title:'عجلة أطفال + كرسي سيارة', price:1800, size:null, areaName:'صفط زريق', desc:'عجلة أطفال وكرسي سيارة بحالة ممتازة — البيع معًا أو منفصلين.', contact:'0100 000 4007', status:'approved', owner:'معلنة تجريبية (سارة عبد الله)', mine:false, color:'#9a4a6a', rejectReason:'', time: nowStr()},
-  {id:'lst8', kind:'classified', type:'أدوات منزلية', title:'مكتب خشبي + مكتبة صغيرة', price:2200, size:null, areaName:'وسط البلد', desc:'مكتب دراسة خشب طبيعي مع مكتبة، مناسب لطلاب الثانوية.', contact:'0100 000 4008', status:'approved', owner:'معلن تجريبي (خالد إبراهيم)', mine:false, color:'#6a5a20', rejectReason:'', time: nowStr()}
+  {id:'lst7', kind:'classified', type:'مستلزمات أطفال', title:'عجلة أطفال + كرسي سيارة', price:1800, size:null, areaName:'صفط زريق', desc:'عجلة أطفال وكرسي سيارة بحالة ممتازة — البيع معًا أو منفصلين.', contact:'0100 000 4007', status:'approved', owner:'معلنة تجريبية (سارة عبد الله)', mine:false, color:'#b56576', rejectReason:'', time: nowStr()},
+  {id:'lst8', kind:'classified', type:'أدوات منزلية', title:'مكتب خشبي + مكتبة صغيرة', price:2200, size:null, areaName:'وسط البلد', desc:'مكتب دراسة خشب طبيعي مع مكتبة، مناسب لطلاب الثانوية.', contact:'0100 000 4008', status:'approved', owner:'معلن تجريبي (خالد إبراهيم)', mine:false, color:'#8a6d3b', rejectReason:'', time: nowStr()}
 ];}
 /* R35 F-Ads (D1/D12): news is real server data now (GET /news, loaded
    at boot) — the 4 demo items are GONE. An empty section shows the
@@ -16073,7 +16075,7 @@ function eduExtraHTML(){
       if(!bp.length) return;
       h += '<div class="sec-head"><h2>'+esc(b.name)+'</h2><span class="line"></span><p>'+esc(b.area)+'</p></div><div class="grid biz-grid">';
       bp.forEach(function(p){
-        h += '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,#20507a,#12283e)"><span class="bic">'+icon('cap')+'</span><b>'+esc(p.name)+'</b></div>'
+        h += '<article class="card biz-card"><div class="biz-band" style="--dn-accent:#38618c"><span class="bic">'+icon('cap')+'</span><b>'+esc(p.name)+'</b></div>'
           + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(b.name+' — '+b.area)+'</span></div>'
           + '<p>'+esc(p.desc||'')+'</p>'
           + '<div class="biz-foot"><span class="price" style="align-self:center">'+egp(p.price)+'</span><button class="btn btn-green" onclick="openEduBooking(\''+p.id+'\')">احجز حصة / دورة</button></div></div></article>';
@@ -19698,6 +19700,20 @@ function asstTabLabel(tab){
   var en = {products:'Products',orders:'Orders',bookings:'Bookings',payments:'My business payments',field:'Field',hall:'Hall',doctor:'Doctor appointments',rx:'Prescriptions',jobs:'Jobs',svc:'Services',svcreq:'Service requests',sub:'Subscription',reports:'My reports',hours:'Working hours and holidays',paydetails:'Payment details',ads:'Ads',team:'My team',customers:'My customers and reviews',offers:'Offers and coupons',tracking:'Track my order',wallet:'My wallet',addresses:'My addresses',join:'Join the platform',profile:'My profile',notifications:'Notifications',favorites:'Favorites',support:'Support'};
   return (asstEn() ? en[tab] : ar[tab]) || (asstEn() ? 'Dashboard' : 'اللوحة');
 }
+function asstSelectedBiz(){
+  try{
+    var all = (typeof S !== 'undefined' && S && S.businesses) || [];
+    var byId = function(id){ var f = null; all.forEach(function(b){ if(b && String(b.id) === String(id)) f = b; }); return f; };
+    if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ){ var v = byId(VENDOR_BIZ); if(v) return v; }
+    if(typeof S !== 'undefined' && S && S.scopeVendorId){ var sc = byId(S.scopeVendorId); if(sc) return sc; }
+    if(typeof S !== 'undefined' && S && S.meTeamMemberships && S.meTeamMemberships.length){
+      for(var i=0;i<S.meTeamMemberships.length;i++){ var m=S.meTeamMemberships[i];
+        if(m && m.effectiveStatus !== 'inactive' && m.vendorId){ var mb = byId(m.vendorId); if(mb) return mb; } }
+    }
+    var owned = asstOwnedBiz(); if(owned.length) return owned[0];
+  }catch(e){}
+  return null;
+}
 function asstContextLine(){
   var r = asstRole(), where = asstEn() ? 'Home' : 'الصفحة الرئيسية';
   try{
@@ -19713,15 +19729,21 @@ function asstContextLine(){
     if(asstEn()) return 'You are browsing as a guest — you are on: ' + where + '. Ask “What should I do?” or about any step and I will explain it simply.';
     return 'أنت دلوقتي: زائر — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
   }
-  if(asstEn()) return 'You are signed in as: ' + asstRoleLabel() + ' — you are on: ' + where + '. Ask “What should I do?” or about any step and I will explain it simply.';
-  return 'أنت دلوقتي: ' + asstRoleLabel() + ' — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
+  var _biz = (r === 'vendor' || r === 'company' || r === 'employee') ? asstSelectedBiz() : null;
+  var _bizTxt = _biz && _biz.name ? (asstEn() ? ' of “' + _biz.name + '”' : ' في نشاط «' + _biz.name + '»') : '';
+  if(asstEn()) return 'You are signed in as: ' + asstRoleLabel() + _bizTxt + ' — you are on: ' + where + '. Ask “What should I do?” or about any step and I will explain it simply.';
+  return 'أنت دلوقتي: ' + asstRoleLabel() + _bizTxt + ' — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
 }
 function asstChips(){
   var r = asstRole(), qs;
   if(asstEn()){
     if(r === 'vendor') qs = ['How do I add a product?','How do I upload products with Excel?','How do I confirm a transfer receipt?','How do I add an employee and permissions?','Where are my reports and sales?','How do I change working hours and holidays?'];
     else if(r === 'company') qs = ['How do I add a courier to my company?','Where are the incoming delivery requests?','How do I confirm a transfer receipt?','Where are my reports and sales?','How do I change working hours and holidays?'];
-    else if(r === 'employee') qs = ['What should I do now?','Where are the new orders?','How do I confirm a receipt?','Why can’t I see some sections?','How do I reschedule a booking?'];
+    else if(r === 'employee'){ qs = ['What should I do now?'];
+      try{ if(typeof teamCan==='function' && teamCan('viewOrders')) qs.push('Where are the new orders?'); }catch(e){}
+      try{ if(typeof teamCan==='function' && teamCan('viewPayments')) qs.push('How do I confirm a receipt?'); }catch(e){}
+      try{ if(typeof teamCan==='function' && teamCan('viewBookings')) qs.push('How do I reschedule a booking?'); }catch(e){}
+      qs.push('Why can’t I see some sections?'); }
     else if(r === 'courier') qs = ['How do I accept a delivery task?','How do I deliver and confirm delivery?','How do I change my availability?'];
     else if(r === 'admin' || r === 'staff') qs = ['Where do I review join requests?','Where are the reports?','Where do I activate or freeze a service?'];
     else if(r === 'guest') qs = ['How do I order?','How do I create an account?','How do I pay and upload a receipt?','I need a children doctor'];
@@ -19730,7 +19752,11 @@ function asstChips(){
   }
   if(r === 'vendor') qs = ['أضيف منتج إزاي؟','أرفع منتجات بإكسل إزاي؟','أأكد إيصال تحويل إزاي؟','أضيف موظف وأديله صلاحيات إزاي؟','أشوف تقاريري ومبيعاتي فين؟','أغيّر مواعيد العمل والإجازات إزاي؟'];
   else if(r === 'company') qs = ['أضيف مندوب لشركتي إزاي؟','أشوف طلبات التوصيل الواردة فين؟','أأكد إيصال تحويل إزاي؟','أشوف تقاريري ومبيعاتي فين؟','أغيّر مواعيد العمل والإجازات إزاي؟'];
-  else if(r === 'employee') qs = ['أعمل إيه دلوقتي؟','أشوف الطلبات الجديدة فين؟','أأكد إيصال إزاي؟','ليه في حاجات مش ظاهرة ليا؟','أغيّر موعد حجز إزاي؟'];
+  else if(r === 'employee'){ qs = ['أعمل إيه دلوقتي؟'];
+    try{ if(typeof teamCan==='function' && teamCan('viewOrders')) qs.push('أشوف الطلبات الجديدة فين؟'); }catch(e){}
+    try{ if(typeof teamCan==='function' && teamCan('viewPayments')) qs.push('أأكد إيصال إزاي؟'); }catch(e){}
+    try{ if(typeof teamCan==='function' && teamCan('viewBookings')) qs.push('أغيّر موعد حجز إزاي؟'); }catch(e){}
+    qs.push('ليه في حاجات مش ظاهرة ليا؟'); }
   else if(r === 'courier') qs = ['أقبل مهمة توصيل إزاي؟','أسلّم الطلب وأثبت التسليم إزاي؟','أغيّر حالتي متاح أو مشغول إزاي؟'];
   else if(r === 'admin' || r === 'staff') qs = ['أراجع طلبات الانضمام فين؟','أشوف التقارير فين؟','أفعّل أو أجمّد خدمة منين؟'];
   else if(r === 'guest') qs = ['أطلب إزاي؟','أعمل حساب إزاي؟','أدفع وأرفع الإيصال إزاي؟','عاوز دكتور أطفال'];
@@ -25066,7 +25092,7 @@ function prodCard(p, showBiz){
     if(alts.length) extraBtns += '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="openCompare(\''+p.id+'\')">قارن السعر في المحلات الأخرى</button>';
   }
   return '<article class="card prod-card">'
-    + '<button type="button" class="prod-img" aria-label="عرض تفاصيل: '+esc(p.name)+'" onclick="goProduct(\''+p.id+'\')" style="border:0;width:100%;cursor:pointer;background:linear-gradient(140deg,'+(p.color||'#4b3ca3')+','+shade(p.color||'#4b3ca3')+')">'+off+imgHtml+'</button>'
+    + '<button type="button" class="prod-img" aria-label="عرض تفاصيل: '+esc(p.name)+'" onclick="goProduct(\''+p.id+'\')" style="border:0;width:100%;cursor:pointer;--dn-accent:'+(p.color||'#4b3ca3')+'">'+off+imgHtml+'</button>'
     + '<div class="prod-body"><button type="button" onclick="goProduct(\''+p.id+'\')" style="border:0;background:none;padding:0;font:inherit;font-weight:800;color:inherit;text-align:start;cursor:pointer">'+dnContentSpan(p.nameAr || p.name, p.nameEn)+'</button> '+_pstar
     + (showBiz && b ? '<span class="prod-biz">'+dnContentSpan(b.nameAr || b.name, b.nameEn)+'</span>' : '')
     + '<p>'+dnContentSpan(p.descAr != null ? p.descAr : p.desc, p.descEn)+'</p>'
@@ -25188,7 +25214,7 @@ function renderBizPage(){
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
   h += '<section class="card dn-fab-clearance-card" style="overflow:hidden">'
      + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" data-no-i18n alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
-     + '<div class="biz-band" style="background:linear-gradient(140deg,'+(c?c.color:'#4b3ca3')+','+shade(c?c.color:'#4b3ca3')+');height:auto;padding:20px 18px">'
+     + '<div class="biz-band" style="--dn-accent:'+(c?c.color:'#4b3ca3')+';height:auto;padding:20px 18px">'
      + '<span class="bic">'+icon(c?c.icon:'store')+'</span>'
      + '<div><b style="font-size:1.3rem">'+escU(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
      + trustBadgeRowHTML(b.id)
@@ -25341,7 +25367,7 @@ function renderCatPage(){
      panel. The extras banner (w46ReadOnlyExtras) sits further down
      with the extras themselves; this one is visible on arrival. */
   if(w46OwnerPreview()) h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>معاينة للمراجعة بس — صفحة القسم كما يراها المستخدم.</b> الحجز والطلب والنشر معطّلة هنا؛ الإدارة من لوحة التحكم.</span> <button class="btn btn-green btn-sm" onclick="w46ExitCatPreview()">عودة للوحة التحكم</button></div>';
-  h += '<div class="cat-hero" style="background:linear-gradient(140deg,'+(c.color||'#4b3ca3')+','+shade(c.color||'#4b3ca3')+')"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+esc(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
+  h += '<div class="cat-hero" style="--dn-accent:'+(c.color||'#4b3ca3')+'"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+esc(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
   if(!c.enabled) h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span>هذا القسم معطّل دلوقتي من لوحة الإدارة (المالك) — يظهر هنا للمراجعة بس، ولا يظهر في الصفحة الرئيسية للمستخدم.</span></div>';
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
   if(c.id==='doctors' || c.id==='outings' || c.id==='homesvc' || c.id==='transport' || c.id==='edu' || c.id==='gov' || c.id==='estate' || c.id==='cars' || c.id==='classified'){ h += extras; }
@@ -28330,7 +28356,7 @@ function listingCard(l, showReport){
      «حل كل مشاكلك بنفسك»: estate payment is direct buyer↔seller —
      spec §8 defines no platform payment — stated on the card.) */
   var __img = safeUrl(l.img,{img:true}) ? '<img loading="lazy" decoding="async" src="'+safeHref(l.img,{img:true})+'" data-no-i18n alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '';
-  return '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,'+l.color+','+shade(l.color)+')">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
+  return '<article class="card biz-card"><div class="biz-band" style="--dn-accent:'+l.color+'">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
     + __img
     + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
     + '<p>'+esc(l.desc)+'</p>'
@@ -28566,7 +28592,7 @@ function carsExtraHTML(){
       h += '<div class="grid biz-grid">';
       rentals.forEach(function(r){
         var vb = bizOf(r.vendorId);
-        h += '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(r.nameAr)+'</b></div>'
+        h += '<article class="card biz-card"><div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(r.nameAr)+'</b></div>'
           + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
           + '<p>'+esc(vb ? ('مكتب: '+vb.name) : '')+'</p>'
           + '<div class="biz-foot"><span class="price" style="align-self:center;font-size:1.15rem">'+egp(r.pricePerUnit)+' / يوم</span><button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="openRentalBooking(\''+r.id+'\')">احجز باليوم</button></div></div></article>';
@@ -28583,7 +28609,7 @@ function carsExtraHTML(){
       h += '<div class="grid biz-grid">';
       wsProds.forEach(function(p){
         var vb = bizOf(p.biz);
-        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
           + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
           + '<p>'+esc(p.desc||'')+'</p>'
           + '<div class="biz-meta"><span>الورشة: '+esc(vb?vb.name:'')+'</span></div>'
@@ -28600,7 +28626,7 @@ function carsExtraHTML(){
     h += '<div class="grid biz-grid">';
     vehProds.forEach(function(p){
       var vb = bizOf(p.biz);
-      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" data-no-i18n alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="--dn-accent:#475569"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
         + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
         + '<p>'+esc(p.desc||'')+'</p>'
         + '<div class="biz-meta"><span>المعرض: '+esc(vb?vb.name:'')+'</span></div>'

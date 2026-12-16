@@ -6,7 +6,8 @@ describe('CUS revise screens', () => {
     expect(html).toContain('--green-950:#172554');
     expect(html).toContain('--green-700:#4f46e5');
     for (const bad of ["color:'#c2187a'","color:'#2f9e44'","color:'#dc2626'","color:'#db2777'"]) expect(html).not.toContain(bad);
-    expect(html).toContain('filter:saturate(.72)');
+    expect(html).toContain('--dn-accent');
+    expect(html).not.toContain('filter:saturate(.72)');
   });
   it('guest gate, guest help and guest settings are distinct screens', () => {
     expect(html).toContain('function dnGuestGateHTML()');
