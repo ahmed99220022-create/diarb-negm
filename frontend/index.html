@@ -19604,7 +19604,7 @@ function asstAnswer(q){
   }
   /* صاحب المنصة */
   if(Q.indexOf('صاحب المنص')>-1 || Q.indexOf('صاحب التطبيق')>-1 || Q.indexOf('مالك المنص')>-1 || Q.indexOf('مين صاحب')>-1 || Q.indexOf('احمد نجاح')>-1){
-    return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b> — مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.<br /><button class="btn btn-green btn-sm" onclick="closeModal();mineTab='help';goMine()">مركز المساعدة</button>';
+    return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b> — مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.<br /><button class="btn btn-green btn-sm" onclick="closeModal();mineTab=\'help\';goMine()">مركز المساعدة</button>';
   }
   /* نشاط بعينه مذكور بالاسم في السؤال — يُجاب عنه هو قبل القائمة العامة */
   var namedBiz = null;
@@ -19733,7 +19733,7 @@ function asstAnswer(q){
     }
     return asstNoResult();
   }
-  return 'أنا مساعد منصة ديرب نجم، وبرد بس عن التطبيق — لو عاوزني أساعدك في أي حاجة داخل التطبيق. أما خارج التطبيق فمقدرش، لأني واخد أوامر بكده.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">تصفح أقسام المنصة</button> <button class="btn btn-soft btn-sm" onclick="closeModal();mineTab='help';goMine()">افتح تذكرة مساعدة</button>';
+  return 'أنا مساعد منصة ديرب نجم، وبرد بس عن التطبيق — لو عاوزني أساعدك في أي حاجة داخل التطبيق. أما خارج التطبيق فمقدرش، لأني واخد أوامر بكده.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">تصفح أقسام المنصة</button> <button class="btn btn-soft btn-sm" onclick="closeModal();mineTab=\'help\';goMine()">افتح تذكرة مساعدة</button>';
 }
 /* ================= Phase 8 helpers (Ahmed 2026-11-25 20:07-20:16) ================= */
 /* ---- Direct-to-vendor payment details (backend field: paymentDetails) ---- */
