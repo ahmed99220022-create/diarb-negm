@@ -333,6 +333,11 @@
       .row-card b.t{font-size:1.02rem}
       .row-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
       .form-card{padding:18px}
+      /* VEN-036: نموذج تذكرة الدعم له منطقة أمان سفلية محجوزة بارتفاع
+         زر المساعد الذكي العائم (+ شريط الموبايل السفلي)، فآخر حقل
+         وزرار الإرسال يفضلوا فوق الزر تمامًا عند نهاية تمرير النموذج
+         بدل ما الزر يغطي الركن السفلي من الكارت وحقوله. */
+      .dn-support-ticket-form{padding-bottom:var(--dn-fab-clearance);scroll-margin-bottom:var(--dn-fab-clearance)}
       .form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
       .field{display:flex;flex-direction:column;gap:5px}
       .field label{font-weight:800;font-size:.88rem;color:var(--ink-2)}
@@ -16360,7 +16365,7 @@ function renderHelpTab(){
     + (HELPCHAT.length ? HELPCHAT.map(function(m){ return '<div class="chat-msg '+m.from+'">'+m.html+'</div>'; }).join('') : '<div class="chat-msg bot">أهلًا بيك في مركز مساعدة ديرب نجم. اسألني عن: الحجز، الدفع، الاسترداد، الكوبونات، الإعلانات…</div>')
     + '</div><div class="chat-row"><input id="help-input" aria-label="اكتب سؤالك لمركز المساعدة" placeholder="اكتب سؤالك هنا…" onkeydown="if(event.key===\'Enter\')helpSend()" /><button class="btn btn-green" onclick="helpSend()">إرسال</button></div></section>';
   h += '<div class="sec-head"><h2>فتح تذكرة دعم — شكوى أو اقتراح</h2><span class="demo-badge">يصل للإدارة فعلًا</span><span class="line"></span></div>'
-    + '<section class="card form-card"><div class="form-grid">'
+    + '<section class="card form-card dn-support-ticket-form"><div class="form-grid">'
     + '<div class="field"><label for="cmp-type">النوع</label><select id="cmp-type"><option>شكوى</option><option>اقتراح</option><option>استفسار</option></select></div>'
     + '<div class="field"><label for="cmp-subject">الموضوع *</label><input id="cmp-subject" aria-required="true" placeholder="عنوان مختصر" /></div></div>'
     + '<div class="form-grid" style="margin-top:10px">'

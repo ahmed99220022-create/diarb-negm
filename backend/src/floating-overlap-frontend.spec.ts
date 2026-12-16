@@ -62,4 +62,13 @@ describe('floating search/assistant overlap',()=>{
     expect(html).toMatch(/@media \(min-width:900px\)\{[\s\S]*?\.dn-product-detail\{max-width:none\}[\s\S]*?\.dn-product-detail \.prod-card\{flex-direction:row/);
     expect(html).toContain('.dn-product-detail .prod-img{flex:0 0 44%;width:44%');
   });
+  it('VEN-036 support ticket form reserves assistant clearance at its bottom',()=>{
+    // the help-centre ticket form (not every form-card) carries the class
+    expect(html).toContain("'<section class=\"card form-card dn-support-ticket-form\"><div class=\"form-grid\">'");
+    // reserved bottom clearance = fab height+offset+gap (86px desktop /
+    // 92px mobile dock via the same var), so the details field and the
+    // submit button stay fully above the floating assistant at the end
+    // of the form scroll; scroll-margin keeps anchor/focus landings clear
+    expect(html).toContain('.dn-support-ticket-form{padding-bottom:var(--dn-fab-clearance);scroll-margin-bottom:var(--dn-fab-clearance)}');
+  });
 });
