@@ -1,6 +1,6 @@
 import {
   buildRecoveryState, isRecoveryOpen, offeredSlotFor,
-  substituteOptions, waitlistOrder, insertImpact,
+  substituteOptions, waitlistOrder, insertImpact, regroupPlan,
 } from './emergency-recovery';
 
 const slot = (resourceId: string, date = '2026-12-17', startTime = '11:00') => ({
@@ -84,6 +84,36 @@ describe('emergency recovery (Ahmed 2026-12-16)', () => {
     expect(free.overlapping).toBe(0);
     expect(free.likelyDelayMins).toBe(0);
     expect(free.affectedStartTimes).toEqual([]);
+  });
+
+  it('regroup: 4 patients into a chosen hour that may hold 6 or 8', () => {
+    const patients = ['11:00', '11:15', '11:30', '11:45'].map((t, i) => ({
+      bookingId: `b${i}`, date: '2026-12-17', startTime: t,
+    }));
+    // Target hour already has 2 patients; doctor regroups the 4 in
+    // at 10 minutes each -> the hour deliberately holds 6.
+    const plan = regroupPlan({
+      patients,
+      targetDayBookings: [{ startTime: '14:00' }, { startTime: '14:30' }],
+      targetDate: '2026-12-17', targetStartTime: '14:00',
+      minutesPerPatient: 10,
+    });
+    expect(plan.movedCount).toBe(4);
+    expect(plan.patientsAlreadyInTargetHour).toBe(2);
+    expect(plan.patientsInTargetHourAfter).toBe(6);
+    expect(plan.assignments.map((a) => a.toStartTime))
+      .toEqual(['14:00', '14:10', '14:20', '14:30']);
+    expect(plan.maxLikelyWaitMins).toBe(30);
+    expect(plan.warning).toContain('هتبقى 6 مريض');
+    // Spread over more than an hour at 20 minutes each.
+    const spread = regroupPlan({
+      patients, targetDayBookings: [],
+      targetDate: '2026-12-18', targetStartTime: '09:00',
+      minutesPerPatient: 20,
+    });
+    expect(spread.assignments.map((a) => a.toStartTime))
+      .toEqual(['09:00', '09:20', '09:40', '10:00']);
+    expect(spread.spanMins).toBe(80);
   });
 
   it('waitlist priority: earliest original appointment first', () => {

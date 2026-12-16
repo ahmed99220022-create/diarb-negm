@@ -73,13 +73,12 @@ export function substituteOptions(args: {
     }));
 }
 
-/** Waitlist priority: earliest original appointment first (the 11:00
- *  patient beats a later one), then earliest booking creation. */
 /** Insert impact (Ahmed 2026-12-16 clarification): the doctor MAY
  *  insert the emergency patient between appointments even when no
  *  free time exists. The app must warn him first: how many patients
  *  are booked in that hour, and the likely delay for the patients
- *  after the insertion. Affected patients are notified. */
+ *  after the insertion. Patients are notified only when the doctor
+ *  explicitly chooses to notify. */
 export interface InsertImpact {
   patientsInHour: number;
   overlapping: number;
@@ -123,6 +122,103 @@ export function insertImpact(
   };
 }
 
+/** Doctor-controlled regrouping (Ahmed 2026-12-16 example): an hour
+ *  has 4 patients, an emergency arrives — the doctor may regroup
+ *  those 4 into a chosen hour (or spread over more than one hour),
+ *  and the chosen hour may deliberately hold 6 or 8 patients if the
+ *  doctor wants. Capacity limits do NOT block a regroup the doctor
+ *  explicitly confirms after the warning (count in the target hour
+ *  + likely delay/queue). Every regrouped patient is notified of
+ *  his new appointment time — regrouping without notifying the new
+ *  time is refused by the service layer. */
+export interface RegroupAssignment {
+  bookingId: string;
+  fromDate: string;
+  fromStartTime: string;
+  toDate: string;
+  toStartTime: string;
+  toEndTime: string;
+  /** Position in the regrouped queue (1-based). */
+  queuePosition: number;
+  /** Minutes this patient may wait past his new start if everyone
+   *  ahead of him takes the full per-patient time. */
+  likelyWaitMins: number;
+}
+
+export interface RegroupPlan {
+  assignments: RegroupAssignment[];
+  movedCount: number;
+  /** Patients already booked in the target hour (before regroup). */
+  patientsAlreadyInTargetHour: number;
+  /** Total patients the target hour will hold after regrouping. */
+  patientsInTargetHourAfter: number;
+  minutesPerPatient: number;
+  /** Total span the regrouped queue needs, in minutes. */
+  spanMins: number;
+  /** Worst likely wait for the last regrouped patient. */
+  maxLikelyWaitMins: number;
+  warning: string;
+}
+
+const regroupToMin = (t: string) => {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + (m || 0);
+};
+const regroupToTime = (mins: number) => {
+  const wrapped = ((mins % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+};
+
+export function regroupPlan(args: {
+  /** Patients to regroup, in their original appointment order. */
+  patients: Array<{ bookingId: string; date: string; startTime: string }>;
+  /** Bookings already in the target day (for the hour count). */
+  targetDayBookings: Array<{ startTime: string }>;
+  targetDate: string;
+  targetStartTime: string;
+  minutesPerPatient: number;
+}): RegroupPlan {
+  const per = Math.max(5, Math.min(240, Math.round(args.minutesPerPatient) || 15));
+  const start = regroupToMin(args.targetStartTime);
+  const hourStart = Math.floor(start / 60) * 60;
+  const already = args.targetDayBookings.filter((b) => {
+    const s = regroupToMin(b.startTime);
+    return s >= hourStart && s < hourStart + 60;
+  }).length;
+  const assignments = args.patients.map((p, i) => ({
+    bookingId: p.bookingId,
+    fromDate: p.date,
+    fromStartTime: p.startTime,
+    toDate: args.targetDate,
+    toStartTime: regroupToTime(start + i * per),
+    toEndTime: regroupToTime(start + (i + 1) * per),
+    queuePosition: i + 1,
+    likelyWaitMins: i * per,
+  }));
+  const inHourAfter = already + assignments.filter((a) => {
+    const s = regroupToMin(a.toStartTime);
+    return s >= hourStart && s < hourStart + 60;
+  }).length;
+  const maxWait = assignments.length
+    ? assignments[assignments.length - 1].likelyWaitMins : 0;
+  return {
+    assignments,
+    movedCount: assignments.length,
+    patientsAlreadyInTargetHour: already,
+    patientsInTargetHourAfter: inHourAfter,
+    minutesPerPatient: per,
+    spanMins: assignments.length * per,
+    maxLikelyWaitMins: maxWait,
+    warning: assignments.length
+      ? `تنبيه: هتنقل ${assignments.length} مريض لمواعيد جديدة تبدأ ${args.targetStartTime} يوم ${args.targetDate}، كل مريض ${per} دقيقة. الساعة دي فيها ${already} مريض أصلًا وهتبقى ${inHourAfter} مريض بعد التجميع، وآخر مريض ممكن يستنى حوالي ${maxWait} دقيقة. هيوصل لكل مريض إشعار بموعدِه الجديد.`
+      : 'مفيش مرضى في الساعة المختارة للتجميع.',
+  };
+}
+
+/** Waitlist priority: earliest original appointment first (the 11:00
+ *  patient beats a later one), then earliest booking creation. */
 export function waitlistOrder<T extends {
   originalDate: string; originalStartTime: string; createdAt: string;
 }>(rows: T[]): T[] {

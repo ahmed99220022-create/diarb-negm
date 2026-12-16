@@ -165,7 +165,7 @@ import {
 } from '../clinic-scheduling';
 import {
   buildRecoveryState, isRecoveryOpen, offeredSlotFor, substituteOptions,
-  waitlistOrder, insertImpact, type EmergencyRecoveryState,
+  waitlistOrder, insertImpact, regroupPlan, type EmergencyRecoveryState,
 } from '../emergency-recovery';
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
@@ -11828,6 +11828,136 @@ export class CommerceService {
     };
   }
 
+  /** Doctor-controlled regrouping (Ahmed 2026-12-16 example): the
+   *  hour has 4 patients and an emergency arrives — the doctor may
+   *  regroup those patients into a chosen hour or spread them over
+   *  more than one hour; the chosen hour may deliberately hold 6
+   *  or 8 patients if the doctor wants (capacity does not block a
+   *  regroup he confirms after the count/delay warning). Preview
+   *  first (warning + each new time), then confirm: bookings move
+   *  atomically and EVERY regrouped patient is notified of his new
+   *  appointment time. Regrouping without notifying the new time
+   *  is refused — the doctor must explicitly choose to notify. */
+  async regroupEmergencyPatients(
+    user: AuthedUser, id: string,
+    body: {
+      sourceDate?: unknown; sourceHour?: unknown;
+      bookingIds?: unknown;
+      targetDate?: unknown; targetStartTime?: unknown;
+      minutesPerPatient?: unknown;
+      preview?: unknown; notifyPatients?: unknown;
+    },
+  ) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
+    const r0 = await this.resources.findOne({ where: { id } });
+    if (!r0) throw new NotFoundException('المورد غير موجود');
+    const v = await this.vendors.findOne({ where: { id: r0.vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    const isOwner = v.ownerId === user.id || user.role === 'admin';
+    if (!isOwner
+      && !(await this.teamMemberHasPermForResource(user.id, v.id, 'bookings.reschedule', r0.id))) {
+      throw new ForbiddenException('تجميع المرضى لصاحب النشاط أو موظف مخوّل ضمن نطاقه بس');
+    }
+    assertActivityNotFrozen(v, user.role === 'admin');
+    const sourceDate = typeof body?.sourceDate === 'string' ? body.sourceDate : '';
+    const targetDate = typeof body?.targetDate === 'string' ? body.targetDate : '';
+    const targetStartTime = typeof body?.targetStartTime === 'string'
+      ? body.targetStartTime : '';
+    const sourceHour = Number(body?.sourceHour);
+    if (!isRealDateStr(sourceDate) || !isRealDateStr(targetDate)
+      || !/^([01]\d|2[0-3]):[0-5]\d$/.test(targetStartTime)
+      || !Number.isInteger(sourceHour) || sourceHour < 0 || sourceHour > 23) {
+      throw new BadRequestException('حدد يوم وساعة التجميع واليوم والساعة الجديدة بصيغة صحيحة');
+    }
+    const pastErr = bookingPastError(
+      targetDate, targetStartTime, cairoTodayStr(), cairoNowMinutes());
+    if (pastErr) throw new BadRequestException(pastErr);
+    const rawPer = Number(body?.minutesPerPatient);
+    const minutesPerPatient = Number.isFinite(rawPer) && rawPer > 0
+      ? Math.max(5, Math.min(240, Math.round(rawPer))) : 15;
+    const live = ['confirmed', 'awaiting_payment_confirmation'];
+    const sourceDay = await this.bookings.find({
+      where: { resourceId: r0.id, date: sourceDate, status: In(live) },
+      order: { startTime: 'ASC' },
+    });
+    const wantedIds = Array.isArray(body?.bookingIds)
+      ? body.bookingIds.filter((x): x is string => typeof x === 'string')
+      : null;
+    const patients = sourceDay.filter((b) => wantedIds?.length
+      ? wantedIds.includes(b.id)
+      : Math.floor(minutesOf(b.startTime) / 60) === sourceHour);
+    if (!patients.length) {
+      throw new BadRequestException('مفيش مرضى محجوزين في الساعة دي للتجميع');
+    }
+    const targetDay = targetDate === sourceDate ? sourceDay
+      : await this.bookings.find({
+        where: { resourceId: r0.id, date: targetDate, status: In(live) },
+        order: { startTime: 'ASC' },
+      });
+    const plan = regroupPlan({
+      patients: patients.map((b) => ({
+        bookingId: b.id, date: b.date, startTime: b.startTime,
+      })),
+      targetDayBookings: targetDay
+        .filter((b) => !patients.some((p) => p.id === b.id))
+        .map((b) => ({ startTime: b.startTime })),
+      targetDate, targetStartTime, minutesPerPatient,
+    });
+    if (body?.preview === true) {
+      return { preview: true, resourceId: r0.id, ...plan };
+    }
+    if (body?.notifyPatients !== true) {
+      throw new BadRequestException(
+        'لازم تختار إشعار المرضى بمواعيدهم الجديدة عشان التجميع يتم');
+    }
+    const moved = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`booking:${r0.id}:${targetDate}`]);
+      const out: Array<{ booking: Booking; toStartTime: string }> = [];
+      for (const a of plan.assignments) {
+        const b = await tx.findOne(Booking, {
+          where: { id: a.bookingId }, lock: { mode: 'pessimistic_write' },
+        });
+        if (!b || !live.includes(b.status) || b.resourceId !== r0.id) continue;
+        b.date = a.toDate;
+        b.startTime = a.toStartTime;
+        b.endTime = a.toEndTime;
+        const st = b.emergencyRecovery as unknown as
+          EmergencyRecoveryState | null;
+        if (isRecoveryOpen(st)) {
+          st.status = 'resolved';
+          st.choice = 'doctor_regroup';
+          st.resolvedAt = new Date().toISOString();
+          b.emergencyRecovery = st;
+        }
+        out.push({ booking: await tx.save(b), toStartTime: a.toStartTime });
+      }
+      return out;
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'resource.emergency_regroup',
+      resourceType: 'resource', resourceId: r0.id,
+      resourceName: r0.nameAr,
+      details: {
+        vendorId: v.id, sourceDate, sourceHour, targetDate,
+        targetStartTime, minutesPerPatient,
+        movedCount: moved.length,
+        patientsInTargetHourAfter: plan.patientsInTargetHourAfter,
+        maxLikelyWaitMins: plan.maxLikelyWaitMins,
+      },
+    }));
+    for (const m of moved) {
+      await this.notify(m.booking.userId, 'booking',
+        'موعدك اتغيّر بسبب حالة طارئة — موعدك الجديد',
+        `بسبب حالة طارئة عند «${r0.nameAr}» اتجمعت المواعيد، وموعدك الجديد يوم ${targetDate} الساعة ${m.toStartTime}. بنعتذر لك عن التغيير.`,
+        { bookingId: m.booking.id, vendorId: v.id, resourceId: r0.id, merchantName: v.nameAr, actionKind: 'emergency_regroup' });
+    }
+    return {
+      resourceId: r0.id, ...plan,
+      movedCount: moved.length, notifiedPatients: true,
+    };
+  }
+
   /** The customer's own choice (Ahmed 2026-12-16). Only a slot the
    *  system offered him can be taken; the move is atomic under the
    *  resource+date advisory lock with a capacity re-check, so two
@@ -16450,8 +16580,22 @@ export class ResourcesController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Post(':id/emergency-extra-slot') emergencyExtraSlot(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { date?: unknown; startTime?: unknown; durationMins?: unknown }) {
+    @Body() b: { date?: unknown; startTime?: unknown; durationMins?: unknown; preview?: unknown; notifyPatients?: unknown }) {
     return this.svc.openEmergencyExtraSlot(u, id, b ?? {});
+  }
+  /** Doctor-controlled regrouping of an hour's patients into a
+   *  chosen hour (may hold 6/8 if the doctor wants). Same
+   *  service-side scope as emergency-absence. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @Post(':id/emergency-regroup') emergencyRegroup(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: {
+      sourceDate?: unknown; sourceHour?: unknown; bookingIds?: unknown;
+      targetDate?: unknown; targetStartTime?: unknown;
+      minutesPerPatient?: unknown; preview?: unknown;
+      notifyPatients?: unknown;
+    }) {
+    return this.svc.regroupEmergencyPatients(u, id, b ?? {});
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {

@@ -153,4 +153,34 @@ describe('emergency recovery customer consent (Ahmed 2026-12-16)', () => {
     expect(r.body.booking.startTime).toBe('15:00');
     expect(r.body.booking.endTime).toBe('15:30');
   });
+
+  it('doctor regroups an hour into a chosen hour, notify required', async () => {
+    // Preview: warning with count in target hour + likely wait.
+    const prev = await req('POST', `/resources/${docA.id}/emergency-regroup`,
+      owner, {
+        sourceDate: D, sourceHour: 14, targetDate: D,
+        targetStartTime: '16:00', minutesPerPatient: 10, preview: true,
+      });
+    expect([200, 201]).toContain(prev.status);
+    expect(prev.body.movedCount).toBe(1);
+    expect(prev.body.warning).toContain('هيوصل لكل مريض إشعار');
+    // Without explicitly choosing to notify: refused.
+    const refused = await req('POST', `/resources/${docA.id}/emergency-regroup`,
+      owner, {
+        sourceDate: D, sourceHour: 14, targetDate: D,
+        targetStartTime: '16:00', minutesPerPatient: 10,
+      });
+    expect(refused.status).toBe(400);
+    const done = await req('POST', `/resources/${docA.id}/emergency-regroup`,
+      owner, {
+        sourceDate: D, sourceHour: 14, targetDate: D,
+        targetStartTime: '16:00', minutesPerPatient: 10,
+        notifyPatients: true,
+      });
+    expect([200, 201]).toContain(done.status);
+    expect(done.body.movedCount).toBe(1);
+    expect(done.body.notifiedPatients).toBe(true);
+    // Target hour now deliberately holds the regrouped patient too.
+    expect(done.body.patientsInTargetHourAfter).toBeGreaterThanOrEqual(2);
+  });
 });

@@ -45,6 +45,18 @@ describe('emergency recovery wiring (Ahmed 2026-12-16)', () => {
     expect(ops).toContain('emergencyRecovery: b.emergencyRecovery ?? null');
   });
 
+  it('doctor regrouping: preview warning, notify new time required', () => {
+    expect(commerce).toContain("@Post(':id/emergency-regroup')");
+    expect(commerce).toContain('regroupEmergencyPatients');
+    expect(commerce).toContain('regroupPlan({');
+    expect(commerce).toContain('لازم تختار إشعار المرضى بمواعيدهم الجديدة');
+    expect(commerce).toContain('موعدك الجديد يوم');
+    expect(commerce).toContain('notifyPatients === true');
+    expect(frontend).toContain('تجميع مرضى ساعة في ساعة تانية');
+    expect(frontend).toContain('ra-regroup-notify');
+    expect(frontend).toContain('confirmEmergencyRegroup');
+  });
+
   it('migration additive with RLS re-asserted', () => {
     expect(migration).toContain('"emergencyRecovery" jsonb');
     expect(migration).toContain('"emergencyExtraSlots" jsonb');
