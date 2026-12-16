@@ -102,11 +102,13 @@ describe('floating search/assistant overlap',()=>{
     // from/to datetime fields to the first two ~210px tracks, clipping
     // the value and leaving the rest of the content width empty.
     // .dn-pair-grid: two equal minmax(0,1fr) columns >=700px, one
-    // column below; used by the absence pair and proposal date/time.
+    // column below; used by the absence pair, extra-slot date/time
+    // and regroup date/time pairs (emergency recovery 2026-12-16).
     expect(html).toContain('.dn-pair-grid{display:grid;grid-template-columns:1fr;gap:12px}');
     expect(html).toContain('@media (min-width:700px){.dn-pair-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 18px}}');
     expect(html).toContain("'<div class=\"dn-pair-grid\"><div class=\"field\"><label for=\"ra-from\">");
-    expect(html).toContain("'<div class=\"dn-pair-grid\" style=\"margin-top:8px\"><div class=\"field\"><label for=\"ra-date-'");
+    expect(html).toContain("'<div class=\"dn-pair-grid\"><div class=\"field\"><label for=\"ra-extra-date\">");
+    expect(html).toContain("'<div class=\"dn-pair-grid\"><div class=\"field\"><label for=\"ra-regroup-source-date\">");
     expect(html).not.toContain("'<div class=\"form-grid\"><div class=\"field\"><label for=\"ra-from\">");
   });
 });
