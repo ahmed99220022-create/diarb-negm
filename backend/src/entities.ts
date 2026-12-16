@@ -4110,7 +4110,7 @@ export class AiProductImageVariant {
  *  الدفع hosted عند البوابة فقط: لا رقم بطاقة ولا CVV يصل للمنصة
  *  أو يتخزن فيها أبدًا. الجدولان بهجرة card-gateway-off.sql مع RLS. */
 @Entity('card_gateway_checkout_sessions')
-@Check('CHK_card_gateway_session_status', `"status" IN ('created','pending','paid','failed','expired','cancelled')`)
+@Check('CHK_card_gateway_session_status', `"status" IN ('created','pending','paid','failed','expired','cancelled','partially_refunded','refunded','disputed')`)
 @Check('CHK_card_gateway_session_amount', `"amountMinor" > 0`)
 @Index('IDX_card_gateway_session_user', ['userId', 'createdAt'])
 @Index('IDX_card_gateway_session_reference', ['purpose', 'referenceId'])
@@ -4125,7 +4125,7 @@ export class CardGatewayCheckoutSession {
   @Column({ type: 'int' }) amountMinor!: number;
   @Column({ type: 'varchar', length: 3, default: 'EGP' }) currency!: string;
   @Column({ type: 'varchar', length: 16, default: 'created' })
-  status!: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
+  status!: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled' | 'partially_refunded' | 'refunded' | 'disputed';
   @Column({ type: 'varchar', length: 64 }) provider!: string;
   @Column({ type: 'varchar', length: 191, nullable: true, unique: true })
   providerSessionId?: string | null;
@@ -4136,6 +4136,59 @@ export class CardGatewayCheckoutSession {
   metadata!: Record<string, string | number | boolean>;
   @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
+  /** مسترد فعليًا من البوابة (قروش) — لا يتجاوز المدفوع أبدًا. */
+  @Column({ type: 'int', default: 0 }) refundedMinor!: number;
+  /** مبلغ متنازع عليه chargeback مفتوح (قروش). */
+  @Column({ type: 'int', default: 0 }) disputedMinor!: number;
+  /** تسوية المعاملة الداخلية بعد تأكيد الـ webhook: pending|settled|exception */
+  @Column({ type: 'varchar', length: 16, default: 'pending' }) settlementStatus!: string;
+  @Column({ type: 'timestamptz', nullable: true }) settledAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** استرداد بطاقة عبر البوابة — جزئي أو كلي، بمفتاح منع تكرار،
+ *  ولا يُعد منجزًا إلا بتأكيد webhook البوابة. بلا بيانات بطاقة. */
+@Entity('card_gateway_refunds')
+@Check('CHK_card_gateway_refund_status', `"status" IN ('requested','pending','succeeded','failed')`)
+@Check('CHK_card_gateway_refund_amount', `"amountMinor" > 0`)
+@Unique('UQ_card_gateway_refund_idempotency', ['checkoutSessionId', 'idempotencyKey'])
+@Index('IDX_card_gateway_refund_session', ['checkoutSessionId'])
+export class CardGatewayRefund {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) checkoutSessionId!: string;
+  @Column({ type: 'uuid' }) requestedBy!: string;
+  @Column({ type: 'int' }) amountMinor!: number;
+  @Column({ type: 'varchar', length: 3, default: 'EGP' }) currency!: string;
+  @Column({ type: 'varchar', length: 16, default: 'requested' })
+  status!: 'requested' | 'pending' | 'succeeded' | 'failed';
+  @Column({ type: 'varchar', length: 64 }) provider!: string;
+  @Column({ type: 'varchar', length: 191, nullable: true, unique: true })
+  providerRefundId?: string | null;
+  @Column({ type: 'varchar', length: 191 }) idempotencyKey!: string;
+  @Column({ type: 'varchar', length: 255, nullable: true }) reason?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) succeededAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** نزاع chargeback من البوابة — سجل مستقل لا يتحول لاسترداد تلقائي. */
+@Entity('card_gateway_disputes')
+@Check('CHK_card_gateway_dispute_status', `"status" IN ('open','won','lost','closed')`)
+@Unique('UQ_card_gateway_dispute_provider', ['provider', 'providerDisputeId'])
+@Index('IDX_card_gateway_dispute_session', ['checkoutSessionId'])
+export class CardGatewayDispute {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) checkoutSessionId!: string;
+  @Column({ type: 'varchar', length: 64 }) provider!: string;
+  @Column({ type: 'varchar', length: 191 }) providerDisputeId!: string;
+  @Column({ type: 'int' }) amountMinor!: number;
+  @Column({ type: 'varchar', length: 3, default: 'EGP' }) currency!: string;
+  @Column({ type: 'varchar', length: 16, default: 'open' })
+  status!: 'open' | 'won' | 'lost' | 'closed';
+  @Column({ type: 'varchar', length: 128, nullable: true }) reason?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) evidenceDueAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) decidedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -4180,4 +4233,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant, CardGatewayCheckoutSession, CardGatewayWebhookEvent,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant, CardGatewayCheckoutSession, CardGatewayWebhookEvent, CardGatewayRefund, CardGatewayDispute,];

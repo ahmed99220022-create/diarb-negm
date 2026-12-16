@@ -158,6 +158,7 @@ function clampPickupWindowMinutes(v: unknown): number | null {
  *  الطرفين، نشط/منتهي) — انظر src/order-chat.ts. */
 import { isOrderChatActive, resolveChatAccess, validateChatBody } from '../order-chat';
 import { assertOwnerOptionEnabled, assertPaymentMethodOptionEnabled } from '../owner-options';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
 import {
   absenceOverlapsBooking, normalizeAbsenceWindows, proposeSequentialMoves,
   resourceScopeAllows, validateAbsenceWindow,
@@ -183,6 +184,17 @@ function assertSupportedMethod(method: PaymentMethod) {
   if (!SUPPORTED_PAYMENT_METHODS.includes(method)) {
     throw new BadRequestException(UNSUPPORTED_METHOD);
   }
+}
+/** إنشاء معاملة بالبطاقة مسموح فقط بعد تفعيل المالك + بوابة جاهزة؛
+ *  وهي مقفولة تترفض كأنها مش موجودة. الإيصالات اليدوية لا تقبلها. */
+async function assertCreationMethod(config: Repository<AppConfig>, method: PaymentMethod) {
+  if (method === 'card_gateway') {
+    if (!(await cardGatewayEffectivelyActive(config))) {
+      throw new BadRequestException(UNSUPPORTED_METHOD);
+    }
+    return;
+  }
+  assertSupportedMethod(method);
 }
 
 export function orderNumber(prefix: string) {
@@ -3250,7 +3262,7 @@ export class CommerceService {
     if (!isRx && !dto.paymentMethod) {
       throw new BadRequestException('اختر طريقة الدفع للطلب');
     }
-    if (dto.paymentMethod) assertSupportedMethod(dto.paymentMethod);
+    if (dto.paymentMethod) await assertCreationMethod(this.config, dto.paymentMethod);
     await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     // Fix round 2 (D7) — server-side coupon: only the CODE comes from
     // the client. Existence / active / expiry / vendor scope are
@@ -3277,6 +3289,9 @@ export class CommerceService {
     }
     const isDirect = !!dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
     const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod!, vendor.paymentDetails, vendor.enabledPaymentMethods) : null;
+    if (dto.paymentMethod === 'card_gateway' && !vendor.enabledPaymentMethods?.includes('card_gateway')) {
+      throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
+    }
     if (isDirect && !detail) {
       throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
@@ -4151,7 +4166,7 @@ export class CommerceService {
     if (typeof paymentMethod !== 'string' || !paymentMethod) {
       throw new BadRequestException('اختر طريقة الدفع');
     }
-    assertSupportedMethod(paymentMethod as PaymentMethod);
+    await assertCreationMethod(this.config, paymentMethod as PaymentMethod);
     await assertPaymentMethodOptionEnabled(this.config, paymentMethod as string);
     if (!DIRECT_PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
       throw new BadRequestException('طلبات الروشتة دفع مقدّم بس — اختر طريقة دفع مباشرة');
@@ -11853,7 +11868,7 @@ export class CommerceService {
     if (!startTime) throw new BadRequestException('وقت البدء لازم يكون بصيغة HH:MM (من 00:00 لـ23:59)');
     dto.startTime = startTime;
     const pastErr = bookingPastError(dto.date, startTime, cairoTodayStr(), cairoNowMinutes());
-    if (pastErr) throw new BadRequestException(pastErr);    assertSupportedMethod(dto.paymentMethod);
+    if (pastErr) throw new BadRequestException(pastErr);    await assertCreationMethod(this.config, dto.paymentMethod);
     await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
@@ -11911,8 +11926,9 @@ export class CommerceService {
     // الكاش بلا رقم: تفاصيل الدفع تُفحص للطرق الأونلاين بس؛ الكاش
     // يُفحص تفعيله في القائمة (نمط createOrder نفسه).
     const isCashBooking = dto.paymentMethod === 'cash_on_delivery';
-    const detail = zeroTotalFollowup || isCashBooking ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
-    if (!zeroTotalFollowup && !isCashBooking && !detail) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
+    const detail = zeroTotalFollowup || isCashBooking || dto.paymentMethod === 'card_gateway' ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
+    if (!zeroTotalFollowup && dto.paymentMethod === 'card_gateway' && !vendor.enabledPaymentMethods?.includes('card_gateway')) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
+    if (!zeroTotalFollowup && !isCashBooking && dto.paymentMethod !== 'card_gateway' && !detail) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     if (!zeroTotalFollowup && isCashBooking && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes('cash_on_delivery')) {
       throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
@@ -12451,7 +12467,7 @@ export class CommerceService {
       }
       quotedPrice = Number(quote.price);
     }
-    assertSupportedMethod(dto.paymentMethod);
+    await assertCreationMethod(this.config, dto.paymentMethod);
     // Owner options: pay_* pauses cover new service bookings too.
     await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29 — نفس قاعدة
@@ -12484,8 +12500,9 @@ export class CommerceService {
     // service previously bypassed the vendor payment-detail check.
     const zeroTotalService = (quotedPrice ?? Number(product.price)) === 0;
     const isCashService = dto.paymentMethod === 'cash_on_delivery';
-    const detail = zeroTotalService || isCashService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
-    if (!zeroTotalService && !isCashService && !detail) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
+    const detail = zeroTotalService || isCashService || dto.paymentMethod === 'card_gateway' ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
+    if (!zeroTotalService && dto.paymentMethod === 'card_gateway' && !vendor.enabledPaymentMethods?.includes('card_gateway')) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
+    if (!zeroTotalService && !isCashService && dto.paymentMethod !== 'card_gateway' && !detail) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     if (!zeroTotalService && isCashService && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes('cash_on_delivery')) {
       throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }

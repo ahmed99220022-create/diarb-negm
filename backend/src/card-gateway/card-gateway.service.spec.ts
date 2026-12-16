@@ -19,6 +19,7 @@ function repo<T extends Record<string, any>>(rows: T[] = []) {
     rows,
     findOne: jest.fn(async ({ where }: any) => rows.find((r) =>
       Object.entries(where).every(([k, v]) => r[k] === v)) ?? null),
+    find: jest.fn(async () => [...rows]),
     create: jest.fn((x: any) => ({ ...x })),
     save: jest.fn(async (x: any) => {
       if (!x.id) x.id = `id-${++seq}`;
@@ -36,31 +37,48 @@ function make(adapter?: any) {
     { id: 'owner-1', role: 'admin', fullName: 'المالك' },
     { id: 'emp-1', role: 'customer', fullName: 'موظف' },
     { id: 'cust-1', role: 'customer', fullName: 'عميل' },
+    { id: 'vend-1', role: 'vendor', fullName: 'تاجر' },
   ]);
   const sessions = repo<any>();
   const events = repo<any>();
+  const orders = repo<any>([{ id: 'order-1', userId: 'cust-1', vendorId: 'v1', status: 'awaiting_payment_confirmation', paymentStatus: 'awaiting_payment_confirmation', paymentMethod: 'card_gateway', total: 123.45, amountDueNow: 123.45, balanceDue: 0, walletCreditApplied: 0 }]);
+  const vendors = repo<any>([{ id: 'v1', ownerId: 'vend-1', enabledPaymentMethods: ['cash_on_delivery', 'card_gateway'] }]);
+  const bookings = repo<any>([{ id: 'booking-1', userId: 'cust-1', vendorId: 'v1', status: 'awaiting_payment_confirmation', paymentStatus: 'awaiting_payment_confirmation', paymentMethod: 'card_gateway', totalPrice: 200, paidAmount: 0, paidOnlineAmount: 0, vendorDepositAmount: 50, balanceMethod: 'online' }]);
+  const subReceipts = repo<any>([
+    { id: 'sub-1', vendorId: 'v1', subscriptionId: 's1', kind: 'subscription', amount: 300, method: 'card_gateway', status: 'pending' },
+    { id: 'comm-1', vendorId: 'v1', subscriptionId: null, kind: 'commission', amount: 80, method: 'card_gateway', status: 'pending' },
+  ]);
+  const subs = repo<any>([{ id: 's1', vendorId: 'v1', status: 'past_due', endsAt: '2026-12-01' }]);
+  const subPayments = repo<any>();
+  const ads = repo<any>([{ id: 'ad-1', vendorId: 'v1', price: 200, paymentStatus: 'unpaid' }]);
+  const adPayments = repo<any>();
+  const refunds = repo<any>();
+  const disputes = repo<any>();
+  const byName: Record<string, any> = { Order: orders, Vendor: vendors, Booking: bookings, SubscriptionPaymentReceipt: subReceipts, Subscription: subs, SubscriptionPayment: subPayments, AdCampaign: ads, AdPayment: adPayments, CardGatewayRefund: refunds, CardGatewayDispute: disputes };
   const ds = {
     query: jest.fn(async () => [{
       authTimeAt: new Date(), stepUpRequired: false, revokedAt: null,
       expiresAt: null, createdAt: new Date(), lastUsedAt: new Date(),
       userRole: 'admin',
     }]),
-    getRepository: jest.fn(() => config),
+    getRepository: jest.fn((e: any) => byName[e?.name] ?? config),
   };
   const svc = new CardGatewayService(
     config as any, audit as any, users as any, sessions as any,
     events as any, ds as any, adapter,
   );
-  return { svc, config, audit, sessions, events };
+  return { svc, config, audit, sessions, events, orders, bookings, subReceipts, subs, subPayments, ads, adPayments, refunds, disputes };
 }
 
 function fakeAdapter() {
   return {
     provider: 'generic_hosted',
-    createHostedCheckout: jest.fn(async () => ({
-      providerSessionId: 'prov-1',
+    createHostedCheckout: jest.fn(async (input: any) => ({
+      providerSessionId: 'prov-' + input.referenceId,
       hostedCheckoutUrl: 'https://gateway.example.test/pay/1',
     })),
+    createRefund: jest.fn(async () => ({ providerRefundId: 'ref-1', status: 'pending' })),
+    getPaymentStatus: jest.fn(async () => ({ status: 'paid', amountMinor: 12345, currency: 'EGP' })),
   };
 }
 
@@ -132,10 +150,12 @@ describe('card gateway OFF hidden foundation', () => {
     expect(audit.rows.filter((r) => r.action === 'card_gateway.disabled')).toHaveLength(1);
   });
 
-  it('production helper stays inactive until transactions are integrated in code', async () => {
+  it('production helper: OFF by default, active only owner-enabled + env ready', async () => {
     setFakeEnv();
-    const config = repo<any>([{ id: 'c1', key: 'card_gateway', value: { enabled: true } }]);
-    await expect(cardGatewayEffectivelyActive(config as any)).resolves.toBe(false);
+    const off = repo<any>([{ id: 'c1', key: 'card_gateway', value: { enabled: false } }]);
+    await expect(cardGatewayEffectivelyActive(off as any)).resolves.toBe(false);
+    const on = repo<any>([{ id: 'c1', key: 'card_gateway', value: { enabled: true } }]);
+    await expect(cardGatewayEffectivelyActive(on as any)).resolves.toBe(true);
   });
 
   it('checkout is idempotent; same key different payload conflicts; card metadata rejected', async () => {
@@ -148,7 +168,7 @@ describe('card gateway OFF hidden foundation', () => {
     expect(b.id).toBe(a.id);
     expect(adapter.createHostedCheckout).toHaveBeenCalledTimes(1);
     expect(sessions.rows).toHaveLength(1);
-    await expect(svc.createCheckout(CUSTOMER, { ...DTO, amountMinor: 999 }))
+    await expect(svc.createCheckout(CUSTOMER, { ...DTO, successUrl: 'https://app.example.test/other' }))
       .rejects.toThrow('مفتاح منع التكرار');
     await expect(svc.createCheckout(CUSTOMER, {
       ...DTO, idempotencyKey: 'checkout-key-2', metadata: { cvv: '123' },
@@ -165,7 +185,7 @@ describe('card gateway OFF hidden foundation', () => {
     const created = await svc.createCheckout(CUSTOMER, DTO);
     const body = {
       id: 'evt-1', type: 'checkout.paid',
-      data: { sessionId: 'prov-1', amountMinor: 12345, currency: 'EGP' },
+      data: { sessionId: 'prov-order-1', amountMinor: 12345, currency: 'EGP' },
     };
     const raw = Buffer.from(JSON.stringify(body));
     const sig = 'sha256=' + createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
@@ -178,12 +198,92 @@ describe('card gateway OFF hidden foundation', () => {
     const dup = await svc.receiveWebhook(body, raw, sig);
     expect(dup).toMatchObject({ received: true, duplicate: true });
     expect(audit.rows.filter((r) => r.action === 'card_gateway.checkout_paid')).toHaveLength(1);
-    const late = { id: 'evt-2', type: 'checkout.failed', data: { sessionId: 'prov-1' } };
+    const late = { id: 'evt-2', type: 'checkout.failed', data: { sessionId: 'prov-order-1' } };
     const raw2 = Buffer.from(JSON.stringify(late));
     const sig2 = 'sha256=' + createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!)
       .update(raw2).digest('hex');
     await svc.receiveWebhook(late, raw2, sig2);
     expect(sessions.rows[0].status).toBe('paid');
+  });
+
+
+  const sign = (body: any) => {
+    const raw = Buffer.from(JSON.stringify(body));
+    return { raw, sig: 'sha256=' + createHmac('sha256', process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET']!).update(raw).digest('hex') };
+  };
+
+  it('server-derived amount: client amount mismatch rejected, order settled on webhook', async () => {
+    setFakeEnv();
+    const { svc, orders } = make(fakeAdapter());
+    await svc.enable(OWNER);
+    await expect(svc.createCheckout(CUSTOMER, { ...DTO, amountMinor: 1, idempotencyKey: 'key-mismatch-1' }))
+      .rejects.toThrow('المبلغ لا يساوي');
+    const c = await svc.createCheckout(CUSTOMER, { ...DTO, amountMinor: undefined, idempotencyKey: 'key-order-1' });
+    expect(c.amountMinor).toBe(12345);
+    const body = { id: 'e-ord', type: 'checkout.paid', data: { sessionId: 'prov-order-1', amountMinor: 12345, currency: 'EGP' } };
+    const { raw, sig } = sign(body);
+    await svc.receiveWebhook(body, raw, sig);
+    expect(orders.rows[0].paymentStatus).toBe('paid');
+    expect(orders.rows[0].status).toBe('confirmed');
+  });
+
+  it('booking deposit, subscription, commission and ad settle via webhook', async () => {
+    setFakeEnv();
+    const ctx = make(fakeAdapter());
+    await ctx.svc.enable(OWNER);
+    const VEND = { id: 'vend-1' } as any;
+    const cases = [
+      { user: CUSTOMER, dto: { ...DTO, purpose: 'booking', referenceId: 'booking-1', amountMinor: undefined, idempotencyKey: 'key-book-1' }, amount: 5000 },
+      { user: VEND, dto: { ...DTO, purpose: 'subscription', referenceId: 'sub-1', amountMinor: undefined, idempotencyKey: 'key-sub-1' }, amount: 30000 },
+      { user: VEND, dto: { ...DTO, purpose: 'commission', referenceId: 'comm-1', amountMinor: undefined, idempotencyKey: 'key-comm-1' }, amount: 8000 },
+      { user: VEND, dto: { ...DTO, purpose: 'advertisement', referenceId: 'ad-1', amountMinor: undefined, idempotencyKey: 'key-ad-1' }, amount: 20000 },
+    ];
+    for (const [i, c] of cases.entries()) {
+      const created = await ctx.svc.createCheckout(c.user, c.dto as any);
+      expect(created.amountMinor).toBe(c.amount);
+      const body = { id: 'e-' + i, type: 'checkout.paid', data: { sessionId: 'prov-' + c.dto.referenceId, amountMinor: c.amount, currency: 'EGP' } };
+      const { raw, sig } = sign(body);
+      await ctx.svc.receiveWebhook(body, raw, sig);
+    }
+    expect(ctx.bookings.rows[0].paymentStatus).toBe('partially_paid');
+    expect(ctx.bookings.rows[0].paidAmount).toBe(50);
+    expect(ctx.subReceipts.rows.every((r: any) => r.status === 'confirmed')).toBe(true);
+    expect(ctx.subPayments.rows).toHaveLength(2);
+    expect(ctx.subs.rows[0].status).toBe('active');
+    expect(ctx.ads.rows[0].paymentStatus).toBe('verified');
+    expect(ctx.adPayments.rows).toHaveLength(1);
+    const rec = await ctx.svc.reconciliation(OWNER);
+    expect(rec.exceptions.paidNotSettled).toHaveLength(0);
+    expect(rec.totalsMinor.paid).toBe(5000 + 30000 + 8000 + 20000);
+  });
+
+  it('partial refund only settles on webhook; over-refund rejected; chargeback lifecycle', async () => {
+    setFakeEnv();
+    const ctx = make(fakeAdapter());
+    await ctx.svc.enable(OWNER);
+    const c = await ctx.svc.createCheckout(CUSTOMER, { ...DTO, amountMinor: undefined, idempotencyKey: 'key-ref-1' });
+    let body: any = { id: 'e-pay', type: 'checkout.paid', data: { sessionId: 'prov-order-1', amountMinor: 12345, currency: 'EGP' } };
+    let x = sign(body); await ctx.svc.receiveWebhook(body, x.raw, x.sig);
+    await expect(ctx.svc.createRefund(EMPLOYEE, c.id, { amountMinor: 100, idempotencyKey: 'r-emp-1' } as any)).rejects.toThrow('مالك المنصة بس');
+    await expect(ctx.svc.createRefund(OWNER, c.id, { amountMinor: 99999, idempotencyKey: 'r-big-1' } as any)).rejects.toThrow('أكبر من المدفوع');
+    const refund: any = await ctx.svc.createRefund(OWNER, c.id, { amountMinor: 2345, idempotencyKey: 'r-1' } as any);
+    expect(refund.status).toBe('pending');
+    expect(ctx.sessions.rows[0].status).toBe('paid');
+    body = { id: 'e-ref', type: 'refund.succeeded', data: { sessionId: 'prov-order-1', providerRefundId: 'ref-1', amountMinor: 2345, currency: 'EGP' } };
+    x = sign(body); await ctx.svc.receiveWebhook(body, x.raw, x.sig);
+    expect(ctx.sessions.rows[0].status).toBe('partially_refunded');
+    expect(ctx.sessions.rows[0].refundedMinor).toBe(2345);
+    expect(ctx.orders.rows[0].refundAmount).toBe(23.45);
+    body = { id: 'e-disp', type: 'dispute.created', data: { sessionId: 'prov-order-1', providerDisputeId: 'disp-1', amountMinor: 10000, currency: 'EGP' } };
+    x = sign(body); await ctx.svc.receiveWebhook(body, x.raw, x.sig);
+    expect(ctx.sessions.rows[0].status).toBe('disputed');
+    body = { id: 'e-disp2', type: 'dispute.won', data: { sessionId: 'prov-order-1', providerDisputeId: 'disp-1', amountMinor: 10000, currency: 'EGP' } };
+    x = sign(body); await ctx.svc.receiveWebhook(body, x.raw, x.sig);
+    expect(ctx.sessions.rows[0].status).toBe('partially_refunded');
+    const rec = await ctx.svc.reconciliation(OWNER);
+    expect(rec.totalsMinor.refunded).toBe(2345);
+    const one = await ctx.svc.reconcileOne(OWNER, c.id);
+    expect(one.match).toBe(true);
   });
 
   it('generic adapter posts hosted checkout with idempotency and no card fields', async () => {

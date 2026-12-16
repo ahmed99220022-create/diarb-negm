@@ -52,6 +52,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
 import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
 import { duesContext } from '../dues-context';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import {
@@ -329,7 +330,7 @@ export class UpdatePlanDto {
 /** R35 (D-1) — the FOUR real subscription-payment methods, both
  *  directions (merchant -> Ahmed, same as customer -> merchant).
  *  Anything else is rejected with 400. */
-export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank_transfer'] as const;
+export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank_transfer', 'card_gateway'] as const;
 
 /** R35 (D-1) — a merchant submits the evidence of a subscription
  *  payment he made OUTSIDE the app: the method he used, the amount
@@ -7609,7 +7610,8 @@ export class PeopleService {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
-    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)
+      || (method === 'card_gateway' && !(await cardGatewayEffectivelyActive(this.config)))) {
       throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     const s = await this.vendorSubscription(vendorId);
@@ -7637,7 +7639,7 @@ export class PeopleService {
     if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
       throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
     }
-    if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
+    if (method !== 'cash' && method !== 'card_gateway' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
     if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
@@ -7706,7 +7708,8 @@ export class PeopleService {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
-    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)
+      || (method === 'card_gateway' && !(await cardGatewayEffectivelyActive(this.config)))) {
       throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     // R65 — only a vendor whose model accrues commission can owe any.
@@ -7729,7 +7732,7 @@ export class PeopleService {
     if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
       throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
     }
-    if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
+    if (method !== 'cash' && method !== 'card_gateway' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
     if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
