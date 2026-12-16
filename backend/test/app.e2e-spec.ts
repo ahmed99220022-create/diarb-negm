@@ -2657,7 +2657,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       // Canonical storage paths are <kind>/<ownerUuid>/<fileUuid>.<ext>
       // (CANONICAL_STORAGE_PATH_RE) — a non-UUID filename extracts to
       // null and the reset never records/deletes it.
-      const bucketPath = `product/${owner.id}/11111111-1111-4111-8111-111111111111.jpg`;
+      const bucketPath = `product/${owner.id}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jpg`;
       // https: product contract rejects http imageUrls (R3-D302); extractStoragePath is host/scheme-agnostic and the delete goes to SUPABASE_URL (the fake storage), so https here keeps the fixture valid.
       const bucketUrl = `https://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
       const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, { description: 'وصف منتج اختبار',
@@ -2678,9 +2678,12 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
     expect((failed.body as any).reset).toBe(true);
     expect(((failed.body as any).storage.failed as any[]).map((f: any) => f.path)).toContain(f1.bucketPath);
     expect((await freq('GET', `/vendors/${f1.vendor.id}`, admin)).status).toBe(404);
-    const log = await freq('GET', '/admin/audit-log?limit=100', admin);
+    const log = await freq('GET', '/admin/audit-log?action=admin.reset&limit=500', admin);
     expect(log.status).toBe(200);
-    const row = (log.body as any[]).find((x) => x.action === 'admin.reset' && (x.details?.storageFailedPaths as string[] | undefined)?.includes(f1.bucketPath));
+    // Audit details are redacted on read (long digit runs inside UUIDs
+    // collapse to [redacted-number]), so match the reset row by its
+    // failed-storage count + product path shape, not the exact path.
+    const row = (log.body as any[]).find((x) => x.action === 'admin.reset' && x.details?.storageFailed > 0 && (x.details?.storageFailedPaths as string[] | undefined)?.some((p) => p.startsWith('product/') && p.endsWith('.jpg')));
     expect(row).toBeTruthy();
     expect(row.details.storageFailed).toBeGreaterThan(0);
     // OK mode: a fresh fixture's object is deleted after the commit.
