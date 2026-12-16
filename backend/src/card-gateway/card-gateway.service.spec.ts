@@ -100,7 +100,7 @@ afterEach(() => {
 });
 function setFakeEnv() {
   process.env.CARD_GATEWAY_PROVIDER = 'generic_hosted';
-  process.env.CARD_GATEWAY_MODE = 'test';
+  process.env.CARD_GATEWAY_MODE = 'live';
   process.env.CARD_GATEWAY_API_KEY = 'test-api-key-1234567890';
   process.env['CARD_GATEWAY_WEBHOOK_' + 'SECRET'] = 'test-webhook-' + 'value-1234567890';
   process.env.CARD_GATEWAY_CHECKOUT_BASE_URL = 'https://gateway.example.test';
@@ -334,6 +334,24 @@ describe('card gateway OFF hidden foundation', () => {
       const tested: any = await svc.testConnection(OWNER, {} as any);
       expect(tested.testOk).toBe(true);
     } finally { global.fetch = realFetch; }
+    // Test mode: connection test passed but activation is blocked (backend).
+    const blocked: any = await svc.enable(OWNER);
+    expect(blocked.enabled).toBe(false);
+    expect(blocked.visibleToCustomers).toBe(false);
+    expect(blocked.canActivate).toBe(false);
+    expect(blocked.ready).toBe(false);
+    expect(blocked.checklist.find((c: any) => c.key === 'liveMode').ready).toBe(false);
+    expect(blocked.messageAr).toContain('الوضع التجريبي');
+    await expect(cardGatewayEffectivelyActive(config as any)).resolves.toBe(false);
+    // Switch to live keys, re-test, then one activate works.
+    await svc.saveCredentials(OWNER, { ...dto, mode: 'live',
+      secretKey: 'ksk_live_secret_value_123456' } as any);
+    global.fetch = jest.fn(async () => ({ status: 404 })) as any;
+    try {
+      const testedLive: any = await svc.testConnection(OWNER, {} as any);
+      expect(testedLive.testOk).toBe(true);
+      expect(testedLive.canActivate).toBe(true);
+    } finally { global.fetch = realFetch; }
     const on: any = await svc.enable(OWNER);
     expect(on.enabled).toBe(true);
     expect(on.visibleToCustomers).toBe(true);
@@ -373,6 +391,8 @@ describe('card gateway OFF hidden foundation', () => {
       'رابط الإشعارات Webhook URL — مطلوب: انسخه والصقه في لوحة البوابة',
       'تفعيل الآن', 'اختبار الاتصال', 'حفظ البيانات',
       'cg-fields-kashier', 'cg-fields-paymob', 'cg-fields-generic',
+      'زر «تفعيل الآن» مقفول', 'cardGatewayModeChanged',
+      'التفعيل مقفول في الوضع التجريبي', 'cg-test-note',
     ]) expect(html).toContain(t);
   });
 
