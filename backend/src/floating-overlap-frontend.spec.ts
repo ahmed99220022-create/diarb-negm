@@ -1,0 +1,18 @@
+import * as fs from 'fs'; import * as path from 'path';
+const html = fs.readFileSync(path.join(__dirname,'../../frontend/index.html'),'utf8');
+describe('floating search/assistant overlap',()=>{
+  it('reserves safe-area clearance globally',()=>{
+    expect(html).toContain('--dn-fab-clearance:calc(86px + env(safe-area-inset-bottom,0px))');
+    expect(html).toContain('--dn-fab-clearance:calc(152px + env(safe-area-inset-bottom,0px))');
+    expect(html).toContain('#app{padding-bottom:var(--dn-fab-clearance)}');
+    expect(html).toContain('scroll-padding-bottom:var(--dn-fab-clearance)');
+    expect(html).toContain('footer.site{padding-bottom:var(--dn-fab-clearance)}');
+    expect(html).toContain('.sheet{padding-bottom:var(--dn-fab-clearance)}');
+  });
+  it('fab is 52px, safe-area inset, toast does not cover it',()=>{
+    expect(html).toMatch(/\.asst-fab\{[^}]*bottom:var\(--dn-fab-bottom\)[^}]*min-height:52px/);
+    expect(html).toContain('max-width:min(380px,calc(100vw - 280px))');
+    expect(html).toContain('.toast-zone{bottom:var(--dn-fab-clearance)');
+    expect(html).not.toContain('position:fixed;bottom:0;left:0;right:0;z-index:99998');
+  });
+});

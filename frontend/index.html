@@ -62,6 +62,9 @@
         --shadow:0 10px 30px rgba(7,39,28,.10);
         --shadow-sm:0 2px 10px rgba(7,39,28,.08);
         --radius:16px;
+        /* منطقة أمان الزر العائم (بحث/مساعد): إزاحته + ارتفاعه + فجوة، فوق شريط الإيماءات */
+        --dn-fab-bottom:calc(18px + env(safe-area-inset-bottom,0px));
+        --dn-fab-clearance:calc(86px + env(safe-area-inset-bottom,0px));
       }
       @media (prefers-color-scheme: dark){
         :root{
@@ -91,7 +94,9 @@
         --shadow:0 10px 30px rgba(7,39,28,.10); --shadow-sm:0 2px 10px rgba(7,39,28,.08);
       }
       *{box-sizing:border-box}
-      html{scroll-behavior:smooth;font-size:17px}
+      html{scroll-behavior:smooth;font-size:17px;scroll-padding-bottom:var(--dn-fab-clearance)}
+      :focus{scroll-margin-bottom:var(--dn-fab-clearance)}
+      #app{padding-bottom:var(--dn-fab-clearance)}
       html,body{overflow-x:clip}
       select{max-width:100%}
       input,textarea{max-width:100%}
@@ -211,7 +216,7 @@
       .pill-done{background:var(--ok-bg);color:var(--ok)} .pill-off{background:var(--surface-2);color:var(--ink-3)}
       .empty{padding:34px 18px;text-align:center;color:var(--ink-3);border:1.5px dashed var(--line);border-radius:var(--radius);background:var(--surface)}
       .grid{display:grid;gap:14px}
-      .toast-zone{position:fixed;bottom:18px;inset-inline-start:18px;z-index:300;pointer-events:none;display:flex;flex-direction:column;gap:8px;max-width:min(92vw,380px)}
+      .toast-zone{position:fixed;bottom:var(--dn-fab-bottom);inset-inline-start:max(18px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));z-index:300;pointer-events:none;display:flex;flex-direction:column;gap:8px;max-width:min(380px,calc(100vw - 280px))}
       .toast{background:var(--green-950);color:#eef6ef;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
       .toast.err{background:#4a1712}
       .toast .toast-x{pointer-events:auto;margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none;min-width:44px;min-height:44px}
@@ -456,8 +461,8 @@
       .star-pick{display:inline-flex;gap:4px;direction:ltr}
       .star-pick button{background:none;border:0;font-size:1.5rem;line-height:1;color:var(--ink-3);padding:2px;min-width:44px;min-height:44px}
       .star-pick button.on{color:var(--gold-text)}
-      .asst-fab{position:fixed;bottom:18px;inset-inline-end:18px;z-index:250;background:var(--green-800);color:#fff;border:1px solid rgba(233,217,174,.5);border-radius:999px;padding:11px 16px;font-weight:800;box-shadow:var(--shadow);display:inline-flex;gap:8px;align-items:center;font-size:.95rem;max-width:calc(100vw - 36px)}
-      @media (max-width:480px){ .asst-fab{bottom:84px;inset-inline-end:12px;padding:9px 11px;font-size:.85rem} .asst-fab .asst-fab-label{display:none} body{padding-bottom:76px} /* R12/F6: منطقة خالية أسفل محتوى #app (الحاوية المشتركة لكل الشاشات) بارتفاع 150px — شريط الزر العائم يمتد من 84px إلى 123px من أسفل الشاشة، فتُمرَّر آخر البلاطات/البطاقات كاملة فوقه دون تغطية */ #app{padding-bottom:150px} }
+      .asst-fab{position:fixed;bottom:var(--dn-fab-bottom);inset-inline-end:max(18px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));min-height:52px;justify-content:center;z-index:250;background:var(--green-800);color:#fff;border:1px solid rgba(233,217,174,.5);border-radius:999px;padding:11px 16px;font-weight:800;box-shadow:var(--shadow);display:inline-flex;gap:8px;align-items:center;font-size:.95rem;max-width:calc(100vw - 36px)}
+      @media (max-width:480px){ :root{--dn-fab-bottom:calc(84px + env(safe-area-inset-bottom,0px));--dn-fab-clearance:calc(152px + env(safe-area-inset-bottom,0px))} .asst-fab{inset-inline-end:max(12px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));width:52px;padding:9px 11px;font-size:.85rem} .asst-fab .asst-fab-label{display:none} .toast-zone{bottom:var(--dn-fab-clearance);inset-inline-start:max(12px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));max-width:calc(100vw - 24px)} }
       .asst-fab svg{width:19px;height:19px;color:var(--gold-soft)}
       /* زر المساعد لا يظهر أبدًا فوق شاشة الافتتاح: ما دامت ظاهرة فهو مخفي تمام،
          فماينفعش فتح المساعد خلفها قبل الضغط على «ابدأ» (إصلاح 2026-11-26) */
@@ -503,11 +508,8 @@
       html[data-theme="dark"] .good{color:#86efac}
       html[data-theme="dark"] .bad{color:#fca5a5}
       /* AUDIT-UI: مناطق الأمان (نوتش/شريط إيماءات) في وضع PWA المثبّت */
-      .toast-zone{bottom:calc(18px + env(safe-area-inset-bottom,0px))}
-      .asst-fab{bottom:calc(18px + env(safe-area-inset-bottom,0px))}
-      @media (max-width:480px){ .asst-fab{bottom:calc(84px + env(safe-area-inset-bottom,0px))} }
-      footer.site{padding-bottom:calc(30px + env(safe-area-inset-bottom,0px))}
-      .sheet{padding-bottom:calc(40px + env(safe-area-inset-bottom,0px))}
+      footer.site{padding-bottom:var(--dn-fab-clearance)}
+      .sheet{padding-bottom:var(--dn-fab-clearance)}
       #splash{padding-top:calc(24px + env(safe-area-inset-top,0px));padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
       body{overflow-wrap:break-word}
       .skip-link{position:fixed;top:-60px;inset-inline-start:12px;z-index:100001;background:var(--green-800);color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:800;transition:top .15s}
@@ -2521,7 +2523,7 @@ function dnOfflineQueueRender(records){
       el = document.createElement('div');
       el.id = 'dnOfflineQueueBadge';
       el.setAttribute('role', 'status');
-      el.style.cssText = 'position:fixed;bottom:12px;inset-inline-start:12px;z-index:9999;background:#7a4d00;color:#fff;padding:8px 12px;border-radius:10px;font-size:.85rem;display:flex;gap:8px;align-items:center;max-width:90vw';
+      el.style.cssText = 'position:fixed;bottom:var(--dn-fab-clearance);inset-inline-start:max(12px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));z-index:9999;max-width:calc(100vw - 24px);background:#7a4d00;color:#fff;padding:8px 12px;border-radius:10px;font-size:.85rem;display:flex;gap:8px;align-items:center;';
       document.body.appendChild(el);
     }
     var msg = pending
@@ -4193,7 +4195,7 @@ function dnShowStaleBanner(){
       b.id = 'dnStaleBanner';
       b.setAttribute('dir', 'rtl');
       b.setAttribute('role', 'alert');
-      b.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:99998;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;background:#7a5a12;color:#fff;padding:10px 14px;font-weight:700;font-size:.95rem;box-shadow:0 -2px 10px rgba(0,0,0,.35)';
+      b.style.cssText = 'position:fixed;bottom:var(--dn-fab-clearance);left:0;right:0;z-index:99998;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;background:#7a5a12;color:#fff;padding:10px 14px;font-weight:700;font-size:.95rem;box-shadow:0 -2px 10px rgba(0,0,0,.35)';
       b.innerHTML = '<span>ماقدرناش نحدّث البيانات من المنصة — المعروض قدامك ممكن يكون قديم، جرّب تاني بعد شوية.</span>'
         + '<button id="dnStaleHideBtn" aria-label="إغلاق" style="background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:6px 10px;cursor:pointer">✕</button>';
       document.body.appendChild(b);
@@ -4237,7 +4239,7 @@ function dnHideStaleBanner(){
       if(show && !b){
         b = document.createElement('div'); b.id = 'dnOfflineBanner';
         b.setAttribute('role','status'); b.setAttribute('aria-live','polite');
-        b.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:99998;background:#7a1f1f;color:#fff;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));font-weight:700;font-size:.95rem;text-align:center;box-shadow:0 -2px 10px rgba(0,0,0,.35)';
+        b.style.cssText = 'position:fixed;bottom:var(--dn-fab-clearance);left:0;right:0;z-index:99998;background:#7a1f1f;color:#fff;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));font-weight:700;font-size:.95rem;text-align:center;box-shadow:0 -2px 10px rgba(0,0,0,.35)';
         b.textContent = 'انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة، وسلتك وبياناتك محفوظة. هنكمل لوحدنا أول ما الاتصال يرجع.';
         document.body.appendChild(b);
       }
@@ -40420,7 +40422,7 @@ function mineUnifiedHTML(){
       + 'button.btn-busy{opacity:.75;cursor:wait}'
       + '#w6LoadingBar{position:fixed;top:0;left:0;right:0;z-index:100000;display:none;align-items:center;justify-content:center;gap:9px;background:var(--green-900,#0b3d2a);color:#fff;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;font-weight:800;font-size:.92rem;box-shadow:0 2px 10px rgba(0,0,0,.3)}'
       + '#w6LoadingBar .w6-spin{width:16px;height:16px}'
-      + '#w6SyncDot{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom,0px));inset-inline-start:14px;z-index:99999;display:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:var(--green-900,#0b3d2a);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none}'
+      + '#w6SyncDot{position:fixed;bottom:var(--dn-fab-bottom);inset-inline-start:max(14px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));z-index:99999;display:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:var(--green-900,#0b3d2a);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none}'
       + '#w6SyncDot .w6-spin{margin:0}'
       + '@media (prefers-reduced-motion: reduce){.w6-spin{animation:none}}';
     document.head.appendChild(st);
