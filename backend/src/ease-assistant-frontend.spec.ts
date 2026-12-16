@@ -83,6 +83,10 @@ describe('how-to guides: 3 steps + navigation button', () => {
     expect(ctxFor({ role: 'courier' }).asstGuideAnswer(norm('أقبل مهمة توصيل إزاي؟'))).toContain('مهمة التوصيل');
     expect(ctxFor().asstGuideAnswer(norm('عاوز دكتور أطفال'))).toBeNull();
   });
+  it('employee dashboard count is permission-gated; assistant chat cleared on logout', () => {
+    expect(HTML).toContain("teamCan('viewOrders')) ? dnDashMirror(newCount)");
+    expect(HTML).toContain('ASST = []; HELPCHAT = [];');
+  });
   it('guide runs before generic answers in asstAnswer', () => {
     expect(HTML).toContain('var _guide = asstGuideAnswer(Q); if(_guide) return _guide;');
   });

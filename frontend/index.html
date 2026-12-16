@@ -1605,6 +1605,7 @@ function dnClearLocalSessionDrafts(){
   }catch(e){}
   try{ sessionStorage.removeItem('dnScreen_v1'); }catch(e){}
   try{ if(typeof jrResetInMemory === 'function') jrResetInMemory(); }catch(e){}
+  try{ ASST = []; HELPCHAT = []; }catch(e){} /* محادثة المساعد ما تتورّثش لحساب تاني على نفس الجهاز */
   try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
 }
 /* طلب واحد للخادم: يضيف التوكن إن وُجد، ويعيد JSON، ويرمي خطأً مميزًا عند فشل
@@ -7070,7 +7071,7 @@ function renderVendor(){
                           : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
                           : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
   var h = '<div class="panel-head"><h1>' + (_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي') + '</h1></div>'
-    + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status" data-dash-state="'+dnDashKind(dnDashMirror(newCount))+'"><b>محتاج إجراء دلوقتي:</b> ' + dnDashMirror(newCount) + ' طلب جديد' + (typeof vendorVis === 'function' && vendorVis('bookings') ? ' — والحجوزات في تبويبها حسب صلاحيتك' : '') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</section>' : '')
+    + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status"><b>محتاج إجراء دلوقتي:</b> ' + ((typeof teamCan === 'function' && teamCan('viewOrders')) ? dnDashMirror(newCount) + ' طلب جديد' : 'مهامك اللي ليك صلاحية فيها بس') + ((typeof teamCan === 'function' && teamCan('viewBookings')) ? ' — والحجوزات في تبويبها' : '') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</section>' : '')
     + '<p class="muted" style="margin-top:0">'+(w4VendorTitleFor(b) ? esc(w4VendorTitleFor(b))+' '+esc((S.account&&S.account.name)||'')+' — ' : '')+'نشاطك: <b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+esc(b.area)+'. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'
     + (vendorVis('products') ? '<button class="btn btn-green btn-sm" onclick="vendorTab=\'products\';render()">إضافة / إدارة منتجاتي</button>' : '')
