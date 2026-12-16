@@ -19510,7 +19510,8 @@ function asstAnswer(q){
   var Q = normAr(q);
   var _guide = asstGuideAnswer(Q); if(_guide) return _guide;
   /* تحية — يرد السلام الأول */
-  if(Q.indexOf('سلام')>-1 || Q.indexOf('اهلا')>-1 || Q.indexOf('مرحبا')>-1 || Q.indexOf('صباح الخير')>-1 || Q.indexOf('مساء الخير')>-1 || Q.indexOf('ازيك')>-1 || Q.indexOf('هاي')>-1 || Q==='hi' || Q==='hello'){
+  var _greetOnly = Q.length < 30 && !/عاوز|دكتور|ملعب|صيدليه|مطعم|موبايل|سباك|طلب|حجز/.test(Q);
+  if(_greetOnly && (Q.indexOf('سلام')>-1 || Q.indexOf('اهلا')>-1 || Q.indexOf('مرحبا')>-1 || Q.indexOf('صباح الخير')>-1 || Q.indexOf('مساء الخير')>-1 || Q.indexOf('ازيك')>-1 || Q==='هاي' || Q==='hi' || Q==='hello')){
     return 'وعليكم السلام ورحمة الله وبركاته، أهلًا بيك في منصة ديرب نجم. أقدر أساعدك في أي طلب أو خدمة داخل المنصة: تحجز ملعب، تلاقي دكتور، تطلب من مطعم أو صيدلية، أو تعرف أنشطة المنصة وأصحابها. اسألني عن أي حاجة من دي.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goMine()">طلباتي وحجوزاتي</button> <button class="btn btn-soft btn-sm" onclick="closeModal();goHome()">تصفح الأقسام</button>';
   }
   /* صاحب المنصة */
@@ -19644,7 +19645,7 @@ function asstAnswer(q){
     }
     return asstNoResult();
   }
-  return 'أنا مساعد منصة ديرب نجم، وبرد بس عن التطبيق — لو عاوزني أساعدك في أي حاجة داخل التطبيق. أما خارج التطبيق فمقدرش، لأني واخد أوامر بكده.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">تصفح أقسام المنصة</button>';
+  return 'أنا مساعد منصة ديرب نجم، وبرد بس عن التطبيق — لو عاوزني أساعدك في أي حاجة داخل التطبيق. أما خارج التطبيق فمقدرش، لأني واخد أوامر بكده.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">تصفح أقسام المنصة</button> <button class="btn btn-soft btn-sm" onclick="closeModal();mineTab='help';goMine()">افتح تذكرة مساعدة</button>';
 }
 /* ================= Phase 8 helpers (Ahmed 2026-11-25 20:07-20:16) ================= */
 /* ---- Direct-to-vendor payment details (backend field: paymentDetails) ---- */
