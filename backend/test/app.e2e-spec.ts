@@ -2654,7 +2654,10 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       expect([200, 201]).toContain(v.status);
       await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
       await freq('POST', `/subscriptions/vendor/${v.body.id}/grant-trial`, admin, { days: 365 });
-      const bucketPath = `product/${owner.id}/test.jpg`;
+      // Canonical storage paths are <kind>/<ownerUuid>/<fileUuid>.<ext>
+      // (CANONICAL_STORAGE_PATH_RE) — a non-UUID filename extracts to
+      // null and the reset never records/deletes it.
+      const bucketPath = `product/${owner.id}/11111111-1111-4111-8111-111111111111.jpg`;
       // https: product contract rejects http imageUrls (R3-D302); extractStoragePath is host/scheme-agnostic and the delete goes to SUPABASE_URL (the fake storage), so https here keeps the fixture valid.
       const bucketUrl = `https://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
       const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, { description: 'وصف منتج اختبار',
