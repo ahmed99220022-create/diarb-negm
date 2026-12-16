@@ -1,0 +1,67 @@
+<!doctype html><meta charset="utf-8"><title>recapture visual harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="m" src="../index.html" width="390" height="844"></iframe>
+<iframe id="d" src="../index.html" width="1440" height="900"></iframe>
+<script>
+var out=[];function log(n,ok,x){out.push((ok?'PASS':'FAIL')+' '+n+(x?' :: '+x:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var m=document.getElementById('m'),d=document.getElementById('d');
+ await Promise.all([new Promise(function(r){m.onload=r;}),new Promise(function(r){d.onload=r;})]);
+ await sleep(2500);
+ try{
+  /* --- mobile: owner-subscriptions explanation box vs sticky header --- */
+  var md=m.contentDocument,mw=m.contentWindow;
+  md.getElementById('splash').classList.add('hide');
+  /* owner-subscriptions is a logged-in screen: mirror that header
+     (logout row only, no guest register/login/cart buttons) */
+  ['regBtn','loginBtn','cartBtn','mineBtn'].forEach(function(id){var b=md.getElementById(id);if(b)b.style.display='none';});
+  var lo=md.getElementById('logoutBtn');if(lo)lo.style.display='';
+  var probe=md.createElement('div');probe.className='wrap';
+  probe.innerHTML='<div style="height:600px"></div>'
+   +'<div class="admin-picker"><label for="probePicker">Panel section</label><div class="admin-picker-box"><select id="probePicker"><option>Manage subscriptions</option></select></div></div>'
+   +'<div class="notice notice-gold" id="probeNotice" style="margin-bottom:16px"><span><b>Revenue model:</b> first line of the explanation box must stay fully below the sticky header.</span></div>'
+   +'<div style="height:1200px"></div>';
+  md.body.appendChild(probe);
+  md.documentElement.style.scrollBehavior='auto';
+  var header=md.querySelector('header.topbar');
+  var picker=probe.querySelector('.admin-picker'),notice=md.getElementById('probeNotice');
+  /* recapture framing: picker bottom parked 64px from viewport top */
+  var pr=picker.getBoundingClientRect();
+  mw.scrollTo(0,mw.scrollY+pr.bottom-64); await sleep(150);
+  var hb=header.getBoundingClientRect().bottom,nt=notice.getBoundingClientRect().top;
+  log('mobile-notice-below-sticky-header-framed',nt>=hb-1,'noticeTop='+Math.round(nt)+' headerBottom='+Math.round(hb));
+  /* anchored scroll to the box honours the header clearance */
+  notice.scrollIntoView(); await sleep(150);
+  hb=header.getBoundingClientRect().bottom;nt=notice.getBoundingClientRect().top;
+  log('mobile-notice-scrollinto-view-clear',nt>=hb-1,'noticeTop='+Math.round(nt)+' headerBottom='+Math.round(hb));
+  log('mobile-notice-scroll-margin',parseInt(mw.getComputedStyle(notice).scrollMarginTop)>=140,mw.getComputedStyle(notice).scrollMarginTop);
+ }catch(e){log('mobile-probe-exception',false,e.message);}
+ try{
+  /* --- desktop EN: assistant FAB vs tiers Delete header + Sections --- */
+  var dd=d.contentDocument,dw=d.contentWindow;
+  dd.getElementById('splash').classList.add('hide');
+  if(dw.dnI18n&&dw.dnI18n.lang!=='en')dw.dnI18n.setLang('en',{silent:true});
+  await sleep(400);
+  log('home-sections-capitalised',dw.dnI18n.t('الأقسام')==='Sections',dw.dnI18n.t('الأقسام'));
+  var probe2=dd.createElement('div');probe2.className='wrap';
+  probe2.innerHTML='<section class="card form-card dn-tiers-fab-clearance" id="probeTiers" style="margin-bottom:16px">'
+   +'<h3 style="margin:0 0 4px">Subscription tiers by category (EGP / month)</h3>'
+   +'<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th scope="col">The package</th><th scope="col">Category</th><th scope="col">Monthly price</th><th scope="col">Edit</th><th scope="col" id="probeDelete">Delete</th></tr></thead>'
+   +'<tbody><tr><td><b>Restaurant package</b></td><td>Restaurants</td><td>300 EGP</td><td><input value="Restaurant package" style="width:150px"> <input type="number" value="300" style="width:100px"> <button class="btn btn-gold btn-sm">Save price</button></td><td><button class="btn btn-danger btn-sm">Delete package</button></td></tr></tbody></table></div></section>';
+  dd.body.appendChild(probe2);
+  var fab=dd.getElementById('asstFab');
+  if(fab){fab.style.display='';var lbl=fab.querySelector('.asst-fab-label');if(lbl)lbl.textContent=' Smart assistant';}
+  await sleep(150);
+  var del=dd.getElementById('probeDelete').getBoundingClientRect();
+  var fr=fab?fab.getBoundingClientRect():null;
+  log('desktop-fab-present-labelled',!!fr&&fr.width>100,fr?Math.round(fr.width)+'px':'missing');
+  log('desktop-delete-header-clear-of-fab',!!fr&&del.right<=fr.left+1,'deleteRight='+Math.round(del.right)+' fabLeft='+Math.round(fr&&fr.left));
+  var tiers=dd.getElementById('probeTiers');
+  log('desktop-tiers-inline-clearance',parseInt(dw.getComputedStyle(tiers).paddingRight)>=40,dw.getComputedStyle(tiers).paddingRight);
+ }catch(e){log('desktop-probe-exception',false,e.message);}
+ document.getElementById('out').textContent=out.join('\n')+'\nDONE';
+ document.title='HARNESS-DONE';
+})();
+</script>
+</body>
