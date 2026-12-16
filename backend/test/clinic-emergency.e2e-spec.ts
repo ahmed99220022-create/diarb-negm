@@ -81,6 +81,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     const book = async (resourceId: string, startTime: string) => {
       const r = await req('POST', '/bookings', customer, {
         resourceId, date: D, startTime, hoursCount: 1, paymentMethod: 'orange_cash',
+        patientName: 'مريض اختبار عيادة طارئ', patientPhone: '01000000011',
       });
       expect([200, 201]).toContain(r.status);
       return r.body;
@@ -121,12 +122,12 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
 
     const blocked = await req('POST', '/bookings', customer, {
       resourceId: docA.id, date: D, startTime: '10:00', hoursCount: 1,
-      paymentMethod: 'orange_cash',
+      paymentMethod: 'orange_cash', patientName: 'مريض اختبار عيادة طارئ', patientPhone: '01000000011',
     });
     expect(blocked.status).toBe(400);
     const otherDoctor = await req('POST', '/bookings', customer, {
       resourceId: docB.id, date: D, startTime: '11:00', hoursCount: 1,
-      paymentMethod: 'orange_cash',
+      paymentMethod: 'orange_cash', patientName: 'مريض اختبار عيادة طارئ', patientPhone: '01000000011',
     });
     expect([200, 201]).toContain(otherDoctor.status);
   });

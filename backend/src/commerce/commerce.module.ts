@@ -1421,6 +1421,15 @@ export class CommerceService {
     if (!scopes || !(perm in scopes)) return false;
     return !resourceScopeAllows(scopes, perm, resourceId);
   }
+  private async assertTeamResourceScope(
+    user: AuthedUser, vendor: Vendor | null, perm: string,
+    resourceId: string | null | undefined,
+  ): Promise<void> {
+    if (!vendor || user.role === 'admin' || vendor.ownerId === user.id) return;
+    if (await this.teamScopeDeniesResource(user.id, vendor.id, perm, resourceId)) {
+      throw new ForbiddenException('الحجز ده خارج نطاق الأطباء/الموارد المخوّل لك');
+    }
+  }
   /** فكرة 1 (حسم أحمد 2026-12-10): تأكيد/رفض إيصال الدفع صلاحية
    *  موظف صريحة يمنحها التاجر (orders.confirm_payment /
    *  bookings.confirm_payment) — مش تلقائية مع أي صلاحية تانية،
@@ -6828,6 +6837,7 @@ export class CommerceService {
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    await this.assertTeamResourceScope(user, v, 'bookings.confirm_payment', b.resourceId);
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
@@ -6937,6 +6947,7 @@ export class CommerceService {
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    await this.assertTeamResourceScope(user, v, 'bookings.confirm_payment', b.resourceId);
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يرفض الإيصال.');
     }
@@ -12856,6 +12867,11 @@ export class CommerceService {
       assertActivityNotFrozen(v);
       return;
     }
+    // A scoped team row narrows even the platform-employee fallback:
+    // secretary scoped to doctor A never reaches doctor B via any path.
+    if (await this.teamScopeDeniesResource(user.id, vendorId, 'bookings.reschedule', resourceId)) {
+      throw new ForbiddenException('الحجز ده خارج نطاق الأطباء/الموارد المخوّل لك');
+    }
     if (await this.employeeMayActOnVendor(user, vendorId, 'bookings.reschedule')) return;
     throw new ForbiddenException('إعادة جدولة المواعيد لصاحب النشاط أو موظف مخوّل بس');
   }
@@ -13010,7 +13026,8 @@ export class CommerceService {
     if (new Set(moves.map((m) => m.bookingId)).size !== moves.length) {
       throw new BadRequestException('في حجز مكرر في دفعة إعادة الجدولة — كل حجز مرة واحدة بس');
     }
-    await this.assertRescheduleScope(user, vendorId);
+    // No vendor-wide pre-check: scope is per booking below, so a
+    // secretary scoped to named doctors can batch exactly those.
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // تحقق مسبق لكل نقلة (برّه المعاملة) عشان الرسالة تبقى واضحة
@@ -13449,6 +13466,7 @@ export class CommerceService {
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    await this.assertTeamResourceScope(user, v, 'bookings.confirm_payment', b.resourceId);
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
@@ -13544,6 +13562,7 @@ export class CommerceService {
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    await this.assertTeamResourceScope(user, v, 'bookings.confirm_payment', b.resourceId);
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الكاش.');
     }
@@ -13615,6 +13634,9 @@ export class CommerceService {
     const isEmployee = await this.employeeMayActOnVendor(user, vendorId, 'bookings.cancel');
     const allowed = user.role === 'admin' || user.id === b.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('ماينفعش تلغي الحجز ده');
+    if (isEmployee && !isVendor && user.id !== b.userId) {
+      await this.assertTeamResourceScope(user, v, 'bookings.cancel', b.resourceId);
+    }
     // تجميد النشاط: إلغاء التاجر/فريقه كتابة نشاط؛ العميل والمالك
     // وموظف المنصة المخوّل يفضلوا شغالين.
     if (user.role !== 'admin' && v && (isVendor
@@ -13765,6 +13787,7 @@ export class CommerceService {
     // يرفضه (صاحب النشاط/المالك بس) — الاستقبال ما يقدرش يقفل
     // حجز ملعب/طاولة/خدمة. نفس فاعل تأكيد دفع الحجز بالظبط.
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    await this.assertTeamResourceScope(user, v, 'bookings.confirm_payment', b.resourceId);
     if (!v || !actorKind) {
       throw new ForbiddenException('تعليم الحجز كمكتمل لصاحب النشاط أو موظف مخوّل بس');
     }
@@ -14067,8 +14090,12 @@ export class CommerceService {
     // Own-activity delegation (bookings.delete team grant at the
     // booking's vendor — resource/product vendor when the row
     // itself carries none); owner / platform delegate unchanged.
+    const deleteVendorId = await this.vendorIdForBooking(b);
     await assertOwnerOrGrantedForVendor(
-      this.ds, user, await this.vendorIdForBooking(b), ['bookings.delete']);
+      this.ds, user, deleteVendorId, ['bookings.delete']);
+    const deleteVendor = deleteVendorId
+      ? await this.vendors.findOne({ where: { id: deleteVendorId } }) : null;
+    await this.assertTeamResourceScope(user, deleteVendor, 'bookings.delete', b.resourceId);
     await this.bookings.remove(b);
     // Fix round 14 — the booking's receipt rows go with it (same rule
     // as deleteOrder: receipt rows are the booking's, not history).
