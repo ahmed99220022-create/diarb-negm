@@ -338,6 +338,25 @@
          وزرار الإرسال يفضلوا فوق الزر تمامًا عند نهاية تمرير النموذج
          بدل ما الزر يغطي الركن السفلي من الكارت وحقوله. */
       .dn-support-ticket-form{padding-bottom:var(--dn-fab-clearance);scroll-margin-bottom:var(--dn-fab-clearance)}
+      /* Batch17/18 REVISE (CUS-097/099/105/107/112/118): نفس منطقة الأمان
+         معمّمة — آخر عنصر في الصفحة وكل كارت موسوم بيحجزوا من جوّه
+         ارتفاع زر المساعد العائم (+ شريط الموبايل)، فآخر كارت/زر/حقل
+         يفضل فوق الزر تمامًا عند نهاية التمرير في ar/en وموبايل/ديسكتوب
+         بدل ما الزر يغطي ركن الكارت السفلي ومحتواه. */
+      .dn-fab-clearance-card{padding-bottom:var(--dn-fab-clearance) !important;scroll-margin-bottom:var(--dn-fab-clearance)}
+      #app>*:last-child{padding-bottom:var(--dn-fab-clearance) !important}
+      /* أثناء فتح أي صفحة داخلية (دخول/تسجيل/تفاصيل طلب…) زر المساعد
+         وشريط الموبايل مخفيين تمامًا — كانوا تحت الـoverlay أصلًا
+         (z250/249 < 260) وinert، فلا يظهروا ولا يغطوا أي حقل أو زر. */
+      body.page-open .asst-fab{display:none !important}
+      body.page-open::after{display:none !important}
+      /* CUS-103/104: الدخول/التسجيل/التفعيل على الديسكتوب — الورقة
+         بعرض المحتوى الأساسي (1180 زي .wrap) والحقول في عمودين،
+         بدل عمود واحد ضيق في النص ومساحات فاضية واسعة على الجانبين؛
+         الموبايل عمود واحد زي ما هو. */
+      .dn-auth-form .dn-auth-grid{display:grid;grid-template-columns:1fr;gap:12px}
+      .dn-auth-form .dn-auth-grid>.field{margin-top:0 !important}
+      @media (min-width:900px){.sheet:has(>.dn-auth-form){max-width:1180px}.dn-auth-form .dn-auth-grid{grid-template-columns:1fr 1fr;gap:14px 18px}}
       .form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
       .field{display:flex;flex-direction:column;gap:5px}
       .field label{font-weight:800;font-size:.88rem;color:var(--ink-2)}
@@ -21107,7 +21126,7 @@ function renderJoinTab(){
     + '<p class="small muted" style="margin:6px 0 0">الإيميل هو معرّف دخولك ووجهة كود التفعيل — ماينفعش تغييره من هنا.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveRegProfile()">حفظ البيانات</button></div></section>';
   /* البيع على المنصة */
-  h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">صاحب عمل / مستثمر — عايز تعرض نشاطك أو خدمتك وتبيع على المنصة؟</h3>';
+  h += '<section class="card form-card dn-fab-clearance-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">صاحب عمل / مستثمر — عايز تعرض نشاطك أو خدمتك وتبيع على المنصة؟</h3>';
   /* P10: ملخص الأنشطة الحالية يظهر دائمًا لمن يملك نشاطًا — ونموذج طلب
      نشاط إضافي تحته؛ وجود نشاط قائم لا يخفي النموذج أبدًا */
   var w15OwnBiz = [];
@@ -22138,7 +22157,7 @@ function renderOnboarding(){
     + '<p class="muted" style="margin-top:0">ثلاث خطوات واضحة ويصبح نشاطك ظاهرًا في المنصة. تقدر تعدل كل حاجة بعدين من «إدارة نشاطي».</p>'
     + obStepsBar();
   if(OB.step===1){
-    h += '<section class="card form-card"><h3 style="margin:0 0 12px">1 — بيانات النشاط</h3><div class="form-grid">'
+    h += '<section class="card form-card dn-fab-clearance-card"><h3 style="margin:0 0 12px">1 — بيانات النشاط</h3><div class="form-grid">'
       + '<div class="field"><label for="ob-name">اسم النشاط *</label><input id="ob-name" aria-required="true" value="'+esc(OB.d.name)+'" placeholder="مثال: مطعم الأصالة" /></div>'
       + (isClassifiedCatId(obLockCat)
           ? '<div class="field"><label for="ob-cat">القسم</label><input id="ob-cat" aria-required="true" type="hidden" value="'+esc(obLockCat)+'" /><div class="notice notice-gold" style="margin:0">'+icon('info')+'<span><b>«الإعلانات المبوبة» مش نشاط تاجر</b> — مفيش إعداد نشاط لها. انشر إعلانك على طول من قسم «الإعلانات المبوبة» بلا نشاط ولا اشتراك، أو تواصل مع إدارة المنصة لو عاوز نشاط تاجر في قسم حقيقي.</span></div>'+classifiedAdHintHTML(true)+'</div>'
@@ -22155,7 +22174,7 @@ function renderOnboarding(){
       + '<div class="field" style="margin-top:12px"><label>صورة النشاط</label>'+imgUploadHTML('ob-biz', OB.d.img || '')+'</div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="obToStep2()">التالي: منتجاتك</button></div></section>';
   } else if(OB.step===2){
-    h += '<section class="card form-card"><h3 style="margin:0 0 4px">2 — منتجاتك</h3>'
+    h += '<section class="card form-card dn-fab-clearance-card"><h3 style="margin:0 0 4px">2 — منتجاتك</h3>'
       + '<p class="small muted" style="margin:0 0 12px">أضف منتجًا تلو الآخر — تضيف أكثر من منتج في نفس الخطوة، وتعديلها أو إضافة المزيد بعدين من «إدارة نشاطي». وتقدر كمان تكمل دلوقتي وتضيف المنتجات بعدين.</p>'
       + '<div class="form-grid">'
       + '<div class="field"><label for="obp-name">اسم المنتج *</label><input id="obp-name" aria-required="true" value="'+esc(OB.draftProd.name)+'" placeholder="مثال: كفتة مشوية" /></div>'
@@ -22177,7 +22196,7 @@ function renderOnboarding(){
     }
     h += '<div class="form-actions" style="margin-top:16px"><button class="btn btn-ghost" onclick="OB.step=1;render()">السابق</button><button class="btn btn-green" onclick="OB.step=3;render()">التالي: طرق الدفع</button></div></section>';
   } else {
-    h += '<section class="card form-card"><h3 style="margin:0 0 4px">3 — طرق الدفع الخاصة بك</h3>'
+    h += '<section class="card form-card dn-fab-clearance-card"><h3 style="margin:0 0 4px">3 — طرق الدفع الخاصة بك</h3>'
       + '<p class="small muted" style="margin:0 0 12px">الدفع يصلك <b>على طول</b> من المستخدمين إلى بياناتك أنت — المنصة لا تأخذ عمولة ولا تتوسط في المال. سجّل ما تملكه بس (واحد على الأقل):</p>'
       + '<div class="form-grid">'
       + '<div class="field"><label for="ob-bank">رقم الحساب البنكي</label><input id="ob-bank" dir="ltr" value="'+esc(OB.d.bank)+'" placeholder="رقم الحساب" /></div>'
@@ -22349,11 +22368,11 @@ function openRegister(msg, edit){
    on-screen code — the code now arrives only by real email. */
 function regStep2HTML(){
   var a = S.account || {};
-  return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
-    + '<p class="small" style="margin-top:0">أرسلنا كود تفعيل من 6 أرقام إلى إيميلك <b dir="ltr">'+esc(a.email||'')+'</b> — أدخله هنا لتفعيل حسابك. لم يصلك؟ تحقّق من مجلد الرسائل غير المرغوب فيها (Spam)، أو اضغط «إعادة إرسال الكود».</p>'
+  return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><div class="dn-auth-form">'
+    + '<p class="small" style="margin-top:0">أرسلنا كود تفعيل من 6 أرقام إلى إيميلك <b dir="ltr">'+esc(a.email||'')+'</b> — أدخله هنا لتفعيل حسابك. لم يصلك؟ تحقّق من مجلد الرسائل غير المرغوب فيها (Spam)، أو اضغط «إعادة إرسال الكود».</p><div class="dn-auth-grid">'
     + '<div class="field"><label for="rg-code">كود التفعيل *</label><input id="rg-code" required aria-describedby="rg-code-err" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="______" style="letter-spacing:4px;font-size:1.15rem;text-align:center" /><div class="field-err" id="rg-code-err"></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="rg-pass2">الرقم السري اللي عملته وقت التسجيل *</label><input id="rg-pass2" required aria-describedby="rg-pass2-err" type="password" dir="ltr" autocomplete="current-password" placeholder="نفس الرقم السري اللي كتبته في التسجيل" /><div class="field-err" id="rg-pass2-err"></div></div>'
-    + '<div class="form-actions"><button class="btn btn-gold" onclick="verifyRegCode()">تفعيل حسابي</button><button class="btn btn-soft" onclick="resendRegCode()">إعادة إرسال الكود</button><button class="btn btn-ghost" onclick="openRegister(\'\',true)">تعديل الاسم/الإيميل</button></div>';
+    + '<div class="field" style="margin-top:10px"><label for="rg-pass2">الرقم السري اللي عملته وقت التسجيل *</label><input id="rg-pass2" required aria-describedby="rg-pass2-err" type="password" dir="ltr" autocomplete="current-password" placeholder="نفس الرقم السري اللي كتبته في التسجيل" /><div class="field-err" id="rg-pass2-err"></div></div></div>'
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="verifyRegCode()">تفعيل حسابي</button><button class="btn btn-soft" onclick="resendRegCode()">إعادة إرسال الكود</button><button class="btn btn-ghost" onclick="openRegister(\'\',true)">تعديل الاسم/الإيميل</button></div></div>';
 }
 /* R35: the live sendRegCode / verifyRegCode are the server-based
    versions below (register-email / verify-email). The old local-only
@@ -23497,7 +23516,7 @@ function renderHome(){
       } else if(cuHome && myPendingBiz){
         h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">طلب الإعلان عن نشاطك قيد مراجعة مالك المنصة</b><p style="margin:6px 0 12px;color:var(--ink-2)">المالك وصلته رسالتك — هو وحده من يعتمد الطلب ويحدد قيمة اشتراكك ونسبة عمولتك، وهتظهر النتيجة في «حسابي — الانضمام للمنصة».</p><button class="btn btn-gold" onclick="startOnboarding()">تعديل بيانات النشاط — العنوان والهاتف</button></section>';
       } else {
-        h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري في '+esc(cityName())+'؟</b>'
+        h += '<section class="card dn-fab-clearance-card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري في '+esc(cityName())+'؟</b>'
           + '<p style="margin:6px 0 12px;color:var(--ink-2)">أعلن عن منتجاتك على المنصة: أرسل رسالة لمالك المنصة باسم نشاطك وقسمه، وهو من يعتمد طلبك ويحدد قيمة اشتراكك ونسبة عمولتك بنفسه قبل ما تنشر أي حاجة.</p>'
           + '<button class="btn btn-gold" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button></section>';
       }
@@ -23506,7 +23525,7 @@ function renderHome(){
     /* R18 (D-ROL-5): التاجر المتصفح يرى زر «أنا صاحب نشاط» على الرئيسية
        أيضًا — لطلب نشاط ثانٍ عبر openAdvertise() (كما في «حسابي»). */
     var cuVac = currentCustomer();
-    h += '<section class="card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري آخر في '+esc(cityName())+'؟</b>'
+    h += '<section class="card dn-fab-clearance-card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري آخر في '+esc(cityName())+'؟</b>'
       + '<p style="margin:6px 0 12px;color:var(--ink-2)">نشاطك الحالي يعمل على المنصة — ولو عندك نشاط ثانٍ أعلن عنه: أرسل رسالة لمالك المنصة باسم النشاط وقسمه، وهو من يعتمد طلبك ويحدد قيمة اشتراكك ونسبة عمولتك بنفسه قبل ما تنشر أي حاجة.</p>'
       + '<button class="btn btn-gold" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button></section>'
       /* R18: المستخدم المزدوج (نشاط + توصيل) يرى مدخل «مهام التوصيل» على
@@ -23838,7 +23857,7 @@ function renderBizPage(){
   var prods = (!b.active && !w23OwnBizPage) ? [] : S.products.filter(function(p){return p.biz===b.id && prodVisible(p);});
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+b.cat+'\')">'+esc(c?c.name:'')+'</button> ‹ <span>'+escU(b.name)+'</span></nav>';
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
-  h += '<section class="card" style="overflow:hidden">'
+  h += '<section class="card dn-fab-clearance-card" style="overflow:hidden">'
      + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" data-no-i18n alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
      + '<div class="biz-band" style="background:linear-gradient(140deg,'+(c?c.color:'#11603f')+','+shade(c?c.color:'#11603f')+');height:auto;padding:20px 18px">'
      + '<span class="bic">'+icon(c?c.icon:'store')+'</span>'
@@ -24019,16 +24038,16 @@ function renderCatPage(){
 /* ---------- التسجيل برقم سري + تسجيل الدخول بالإيميل والرقم السري ---------- */
 function regStep1HTML(msg){
   var a = S.account || {name:'', email:''};
-  return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل حساب جديد</h3>'
+  return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل حساب جديد</h3><div class="dn-auth-form">'
     + (msg ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>'+esc(msg)+'</span></div>' : '')
-    + '<p class="small muted" style="margin-top:0">سجّل باسمك الرباعي وإيميلك ورقم موبايلك واعمل لك رقم سري — وهيوصلك <b>كود تفعيل</b> على الإيميل، أدخله مرة واحدة ويعمل حسابك على طول. بعد كده دخولك بيبقى بالإيميل والرقم السري.</p>'
+    + '<p class="small muted" style="margin-top:0">سجّل باسمك الرباعي وإيميلك ورقم موبايلك واعمل لك رقم سري — وهيوصلك <b>كود تفعيل</b> على الإيميل، أدخله مرة واحدة ويعمل حسابك على طول. بعد كده دخولك بيبقى بالإيميل والرقم السري.</p><div class="dn-auth-grid">'
     + '<div class="field"><label for="rg-name">الاسم الرباعي *</label><input id="rg-name" required aria-describedby="rg-name-err" value="'+esc(a.name||'')+'" placeholder="مثال: أحمد محمد علي حسن — الاسم الرباعي كامل" autocomplete="name" /><div class="field-err" id="rg-name-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-email">الإيميل *</label><input id="rg-email" required aria-describedby="rg-email-err" type="email" dir="ltr" value="'+esc(a.email||'')+'" placeholder="name@mail.com" autocomplete="email" /><div class="field-err" id="rg-email-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-phone">رقم الموبايل *</label><input id="rg-phone" required aria-describedby="rg-phone-err" type="tel" inputmode="tel" dir="ltr" value="'+esc(a.phone||'')+'" placeholder="01xxxxxxxxx" autocomplete="tel" /><div class="field-err" id="rg-phone-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-pass">الرقم السري *</label><input id="rg-pass" required aria-describedby="rg-pass-err" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /><div class="field-err" id="rg-pass-err"></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="rg-gender">النوع (اختياري — يظهر لقبك الصحيح: أستاذ/دكتور/التاجر…)</label><select id="rg-gender"><option value="">— بدون تحديد —</option><option value="male">ذكر</option><option value="female">أنثى</option></select></div>'
+    + '<div class="field" style="margin-top:10px"><label for="rg-gender">النوع (اختياري — يظهر لقبك الصحيح: أستاذ/دكتور/التاجر…)</label><select id="rg-gender"><option value="">— بدون تحديد —</option><option value="male">ذكر</option><option value="female">أنثى</option></select></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="sendRegCode()">إرسال كود التفعيل إلى إيميلي</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
-    + '<p class="small" style="margin:12px 0 0">عندك حساب بالفعل؟ <button class="btn btn-soft btn-sm" onclick="openLogin()">تسجيل الدخول بالإيميل والرقم السري</button></p>';
+    + '<p class="small" style="margin:12px 0 0">عندك حساب بالفعل؟ <button class="btn btn-soft btn-sm" onclick="openLogin()">تسجيل الدخول بالإيميل والرقم السري</button></p></div>';
 }
 function sendRegCode(){
   var name = ((document.getElementById('rg-name')||{}).value || '').trim();
@@ -24151,12 +24170,12 @@ function openLogin(){
   /* الدخول الموحّد (أحمد 2026-12-07): نموذج واحد للجميع — العميل والتاجر
      والمندوب وعضو فريق المنصة يدخلون من هنا بإيميلهم أو رقم موبايلهم
      والرقم السري، والتطبيق يعرف من الحساب نفسه أن صاحبه من الفريق. */
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل الدخول</h3>'
-    + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري — نفس الدخول للجميع: أعضاء فريق المنصة يدخلون من هنا أيضًا بإيميلهم أو رقم موبايلهم.</p>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل الدخول</h3><div class="dn-auth-form">'
+    + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري — نفس الدخول للجميع: أعضاء فريق المنصة يدخلون من هنا أيضًا بإيميلهم أو رقم موبايلهم.</p><div class="dn-auth-grid">'
     + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" required aria-describedby="lg-email-err" type="text" dir="ltr" placeholder="name@mail.com / 01xxxxxxxxx" autocomplete="username" /><div class="field-err" id="lg-email-err"></div></div>'
-    + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" required aria-describedby="lg-pass-err" type="password" dir="ltr" autocomplete="current-password" /><div class="field-err" id="lg-pass-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" required aria-describedby="lg-pass-err" type="password" dir="ltr" autocomplete="current-password" /><div class="field-err" id="lg-pass-err"></div></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
-    + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>');
+    + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p></div>');
 }
 /* جلسة الموظف الداخل بنفسه من الدخول الموحّد — نفس إعداد دخول الموظف
    القديم حرفيًا (قبل توحيد الدخول 2026-12-07): EMP_SESSION=true تعني

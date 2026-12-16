@@ -71,4 +71,26 @@ describe('floating search/assistant overlap',()=>{
     // of the form scroll; scroll-margin keeps anchor/focus landings clear
     expect(html).toContain('.dn-support-ticket-form{padding-bottom:var(--dn-fab-clearance);scroll-margin-bottom:var(--dn-fab-clearance)}');
   });
+  it('batch17/18 REVISE: global clearance, modal hides assistant, auth fills desktop',()=>{
+    // CUS-097/099/105/107/112/118: last page element + tagged cards
+    // reserve fab/dock clearance inside, so last card/button/field
+    // clears the floating assistant at scroll end (ar/en, both sizes)
+    expect(html).toContain('.dn-fab-clearance-card{padding-bottom:var(--dn-fab-clearance) !important;scroll-margin-bottom:var(--dn-fab-clearance)}');
+    expect(html).toContain('#app>*:last-child{padding-bottom:var(--dn-fab-clearance) !important}');
+    // provider/restaurant info card, onboarding steps 1+3, business gate
+    expect(html).toContain("'<section class=\"card dn-fab-clearance-card\" style=\"overflow:hidden\">'");
+    expect(html).toContain('card form-card dn-fab-clearance-card"><h3 style="margin:0 0 12px">1 — بيانات النشاط');
+    expect(html).toContain('card form-card dn-fab-clearance-card"><h3 style="margin:0 0 4px">3 — طرق الدفع');
+    expect(html).toContain('card dn-fab-clearance-card" style="margin-top:16px;padding:18px"><b style="font-size:1.08rem">عندك نشاط تجاري في ');
+    // any open modal (login/register/verify/order detail): assistant
+    // fab + mobile dock hidden entirely, never over fields/buttons
+    expect(html).toContain('body.page-open .asst-fab{display:none !important}');
+    expect(html).toContain('body.page-open::after{display:none !important}');
+    // CUS-103/104: auth sheet widens to content width on desktop with
+    // two-column fields; mobile stays one column
+    expect(html).toContain('@media (min-width:900px){.sheet:has(>.dn-auth-form){max-width:1180px}.dn-auth-form .dn-auth-grid{grid-template-columns:1fr 1fr;gap:14px 18px}}');
+    expect(html).toContain('.dn-auth-form .dn-auth-grid{display:grid;grid-template-columns:1fr;gap:12px}');
+    expect(html.split('class="dn-auth-form"').length - 1).toBe(3);
+    expect(html.split('class="dn-auth-grid"').length - 1).toBe(3);
+  });
 });
