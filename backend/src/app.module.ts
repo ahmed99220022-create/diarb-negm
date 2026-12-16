@@ -26,6 +26,7 @@ import { ReviewsModule } from './reviews/reviews.module';
 import { TryAlsoModule } from './try-also';
 import { PushModule } from './push/push.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
+import { CardGatewayModule } from './card-gateway/card-gateway.module';
 import { FavoritesModule } from './favorites/favorites.module';
 import { StockWatchModule } from './stock-watch/stock-watch.module';
 import { UploadsModule } from './uploads/uploads.module';
@@ -221,6 +222,7 @@ export class HealthController {
     TryAlsoModule,
     PushModule,
     WhatsappModule,
+    CardGatewayModule,
     FavoritesModule,
     StockWatchModule,
     UploadsModule,

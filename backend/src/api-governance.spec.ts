@@ -27,12 +27,12 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (540 routes: 534 +6 on 2026-12-16 — forgot/reset password public, broadcast audience/send + session-policy required, resource emergency-absence required; none removed)', () => {
-    expect(inv.summary.total).toBe(540);
+  it('pins the total surface (551 routes: 549 +2 card-gateway owner credentials/test-connection wizard, still OFF/hidden; none removed)', () => {
+    expect(inv.summary.total).toBe(551);
     expect(inv.summary.byMethod).toEqual({
-      POST: 211, GET: 214, PATCH: 57, DELETE: 55, PUT: 3,
+      POST: 219, GET: 217, PATCH: 57, DELETE: 55, PUT: 3,
     });
-    expect(inv.summary.controllers).toBe(64);
+    expect(inv.summary.controllers).toBe(66);
     expect(inv.summary.duplicates).toEqual([]);
     expect(inv.routes.every((r) => r.handler !== '(unknown)')).toBe(true);
   });
@@ -41,8 +41,8 @@ describe('api-governance: route inventory', () => {
     // +16 required routes above; GET /categories public->optional
     // (guest 18-sections: OptionalJwtGuard still admits anonymous,
     // personalizes when a token is present — not a lockout).
-    expect(inv.summary.byAuth).toEqual({ required: 484, public: 41, optional: 15 });
-    expect(inv.summary.withPermissions).toBe(355);
+    expect(inv.summary.byAuth).toEqual({ required: 494, public: 42, optional: 15 });
+    expect(inv.summary.withPermissions).toBe(363);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -78,7 +78,7 @@ describe('api-governance: route inventory', () => {
       'GET /vendors/:vendorId/viewing-booked',
       'GET /vendors/:vendorId/viewing-hours',
       'GET /whatsapp/embedded-signup-return', 'GET /whatsapp/webhook',
-      'POST /whatsapp/webhook',
+      'POST /whatsapp/webhook', 'POST /card-gateway/webhook',
     ].sort());
     expect(list('optional')).toEqual([
       'GET /ads/active', 'GET /ads/unified', 'GET /categories', 'GET /jobs/seekers',
@@ -93,7 +93,7 @@ describe('api-governance: route inventory', () => {
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(149); // +forgot/reset/broadcast DTOs
+    expect(inv.summary.withBodyDto).toBe(154); // +card checkout DTO + webhook body
     expect(inv.summary.withInlineBody).toBe(57); // +resource emergency-absence inline body
   });
 
@@ -102,7 +102,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(540);
+    expect(ops).toBe(551);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

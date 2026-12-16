@@ -2442,6 +2442,11 @@ export class AdminService {
       if (typeof o.enabled !== 'boolean') bad('حالة التفعيل لازم تكون نعم أو لا');
       if (typeof o.senderNumber !== 'string' || !/^01[0-9]{9}$/.test(o.senderNumber)) bad('رقم المُرسل لازم يكون موبايل مصري 11 رقم');
       if (typeof o.verifyToken !== 'string' || !o.verifyToken.trim()) bad('رمز التحقق ماينفعش يكون فاضي');
+    } else if (key === 'card_gateway') {
+      // بوابة البطاقة للمالك نفسه بزر التفعيل بس — ممنوع أي كتابة
+      // مباشرة من /admin/config حتى لا يتجاوز موظف ممنوح التفعيل
+      // والتدقيق وخطوة التحقق. الخدمة الداخلية تكتب في المستودع مباشرة.
+      bad('تفعيل بوابة الدفع بالبطاقة من زر المالك بس');
     } else if (key === 'ad_packages') {
       const o = asObj(value, 'لازم باقة إعلان واحدة على الأقل');
       if (!Array.isArray(o.packages) || !o.packages.length) bad('لازم باقة إعلان واحدة على الأقل');
