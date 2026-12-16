@@ -27,10 +27,10 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (534 routes: 518 +16 verified 2026-12-16 vs 9b78dbf inventory diff — +3 admin report exports, +6 finance exports/wallet-accounts, +4 ai-image, +3 team permissions-import; all required-auth, none removed)', () => {
-    expect(inv.summary.total).toBe(534);
+  it('pins the total surface (540 routes: 534 +6 on 2026-12-16 — forgot/reset password public, broadcast audience/send + session-policy required, resource emergency-absence required; none removed)', () => {
+    expect(inv.summary.total).toBe(540);
     expect(inv.summary.byMethod).toEqual({
-      POST: 207, GET: 212, PATCH: 57, DELETE: 55, PUT: 3,
+      POST: 211, GET: 214, PATCH: 57, DELETE: 55, PUT: 3,
     });
     expect(inv.summary.controllers).toBe(64);
     expect(inv.summary.duplicates).toEqual([]);
@@ -41,8 +41,8 @@ describe('api-governance: route inventory', () => {
     // +16 required routes above; GET /categories public->optional
     // (guest 18-sections: OptionalJwtGuard still admits anonymous,
     // personalizes when a token is present — not a lockout).
-    expect(inv.summary.byAuth).toEqual({ required: 480, public: 39, optional: 15 });
-    expect(inv.summary.withPermissions).toBe(352);
+    expect(inv.summary.byAuth).toEqual({ required: 484, public: 41, optional: 15 });
+    expect(inv.summary.withPermissions).toBe(355);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -64,10 +64,10 @@ describe('api-governance: route inventory', () => {
     expect(list('public')).toEqual([
       'GET /', 'POST /ads/:id/click', 'POST /ads/:id/impression',
       'GET /ads/areas', 'GET /ads/packages', 'GET /ads/types',
-      'GET /auth/_test/last-code', 'POST /auth/login', 'POST /auth/login-email', 'POST /auth/logout-device',
+      'GET /auth/_test/last-code', 'POST /auth/forgot-password', 'POST /auth/login', 'POST /auth/login-email', 'POST /auth/logout-device',
       'POST /auth/logout-pending', 'POST /auth/refresh',
       'POST /auth/register',
-      'POST /auth/register-email', 'POST /auth/resend-code',
+      'POST /auth/register-email', 'POST /auth/reset-password', 'POST /auth/resend-code',
       'POST /auth/resend-phone-code', 'POST /auth/verify-email',
       'POST /auth/verify-phone', 'GET /banners',
       'GET /coupons', 'GET /delivery-fees', 'GET /delivery-fees/matrix',
@@ -93,8 +93,8 @@ describe('api-governance: route inventory', () => {
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(146); // +2 excel preview/undo bodies
-    expect(inv.summary.withInlineBody).toBe(56); // +1 ai-image generate inline body
+    expect(inv.summary.withBodyDto).toBe(149); // +forgot/reset/broadcast DTOs
+    expect(inv.summary.withInlineBody).toBe(57); // +resource emergency-absence inline body
   });
 
   it('OpenAPI skeleton covers every route exactly once', () => {
@@ -102,7 +102,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(534);
+    expect(ops).toBe(540);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

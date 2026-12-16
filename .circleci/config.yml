@@ -179,8 +179,10 @@ jobs:
           shell: /bin/bash -eo pipefail
           command: |
             cd backend
-            NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096' \
-              npx jest --maxWorkers=2 2>&1 | tee /tmp/unit.log
+            # CircleCI medium has 4 GB total: one worker + a 3 GB heap
+            # avoids the worker SIGKILL seen with 2 x 4 GB heaps.
+            NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=3072' \
+              npx jest --maxWorkers=1 2>&1 | tee /tmp/unit.log
           no_output_timeout: 60m
       - run:
           name: Unit summary

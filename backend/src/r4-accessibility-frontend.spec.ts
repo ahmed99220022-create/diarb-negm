@@ -381,10 +381,10 @@ describe('R4-D439-2 + D436 fold — focus indicators >= 3:1', () => {
 });
 
 describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => {
-  it('every tab-btn template (35) marks the active one and is focus-restorable', () => {
-    expect((html.match(/class="tab-btn/g) || []).length).toBe(35);
-    expect((html.match(/aria-current="true"/g) || []).length).toBe(35);
-    expect((html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || []).length).toBe(35);
+  it('every tab-btn template (37) marks the active one and is focus-restorable', () => {
+    expect((html.match(/class="tab-btn/g) || []).length).toBe(37);
+    expect((html.match(/aria-current="true"/g) || []).length).toBe(37);
+    expect((html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || []).length).toBe(37);
     expect(html).not.toContain('role="tab"'); // لا دلالة تبويب كاملة بلا tabpanel
   });
 });

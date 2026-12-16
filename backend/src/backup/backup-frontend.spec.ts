@@ -8,12 +8,13 @@ const HTML = fs.readFileSync(
   path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'), 'utf-8');
 
 describe('platform backup — frontend pins', () => {
-  it('تبويب النسخ الاحتياطي في لوحة المالك بشرط الصلاحية والتفعيل', () => {
+  it('تبويب النسخ الاحتياطي في لوحة المالك بشرط الصلاحية ويبين حالة عدم التفعيل', () => {
     expect(HTML).toContain("['backup','النسخ الاحتياطي']");
-    expect(HTML).toContain("if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView() && window.__backupEnabled === true;");
+    expect(HTML).toContain("if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */");
     expect(HTML).toContain("adminTab==='backup'");
     expect(HTML).toContain('function adminBackup()');
-    expect(HTML).toContain("if(!wBackupCanView() || window.__backupEnabled !== true) return '';");
+    expect(HTML).toContain("if(!wBackupCanView()) return '';");
+    expect(HTML).toContain('if(window.__backupEnabled !== true){');
   });
 
   it('زر نسخة كاملة + تأكيد + تحذير بيانات حقيقية', () => {
