@@ -9,8 +9,15 @@ describe('floating search/assistant overlap',()=>{
     expect(html).toContain('footer.site{padding-bottom:var(--dn-fab-clearance)}');
     expect(html).toContain('.sheet{padding-bottom:var(--dn-fab-clearance)}');
   });
-  it('fab is 52px, safe-area inset, toast does not cover it',()=>{
-    expect(html).toMatch(/\.asst-fab\{[^}]*bottom:var\(--dn-fab-bottom\)[^}]*min-height:52px/);
+  it('fab is labelled pill on desktop, 52px icon on mobile, safe-area inset, toast does not cover it',()=>{
+    // Desktop: labelled pill (48px min height) above the safe-area inset.
+    // <=900px (7453246 truncation fix): 52px circular icon-only button so
+    // it never truncates/overlaps content; the aria-label keeps it named.
+    const base = html.match(/\.asst-fab\{position:fixed;[^}]*\}/)?.[0] ?? '';
+    expect(base).toContain('bottom:var(--dn-fab-bottom)');
+    expect(base).toContain('min-height:48px');
+    expect(html).toContain('@media (max-width:900px){\n        .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}');
+    expect(html).toContain("fab.setAttribute('aria-label'");
     expect(html).not.toContain('position:fixed;bottom:0;left:0;right:0;z-index:99998');
   });
   it('all toasts are inline in page flow, never a fixed overlay over content',()=>{
@@ -31,7 +38,10 @@ describe('floating search/assistant overlap',()=>{
     expect(html).toContain('--dn-fab-bottom:calc(12px + env(safe-area-inset-bottom,0px))');
     expect(html).toMatch(/body::after\{content:"";position:fixed;left:0;right:0;bottom:0;height:calc\(76px \+ env\(safe-area-inset-bottom,0px\)\);background:var\(--surface\)[^}]*z-index:249/);
     expect(html).not.toContain('--dn-fab-bottom:calc(84px');
-    expect(html).not.toContain('.asst-fab .asst-fab-label{display:none}');
+    // Label hidden ONLY inside the <=900px icon-only rule (7453246),
+    // exactly once — the desktop pill keeps its visible label.
+    expect(html.split('.asst-fab .asst-fab-label{display:none}').length - 1).toBe(1);
+    expect(html).toContain('@media (max-width:900px){\n        .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}\n        .asst-fab .asst-fab-label{display:none}');
   });
   it('GPS toast is dismissible, deduped and height-capped above the dock',()=>{
     expect(html).toContain("'gps-denied'");

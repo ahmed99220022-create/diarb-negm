@@ -109,8 +109,10 @@ describe('frontend RTL/i18n invariants (F32)', () => {
       ['يمكنك', /يمكنك/],
       ['لا يمكن', /لا يمكن/],
       ['يستطيع', /يستطيع/],
-      ['لديك', /لديك/],
-      ['لديه', /لديه/],
+      // Standalone word only: «جلديه» (dermatology, doctor-specialty
+      // search list) contains the substring but is not the Fusha word.
+      ['لديك', /(?<![\u0600-\u06FF])لديك(?![\u0600-\u06FF])/],
+      ['لديه', /(?<![\u0600-\u06FF])لديه(?![\u0600-\u06FF])/],
       ['تعذّر', /تعذّر/],
       ['فقط', /فقط/],
       ['فورًا', /فورًا/],
@@ -137,8 +139,10 @@ describe('frontend RTL/i18n invariants (F32)', () => {
       ['bare imperative تأكد من', /(^|[\s'"(])تأكد من/],
     ];
     for (const [name, re] of banned) {
-      expect(code).not.toMatch(re);
-      void name;
+      // Match-null instead of not.toMatch(code): a failure must print
+      // only the offending match, not dump the whole ~3.7MB frontend
+      // into the CI log (19MB log + write EINVAL on CircleCI job 564).
+      expect({ name, hit: code.match(re)?.[0] ?? null }).toEqual({ name, hit: null });
     }
   });
 
