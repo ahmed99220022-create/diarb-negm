@@ -71,6 +71,9 @@ describe('expansion center', () => {
     expect(html).toContain('المستخدم حاليًا:');
     expect(html).toContain('اللينك الشغال:');
     expect(html).toContain('تفعيل ونقل');
+    expect(html).toContain('السابق المحفوظ للرجوع: لسه مفيش سابق');
+    expect(html).toContain('disabled aria-disabled="true" title="لسه مفيش سابق محفوظ');
+    expect(html).toContain("svc.id==='domain'?'open':''");
     expect(html).toContain("apiGet('/admin/expansion-center/status')");
   });
 });

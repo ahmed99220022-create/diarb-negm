@@ -10116,7 +10116,7 @@ function adminSettings(){
         + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
         + '<div class="small" style="margin:6px 0">المستخدم حاليًا: <b>'+esc(svc.currentProvider)+'</b></div>'
         + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
-        + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '')
+        + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.</div>')
         + '<div class="form-grid" style="margin-top:10px">'+fields+'</div>'
         + (svc.lastTest ? '<div class="small" style="margin-top:10px">آخر اختبار: <b>'+(svc.lastTest.ok?'ناجح ✓':'مش ناجح ✗')+'</b> — '+esc(svc.lastTest.messageAr || '')+'</div>' : '<div class="small muted" style="margin-top:10px">لسه مفيش اختبار للبديل — التفعيل مقفول لحد ما الاختبار ينجح.</div>')
         + '<div class="form-actions" style="gap:8px;margin-top:12px;flex-wrap:wrap">'
@@ -10126,7 +10126,7 @@ function adminSettings(){
         + (svc.freezeAllowed
             ? '<button class="btn" onclick="expansionFreeze(\''+svc.id+'\','+(svc.status==='frozen'?'false':'true')+')">'+(svc.status==='frozen'?'فك التجميد':'تجميد')+'</button>'
             : '<span class="small muted">خدمة أساسية — التجميد مقفول عشان التطبيق ما ينكسرش</span>')
-        + (svc.previous ? '<button class="btn" onclick="expansionRollback(\''+svc.id+'\')">رجوع للسابق</button>' : '')
+        + (svc.previous ? '<button class="btn" onclick="expansionRollback(\''+svc.id+'\')">رجوع للسابق</button>' : '<button class="btn" disabled aria-disabled="true" title="لسه مفيش سابق محفوظ — فعّل بديل الأول والشغال الحالي هيتحفظ للرجوع">رجوع للسابق</button>')
         + '</div>'
         + '<div class="small muted" style="margin-top:8px">'+esc(svc.activationNoteAr)+'</div>'
         + '</details>';
