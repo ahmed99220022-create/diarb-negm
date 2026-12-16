@@ -358,6 +358,13 @@
       .dn-auth-form .dn-auth-grid>.field{margin-top:0 !important}
       @media (min-width:900px){.sheet:has(>.dn-auth-form){max-width:1180px}.dn-auth-form .dn-auth-grid{grid-template-columns:1fr 1fr;gap:14px 18px}}
       .form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+      /* زوج حقول (من/حتى الطارئ واقتراحاته): عمودان متساويان يملآن
+         عرض المحتوى على الديسكتوب — .form-grid بـauto-fill كان
+         بيحصر الحقلين في أول عمودين ~210px فالتاريخ/الوقت يتقص
+         (إنجليزي ديسكتوب) وباقي العرض فاضي؛ الموبايل عمود واحد. */
+      .dn-pair-grid{display:grid;grid-template-columns:1fr;gap:12px}
+      .dn-pair-grid>.field{min-width:0}
+      @media (min-width:700px){.dn-pair-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 18px}}
       .field{display:flex;flex-direction:column;gap:5px}
       .field label{font-weight:800;font-size:.88rem;color:var(--ink-2)}
       .field input,.field select,.field textarea{border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface);outline:0;width:100%}
@@ -7261,7 +7268,7 @@ function resourceAbsenceHTML(b){
     + '<div class="field"><label for="ra-resource">الطبيب / المورد</label><select id="ra-resource">'
     + resources.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.nameAr||r.id)+'</option>'; }).join('')
     + '</select></div>'
-    + '<div class="form-grid"><div class="field"><label for="ra-from">الغياب من</label><input id="ra-from" type="datetime-local" /></div>'
+    + '<div class="dn-pair-grid"><div class="field"><label for="ra-from">الغياب من</label><input id="ra-from" type="datetime-local" /></div>'
     + '<div class="field"><label for="ra-to">الغياب حتى</label><input id="ra-to" type="datetime-local" /></div></div>'
     + '<div class="field"><label for="ra-reason">السبب (اختياري — بيظهر للعميل المتأثر)</label><input id="ra-reason" placeholder="مثال: ظرف طارئ" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitResourceAbsence(\''+b.id+'\')">تسجيل الغياب وعرض المواعيد المتأثرة</button></div>'
@@ -7295,7 +7302,7 @@ function submitResourceAbsence(bizId){
       h += '<div class="card row-card"><div class="grow"><b>'+esc(a.bookingNumber||'')+' — '+esc(a.customerName||'عميل')+'</b>'
         + (a.customerPhone ? ' <span class="small muted">'+ltr(a.customerPhone)+'</span>' : '')
         + '<br /><span class="small muted">القديم: '+esc(a.date||'')+' '+esc(a.startTime||'')+'</span>'
-        + (m.date ? '<div class="form-grid" style="margin-top:8px"><div class="field"><label for="ra-date-'+i+'">التاريخ المقترح</label><input id="ra-date-'+i+'" type="date" value="'+esc(m.date)+'" /></div><div class="field"><label for="ra-time-'+i+'">الوقت المقترح</label><input id="ra-time-'+i+'" type="time" value="'+esc(m.startTime||'')+'" /></div></div>'
+        + (m.date ? '<div class="dn-pair-grid" style="margin-top:8px"><div class="field"><label for="ra-date-'+i+'">التاريخ المقترح</label><input id="ra-date-'+i+'" type="date" value="'+esc(m.date)+'" /></div><div class="field"><label for="ra-time-'+i+'">الوقت المقترح</label><input id="ra-time-'+i+'" type="time" value="'+esc(m.startTime||'')+'" /></div></div>'
           : '<br /><span class="small" style="color:var(--danger,#b91c1c)">مفيش معاد مقترح متاح في الأفق الحالي — تواصل مع العميل لمعاد أبعد أو إلغاء واسترداد حسب السياسة.</span>')
         + '</div></div>';
     });
