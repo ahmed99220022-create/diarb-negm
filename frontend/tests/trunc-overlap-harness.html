@@ -1,0 +1,59 @@
+<!doctype html><meta charset="utf-8"><title>trunc/overlap harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="390" height="844"></iframe>
+<iframe id="p" src="../privacy.html?lang=en" width="390" height="844"></iframe>
+<script>
+var out=[];function log(n,ok,x){out.push((ok?'PASS':'FAIL')+' '+n+(x?' :: '+x:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f'),p=document.getElementById('p');
+ await Promise.all([new Promise(function(r){f.onload=r;}),new Promise(function(r){p.onload=r;})]);
+ await sleep(2500);
+ var d=f.contentDocument,w=f.contentWindow;
+ try{
+  var probe=d.createElement('div');probe.id='probe';
+  probe.innerHTML=
+   '<div class="cat-grid grid" style="grid-template-columns:repeat(auto-fill,minmax(104px,1fr))"><button class="cat-card"><span class="cat-meta"><b>Sports &amp; pitches</b><span>2 businesses</span></span></button></div>'
+  +'<form class="search-box"><input id="probeSearch" placeholder="Search for a business or product… e.g. grills, pharmacy, pitch"><button type="button" class="search-mic">Voice</button><button type="submit">Search</button></form>'
+  +'<div class="sheet-bar"><button class="sheet-back" id="probeBack">Back</button><span class="sheet-title">A very long sheet title that used to squeeze the back button</span></div>'
+  +'<section class="card form-card"><div style="display:flex;gap:10px;flex-wrap:wrap"><label class="small" style="font-weight:800">Service type <select id="probeFilter"><option>Store / restaurant orders</option></select></label>'
+  +'<label class="small" style="font-weight:800">Search <input id="probeQ" style="min-width:220px" placeholder="Search by order number"></label></div>'
+  +'<div class="field"><label for="af-def" id="probeAddrLabel"><input type="checkbox" id="af-def"> Make it the default address</label></div>'
+  +'<div class="field"><label>Delivery address</label><select id="probeCoAddr"><option>No saved addresses — add one</option></select></div>'
+  +'<h3 id="probeH3">My payment details <span class="demo-badge">Shown to the user only in the payment context of your order</span></h3></section>';
+  d.body.appendChild(probe);
+  function noTrunc(id){var e=d.getElementById(id);return e.scrollWidth<=e.clientWidth+1;}
+  var tile=probe.querySelector('.cat-meta');
+  log('en-tile-no-truncation',tile.scrollWidth<=tile.clientWidth+1,tile.scrollWidth+'/'+tile.clientWidth);
+  var si=d.getElementById('probeSearch');
+  log('search-input-full-row-mobile',si.clientWidth>300,si.clientWidth+'px');
+  log('back-no-truncation',noTrunc('probeBack'),d.getElementById('probeBack').scrollWidth+'/'+d.getElementById('probeBack').clientWidth);
+  log('filter-select-no-truncation',noTrunc('probeFilter'),d.getElementById('probeFilter').scrollWidth+'/'+d.getElementById('probeFilter').clientWidth);
+  log('filter-search-input-shrinks',d.getElementById('probeQ').clientWidth<=358,d.getElementById('probeQ').clientWidth+'px');
+  log('address-label-no-truncation',noTrunc('probeAddrLabel'),d.getElementById('probeAddrLabel').scrollWidth+'/'+d.getElementById('probeAddrLabel').clientWidth);
+  log('checkout-address-select-no-truncation',noTrunc('probeCoAddr'),d.getElementById('probeCoAddr').scrollWidth+'/'+d.getElementById('probeCoAddr').clientWidth);
+  log('payment-heading-no-truncation',noTrunc('probeH3'),d.getElementById('probeH3').scrollWidth+'/'+d.getElementById('probeH3').clientWidth);
+  var cs=w.getComputedStyle(d.documentElement);
+  log('scroll-padding-top-mobile',parseInt(cs.scrollPaddingTop)>=140,cs.scrollPaddingTop);
+  d.getElementById('splash').classList.add('hide');
+  var fab=d.getElementById('asstFab'); if(fab) fab.style.display='';
+  log('assistant-fab-compact-mobile',!!fab&&fab.getBoundingClientRect().width<=56,fab?fab.getBoundingClientRect().width+'px':'missing');
+  log('assistant-fab-aria-label',!!fab&&!!fab.getAttribute('aria-label'),fab&&fab.getAttribute('aria-label'));
+  var bar=d.createElement('div');bar.id='w6LoadingBar';bar.textContent='connecting';d.body.appendChild(bar);
+  var splash=d.getElementById('splash');
+   splash.classList.remove('hide');
+  log('boot-bar-hidden-over-splash',!splash.classList.contains('hide')&&w.getComputedStyle(bar).display==='none',w.getComputedStyle(bar).display);
+  var pl=d.querySelector('[data-privacy-link]');
+  log('privacy-link-present',!!pl,pl&&pl.getAttribute('href'));
+ }catch(e){log('app-probe-exception',false,e.message);}
+ try{
+  var pd=p.contentDocument;
+  log('privacy-en-dir',pd.documentElement.dir==='ltr'&&pd.documentElement.lang==='en',pd.documentElement.lang+'/'+pd.documentElement.dir);
+  log('privacy-en-content-visible',!pd.getElementById('content-en').hidden&&pd.getElementById('content-ar').hidden);
+  log('privacy-en-footer',/All your needs/.test(pd.getElementById('footer-slogan').textContent),pd.getElementById('footer-slogan').textContent);
+  log('privacy-en-title',/Privacy policy/.test(pd.title),pd.title);
+ }catch(e){log('privacy-probe-exception',false,e.message);}
+ document.getElementById('out').textContent=out.join('\n')+'\nDONE';
+})();
+</script>
+</body>

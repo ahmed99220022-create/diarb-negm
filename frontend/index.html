@@ -613,6 +613,44 @@
         #themeBtn::before{content:"◐";font-size:1.05rem;line-height:1}
         #regBtn,#loginBtn,#mineBtn,#logoutBtn{flex:1 1 40%;min-height:44px;padding-inline:8px;font-size:.92rem}
       }
+
+      /* TRUNC-OVERLAP-20261216 (all-screens capture at 5559508):
+         EN tile/filter/Back/address truncation, search placeholder,
+         sticky header covering headings, assistant covering card text,
+         boot spinner over splash edge. */
+      :root{--dn-header-clearance:88px}
+      html{scroll-padding-top:var(--dn-header-clearance)}
+      h1,h2,h3,h4,section,.card,.field,.sec-head{scroll-margin-top:var(--dn-header-clearance)}
+      @media (max-width:640px){:root{--dn-header-clearance:164px}}
+      .cat-meta{min-width:0}
+      .cat-card b,.cat-card .cat-meta span{overflow-wrap:break-word;hyphens:auto}
+      .quick-tile{min-width:0;text-align:center;overflow-wrap:break-word}
+      .btn,.tab-btn{overflow-wrap:break-word}
+      .biz-foot{flex-wrap:wrap}
+      .biz-foot .btn{flex:1 1 130px;min-width:0}
+      .demo-badge{white-space:normal;text-align:center;overflow-wrap:break-word}
+      .form-card h3,.sheet h3{overflow-wrap:break-word}
+      .field{min-width:0}
+      .field label{overflow-wrap:break-word}
+      .field label[for="af-def"]{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+      .field select{min-width:0;text-overflow:ellipsis}
+      .form-card label.small{display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:100%}
+      .form-card label.small select,.form-card label.small input{flex:1 1 150px;min-width:0!important;max-width:100%}
+      .sheet-back{flex:none;white-space:nowrap}
+      .sheet-bar .sheet-title{min-width:0;overflow-wrap:break-word}
+      #splash:not(.hide) ~ #w6LoadingBar{display:none!important}
+      @media (max-width:900px){
+        .asst-fab{width:52px;height:52px;min-height:52px;padding:0;border-radius:50%}
+        .asst-fab .asst-fab-label{display:none}
+        .asst-fab svg{width:22px;height:22px}
+      }
+      @media (max-width:560px){
+        .search-box{flex-wrap:wrap}
+        .search-box input{flex:1 1 100%;min-height:44px}
+        .search-box input::placeholder{font-size:.92rem}
+        .search-box button{flex:1 1 0;min-height:44px}
+        .field select{font-size:.95rem}
+      }
     </style>
   </head>
   <body>
@@ -806,7 +844,7 @@
       <div class="wrap foot-in">
         <div><b>المنصة الخدمية<br />مدينة ديرب نجم | Diarb Negm</b>: كل الأقسام والخدمات (الملاعب، المطاعم، الأطباء، الصيدليات، التعليم، العقارات، السيارات، الوظائف، الخدمات المنزلية، المناسبات، الإعلانات المبوبة، الدليل الحكومي، التوصيل وفريق التوصيل، البحث والمساعد الذكي، التقييمات، مركز المساعدة، الإشعارات)<br />
         <span class="muted">الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع بس: نقدي، محفظة، إنستاباي، حساب بنكي. زر «الموقع في جوجل مابس» في صفحة كل نشاط يفتح جوجل مابس على طول.</span><br />
-        <a href="privacy.html" style="color:var(--link)">سياسة الخصوصية</a> · <a href="privacy.html#terms" style="color:var(--link)">شروط الاستخدام</a></div>
+        <a href="privacy.html" data-privacy-link="" style="color:var(--link)">سياسة الخصوصية</a> · <a href="privacy.html#terms" data-privacy-link="terms" style="color:var(--link)">شروط الاستخدام</a></div>
 
       </div>
     </footer>
@@ -20114,12 +20152,12 @@ try{
 (function(){
   try{
     var fab = document.createElement('button');
-    fab.className = 'asst-fab'; fab.id = 'asstFab';
+    fab.className = 'asst-fab'; fab.id = 'asstFab'; fab.setAttribute('aria-label', (typeof dnIsEn==='function'&&dnIsEn())?'Smart assistant':'المساعد الذكي');
     fab.innerHTML = icon('search') + '<span class="asst-fab-label"> '+(typeof dnIsEn==='function'&&dnIsEn()?'Smart assistant':'المساعد الذكي')+'</span>';
     fab.onclick = openAssistant;
     document.body.appendChild(fab);
     var _render = render;
-    render = function(){ _render(); updateBell(); updateSoundBtn(); applyTheme(); var f = document.getElementById('asstFab'); if(f){ f.style.display = asstFabVisible() ? '' : 'none'; var _fl=f.querySelector('.asst-fab-label'); if(_fl) _fl.textContent=' '+((typeof dnIsEn==='function'&&dnIsEn())?'Smart assistant':'المساعد الذكي'); } };
+    render = function(){ _render(); updateBell(); updateSoundBtn(); applyTheme(); var f = document.getElementById('asstFab'); if(f){ f.style.display = asstFabVisible() ? '' : 'none'; var _fl=f.querySelector('.asst-fab-label'); if(_fl) _fl.textContent=' '+((typeof dnIsEn==='function'&&dnIsEn())?'Smart assistant':'المساعد الذكي'); f.setAttribute('aria-label', (typeof dnIsEn==='function'&&dnIsEn())?'Smart assistant':'المساعد الذكي'); } };
     render();
   }catch(e){}
 })();
@@ -20184,7 +20222,7 @@ function composeAddressText(a){
 }
 function addressText(a){ return a ? ((a.label?a.label+' — ':'')+composeAddressText(a)+' ('+(a.placeName || zoneName(a.zone))+') — هاتف: '+a.phone) : ''; }
 function addressOptionsHTML(){
-  if(!(S.addresses||[]).length) return '<option value="">مفيش عناوين محفوظة — ضيف عنوان الأول</option>';
+  if(!(S.addresses||[]).length) return '<option value="">مفيش عناوين محفوظة — ضيف عنوان</option>';
   return S.addresses.map(function(a){ return '<option value="'+a.id+'"'+(a.isDefault?' selected':'')+'>'+esc((a.label?a.label+' — ':'')+composeAddressText(a)+' — '+(a.placeName || zoneName(a.zone))+' — رسوم '+egp(w3FeeForAddress(a)))+(a.isDefault?' (افتراضي)':'')+'</option>'; }).join('');}
 function selectedCheckoutAddress(){
   var s = el('co-addr'); if(s && s.value) return addressById(s.value);
@@ -56564,7 +56602,7 @@ var DICT = {
 'ابحث عن دواء أو ارفع روشتة':'Search for medicine or upload a prescription',
 'تصفح المطاعم واطلب':'Browse restaurants and order',
 'تصفح أقسام المنصة':'Browse platform sections',
-'مفيش عناوين محفوظة — ضيف عنوان الأول':'No saved addresses — add an address first',
+'مفيش عناوين محفوظة — ضيف عنوان الأول':'No saved addresses — add an address first','مفيش عناوين محفوظة — ضيف عنوان':'No saved addresses — add one',
 'المنطقة (رسوم التوصيل ثابتة حسب المنطقة)':'Area (delivery fee is fixed by area)',
 'الحي / القرية *':'Neighborhood / village *',
 'جعله العنوان الافتراضي':'Make it the default address',
@@ -60302,6 +60340,7 @@ function setLang(next, opts){
   }catch(e){}
   applying = false;
   updateToggle(); updateOfflineBanner();
+  try{ document.querySelectorAll('[data-privacy-link]').forEach(function(a){ var frag=a.getAttribute('data-privacy-link'); a.setAttribute('href','privacy.html?lang='+lang+(frag?'#'+frag:'')); }); }catch(e){}
   if(!opts.silent) announce();
   try{ window.scrollTo(sx, sy); }catch(e){}
   try{
