@@ -116,3 +116,21 @@ describe('assistant English localization (ChatGPT revise)', () => {
     expect(HTML).toContain("?'Smart assistant':'المساعد الذكي'");
   });
 });
+
+describe('revise labels (mobile assistant dashboards)', () => {
+  it('context line shows human tab label, never raw tab id', () => {
+    const v = ctxFor({ role: 'vendor' });
+    expect(v.asstContextLine()).toContain('المنتجات');
+    expect(v.asstContextLine()).not.toContain('products');
+    const ve = ctxFor({ role: 'vendor', dnIsEn: () => true });
+    expect(ve.asstContextLine()).toContain('Products');
+    expect(ve.asstContextLine()).not.toContain('المنتجات');
+  });
+  it('sheet back button label follows language', () => {
+    expect(HTML).toContain("(_enSheet?'Back':'رجوع')");
+    expect(HTML).toContain("(_enSheet?'Inner page':'صفحة داخلية')");
+  });
+  it('mobile assistant input takes full row, actions 44px', () => {
+    expect(HTML).toContain('@media (max-width:560px){ .chat-row #asst-input{flex:1 1 100%');
+  });
+});

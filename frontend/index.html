@@ -499,6 +499,7 @@
       .chat-row{display:flex;gap:8px;flex-wrap:wrap}
       .chat-row input{flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface);min-width:0}
       .chat-row #asst-input{min-width:200px}
+      @media (max-width:560px){ .chat-row #asst-input{flex:1 1 100%;min-width:0} .chat-row .btn,.chat-row .asst-mic,.chat-row .asst-spk{flex:1 1 auto;justify-content:center;min-height:44px} }
       .chat-row .asst-mic,.chat-row .asst-spk{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
       .chat-row .asst-mic svg{width:17px;height:17px;flex:none}
       .chat-row .asst-mic.listening{background:#b3261e;border-color:#b3261e;color:#fff;animation:asstPulse 1.2s ease-in-out infinite}
@@ -4496,7 +4497,8 @@ function closeModal(){ try{ if(window.__dnCartOpen){ window.__dnCartOpen=false; 
   var title = '';
   if(opts && opts.title){ title = String(opts.title); }
   else { var m = /<h3[^>]*>([\s\S]*?)<\/h3>/.exec(html); if(m){ title = m[1].replace(/<[^>]+>/g,'').trim(); } }
-  document.getElementById('modalZone').innerHTML = '<div class="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-label="'+esc(title||'صفحة داخلية')+'"><div class="sheet-bar"><button class="sheet-back" onclick="closeModal()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>رجوع</button>'+(title?'<span class="sheet-title">'+esc(title)+'</span>':'')+'</div>'+html+'</div></div>';
+  var _enSheet = (typeof dnIsEn==='function' && dnIsEn());
+  document.getElementById('modalZone').innerHTML = '<div class="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-label="'+esc(title||(_enSheet?'Inner page':'صفحة داخلية'))+'"><div class="sheet-bar"><button class="sheet-back" onclick="closeModal()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="'+(_enSheet?'M15 5l-7 7 7 7':'M9 5l7 7-7 7')+'"/></svg>'+(_enSheet?'Back':'رجوع')+'</button>'+(title?'<span class="sheet-title">'+esc(title)+'</span>':'')+'</div>'+html+'</div></div>';
   document.body.classList.add('page-open');
   dnSetBackgroundInert(true);
   var ov = document.querySelector('#modalZone .overlay'); if(ov) ov.scrollTop = 0;
@@ -19470,16 +19472,21 @@ function asstRoleLabel(){
   if(asstEn()) return r === 'vendor' ? 'Business owner' : (r === 'employee' ? 'Business employee' : (r === 'courier' ? 'Courier' : (r === 'admin' ? 'Platform owner or team' : 'Customer')));
   return r === 'vendor' ? 'صاحب نشاط' : (r === 'employee' ? 'موظف في نشاط' : (r === 'courier' ? 'مندوب توصيل' : (r === 'admin' ? 'مالك المنصة أو فريقه' : 'عميل')));
 }
+function asstTabLabel(tab){
+  var ar = {products:'المنتجات',orders:'الطلبات',bookings:'الحجوزات',payments:'مدفوعات نشاطي',field:'الملعب',hall:'القاعة',doctor:'مواعيد الطبيب',rx:'الروشتات',jobs:'الوظائف',svc:'الخدمات',svcreq:'طلبات الخدمة',sub:'الاشتراك',reports:'تقاريري',hours:'مواعيد العمل والإجازات',paydetails:'بيانات الدفع',ads:'الإعلانات',team:'فريقي',customers:'عملائي وتقييماتي',offers:'العروض والكوبونات',tracking:'تتبع طلبي',wallet:'محفظتي',addresses:'عناويني',join:'الانضمام للمنصة',profile:'بياناتي',notifications:'الإشعارات',favorites:'المفضلة',support:'الدعم'};
+  var en = {products:'Products',orders:'Orders',bookings:'Bookings',payments:'My business payments',field:'Field',hall:'Hall',doctor:'Doctor appointments',rx:'Prescriptions',jobs:'Jobs',svc:'Services',svcreq:'Service requests',sub:'Subscription',reports:'My reports',hours:'Working hours and holidays',paydetails:'Payment details',ads:'Ads',team:'My team',customers:'My customers and reviews',offers:'Offers and coupons',tracking:'Track my order',wallet:'My wallet',addresses:'My addresses',join:'Join the platform',profile:'My profile',notifications:'Notifications',favorites:'Favorites',support:'Support'};
+  return (asstEn() ? en[tab] : ar[tab]) || (asstEn() ? 'Dashboard' : 'اللوحة');
+}
 function asstContextLine(){
-  var r = asstRole(), where = 'الصفحة الرئيسية';
+  var r = asstRole(), where = asstEn() ? 'Home' : 'الصفحة الرئيسية';
   try{
-    if(r === 'vendor' || r === 'employee') where = 'لوحة النشاط — تبويب «' + (typeof vendorTab !== 'undefined' ? vendorTab : 'products') + '»';
-    else if(typeof view !== 'undefined' && view && view.page === 'mine') where = 'حسابي — تبويب «' + (typeof mineTab !== 'undefined' ? mineTab : 'orders') + '»';
-    else if(typeof view !== 'undefined' && view && view.page === 'cat') where = 'قسم من الأقسام';
-    else if(typeof view !== 'undefined' && view && view.page === 'biz') where = 'صفحة نشاط';
-    else if(typeof view !== 'undefined' && view && view.page === 'product') where = 'صفحة منتج';
+    if(r === 'vendor' || r === 'employee') where = (asstEn()?'Business dashboard — ':'لوحة النشاط — تبويب «') + asstTabLabel(typeof vendorTab !== 'undefined' ? vendorTab : 'products') + (asstEn()?'':'»');
+    else if(typeof view !== 'undefined' && view && view.page === 'mine') where = (asstEn()?'My account — ':'حسابي — تبويب «') + asstTabLabel(typeof mineTab !== 'undefined' ? mineTab : 'orders') + (asstEn()?'':'»');
+    else if(typeof view !== 'undefined' && view && view.page === 'cat') where = asstEn() ? 'A section' : 'قسم من الأقسام';
+    else if(typeof view !== 'undefined' && view && view.page === 'biz') where = asstEn() ? 'A business page' : 'صفحة نشاط';
+    else if(typeof view !== 'undefined' && view && view.page === 'product') where = asstEn() ? 'A product page' : 'صفحة منتج';
   }catch(e){}
-  if(asstEn()) return 'You are signed in as: ' + asstRoleLabel() + '. Ask “What should I do?” or about any step and I will explain it simply.';
+  if(asstEn()) return 'You are signed in as: ' + asstRoleLabel() + ' — you are on: ' + where + '. Ask “What should I do?” or about any step and I will explain it simply.';
   return 'أنت دلوقتي: ' + asstRoleLabel() + ' — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
 }
 function asstChips(){
