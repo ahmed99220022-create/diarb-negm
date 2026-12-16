@@ -41385,7 +41385,7 @@ function mineUnifiedHTML(){
         + (e.status==='cancelled' ? '<br /><span class="pill pill-late">ملغي — لا يظهر في التتبع النشط</span>' : '')
         + minePayLine(e) + mineRefundLine(e)
         + emergencyRecoveryHTML(e)
-        + ((e.ent && w3HasReceipt(e.ent)) ? (function(){ var _rs = e.ent.receiptStatus || ''; var _hasNo = !!e.ent.receiptNumber; var _hasPh = !!e.ent.receiptPhotoUrl; var _what = _hasNo ? ('إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>' + (_hasPh ? ' وصورة الإيصال' : '')) : 'أرسلت صورة الإيصال'; var _rej = _hasNo ? ('الإيصال رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>') : 'صورة الإيصال'; if(_rs==='confirmed') return '<br /><span class="small muted">'+_what+' — تم تأكيد استلام الدفع.</span>'; if(_rs==='rejected') return '<br /><span class="small" style="color:#c0392b">رُفس '+_rej+' — أرسل إيصالًا صحيحًا.</span>'; return '<br /><span class="small muted">'+_what+' — بانتظار تأكيد صاحب النشاط.</span>'; })() : '')
+        + ((e.ent && w3HasReceipt(e.ent)) ? (function(){ var _rs = e.ent.receiptStatus || ''; var _hasNo = !!e.ent.receiptNumber; var _hasPh = !!e.ent.receiptPhotoUrl; var _what = _hasNo ? ('إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>' + (_hasPh ? ' وصورة الإيصال' : '')) : 'أرسلت صورة الإيصال'; var _rej = _hasNo ? ('الإيصال رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>') : 'صورة الإيصال'; if(_rs==='confirmed') return '<br /><span class="small muted">'+_what+' — تم تأكيد استلام الدفع.</span>'; if(_rs==='rejected') return '<br /><span class="small" style="color:#c0392b">رُفض '+_rej+' — أرسل إيصالًا صحيحًا.</span>'; return '<br /><span class="small muted">'+_what+' — بانتظار تأكيد صاحب النشاط.</span>'; })() : '')
         + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="openOrderTimeline(\''+e.kind+'\',\''+e.id+'\')">السجل الزمني الكامل</button>' + w4CancelBtnHTML(e) + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && (e.paymentStatus==='awaiting_payment_confirmation' || e.paymentStatus==='pending_payment' || (e.paymentStatus==='partially_paid' && e.ent.balanceMethod==='online' && Number(e.ent.balanceDue)>0 && e.ent.receiptStatus!=='pending'))) ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">أدخل رقم الإيصال</button>' : '') + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && e.paymentStatus==='receipt_submitted') ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">عرض الإيصال المُرسل</button>' : '') + '</div></div>';
     });
     h += '</div>';
@@ -62729,6 +62729,94 @@ var DICT = {
 'في منطقتك':'In your area','/ للكيلو':'/ kg','/ للتر':'/ litre','/ للعبوة':'/ pack',
 'للكيلو':'per kg','للتر':'per litre','للعبوة':'per pack',
 'ج.م نهاري':'EGP daytime','ج.م ليلي':'EGP night','مكان ألعاب':'Games venue',
+/* EN residue next batch (2026-12-17): static-audit segments —
+   offline/error/empty states, placeholders/examples, labels, and
+   «name» interpolation fragments. Names/data stay Arabic. */
+'عمليتك خلصت واتسجلت على المنصة.':'Your transaction is done and recorded on the platform.','مفيش اتصال دلوقتي':'No connection right now','بياناتك محفوظة — أول ما الاتصال يرجع هنكمّل من نفس المكان.':'Your data is saved — as soon as the connection is back we will continue from the same place.',
+'حصلت مشكلة':'Something went wrong','ماقدرناش نعرض الشاشة دي دلوقتي — جرّب تاني بعد شوية.':'We could not show this screen right now — try again in a bit.','أول ما تعمل طلب أو حجز أو تضيف حاجة هتظهر هنا على طول.':'As soon as you place an order or booking or add something, it will appear here right away.',
+'لسه مفيش إعلانات — انشر إعلانك من قسم «الإعلانات المبوبة» أو «العقارات» وهيظهر هنا بحالته.':'No ads yet — post your ad from the “Classified ads” or “Real estate” section and it will appear here with its status.','انشر إعلان':'Post an ad','تنتهي بعد':'Ends in',
+'فشل الدفع':'Payment failed','المدفوعات والتسويات':'Payments & settlements','مفضلتي':'My favourites',
+'إيصال حجز':'Booking receipt','طريقة دفع الطلب المتكرر':'Recurring order payment method','المحفظة غير متاحة دلوقتي.':'The wallet is unavailable right now.',
+'التفعيل مقفول في الوضع التجريبي':'Activation is locked in test mode','لازم اختبار البديل ينجح الأول':'The alternative must pass its test first','لسه مفيش سابق محفوظ — فعّل بديل الأول والشغال الحالي هيتحفظ للرجوع':'No saved previous version yet — activate an alternative first and the current working one will be saved for rollback',
+'شارة توثيق من إدارة المنصة — تُمنح بعد استيفاء معايير التحقق بس، لا مقابل دفع':'Verification badge from the platform admin — granted only after meeting the verification criteria, never in exchange for payment','يُحمَّل النص المعتمد من المنصة…':'Loading the approved text from the platform…','من لوحة Kashier: Integrations، وانسخ Secret Key — بيبدأ بـ ksk_test_ للتجريبي أو ksk_live_ للحقيقي.':'From the Kashier panel: Integrations, copy the Secret Key — it starts with ksk_test_ for test or ksk_live_ for live.',
+'اختار الجهة من الدليل تحت وافتح بياناتها (العنوان ومواعيد العمل).':'Choose the entity from the directory below and open its details (address and working hours).','جهّز أوراقك المطلوبة للخدمة قبل ما تروح.':'Prepare the documents required for the service before you go.','الخدمة نفسها تتم في الجهة الرسمية — المنصة دليل إرشادي ومفيش دفع حكومي جواها.':'The service itself is done at the official entity — the platform is a guide only and there is no government payment inside it.',
+'لو بيانات جهة غلط أو ناقصة، بلّغنا من مركز المساعدة وهنراجعها.':'If an entity’s details are wrong or incomplete, report it from the help centre and we will review it.','بلّغ عن بيانات جهة':'Report entity details','بيانات الجهة وطلب الخدمة':'Entity details & service request',
+'سجّل دخولك عشان تتابع تذاكرك':'Sign in to follow your tickets','التذكرة ترتبط بحسابك وتقدر تتابع رد الإدارة عليها.':'The ticket is linked to your account and you can follow the admin’s reply on it.','لا توجد تذاكر بعد — افتح تذكرة من النموذج وهيظهر رد الإدارة هنا.':'No tickets yet — open a ticket from the form and the admin’s reply will appear here.',
+'اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عند التاجر — راجع الإيصال قبل ما تأكد':'The recipient name/number on the receipt differs from the payment details registered with the merchant — check the receipt before confirming','مثال: بدون بصل، حار زيادة…':'Example: no onion, extra spicy…','مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب':'Example: ingredients, size, or any details that matter to the customer before ordering',
+'سطر أو سطران يصفان العرض…':'One or two lines describing the offer…','سبب المخالفة (مثال: شكوى مثبَتة بتضليل المستخدم)':'Violation reason (example: a proven complaint about misleading users)','سبب الرفض (إلزامي عند الرفض)':'Rejection reason (required when rejecting)',
+'مثال: لا استرداد — تبقّى أقل من ساعتين على الموعد وفق السياسة المعلنة…':'Example: no refund — less than two hours remain before the appointment, per the published policy…','مثال: سلّمت الطلب للمستخدم يدًا بيد عند باب المنزل…':'Example: I handed the order to the user in person at their door…','كود التسليم (6 أرقام)':'Delivery code (6 digits)',
+'كود تأكيد التسليم (6 أرقام)':'Delivery confirmation code (6 digits)','مثال: التاجر قال حوّل لكن الفلوس موصلتش حسابي':'Example: the merchant said he transferred but the money did not reach my account','نص قصير يظهر للمستخدم داخل البنر…':'Short text shown to the user inside the banner…',
+'اكتب سبب الإلغاء وطلب الاسترداد…':'Write the cancellation and refund request reason…','تفاصيل الإعلان…':'Ad details…','مثال: الإعلان وهمي / السعر غير حقيقي / تواصلت ولم يرد…':'Example: the ad is fake / the price is not real / I contacted them and got no reply…',
+'مثال: تسريب مياه أسفل حوض المطبخ من يومين…':'Example: water leak under the kitchen sink for two days…','مثال: غرفة نوم كاملة — سرير ودولاب وطاولة…':'Example: a complete bedroom — bed, wardrobe and table…','اكتب تجربتك باختصار…':'Write your experience briefly…',
+'مثال: محتوى مضلل / احتيال / إساءة…':'Example: misleading content / fraud / abuse…','المهام والشروط…':'Duties and conditions…','مثال: يشمل قطع الغيار والتركيب':'Example: includes spare parts and installation',
+'مثال: بيانات التواصل غير صحيحة / صور مضللة…':'Example: incorrect contact details / misleading photos…','مثال: نص مضلل / صورة غير مناسبة / مخالفة لسياسة الإعلانات…':'Example: misleading text / inappropriate photo / violation of the ads policy…','تفاصيل الخبر…':'News details…',
+'اكتب ردك على المستخدم…':'Write your reply to the user…','ملاحظة داخلية عن التذكرة…':'Internal note about the ticket…','اشرح الشكوى أو الاقتراح بالتفصيل…':'Explain the complaint or suggestion in detail…',
+'مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة':'Example: I own a restaurant downtown and I want to advertise my products on the platform','مثال: معايا موتوسيكل وساكن في وسط البلد':'Example: I have a motorcycle and I live downtown','جملة قصيرة تصف نشاطك للمستخدمين':'A short sentence describing your business to users',
+'مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم':'Example: I own a restaurant downtown and I want to advertise my products so I can list them in the restaurants section','مثال: 1 للإيجار، 30 للرواتب':'Example: 1 for rent, 30 for salaries','سطر أو سطران عن إعلانك…':'One or two lines about your ad…',
+'سنوات الخبرة، مهاراتك، نوع العمل اللي بتدور عليه…':'Years of experience, your skills, the type of work you are looking for…','مثال: مهتم بالإعلان، هل لسه متاح؟':'Example: interested in the ad, is it still available?','مثال: تشطيب سوبر لوكس، أسانسير، قريبة من الخدمات':'Example: super-lux finishing, elevator, close to services',
+'حالة العربية، العداد، الأوراق…':'Car condition, odometer, papers…','مثال: كيلو جبنة قريش وعيش بلدي':'Example: a kilo of cottage cheese and baladi bread','مثال: بيانات التواصل غير صحيحة / محتوى مضلل…':'Example: incorrect contact details / misleading content…',
+'اكتب نوع المكان (حتى 40 حرفًا)':'Type the venue type (up to 40 characters)','بدون خصم':'No discount','بدون عرض':'No offer',
+'بدون حد':'No limit','سبب الإيقاف':'Suspension reason','صورة الروشتة':'Prescription photo',
+'حدّد السعر':'Set the price','اسم الدور':'Role name','درجة المخالفة':'Violation severity',
+'خطوات الاعتماد':'Approval steps','عدد الأشهر المُسدَّدة':'Number of months paid','أيام فترة السماح':'Grace period days',
+'حالة طلب الخدمة':'Service request status','عمولة طلب':'Order commission','طلب متأخر':'Overdue order',
+'عرض سعر':'Price quote','عرض يومي':'Daily view','صفحة نشاط':'Business page',
+'صفحة منتج':'Product page','الروشتات':'Prescriptions','بياناتي':'My details',
+'اللوحة':'Dashboard','صوت الرد':'Reply voice','جعله متاح':'Make it available',
+'غير مسند':'Unassigned','لنشاطك بس':'For your business only','حساب نشط':'active accounts',
+'بدلًا من':'instead of','منع مؤقت':'Temporary ban','الجمهور':'Audience',
+'هيوصل لـ':'Will reach','آخر طلب:':'Last order:','اتعمل:':'Created:',
+'الظهور:':'Impressions:','المعتمد:':'Approved terms:','المشكلة:':'The problem:',
+'المنقول:':'Item to move:','الورشة:':'Workshop:','المعرض:':'Showroom:',
+'الحجم:':'Size:','البصمة:':'Fingerprint:','المعروض:':'Showing:',
+'اتبعتت:':'Sent:','الكسب:':'Earning:','حوّل إلى:':'Transfer to:',
+'مسند إلى:':'Assigned to:','إضافات:':'Add-ons:','— السيرة:':'— CV:',
+'آخر فحص:':'Last check:','محفظتك:':'Your wallet:','عناوينك:':'Your addresses:',
+'طلباتك:':'Your orders:','تقاريرك:':'Your reports:','توجد سجلات أقدم':'older records exist',
+'تقليل كمية':'Decrease quantity of','زيادة كمية':'Increase quantity of','رسم التوصيل من':'Delivery fee from',
+'(جنيه)':'(EGP)','بريسيت دور للموظف':'Role preset for employee','أسعار':'Prices',
+'ساعتان':'2 hours','صنف':'Item','يُجهَّز':'Being prepared',
+'أسفل':'Down','نقطة':'point','باقي':'Remaining',
+'معروض':'Shown','أهلًا':'Hello','فئة':'Category',
+'قاعدة':'Rule','متوقفة':'Paused','باحث':'Job seeker',
+'مرة':'time','عمود':'Column','اتلغى':'Cancelled',
+'جاري…':'In progress…','هتبقى':'will become','بس.':'only.',
+'تاجر.':'merchant.','حساب.':'account.','للواحد':'each',
+'بقيمة':'worth','عربون':'Deposit','نجوم':'stars',
+'جهة':'entity','حرفًا':'characters','م²':'m²',
+'$/يوم':'$/day','/ يوم':'/ day','كاش)':'Cash)',
+'(مخفية)':'(hidden)','(افتراضي)':'(default)','(أنت هنا)':'(you are here)',
+'(الإجماليات)':'(totals)','طلب)':'order)','ساعة)':'hour)',
+'دقيقة)':'minute)','ساعات)':'hours)','صلاحية)':'permission)',
+'جهة)':'entity)','مكتملة،':'Completed,','دائمة،':'Permanent,',
+'تذكيرًا.':'as a reminder.','نتائج «':'Results for «','نشاط «':'Business «',
+'نشاطك «':'Your business «','إعلان «':'Ad «','حجز «':'Booking «',
+'احجز «':'Book «','معاينة «':'Preview «','بلاغ عن «':'Report about «',
+'هيتمسح «':'Will delete «','اتشال «':'Removed «','مسح سجل «':'Clear history of «',
+'ردك على «':'Your reply to «','في نشاط «':'at business «','في محل «':'at shop «',
+'طلب من «':'Order from «','للموظف «':'for employee «','— الطلب «':'— order «',
+'ساعة في «':'hour at «','نطاق «':'Scope «','منح «':'Grant «',
+'تسوية «':'Settlement «','» عبر':'» via','» موعدك':'» your appointment',
+'» ورفع':'» and upload','» باليوم':'» per day','» لدى':'» at',
+'» حتى':'» until','» نهائي.':'» permanently.','» الأول.':'» first.',
+'» من الفريق':'» from the team','— هيأكد':'— will confirm','— بتاريخ':'— on',
+'— أُرفق:':'— attached:','— الأجر':'— wage','— أجرك':'— your wage',
+'— أجرة':'— fare','— باسم:':'— in the name of:','— منهم':'— of them',
+'— أولوية':'— priority','— الباقي':'— remaining','— المدفوع (':'— Paid (',
+'— الكل —':'— All —','، انتهاء':', expiry','أيام —':'days —',
+'نهاري /':'daytime /','ليلي —':'night —','ساعة من':'hour from',
+'( + توصيل':'( + delivery','+ توصيل':'+ delivery','% + عربون':'% + deposit',
+'طلب —':'Order —','(متراكمة':'(accumulated','(متاح:':'(available:',
+'صنف (':'item (','+ اشتراك (':'+ subscription (','+ إعلانات (':'+ ads (',
+'نتيجة من':'results of','(دور':'(role','تم استلام الكاش —':'Cash received —',
+'تم استلام باقي الكاش —':'Remaining cash received —','تم استلام باقي المبلغ —':'Remaining amount received —','ادفع العربون الآن —':'Pay the deposit now —',
+'ادفع العمولة المستحقة —':'Pay the commission due —','أرسل الإيصال —':'Send the receipt —','متابعة إلى صفحة الدفع —':'Continue to the payment page —',
+'+ حفظ الرد':'+ Save reply',
+'ليلي (من':'Night (from','هاتف:':'Phone:','» (أيام)':'» (days)',
+'(داخل':'(inside','مفتوح)':'open)','مبيعاتي':'My sales',
+'طرق الدفع':'Payment methods','منتج جديد':'New product','من الفريق':'from the team',
+'. إن أفاد':'. If','بأنه لم يصله المبلغ':'reports that the amount did not reach him','هترجع حالة الطلب إلى':'the order status will return to',
+'رُفض صورة الإيصال':'Rejected the receipt photo','رُفض الإيصال رقم':'Rejected receipt no.',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
@@ -62843,6 +62931,9 @@ function translateStringUncached(s){
   /* Distance («على بُعد ~500 م» / «~2.5 كم»). */
   out = out.replace(/على بُعد ~([\d.]+) (م|كم)(?![\u0621-\u064A\u0671-\u06D3])/g, function(m,n,u){
     return '~' + n + ' ' + (u === 'كم' ? 'km' : 'm') + ' away'; });
+  /* Doctor emergency regroup result (digit-anchored composite). */
+  out = out.replace(/^اتجمع (\d+) مريض في مواعيدهم الجديدة، والساعة بقى فيها (\d+) مريض، واتبعت إشعار لكل مريض بموعدِه الجديد\.$/,
+    'Grouped $1 patients into their new appointments; the hour now has $2 patients, and every patient was notified of their new time.');
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
   }
