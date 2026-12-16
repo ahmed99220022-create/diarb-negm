@@ -85,6 +85,7 @@ function fakeAdapter() {
 const ENV_KEYS = [
   'CARD_GATEWAY_PROVIDER', 'CARD_GATEWAY_MODE', 'CARD_GATEWAY_API_KEY',
   'CARD_GATEWAY_WEBHOOK_SECRET', 'CARD_GATEWAY_CHECKOUT_BASE_URL',
+  'CARD_GATEWAY_CREDENTIALS_ENCRYPTION_KEY', 'JWT_SECRET',
 ];
 let savedEnv: Record<string, string | undefined> = {};
 beforeEach(() => {
@@ -307,6 +308,73 @@ describe('card gateway OFF hidden foundation', () => {
     expect(init.body).not.toMatch(/card|cvv|pan/i);
   });
 });
+
+  it('wizard: owner pastes Kashier fields, stored encrypted, test then one activate', async () => {
+    process.env.JWT_SECRET = 'wizard-test-jwt-secret-0123456789abcdef';
+    const { svc, config, audit } = make();
+    const dto = {
+      provider: 'kashier', mode: 'test', merchantId: 'MID-123-456',
+      apiKey: 'kashier-payment-key-123456', secretKey: 'ksk_test_secret-123456',
+    } as any;
+    await expect(svc.saveCredentials(EMPLOYEE, dto)).rejects.toThrow('مالك المنصة بس');
+    const saved: any = await svc.saveCredentials(OWNER, dto);
+    expect(saved.enabled).toBe(false);
+    expect(saved.credentialsSaved).toBe(true);
+    expect(saved.credentialMeta.merchantId).toBe('MID-123-456');
+    const stored = JSON.stringify(config.rows);
+    expect(stored).not.toContain('kashier-payment-key');
+    expect(stored).not.toContain('ksk_test_secret');
+    expect(JSON.stringify(saved)).not.toContain('ksk_test_secret');
+    // Not tested yet: activation stays OFF/hidden.
+    const early: any = await svc.enable(OWNER);
+    expect(early.enabled).toBe(false);
+    const realFetch = global.fetch;
+    global.fetch = jest.fn(async () => ({ status: 404 })) as any;
+    try {
+      const tested: any = await svc.testConnection(OWNER, {} as any);
+      expect(tested.testOk).toBe(true);
+    } finally { global.fetch = realFetch; }
+    const on: any = await svc.enable(OWNER);
+    expect(on.enabled).toBe(true);
+    expect(on.visibleToCustomers).toBe(true);
+    await expect(cardGatewayEffectivelyActive(config as any)).resolves.toBe(true);
+    expect(audit.rows.some((r: any) => r.action === 'card_gateway.credentials_saved')).toBe(true);
+    expect(audit.rows.some((r: any) => r.action === 'card_gateway.connection_tested')).toBe(true);
+    expect(JSON.stringify(audit.rows)).not.toContain('ksk_test_secret');
+  });
+
+  it('wizard: incomplete fields rejected; Paymob saved but not activatable yet', async () => {
+    process.env.JWT_SECRET = 'wizard-test-jwt-secret-0123456789abcdef';
+    const { svc } = make();
+    await expect(svc.saveCredentials(OWNER, {
+      provider: 'kashier', mode: 'live', merchantId: 'MID-1-2',
+    } as any)).rejects.toThrow('ناقصة');
+    const saved: any = await svc.saveCredentials(OWNER, {
+      provider: 'paymob', mode: 'live', integrationId: '123456',
+      publicKey: 'paymob-public-key-123456',
+      secretKey: 'paymob-secret-key-123456',
+      webhookSecret: 'paymob-hmac-secret-123456',
+    } as any);
+    expect(saved.credentialsSaved).toBe(true);
+    expect(saved.ready).toBe(false);
+    const tested: any = await svc.testConnection(OWNER, {} as any);
+    expect(tested.testOk).toBe(false);
+    const on: any = await svc.enable(OWNER);
+    expect(on.enabled).toBe(false);
+  });
+
+  it('frontend wizard labels say what is required and where to get it', () => {
+    const html = readFileSync(join(__dirname, '../../../frontend/index.html'), 'utf8');
+    for (const t of [
+      'رقم التاجر Merchant ID — مطلوب',
+      'من لوحة Kashier: Integrations',
+      'رقم ربط البطاقة Integration ID — مطلوب',
+      'Settings وبعدها Payment Integrations',
+      'رابط الإشعارات Webhook URL — مطلوب: انسخه والصقه في لوحة البوابة',
+      'تفعيل الآن', 'اختبار الاتصال', 'حفظ البيانات',
+      'cg-fields-kashier', 'cg-fields-paymob', 'cg-fields-generic',
+    ]) expect(html).toContain(t);
+  });
 
 describe('vendor inclusion after owner activation', () => {
   it('card is hidden while inactive even if stored, offered only active+included', () => {
