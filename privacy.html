@@ -38,7 +38,7 @@
 <body>
 <header>
   <h1 id="page-title">سياسة الخصوصية</h1>
-  <p>المنصة الخدمية — مدينة ديرب نجم | Diarb Negm</p>
+  <p id="page-subtitle">المنصة الخدمية — مدينة ديرب نجم | Diarb Negm</p>
   <p><button id="lang-toggle" type="button" style="min-height:44px;padding:8px 18px;border-radius:999px;border:1px solid var(--gold-soft);background:transparent;color:#fff;font-weight:700;cursor:pointer">English</button></p>
 </header>
 <main>
@@ -144,10 +144,15 @@
 </div>
   <p style="margin-top:24px"><a class="back-link" href="./" id="back-link">← العودة إلى التطبيق</a></p>
 </main>
+<footer>
+  <span id="footer-name">المنصة الخدمية — مدينة ديرب نجم | Diarb Negm</span><br />
+  <span id="footer-slogan">كل احتياجاتك في مكان واحد.</span>
+</footer>
 <script>
 (function(){
   var lang = 'ar';
   try{ if(localStorage.getItem('dn-lang') === 'en') lang = 'en'; }catch(e){}
+  try{ var q = new URLSearchParams(location.search).get('lang'); if(q === 'en' || q === 'ar') lang = q; }catch(e){}
   function apply(next){
     lang = next;
     var en = lang === 'en';
@@ -159,6 +164,9 @@
     document.title = en ? 'Privacy policy — Diarb Negm' : 'سياسة الخصوصية — ديرب نجم';
     document.getElementById('lang-toggle').textContent = en ? 'العربية' : 'English';
     document.getElementById('back-link').textContent = en ? '← Back to the app' : '← العودة إلى التطبيق';
+    document.getElementById('page-subtitle').textContent = en ? 'The services platform — Diarb Negm city' : 'المنصة الخدمية — مدينة ديرب نجم | Diarb Negm';
+    document.getElementById('footer-name').textContent = en ? 'The services platform — Diarb Negm city' : 'المنصة الخدمية — مدينة ديرب نجم | Diarb Negm';
+    document.getElementById('footer-slogan').textContent = en ? 'All your needs in one place.' : 'كل احتياجاتك في مكان واحد.';
     try{ localStorage.setItem('dn-lang', lang); }catch(e){}
     if(location.hash === '#terms'){
       var t = document.getElementById(en ? 'terms-en' : 'terms');
@@ -169,9 +177,5 @@
   apply(lang);
 })();
 </script>
-<footer>
-  المنصة الخدمية — مدينة ديرب نجم | Diarb Negm<br />
-  <span>كل احتياجاتك في مكان واحد.</span>
-</footer>
 </body>
 </html>
