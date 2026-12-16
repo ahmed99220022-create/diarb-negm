@@ -28,9 +28,10 @@ describe('team E ease frontend', () => {
     expect(html).toContain('_guestSub');
   });
 
-  it('toast zone does not block taps, close button still tappable', () => {
-    expect(html).toMatch(/\.toast-zone\{[^}]*pointer-events:none/);
-    expect(html).toMatch(/\.toast \.toast-x\{pointer-events:auto/);
+  it('toast zone is inline in page flow, close button tappable', () => {
+    expect(html).toMatch(/\.toast-zone\{position:static;/);
+    expect(html).not.toMatch(/\.toast-zone\{[^}]*position:fixed/);
+    expect(html).toMatch(/\.toast \.toast-x\{[^}]*min-width:44px/);
   });
 
   it('placeOrder double-tap lock released after load settles', () => {
