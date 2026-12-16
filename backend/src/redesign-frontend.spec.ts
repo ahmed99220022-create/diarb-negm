@@ -16,3 +16,18 @@ describe('redesign 2026-12-16', () => {
     expect(html).toContain('name.slice(0,1)');
   });
 });
+describe('dashboard accents + employee wording revise', () => {
+  it('dashboards use varied violet/coral/pink/blue/amber accents, no pale-green headings', () => {
+    expect(html).toContain('.panel-head::before');
+    expect(html).toContain('.stat-grid>.stat-card:nth-child(5n+3){border-top-color:#c2187a}');
+    expect(html).toContain('.tab-btn.active{background:linear-gradient(135deg,var(--green-700),#c2187a)');
+    expect(html).not.toContain('#cfe6d6');
+    expect(html).not.toContain('أخضر ديرب نجم');
+  });
+  it('employee wording is team member and EN permission note has no Arabic residue', () => {
+    expect(html).toContain("'Team member'");
+    expect(html).toContain('عضو فريق في نشاط');
+    expect(html).toContain('This section is outside your permissions');
+    expect(html).not.toContain('Business employee');
+  });
+});

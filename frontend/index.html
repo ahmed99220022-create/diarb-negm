@@ -167,7 +167,7 @@
       /* إجراءات سريعة في الرئيسية: شبكة بلاطات منظمة بدل صف أزرار مزدحم */
       .quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px;margin-top:14px}
       .quick-tile{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow-sm);padding:12px 8px 10px;display:flex;flex-direction:column;align-items:center;gap:7px;font-weight:800;font-size:.88rem;color:var(--green-800);font-family:inherit;width:100%}
-      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .quick-tile{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .quick-tile{color:#ddd6ff}}
       .quick-tile svg{width:23px;height:23px;color:var(--gold)}
       .quick-tile:active{transform:scale(.98)}
       /* أداة رفع الصور: معاينة + زر رفع يفتح منتقي ملفات الجهاز */
@@ -181,7 +181,7 @@
       .ob-step.on{background:var(--green-800);color:#fff;border-color:var(--green-800)}
       .ob-step.done{background:var(--green-100);color:var(--link)}
       .sec-head h2{margin:0;font-size:1.35rem;font-weight:900;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sec-head h2{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sec-head h2{color:#ddd6ff}}
       .sec-head .line{flex:1;height:2px;background:linear-gradient(to left,var(--gold-soft),transparent);border-radius:2px;min-width:40px}
       .sec-head p{margin:0;color:var(--ink-3);font-size:.92rem}
       .btn{display:inline-flex;align-items:center;justify-content:center;min-height:2.9rem;gap:7px;border-radius:14px;border:1px solid transparent;padding:8px 16px;font-weight:800;font-size:.95rem;text-decoration:none;transition:filter .15s,background .15s}
@@ -310,7 +310,7 @@
       /* ---------- Panels (vendor/admin/courier) ---------- */
       .panel-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
       .panel-head h1{margin:0;font-size:1.5rem;font-weight:900;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .panel-head h1{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .panel-head h1{color:#ddd6ff}}
       .tabs{display:flex;gap:7px;flex-wrap:wrap;margin:14px 0 18px;border-bottom:2px solid var(--line);padding-bottom:10px}
       .tab-btn{background:var(--surface);border:1px solid var(--line);color:var(--ink-2);border-radius:999px;padding:7px 17px;min-height:2.75rem;font-weight:800;font-size:.93rem}
       .tab-btn.active{background:var(--green-800);color:#fff;border-color:var(--green-800)}
@@ -319,7 +319,7 @@
       .admin-picker label{display:block;font-weight:800;font-size:.92rem;color:var(--ink-2);margin-bottom:6px}
       .admin-picker-box{position:relative}
       .admin-picker-box select{width:100%;appearance:none;-webkit-appearance:none;background:var(--surface);border:2px solid var(--green-800);border-radius:12px;padding:10px 16px;padding-inline-end:48px;font-weight:800;font-size:1.03rem;color:var(--green-900);cursor:pointer;box-shadow:var(--shadow-sm)}
-      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .admin-picker-box select{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .admin-picker-box select{color:#ddd6ff}}
       .admin-picker-box select:focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
       .admin-picker-arrow{position:absolute;inset-inline-end:15px;top:50%;transform:translateY(-50%);display:inline-flex;color:var(--link);pointer-events:none}
       .stat-grid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
@@ -328,6 +328,19 @@
       .stat-card .ic svg{width:22px;height:22px}
       .stat-card b{font-size:1.5rem;font-weight:900;display:block;line-height:1.2}
       .stat-card span{color:var(--ink-3);font-size:.88rem}
+      .panel-head{position:relative;padding:16px 18px;border:1px solid var(--line);border-radius:22px;background:linear-gradient(135deg,var(--green-50),var(--gold-bg));overflow:hidden}
+      .panel-head::before{content:"";position:absolute;inset-inline-start:0;top:0;bottom:0;width:6px;background:linear-gradient(180deg,var(--green-700),#c2187a,var(--gold))}
+      .stat-card{position:relative;overflow:hidden;border-top:5px solid var(--green-700)}
+      .stat-grid>.stat-card:nth-child(5n+2){border-top-color:var(--gold)}
+      .stat-grid>.stat-card:nth-child(5n+3){border-top-color:#c2187a}
+      .stat-grid>.stat-card:nth-child(5n+4){border-top-color:#205c8a}
+      .stat-grid>.stat-card:nth-child(5n+5){border-top-color:#b7791f}
+      .stat-grid>.stat-card:nth-child(5n+2) .ic{color:var(--gold-text);background:var(--gold-bg)}
+      .stat-grid>.stat-card:nth-child(5n+3) .ic{color:#a41366;background:#fde7f3}
+      .stat-grid>.stat-card:nth-child(5n+4) .ic{color:var(--info);background:var(--info-bg)}
+      .stat-grid>.stat-card:nth-child(5n+5) .ic{color:var(--warn);background:var(--warn-bg)}
+      .tab-btn:hover{border-color:var(--gold);color:var(--link)}
+      .tab-btn.active{background:linear-gradient(135deg,var(--green-700),#c2187a);border-color:transparent;box-shadow:0 8px 20px rgba(194,24,122,.24)}
       .row-card{padding:14px 16px;display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap}
       .row-card .grow{flex:1;min-width:200px}
       .row-card b.t{font-size:1.02rem}
@@ -412,7 +425,7 @@
       .sheet-back{display:inline-flex;align-items:center;gap:7px;background:var(--green-50);border:1px solid var(--green-100);color:var(--link);border-radius:999px;padding:6px 16px;font-weight:800;font-size:.92rem;min-height:44px}
       .sheet-back svg{width:17px;height:17px}
       .sheet-bar .sheet-title{font-weight:900;font-size:1.02rem;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sheet-bar .sheet-title{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sheet-bar .sheet-title{color:#ddd6ff}}
       .sheet h3{margin:0 0 4px;font-size:1.25rem;font-weight:900}
       .sheet .x{display:none}
       /* ---------- Phase 3: booking / checkout / compare ---------- */
@@ -421,7 +434,7 @@
       .slot small{display:block;font-weight:700;color:var(--ink-3);font-size:.76rem}
       .slot.avail:hover{border-color:var(--green-600)}
       .slot.sel{background:var(--green-800);color:#fff;border-color:var(--green-800)}
-      .slot.sel small{color:#cfe6d6}
+      .slot.sel small{color:#ddd6ff}
       .slot.booked{background:var(--danger-bg);color:var(--danger);border-color:#eec5c0;cursor:not-allowed;text-decoration:line-through}
       .slot.off{background:var(--surface-2);color:var(--ink-3);cursor:not-allowed}
       .slot:disabled{opacity:.85}
@@ -469,7 +482,7 @@
       .bucket-grid{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
       .bucket{padding:16px 18px}
       .bucket h4{margin:0 0 4px;font-size:1rem;font-weight:900;color:var(--green-900)}
-      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .bucket h4{color:#cfe6d6}}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .bucket h4{color:#ddd6ff}}
       .bucket .amt{font-size:1.45rem;font-weight:900;color:var(--green-800)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .bucket .amt{color:#8fd3a8}}
       .fin-table{width:100%;border-collapse:collapse;font-size:.9rem}
@@ -555,16 +568,16 @@
       }
 
       /* D8: نفس تعديلات الوضع الداكن أعلاه، لكن عند فرض «داكن» يدوي ونظام التشغيل فاتح */
-      html[data-theme="dark"] .quick-tile{color:#cfe6d6}
-      html[data-theme="dark"] .sec-head h2{color:#cfe6d6}
+      html[data-theme="dark"] .quick-tile{color:#ddd6ff}
+      html[data-theme="dark"] .sec-head h2{color:#ddd6ff}
       html[data-theme="dark"] .price{color:#8fd3a8}
       html[data-theme="dark"] .pill-susp{background:#2c2542;color:#c4b5ec}
       html[data-theme="dark"] .pill-prep{background:#3a2a12;color:#f0b26b}
-      html[data-theme="dark"] .panel-head h1{color:#cfe6d6}
-      html[data-theme="dark"] .admin-picker-box select{color:#cfe6d6}
-      html[data-theme="dark"] .sheet-bar .sheet-title{color:#cfe6d6}
+      html[data-theme="dark"] .panel-head h1{color:#ddd6ff}
+      html[data-theme="dark"] .admin-picker-box select{color:#ddd6ff}
+      html[data-theme="dark"] .sheet-bar .sheet-title{color:#ddd6ff}
       html[data-theme="dark"] .receipt h4{color:#e9d9ae}
-      html[data-theme="dark"] .bucket h4{color:#cfe6d6}
+      html[data-theme="dark"] .bucket h4{color:#ddd6ff}
       html[data-theme="dark"] .bucket .amt{color:#8fd3a8}
       html[data-theme="dark"] .good{color:#86efac}
       html[data-theme="dark"] .bad{color:#fca5a5}
@@ -5736,8 +5749,8 @@ function mapSVGHTML(){
     h += '<g data-pin="' + esc(b.id) + '"><circle cx="' + p.x + '" cy="' + p.y + '" r="7" fill="#c0392b" stroke="#fff" stroke-width="2"/><text x="' + p.x + '" y="' + (p.y - 11) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#7a1f16">' + esc(b.name) + '</text></g>';
   });
   /* مركز المدينة — النقطة الحقيقية الوحيدة على الخريطة */
-  h += '<circle cx="200" cy="200" r="9" fill="#11603f" stroke="#fff" stroke-width="2.5"/>';
-  h += '<text x="200" y="228" text-anchor="middle" font-size="13" font-weight="800" fill="#11603f">' + esc(cityName()) + ' — وسط المدينة</text>';
+  h += '<circle cx="200" cy="200" r="9" fill="#4b3ca3" stroke="#fff" stroke-width="2.5"/>';
+  h += '<text x="200" y="228" text-anchor="middle" font-size="13" font-weight="800" fill="#4b3ca3">' + esc(cityName()) + ' — وسط المدينة</text>';
   h += '<text x="200" y="244" text-anchor="middle" font-size="10" fill="#5a6b60">' + c.lat + '، ' + c.lng + '</text>';
   h += '</svg>';
   return h;
@@ -8170,7 +8183,7 @@ function vendorStaffBarHTML(){
       var _biz = bizOf(VENDOR_BIZ);
       var _temp = _mem ? teamTemporaryBannerText(_mem) : '';
       var _inactive = _mem && teamEffectiveStatus(_mem) !== 'active';
-      return '<div class="notice notice-gold" style="margin-bottom:12px">' + icon('info') + '<span><b>أنت داخل كموظف في نشاط «' + esc(_biz ? _biz.name : (_mem ? _mem.vendorName : '')) + '»</b> — صلاحياتك الفعلية دلوقتي بس: ' + (_granted.length ? esc(_granted.join('، ')) : 'لا توجد صلاحيات ممنوحة') + '.' + esc(_temp) + (_inactive ? ' حسابك في النشاط معطّل دلوقتي.' : '') + ' اللي مالكش صلاحية فيه مش ظاهر أصلًا.</span></div>';
+      return '<div class="notice notice-gold" style="margin-bottom:12px">' + icon('info') + '<span><b>أنت داخل كعضو فريق في نشاط «' + esc(_biz ? _biz.name : (_mem ? _mem.vendorName : '')) + '»</b> — صلاحياتك الفعلية دلوقتي بس: ' + (_granted.length ? esc(_granted.join('، ')) : 'لا توجد صلاحيات ممنوحة') + '.' + esc(_temp) + (_inactive ? ' حسابك في النشاط معطّل دلوقتي.' : '') + ' اللي مالكش صلاحية فيه مش ظاهر أصلًا.</span></div>';
     }
   }catch(e){}
   if(vendorStaff){
@@ -14006,7 +14019,7 @@ function adminBanners(){
   var h = '<p class="muted" style="margin-top:0">البنرات تظهر في الصفحة الرئيسية لواجهة المستخدم على طول تحت شريط البحث. أضف بنرًا أو عدّله أو عطّله أو امسحه — من غير أي تدخل برمجي.</p>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إضافة بنر جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="bn-title">عنوان البنر *</label><input id="bn-title" aria-required="true" placeholder="مثال: خصومات نهاية الأسبوع" /></div>'
-    + '<div class="field"><label for="bn-color">لون البنر</label><select id="bn-color"><option value="#11603f">أخضر ديرب نجم</option><option value="#a35a10">برتقالي دافئ</option><option value="#205c8a">أزرق هادئ</option><option value="#7a4a8a">بنفسجي</option><option value="#b3372c">أحمر عروض</option></select></div>'
+    + '<div class="field"><label for="bn-color">لون البنر</label><select id="bn-color"><option value="#4b3ca3">بنفسجي ديرب نجم</option><option value="#a35a10">برتقالي دافئ</option><option value="#205c8a">أزرق هادئ</option><option value="#7a4a8a">بنفسجي</option><option value="#b3372c">أحمر عروض</option></select></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="bn-text">نص البنر *</label><textarea id="bn-text" aria-required="true" rows="2" placeholder="نص قصير يظهر للمستخدم داخل البنر…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="addBanner()">'+icon('plus')+' إضافة البنر</button></div></section>'
     + '<div class="grid" style="gap:10px">';
@@ -19469,8 +19482,8 @@ function asstRole(){
 }
 function asstRoleLabel(){
   var r = asstRole();
-  if(asstEn()) return r === 'vendor' ? 'Business owner' : (r === 'employee' ? 'Business employee' : (r === 'courier' ? 'Courier' : (r === 'admin' ? 'Platform owner or team' : 'Customer')));
-  return r === 'vendor' ? 'صاحب نشاط' : (r === 'employee' ? 'موظف في نشاط' : (r === 'courier' ? 'مندوب توصيل' : (r === 'admin' ? 'مالك المنصة أو فريقه' : 'عميل')));
+  if(asstEn()) return r === 'vendor' ? 'Business owner' : (r === 'employee' ? 'Team member' : (r === 'courier' ? 'Courier' : (r === 'admin' ? 'Platform owner or team' : 'Customer')));
+  return r === 'vendor' ? 'صاحب نشاط' : (r === 'employee' ? 'عضو فريق في نشاط' : (r === 'courier' ? 'مندوب توصيل' : (r === 'admin' ? 'مالك المنصة أو فريقه' : 'عميل')));
 }
 function asstTabLabel(tab){
   var ar = {products:'المنتجات',orders:'الطلبات',bookings:'الحجوزات',payments:'مدفوعات نشاطي',field:'الملعب',hall:'القاعة',doctor:'مواعيد الطبيب',rx:'الروشتات',jobs:'الوظائف',svc:'الخدمات',svcreq:'طلبات الخدمة',sub:'الاشتراك',reports:'تقاريري',hours:'مواعيد العمل والإجازات',paydetails:'بيانات الدفع',ads:'الإعلانات',team:'فريقي',customers:'عملائي وتقييماتي',offers:'العروض والكوبونات',tracking:'تتبع طلبي',wallet:'محفظتي',addresses:'عناويني',join:'الانضمام للمنصة',profile:'بياناتي',notifications:'الإشعارات',favorites:'المفضلة',support:'الدعم'};
@@ -19493,7 +19506,7 @@ function asstChips(){
   var r = asstRole(), qs;
   if(asstEn()){
     if(r === 'vendor') qs = ['How do I add a product?','How do I upload products with Excel?','How do I confirm a transfer receipt?','How do I add an employee and permissions?','Where are my reports and sales?','How do I change working hours and holidays?'];
-    else if(r === 'employee') qs = ['What should I do now?','Where are the new orders?','How do I confirm a receipt?','Why are some things hidden from me?','How do I reschedule a booking?'];
+    else if(r === 'employee') qs = ['What should I do now?','Where are the new orders?','How do I confirm a receipt?','Why can’t I see some sections?','How do I reschedule a booking?'];
     else if(r === 'courier') qs = ['How do I accept a delivery task?','How do I deliver and confirm delivery?','How do I change my availability?'];
     else if(r === 'admin') qs = ['Where do I review join requests?','Where are the reports?','Where do I activate or freeze a service?'];
     else qs = ['How do I order?','Where do I track my order?','How do I pay and upload a receipt?','How do I cancel or request a refund?','How does my wallet work?','I need a children doctor'];
@@ -19522,7 +19535,7 @@ function asstVendorBtn(tab, label){
       else if(perm) ok = (typeof teamCan === 'function') && teamCan(perm);
       else ok = true;
     }catch(e){}
-    if(!ok) return '<br /><span class="muted">الجزء ده مش من صلاحياتك، عشان كده مش ظاهر لك. اطلب من صاحب النشاط يفعّله لك من «فريقي».</span>';
+    if(!ok) return '<br /><span class="muted">' + (asstEn() ? 'This section is outside your permissions, so it stays hidden. Ask the business owner to enable it for you from My team.' : 'الجزء ده مش من صلاحياتك، عشان كده مش ظاهر لك. اطلب من صاحب النشاط يفعّله لك من «فريقي».') + '</span>';
   }
   return asstBtn(label, 'vendorTab=\'' + tab + '\';if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\');render()');
 }
@@ -51401,7 +51414,7 @@ function prodImportResultHTML(){
     h += '<div style="margin-top:12px" aria-live="polite"><div class="small" id="pf-import-progress-label">'
       + esc(prog.label) + ' ' + prog.pct + '%</div>'
       + '<div style="height:10px;background:#e5e7eb;border-radius:6px;overflow:hidden">'
-      + '<div id="pf-import-progress-bar" style="height:100%;width:' + prog.pct + '%;background:#11603f;transition:width .2s"></div></div></div>';
+      + '<div id="pf-import-progress-bar" style="height:100%;width:' + prog.pct + '%;background:linear-gradient(90deg,var(--green-700),#c2187a);transition:width .2s"></div></div></div>';
   }
   var err = window.__prodImportError;
   if(err && b && err.vendorId === b.id){
@@ -53576,7 +53589,7 @@ var DICT = {
 'إنشاء اشتراك':'Create subscription',
 'تمديد مهلة العمولة':'Extend commission deadline',
 'المنصة كلها':'Whole platform',
-'موظف نشاط':'Business employee',
+'موظف نشاط':'Team member',
 'دائم':'Permanent',
 'المكان':'Place',
 'قرية قريبة':'Nearby village',
@@ -55596,7 +55609,7 @@ var DICT = {
 'عمولات المنصة':'Platform commissions',
 'كود الكوبون *':'Coupon code *',
 'عنوان البنر *':'Banner title *',
-'أخضر ديرب نجم':'Diarb Negm green',
+'بنفسجي ديرب نجم':'Diarb Negm violet',
 'الحساب الحالي':'Current account',
 'الحصة/الدورة:':'Session/course:',
 'إرسال التقديم':'Submit application',
