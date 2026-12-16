@@ -2442,6 +2442,8 @@ export class AdminService {
       if (typeof o.enabled !== 'boolean') bad('حالة التفعيل لازم تكون نعم أو لا');
       if (typeof o.senderNumber !== 'string' || !/^01[0-9]{9}$/.test(o.senderNumber)) bad('رقم المُرسل لازم يكون موبايل مصري 11 رقم');
       if (typeof o.verifyToken !== 'string' || !o.verifyToken.trim()) bad('رمز التحقق ماينفعش يكون فاضي');
+    } else if (key === 'expansion_center_v1') {
+      bad('مركز تحكم التوسع من خانات المالك بس');
     } else if (key === 'card_gateway') {
       // بوابة البطاقة للمالك نفسه بزر التفعيل بس — ممنوع أي كتابة
       // مباشرة من /admin/config حتى لا يتجاوز موظف ممنوح التفعيل

@@ -32,6 +32,7 @@ import { StockWatchModule } from './stock-watch/stock-watch.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { FinanceModule } from './finance/finance.module';
 import { HostingModule } from './hosting/hosting.module';
+import { ExpansionCenterModule } from './expansion-center/expansion-center.module';
 import { RecurringModule } from './recurring/recurring.module';
 import { BackupModule } from './backup/backup.module';
 import { OwnerOptionsModule } from './owner-options.module';
@@ -228,6 +229,7 @@ export class HealthController {
     UploadsModule,
     FinanceModule,
     HostingModule,
+    ExpansionCenterModule,
     RecurringModule,
     BackupModule,
     OwnerOptionsModule,
