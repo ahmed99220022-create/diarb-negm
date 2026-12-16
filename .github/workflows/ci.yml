@@ -167,7 +167,7 @@ jobs:
           bash .github/ci/run-e2e.sh ${{ matrix.shard }} 16
       - name: Upload e2e logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-logs-shard${{ matrix.shard }}
           path: /tmp/dn-ci-logs
@@ -281,7 +281,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Python FULL log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: python-full-log
           path: /tmp/python-full.log
