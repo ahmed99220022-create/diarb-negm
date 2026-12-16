@@ -21,7 +21,7 @@ import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles
 import { suspensionNoticeFor } from '../account-suspension';
 import { parseGrantExpiry, grantExpiryLabelAr } from '../grant-duration';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
-import { sessionPolicyExpired } from '../auth/session-policy';
+import { sessionPolicyExpired, refreshIdleMs, absoluteSessionCapMs, ACCESS_TOKEN_TTL_SECONDS, STEP_UP_FRESH_MS } from '../auth/session-policy';
 import { assertMoneyCap, assertNumericCap, clampOffset, isRealDateStr } from '../input-limits';
 import {
   RoleEntity, User, DeliveryFee, DeliveryFeeMatrix, AppConfig, AuditLog, Booking,
@@ -173,6 +173,14 @@ export class ConfigDto {
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   // B04 ADM-026 concurrent-edit guard: ISO updatedAt the editor saw.
   @IsOptional() @IsString() @MaxLength(64) expectedUpdatedAt?: string;
+}
+/** ADM-040 broadcast (2026-12-16): owner announcement to an audience.
+ *  In-app bell notification for every active account in the audience
+ *  (+ best-effort web push). Audience is by primary role. */
+export class BroadcastDto {
+  @IsString() @MaxLength(200) titleAr!: string;
+  @IsString() @MaxLength(2000) bodyAr!: string;
+  @IsIn(['all', 'customers', 'vendors', 'couriers']) audience!: 'all' | 'customers' | 'vendors' | 'couriers';
 }
 /** Timed option toggle (Ahmed 2026-12-15): enable/disable an
  *  option (permission code), permanently or for a duration
@@ -2169,6 +2177,75 @@ export class AdminService {
   }
 
   // ---- app config (owner-changeable settings) ----
+  /** ADM-042 session policy (display only): the EFFECTIVE policy from
+   *  env — Ahmed's rule is continuous login, so idle/cap default to
+   *  0 = disabled/unset for every role including the owner. This
+   *  endpoint only reports; nothing here can enable a cap. */
+  sessionPolicy() {
+    const days = (ms: number) => (ms > 0 ? Math.round(ms / 86400000) : 0);
+    return {
+      accessTokenTtlSeconds: ACCESS_TOKEN_TTL_SECONDS,
+      stepUpFreshMinutes: Math.round(STEP_UP_FRESH_MS / 60000),
+      idleDaysAdmin: days(refreshIdleMs('admin')),
+      idleDaysCustomer: days(refreshIdleMs('customer')),
+      absoluteCapDaysAdmin: days(absoluteSessionCapMs('admin')),
+      absoluteCapDaysCustomer: days(absoluteSessionCapMs('customer')),
+      continuousLogin: refreshIdleMs('admin') === 0 && refreshIdleMs('customer') === 0
+        && absoluteSessionCapMs('admin') === 0 && absoluteSessionCapMs('customer') === 0,
+    };
+  }
+
+  /** ADM-040 broadcast: one bell row per active account in the
+   *  audience (primary role; 'all' = customers+vendors+couriers,
+   *  never admin accounts), best-effort push, audit-logged with the
+   *  recipient count. Frozen-vendor suppression does not apply: an
+   *  owner announcement is platform news, not activity traffic. */
+  async broadcast(dto: BroadcastDto, admin: AuthedUser) {
+    const titleAr = String(dto.titleAr ?? '').trim();
+    const bodyAr = String(dto.bodyAr ?? '').trim();
+    if (!titleAr || !bodyAr) throw new BadRequestException('اكتب عنوان الإعلان ونصه الأول');
+    const roles = dto.audience === 'all'
+      ? ['customer', 'vendor', 'courier']
+      : [{ customers: 'customer', vendors: 'vendor', couriers: 'courier' }[dto.audience]];
+    const recipients = await this.users.find({
+      where: roles.map((role) => ({ role: role as User['role'], status: 'active' as User['status'] })),
+      select: { id: true },
+    });
+    const repo = this.ds.getRepository(Notification);
+    const rows = recipients.map((u) => {
+      const prep = prepareNotification(u.id, 'broadcast', titleAr, bodyAr,
+        { senderName: 'مالك المنصة', audience: dto.audience });
+      return repo.create({ userId: u.id, type: 'broadcast', titleAr: prep.titleAr, bodyAr: prep.bodyAr, data: prep.data });
+    });
+    for (let i = 0; i < rows.length; i += 500) {
+      await repo.save(rows.slice(i, i + 500));
+    }
+    // Best-effort push in small parallel chunks; a push failure
+    // never fails the broadcast (the bell row is the record).
+    for (let i = 0; i < recipients.length; i += 50) {
+      await Promise.all(recipients.slice(i, i + 50).map((u) =>
+        this.push.sendToUser(u.id, { title: titleAr, body: bodyAr }).catch(() => undefined)));
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'admin.broadcast', resourceType: 'notification',
+      details: { audience: dto.audience, recipients: recipients.length, titleAr },
+    }));
+    return { sent: recipients.length, audience: dto.audience };
+  }
+
+  /** ADM-040 preview count: how many active accounts an audience
+   *  holds right now, so the owner sees the reach before sending. */
+  async broadcastAudienceCount(audience: string) {
+    const roles = audience === 'all'
+      ? ['customer', 'vendor', 'courier']
+      : [{ customers: 'customer', vendors: 'vendor', couriers: 'courier' }[audience as 'customers']].filter(Boolean);
+    if (!roles.length) throw new BadRequestException('حدّد الجمهور: الكل أو العملاء أو أصحاب الأنشطة أو مسؤولو التوصيل');
+    const count = await this.users.count({
+      where: roles.map((role) => ({ role: role as User['role'], status: 'active' as User['status'] })),
+    });
+    return { audience, count };
+  }
+
   async listConfig() {
     const rows = await this.config.find();
     // B04 ADM-026: secrets never displayed — mask secret-shaped fields.
@@ -4097,6 +4174,16 @@ export class AdminController {
   @RequirePermissions('admin.config') @Get('config') config() { return this.svc.listConfig(); }
   @RequirePermissions('admin.config') @Post('config')
   setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto, @CurrentUser() u: AuthedUser) { return this.svc.setConfig(dto, u); }
+
+  // ADM-042 session policy (display only — continuous login default)
+  @RequirePermissions('admin.config') @Get('session-policy')
+  sessionPolicy() { return this.svc.sessionPolicy(); }
+
+  // ADM-040 broadcast announcement + audience preview count
+  @RequirePermissions('admin.config') @Get('broadcast/audience')
+  broadcastAudience(@Query('audience') audience: string) { return this.svc.broadcastAudienceCount(audience ?? 'all'); }
+  @RequirePermissions('admin.config') @Post('broadcast')
+  broadcast(@Body(new ValidationPipe({ whitelist: true })) dto: BroadcastDto, @CurrentUser() u: AuthedUser) { return this.svc.broadcast(dto, u); }
 
   // timed option toggles (Ahmed 2026-12-15): enable/disable an
   // option permanently or for a duration, global/vendor/user/

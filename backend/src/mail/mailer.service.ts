@@ -387,24 +387,30 @@ export class MailerService {
     email: string,
     code: string,
     fullName: string,
+    kind: 'activation' | 'password_reset' = 'activation',
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
+    const reset = kind === 'password_reset';
     if (isProductionLike() && isUndeliverableEmailDomain(email)) {
       this.log.warn(`activation email suppressed for undeliverable domain: ${redactLogString(email)}`);
       throw new ServiceUnavailableException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
     }
-    const subject = 'كود تفعيل حسابك في منصة ديرب نجم';
+    const subject = reset ? 'كود إعادة تعيين كلمة المرور في منصة ديرب نجم' : 'كود تفعيل حسابك في منصة ديرب نجم';
     const text =
       `أهلًا ${fullName || 'بك'}،\n\n` +
-      `كود تفعيل حسابك في «المنصة الخدمية - ديرب نجم» هو:\n\n${code}\n\n` +
-      `الكود صالح لمدة 10 دقائق. دخّله في التطبيق عشان تفعّل حسابك.\n` +
-      `ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.`;
+      (reset
+        ? `كود إعادة تعيين كلمة مرور حسابك في «المنصة الخدمية - ديرب نجم» هو:\n\n${code}\n\n` +
+          `الكود صالح لمدة 10 دقائق. دخّله في التطبيق مع كلمة المرور الجديدة.\n` +
+          `ولو ماطلبتش إعادة تعيين كلمة المرور، تجاهل الرسالة دي وكلمة مرورك زي ما هي.`
+        : `كود تفعيل حسابك في «المنصة الخدمية - ديرب نجم» هو:\n\n${code}\n\n` +
+          `الكود صالح لمدة 10 دقائق. دخّله في التطبيق عشان تفعّل حسابك.\n` +
+          `ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.`);
     const html =
       `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;line-height:1.8">` +
       `<p>أهلًا ${escapeHtml(fullName || 'بك')}،</p>` +
-      `<p>كود تفعيل حسابك في «المنصة الخدمية - ديرب نجم» هو:</p>` +
+      `<p>${reset ? 'كود إعادة تعيين كلمة مرور حسابك' : 'كود تفعيل حسابك'} في «المنصة الخدمية - ديرب نجم» هو:</p>` +
       `<p dir="ltr" style="font-size:28px;font-weight:bold;letter-spacing:6px;text-align:center">${escapeHtml(code)}</p>` +
-      `<p>الكود صالح لمدة 10 دقائق. دخّله في التطبيق عشان تفعّل حسابك.</p>` +
-      `<p style="color:#666;font-size:13px">ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.</p>` +
+      `<p>الكود صالح لمدة 10 دقائق. ${reset ? 'دخّله في التطبيق مع كلمة المرور الجديدة.' : 'دخّله في التطبيق عشان تفعّل حسابك.'}</p>` +
+      `<p style="color:#666;font-size:13px">${reset ? 'ولو ماطلبتش إعادة تعيين كلمة المرور، تجاهل الرسالة دي وكلمة مرورك زي ما هي.' : 'ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.'}</p>` +
       `</div>`;
 
     // R50 — Gmail API first: on Render (free) SMTP ports are blocked,
@@ -428,7 +434,9 @@ export class MailerService {
       } catch (e) {
         this.log.warn(`activation email via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`);
         throw new ServiceUnavailableException(
-          'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
+          reset
+            ? 'تعذّر إرسال كود إعادة تعيين كلمة المرور — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية'
+            : 'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
         );
       }
       // Log the recipient only — never the code.
@@ -450,7 +458,9 @@ export class MailerService {
       } catch (e) {
         this.log.warn(`activation email via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`);
         throw new ServiceUnavailableException(
-          'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
+          reset
+            ? 'تعذّر إرسال كود إعادة تعيين كلمة المرور — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية'
+            : 'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
         );
       }
       // Log the recipient only — never the code.
@@ -465,7 +475,7 @@ export class MailerService {
     // written to a readable file on a live-shaped deploy.
     if (!testAffordancesAllowed()) {
       throw new ServiceUnavailableException(
-        'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
+        reset ? 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت كود إعادة التعيين دلوقتي، كلّم إدارة المنصة' : 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
       );
     }
 

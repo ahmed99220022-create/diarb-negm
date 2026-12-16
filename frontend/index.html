@@ -777,7 +777,7 @@
       <div class="wrap foot-in">
         <div><b>المنصة الخدمية<br />مدينة ديرب نجم | Diarb Negm</b>: كل الأقسام والخدمات (الملاعب، المطاعم، الأطباء، الصيدليات، التعليم، العقارات، السيارات، الوظائف، الخدمات المنزلية، المناسبات، الإعلانات المبوبة، الدليل الحكومي، التوصيل وفريق التوصيل، البحث والمساعد الذكي، التقييمات، مركز المساعدة، الإشعارات)<br />
         <span class="muted">الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع بس: نقدي، محفظة، إنستاباي، حساب بنكي. زر «الموقع في جوجل مابس» في صفحة كل نشاط يفتح جوجل مابس على طول.</span><br />
-        <a href="privacy.html" style="color:var(--link)">سياسة الخصوصية</a></div>
+        <a href="privacy.html" style="color:var(--link)">سياسة الخصوصية</a> · <a href="privacy.html#terms" style="color:var(--link)">شروط الاستخدام</a></div>
 
       </div>
     </footer>
@@ -4827,8 +4827,8 @@ function navHash(){
   }catch(e){ return '#home'; }
 }
 function dnScreenTabs(kind){
-  if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team'];
-  if(kind === 'admin') return ['dash','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','comm','log','loyalty'];
+  if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team','customers','offers'];
+  if(kind === 'admin') return ['dash','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','comm','log','loyalty','broadcast','sessionpolicy','ownerprofile'];
   if(kind === 'mine') return ['orders','favorites','reports','payments','tracking','wallet','loyalty','addresses','baskets','apps','help','join'];
   return [];
 }
@@ -7117,6 +7117,8 @@ function renderVendor(){
     + (vendorVis('paydetails') ? '<button class="tab-btn'+(vendorTab==='paydetails'?' active':'')+'"'+(vendorTab==='paydetails'?' aria-current="true"':'')+' data-focus-key="vendor-paydetails" onclick="vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
     + (vendorVis('ads') ? '<button class="tab-btn'+(vendorTab==='ads'?' active':'')+'"'+(vendorTab==='ads'?' aria-current="true"':'')+' data-focus-key="vendor-ads" onclick="vendorTab=\'ads\';render()">الإعلانات المدفوعة ('+((S.adCampaignsAdmin||[]).filter(function(a){return a.biz===VENDOR_BIZ;}).length)+')</button>' : '')
     + ((vendorVis('team') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='team'?' active':'')+'"'+(vendorTab==='team'?' aria-current="true"':'')+' data-focus-key="vendor-team" onclick="vendorTab=\'team\';render()">فريقي ('+teamOf(VENDOR_BIZ).length+')</button>' : '')
+    + ((vendorVis('customers') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='customers'?' active':'')+'"'+(vendorTab==='customers'?' aria-current="true"':'')+' data-focus-key="vendor-customers" onclick="vendorTab=\'customers\';render()">'+msT('عملائي وتقييماتي','My customers & reviews')+'</button>' : '')
+    + ((vendorVis('offers') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='offers'?' active':'')+'"'+(vendorTab==='offers'?' aria-current="true"':'')+' data-focus-key="vendor-offers" onclick="vendorTab=\'offers\';render()">'+msT('العروض والكوبونات','Offers & coupons')+'</button>' : '')
     + '</div>';
   /* Phase 8: normalize the vendor tab against category + owner visibility —
      a hidden tab can never be rendered, even by direct assignment. */
@@ -7136,6 +7138,8 @@ function renderVendor(){
   if(vendorVis('paydetails')) _vtAllowed.push('paydetails');
   if(vendorVis('ads')) _vtAllowed.push('ads');
   if(vendorVis('team') && !vendorStaff) _vtAllowed.push('team');
+  if(vendorVis('customers') && !vendorStaff) _vtAllowed.push('customers');
+  if(vendorVis('offers') && !vendorStaff) _vtAllowed.push('offers');
   /* R2L-D2: «تقاريري» زرّه بلا قيد (يُرسَم دائمًا أعلاه) فتبويبه بلا
      قيد أيضًا — كان غائبًا هنا فيُعاد ضبط vendorTab إلى 'products'
      (نموذج إضافة المنتج) بينما الزر نفسه يبقى مضاءً على 'reports'. */
@@ -7171,6 +7175,8 @@ function renderVendor(){
   else if(vendorTab==='paydetails' && typeof vendorPayDetailsTab==='function') h += vendorPayDetailsTab(b);
   else if(vendorTab==='ads') h += vendorAdsTab(b);
   else if(vendorTab==='team' && typeof vendorTeamTab==='function') h += vendorTeamTab(b);
+  else if(vendorTab==='customers') h += vendorCustomersTab(b, myOrders);
+  else if(vendorTab==='offers') h += vendorOffersTab(b);
   else if(vendorTab==='hall' && (b.cat==='events' || b.cat==='estate')) h += vendorHallSettings(b);
   else if(vendorTab==='field' && (isField || isOutings || isOutingsCat || isRentalCat)) h += vendorFieldSettings(b);
   else if(vendorTab==='sub') h += vendorSub(b, sub);
@@ -7184,7 +7190,7 @@ function renderVendor(){
       var _tabPerm = {orders:'viewOrders', bookings:'viewBookings',
         payments:null, doctor:'viewBookings', svc:'viewBookings', rx:'viewOrders', svcreq:'viewServiceRequests',
         reports:'viewPayments'};
-      var _ownerOnlyTabs = ['sub','paydetails','ads','team','jobs','field','hall','hours'];
+      var _ownerOnlyTabs = ['sub','paydetails','ads','team','jobs','field','hall','hours','customers','offers'];
       _ownerOnlyTabs.forEach(function(t){
         h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
       });
@@ -9810,6 +9816,9 @@ function renderAdmin(){
   else if(adminTab==='ordersbookings' && typeof adminOrdersBookings==='function') h += adminOrdersBookings();
   else if(adminTab==='settings') h += adminSettings();
   else if(adminTab==='backup' && typeof adminBackup === 'function') h += adminBackup();
+  else if(adminTab==='broadcast') h += adminBroadcast();
+  else if(adminTab==='sessionpolicy') h += adminSessionPolicy();
+  else if(adminTab==='ownerprofile') h += adminOwnerProfile();
   else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
@@ -13708,7 +13717,7 @@ function adminRoles(){
   h += '<div class="sec-head"><h2>ما يراه صاحب النشاط في لوحته</h2><span class="demo-badge">تحكم المالك — يُطبَّق على طول</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 12px">حدّد التبويبات التي تظهر لصاحب النشاط في لوحته — التبويب غير المفعّل <b>لا يظهر أصلًا</b> في لوحته وماينفعش الوصول إليه حتى بالتعيين المباشر. التغيير يُحفظ ويُطبَّق على طول.</p>'
     + '<div class="grid" style="gap:6px">'
-    + [['products','المنتجات'],['orders','الطلبات'],['bookings','الحجوزات (ملاعب/أماكن ألعاب/طاولات)'],['payments','مدفوعات نشاطي والتسويات'],['field','أسعار ومواعيد الملعب / مكان الألعاب'],['hall','أسعار القاعة وساعات المعاينة'],['doctor','مواعيدي وحجوزات المرضى'],['rx','طلبات الأدوية والروشتات'],['jobs','وظائفي والتقديمات'],['svc','حجوزات الخدمات الواردة'],['sub','الاشتراك الشهري'],['paydetails','بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" '+(vendorVis(v[0])?'checked':'')+' onchange="setVendorVis(\''+v[0]+'\',this.checked)" style="width:17px;height:17px;accent-color:var(--link)" /> '+v[1]+'</label>'; }).join('')
+    + [['products','المنتجات'],['orders','الطلبات'],['bookings','الحجوزات (ملاعب/أماكن ألعاب/طاولات)'],['payments','مدفوعات نشاطي والتسويات'],['field','أسعار ومواعيد الملعب / مكان الألعاب'],['hall','أسعار القاعة وساعات المعاينة'],['doctor','مواعيدي وحجوزات المرضى'],['rx','طلبات الأدوية والروشتات'],['jobs','وظائفي والتقديمات'],['svc','حجوزات الخدمات الواردة'],['sub','الاشتراك الشهري'],['paydetails','بيانات الدفع الخاصة بي'],['customers','عملائي وتقييماتي'],['offers','العروض والكوبونات']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" '+(vendorVis(v[0])?'checked':'')+' onchange="setVendorVis(\''+v[0]+'\',this.checked)" style="width:17px;height:17px;accent-color:var(--link)" /> '+v[1]+'</label>'; }).join('')
     + '</div></section>';
   h += '<div class="sec-head"><h2>الأقسام (إدارات الشركة)</h2><span class="demo-badge">أقسام — تُدار من المالك</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">أضف قسمًا أو أعد تسميته أو امسحه — ماينفعش مسح قسم ما زال موظفون منسوبين إليه. تُستخدم الأقسام في سجل كل موظف وفي تحديد مديره المباشر.</p>'
@@ -16419,7 +16428,7 @@ function renderHelpTab(){
   });
   h += '</div>'
     + '<div class="sec-head"><h2>السياسات</h2><span class="line"></span></div>'
-    + '<div style="display:flex;gap:9px;flex-wrap:wrap"><button class="btn btn-soft" onclick="openPolicyPage(\'refund\')">سياسة الاسترجاع</button><button class="btn btn-soft" onclick="openPolicyPage(\'privacy\')">سياسة الخصوصية</button></div>';
+    + '<div style="display:flex;gap:9px;flex-wrap:wrap"><button class="btn btn-soft" onclick="openPolicyPage(\'refund\')">سياسة الاسترجاع</button><button class="btn btn-soft" onclick="openPolicyPage(\'privacy\')">سياسة الخصوصية</button><button class="btn btn-soft" onclick="openPolicyPage(\'terms\')">'+msT('شروط الاستخدام','Terms of use')+'</button></div>';
   return h;
 }
 function helpSend(){
@@ -16466,11 +16475,11 @@ function submitComplaint(){
   toast('تم فتح التذكرة '+c.no+' — ظهرت الآن في لوحة الإدارة، وستتابع حالتها ورد الإدارة من «شكاواي».');
 }
 function openPolicyPage(which){
-  var title = which==='refund' ? 'سياسة الاسترجاع' : 'سياسة الخصوصية';
+  var title = which==='refund' ? 'سياسة الاسترجاع' : (which==='terms' ? dnPick('شروط الاستخدام','Terms of use') : 'سياسة الخصوصية');
   if(which==='refund' && !W4.policySrv) w8LoadRefundPolicy().then(function(){ try{ openPolicyPage('refund'); }catch(e){} });
   var body = which==='refund'
     ? w8RefundPolicyHTML()
-    : '<p>'+esc(PRIVACY_TEXT)+'</p>';
+    : (which==='terms' ? msTermsHTML() : '<p>'+msT(PRIVACY_TEXT, PRIVACY_TEXT_EN)+'</p>');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+title+'</h3><div style="margin-top:8px">'+body+'</div><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
 /* R15: نص السياسة من الخادم (GET /refunds/policy)؛ عند غياب الرد يُعرض النص
@@ -16492,6 +16501,356 @@ function w8RefundPolicyHTML(){
     + '<p><b>الاسترداد كاش:</b> صاحب النشاط يسلّم المبلغ كاش لصاحب الطلب ويرفق صورة (صاحب الطلب وهو يستلم الفلوس أو إيصال الدفع)، ولا يكتمل الاسترداد إلا بعد موافقة الإدارة على الإثبات.</p>'
     + '<p class="small muted">المحفظة للاستردادات بس — لا يوجد شحن رصيد: الرصيد يزيد بس باسترداد معتمد، وينقص بس بالصرف في طلب تالٍ من نفس النشاط أو بالاسترداد كاش المعتمد من الإدارة.</p>';
 }
+/* ================= Missing screens 2026-12-16 =================
+   CUS-018 terms+EN privacy, VEN-031 vendor customers/reviews,
+   VEN-032 vendor offers/coupons, ADM-045 owner profile,
+   ADM-042 session policy (display only), ADM-040 broadcast,
+   ADM-008 fee-change notification preview, CUS-014 forgot/reset.
+   Every label renders Arabic + English via dnContentSpan so the
+   in-place language switch flips this screen without leaving it.
+   Real APIs only — no fake data, no dead buttons. */
+function msT(ar, en){ return dnContentSpan(ar, en); }
+function msHead(ar, en, extra){
+  return '<div class="sec-head" style="margin-top:2px"><h2>'+msT(ar,en)+'</h2><span class="line"></span>'+(extra||'')+'</div>';
+}
+/* ---- CUS-018: terms of use (ar/en) + EN privacy summary ---- */
+var PRIVACY_TEXT_EN = 'Privacy policy (short version): we collect only the data needed to complete your order or booking on the platform (name, phone number, address, order details). Patient data (name and visit reason) is shown only to the relevant doctor and the platform admin. We never sell your data to any third party and we never store bank card details. A business owner\'s payment details (wallet, bank account or InstaPay number) are never public — they appear only to the customer in the payment context of their own order, and to the owner in their own panel. You can ask us to delete your data through the Help Centre at any time. The full Arabic privacy policy is on the privacy page.';
+var TERMS_PARAS = [
+  ['استخدام المنصة: «ديرب نجم» منصة خدمات لمدينة ديرب نجم وقراها تربط العملاء بأصحاب الأنشطة ومقدمي الخدمات ومسؤولي التوصيل. باستخدامك المنصة فأنت توافق على هذه الشروط وعلى سياسة الخصوصية.',
+   'Using the platform: Diarb Negm is a services platform for Diarb Negm city and its villages, connecting customers with business owners, service providers and delivery couriers. By using the platform you agree to these terms and to the privacy policy.'],
+  ['الحساب: حساب واحد لكل بريد إلكتروني، وأنت مسؤول عن الحفاظ على كلمة مرورك وعن كل نشاط يتم من حسابك. لا يوجد زر حذف حساب داخل التطبيق حاليًا؛ لطلب حذف حسابك وبياناتك تواصل مع إدارة المنصة من مركز المساعدة.',
+   'Account: one account per email address, and you are responsible for keeping your password safe and for all activity from your account. There is currently no account-deletion button in the app; to request deletion of your account and data, contact the platform admin through the Help Centre.'],
+  ['الدفع: الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع فقط: نقدي، محفظة، إنستاباي، أو حساب بنكي. كل صاحب نشاط يحدد الطرق التي يقبلها وهل يقبل الدفع الكامل أو الجزئي. لا تُحفظ بيانات بطاقات بنكية في التطبيق.',
+   'Payment: payment goes directly to the business owner using their registered payment details, by one of four methods only: cash, wallet, InstaPay, or bank account. Each business owner decides which methods they accept and whether they accept full or partial payment. No bank card details are stored in the app.'],
+  ['الطلبات والحجوزات والاسترداد: تأكيد الطلب أو الحجز ودفعه يخضعان لسياسة صاحب النشاط المعلنة قبل الدفع ولسياسة الاسترجاع المنشورة في المنصة. الاسترداد يكون فقط من المبالغ المدفوعة فعلًا وبعد مراجعة الإدارة واعتمادها.',
+   'Orders, bookings and refunds: order/booking confirmation and payment follow the business owner\'s policy shown before payment and the refund policy published on the platform. Refunds are only of amounts actually paid, after admin review and approval.'],
+  ['أصحاب الأنشطة: نشر النشاط يخضع لموافقة مالك المنصة وشروط الاشتراك أو العمولة المتفق عليها معه. أي تغيير في الرسوم يُبلَّغ لصاحب النشاط بإشعار يوضح التفاصيل وتاريخ التنفيذ قبل سريانه، ولا يسري إلا وفق آلية الموافقة والدفع المعلنة في الإشعار.',
+   'Business owners: publishing a business is subject to the platform owner\'s approval and the agreed subscription or commission terms. Any fee change is notified to the business owner with the details and effective date before it applies, and takes effect only through the agree-and-pay flow stated in the notice.'],
+  ['التقييمات والمحتوى: التقييم متاح فقط بعد عملية مكتملة مع النشاط داخل التطبيق. أنت مسؤول عن صحة ما تنشره (إعلانات، صور، وصف منتجات)، وللإدارة حق رفض أو إيقاف أي محتوى مخالف أو مضلل.',
+   'Reviews and content: reviews are available only after a completed transaction with the business inside the app. You are responsible for the accuracy of what you publish (ads, photos, product descriptions), and the admin may reject or suspend misleading or violating content.'],
+  ['الإيقاف: قد توقف الإدارة حسابًا أو نشاطًا مؤقتًا عند مخالفة الشروط أو تأخر مستحقات متفق عليها، مع إشعار صاحب الحساب بالسبب وطريق إعادة التفعيل. تحديث هذه الشروط يُنشر في هذه الصفحة مع تاريخ آخر تحديث.',
+   'Suspension: the admin may temporarily suspend an account or business for violating these terms or for overdue agreed dues, notifying the account holder of the reason and how to reactivate. Updates to these terms are published on this page with the last-updated date.']
+];
+function msTermsHTML(){
+  return TERMS_PARAS.map(function(p){ return '<p>'+msT(p[0], p[1])+'</p>'; }).join('')
+    + '<p class="small muted">'+msT('آخر تحديث: 16 ديسمبر 2026','Last updated: 16 December 2026')+'</p>';
+}
+/* ---- CUS-014: forgot / reset password ---- */
+function openForgotPassword(){
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+msT('نسيت كلمة المرور؟','Forgot your password?')+'</h3><div class="dn-auth-form">'
+    + '<p class="small muted" style="margin-top:0">'+msT('اكتب إيميل حسابك وهنبعتلك كود إعادة تعيين من 6 أرقام، صالح 10 دقائق.','Enter your account email and we will send you a 6-digit reset code, valid for 10 minutes.')+'</p>'
+    + '<div class="field"><label for="fp-email">'+msT('البريد الإلكتروني','Email')+' *</label><input id="fp-email" type="email" dir="ltr" placeholder="name@mail.com" autocomplete="email" /></div>'
+    + '<div class="form-actions"><button class="btn btn-gold" id="fp-send" onclick="msForgotSend()">'+msT('ابعت كود إعادة التعيين','Send reset code')+'</button><button class="btn btn-ghost" onclick="openLogin()">'+msT('رجوع لتسجيل الدخول','Back to sign in')+'</button></div>'
+    + '<div id="fp-step2" style="display:none;margin-top:14px">'
+    + '<p class="small muted">'+msT('لو الإيميل مسجّل عندنا، الكود وصل لبريدك. دخّله هنا مع كلمة المرور الجديدة (6 أحرف على الأقل). بعد الحفظ هتتقفل كل جلساتك على كل الأجهزة وتدخل بكلمة المرور الجديدة.','If the email is registered with us, the code is in your inbox. Enter it here with your new password (at least 6 characters). After saving, all your sessions on every device will be closed and you sign in with the new password.')+'</p>'
+    + '<div class="field"><label for="fp-code">'+msT('كود إعادة التعيين','Reset code')+' *</label><input id="fp-code" inputmode="numeric" dir="ltr" maxlength="6" placeholder="123456" autocomplete="one-time-code" /></div>'
+    + '<div class="field" style="margin-top:10px"><label for="fp-pass">'+msT('كلمة المرور الجديدة','New password')+' *</label><input id="fp-pass" type="password" dir="ltr" autocomplete="new-password" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" id="fp-reset" onclick="msForgotReset()">'+msT('حفظ كلمة المرور الجديدة','Save new password')+'</button></div></div>'
+    + '</div>');
+}
+function msForgotSend(){
+  var email = ((document.getElementById('fp-email')||{}).value || '').trim().toLowerCase();
+  if(!email || email.indexOf('@') < 1){ toast(dnPick('اكتب إيميل صحيح الأول.','Enter a valid email first.'), true); return; }
+  var btn = document.getElementById('fp-send'); if(btn){ btn.disabled = true; }
+  apiPost('/auth/forgot-password', {email: email}).then(function(){
+    var s2 = document.getElementById('fp-step2'); if(s2) s2.style.display = '';
+    toast(dnPick('لو الإيميل مسجّل عندنا، كود إعادة التعيين وصل لبريدك.','If the email is registered with us, the reset code is in your inbox.'));
+  }).catch(function(e){
+    toast((e && e.message) || dnPick('ماقدرناش نبعت الكود — حاول مرة أخرى.','We could not send the code — try again.'), true);
+  }).then(function(){ if(btn) btn.disabled = false; });
+}
+function msForgotReset(){
+  var email = ((document.getElementById('fp-email')||{}).value || '').trim().toLowerCase();
+  var code = ((document.getElementById('fp-code')||{}).value || '').trim();
+  var pass = ((document.getElementById('fp-pass')||{}).value || '');
+  if(!code){ toast(dnPick('دخّل كود إعادة التعيين.','Enter the reset code.'), true); return; }
+  if(pass.length < 6){ toast(dnPick('كلمة المرور الجديدة لازم تكون 6 أحرف على الأقل.','The new password must be at least 6 characters.'), true); return; }
+  var btn = document.getElementById('fp-reset'); if(btn) btn.disabled = true;
+  apiPost('/auth/reset-password', {email: email, code: code, newPassword: pass}).then(function(){
+    toast(dnPick('اتغيّرت كلمة المرور — سجّل دخولك بيها دلوقتي.','Password changed — sign in with it now.'));
+    openLogin();
+  }).catch(function(e){
+    if(btn) btn.disabled = false;
+    toast((e && e.message) || dnPick('ماقدرناش نغيّر كلمة المرور — راجع الكود وحاول مرة أخرى.','We could not change the password — check the code and try again.'), true);
+  });
+}
+/* ---- VEN-031: vendor customers & reviews ---- */
+var MS_VENDOR_REVIEWS = {};
+function msLoadVendorReviews(bizId){
+  var c = MS_VENDOR_REVIEWS[bizId];
+  if(c && (c.loading || Date.now() - c.at < 60000)) return;
+  MS_VENDOR_REVIEWS[bizId] = {loading: true, at: Date.now(), data: c && c.data, error: null};
+  apiGet('/reviews?vendorId=' + encodeURIComponent(bizId)).then(function(res){
+    MS_VENDOR_REVIEWS[bizId] = {loading: false, at: Date.now(), data: res, error: null};
+    if(typeof vendorTab !== 'undefined' && vendorTab === 'customers') render();
+  }).catch(function(e){
+    MS_VENDOR_REVIEWS[bizId] = {loading: false, at: Date.now(), data: null, error: (e && e.message) || 'error'};
+    if(typeof vendorTab !== 'undefined' && vendorTab === 'customers') render();
+  });
+}
+function vendorCustomersTab(b, myOrders){
+  msLoadVendorReviews(b.id);
+  var byCust = {};
+  (myOrders || []).forEach(function(o){
+    var name = o.customerName || o.customer || '';
+    if(!name || name === 'صاحب الطلب') return;
+    var key = name + '|' + (o.customerPhone || o.phone || '');
+    if(!byCust[key]) byCust[key] = {name: name, phone: o.customerPhone || o.phone || '', orders: 0, total: 0, last: ''};
+    byCust[key].orders++;
+    byCust[key].total += Number(o.total) || 0;
+    var when = String(o.createdAt || o.date || o.time || '').slice(0, 10);
+    if(when > byCust[key].last) byCust[key].last = when;
+  });
+  var custs = Object.keys(byCust).map(function(k){ return byCust[k]; })
+    .sort(function(a, z){ return z.orders - a.orders || z.total - a.total; });
+  var h = msHead('عملائي وتقييمات نشاطي', 'My customers & reviews');
+  h += '<div class="sec-head"><h2>'+msT('عملاء طلبوا من نشاطي','Customers who ordered from my business')+'</h2><span class="line"></span><p>'+custs.length+'</p></div>';
+  if(!custs.length) h += '<div class="empty">'+msT('لا يوجد عملاء بعد في الطلبات المحمّلة في لوحتك.','No customers yet in the orders loaded in your panel.')+'</div>';
+  else{
+    h += '<div class="grid" style="gap:10px">';
+    custs.forEach(function(c){
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(c.name)+'</b>'
+        + (c.phone ? ' — <span dir="ltr">'+esc(c.phone)+'</span>' : '')
+        + '<br /><span class="small muted">'+msT('طلبات:','Orders:')+' '+c.orders+' — '+msT('إجمالي قيمة طلباته:','Total order value:')+' '+egp(c.total)
+        + (c.last ? ' — '+msT('آخر طلب:','Last order:')+' '+esc(c.last) : '')+'</span></div></div>';
+    });
+    h += '</div><p class="small muted">'+msT('القائمة دي من الطلبات المحمّلة في لوحتك دلوقتي، مرتبة بالأكثر طلبًا.','This list is from the orders currently loaded in your panel, sorted by most orders.')+'</p>';
+  }
+  var rc = MS_VENDOR_REVIEWS[b.id] || {};
+  h += '<div class="sec-head"><h2>'+msT('تقييمات العملاء لنشاطي','Customer reviews of my business')+'</h2><span class="line"></span>'
+    + (rc.data && rc.data.ratingCount != null ? '<p>'+Number(rc.data.ratingAvg || 0).toFixed(1)+' ★ ('+rc.data.ratingCount+')</p>' : '')+'</div>';
+  if(rc.loading && !rc.data) h += '<div class="empty">'+msT('جاري تحميل التقييمات…','Loading reviews…')+'</div>';
+  else if(rc.error && !rc.data) h += '<div class="empty">'+msT('ماقدرناش نحمّل التقييمات.','We could not load the reviews.')+' <button class="btn btn-gold btn-sm" onclick="delete MS_VENDOR_REVIEWS[\''+escJs(b.id)+'\'];render()">'+msT('إعادة المحاولة','Retry')+'</button></div>';
+  else{
+    var reviews = (rc.data && Array.isArray(rc.data.reviews)) ? rc.data.reviews : [];
+    if(!reviews.length) h += '<div class="empty">'+msT('لا توجد تقييمات بعد — التقييم متاح للعميل بعد عملية مكتملة مع نشاطك.','No reviews yet — customers can review after a completed transaction with your business.')+'</div>';
+    else{
+      h += '<div class="grid" style="gap:10px">';
+      reviews.forEach(function(r){
+        h += '<div class="card row-card"><div class="grow"><b class="t">'+escU(r.customerName || 'مستخدم')+'</b> — '
+          + '<span aria-label="'+Number(r.stars || 0)+' / 5">'+'★'.repeat(Math.max(0, Math.min(5, Number(r.stars) || 0)))+'</span>'
+          + '<br /><span class="small">'+escU(r.comment || '')+'</span>'
+          + '<br /><span class="small muted">'+esc(String(r.createdAt || '').slice(0, 10))+'</span></div></div>';
+      });
+      h += '</div>';
+    }
+  }
+  return h;
+}
+/* ---- VEN-032: vendor offers / coupons (view) ---- */
+var MS_VENDOR_COUPONS = null;
+function msLoadVendorCoupons(){
+  if(MS_VENDOR_COUPONS && (MS_VENDOR_COUPONS.loading || Date.now() - MS_VENDOR_COUPONS.at < 60000)) return;
+  MS_VENDOR_COUPONS = {loading: true, at: Date.now(), data: MS_VENDOR_COUPONS && MS_VENDOR_COUPONS.data, error: null};
+  apiGet('/coupons').then(function(res){
+    MS_VENDOR_COUPONS = {loading: false, at: Date.now(), data: Array.isArray(res) ? res : ((res && res.coupons) || []), error: null};
+    if(typeof vendorTab !== 'undefined' && vendorTab === 'offers') render();
+  }).catch(function(e){
+    MS_VENDOR_COUPONS = {loading: false, at: Date.now(), data: null, error: (e && e.message) || 'error'};
+    if(typeof vendorTab !== 'undefined' && vendorTab === 'offers') render();
+  });
+}
+function vendorOffersTab(b){
+  msLoadVendorCoupons();
+  var h = msHead('العروض والكوبونات السارية على نشاطي', 'Offers & coupons valid for my business');
+  h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>'
+    + msT('إنشاء الكوبونات وتعديلها بيد مالك المنصة بس. هنا تشوف الكوبونات المفعّلة دلوقتي اللي تسري على نشاطك أو على المنصة كلها، والخصم بيتحسب ويتأكد على الخادم عند إتمام الطلب.',
+          'Creating and editing coupons is done by the platform owner only. Here you see the currently active coupons that apply to your business or to the whole platform; the discount is computed and verified on the server at checkout.')
+    + '</span></div>';
+  var c = MS_VENDOR_COUPONS || {};
+  if(c.loading && !c.data) return h + '<div class="empty">'+msT('جاري تحميل الكوبونات…','Loading coupons…')+'</div>';
+  if(c.error && !c.data) return h + '<div class="empty">'+msT('ماقدرناش نحمّل الكوبونات.','We could not load the coupons.')+' <button class="btn btn-gold btn-sm" onclick="MS_VENDOR_COUPONS=null;render()">'+msT('إعادة المحاولة','Retry')+'</button></div>';
+  var mine = (c.data || []).filter(function(x){ return !x.vendorId || x.vendorId === b.id; });
+  if(!mine.length) return h + '<div class="empty">'+msT('لا توجد كوبونات مفعّلة تسري على نشاطك دلوقتي.','No active coupons apply to your business right now.')+'</div>';
+  h += '<div class="grid" style="gap:10px">';
+  mine.forEach(function(x){
+    var val = x.type === 'pct' ? (Number(x.value) + '%') : egp(Number(x.value) || 0);
+    h += '<div class="card row-card"><div class="grow"><b class="t" dir="ltr">'+esc(x.code)+'</b> — '
+      + msT('خصم','Discount')+' '+esc(val)+' '
+      + (x.vendorId ? '<span class="pill pill-paid">'+msT('لنشاطك بس','Your business only')+'</span>'
+                    : '<span class="pill pill-conf">'+msT('للمنصة كلها','Whole platform')+'</span>')
+      + ((x.description || x.desc) ? '<br /><span class="small">'+dnContentSpan(x.description || x.desc, x.descriptionEn || x.description || x.desc)+'</span>' : '')
+      + (x.expiresAt ? '<br /><span class="small muted">'+msT('ينتهي:','Expires:')+' '+esc(String(x.expiresAt).slice(0, 10))+'</span>' : '')
+      + '</div></div>';
+  });
+  return h + '</div>';
+}
+/* ---- ADM-045: owner profile ---- */
+function adminOwnerProfile(){
+  var a = (typeof S !== 'undefined' && S.account) || {};
+  var h = msHead('حسابي — ملف المالك', 'My account — owner profile');
+  h += '<section class="card form-card" style="margin-bottom:14px">'
+    + '<div class="kv"><span>'+msT('الاسم','Name')+'</span><b>'+escU(a.name || '—')+'</b></div>'
+    + '<div class="kv"><span>'+msT('البريد الإلكتروني (هوية الدخول)','Email (sign-in identity)')+'</span><b dir="ltr">'+esc(a.email || '—')+'</b></div>'
+    + '<div class="kv"><span>'+msT('رقم الموبايل','Mobile')+'</span><b dir="ltr">'+esc(a.phone || '—')+'</b></div>'
+    + '<div class="kv"><span>'+msT('الدور','Role')+'</span><b>'+msT('مالك المنصة','Platform owner')+'</b></div>'
+    + '<p class="small muted">'+msT('البريد الإلكتروني هو هوية الدخول ووجهة أكواد التفعيل وإعادة التعيين، فلا يُعدَّل من هنا حمايةً لحسابك من القفل.','Your email is your sign-in identity and the destination for activation and reset codes, so it is not edited here — that protects your account from being locked out.')+'</p>'
+    + '<div class="form-actions">'
+    + '<button class="btn btn-gold" onclick="openChangePass()">'+msT('تغيير كلمة المرور','Change password')+'</button>'
+    + '<button class="btn btn-soft" onclick="dnShowSessions()">'+msT('أجهزتي المسجّلة وجلساتي','My registered devices & sessions')+'</button>'
+    + '</div></section>';
+  return h;
+}
+/* ---- ADM-042: session policy (display only) ---- */
+var MS_SESSION_POLICY = null;
+function msLoadSessionPolicy(){
+  if(MS_SESSION_POLICY && (MS_SESSION_POLICY.loading || MS_SESSION_POLICY.data)) return;
+  MS_SESSION_POLICY = {loading: true, data: null, error: null};
+  apiGet('/admin/session-policy').then(function(res){
+    MS_SESSION_POLICY = {loading: false, data: res, error: null};
+    if(typeof adminTab !== 'undefined' && adminTab === 'sessionpolicy') render();
+  }).catch(function(e){
+    MS_SESSION_POLICY = {loading: false, data: null, error: (e && e.message) || 'error'};
+    if(typeof adminTab !== 'undefined' && adminTab === 'sessionpolicy') render();
+  });
+}
+function adminSessionPolicy(){
+  msLoadSessionPolicy();
+  var h = msHead('سياسة الجلسات', 'Session policy');
+  var c = MS_SESSION_POLICY || {};
+  if(c.loading || (!c.data && !c.error)) return h + '<div class="empty">'+msT('جاري تحميل سياسة الجلسات من المنصة…','Loading the session policy from the platform…')+'</div>';
+  if(c.error) return h + '<div class="empty">'+msT('ماقدرناش نحمّل سياسة الجلسات.','We could not load the session policy.')+' <button class="btn btn-gold btn-sm" onclick="MS_SESSION_POLICY=null;render()">'+msT('إعادة المحاولة','Retry')+'</button></div>';
+  var p = c.data || {};
+  function daysRow(ar, en, days){
+    return '<div class="kv"><span>'+msT(ar, en)+'</span><b>'
+      + (Number(days) > 0 ? (days + ' ' + msT('يوم','days')) : msT('غير مضبوط — معطّل','Not set — disabled')) + '</b></div>';
+  }
+  h += '<section class="card form-card">'
+    + (p.continuousLogin
+      ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>'+msT('الدخول مستمر للكل','Continuous login for everyone')+'</b> — '
+        + msT('لا حد أقصى لمدة الجلسة ولا خروج بسبب عدم النشاط، للمالك وكل الأدوار. تسجيل الدخول مرة واحدة ويستمر، وإغلاق أي جهاز يتم من «أجهزتي المسجّلة».',
+              'No absolute session cap and no inactivity logout, for the owner and every role. Sign in once and stay signed in; any device can be closed from “My registered devices”.')
+        + '</span></div>' : '')
+    + daysRow('حد الجلسة الأقصى — المالك', 'Absolute session cap — owner', p.absoluteCapDaysAdmin)
+    + daysRow('حد الجلسة الأقصى — باقي الأدوار', 'Absolute session cap — other roles', p.absoluteCapDaysCustomer)
+    + daysRow('الخروج عند عدم النشاط — المالك', 'Idle logout — owner', p.idleDaysAdmin)
+    + daysRow('الخروج عند عدم النشاط — باقي الأدوار', 'Idle logout — other roles', p.idleDaysCustomer)
+    + '<div class="kv"><span>'+msT('رمز الوصول قصير العمر (يتجدد لوحده)','Short-lived access token (auto-renewed)')+'</span><b>'+Math.round((Number(p.accessTokenTtlSeconds) || 0) / 60)+' '+msT('دقائق','minutes')+'</b></div>'
+    + '<div class="kv"><span>'+msT('تأكيد كلمة المرور قبل الإجراءات الحساسة يفضل صالح','Password step-up stays fresh for')+'</span><b>'+(p.stepUpFreshMinutes || '—')+' '+msT('دقيقة','minutes')+'</b></div>'
+    + '<p class="small muted">'+msT('الشاشة دي للعرض بس: القيم الفعلية من إعدادات الخادم، وتفعيل أي حد أو خروج تلقائي قرار مالك صريح من إعدادات الخادم — لا يُفعَّل من هنا ولا افتراضيًا.',
+        'This screen is display-only: the values come from the server configuration, and enabling any cap or automatic logout is an explicit owner decision in the server settings — it is never enabled from here or by default.')+'</p>'
+    + '</section>';
+  return h;
+}
+/* ---- ADM-040: broadcast ---- */
+var MS_BROADCAST = {audience: 'all', count: null, countFor: '', confirming: false, sending: false};
+function msBroadcastCount(){
+  var aud = MS_BROADCAST.audience;
+  if(MS_BROADCAST.countFor === aud && MS_BROADCAST.count != null) return;
+  MS_BROADCAST.countFor = aud; MS_BROADCAST.count = null;
+  apiGet('/admin/broadcast/audience?audience=' + encodeURIComponent(aud)).then(function(res){
+    if(MS_BROADCAST.audience !== aud) return;
+    MS_BROADCAST.count = Number(res && res.count) || 0;
+    if(typeof adminTab !== 'undefined' && adminTab === 'broadcast') render();
+  }).catch(function(){ /* count is a preview aid; sending still validates server-side */ });
+}
+function msBroadcastAudienceChanged(v){
+  MS_BROADCAST.audience = v; MS_BROADCAST.confirming = false;
+  render();
+}
+function msBroadcastPreview(){
+  var t = ((document.getElementById('ms-bc-title')||{}).value || '').trim();
+  var b = ((document.getElementById('ms-bc-body')||{}).value || '').trim();
+  var box = document.getElementById('ms-bc-preview');
+  if(!box) return;
+  box.innerHTML = '<b>'+esc(t || '—')+'</b><br /><span class="small">'+esc(b || '—')+'</span>';
+}
+function msBroadcastAsk(){
+  var t = ((document.getElementById('ms-bc-title')||{}).value || '').trim();
+  var b = ((document.getElementById('ms-bc-body')||{}).value || '').trim();
+  if(!t || !b){ toast(dnPick('اكتب عنوان الإعلان ونصه الأول.','Write the announcement title and text first.'), true); return; }
+  MS_BROADCAST.title = t; MS_BROADCAST.body = b; MS_BROADCAST.confirming = true;
+  render();
+}
+function msBroadcastSend(){
+  if(MS_BROADCAST.sending) return;
+  MS_BROADCAST.sending = true; render();
+  apiPost('/admin/broadcast', {titleAr: MS_BROADCAST.title, bodyAr: MS_BROADCAST.body, audience: MS_BROADCAST.audience}).then(function(res){
+    MS_BROADCAST.sending = false; MS_BROADCAST.confirming = false;
+    MS_BROADCAST.title = ''; MS_BROADCAST.body = '';
+    toast(dnPick('اتبعت الإعلان لـ ' + (Number(res && res.sent) || 0) + ' حساب.', 'Announcement sent to ' + (Number(res && res.sent) || 0) + ' accounts.'));
+    render();
+  }).catch(function(e){
+    MS_BROADCAST.sending = false;
+    toast((e && e.message) || dnPick('ماقدرناش نبعت الإعلان.','We could not send the announcement.'), true);
+    render();
+  });
+}
+function adminBroadcast(){
+  msBroadcastCount();
+  var audOpts = [['all','كل المستخدمين','All users'],['customers','العملاء بس','Customers only'],
+    ['vendors','أصحاب الأنشطة بس','Business owners only'],['couriers','مسؤولو التوصيل بس','Couriers only']];
+  var h = msHead('إعلان عام — إشعار للكل', 'Broadcast announcement');
+  h += '<section class="card form-card">'
+    + '<p class="small muted" style="margin-top:0">'+msT('الإعلان يوصل إشعارًا داخل التطبيق (الجرس) لكل حساب نشط في الجمهور المختار، وإشعار جهاز لو مفعّله. راجع المعاينة والعدد قبل الإرسال — الإرسال لا يتراجع.',
+        'The announcement arrives as an in-app notification (the bell) for every active account in the chosen audience, plus a device push where enabled. Check the preview and the count before sending — sending cannot be undone.')+'</p>'
+    + '<div class="form-grid">'
+    + '<div class="field"><label for="ms-bc-aud">'+msT('الجمهور','Audience')+'</label><select id="ms-bc-aud" onchange="msBroadcastAudienceChanged(this.value)">'
+    + audOpts.map(function(o){ return '<option value="'+o[0]+'"'+(MS_BROADCAST.audience===o[0]?' selected':'')+'>'+dnPick(o[1], o[2])+'</option>'; }).join('')
+    + '</select></div>'
+    + '<div class="field"><label>'+msT('هيوصل لـ','Will reach')+'</label><div style="padding-top:8px"><b>'
+    + (MS_BROADCAST.count == null ? '…' : MS_BROADCAST.count) + '</b> '+msT('حساب نشط','active accounts')+'</div></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="ms-bc-title">'+msT('عنوان الإعلان','Announcement title')+' *</label><input id="ms-bc-title" maxlength="200" value="'+esc(MS_BROADCAST.title || '')+'" oninput="msBroadcastPreview()" /></div>'
+    + '<div class="field" style="margin-top:10px"><label for="ms-bc-body">'+msT('نص الإعلان','Announcement text')+' *</label><textarea id="ms-bc-body" rows="3" maxlength="2000" oninput="msBroadcastPreview()">'+esc(MS_BROADCAST.body || '')+'</textarea></div>'
+    + '<div class="sec-head"><h2>'+msT('معاينة الإشعار كما هيوصل','Notification preview as it will arrive')+'</h2><span class="line"></span></div>'
+    + '<div class="card" style="padding:12px 14px" id="ms-bc-preview"><b>'+esc(MS_BROADCAST.title || '—')+'</b><br /><span class="small">'+esc(MS_BROADCAST.body || '—')+'</span></div>';
+  if(MS_BROADCAST.confirming){
+    h += '<div class="notice notice-gold" style="margin-top:12px"><span>'
+      + msT('متأكد؟ الإعلان هيتبعت دلوقتي لـ','Are you sure? The announcement will be sent now to')
+      + ' <b>'+(MS_BROADCAST.count == null ? '…' : MS_BROADCAST.count)+'</b> '+msT('حساب نشط وماينفعش التراجع.','active accounts and cannot be undone.')+'</span></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="msBroadcastSend()"'+(MS_BROADCAST.sending?' disabled':'')+'>'
+      + (MS_BROADCAST.sending ? msT('جاري الإرسال…','Sending…') : msT('أيوه، ابعت الإعلان','Yes, send the announcement'))+'</button>'
+      + '<button class="btn btn-ghost" onclick="MS_BROADCAST.confirming=false;render()">'+msT('إلغاء','Cancel')+'</button></div>';
+  } else {
+    h += '<div class="form-actions"><button class="btn btn-green" onclick="msBroadcastAsk()">'+msT('مراجعة قبل الإرسال','Review before sending')+'</button></div>';
+  }
+  return h + '</section>';
+}
+/* ---- ADM-008: fee-change notification preview ---- */
+function msFeeTermsAr(amt, comm){
+  var bits = [];
+  if(Number(amt) > 0) bits.push('اشتراك شهري ' + Number(amt) + ' جنيه');
+  if(Number(comm) > 0) bits.push('عمولة ' + Number(comm) + '٪ من المبيعات أونلاين تُدفع نهاية كل شهر');
+  return bits.length ? bits.join(' + ') : 'من غير اشتراك ولا عمولة';
+}
+function msFeePreview(bizId){
+  var box = document.getElementById('w4-fee-preview-' + bizId);
+  if(!box) return;
+  var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
+  var name = (b && b.name) || '';
+  var amtEl = document.getElementById('w4-sub-amt-' + bizId);
+  var commEl = document.getElementById('w4-sub-comm-' + bizId);
+  var dateEl = document.getElementById('w4-fee-date-' + bizId);
+  var amtRaw = amtEl ? String(amtEl.value).trim() : '';
+  var commRaw = commEl ? String(commEl.value).trim() : '';
+  var eff = dateEl ? dateEl.value : '';
+  var amt = amtRaw === '' ? null : parseFloat(amtRaw);
+  var comm = commRaw === '' ? null : parseFloat(commRaw);
+  var notes = [];
+  if(amt === null) notes.push(dnPick('الاشتراك فاضي = يفضل كما هو عند الخادم','Empty subscription = stays as-is on the server'));
+  if(comm === null) notes.push(dnPick('العمولة فاضية = تفضل كما هي عند الخادم','Empty commission = stays as-is on the server'));
+  if(!eff) notes.push(dnPick('اختار تاريخ التنفيذ عشان المعاينة تكمل','Pick the effective date to complete the preview'));
+  var zero = (amt !== null && comm !== null && amt === 0 && comm === 0);
+  var title, body;
+  if(zero){
+    title = 'رسوم نشاطك هتبقى صفر';
+    body = 'حدّد المالك رسوم نشاط «' + name + '» صفرًا — من غير اشتراك ولا عمولة — وهتبتدي من ' + (eff || '…')
+      + '. مش محتاج تضغط «موافق» ولا تدفع حاجة، والرسوم دي هتسري مباشرة.';
+  } else {
+    title = 'رسوم جديدة لنشاطك — راجعها واضغط موافق';
+    body = 'حدّد المالك رسوم جديدة لنشاط «' + name + '»: ' + msFeeTermsAr(amt || 0, comm || 0)
+      + '، وهتبتدي من ' + (eff || '…') + '. اضغط «موافق»'
+      + ((amt || 0) > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : '')
+      + ' عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ' + (eff || '…') + ' النشاط هيقف مؤقتًا لحد ما تكمل.';
+  }
+  box.style.display = '';
+  box.innerHTML = '<b>'+msT('معاينة إشعار التاجر كما هيوصله بالظبط','Preview of the vendor notification exactly as it will arrive')+'</b>'
+    + '<div class="card" style="padding:12px 14px;margin-top:8px"><b>'+esc(title)+'</b><br /><span class="small">'+esc(body)+'</span></div>'
+    + (notes.length ? '<p class="small muted">'+esc(notes.join(' — '))+'</p>' : '')
+    + '<p class="small muted">'+msT('المعاينة دي من القيم المكتوبة دلوقتي؛ الإرسال الفعلي بزر «تغيير الرسوم من التاريخ ده» والخادم هو الحكم النهائي على القيم.',
+        'This preview uses the values typed now; actual sending is via the “Change fees from this date” button and the server is the final judge of the values.')+'</p>';
+}
+
 /* ================= Phase 5: vendor tabs ================= */
 function vendorDoctorTab(b){
   var docs = S.doctors.filter(function(d){ return d.biz===b.id; });
@@ -18872,7 +19231,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'coupons', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting', 'receipt-review':'__owner__'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'coupons', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting', 'receipt-review':'__owner__', broadcast:'__owner__', sessionpolicy:'__owner__', ownerprofile:'__owner__'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -18900,7 +19259,7 @@ function adminTabVisible(tab){
      صلاحية يختفي لا يُعطَّل)؛ ولو كان مفتوحًا وسُحبت الصلاحية
      يرجع adminTab إلى 'dash' بحارس adminTabVisible القائم. */
   if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','w') || canNow('merchants','m');
-  if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView() && window.__backupEnabled === true;
+  if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */
   if(d === undefined) return !!(typeof S !== 'undefined' && S && S.isOwner);
   if(d === null) return true;
   /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
@@ -18924,7 +19283,9 @@ function adminTabVisible(tab){
       subscribers: ['subscriptions.view', 'subscriptions.manage'],
       resprices: ['resources.create'],
       'receipt-review': ['admin.reports'],
-      ownerops: ['jobs.create', 'service_requests.view', 'service_requests.manage', 'viewing.view', 'viewing.manage', 'resources.create']
+      ownerops: ['jobs.create', 'service_requests.view', 'service_requests.manage', 'viewing.view', 'viewing.manage', 'resources.create'],
+      broadcast: ['admin.config'],
+      sessionpolicy: ['admin.config']
     };
     if(OWNER_TAB_CODES[tab]) return hasAnyCode(OWNER_TAB_CODES[tab]);
     try{
@@ -18980,7 +19341,7 @@ function adminTabVisible(tab){
      wHostHasSrvPerm لا canNow، لأن canNow('hosting','m') يبحث عن
      كود 'hosting.manage' غير الموجود أصلًا. */
   if(tab === 'hosting') return wHostCanView();
-  if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView() && window.__backupEnabled === true;
+  if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */
   return canNow(d, 'r');
 }
 function vendorVis(k){
@@ -22623,6 +22984,22 @@ __bridge('openNotifications',function(){return openNotifications;},function(v){o
 __bridge('openOrderTimeline',function(){return openOrderTimeline;},function(v){openOrderTimeline=v;});
 __bridge('openPayment',function(){return openPayment;},function(v){openPayment=v;});
 __bridge('openPolicyPage',function(){return openPolicyPage;},function(v){openPolicyPage=v;});
+/* Missing screens 2026-12-16: inline handlers/state used by the new
+   forgot-password, vendor customers/offers, broadcast, session-policy
+   and fee-preview surfaces must cross the IIFE bridge or their buttons
+   are dead in embedded builds. */
+__bridge('openForgotPassword',function(){return openForgotPassword;},function(v){openForgotPassword=v;});
+__bridge('msForgotSend',function(){return msForgotSend;},function(v){msForgotSend=v;});
+__bridge('msForgotReset',function(){return msForgotReset;},function(v){msForgotReset=v;});
+__bridge('MS_VENDOR_REVIEWS',function(){return MS_VENDOR_REVIEWS;},function(v){MS_VENDOR_REVIEWS=v;});
+__bridge('MS_VENDOR_COUPONS',function(){return MS_VENDOR_COUPONS;},function(v){MS_VENDOR_COUPONS=v;});
+__bridge('MS_SESSION_POLICY',function(){return MS_SESSION_POLICY;},function(v){MS_SESSION_POLICY=v;});
+__bridge('MS_BROADCAST',function(){return MS_BROADCAST;},function(v){MS_BROADCAST=v;});
+__bridge('msBroadcastAudienceChanged',function(){return msBroadcastAudienceChanged;},function(v){msBroadcastAudienceChanged=v;});
+__bridge('msBroadcastPreview',function(){return msBroadcastPreview;},function(v){msBroadcastPreview=v;});
+__bridge('msBroadcastAsk',function(){return msBroadcastAsk;},function(v){msBroadcastAsk=v;});
+__bridge('msBroadcastSend',function(){return msBroadcastSend;},function(v){msBroadcastSend=v;});
+__bridge('msFeePreview',function(){return msFeePreview;},function(v){msFeePreview=v;});
 __bridge('openProofModal',function(){return openProofModal;},function(v){openProofModal=v;});
 __bridge('openRefundModal',function(){return openRefundModal;},function(v){openRefundModal=v;});
 __bridge('openRejectAd',function(){return openRejectAd;},function(v){openRejectAd=v;});
@@ -24175,6 +24552,7 @@ function openLogin(){
     + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" required aria-describedby="lg-email-err" type="text" dir="ltr" placeholder="name@mail.com / 01xxxxxxxxx" autocomplete="username" /><div class="field-err" id="lg-email-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" required aria-describedby="lg-pass-err" type="password" dir="ltr" autocomplete="current-password" /><div class="field-err" id="lg-pass-err"></div></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
+    + '<p class="small" style="margin:12px 0 0"><button class="btn btn-soft btn-sm" onclick="openForgotPassword()">نسيت كلمة المرور؟</button></p>'
     + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p></div>');
 }
 /* جلسة الموظف الداخل بنفسه من الدخول الموحّد — نفس إعداد دخول الموظف
@@ -24860,7 +25238,7 @@ function renderAdmin(){
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق كاش'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount(((typeof W4!=='undefined' && W4 && W4.refundsSrv)||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!((typeof W4!=='undefined' && W4 && W4.refundsSrv)))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount((S.listings||[]).filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount((S.reports||[]).filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount((S.complaints||[]).filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
-    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['backup','النسخ الاحتياطي'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
+    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['backup','النسخ الاحتياطي'],['broadcast','إعلان عام — إشعار للكل'],['sessionpolicy','سياسة الجلسات'],['ownerprofile','حسابي — ملف المالك'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
     var inner = '';
@@ -24920,6 +25298,9 @@ function renderAdmin(){
   else if(adminTab==='ownerops' && typeof w45OwnerOps==='function') h += w45OwnerOps();
   else if(adminTab==='settings') h += adminSettings();
   else if(adminTab==='backup' && typeof adminBackup === 'function') h += adminBackup();
+  else if(adminTab==='broadcast') h += adminBroadcast();
+  else if(adminTab==='sessionpolicy') h += adminSessionPolicy();
+  else if(adminTab==='ownerprofile') h += adminOwnerProfile();
   else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
@@ -35251,7 +35632,9 @@ function w4SubRow(b){
     h += '<span id="w4-sub-wrap-' + b.id + '"' + (revHasSub(w2Model) ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">اشتراك (ج.م/شهر) <input id="w4-sub-amt-' + b.id + '" type="number" min="0" step="10" value="' + (amt === null ? '' : amt) + '" style="width:95px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
       + '<button class="btn btn-gold btn-sm" data-enter-action onclick="w14SaveVendorSub(\'' + b.id + '\')">حفظ الاشتراك</button></span>'
       + '<label class="small" style="font-weight:800">تاريخ تنفيذ الرسوم الجديدة <input id="w4-fee-date-' + b.id + '" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
-      + '<button class="btn btn-gold btn-sm" onclick="w4ChangeFees(\'' + b.id + '\')">تغيير الرسوم من التاريخ ده</button>';
+      + '<button class="btn btn-gold btn-sm" onclick="w4ChangeFees(\'' + b.id + '\')">تغيير الرسوم من التاريخ ده</button>'
+      + '<button class="btn btn-soft btn-sm" onclick="msFeePreview(\'' + b.id + '\')">'+msT('معاينة إشعار التاجر','Preview vendor notification')+'</button>'
+      + '<div id="w4-fee-preview-' + b.id + '" style="display:none;flex-basis:100%"></div>';
     /* تعليم عمولة مدفوعة كاش (أو محفظة/إنستاباي/تحويل بنكي) — المبلغ الافتراضي = عمولة هذا الشهر */
     var commAmt = 0;
     try{ var _w2s1 = (S.subs || {})[b.id]; if(_w2s1 && _w2s1.commissionOwed !== undefined && _w2s1.commissionOwed !== null) commAmt = Number(_w2s1.commissionOwed) || 0; }catch(e){}
@@ -50296,8 +50679,8 @@ function wBackupProbe(){
   apiGet('/admin/backups/status').then(function(res){
     window.__backupEnabled = !!(res && res.enabled);
     window.__backupProbing = false;
-    if(window.__backupEnabled) render();
-  }).catch(function(){ window.__backupEnabled = false; window.__backupProbing = false; });
+    render(); /* ADM-043: status view must show the OFF state too */
+  }).catch(function(){ window.__backupEnabled = false; window.__backupProbing = false; try{ render(); }catch(e){} });
 }
 function wBackupState(){
   if(typeof W4 === 'undefined' || !W4) return null;
@@ -50406,7 +50789,20 @@ function wBackupDelete(id, label){
   });
 }
 function adminBackup(){
-  if(!wBackupCanView() || window.__backupEnabled !== true) return '';
+  if(!wBackupCanView()) return '';
+  /* ADM-043 backup status view: feature OFF is a real, visible state
+     for the owner/granted holder — never a missing tab. No create/
+     download controls while OFF (the server 403s them anyway). */
+  if(window.__backupEnabled !== true){
+    if(window.__backupEnabled === undefined && typeof wBackupProbe === 'function') wBackupProbe();
+    return '<div class="panel-head"><h1>'+msT('النسخ الاحتياطي','Backups')+'</h1><span class="demo-badge">'+msT('للمالك بس','Owner only')+'</span></div>'
+      + '<section class="card form-card"><div class="kv"><span>'+msT('حالة النسخ الاحتياطي الكامل','Full backup status')+'</span><b>'
+      + (window.__backupEnabled === undefined ? msT('جاري التحقق من المنصة…','Checking with the platform…') : msT('غير مفعّل دلوقتي','Not enabled yet'))
+      + '</b></div>'
+      + '<p class="small muted">'+msT('النسخ الاحتياطي الكامل مبني وجاهز لكنه مقفول لحد ما يعدي فحص الأمان ويتفعّل من إعدادات الخادم بقرار المالك. وهو مقفول: لا إنشاء ولا تنزيل ولا حذف نسخ من هنا، وبيانات المنصة شغالة عادي.',
+          'Full backup is built and ready but stays off until it passes the security check and is enabled in the server settings by the owner’s decision. While off: no creating, downloading or deleting backups from here, and the platform data runs normally.')+'</p>'
+      + '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="window.__backupEnabled=undefined;wBackupProbe();render()">'+msT('تحديث الحالة','Refresh status')+'</button></div></section>';
+  }
   var B = wBackupState();
   if(!B) return '';
   if(!B.data && !B.loading && !B.error){ wBackupLoad(); }

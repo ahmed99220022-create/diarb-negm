@@ -423,6 +423,7 @@ async function bootstrap() {
     '/register', '/register-email', '/login', '/login-email',
     '/verify-phone', '/verify-email',
     '/resend-phone-code', '/resend-code', '/logout-pending',
+    '/forgot-password', '/reset-password',
   ]);
   // تدقيق أمني 2026-12-12 — نهايات إرسال الأكواد (تسجيل/إعادة إرسال)
   // ليها سقف أضيق لكل IP: هي اللي بتولّع بريد وصفوف حسابات، فإغراقها
@@ -430,6 +431,7 @@ async function bootstrap() {
   const CODE_SENDING = new Set([
     '/register', '/register-email',
     '/resend-phone-code', '/resend-code',
+    '/forgot-password',
   ]);
   const authHits = new Map<string, number[]>();
   const codeHits = new Map<string, number[]>();

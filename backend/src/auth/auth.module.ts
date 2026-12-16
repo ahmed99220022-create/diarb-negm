@@ -170,6 +170,16 @@ export class VerifyPhoneDto {
 export class ResendCodeDto {
   @IsEmail() email!: string;
 }
+/** CUS-014 forgot/reset password (2026-12-16): email code, same OTP
+ *  infrastructure as activation (purpose 'password_reset'). */
+export class ForgotPasswordDto {
+  @IsEmail() email!: string;
+}
+export class ResetPasswordDto {
+  @IsEmail() email!: string;
+  @IsString() @MaxLength(32) code!: string;
+  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) newPassword!: string;
+}
 /** Email login. The identifier may also be the username `admin`, which is
  *  an alias for the owner account (email ahmed99220022@gmail.com, role
  *  admin) — so it is validated as a plain string, not as an email address. */
@@ -1602,7 +1612,7 @@ export class AuthService {
       });
       await this.otps.save(row);
       try {
-        await this.mailer.sendActivationCode(email, code, fullName);
+        await this.mailer.sendActivationCode(email, code, fullName, purpose === 'password_reset' ? 'password_reset' : 'activation');
       } catch (e) {
         await this.otps.delete({ id: row.id });
         throw e;
@@ -1716,6 +1726,70 @@ export class AuthService {
     }
     await this.assertInboxFloodCap(em);
     return { email: em, purpose: 'activation', sent: true };
+  }
+
+  /** CUS-014 forgot password: generic response whether or not the
+   *  email is registered (enumeration-safe, same shape as
+   *  resendEmailCode). The reset code rides the existing OTP table
+   *  with purpose 'password_reset' — cooldown, issue budget and
+   *  inbox flood cap all apply inside issueEmailCode. A mailer
+   *  failure for a real account is swallowed into the same generic
+   *  response so existence never leaks through a 503 either; the
+   *  user can simply request again. */
+  async forgotPassword(email: string) {
+    const em = email.trim().toLowerCase();
+    const u = await this.users.findOne({ where: { email: em } });
+    if (u && u.status !== 'banned') {
+      try {
+        await this.issueEmailCode(u.email!, 'password_reset', u.fullName);
+      } catch (e) {
+        // Cooldown/budget 429s are identifier-keyed and identical for
+        // unregistered emails only if we also run the flood cap
+        // below; rethrow rate limits, swallow transport failures.
+        if ((e as { status?: number })?.status === 429) throw e;
+      }
+      return { email: em, purpose: 'password_reset', sent: true };
+    }
+    await this.assertInboxFloodCap(em);
+    return { email: em, purpose: 'password_reset', sent: true };
+  }
+
+  /** CUS-014 reset password with the emailed code: 5-guess budget
+   *  (reserveOtpAttempt), atomic single-use claim, new password
+   *  hashed, mustChangePassword cleared, inbox ownership proven so
+   *  emailVerified is set, and EVERY session revoked
+   *  (centralRevoke bumps tokenVersion) — a reset after a theft
+   *  must kill the thief's sessions too. No token is returned:
+   *  the user signs in fresh with the new password. */
+  async resetPassword(email: string, code: string, newPassword: string) {
+    assertPasswordByteCap(newPassword);
+    const em = email.trim().toLowerCase();
+    const otp = await this.otps.findOne({
+      where: { email: em, purpose: 'password_reset' }, order: { createdAt: 'DESC' },
+    });
+    if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
+      throw new BadRequestException('كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا');
+    }
+    await this.reserveOtpAttempt(otp);
+    if (!(await bcrypt.compare(code, otp.codeHash))) {
+      throw new BadRequestException('كود إعادة التعيين غير صحيح');
+    }
+    const u = await this.users.findOne({ where: { email: em } });
+    if (!u) throw new BadRequestException('كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا');
+    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
+    if ((claimed.affected ?? 0) !== 1) {
+      throw new BadRequestException('كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا');
+    }
+    u.passwordHash = await bcrypt.hash(newPassword, 10);
+    u.mustChangePassword = false;
+    if (!u.emailVerified) {
+      u.emailVerified = true;
+      if (!u.activationMethod) u.activationMethod = 'code';
+    }
+    await this.users.save(u);
+    await this.clearInboxRecencyGate(em);
+    await this.centralRevoke(u.id, 'password-reset');
+    return { reset: true };
   }
 
   async verifyEmail(email: string, code: string, password?: string, ctx?: RequestContext) {
@@ -2434,6 +2508,20 @@ export class AuthController {
   @Post('resend-code')
   resendCode(@Body(new ValidationPipe({ whitelist: true })) dto: ResendCodeDto) {
     return this.svc.resendEmailCode(dto.email);
+  }
+
+  /** CUS-014: request a password-reset code. Generic response always
+   *  (no account enumeration); the code is emailed only when the
+   *  account exists. */
+  @Post('forgot-password')
+  forgotPassword(@Body(new ValidationPipe({ whitelist: true })) dto: ForgotPasswordDto) {
+    return this.svc.forgotPassword(dto.email);
+  }
+
+  /** CUS-014: reset with the emailed code. Revokes every session. */
+  @Post('reset-password')
+  resetPassword(@Body(new ValidationPipe({ whitelist: true })) dto: ResetPasswordDto) {
+    return this.svc.resetPassword(dto.email, dto.code, dto.newPassword);
   }
 
   @Post('login-email')
