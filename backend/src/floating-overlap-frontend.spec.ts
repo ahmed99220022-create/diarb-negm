@@ -3,7 +3,7 @@ const html = fs.readFileSync(path.join(__dirname,'../../frontend/index.html'),'u
 describe('floating search/assistant overlap',()=>{
   it('reserves safe-area clearance globally',()=>{
     expect(html).toContain('--dn-fab-clearance:calc(86px + env(safe-area-inset-bottom,0px))');
-    expect(html).toContain('--dn-fab-clearance:calc(152px + env(safe-area-inset-bottom,0px))');
+    expect(html).toContain('--dn-fab-clearance:calc(92px + env(safe-area-inset-bottom,0px))');
     expect(html).toContain('#app{padding-bottom:var(--dn-fab-clearance)}');
     expect(html).toContain('scroll-padding-bottom:var(--dn-fab-clearance)');
     expect(html).toContain('footer.site{padding-bottom:var(--dn-fab-clearance)}');
@@ -14,5 +14,11 @@ describe('floating search/assistant overlap',()=>{
     expect(html).toContain('max-width:min(380px,calc(100vw - 280px))');
     expect(html).toContain('.toast-zone{bottom:var(--dn-fab-clearance)');
     expect(html).not.toContain('position:fixed;bottom:0;left:0;right:0;z-index:99998');
+  });
+  it('mobile fab sits in a reserved opaque dock, never floating over section cards',()=>{
+    expect(html).toContain('--dn-fab-bottom:calc(12px + env(safe-area-inset-bottom,0px))');
+    expect(html).toMatch(/body::after\{content:"";position:fixed;left:0;right:0;bottom:0;height:calc\(76px \+ env\(safe-area-inset-bottom,0px\)\);background:var\(--surface\)[^}]*z-index:249/);
+    expect(html).not.toContain('--dn-fab-bottom:calc(84px');
+    expect(html).not.toContain('.asst-fab .asst-fab-label{display:none}');
   });
 });
