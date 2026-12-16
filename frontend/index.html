@@ -58706,6 +58706,46 @@ var DICT = {
 'قالب-صلاحيات-الفريق.xlsx':'team-permissions-template.xlsx',
 'كما يظهر عند الدفع':'as it appears at payment',
 'أبو يوسف — كهرباء وصيانة':'Abu Youssef — Electrical & Maintenance',
+/* EN residue 27 (2026-12-16, from bf4e2eb): last real-UI strings from
+   en-residue-3c177c1.md. Single-word keys (بند/ليه/وعليه) are
+   whole-node exact only, so user text is never partially rewritten;
+   «N بند» composites go through COUNTED below. */
+'تذاكر دعم لسه مفتوحة':'Support tickets still open',
+'متوسط زمن أول رد':'Average first response time',
+'متوسط زمن الحل':'Average resolution time',
+'بند':'items',
+'غير متاح بند':'Items unavailable',
+'لم يصلني باقي الدفع':'I did not receive the remaining payment',
+'جاري تحميلها من المنصة':'loading it from the platform',
+'للمالك أو مفوّض الإعدادات':'For the owner or settings delegate',
+'مناديب الشركة':'Company couriers',
+'دعوات الانضمام الواردة':'Incoming join invitations',
+'كشف حسابي المنفصل':'My separate account statement',
+'إعادة تعيين الفلاتر':'Reset filters',
+'تصدير المستحقات CSV':'Export dues CSV',
+'تصدير المستحقات Excel (.xlsx)':'Export dues Excel (.xlsx)',
+'مثال: محمد أحمد':'Example: Mohamed Ahmed',
+'اسم صاحب الحساب كما يظهر عند الدفع (مثال: محمد أحمد)':'Account holder name as it appears at payment (Example: Mohamed Ahmed)',
+'اكتب اسم المنتج الأول عشان نولّد له صورة.':'Enter the product name first so we can generate an image for it.',
+'التوليد ما كملش — حاول مرة أخرى.':'Generation did not finish — try again.',
+'تم اعتماد الصورة المولّدة — هتظهر مع المنتج.':'Generated image approved — it will appear with the product.',
+'ماقدرناش نعتمد الصورة — حاول مرة أخرى.':'We could not approve the image — try again.',
+'ماقدرناش نرفض الصورة — حاول مرة أخرى.':'We could not reject the image — try again.',
+'ماقدرناش نجيب رصيدك دلوقتي — ده مش صفر':'We could not fetch your balance right now — this is not zero',
+'مهام داخلية لسه شغالة':'Internal tasks still in progress',
+'تجاوزت موعدها النهائي':'Past their deadline',
+'خلصت واتسجلت':'Completed and recorded',
+'٪ (':'% (',
+'من تاريخ الاستحقاق':'From due date',
+'ليه':'Due to us',
+'وعليه':'Due from us',
+/* Composites of the same 27 items that the extractor cannot see
+   (split text nodes / dynamic suffixes), verified via translateString. */
+'عمولة المنصة':'Platform commission',
+'كشف حسابي المنفصل — حر':'My separate account statement — Freelance',
+'٪ (زيادة)':'% (Increase)',
+'٪ (نقصان)':'% (Decrease)',
+'٪ (ثابت)':'% (Fixed)'
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
@@ -58715,7 +58755,7 @@ var PHRASE_RES = KEYS.filter(function(k){return k.length>=3 && /\s/.test(k);}) /
 });
 function digits(s){return s.replace(/[\u0660-\u0669]/g,function(c){return String(c.charCodeAt(0)-0x660);})
   .replace(/[\u06F0-\u06F9]/g,function(c){return String(c.charCodeAt(0)-0x6F0);})
-  .replace(/\u066B/g,'.').replace(/\u066C/g,',').replace(/،/g,', ');}
+  .replace(/\u066B/g,'.').replace(/\u066C/g,',').replace(/\u066A/g,'%').replace(/،/g,', ');}
 var translateCache = (typeof Map !== 'undefined') ? new Map() : null;
 function translateString(s){
   if(!s || !AR.test(s)) return s;
@@ -58762,7 +58802,7 @@ function translateStringUncached(s){
     'خدمة':['service','services'],'صورة':['photo','photos'],'ملف':['file','files'],
     'يوم':['day','days'],'أيام':['day','days'],'ساعة':['hour','hours'],'دقيقة':['minute','minutes'],
     'ثانية':['second','seconds'],'قيد المراجعة':['under review','under review'],
-    'جديد':['new','new'],'نشط':['active','active'],'مدفوع':['paid','paid']};
+    'جديد':['new','new'],'نشط':['active','active'],'مدفوع':['paid','paid'],'بند':['item','items']};
   var cm = core.match(/^(.+?)\s*\((\d+|…)(?:\s+(.+))?\)$/);
   if(cm && Object.prototype.hasOwnProperty.call(DICT, cm[1].trim())
      && (!cm[3] || COUNTED[cm[3].trim()] || Object.prototype.hasOwnProperty.call(DICT, cm[3].trim()))){
