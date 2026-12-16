@@ -293,6 +293,19 @@
       .prod-foot{display:flex;align-items:center;gap:8px;margin-top:7px}
       .prod-foot .price{font-size:1.08rem}
       .stock-out{color:var(--danger);font-weight:800;font-size:.85rem}
+      /* صفحة تفاصيل المنتج: على الديسكتوب الكارت يملأ عرض المحتوى
+         بعمودين (صورة + تفاصيل) بدل عمود ضيق وفراغ كبير جنبه؛
+         الموبايل يفضل عمود واحد زي ما هو. */
+      .dn-product-detail{max-width:560px}
+      @media (min-width:900px){
+        .dn-product-detail{max-width:none}
+        .dn-product-detail .prod-card{flex-direction:row;align-items:stretch}
+        .dn-product-detail .prod-img{flex:0 0 44%;width:44%;height:auto;min-height:320px}
+        .dn-product-detail .prod-img svg{width:84px;height:84px}
+        .dn-product-detail .prod-body{flex:1;min-width:0;padding:26px 28px;gap:10px;justify-content:center}
+        .dn-product-detail .prod-body p{font-size:1rem;line-height:1.7}
+        .dn-product-detail .prod-foot .price{font-size:1.45rem}
+      }
 
       /* ---------- Panels (vendor/admin/courier) ---------- */
       .panel-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
@@ -23795,7 +23808,7 @@ function renderProductPage(){
   h += '<div class="panel-head"><h1>'+escU(p.name)+'</h1></div>';
   if(b && b.closedStatus && b.closedStatus.closed) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>';
   if(b && !b.active) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة — ماينفعش الطلب منه دلوقتي.</span></div>';
-  h += '<div style="max-width:560px">' + prodCard(p, true) + '</div>';
+  h += '<div class="dn-product-detail">' + prodCard(p, true) + '</div>';
   h += '<div class="form-actions" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">'
     + (b ? '<button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">عرض كل منتجات '+escU(b.name)+'</button>' : '')
     + '<button class="btn btn-soft" onclick="dnCopyProductLink(\''+p.id+'\')">نسخ رابط المنتج</button>'

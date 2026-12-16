@@ -55,4 +55,11 @@ describe('floating search/assistant overlap',()=>{
     expect(html).toContain('data-banner-key');
     expect(html).toMatch(/function dnInlineBanner\(msg, key\)\{[\s\S]*?x\.onclick = function\(\)\{ try\{ d\.remove\(\); \}/);
   });
+  it('product detail fills desktop width in two columns, mobile stays single column',()=>{
+    expect(html).toContain("'<div class=\"dn-product-detail\">' + prodCard(p, true) + '</div>'");
+    expect(html).not.toContain("'<div style=\"max-width:560px\">' + prodCard(p, true)");
+    expect(html).toContain('.dn-product-detail{max-width:560px}');
+    expect(html).toMatch(/@media \(min-width:900px\)\{[\s\S]*?\.dn-product-detail\{max-width:none\}[\s\S]*?\.dn-product-detail \.prod-card\{flex-direction:row/);
+    expect(html).toContain('.dn-product-detail .prod-img{flex:0 0 44%;width:44%');
+  });
 });
