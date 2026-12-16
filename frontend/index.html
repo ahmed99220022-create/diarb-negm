@@ -1609,6 +1609,7 @@ function dnClearLocalSessionDrafts(){
   }catch(e){}
   try{ sessionStorage.removeItem('dnScreen_v1'); }catch(e){}
   try{ if(typeof jrResetInMemory === 'function') jrResetInMemory(); }catch(e){}
+  try{ ASST = []; HELPCHAT = []; }catch(e){} /* محادثة المساعد ما تتورّثش لحساب تاني على نفس الجهاز */
   try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
 }
 /* طلب واحد للخادم: يضيف التوكن إن وُجد، ويعيد JSON، ويرمي خطأً مميزًا عند فشل
@@ -4489,7 +4490,7 @@ document.addEventListener('change', function(ev){
   var t = ev && ev.target;
   if(t && t.getAttribute && t.getAttribute('aria-invalid') === 'true') dnClearFieldError(t);
 });
-function closeModal(){ try{ if(window.__dnCartOpen){ window.__dnCartOpen=false; if(location.hash==='#cart'||location.hash==='#checkout'){ var _h=(typeof navHash==='function')?navHash():'#home'; history.replaceState({dnScreen:_h},'',_h); if(typeof dnSaveScreen==='function') dnSaveScreen(); } } }catch(e){} if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; dnRefreshBackgroundInert(); /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }function openModal(html, opts){
+function closeModal(){ try{ if(window.__dnCartOpen){ window.__dnCartOpen=false; if(location.hash==='#cart'||location.hash==='#checkout'){ var _h=(typeof navHash==='function')?navHash():'#home'; history.replaceState({dnScreen:_h},'',_h); if(typeof dnSaveScreen==='function') dnSaveScreen(); } } }catch(e){} if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; dnRefreshBackgroundInert(); /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof asstFabVisible==='function' && asstFabVisible()) ? '' : 'none'; }function openModal(html, opts){
   /* F32-PERFA11Y (A2): احفظ العنصر الذي فتح الحوار لإعادة التركيز إليه عند الإغلاق. */
   try{ var __ae = document.activeElement; var __mz0 = document.getElementById('modalZone'); if(__ae && !(__mz0 && __mz0.contains(__ae))) window.__dnLastFocus = __ae; }catch(e){}
   var title = '';
@@ -7074,7 +7075,7 @@ function renderVendor(){
                           : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
                           : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
   var h = '<div class="panel-head"><h1>' + (_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي') + '</h1></div>'
-    + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status" data-dash-state="'+dnDashKind(dnDashMirror(newCount))+'"><b>محتاج إجراء دلوقتي:</b> ' + dnDashMirror(newCount) + ' طلب جديد' + (typeof vendorVis === 'function' && vendorVis('bookings') ? ' — والحجوزات في تبويبها حسب صلاحيتك' : '') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</section>' : '')
+    + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status"><b>محتاج إجراء دلوقتي:</b> ' + ((typeof teamCan === 'function' && teamCan('viewOrders')) ? dnDashMirror(newCount) + ' طلب جديد' : 'مهامك اللي ليك صلاحية فيها بس') + ((typeof teamCan === 'function' && teamCan('viewBookings')) ? ' — والحجوزات في تبويبها' : '') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</section>' : '')
     + '<p class="muted" style="margin-top:0">'+(w4VendorTitleFor(b) ? esc(w4VendorTitleFor(b))+' '+esc((S.account&&S.account.name)||'')+' — ' : '')+'نشاطك: <b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+esc(b.area)+'. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'
     + (vendorVis('products') ? '<button class="btn btn-green btn-sm" onclick="vendorTab=\'products\';render()">إضافة / إدارة منتجاتي</button>' : '')
@@ -19436,6 +19437,118 @@ function asstSpeak(html){
 if('speechSynthesis' in window && window.speechSynthesis.onvoiceschanged !== undefined){
   try{ window.speechSynthesis.onvoiceschanged = function(){}; }catch(e){}
 }
+/* ===== مساعد سهل لكل دور (أحمد 2026-12-16): العميل والتاجر والموظف
+   يحسّوا إن التطبيق سهل جدًا. المساعد ظاهر لكل الأدوار، أسئلته الجاهزة
+   حسب دورك، وبيشرح أي خطوة في 3 خطوات بس مع زر يودّيك للمكان الصحيح.
+   ما بينفّذش فلوس ولا بيغيّر بيانات لوحده، واللي مالكش صلاحية فيه
+   بيقولك إنه مخفي وتطلبه من صاحب النشاط — من غير ما يفتح لك حاجة. */
+function asstFabVisible(){
+  try{
+    var sp = document.getElementById('splash');
+    if(sp && !sp.classList.contains('hide')) return false;
+    var mz = document.getElementById('modalZone');
+    if(mz && mz.innerHTML.trim()) return false;
+  }catch(e){}
+  return true;
+}
+function asstRole(){
+  try{
+    if(typeof vendorStaff !== 'undefined' && vendorStaff) return 'employee';
+    if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)) return 'employee';
+    if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof isScopedEmployeeOf === 'function' && isScopedEmployeeOf(VENDOR_BIZ)) return 'employee';
+  }catch(e){}
+  if(typeof role !== 'undefined'){
+    if(role === 'vendor') return 'vendor';
+    if(role === 'courier') return 'courier';
+    if(role === 'admin') return 'admin';
+  }
+  return 'customer';
+}
+function asstRoleLabel(){
+  var r = asstRole();
+  return r === 'vendor' ? 'صاحب نشاط' : (r === 'employee' ? 'موظف في نشاط' : (r === 'courier' ? 'مندوب توصيل' : (r === 'admin' ? 'مالك المنصة أو فريقه' : 'عميل')));
+}
+function asstContextLine(){
+  var r = asstRole(), where = 'الصفحة الرئيسية';
+  try{
+    if(r === 'vendor' || r === 'employee') where = 'لوحة النشاط — تبويب «' + (typeof vendorTab !== 'undefined' ? vendorTab : 'products') + '»';
+    else if(typeof view !== 'undefined' && view && view.page === 'mine') where = 'حسابي — تبويب «' + (typeof mineTab !== 'undefined' ? mineTab : 'orders') + '»';
+    else if(typeof view !== 'undefined' && view && view.page === 'cat') where = 'قسم من الأقسام';
+    else if(typeof view !== 'undefined' && view && view.page === 'biz') where = 'صفحة نشاط';
+    else if(typeof view !== 'undefined' && view && view.page === 'product') where = 'صفحة منتج';
+  }catch(e){}
+  return 'أنت دلوقتي: ' + asstRoleLabel() + ' — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
+}
+function asstChips(){
+  var r = asstRole(), qs;
+  if(r === 'vendor') qs = ['أضيف منتج إزاي؟','أرفع منتجات بإكسل إزاي؟','أأكد إيصال تحويل إزاي؟','أضيف موظف وأديله صلاحيات إزاي؟','أشوف تقاريري ومبيعاتي فين؟','أغيّر مواعيد العمل والإجازات إزاي؟'];
+  else if(r === 'employee') qs = ['أعمل إيه دلوقتي؟','أشوف الطلبات الجديدة فين؟','أأكد إيصال إزاي؟','ليه في حاجات مش ظاهرة ليا؟','أغيّر موعد حجز إزاي؟'];
+  else if(r === 'courier') qs = ['أقبل مهمة توصيل إزاي؟','أسلّم الطلب وأثبت التسليم إزاي؟','أغيّر حالتي متاح أو مشغول إزاي؟'];
+  else if(r === 'admin') qs = ['أراجع طلبات الانضمام فين؟','أشوف التقارير فين؟','أفعّل أو أجمّد خدمة منين؟'];
+  else qs = ['أطلب إزاي؟','أتابع طلبي فين؟','أدفع وأرفع الإيصال إزاي؟','ألغي طلبي أو أطلب استرداد إزاي؟','محفظتي فيها كام وأستخدمها إزاي؟','عاوز دكتور أطفال'];
+  return qs.map(function(q){ return '<button onclick="asstAsk(\'' + q + '\')">' + q + '</button>'; }).join('');
+}
+function asstBtn(label, js){ return '<br /><button class="btn btn-green btn-sm" onclick="closeModal();' + js + '">' + label + '</button>'; }
+function asstSteps(title, steps, btn){
+  return '<b>' + title + '</b><br />' + steps.map(function(s, i){ return (i + 1) + ') ' + s; }).join('<br />') + (btn || '');
+}
+function asstMineBtn(tab, label){ return asstBtn(label, 'mineTab=\'' + tab + '\';goMine()'); }
+function asstVendorBtn(tab, label){
+  /* الموظف: الزر بس لو التبويب من صلاحيته فعلًا — غير كده شرح بلا زر */
+  var r = asstRole();
+  if(r === 'employee'){
+    var perm = {orders:'viewOrders', bookings:'viewBookings', products:null, payments:'viewPayments', reports:null, hours:null}[tab];
+    var ok = false;
+    try{
+      if(tab === 'products') ok = (typeof teamCanAnyProduct === 'function') && teamCanAnyProduct();
+      else if(perm) ok = (typeof teamCan === 'function') && teamCan(perm);
+      else ok = true;
+    }catch(e){}
+    if(!ok) return '<br /><span class="muted">الجزء ده مش من صلاحياتك، عشان كده مش ظاهر لك. اطلب من صاحب النشاط يفعّله لك من «فريقي».</span>';
+  }
+  return asstBtn(label, 'vendorTab=\'' + tab + '\';if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\');render()');
+}
+function asstGuideAnswer(Q){
+  var r = asstRole();
+  var has = function(){ for(var i = 0; i < arguments.length; i++){ if(Q.indexOf(arguments[i]) > -1) return true; } return false; };
+  /* «أعمل إيه؟» — قائمة البداية حسب الدور */
+  if(has('اعمل ايه','ابدأ منين','مش فاهم','ساعدني','help me','what should i do')){
+    if(r === 'vendor') return asstSteps('ابدأ من دول بالترتيب:', ['شوف «الطلبات» الجديدة ورد عليها.','أكّد أي إيصال تحويل مستني في «مدفوعات نشاطي».','ضيف أو عدّل منتجاتك، واتأكد إن مواعيد العمل صح.'], asstVendorBtn('orders','افتح الطلبات'));
+    if(r === 'employee') return asstSteps('مهامك دلوقتي:', ['افتح «الطلبات» وشوف الجديد اللي محتاج إجراء.','الحجوزات في تبويبها لو من صلاحيتك.','أي حاجة مش ظاهرة لك مش من صلاحيتك — اطلبها من صاحب النشاط.'], asstVendorBtn('orders','افتح الطلبات'));
+    if(r === 'courier') return asstSteps('ابدأ كده:', ['خلي حالتك «متاح» عشان توصلك المهام.','اقبل المهمة، وبعدين «تم الاستلام» ثم «على الطريق» ثم «تم التسليم».','سلّم بكود العميل لو مطلوب.'], asstBtn('افتح مهام التوصيل','if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'courier\')'));
+    return asstSteps('أهلًا بيك، الموضوع سهل:', ['اختار القسم أو اكتب اللي بتدور عليه في البحث.','افتح النشاط، ضيف اللي عاوزه في السلة، وأكّد الطلب.','تابع طلبك من «حسابي — طلباتي وحجوزاتي».'], asstBtn('تصفح الأقسام','goHome()'));
+  }
+  /* عميل */
+  if(r === 'customer'){
+    if(has('اطلب ازاي','اطلب','اشتري','order how')) return asstSteps('تطلب في 3 خطوات:', ['افتح القسم واختار النشاط.','ضيف المنتج في السلة وراجع الكمية.','أكّد الطلب واختار طريقة الدفع اللي النشاط عارضها.'], asstBtn('تصفح الأقسام','goHome()'));
+    if(has('اتابع','تتبع','طلبي فين','وصل فين','track')) return asstSteps('تتابع طلبك كده:', ['افتح «حسابي».','ادخل «تتبع طلبي» أو «طلباتي وحجوزاتي».','هتلاقي حالة الطلب وخطواته أول بأول.'], asstMineBtn('tracking','افتح تتبع طلبي'));
+    if(has('الغي','استرداد','ارجع فلوسي','refund','cancel')) return asstSteps('الإلغاء والاسترداد:', ['افتح الطلب من «طلباتي وحجوزاتي».','اختار الإلغاء أو طلب الاسترداد واكتب السبب.','الاسترداد بيكون على قد اللي دفعته فعلًا، وبيوصلك إشعار بكل خطوة.'], asstMineBtn('orders','افتح طلباتي'));
+    if(has('محفظتي','محفظه','wallet')) return asstSteps('محفظتك:', ['افتح «حسابي — محفظتي».','هتلاقي رصيدك عند كل نشاط لوحده.','الرصيد بيزيد بس لما يرجع لك مبلغ استرداد حقيقي.'], asstMineBtn('wallet','افتح محفظتي'));
+    if(has('ادفع','ايصال','رفع الايصال','pay','receipt')) return asstSteps('الدفع ورفع الإيصال:', ['في تأكيد الطلب اختار طريقة الدفع اللي النشاط عارضها: كاش أو محفظة أو إنستا باي أو حساب بنكي.','لو حوّلت، ارفع صورة الإيصال من نفس الطلب.','النشاط بيأكد الاستلام ويوصلك إشعار.'], asstMineBtn('payments','افتح مدفوعاتي'));
+    if(has('عنواني','عناويني','address')) return asstSteps('عناوينك:', ['افتح «حسابي — عناويني».','ضيف عنوانك وحدد مكانك على الخريطة لو حابب.','العنوان المحفوظ بيظهر لك جاهز وقت الطلب.'], asstMineBtn('addresses','افتح عناويني'));
+    if(has('انضم','ابيع','افتح نشاط','join','sell')) return asstSteps('تفتح نشاطك:', ['افتح «حسابي — الانضمام للمنصة».','املأ بيانات نشاطك وابعت الطلب.','بعد الاعتماد هتظهر لك لوحة نشاطك وتضيف منتجاتك.'], asstMineBtn('join','افتح الانضمام للمنصة'));
+    if(has('لغه','انجليزي','english','language')) return 'تقدر تبدّل اللغة من زر اللغة فوق، وانت واقف في نفس الشاشة — كل حاجة بتفضل زي ما هي، اللغة بس اللي بتتغير.';
+  }
+  /* تاجر وموظف */
+  if(r === 'vendor' || r === 'employee'){
+    if(has('اكسل','excel')) return asstSteps('ترفع منتجاتك بإكسل:', ['افتح «المنتجات» ونزّل قالب الإكسل.','املأ منتجاتك في القالب وارفعه.','راجع المعاينة والأخطاء، وبعدين أكّد الرفع.'], asstVendorBtn('products','افتح المنتجات'));
+    if(has('اضيف منتج','منتج جديد','add product')) return asstSteps('تضيف منتج:', ['افتح «المنتجات» واضغط إضافة منتج.','اكتب الاسم والسعر، والصورة لو موجودة.','احفظ — المنتج بيظهر للعملاء على طول.'], asstVendorBtn('products','افتح المنتجات'));
+    if(has('ايصال','تاكيد تحويل','أكد تحويل','receipt')) return asstSteps('تأكيد إيصال تحويل:', ['افتح «مدفوعات نشاطي والتسويات».','راجع الإيصال والمبلغ واسم المحوّل.','أكّد بس لو المبلغ وصل فعلًا، أو ارفض بسبب واضح.'], asstVendorBtn('payments','افتح المدفوعات'));
+    if(has('طلبات جديده','الطلبات','orders')) return asstSteps('طلباتك:', ['افتح تبويب «الطلبات».','الطلب الجديد بيبان بعدد «جديد» جنب التبويب.','افتح الطلب ورد عليه خطوة بخطوة، والعميل بيوصله إشعار.'], asstVendorBtn('orders','افتح الطلبات'));
+    if(has('حجز','موعد','اجازه','مواعيد العمل','booking','hours')) return asstSteps('الحجوزات والمواعيد:', ['الحجوزات في تبويب «الحجوزات».','مواعيد العمل والإجازات من تبويب «مواعيد العمل والإجازات».','لو حصل طارئ، سجّله من نفس المكان والعملاء المتأثرين بيختاروا البديل المناسب.'], asstVendorBtn('bookings','افتح الحجوزات'));
+    if(has('موظف','صلاحيات','فريقي','team','permission')){
+      if(r === 'employee') return 'صلاحياتك بيحددها صاحب النشاط من تبويب «فريقي». اللي مالكش صلاحية فيه مش بيظهر لك أصلًا، ولو محتاج صلاحية زيادة اطلبها منه وهو يفعّلها لك.';
+      return asstSteps('تضيف موظف وتديله صلاحيات:', ['افتح تبويب «فريقي».','ابحث عن الموظف باسمه ورقم موبايله مع بعض.','فعّل له الصلاحيات اللي محتاجها بس في نشاطك.'], asstBtn('افتح فريقي','vendorTab=\'team\';if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\');render()'));
+    }
+    if(has('مش ظاهر','ليه مش شايف','مش باين')) return 'اللي مش ظاهر لك مش من صلاحياتك في النشاط ده، وده مقصود عشان كل واحد يشوف اللي يخصه بس. اطلب من صاحب النشاط يفعّل لك الصلاحية من تبويب «فريقي».';
+    if(has('تقارير','مبيعاتي','report')) return asstSteps('تقاريرك:', ['افتح تبويب «تقاريري».','فلتر بالتاريخ أو العميل أو الحالة.','الإجمالي اللي فوق هو نفسه مجموع التفاصيل اللي تحت.'], asstVendorBtn('reports','افتح تقاريري'));
+    if(has('اشتراك','عموله','subscription','commission')) return asstSteps('الاشتراك والعمولة:', ['افتح تبويب «الاشتراك الشهري».','هتلاقي حالتك والمبلغ وموعد التجديد.','ادفع بالطريقة المعروضة وارفع الإيصال لو مطلوب.'], asstVendorBtn('sub','افتح الاشتراك'));
+    if(has('طرق الدفع','بيانات الدفع','payment method')) return asstSteps('طرق الدفع بتاعتك:', ['افتح «بيانات الدفع الخاصة بي».','اختار الطرق اللي تقبلها: كاش أو محفظة أو إنستا باي أو حساب بنكي.','احفظ، والعميل هيشوف اللي اخترته بس.'], asstVendorBtn('paydetails','افتح بيانات الدفع'));
+  }
+  if(r === 'courier' && has('مهمه','توصيل','اسلم','delivery')) return asstSteps('مهمة التوصيل:', ['اقبل المهمة من قائمة المهام.','امشِ بالترتيب: «تم الاستلام» ثم «على الطريق» ثم «تم التسليم».','لو العميل عنده كود تسليم، دخّله وقت التسليم.'], asstBtn('افتح مهام التوصيل','if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'courier\')'));
+  if(r === 'admin' && has('انضمام','تقارير','تفعيل','تجميد')) return 'من لوحة مالك المنصة: طلبات الانضمام للاعتماد، والتقارير للمتابعة، ومركز التوسع لتفعيل أو تجميد أي خدمة بعد اختبارها. كل إجراء بيتسجل في سجل العمليات.';
+  return null;
+}
 function openAssistant(){
   /* لا يُفتح المساعد قبل الدخول من شاشة الافتتاح — وإلا انفتح خلفها دون أن يراه
      المستخدم وبعدين ظهر له عند الضغط على «ابدأ» بدل قائمة الخدمات */
@@ -19443,19 +19556,10 @@ function openAssistant(){
   if(sp && !sp.classList.contains('hide')) return;
   var fabEl = document.getElementById('asstFab'); if(fabEl) fabEl.style.display='none';
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>المساعد الذكي</h3>'
-    + '<p class="muted small" style="margin-top:0">مساعد منصة ديرب نجم — بيرد على السلام، وبيجاوب بس عن الطلبات والخدمات والأنشطة وصاحب المنصة وأصحاب الأنشطة، من بيانات التطبيق بس ولا يختلق أي بيانات. جرّب الأسئلة الجاهزة أو اكتب سؤالك أو تحدّث بالصوت.</p>'
-    + '<div class="chip-row">'
-    + '<button onclick="asstAsk(\'عاوز ملعب متاح الساعة 8\')">عاوز ملعب متاح الساعة 8</button>'
-    + '<button onclick="asstAsk(\'عاوز دكتور أطفال\')">عاوز دكتور أطفال</button>'
-    + '<button onclick="asstAsk(\'عاوز أرخص محل موبايلات\')">عاوز أرخص محل موبايلات</button>'
-    + '<button onclick="asstAsk(\'عاوز سباك قريب\')">عاوز سباك قريب</button>'
-    + '<button onclick="asstAsk(\'عاوز صيدلية مفتوحة\')">عاوز صيدلية مفتوحة</button>'
-    + '<button onclick="asstAsk(\'السلام عليكم\')">السلام عليكم</button>'
-    + '<button onclick="asstAsk(\'مين صاحب المنصة؟\')">مين صاحب المنصة؟</button>'
-    + '<button onclick="asstAsk(\'إيه الأنشطة الموجودة في المنصة؟\')">إيه الأنشطة الموجودة في المنصة؟</button>'
-    + '</div>'
+    + '<p class="muted small" style="margin-top:0">' + esc(asstContextLine()) + ' بيجاوب من بيانات التطبيق بس ولا يختلق أي بيانات.</p>'
+    + '<div class="chip-row">' + asstChips() + '</div>'
     + '<div class="chat-log" id="asstLog">'
-    + (ASST.length ? ASST.map(function(m){ return '<div class="chat-msg '+m.from+'">'+m.html+'</div>'; }).join('') : '<div class="chat-msg bot">أهلًا! أنا مساعد ديرب نجم — برد على السلام، وبجاوب بس عن اللي يخص المنصة: طلباتك وحجوزاتك، الأنشطة وأصحابها، وصاحب المنصة المهندس أحمد نجاح فرج. اسألني عن ملعب متاح، دكتور أطفال، أرخص موبايلات، سباك قريب، أو صيدلية مفتوحة — وأجيبك من بيانات التطبيق بس.</div>')
+    + (ASST.length ? ASST.map(function(m){ return '<div class="chat-msg '+m.from+'">'+m.html+'</div>'; }).join('') :  '<div class="chat-msg bot">أهلًا بيك! أنا مساعدك في ديرب نجم. اسألني عن أي خطوة جوه التطبيق وأشرحها لك ببساطة، أو دوس سؤال جاهز فوق.</div>')
     + '</div>'
     + '<div class="chat-row"><input id="asst-input" aria-label="اكتب سؤالك للمساعد الذكي" placeholder="اكتب سؤالك بالعربي…" onkeydown="if(event.key===\'Enter\')asstSend()" />'
     + asstMicBtnHtml()
@@ -19496,13 +19600,15 @@ function asstOutingsBiz(){
 }
 function asstAnswer(q){
   var Q = normAr(q);
+  var _guide = asstGuideAnswer(Q); if(_guide) return _guide;
   /* تحية — يرد السلام الأول */
-  if(Q.indexOf('سلام')>-1 || Q.indexOf('اهلا')>-1 || Q.indexOf('مرحبا')>-1 || Q.indexOf('صباح الخير')>-1 || Q.indexOf('مساء الخير')>-1 || Q.indexOf('ازيك')>-1 || Q.indexOf('هاي')>-1 || Q==='hi' || Q==='hello'){
+  var _greetOnly = Q.length < 30 && !/عاوز|دكتور|ملعب|صيدليه|مطعم|موبايل|سباك|طلب|حجز/.test(Q);
+  if(_greetOnly && (Q.indexOf('سلام')>-1 || Q.indexOf('اهلا')>-1 || Q.indexOf('مرحبا')>-1 || Q.indexOf('صباح الخير')>-1 || Q.indexOf('مساء الخير')>-1 || Q.indexOf('ازيك')>-1 || Q==='هاي' || Q==='hi' || Q==='hello')){
     return 'وعليكم السلام ورحمة الله وبركاته، أهلًا بيك في منصة ديرب نجم. أقدر أساعدك في أي طلب أو خدمة داخل المنصة: تحجز ملعب، تلاقي دكتور، تطلب من مطعم أو صيدلية، أو تعرف أنشطة المنصة وأصحابها. اسألني عن أي حاجة من دي.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goMine()">طلباتي وحجوزاتي</button> <button class="btn btn-soft btn-sm" onclick="closeModal();goHome()">تصفح الأقسام</button>';
   }
   /* صاحب المنصة */
   if(Q.indexOf('صاحب المنص')>-1 || Q.indexOf('صاحب التطبيق')>-1 || Q.indexOf('مالك المنص')>-1 || Q.indexOf('مين صاحب')>-1 || Q.indexOf('احمد نجاح')>-1){
-    return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b> — مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goMine()">مركز المساعدة</button>';
+    return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b> — مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.<br /><button class="btn btn-green btn-sm" onclick="closeModal();mineTab=\'help\';goMine()">مركز المساعدة</button>';
   }
   /* نشاط بعينه مذكور بالاسم في السؤال — يُجاب عنه هو قبل القائمة العامة */
   var namedBiz = null;
@@ -19544,7 +19650,7 @@ function asstAnswer(q){
   }
   /* Outings & games availability — نفس فرع الملعب أعلاه بصياغة المكان
      (ملاهي أطفال/بلايستيشن/بولينج/خروجات/ألعاب) */
-  if(Q.indexOf('ملاهي')>-1 || Q.indexOf('بلايستيشن')>-1 || Q.indexOf('بلاي ستيشن')>-1 || Q.indexOf('بولينج')>-1 || Q.indexOf('خروج')>-1 || Q.indexOf('العاب')>-1 || Q.indexOf('ألعاب')>-1){
+  if(Q.indexOf('ملاهي')>-1 || Q.indexOf('بلايستيشن')>-1 || Q.indexOf('بلاي ستيشن')>-1 || Q.indexOf('بولينج')>-1 || (Q.indexOf('خروج')>-1 && Q.indexOf('حساب')<0) || Q.indexOf('العاب')>-1 || Q.indexOf('ألعاب')>-1){
     var ob = asstOutingsBiz();
     if(!ob) return asstNoResult();
     var of = (S.outings && S.outings[ob.id]) || null;
@@ -19561,10 +19667,10 @@ function asstAnswer(q){
   }
   /* Doctor by specialty */
   if(Q.indexOf('دكتور')>-1 || Q.indexOf('طبيب')>-1 || Q.indexOf('عياده')>-1){
-    var specs = ['اطفال','اسنان','عيون','جعنده','عظام','باطنه','تقويم'];
+    var specs = ['اطفال','اسنان','عيون','جلديه','عظام','باطنه','تقويم','نسا','قلب','مخ','اعصاب','انف','اذن','مسالك','جراحه'];
     var found = null;
     specs.forEach(function(s){ if(Q.indexOf(s)>-1) found = s; });
-    var docs = found ? S.doctors.filter(function(d){ var b = bizOf(d.biz); return normAr(d.spec).indexOf(found)>-1 || normAr(d.name).indexOf(found)>-1 || (b && normAr(b.name + ' ' + (b.desc||'')).indexOf(found)>-1); }) : S.doctors.slice(0,3);
+    var docs = (S.doctors||[]).filter(function(d){ var b = bizOf(d.biz); if(!b || !b.active) return false; if(!found) return true; return normAr(d.spec||'').indexOf(found)>-1 || (b && normAr(b.name + ' ' + (b.desc||'')).indexOf(found)>-1); }).slice(0,5);
     if(!docs.length) return asstNoResult();
     var h = 'دي النتائج الحقيقية من دليل أطباء التطبيق:<br />';
     docs.forEach(function(d){
@@ -19575,7 +19681,7 @@ function asstAnswer(q){
   }
   /* Cheapest mobile shop */
   if(Q.indexOf('موبايل')>-1 || Q.indexOf('هاتف')>-1){
-    var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; var nm = normAr(p.name || ''); return nm.indexOf('هاتف')>-1 || nm.indexOf('موبايل')>-1 || p.cmp==='smartx5'; }).slice().sort(function(a,b2){ return a.price-b2.price; });
+    var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; var nm = normAr(p.name || ''); if(p.qtyOut || p.stock===0) return false; return nm.indexOf('هاتف')>-1 || nm.indexOf('موبايل')>-1 || p.cmp==='smartx5'; }).slice().sort(function(a,b2){ return a.price-b2.price; });
     if(!phones.length) return asstNoResult();
     var best = phones[0]; var bb = bizOf(best.biz);
     return 'أرخص موبايل على المنصة من بين '+phones.length+' هاتفًا معروضًا: <b>'+esc(best.name)+'</b> بسعر <b>'+egp(best.price)+'</b> في محل «'+esc(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+best.id+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
@@ -19588,28 +19694,28 @@ function asstAnswer(q){
   if(svcHit){
     var provs = [];
     (S.businesses||[]).filter(function(b){ return b.cat==='homesvc' && b.active; }).forEach(function(b){
-      (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p); }).forEach(function(p){ provs.push({name:b.name+' — '+p.name, price:p.price}); });
+      (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p) && normAr(p.name+' '+(p.desc||'')+' '+(b.desc||'')).indexOf(normAr(svcHit))>-1; }).forEach(function(p){ provs.push({name:b.name+' — '+p.name, price:p.price}); });
     });
     if(!provs.length) return asstNoResult();
     var h2 = 'مقدمو خدمة «'+esc(svcHit)+'» المسجلون على المنصة:<br />';
-    provs.forEach(function(p){ h2 += '<br /><b>'+esc(p.name)+'</b> — '+egp(p.price); });
+    provs.slice(0,5).forEach(function(p){ h2 += '<br /><b>'+esc(p.name)+'</b> — '+egp(p.price); });
     return h2 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'homesvc\')">اطلب الخدمة واستقبل العروض</button>';
   }
   /* Open pharmacy */
   if(Q.indexOf('صيدليه')>-1 || Q.indexOf('صيدلية')>-1 || Q.indexOf('دواء')>-1 || Q.indexOf('دوا')>-1){
-    var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active && x.hours.indexOf('24')>-1; });
+    var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active && String(x.hours||'').indexOf('24')>-1; });
     var list = open24.length ? open24 : S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active; });
     if(!list.length) return asstNoResult();
     var h3 = 'الصيدليات المسجلة في التطبيق:<br />';
-    list.forEach(function(x){ h3 += '<br /><b>'+esc(x.name)+'</b> — '+esc(x.area)+' — مواعيدها: '+esc(x.hours); });
+    list.forEach(function(x){ h3 += '<br /><b>'+esc(x.name)+'</b> — '+esc(x.area)+' — مواعيدها: '+esc(x.hours||'—'); });
     return h3 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'pharmacy\')">ابحث عن دواء أو ارفع روشتة</button>';
   }
   /* Restaurant */
   if(Q.indexOf('مطعم')>-1 || Q.indexOf('اكل')>-1 || Q.indexOf('مشويات')>-1){
-    var rests = S.businesses.filter(function(x){ return x.cat==='food' && x.active; }).slice().sort(function(a,b2){ return b2.rating-a.rating; });
+    var rests = S.businesses.filter(function(x){ return x.cat==='food' && x.active; }).slice().sort(function(a,b2){ return (b2.rating||0)-(a.rating||0); });
     if(!rests.length) return asstNoResult();
     var h4 = 'أعلى المطاعم تقييمًا:<br />';
-    rests.slice(0,3).forEach(function(x){ h4 += '<br /><b>'+esc(x.name)+'</b> — ★ '+x.rating.toFixed(1)+' — '+esc(x.area); });
+    rests.slice(0,3).forEach(function(x){ h4 += '<br /><b>'+esc(x.name)+'</b> — ★ '+(typeof x.rating==='number' ? x.rating.toFixed(1) : '—')+' — '+esc(x.area); });
     return h4 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'food\')">تصفح المطاعم واطلب</button>';
   }
   /* Jobs */
@@ -19631,7 +19737,7 @@ function asstAnswer(q){
     }
     return asstNoResult();
   }
-  return 'أنا مساعد منصة ديرب نجم، وبرد بس عن التطبيق — لو عاوزني أساعدك في أي حاجة داخل التطبيق. أما خارج التطبيق فمقدرش، لأني واخد أوامر بكده.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">تصفح أقسام المنصة</button>';
+  return 'أنا مساعد منصة ديرب نجم، وبرد بس عن التطبيق — لو عاوزني أساعدك في أي حاجة داخل التطبيق. أما خارج التطبيق فمقدرش، لأني واخد أوامر بكده.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">تصفح أقسام المنصة</button> <button class="btn btn-soft btn-sm" onclick="closeModal();mineTab=\'help\';goMine()">افتح تذكرة مساعدة</button>';
 }
 /* ================= Phase 8 helpers (Ahmed 2026-11-25 20:07-20:16) ================= */
 /* ---- Direct-to-vendor payment details (backend field: paymentDetails) ---- */
@@ -19946,7 +20052,7 @@ try{
     fab.onclick = openAssistant;
     document.body.appendChild(fab);
     var _render = render;
-    render = function(){ _render(); updateBell(); updateSoundBtn(); applyTheme(); var f = document.getElementById('asstFab'); if(f) f.style.display = (role==='customer') ? '' : 'none'; };
+    render = function(){ _render(); updateBell(); updateSoundBtn(); applyTheme(); var f = document.getElementById('asstFab'); if(f) f.style.display = asstFabVisible() ? '' : 'none'; };
     render();
   }catch(e){}
 })();
