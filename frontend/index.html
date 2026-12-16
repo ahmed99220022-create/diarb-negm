@@ -10095,7 +10095,7 @@ function adminSettings(){
     }
     var __ec = (typeof W4 !== 'undefined' && W4 && W4.expansionCenter) ? W4.expansionCenter : null;
     h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">مركز تحكم التوسع <span class="demo-badge">للمالك بس</span></h3>'
-      + '<p class="small muted" style="margin:0 0 12px">كل خدمة مكتوب جنبها المستخدم حاليًا واللينك الشغال. اكتب البديل في خاناته، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس عشان التطبيق ما ينكسرش. الأسرار بتتحفظ مشفرة ومش بتظهر تاني.</p>';
+      + '<p class="small muted" style="margin:0 0 12px">كل خدمة مكتوب جنبها المستخدم دلوقتي واللينك الشغال. اكتب البديل في خاناته، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس عشان التطبيق ما ينكسرش. الأسرار بتتحفظ مشفرة ومش بتظهر تاني.</p>';
     if(!__ec) h += '<div class="small">جاري تحميل الخدمات…</div>';
     else if(__ec.error) h += '<div class="small">ماقدرناش نحمّل مركز التحكم — حدّث الصفحة وحاول تاني.</div>';
     else h += (__ec.services || []).map(function(svc){
@@ -10109,12 +10109,12 @@ function adminSettings(){
           + '<div class="small muted" style="margin-top:4px">'+esc(f.helpAr)+'</div></div>';
       }).join('');
       var currentLink = svc.currentLink
-        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
+        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
         : 'رابط داخلي سري — مش بيظهر';
       return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
         + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
         + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
-        + '<div class="small" style="margin:6px 0">المستخدم حاليًا: <b>'+esc(svc.currentProvider)+'</b></div>'
+        + '<div class="small" style="margin:6px 0">المستخدم دلوقتي: <b>'+esc(svc.currentProvider)+'</b></div>'
         + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
         + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.</div>')
         + '<div class="form-grid" style="margin-top:10px">'+fields+'</div>'
