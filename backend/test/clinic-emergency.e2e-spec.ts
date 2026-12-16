@@ -1,0 +1,166 @@
+// Clinic emergency sequence (Ahmed 2026-12-16): multi-doctor clinic,
+// secretary scoped to doctor A only, doctor A emergency absence,
+// affected + sequential proposals around existing patients, other
+// doctor stays bookable, confirmed batch notifies, duplicate batch
+// rejected. Real HTTP against a locally booted seeded API.
+// Seed users only (never 01000000003): clinic owner 01000000005,
+// customer 01000000011, secretary 01000000012.
+const BASE = process.env.API_BASE || 'http://localhost:3000';
+
+async function req(method: string, path: string, token?: string, payload?: unknown) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body: body as any };
+}
+async function login(phone: string): Promise<string> {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required');
+  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: pw });
+  expect([200, 201]).toContain(status);
+  return body.token as string;
+}
+function cairoDatePlus(days: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(Date.now() + days * 86400000));
+  const get = (t: string) => parts.find((p) => p.type === t)!.value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+
+describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
+  const D = cairoDatePlus(45);
+  let owner: string; let customer: string; let secretary: string;
+  let clinicId: string; let docA: any; let docB: any;
+  let bA1: any; let bA2: any; let bB: any; let windowId: string;
+
+  beforeAll(async () => {
+    owner = await login('01000000005');
+    customer = await login('01000000011');
+    secretary = await login('01000000012');
+    const resources = await req('GET', '/resources?type=doctor', customer);
+    expect(resources.status).toBe(200);
+    docA = (resources.body as any[]).find((r) => r.nameAr === 'عيادة د. أحمد — أطفال')
+      ?? (resources.body as any[])[0];
+    clinicId = docA.vendorId;
+    const vendors = await req('GET', '/vendors', customer);
+    const clinic = (vendors.body as any[]).find((v) => v.id === clinicId);
+    const created = await req('POST', `/resources/vendor/${clinicId}`, owner, {
+      categoryId: clinic.categoryId, type: 'doctor', nameAr: 'د. سارة — عيادة الاختبار',
+      pricePerUnit: 180, workingHours: { from: '09:00', to: '17:00', slotMinutes: 60 },
+      workingDays: [0, 1, 2, 3, 4, 5, 6],
+    });
+    expect([200, 201]).toContain(created.status);
+    docB = created.body;
+    await req('PATCH', `/resources/${docA.id}`, owner, {
+      workingHours: { from: '09:00', to: '17:00', slotMinutes: 60 },
+      workingDays: [0, 1, 2, 3, 4, 5, 6], daysOff: [], disabledSlots: [],
+    });
+    // Secretary scoped to doctor A for view+reschedule.
+    const invite = await req('POST', `/vendors/${clinicId}/team`, owner, {
+      name: 'صاحب نشاط 4', phone: '01000000012', role: 'receptionist',
+      permissions: ['bookings.view', 'bookings.reschedule'],
+      resourceScopes: {
+        'bookings.view': [docA.id], 'bookings.reschedule': [docA.id],
+      },
+    });
+    expect([200, 201]).toContain(invite.status);
+    const mine = await req('GET', '/team-invitations/mine', secretary);
+    const inv = (mine.body as any[]).find((x) => x.vendorId === clinicId && x.status === 'pending');
+    expect(inv).toBeTruthy();
+    expect(inv.resourceScopes['bookings.reschedule']).toEqual([docA.id]);
+    const accept = await req('POST', `/team-invitations/${inv.id}/accept`, secretary, {});
+    expect([200, 201]).toContain(accept.status);
+
+    const book = async (resourceId: string, startTime: string) => {
+      const r = await req('POST', '/bookings', customer, {
+        resourceId, date: D, startTime, hoursCount: 1, paymentMethod: 'orange_cash',
+      });
+      expect([200, 201]).toContain(r.status);
+      return r.body;
+    };
+    bA1 = await book(docA.id, '10:00');
+    bA2 = await book(docA.id, '11:00');
+    bB = await book(docB.id, '10:00');
+    // Existing patient after absence forces proposals to fill around.
+    await book(docA.id, '14:00');
+  });
+
+  it('secretary sees doctor A affected only, not doctor B', async () => {
+    const list = await req('GET',
+      `/bookings/affected?vendorId=${clinicId}&from=${D}&to=${D}`, secretary);
+    expect(list.status).toBe(200);
+    const ids = (list.body.items as any[]).map((x) => x.id);
+    expect(ids).toContain(bA1.id);
+    expect(ids).not.toContain(bB.id);
+    const denied = await req('GET', `/bookings/${bB.id}`, secretary);
+    expect(denied.status).toBe(403);
+  });
+
+  it('doctor A absence: affected + proposals, B still bookable, A blocked', async () => {
+    const res = await req('POST', `/resources/${docA.id}/emergency-absence`, secretary, {
+      startsAt: `${D}T08:00:00.000Z`, endsAt: `${D}T11:00:00.000Z`,
+      reason: 'ظرف طارئ',
+    });
+    expect([200, 201]).toContain(res.status);
+    windowId = res.body.window.id;
+    const affectedIds = (res.body.affected as any[]).map((x) => x.id);
+    expect(affectedIds).toEqual(expect.arrayContaining([bA1.id, bA2.id]));
+    expect(affectedIds).not.toContain(bB.id);
+    const proposals = res.body.proposedMoves as any[];
+    expect(proposals).toHaveLength(2);
+    expect(proposals.every((p) => p.date && p.startTime)).toBe(true);
+    // No proposal lands on the existing 14:00 patient.
+    expect(proposals.map((p) => p.startTime)).not.toContain('14:00');
+
+    const blocked = await req('POST', '/bookings', customer, {
+      resourceId: docA.id, date: D, startTime: '10:00', hoursCount: 1,
+      paymentMethod: 'orange_cash',
+    });
+    expect(blocked.status).toBe(400);
+    const otherDoctor = await req('POST', '/bookings', customer, {
+      resourceId: docB.id, date: D, startTime: '11:00', hoursCount: 1,
+      paymentMethod: 'orange_cash',
+    });
+    expect([200, 201]).toContain(otherDoctor.status);
+  });
+
+  it('secretary cannot reschedule doctor B; duplicate batch rejected', async () => {
+    const denied = await req('POST', `/bookings/${bB.id}/reschedule`, secretary, {
+      date: D, startTime: '12:00',
+    });
+    expect(denied.status).toBe(403);
+    const dup = await req('POST', '/bookings/reschedule-batch', secretary, {
+      vendorId: clinicId, reason: 'ظرف طارئ',
+      moves: [
+        { bookingId: bA1.id, date: D, startTime: '15:00' },
+        { bookingId: bA1.id, date: D, startTime: '16:00' },
+      ],
+    });
+    expect(dup.status).toBe(400);
+  });
+
+  it('confirmed batch moves A bookings and notifies customer', async () => {
+    const res = await req('POST', '/bookings/reschedule-batch', secretary, {
+      vendorId: clinicId, reason: 'ظرف طارئ',
+      moves: [
+        { bookingId: bA1.id, date: D, startTime: '15:00' },
+        { bookingId: bA2.id, date: D, startTime: '16:00' },
+      ],
+    });
+    expect([200, 201]).toContain(res.status);
+    const notifs = await req('GET', '/notifications', customer);
+    const text = JSON.stringify(notifs.body);
+    expect(text).toContain('ظرف طارئ');
+    const clear = await req('POST', `/resources/${docA.id}/emergency-absence`, owner, {
+      clearWindowId: windowId,
+    });
+    expect([200, 201]).toContain(clear.status);
+  });
+});

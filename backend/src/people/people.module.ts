@@ -42,6 +42,7 @@ import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled, teamMembershipActive, teamRowGrantsWithToggles, } from '../rbac';
 import { parseGrantExpiry, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
+import { normalizeResourceScopes } from '../clinic-scheduling';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -1598,6 +1599,7 @@ export class PeopleService {
       permissionWindows: inv.status === 'pending'
         ? invitationPermissionWindowsView(inv)
         : visibleTeamWindows(inv),
+      resourceScopes: inv.resourceScopes ?? {},
       inviteeName: inviteeName ?? null, vendorName: vendorName ?? null,
       expiresAt: inv.expiresAt ?? null,
       createdAt: inv.createdAt, respondedAt: inv.respondedAt ?? null,
@@ -1623,7 +1625,7 @@ export class PeopleService {
    *  الدعوة المعلّقة ما تمنحش أي حاجة لحد ما العميل يقبلها. */
   async inviteTeamMember(vendorId: string, user: AuthedUser, dto: {
     name?: string; phone?: string; role?: string; permissions?: string[];
-    permissionWindows?: unknown; expiresAt?: string | null;
+    permissionWindows?: unknown; resourceScopes?: unknown; expiresAt?: string | null;
   }) {
     // Tier-1 step-up (auth/stepup-coverage): inviting a team member
     // with permissions is a grant — stale vendor session must re-prove.
@@ -1653,6 +1655,19 @@ export class PeopleService {
       ? this.cleanTeamPermissions(employeeTemplatePermissions(role) ?? [])
       : this.cleanTeamPermissions(dto.permissions);
     const permissionWindows = this.cleanTeamWindows(dto.permissionWindows, user.id);
+    let resourceScopes: Record<string, string[]> = {};
+    if (dto.resourceScopes !== undefined) {
+      try { resourceScopes = normalizeResourceScopes(dto.resourceScopes); }
+      catch (e) { throw new BadRequestException((e as Error).message); }
+      const ids = [...new Set(Object.values(resourceScopes).flat().filter((x) => x !== '*'))];
+      if (ids.length) {
+        const rows = await this.ds.getRepository(BookableResource)
+          .find({ where: ids.map((id) => ({ id })) });
+        if (rows.length !== ids.length || rows.some((r) => r.vendorId !== vendorId)) {
+          throw new BadRequestException('نطاق الموارد فيه مورد مش تابع للنشاط ده');
+        }
+      }
+    }
     // مدة المنح: تاريخ انتهاء اختياري — الغلط/الماضي 400 عربي.
     let grantExpiresAt: Date | null = null;
     try {
@@ -1695,7 +1710,7 @@ export class PeopleService {
       if (pending) throw new ConflictException('في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله');
       return tx.save(tx.create(VendorTeamInvitation, {
         vendorId: vendor.id, inviteeUserId: target.id, invitedBy: user.id,
-        role, permissions, permissionWindows, status: 'pending', expiresAt: grantExpiresAt,
+        role, permissions, permissionWindows, resourceScopes, status: 'pending', expiresAt: grantExpiresAt,
       }));
     });
     const invitePermText = permissions.length
@@ -1715,7 +1730,7 @@ export class PeopleService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'vendor_team.invitation_sent', resourceType: 'vendor_team_invitation',
       resourceId: inv.id, resourceName: vendor.nameAr,
-      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions, permissionWindows, expiresAt: inv.expiresAt ?? null },
+      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions, permissionWindows, resourceScopes, expiresAt: inv.expiresAt ?? null },
     }));
     return this.invitationView(inv, target.fullName, vendor.nameAr);
   }
@@ -1932,13 +1947,15 @@ export class PeopleService {
         teamRow.role = inv.role;
         teamRow.permissions = permissions;
         teamRow.permissionWindows = permissionWindows;
+        teamRow.resourceScopes = inv.resourceScopes ?? {};
         teamRow.status = 'active';
         teamRow.expiresAt = inv.expiresAt ?? null;
         teamRow = await tx.save(teamRow);
       } else {
         teamRow = await tx.save(tx.create(VendorTeamMember, {
           vendorId: vendor.id, userId: user.id, role: inv.role,
-          permissions, permissionWindows, status: 'active', addedBy: inv.invitedBy,
+          permissions, permissionWindows, resourceScopes: inv.resourceScopes ?? {},
+          status: 'active', addedBy: inv.invitedBy,
           expiresAt: inv.expiresAt ?? null,
         }));
       }
@@ -1949,7 +1966,7 @@ export class PeopleService {
         actorId: user.id, actorName: me?.fullName ?? null,
         action: 'vendor_team.invitation_accepted', resourceType: 'vendor_team_invitation',
         resourceId: inv.id, resourceName: vendor.nameAr,
-        details: { vendorId: vendor.id, role: inv.role, permissions, permissionWindows, expiresAt: inv.expiresAt ?? null, courierId: courier?.id ?? null, courierCreated },
+        details: { vendorId: vendor.id, role: inv.role, permissions, permissionWindows, resourceScopes: inv.resourceScopes ?? {}, expiresAt: inv.expiresAt ?? null, courierId: courier?.id ?? null, courierCreated },
       }));
       return { inv, me, courier, courierCreated, teamRow, permissions };
     });

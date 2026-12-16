@@ -1311,6 +1311,18 @@ export class BookableResource {
   /** EGP price per follow-up ordinal: [1st, 2nd, ...] (null = default [0, 50]). */
   @Column({ type: 'jsonb', nullable: true }) followUpPrices?: number[] | null;
   @Column({ default: true }) isActive!: boolean;
+  /** Clinic sequence (Ahmed 2026-12-16): the employee account this
+   *  resource belongs to (the doctor himself). Null = unassigned.
+   *  Assignment lets that employee reach his OWN schedule under a
+   *  granted booking/resource permission; it grants nothing alone. */
+  @Column({ type: 'varchar', nullable: true }) assignedUserId?: string | null;
+  /** Emergency absence windows for THIS resource only
+   *  [{id,startsAt,endsAt,reason,createdBy,createdAt}] — one doctor
+   *  away never closes the whole clinic. [] = none. */
+  @Column({ type: 'jsonb', default: [] }) absenceWindows!: Array<{
+    id: string; startsAt: string; endsAt: string;
+    reason: string | null; createdBy: string; createdAt: string;
+  }>;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -2295,6 +2307,10 @@ export class VendorTeamMember {
    *  القديم بالظبط. الشكل: {id, code, effect, startsAt, endsAt,
    *  createdBy, createdAt} — الكتابة لصاحب النشاط بس. */
   @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
+  /** Resource scope per booking/resource permission (Ahmed
+   *  2026-12-16): {code: ['*'] | [resourceId...] | []}. Absent code =
+   *  legacy activity-wide; secretary may hold named doctors or '*'. */
+  @Column({ type: 'jsonb', default: {} }) resourceScopes!: Record<string, string[]>;
   @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
   /** مدة منح عضوية الفريق (أحمد 2026-12-15): تاريخ انتهاء
    *  الصلاحيات عند النشاط — بعده الصف ما يمنحش حاجة في أي نقطة
@@ -2335,6 +2351,8 @@ export class VendorTeamInvitation {
   /** نوافذ الصلاحيات المؤقتة المعروضة مع الدعوة — تُنسخ لصف الفريق
    *  لحظة القبول بس؛ الدعوة المعلّقة ما تمنحش حاجة. */
   @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
+  /** Offered resource scopes — copied to the team row only on accept. */
+  @Column({ type: 'jsonb', default: {} }) resourceScopes!: Record<string, string[]>;
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'cancelled';
   /** مدة المنح المعروضة مع الدعوة — تنتقل لصف الفريق لحظة
    *  القبول. NULL = عضوية دائمة. Migration:

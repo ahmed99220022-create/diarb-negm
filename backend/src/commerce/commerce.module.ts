@@ -158,6 +158,10 @@ function clampPickupWindowMinutes(v: unknown): number | null {
  *  الطرفين، نشط/منتهي) — انظر src/order-chat.ts. */
 import { isOrderChatActive, resolveChatAccess, validateChatBody } from '../order-chat';
 import { assertOwnerOptionEnabled, assertPaymentMethodOptionEnabled } from '../owner-options';
+import {
+  absenceOverlapsBooking, normalizeAbsenceWindows, proposeSequentialMoves,
+  resourceScopeAllows, validateAbsenceWindow,
+} from '../clinic-scheduling';
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -520,6 +524,10 @@ export type PresentedResource = BookableResource & {
 };
 export function presentResource(r: BookableResource): PresentedResource {
   const base = { ...(r as unknown as Record<string, any>) } as unknown as PresentedResource;
+  // Employee assignment is internal; absence reason/actor are internal.
+  delete (base as unknown as Record<string, unknown>).assignedUserId;
+  base.absenceWindows = normalizeAbsenceWindows(r.absenceWindows)
+    .map((w) => ({ id: w.id, startsAt: w.startsAt, endsAt: w.endsAt })) as typeof base.absenceWindows;
   if (r.type === 'doctor') {
     const s = doctorSettingsOf(r);
     base.followUpCount = s.followUpCount;
@@ -1137,6 +1145,8 @@ export class CreateResourceDto {
    *  ValidationPipe on create does not strip it before
    *  validateDoctorSettings unwraps it into the flat fields. */
   @IsOptional() doctorSettings?: Record<string, unknown>;
+  /** Employee account this resource belongs to (doctor himself). */
+  @IsOptional() @IsString() @MaxLength(128) assignedUserId?: string | null;
 }
 /** R4-D460: real all-optional DTO for PATCH /resources/:id (was
  *  Partial<CreateResourceDto> = bypassed the pipe into
@@ -1169,6 +1179,7 @@ export class UpdateResourceDto {
   @IsOptional() followupCount?: number | string | null;
   @IsOptional() followupPrices?: number[] | string | null;
   @IsOptional() doctorSettings?: Record<string, unknown>;
+  @IsOptional() @IsString() @MaxLength(128) assignedUserId?: string | null;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 
@@ -1379,6 +1390,37 @@ export class CommerceService {
     return !!row && teamMembershipActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
       && await teamOptionEnabled(this.ds, vendorId, userId, perm, teamRowGrants(row, perm));
   }
+  /** Clinic sequence: team permission AND resource scope. Legacy row
+   *  (no scope entry) = activity-wide; explicit list = named doctors
+   *  only; [] = none. Assignment alone grants nothing. */
+  private async teamMemberHasPermForResource(
+    userId: string, vendorId: string | null, perm: string,
+    resourceId: string | null | undefined,
+  ): Promise<boolean> {
+    if (!vendorId) return false;
+    const row = await this.ds.getRepository(VendorTeamMember).findOne({
+      where: { userId, vendorId },
+    });
+    if (!row || !teamMembershipActive(row) || teamRowDenies(row, perm)
+      || teamRowDenies(row, null)) return false;
+    if (!resourceScopeAllows(row.resourceScopes, perm, resourceId)) return false;
+    return teamOptionEnabled(this.ds, vendorId, userId, perm, teamRowGrants(row, perm));
+  }
+  /** True when a team row explicitly scopes this code away from the
+   *  resource — used to narrow list/get/money reads for a secretary. */
+  private async teamScopeDeniesResource(
+    userId: string, vendorId: string | null, perm: string,
+    resourceId: string | null | undefined,
+  ): Promise<boolean> {
+    if (!vendorId) return false;
+    const row = await this.ds.getRepository(VendorTeamMember).findOne({
+      where: { userId, vendorId },
+    });
+    if (!row || !teamMembershipActive(row)) return false;
+    const scopes = row.resourceScopes;
+    if (!scopes || !(perm in scopes)) return false;
+    return !resourceScopeAllows(scopes, perm, resourceId);
+  }
   /** فكرة 1 (حسم أحمد 2026-12-10): تأكيد/رفض إيصال الدفع صلاحية
    *  موظف صريحة يمنحها التاجر (orders.confirm_payment /
    *  bookings.confirm_payment) — مش تلقائية مع أي صلاحية تانية،
@@ -1444,7 +1486,11 @@ export class CommerceService {
         if (excludeUserId && row.userId === excludeUserId) continue;
         let granted = false;
         for (const x of perms) {
-          if (await teamRowGrantsWithToggles(this.ds, row, x)) { granted = true; break; }
+          if (await teamRowGrantsWithToggles(this.ds, row, x)
+            && resourceScopeAllows(row.resourceScopes, x,
+              typeof data.resourceId === 'string' ? data.resourceId : null)) {
+            granted = true; break;
+          }
         }
         if (!granted) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
@@ -10060,12 +10106,19 @@ export class CommerceService {
   // ---------------- RESOURCES & BOOKINGS ----------------
   async createResource(vendorId: string, user: AuthedUser, rawDto: CreateResourceDto) {
     // R4-D460: whitelist (vendorId comes from the route, never body).
-    const dto = { ...pickAllowed(rawDto, ['categoryId', 'subtype', 'maxBookingsPerHalfHour', 'maxBookingsPerHour', 'nameAr', 'pricePerUnit', 'dayPricePerUnit', 'nightPricePerUnit', 'nightFromHour', 'depositAmount', 'disabledSlots', 'depositRefundPolicy', 'workingHours', 'workingDays', 'daysOff', 'followUpCount', 'followUpPrices', 'followupCount', 'followupPrices', 'doctorSettings', 'isActive']), type: rawDto?.type } as CreateResourceDto;
+    const dto = { ...pickAllowed(rawDto, ['categoryId', 'subtype', 'maxBookingsPerHalfHour', 'maxBookingsPerHour', 'nameAr', 'pricePerUnit', 'dayPricePerUnit', 'nightPricePerUnit', 'nightFromHour', 'depositAmount', 'disabledSlots', 'depositRefundPolicy', 'workingHours', 'workingDays', 'daysOff', 'followUpCount', 'followUpPrices', 'followupCount', 'followupPrices', 'doctorSettings', 'isActive', 'assignedUserId']), type: rawDto?.type } as CreateResourceDto;
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('النشاط ده مش بتاعك');
+    const createIsOwner = v.ownerId === user.id || user.role === 'admin';
+    if (!createIsOwner
+      && !(await this.teamMemberHasPermForResource(user.id, vendorId, 'resources.create', null))) {
+      throw new ForbiddenException('إنشاء مورد لصاحب النشاط أو موظف مخوّل بكل الموارد بس');
+    }
+    if (!createIsOwner && dto.assignedUserId !== undefined) {
+      throw new ForbiddenException('ربط المورد بموظف لصاحب النشاط بس');
+    }
     // تجميد النشاط (أحمد 2026-12-11): لا رفع موارد جديدة وقت التجميد.
     if (user.role !== 'admin' && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
@@ -10136,6 +10189,15 @@ export class CommerceService {
     }
     if (dto.depositAmount !== undefined) assertMoneyNotNegative(dto.depositAmount, 'مبلغ العربون');
     if (dto.nightPricePerUnit !== undefined) assertMoneyNotNegative(dto.nightPricePerUnit, 'سعر الليل');
+    if (dto.assignedUserId) {
+      if (!UUID_RE.test(dto.assignedUserId)) throw new BadRequestException('الموظف المرتبط بالمورد غير موجود');
+      const member = await this.ds.getRepository(VendorTeamMember).findOne({
+        where: { vendorId, userId: dto.assignedUserId },
+      });
+      if (dto.assignedUserId !== v.ownerId && !teamMembershipActive(member)) {
+        throw new BadRequestException('الموظف المرتبط بالمورد لازم يكون عضوًا نشطًا في فريق النشاط');
+      }
+    }
     const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, subtype: outingsSubtype ?? null, maxBookingsPerHalfHour: capHalf, maxBookingsPerHour: capHour, ...doctor }));
     return presentResource(saved);
   }
@@ -10147,13 +10209,28 @@ export class CommerceService {
   async updateResource(id: string, user: AuthedUser, rawDto: UpdateResourceDto) {
     // R4-D460: whitelist before Object.assign(r, rest, doctor) —
     // vendorId/id/type can never be mass-assigned.
-    const dto = pickAllowed(rawDto, ['categoryId', 'subtype', 'maxBookingsPerHalfHour', 'maxBookingsPerHour', 'nameAr', 'pricePerUnit', 'dayPricePerUnit', 'nightPricePerUnit', 'nightFromHour', 'depositAmount', 'disabledSlots', 'depositRefundPolicy', 'workingHours', 'workingDays', 'daysOff', 'followUpCount', 'followUpPrices', 'followupCount', 'followupPrices', 'doctorSettings', 'isActive']);
+    const dto = pickAllowed(rawDto, ['categoryId', 'subtype', 'maxBookingsPerHalfHour', 'maxBookingsPerHour', 'nameAr', 'pricePerUnit', 'dayPricePerUnit', 'nightPricePerUnit', 'nightFromHour', 'depositAmount', 'disabledSlots', 'depositRefundPolicy', 'workingHours', 'workingDays', 'daysOff', 'followUpCount', 'followUpPrices', 'followupCount', 'followupPrices', 'doctorSettings', 'isActive', 'assignedUserId']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('المورد غير موجود');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('المورد ده مش بتاعك');
+    if (!v) throw new ForbiddenException('المورد ده مش بتاعك');
+    const updateIsOwner = v.ownerId === user.id || user.role === 'admin';
+    if (!updateIsOwner) {
+      // Secretary/doctor schedule management within granted scope:
+      // hours/days-off/disabled slots only. Price, identity, capacity,
+      // follow-up fees and assignment stay with the activity owner.
+      const scheduleKeys = new Set(['workingHours', 'workingDays', 'daysOff', 'disabledSlots', 'doctorSettings']);
+      const keys = Object.keys(dto).filter((k) => (dto as Record<string, unknown>)[k] !== undefined);
+      const nested = (dto as { doctorSettings?: Record<string, unknown> }).doctorSettings;
+      const nestedOk = !nested || Object.keys(nested).every((k) =>
+        ['workingHours', 'workingDays', 'daysOff', 'disabledSlots'].includes(k));
+      if (!keys.length || keys.some((k) => !scheduleKeys.has(k)) || !nestedOk
+        || !(await this.teamMemberHasPermForResource(user.id, r.vendorId, 'resources.create', r.id))) {
+        throw new ForbiddenException('تعديل مواعيد المورد ده لصاحب النشاط أو موظف مخوّل ضمن نطاقه بس');
+      }
+    }
     // تجميد النشاط (أحمد 2026-12-11): لا تعديل مورد ولا سعره وقت التجميد.
     if (user.role !== 'admin' && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل مورد لقسم تاني مرفوض.
@@ -10262,6 +10339,15 @@ export class CommerceService {
       (rest as Partial<CreateResourceDto>).maxBookingsPerHour = r.type === 'field' || r.type === 'rental'
         ? null
         : coerceBookingCapacity((rest as Partial<CreateResourceDto>).maxBookingsPerHour, 'maxBookingsPerHour');
+    }
+    if (dto.assignedUserId) {
+      if (!UUID_RE.test(dto.assignedUserId)) throw new BadRequestException('الموظف المرتبط بالمورد غير موجود');
+      const member = await this.ds.getRepository(VendorTeamMember).findOne({
+        where: { vendorId: r.vendorId, userId: dto.assignedUserId },
+      });
+      if (dto.assignedUserId !== v.ownerId && !teamMembershipActive(member)) {
+        throw new BadRequestException('الموظف المرتبط بالمورد لازم يكون عضوًا نشطًا في فريق النشاط');
+      }
     }
     const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount, r.followUpPrices, r.workingHours);
     Object.assign(r, rest, doctor);
@@ -10552,6 +10638,11 @@ export class CommerceService {
       vendorClosed: _vendorDayClosed.closed,
       vendorClosedMessageAr: _vendorDayClosed.reasonAr,
       vendorWorkingHours: _availVendor?.workingHours ?? null,
+      resourceAbsenceWindows: normalizeAbsenceWindows(r.absenceWindows),
+      resourceClosed: !!absenceOverlapsBooking(r.absenceWindows, date, '00:00', 24 * 60),
+      resourceClosedMessageAr: absenceOverlapsBooking(r.absenceWindows, date, '00:00', 24 * 60)
+        ? `«${r.nameAr}» غير متاح في الفترة دي لظرف طارئ — اختر وقتًا آخر`
+        : null,
     };
   }
 
@@ -11245,6 +11336,142 @@ export class CommerceService {
    *  PATCH only). Admin, or the vendor who owns the activity. A
    *  resource with a live (non-cancelled) booking is refused with 409
    *  — cancel the bookings first, never orphan them. */
+
+  /** Clinic sequence (Ahmed 2026-12-16): emergency absence for ONE
+   *  doctor/resource. Sequence: declare window -> new bookings into it
+   *  are blocked server-side -> affected live bookings are returned
+   *  with sequential proposed slots around existing patients ->
+   *  authorized human confirms via reschedule-batch -> customers,
+   *  activity owner and scoped team are notified. Nothing is moved
+   *  silently here. Clear with {clearWindowId}. */
+  async setResourceEmergencyAbsence(
+    user: AuthedUser, id: string,
+    body: { startsAt?: unknown; endsAt?: unknown; reason?: unknown; clearWindowId?: unknown },
+  ) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
+    const r0 = await this.resources.findOne({ where: { id } });
+    if (!r0) throw new NotFoundException('المورد غير موجود');
+    const v = await this.vendors.findOne({ where: { id: r0.vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    const isOwner = v.ownerId === user.id || user.role === 'admin';
+    if (!isOwner
+      && !(await this.teamMemberHasPermForResource(user.id, v.id, 'bookings.reschedule', r0.id))
+      && !(await this.teamMemberHasPermForResource(user.id, v.id, 'resources.create', r0.id))) {
+      throw new ForbiddenException('غياب المورد الطارئ لصاحب النشاط أو موظف مخوّل ضمن نطاقه بس');
+    }
+    assertActivityNotFrozen(v, user.role === 'admin');
+    const clearId = typeof body?.clearWindowId === 'string' ? body.clearWindowId : null;
+    let window: ReturnType<typeof validateAbsenceWindow> | null = null;
+    if (!clearId) {
+      try {
+        window = validateAbsenceWindow(body ?? {}, user.id, randomBytes(16).toString('hex'));
+      } catch (e) { throw new BadRequestException((e as Error).message); }
+    }
+    const saved = await this.ds.transaction(async (tx) => {
+      const r = await tx.findOne(BookableResource, {
+        where: { id }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!r) throw new NotFoundException('المورد غير موجود');
+      const windows = normalizeAbsenceWindows(r.absenceWindows);
+      if (clearId) {
+        if (!windows.some((w) => w.id === clearId)) {
+          throw new NotFoundException('فترة الغياب دي مش موجودة');
+        }
+        r.absenceWindows = windows.filter((w) => w.id !== clearId);
+      } else {
+        r.absenceWindows = [...windows, window!]
+          .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+      }
+      return tx.save(r);
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id,
+      action: clearId ? 'resource.emergency_absence_cleared' : 'resource.emergency_absence_set',
+      resourceType: 'resource', resourceId: saved.id, resourceName: saved.nameAr,
+      details: { vendorId: v.id, window: clearId ? { id: clearId } : window },
+    }));
+    if (clearId) {
+      if (v.ownerId !== user.id) {
+        await this.notify(v.ownerId, 'booking', 'انتهى غياب طارئ',
+          `انتهت فترة الغياب الطارئ عن «${saved.nameAr}» في نشاط «${v.nameAr}».`,
+          { vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'resource_absence_cleared' });
+      }
+      await this.notifyVendorTeamWithPerm(v, ['bookings.view', 'bookings.reschedule'],
+        'booking', 'انتهى غياب طارئ',
+        `انتهت فترة الغياب الطارئ عن «${saved.nameAr}» في نشاط «${v.nameAr}».`,
+        { vendorId: v.id, resourceId: saved.id, actionKind: 'resource_absence_cleared' }, user.id);
+      return { resource: presentResource(saved), clearedWindowId: clearId, affected: [], proposedMoves: [] };
+    }
+    const slotMins = saved.workingHours?.slotMinutes ?? 60;
+    const durationOf = (b: Booking) => saved.type === 'doctor'
+      ? slotMins : Math.max(30, (b.hoursCount || 1) * 60);
+    const live = await this.bookings.find({
+      where: {
+        resourceId: saved.id,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+      order: { date: 'ASC', startTime: 'ASC' },
+    });
+    const affectedRows = live.filter((b) =>
+      absenceOverlapsBooking([window!], b.date, b.startTime, durationOf(b)));
+    const affectedIds = new Set(affectedRows.map((b) => b.id));
+    const wh = workingHoursWindow(saved);
+    const ds = saved.type === 'doctor' ? doctorSettingsOf(saved) : null;
+    const proposedMoves = proposeSequentialMoves({
+      affected: affectedRows.map((b) => ({
+        id: b.id, date: b.date, startTime: b.startTime, durationMins: durationOf(b),
+      })),
+      existing: live.filter((b) => !affectedIds.has(b.id)).map((b) => ({
+        id: b.id, date: b.date, startTime: b.startTime, durationMins: durationOf(b),
+      })),
+      absence: window!,
+      workingFrom: wh?.from ?? v.workingHours?.from ?? '09:00',
+      workingTo: wh?.to ?? v.workingHours?.to ?? '17:00',
+      slotMinutes: slotMins,
+      workingDays: ds?.workingDays ?? v.workingDays ?? null,
+      daysOff: ds?.daysOff ?? [],
+      disabledStartHours: ds?.disabledSlots ?? [],
+      capacityPerSlot: resourceCapacity(saved).half,
+    });
+    const customers = new Map((affectedRows.length
+      ? await this.users.find({ where: [...new Set(affectedRows.map((b) => b.userId))].map((uid) => ({ id: uid })) })
+      : []).map((u) => [u.id, u]));
+    const reasonText = window!.reason ? ` (${window!.reason})` : '';
+    for (const b of affectedRows) {
+      await this.notify(b.userId, 'booking', 'ظرف طارئ — موعدك هيتجدول',
+        `حصل ظرف طارئ عند «${saved.nameAr}»${reasonText}، وموعد حجزك ${b.bookingNumber} بتاريخ ${b.date} الساعة ${b.startTime} محتاج إعادة جدولة. هنبعت لك الموعد الجديد أول ما يتأكد، أو تواصل مع «${v.nameAr}» لو الموعد الجديد مش مناسبك.`,
+        { bookingId: b.id, vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'resource_emergency_absence' });
+    }
+    if (v.ownerId !== user.id) {
+      await this.notify(v.ownerId, 'booking', 'غياب طارئ ومواعيد متأثرة',
+        `اتسجل غياب طارئ عن «${saved.nameAr}»${reasonText}، وفيه ${affectedRows.length} موعد متأثر محتاج إعادة جدولة في نشاط «${v.nameAr}».`,
+        { vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'resource_emergency_absence' });
+    }
+    if (saved.assignedUserId && saved.assignedUserId !== user.id
+      && saved.assignedUserId !== v.ownerId) {
+      await this.notify(saved.assignedUserId, 'booking', 'غياب طارئ ومواعيد متأثرة',
+        `اتسجل غياب طارئ عن «${saved.nameAr}»${reasonText}، وفيه ${affectedRows.length} موعد متأثر محتاج إعادة جدولة.`,
+        { vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'resource_emergency_absence' });
+    }
+    await this.notifyVendorTeamWithPerm(v, ['bookings.view', 'bookings.reschedule'],
+      'booking', 'غياب طارئ ومواعيد متأثرة',
+      `اتسجل غياب طارئ عن «${saved.nameAr}»${reasonText}، وفيه ${affectedRows.length} موعد متأثر محتاج إعادة جدولة في نشاط «${v.nameAr}».`,
+      { vendorId: v.id, resourceId: saved.id, actionKind: 'resource_emergency_absence' }, user.id);
+    return {
+      resource: presentResource(saved), window,
+      affected: affectedRows.map((b) => ({
+        id: b.id, bookingNumber: b.bookingNumber, date: b.date,
+        startTime: b.startTime, endTime: b.endTime ?? null,
+        customerId: b.userId,
+        customerName: customers.get(b.userId)?.fullName ?? null,
+        customerPhone: customers.get(b.userId)?.phone ?? null,
+        status: b.status, paymentStatus: b.paymentStatus,
+        totalPrice: Number(b.totalPrice), resourceId: saved.id, vendorId: v.id,
+      })),
+      proposedMoves,
+    };
+  }
+
   async deleteResource(user: AuthedUser, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
@@ -11649,6 +11876,15 @@ export class CommerceService {
     // أو في إجازته بيتقفل هنا على الخادم (مش في الواجهة بس).
     const _slotOk = vendorSlotAvailable(vendor, dto.date, startTime, endTime);
     if (!_slotOk.ok) throw new BadRequestException(_slotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل');
+    const _absence = absenceOverlapsBooking(r.absenceWindows, dto.date, startTime, durationMins);
+    if (_absence) {
+      throw new BadRequestException({
+        statusCode: 400,
+        message: `«${r.nameAr}» غير متاح في الموعد ده لظرف طارئ — اختر وقتًا آخر`,
+        error: 'Bad Request', reason: 'resource_emergency_absence',
+        absenceEndsAt: _absence.endsAt,
+      });
+    }
     // R35 (D5) — a doctor with no (or malformed) working hours takes no
     // bookings at all (the hours check used to be skipped entirely when
     // null); other resources keep the old leniency (no hours set = no
@@ -12382,7 +12618,17 @@ export class CommerceService {
       ...(prodIds.length ? [{ productId: In(prodIds) }] : []),
       { userId: user.id },
     ];
-    return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' }, take, skip }));
+    const rows = await this.bookings.find({ where, order: { createdAt: 'DESC' }, take, skip });
+    const visible: Booking[] = [];
+    for (const b of rows) {
+      if (b.userId === user.id) { visible.push(b); continue; }
+      const bVendorId = b.vendorId
+        ?? res.find((r) => r.id === b.resourceId)?.vendorId ?? null;
+      if (bVendorId && await this.teamScopeDeniesResource(
+        user.id, bVendorId, 'bookings.view', b.resourceId)) continue;
+      visible.push(b);
+    }
+    return this.presentBookings(visible);
   }
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
@@ -12564,7 +12810,8 @@ export class CommerceService {
     if (vendorId) {
       const mine = await this.vendors.findOne({ where: { id: vendorId } });
       if (mine && mine.ownerId === user.id) return this.presentBookingLoaded(b);
-      if (await this.employeeMayReadVendor(user, vendorId, 'bookings.view')) {
+      if (await this.employeeMayReadVendor(user, vendorId, 'bookings.view')
+        && !(await this.teamScopeDeniesResource(user.id, vendorId, 'bookings.view', b.resourceId))) {
         return this.presentBookingLoaded(b);
       }
     }
@@ -12597,7 +12844,7 @@ export class CommerceService {
    *  بيتبلغ بالموعد الجديد. الصلاحية: المالك أي تاجر؛ التاجر تاجره
    *  هو بس؛ الموظف حسب صلاحية 'bookings.reschedule' الممنوحة من
    *  المالك (القايمة نفسها بصلاحية القراءة 'bookings.view'). */
-  private async assertRescheduleScope(user: AuthedUser, vendorId: string): Promise<void> {
+  private async assertRescheduleScope(user: AuthedUser, vendorId: string, resourceId?: string | null): Promise<void> {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -12605,7 +12852,7 @@ export class CommerceService {
     // تجميد النشاط: إعادة جدولة التاجر/فريقه كتابة نشاط؛ موظف
     // المنصة المخوّل مستثنى.
     if (v.ownerId === user.id
-      || await this.teamMemberHasPerm(user.id, vendorId, 'bookings.reschedule')) {
+      || await this.teamMemberHasPermForResource(user.id, vendorId, 'bookings.reschedule', resourceId)) {
       assertActivityNotFrozen(v);
       return;
     }
@@ -12619,7 +12866,7 @@ export class CommerceService {
    *  معاينة حيّة (pending / confirmed). مرتبة بالتاريخ ثم الوقت.
    *  كل سطر فيه نوع الحجز واسمه ورقمه وبيانات العميل وموعدها القديم
    *  — عشان التاجر يختار الموعد الجديد لكل واحد. */
-  async listAffectedAppointments(user: AuthedUser, vendorId: string, from: string, to: string) {
+  async listAffectedAppointments(user: AuthedUser, vendorId: string, from: string, to: string, resourceId?: string) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
       throw new BadRequestException('تاريخ البدء والنهاية إجباريين بصيغة YYYY-MM-DD والبدء قبل النهاية أو يساويها');
     }
@@ -12629,6 +12876,7 @@ export class CommerceService {
     const allowed = user.role === 'admin' || v.ownerId === user.id
       || (await this.employeeMayReadVendor(user, vendorId, 'bookings.view'));
     if (!allowed) throw new ForbiddenException('عرض المواعيد المتأثرة لصاحب النشاط أو موظف مخوّل بس');
+    if (resourceId && !UUID_RE.test(resourceId)) throw new NotFoundException('المورد غير موجود');
     const liveStatuses = ['confirmed', 'awaiting_payment_confirmation'] as const;
     const live = await this.bookings.find({
       where: { vendorId, date: Between(from, to), status: In([...liveStatuses]) },
@@ -12637,7 +12885,11 @@ export class CommerceService {
     // حجوزات الموارد: vendorId بتاع الصف قد يكون فاضي لصفوف قديمة
     // (orphan) — المورد بتاعها هو اللي يربطها بالتاجر.
     const vendorResources = await this.resources.find({ where: { vendorId } });
-    const resourceIds = vendorResources.map((r) => r.id);
+    if (resourceId && !vendorResources.some((r) => r.id === resourceId)) {
+      throw new NotFoundException('المورد غير موجود عند النشاط ده');
+    }
+    const resourceIds = vendorResources
+      .filter((r) => !resourceId || r.id === resourceId).map((r) => r.id);
     const resourceBookings = resourceIds.length ? await this.bookings.find({
       where: { resourceId: In(resourceIds), date: Between(from, to), status: In([...liveStatuses]) },
       order: { date: 'ASC', startTime: 'ASC' },
@@ -12645,8 +12897,15 @@ export class CommerceService {
     const seen = new Set(live.map((b) => b.id));
     const all = [...live, ...resourceBookings.filter((b) => !seen.has(b.id))];
     all.sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime));
+    const scopedAll: Booking[] = [];
+    for (const b of all) {
+      if (resourceId && b.resourceId !== resourceId) continue;
+      if (v.ownerId !== user.id && user.role !== 'admin'
+        && await this.teamScopeDeniesResource(user.id, vendorId, 'bookings.view', b.resourceId)) continue;
+      scopedAll.push(b);
+    }
     const resourcesById = new Map(vendorResources.map((r) => [r.id, r]));
-    const customerIds = [...new Set(all.map((b) => b.userId))];
+    const customerIds = [...new Set(scopedAll.map((b) => b.userId))];
     const customers = new Map((customerIds.length
       ? await this.users.find({ where: customerIds.map((id) => ({ id })) })
       : []).map((u) => [u.id, u]));
@@ -12667,7 +12926,7 @@ export class CommerceService {
       if (b.resourceId) return { field: 'ملعب', doctor: 'كشف طبيب', hall: 'قاعة', table: 'طاولة', lesson: 'درس', outings: 'مكان ألعاب' }[r?.type ?? ''] ?? 'حجز';
       return isLessonVendor ? 'درس' : 'خدمة';
     };
-    const bookings = all.map((b) => {
+    const bookings = scopedAll.map((b) => {
       const r = b.resourceId ? resourcesById.get(b.resourceId) : undefined;
       const c = customers.get(b.userId);
       return {
@@ -12678,10 +12937,10 @@ export class CommerceService {
         customerId: b.userId, customerName: c?.fullName ?? null,
         customerPhone: c?.phone ?? null,
         status: b.status, paymentStatus: b.paymentStatus,
-        totalPrice: Number(b.totalPrice), vendorId,
+        totalPrice: Number(b.totalPrice), vendorId, resourceId: b.resourceId ?? null,
       };
     });
-    const viewings = viewing.map((x) => {
+    const viewings = viewing.filter((x) => !resourceId || x.resourceId === resourceId).map((x) => {
       const c = viewingCustomers.get(x.userId);
       const r = x.resourceId ? viewingResources.get(x.resourceId) : undefined;
       return {
@@ -12710,13 +12969,13 @@ export class CommerceService {
    *  تاني (منع الحجز المزدوج للملاعب والقاعات والدروس؛ وسعة التاجر
    *  لباقي الأنواع — لما تتوفر). بعد الحفظ: تدقيق + إشعار للعميل
    *  (قديم ← جديد) وللتاجر لو الناقل مش هو. */
-  async rescheduleBooking(id: string, user: AuthedUser, body: { date?: string; startTime?: string; timeSlot?: string }) {
+  async rescheduleBooking(id: string, user: AuthedUser, body: { date?: string; startTime?: string; timeSlot?: string; reason?: string }) {
     if (!UUID_RE.test(id)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id } });
     if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     if (!vendorId) throw new BadRequestException('الحجز ده ملوش نشاط يعيد جدولته');
-    await this.assertRescheduleScope(user, vendorId);
+    await this.assertRescheduleScope(user, vendorId, b.resourceId);
     if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
       throw new BadRequestException('إعادة الجدولة لحجز نشط بس (مؤكد أو مستني الدفع)');
     }
@@ -12732,9 +12991,9 @@ export class CommerceService {
       this.applyRescheduleInTx(tx, prepared.b, prepared.vendor, prepared.r, prepared.lessonRes, prepared.newDate, prepared.newStart, prepared.newEnd, prepared.durationMins, prepared.isLesson));
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.rescheduled', resourceType: 'booking',
-      resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId, oldDate: prepared.oldDate, oldStartTime: prepared.oldStart, newDate: prepared.newDate, newStartTime: prepared.newStart },
+      resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId, resourceId: b.resourceId ?? null, reason: body.reason?.slice(0, 500) ?? null, oldDate: prepared.oldDate, oldStartTime: prepared.oldStart, newDate: prepared.newDate, newStartTime: prepared.newStart },
     }));
-    await this.notifyRescheduled(prepared, user, vendorId);
+    await this.notifyRescheduled(prepared, user, vendorId, body.reason);
     return this.presentBookingLoaded(updated);
   }
 
@@ -12742,12 +13001,15 @@ export class CommerceService {
    *  أو بتفشل كلها (معاملة واحدة)، وكل عميل اتنقل بيتبلغ بموعدها
    *  الجديد. أي نقلة فاشلة بترجع 409/400 باسم رقم الحجز بتاعها،
    *  ومفيش حاجة بتتحفظ. */
-  async rescheduleBatch(user: AuthedUser, body: { vendorId?: string; moves?: Array<{ bookingId: string; date?: string; startTime?: string; timeSlot?: string }> }) {
+  async rescheduleBatch(user: AuthedUser, body: { vendorId?: string; reason?: string; moves?: Array<{ bookingId: string; date?: string; startTime?: string; timeSlot?: string }> }) {
     const vendorId = body.vendorId;
     if (!vendorId || !UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const moves = body.moves ?? [];
     if (!Array.isArray(moves) || !moves.length) throw new BadRequestException('حدّد حجزًا واحدًا على الأقل لإعادة جدولته');
     if (moves.length > 50) throw new BadRequestException('أقصى عدد حجوزات في الدفعة الواحدة 50 حجزًا');
+    if (new Set(moves.map((m) => m.bookingId)).size !== moves.length) {
+      throw new BadRequestException('في حجز مكرر في دفعة إعادة الجدولة — كل حجز مرة واحدة بس');
+    }
     await this.assertRescheduleScope(user, vendorId);
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
@@ -12760,6 +13022,7 @@ export class CommerceService {
       if (!b) throw new NotFoundException(`الحجز غير موجود`);
       const bVendorId = await this.vendorIdForBooking(b);
       if (bVendorId !== vendorId) throw new BadRequestException(`الحجز ${b.bookingNumber} مش تابع للنشاط ده`);
+      await this.assertRescheduleScope(user, vendorId, b.resourceId);
       if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
         throw new BadRequestException(`الحجز ${b.bookingNumber} مش نشط — إعادة الجدولة للحجوزات المؤكدة أو المستنية الدفع بس`);
       }
@@ -12795,9 +13058,9 @@ export class CommerceService {
     for (const p of prepared) {
       await this.audit.save(this.audit.create({
         actorId: user.id, action: 'booking.rescheduled', resourceType: 'booking',
-        resourceId: p.b.id, details: { bookingNumber: p.b.bookingNumber, vendorId, oldDate: p.oldDate, oldStartTime: p.oldStart, newDate: p.newDate, newStartTime: p.newStart, batch: true },
+        resourceId: p.b.id, details: { bookingNumber: p.b.bookingNumber, vendorId, resourceId: p.b.resourceId ?? null, reason: body.reason?.slice(0, 500) ?? null, oldDate: p.oldDate, oldStartTime: p.oldStart, newDate: p.newDate, newStartTime: p.newStart, batch: true },
       }));
-      await this.notifyRescheduled(p, user, vendorId);
+      await this.notifyRescheduled(p, user, vendorId, body.reason);
     }
     return Promise.all(updated.map((b) => this.presentBookingLoaded(b)));
   }
@@ -12866,6 +13129,13 @@ export class CommerceService {
     }
     b = fresh;
     if (r) {
+      const freshResource = await tx.findOne(BookableResource, { where: { id: r.id } });
+      const absence = absenceOverlapsBooking(
+        freshResource?.absenceWindows ?? r.absenceWindows, newDate, newStart, durationMins);
+      if (absence) {
+        throw new BadRequestException(
+          `«${r.nameAr}» غير متاح في الموعد الجديد لظرف طارئ — اختر وقتًا بعد انتهاء الغياب`);
+      }
       if (r.type === 'doctor') {
         const wh = workingHoursWindow(r);
         if (!wh) throw new BadRequestException('مواعيد عمل الطبيب مش متحددة — لازم الطبيب يحدد مواعيده قبل ما يقبل حجوزات');
@@ -12990,20 +13260,21 @@ export class CommerceService {
   /** إشعار إعادة الجدولة (قاعدة الإشعارات: كل طرف يُشعَر بكل ما
    *  يخصه): العميل بالموعد الجديد والقديم، والتاجر لو الناقل مش
    *  هو. push + إشعار داخل التطبيق (نفس قناة notify). */
-  private async notifyRescheduled(p: { b: Booking; vendor: Vendor; r: BookableResource | null; oldDate: string; oldStart: string; newDate: string; newStart: string }, user: AuthedUser, vendorId: string) {
+  private async notifyRescheduled(p: { b: Booking; vendor: Vendor; r: BookableResource | null; oldDate: string; oldStart: string; newDate: string; newStart: string }, user: AuthedUser, vendorId: string, reason?: string) {
     const label = p.r?.nameAr ?? 'الحجز';
+    const reasonText = reason?.trim() ? ` بسبب ${reason.trim().slice(0, 500)}` : '';
     await this.notify(p.b.userId, 'booking', 'تم تغيير موعد حجزك',
-      `تغيّر موعد حجزك ${p.b.bookingNumber} — «${label}» من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}`,
-      { bookingId: p.b.id, merchantName: p.vendor.nameAr, vendorId, actionKind: 'booking_rescheduled' });
+      `تغيّر موعد حجزك ${p.b.bookingNumber} — «${label}»${reasonText} من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}. لو الموعد الجديد مش مناسبك تواصل مع «${p.vendor.nameAr}» أو اطلب إلغاء واسترداد حسب سياسة الحجز.`,
+      { bookingId: p.b.id, merchantName: p.vendor.nameAr, vendorId, resourceId: p.b.resourceId ?? null, actionKind: 'booking_rescheduled' });
     if (p.vendor.ownerId !== user.id) {
       await this.notify(p.vendor.ownerId, 'booking', 'تمت إعادة جدولة حجز',
         `تم نقل الحجز ${p.b.bookingNumber} — «${label}» من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}${user.role === 'admin' ? ' بواسطة المالك' : ' بواسطة موظف'}`,
-        { bookingId: p.b.id, merchantName: p.vendor.nameAr, vendorId, actionKind: 'booking_rescheduled' });
+        { bookingId: p.b.id, merchantName: p.vendor.nameAr, vendorId, resourceId: p.b.resourceId ?? null, actionKind: 'booking_rescheduled' });
     }
     // R4-D412: موظف bookings.view يعرف إعادة جدولة حجز نشاطه.
     await this.notifyVendorTeamWithPerm(p.vendor, 'bookings.view', 'booking', 'تمت إعادة جدولة حجز',
       `تم نقل الحجز ${p.b.bookingNumber} — «${label}» من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart} في نشاط «${p.vendor.nameAr}»`,
-      { bookingId: p.b.id, customerId: p.b.userId, actionKind: 'booking_rescheduled', realActorId: user.id }, user.id);
+      { bookingId: p.b.id, customerId: p.b.userId, resourceId: p.b.resourceId ?? null, actionKind: 'booking_rescheduled', realActorId: user.id }, user.id);
   }
 
   /** Fix round 7, N8 — the CUSTOMER declares the direct transfer is
@@ -15561,6 +15832,15 @@ export class ResourcesController {
    *  field, table, hall, lesson). No DELETE route existed before
    *  (GET/POST/PATCH only); refused with 409 while live bookings
    *  reference it. */
+  /** Emergency absence for one doctor/resource. No route permission:
+   *  service enforces owner/admin or scoped bookings.reschedule /
+   *  resources.create (a secretary may hold either). */
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @Post(':id/emergency-absence') emergencyAbsence(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { startsAt?: unknown; endsAt?: unknown; reason?: unknown; clearWindowId?: unknown }) {
+    return this.svc.setResourceEmergencyAbsence(u, id, b ?? {});
+  }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteResource(u, id);
@@ -15676,8 +15956,8 @@ export class BookingsController {
    *  قايمة المواعيد المتأثرة بإغلاق طارئ في فترة [from, to].
    *  Static route قبل :id (نفس قاعدة mine — W20-B2). */
   @RequirePermissions('bookings.view')
-  @Get('affected') affected(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId: string, @Query('from') from: string, @Query('to') to: string) {
-    return this.svc.listAffectedAppointments(u, vendorId, from, to);
+  @Get('affected') affected(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId: string, @Query('from') from: string, @Query('to') to: string, @Query('resourceId') resourceId?: string) {
+    return this.svc.listAffectedAppointments(u, vendorId, from, to, resourceId);
   }
   @RequirePermissions('bookings.view')
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getBooking(id, u); }
@@ -15740,10 +16020,10 @@ export class BookingsController {
    *  نفسها بتفرض النطاق (المالك أي تاجر، التاجر تاجره هو بس،
    *  الموظف حسب 'bookings.reschedule')، زي PATCH /vendors/:id.
    *  Static route 'reschedule-batch' قبل ':id/reschedule'. */
-  @Post('reschedule-batch') rescheduleBatch(@CurrentUser() u: AuthedUser, @Body() b: { vendorId?: string; moves?: Array<{ bookingId: string; date?: string; startTime?: string; timeSlot?: string }> }) {
+  @Post('reschedule-batch') rescheduleBatch(@CurrentUser() u: AuthedUser, @Body() b: { vendorId?: string; reason?: string; moves?: Array<{ bookingId: string; date?: string; startTime?: string; timeSlot?: string }> }) {
     return this.svc.rescheduleBatch(u, b ?? {});
   }
-  @Post(':id/reschedule') reschedule(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { date?: string; startTime?: string; timeSlot?: string }) {
+  @Post(':id/reschedule') reschedule(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { date?: string; startTime?: string; timeSlot?: string; reason?: string }) {
     return this.svc.rescheduleBooking(id, u, b ?? {});
   }
   /** R35 fix (D-77) — vendor/owner marks a confirmed booking
