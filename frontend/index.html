@@ -10140,7 +10140,7 @@ function adminSettings(){
           + '<div class="small muted" style="margin-top:4px">'+esc(f.helpAr)+'</div></div>';
       }).join('');
       var currentLink = svc.currentLink
-        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
+        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
         : 'رابط داخلي سري — مش بيظهر';
       return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
         + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'

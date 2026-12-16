@@ -68,7 +68,7 @@ describe('expansion center', () => {
   it('frontend owner card labels current provider/link and actions', () => {
     const html = readFileSync(join(__dirname, '../../../frontend/index.html'), 'utf8');
     expect(html).toContain('id="expansion-center-owner-card"');
-    expect(html).toContain('المستخدم حاليًا:');
+    expect(html).toContain('المستخدم دلوقتي:');
     expect(html).toContain('اللينك الشغال:');
     expect(html).toContain('تفعيل ونقل');
     expect(html).toContain('السابق المحفوظ للرجوع: لسه مفيش سابق');
