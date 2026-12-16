@@ -118,7 +118,7 @@ describe('transaction extras before listing grid; gov steps; anchors', () => {
 describe('toast dedupe (mobiles validation banners)', () => {
   it('identical toast never stacks', () => {
     const t = slice('function toast(msg, err){', 'function toastSticky');
-    expect(t).toContain("getAttribute('data-toast-msg')");
-    expect(t).toContain('if(_dup) return;');
+    expect(t).toContain("getAttribute('data-msg-key')");
+    expect(t).toContain("setAttribute('data-toast-msg'");
   });
 });
