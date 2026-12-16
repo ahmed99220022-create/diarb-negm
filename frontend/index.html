@@ -651,6 +651,20 @@
         .search-box button{flex:1 1 0;min-height:44px}
         .field select{font-size:.95rem}
       }
+      /* RECAPTURE-VISUAL-20261217 (main 1ce3c2f): (a) explanation
+         boxes (.notice, e.g. owner-subscriptions revenue model) were
+         not scroll targets, so the mobile sticky topbar covered their
+         first line when scrolled/framed to; give every panel block
+         the header clearance, and on mobile reserve the extra gap
+         after the admin picker so the first box starts fully below
+         the two-row sticky header. (b) EN desktop: the labelled
+         assistant FAB overlapped the subscription-tiers table's
+         last (Delete) header; reserve inline-end room inside that
+         card, shrinking as the side gutter grows past the 1180px
+         wrap (78px at 1440, 18px once the FAB sits in the gutter). */
+      .notice,.empty,.panel-head,.admin-picker,.admin-search,.row-card{scroll-margin-top:var(--dn-header-clearance)}
+      @media (max-width:640px){.admin-picker + .notice{margin-top:56px}}
+      @media (min-width:901px){.dn-tiers-fab-clearance{padding-inline-end:clamp(18px,calc(798px - 50vw),216px)}}
     </style>
   </head>
   <body>
@@ -36694,7 +36708,7 @@ adminSubs = function(){
   try{ if(hasCode('subscriptions.manage') && typeof w4OwnerWalletHTML === 'function') h += '<div id="owner-wallet">' + w4OwnerWalletHTML() + '</div>'; }catch(e){}
   /* شرائح الاشتراك (خطط الخادم) */
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-subs-q">بحث داخل الاشتراكات</label><input id="w45-subs-q" placeholder="ابحث باسم النشاط أو صاحبه…" oninput="w45FilterCards(this)" /></div></section>';
-  h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
+  h += '<section class="card form-card dn-tiers-fab-clearance" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
     + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">شرائح الاشتراك حسب الفئة</caption><thead><tr><th scope="col">الباقة</th><th scope="col">الفئة</th><th scope="col">السعر الشهري</th><th scope="col">تعديل</th><th scope="col">مسح</th></tr></thead><tbody>'
     + (W4.plans || []).map(function(p){
         var catSlug = (p.features && p.features.category) || p.categoryId || '';
@@ -53958,7 +53972,7 @@ var DICT = {
 'والقرى القريبة':'and nearby villages',
 'عزبة / تجمع سكني بعيد':'Far hamlet / residential cluster',
 'طلبات الاسترداد':'refund requests',
-'الأقسام':'sections',
+'الأقسام':'Sections',
 'الكوبونات':'coupons',
 'المشتركين':'subscribers',
 'المشتركين من المنصة':'subscribers from the platform',
