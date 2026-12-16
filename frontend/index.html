@@ -19467,23 +19467,80 @@ function asstFabVisible(){
   }catch(e){}
   return true;
 }
+/* الدور الحقيقي من الجلسة المسجلة (S من /auth/me) لا من متغير
+   العرض المحلي `role`: ده بيبدأ 'customer' وبيتغير بس عند دخول
+   لوحة، فالمساعد المفتوح من الرئيسية كان بيقول «عميل» للكل —
+   مالك وتاجر ومندوب وموظف وضيف (batchD 2026-12-16). `role`
+   بيُستخدم بس لفك الالتباس لما الحساب له أكتر من صفة وهو واقف
+   فعلًا جوه لوحة إحداها. */
+function asstOwnedBiz(){
+  var out = [];
+  try{
+    if(typeof S === 'undefined' || !S) return out;
+    var ids = (S.meVendorIds || []).map(String);
+    (S.businesses || []).forEach(function(b){
+      if(!b) return;
+      if((S.currentCustomerId && b.ownerId === S.currentCustomerId) || ids.indexOf(String(b.id)) > -1 || (b.uuid && ids.indexOf(String(b.uuid)) > -1)) out.push(b);
+    });
+  }catch(e){}
+  return out;
+}
 function asstRole(){
+  var panel = (typeof role !== 'undefined') ? role : 'customer';
+  var sess = (typeof S !== 'undefined' && S) ? S : null;
+  var authed = null;
+  try{ if(typeof accountActive === 'function') authed = !!accountActive(); }catch(e){}
+  var empSess = false, acting = false;
+  try{ empSess = (typeof EMP_SESSION !== 'undefined' && !!EMP_SESSION); }catch(e){}
+  try{ acting = (typeof actingAs !== 'undefined' && !!actingAs); }catch(e){}
+  /* ضيف: مفيش حساب نشط ولا جلسة موظف/تقمّص — مهما كان متغير العرض */
+  if(authed === false && !empSess && !acting) return 'guest';
   try{
     if(typeof vendorStaff !== 'undefined' && vendorStaff) return 'employee';
     if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)) return 'employee';
     if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof isScopedEmployeeOf === 'function' && isScopedEmployeeOf(VENDOR_BIZ)) return 'employee';
   }catch(e){}
-  if(typeof role !== 'undefined'){
-    if(role === 'vendor') return 'vendor';
-    if(role === 'courier') return 'courier';
-    if(role === 'admin') return 'admin';
+  if(sess){
+    var isOwner = !!(sess.isOwner || sess.meRole === 'admin');
+    var owned = asstOwnedBiz();
+    var ownsVendor = !!(sess.meRole === 'vendor' || (sess.meVendorIds && sess.meVendorIds.length) || owned.length);
+    var isCompany = false;
+    if(ownsVendor){
+      var panelBiz = null;
+      try{ if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) owned.forEach(function(b){ if(String(b.id) === String(VENDOR_BIZ)) panelBiz = b; }); }catch(e){}
+      /* شركة توصيل = صاحب نشاط نقل وتوصيل: النشاط المعروض نقل،
+         أو كل أنشطته نقل (حساب الشركة في الـseed تاجر نقل) */
+      isCompany = panelBiz ? panelBiz.cat === 'transport'
+        : (owned.length > 0 && owned.every(function(b){ return b.cat === 'transport'; }));
+    }
+    var isCourier = !!(sess.meRole === 'courier' || sess.meCourier);
+    var team = (sess.meTeamMemberships || []).filter(function(m){ return m && m.effectiveStatus !== 'inactive'; });
+    var isTeamEmployee = !!(team.length || sess.scopeVendorId);
+    /* واقف جوه لوحة فعلًا: صفة اللوحة هي اللي تشرح له المساعد،
+       بشرط الجلسة تسمح بها أصلًا */
+    if(panel === 'admin' && (isOwner && !acting && !empSess)) return 'admin';
+    if(panel === 'admin' && (empSess || acting || sess.meEmployee)) return 'staff';
+    if(panel === 'vendor' && ownsVendor) return isCompany ? 'company' : 'vendor';
+    if(panel === 'vendor' && isTeamEmployee) return 'employee';
+    if(panel === 'courier' && isCourier) return 'courier';
+    /* بره اللوحات (الرئيسية مثلًا): صفة الحساب نفسها */
+    if(isOwner && !acting && !empSess) return 'admin';
+    if(empSess || acting || sess.meEmployee) return 'staff';
+    if(ownsVendor) return isCompany ? 'company' : 'vendor';
+    if(isCourier) return 'courier';
+    if(isTeamEmployee) return 'employee';
+    if(authed) return 'customer';
   }
+  /* لا جلسة مقروءة (بداية الإقلاع): احتياطي متغير العرض كما كان */
+  if(panel === 'vendor') return 'vendor';
+  if(panel === 'courier') return 'courier';
+  if(panel === 'admin') return 'admin';
   return 'customer';
 }
 function asstRoleLabel(){
   var r = asstRole();
-  if(asstEn()) return r === 'vendor' ? 'Business owner' : (r === 'employee' ? 'Team member' : (r === 'courier' ? 'Courier' : (r === 'admin' ? 'Platform owner or team' : 'Customer')));
-  return r === 'vendor' ? 'صاحب نشاط' : (r === 'employee' ? 'عضو فريق في نشاط' : (r === 'courier' ? 'مندوب توصيل' : (r === 'admin' ? 'مالك المنصة أو فريقه' : 'عميل')));
+  if(asstEn()) return r === 'vendor' ? 'Business owner' : (r === 'company' ? 'Delivery company' : (r === 'employee' ? 'Team member' : (r === 'courier' ? 'Courier' : (r === 'admin' ? 'Platform owner' : (r === 'staff' ? 'Platform team member' : (r === 'guest' ? 'Guest' : 'Customer'))))));
+  return r === 'vendor' ? 'صاحب نشاط' : (r === 'company' ? 'شركة توصيل' : (r === 'employee' ? 'عضو فريق في نشاط' : (r === 'courier' ? 'مندوب توصيل' : (r === 'admin' ? 'مالك المنصة' : (r === 'staff' ? 'عضو فريق المنصة' : (r === 'guest' ? 'زائر' : 'عميل'))))));
 }
 function asstTabLabel(tab){
   var ar = {products:'المنتجات',orders:'الطلبات',bookings:'الحجوزات',payments:'مدفوعات نشاطي',field:'الملعب',hall:'القاعة',doctor:'مواعيد الطبيب',rx:'الروشتات',jobs:'الوظائف',svc:'الخدمات',svcreq:'طلبات الخدمة',sub:'الاشتراك',reports:'تقاريري',hours:'مواعيد العمل والإجازات',paydetails:'بيانات الدفع',ads:'الإعلانات',team:'فريقي',customers:'عملائي وتقييماتي',offers:'العروض والكوبونات',tracking:'تتبع طلبي',wallet:'محفظتي',addresses:'عناويني',join:'الانضمام للمنصة',profile:'بياناتي',notifications:'الإشعارات',favorites:'المفضلة',support:'الدعم'};
@@ -19493,12 +19550,18 @@ function asstTabLabel(tab){
 function asstContextLine(){
   var r = asstRole(), where = asstEn() ? 'Home' : 'الصفحة الرئيسية';
   try{
-    if(r === 'vendor' || r === 'employee') where = (asstEn()?'Business dashboard — ':'لوحة النشاط — تبويب «') + asstTabLabel(typeof vendorTab !== 'undefined' ? vendorTab : 'products') + (asstEn()?'':'»');
+    if((r === 'vendor' || r === 'company' || r === 'employee') && typeof role !== 'undefined' && role === 'vendor') where = (asstEn()?'Business dashboard — ':'لوحة النشاط — تبويب «') + asstTabLabel(typeof vendorTab !== 'undefined' ? vendorTab : 'products') + (asstEn()?'':'»');
+    else if((r === 'admin' || r === 'staff') && typeof role !== 'undefined' && role === 'admin') where = asstEn() ? 'Platform dashboard' : 'لوحة مالك المنصة';
+    else if(r === 'courier' && typeof role !== 'undefined' && role === 'courier') where = asstEn() ? 'Delivery tasks' : 'مهام التوصيل';
     else if(typeof view !== 'undefined' && view && view.page === 'mine') where = (asstEn()?'My account — ':'حسابي — تبويب «') + asstTabLabel(typeof mineTab !== 'undefined' ? mineTab : 'orders') + (asstEn()?'':'»');
     else if(typeof view !== 'undefined' && view && view.page === 'cat') where = asstEn() ? 'A section' : 'قسم من الأقسام';
     else if(typeof view !== 'undefined' && view && view.page === 'biz') where = asstEn() ? 'A business page' : 'صفحة نشاط';
     else if(typeof view !== 'undefined' && view && view.page === 'product') where = asstEn() ? 'A product page' : 'صفحة منتج';
   }catch(e){}
+  if(r === 'guest'){
+    if(asstEn()) return 'You are browsing as a guest — you are on: ' + where + '. Ask “What should I do?” or about any step and I will explain it simply.';
+    return 'أنت دلوقتي: زائر — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
+  }
   if(asstEn()) return 'You are signed in as: ' + asstRoleLabel() + ' — you are on: ' + where + '. Ask “What should I do?” or about any step and I will explain it simply.';
   return 'أنت دلوقتي: ' + asstRoleLabel() + ' — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
 }
@@ -19506,16 +19569,20 @@ function asstChips(){
   var r = asstRole(), qs;
   if(asstEn()){
     if(r === 'vendor') qs = ['How do I add a product?','How do I upload products with Excel?','How do I confirm a transfer receipt?','How do I add an employee and permissions?','Where are my reports and sales?','How do I change working hours and holidays?'];
+    else if(r === 'company') qs = ['How do I add a courier to my company?','Where are the incoming delivery requests?','How do I confirm a transfer receipt?','Where are my reports and sales?','How do I change working hours and holidays?'];
     else if(r === 'employee') qs = ['What should I do now?','Where are the new orders?','How do I confirm a receipt?','Why can’t I see some sections?','How do I reschedule a booking?'];
     else if(r === 'courier') qs = ['How do I accept a delivery task?','How do I deliver and confirm delivery?','How do I change my availability?'];
-    else if(r === 'admin') qs = ['Where do I review join requests?','Where are the reports?','Where do I activate or freeze a service?'];
+    else if(r === 'admin' || r === 'staff') qs = ['Where do I review join requests?','Where are the reports?','Where do I activate or freeze a service?'];
+    else if(r === 'guest') qs = ['How do I order?','How do I create an account?','How do I pay and upload a receipt?','I need a children doctor'];
     else qs = ['How do I order?','Where do I track my order?','How do I pay and upload a receipt?','How do I cancel or request a refund?','How does my wallet work?','I need a children doctor'];
     return qs.map(function(q){ return '<button onclick="asstAsk(\'' + q + '\')">' + q + '</button>'; }).join('');
   }
   if(r === 'vendor') qs = ['أضيف منتج إزاي؟','أرفع منتجات بإكسل إزاي؟','أأكد إيصال تحويل إزاي؟','أضيف موظف وأديله صلاحيات إزاي؟','أشوف تقاريري ومبيعاتي فين؟','أغيّر مواعيد العمل والإجازات إزاي؟'];
+  else if(r === 'company') qs = ['أضيف مندوب لشركتي إزاي؟','أشوف طلبات التوصيل الواردة فين؟','أأكد إيصال تحويل إزاي؟','أشوف تقاريري ومبيعاتي فين؟','أغيّر مواعيد العمل والإجازات إزاي؟'];
   else if(r === 'employee') qs = ['أعمل إيه دلوقتي؟','أشوف الطلبات الجديدة فين؟','أأكد إيصال إزاي؟','ليه في حاجات مش ظاهرة ليا؟','أغيّر موعد حجز إزاي؟'];
   else if(r === 'courier') qs = ['أقبل مهمة توصيل إزاي؟','أسلّم الطلب وأثبت التسليم إزاي؟','أغيّر حالتي متاح أو مشغول إزاي؟'];
-  else if(r === 'admin') qs = ['أراجع طلبات الانضمام فين؟','أشوف التقارير فين؟','أفعّل أو أجمّد خدمة منين؟'];
+  else if(r === 'admin' || r === 'staff') qs = ['أراجع طلبات الانضمام فين؟','أشوف التقارير فين؟','أفعّل أو أجمّد خدمة منين؟'];
+  else if(r === 'guest') qs = ['أطلب إزاي؟','أعمل حساب إزاي؟','أدفع وأرفع الإيصال إزاي؟','عاوز دكتور أطفال'];
   else qs = ['أطلب إزاي؟','أتابع طلبي فين؟','أدفع وأرفع الإيصال إزاي؟','ألغي طلبي أو أطلب استرداد إزاي؟','محفظتي فيها كام وأستخدمها إزاي؟','عاوز دكتور أطفال'];
   return qs.map(function(q){ return '<button onclick="asstAsk(\'' + q + '\')">' + q + '</button>'; }).join('');
 }
@@ -19543,12 +19610,13 @@ function asstVendorBtn(tab, label){
 function asstGuideAnswerEn(Q){
   var r=asstRole(); var has=function(){for(var i=0;i<arguments.length;i++)if(Q.indexOf(arguments[i])>-1)return true;return false;};
   if(has('what should i do','help me','start')){
-    if(r==='vendor')return asstSteps('Start with these:',['Check new orders and reply to them.','Confirm any waiting transfer receipt in My business payments.','Add or edit products and check working hours.'],asstVendorBtn('orders','Open orders'));
+    if(r==='vendor'||r==='company')return asstSteps('Start with these:',['Check new orders and reply to them.','Confirm any waiting transfer receipt in My business payments.','Add or edit products and check working hours.'],asstVendorBtn('orders','Open orders'));
     if(r==='employee')return asstSteps('Your tasks now:',['Open Orders and check what needs action.','Bookings are in their tab if you have permission.','Anything hidden is outside your permissions; ask the business owner.'],asstVendorBtn('orders','Open orders'));
     if(r==='courier')return asstSteps('Start like this:',['Set yourself Available so tasks reach you.','Accept the task, then Received, On the way, Delivered.','Use the customer code when required.'],asstBtn('Open delivery tasks',"if(typeof w15OpenPanel==='function')w15OpenPanel('courier')"));
     return asstSteps('It is easy:',['Choose a section or search for what you need.','Open the business, add items to the cart, and confirm.','Track it from My account — My orders and bookings.'],asstBtn('Browse sections','goHome()'));
   }
-  if(r==='customer'){
+  if(r==='customer'||r==='guest'){
+    if(has('create an account','sign up','register'))return asstSteps('Create your account:',['Tap Sign in and choose create account.','Enter your name, mobile number, and password.','Confirm with the activation code, then order and track from My account.'],asstBtn('Create account',"if(typeof openRegister==='function')openRegister()"));
     if(has('how do i order','order'))return asstSteps('Order in 3 steps:',['Open a section and choose a business.','Add the product to the cart and review quantity.','Confirm and choose a payment method the business offers.'],asstBtn('Browse sections','goHome()'));
     if(has('track'))return asstSteps('Track your order:',['Open My account.','Open Track my order or My orders and bookings.','You will see every status step.'],asstMineBtn('tracking','Open tracking'));
     if(has('cancel','refund'))return asstSteps('Cancellation and refund:',['Open the order from My orders and bookings.','Choose cancel or refund and write the reason.','Refunds cover only money actually paid, with notifications at each step.'],asstMineBtn('orders','Open my orders'));
@@ -19557,7 +19625,8 @@ function asstGuideAnswerEn(Q){
     if(has('address'))return asstSteps('Your addresses:',['Open My account — My addresses.','Add your address and map location if you like.','Saved addresses appear ready at checkout.'],asstMineBtn('addresses','Open my addresses'));
     if(has('children doctor','doctor'))return 'Open Doctors and clinics, choose the specialty and business, then pick an available appointment. If an emergency changes it, you choose the alternative; nothing moves silently.';
   }
-  if(r==='vendor'||r==='employee'){
+  if(r==='vendor'||r==='company'||r==='employee'){
+    if(r==='company'&&has('courier','delivery requests','incoming'))return asstSteps('Your company couriers and requests:',['Open My team to invite a courier by name and mobile number together.','Incoming delivery requests are in their tab in your dashboard.','Assign only couriers who accepted your invitation.'],asstVendorBtn('team','Open my team'));
     if(has('excel','upload products'))return asstSteps('Upload products with Excel:',['Open Products and download the Excel template.','Fill it in and upload it.','Review the preview and errors, then confirm.'],asstVendorBtn('products','Open products'));
     if(has('add a product','add product'))return asstSteps('Add a product:',['Open Products and tap Add product.','Enter the name and price, and a photo if available.','Save; customers see it right away.'],asstVendorBtn('products','Open products'));
     if(has('receipt','transfer'))return asstSteps('Confirm a transfer receipt:',['Open My business payments and settlements.','Check the receipt, amount, and sender name.','Confirm only if the money actually arrived, or reject with a clear reason.'],asstVendorBtn('payments','Open payments'));
@@ -19570,7 +19639,7 @@ function asstGuideAnswerEn(Q){
     if(has('reports','sales'))return asstSteps('Your reports:',['Open My reports.','Filter by date, customer, or status.','The headline total equals the detail rows below.'],asstVendorBtn('reports','Open my reports'));
   }
   if(r==='courier'&&has('delivery','task','availability'))return asstSteps('Delivery task:',['Accept it from the task list.','Follow Received, On the way, Delivered in order.','Enter the delivery code when required.'],asstBtn('Open delivery tasks',"if(typeof w15OpenPanel==='function')w15OpenPanel('courier')"));
-  if(r==='admin'&&has('join','reports','activate','freeze'))return 'From the platform owner dashboard: review join requests, follow reports, and use the Expansion centre to test, activate, or freeze services. Every action is audit-logged.';
+  if((r==='admin'||r==='staff')&&has('join','reports','activate','freeze'))return 'From the platform owner dashboard: review join requests, follow reports, and use the Expansion centre to test, activate, or freeze services. Every action is audit-logged.';
   return null;
 }
 
@@ -19580,13 +19649,14 @@ function asstGuideAnswer(Q){
   var has = function(){ for(var i = 0; i < arguments.length; i++){ if(Q.indexOf(arguments[i]) > -1) return true; } return false; };
   /* «أعمل إيه؟» — قائمة البداية حسب الدور */
   if(has('اعمل ايه','ابدأ منين','مش فاهم','ساعدني','help me','what should i do')){
-    if(r === 'vendor') return asstSteps('ابدأ من دول بالترتيب:', ['شوف «الطلبات» الجديدة ورد عليها.','أكّد أي إيصال تحويل مستني في «مدفوعات نشاطي».','ضيف أو عدّل منتجاتك، واتأكد إن مواعيد العمل صح.'], asstVendorBtn('orders','افتح الطلبات'));
+    if(r === 'vendor' || r === 'company') return asstSteps('ابدأ من دول بالترتيب:', ['شوف «الطلبات» الجديدة ورد عليها.','أكّد أي إيصال تحويل مستني في «مدفوعات نشاطي».','ضيف أو عدّل منتجاتك، واتأكد إن مواعيد العمل صح.'], asstVendorBtn('orders','افتح الطلبات'));
     if(r === 'employee') return asstSteps('مهامك دلوقتي:', ['افتح «الطلبات» وشوف الجديد اللي محتاج إجراء.','الحجوزات في تبويبها لو من صلاحيتك.','أي حاجة مش ظاهرة لك مش من صلاحيتك — اطلبها من صاحب النشاط.'], asstVendorBtn('orders','افتح الطلبات'));
     if(r === 'courier') return asstSteps('ابدأ كده:', ['خلي حالتك «متاح» عشان توصلك المهام.','اقبل المهمة، وبعدين «تم الاستلام» ثم «على الطريق» ثم «تم التسليم».','سلّم بكود العميل لو مطلوب.'], asstBtn('افتح مهام التوصيل','if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'courier\')'));
     return asstSteps('أهلًا بيك، الموضوع سهل:', ['اختار القسم أو اكتب اللي بتدور عليه في البحث.','افتح النشاط، ضيف اللي عاوزه في السلة، وأكّد الطلب.','تابع طلبك من «حسابي — طلباتي وحجوزاتي».'], asstBtn('تصفح الأقسام','goHome()'));
   }
   /* عميل */
-  if(r === 'customer'){
+  if(r === 'customer' || r === 'guest'){
+    if(has('اعمل حساب','انشاء حساب','اسجل حساب','تسجيل حساب')) return asstSteps('تعمل حسابك:', ['اضغط تسجيل الدخول واختار إنشاء حساب.','اكتب اسمك ورقم موبايلك وكلمة المرور.','أكّد بكود التفعيل، وبعدها تطلب وتتابع من «حسابي».'], asstBtn('إنشاء حساب','if(typeof openRegister===\'function\')openRegister()'));
     if(has('اطلب ازاي','اطلب','اشتري','order how')) return asstSteps('تطلب في 3 خطوات:', ['افتح القسم واختار النشاط.','ضيف المنتج في السلة وراجع الكمية.','أكّد الطلب واختار طريقة الدفع اللي النشاط عارضها.'], asstBtn('تصفح الأقسام','goHome()'));
     if(has('اتابع','تتبع','طلبي فين','وصل فين','track')) return asstSteps('تتابع طلبك كده:', ['افتح «حسابي».','ادخل «تتبع طلبي» أو «طلباتي وحجوزاتي».','هتلاقي حالة الطلب وخطواته أول بأول.'], asstMineBtn('tracking','افتح تتبع طلبي'));
     if(has('الغي','استرداد','ارجع فلوسي','refund','cancel')) return asstSteps('الإلغاء والاسترداد:', ['افتح الطلب من «طلباتي وحجوزاتي».','اختار الإلغاء أو طلب الاسترداد واكتب السبب.','الاسترداد بيكون على قد اللي دفعته فعلًا، وبيوصلك إشعار بكل خطوة.'], asstMineBtn('orders','افتح طلباتي'));
@@ -19597,7 +19667,8 @@ function asstGuideAnswer(Q){
     if(has('لغه','انجليزي','english','language')) return 'تقدر تبدّل اللغة من زر اللغة فوق، وانت واقف في نفس الشاشة — كل حاجة بتفضل زي ما هي، اللغة بس اللي بتتغير.';
   }
   /* تاجر وموظف */
-  if(r === 'vendor' || r === 'employee'){
+  if(r === 'vendor' || r === 'company' || r === 'employee'){
+    if(r === 'company' && has('مندوب لشركتي','مناديب الشركه','طلبات التوصيل الوارده')) return asstSteps('مناديب شركتك وطلباتها:', ['افتح «فريقي» وادعُ المندوب باسمه ورقم موبايله مع بعض.','طلبات التوصيل الواردة في تبويبها في لوحة نشاطك.','أسند الشغل بس للمناديب اللي قبلوا دعوتك.'], asstVendorBtn('team','افتح فريقي'));
     if(has('اكسل','excel')) return asstSteps('ترفع منتجاتك بإكسل:', ['افتح «المنتجات» ونزّل قالب الإكسل.','املأ منتجاتك في القالب وارفعه.','راجع المعاينة والأخطاء، وبعدين أكّد الرفع.'], asstVendorBtn('products','افتح المنتجات'));
     if(has('اضيف منتج','منتج جديد','add product')) return asstSteps('تضيف منتج:', ['افتح «المنتجات» واضغط إضافة منتج.','اكتب الاسم والسعر، والصورة لو موجودة.','احفظ — المنتج بيظهر للعملاء على طول.'], asstVendorBtn('products','افتح المنتجات'));
     if(has('ايصال','تاكيد تحويل','أكد تحويل','receipt')) return asstSteps('تأكيد إيصال تحويل:', ['افتح «مدفوعات نشاطي والتسويات».','راجع الإيصال والمبلغ واسم المحوّل.','أكّد بس لو المبلغ وصل فعلًا، أو ارفض بسبب واضح.'], asstVendorBtn('payments','افتح المدفوعات'));
@@ -19613,7 +19684,7 @@ function asstGuideAnswer(Q){
     if(has('طرق الدفع','بيانات الدفع','payment method')) return asstSteps('طرق الدفع بتاعتك:', ['افتح «بيانات الدفع الخاصة بي».','اختار الطرق اللي تقبلها: كاش أو محفظة أو إنستا باي أو حساب بنكي.','احفظ، والعميل هيشوف اللي اخترته بس.'], asstVendorBtn('paydetails','افتح بيانات الدفع'));
   }
   if(r === 'courier' && has('مهمه','توصيل','اسلم','delivery')) return asstSteps('مهمة التوصيل:', ['اقبل المهمة من قائمة المهام.','امشِ بالترتيب: «تم الاستلام» ثم «على الطريق» ثم «تم التسليم».','لو العميل عنده كود تسليم، دخّله وقت التسليم.'], asstBtn('افتح مهام التوصيل','if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'courier\')'));
-  if(r === 'admin' && has('انضمام','تقارير','تفعيل','تجميد')) return 'من لوحة مالك المنصة: طلبات الانضمام للاعتماد، والتقارير للمتابعة، ومركز التوسع لتفعيل أو تجميد أي خدمة بعد اختبارها. كل إجراء بيتسجل في سجل العمليات.';
+  if((r === 'admin' || r === 'staff') && has('انضمام','تقارير','تفعيل','تجميد')) return 'من لوحة مالك المنصة: طلبات الانضمام للاعتماد، والتقارير للمتابعة، ومركز التوسع لتفعيل أو تجميد أي خدمة بعد اختبارها. كل إجراء بيتسجل في سجل العمليات.';
   return null;
 }
 function openAssistant(){
@@ -24159,12 +24230,34 @@ function w2ConfirmModelChange(){
    الاشتراك القديمة ريثما ينزل عقد W1 على الخادم. */
 var W2_VENDOR_COMM = {};
 var W2_VENDOR_COMM_AT = {};
+/* Wedge fix (batchC 2026-12-16): صفوف الاشتراكات كانت تطلق جلب
+   عمولة لكل نشاط في كل render بلا تجميع للطلبات الجارية — أول رد
+   يعيد الرسم، فالرسم الجديد يطلق جلبات جديدة لكل اللي لسه ما
+   ردّش، وردودها تعيد الرسم... عاصفة طلبات/رسم تخنق المتصفح
+   والخادم (429) وتجمّد التبويب. طلب واحد جارٍ لكل نشاط، وفشل
+   الجلب يُخزَّن سلبًا 15 ثانية بدل إعادة المحاولة في كل رسم. */
+var W2_VENDOR_COMM_INFLIGHT = {};
+var W2_VENDOR_COMM_FAIL_AT = {};
+var W2_SUBS_RENDER_TIMER = null;
+function w2ScheduleSubsRender(){
+  if(W2_SUBS_RENDER_TIMER) return;
+  W2_SUBS_RENDER_TIMER = setTimeout(function(){
+    W2_SUBS_RENDER_TIMER = null;
+    try{
+      if(typeof adminTab !== 'undefined' && adminTab !== 'subs' && adminTab !== 'subscribers') return;
+      if(typeof userIsInteracting === 'function' && userIsInteracting()) return;
+      render();
+    }catch(e){}
+  }, 300);
+}
 function w2LoadVendorCommission(bizId, force){
   if(!bizId) return Promise.resolve(null);
   if(!force && W2_VENDOR_COMM[bizId] && Date.now() - (W2_VENDOR_COMM_AT[bizId] || 0) < 15000) return Promise.resolve(W2_VENDOR_COMM[bizId]);
+  if(W2_VENDOR_COMM_INFLIGHT[bizId]) return W2_VENDOR_COMM_INFLIGHT[bizId];
+  if(!force && W2_VENDOR_COMM_FAIL_AT[bizId] && Date.now() - W2_VENDOR_COMM_FAIL_AT[bizId] < 15000) return Promise.resolve(null);
   var uuid = bizId;
   try{ var _b0 = bizOf(bizId); if(_b0 && _b0.uuid) uuid = _b0.uuid; }catch(e){}
-  return apiGet('/subscriptions/vendor/' + uuid + '/commission').then(function(res){
+  var _p = apiGet('/subscriptions/vendor/' + uuid + '/commission').then(function(res){
     var d = res || {};
     var b = null; try{ b = bizOf(bizId); }catch(e){}
     var norm = {vendorId: bizId, revenueModel: revNormModel(d.revenueModel || (b && b.revenueModel)), commissionPercent: (d.commissionPercent !== undefined && d.commissionPercent !== null) ? Number(d.commissionPercent) : (b ? bizCommRate(b) : 0), accrued: Number(d.accrued || 0), paid: Number(d.paid || 0), owed: Number(d.owed || 0), orders: Array.isArray(d.orders) ? d.orders : []};
@@ -24183,8 +24276,13 @@ function w2LoadVendorCommission(bizId, force){
       W2_VENDOR_COMM[bizId] = fb; W2_VENDOR_COMM_AT[bizId] = Date.now();
       return fb;
     }
+    W2_VENDOR_COMM_FAIL_AT[bizId] = Date.now();
     return null;
   });
+  W2_VENDOR_COMM_INFLIGHT[bizId] = _p;
+  var _clear = function(){ if(W2_VENDOR_COMM_INFLIGHT[bizId] === _p) delete W2_VENDOR_COMM_INFLIGHT[bizId]; };
+  _p.then(_clear, _clear);
+  return _p;
 }
 function w2VendorCommHTML(b){
   if(!b || !revHasComm(b)) return '';
@@ -24229,11 +24327,19 @@ function w2VendorCommHTML(b){
 }
 /* كشوف عمولة تاجر — تُجلب مرة واحدة لكل نشاط (null = فشل الجلب). */
 var W2_VENDOR_COMM_STATEMENTS = {};
+var W2_VENDOR_COMM_STATEMENTS_INFLIGHT = {};
+var W2_VENDOR_COMM_STATEMENTS_FAIL_AT = {};
 function w2LoadVendorCommStatements(bizId){
   if(W2_VENDOR_COMM_STATEMENTS[bizId]) return Promise.resolve(W2_VENDOR_COMM_STATEMENTS[bizId]);
+  if(W2_VENDOR_COMM_STATEMENTS_INFLIGHT[bizId]) return W2_VENDOR_COMM_STATEMENTS_INFLIGHT[bizId];
+  if(W2_VENDOR_COMM_STATEMENTS_FAIL_AT[bizId] && Date.now() - W2_VENDOR_COMM_STATEMENTS_FAIL_AT[bizId] < 30000) return Promise.resolve(null);
   var b = null; try{ b = bizOf(bizId); }catch(e){}
   var uuid = (b && b.uuid) || bizId;
-  return apiGet('/subscriptions/vendor/' + uuid + '/commission-statements').then(function(l){ W2_VENDOR_COMM_STATEMENTS[bizId] = Array.isArray(l) ? l : []; return W2_VENDOR_COMM_STATEMENTS[bizId]; }).catch(function(){ W2_VENDOR_COMM_STATEMENTS[bizId] = null; return null; });
+  var _p = apiGet('/subscriptions/vendor/' + uuid + '/commission-statements').then(function(l){ W2_VENDOR_COMM_STATEMENTS[bizId] = Array.isArray(l) ? l : []; return W2_VENDOR_COMM_STATEMENTS[bizId]; }).catch(function(){ W2_VENDOR_COMM_STATEMENTS[bizId] = null; W2_VENDOR_COMM_STATEMENTS_FAIL_AT[bizId] = Date.now(); return null; });
+  W2_VENDOR_COMM_STATEMENTS_INFLIGHT[bizId] = _p;
+  var _clear = function(){ if(W2_VENDOR_COMM_STATEMENTS_INFLIGHT[bizId] === _p) delete W2_VENDOR_COMM_STATEMENTS_INFLIGHT[bizId]; };
+  _p.then(_clear, _clear);
+  return _p;
 }
 /* نافذة دفع العمولة — نفس نمط إيصال الاشتراك (openSubPayment): بيانات
    دفع المالك + الطريقة + المبلغ + رقم العملية (الكاش بلا رقم). */
@@ -36258,14 +36364,19 @@ function w4SubRow(b){
   var w2CommOwedTxt = '';
   var _w2hadComm = !!(typeof W2_VENDOR_COMM !== 'undefined' && W2_VENDOR_COMM && W2_VENDOR_COMM[b.id]);
   try{ var _w2s0 = (S.subs || {})[b.id]; if(_w2s0 && _w2s0.commissionOwed !== undefined && _w2s0.commissionOwed !== null) w2CommOwedTxt = ' — عمولة مستحقة: ' + egp(Number(_w2s0.commissionOwed) || 0); }catch(e){}
-  try{ w2LoadVendorCommission(b.id).then(function(_d){ if(!_w2hadComm && _d){ try{ render(); }catch(e){} } }); }catch(e){}
+  /* عمولة بس للي نموذجه فيه عمولة — الجلب لكل نشاط في كل رسم كان
+     نص عاصفة التجميد، والرسم بعد الردود مجمّع مرة واحدة لا مرة
+     لكل نشاط (w2ScheduleSubsRender) */
+  if(revHasComm(w2Model)){
+    try{ w2LoadVendorCommission(b.id).then(function(_d){ if(!_w2hadComm && _d) w2ScheduleSubsRender(); }); }catch(e){}
+  }
   /* كشوف العمولة الشهرية في لوحة المالك (كانت في لوحة التاجر بس):
      تُجلب مرة لكل نشاط عمولته شغالة، وإعادة الرسم عند وصولها. */
   var _ownStmtsHTML = '';
   if(revHasComm(w2Model) && typeof W2_VENDOR_COMM_STATEMENTS !== 'undefined'){
     var _ownStmts = W2_VENDOR_COMM_STATEMENTS[b.id];
     if(_ownStmts === undefined){
-      try{ w2LoadVendorCommStatements(b.id).then(function(){ try{ if(typeof adminTab !== 'undefined' && (adminTab === 'subs' || adminTab === 'subscribers')) render(); }catch(e){} }); }catch(e){}
+      try{ w2LoadVendorCommStatements(b.id).then(function(){ w2ScheduleSubsRender(); }); }catch(e){}
     } else if(_ownStmts && _ownStmts.length){
       _ownStmtsHTML = '<br /><span class="small"><b>كشوف العمولة الشهرية:</b> ' + _ownStmts.map(function(st){
         var rem = Math.max(0, (Number(st.amount) || 0) - (Number(st.paidAmount) || 0));
@@ -36393,6 +36504,11 @@ adminSubs = function(){
     w4SyncSubs().then(function(){ try{ render(); }catch(e){} });
   }
   var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>نظام الإيراد:</b> نموذج الإيراد يُحدَّد منك لكل نشاط: «اشتراك بس» أو «عمولة بس» أو «الاتنين» — الاشتراك يُستحق أول كل شهر مع تنبيهات خلال فترة السماح التي تحددها أنت (الافتراضي 7 أيام) قبل التعطيل المؤقت، والعمولة تتراكم على الشراء الأونلاين بس. الدفع كاش (كاش) تؤكده أنت يدوي هنا، وتقدر تمدّ فترة السماح لأي صاحب نشاط.</span></div>';
+  /* محفظة المالك (batchC 2026-12-16): كانت مربوطة بس في adminSubs
+     القديمة اللي النسخة دي غطّت عليها، فبقت غير قابلة للوصول.
+     مربوطة هنا في تبويب الاشتراكات الحالي، وبنفس صلاحية نقطة
+     الخادم (subscriptions.manage) فلا طلب 403 لموظف subs.view. */
+  try{ if(hasCode('subscriptions.manage') && typeof w4OwnerWalletHTML === 'function') h += '<div id="owner-wallet">' + w4OwnerWalletHTML() + '</div>'; }catch(e){}
   /* شرائح الاشتراك (خطط الخادم) */
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-subs-q">بحث داخل الاشتراكات</label><input id="w45-subs-q" placeholder="ابحث باسم النشاط أو صاحبه…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
