@@ -8,11 +8,11 @@
   "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (40)."
  },
  "_counts": {
+  "D-non-fk": 21,
+  "C-varchar-convert-first": 103,
   "A-existing-fk": 5,
-  "B-uuid-ready": 27,
-  "C-varchar-convert-first": 102,
-  "D-non-fk": 16,
-  "E-actor": 40
+  "E-actor": 41,
+  "B-uuid-ready": 31
  },
  "columns": [
   {
@@ -1924,6 +1924,106 @@
    "uuidTyped": false,
    "deletePolicy": "none",
    "note": "polymorphic (sourceType)"
+  },
+  {
+   "table": "card_gateway_checkout_sessions",
+   "column": "providerSessionId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none (provider external id)",
+   "note": "external provider session id, no local parent"
+  },
+  {
+   "table": "card_gateway_checkout_sessions",
+   "column": "referenceId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none (polymorphic purpose+reference)",
+   "note": "purpose-scoped local reference, target varies by purpose"
+  },
+  {
+   "table": "card_gateway_checkout_sessions",
+   "column": "userId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "RESTRICT",
+   "note": "payer; payment history must survive, block user deletion"
+  },
+  {
+   "table": "card_gateway_disputes",
+   "column": "checkoutSessionId",
+   "target": "card_gateway_checkout_sessions",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "dispute meaningless without its session"
+  },
+  {
+   "table": "card_gateway_disputes",
+   "column": "providerDisputeId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none (provider external id)",
+   "note": "external provider dispute id"
+  },
+  {
+   "table": "card_gateway_refunds",
+   "column": "checkoutSessionId",
+   "target": "card_gateway_checkout_sessions",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "refund meaningless without its session"
+  },
+  {
+   "table": "card_gateway_refunds",
+   "column": "providerRefundId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none (provider external id)",
+   "note": "external provider refund id"
+  },
+  {
+   "table": "card_gateway_refunds",
+   "column": "requestedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "card_gateway_webhook_events",
+   "column": "checkoutSessionId",
+   "target": "card_gateway_checkout_sessions",
+   "class": "B-uuid-ready",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "webhook audit survives session deletion"
+  },
+  {
+   "table": "card_gateway_webhook_events",
+   "column": "providerEventId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none (provider external id)",
+   "note": "external provider event id"
   }
  ]
 }

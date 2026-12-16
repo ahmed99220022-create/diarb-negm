@@ -67,7 +67,15 @@ BEGIN
       -- meaningless once its vendor is gone; productId is nullable
       -- (pre-save add flow) so it SET NULLs instead.
       ('ai_product_image_variants', 'vendorId', 'vendors', 'CASCADE', 'FK_dbh_ai_product_image_variants_vendorId'),
-      ('ai_product_image_variants', 'productId', 'products', 'SET NULL', 'FK_dbh_ai_product_image_variants_productId')
+      ('ai_product_image_variants', 'productId', 'products', 'SET NULL', 'FK_dbh_ai_product_image_variants_productId'),
+      -- Card gateway OFF foundation (2026-12-16): payer history is
+      -- RESTRICT; refund/dispute die with their session; webhook
+      -- audit survives with SET NULL. Guarded by table/column
+      -- existence, so pre-card DBs skip safely.
+      ('card_gateway_checkout_sessions', 'userId', 'users', 'RESTRICT', 'FK_dbh_card_session_userId'),
+      ('card_gateway_refunds', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'CASCADE', 'FK_dbh_card_refund_session'),
+      ('card_gateway_disputes', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'CASCADE', 'FK_dbh_card_dispute_session'),
+      ('card_gateway_webhook_events', 'checkoutSessionId', 'card_gateway_checkout_sessions', 'SET NULL', 'FK_dbh_card_webhook_session')
     ) AS v(tbl, col, target, on_delete, conname)
   LOOP
     IF to_regclass('public.' || fk.tbl) IS NOT NULL
@@ -91,6 +99,11 @@ BEGIN
   FOR ck IN
     SELECT * FROM (VALUES
       ('products', 'price', '"price" >= 0', 'CK_dbh_products_price'),
+      ('card_gateway_checkout_sessions', 'amountMinor', '"amountMinor" > 0', 'CK_dbh_card_session_amount'),
+      ('card_gateway_checkout_sessions', 'refundedMinor', '"refundedMinor" >= 0', 'CK_dbh_card_session_refunded'),
+      ('card_gateway_checkout_sessions', 'disputedMinor', '"disputedMinor" >= 0', 'CK_dbh_card_session_disputed'),
+      ('card_gateway_refunds', 'amountMinor', '"amountMinor" > 0', 'CK_dbh_card_refund_amount'),
+      ('card_gateway_disputes', 'amountMinor', '"amountMinor" > 0', 'CK_dbh_card_dispute_amount'),
       ('products', 'oldPrice', '"oldPrice" >= 0', 'CK_dbh_products_oldPrice'),
       ('order_items', 'priceSnapshot', '"priceSnapshot" >= 0', 'CK_dbh_order_items_priceSnapshot'),
       ('order_items', 'total', '"total" >= 0', 'CK_dbh_order_items_total'),
