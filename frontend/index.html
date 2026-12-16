@@ -344,6 +344,10 @@
          يفضل فوق الزر تمامًا عند نهاية التمرير في ar/en وموبايل/ديسكتوب
          بدل ما الزر يغطي ركن الكارت السفلي ومحتواه. */
       .dn-fab-clearance-card{padding-bottom:var(--dn-fab-clearance) !important;scroll-margin-bottom:var(--dn-fab-clearance)}
+      /* ADM-008: معاينة إشعار تغيير الرسوم داخل كارت التاجر تحجز نفس
+         منطقة الأمان السفلية، فآخر سطر في المعاينة يفضل فوق زر
+         المساعد وشريط الموبايل عند نهاية التمرير بدل ما يتغطى. */
+      .dn-fee-preview{padding-bottom:var(--dn-fab-clearance);scroll-margin-bottom:var(--dn-fab-clearance)}
       #app>*:last-child{padding-bottom:var(--dn-fab-clearance) !important}
       /* أثناء فتح أي صفحة داخلية (دخول/تسجيل/تفاصيل طلب…) زر المساعد
          وشريط الموبايل مخفيين تمامًا — كانوا تحت الـoverlay أصلًا
@@ -35634,7 +35638,7 @@ function w4SubRow(b){
       + '<label class="small" style="font-weight:800">تاريخ تنفيذ الرسوم الجديدة <input id="w4-fee-date-' + b.id + '" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label>'
       + '<button class="btn btn-gold btn-sm" onclick="w4ChangeFees(\'' + b.id + '\')">تغيير الرسوم من التاريخ ده</button>'
       + '<button class="btn btn-soft btn-sm" onclick="msFeePreview(\'' + b.id + '\')">'+msT('معاينة إشعار التاجر','Preview vendor notification')+'</button>'
-      + '<div id="w4-fee-preview-' + b.id + '" style="display:none;flex-basis:100%"></div>';
+      + '<div id="w4-fee-preview-' + b.id + '" class="dn-fee-preview" style="display:none;flex-basis:100%"></div>';
     /* تعليم عمولة مدفوعة كاش (أو محفظة/إنستاباي/تحويل بنكي) — المبلغ الافتراضي = عمولة هذا الشهر */
     var commAmt = 0;
     try{ var _w2s1 = (S.subs || {})[b.id]; if(_w2s1 && _w2s1.commissionOwed !== undefined && _w2s1.commissionOwed !== null) commAmt = Number(_w2s1.commissionOwed) || 0; }catch(e){}

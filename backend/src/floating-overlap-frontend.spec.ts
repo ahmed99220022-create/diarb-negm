@@ -90,7 +90,11 @@ describe('floating search/assistant overlap',()=>{
     // two-column fields; mobile stays one column
     expect(html).toContain('@media (min-width:900px){.sheet:has(>.dn-auth-form){max-width:1180px}.dn-auth-form .dn-auth-grid{grid-template-columns:1fr 1fr;gap:14px 18px}}');
     expect(html).toContain('.dn-auth-form .dn-auth-grid{display:grid;grid-template-columns:1fr;gap:12px}');
-    expect(html.split('class="dn-auth-form"').length - 1).toBe(3);
+    expect(html.split('class="dn-auth-form"').length - 1).toBe(4); // + forgot-password (ADM/CUS-014)
     expect(html.split('class="dn-auth-grid"').length - 1).toBe(3);
+  });
+  it('ADM-008 fee preview reserves mobile assistant clearance',()=>{
+    expect(html).toContain('.dn-fee-preview{padding-bottom:var(--dn-fab-clearance);scroll-margin-bottom:var(--dn-fab-clearance)}');
+    expect(html).toContain('class="dn-fee-preview" style="display:none;flex-basis:100%"');
   });
 });
