@@ -30,7 +30,7 @@ function repo<T extends Record<string, any>>(rows: T[] = []) {
   };
 }
 
-function make(adapter?: any) {
+function make(adapter?: any, people?: any) {
   const config = repo<any>();
   const audit = repo<any>();
   const users = repo<any>([
@@ -65,7 +65,7 @@ function make(adapter?: any) {
   };
   const svc = new CardGatewayService(
     config as any, audit as any, users as any, sessions as any,
-    events as any, ds as any, adapter,
+    events as any, ds as any, adapter, people,
   );
   return { svc, config, audit, sessions, events, orders, bookings, subReceipts, subs, subPayments, ads, adPayments, refunds, disputes };
 }
@@ -249,7 +249,7 @@ describe('card gateway OFF hidden foundation', () => {
     expect(ctx.bookings.rows[0].paidAmount).toBe(50);
     expect(ctx.subReceipts.rows.every((r: any) => r.status === 'confirmed')).toBe(true);
     expect(ctx.subPayments.rows).toHaveLength(2);
-    expect(ctx.subs.rows[0].status).toBe('active');
+    expect(ctx.subs.rows[0].status).toBe('past_due'); // التفعيل عبر finalize الأصلية (اختبار PeopleService تحت)
     expect(ctx.ads.rows[0].paymentStatus).toBe('verified');
     expect(ctx.adPayments.rows).toHaveLength(1);
     const rec = await ctx.svc.reconciliation(OWNER);

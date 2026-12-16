@@ -37,8 +37,9 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { assertStepUpFor } from '../auth/session-revoke';
 
-export const CARD_GATEWAY_SETTINGS_KEY = 'card_gateway';
-export const CARD_GATEWAY_PROVIDER_GENERIC = 'generic_hosted';
+import { CARD_GATEWAY_SETTINGS_KEY, CARD_GATEWAY_PROVIDER_GENERIC, CARD_GATEWAY_TRANSACTIONS_INTEGRATED, cardGatewayEnvReady } from './card-gateway-state';
+import { PeopleModule, PeopleService } from '../people/people.module';
+export { CARD_GATEWAY_SETTINGS_KEY, CARD_GATEWAY_PROVIDER_GENERIC, CARD_GATEWAY_TRANSACTIONS_INTEGRATED, cardGatewayEnvReady, cardGatewayEffectivelyActive } from './card-gateway-state';
 
 export interface CardGatewaySettings {
   enabled: boolean;
@@ -56,33 +57,6 @@ export const CARD_GATEWAY_DEFAULT_SETTINGS: CardGatewaySettings = {
   activatedBy: null,
 };
 
-/** Safety gate: owner activation must not expose card to vendors or
- *  customers until every transaction type is wired to hosted checkout
- *  + webhook-confirmed paid state and settlement/refund rules are
- *  agreed. Flip only in code with that integration + tests. */
-export const CARD_GATEWAY_TRANSACTIONS_INTEGRATED = true;
-export function cardGatewayEnvReady(env: NodeJS.ProcessEnv = process.env): boolean {
-  const secretOk = (v?: string) => !!v && v.trim().length >= 16 && !/CHANGE_ME|example|placeholder/i.test(v);
-  let baseOk = false;
-  try {
-    const u = new URL((env.CARD_GATEWAY_CHECKOUT_BASE_URL ?? '').trim());
-    baseOk = u.protocol === 'https:' && !u.username && !u.password;
-  } catch { baseOk = false; }
-  return (env.CARD_GATEWAY_PROVIDER ?? '').trim().toLowerCase() === CARD_GATEWAY_PROVIDER_GENERIC
-    && secretOk(env.CARD_GATEWAY_API_KEY)
-    && secretOk(env.CARD_GATEWAY_WEBHOOK_SECRET)
-    && baseOk;
-}
-export async function cardGatewayEffectivelyActive(
-  config: Repository<AppConfig>, env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
-  if (!CARD_GATEWAY_TRANSACTIONS_INTEGRATED || !cardGatewayEnvReady(env)) return false;
-  try {
-    const row = await config.findOne({ where: { key: CARD_GATEWAY_SETTINGS_KEY } });
-    const v = row?.value as Record<string, unknown> | undefined;
-    return v?.enabled === true;
-  } catch { return false; }
-}
 
 export interface HostedCheckoutInput {
   sessionId: string;
@@ -110,7 +84,7 @@ export interface CardGatewayAdapter {
   createRefund?(input: { sessionId: string; providerSessionId: string; amountMinor: number; currency: string; idempotencyKey: string; reason?: string }): Promise<{ providerRefundId: string; status: string }>;
   getPaymentStatus?(providerSessionId: string): Promise<{ status: string; amountMinor?: number; currency?: string }>;
 }
-export const CARD_GATEWAY_PURPOSES = ['order','booking','subscription','commission','advertisement'] as const;
+export const CARD_GATEWAY_PURPOSES = ['order','booking','subscription','commission','advertisement','company_subscription','company_commission'] as const;
 
 export const CARD_GATEWAY_ADAPTER_TOKEN = 'CARD_GATEWAY_ADAPTER';
 
@@ -193,7 +167,7 @@ export class GenericHostedCheckoutAdapter implements CardGatewayAdapter {
 }
 
 export class CreateCardCheckoutDto {
-  @IsIn(['order', 'booking', 'subscription', 'commission', 'advertisement']) purpose!: string;
+  @IsIn(['order', 'booking', 'subscription', 'commission', 'advertisement', 'company_subscription', 'company_commission']) purpose!: string;
   @IsString() @MaxLength(128) referenceId!: string;
   @IsOptional() @IsInt() @Min(1) @Max(100000000) amountMinor?: number;
   @IsOptional() @IsString() @MaxLength(3) currency?: string;
@@ -243,6 +217,7 @@ export class CardGatewayService {
     @InjectDataSource() private ds: DataSource,
     @Optional() @Inject(CARD_GATEWAY_ADAPTER_TOKEN)
     private injectedAdapter?: CardGatewayAdapter,
+    @Optional() private people?: PeopleService,
   ) {}
 
   private async readSettings(): Promise<CardGatewaySettings> {
@@ -516,9 +491,15 @@ export class CardGatewayService {
       const a: any = await this.repo(AdCampaign).findOne({ where: { id: dto.referenceId } });
       if (!a) throw new NotFoundException();
       const v: any = await this.repo(Vendor).findOne({ where: { id: a.vendorId } });
-      if (!v || v.ownerId !== user.id) throw new NotFoundException();
+      if (a.createdById !== user.id && (!v || v.ownerId !== user.id)) throw new NotFoundException();
       if (a.paymentStatus !== 'unpaid' || !(Number(a.price) > 0)) bad('الإعلان ده مش مستني دفع');
       return { amountMinor: this.minor(a.price), meta: { vendorId: a.vendorId } };
+    }
+    if (dto.purpose === 'company_subscription' || dto.purpose === 'company_commission') {
+      if (!this.people) throw new ServiceUnavailableException('مسار فوترة الشركة غير متاح دلوقتي');
+      const kind = dto.purpose === 'company_subscription' ? 'subscription' : 'commission';
+      const amountMinor = await this.people.cardGatewayCompanyCheckout(dto.referenceId, user.id, kind, dto.amountMinor);
+      return { amountMinor, meta: { companyId: dto.referenceId, kind } };
     }
     return bad('نوع معاملة غير معروف');
   }
@@ -554,28 +535,25 @@ export class CardGatewayService {
         b.receiptStatus = 'confirmed'; b.receiptConfirmedAt = now; b.paidAt = now;
         await repo.save(b);
       } else if (session.purpose === 'subscription' || session.purpose === 'commission') {
-        const rRepo = this.repo(SubscriptionPaymentReceipt);
-        const r: any = await rRepo.findOne({ where: { id: session.referenceId } });
-        if (!r) throw new Error('receipt-missing');
-        if (r.status === 'pending') {
-          r.status = 'confirmed'; r.confirmedAt = now; await rRepo.save(r);
-          const pRepo = this.repo(SubscriptionPayment);
-          await pRepo.save(pRepo.create({
-            vendorId: r.vendorId, subscriptionId: r.subscriptionId ?? null,
-            kind: r.kind, amount, method: 'card_gateway', paidAt: now, source: 'live',
-          }));
-          if (r.kind === 'subscription' && r.subscriptionId) {
-            const sRepo = this.repo(Subscription);
-            const s: any = await sRepo.findOne({ where: { id: r.subscriptionId } });
-            if (s && s.status !== 'cancelled') {
-              const base = new Date(Math.max(new Date(s.endsAt).getTime() || 0, now.getTime()));
-              base.setMonth(base.getMonth() + 1);
-              s.endsAt = base.toISOString().slice(0, 10);
-              s.status = 'active'; s.paymentMethod = 'card_gateway'; s.paidAt = now;
-              await sRepo.save(s);
-            }
+        // التسوية عبر finalize الأصلية في PeopleService (نافذة متدحرجة،
+        // شروط معلّقة، فك إيقاف/تجميد، كشوف عمولة، إشعارات) — لا نسخة موازية.
+        if (this.people) await this.people.settleCardGatewayReceipt(session.referenceId);
+        else {
+          const rRepo = this.repo(SubscriptionPaymentReceipt);
+          const r: any = await rRepo.findOne({ where: { id: session.referenceId } });
+          if (!r) throw new Error('receipt-missing');
+          if (r.status === 'pending') {
+            r.status = 'confirmed'; r.confirmedAt = now; await rRepo.save(r);
+            await this.repo(SubscriptionPayment).save(this.repo(SubscriptionPayment).create({
+              vendorId: r.vendorId, subscriptionId: r.subscriptionId ?? null,
+              kind: r.kind, amount, method: 'card_gateway', paidAt: now, source: 'live' }));
           }
         }
+      } else if (session.purpose === 'company_subscription' || session.purpose === 'company_commission') {
+        if (!this.people) throw new Error('people-missing');
+        await this.people.settleCardGatewayCompanyPayment(session.referenceId,
+          session.purpose === 'company_subscription' ? 'subscription' : 'commission',
+          amount, session.userId, 'card-session:' + session.id);
       } else if (session.purpose === 'advertisement') {
         const repo = this.repo(AdCampaign); const a: any = await repo.findOne({ where: { id: session.referenceId } });
         if (!a) throw new Error('ad-missing');
@@ -605,9 +583,15 @@ export class CardGatewayService {
       const repo = this.repo(AdCampaign); const a: any = await repo.findOne({ where: { id: session.referenceId } });
       if (a && full) { a.paymentStatus = 'unpaid'; a.paidAmount = 0; await repo.save(a); }
     } else if (session.purpose === 'subscription' || session.purpose === 'commission') {
-      const pRepo = this.repo(SubscriptionPayment);
-      const r: any = await this.repo(SubscriptionPaymentReceipt).findOne({ where: { id: session.referenceId } });
-      if (r) await pRepo.save(pRepo.create({ vendorId: r.vendorId, subscriptionId: r.subscriptionId ?? null, kind: r.kind, amount: -amount, method: 'card_gateway_refund', paidAt: now, source: 'live' }));
+      if (this.people) await this.people.reverseCardGatewayReceiptRefund(session.referenceId, amount);
+      else {
+        const pRepo = this.repo(SubscriptionPayment);
+        const r: any = await this.repo(SubscriptionPaymentReceipt).findOne({ where: { id: session.referenceId } });
+        if (r) await pRepo.save(pRepo.create({ vendorId: r.vendorId, subscriptionId: r.subscriptionId ?? null, kind: r.kind, amount: -amount, method: 'card_gateway_refund', paidAt: now, source: 'live' }));
+      }
+    } else if (session.purpose === 'company_subscription' || session.purpose === 'company_commission') {
+      if (this.people) await this.people.reverseCardGatewayCompanyPayment(session.referenceId,
+        session.purpose === 'company_subscription' ? 'subscription' : 'commission', amount, session.userId);
     }
   }
 
@@ -727,7 +711,7 @@ export class CardGatewayService {
       throw new BadRequestException('المبلغ لا يساوي المستحق المحسوب من المنصة');
     }
     const amountMinor = due.amountMinor;
-    const metadata: Record<string, string | number | boolean> = { ...this.sanitizeMetadata(dto.metadata), ...(due.meta as Record<string, string>) };
+    const metadata: Record<string, string | number | boolean> = { ...this.sanitizeMetadata(dto.metadata), ...(due.meta as unknown as Record<string, string>) };
     const requestHash = sha256(JSON.stringify({
       purpose: dto.purpose,
       referenceId: dto.referenceId,
@@ -1049,7 +1033,7 @@ export class CardGatewayController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PeopleModule, TypeOrmModule.forFeature([
     AppConfig, AuditLog, User,
     CardGatewayCheckoutSession, CardGatewayWebhookEvent, CardGatewayRefund, CardGatewayDispute,
   ])],

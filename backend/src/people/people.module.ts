@@ -52,7 +52,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
 import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
 import { duesContext } from '../dues-context';
-import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import {
@@ -1238,17 +1238,17 @@ export class PeopleService {
    *  الشهر بس — وأي دفعة (اشتراك/عمولة) أكبر من المستحق
    *  مرفوضة (إصلاح فلوس 2026-12-11: الجزئي كان بيصفّر الشهر
    *  ومفيش سقف فالزيادة كانت بتختفي من كل الكشوف). */
-  async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
+  async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto, viaCardGateway = false) {
     // Finance audit #21 + audit finance-deep (H3): serialised per
     // company — in-process mutex plus a cross-process advisory xact
     // lock, so concurrent records cannot both pass the due cap.
     const saved: any = await runReceiptSerialized([`dcp-pay:${companyId}`], () =>
       typeof this.ds?.transaction !== 'function'
-        ? this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto)
+        ? this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto, viaCardGateway)
         : this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
           [`company-payment:${companyId}`]);
-        return this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto);
+        return this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto, viaCardGateway);
       }));
     // Notify after commit — never hold the advisory lock across a
     // push send / pool reads (R4-D440 pattern).
@@ -1264,8 +1264,8 @@ export class PeopleService {
     }
     return saved;
   }
-  private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
-    await this.assertOwner(admin, 'subscriptions.manage');
+  private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto, viaCardGateway = false) {
+    if (!viaCardGateway) await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
@@ -1501,8 +1501,10 @@ export class PeopleService {
     const teamByUser = new Map(teamRows.map((r) => [r.userId, r]));
     const pendingInvitations = (await this.listVendorInvitations(vendor.id, user))
       .filter((i) => i.status === 'pending' && i.role === 'courier');
+    const billing: any = await this.getDeliveryCompanyBilling(company.id, user, null, null).catch(() => null);
     return {
       company: this.companyView(company),
+      billing: billing ? { billable: billing.billable, subscriptionDue: billing.subscription?.totalDue ?? 0, commissionDue: Math.max(0, billing.commission?.balance ?? 0) } : null,
       pendingInvitations,
       vendor: { id: vendor.id, nameAr: vendor.nameAr, status: vendor.status },
       couriers: mine.map((c) => ({
@@ -7830,6 +7832,79 @@ export class PeopleService {
     const rows = await this.subReceipts.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
     return rows.map((r) => ({ ...r, vendorName: v.nameAr }));
   }
+  /** بوابة البطاقة (OFF افتراضيًا): webhook موقّع أكّد الدفع، فالتسوية
+   *  تمر بنفس تأكيد الإيصال الأصلي (finalize/كشوف/إشعارات) بلا
+   *  خطوة مالك يدوية وبلا step-up — التوقيع هو الإثبات. */
+  async settleCardGatewayReceipt(receiptId: string) {
+    const pre = UUID_RE.test(receiptId) ? await this.subReceipts.findOne({ where: { id: receiptId } }) : null;
+    if (!pre) throw new NotFoundException('إيصال الاشتراك غير موجود');
+    if (pre.status === 'confirmed') return { ...pre, alreadySettled: true };
+    const v = await this.vendors.findOne({ where: { id: pre.vendorId } });
+    const payer = { id: v?.ownerId ?? pre.submittedBy } as AuthedUser;
+    const keys = [`sub-receipt:${receiptId}`, pre.kind === 'commission' ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`];
+    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
+      pre.kind === 'commission' ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`,
+      () => this.confirmSubscriptionReceiptLocked(payer, receiptId, 'دفع بالبطاقة مؤكد من بوابة الدفع (webhook موقّع)', true)));
+  }
+  /** عكس استرداد بطاقة لاشتراك/عمولة: قيد سالب + إعادة فتح كشوف
+   *  العمولة من الأحدث، فالمستحق يرجع ظاهرًا ولا يختفي. */
+  async reverseCardGatewayReceiptRefund(receiptId: string, amount: number) {
+    const r: any = await this.subReceipts.findOne({ where: { id: receiptId } });
+    if (!r || !(amount > 0)) return;
+    await this.recordPayment({ vendorId: r.vendorId, subscriptionId: r.subscriptionId ?? null,
+      kind: r.kind, amount: -amount, method: 'card_gateway_refund', paidAt: new Date() });
+    if (r.kind === 'commission') {
+      let left = amount;
+      const stmts = (await this.commissionStatements.find({ where: { vendorId: r.vendorId }, order: { createdAt: 'DESC' } })) as any[];
+      for (const st of stmts) {
+        if (left <= 0.009) break;
+        const paid = Number(st.paidAmount || 0); if (paid <= 0) continue;
+        const take = Math.min(paid, left);
+        st.paidAmount = round2(paid - take);
+        st.status = st.paidAmount <= 0.009 ? 'pending' : (st.paidAmount + 0.009 >= Number(st.amount) ? 'paid' : 'partial');
+        await this.commissionStatements.save(st); left = round2(left - take);
+      }
+    }
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (v) await this.notify(v.ownerId, r.kind === 'commission' ? 'commission' : 'subscription',
+      'تم استرداد دفعة بطاقة', `رجع ${amount} جنيه لبطاقتك من دفعة «${v.nameAr}» — والمستحق اتعدّل على طول.`,
+      { vendorId: v.id, amount, method: 'card_gateway_refund', senderName: 'مالك المنصة' });
+  }
+  /** تحقق مبلغ دفع شركة بالبطاقة قبل فتح صفحة البوابة: صاحب الشركة
+   *  بس، والمبلغ لا يتجاوز المستحق الحالي (اشتراك الشهر/العمولة). */
+  async cardGatewayCompanyCheckout(companyId: string, payerId: string, kind: 'subscription' | 'commission', amountMinor?: number): Promise<number> {
+    if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
+    const c: any = await this.companies.findOne({ where: { id: companyId } });
+    if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
+    const ownerId = c.ownerUserId ?? (c.vendorId ? (await this.vendors.findOne({ where: { id: c.vendorId } }))?.ownerId : null);
+    if (!ownerId || ownerId !== payerId) throw new NotFoundException('شركة التوصيل غير موجودة');
+    const billing: any = await this.getDeliveryCompanyBilling(companyId, { id: payerId } as AuthedUser, null, null);
+    if (!billing.billable) throw new BadRequestException('الشركة ملهاش نموذج فوترة — حدّد شروط الاشتراك/العمولة الأول');
+    const due = kind === 'commission' ? Math.max(0, round2(billing.commission.balance))
+      : Math.max(0, round2(billing.subscription.totalDue));
+    if (due <= 0) throw new BadRequestException('مفيش مستحق على الشركة دلوقتي');
+    const amount = amountMinor != null ? amountMinor / 100 : due;
+    if (!(amount > 0) || amount > due + 0.009) throw new BadRequestException(`المبلغ أكبر من المستحق على الشركة (${due})`);
+    return Math.round(amount * 100);
+  }
+  async settleCardGatewayCompanyPayment(companyId: string, kind: 'subscription' | 'commission', amount: number, payerId: string, idempotencyKey: string) {
+    const now = new Date();
+    const periodStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    return this.recordDeliveryCompanyPayment(companyId, { id: payerId } as AuthedUser,
+      { kind, amount, method: 'card_gateway', periodStart: kind === 'subscription' ? periodStart : undefined, idempotencyKey } as any, true);
+  }
+  async reverseCardGatewayCompanyPayment(companyId: string, kind: 'subscription' | 'commission', amount: number, payerId: string) {
+    if (!(amount > 0)) return;
+    const now = new Date();
+    const periodStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    await this.companyPayments.save(this.companyPayments.create({
+      companyId, kind, amount: -amount, method: 'card_gateway_refund', paidAt: now,
+      periodStart: kind === 'subscription' ? periodStart : null, periodEnd: null, source: 'live',
+    } as any));
+    await this.audit.save(this.audit.create({ actorId: payerId, action: 'delivery_company.payment_recorded',
+      resourceType: 'delivery_company', resourceId: companyId,
+      details: { kind, amount: -amount, method: 'card_gateway_refund', companyId } }));
+  }
   /** Owner-only: confirm a pending receipt — THIS is the only step
    *  that writes money: the ledger row + paid subscription + vendor
    *  reactivation, all via finalizeSubscriptionPayment. Refuses when
@@ -7875,12 +7950,12 @@ export class PeopleService {
         ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`) : null,
       () => this.confirmSubscriptionReceiptLocked(admin, id, String(reason).trim())));
   }
-  private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string, reason?: string) {
+  private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string, reason?: string, viaCardGateway = false) {
     // Security finish-32 (2026-12-08) — R35 (D-65): confirming a
     // receipt writes money to the ledger (finalizeSubscriptionPayment)
     // and re-activates the vendor: owner-only, like markCashPaid.
     // The route guard (`subscriptions.manage`) is grantable to staff.
-    await this.assertOwner(admin, 'subscriptions.manage');
+    if (!viaCardGateway) await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الاشتراك غير موجود');
     const r = await this.subReceipts.findOne({ where: { id } });
@@ -7888,7 +7963,7 @@ export class PeopleService {
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     const _rv = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (_rv) await assertNotSelfDealing(this.ds, admin, _rv.ownerId);
+    if (_rv && !viaCardGateway) await assertNotSelfDealing(this.ds, admin, _rv.ownerId);
     if (r.status !== 'pending') {
       throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
         r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
@@ -7896,7 +7971,7 @@ export class PeopleService {
     // No self-approval (2026-12-15): a delegated holder never
     // confirms his own activity's subscription/commission receipt.
     const receiptVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
-    await assertNotSelfDealing(this.ds, admin, receiptVendor?.ownerId);
+    if (!viaCardGateway) await assertNotSelfDealing(this.ds, admin, receiptVendor?.ownerId);
     if ((r as SubscriptionPaymentReceipt).kind === 'commission') {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');

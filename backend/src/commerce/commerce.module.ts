@@ -158,7 +158,7 @@ function clampPickupWindowMinutes(v: unknown): number | null {
  *  الطرفين، نشط/منتهي) — انظر src/order-chat.ts. */
 import { isOrderChatActive, resolveChatAccess, validateChatBody } from '../order-chat';
 import { assertOwnerOptionEnabled, assertPaymentMethodOptionEnabled } from '../owner-options';
-import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import {
   absenceOverlapsBooking, normalizeAbsenceWindows, proposeSequentialMoves,
   resourceScopeAllows, validateAbsenceWindow,

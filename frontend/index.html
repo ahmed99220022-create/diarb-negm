@@ -11491,6 +11491,12 @@ var SUB_PAY_METHODS = [
   {id:'instapay', name:'إنستا باي', desc:'حوّل عبر إنستاباي إلى حساب المالك'},
   {id:'bank_transfer', name:'تحويل بنكي', desc:'حوّل إلى الحساب البنكي للمالك'}
 ];
+function cardPayAvailable(){ return typeof S !== 'undefined' && S.settings && S.settings.cardPaymentAvailable === true; }
+function subPayMethods(){ var m = SUB_PAY_METHODS.slice(); if(cardPayAvailable()) m.push({id:'card_gateway', name:'الدفع بالبطاقة', desc:'صفحة دفع البوابة الآمنة — التأكيد على طول'}); return m; }
+function cardCheckoutRedirect(purpose, referenceId, amountMinor){
+  return apiPost('/card-gateway/checkout', {purpose:purpose, referenceId:referenceId, amountMinor:amountMinor || undefined, successUrl:location.href, cancelUrl:location.href, idempotencyKey:'card-'+purpose+'-'+referenceId+'-'+Date.now()})
+    .then(function(r){ if(r && r.hostedCheckoutUrl){ location.href = r.hostedCheckoutUrl; return true; } toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); return false; });
+}
 function subPayMethodLabel(id){ for(var i=0;i<SUB_PAY_METHODS.length;i++) if(SUB_PAY_METHODS[i].id===id) return SUB_PAY_METHODS[i].name; return methodLabel(id); }
 /* undefined = still loading; null = load failed; object = the details. */
 var SUB_PAY_DETAILS = undefined;
@@ -11499,6 +11505,7 @@ function subPayDetailsHTML(method){
   if(d === undefined) return '<div class="notice">'+icon('info')+'<span>جاري تحميل بيانات دفع المالك…</span></div>';
   if(!d) return '<div class="notice notice-gold">'+icon('info')+'<span>ماقدرناش نحمّل بيانات دفع المالك — نسّق الدفع مع الإدارة على طول.</span></div>';
   if(!d.configured) return '<div class="notice notice-gold">'+icon('info')+'<span>مالك المنصة لم يسجّل بيانات دفعه بعد — نسّق الدفع مع الإدارة على طول قبل إرسال الإيصال.</span></div>';
+  if(method==='card_gateway') return '<div class="notice notice-gold">'+icon('info')+'<span>هتروح لصفحة دفع البوابة الآمنة وتدخل بيانات بطاقتك هناك — المنصة لا تستلم رقم البطاقة أبدًا، والتأكيد بييجي على طول بعد الدفع.</span></div>';
   if(method==='cash') return '<div class="notice">'+icon('info')+'<span>الدفع كاش يكون للمالك على طول — ادّيله المبلغ وهيسجّل هو الدفعة، أو أرسل الإيصال هنا بلا رقم عملية.</span></div>';
   if(method==='wallet'){
     var w = d.wallets || {};
@@ -11522,7 +11529,10 @@ function subPayMethodChanged(){
   var box = document.getElementById('sub-pay-details');
   if(box) box.innerHTML = subPayDetailsHTML(method);
   var rc = document.getElementById('sub-receipt-field');
-  if(rc) rc.style.display = (method === 'cash') ? 'none' : '';
+  if(rc) rc.style.display = (method === 'cash' || method === 'card_gateway') ? 'none' : '';
+  var pf = document.getElementById('sub-receipt-photo'); if(pf && pf.closest('.field')) pf.closest('.field').style.display = (method === 'card_gateway') ? 'none' : '';
+  var sb = document.getElementById('sub-receipt-submit'); if(sb) sb.textContent = (method === 'card_gateway') ? 'ادفع بالبطاقة' : sb.textContent.replace('ادفع بالبطاقة','إرسال إيصال الدفع');
+  var cb = document.getElementById('comm-receipt-submit'); if(cb) cb.textContent = (method === 'card_gateway') ? 'ادفع بالبطاقة' : 'إرسال إيصال العمولة';
 }
 async function openSubPayment(ctx){
   PAYCTX = ctx;
@@ -11533,7 +11543,7 @@ async function openSubPayment(ctx){
     + '<div class="kv"><span>المطلوب دفعه</span><b class="price" style="font-size:1.2rem">'+egp(ctx.amount)+'</b></div>'
     + '<div class="kv"><span>مقابل</span><b>'+esc(ctx.label)+'</b></div>'
     + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label><div class="pay-grid">'
-    + SUB_PAY_METHODS.map(function(m, i){
+    + subPayMethods().map(function(m, i){
         return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="'+m.id+'"'+(i===0?' checked':'')+' onclick="subPayMethodChanged()" /><span>'+esc(m.name)+'<small>'+esc(m.desc)+'</small></span></label>';
       }).join('')
     + '</div></div>'
@@ -11572,7 +11582,7 @@ async function submitSubReceipt(){
   var method = sel ? sel.value : 'cash';
   var receiptEl = document.getElementById('sub-receipt-number');
   var receipt = receiptEl ? receiptEl.value.trim() : '';
-  if(method !== 'cash' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
+  if(method !== 'cash' && method !== 'card_gateway' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
   var b = bizOf(ctx.biz);
   if(!b || !b.uuid){ toast('ماقدرناش نحدّد نشاطك على المنصة — نسّق الدفع مع الإدارة على طول.', true); return; }
   var btn = document.getElementById('sub-receipt-submit');
@@ -11580,7 +11590,8 @@ async function submitSubReceipt(){
   try {
     var photoUrl;
     try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
-    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl});
+    var _rcpt = await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl});
+    if(method === 'card_gateway'){ await cardCheckoutRedirect('subscription', _rcpt.id); return; }
     closeModal();
     addLog('أرسل «'+b.name+'» إيصال دفع اشتراك ('+egp(ctx.amount)+' عبر '+subPayMethodLabel(method)+') — بانتظار تأكيد المالك.');
     toast('تم إرسال الإيصال — بانتظار تأكيد مالك المنصة، وسيُفعَّل اشتراكك فور تأكيده.');
@@ -17866,7 +17877,7 @@ function adSubmitUnlock(){ window.__adSubmitting = false; }
    the platform owner's registered details (owner payee config D-61 lands
    separately); the receipt is the verifiable evidence, same standard as
    order receipts. */
-function adPayMethodOpts(){ return '<option value="">— اختر طريقة الدفع —</option><option value="cash">كاش</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank">حساب بنكي</option>'; }
+function adPayMethodOpts(){ return '<option value="">— اختر طريقة الدفع —</option><option value="cash">كاش</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank">حساب بنكي</option>' + (typeof cardPayAvailable === 'function' && cardPayAvailable() ? '<option value="card_gateway">الدفع بالبطاقة</option>' : ''); }
 function adPkgServerId(id){ return id==='mo' ? 'monthly' : 'weekly'; }
 /* بيانات دفع مالك المنصة داخل نموذج الإعلان المدفوع قبل الإرسال —
    نفس مصدر إعدادات المالك (GET /subscriptions/owner-payment-details،
@@ -17924,7 +17935,7 @@ function adPayRead(pfx){
   var method = ((document.getElementById(pfx+'-method')||{}).value||'').trim();
   var receipt = ((document.getElementById(pfx+'-receipt')||{}).value||'').trim();
   if(!method){ dnFieldError(pfx+'-method','اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).'); return null; }
-  if(!receipt){ dnFieldError(pfx+'-receipt','أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).'); return null; }
+  if(method !== 'card_gateway' && !receipt){ dnFieldError(pfx+'-receipt','أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).'); return null; }
   var start = (typeof w4Today==='function') ? w4Today() : new Date().toISOString().slice(0, 10);
   var end = (typeof w4AddDays==='function') ? w4AddDays(start, pkg.days) : start;
   return {pkg: pkg, method: method, receipt: receipt, startsAt: start, endsAt: end};
@@ -23710,7 +23721,7 @@ function openCommPayment(bizId){
     + '<div class="notice" style="margin-bottom:12px">' + icon('info') + '<span><b>الدفع لمالك المنصة بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</b> حوّل من تطبيقك إلى بيانات الدفع المسجلة أدناه، وبعدين أدخل رقم العملية — ولا يُسجَّل أي مبلغ قبل أن يؤكد المالك استلامه.</span></div>'
     + '<div class="field"><label for="comm-pay-amount">المبلغ (ج.م) — المستحق عليك ' + egp(d.owed) + '</label><input id="comm-pay-amount" type="number" min="1" step="any" value="' + d.owed + '" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
     + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label><div class="pay-grid">'
-    + SUB_PAY_METHODS.map(function(m, i){ return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="' + m.id + '"' + (i === 0 ? ' checked' : '') + ' onclick="subPayMethodChanged()" /><span>' + escJs(m.name) + '<small>' + escJs(m.desc) + '</small></span></label>'; }).join('')
+    + subPayMethods().map(function(m, i){ return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="' + m.id + '"' + (i === 0 ? ' checked' : '') + ' onclick="subPayMethodChanged()" /><span>' + escJs(m.name) + '<small>' + escJs(m.desc) + '</small></span></label>'; }).join('')
     + '</div></div>'
     + '<div id="sub-pay-details" style="margin-top:10px"></div>'
     + '<div class="field" id="sub-receipt-field" style="display:none;margin-top:12px"><label for="sub-receipt-number">رقم العملية / الإيصال (إلزامي للتحويل)</label><input id="sub-receipt-number" type="text" maxlength="64" placeholder="مثال: TXN-123456" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
@@ -23732,7 +23743,7 @@ async function submitCommReceipt(){
   if(d && d.owed > 0 && amount > d.owed){ toast('المبلغ أكبر من العمولة المستحقة عليك (' + egp(d.owed) + ').', true); return; }
   var receiptEl = document.getElementById('sub-receipt-number');
   var receipt = receiptEl ? receiptEl.value.trim() : '';
-  if(method !== 'cash' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
+  if(method !== 'cash' && method !== 'card_gateway' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
   var b = bizOf(ctx.biz);
   if(!b || !b.uuid){ toast('ماقدرناش نحدّد نشاطك على المنصة — نسّق الدفع مع الإدارة على طول.', true); return; }
   var btn = document.getElementById('comm-receipt-submit');
@@ -23740,7 +23751,8 @@ async function submitCommReceipt(){
   try{
     var photoUrl;
     try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
-    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl, kind: 'commission'});
+    var _crcpt = await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl, kind: 'commission'});
+    if(method === 'card_gateway'){ await cardCheckoutRedirect('commission', _crcpt.id); return; }
     closeModal();
     W2_VENDOR_COMM[ctx.biz] = null;
     addLog('أرسل «' + b.name + '» إيصال دفع عمولة (' + egp(amount) + ' عبر ' + subPayMethodLabel(method) + ') — بانتظار تأكيد المالك.');
@@ -27662,7 +27674,7 @@ function submitListing(kind){
     var adIdemFp = [kind, type, title, price, size, area, contact, desc, features, secUuid, (myBiz ? myBiz.id : ''), isEstAd ? 'estate-free' : (pay.pkg.id + '|' + pay.pkg.price + '|' + pay.method + '|' + pay.receipt), adImgFp('lst-' + kind)];
     var adBody = isEstAd
       ? {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)}
-      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)};
+      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.method === 'card_gateway' ? undefined : pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)};
     if(myBiz) adBody.vendorId = myBiz.id;
     if(size && size > 0) adBody.sizeSqm = size;
     if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    /* R56 (Defect 1): صورة الإعلان data: URL كانت تُرسَل كما هي إلى الخادم
@@ -27676,6 +27688,7 @@ function submitListing(kind){
     resolvePhotoValue((typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : '', 'ad').then(function(upUrl){
     if(upUrl) adBody.imageUrl = upUrl;
     dnCreatePost('/ads', adBody).then(function(ad){
+      if(!isEstAd && pay && pay.method === 'card_gateway' && ad && ad.id){ cardCheckoutRedirect('advertisement', ad.id); return; }
       adIdemClear(adIdemScope);
       if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
       W8_LISTING_GATE = '';
@@ -39396,6 +39409,10 @@ function i2CompanyCardHTML(b){
     + '<div class="form-actions"><button class="btn btn-soft" onclick="i2SearchCourier(\'' + b.id + '\')">بحث بالاسم والموبايل معًا</button>'
     + '<button class="btn btn-green" onclick="i2InviteCourier(\'' + b.id + '\')">إرسال دعوة مندوب</button></div>'
     + '<div id="i2-search-result" class="small" style="margin-top:8px">' + (I2.inviteSearchMsg ? '<span class="pill ' + (I2.inviteSearchOk ? 'pill-paid' : 'pill-late') + '" role="' + (I2.inviteSearchOk ? 'status' : 'alert') + '">' + esc(I2.inviteSearchMsg) + '</span>' : '') + '</div>';
+  if(c && c.billing && typeof cardPayAvailable === 'function' && cardPayAvailable() && c.company && c.company.id){
+    if(c.billing.commissionDue > 0) h += '<div class="form-actions"><button class="btn btn-gold" onclick="cardCheckoutRedirect(\'company_commission\',\'' + c.company.id + '\',' + Math.round(c.billing.commissionDue * 100) + ')">ادفع عمولة الشركة بالبطاقة — ' + egp(c.billing.commissionDue) + '</button></div>';
+    if(c.billing.subscriptionDue > 0) h += '<div class="form-actions"><button class="btn btn-gold" onclick="cardCheckoutRedirect(\'company_subscription\',\'' + c.company.id + '\',' + Math.round(c.billing.subscriptionDue * 100) + ')">ادفع اشتراك الشركة بالبطاقة — ' + egp(c.billing.subscriptionDue) + '</button></div>';
+  }
   if(c){
     if((c.pendingInvitations || []).length){
       h += '<div class="sec-head" style="margin-top:12px"><h2>دعوات معلّقة — مستنية قبول العميل</h2><span class="line"></span></div>';

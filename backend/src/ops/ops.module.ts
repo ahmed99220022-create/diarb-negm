@@ -61,7 +61,7 @@ import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { assertOwnerOptionEnabled, effectiveOption, loadOwnerOptionsStore, OWNER_OPTION_DEFS } from '../owner-options';
-import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import { pickAllowed } from '../update-whitelist';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
@@ -2290,16 +2290,20 @@ export class OpsService {
       if (Number(dto.price) !== serverPrice) {
         throw new BadRequestException(`سعر الإعلان لازم يكون سعر الباقة (${serverPrice} جنيه)`);
       }
-      if (paid !== serverPrice) {
+      const cardAd = dto.paymentMethod?.trim() === 'card_gateway';
+      if (cardAd && !(await cardGatewayEffectivelyActive(this.config))) {
+        throw new BadRequestException('طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)');
+      }
+      if (!cardAd && paid !== serverPrice) {
         throw new BadRequestException(`المبلغ المدفوع لازم يساوي سعر الباقة (${serverPrice} جنيه) — كل إعلان بيتدفع وقت إنشائه`);
       }
-      if (!dto.receiptNumber?.trim() || !dto.paymentMethod?.trim()) {
+      if (!cardAd && (!dto.receiptNumber?.trim() || !dto.paymentMethod?.trim())) {
         throw new BadRequestException('الإعلان المدفوع محتاج رقم إيصال وطريقة دفع');
       }
-      if (!isValidReceiptRef(dto.receiptNumber)) {
+      if (!cardAd && !isValidReceiptRef(dto.receiptNumber)) {
         throw new BadRequestException(RECEIPT_REF_INVALID_AR);
       }
-      {
+      if (!cardAd) {
         const allowed = ['cash', 'wallet', 'instapay', 'bank', 'bank_transfer', 'vodafone_cash', 'etisalat_cash', 'orange_cash', 'cash_on_site'];
         if (!allowed.includes(dto.paymentMethod!.trim())) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)');
       }
@@ -2329,7 +2333,7 @@ export class OpsService {
     // inside the lock so a concurrent retry with the same key
     // still returns the original campaign instead of a duplicate
     // 409.
-    const paidReceipt = paid > 0 && !!dto.receiptNumber?.trim() && !!dto.paymentMethod?.trim();
+    const paidReceipt = paid > 0 && dto.paymentMethod?.trim() !== 'card_gateway' && !!dto.receiptNumber?.trim() && !!dto.paymentMethod?.trim();
     const createLocked = async (mgr?: EntityManager): Promise<{ ad: AdCampaign; isNew: boolean }> => {
       if (paidReceipt) {
         await this.assertAdReceiptNumberFree('', dto.receiptNumber!.trim(), dto.paymentMethod!.trim() as PaymentMethod, user.id, mgr);
@@ -2363,12 +2367,12 @@ export class OpsService {
       // paidAmount/receipt are ignored (paid=0 above) and must not be
       // stored either — adReport backfills a ledger row from any
       // paidAmount>0, so a stored claim invented ad revenue.
-      receiptNumber: paid > 0 ? (dto.receiptNumber?.trim() || null) : null,
-      paymentMethod: paid > 0 ? (dto.paymentMethod?.trim() || null) : null,
-      paymentStatus: paid > 0 ? 'receipt_submitted' : 'unpaid',
+      receiptNumber: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? (dto.receiptNumber?.trim() || null) : null),
+      paymentMethod: dto.paymentMethod?.trim() === 'card_gateway' ? 'card_gateway' : (paid > 0 ? (dto.paymentMethod?.trim() || null) : null),
+      paymentStatus: dto.paymentMethod?.trim() === 'card_gateway' ? 'unpaid' : (paid > 0 ? 'receipt_submitted' : 'unpaid'),
       idempotencyKey: dto.idempotencyKey?.trim() || null,
       // Paid at creation (the customer pays while creating the ad).
-      paidAmount: paid > 0 ? paid : null, paidAt: paid > 0 ? new Date() : null,
+      paidAmount: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? paid : null), paidAt: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? new Date() : null),
       })).catch(async (e: any) => {
         // Unique-key race: two concurrent posts with the same key —
         // return the winner instead of a 500.

@@ -59,7 +59,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 import { assertMoneyCap } from '../input-limits';
 import { syncNewsSectionBase } from '../owner-options';
-import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import { parsePagination, paginateArray, slimProductForList } from '../pagination';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
