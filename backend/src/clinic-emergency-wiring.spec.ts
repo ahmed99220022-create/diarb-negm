@@ -43,7 +43,7 @@ describe('clinic emergency scheduling wiring', () => {
   it('frontend: absence card, scope select, multi-doctor id fix', () => {
     expect(frontend).toContain('غياب طارئ لطبيب أو مورد واحد');
     expect(frontend).toContain('setTeamResourceScope');
-    expect(frontend).toContain('confirmResourceAbsenceMoves');
+    expect(frontend).not.toContain('confirmResourceAbsenceMoves'); // consent: customer chooses, no batch move
     expect(frontend).not.toContain("if(r.vendorId===d.biz && r.type==='doctor') resId = r.id;");
     expect(frontend).toContain("if(r.id===docId && r.type==='doctor') resId = r.id;");
   });

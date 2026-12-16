@@ -163,6 +163,10 @@ import {
   absenceOverlapsBooking, normalizeAbsenceWindows, proposeSequentialMoves,
   resourceScopeAllows, validateAbsenceWindow,
 } from '../clinic-scheduling';
+import {
+  buildRecoveryState, isRecoveryOpen, offeredSlotFor, substituteOptions,
+  waitlistOrder, insertImpact, regroupPlan, type EmergencyRecoveryState,
+} from '../emergency-recovery';
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -538,6 +542,8 @@ export function presentResource(r: BookableResource): PresentedResource {
   const base = { ...(r as unknown as Record<string, any>) } as unknown as PresentedResource;
   // Employee assignment is internal; absence reason/actor are internal.
   delete (base as unknown as Record<string, unknown>).assignedUserId;
+  // Emergency extra slots are offered only to affected patients.
+  delete (base as unknown as Record<string, unknown>).emergencyExtraSlots;
   base.absenceWindows = normalizeAbsenceWindows(r.absenceWindows)
     .map((w) => ({ id: w.id, startsAt: w.startsAt, endsAt: w.endsAt })) as typeof base.absenceWindows;
   if (r.type === 'doctor') {
@@ -7727,6 +7733,18 @@ export class CommerceService {
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const appointmentAt = cairoAppointmentInstant(b.date, b.startTime);
     const paidAmount = bookingConfirmedPaidAmount(b);
+    // Emergency recovery (Ahmed 2026-12-16): vendor-caused emergency
+    // = FULL refund of confirmed-paid money, no time bands — the
+    // patient did nothing wrong and must not lose money for waiting.
+    const rec = b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
+    if (rec && (rec.choice === 'cancel_refund' || isRecoveryOpen(rec))) {
+      return {
+        amount: paidAmount, rule: 'emergency_vendor_full',
+        ruleLabelAr: 'استرداد كامل — ظرف طارئ عند مقدم الخدمة',
+        deliveryFeeIncluded: false,
+        hoursUntilAppointment: hoursUntil(appointmentAt, now),
+      };
+    }
     if (paidAmount <= 0) {
       return {
         amount: 0, rule: 'not_paid',
@@ -11546,9 +11564,71 @@ export class CommerceService {
       ? await this.users.find({ where: [...new Set(affectedRows.map((b) => b.userId))].map((uid) => ({ id: uid })) })
       : []).map((u) => [u.id, u]));
     const reasonText = window!.reason ? ` (${window!.reason})` : '';
+    // Emergency recovery (Ahmed 2026-12-16): the patient chooses —
+    // substitute doctor (hidden for a single-doctor clinic), earliest
+    // slot, voluntary extra slot, priority waitlist, or cancel with a
+    // full refund. Nothing moves without his choice, and another
+    // patient's confirmed slot is never taken.
+    const sameType = await this.resources.find({
+      where: { vendorId: v.id, type: saved.type, isActive: true },
+    });
+    const proposedById = new Map(proposedMoves.filter(Boolean)
+      .map((m) => [m!.bookingId, m!]));
+    const recoveryByBooking = new Map<string, EmergencyRecoveryState>();
     for (const b of affectedRows) {
-      await this.notify(b.userId, 'booking', 'ظرف طارئ — موعدك هيتجدول',
-        `حصل ظرف طارئ عند «${saved.nameAr}»${reasonText}، وموعد حجزك ${b.bookingNumber} بتاريخ ${b.date} الساعة ${b.startTime} محتاج إعادة جدولة. هنبعت لك الموعد الجديد أول ما يتأكد، أو تواصل مع «${v.nameAr}» لو الموعد الجديد مش مناسبك.`,
+      const freeIds = new Set<string>();
+      for (const cand of sameType) {
+        if (cand.id === saved.id) continue;
+        if (absenceOverlapsBooking(cand.absenceWindows, b.date, b.startTime, durationOf(b))) continue;
+        const cds = cand.type === 'doctor' ? doctorSettingsOf(cand) : null;
+        if (cds && (cds.daysOff.includes(b.date)
+          || (cds.workingDays !== null && !cds.workingDays.includes(weekdayOf(b.date)))
+          || cds.disabledSlots.includes(hourNum(b.startTime) ?? -1))) continue;
+        const cwh = workingHoursWindow(cand);
+        if (cwh && (minutesOf(b.startTime) < minutesOf(cwh.from)
+          || minutesOf(b.startTime) + durationOf(b) > minutesOf(cwh.to))) continue;
+        if (await this.recoverySlotFree(cand, b.date, b.startTime, durationOf(b), b.id)) {
+          freeIds.add(cand.id);
+        }
+      }
+      const pm = proposedById.get(b.id);
+      const state = buildRecoveryState({
+        windowId: window!.id, vendorId: v.id, resourceId: saved.id,
+        resourceNameAr: saved.nameAr, originalDate: b.date,
+        originalStartTime: b.startTime,
+        substitutes: substituteOptions({
+          sameTypeActive: sameType, originalResourceId: saved.id,
+          freeIds, date: b.date, startTime: b.startTime,
+        }),
+        earliest: pm ? {
+          resourceId: saved.id, resourceNameAr: saved.nameAr,
+          date: pm.date, startTime: pm.startTime,
+        } : null,
+        extraSlots: (saved.emergencyExtraSlots ?? [])
+          .filter((x) => !x.usedByBookingId
+            && !bookingPastError(x.date, x.startTime, cairoTodayStr(), cairoNowMinutes())
+            && !absenceOverlapsBooking([window!], x.date, x.startTime, durationOf(b)))
+          .map((x) => ({
+            resourceId: saved.id, resourceNameAr: saved.nameAr,
+            date: x.date, startTime: x.startTime,
+            durationMins: x.durationMins, insertBetween: x.insertBetween,
+          })),
+        refundAmount: bookingConfirmedPaidAmount(b),
+      });
+      recoveryByBooking.set(b.id, state);
+      await this.bookings.update({ id: b.id },
+        { emergencyRecovery: state });
+      const optsAr = [
+        state.substitutes.length
+          ? `دكتور بديل في نفس المعاد (${state.substitutes.map((x) => x.resourceNameAr).join('، ')})` : '',
+        state.extraSlots.length ? 'موعد إضافي فتحه الدكتور' : '',
+        'أولوية أول موعد يتلغي',
+        state.earliest ? `أقرب موعد فاضي ${state.earliest.date} الساعة ${state.earliest.startTime}` : '',
+        state.refundAmount > 0
+          ? `إلغاء واسترداد كامل ${state.refundAmount} جنيه` : 'إلغاء من غير ما تدفع حاجة',
+      ].filter(Boolean).join('، أو ');
+      await this.notify(b.userId, 'booking', 'ظرف طارئ — اختر اللي يناسبك',
+        `حصل ظرف طارئ عند «${saved.nameAr}»${reasonText}، وموعد حجزك ${b.bookingNumber} بتاريخ ${b.date} الساعة ${b.startTime} مش هيتم في معاده. موعدك محفوظ ومش هيتنقل من غير موافقتك. اختر من حجوزاتك: ${optsAr}.`,
         { bookingId: b.id, vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'resource_emergency_absence' });
     }
     if (v.ownerId !== user.id) {
@@ -11576,9 +11656,513 @@ export class CommerceService {
         customerPhone: customers.get(b.userId)?.phone ?? null,
         status: b.status, paymentStatus: b.paymentStatus,
         totalPrice: Number(b.totalPrice), resourceId: saved.id, vendorId: v.id,
+        emergencyRecovery: recoveryByBooking.get(b.id) ?? null,
       })),
       proposedMoves,
     };
+  }
+
+
+  /** Capacity-aware free check for a recovery slot (substitute /
+   *  extra / waitlist offer). Another patient's confirmed slot is
+   *  never free — capacity counts every live booking. */
+  private async recoverySlotFree(
+    r: BookableResource, date: string, startTime: string,
+    durationMins: number, excludeBookingId?: string,
+    tx?: EntityManager,
+  ): Promise<boolean> {
+    const repo = tx ? tx.getRepository(Booking) : this.bookings;
+    const live = await repo.find({
+      where: {
+        resourceId: r.id, date,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+    });
+    const cap = resourceCapacity(r);
+    return capacityAllows(
+      live.filter((x) => x.id !== excludeBookingId),
+      minutesOf(startTime), minutesOf(startTime) + durationMins,
+      cap.half, cap.hour);
+  }
+
+  /** Voluntary extra slot (Ahmed 2026-12-16): the doctor/secretary
+   *  opens an extra time — same day after the emergency or around
+   *  other days — offered FIRST to emergency-affected patients so
+   *  nobody waits a week. Outside normal hours is allowed; inside
+   *  the absence window is not. One patient per slot capacity. */
+  async openEmergencyExtraSlot(
+    user: AuthedUser, id: string,
+    body: { date?: unknown; startTime?: unknown; durationMins?: unknown; preview?: unknown; notifyPatients?: unknown },
+  ) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
+    const r0 = await this.resources.findOne({ where: { id } });
+    if (!r0) throw new NotFoundException('المورد غير موجود');
+    const v = await this.vendors.findOne({ where: { id: r0.vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    const isOwner = v.ownerId === user.id || user.role === 'admin';
+    if (!isOwner
+      && !(await this.teamMemberHasPermForResource(user.id, v.id, 'bookings.reschedule', r0.id))
+      && !(await this.teamMemberHasPermForResource(user.id, v.id, 'resources.create', r0.id))) {
+      throw new ForbiddenException('فتح موعد إضافي لصاحب النشاط أو موظف مخوّل ضمن نطاقه بس');
+    }
+    assertActivityNotFrozen(v, user.role === 'admin');
+    const date = typeof body?.date === 'string' ? body.date : '';
+    const startTime = typeof body?.startTime === 'string' ? body.startTime : '';
+    if (!isRealDateStr(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)) {
+      throw new BadRequestException('حدد تاريخ ووقت الموعد الإضافي بصيغة صحيحة');
+    }
+    const pastErr = bookingPastError(date, startTime, cairoTodayStr(), cairoNowMinutes());
+    if (pastErr) throw new BadRequestException(pastErr);
+    const slotMins = r0.workingHours?.slotMinutes ?? 60;
+    // Insert-between (Ahmed 2026-12-16 + clarification): the doctor
+    // may insert the emergency patient BETWEEN appointments even
+    // when NO free time exists. The app warns him first (preview):
+    // how many patients are booked in that hour and the likely
+    // delay; affected patients are notified of the likely delay.
+    // Nobody's booked time is moved or cancelled by the insertion.
+    const rawDur = typeof body?.durationMins === 'number'
+      ? body.durationMins : Number(body?.durationMins);
+    const durationMins = Number.isFinite(rawDur) && rawDur > 0
+      ? Math.max(5, Math.min(240, Math.round(rawDur))) : slotMins;
+    if (absenceOverlapsBooking(r0.absenceWindows, date, startTime, durationMins)) {
+      throw new BadRequestException('الموعد الإضافي جوه فترة الغياب الطارئ — اختر وقتًا بعد انتهائها');
+    }
+    const dayLive = await this.bookings.find({
+      where: {
+        resourceId: r0.id, date,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+      order: { startTime: 'ASC' },
+    });
+    const startMin = minutesOf(startTime);
+    const prevBooking = [...dayLive].reverse()
+      .find((x) => minutesOf(x.startTime) < startMin) ?? null;
+    const nextBooking = dayLive
+      .find((x) => minutesOf(x.startTime) >= startMin + durationMins) ?? null;
+    const insertBetween = !!(prevBooking && nextBooking);
+    const impact = insertImpact(dayLive, startTime, durationMins, slotMins);
+    if (body?.preview === true) {
+      return {
+        preview: true, resourceId: r0.id, date, startTime, durationMins,
+        insertBetween, ...impact,
+        warning: impact.overlapping
+          ? `تنبيه: في ${impact.patientsInHour} مريض محجوز في الساعة دي، والإدخال هيأخر اللي بعده حوالي ${impact.likelyDelayMins} دقيقة. تقدر تختار تبعت إشعار للمتأثرين بالتأخير المتوقع أو لا.`
+          : 'الوقت ده فاضي — مفيش تأخير على حد.',
+      };
+    }
+    const slotRow = {
+      id: randomBytes(16).toString('hex'), date, startTime,
+      durationMins, insertBetween,
+      createdBy: user.id, usedByBookingId: null as string | null,
+    };
+    const saved = await this.ds.transaction(async (tx) => {
+      const r = await tx.findOne(BookableResource, {
+        where: { id }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!r) throw new NotFoundException('المورد غير موجود');
+      const existing = r.emergencyExtraSlots ?? [];
+      if (existing.some((x) => !x.usedByBookingId
+        && x.date === date && x.startTime === startTime)) {
+        throw new ConflictException('الموعد الإضافي ده مفتوح أصلًا');
+      }
+      r.emergencyExtraSlots = [...existing, slotRow];
+      return tx.save(r);
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'resource.emergency_extra_slot_opened',
+      resourceType: 'resource', resourceId: saved.id,
+      resourceName: saved.nameAr,
+      details: { vendorId: v.id, date, startTime, durationMins, insertBetween, ...impact },
+    }));
+    // Offer it to every still-affected patient of this resource.
+    const affected = await this.bookings.find({
+      where: {
+        resourceId: saved.id,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+    });
+    let offered = 0;
+    for (const b of affected) {
+      const st = b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
+      if (!isRecoveryOpen(st) || st.resourceId !== saved.id) continue;
+      if (!st.extraSlots.some((x) => x.date === date && x.startTime === startTime)) {
+        st.extraSlots = [...st.extraSlots, {
+          resourceId: saved.id, resourceNameAr: saved.nameAr, date, startTime,
+          durationMins, insertBetween,
+        }];
+        await this.bookings.update({ id: b.id },
+          { emergencyRecovery: st });
+      }
+      offered++;
+      await this.notify(b.userId, 'booking', 'اتفتح موعد إضافي — اختره لو يناسبك',
+        `«${saved.nameAr}» فتح موعدًا إضافيًا يوم ${date} الساعة ${startTime} للمرضى المتأثرين بالطارئ. اختره من حجوزاتك لو يناسبك، أو اختر بديلًا تاني — موعدك مش هيتنقل من غير موافقتك.`,
+        { bookingId: b.id, vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'emergency_extra_slot' });
+    }
+    // Ahmed 2026-12-16: do NOT notify patients unless the doctor
+    // explicitly chooses to notify (notifyPatients === true).
+    const notifyPatients = body?.notifyPatients === true;
+    if (impact.overlapping && notifyPatients) {
+      for (const x of dayLive.filter(
+        (b) => impact.affectedStartTimes.includes(b.startTime))) {
+        await this.notify(x.userId, 'booking',
+          'تأخير متوقع بسبب حالة طارئة',
+          `الدكتور هيدخل مريض حالة طارئة بين المواعيد يوم ${date} الساعة ${startTime}، فموعدك الساعة ${x.startTime} ممكن يتأخر حوالي ${impact.likelyDelayMins} دقيقة. موعدك نفسه مش هيتلغي ولا هيتنقل — التأخير بس. بنعتذر لك.`,
+          { bookingId: x.id, vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'emergency_insert_delay' });
+      }
+    } else if (insertBetween && nextBooking && notifyPatients) {
+      await this.notify(nextBooking.userId, 'booking',
+        'مريض طارئ هيتدخل قبلك — موعدك زي ما هو',
+        `الدكتور هيستقبل مريضًا متأثرًا بظرف طارئ في وقت متحرر قبل موعدك يوم ${date}، وموعدك الساعة ${nextBooking.startTime} زي ما هو ومش هيتأخر ولا هيتنقل.`,
+        { bookingId: nextBooking.id, vendorId: v.id, resourceId: saved.id, merchantName: v.nameAr, actionKind: 'emergency_insert_between' });
+    }
+    return {
+      resourceId: saved.id, date, startTime, durationMins, insertBetween,
+      ...impact, notifiedPatients: notifyPatients,
+      offeredTo: offered,
+      extraSlots: (saved.emergencyExtraSlots ?? [])
+        .filter((x) => !x.usedByBookingId)
+        .map((x) => ({
+          date: x.date, startTime: x.startTime,
+          durationMins: x.durationMins, insertBetween: x.insertBetween,
+        })),
+    };
+  }
+
+  /** Doctor-controlled regrouping (Ahmed 2026-12-16 example): the
+   *  hour has 4 patients and an emergency arrives — the doctor may
+   *  regroup those patients into a chosen hour or spread them over
+   *  more than one hour; the chosen hour may deliberately hold 6
+   *  or 8 patients if the doctor wants (capacity does not block a
+   *  regroup he confirms after the count/delay warning). Preview
+   *  first (warning + each new time), then confirm: bookings move
+   *  atomically and EVERY regrouped patient is notified of his new
+   *  appointment time. Regrouping without notifying the new time
+   *  is refused — the doctor must explicitly choose to notify. */
+  async regroupEmergencyPatients(
+    user: AuthedUser, id: string,
+    body: {
+      sourceDate?: unknown; sourceHour?: unknown;
+      bookingIds?: unknown;
+      targetDate?: unknown; targetStartTime?: unknown;
+      minutesPerPatient?: unknown;
+      preview?: unknown; notifyPatients?: unknown;
+    },
+  ) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
+    const r0 = await this.resources.findOne({ where: { id } });
+    if (!r0) throw new NotFoundException('المورد غير موجود');
+    const v = await this.vendors.findOne({ where: { id: r0.vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    const isOwner = v.ownerId === user.id || user.role === 'admin';
+    if (!isOwner
+      && !(await this.teamMemberHasPermForResource(user.id, v.id, 'bookings.reschedule', r0.id))) {
+      throw new ForbiddenException('تجميع المرضى لصاحب النشاط أو موظف مخوّل ضمن نطاقه بس');
+    }
+    assertActivityNotFrozen(v, user.role === 'admin');
+    const sourceDate = typeof body?.sourceDate === 'string' ? body.sourceDate : '';
+    const targetDate = typeof body?.targetDate === 'string' ? body.targetDate : '';
+    const targetStartTime = typeof body?.targetStartTime === 'string'
+      ? body.targetStartTime : '';
+    const sourceHour = Number(body?.sourceHour);
+    if (!isRealDateStr(sourceDate) || !isRealDateStr(targetDate)
+      || !/^([01]\d|2[0-3]):[0-5]\d$/.test(targetStartTime)
+      || !Number.isInteger(sourceHour) || sourceHour < 0 || sourceHour > 23) {
+      throw new BadRequestException('حدد يوم وساعة التجميع واليوم والساعة الجديدة بصيغة صحيحة');
+    }
+    const pastErr = bookingPastError(
+      targetDate, targetStartTime, cairoTodayStr(), cairoNowMinutes());
+    if (pastErr) throw new BadRequestException(pastErr);
+    const rawPer = Number(body?.minutesPerPatient);
+    const minutesPerPatient = Number.isFinite(rawPer) && rawPer > 0
+      ? Math.max(5, Math.min(240, Math.round(rawPer))) : 15;
+    const live = ['confirmed', 'awaiting_payment_confirmation'];
+    const sourceDay = await this.bookings.find({
+      where: { resourceId: r0.id, date: sourceDate, status: In(live) },
+      order: { startTime: 'ASC' },
+    });
+    const wantedIds = Array.isArray(body?.bookingIds)
+      ? body.bookingIds.filter((x): x is string => typeof x === 'string')
+      : null;
+    const patients = sourceDay.filter((b) => wantedIds?.length
+      ? wantedIds.includes(b.id)
+      : Math.floor(minutesOf(b.startTime) / 60) === sourceHour);
+    if (!patients.length) {
+      throw new BadRequestException('مفيش مرضى محجوزين في الساعة دي للتجميع');
+    }
+    const targetDay = targetDate === sourceDate ? sourceDay
+      : await this.bookings.find({
+        where: { resourceId: r0.id, date: targetDate, status: In(live) },
+        order: { startTime: 'ASC' },
+      });
+    const plan = regroupPlan({
+      patients: patients.map((b) => ({
+        bookingId: b.id, date: b.date, startTime: b.startTime,
+      })),
+      targetDayBookings: targetDay
+        .filter((b) => !patients.some((p) => p.id === b.id))
+        .map((b) => ({ startTime: b.startTime })),
+      targetDate, targetStartTime, minutesPerPatient,
+    });
+    if (body?.preview === true) {
+      return { preview: true, resourceId: r0.id, ...plan };
+    }
+    if (body?.notifyPatients !== true) {
+      throw new BadRequestException(
+        'لازم تختار إشعار المرضى بمواعيدهم الجديدة عشان التجميع يتم');
+    }
+    const moved = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`booking:${r0.id}:${targetDate}`]);
+      const out: Array<{ booking: Booking; toStartTime: string }> = [];
+      for (const a of plan.assignments) {
+        const b = await tx.findOne(Booking, {
+          where: { id: a.bookingId }, lock: { mode: 'pessimistic_write' },
+        });
+        if (!b || !live.includes(b.status) || b.resourceId !== r0.id) continue;
+        b.date = a.toDate;
+        b.startTime = a.toStartTime;
+        b.endTime = a.toEndTime;
+        const st = b.emergencyRecovery as unknown as
+          EmergencyRecoveryState | null;
+        if (isRecoveryOpen(st)) {
+          st.status = 'resolved';
+          st.choice = 'doctor_regroup';
+          st.resolvedAt = new Date().toISOString();
+          b.emergencyRecovery = st;
+        }
+        out.push({ booking: await tx.save(b), toStartTime: a.toStartTime });
+      }
+      return out;
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'resource.emergency_regroup',
+      resourceType: 'resource', resourceId: r0.id,
+      resourceName: r0.nameAr,
+      details: {
+        vendorId: v.id, sourceDate, sourceHour, targetDate,
+        targetStartTime, minutesPerPatient,
+        movedCount: moved.length,
+        patientsInTargetHourAfter: plan.patientsInTargetHourAfter,
+        maxLikelyWaitMins: plan.maxLikelyWaitMins,
+      },
+    }));
+    for (const m of moved) {
+      await this.notify(m.booking.userId, 'booking',
+        'موعدك اتغيّر بسبب حالة طارئة — موعدك الجديد',
+        `بسبب حالة طارئة عند «${r0.nameAr}» اتجمعت المواعيد، وموعدك الجديد يوم ${targetDate} الساعة ${m.toStartTime}. بنعتذر لك عن التغيير.`,
+        { bookingId: m.booking.id, vendorId: v.id, resourceId: r0.id, merchantName: v.nameAr, actionKind: 'emergency_regroup' });
+    }
+    return {
+      resourceId: r0.id, ...plan,
+      movedCount: moved.length, notifiedPatients: true,
+    };
+  }
+
+  /** The customer's own choice (Ahmed 2026-12-16). Only a slot the
+   *  system offered him can be taken; the move is atomic under the
+   *  resource+date advisory lock with a capacity re-check, so two
+   *  patients can never land in one slot and nobody is displaced. */
+  async chooseEmergencyRecovery(
+    user: AuthedUser, bookingId: string,
+    body: { choice?: unknown; resourceId?: unknown; date?: unknown; startTime?: unknown },
+  ) {
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
+    const b0 = await this.bookings.findOne({ where: { id: bookingId } });
+    if (!b0) throw new NotFoundException('الحجز غير موجود');
+    if (b0.userId !== user.id) {
+      throw new ForbiddenException('اختيار بديل الطارئ لصاحب الحجز بس');
+    }
+    const state = b0.emergencyRecovery as unknown as EmergencyRecoveryState | null;
+    if (!isRecoveryOpen(state)) {
+      throw new BadRequestException('مفيش ظرف طارئ مفتوح على الحجز ده');
+    }
+    const choice = typeof body?.choice === 'string' ? body.choice : '';
+    const vendor = await this.vendors.findOne({ where: { id: state.vendorId } });
+    if (choice === 'waitlist') {
+      state.status = 'waitlisted';
+      state.choice = 'waitlist';
+      await this.bookings.update({ id: b0.id },
+        { emergencyRecovery: state });
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'booking.emergency_waitlisted',
+        resourceType: 'booking', resourceId: b0.id,
+        details: { bookingNumber: b0.bookingNumber, vendorId: state.vendorId, resourceId: state.resourceId },
+      }));
+      if (vendor && vendor.ownerId !== user.id) {
+        await this.notify(vendor.ownerId, 'booking', 'عميل اختار أولوية الانتظار',
+          `العميل صاحب الحجز ${b0.bookingNumber} المتأثر بالطارئ اختار يبقى أول واحد يتعرض عليه أول موعد يتلغي عند «${state.resourceNameAr}».`,
+          { bookingId: b0.id, vendorId: state.vendorId, resourceId: state.resourceId, actionKind: 'emergency_waitlisted' });
+      }
+      return { booking: await this.presentBookingLoaded(b0), emergencyRecovery: state };
+    }
+    if (choice === 'cancel_refund') {
+      // Vendor-caused: full refund of confirmed-paid money, auto-
+      // approved (bookingRefundComputation + cancel path honour the
+      // open recovery state). Mark resolved first so a retry cannot
+      // double-cancel; cancelBooking itself is once-only.
+      state.status = 'resolved';
+      state.choice = 'cancel_refund';
+      state.resolvedAt = new Date().toISOString();
+      await this.bookings.update({ id: b0.id },
+        { emergencyRecovery: state });
+      const cancelled = await this.cancelBooking(
+        b0.id, user, 'ظرف طارئ عند مقدم الخدمة — إلغاء واسترداد كامل باختيار العميل');
+      return { booking: cancelled, emergencyRecovery: state };
+    }
+    const pick = {
+      resourceId: typeof body?.resourceId === 'string' ? body.resourceId : undefined,
+      date: typeof body?.date === 'string' ? body.date : undefined,
+      startTime: typeof body?.startTime === 'string' ? body.startTime : undefined,
+    };
+    const offered = offeredSlotFor(state, choice, pick);
+    if (!offered) {
+      throw new BadRequestException(
+        choice === 'waitlist_offer'
+          ? 'عرض الموعد اللي اتلغى انتهى أو مش متاح — اختر بديلًا تاني أو استنى الإلغاء اللي بعده'
+          : 'الاختيار ده مش من البدائل المعروضة عليك — اختر من اللي ظاهر في حجزك');
+    }
+    const target = await this.resources.findOne({ where: { id: offered.resourceId } });
+    if (!target || target.vendorId !== state.vendorId || !target.isActive) {
+      throw new ConflictException('البديل ده مش متاح دلوقتي — اختر بديلًا تاني');
+    }
+    const slotMins = target.workingHours?.slotMinutes ?? 60;
+    const durationMins = choice === 'extra' && offered.durationMins
+      ? offered.durationMins
+      : target.type === 'doctor'
+        ? slotMins : Math.max(30, (b0.hoursCount || 1) * 60);
+    if (absenceOverlapsBooking(target.absenceWindows, offered.date, offered.startTime, durationMins)) {
+      throw new ConflictException('البديل ده بقى جوه فترة غياب — اختر بديلًا تاني');
+    }
+    const updated = await this.ds.transaction(async (tx) => {
+      const fresh = await tx.findOne(Booking, {
+        where: { id: b0.id }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!fresh) throw new NotFoundException('الحجز غير موجود');
+      const freshState = fresh.emergencyRecovery as unknown as EmergencyRecoveryState | null;
+      if (!isRecoveryOpen(freshState)) {
+        throw new ConflictException('الطارئ على الحجز ده اتحسم خلاص');
+      }
+      if (!['confirmed', 'awaiting_payment_confirmation'].includes(fresh.status)) {
+        throw new ConflictException('الحجز ده مش نشط — مفيش نقل');
+      }
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`booking:${target.id}:${offered.date}`]);
+      // Extra/insert-between slots are doctor-authorized insertions
+      // and may overlap existing appointments (doctor was warned of
+      // patients-in-hour + likely delay); capacity blocks only the
+      // genuinely-free choices.
+      if (choice !== 'extra' && !(await this.recoverySlotFree(
+        target, offered.date, offered.startTime, durationMins, fresh.id, tx))) {
+        throw new ConflictException('الموعد ده اتحجز خلاص — اختر بديلًا تاني');
+      }
+      fresh.resourceId = target.id;
+      fresh.resourceType = target.type;
+      fresh.date = offered.date;
+      fresh.startTime = offered.startTime;
+      fresh.endTime = addMinutes(offered.startTime, durationMins);
+      freshState.status = 'resolved';
+      freshState.choice = choice;
+      freshState.resolvedAt = new Date().toISOString();
+      fresh.emergencyRecovery = freshState;
+      const savedBooking = await tx.save(fresh);
+      if (choice === 'extra') {
+        const r = await tx.findOne(BookableResource, {
+          where: { id: target.id }, lock: { mode: 'pessimistic_write' },
+        });
+        if (r) {
+          r.emergencyExtraSlots = (r.emergencyExtraSlots ?? []).map((x) =>
+            x.date === offered.date && x.startTime === offered.startTime
+              && !x.usedByBookingId
+              ? { ...x, usedByBookingId: fresh.id } : x);
+          await tx.save(r);
+        }
+      }
+      return savedBooking;
+    });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.emergency_choice',
+      resourceType: 'booking', resourceId: b0.id,
+      details: {
+        bookingNumber: b0.bookingNumber, vendorId: state.vendorId,
+        choice, resourceId: offered.resourceId,
+        date: offered.date, startTime: offered.startTime,
+        originalDate: state.originalDate,
+        originalStartTime: state.originalStartTime,
+      },
+    }));
+    const choiceAr = choice === 'substitute'
+      ? `دكتور بديل «${offered.resourceNameAr}» في نفس المعاد`
+      : choice === 'extra' ? 'الموعد الإضافي'
+        : choice === 'waitlist_offer' ? 'الموعد اللي اتلغى واتعرض عليه بأولوية'
+          : 'أقرب موعد فاضي';
+    if (vendor && vendor.ownerId !== user.id) {
+      await this.notify(vendor.ownerId, 'booking', 'العميل اختار بديل الطارئ',
+        `العميل صاحب الحجز ${b0.bookingNumber} اختار ${choiceAr}: ${offered.date} الساعة ${offered.startTime} عند «${offered.resourceNameAr}».`,
+        { bookingId: b0.id, vendorId: state.vendorId, resourceId: offered.resourceId, actionKind: 'emergency_choice' });
+    }
+    if (vendor) {
+      await this.notifyVendorTeamWithPerm(vendor, ['bookings.view', 'bookings.reschedule'],
+        'booking', 'العميل اختار بديل الطارئ',
+        `الحجز ${b0.bookingNumber} اتنقل بموافقة العميل إلى ${offered.date} الساعة ${offered.startTime} عند «${offered.resourceNameAr}».`,
+        { bookingId: b0.id, vendorId: state.vendorId, resourceId: offered.resourceId, actionKind: 'emergency_choice' }, user.id);
+    }
+    if (target.assignedUserId && target.assignedUserId !== user.id
+      && target.assignedUserId !== vendor?.ownerId) {
+      await this.notify(target.assignedUserId, 'booking', 'موعد جديد من بدائل الطارئ',
+        `الحجز ${b0.bookingNumber} بقى عندك يوم ${offered.date} الساعة ${offered.startTime} بموافقة العميل.`,
+        { bookingId: b0.id, vendorId: state.vendorId, resourceId: target.id, actionKind: 'emergency_choice' });
+    }
+    return {
+      booking: await this.presentBookingLoaded(updated),
+      emergencyRecovery: updated.emergencyRecovery,
+    };
+  }
+
+  /** First-cancellation priority: a freed slot is offered to the
+   *  first waitlisted emergency patient (earliest original
+   *  appointment) before it returns to the public pool. */
+  private async offerFreedSlotToWaitlist(cancelled: Booking) {
+    if (!cancelled.resourceId) return;
+    if (bookingPastError(cancelled.date, cancelled.startTime,
+      cairoTodayStr(), cairoNowMinutes())) return;
+    const r = await this.resources.findOne({ where: { id: cancelled.resourceId } });
+    if (!r) return;
+    const slotMins = r.workingHours?.slotMinutes ?? 60;
+    const durationMins = r.type === 'doctor'
+      ? slotMins : Math.max(30, (cancelled.hoursCount || 1) * 60);
+    if (absenceOverlapsBooking(r.absenceWindows, cancelled.date, cancelled.startTime, durationMins)) return;
+    const live = await this.bookings.find({
+      where: {
+        resourceId: r.id,
+        status: In(['confirmed', 'awaiting_payment_confirmation']),
+      },
+    });
+    const waiting = live
+      .filter((b) => {
+        const st = b.emergencyRecovery as unknown as EmergencyRecoveryState | null;
+        return st?.status === 'waitlisted' && st.resourceId === r.id
+          && !st.waitlistOffer;
+      })
+      .map((b) => ({
+        booking: b,
+        originalDate: (b.emergencyRecovery as unknown as EmergencyRecoveryState).originalDate,
+        originalStartTime: (b.emergencyRecovery as unknown as EmergencyRecoveryState).originalStartTime,
+        createdAt: (b.emergencyRecovery as unknown as EmergencyRecoveryState).createdAt,
+      }));
+    const first = waitlistOrder(waiting)[0];
+    if (!first) return;
+    const st = first.booking.emergencyRecovery as unknown as EmergencyRecoveryState;
+    st.waitlistOffer = {
+      resourceId: r.id, resourceNameAr: r.nameAr,
+      date: cancelled.date, startTime: cancelled.startTime,
+      expiresAt: new Date(Date.now() + 2 * 3600000).toISOString(),
+    };
+    await this.bookings.update({ id: first.booking.id },
+      { emergencyRecovery: st });
+    await this.notify(first.booking.userId, 'booking',
+      'اتلغى موعد — وانت الأول في الأولوية',
+      `اتلغى موعد عند «${r.nameAr}» يوم ${cancelled.date} الساعة ${cancelled.startTime}، وانت أول واحد يتعرض عليه عشان الطارئ. اختره من حجوزاتك خلال ساعتين لو يناسبك، أو سيبه وهيتعرض على اللي بعدك.`,
+      { bookingId: first.booking.id, vendorId: st.vendorId, resourceId: r.id, actionKind: 'emergency_waitlist_offer' });
   }
 
   async deleteResource(user: AuthedUser, id: string) {
@@ -13105,6 +13689,10 @@ export class CommerceService {
     if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
       throw new BadRequestException('إعادة الجدولة لحجز نشط بس (مؤكد أو مستني الدفع)');
     }
+    if (isRecoveryOpen(b.emergencyRecovery)) {
+      throw new ConflictException(
+        `الحجز ${b.bookingNumber} متأثر بطارئ ومستني اختيار العميل — مايتنقلش من غير موافقته`);
+    }
     const newDate = body.date ?? b.date;
     const newStart = body.startTime
       ?? (body.timeSlot
@@ -13153,6 +13741,10 @@ export class CommerceService {
       if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
         throw new BadRequestException(`الحجز ${b.bookingNumber} مش نشط — إعادة الجدولة للحجوزات المؤكدة أو المستنية الدفع بس`);
       }
+    if (isRecoveryOpen(b.emergencyRecovery)) {
+      throw new ConflictException(
+        `الحجز ${b.bookingNumber} متأثر بطارئ ومستني اختيار العميل — مايتنقلش من غير موافقته`);
+    }
       const newDate = m.date ?? b.date;
       const newStart = m.startTime
         ?? (m.timeSlot
@@ -13793,7 +14385,9 @@ export class CommerceService {
       if (vendorId) {
         const res = await this.createCancelRefundTx(tx, {
           userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
-          comp, actorId: user.id, autoApprove: isStaffCancel, reason,
+          comp, actorId: user.id,
+          autoApprove: isStaffCancel
+            || comp.rule === 'emergency_vendor_full', reason,
         });
         refundRequest = res.request; refundCreated = res.created;
       }
@@ -13852,6 +14446,9 @@ export class CommerceService {
         `أُلغي الحجز ${b.bookingNumber} في نشاط «${v.nameAr}»${_cbRefund}`,
         { ..._cbData, actorId: user.id }, user.id);
     }
+    // Emergency waitlist priority: the freed slot goes to the first
+    // emergency-affected patient before the public pool.
+    try { await this.offerFreedSlotToWaitlist(b); } catch { /* never fail the cancel */ }
     const presented = await this.presentBookingLoaded(b);
     return {
       ...presented,
@@ -15978,6 +16575,28 @@ export class ResourcesController {
     @Body() b: { startsAt?: unknown; endsAt?: unknown; reason?: unknown; clearWindowId?: unknown }) {
     return this.svc.setResourceEmergencyAbsence(u, id, b ?? {});
   }
+  /** Voluntary extra slot for emergency-affected patients. Same
+   *  service-side scope as emergency-absence. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @Post(':id/emergency-extra-slot') emergencyExtraSlot(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { date?: unknown; startTime?: unknown; durationMins?: unknown; preview?: unknown; notifyPatients?: unknown }) {
+    return this.svc.openEmergencyExtraSlot(u, id, b ?? {});
+  }
+  /** Doctor-controlled regrouping of an hour's patients into a
+   *  chosen hour (may hold 6/8 if the doctor wants). Same
+   *  service-side scope as emergency-absence. */
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @Post(':id/emergency-regroup') emergencyRegroup(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: {
+      sourceDate?: unknown; sourceHour?: unknown; bookingIds?: unknown;
+      targetDate?: unknown; targetStartTime?: unknown;
+      minutesPerPatient?: unknown; preview?: unknown;
+      notifyPatients?: unknown;
+    }) {
+    return this.svc.regroupEmergencyPatients(u, id, b ?? {});
+  }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteResource(u, id);
@@ -16144,6 +16763,14 @@ export class BookingsController {
   @RequirePermissions('bookings.create')
   @Post(':id/receipt/dispute') disputeReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
     return this.svc.openReceiptDispute('booking', id, u, b?.reason);
+  }
+  /** Emergency recovery: the customer picks substitute / earliest /
+   *  extra slot / priority waitlist / cancel+full refund. */
+  @RequirePermissions('bookings.create')
+  @Post(':id/emergency-choice') emergencyChoice(
+    @Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { choice?: unknown; resourceId?: unknown; date?: unknown; startTime?: unknown }) {
+    return this.svc.chooseEmergencyRecovery(u, id, b ?? {});
   }
   @RequirePermissions('bookings.cancel')
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {

@@ -112,7 +112,7 @@ describe('migration chain completeness', () => {
     const verify = chainOf('verify-chain.sh');
     expect([...runAll].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAll);
-    expect(runAll.length).toBe(66); // +card-gateway-transactions // +card-gateway-off (2026-12-16) // +clinic-emergency-scheduling (2026-12-16) // 61 chain + 2 convergent (… content-i18n 54 + split-online 55 + points-ledger 56 + ai-image variants 57 + notification-en 58 + content-i18n-ar 59 + rls deny-all 60 + rls default-privileges 61 + convergent)
+    expect(runAll.length).toBe(67); // +emergency-recovery // +card-gateway-transactions // +card-gateway-off (2026-12-16) // +clinic-emergency-scheduling (2026-12-16) // 61 chain + 2 convergent (… content-i18n 54 + split-online 55 + points-ledger 56 + ai-image variants 57 + notification-en 58 + content-i18n-ar 59 + rls deny-all 60 + rls default-privileges 61 + convergent)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');
