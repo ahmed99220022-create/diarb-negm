@@ -220,6 +220,9 @@
       .toast{max-height:min(40dvh,320px);overflow:auto;overscroll-behavior:contain;background:var(--green-950);color:#eef6ef;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
       .toast.err{background:#4a1712}
       .toast .toast-x{pointer-events:auto;margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none;min-width:44px;min-height:44px}
+      /* بانر GPS داخلي: في تدفق الصفحة تحت الهيدر، بيزق المحتوى لتحت ومش بيغطي أي كرت (لا fixed ولا absolute) */
+      .dn-inline-banner{position:static;margin-top:12px;background:#4a1712;color:#fff;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow-sm);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
+      .dn-inline-banner .toast-x{margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none;min-width:44px;min-height:44px}
 
       /* ---------- Hero / search ---------- */
       .hero{background:linear-gradient(150deg,var(--green-800),var(--green-950));border-radius:22px;color:#fff;padding:28px 24px;position:relative;overflow:hidden}
@@ -724,6 +727,8 @@
          it let any guest switch to the owner/vendor/courier panels with
          no auth check. Panel switching now goes only through the signed-in
          session (w15OpenPanel / the W5 setRole guard / render() gating). -->
+
+    <div class="wrap" id="dnInlineBannerZone" aria-live="polite"></div>
 
     <main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>
 
@@ -4135,6 +4140,21 @@ function toastSticky(msg, key){
   if(key && z.querySelector('[data-toast-key="'+key+'"]')) return; /* نفس التنبيه ما يتكررش فوق نفسه */
   var d = document.createElement('div'); d.className = 'toast err'; d.setAttribute('role', 'alert'); d.setAttribute('data-sticky','1'); if(key) d.setAttribute('data-toast-key', key);
   d.innerHTML = icon('x') + '<span>'+esc(msg)+'</span>';
+  var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
+  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+  x.onclick = function(){ try{ d.remove(); }catch(e){} };
+  d.appendChild(x);
+  z.appendChild(d);
+}
+/* بانر داخلي ثابت (GPS): بيتحط في تدفق الصفحة تحت الهيدر فيزق المحتوى
+   لتحت بدل ما يعوم فوق الكروت؛ يقعد لحد ما المستخدم يقفله (✕ 44px)،
+   ومبيتكررش فوق نفسه (dedupe بالمفتاح). */
+function dnInlineBanner(msg, key){
+  var z = document.getElementById('dnInlineBannerZone');
+  if(!z) return;
+  if(key && z.querySelector('[data-banner-key="'+key+'"]')) return;
+  var d = document.createElement('div'); d.className = 'dn-inline-banner'; d.setAttribute('role', 'alert'); if(key) d.setAttribute('data-banner-key', key);
+  d.innerHTML = icon('pin') + '<span>'+esc(msg)+'</span>';
   var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
   x.onclick = function(){ try{ d.remove(); }catch(e){} };
@@ -29502,7 +29522,7 @@ function w3RefreshAll(){
   jobs.push(w3SyncSvcRequests());
   /* R35 (D-44): news from the server, like the other synced lists. */
   jobs.push(w4SyncNews().catch(function(){}));
-  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ بس عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود على طول إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} /* R53: فشل الاستئناف الصامت بعد التحديث — إن كان إذن الموقع مرفوضًا في المتصفح فلن تبدأ المشاركة أبدًا ولن يعرف المندوب إلا من حبة اللوحة؛ نبّهه مرة واحدة هنا (Permissions API إن توفر، وإلا لا شيء). */ try{ if(navigator.permissions && navigator.permissions.query){ navigator.permissions.query({name:'geolocation'}).then(function(r){ if(r && r.state==='denied'){ toastSticky('الموقع (GPS) مرفوض من المتصفح — موقعك مش بيتبعت دلوقتي رغم إنك «متاح». فعّله من إعدادات المتصفح عشان تفضل ظاهر كأقرب مسؤول توصيل.', 'gps-denied'); } }).catch(function(){}); } }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
+  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ بس عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود على طول إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} /* R53: فشل الاستئناف الصامت بعد التحديث — إن كان إذن الموقع مرفوضًا في المتصفح فلن تبدأ المشاركة أبدًا ولن يعرف المندوب إلا من حبة اللوحة؛ نبّهه مرة واحدة هنا (Permissions API إن توفر، وإلا لا شيء). */ try{ if(navigator.permissions && navigator.permissions.query){ navigator.permissions.query({name:'geolocation'}).then(function(r){ if(r && r.state==='denied'){ dnInlineBanner('الموقع (GPS) مرفوض من المتصفح — موقعك مش بيتبعت دلوقتي رغم إنك «متاح». فعّله من إعدادات المتصفح عشان تفضل ظاهر كأقرب مسؤول توصيل.', 'gps-denied'); } }).catch(function(){}); } }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
   if(w4IsOwner()) jobs.push(w3RefreshCouriers());
   /* Courier-affiliation billing (2026-12-08): the public list of
      registered delivery companies — only id+name, no billing terms —
@@ -55679,6 +55699,7 @@ var DICT = {
 'اعتذار عن المهمة':'Decline the task',
 'الموقع مفعّل — يُشارَك حيًا مع الأنشطة':'Location is on — shared live with businesses',
 'الموقع مرفوض — فعّله من إعدادات المتصفح للعمل':'Location is blocked — enable it in your browser settings to work',
+'الموقع (GPS) مرفوض من المتصفح — موقعك مش بيتبعت دلوقتي رغم إنك «متاح». فعّله من إعدادات المتصفح عشان تفضل ظاهر كأقرب مسؤول توصيل.':'Location (GPS) is blocked by the browser — your location is not being sent even though you are available. Enable it in your browser settings to stay visible as the nearest courier.',
 'الموقع متوقف — فعّله لتصبح متاحًا وتقبل المهام':'Location is off — turn it on to become available and accept tasks',
 'تفعيل الموقع الآن':'Turn on location now',
 '✓ الخطوة 1: اتبعت التسجيل':'✓ Step 1: Registration sent',

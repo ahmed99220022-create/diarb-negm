@@ -28,4 +28,20 @@ describe('floating search/assistant overlap',()=>{
     expect(html).toContain('while(z.children.length >= 3)');
     expect(html).toContain('clearTimeout(timer)');
   });
+  it('GPS denied is an inline banner in page flow, pushing content, never an overlay',()=>{
+    // banner zone sits in flow between header and main, before #app
+    const zone = html.indexOf('id="dnInlineBannerZone"');
+    const main = html.indexOf('<main class="wrap" id="app"');
+    expect(zone).toBeGreaterThan(-1);
+    expect(zone).toBeLessThan(main);
+    // static positioning only — no fixed/absolute overlay
+    expect(html).toMatch(/\.dn-inline-banner\{position:static;/);
+    expect(html).not.toMatch(/\.dn-inline-banner\{[^}]*(position:fixed|position:absolute)/);
+    // GPS call site uses the inline banner, not the floating toast
+    expect(html).toContain("dnInlineBanner('الموقع (GPS) مرفوض");
+    expect(html).not.toContain("toastSticky('الموقع (GPS) مرفوض");
+    // deduped by key and dismissible
+    expect(html).toContain('data-banner-key');
+    expect(html).toMatch(/function dnInlineBanner\(msg, key\)\{[\s\S]*?x\.onclick = function\(\)\{ try\{ d\.remove\(\); \}/);
+  });
 });
