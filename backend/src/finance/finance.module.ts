@@ -4554,14 +4554,14 @@ export class FinanceService {
   // وموظف الفريق/العميل/المندوب — وإن رأوا مستحقاتهم على
   // الشاشة — لا يصدّرون. الملف من receivables() بنفس الفلاتر.
   async exportReceivablesCsv(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
-    const gate = await this.assertCanExport(user);
+    const gate = await this.assertCanExportReceivables(user);
     const rep = await this.receivables(user, q);
     const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
     return receivablesExportCsv(rep, { includeSensitiveColumns: gate.sensitive, filters });
   }
 
   async exportReceivablesXlsx(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
-    const gate = await this.assertCanExport(user);
+    const gate = await this.assertCanExportReceivables(user);
     const rep = await this.receivables(user, q);
     const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
     return receivablesExportXlsx(rep, { includeSensitiveColumns: gate.sensitive, filters });
@@ -4619,6 +4619,14 @@ export class FinanceService {
   //    نشاطه المقيد وحده، بلا أعمدة حساسة، وأي تضييق لنشاط آخر
   //    يفضل 403. أكواد المنصة محجوبة عن صفوف الفريق أصلًا فلا
   //    يقدر موظف تاجر يوصل للاستثناء ده من صف فريقه.
+  private async assertCanExportReceivables(user: AuthedUser): Promise<{ sensitive: boolean }> {
+    const scope = await this.resolveScope(user);
+    if (scope.kind === 'customer' || scope.kind === 'courier') {
+      throw new ForbiddenException('تصدير المستحقات صلاحية حساسة منفصلة عن العرض');
+    }
+    return this.assertCanExport(user);
+  }
+
   private async assertCanExport(
     user: AuthedUser,
     q?: { personType?: string; personId?: string },
