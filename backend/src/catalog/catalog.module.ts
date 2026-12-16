@@ -59,6 +59,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 import { assertMoneyCap } from '../input-limits';
 import { syncNewsSectionBase } from '../owner-options';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
 import { parsePagination, paginateArray, slimProductForList } from '../pagination';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
@@ -398,7 +399,7 @@ export function normalizeSizes(input: unknown): string[] | null {
  *  header): `paymentDetails` is always `{}` here and `paymentMethods`
  *  carries the available method names. Callers that may see full
  *  values pass `full: true` to enrichVendor instead. */
-export function publicVendor(v: Vendor, phoneVisible = false) {
+export function publicVendor(v: Vendor, phoneVisible = false, cardGatewayActive = false) {
   // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
   // with it — strip it explicitly: it is subscription money, full-read
   // only (enrichVendor adds it back when `full` is true). Same for
@@ -422,7 +423,7 @@ export function publicVendor(v: Vendor, phoneVisible = false) {
   } = v as Vendor & Record<string, unknown>;
   void _cp; void _epm; void _wrs; void _ph; void _fa; void _fb; void _fr;
   void _pt; void _ta; void _rb; void _fl;
-  return { ...rest, phone: phoneVisible ? v.phone : null, phoneVisible, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
+  return { ...rest, phone: phoneVisible ? v.phone : null, phoneVisible, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods, cardGatewayActive) };
 }
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
  *  detail? An empty {} (the join/owner-create default) counts as none,
@@ -568,7 +569,7 @@ async function enrichVendor(
    *  holder name, فكرة 3 أحمد 2026-12-10) only.
    *  أحمد 2026-12-09 (أرقام للمسجلين بس): `phoneVisible` — true
    *  يعني القارئ مسجَّل فيشوف رقم التواصل؛ الضيف ياخد null. */
-  visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean },
+  visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean; cardGatewayActive?: boolean },
 ) {
   // R35 — `full` is the ONLY path to payment values and subscription
   // money: the vendor's owner, the platform owner, or a customer with
@@ -582,7 +583,8 @@ async function enrichVendor(
   // never the wallet/InstaPay names and never the subscription money.
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
-  const base = full ? { ...v } : publicVendor(v, visibility?.phoneVisible === true);
+  const base = full ? { ...v } : publicVendor(v, visibility?.phoneVisible === true, visibility?.cardGatewayActive === true);
+  if (full) (base as any).paymentMethods = availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods, visibility?.cardGatewayActive === true);
   // القراءة الكاملة دايمًا لقارئ مسجَّل (مالك النشاط/المالك/عميل
   // حي) — رقم التواصل ظاهر له، فالعلامة true موحَّدة مع publicVendor.
   if (full) (base as any).phoneVisible = true;
@@ -887,11 +889,12 @@ export class CatalogService {
     const active = new Set(cats.filter((c) => isCategoryActive(c)).map((c) => c.id));
     return new Set(uniq.filter((id) => !active.has(id)));
   }
-  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean }) {
+  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean; cardGatewayActive?: boolean }) {
     const slugs = await this.categorySlugMap([v.categoryId]);
+    const cardGatewayActive = visibility?.cardGatewayActive ?? await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig));
     return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
       categorySlug: slugs.get(v.categoryId) ?? null,
-    }, visibility);
+    }, { ...visibility, cardGatewayActive });
   }
 
   /** R35 — the vendors this requester may read IN FULL (payment values
@@ -1839,6 +1842,11 @@ export class CatalogService {
     const enabled = dto.enabledPaymentMethods === undefined
       ? (v.enabledPaymentMethods ?? null)
       : dto.enabledPaymentMethods;
+    const cardGatewayActive = await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig));
+    if (!cardGatewayActive && enabled?.includes('card_gateway')
+      && !v.enabledPaymentMethods?.includes('card_gateway')) {
+      throw new BadRequestException('طريقة دفع غير متاحة حاليًا');
+    }
     const problem = validateVendorPaymentSave(details, enabled);
     if (problem) throw new BadRequestException(problem);
     // سياسة الدفع: تُدمج مع الحالية (غياب الحقل = زي ما هي) وتتحقق
@@ -1847,7 +1855,7 @@ export class CatalogService {
     const mergedMode = dto.paymentMode === undefined ? (v.paymentMode ?? null) : dto.paymentMode;
     const mergedDeposit = dto.depositAmount === undefined ? (v.depositAmount ?? null) : dto.depositAmount;
     try {
-      validateVendorPaymentPolicy(mergedMode, mergedDeposit, details, enabled);
+      validateVendorPaymentPolicy(mergedMode, mergedDeposit, details, enabled, cardGatewayActive);
     } catch (e) {
       throw new BadRequestException((e as Error).message);
     }
@@ -1867,12 +1875,12 @@ export class CatalogService {
       v.depositAmount = dto.depositAmount == null ? null : Number(dto.depositAmount);
     }
     const saved = await this.vendors.save(v);
-    const offered = availablePaymentMethods(saved.paymentDetails, saved.enabledPaymentMethods);
+    const offered = availablePaymentMethods(saved.paymentDetails, saved.enabledPaymentMethods, cardGatewayActive);
     const hasNumber: Record<string, boolean> = {};
     for (const m of offered) {
       // Cash needs no number, so it is always ready; every direct
       // method in the offered list has a number by construction.
-      hasNumber[m] = m === 'cash_on_delivery' ? true : !!paymentDetailForMethod(m, saved.paymentDetails);
+      hasNumber[m] = m === 'cash_on_delivery' || m === 'card_gateway' ? true : !!paymentDetailForMethod(m, saved.paymentDetails);
     }
     await this.audit.save(this.audit.create({
       actorId: u.id, action: 'vendor.payment_methods_updated', resourceType: 'vendor',
@@ -2252,7 +2260,8 @@ export class CatalogService {
     // list (NULL = legacy derive); values stay behind canSeeVendorFull.
     // N4 (fix-s4-n1) — fullVendorIdsFor is computed ONCE and shared by
     // both checks below (it used to run twice per call).
-    const methods = availablePaymentMethods(d, v.enabledPaymentMethods);
+    const cardGatewayActive = await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig));
+    const methods = availablePaymentMethods(d, v.enabledPaymentMethods, cardGatewayActive);
     const fullIds = await this.fullVendorIdsFor(requester);
     if (!(await this.canSeeVendorFull(v, requester, fullIds))) {
       return {
@@ -2261,6 +2270,7 @@ export class CatalogService {
         paymentMethods: methods,
         paymentDetails: {},
         details: [],
+        ...(cardGatewayActive ? { cardPaymentAvailable: true } : {}),
       };
     }
     // S4b (privacy) — wallet/InstaPay holder names are for the vendor
@@ -2294,6 +2304,7 @@ export class CatalogService {
       // explicit enabled list (null = legacy) for the vendor tab /
       // owner modal prefill.
       enabledPaymentMethods: v.enabledPaymentMethods ?? null,
+      ...(cardGatewayActive ? { cardPaymentAvailable: true } : {}),
       details: methods
         .filter((m) => m !== 'cash_on_delivery')
         .map((m) => paymentDetailForMethod(m, visible, v.enabledPaymentMethods))

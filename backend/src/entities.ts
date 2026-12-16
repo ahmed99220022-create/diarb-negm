@@ -27,17 +27,17 @@ export type UserStatus = 'active' | 'blocked' | 'suspended' | 'banned';
 export type PaymentMethod =
   | 'vodafone_cash' | 'etisalat_cash' | 'orange_cash'
   | 'instapay' | 'bank_transfer'
-  | 'cash_on_delivery' | 'cash_on_site';
-// R35 (D-7) — 'visa' | 'mastercard' REMOVED from this type: the four
-// real methods are cash, wallet, InstaPay, bank account — no card, no
-// gateway, in either direction. The live checkout already rejected
-// cards (400 UNSUPPORTED_PAYMENT_METHOD); the type itself no longer
-// admits them, so no path can offer them.
-/** The FOUR real payment methods (Ahmed 2026-11-28, both directions):
- *  cash, wallet (Vodafone/Etisalat/Orange Cash), InstaPay, bank account.
- *  Customer -> merchant (to the merchant's registered details) AND
- *  merchant -> Ahmed (subscription/commission). No other method exists:
- *  there is no gateway — see DIRECT_PAYMENT_METHODS. */
+  | 'cash_on_delivery' | 'cash_on_site'
+  | 'card_gateway';
+// 'visa' | 'mastercard' are NOT method codes. Ahmed 2026-12-16:
+// card payment is a hosted-gateway foundation, OFF and hidden from
+// everyone until he personally activates it after a real gateway is
+// ready. Only then may a vendor include/exclude 'card_gateway' in his
+// own payment methods (new vendors see the option while activated),
+// for all transaction types. While OFF it is never offered.
+/** Current visible methods: cash, wallet, InstaPay, bank account.
+ *  'card_gateway' exists in the type only for the hidden foundation;
+ *  every offer path gates it on owner activation + vendor inclusion. */
 export type OrderStatus =
   | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
   | 'with_courier' | 'on_way' | 'delivered' | 'cancelled';
@@ -147,8 +147,15 @@ export const DIRECT_PAYMENT_METHODS: PaymentMethod[] = [
  *  methods + cash on delivery. `cash_on_site` is never offered
  *  (availablePaymentMethods never returns it) and is not enableable;
  *  no card / Fawry code exists anywhere. */
+export const CARD_GATEWAY_METHOD: PaymentMethod = 'card_gateway';
+/** Online methods once card is activated and vendor-included. Card is
+ *  deliberately NOT in DIRECT_PAYMENT_METHODS: no vendor number, no
+ *  receipt/OCR flow — hosted checkout + signed webhook only. */
+export const ONLINE_PAYMENT_METHODS: PaymentMethod[] = [
+  ...DIRECT_PAYMENT_METHODS, CARD_GATEWAY_METHOD,
+];
 export const ENABLEABLE_PAYMENT_METHODS: PaymentMethod[] = [
-  ...DIRECT_PAYMENT_METHODS, 'cash_on_delivery',
+  ...DIRECT_PAYMENT_METHODS, CARD_GATEWAY_METHOD, 'cash_on_delivery',
 ];
 
 /** سياسة دفع الحجوزات للتاجر (Ahmed 2026-12-08 20:24 + 20:29):
@@ -309,6 +316,10 @@ export function availablePaymentMethods(
    *  order (cash first, then the DIRECT_PAYMENT_METHODS order), so a
    *  kept number can never leak into checkout while disabled (D2). */
   enabled?: PaymentMethod[] | null,
+  /** Card appears ONLY when Ahmed has activated the gateway AND the
+   *  vendor explicitly included it. Default false = hidden. Legacy
+   *  null lists never gain card implicitly; the vendor opts in. */
+  cardGatewayActive = false,
 ): PaymentMethod[] {
   if (enabled) {
     const out: PaymentMethod[] = [];
@@ -316,6 +327,7 @@ export function availablePaymentMethods(
     for (const m of DIRECT_PAYMENT_METHODS) {
       if (enabled.includes(m) && paymentDetailForMethod(m, d)) out.push(m);
     }
+    if (cardGatewayActive && enabled.includes(CARD_GATEWAY_METHOD)) out.push(CARD_GATEWAY_METHOD);
     return out;
   }
   const out: PaymentMethod[] = ['cash_on_delivery'];
@@ -378,6 +390,7 @@ export function validateVendorPaymentPolicy(
   depositAmount: unknown,
   details: PaymentDetails | null | undefined,
   enabled?: PaymentMethod[] | null,
+  cardGatewayActive = false,
 ): void {
   // Gap audit 2026-12-15 (money): a deposit value being stored is
   // bounded 10–100000 EGP whatever the mode — before this, setting
@@ -398,8 +411,8 @@ export function validateVendorPaymentPolicy(
     throw new Error(`طريقة دفع غير معروفة: ${String(mode)}`);
   }
   const m = mode as VendorPaymentMode;
-  const offered = availablePaymentMethods(details ?? {}, enabled ?? null);
-  const hasDirect = offered.some((x) => DIRECT_PAYMENT_METHODS.includes(x));
+  const offered = availablePaymentMethods(details ?? {}, enabled ?? null, cardGatewayActive);
+  const hasDirect = offered.some((x) => ONLINE_PAYMENT_METHODS.includes(x));
   const hasCash = offered.includes('cash_on_delivery');
   if (m === 'online_full' && !hasDirect) {
     throw new Error('الدفع الكامل أونلاين يحتاج طريقة أونلاين مفعّلة واحدة على الأقل');
@@ -435,14 +448,14 @@ export function validateVendorPaymentSave(
     }
     if (enabled.length === 0) return 'يجب تفعيل طريقة دفع واحدة على الأقل';
     for (const m of enabled) {
-      if (m === 'cash_on_delivery') continue;
+      if (m === 'cash_on_delivery' || m === CARD_GATEWAY_METHOD) continue;
       if (!paymentDetailForMethod(m as PaymentMethod, details)) {
         return `طريقة الدفع '${m}' تحتاج رقمًا مسجلًا`;
       }
     }
   }
-  for (const m of availablePaymentMethods(details, enabled ?? null)) {
-    if (m === 'cash_on_delivery') continue;
+  for (const m of availablePaymentMethods(details, enabled ?? null, true)) {
+    if (m === 'cash_on_delivery' || m === CARD_GATEWAY_METHOD) continue;
     const detail = paymentDetailForMethod(m, details);
     if (detail && !paymentMethodValueValid(m, detail.value)) {
       return `الرقم المسجل لطريقة الدفع '${m}' غير صحيح`;
@@ -4091,6 +4104,60 @@ export class AiProductImageVariant {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** بوابة دفع بالبطاقة — أساس مقفل ومخفي (أحمد 2026-12-16).
+ *  لا تظهر طريقة الدفع لأي حد ولا تعمل جلسة Checkout إلا بعد ما
+ *  المالك نفسه يفعّلها وبعد توفر بوابة حقيقية وبياناتها في البيئة.
+ *  الدفع hosted عند البوابة فقط: لا رقم بطاقة ولا CVV يصل للمنصة
+ *  أو يتخزن فيها أبدًا. الجدولان بهجرة card-gateway-off.sql مع RLS. */
+@Entity('card_gateway_checkout_sessions')
+@Check('CHK_card_gateway_session_status', `"status" IN ('created','pending','paid','failed','expired','cancelled')`)
+@Check('CHK_card_gateway_session_amount', `"amountMinor" > 0`)
+@Index('IDX_card_gateway_session_user', ['userId', 'createdAt'])
+@Index('IDX_card_gateway_session_reference', ['purpose', 'referenceId'])
+@Unique('UQ_card_gateway_session_idempotency', ['userId', 'idempotencyKey'])
+export class CardGatewayCheckoutSession {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) userId!: string;
+  /** order | booking | subscription | other — مرجع داخلي فقط. */
+  @Column({ type: 'varchar', length: 32 }) purpose!: string;
+  @Column({ type: 'varchar', length: 128 }) referenceId!: string;
+  /** المبلغ بالقروش لتجنب أخطاء الكسور. */
+  @Column({ type: 'int' }) amountMinor!: number;
+  @Column({ type: 'varchar', length: 3, default: 'EGP' }) currency!: string;
+  @Column({ type: 'varchar', length: 16, default: 'created' })
+  status!: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled';
+  @Column({ type: 'varchar', length: 64 }) provider!: string;
+  @Column({ type: 'varchar', length: 191, nullable: true, unique: true })
+  providerSessionId?: string | null;
+  @Column({ type: 'text', nullable: true }) hostedCheckoutUrl?: string | null;
+  @Column({ type: 'varchar', length: 191 }) idempotencyKey!: string;
+  @Column({ type: 'varchar', length: 64 }) requestHash!: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" })
+  metadata!: Record<string, string | number | boolean>;
+  @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** حدث Webhook من البوابة — dedupe دائم بمفتاح المزود+الحدث.
+ *  لا نخزن جسم الحدث الخام ولا أي بيانات بطاقة؛ بصمة وحالة بس. */
+@Entity('card_gateway_webhook_events')
+@Check('CHK_card_gateway_webhook_status', `"status" IN ('processed','ignored')`)
+@Unique('UQ_card_gateway_webhook_event', ['provider', 'providerEventId'])
+@Index('IDX_card_gateway_webhook_session', ['checkoutSessionId'])
+export class CardGatewayWebhookEvent {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar', length: 64 }) provider!: string;
+  @Column({ type: 'varchar', length: 191 }) providerEventId!: string;
+  @Column({ type: 'varchar', length: 64 }) eventType!: string;
+  @Column({ type: 'uuid', nullable: true }) checkoutSessionId?: string | null;
+  @Column({ type: 'varchar', length: 64 }) payloadHash!: string;
+  @Column({ type: 'varchar', length: 16 }) status!: 'processed' | 'ignored';
+  @Column({ type: 'varchar', length: 128, nullable: true }) reason?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -4113,4 +4180,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant, CardGatewayCheckoutSession, CardGatewayWebhookEvent,];

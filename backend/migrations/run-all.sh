@@ -105,6 +105,7 @@ FILES=(
   notification-en-columns.sql
   content-i18n-ar-columns.sql
   clinic-emergency-scheduling.sql
+  card-gateway-off.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

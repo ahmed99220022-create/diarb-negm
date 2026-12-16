@@ -61,6 +61,7 @@ import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { assertOwnerOptionEnabled, effectiveOption, loadOwnerOptionsStore, OWNER_OPTION_DEFS } from '../owner-options';
+import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway.module';
 import { pickAllowed } from '../update-whitelist';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
@@ -4466,7 +4467,9 @@ export class PublicSettingsController {
     const newsVisible = ooStore.news_section
       ? ownerOptions.news_section
       : news?.visible === true;
+    const cardPaymentAvailable = await cardGatewayEffectivelyActive(this.config);
     return {
+      ...(cardPaymentAvailable ? { cardPaymentAvailable: true } : {}),
       newsVisible,
       ownerOptions,
       defaultDeliveryFee,
