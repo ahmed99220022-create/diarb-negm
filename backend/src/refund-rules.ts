@@ -65,7 +65,8 @@ export type RefundRuleKey =
   | 'vendor_refused_full'
   | 'partial_items_unavailable'
   | 'not_paid'
-  | 'admin_direct';
+  | 'admin_direct'
+  | 'emergency_vendor_full';
 
 export interface RefundComputation {
   /** Refundable amount in EGP (2 decimals). 0 = no money moves. */
@@ -104,6 +105,7 @@ export const REFUND_RULE_LABELS: Record<RefundRuleKey, string> = {
   partial_items_unavailable: 'أصناف غير متوفرة — استرداد جزئي لقيمتها',
   not_paid: 'لم يتم دفع أي مبلغ — لا يوجد ما يُسترد',
   admin_direct: 'استرداد مباشر معتمد من الإدارة',
+  emergency_vendor_full: 'استرداد كامل — ظرف طارئ عند مقدم الخدمة',
 };
 
 /** The published refund policy (what GET /refunds/policy returns and

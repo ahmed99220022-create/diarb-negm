@@ -3758,7 +3758,7 @@ function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
 var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد', card_gateway:'بوابة الدفع بالبطاقة', expansion_center:'مركز تحكم التوسع'};
-var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ', checkout_paid:'نجاح دفع بالبطاقة', checkout_failed:'فشل دفع بالبطاقة', checkout_expired:'انتهاء جلسة دفع بالبطاقة', checkout_cancelled:'إلغاء جلسة دفع بالبطاقة', refund_requested:'طلب استرداد بطاقة', refund_succeeded:'نجاح استرداد بطاقة', refund_failed:'فشل استرداد بطاقة', dispute_open:'فتح نزاع بطاقة', dispute_won:'كسب نزاع بطاقة', dispute_lost:'خسارة نزاع بطاقة', dispute_closed:'إغلاق نزاع بطاقة', credentials_saved:'حفظ بيانات بوابة البطاقة مشفّرة', connection_tested:'اختبار اتصال بوابة البطاقة', draft_saved:'حفظ بديل خدمة', tested:'اختبار بديل خدمة', frozen:'تجميد خدمة', unfrozen:'فك تجميد خدمة', rolled_back:'رجوع لخدمة سابقة'};
+var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ', emergency_extra_slot_opened:'فتح موعد إضافي للطارئ', emergency_choice:'اختيار العميل بديل الطارئ', emergency_waitlisted:'اختيار أولوية الانتظار للطارئ', checkout_paid:'نجاح دفع بالبطاقة', checkout_failed:'فشل دفع بالبطاقة', checkout_expired:'انتهاء جلسة دفع بالبطاقة', checkout_cancelled:'إلغاء جلسة دفع بالبطاقة', refund_requested:'طلب استرداد بطاقة', refund_succeeded:'نجاح استرداد بطاقة', refund_failed:'فشل استرداد بطاقة', dispute_open:'فتح نزاع بطاقة', dispute_won:'كسب نزاع بطاقة', dispute_lost:'خسارة نزاع بطاقة', dispute_closed:'إغلاق نزاع بطاقة', credentials_saved:'حفظ بيانات بوابة البطاقة مشفّرة', connection_tested:'اختبار اتصال بوابة البطاقة', draft_saved:'حفظ بديل خدمة', tested:'اختبار بديل خدمة', frozen:'تجميد خدمة', unfrozen:'فك تجميد خدمة', rolled_back:'رجوع لخدمة سابقة'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -7285,7 +7285,15 @@ function resourceAbsenceHTML(b){
     + '<div class="field"><label for="ra-to">الغياب حتى</label><input id="ra-to" type="datetime-local" /></div></div>'
     + '<div class="field"><label for="ra-reason">السبب (اختياري — بيظهر للعميل المتأثر)</label><input id="ra-reason" placeholder="مثال: ظرف طارئ" /></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitResourceAbsence(\''+b.id+'\')">تسجيل الغياب وعرض المواعيد المتأثرة</button></div>'
-    + '<div id="ra-result" style="margin-top:14px"></div>';
+    + '<div id="ra-result" style="margin-top:14px"></div>'
+    + '<hr style="margin:16px 0" /><h4>فتح موعد إضافي للمتأثرين بالطارئ</h4>'
+    + '<p class="small muted">الدكتور يفتح وقتًا إضافيًا في نفس اليوم بعد الطارئ أو حوالين مواعيده، ويتعرض على المرضى المتأثرين الأول عشان محدش يستنى أسبوع. كل موعد إضافي لمريض واحد حسب السعة.</p>'
+    + '<div class="dn-pair-grid"><div class="field"><label for="ra-extra-date">تاريخ الموعد الإضافي</label><input id="ra-extra-date" type="date" /></div>'
+    + '<div class="field"><label for="ra-extra-time">وقت الموعد الإضافي</label><input id="ra-extra-time" type="time" /></div></div>'
+    + '<div class="field"><label for="ra-extra-duration">مدة الموعد الإضافي بالدقائق — للإدخال بين المواعيد في الوقت المتحرر</label><input id="ra-extra-duration" type="number" min="5" max="240" step="5" placeholder="مثال: 15" /></div>'
+    + '<p class="small muted">تقدر تدخل المريض بين موعدين لو الوقت المتحرر يكفي مدته، والمريض اللي بعده هيتبلغ وموعدُه زي ما هو — مفيش حد بيتزاحم أو يتأخر من غير موافقته.</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="submitEmergencyExtraSlot()">فتح الموعد الإضافي وعرضه على المتأثرين</button></div>'
+    + '<div id="ra-extra-result" style="margin-top:10px"></div>';
 }
 function submitResourceAbsence(bizId){
   var resourceId = ((document.getElementById('ra-resource')||{}).value || '').trim();
@@ -7309,42 +7317,65 @@ function submitResourceAbsence(bizId){
     }
     var byId = {};
     proposals.forEach(function(m){ byId[m.bookingId] = m; });
-    var h = '<div class="notice notice-gold">'+icon('info')+'<span><b>'+affected.length+' موعد متأثر</b> — العملاء اتبلغوا إن موعدهم هيتجدول. راجع الاقتراحات دي وعدّل أي معاد قبل التأكيد؛ مفيش موعد اتنقل لسه.</span></div><div class="grid" style="gap:10px;margin-top:10px">';
+    var h = '<div class="notice notice-gold">'+icon('info')+'<span><b>'+affected.length+' موعد متأثر</b> — كل عميل اتبلغ بالبدائل وهيختار بنفسه: دكتور بديل في نفس المعاد لو موجود، موعد إضافي تفتحه، أولوية أول إلغاء، أقرب موعد فاضي، أو إلغاء واسترداد كامل. مفيش موعد بيتنقل من غير موافقة العميل.</span></div><div class="grid" style="gap:10px;margin-top:10px">';
     affected.forEach(function(a, i){
       var m = byId[a.id] || {};
       h += '<div class="card row-card"><div class="grow"><b>'+esc(a.bookingNumber||'')+' — '+esc(a.customerName||'عميل')+'</b>'
         + (a.customerPhone ? ' <span class="small muted">'+ltr(a.customerPhone)+'</span>' : '')
         + '<br /><span class="small muted">القديم: '+esc(a.date||'')+' '+esc(a.startTime||'')+'</span>'
-        + (m.date ? '<div class="dn-pair-grid" style="margin-top:8px"><div class="field"><label for="ra-date-'+i+'">التاريخ المقترح</label><input id="ra-date-'+i+'" type="date" value="'+esc(m.date)+'" /></div><div class="field"><label for="ra-time-'+i+'">الوقت المقترح</label><input id="ra-time-'+i+'" type="time" value="'+esc(m.startTime||'')+'" /></div></div>'
-          : '<br /><span class="small" style="color:var(--danger,#b91c1c)">مفيش معاد مقترح متاح في الأفق الحالي — تواصل مع العميل لمعاد أبعد أو إلغاء واسترداد حسب السياسة.</span>')
+        + (function(){ var rec = a.emergencyRecovery || {}; var parts = [];
+            (rec.substitutes||[]).forEach(function(o){ parts.push('دكتور بديل في نفس المعاد: '+escU(o.resourceNameAr||'')); });
+            (rec.extraSlots||[]).forEach(function(o){ parts.push('موعد إضافي: '+esc(o.date)+' '+esc(o.startTime)); });
+            parts.push('أولوية أول موعد يتلغي');
+            if(m.date) parts.push('أقرب موعد فاضي: '+esc(m.date)+' '+esc(m.startTime||''));
+            if(Number(rec.refundAmount)>0) parts.push('إلغاء واسترداد كامل: '+egp(Number(rec.refundAmount)));
+            return '<br /><span class="small muted">البدائل المعروضة على العميل: '+parts.join(' — ')+'</span>'; })()
         + '</div></div>';
     });
-    h += '</div><div class="form-actions" style="margin-top:12px"><button class="btn btn-green" onclick="confirmResourceAbsenceMoves()">تأكيد نقل المواعيد المقترحة</button></div>';
+    h += '</div><p class="small muted" style="margin-top:10px">افتح موعدًا إضافيًا من تحت لو تقدر تستقبل المتأثرين بدري، وهيتعرض عليهم على طول.</p>';
     box.innerHTML = h;
   }).catch(function(err){
     if(box) box.innerHTML = '';
     toast(srvErrMsg(err, 'ماقدرناش نسجل الغياب — حاول مرة أخرى.'), true);
   });
 }
-function confirmResourceAbsenceMoves(){
-  var res = window.__raProposals, bizId = window.__raBizId;
-  if(!res || !bizId){ toast('سجل الغياب الأول عشان تظهر الاقتراحات.', true); return; }
-  var moves = [];
-  (res.affected || []).forEach(function(a, i){
-    var date = ((document.getElementById('ra-date-' + i)||{}).value || '').trim();
-    var startTime = ((document.getElementById('ra-time-' + i)||{}).value || '').trim();
-    if(date && startTime) moves.push({bookingId: a.id, date: date, startTime: startTime});
+function submitEmergencyExtraSlot(){
+  var resourceId = ((document.getElementById('ra-resource')||{}).value || '').trim();
+  var date = ((document.getElementById('ra-extra-date')||{}).value || '').trim();
+  var startTime = ((document.getElementById('ra-extra-time')||{}).value || '').trim();
+  var box = document.getElementById('ra-extra-result');
+  if(!resourceId || !date || !startTime){ toast('اختر الطبيب وتاريخ ووقت الموعد الإضافي الأول.', true); return; }
+  var durationMins = parseInt(((document.getElementById('ra-extra-duration')||{}).value || ''), 10);
+  var payload = {date: date, startTime: startTime, durationMins: isNaN(durationMins) ? null : durationMins};
+  // Preview first: warn how many patients are in that hour and the
+  // likely delay, even when no free time exists (Ahmed 2026-12-16).
+  apiPost('/resources/' + resourceId + '/emergency-extra-slot',
+    Object.assign({preview: true}, payload)).then(function(prev){
+    window.__raExtraPending = {resourceId: resourceId, payload: payload};
+    if(box) box.innerHTML = '<div class="notice '+(prev.overlapping ? 'notice-red' : 'notice-green')+'">'+icon('info')
+      +'<span>'+esc(prev.warning || '')
+      +'<br><label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="ra-extra-notify"> إشعار المرضى المتأثرين بالتأخير المتوقع</label>'
+      +'<span style="display:flex;gap:8px;margin-top:8px"><button class="btn btn-green" onclick="confirmEmergencyExtraSlot()">تأكيد الإدخال بين المواعيد</button>'
+      +'<button class="btn btn-ghost" onclick="document.getElementById(\'ra-extra-result\').innerHTML=\'\'">إلغاء</button></span></span></div>';
+  }).catch(function(err){
+    toast(srvErrMsg(err, 'ماقدرناش نحسب تأثير الموعد الإضافي — حاول مرة أخرى.'), true);
   });
-  if(!moves.length){ toast('مفيش مواعيد مقترحة جاهزة للنقل.', true); return; }
-  apiPost('/bookings/reschedule-batch', {
-    vendorId: bizId, moves: moves,
-    reason: (res.window && res.window.reason) || 'ظرف طارئ'
-  }).then(function(){
-    toast('تم نقل '+moves.length+' موعد وإبلاغ العملاء بالمواعيد الجديدة.');
-    window.__raProposals = null;
-    try{ if(typeof w3RefreshAll === 'function') w3RefreshAll().catch(function(){}); }catch(e){}
-    render();
-  }).catch(function(err){ toast(vhAffectedErrMsg(err), true); });
+}
+function confirmEmergencyExtraSlot(){
+  var pending = window.__raExtraPending;
+  var box = document.getElementById('ra-extra-result');
+  if(!pending) return;
+  var notifyPatients = !!((document.getElementById('ra-extra-notify')||{}).checked);
+  apiPost('/resources/' + pending.resourceId + '/emergency-extra-slot',
+    Object.assign({notifyPatients: notifyPatients}, pending.payload)).then(function(res){
+    window.__raExtraPending = null;
+    if(box) box.innerHTML = '<div class="notice notice-green">'+icon('info')+'<span>اتفتح الموعد الإضافي واتعرض على '+(res.offeredTo||0)+' عميل متأثر بالطارئ.'
+      +(res.overlapping ? ' التأخير المتوقع حوالي '+(res.likelyDelayMins||0)+' دقيقة.' : '')
+      +(res.notifiedPatients ? ' واتبعت إشعار للمتأثرين.' : ' وماتبعتش إشعار للمرضى.')+'</span></div>';
+    toast('اتفتح الموعد الإضافي واتعرض على المتأثرين.');
+  }).catch(function(err){
+    toast(srvErrMsg(err, 'ماقدرناش نفتح الموعد الإضافي — حاول مرة أخرى.'), true);
+  });
 }
 function saveVendorHours(bizId){
   var days = [];
@@ -10086,7 +10117,7 @@ function adminSettings(){
       + '</section>';
   }
   /* مركز تحكم التوسع — مالك المنصة بس: كل خدمة جنبها المستخدم
-     حاليًا واللينك الشغال وخانات البديل والمطلوب، واختبار وتفعيل
+     دلوقتي واللينك الشغال وخانات البديل والمطلوب، واختبار وتفعيل
      ونقل وتجميد ورجوع للسابق. كتابة بديل لا تغيّر الشغال. */
   if(typeof w4IsOwner === 'function' && w4IsOwner()){
     if(typeof W4 !== 'undefined' && W4 && !W4.expansionCenter && !W4._expansionLoading && typeof apiGet === 'function'){
@@ -10095,7 +10126,7 @@ function adminSettings(){
     }
     var __ec = (typeof W4 !== 'undefined' && W4 && W4.expansionCenter) ? W4.expansionCenter : null;
     h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">مركز تحكم التوسع <span class="demo-badge">للمالك بس</span></h3>'
-      + '<p class="small muted" style="margin:0 0 12px">كل خدمة مكتوب جنبها المستخدم حاليًا واللينك الشغال. اكتب البديل في خاناته، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس عشان التطبيق ما ينكسرش. الأسرار بتتحفظ مشفرة ومش بتظهر تاني.</p>';
+      + '<p class="small muted" style="margin:0 0 12px">كل خدمة مكتوب جنبها المستخدم دلوقتي واللينك الشغال. اكتب البديل في خاناته، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس عشان التطبيق ما ينكسرش. الأسرار بتتحفظ مشفرة ومش بتظهر تاني.</p>';
     if(!__ec) h += '<div class="small">جاري تحميل الخدمات…</div>';
     else if(__ec.error) h += '<div class="small">ماقدرناش نحمّل مركز التحكم — حدّث الصفحة وحاول تاني.</div>';
     else h += (__ec.services || []).map(function(svc){
@@ -10114,7 +10145,7 @@ function adminSettings(){
       return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
         + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
         + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
-        + '<div class="small" style="margin:6px 0">المستخدم حاليًا: <b>'+esc(svc.currentProvider)+'</b></div>'
+        + '<div class="small" style="margin:6px 0">المستخدم دلوقتي: <b>'+esc(svc.currentProvider)+'</b></div>'
         + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
         + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.</div>')
         + '<div class="form-grid" style="margin-top:10px">'+fields+'</div>'
@@ -38778,6 +38809,7 @@ mineUnifiedList = function(){
       created: created, ts: it.createdAt || '', history: history,
       refund: (it.refund && it.refund.amount != null) ? Number(it.refund.amount) : 0,
       refundRec: null, refundSrv: it.refund || null, cancelSrv: it.cancel || null,
+      emergencyRecovery: it.emergencyRecovery || null,
       sizeText: ((mirror && mirror.sizeText) || w3ExtractSizeText(it) || ''),
       ent: ent, _w4: true
     });
@@ -40723,6 +40755,66 @@ function w4CancelDirectGo(kind, serverId){
     toast('تم الإلغاء.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نلغي.', true); });
 }
+
+/* بدائل الطارئ (أحمد 2026-12-16): المريض يختار بنفسه — دكتور بديل
+   في نفس المعاد (يختفي لو العيادة دكتور واحد)، موعد إضافي فتحه
+   الدكتور، أولوية أول إلغاء، أقرب موعد فاضي، أو إلغاء واسترداد
+   كامل. موعده محفوظ ومش بيتنقل من غير موافقته. */
+function emergencyRecoveryHTML(e){
+  var st = e && (e.emergencyRecovery || (e.ent && e.ent.emergencyRecovery));
+  if(!st || (st.status!=='awaiting_customer' && st.status!=='waitlisted')) return '';
+  var bid = escJs(e.id || '');
+  var btn = function(choice, label, cls, extra){
+    return '<button class="btn '+(cls||'btn-soft')+' btn-sm" onclick="chooseEmergencyRecovery(\''+bid+'\',\''+choice+'\''+(extra||'')+')">'+label+'</button>';
+  };
+  var h = '<div class="notice notice-gold" style="margin-top:10px"><span>'
+    + '<b>ظرف طارئ عند مقدم الخدمة</b><br />'
+    + '<span class="small">موعدك محفوظ ومش هيتنقل من غير موافقتك. اختر اللي يناسبك:</span>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">';
+  (st.substitutes||[]).forEach(function(o){
+    h += btn('substitute', 'دكتور بديل في نفس المعاد', 'btn-green',
+      ',\''+escJs(o.resourceId)+'\',\''+escJs(o.date)+'\',\''+escJs(o.startTime)+'\'')
+      + '<span class="small muted" style="align-self:center">'+escU(o.resourceNameAr||'')+' — '+esc(o.date)+' '+esc(o.startTime)+'</span>';
+  });
+  (st.extraSlots||[]).forEach(function(o){
+    h += btn('extra', 'موعد إضافي فتحه الدكتور', 'btn-green',
+      ',\''+escJs(o.resourceId)+'\',\''+escJs(o.date)+'\',\''+escJs(o.startTime)+'\'')
+      + '<span class="small muted" style="align-self:center">'+esc(o.date)+' '+esc(o.startTime)+'</span>';
+  });
+  if(st.waitlistOffer){
+    var wo = st.waitlistOffer;
+    h += btn('waitlist_offer', 'الموعد اللي اتلغى — وانت الأول', 'btn-green',
+      ',\''+escJs(wo.resourceId)+'\',\''+escJs(wo.date)+'\',\''+escJs(wo.startTime)+'\'')
+      + '<span class="small muted" style="align-self:center">'+esc(wo.date)+' '+esc(wo.startTime)+'</span>';
+  }
+  if(st.status!=='waitlisted') h += btn('waitlist', 'أولوية أول موعد يتلغي');
+  else h += '<span class="small" style="align-self:center">انت في أولوية الانتظار — أول موعد يتلغي هيتعرض عليك الأول.</span>';
+  if(st.earliest){
+    h += btn('earliest', 'أقرب موعد فاضي', 'btn-soft',
+      ',\''+escJs(st.earliest.resourceId)+'\',\''+escJs(st.earliest.date)+'\',\''+escJs(st.earliest.startTime)+'\'')
+      + '<span class="small muted" style="align-self:center">'+esc(st.earliest.date)+' '+esc(st.earliest.startTime)+'</span>';
+  }
+  h += btn('cancel_refund',
+    Number(st.refundAmount)>0 ? 'إلغاء واسترداد كامل' : 'إلغاء الحجز', 'btn-ghost');
+  if(Number(st.refundAmount)>0) h += '<span class="small muted" style="align-self:center">'+egp(Number(st.refundAmount))+'</span>';
+  h += '</div></span></div>';
+  return h;
+}
+function chooseEmergencyRecovery(bookingId, choice, resourceId, date, startTime){
+  var body = {choice: choice};
+  if(resourceId) body.resourceId = resourceId;
+  if(date) body.date = date;
+  if(startTime) body.startTime = startTime;
+  apiPost('/bookings/' + bookingId + '/emergency-choice', body).then(function(){
+    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
+    else render();
+    toast(choice==='cancel_refund' ? 'تم الإلغاء والاسترداد الكامل في محفظتك.'
+      : choice==='waitlist' ? 'بقيت الأول في أولوية الانتظار.'
+      : 'تم تأكيد موعدك الجديد.');
+  }).catch(function(err){
+    toast((err && err.message) || 'ماقدرناش ننفذ اختيارك — حاول مرة أخرى.', true);
+  });
+}
 function mineUnifiedHTML(){
   var all = mineUnifiedList();
   var list = mineFilteredList();
@@ -40756,6 +40848,7 @@ function mineUnifiedHTML(){
         + (e.status==='delivered' ? '<br /><span class="pill pill-done">✓ استلمتها — تم التسليم</span>' : '')
         + (e.status==='cancelled' ? '<br /><span class="pill pill-late">ملغي — لا يظهر في التتبع النشط</span>' : '')
         + minePayLine(e) + mineRefundLine(e)
+        + emergencyRecoveryHTML(e)
         + ((e.ent && w3HasReceipt(e.ent)) ? (function(){ var _rs = e.ent.receiptStatus || ''; var _hasNo = !!e.ent.receiptNumber; var _hasPh = !!e.ent.receiptPhotoUrl; var _what = _hasNo ? ('إيصالك رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>' + (_hasPh ? ' وصورة الإيصال' : '')) : 'أرسلت صورة الإيصال'; var _rej = _hasNo ? ('الإيصال رقم <b dir="ltr">'+esc(e.ent.receiptNumber)+'</b>') : 'صورة الإيصال'; if(_rs==='confirmed') return '<br /><span class="small muted">'+_what+' — تم تأكيد استلام الدفع.</span>'; if(_rs==='rejected') return '<br /><span class="small" style="color:#c0392b">رُفس '+_rej+' — أرسل إيصالًا صحيحًا.</span>'; return '<br /><span class="small muted">'+_what+' — بانتظار تأكيد صاحب النشاط.</span>'; })() : '')
         + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="openOrderTimeline(\''+e.kind+'\',\''+e.id+'\')">السجل الزمني الكامل</button>' + w4CancelBtnHTML(e) + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && (e.paymentStatus==='awaiting_payment_confirmation' || e.paymentStatus==='pending_payment' || (e.paymentStatus==='partially_paid' && e.ent.balanceMethod==='online' && Number(e.ent.balanceDue)>0 && e.ent.receiptStatus!=='pending'))) ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">أدخل رقم الإيصال</button>' : '') + ((e.ent && e.ent.serverId && e.kind!=='rx' && e.kind!=='svcreq' && e.paymentStatus==='receipt_submitted') ? '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(e.ent.serverId||e.id||'')+'\',\''+e.kind+'\')">عرض الإيصال المُرسل</button>' : '') + '</div></div>';
     });
@@ -59724,6 +59817,24 @@ var DICT = {
 'كشف حسابي المنفصل — حر':'My separate account statement — Freelance',
 '٪ (زيادة)':'% (Increase)',
 '٪ (نقصان)':'% (Decrease)',
+'ظرف طارئ عند مقدم الخدمة':'Emergency at the service provider',
+'موعدك محفوظ ومش هيتنقل من غير موافقتك. اختر اللي يناسبك:':'Your appointment is kept and will not move without your approval. Choose what suits you:',
+'دكتور بديل في نفس المعاد':'Substitute doctor at the same time',
+'موعد إضافي فتحه الدكتور':'Extra slot opened by the doctor',
+'الموعد اللي اتلغى — وانت الأول':'The cancelled slot — you are first',
+'أولوية أول موعد يتلغي':'Priority for the first cancelled slot',
+'انت في أولوية الانتظار — أول موعد يتلغي هيتعرض عليك الأول.':'You are on priority waitlist — the first cancelled slot will be offered to you first.',
+'أقرب موعد فاضي':'Earliest free slot',
+'إلغاء واسترداد كامل':'Cancel with a full refund',
+'تم الإلغاء والاسترداد الكامل في محفظتك.':'Cancelled — full refund is in your wallet.',
+'بقيت الأول في أولوية الانتظار.':'You are now first on the priority waitlist.',
+'تم تأكيد موعدك الجديد.':'Your new appointment is confirmed.',
+'فتح موعد إضافي للمتأثرين بالطارئ':'Open an extra slot for emergency-affected patients',
+'تاريخ الموعد الإضافي':'Extra slot date',
+'وقت الموعد الإضافي':'Extra slot time',
+'فتح الموعد الإضافي وعرضه على المتأثرين':'Open the extra slot and offer it to affected patients',
+'البدائل المعروضة على العميل:':'Options offered to the customer:',
+'مدة الموعد الإضافي بالدقائق — للإدخال بين المواعيد في الوقت المتحرر':'Extra slot duration in minutes — to insert between appointments in freed time',
 '٪ (ثابت)':'% (Fixed)'
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});

@@ -1336,6 +1336,15 @@ export class BookableResource {
     id: string; startsAt: string; endsAt: string;
     reason: string | null; createdBy: string; createdAt: string;
   }>;
+  /** Emergency recovery (Ahmed 2026-12-16): voluntary extra slots the
+   *  doctor/secretary opened for emergency-affected patients
+   *  [{id,date,startTime,createdBy,usedByBookingId}]. [] = none.
+   *  Stripped from public presentation. */
+  @Column({ type: 'jsonb', default: [] }) emergencyExtraSlots!: Array<{
+    id: string; date: string; startTime: string;
+    durationMins?: number; insertBetween?: boolean;
+    createdBy: string; usedByBookingId: string | null;
+  }>;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -1487,6 +1496,11 @@ export class Booking {
    *  customer if the vendor changed his payment details after the
    *  booking was created). Added by synchronize (house style). */
   @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: { details: PaymentDetails; enabled: PaymentMethod[] | null } | null;
+  /** Emergency recovery (Ahmed 2026-12-16): when a doctor emergency
+   *  hits this booking, the customer's options live here (substitute
+   *  doctor / earliest / extra slot / priority waitlist / full
+   *  refund). Nothing moves without the customer's choice. */
+  @Column({ type: 'jsonb', nullable: true }) emergencyRecovery?: import('./emergency-recovery').EmergencyRecoveryState | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

@@ -3280,6 +3280,7 @@ export class OpsService {
         receiptStatus: b.receiptStatus ?? null,
         paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
         date: b.date, startTime: b.startTime, endTime,
+        emergencyRecovery: b.emergencyRecovery ?? null,
         durationMinutes, slotMinutes,
         startHour: hourNum(b.startTime), endHour: hourNum(endTime),
         createdAt: b.createdAt,
