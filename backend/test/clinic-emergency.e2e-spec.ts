@@ -1,8 +1,12 @@
 // Clinic emergency sequence (Ahmed 2026-12-16): multi-doctor clinic,
 // secretary scoped to doctor A only, doctor A emergency absence,
 // affected + sequential proposals around existing patients, other
-// doctor stays bookable, confirmed batch notifies, duplicate batch
-// rejected. Real HTTP against a locally booted seeded API.
+// doctor stays bookable, duplicate batch rejected. Emergency
+// recovery (same day, later): no booking moves without the
+// customer's consent — a secretary batch move of an affected
+// booking is 409, the customer is notified of the alternatives and
+// chooses the earliest offered slot himself. Real HTTP against a
+// locally booted seeded API.
 // Seed users only (never 01000000003): clinic owner 01000000005,
 // customer 01000000011, secretary 01000000012.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -39,6 +43,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
   let owner: string; let customer: string; let secretary: string;
   let clinicId: string; let docA: any; let docB: any;
   let bA1: any; let bA2: any; let bB: any; let windowId: string;
+  let proposals: any[] = [];
 
   beforeAll(async () => {
     owner = await login('01000000005');
@@ -118,7 +123,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     const affectedIds = (res.body.affected as any[]).map((x) => x.id);
     expect(affectedIds).toEqual(expect.arrayContaining([bA1.id, bA2.id]));
     expect(affectedIds).not.toContain(bB.id);
-    const proposals = res.body.proposedMoves as any[];
+    proposals = res.body.proposedMoves as any[];
     expect(proposals).toHaveLength(2);
     expect(proposals.every((p) => p.date && p.startTime)).toBe(true);
     // No proposal lands on the existing 14:00 patient.
@@ -151,7 +156,9 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     expect(dup.status).toBe(400);
   });
 
-  it('confirmed batch moves A bookings and notifies customer', async () => {
+  it('batch cannot move A bookings without customer consent; customer chooses earliest', async () => {
+    // Emergency recovery: affected bookings wait for the customer's
+    // own choice — even the scoped secretary cannot move them.
     const res = await req('POST', '/bookings/reschedule-batch', secretary, {
       vendorId: clinicId, reason: 'ظرف طارئ',
       moves: [
@@ -159,10 +166,23 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
         { bookingId: bA2.id, date: D, startTime: '16:00' },
       ],
     });
-    expect([200, 201]).toContain(res.status);
+    expect(res.status).toBe(409);
+    expect(JSON.stringify(res.body)).toContain('مستني اختيار العميل');
     const notifs = await req('GET', '/notifications', customer);
     const text = JSON.stringify(notifs.body);
     expect(text).toContain('ظرف طارئ');
+    // The customer himself accepts the earliest offered slot for
+    // each affected booking (the sequential proposals above).
+    for (const b of [bA1, bA2]) {
+      const p = proposals.find((x) => x.bookingId === b.id);
+      expect(p).toBeTruthy();
+      const choice = await req('POST', `/bookings/${b.id}/emergency-choice`,
+        customer, { choice: 'earliest', date: p.date, startTime: p.startTime });
+      expect([200, 201]).toContain(choice.status);
+      expect(String(choice.body.booking.date).slice(0, 10)).toBe(p.date);
+      expect(choice.body.booking.startTime).toBe(p.startTime);
+      expect(choice.body.emergencyRecovery.status).toBe('resolved');
+    }
     const clear = await req('POST', `/resources/${docA.id}/emergency-absence`, owner, {
       clearWindowId: windowId,
     });
