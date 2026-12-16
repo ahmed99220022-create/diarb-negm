@@ -9,9 +9,15 @@ if (!m) { console.error('DICT not found'); process.exit(2); }
 const DICT = eval('(' + m[1] + ')');
 const KEYS = Object.keys(DICT).sort((a, b) => b.length - a.length);
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// Match frontend PHRASE_RES exactly: multiword keys partial-replace,
-// single-word keys are whole-node exact only (never partial user text).
-const RES = KEYS.filter(k => k.length >= 3 && /\s/.test(k)).map(k => ({ k, re: new RegExp('(?<![\\u0600-\\u06FF])' + esc(k) + '(?![\\u0600-\\u06FF])', 'g') }));
+// Match frontend PHRASE_RES exactly: multiword / punctuated keys
+// partial-replace with Arabic-letter boundaries (Arabic punctuation and
+// « » are boundaries); plain single-word keys are whole-node exact only.
+const AR_LETTER = '[\\u0621-\\u064A\\u0671-\\u06D3]';
+const RES = KEYS.filter(k => k.length >= 3 && (/\s/.test(k) || /[:\uFF1A\u00AB\u00BB()\/]/.test(k))).map(k => {
+  const pre = new RegExp('^' + AR_LETTER).test(k) ? '(?<!' + AR_LETTER + ')' : '';
+  const post = new RegExp(AR_LETTER + '$').test(k) ? '(?!' + AR_LETTER + ')' : '';
+  return { k, re: new RegExp(pre + esc(k) + post, 'g') };
+});
 const AR = /[\u0600-\u06FF]/;
 function translate(s) {
   const core = s.trim();

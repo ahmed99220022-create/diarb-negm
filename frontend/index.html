@@ -60086,13 +60086,243 @@ var DICT = {
 'الدكتور يفتح وقتًا إضافيًا في نفس اليوم بعد الطارئ أو حوالين مواعيده، ويتعرض على المرضى المتأثرين الأول عشان محدش يستنى أسبوع. كل موعد إضافي لمريض واحد حسب السعة.':'The doctor opens extra time the same day after the emergency or around his appointments, offered first to affected patients so nobody waits a week. Each extra slot is for one patient, per capacity.',
 'تقدر تدخل المريض بين موعدين حتى لو مفيش وقت فاضي — التطبيق هيحذرك في كام مريض في الساعة والتأخير المتوقع، والإشعار للمرضى باختيارك بس.':'You can insert the patient between two appointments even with no free time — the app warns how many patients are in that hour and the expected delay, and patients are notified only if you choose.',
 'مثال: الساعة فيها 4 مرضى وحصل طارئ — جمّعهم في ساعة تختارها أو وزعهم على أكتر من ساعة، والساعة ممكن يبقى فيها 6 أو 8 مرضى لو الدكتور عاوز. التطبيق هيحذرك بالعدد والتأخير المتوقع، وكل مريض هيوصله إشعار بموعدِه الجديد.':'Example: the hour has 4 patients and an emergency happened — regroup them into an hour you choose or spread them over more than one hour; the hour may hold 6 or 8 patients if the doctor wants. The app warns about the count and expected delay, and every patient gets a notification with his new appointment.',
-'٪ (ثابت)':'% (Fixed)'
+'٪ (ثابت)':'% (Fixed)',
+/* === All-screens EN residue (2026-12-16, main 5559508 capture batches
+   A-D): panel intros, tab labels, toasts, checkout, footer, activity
+   badge sentence, doctor CTA. Proper names stay Arabic by design. === */
+/* tab / panel labels (counted forms compose from these heads) */
+'فريقي':'My team','الإعلانات المدفوعة':'Paid ads','طلبات واردة':'Incoming requests',
+'توثيق نشاطي':'Verify my business','نشاطك:':'Your business:','النشاط المعروض':'Displayed business',
+'النشاط المعروض — عندك':'Displayed business — you have','إضافة / إدارة منتجاتي':'Add / manage my products',
+'تحويلات بانتظار تأكيدي':'Transfers awaiting my confirmation','مدفوعات نشاطي والتسويات':'My business payments & settlements',
+'حجوزات التأجير':'Rental bookings','حجوزات مكان الألعاب':'Play venue bookings','حجوزات الملعب':'Pitch bookings',
+'حجوزات القاعة':'Hall bookings','سياراتي للتأجير وأسعارها':'My rental cars & prices',
+'أسعار ومواعيد مكان الألعاب':'Play venue prices & times','أسعار ومواعيد الملعب':'Pitch prices & times',
+'ساعات المعاينة':'Viewing hours','أسعار القاعة وساعات المعاينة':'Hall prices & viewing hours',
+'مواعيدي وحجوزات المرضى':'My appointments & patient bookings','طلبات الأدوية والروشتات':'Medicine & prescription requests',
+'وظائفي والتقديمات':'My jobs & applications','حجوزات الخدمات الواردة':'Incoming service bookings',
+'تقاريري':'My reports','مواعيد العمل والإجازات':'Working hours & days off','عملائي وتقييماتي':'My customers & reviews',
+'مهامي في النشاط':'My tasks in the business','إدارة نشاطي':'Manage my business','الاشتراك الشهري':'Monthly subscription',
+'حجوزات طاولات':'Table bookings','عملائي وتقييمات نشاطي':'My customers & business reviews',
+'تقييمات العملاء لنشاطي':'Customer reviews of my business','عملاء طلبوا من نشاطي':'Customers who ordered from my business',
+/* vendor / employee panel intros + banners */
+'كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.':'Every change you make here shows right away in the browsing interface and is saved on the platform.',
+'من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد.':'From here you manage your business, and with the same account you can order medicine from a pharmacy, book a pitch, or buy from any other store, with no restriction.',
+'من هنا تدير مهام التوصيل، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعب، أو تشتري من أي متجر آخر، من غير أي تقييد.':'From here you manage delivery tasks, and with the same account you can order medicine from a pharmacy, book a pitch, or buy from any other store, with no restriction.',
+'من هنا تدير مهام التوصيل، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد.':'From here you manage delivery tasks, and with the same account you can order medicine from a pharmacy, book a pitch, or buy from any other store, with no restriction.',
+'من هنا تدير مهام التوصيل، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، من غير أي تقييد.':'From here you manage delivery tasks, and with the same account you can order medicine from a pharmacy, book a pitch, or buy from any other store, with no restriction.',
+'محتاج إجراء دلوقتي:':'Needs action now:','مهامك اللي ليك صلاحية فيها بس':'Only the tasks you have permission for',
+'— والحجوزات في تبويبها':'— and bookings are in their tab','الحجوزات في تبويبها':'Bookings are in their tab',
+'اللي مالكش صلاحية فيه مش ظاهر أصلًا.':'Anything you have no permission for is not shown at all.',
+'اللي مالكش صلاحية فيه مش ظاهر أصلًا':'Anything you have no permission for is not shown at all',
+'أكمل إعداد نشاطك التجاري الآن في قسمك المحدد':'Complete your business setup now in your chosen section',
+'أكمل إعداد نشاطك التجاري الآن':'Complete your business setup now','— المعتمد لك:':'— approved for you:',
+'وافق مالك المنصة على طلبك واعتمد اشتراكك':'The platform owner approved your request and set your subscription',
+'وافق مالك المنصة على طلبك واعتمد عمولتك':'The platform owner approved your request and set your commission',
+'وافق مالك المنصة على طلبك واعتمد اشتراكك وعمولتك':'The platform owner approved your request and set your subscription and commission',
+'عمولة الشراء الأونلاين:':'Online purchase commission:','بدون اشتراك':'No subscription',
+'حساب نشاطك موقوف مؤقت':'Your business account is temporarily suspended',
+'بسبب تأخر سداد الاشتراك. ادفع الاشتراك من تبويب «الاشتراك» لإعادة التفعيل على طول.':'because the subscription payment is overdue. Pay it from the “Subscription” tab to reactivate right away.',
+'تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.':'Contact platform admin to find out why and reactivate.',
+/* verification box + prep time */
+'الشارات تُمنح من الإدارة بعد استيفاء معايير التحقق بس':'Badges are granted by admin only after the verification criteria are met',
+'لا تُمنح أي شارة مقابل دفع اشتراك أو إعلان':'No badge is granted in exchange for paying a subscription or an ad',
+'أكمل المعايير أدناه.':'Complete the criteria below.','شارتك الحالية':'Your current badge',
+'الهاتف موثَّق':'Phone verified','لا — اطلب من الإدارة توثيقه بعد التحقق':'No — ask admin to verify it after checking',
+'بيانات النشاط مكتملة':'Business details complete',
+'لا — أكمل الوصف وساعات العمل وطريقة دفع على طول واحدة على الأقل':'No — complete the description, working hours and at least one direct payment method',
+'المستندات معتمَدة':'Documents approved','لا — رفع المستندات غير متاح دلوقتي':'No — document upload is not available right now',
+'شكاوى مفتوحة على نشاطك':'Open complaints against your business','مدة النشاط':'Business age',
+'رفع مستندات التوثيق غير متاح دلوقتي':'Verification document upload is not available right now',
+'مش مطلوب منك تبعت أي مستند (بطاقة أو سجل تجاري) من هنا، ومفيش حاجة هتتبعت للإدارة من الصفحة دي. أول ما تتوفر طريقة رفع آمنة هنعلن عنها هنا.':'You do not need to send any document (ID or commercial register) from here, and nothing will be sent to admin from this page. As soon as a secure upload method is available we will announce it here.',
+'مخالفات مسجَّلة عليك':'Violations recorded against you',
+'— سُحبت أي شارة كانت عندك عند تسجيل المخالفة.':'— any badge you had was withdrawn when the violation was recorded.',
+'وقت تجهيز الطلبات':'Order preparation time',
+'الوقت الذي يحتاجه طلبك عادة ليكون جاهزًا للاستلام، ونافذة الاستلام بعده — يظهر للمندوب على بطاقة المهمة («جاهز بعد X دقيقة / الساعة HH:MM») فيقبل وهو يعرف قدامه انتظار قد إيه.':'How long your order usually needs to be ready for pickup, and the pickup window after it — shown to the courier on the task card (“ready in X minutes / at HH:MM”) so he accepts knowing how long he may wait.',
+'وقت التجهيز (دقيقة)':'Preparation time (minutes)','نافذة الاستلام بعد الجاهزية (دقيقة)':'Pickup window after ready (minutes)',
+'حفظ وقت التجهيز':'Save preparation time',
+/* team intro + permission labels/groups */
+'الخيارات اللي تحت دي بتاعة شغل نشاطك':'The options below are for your business work',
+'في قسم «':'in the “','بس (':'only (',
+'صلاحية)، مجمّعة عشان توصل بسرعة. كل صلاحية تقدر تفعّلها أو تعطّلها على طول، أو':'permissions), grouped so you can reach them quickly. Each permission can be enabled or disabled right away, or',
+'لمدة':'for a duration','وترجع لوحدها. الموظف يسجّل كعميل الأول، وانت تبحث عنه':'and it reverts on its own. The employee registers as a customer first, and you search for him',
+'بالاسم ورقم الموبايل معًا':'by name and mobile number together',
+'وتبعتله دعوة — ما يبقاش في فريقك إلا بعد ما يقبلها.':'and send him an invitation — he joins your team only after accepting it.',
+'مايقدرش أي عضو':'No member can','إدارة الفريق أو الاشتراك أو بيانات الدفع (دي لك وحدك).':'manage the team, subscription or payment details (those are yours alone).',
+'رفض/إلغاء الطلبات':'Reject/cancel orders','إسناد مسؤولي التوصيل':'Assign couriers',
+'إدارة الموارد والمواعيد (طبيب/ملعب/قاعة)':'Manage resources & appointments (doctor/pitch/hall)',
+'عرض طلبات الخدمة الواردة':'View incoming service requests','عروض أسعار طلبات الخدمة':'Service request price offers',
+'عرض المدفوعات والتسويات':'View payments & settlements','تأكيد/رفض إيصالات الطلبات':'Confirm/reject order receipts',
+'تأكيد/رفض إيصالات الحجوزات':'Confirm/reject booking receipts','عرض استردادات النشاط':'View business refunds',
+'إثبات دفع الاستردادات (كاش/تحويل)':'Prove refund payment (cash/transfer)',
+'الطلبات والتوصيل':'Orders & delivery','طلبات نشاطك وإسناد مسؤولي التوصيل':'Your business orders and assigning couriers',
+'المنتجات والإعلانات':'Products & ads','إضافة وتعديل ومسح ما يعرضه نشاطك':'Add, edit and delete what your business offers',
+'الحجوزات والمواعيد':'Bookings & appointments','الحجوزات والموارد والمواعيد والمعاينات':'Bookings, resources, appointments and viewings',
+'طلبات الخدمة':'Service requests','الطلبات الواردة وعروض أسعارها':'Incoming requests and their price offers',
+'المدفوعات والاستردادات':'Payments & refunds','الإيصالات والتسويات والاستردادات — حساسة':'Receipts, settlements and refunds — sensitive',
+'صلاحياتك الفعلية دلوقتي بس:':'Your actual permissions right now are only:',
+'لا توجد صلاحيات ممنوحة':'No permissions granted',
+'تبويب «فريقي» وإعدادات الاشتراك والدفع مخفية عنك تمامًا.':'The “My team” tab and subscription/payment settings are completely hidden from you.',
+'خروج والعودة لحساب المالك':'Sign out and return to the owner account','أنت داخل كعضو فريق:':'You are in as a team member:',
+/* orders / receipts / bookings (vendor+employee) */
+'إيصال صاحب الطلب رقم':'Customer receipt number','— عبر':'— via',
+'طابق هذا الرقم مع تحويلك قبل التأكيد.':'Match this number against your transfer before confirming.',
+'أرسل صاحب الطلب صورة الإيصال':'The customer sent a receipt photo',
+'افتحها وطابقها مع تحويلك قبل التأكيد.':'Open it and match it against your transfer before confirming.',
+'لم يرسل صاحب الطلب رقم الإيصال أو صورة الإيصال بعد — اطلب منه إرساله من «طلباتي وحجوزاتي» قبل تأكيد الاستلام.':'The customer has not sent the receipt number or photo yet — ask him to send it from “My orders & bookings” before confirming receipt.',
+'حجوزات طاولات مطعمك مع العربون المدفوع. أكّد الحضور عند وصول المستخدم (يُخصم العربون من فاتورته)، أو ألغِ الحجز عند الحاجة.':'Your restaurant table bookings with the paid deposit. Confirm arrival when the user arrives (the deposit is deducted from his bill), or cancel the booking if needed.',
+'أشخاص — العربون:':'guests — Deposit:','— العربون:':'— Deposit:',
+'بعد التحويل من تطبيقك، انسخ':'After transferring from your app, copy',
+'رقم الإيصال / رقم العملية':'the receipt / transaction number',
+'الذي ظهر لك في تطبيق الدفع والصقه هنا،':'shown in your payment app and paste it here,',
+'أو ارفع صورة الإيصال':'or upload a receipt photo',
+'يكفي أحدهما، أو أرسلهما معًا؛ بهما يطابق صاحب النشاط تحويلك ويؤكد استلامه.':'either one is enough, or send both; with them the business owner matches your transfer and confirms receiving it.',
+/* owner panel intros, groups, tabs */
+'تحكم كامل في المنصة: الأقسام، أصحاب الأنشطة، وشرائح الاشتراكات وحالات السداد. كل إجراء هنا يُحفظ ويُسجَّل ويظهر أثره على طول في باقي الواجهات.':'Full control of the platform: sections, business owners, subscription tiers and payment statuses. Every action here is saved, logged, and its effect shows right away in the other interfaces.',
+'تحكم كامل في المنصة: الأقسام، أصحاب الأنشطة، الاشتراكات والعمولات، ومراجعة كل إضافة قبل ظهورها. كل إجراء هنا يُحفظ ويُسجَّل ويظهر أثره على طول في باقي الواجهات — وكل حدث في التطبيق بيوصلك في الإشعارات.':'Full control of the platform: sections, business owners, subscriptions and commissions, and reviewing every addition before it appears. Every action here is saved, logged, and its effect shows right away in the other interfaces — and every event in the app reaches you in notifications.',
+'هذه أقسام اللوحة المتاحة لك حسب الصلاحيات الممنوحة لك من مالك المنصة — لا يظهر لك أي قسم أو سجل خارج نطاقك، وكل إجراء هنا يُحفظ ويُسجَّل.':'These are the panel sections available to you under the permissions granted by the platform owner — no section or record outside your scope is shown to you, and every action here is saved and logged.',
+'اختر أحد الموظفين المسجلين على المنصة، فيتحول عرض لوحة الإدارة إلى وضع الموظف: ما يملك دوره صلاحيته يعمل كالمعتاد، وما لا يملكه يُمنع برسالة «ماعندكش صلاحية…» ولا يُنفَّذ.':'Choose one of the employees registered on the platform and the admin panel switches to employee view: what his role permits works as usual, and what it does not is blocked with a “You do not have permission…” message and is not executed.',
+'جاري تحميل صلاحيات جلستك من المنصة… لحظات وتظهر لك أقسام اللوحة المسموحة لك بس.':'Loading your session permissions from the platform… in a moment only your allowed panel sections will appear.',
+'لا توجد أقسام متاحة لصلاحياتك الحالية — الأقسام تظهر هنا حسب الصلاحيات الممنوحة لك من مالك المنصة على المنصة بس.':'No sections are available for your current permissions — sections appear here only under the permissions granted to you by the platform owner.',
+'نظرة عامة':'Overview','لوحة المعلومات':'Dashboard','مركز العمليات':'Operations centre','التقارير والإحصاءات':'Reports & statistics',
+'الأنشطة والاشتراكات':'Businesses & subscriptions','إدارة الأقسام':'Manage sections','إدارة الأنشطة التجارية':'Manage businesses',
+'الأنشطة الموثوقة':'Trusted businesses','إدارة الاشتراكات':'Manage subscriptions','المشتركين':'Subscribers',
+'أسعار موارد الحجز':'Booking resource prices','مراجعة المنتجات والأنشطة':'Review products & businesses',
+'التوصيل ومسؤولو التوصيل والمناطق':'Delivery, couriers & areas','المال والتسويات':'Money & settlements',
+'القسم المالي والتسويات':'Finance & settlements','قائمة الدخل':'Income statement','مقارنة الفترات':'Period comparison',
+'التدفق كاش':'Cash flow','المستحقات (ليه وعليه)':'Receivables (due to us / due from us)','الميزانية التخطيطية':'Planned budget',
+'مصروفات متكررة':'Recurring expenses','تنبيهات الميزانية':'Budget alerts','مراجعة رفض الإيصالات':'Review receipt rejections',
+'العمولات والمتابعة':'Commissions & follow-up','عمولات الموظفين':'Employee commissions','مصروفات الشركة':'Company expenses',
+'المحتوى والإعلانات':'Content & ads','العروض والكوبونات والأسعار':'Offers, coupons & prices','البنرات':'Banners',
+'مراجعة الإعلانات':'Review ads','إدارة الأخبار':'Manage news','الطلبات والدعم':'Orders & support',
+'طلبات الانضمام':'Join requests','الشكاوى والاقتراحات':'Complaints & suggestions','المهام الداخلية':'Internal tasks',
+'الطلبات والحجوزات':'Orders & bookings','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء':'Manage jobs, service requests, viewings & doctors',
+'الفريق والإعدادات':'Team & settings','منح الصلاحيات وتغيير النشاط':'Grant permissions & change business',
+'إعدادات المنصة':'Platform settings','إعلان عام — إشعار للكل':'General announcement — notify everyone',
+'سياسة الجلسات':'Session policy','حسابي — ملف المالك':'My account — owner profile','الاستضافة والرصيد':'Hosting & balance',
+'النقاط والمكافآت (مخفية)':'Points & rewards (hidden)','سجل العمليات':'Operations log','قسم اللوحة':'Panel section',
+'آخر تحديث:':'Last updated:','مسح التاريخ — عرض الكل':'Clear dates — show all',
+'مع تحديد تاريخ، تُعرض بس الطلبات والحجوزات ذات التاريخ ضمن النطاق، والمستخدمون المسجَّلون ضمن النطاق.':'With dates set, only orders and bookings dated within the range, and users registered within it, are shown.',
+'مركز تحكم التوسع':'Expansion control centre','شروط الاستخدام':'Terms of use','رجوع للسابق':'Restore previous',
+'ادفع بالبطاقة':'Pay by card','افتح الطلبات':'Open orders','حسابي — ملف المالك':'My account — owner profile',
+'ماقدرناش نفتح صفحة الدفع دلوقتي.':'We could not open the payment page right now.',
+'ماقدرناش نحفظ — راجع الخانات المطلوبة كلها.':'We could not save — check all required fields.',
+'راجع الخانات المطلوبة كلها.':'Check all required fields.','محفوظ ومشفّر — سيبه فاضي لو مش هتغيّره':'Saved and encrypted — leave blank to keep it',
+'المفتاح السري Secret Key — مطلوب':'Secret Key — required','ناجح ✓':'Succeeded ✓','مش ناجح ✗':'Failed ✗','تجميد':'Freeze',
+/* customer: checkout, search, hero, footer */
+'الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.':'Payment is direct to the business owner using his recorded payment details, by one of the four methods: cash, wallet, InstaPay, bank account.',
+'الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع بس: نقدي، محفظة، إنستاباي، حساب بنكي. زر «الموقع في جوجل مابس» في صفحة كل نشاط يفتح جوجل مابس على طول.':'Payment is direct to the business owner using his recorded payment details, by one of the four methods only: cash, wallet, InstaPay, bank account. The “Location on Google Maps” button on each business page opens Google Maps right away.',
+'كل الأقسام واللوحات في مكان واحد — البيانات المعروضة محفوظة على المنصة، والدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة (نقدي، محفظة، إنستاباي، حساب بنكي)':'All sections and panels in one place — the data shown is saved on the platform, and payment is direct to the business owner using his recorded payment details (cash, wallet, InstaPay, bank account)',
+'كل الأقسام واللوحات في مكان واحد — البيانات المعروضة محفوظة على المنصة، والدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة (كاش، محفظة، إنستاباي، حساب بنكي)':'All sections and panels in one place — the data shown is saved on the platform, and payment is direct to the business owner using his recorded payment details (cash, wallet, InstaPay, bank account)',
+'الدفع هنا':'Payment here','مباشر لكل صاحب نشاط':'direct to each business owner',
+'بيانات دفعه الخاصة — لا يوجد دفع موحّد لعدة أصحاب أنشطة. اضغط «ادفع لهذا صاحب النشاط» لكل طلب بالأسفل لتحوّل إليه على طول، أو ادفع بعدين من «طلباتي وحجوزاتي» في «حسابي».':'using his own payment details — there is no single combined payment for several business owners. Tap “Pay this business owner” for each order below to transfer to him right away, or pay later from “My orders & bookings” in “My account”.',
+'ستدفع':'You will pay','على طول لكل صاحب نشاط':'directly to each business owner',
+'بيانات دفعه الخاصة — اختار طريقة الدفع لكل نشاط، وهتظهر لك بيانات التحويل بتاعتها بس بعد التأكيد.':'using his own payment details — choose a payment method for each business, and its transfer details will appear only after confirmation.',
+'سياسة الإلغاء والاسترداد (تظهر قبل الدفع — نص تديره الإدارة من لوحة تحكم المنصة):':'Cancellation & refund policy (shown before payment — text managed by admin from the platform dashboard):',
+'الدفع هنا حسب سياسة صاحب المكان — طريقة الدفع والعربون (لو فيه) يظهران لك قبل التأكيد، والحجز بيتأكد حسب السياسة دي.':'Payment here follows the venue owner policy — the payment method and deposit (if any) are shown before confirmation, and the booking is confirmed under that policy.',
+'حسب سياسة صاحب المكان':'under the venue owner policy',
+'الدفع هنا مباشر لصاحب النشاط ببيانات دفعه المسجلة (نقدي، محفظة، إنستاباي، حساب بنكي)، ومسبق إلزامي — ولا يُحجب الحجز ولا يُؤكد إلا بعد تأكيد صاحب النشاط لاستلام الدفع.':'Payment here is direct to the business owner using his recorded payment details (cash, wallet, InstaPay, bank account), and advance payment is required — the booking is neither held nor confirmed until the business owner confirms receiving the payment.',
+'لا توجد نتيجة مطابقة':'No matching result','لكلمة «':'for “',
+'جرّب كلمات مثل: أطفال، مشويات، سباكة، شقة، محاسب، سماعات.':'Try words like: kids, grills, plumbing, apartment, accountant, headphones.',
+'كل الأقسام والخدمات (الملاعب، المطاعم، الأطباء، الصيدليات، التعليم، العقارات، السيارات، الوظائف، الخدمات المنزلية، المناسبات، الإعلانات المبوبة، الدليل الحكومي، التوصيل وفريق التوصيل، البحث والمساعد الذكي، التقييمات، مركز المساعدة، الإشعارات)':'All sections and services (pitches, restaurants, doctors, pharmacies, education, real estate, cars, jobs, home services, events, classifieds, government directory, delivery and the delivery team, search and the smart assistant, reviews, help centre, notifications)',
+'جديد هنا؟ سجّل حسابك وفعّله بالكود':'New here? Register your account and activate it with the code',
+'كل الأقسام مفعّلة منذ اليوم الأول — وقسم الأخبار والفعاليات':'All sections are enabled from day one — and the news & events section is',
+'ظاهر الآن':'shown now','مخفي دلوقتي':'hidden right now','بقرار من مالك المنصة':'by platform owner decision',
+/* activity badge sentence + doctor CTA + directions */
+'هذا النشاط بلا شارة توثيق بعد — الشارات تُمنح من الإدارة بعد استيفاء معايير التحقق بس، وليس مقابل دفع اشتراك أو إعلان.':'This business has no verification badge yet — badges are granted by admin only after the verification criteria are met, not in exchange for paying a subscription or an ad.',
+'احجز موعدًا وادفع الكشف أونلاين — من دليل الأطباء':'Book an appointment and pay the consultation online — from the doctors directory',
+'اتجاهات الوصول (جوجل مابس)':'Directions (Google Maps)','الموقع في جوجل مابس':'Location on Google Maps',
+/* support / help */
+'أهلًا بيك في مركز مساعدة ديرب نجم. اسألني عن: الحجز، الدفع، الاسترداد، الكوبونات، الإعلانات…':'Welcome to the Diarb Negm help centre. Ask me about: booking, payment, refunds, coupons, ads…',
+'الردود هنا آلية على الأسئلة الشائعة بس.':'Replies here are automated for common questions only.',
+'لتواصل مباشر مع الإدارة افتح تذكرة من الأسفل.':'For direct contact with admin, open a ticket below.',
+'محادثة الدعم':'Support chat','فتح تذكرة دعم — شكوى أو اقتراح':'Open a support ticket — complaint or suggestion',
+'يصل للإدارة فعلًا':'Really reaches admin','نوع المشكلة':'Problem type','الطلب / الحجز المرتبط (اختياري)':'Related order / booking (optional)',
+'اسم المرفق (اختياري — لا يوجد رفع ملفات)':'Attachment name (optional — no file upload)',
+'ملاحظة عن المرفق (اختياري)':'Attachment note (optional)','فتح التذكرة وإرسالها إلى الإدارة':'Open the ticket and send it to admin',
+'تذاكري — شكاواي واقتراحاتي':'My tickets — my complaints & suggestions','لا توجد تذاكر بعد.':'No tickets yet.',
+'مرتبطة بـ:':'Linked to:','المرفق:':'Attachment:','رد الإدارة:':'Admin reply:','إعادة فتح التذكرة':'Reopen ticket',
+'متاحة خلال 7 أيام من الإغلاق':'Available within 7 days of closing','الأسئلة الشائعة':'Frequently asked questions',
+'السياسات':'Policies','سياسة الاسترجاع':'Refund policy','استفسار — أخرى':'Inquiry — Other','أخرى':'Other',
+'بصفتك صاحب نشاط: تقدر تغير':'As a business owner: you can change','كلمة المرور':'password',
+'من هنا، و':'from here, and','بيانات الدفع الخاصة بنشاطك':'your business payment details',
+'من لوحة نشاطك — أما الاسم والإيميل والهاتف فبموافقة الإدارة (واتساب أعلاه).':'from your business panel — while name, email and phone need admin approval (WhatsApp above).',
+'بصفتك عميل: تقدر تغير':'As a customer: you can change','كلمة المرور بس':'only your password',
+'من هنا — أما الاسم والإيميل والهاتف فبموافقة الإدارة (واتساب أعلاه).':'from here — while name, email and phone need admin approval (WhatsApp above).',
+/* toasts */
+'أنت الآن في لوحة «':'You are now in the “','أنت الآن تتصرف بصفة':'You are now acting as',
+'أي إجراء خارج صلاحيات الدور سيُمنع برسالة واضحة.':'Any action outside the role permissions will be blocked with a clear message.',
+'أنت الآن في وضع التصفح من حساب نشاطك «':'You are now browsing from your business account “',
+'اطلب واحجز من أي قسم آخر بحسابك نفسه، من غير أي تقييد.':'Order and book from any other section with the same account, with no restriction.',
+'أنت الآن تتصفح من حساب التوصيل الخاص بك — اطلب واحجز من أي قسم آخر بحسابك نفسه، دون أي تقييد.':'You are now browsing from your delivery account — order and book from any other section with the same account, with no restriction.',
+'أنت تتصفح كضيف الآن — لا توجد جلسة مسجّلة للخروج منها.':'You are browsing as a guest now — there is no signed-in session to sign out of.',
+'أنت بتتصفح دلوقتي من حساب نشاطك «':'You are now browsing from your business account “',
+'أنت داخل كعضو فريق في نشاط «':'You are in as a team member in “',
+/* owner expansion / card wizard / doctor emergency labels */
+'تحدث':'Speak','افتح مهام التوصيل':'Open delivery tasks','افتح المنتجات':'Open products','أشخاص':'Guests','ايصال':'Receipt',
+'افتح موعدًا إضافيًا من تحت لو تقدر تستقبل المتأثرين بدري، وهيتعرض عليهم على طول.':'Open an extra slot below if you can see the affected patients early; it will be offered to them right away.',
+'بوابة الدفع — مطلوب: اختر البوابة اللي فتحت حسابها':'Payment gateway — required: choose the gateway you opened an account with',
+'بوابة تانية (صفحة دفع مستضافة)':'Another gateway (hosted payment page)',
+'الخانات اللي تحت هتتغير حسب اختيارك، والمطلوب بس هو اللي هيظهر.':'The fields below change with your choice; only the required ones are shown.',
+'الوضع — مطلوب: اختر حسب المفاتيح اللي هتلصقها':'Mode — required: choose according to the keys you will paste',
+'تجريبي (Test)':'Test','حقيقي (Live)':'Live',
+'رابط الإشعارات Webhook URL — مطلوب: انسخه والصقه في لوحة البوابة':'Webhook URL — required: copy it and paste it in the gateway dashboard',
+'آخر اختبار اتصال:':'Last connection test:','تفعيل الآن':'Activate now','اختبار الاتصال':'Test connection',
+'جاري تحميل الخدمات…':'Loading services…','ماقدرناش نحمّل مركز التحكم — حدّث الصفحة وحاول تاني.':'We could not load the control centre — refresh the page and try again.',
+'نسخ اللينك الشغال':'Copy the working link','المستخدم دلوقتي:':'Current user:',
+'السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.':'Saved previous for rollback: none yet — as soon as you activate an alternative, the current working one is saved here for rollback.',
+'آخر اختبار:':'Last test:','لسه مفيش اختبار للبديل — التفعيل مقفول لحد ما الاختبار ينجح.':'The alternative has not been tested yet — activation is locked until the test succeeds.',
+'حفظ البديل':'Save alternative','اختبار البديل':'Test alternative','تفعيل ونقل':'Activate & switch',
+'خدمة أساسية — التجميد مقفول عشان التطبيق ما ينكسرش':'Core service — freezing is locked so the app does not break',
+'افتح تذكرة مساعدة':'Open a help ticket','بوابة الدفع بالبطاقة':'Card payment gateway','إرسال إعلان عام':'Send general announcement',
+'تسجيل غياب طارئ':'Record emergency absence','إلغاء الغياب الطارئ':'Cancel emergency absence',
+'فتح موعد إضافي للطارئ':'Open extra slot for the emergency','اختيار العميل بديل الطارئ':'Patient chose the emergency alternative',
+'اختيار أولوية الانتظار للطارئ':'Choose waiting priority for the emergency','تجميع مرضى ساعة بسبب طارئ':'Regroup an hour of patients due to an emergency',
+'نجاح دفع بالبطاقة':'Card payment succeeded','فشل دفع بالبطاقة':'Card payment failed',
+'انتهاء جلسة دفع بالبطاقة':'Card payment session expired','إلغاء جلسة دفع بالبطاقة':'Card payment session cancelled',
+'طلب استرداد بطاقة':'Card refund request','نجاح استرداد بطاقة':'Card refund succeeded','فشل استرداد بطاقة':'Card refund failed',
+'فتح نزاع بطاقة':'Open card dispute','كسب نزاع بطاقة':'Card dispute won','خسارة نزاع بطاقة':'Card dispute lost','إغلاق نزاع بطاقة':'Card dispute closed',
+'حفظ بيانات بوابة البطاقة مشفّرة':'Save card gateway details encrypted','اختبار اتصال بوابة البطاقة':'Test card gateway connection',
+'حفظ بديل خدمة':'Save service alternative','اختبار بديل خدمة':'Test service alternative','تجميد خدمة':'Freeze service',
+'فك تجميد خدمة':'Unfreeze service','رجوع لخدمة سابقة':'Roll back to previous service','موعد إضافي:':'Extra slot:',
+'اختر الطبيب وتاريخ ووقت الموعد الإضافي الأول.':'Choose the doctor and the date/time of the first extra slot.',
+'ماقدرناش نحسب تأثير الموعد الإضافي — حاول مرة أخرى.':'We could not calculate the extra slot impact — try again.',
+'عميل متأثر بالطارئ.':'patient affected by the emergency.','التأخير المتوقع حوالي':'Expected delay about','دقيقة.':'minutes.',
+'واتبعت إشعار للمتأثرين.':'and a notification was sent to those affected.','وماتبعتش إشعار للمرضى.':'and no notification was sent to patients.',
+'اتفتح الموعد الإضافي واتعرض على المتأثرين.':'The extra slot was opened and offered to those affected.',
+'ماقدرناش نفتح الموعد الإضافي — حاول مرة أخرى.':'We could not open the extra slot — try again.',
+'حدد يوم وساعة التجميع الأصلية واليوم والساعة الجديدة الأول.':'First set the original regroup day/hour and the new day/hour.',
+'ماقدرناش نحسب التجميع — حاول مرة أخرى.':'We could not calculate the regroup — try again.',
+'لازم تختار إشعار كل مريض بموعدِه الجديد عشان التجميع يتم.':'You must choose to notify every patient of his new appointment for the regroup to proceed.',
+'مريض في مواعيدهم الجديدة، والساعة بقى فيها':'patients in their new appointments, and the hour now has',
+'تم التجميع وإشعار المرضى بمواعيدهم الجديدة.':'Regroup done and patients notified of their new appointments.',
+'ماقدرناش ننفذ التجميع — حاول مرة أخرى.':'We could not carry out the regroup — try again.',
+'الصق هنا':'Paste here','محفوظة ومشفّرة':'saved and encrypted','رقم التاجر Merchant ID — مطلوب':'Merchant ID — required',
+'انسخه من لوحة Kashier تحت اسم حسابك، وشكله MID-XXXX-XXX.':'Copy it from the Kashier dashboard under your account name; it looks like MID-XXXX-XXX.',
+'مفتاح الدفع Payment API Key — مطلوب':'Payment API Key — required',
+'من لوحة Kashier: Integrations، وانسخ Payment API Key الخاص بنفس الوضع (تجريبي/حقيقي).':'From the Kashier dashboard: Integrations, and copy the Payment API Key for the same mode (test/live).',
+'رقم ربط البطاقة Integration ID — مطلوب':'Integration ID — required',
+'من لوحة Paymob: Settings وبعدها Payment Integrations، وانسخ رقم ربط البطاقة (أرقام بس).':'From the Paymob dashboard: Settings then Payment Integrations, and copy the Integration ID (numbers only).',
+'المفتاح العام Public Key — مطلوب':'Public Key — required',
+'من لوحة Paymob: Settings وبعدها Developers، وانسخ Public Key.':'From the Paymob dashboard: Settings then Developers, and copy the Public Key.',
+'من نفس مكان Developers في Paymob، وانسخ Secret Key.':'From the same Developers place in Paymob, copy the Secret Key.',
+'سر HMAC — مطلوب':'HMAC secret — required',
+'من نفس مكان Developers في Paymob، وانسخ HMAC Secret.':'From the same Developers place in Paymob, copy the HMAC Secret.',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
 function escRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
-var PHRASE_RES = KEYS.filter(function(k){return k.length>=3 && /\s/.test(k);}) /* single-word keys: whole-node exact only, never partial user text */.map(function(k){
-  return {k:k, re:new RegExp('(?<![\\u0600-\\u06FF])'+escRe(k)+'(?![\\u0600-\\u06FF])','g')};
+/* All-screens EN residue (2026-12-16): boundary = Arabic LETTER only.
+   Arabic punctuation (، ؛ ؟) and quotes (« ») are boundaries, so joined
+   permission lists («عرض الطلبات، تحديث حالة الطلب») and fragments ending
+   in « before a proper name («أنت الآن في لوحة «…»») translate. Keys with
+   punctuation but no space («العنوان:») also phrase-match; plain
+   single-word keys stay whole-node exact only (never partial user text). */
+var AR_LETTER = '[\\u0621-\\u064A\\u0671-\\u06D3]';
+var PHRASE_RES = KEYS.filter(function(k){return k.length>=3 && (/\s/.test(k) || /[:\uFF1A\u00AB\u00BB()\/]/.test(k));}).map(function(k){
+  var pre = new RegExp('^'+AR_LETTER).test(k) ? '(?<!'+AR_LETTER+')' : '';
+  var post = new RegExp(AR_LETTER+'$').test(k) ? '(?!'+AR_LETTER+')' : '';
+  return {k:k, re:new RegExp(pre+escRe(k)+post,'g')};
 });
 function digits(s){return s.replace(/[\u0660-\u0669]/g,function(c){return String(c.charCodeAt(0)-0x660);})
   .replace(/[\u06F0-\u06F9]/g,function(c){return String(c.charCodeAt(0)-0x6F0);})
@@ -60143,7 +60373,10 @@ function translateStringUncached(s){
     'خدمة':['service','services'],'صورة':['photo','photos'],'ملف':['file','files'],
     'يوم':['day','days'],'أيام':['day','days'],'ساعة':['hour','hours'],'دقيقة':['minute','minutes'],
     'ثانية':['second','seconds'],'قيد المراجعة':['under review','under review'],
-    'جديد':['new','new'],'نشط':['active','active'],'مدفوع':['paid','paid'],'بند':['item','items']};
+    'جديد':['new','new'],'جديدة':['new','new'],'نشط':['active','active'],'نشطة':['active','active'],
+    'مفتوح':['open','open'],'مفتوحة':['open','open'],'قيد الانتظار':['pending','pending'],
+    'مدفوع':['paid','paid'],'بند':['item','items'],'شهر':['month','months'],'أشخاص':['guests','guests'],
+    'أنشطة':['business','businesses'],'صلاحية':['permission','permissions'],'مريض':['patient','patients']};
   var cm = core.match(/^(.+?)\s*\((\d+|…)(?:\s+(.+))?\)$/);
   if(cm && Object.prototype.hasOwnProperty.call(DICT, cm[1].trim())
      && (!cm[3] || COUNTED[cm[3].trim()] || Object.prototype.hasOwnProperty.call(DICT, cm[3].trim()))){
@@ -60152,7 +60385,16 @@ function translateStringUncached(s){
   }
   var nm = core.match(/^(\d+)\s+(.+)$/);
   if(nm && COUNTED[nm[2].trim()]) return lead + nm[1] + ' ' + COUNTED[nm[2].trim()][nm[1]==='1'?0:1] + trail;
-  var out = core;
+  /* Counted tab with a second count («الطلبات (2) — 1 جديد»): head must
+     match DICT exactly, tail noun must be a known counted noun. */
+  var tm = core.match(/^(.+?)\s*\((\d+|\u2026)\)\s*\u2014\s*(\d+)\s+(.+)$/);
+  if(tm && Object.prototype.hasOwnProperty.call(DICT, tm[1].trim()) && COUNTED[tm[4].trim()]){
+    return lead + DICT[tm[1].trim()] + ' (' + tm[2] + ') \u2014 ' + tm[3] + ' ' + COUNTED[tm[4].trim()][tm[3]==='1'?0:1] + trail;
+  }
+  /* «1 طلب جديد» is one new order, not "1 new orders". */
+  var om = core.match(/^(\d+)\s+طلب جديد$/);
+  if(om) return lead + om[1] + (om[1]==='1' ? ' new order' : ' new orders') + trail;
+  var out = core.replace(/(\d+)\s+طلب جديد(?![\u0621-\u064A\u0671-\u06D3])/g, function(m,n){ return n + (n==='1' ? ' new order' : ' new orders'); });
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
   }
@@ -60163,6 +60405,22 @@ function translateStringUncached(s){
   if(numMatch && Object.prototype.hasOwnProperty.call(DICT, numMatch[1].trim())){
     out = DICT[numMatch[1].trim()] + ' ' + numMatch[2].trim();
   }
+  /* Number + known UI noun anywhere in a composite («عندك 14 أنشطة»,
+     «0 شهر», «4 أشخاص — العربون:») and rate suffix («400.00 EGP/شهر»).
+     Whitelist nouns only, so user text/names are not rewritten. */
+  out = out.replace(/(\d[\d.,]*)\s+(أنشطة|أشخاص|شهرًا|شهر|جديدة|جديد|صلاحية|حجزًا|حجز|مريضًا|مريض|عميلًا|مستندًا|مستند|يومًا|أيام|دقيقة|ساعة|منتجًا|إعلانًا|موظفًا|تذكرة|بلاغًا|مهمة|حسابًا|نشاطًا)(?![\u0621-\u064A\u0671-\u06D3])/g, function(m, n, noun){
+    var unit = {'أنشطة':'businesses','أشخاص':'guests','شهر':'month','شهرًا':'month','جديد':'new','جديدة':'new',
+      'صلاحية':'permissions','حجز':'bookings','حجزًا':'bookings','مريض':'patients','مريضًا':'patients',
+      'عميلًا':'customers','مستند':'documents','مستندًا':'documents','يومًا':'days','أيام':'days',
+      'دقيقة':'minutes','ساعة':'hours','منتجًا':'products','إعلانًا':'ads','موظفًا':'employees',
+      'تذكرة':'tickets','بلاغًا':'reports','مهمة':'tasks','حسابًا':'accounts','نشاطًا':'businesses'}[noun];
+    if(n==='1') unit = unit.replace(/s$/,'').replace('businesse','business');
+    return n + ' ' + unit;
+  });
+  out = out.replace(/\/شهر(?![\u0621-\u064A\u0671-\u06D3])/g, '/month');
+  out = out.replace(/(^|\s)اشتراك\s+(?=\d)/g, '$1Subscription ');
+  out = out.replace(/(^|\s|\u2014\s*)طلب\s+(?=[#\dA-Z])/g, '$1Order ');
+  out = out.replace(/(^|\s|\u2014\s*)حجز\s+(?=[#\dA-Z])/g, '$1Booking ');
   if(out.indexOf('ج.م') !== -1) out = out.replace(/ج\.م/g, 'EGP');
   if(out.indexOf('المبلغ') !== -1 && out.indexOf('EGP') !== -1) out = out.replace('المبلغ', 'Amount');
   return lead + digits(out) + trail;
