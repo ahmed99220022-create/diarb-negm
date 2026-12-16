@@ -62,6 +62,7 @@ import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { assertOwnerOptionEnabled, effectiveOption, loadOwnerOptionsStore, OWNER_OPTION_DEFS } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
+import { expansionPublicLinks } from '../expansion-center/expansion-center.module';
 import { pickAllowed } from '../update-whitelist';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
@@ -4472,8 +4473,10 @@ export class PublicSettingsController {
       ? ownerOptions.news_section
       : news?.visible === true;
     const cardPaymentAvailable = await cardGatewayEffectivelyActive(this.config);
+    const expansionLinks = await expansionPublicLinks(this.config);
     return {
       ...(cardPaymentAvailable ? { cardPaymentAvailable: true } : {}),
+      expansionLinks,
       newsVisible,
       ownerOptions,
       defaultDeliveryFee,

@@ -1,0 +1,407 @@
+// مركز تحكم التوسع — مالك المنصة فقط (أحمد 2026-12-16).
+// كل خدمة تعرض المستخدم حاليًا والرابط الشغال جنب خانات البديل.
+// كتابة بديل لا تغيّر الشغال؛ الاختبار مربوط ببصمة البديل، والتفعيل
+// بضغطة المالك فقط بعد نجاحه. السابق محفوظ للرجوع الفوري، والتجميد
+// للخدمات الاختيارية فقط حتى لا ينكسر التطبيق. الأسرار مشفّرة على
+// الخادم ولا ترجع للمتصفح أو سجل التدقيق أبدًا.
+import {
+  Module, Injectable, Controller, Get, Post, Body, Param, UseGuards,
+  ForbiddenException, BadRequestException, HttpCode, Optional, Inject,
+} from '@nestjs/common';
+import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource } from 'typeorm';
+import { IsString, IsOptional, MaxLength, IsObject } from 'class-validator';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
+import { AppConfig, AuditLog, User } from '../entities';
+import { JwtAuthGuard, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { assertStepUpFor } from '../auth/session-revoke';
+import { fetchPinnedPublicUrl } from '../ssrf-guard';
+import { isLocalDevEnv } from '../prod-env';
+import { cardGatewayMasterKey } from '../card-gateway/card-gateway-credentials';
+
+export const EXPANSION_CENTER_KEY = 'expansion_center_v1';
+export const EXPANSION_CENTER_FETCH = Symbol('EXPANSION_CENTER_FETCH');
+const AAD = Buffer.from('diarb-negm:expansion-center:v1', 'utf8');
+
+export interface ExpansionField {
+  key: string; labelAr: string; helpAr: string;
+  required: boolean; secret?: boolean; type: 'text' | 'url' | 'password';
+}
+export interface ExpansionServiceDef {
+  id: string; titleAr: string; purposeAr: string;
+  currentProvider: string; currentLink: string | null;
+  status: 'active' | 'off' | 'standby';
+  critical: boolean; freezeAllowed: boolean;
+  testKind: 'link' | 'backend_health' | 'config';
+  activationNoteAr: string;
+  fields: ExpansionField[];
+}
+const providerField = (helpAr: string): ExpansionField => ({
+  key: 'provider', labelAr: 'اسم المزود الجديد — مطلوب', helpAr,
+  required: true, type: 'text',
+});
+const linkField = (labelAr: string, helpAr: string, required = true): ExpansionField => ({
+  key: 'link', labelAr, helpAr, required, type: 'url',
+});
+const secretField = (labelAr: string, helpAr: string, required = false): ExpansionField => ({
+  key: 'secret', labelAr, helpAr, required, secret: true, type: 'password',
+});
+const accountField = (labelAr: string, helpAr: string): ExpansionField => ({
+  key: 'accountId', labelAr, helpAr, required: false, type: 'text',
+});
+
+export const EXPANSION_SERVICES: ExpansionServiceDef[] = [
+  { id:'domain', titleAr:'الدومين الأساسي', purposeAr:'العنوان اللي الناس تفتح منه التطبيق', currentProvider:'GitHub Pages — لسه من غير دومين خاص', currentLink:'https://ahmed99220022-create.github.io/diarb-negm/', status:'active', critical:true, freezeAllowed:false, testKind:'link', activationNoteAr:'التفعيل يثبت الدومين الجديد كعنوان أساسي بعد ما يرد بنجاح؛ ربط DNS وشهادة الأمان عند مزود الدومين لازم يكونوا جاهزين قبلها.', fields:[providerField('اكتب اسم شركة الدومين أو الاستضافة، مثال Cloudflare أو Namecheap.'), linkField('الدومين أو الرابط الجديد — مطلوب','الصق الدومين الجديد كاملًا ويبدأ بـ https، مثال https://example.com')] },
+  { id:'frontend', titleAr:'واجهة التطبيق', purposeAr:'مكان نشر صفحات التطبيق اللي العميل يشوفها', currentProvider:'GitHub Pages', currentLink:'https://ahmed99220022-create.github.io/diarb-negm/', status:'active', critical:true, freezeAllowed:false, testKind:'link', activationNoteAr:'التفعيل يثبت رابط الواجهة الجديد بعد نجاح فتحه؛ السابق يفضل محفوظ للرجوع.', fields:[providerField('اكتب مزود نشر الواجهة الجديد.'), linkField('رابط الواجهة الجديد — مطلوب','الصق رابط الواجهة المنشورة ويبدأ بـ https.')] },
+  { id:'frontend_mirror', titleAr:'مرآة الواجهة', purposeAr:'نسخة احتياطية سريعة من الواجهة', currentProvider:'Cloudflare Pages', currentLink:'https://diarb-negm.pages.dev', status:'active', critical:false, freezeAllowed:true, testKind:'link', activationNoteAr:'التفعيل يبدل المرآة للرابط الجديد بعد نجاح فتحه، والتجميد يوقف الاعتماد عليها من غير مسحها.', fields:[providerField('اكتب مزود المرآة الجديد.'), linkField('رابط المرآة الجديد — مطلوب','الصق رابط المرآة المنشورة ويبدأ بـ https.')] },
+  { id:'backend', titleAr:'الخادم والعمليات', purposeAr:'تشغيل الطلبات والحسابات والمدفوعات وكل العمليات', currentProvider:'Railway', currentLink:'https://diarb-negm-production.up.railway.app', status:'active', critical:true, freezeAllowed:false, testKind:'backend_health', activationNoteAr:'التفعيل لا يتم إلا لو الخادم الجديد رد على فحص الصحة؛ تبديل حركة المستخدمين يتم في جولة نشر آمنة والسابق يفضل للرجوع.', fields:[providerField('اكتب مزود الخادم الجديد، مثال Railway أو Render.'), linkField('رابط الخادم الجديد — مطلوب','الصق رابط الخادم من غير مسار إضافي، مثال https://api.example.com')] },
+  { id:'database', titleAr:'قاعدة البيانات الأساسية', purposeAr:'حفظ الحسابات والطلبات والفلوس وكل البيانات', currentProvider:'Supabase PostgreSQL', currentLink:null, status:'active', critical:true, freezeAllowed:false, testKind:'config', activationNoteAr:'رابط قاعدة البيانات سري ولا يظهر. التفعيل يجهز البديل المشفر؛ النقل الفعلي يتم في وقت هادي بعد نسخة احتياطية وفحص، ولا يوجد رجوع تلقائي للبيانات.', fields:[providerField('اكتب مزود قاعدة البيانات الجديد، مثال Supabase أو Aiven.'), secretField('رابط الاتصال السري بقاعدة البيانات — مطلوب','انسخه من لوحة مزود قاعدة البيانات. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'database_fallback', titleAr:'قاعدة البيانات البديلة', purposeAr:'بديل جاهز لو الأساسية وقفت أو امتلأت', currentProvider:'Aiven PostgreSQL — جاهزة وغير مفعلة', currentLink:null, status:'standby', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التفعيل يثبت البديلة الجاهزة؛ نقل البيانات الفعلي يتم بخطة نقل ونسخة احتياطية قبل أي تبديل.', fields:[providerField('اكتب مزود القاعدة البديلة.'), secretField('رابط الاتصال السري بالقاعدة البديلة — مطلوب','انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'storage', titleAr:'تخزين الصور والملفات', purposeAr:'صور المنتجات والإيصالات والمستندات', currentProvider:'Supabase Storage / داخل قاعدة البيانات', currentLink:null, status:'active', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التفعيل يجهز التخزين الجديد؛ نقل الصور القديمة يحتاج نسخ وفحص قبل إيقاف السابق.', fields:[providerField('اكتب مزود التخزين الجديد.'), linkField('رابط التخزين — مطلوب','الصق رابط خدمة التخزين من لوحة المزود ويبدأ بـ https.'), accountField('اسم الحاوية Bucket — اختياري','انسخ اسم حاوية الصور والملفات لو المزود طلبها.'), secretField('مفتاح التخزين السري — مطلوب','انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'email', titleAr:'البريد الإلكتروني', purposeAr:'أكواد التفعيل واستعادة كلمة المرور والإشعارات', currentProvider:'Gmail API — وSMTP بديل', currentLink:null, status:'active', critical:true, freezeAllowed:false, testKind:'config', activationNoteAr:'التفعيل يجهز مزود الإيميل الجديد بعد اكتمال بياناته؛ الإرسال الحقيقي يتبدل بعد اختبار وصول آمن.', fields:[providerField('اكتب مزود الإيميل الجديد.'), linkField('رابط خدمة الإيميل — اختياري','الصق رابط API أو اتركه فاضي لو المزود SMTP بس.', false), accountField('إيميل الإرسال — اختياري','اكتب الإيميل اللي الرسائل هتطلع منه لو المزود حدده.'), secretField('مفتاح أو كلمة سر الإيميل — مطلوب','انسخها من لوحة مزود الإيميل. هتتحفظ مشفرة ومش هتظهر تاني.', true)] },
+  { id:'push', titleAr:'إشعارات الموبايل والمتصفح', purposeAr:'تنبيهات الطلبات والحجوزات والمدفوعات', currentProvider:'Web Push بمفاتيح VAPID', currentLink:null, status:'active', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التجميد يوقف إشعارات Push الجديدة ويخلي إشعارات داخل التطبيق شغالة.', fields:[providerField('اكتب مزود الإشعارات الجديد.'), accountField('رقم المشروع Project ID — اختياري','انسخه من لوحة مزود الإشعارات لو موجود.'), secretField('مفتاح الإشعارات السري — مطلوب','انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'maps', titleAr:'الخرائط والموقع', purposeAr:'عرض العناوين وفتح الاتجاهات وتحديد المواقع', currentProvider:'خرائط SVG وروابط Google Maps', currentLink:'https://www.google.com/maps', status:'active', critical:false, freezeAllowed:true, testKind:'link', activationNoteAr:'التفعيل يبدل رابط الخرائط الأساسي بعد نجاح فتحه؛ التجميد يخلي الخرائط الداخلية بس.', fields:[providerField('اكتب مزود الخرائط الجديد.'), linkField('رابط الخرائط الجديد — مطلوب','الصق رابط خدمة الخرائط ويبدأ بـ https.'), secretField('مفتاح الخرائط — اختياري','الصقه بس لو المزود طلب مفتاح؛ هيتحفظ مشفر ومش هيظهر تاني.')] },
+  { id:'whatsapp', titleAr:'واتساب', purposeAr:'رسائل واتساب للطلبات والتنبيهات', currentProvider:'WhatsApp Business — مبني ومقفول', currentLink:null, status:'off', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التفعيل هنا يجهز بيانات واتساب؛ تشغيل الإرسال نفسه من خانة واتساب بعد ربط Meta، والتجميد يوقف الجديد.', fields:[providerField('اكتب مزود واتساب، غالبًا Meta WhatsApp Business.'), accountField('رقم تعريف رقم الهاتف Phone Number ID — اختياري','انسخه من WhatsApp Manager في Meta.'), secretField('توكن واتساب السري — مطلوب','انسخه من Meta. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'card_payment', titleAr:'الدفع بالبطاقة', purposeAr:'بوابة دفع البطاقة لكل المعاملات بعد تفعيلك', currentProvider:'غير مربوطة — مقفولة ومخفية', currentLink:null, status:'off', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'بيانات البوابة وتفعيلها من خانة الدفع بالبطاقة نفسها؛ هنا تسجيل المزود والتجميد بس، ومش هيظهر للعملاء من هنا.', fields:[providerField('اكتب اسم بوابة البطاقة، مثال Kashier.'), linkField('رابط لوحة البوابة — اختياري','الصق رابط لوحة البوابة للرجوع السريع، من غير أي مفاتيح.', false)] },
+  { id:'ai', titleAr:'الذكاء الاصطناعي', purposeAr:'صور المنتجات والترجمة والمساعدة الذكية', currentProvider:'غير مفعّل', currentLink:null, status:'off', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التفعيل يجهز المزود؛ أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.', fields:[providerField('اكتب مزود الذكاء الاصطناعي الجديد.'), linkField('رابط خدمة الذكاء الاصطناعي — اختياري','الصق رابط API لو المزود له رابط خاص.', false), accountField('رقم الحساب أو النموذج — اختياري','انسخ رقم الحساب أو اسم النموذج من لوحة المزود.'), secretField('مفتاح الذكاء الاصطناعي السري — مطلوب','انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'backup', titleAr:'النسخ الاحتياطي', purposeAr:'نسخ البيانات والرجوع وقت الطوارئ', currentProvider:'نسخ داخل قاعدة البيانات — ليلي ويدوي', currentLink:null, status:'active', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التفعيل يجهز وجهة النسخ الجديدة؛ لا تعتبر النسخة الخارجية كاملة إلا بعد نجاح نسخ واسترجاع تجريبي.', fields:[providerField('اكتب مزود النسخ الاحتياطي الجديد.'), linkField('رابط وجهة النسخ — مطلوب','الصق رابط التخزين أو الخدمة ويبدأ بـ https.'), accountField('اسم الحاوية أو المجلد — اختياري','اكتب اسم الحاوية أو المجلد اللي النسخ هتروح له.'), secretField('مفتاح النسخ الاحتياطي السري — مطلوب','انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'analytics', titleAr:'التحليلات والمراقبة', purposeAr:'قياس الاستخدام واكتشاف الأعطال', currentProvider:'غير مفعّلة', currentLink:null, status:'off', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التفعيل يجهز التحليلات من غير إرسال بيانات حساسة؛ التجميد يوقف القياس الجديد.', fields:[providerField('اكتب مزود التحليلات أو المراقبة.'), linkField('رابط الخدمة — اختياري','الصق رابط لوحة الخدمة أو API لو موجود.', false), accountField('رقم المشروع Project ID — اختياري','انسخه من لوحة المزود.'), secretField('مفتاح التحليلات السري — اختياري','الصقه بس لو المزود طلبه؛ هيتحفظ مشفر ومش هيظهر تاني.')] },
+  { id:'sms', titleAr:'رسائل SMS', purposeAr:'أكواد ورسائل موبايل عند الحاجة', currentProvider:'غير مربوطة', currentLink:null, status:'off', critical:false, freezeAllowed:true, testKind:'config', activationNoteAr:'التفعيل يجهز مزود SMS؛ الإرسال الفعلي يحتاج ربط واختبار ورصيد عند المزود.', fields:[providerField('اكتب مزود رسائل SMS.'), linkField('رابط خدمة SMS — اختياري','الصق رابط API من لوحة المزود لو موجود.', false), accountField('اسم المرسل Sender ID — اختياري','اكتب اسم المرسل المعتمد عند المزود.'), secretField('مفتاح SMS السري — مطلوب','انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.', true)] },
+  { id:'code', titleAr:'الكود والنشر', purposeAr:'حفظ الكود ومتابعة النسخ والنشر', currentProvider:'GitHub', currentLink:'https://github.com/ahmed99220022-create/diarb-negm', status:'active', critical:false, freezeAllowed:true, testKind:'link', activationNoteAr:'التفعيل يثبت رابط الكود الجديد بعد نجاح فتحه؛ نقل المستودع نفسه يتم من مزود الكود.', fields:[providerField('اكتب مزود الكود الجديد.'), linkField('رابط مستودع الكود — مطلوب','الصق رابط المستودع ويبدأ بـ https.')] },
+];
+
+interface ExpansionConfig {
+  provider: string; link: string | null; accountId: string | null;
+  secretEncrypted: string | null; secretPresent: boolean;
+  fingerprint: string; savedAt: string; activatedAt?: string | null;
+}
+interface ExpansionServiceState {
+  active?: ExpansionConfig | null; previous?: ExpansionConfig | null;
+  draft?: ExpansionConfig | null; frozen?: boolean;
+  lastTest?: { ok: boolean; at: string; fingerprint: string; messageAr: string } | null;
+  version?: number;
+}
+interface ExpansionStore { services: Record<string, ExpansionServiceState> }
+
+export class ExpansionDraftDto {
+  @IsString() @MaxLength(64) serviceId!: string;
+  @IsOptional() @IsString() @MaxLength(160) provider?: string;
+  @IsOptional() @IsString() @MaxLength(2048) link?: string;
+  @IsOptional() @IsString() @MaxLength(512) accountId?: string;
+  @IsOptional() @IsString() @MaxLength(4096) secret?: string;
+}
+export class ExpansionActionDto {
+  @IsString() @MaxLength(64) serviceId!: string;
+  @IsOptional() @IsObject() draft?: Record<string, unknown>;
+}
+
+function clean(v: unknown, max = 2048): string | null {
+  const s = String(v ?? '').trim();
+  return s ? s.slice(0, max) : null;
+}
+function normalizeLink(raw: string | null, serviceId: string): string | null {
+  if (!raw) return null;
+  let value = raw.trim();
+  if (serviceId === 'domain' && !/^https?:\/\//i.test(value)) value = 'https://' + value;
+  let url: URL;
+  try { url = new URL(value); } catch {
+    throw new BadRequestException('الرابط شكله مش مظبوط — الصقه كاملًا ويبدأ بـ https');
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.includes('.')) {
+    throw new BadRequestException('الرابط لازم يكون عامًا ويبدأ بـ https ومن غير اسم مستخدم أو كلمة سر');
+  }
+  url.hash = '';
+  return url.toString().replace(/\/$/, '');
+}
+function encryptSecret(secret: string): string {
+  const key = cardGatewayMasterKey();
+  if (!key) throw new BadRequestException('مفتاح تشفير الخادم مش مضبوط — السر ما اتحفظش');
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: 16 });
+  cipher.setAAD(AAD);
+  const ct = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
+  return ['v1', nonce.toString('base64'), ct.toString('base64'), cipher.getAuthTag().toString('base64')].join('.');
+}
+function decryptSecret(blob: string | null): string | null {
+  if (!blob) return null;
+  const key = cardGatewayMasterKey();
+  if (!key) return null;
+  try {
+    const [v, nonce, ct, tag] = blob.split('.');
+    if (v !== 'v1') return null;
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(nonce, 'base64'), { authTagLength: 16 });
+    decipher.setAAD(AAD);
+    decipher.setAuthTag(Buffer.from(tag, 'base64'));
+    return Buffer.concat([decipher.update(Buffer.from(ct, 'base64')), decipher.final()]).toString('utf8');
+  } catch { return null; }
+}
+function fingerprint(cfg: Omit<ExpansionConfig, 'fingerprint' | 'savedAt' | 'activatedAt'>): string {
+  return createHash('sha256').update(JSON.stringify(cfg)).digest('hex').slice(0, 24);
+}
+function publicConfig(cfg?: ExpansionConfig | null) {
+  if (!cfg) return null;
+  return {
+    provider: cfg.provider, link: cfg.link, accountId: cfg.accountId,
+    secretPresent: cfg.secretPresent, fingerprint: cfg.fingerprint,
+    savedAt: cfg.savedAt, activatedAt: cfg.activatedAt ?? null,
+  };
+}
+
+@Injectable()
+export class ExpansionCenterService {
+  constructor(
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(User) private users: Repository<User>,
+    @InjectDataSource() private ds: DataSource,
+    @Optional() @Inject(EXPANSION_CENTER_FETCH)
+    private fetchFn?: (url: string) => Promise<{ status: number; body: string }>,
+  ) {}
+
+  private def(serviceId: string): ExpansionServiceDef {
+    const def = EXPANSION_SERVICES.find((s) => s.id === serviceId);
+    if (!def) throw new BadRequestException('الخدمة دي مش موجودة في مركز التحكم');
+    return def;
+  }
+  private async assertOwner(user: AuthedUser, stepUp = false): Promise<void> {
+    const db = user?.id ? await this.users.findOne({ where: { id: user.id } }) : null;
+    if (!db || db.role !== 'admin') throw new ForbiddenException('مركز تحكم التوسع لمالك المنصة بس');
+    if (stepUp) await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+  }
+  private async readStore(): Promise<ExpansionStore> {
+    const row = await this.config.findOne({ where: { key: EXPANSION_CENTER_KEY } });
+    const value = row?.value as ExpansionStore | undefined;
+    return { services: value?.services && typeof value.services === 'object' ? value.services : {} };
+  }
+  private async writeStore(store: ExpansionStore): Promise<void> {
+    const row = await this.config.findOne({ where: { key: EXPANSION_CENTER_KEY } });
+    if (row) await this.config.save(Object.assign(row, { value: store }));
+    else await this.config.save(this.config.create({ key: EXPANSION_CENTER_KEY, value: store }));
+  }
+  private async log(actorId: string, action: string, serviceId: string, details: Record<string, unknown> = {}) {
+    const actor = await this.users.findOne({ where: { id: actorId } });
+    await this.audit.save(this.audit.create({
+      actorId, actorName: actor?.fullName ?? null, action,
+      resourceType: 'expansion_center', resourceId: serviceId, details,
+    }));
+  }
+  private view(def: ExpansionServiceDef, state: ExpansionServiceState = {}) {
+    const active = state.active ?? null;
+    const status = state.frozen ? 'frozen'
+      : active ? 'active'
+      : def.status;
+    return {
+      id: def.id, titleAr: def.titleAr, purposeAr: def.purposeAr,
+      currentProvider: active?.provider ?? def.currentProvider,
+      currentLink: active?.link ?? def.currentLink,
+      status,
+      statusAr: status === 'active' ? 'شغال' : status === 'frozen' ? 'مجمّد' : status === 'standby' ? 'جاهز وغير مفعّل' : 'مقفول',
+      critical: def.critical, freezeAllowed: def.freezeAllowed,
+      activationNoteAr: def.activationNoteAr, fields: def.fields,
+      active: publicConfig(active), previous: publicConfig(state.previous),
+      draft: publicConfig(state.draft), lastTest: state.lastTest ?? null,
+      canActivate: !!state.draft && state.lastTest?.ok === true
+        && state.lastTest.fingerprint === state.draft.fingerprint,
+      version: state.version ?? 0,
+    };
+  }
+  private async statusView(store?: ExpansionStore) {
+    const s = store ?? await this.readStore();
+    return { services: EXPANSION_SERVICES.map((def) => this.view(def, s.services[def.id])) };
+  }
+  async getStatus(user: AuthedUser) {
+    await this.assertOwner(user);
+    return this.statusView();
+  }
+  private buildDraft(def: ExpansionServiceDef, dto: ExpansionDraftDto, existing?: ExpansionConfig | null): ExpansionConfig {
+    const provider = clean(dto.provider, 160);
+    if (!provider) throw new BadRequestException('اكتب اسم المزود الجديد جنب خانته');
+    const link = normalizeLink(clean(dto.link), def.id);
+    const accountId = clean(dto.accountId, 512);
+    const secret = clean(dto.secret, 4096);
+    for (const field of def.fields) {
+      if (!field.required) continue;
+      if (field.key === 'link' && !link) throw new BadRequestException(`خانة «${field.labelAr}» مطلوبة`);
+      if (field.key === 'secret' && !secret && !existing?.secretEncrypted) {
+        throw new BadRequestException(`خانة «${field.labelAr}» مطلوبة`);
+      }
+    }
+    const base = {
+      provider, link, accountId,
+      secretEncrypted: secret ? encryptSecret(secret) : existing?.secretEncrypted ?? null,
+      secretPresent: !!(secret || existing?.secretPresent),
+    };
+    return { ...base, fingerprint: fingerprint(base), savedAt: new Date().toISOString(), activatedAt: null };
+  }
+  async saveDraft(user: AuthedUser, dto: ExpansionDraftDto) {
+    await this.assertOwner(user, true);
+    const def = this.def(dto.serviceId);
+    const store = await this.readStore();
+    const state = store.services[def.id] ?? {};
+    const draft = this.buildDraft(def, dto, state.draft ?? state.active);
+    store.services[def.id] = { ...state, draft, lastTest: null, version: (state.version ?? 0) + 1 };
+    await this.writeStore(store);
+    await this.log(user.id, 'expansion_center.draft_saved', def.id, { provider: draft.provider, hasLink: !!draft.link, secretPresent: draft.secretPresent });
+    return this.statusView(store);
+  }
+  private async probe(def: ExpansionServiceDef, cfg: ExpansionConfig): Promise<{ ok: boolean; messageAr: string }> {
+    if (def.testKind === 'config') {
+      const missing = def.fields.filter((f) => f.required && (
+        (f.key === 'link' && !cfg.link) || (f.key === 'secret' && !cfg.secretPresent)
+      ));
+      return missing.length
+        ? { ok: false, messageAr: 'البيانات المطلوبة ناقصة — راجع الخانات اللي جنبها مطلوب.' }
+        : { ok: true, messageAr: 'البيانات كاملة ومحفوظة مشفرة. ده اختبار إعداد، والتشغيل الفعلي يتبع ملحوظة الخدمة.' };
+    }
+    if (!cfg.link) return { ok: false, messageAr: 'الصق الرابط الجديد الأول وبعدها اختبر.' };
+    const target = def.testKind === 'backend_health'
+      ? cfg.link.replace(/\/$/, '') + '/health' : cfg.link;
+    try {
+      const result = this.fetchFn
+        ? await this.fetchFn(target)
+        : await fetchPinnedPublicUrl(target, {
+            timeoutMs: 8000, maxBytes: 64 * 1024,
+            allowLoopback: isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
+          }).then((r) => ({ status: r.status, body: r.body.toString('utf8') }));
+      if (def.testKind === 'backend_health') {
+        let body: any = null;
+        try { body = JSON.parse(result.body); } catch { body = null; }
+        return result.status >= 200 && result.status < 300 && body?.status === 'ok'
+          ? { ok: true, messageAr: 'الخادم الجديد رد على فحص الصحة بنجاح.' }
+          : { ok: false, messageAr: 'الخادم الجديد ما ردش بصحة سليمة — الشغال الحالي ما اتغيرش.' };
+      }
+      return result.status >= 200 && result.status < 400
+        ? { ok: true, messageAr: 'الرابط الجديد فتح ورد بنجاح.' }
+        : { ok: false, messageAr: 'الرابط الجديد ما ردش بنجاح — الشغال الحالي ما اتغيرش.' };
+    } catch {
+      return { ok: false, messageAr: 'ماقدرناش نوصل للرابط الجديد — راجعه وحاول تاني، والشغال الحالي ما اتغيرش.' };
+    }
+  }
+  async test(user: AuthedUser, dto: ExpansionActionDto) {
+    await this.assertOwner(user, true);
+    const def = this.def(dto.serviceId);
+    const store = await this.readStore();
+    const state = store.services[def.id] ?? {};
+    if (!state.draft) throw new BadRequestException('اكتب البديل واحفظه الأول، وبعدها اختبره');
+    const result = await this.probe(def, state.draft);
+    store.services[def.id] = {
+      ...state,
+      lastTest: { ok: result.ok, at: new Date().toISOString(), fingerprint: state.draft.fingerprint, messageAr: result.messageAr },
+    };
+    await this.writeStore(store);
+    await this.log(user.id, 'expansion_center.tested', def.id, { provider: state.draft.provider, ok: result.ok });
+    return { ...(await this.statusView(store)), testOk: result.ok, testMessageAr: result.messageAr };
+  }
+  async activate(user: AuthedUser, dto: ExpansionActionDto) {
+    await this.assertOwner(user, true);
+    const def = this.def(dto.serviceId);
+    const store = await this.readStore();
+    const state = store.services[def.id] ?? {};
+    if (!state.draft) throw new BadRequestException('اكتب البديل واحفظه واختبره الأول');
+    if (!state.lastTest?.ok || state.lastTest.fingerprint !== state.draft.fingerprint) {
+      throw new BadRequestException('لازم اختبار البديل ينجح بنفس البيانات قبل التفعيل — الشغال الحالي ما اتغيرش');
+    }
+    const previous = state.active ?? {
+      provider: def.currentProvider, link: def.currentLink, accountId: null,
+      secretEncrypted: null, secretPresent: false,
+      fingerprint: 'initial-' + def.id, savedAt: new Date().toISOString(), activatedAt: null,
+    };
+    store.services[def.id] = {
+      ...state, previous,
+      active: { ...state.draft, activatedAt: new Date().toISOString() },
+      draft: null, frozen: false, version: (state.version ?? 0) + 1,
+    };
+    await this.writeStore(store);
+    await this.log(user.id, 'expansion_center.activated', def.id, { provider: state.draft.provider, hasLink: !!state.draft.link });
+    return this.statusView(store);
+  }
+  async freeze(user: AuthedUser, dto: ExpansionActionDto & { frozen?: boolean }) {
+    await this.assertOwner(user, true);
+    const def = this.def(dto.serviceId);
+    if (!def.freezeAllowed) {
+      throw new BadRequestException('الخدمة دي أساسية وتجميدها هيكسر التطبيق — تقدر تختبر بديل وتفعّله أو ترجع للسابق بس');
+    }
+    const store = await this.readStore();
+    const state = store.services[def.id] ?? {};
+    const frozen = dto.frozen !== false;
+    store.services[def.id] = { ...state, frozen, version: (state.version ?? 0) + 1 };
+    await this.writeStore(store);
+    await this.log(user.id, frozen ? 'expansion_center.frozen' : 'expansion_center.unfrozen', def.id, {});
+    return this.statusView(store);
+  }
+  async rollback(user: AuthedUser, dto: ExpansionActionDto) {
+    await this.assertOwner(user, true);
+    const def = this.def(dto.serviceId);
+    const store = await this.readStore();
+    const state = store.services[def.id] ?? {};
+    if (!state.previous) throw new BadRequestException('مفيش سابق محفوظ نرجع له');
+    store.services[def.id] = {
+      ...state,
+      active: state.previous.fingerprint.startsWith('initial-') ? null : state.previous,
+      previous: state.active ?? null,
+      frozen: false, version: (state.version ?? 0) + 1,
+    };
+    await this.writeStore(store);
+    await this.log(user.id, 'expansion_center.rolled_back', def.id, { provider: state.previous.provider });
+    return this.statusView(store);
+  }
+  /** روابط عامة بس لبدء الواجهة — بلا أسرار وبلا روابط داخلية. */
+  async publicLinks(): Promise<Record<string, { provider: string; link: string | null; frozen: boolean }>> {
+    const store = await this.readStore();
+    const out: Record<string, { provider: string; link: string | null; frozen: boolean }> = {};
+    for (const def of EXPANSION_SERVICES) {
+      const state = store.services[def.id];
+      if (!state?.active && !state?.frozen) continue;
+      out[def.id] = {
+        provider: state.active?.provider ?? def.currentProvider,
+        link: state.active?.link ?? def.currentLink,
+        frozen: state.frozen === true,
+      };
+    }
+    return out;
+  }
+}
+
+export async function expansionPublicLinks(config: Repository<AppConfig>) {
+  const row = await config.findOne({ where: { key: EXPANSION_CENTER_KEY } });
+  const services = (row?.value as ExpansionStore | undefined)?.services ?? {};
+  const out: Record<string, { provider: string; link: string | null; frozen: boolean }> = {};
+  for (const def of EXPANSION_SERVICES) {
+    const state = services[def.id];
+    if (!state?.active && !state?.frozen) continue;
+    out[def.id] = {
+      provider: state.active?.provider ?? def.currentProvider,
+      link: state.active?.link ?? def.currentLink,
+      frozen: state.frozen === true,
+    };
+  }
+  return out;
+}
+
+@Controller('admin/expansion-center')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class ExpansionCenterController {
+  constructor(private svc: ExpansionCenterService) {}
+  @RequirePermissions('admin.config') @Get('status')
+  status(@CurrentUser() u: AuthedUser) { return this.svc.getStatus(u); }
+  @RequirePermissions('admin.config') @HttpCode(200) @Post('draft')
+  draft(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionDraftDto) { return this.svc.saveDraft(u, dto); }
+  @RequirePermissions('admin.config') @HttpCode(200) @Post('test')
+  test(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) { return this.svc.test(u, dto); }
+  @RequirePermissions('admin.config') @HttpCode(200) @Post('activate')
+  activate(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) { return this.svc.activate(u, dto); }
+  @RequirePermissions('admin.config') @HttpCode(200) @Post('freeze')
+  freeze(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto & { frozen?: boolean }) { return this.svc.freeze(u, dto); }
+  @RequirePermissions('admin.config') @HttpCode(200) @Post('rollback')
+  rollback(@CurrentUser() u: AuthedUser, @Body() dto: ExpansionActionDto) { return this.svc.rollback(u, dto); }
+}
+
+@Module({
+  imports: [TypeOrmModule.forFeature([AppConfig, AuditLog, User])],
+  controllers: [ExpansionCenterController],
+  providers: [ExpansionCenterService],
+  exports: [ExpansionCenterService],
+})
+export class ExpansionCenterModule {}

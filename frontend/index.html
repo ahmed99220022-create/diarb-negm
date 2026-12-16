@@ -3757,8 +3757,8 @@ var DOC_TYPE_AR = {national_id:'بطاقة الرقم القومي', trade_licen
 function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
-var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد', card_gateway:'بوابة الدفع بالبطاقة'};
-var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ', checkout_paid:'نجاح دفع بالبطاقة', checkout_failed:'فشل دفع بالبطاقة', checkout_expired:'انتهاء جلسة دفع بالبطاقة', checkout_cancelled:'إلغاء جلسة دفع بالبطاقة', refund_requested:'طلب استرداد بطاقة', refund_succeeded:'نجاح استرداد بطاقة', refund_failed:'فشل استرداد بطاقة', dispute_open:'فتح نزاع بطاقة', dispute_won:'كسب نزاع بطاقة', dispute_lost:'خسارة نزاع بطاقة', dispute_closed:'إغلاق نزاع بطاقة', credentials_saved:'حفظ بيانات بوابة البطاقة مشفّرة', connection_tested:'اختبار اتصال بوابة البطاقة'};
+var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد', card_gateway:'بوابة الدفع بالبطاقة', expansion_center:'مركز تحكم التوسع'};
+var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ', checkout_paid:'نجاح دفع بالبطاقة', checkout_failed:'فشل دفع بالبطاقة', checkout_expired:'انتهاء جلسة دفع بالبطاقة', checkout_cancelled:'إلغاء جلسة دفع بالبطاقة', refund_requested:'طلب استرداد بطاقة', refund_succeeded:'نجاح استرداد بطاقة', refund_failed:'فشل استرداد بطاقة', dispute_open:'فتح نزاع بطاقة', dispute_won:'كسب نزاع بطاقة', dispute_lost:'خسارة نزاع بطاقة', dispute_closed:'إغلاق نزاع بطاقة', credentials_saved:'حفظ بيانات بوابة البطاقة مشفّرة', connection_tested:'اختبار اتصال بوابة البطاقة', draft_saved:'حفظ بديل خدمة', tested:'اختبار بديل خدمة', frozen:'تجميد خدمة', unfrozen:'فك تجميد خدمة', rolled_back:'رجوع لخدمة سابقة'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -10085,6 +10085,54 @@ function adminSettings(){
       + (__cgCheck ? '<div style="margin-top:12px"><b class="small">جاهزية البوابة:</b>'+__cgCheck+'</div>' : '')
       + '</section>';
   }
+  /* مركز تحكم التوسع — مالك المنصة بس: كل خدمة جنبها المستخدم
+     حاليًا واللينك الشغال وخانات البديل والمطلوب، واختبار وتفعيل
+     ونقل وتجميد ورجوع للسابق. كتابة بديل لا تغيّر الشغال. */
+  if(typeof w4IsOwner === 'function' && w4IsOwner()){
+    if(typeof W4 !== 'undefined' && W4 && !W4.expansionCenter && !W4._expansionLoading && typeof apiGet === 'function'){
+      W4._expansionLoading = true;
+      apiGet('/admin/expansion-center/status').then(function(st){ W4.expansionCenter = st; W4._expansionLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._expansionLoading = false; W4.expansionCenter = {error:true}; try{ render(); }catch(e){} });
+    }
+    var __ec = (typeof W4 !== 'undefined' && W4 && W4.expansionCenter) ? W4.expansionCenter : null;
+    h += '<section class="card form-card" id="expansion-center-owner-card" style="max-width:900px;margin-top:16px"><h3 style="margin:0 0 4px">مركز تحكم التوسع <span class="demo-badge">للمالك بس</span></h3>'
+      + '<p class="small muted" style="margin:0 0 12px">كل خدمة مكتوب جنبها المستخدم حاليًا واللينك الشغال. اكتب البديل في خاناته، اختبره، وبعد نجاحه اضغط «تفعيل ونقل». السابق بيتحفظ للرجوع، والتجميد للخدمات الاختيارية بس عشان التطبيق ما ينكسرش. الأسرار بتتحفظ مشفرة ومش بتظهر تاني.</p>';
+    if(!__ec) h += '<div class="small">جاري تحميل الخدمات…</div>';
+    else if(__ec.error) h += '<div class="small">ماقدرناش نحمّل مركز التحكم — حدّث الصفحة وحاول تاني.</div>';
+    else h += (__ec.services || []).map(function(svc){
+      var draft = svc.draft || {};
+      var fields = (svc.fields || []).map(function(f){
+        var id = 'ec-' + svc.id + '-' + f.key;
+        var val = f.secret ? '' : (draft[f.key] || '');
+        var ph = f.secret && draft.secretPresent ? 'محفوظ ومشفّر — سيبه فاضي لو مش هتغيّره' : 'اكتب المطلوب هنا';
+        return '<div class="field"><label for="'+id+'">'+esc(f.labelAr)+'</label>'
+          + '<input id="'+id+'" type="'+esc(f.type || 'text')+'" '+(f.key==='link'?'dir="ltr"':'')+' autocomplete="off" placeholder="'+esc(ph)+'" value="'+esc(val)+'" />'
+          + '<div class="small muted" style="margin-top:4px">'+esc(f.helpAr)+'</div></div>';
+      }).join('');
+      var currentLink = svc.currentLink
+        ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
+        : 'رابط داخلي سري — مش بيظهر';
+      return '<details class="card" id="expansion-service-'+svc.id+'" style="margin-top:12px;padding:14px" '+(svc.id==='domain'?'open':'')+'>'
+        + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
+        + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
+        + '<div class="small" style="margin:6px 0">المستخدم حاليًا: <b>'+esc(svc.currentProvider)+'</b></div>'
+        + '<div class="small" style="margin:6px 0">اللينك الشغال: '+currentLink+'</div>'
+        + (svc.previous ? '<div class="small muted" style="margin:6px 0">السابق المحفوظ للرجوع: '+esc(svc.previous.provider)+(svc.previous.link ? ' — <span dir="ltr">'+esc(svc.previous.link)+'</span>' : '')+'</div>' : '')
+        + '<div class="form-grid" style="margin-top:10px">'+fields+'</div>'
+        + (svc.lastTest ? '<div class="small" style="margin-top:10px">آخر اختبار: <b>'+(svc.lastTest.ok?'ناجح ✓':'مش ناجح ✗')+'</b> — '+esc(svc.lastTest.messageAr || '')+'</div>' : '<div class="small muted" style="margin-top:10px">لسه مفيش اختبار للبديل — التفعيل مقفول لحد ما الاختبار ينجح.</div>')
+        + '<div class="form-actions" style="gap:8px;margin-top:12px;flex-wrap:wrap">'
+        + '<button class="btn" onclick="expansionSave(\''+svc.id+'\')">حفظ البديل</button>'
+        + '<button class="btn" onclick="expansionTest(\''+svc.id+'\')">اختبار البديل</button>'
+        + '<button class="btn btn-green" onclick="expansionActivate(\''+svc.id+'\')"'+(svc.canActivate?'':' disabled aria-disabled="true" title="لازم اختبار البديل ينجح الأول"')+'>تفعيل ونقل</button>'
+        + (svc.freezeAllowed
+            ? '<button class="btn" onclick="expansionFreeze(\''+svc.id+'\','+(svc.status==='frozen'?'false':'true')+')">'+(svc.status==='frozen'?'فك التجميد':'تجميد')+'</button>'
+            : '<span class="small muted">خدمة أساسية — التجميد مقفول عشان التطبيق ما ينكسرش</span>')
+        + (svc.previous ? '<button class="btn" onclick="expansionRollback(\''+svc.id+'\')">رجوع للسابق</button>' : '')
+        + '</div>'
+        + '<div class="small muted" style="margin-top:8px">'+esc(svc.activationNoteAr)+'</div>'
+        + '</details>';
+    }).join('');
+    h += '</section>';
+  }
   return h;
 }
 /* R35 (S12-D-02): the local city form is gone — the single
@@ -10330,6 +10378,64 @@ function cardGatewayDisable(){
     toast('تم عدم تفعيل الدفع بالبطاقة — الطريقة مخفية عن كل المستخدمين.');
     cardGatewayApplyStatus(res);
   }).catch(function(){ window.__cardGatewayBusy = false; toast('ماقدرناش نعدم تفعيل الدفع بالبطاقة — حاول تاني.', true); });
+}
+/* مركز تحكم التوسع: المالك بس، والخادم يعيد التحقق من الدور
+   وكلمة المرور. حفظ البديل لا يغيّر الشغال، والتفعيل بعد اختبار
+   ناجح لنفس البيانات بس. */
+function expansionApplyStatus(res){
+  if(typeof W4 !== 'undefined' && W4) W4.expansionCenter = res;
+  try{ render(); }catch(e){}
+}
+function expansionReadFields(serviceId){
+  var svc = ((W4.expansionCenter && W4.expansionCenter.services) || []).filter(function(s){ return s.id === serviceId; })[0];
+  var dto = {serviceId: serviceId};
+  (svc && svc.fields || []).forEach(function(f){
+    var el = document.getElementById('ec-' + serviceId + '-' + f.key);
+    dto[f.key] = el ? el.value.trim() : '';
+  });
+  return dto;
+}
+function expansionPost(path, body, okMsg){
+  if(window.__expansionBusy) return Promise.reject(new Error('استنى العملية الحالية تخلص'));
+  window.__expansionBusy = true;
+  return apiPost(path, body).then(function(res){
+    window.__expansionBusy = false;
+    if(okMsg) toast(okMsg);
+    expansionApplyStatus(res);
+    return res;
+  }).catch(function(e){
+    window.__expansionBusy = false;
+    toast((e && e.message) || 'ماقدرناش نكمل — راجع الخانات وحاول تاني.', true);
+    throw e;
+  });
+}
+function expansionSave(serviceId){
+  return expansionPost('/admin/expansion-center/draft', expansionReadFields(serviceId), 'اتحفظ البديل — الشغال الحالي ما اتغيرش. اختبره قبل التفعيل.');
+}
+function expansionTest(serviceId){
+  var dto = expansionReadFields(serviceId);
+  var hasNew = Object.keys(dto).some(function(k){ return k !== 'serviceId' && dto[k]; });
+  var run = function(){
+    return expansionPost('/admin/expansion-center/test', {serviceId: serviceId}).then(function(res){
+      toast(res && res.testOk ? 'اختبار البديل نجح — تقدر تضغط تفعيل ونقل.' : ((res && res.testMessageAr) || 'الاختبار ما نجحش — الشغال الحالي ما اتغيرش.'), !(res && res.testOk));
+    }).catch(function(){});
+  };
+  if(hasNew) expansionSave(serviceId).then(run).catch(function(){});
+  else run();
+}
+function expansionActivate(serviceId){
+  expansionPost('/admin/expansion-center/activate', {serviceId: serviceId}, 'تم التفعيل والنقل — السابق محفوظ للرجوع.').catch(function(){});
+}
+function expansionFreeze(serviceId, frozen){
+  expansionPost('/admin/expansion-center/freeze', {serviceId: serviceId, frozen: frozen}, frozen ? 'اتجمدت الخدمة من غير مسح إعداداتها.' : 'اتفك تجميد الخدمة.').catch(function(){});
+}
+function expansionRollback(serviceId){
+  expansionPost('/admin/expansion-center/rollback', {serviceId: serviceId}, 'رجعنا للسابق المحفوظ.').catch(function(){});
+}
+function expansionCopyLink(serviceId){
+  var svc = ((W4.expansionCenter && W4.expansionCenter.services) || []).filter(function(s){ return s.id === serviceId; })[0];
+  if(!svc || !svc.currentLink) return;
+  if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(svc.currentLink).then(function(){ toast('اتنسخ اللينك الشغال.'); });
 }
 function adminDash(){
   /* D-12: إعادة إطلاق أي مزامنة عالقة (عدّادات «…») — بحد أقصى مرة كل 15 ثانية لكل مصدر */
