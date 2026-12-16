@@ -16,13 +16,13 @@ function slice(from: string, to: string): string {
   expect(b).toBeGreaterThan(a);
   return HTML.slice(a, b);
 }
-const SRC = slice('function asstFabVisible()', 'function openAssistant(){');
+const SRC = slice('function asstEn()', 'function openAssistant(){');
 function ctxFor(over: any = {}) {
   const ctx: any = vm.createContext({
     console,
     role: 'customer', vendorTab: 'products', mineTab: 'orders',
     view: { page: 'home' }, vendorStaff: null, VENDOR_BIZ: '',
-    esc: (s: any) => String(s),
+    esc: (s: any) => String(s), dnIsEn: () => false,
     teamCan: () => false, teamCanAnyProduct: () => false,
     document: { getElementById: () => null },
     ...over,
@@ -96,5 +96,23 @@ describe('how-to guides: 3 steps + navigation button', () => {
   });
   it('guide runs before generic answers in asstAnswer', () => {
     expect(HTML).toContain('var _guide = asstGuideAnswer(Q); if(_guide) return _guide;');
+  });
+});
+
+describe('assistant English localization (ChatGPT revise)', () => {
+  it('EN chips, context and guides are English for customer and vendor', () => {
+    const c = ctxFor({ dnIsEn: () => true });
+    expect(c.asstChips()).toContain('How do I order?');
+    expect(c.asstChips()).not.toContain('أطلب');
+    expect(c.asstContextLine()).toContain('Customer');
+    expect(c.asstGuideAnswer('how do i order?')).toContain('Order in 3 steps');
+    const v = ctxFor({ role: 'vendor', dnIsEn: () => true });
+    expect(v.asstChips()).toContain('How do I add a product?');
+    expect(v.asstGuideAnswer('how do i add a product?')).toContain('Add a product');
+    expect(v.asstGuideAnswer('how do i add a product?')).not.toContain('تضيف منتج');
+  });
+  it('launcher is compact and label follows language', () => {
+    expect(HTML).toContain('max-width:190px');
+    expect(HTML).toContain("?'Smart assistant':'المساعد الذكي'");
   });
 });

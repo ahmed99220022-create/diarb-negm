@@ -519,7 +519,7 @@
       .quick-tile:nth-child(4n+1) svg{color:#6650c8}.quick-tile:nth-child(4n+2) svg{color:#e85d3f}.quick-tile:nth-child(4n+3) svg{color:#0e7d9a}.quick-tile:nth-child(4n) svg{color:#c2187a}
       .cat-band::before{content:"";position:absolute;inset:auto -30px -55px auto;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.18)}
       .stat-card .ic{background:linear-gradient(135deg,var(--green-100),var(--gold-bg))!important}
-      .asst-fab{position:fixed;bottom:var(--dn-fab-bottom);inset-inline-end:max(18px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));min-height:52px;justify-content:center;z-index:250;background:linear-gradient(135deg,var(--green-700),#c2187a);color:#fff;border:1px solid rgba(255,210,196,.6);border-radius:999px;padding:11px 16px;font-weight:800;box-shadow:var(--shadow);display:inline-flex;gap:8px;align-items:center;font-size:.95rem;max-width:calc(100vw - 36px)}
+      .asst-fab{position:fixed;bottom:var(--dn-fab-bottom);inset-inline-end:max(18px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));min-height:48px;max-width:190px;justify-content:center;z-index:250;background:linear-gradient(135deg,var(--green-700),#c2187a);color:#fff;border:1px solid rgba(255,210,196,.6);border-radius:999px;padding:10px 14px;font-weight:800;box-shadow:var(--shadow);display:inline-flex;gap:8px;align-items:center;font-size:.92rem}
       /* موبايل: الزر داخل شريط سفلي محجوز معتم (dock) بدل ما يعوم فوق كروت الأقسام أثناء التمرير؛
          المحتوى بيمر تحت الشريط زي أي شريط تنقل، وآخر المحتوى محجوز له clearance كامل فوقه */
       @media (max-width:480px){ :root{--dn-fab-bottom:calc(12px + env(safe-area-inset-bottom,0px));--dn-fab-clearance:calc(92px + env(safe-area-inset-bottom,0px))} .asst-fab{inset-inline-end:max(12px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));padding:9px 14px;font-size:.9rem} body::after{content:"";position:fixed;left:0;right:0;bottom:0;height:calc(76px + env(safe-area-inset-bottom,0px));background:var(--surface);border-top:1px solid var(--line);box-shadow:0 -6px 18px rgba(36,26,77,.08);z-index:249;pointer-events:none} }
@@ -19314,12 +19314,12 @@ var ASST_VOICE = {
   supported: (typeof window !== 'undefined') && !!((window.SpeechRecognition) || (window.webkitSpeechRecognition))
 };
 function asstMicBtnHtml(){
-  if(!ASST_VOICE.supported) return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" disabled>🎤 تحدث</button>';
-  if(ASST_VOICE.listening) return '<button type="button" class="btn asst-mic listening" id="asst-mic" onclick="asstToggleMic()">🎤 إيقاف</button>';
-  return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" onclick="asstToggleMic()">🎤 تحدث</button>';
+  if(!ASST_VOICE.supported) return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" disabled>🎤 '+(asstEn()?'Speak':'تحدث')+'</button>';
+  if(ASST_VOICE.listening) return '<button type="button" class="btn asst-mic listening" id="asst-mic" onclick="asstToggleMic()">🎤 '+(asstEn()?'Stop':'إيقاف')+'</button>';
+  return '<button type="button" class="btn btn-soft asst-mic" id="asst-mic" onclick="asstToggleMic()">🎤 '+(asstEn()?'Speak':'تحدث')+'</button>';
 }
 function asstSpkBtnHtml(){
-  return '<button type="button" class="btn btn-soft asst-spk" id="asst-spk" onclick="asstToggleSpeak()" aria-pressed="'+(ASST_VOICE.speak?'true':'false')+'" title="تشغيل أو كتم نطق ردود المساعد صوتيًا">'+(ASST_VOICE.speak?'🔊':'🔇')+' صوت الرد</button>';
+  return '<button type="button" class="btn btn-soft asst-spk" id="asst-spk" onclick="asstToggleSpeak()" aria-pressed="'+(ASST_VOICE.speak?'true':'false')+'" title="تشغيل أو كتم نطق ردود المساعد صوتيًا">'+(ASST_VOICE.speak?'🔊':'🔇')+' '+(asstEn()?'Reply voice':'صوت الرد')+'</button>';
 }
 function asstVoiceNoteHtml(){
   if(ASST_VOICE.listening) return '<div class="asst-voice-note live" id="asst-voice-note">🎙️ أستمع إليك… تكلّم الآن، واضغط «إيقاف» للإلغاء.</div>';
@@ -19442,6 +19442,7 @@ if('speechSynthesis' in window && window.speechSynthesis.onvoiceschanged !== und
    حسب دورك، وبيشرح أي خطوة في 3 خطوات بس مع زر يودّيك للمكان الصحيح.
    ما بينفّذش فلوس ولا بيغيّر بيانات لوحده، واللي مالكش صلاحية فيه
    بيقولك إنه مخفي وتطلبه من صاحب النشاط — من غير ما يفتح لك حاجة. */
+function asstEn(){ try{ return typeof dnIsEn==='function' && dnIsEn(); }catch(e){ return false; } }
 function asstFabVisible(){
   try{
     var sp = document.getElementById('splash');
@@ -19466,6 +19467,7 @@ function asstRole(){
 }
 function asstRoleLabel(){
   var r = asstRole();
+  if(asstEn()) return r === 'vendor' ? 'Business owner' : (r === 'employee' ? 'Business employee' : (r === 'courier' ? 'Courier' : (r === 'admin' ? 'Platform owner or team' : 'Customer')));
   return r === 'vendor' ? 'صاحب نشاط' : (r === 'employee' ? 'موظف في نشاط' : (r === 'courier' ? 'مندوب توصيل' : (r === 'admin' ? 'مالك المنصة أو فريقه' : 'عميل')));
 }
 function asstContextLine(){
@@ -19477,10 +19479,19 @@ function asstContextLine(){
     else if(typeof view !== 'undefined' && view && view.page === 'biz') where = 'صفحة نشاط';
     else if(typeof view !== 'undefined' && view && view.page === 'product') where = 'صفحة منتج';
   }catch(e){}
+  if(asstEn()) return 'You are signed in as: ' + asstRoleLabel() + '. Ask “What should I do?” or about any step and I will explain it simply.';
   return 'أنت دلوقتي: ' + asstRoleLabel() + ' — واقف في: ' + where + '. اسألني «أعمل إيه؟» أو عن أي خطوة وأشرحها لك ببساطة.';
 }
 function asstChips(){
   var r = asstRole(), qs;
+  if(asstEn()){
+    if(r === 'vendor') qs = ['How do I add a product?','How do I upload products with Excel?','How do I confirm a transfer receipt?','How do I add an employee and permissions?','Where are my reports and sales?','How do I change working hours and holidays?'];
+    else if(r === 'employee') qs = ['What should I do now?','Where are the new orders?','How do I confirm a receipt?','Why are some things hidden from me?','How do I reschedule a booking?'];
+    else if(r === 'courier') qs = ['How do I accept a delivery task?','How do I deliver and confirm delivery?','How do I change my availability?'];
+    else if(r === 'admin') qs = ['Where do I review join requests?','Where are the reports?','Where do I activate or freeze a service?'];
+    else qs = ['How do I order?','Where do I track my order?','How do I pay and upload a receipt?','How do I cancel or request a refund?','How does my wallet work?','I need a children doctor'];
+    return qs.map(function(q){ return '<button onclick="asstAsk(\'' + q + '\')">' + q + '</button>'; }).join('');
+  }
   if(r === 'vendor') qs = ['أضيف منتج إزاي؟','أرفع منتجات بإكسل إزاي؟','أأكد إيصال تحويل إزاي؟','أضيف موظف وأديله صلاحيات إزاي؟','أشوف تقاريري ومبيعاتي فين؟','أغيّر مواعيد العمل والإجازات إزاي؟'];
   else if(r === 'employee') qs = ['أعمل إيه دلوقتي؟','أشوف الطلبات الجديدة فين؟','أأكد إيصال إزاي؟','ليه في حاجات مش ظاهرة ليا؟','أغيّر موعد حجز إزاي؟'];
   else if(r === 'courier') qs = ['أقبل مهمة توصيل إزاي؟','أسلّم الطلب وأثبت التسليم إزاي؟','أغيّر حالتي متاح أو مشغول إزاي؟'];
@@ -19508,7 +19519,43 @@ function asstVendorBtn(tab, label){
   }
   return asstBtn(label, 'vendorTab=\'' + tab + '\';if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\');render()');
 }
+
+function asstGuideAnswerEn(Q){
+  var r=asstRole(); var has=function(){for(var i=0;i<arguments.length;i++)if(Q.indexOf(arguments[i])>-1)return true;return false;};
+  if(has('what should i do','help me','start')){
+    if(r==='vendor')return asstSteps('Start with these:',['Check new orders and reply to them.','Confirm any waiting transfer receipt in My business payments.','Add or edit products and check working hours.'],asstVendorBtn('orders','Open orders'));
+    if(r==='employee')return asstSteps('Your tasks now:',['Open Orders and check what needs action.','Bookings are in their tab if you have permission.','Anything hidden is outside your permissions; ask the business owner.'],asstVendorBtn('orders','Open orders'));
+    if(r==='courier')return asstSteps('Start like this:',['Set yourself Available so tasks reach you.','Accept the task, then Received, On the way, Delivered.','Use the customer code when required.'],asstBtn('Open delivery tasks',"if(typeof w15OpenPanel==='function')w15OpenPanel('courier')"));
+    return asstSteps('It is easy:',['Choose a section or search for what you need.','Open the business, add items to the cart, and confirm.','Track it from My account — My orders and bookings.'],asstBtn('Browse sections','goHome()'));
+  }
+  if(r==='customer'){
+    if(has('how do i order','order'))return asstSteps('Order in 3 steps:',['Open a section and choose a business.','Add the product to the cart and review quantity.','Confirm and choose a payment method the business offers.'],asstBtn('Browse sections','goHome()'));
+    if(has('track'))return asstSteps('Track your order:',['Open My account.','Open Track my order or My orders and bookings.','You will see every status step.'],asstMineBtn('tracking','Open tracking'));
+    if(has('cancel','refund'))return asstSteps('Cancellation and refund:',['Open the order from My orders and bookings.','Choose cancel or refund and write the reason.','Refunds cover only money actually paid, with notifications at each step.'],asstMineBtn('orders','Open my orders'));
+    if(has('wallet'))return asstSteps('Your wallet:',['Open My account — My wallet.','Each business balance is separate.','Balance increases only when real refund money returns.'],asstMineBtn('wallet','Open my wallet'));
+    if(has('pay','receipt'))return asstSteps('Payment and receipt:',['Choose cash, wallet, InstaPay, or bank account if offered.','If you transferred money, upload the receipt on the same order.','The business confirms receipt and you get a notification.'],asstMineBtn('payments','Open my payments'));
+    if(has('address'))return asstSteps('Your addresses:',['Open My account — My addresses.','Add your address and map location if you like.','Saved addresses appear ready at checkout.'],asstMineBtn('addresses','Open my addresses'));
+    if(has('children doctor','doctor'))return 'Open Doctors and clinics, choose the specialty and business, then pick an available appointment. If an emergency changes it, you choose the alternative; nothing moves silently.';
+  }
+  if(r==='vendor'||r==='employee'){
+    if(has('excel','upload products'))return asstSteps('Upload products with Excel:',['Open Products and download the Excel template.','Fill it in and upload it.','Review the preview and errors, then confirm.'],asstVendorBtn('products','Open products'));
+    if(has('add a product','add product'))return asstSteps('Add a product:',['Open Products and tap Add product.','Enter the name and price, and a photo if available.','Save; customers see it right away.'],asstVendorBtn('products','Open products'));
+    if(has('receipt','transfer'))return asstSteps('Confirm a transfer receipt:',['Open My business payments and settlements.','Check the receipt, amount, and sender name.','Confirm only if the money actually arrived, or reject with a clear reason.'],asstVendorBtn('payments','Open payments'));
+    if(has('new orders','orders'))return asstSteps('Your orders:',['Open the Orders tab.','New orders show a New count beside the tab.','Open an order and reply step by step; the customer is notified.'],asstVendorBtn('orders','Open orders'));
+    if(has('booking','reschedule','working hours','holidays'))return asstSteps('Bookings and hours:',['Bookings are in the Bookings tab.','Working hours and holidays have their own tab.','For an emergency, record it there and affected customers choose an alternative.'],asstVendorBtn('bookings','Open bookings'));
+    if(has('employee','permission','hidden')){
+      if(r==='employee')return 'The business owner sets your permissions from My team. Anything you cannot access stays hidden; ask the owner to enable what you need.';
+      return asstSteps('Add an employee and permissions:',['Open My team.','Search by name and mobile number together.','Enable only the permissions needed in your business.'],asstBtn('Open my team',"vendorTab='team';if(typeof w15OpenPanel==='function')w15OpenPanel('vendor');render()"));
+    }
+    if(has('reports','sales'))return asstSteps('Your reports:',['Open My reports.','Filter by date, customer, or status.','The headline total equals the detail rows below.'],asstVendorBtn('reports','Open my reports'));
+  }
+  if(r==='courier'&&has('delivery','task','availability'))return asstSteps('Delivery task:',['Accept it from the task list.','Follow Received, On the way, Delivered in order.','Enter the delivery code when required.'],asstBtn('Open delivery tasks',"if(typeof w15OpenPanel==='function')w15OpenPanel('courier')"));
+  if(r==='admin'&&has('join','reports','activate','freeze'))return 'From the platform owner dashboard: review join requests, follow reports, and use the Expansion centre to test, activate, or freeze services. Every action is audit-logged.';
+  return null;
+}
+
 function asstGuideAnswer(Q){
+  if(asstEn()){ var _en=asstGuideAnswerEn(Q.toLowerCase()); if(_en) return _en; }
   var r = asstRole();
   var has = function(){ for(var i = 0; i < arguments.length; i++){ if(Q.indexOf(arguments[i]) > -1) return true; } return false; };
   /* «أعمل إيه؟» — قائمة البداية حسب الدور */
@@ -19555,16 +19602,16 @@ function openAssistant(){
   var sp = document.getElementById('splash');
   if(sp && !sp.classList.contains('hide')) return;
   var fabEl = document.getElementById('asstFab'); if(fabEl) fabEl.style.display='none';
-  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>المساعد الذكي</h3>'
-    + '<p class="muted small" style="margin-top:0">' + esc(asstContextLine()) + ' بيجاوب من بيانات التطبيق بس ولا يختلق أي بيانات.</p>'
+  var h = '<button class="x" onclick="closeModal()" aria-label="'+(asstEn()?'Close':'إغلاق')+'">✕</button><h3>'+(asstEn()?'Smart assistant':'المساعد الذكي')+'</h3>'
+    + '<p class="muted small" style="margin-top:0">' + esc(asstContextLine()) + (asstEn()?' I answer only from app data and never invent information.':' بيجاوب من بيانات التطبيق بس ولا يختلق أي بيانات.')+'</p>'
     + '<div class="chip-row">' + asstChips() + '</div>'
     + '<div class="chat-log" id="asstLog">'
-    + (ASST.length ? ASST.map(function(m){ return '<div class="chat-msg '+m.from+'">'+m.html+'</div>'; }).join('') :  '<div class="chat-msg bot">أهلًا بيك! أنا مساعدك في ديرب نجم. اسألني عن أي خطوة جوه التطبيق وأشرحها لك ببساطة، أو دوس سؤال جاهز فوق.</div>')
+    + (ASST.length ? ASST.map(function(m){ return '<div class="chat-msg '+m.from+'">'+m.html+'</div>'; }).join('') :  '<div class="chat-msg bot">'+(asstEn()?'Hello! I am your Diarb Negm assistant. Ask me about any step in the app, or tap a ready question above.':'أهلًا بيك! أنا مساعدك في ديرب نجم. اسألني عن أي خطوة جوه التطبيق وأشرحها لك ببساطة، أو دوس سؤال جاهز فوق.')+'</div>')
     + '</div>'
-    + '<div class="chat-row"><input id="asst-input" aria-label="اكتب سؤالك للمساعد الذكي" placeholder="اكتب سؤالك بالعربي…" onkeydown="if(event.key===\'Enter\')asstSend()" />'
+    + '<div class="chat-row"><input id="asst-input" aria-label="'+(asstEn()?'Type your question for the smart assistant':'اكتب سؤالك للمساعد الذكي')+'" placeholder="'+(asstEn()?'Type your question…':'اكتب سؤالك بالعربي…')+'" onkeydown="if(event.key===\'Enter\')asstSend()" />'
     + asstMicBtnHtml()
     + asstSpkBtnHtml()
-    + '<button class="btn btn-green" onclick="asstSend()">اسأل</button></div>'
+    + '<button class="btn btn-green" onclick="asstSend()">'+(asstEn()?'Ask':'اسأل')+'</button></div>'
     + asstVoiceNoteHtml();
   openModal(h);
   var log = document.getElementById('asstLog'); if(log) log.scrollTop = log.scrollHeight;
@@ -20048,11 +20095,11 @@ try{
   try{
     var fab = document.createElement('button');
     fab.className = 'asst-fab'; fab.id = 'asstFab';
-    fab.innerHTML = icon('search') + '<span class="asst-fab-label"> المساعد الذكي</span>';
+    fab.innerHTML = icon('search') + '<span class="asst-fab-label"> '+(typeof dnIsEn==='function'&&dnIsEn()?'Smart assistant':'المساعد الذكي')+'</span>';
     fab.onclick = openAssistant;
     document.body.appendChild(fab);
     var _render = render;
-    render = function(){ _render(); updateBell(); updateSoundBtn(); applyTheme(); var f = document.getElementById('asstFab'); if(f) f.style.display = asstFabVisible() ? '' : 'none'; };
+    render = function(){ _render(); updateBell(); updateSoundBtn(); applyTheme(); var f = document.getElementById('asstFab'); if(f){ f.style.display = asstFabVisible() ? '' : 'none'; var _fl=f.querySelector('.asst-fab-label'); if(_fl) _fl.textContent=' '+((typeof dnIsEn==='function'&&dnIsEn())?'Smart assistant':'المساعد الذكي'); } };
     render();
   }catch(e){}
 })();
