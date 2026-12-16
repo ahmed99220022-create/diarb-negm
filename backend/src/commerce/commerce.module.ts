@@ -4405,12 +4405,12 @@ export class CommerceService {
     // كما يفعل doCancelOrder، ونُنشئ الطلب بعد الحفظ.
     const patchCancel = status === 'cancelled' && !['delivered', 'cancelled'].includes(statusBefore);
     // Refund loop §1 — سبب إجباري لإلغاء طلب مدفوع عبر PATCH أيضًا.
-    if (patchCancel && (o.paymentStatus === 'paid' || o.receiptStatus === 'pending') && !(opts.reason ?? '').trim()) {
+    if (patchCancel && (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.receiptStatus === 'pending') && !(opts.reason ?? '').trim()) {
       throw new BadRequestException('السبب إجباري عند إلغاء طلب مدفوع — اكتب ليه الطلب اتلغى');
     }
     const patchCancelDispatched = patchCancel ? await this.orderWasDispatched(o) : false;
     const patchCancelComp = patchCancel ? await this.orderRefundComputation(o, {
-      paid: o.paymentStatus === 'paid',
+      paid: o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid',
       orderStatus: statusBefore,
       dispatched: patchCancelDispatched,
     }) : null;
@@ -4483,7 +4483,7 @@ export class CommerceService {
       }
       // طلب غير مدفوع كان عليه رصيد محفظة مخصوم: أعد الرصيد كما يفعل
       // doCancelOrder — الطلب لن يُدفع أبدًا.
-      if (o.paymentStatus !== 'paid' && Number(o.walletCreditApplied) > 0) {
+      if (o.paymentStatus !== 'paid' && o.paymentStatus !== 'partially_paid' && Number(o.walletCreditApplied) > 0) {
         await this.reverseWalletSpend(o);
       }
       // التوفير الجزئي — إلغاء الطلب يُبطل أي عرض جزئي معلّق عليه.
@@ -4623,7 +4623,7 @@ export class CommerceService {
           deliveryFeeIncluded: patchCancelComp.deliveryFeeIncluded,
           refundRequestId: patchCancelRefund?.id ?? null,
           requestNumber: patchCancelRefund?.requestNumber ?? null,
-          status: patchCancelRefund?.status ?? (o.paymentStatus === 'paid' ? 'rejected' : 'not_paid'),
+          status: patchCancelRefund?.status ?? ((o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid') ? 'rejected' : 'not_paid'),
           request: patchCancelRefund ? await this.presentRefund(patchCancelRefund) : null,
         },
       };
@@ -4965,7 +4965,7 @@ export class CommerceService {
     // تلقائي للاسترداد لنفسه (صاحب النشاط/مالك المنصة أصحاب قرار).
     const isStaffCancel = (user.role === 'admin' || isVendor || isEmployee)
       && !(o.userId === user.id && !isVendor && user.role !== 'admin');
-    if (isStaffCancel && (o.paymentStatus === 'paid' || o.receiptStatus === 'pending') && !(reason ?? '').trim()) {
+    if (isStaffCancel && (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.receiptStatus === 'pending') && !(reason ?? '').trim()) {
       throw new BadRequestException('السبب إجباري عند إلغاء طلب مدفوع — اكتب ليه الطلب اتلغى');
     }
     return this.doCancelOrder(o, user, reason, { autoApprove: isStaffCancel, contended });
@@ -5083,7 +5083,7 @@ export class CommerceService {
     const statusBefore = o.status;
     const dispatched = await this.orderWasDispatched(o);
     const comp = await this.orderRefundComputation(o, {
-      paid: o.paymentStatus === 'paid',
+      paid: o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid',
       orderStatus: statusBefore,
       dispatched,
       vendorRefused: opts.vendorRefused,
@@ -5186,7 +5186,7 @@ export class CommerceService {
     // checkout. A PAID order needs no reversal: its refund request
     // covers the full order value (online-paid + the credit it
     // consumed), which is exactly what the business owes back.
-    if (o.paymentStatus !== 'paid' && Number(o.walletCreditApplied) > 0) {
+    if (o.paymentStatus !== 'paid' && o.paymentStatus !== 'partially_paid' && Number(o.walletCreditApplied) > 0) {
       await this.reverseWalletSpend(o);
     }
     // جولة إصلاح تدقيق الأدوار (F24): إلغاء الطلب حدثٌ للعميل — كان
@@ -5222,7 +5222,7 @@ export class CommerceService {
         deliveryFeeIncluded: comp.deliveryFeeIncluded,
         refundRequestId: refundRequest?.id ?? null,
         requestNumber: refundRequest?.requestNumber ?? null,
-        status: refundRequest?.status ?? (o.paymentStatus === 'paid' ? 'rejected' : 'not_paid'),
+        status: refundRequest?.status ?? ((o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid') ? 'rejected' : 'not_paid'),
         request: refundRequest ? await this.presentRefund(refundRequest) : null,
       },
     };
@@ -8731,13 +8731,13 @@ export class CommerceService {
       const comp = await this.orderRefundComputation(o, {
         // المؤكد بس: مدفوع أونلاين أو COD مسلَّم محصَّل؛ إيصال
         // معلّق على طلب ملغي لا يُسترد قبل تأكيده (بند 3).
-        paid: terminal ? orderMoneyCollected(o) : o.paymentStatus === 'paid',
+        paid: terminal ? orderMoneyCollected(o) : (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid'),
         orderStatus: o.status,
         dispatched: await this.orderWasDispatched(o),
         defective: dto.defective,
       });
       await assertNoLiveDuplicate({ orderId: o.id }, comp, 'الطلب');
-      if (!terminal && o.paymentStatus === 'paid') {
+      if (!terminal && (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid')) {
         // Active paid order: cancel first (same rules engine, same
         // request — تكميلي بالباقي لو فيه جزئي سابق).
         const cancelled = await this.cancelOrder(o.id, user, dto.reason ?? 'طلب استرداد');
@@ -9873,7 +9873,12 @@ export class CommerceService {
         await tx.save(oTx);
         let refundRequest: RefundRequest | null = null;
         let refundCreated = false;
-        if (oTx.paymentStatus === 'paid' && refundAmount > 0) {
+        // Split orders sit at 'partially_paid' after the deposit
+        // confirms (never 'paid' until the balance collects) — the
+        // excess-over-balance refund is still collected money owed
+        // back, so both statuses must create it (gate 2026-12-16:
+        // deposit 50, removed 180, balance 150 -> 30 never refunded).
+        if ((oTx.paymentStatus === 'paid' || oTx.paymentStatus === 'partially_paid') && refundAmount > 0) {
           // دورة الاسترداد: معتمد فورًا (إلغاء من التاجر) وينزل المحفظة؛
           // markRefunded=false — الطلب يبقى مدفوعًا ويكمل تجهيزه.
           const comp: RefundComputation = {

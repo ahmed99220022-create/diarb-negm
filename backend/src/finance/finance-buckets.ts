@@ -154,14 +154,14 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   // وإلا المستلم الأصلي (لقطة الجزئي) كما كان.
   const collectedCap = split
     ? orderCollectedAmount(o) : grossReceived;
-  const paid = o.paymentStatus === 'paid' || o.paymentStatus === 'refunded'
+  const paid = o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded'
     ? Math.min(grossReceived, collectedCap)
     : cod && o.status === 'delivered'
       ? total
       : 0;
   const supplied = sold ? subtotal : 0;
   const splitBalance = split && o.status !== 'delivered'
-    && (o.paymentStatus === 'paid' || o.paymentStatus === 'refunded')
+    && (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded')
     ? Math.max(0, round2(Number(o.balanceDue ?? round2(total - paid))))
     : 0;
   const hold = o.status === 'cancelled'

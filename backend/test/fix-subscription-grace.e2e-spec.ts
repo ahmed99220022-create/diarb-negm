@@ -212,14 +212,20 @@ describe('GRACE-2 — daily job honours the grace + the 0-EGP rule (live, fail D
     }
   });
 
-  it('grace 15: a vendor owing only the current month suspends iff the Cairo day is past 15; the 0-EGP vendor never does', async () => {
+  it('grace 15: a probe started TODAY never suspends (finance #26 grace runs from obligation start, not the calendar); the 0-EGP vendor never does', async () => {
     const probeId = await makeProbeVendor(adminFail, userIdOf((await freshCustomer(FAIL_BASE)).token), 'خمستاشر', 300, FAIL_BASE);
     let suspendedIds: string[] = [];
     try {
       await setGraceDaysOk(adminFail, 15, FAIL_BASE);
       const report = await runDailyJob(adminFail, FAIL_BASE);
-      const day = Number(String(report.date).slice(8));
-      const expectSuspend = day > 15;
+      // Finance #26 superseded the pure day-of-month rule this case
+      // originally asserted (suspend iff Cairo day > 15): the probe's
+      // obligation started today, so its 15-day grace ends 15 days
+      // from today whatever the calendar day is (gate 2026-12-16,
+      // Cairo day 16, exposed the stale expectation). The calendar
+      // branch for an obligation older than the grace is covered by
+      // subscription-math.spec.ts shouldSuspendVendorDaily cases.
+      const expectSuspend = false;
       suspendedIds = (report.suspended as any[]).map((s: any) => s.vendorId);
       expect(suspendedIds.includes(probeId)).toBe(expectSuspend);
       expect((await vendorState(adminFail, probeId, FAIL_BASE)).status).toBe(expectSuspend ? 'suspended' : 'approved');

@@ -1,7 +1,7 @@
 // Money adversarial audit 2026-12-15 (local synthetic only).
 // Core invariant: refunds / wallet credits / commission accrue ONLY on
 // money actually collected. A split-payment order (deposit online now,
-// balance on delivery) is 'paid' after the DEPOSIT receipt confirms —
+// balance on delivery) is 'partially_paid' after the DEPOSIT receipt confirms —
 // every refund path and the commission base must cap at the deposit
 // until the balance is collected (delivery), never at the order total.
 // Plus: receipt dedup, double-confirm, negative/overflow, deposit bounds.
@@ -52,7 +52,7 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
     if (![200, 201].includes(rc.status)) throw new Error('receipt ' + rc.status + ' ' + JSON.stringify(rc.body));
     const conf = await req('POST', `/orders/${o.body.id}/confirm-receipt`, ownerToken);
     if (![200, 201].includes(conf.status)) throw new Error('confirm ' + conf.status + ' ' + JSON.stringify(conf.body));
-    expect(conf.body.paymentStatus).toBe('paid');
+    expect(conf.body.paymentStatus).toBe('partially_paid');
     return { order: o.body, receiptNumber };
   }
   async function wallet(token: string) {
@@ -150,7 +150,7 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
     ]);
     expect(confirms.some((c) => [200, 201].includes(c.status))).toBe(true);
     const after = await req('GET', `/orders/${o.body.id}`, cust.token);
-    expect(after.body.paymentStatus).toBe('paid');
+    expect(after.body.paymentStatus).toBe('partially_paid');
     // Commission accrues per collected payment: 10% of the 50 deposit = 5,
     // NOT 10% of the 200 total (balance uncollected until delivery).
     expect(m2((await commissionOwed()) - owedBefore)).toBe('5.00');

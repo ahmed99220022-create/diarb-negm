@@ -385,12 +385,13 @@ export function computeOrderRefund(input: ComputeOrderRefundInput): RefundComput
 export function orderMoneyCollected(o: {
   status?: string | null; paymentStatus?: string | null;
 }): boolean {
-  if (o.paymentStatus === 'paid') return true;
+  // Split deposit confirmed = 'partially_paid': money IS collected.
+  if (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid') return true;
   return o.paymentStatus === 'pending_cod' && o.status === 'delivered';
 }
 
 /** Money-adversarial audit 2026-12-15 — المبلغ المحصّل فعلًا من طلب:
- *  طلب الدفع الجزئي (split_cash/split_online) يصير paymentStatus='paid'
+ *  طلب الدفع الجزئي (split_cash/split_online) يصير paymentStatus='partially_paid'
  *  بعد تأكيد إيصال العربون فقط، والباقي يُحصَّل عند التسليم — فقبل
  *  التسليم المحصّل هو العربون (amountDueNow، شاملًا رصيد المحفظة
  *  المطبَّق لأنه مال مستحق للعميل استُهلك)، وبعد التسليم الإجمالي
@@ -406,7 +407,7 @@ export function orderCollectedAmount(o: {
   total?: number | string | null;
 }): number {
   const total = Math.max(0, round2(Number(o.total ?? 0)));
-  if (o.paymentStatus === 'paid' || o.paymentStatus === 'refunded') {
+  if (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded') {
     if (o.status === 'delivered') {
       // المسلَّم: العربون + الباقي المحصّل عند التسليم (balanceDue
       // بعد خصم القبول الجزئي) — قد يزيد عن الإجمالي الحالي
