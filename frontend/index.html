@@ -311,7 +311,7 @@
       .panel-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
       .panel-head h1{margin:0;font-size:1.5rem;font-weight:900;color:var(--green-900)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .panel-head h1{color:#ddd6ff}}
-      .tabs{display:flex;gap:7px;flex-wrap:wrap;margin:14px 0 18px;border-bottom:2px solid var(--line);padding-bottom:10px}
+      .tabs{display:flex;gap:7px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;margin:10px 0 14px;border-bottom:2px solid var(--line);padding-bottom:10px;-webkit-overflow-scrolling:touch}.tabs .tab-btn{flex:0 0 auto;white-space:nowrap}
       .tab-btn{background:var(--surface);border:1px solid var(--line);color:var(--ink-2);border-radius:999px;padding:7px 17px;min-height:2.75rem;font-weight:800;font-size:.93rem}
       .tab-btn.active{background:var(--green-800);color:#fff;border-color:var(--green-800)}
       /* قائمة أقسام لوحة تحكم المنصة: قائمة منسدلة واحدة بسهم بدل صف طويل من الأزرار يملأ الصفحة */
@@ -4225,10 +4225,12 @@ function taskPill(st){
 }
 function toast(msg, err){
   var z = document.getElementById('toastZone'); if(!z) return;
+  /* نفس الرسالة ما تتكررش فوق نفسها (بانرات تحقق مكررة) */
+  try{ var _dup = false; Array.prototype.forEach.call(z.children, function(c){ if(c.getAttribute && c.getAttribute('data-toast-msg') === String(msg)) _dup = true; }); if(_dup) return; }catch(e){}
   /* تنبيهات قابلة للإغلاق دايمًا (خصوصًا تنبيه GPS الطويل): زر ✕ 44px،
      وسقف 3 تنبيهات، وكلها في تدفق الصفحة فمش بتغطي الكروت ولا الشريط السفلي */
   while(z.children.length >= 3){ var _old = z.querySelector('.toast:not([data-sticky])') || z.firstChild; if(!_old) break; _old.remove(); }
-  var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status');
+  var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status'); d.setAttribute('data-toast-msg', String(msg));
   d.innerHTML = icon(err?'x':'check') + '<span>'+esc(isolateLtr(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
@@ -4891,6 +4893,7 @@ function navHash(){
     if(view.page==='search') return '#search?q=' + encodeURIComponent(view.q || '');
     if(view.page==='map') return '#map';
     if(view.page==='mine') return '#mine/' + dnTabOr('mine', (typeof mineTab !== 'undefined') ? mineTab : 'orders', 'orders');
+    if(view.page==='state' && view.state) return '#state/' + view.state;
     if(view.page==='onboarding') return '#onboarding';
     if(view.page==='courier-setup') return '#courier-setup';
     return '#home';
@@ -4898,8 +4901,8 @@ function navHash(){
 }
 function dnScreenTabs(kind){
   if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team','customers','offers'];
-  if(kind === 'admin') return ['dash','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','comm','log','loyalty','broadcast','sessionpolicy','ownerprofile'];
-  if(kind === 'mine') return ['orders','favorites','reports','payments','tracking','wallet','loyalty','addresses','baskets','apps','help','join','settings'];
+  if(kind === 'admin') return ['dash','wallet','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','comm','log','loyalty','broadcast','sessionpolicy','ownerprofile'];
+  if(kind === 'mine') return ['orders','favorites','reports','payments','refunds','tracking','wallet','wallettx','loyalty','addresses','baskets','apps','ads','tickets','newticket','help','join','settings'];
   return [];
 }
 function dnTabOr(kind, tab, dflt){ return dnScreenTabs(kind).indexOf(tab) > -1 ? tab : dflt; }
@@ -4939,9 +4942,16 @@ function parseNavHash(h){
     }
     m = h.match(/^admin(?:\/([a-z][a-z0-9-]*))?$/);
     if(m){
-      if(m[1] && dnScreenTabs('admin').indexOf(m[1]) < 0) return null;
-      return {page:'panel', panel:'admin', tab:(m[1] || 'dash')};
+      var _at = m[1] || 'dash';
+      if(_at === 'subscriptions') _at = 'subs';
+      if(_at === 'ownerwallet') _at = 'wallet';
+      if(dnScreenTabs('admin').indexOf(_at) < 0) return null;
+      return {page:'panel', panel:'admin', tab:_at};
     }
+    m = h.match(/^(review|book)\/(.+)$/);
+    if(m) return {page:'biz', biz:decodeURIComponent(m[2]), cat:null, q:'', focus:(m[1] === 'review' ? 'write-review' : 'book-service')};
+    m = h.match(/^state\/(empty|success|offline|error)$/);
+    if(m) return {page:'state', state:m[1], cat:null, biz:null, q:''};
     if(h === 'courier') return {page:'panel', panel:'courier', tab:''};
     /* R4-D446: وجهة إشعار push (#notif/<kind>/<id>) — تُفتح على
        الطلب/الحجز/التبويب المعني بحسب دور المستلم، لا الجذر. */
@@ -5049,8 +5059,10 @@ function applyNavHash(replace, hashOverride){
        dnRestoreScreen من الشاشة المحفوظة إن كان هو الوضع قبل الريفريش) */
     try{ role = 'customer'; }catch(e){}
     view = {page:v.page, cat:(v.cat || null), biz:(v.biz || null), q:(v.q || '')}; if(v.prod) view.prod = v.prod;
+    if(v.state) view.state = v.state;
     if(v.page === 'mine' && v.tab){ try{ mineTab = v.tab; }catch(e){} }
     render();
+    if(v.focus){ try{ var _fe = document.getElementById(v.focus); if(_fe) _fe.scrollIntoView({block:'start'}); }catch(e){} }
     if(v.notifKind && typeof openNotifDestination === 'function'){
       try{ openNotifDestination(v.notifKind, v.notifId, null); }catch(e){}
     }
@@ -5214,6 +5226,26 @@ window.__prodFallback = function(pid){
 };
 
 /* ================= Customer views ================= */
+function dnStatePageHTML(){
+  var st = (view && view.state) || 'empty';
+  if(st==='success'){
+    var ok = (typeof window!=='undefined' && window.__dnSuccess) || null;
+    return '<section class="card" style="padding:32px 22px;text-align:center;max-width:560px;margin:32px auto" role="status">'
+      + '<div style="font-size:3rem;line-height:1">✓</div><h1 style="margin:10px 0 6px">تم بنجاح</h1>'
+      + '<p class="muted">'+(ok && ok.title ? esc(ok.title) : 'اكتملت عمليتك وسُجّلت على المنصة.')+'</p>'
+      + (ok && ok.ref ? '<p>المرجع: <b>'+esc(ok.ref)+'</b></p>' : '')
+      + '<div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="mineTab=\'orders\';goMine()">عرض طلباتي وحجوزاتي</button><button class="btn btn-soft" onclick="goHome()">الرئيسية</button></div></section>';
+  }
+  if(st==='offline') return '<section class="card" style="padding:32px 22px;text-align:center;max-width:560px;margin:32px auto" role="alert"><h1 style="margin:0 0 8px">مفيش اتصال دلوقتي</h1><p class="muted">بياناتك محفوظة — أول ما الاتصال يرجع هنكمّل من نفس المكان.</p><div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="render()">حاول تاني</button><button class="btn btn-soft" onclick="goHome()">الرئيسية</button></div></section>';
+  if(st==='error') return '<section class="card" style="padding:32px 22px;text-align:center;max-width:560px;margin:32px auto" role="alert"><h1 style="margin:0 0 8px">حصلت مشكلة</h1><p class="muted">ماقدرناش نعرض الشاشة دي دلوقتي — جرّب تاني بعد شوية.</p><div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="render()">حاول تاني</button><button class="btn btn-soft" onclick="goHome()">الرئيسية</button></div></section>';
+  return '<section class="card" style="padding:32px 22px;text-align:center;max-width:560px;margin:32px auto" role="status"><h1 style="margin:0 0 8px">مفيش حاجة هنا لسه</h1><p class="muted">أول ما تعمل طلب أو حجز أو تضيف حاجة هتظهر هنا على طول.</p><div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="goHome()">تصفح الأقسام</button><button class="btn btn-soft" onclick="mineTab=\'orders\';goMine()">طلباتي وحجوزاتي</button></div></section>';
+}
+function dnShowSuccess(title, ref){
+  try{ window.__dnSuccess = {title:title||'', ref:ref||''}; }catch(e){}
+  try{ role='customer'; }catch(e){}
+  view = {page:'state', state:'success', cat:null, biz:null, q:''};
+  render(); try{ pushNavState(); }catch(e){}
+}
 function renderCustomer(){
   if(view.page==='onboarding') return (typeof renderOnboarding==='function' ? renderOnboarding() : renderHome());
   if(view.page==='courier-setup') return (typeof renderCourierSetup==='function' ? renderCourierSetup() : renderHome());
@@ -5223,6 +5255,7 @@ function renderCustomer(){
   if(view.page==='search') return renderSearchPage();
   if(view.page==='mine') return renderMine();
   if(view.page==='map') return renderMapPage();
+  if(view.page==='state') return dnStatePageHTML();
 
   return renderHome();
 }
@@ -6196,6 +6229,17 @@ function dnGuestSettingsHTML(){
     + '<button class="btn btn-soft" onclick="openPolicyPage(\'terms\')">شروط الاستخدام</button>'
     + '<button class="btn btn-soft" onclick="mineTab=\'help\';render()">مركز المساعدة</button></div></section>';
 }
+function dnMyAdsTabHTML(){
+  var mine = (S.listings||[]).filter(function(l){ return l.mine; });
+  var h = '<div class="sec-head"><h2>إعلاناتي</h2><span class="line"></span><p>'+mine.length+' إعلان</p></div>';
+  if(!mine.length) return h + '<div class="empty">لسه مفيش إعلانات — انشر إعلانك من قسم «الإعلانات المبوبة» أو «العقارات» وهيظهر هنا بحالته.</div><div class="form-actions"><button class="btn btn-green" onclick="goCat(\'classified\')">انشر إعلان</button></div>';
+  h += '<div class="grid" style="gap:10px">';
+  mine.forEach(function(l){
+    var st = l.status==='pending' ? 'قيد المراجعة' : (l.status==='rejected' ? 'مرفوض' : 'منشور');
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title||'إعلان')+'</b> <span class="pill '+(l.status==='pending'?'pill-conf':(l.status==='rejected'?'pill-late':'pill-paid'))+'">'+st+'</span><br /><span class="small muted">'+esc(l.areaName||l.area||'')+(l.price!=null?' — '+egp(l.price):'')+(l.rejectReason?' — سبب الرفض: '+esc(l.rejectReason):'')+'</span></div></div>';
+  });
+  return h + '</div>';
+}
 function renderMine(){
   if(typeof accountActive==='function' && !accountActive()){
     if(mineTab==='help') return (typeof renderHelpTab==='function' ? renderHelpTab() : '');
@@ -6207,7 +6251,10 @@ function renderMine(){
   if(mineTab==='loyalty' && !loyaltyVisibleForCustomer()) mineTab = 'orders';
   if(mineTab==='reports') return mineHead() + wfinMyReportHTML('customer', 'تقاريري — طلباتي وحجوزاتي: المباعة والمؤكدة، والبانتظار، والمستردة');
   if(mineTab==='payments') return mineHead() + renderPaymentsTab();
-  if(mineTab==='wallet') return mineHead() + renderWalletTab();
+  if(mineTab==='wallet' || mineTab==='wallettx') return mineHead() + renderWalletTab();
+  if(mineTab==='refunds') return mineHead() + renderPaymentsTab();
+  if(mineTab==='tickets' || mineTab==='newticket') return mineHead() + dnTicketsTabHTML();
+  if(mineTab==='ads') return mineHead() + dnMyAdsTabHTML();
   if(mineTab==='tracking') return mineHead() + renderTrackingTab();
   if(mineTab==='loyalty') return mineHead() + (typeof renderLoyaltyTab==='function' ? renderLoyaltyTab() : '');
   if(mineTab==='help') return mineHead() + (typeof renderHelpTab==='function' ? renderHelpTab() : '');
@@ -6387,8 +6434,9 @@ function recCancelSub(id, armed){
 function mineHead(){
   /* إشعارات الحساب الحالي بس: أي إشعار موسوم بـ userId لا يظهر إلا لصاحبه */
   var notifs = S.notifications.filter(function(n){ return n.to==='customer' && (!n.userId || n.userId===S.currentCustomerId); }).slice(0,5);
-  var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>حسابي</span></nav>'
-    + '<div class="panel-head"><h1>حسابي — طلباتي وحجوزاتي ومدفوعاتي</h1></div>'
+  var _mt = {orders:'طلباتي وحجوزاتي',favorites:'مفضلتي',reports:'تقاريري',payments:'مدفوعاتي',refunds:'طلبات الاسترداد',tracking:'تتبع طلبي',wallet:'محفظتي',wallettx:'حركات محفظتي',addresses:'عناويني',baskets:'سلاتي المحفوظة',apps:'تقديماتي على الوظائف',ads:'إعلاناتي',tickets:'تذاكري',newticket:'فتح تذكرة دعم',help:'مركز المساعدة',join:'الانضمام للمنصة',settings:'الإعدادات',loyalty:'نقاطي ومكافآتي'}[mineTab] || 'حسابي';
+  var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>حسابي</span> ‹ <span>'+_mt+'</span></nav>'
+    + '<div class="panel-head"><h1>'+_mt+'</h1></div>'
     + '<div class="tabs">'
     + '<button class="tab-btn'+(mineTab==='orders'?' active':'')+'"'+(mineTab==='orders'?' aria-current="true"':'')+' data-focus-key="mine-orders" onclick="mineTab=\'orders\';render();if(typeof w4ReloadMyOrdersForView===\'function\') w4ReloadMyOrdersForView();">طلباتي وحجوزاتي</button>'
     + '<button class="tab-btn'+(mineTab==='favorites'?' active':'')+'"'+(mineTab==='favorites'?' aria-current="true"':'')+' data-focus-key="mine-favorites" onclick="mineTab=\'favorites\';render()">مفضلتي ★</button>'
@@ -6400,10 +6448,11 @@ function mineHead(){
     + '<button class="tab-btn'+(mineTab==='addresses'?' active':'')+'"'+(mineTab==='addresses'?' aria-current="true"':'')+' data-focus-key="mine-addresses" onclick="mineTab=\'addresses\';render()">عناويني ('+(S.addresses?S.addresses.length:0)+')</button>'
     + '<button class="tab-btn'+(mineTab==='baskets'?' active':'')+'"'+(mineTab==='baskets'?' aria-current="true"':'')+' data-focus-key="mine-baskets" onclick="mineTab=\'baskets\';render()">سلاتي المحفوظة</button>'
     + '<button class="tab-btn'+(mineTab==='apps'?' active':'')+'"'+(mineTab==='apps'?' aria-current="true"':'')+' data-focus-key="mine-apps" onclick="mineTab=\'apps\';render()">تقديماتي ('+(window.__API_BOOT ? (W8_MY_APPS ? W8_MY_APPS.length : '…') : S.applications.filter(function(a){return a.mine;}).length)+')</button>'
+    + '<button class="tab-btn'+(mineTab==='ads'?' active':'')+'"'+(mineTab==='ads'?' aria-current="true"':'')+' data-focus-key="mine-ads" onclick="mineTab=\'ads\';render()">إعلاناتي</button>'
     + '<button class="tab-btn'+(mineTab==='help'?' active':'')+'"'+(mineTab==='help'?' aria-current="true"':'')+' data-focus-key="mine-help" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
     + '<button class="tab-btn'+(mineTab==='join'?' active':'')+'"'+(mineTab==='join'?' aria-current="true"':'')+' data-focus-key="mine-join" onclick="mineTab=\'join\';render()">الانضمام للمنصة'+(myJoinPendingCount()?' ('+myJoinPendingCount()+' قيد المراجعة)':'')+'</button>'
     + '</div>'
-    + (typeof sellRouteHTML === 'function' ? sellRouteHTML() : '');
+    + (mineTab==='orders' && typeof sellRouteHTML === 'function' ? sellRouteHTML() : '');
   if(typeof COURIER_AS_CUSTOMER !== 'undefined' && COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب التوصيل بتاعك — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
   if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب نشاطك «' + escU((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
   /* R9/5a: حمّل عمليات الدفع من الخادم عند فتح «حسابي» حتى يتحدث عدّاد
@@ -6413,22 +6462,22 @@ function mineHead(){
      وحدها فيبقى 0 رغم وجود استرداد مدرج. تُجلب الاستردادات هنا أيضًا
      حتى يتحدث العدّاد قبل دخول التبويب. */
   try{ if(typeof w8LoadMyRefunds==='function' && !W4.refundsMine && !W4.refundsMineErr) w8LoadMyRefunds().then(function(){ try{ if(view.page==='mine') render(); }catch(e){} }); }catch(e){}
-  h += '<div class="notice notice-gold" style="margin-top:12px">'+icon('bell')+'<span><b>الأصوات:</b> '+(soundsOn() ? 'تعمل — نقرة خفيفة عند الضغط ونغمة نجاح عند الدفع.' : 'مكتومة دلوقتي.')+' <button class="btn btn-ghost btn-sm" onclick="toggleSounds()">'+(soundsOn() ? 'كتم الأصوات' : 'تشغيل الأصوات')+'</button></span></div>';
-  if(notifs.length){
+  if(mineTab==='orders') h += '<div class="notice notice-gold" style="margin-top:12px">'+icon('bell')+'<span><b>الأصوات:</b> '+(soundsOn() ? 'تعمل — نقرة خفيفة عند الضغط ونغمة نجاح عند الدفع.' : 'مكتومة دلوقتي.')+' <button class="btn btn-ghost btn-sm" onclick="toggleSounds()">'+(soundsOn() ? 'كتم الأصوات' : 'تشغيل الأصوات')+'</button></span></div>';
+  if(mineTab==='orders' && notifs.length){
     h += '<div class="grid" style="gap:7px;margin-bottom:16px">'
       + notifs.map(function(n){ var _pp = (typeof w4NotifPerson === 'function') ? w4NotifPerson(n) : ''; var _hh = (n.title ? '<b>' + esc(n.title) + '</b>' + (n.body ? ' — ' + esc(n.body) : '') : esc(n.text)); return '<div class="notif-item">'+icon('bell')+'<span>'+_hh+(_pp ? '<br /><span class="small">' + esc(_pp) + '</span>' : '')+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
       + '</div>';
   }
   var cu = currentCustomer();
   if(!cu && S.account && S.account.name) cu = {name:S.account.name, email:S.account.email, status:(S.account.status||'active'), canAds:true, canReview:true};
-  if(cu){
+  if(mineTab==='orders' && cu){
     var stTxt = cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقت</span>' : '<span class="pill pill-late">محظور</span>');
     h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابي</b><br />'
       + '<span class="small">حالة الحساب: '+stTxt+' — نشر الإعلانات المبوبة: '+(cu.canAds?'<b>مسموح</b>':'<b>ممنوع</b>')+' — كتابة التقييمات: '+(cu.canReview?'<b>مسموح</b>':'<b>ممنوع</b>')
       + (cu.status!=='active' && cu.reason ? ' — سبب الإجراء: '+esc(cu.reason) : '')
       + '</span></section>';
   }
-  if(typeof accountActive==='function' && accountActive() && S.account){
+  if(mineTab==='orders' && typeof accountActive==='function' && accountActive() && S.account){
     h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+escU(S.account.name||'')+(S.account.email ? ' — '+escU(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+'</span>'
       + '<div class="form-actions" style="margin-top:10px">'
       + ((cu) ? '<button class="btn btn-gold btn-sm" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button>' : '')
@@ -7132,8 +7181,11 @@ function renderVendor(){
   /* EMP-001 task-first: الموظف يهبط على مهامه لا المنتجات. */
   if(_isEmpPanel && !window.__empTabChosen){
     window.__empTabChosen = true;
-    if(typeof vendorVis === 'function' && vendorVis('orders')) vendorTab = 'orders';
-    else if(typeof vendorVis === 'function' && vendorVis('bookings')) vendorTab = 'bookings';
+    /* الافتراضي بس: تبويب مقصود (رابط/تصوير/ضغطة) مايتغطاش بمهام اليوم */
+    if(vendorTab === 'products'){
+      if(typeof vendorVis === 'function' && vendorVis('orders')) vendorTab = 'orders';
+      else if(typeof vendorVis === 'function' && vendorVis('bookings')) vendorTab = 'bookings';
+    }
   }
   var isField = !!S.fields[VENDOR_BIZ];
   /* قسم الخروجات والألعاب: مورد مكان ألعاب (S.outings)، أو نشاط قسمه
@@ -7149,7 +7201,8 @@ function renderVendor(){
   var myBkCount = (isField || isOutings || isRentalCat) ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length
                           : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
                           : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
-  var h = '<div class="panel-head"><h1>' + (_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي') + '</h1></div>'
+  var _vtTitle = {products:'المنتجات',orders:'الطلبات',bookings:'الحجوزات',payments:'المدفوعات والتسويات',doctor:'مواعيدي وحجوزات المرضى',reports:'تقاريري',hours:'مواعيد العمل والإجازات',sub:'الاشتراك الشهري',team:'فريقي',customers:'عملائي وتقييماتي',offers:'العروض والكوبونات',paydetails:'بيانات الدفع',ads:'الإعلانات المدفوعة'}[vendorTab] || '';
+  var h = '<div class="panel-head"><h1>' + (_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي') + (_vtTitle ? ' — ' + _vtTitle : '') + '</h1></div>'
     + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status"><b>محتاج إجراء دلوقتي:</b> ' + ((typeof teamCan === 'function' && teamCan('viewOrders')) ? dnDashMirror(newCount) + ' طلب جديد' : 'مهامك اللي ليك صلاحية فيها بس') + ((typeof teamCan === 'function' && teamCan('viewBookings')) ? ' — والحجوزات في تبويبها' : '') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</section>' : '')
     + '<p class="muted" style="margin-top:0">'+(w4VendorTitleFor(b) ? esc(w4VendorTitleFor(b))+' '+esc((S.account&&S.account.name)||'')+' — ' : '')+'نشاطك: <b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+esc(b.area)+'. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'
@@ -7174,12 +7227,12 @@ function renderVendor(){
       h += '<section class="card" style="margin-bottom:14px;padding:18px"><b style="font-size:1.08rem">'+revApprovedTitle(b)+'</b><p style="margin:6px 0 12px;color:var(--ink-2)">أكمل إعداد نشاطك التجاري الآن في قسمك المحدد'+(catOf(b.cat) ? ' «'+esc(catOf(b.cat).name)+'»' : '')+' — المعتمد لك: '+revTermsText(b)+'.</p><button class="btn btn-gold" onclick="startOnboarding()">بدء إعداد النشاط التجاري</button></section>';
     }
   }catch(e){}
-  if(!_isEmpPanel) h += '<div class="notice notice-gold">'+icon('store')+'<span><b>حسابك واحد لكل شيء:</b> من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCustomer(\'mine\')">عرض حسابي</button></span></div>';
-  if(!_isEmpPanel){ h += w3VendorLocationBannerHTML(b); h += vendorTrustBoxHTML(b); }
+  if(!_isEmpPanel && vendorTab==='products') h += '<div class="notice notice-gold">'+icon('store')+'<span><b>حسابك واحد لكل شيء:</b> من هنا تدير نشاطك، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCustomer(\'mine\')">عرض حسابي</button></span></div>';
+  if(!_isEmpPanel && vendorTab==='products'){ h += w3VendorLocationBannerHTML(b); h += vendorTrustBoxHTML(b); }
   /* بطاقة مهمة المندوب (§3): وقت تجهيز الطلبات ونافذة الاستلام —
      يحددهما التاجر من لوحته؛ يظهران على بطاقة المهمة في مجمّع
      المناديب، ويمنعان «تم الاستلام» قبل الجاهزية. */
-  if(!_isEmpPanel) h += '<section class="card" style="margin-bottom:14px;padding:14px"><b>وقت تجهيز الطلبات</b><p class="muted small" style="margin:4px 0 10px">الوقت الذي يحتاجه طلبك عادة ليكون جاهزًا للاستلام، ونافذة الاستلام بعده — يظهر للمندوب على بطاقة المهمة («جاهز بعد X دقيقة / الساعة HH:MM») فيقبل وهو يعرف قدامه انتظار قد إيه.</p>'
+  if(!_isEmpPanel && vendorTab==='orders') h += '<section class="card" style="margin-bottom:14px;padding:14px"><b>وقت تجهيز الطلبات</b><p class="muted small" style="margin:4px 0 10px">الوقت الذي يحتاجه طلبك عادة ليكون جاهزًا للاستلام، ونافذة الاستلام بعده — يظهر للمندوب على بطاقة المهمة («جاهز بعد X دقيقة / الساعة HH:MM») فيقبل وهو يعرف قدامه انتظار قد إيه.</p>'
     + '<div class="row" style="gap:10px;flex-wrap:wrap"><label class="small">وقت التجهيز (دقيقة) <input id="w3prep-min" type="number" min="0" max="480" step="1" value="'+(Number(b.prepMinutes ?? 30))+'" style="width:80px" /></label>'
     + '<label class="small">نافذة الاستلام بعد الجاهزية (دقيقة) <input id="w3prep-win" type="number" min="5" max="240" step="1" value="'+(Number(b.pickupWindowMinutes ?? 30))+'" style="width:80px" /></label>'
     + '<button class="btn btn-green btn-sm" onclick="w3SaveVendorPrep()">حفظ وقت التجهيز</button></div></section>';
@@ -12157,8 +12210,8 @@ function w9MergedMyPayments(){
   return mine;
 }
 function renderPaymentsTab(){
-  if(!W8_MY_PAYMENTS && !W8_MY_PAYMENTS_ERR && mineTab==='payments') w8LoadMyPayments().then(function(){ try{ if(mineTab==='payments') render(); }catch(e){} });
-  if(!W4.refundsMine && !W4.refundsMineErr && mineTab==='payments') w8LoadMyRefunds().then(function(){ try{ if(mineTab==='payments') render(); }catch(e){} });
+  if(!W8_MY_PAYMENTS && !W8_MY_PAYMENTS_ERR && (mineTab==='payments' || mineTab==='refunds')) w8LoadMyPayments().then(function(){ try{ if(mineTab==='payments') render(); }catch(e){} });
+  if(!W4.refundsMine && !W4.refundsMineErr && (mineTab==='payments' || mineTab==='refunds')) w8LoadMyRefunds().then(function(){ try{ if(mineTab==='payments' || mineTab==='refunds') render(); }catch(e){} });
   /* الشكل الحي لرد GET /payments/mine: {kind, id, code, title, amount, method, vendorId, vendorName, date, paidAt} */
   var mine = w9MergedMyPayments();
   var myRefunds = W4.refundsMine || [];
@@ -12191,7 +12244,7 @@ function refundStatusCard(r){
 /* ================= Phase 4: wallet (foundation, demo) ================= */
 function renderWalletTab(){
   /* R15: المحفظة استردادات بس — تُقرأ من GET /wallet/mine؛ لا شحن، لا رصيد محلي. */
-  if(!W4.walletSrv && !W4.walletErr && mineTab==='wallet') w8LoadWallet().then(function(){ try{ if(mineTab==='wallet') render(); }catch(e){} });
+  if(!W4.walletSrv && !W4.walletErr && (mineTab==='wallet' || mineTab==='wallettx')) w8LoadWallet().then(function(){ try{ if(mineTab==='wallet' || mineTab==='wallettx') render(); }catch(e){} });
   var w = W4.walletSrv;
   var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('wallet')+'<span><b>محفظتك — أموال مستردة لك بس</b> — هذا الرصيد <b>فلوس مستحقة لك فعلًا</b> من استردادات معتمدة، وليس رصيدًا تشحنه: لا يوجد شحن رصيد في المنصة أبدًا. الرصيد يزيد بس باسترداد معتمد، وينقص بس بصرفه في طلب تالٍ من نفس النشاط، أو باستلامه كاش من النشاط بإثبات وموافقة الإدارة، أو بتحويله لك من النشاط بنفس وسيلة الدفع الأصلية وتأكيدك الاستلام — وبعدها يعود إلى صفر.</span></div>';
   if(!w){
@@ -12242,7 +12295,7 @@ function renderWalletTab(){
     h += '</div>';
   }
   /* سجل الحركات من دفتر الخادم — لا سجل محلي. */
-  h += '<div class="sec-head"><h2>سجل حركات المحفظة</h2><span class="line"></span></div><section class="card" style="padding:8px 18px"><div class="log-list">';
+  h += '<div class="sec-head" id="wallet-tx"><h2>سجل حركات المحفظة</h2><span class="line"></span></div><section class="card" style="padding:8px 18px"><div class="log-list">';
   var entries = w.entries||[];
   if(!entries.length) h += '<div class="empty" style="border:0">مفيش حركات بعد.</div>';
   entries.forEach(function(en){
@@ -16519,7 +16572,10 @@ function govExtraHTML(){
      HTML — w45GovDir() returns the seeded defaults merged with the
      owner's edits (S.govDirectory, persisted by saveState). The
      owner edits it from the admin «إدارة الوظائف والطلبات» tab. */
-  var h = '<div class="notice notice-gold" style="margin:14px 0">'+icon('landmark')+'<span>بيانات الجهات من سجلات المنصة — الجهات الحكومية المسجلة تظهر كبطاقات أنشطة في هذا القسم بتفاصيلها المسجلة على المنصة، والخدمات الحكومية الفعلية تتم عبر الجهات الرسمية وقنواتها.</span></div>';
+  var h = '<div class="sec-head" id="gov-service"><h2>طلب خدمة حكومية — الخطوات</h2><span class="line"></span></div>'
+    + '<section class="card" style="padding:16px 18px;margin-bottom:14px"><ol style="margin:0;padding-inline-start:20px;line-height:1.9"><li>اختار الجهة من الدليل تحت وافتح بياناتها (العنوان ومواعيد العمل).</li><li>جهّز أوراقك المطلوبة للخدمة قبل ما تروح.</li><li>الخدمة نفسها تتم في الجهة الرسمية — المنصة دليل إرشادي ومفيش دفع حكومي جواها.</li><li>لو بيانات جهة غلط أو ناقصة، بلّغنا من مركز المساعدة وهنراجعها.</li></ol>'
+    + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="mineTab=\'newticket\';goMine()">بلّغ عن بيانات جهة</button></div></section>'
+    + '<div class="notice notice-gold" style="margin:14px 0">'+icon('landmark')+'<span>بيانات الجهات من سجلات المنصة — الجهات الحكومية المسجلة تظهر كبطاقات أنشطة في هذا القسم بتفاصيلها المسجلة على المنصة، والخدمات الحكومية الفعلية تتم عبر الجهات الرسمية وقنواتها.</span></div>';
   if(typeof w4IsOwner === 'function' && w4IsOwner()) h += '<div class="notice" style="margin:14px 0"><span class="small">لإضافة جهة حكومية جديدة للدليل: من لوحة الإدارة — إضافة نشاط — بقسم «الخدمات الحكومية والمجتمعية»، أو عدّل الدليل من تبويب «إدارة الوظائف والطلبات».</span></div>';
   var groups = {};
   var order = [];
@@ -16664,7 +16720,7 @@ function bizExtraHTML(b){
       + '<button class="btn btn-danger btn-sm" onclick="openReportContent(\''+b.id+'\')">إبلاغ عن محتوى مخالف</button></div>';
   } else {
     REVSTARS = 5;
-    h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">قيّم تجربتك مع «'+esc(b.name)+'»</h3>'
+    h += '<section class="card form-card" id="write-review" style="margin-top:12px"><h3 style="margin:0 0 6px">قيّم تجربتك مع «'+esc(b.name)+'»</h3>'
       + '<p class="small muted" style="margin:0 0 8px">عندك عملية مكتملة مع هذا النشاط داخل التطبيق — تقييمك هيظهر هنا وسيؤثر في متوسط تقييم النشاط على طول.</p>'
       + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rev-stars" role="group" aria-label="تقييمك بالنجوم">'
       + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=5?'on':'')+'" onclick="REVSTARS='+n+';paintRevStars()" aria-label="'+n+' نجوم" aria-pressed="'+(n<=5)+'">★</button>'; }).join('')
@@ -16978,6 +17034,37 @@ function w4IsViewingTicket(c){
   if(meta.typeLabel === 'طلب موعد معاينة' || meta.kind === 'viewing') return true;
   if((c.subject||'').indexOf('طلب موعد معاينة') === 0) return true;
   return false;
+}
+function dnTicketsTabHTML(){
+  if(typeof accountActive==='function' && !accountActive()){
+    return '<section class="card" style="padding:22px;text-align:center;max-width:560px;margin:24px auto"><h2 style="margin:0 0 8px">سجّل دخولك عشان تتابع تذاكرك</h2><p class="muted">التذكرة ترتبط بحسابك وتقدر تتابع رد الإدارة عليها.</p><div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="openLogin()">تسجيل الدخول</button><button class="btn btn-gold" onclick="openRegister()">إنشاء حساب جديد</button></div></section>';
+  }
+  var mine = (S.complaints||[]).filter(function(c){ return c.mine && !(typeof w4IsViewingTicket==='function' && w4IsViewingTicket(c)); });
+  var list = '<div class="sec-head"><h2>تذاكري — شكاواي واقتراحاتي</h2><span class="line"></span><p>'+mine.length+'</p></div>';
+  if(!mine.length) list += '<div class="empty">لا توجد تذاكر بعد — افتح تذكرة من النموذج وهيظهر رد الإدارة هنا.</div>';
+  else{
+    list += '<div class="grid" style="gap:10px">';
+    mine.forEach(function(c){
+      list += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.subject||'تذكرة')+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+ltr(c.no||'')+' — '+esc(c.type||'')+'</span><br /><span class="small muted">'+esc(c.details||'')+'</span>'
+        + (c.reply ? '<br /><span class="small"><b>رد الإدارة:</b> '+esc(c.reply)+'</span>' : '')
+        + '<br /><span class="small muted">'+esc(c.time||'')+'</span></div></div>';
+    });
+    list += '</div>';
+  }
+  var form = '<div class="sec-head"><h2>فتح تذكرة دعم — شكوى أو اقتراح</h2><span class="line"></span></div>'
+    + '<section class="card form-card dn-support-ticket-form"><div class="form-grid">'
+    + '<div class="field"><label for="cmp-type">النوع</label><select id="cmp-type"><option>شكوى</option><option>اقتراح</option><option>استفسار</option></select></div>'
+    + '<div class="field"><label for="cmp-subject">الموضوع *</label><input id="cmp-subject" aria-required="true" placeholder="عنوان مختصر" /></div></div>'
+    + '<div class="form-grid" style="margin-top:10px">'
+    + '<div class="field"><label for="cmp-kind">نوع المشكلة</label><select id="cmp-kind"><option value="order">طلب</option><option value="booking">حجز</option><option value="payment">دفع</option><option value="technical">فني</option><option value="other" selected>أخرى</option></select></div>'
+    + '<div class="field"><label for="cmp-ref">الطلب / الحجز المرتبط (اختياري)</label><input id="cmp-ref" placeholder="مثال: DN-XXXX أو BK-XXXX" /></div></div>'
+    + '<div class="form-grid" style="margin-top:10px">'
+    + '<div class="field"><label for="cmp-priority">الأولوية</label><select id="cmp-priority"><option value="urgent">عاجلة</option><option value="high">عالية</option><option value="normal" selected>عادية</option><option value="low">منخفضة</option></select></div>'
+    + '<div class="field"><label for="cmp-att-name">اسم المرفق (اختياري — لا يوجد رفع ملفات)</label><input id="cmp-att-name" placeholder="مثال: صورة-الإيصال.jpg" /></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="cmp-att-note">ملاحظة عن المرفق (اختياري)</label><input id="cmp-att-note" placeholder="اشرح ما في المرفق باختصار…" /></div>'
+    + '<div class="field" style="margin-top:10px"><label for="cmp-details">التفاصيل *</label><textarea id="cmp-details" aria-required="true" rows="3" placeholder="اشرح الشكوى أو الاقتراح بالتفصيل…"></textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="submitComplaint(this)">فتح التذكرة وإرسالها إلى الإدارة</button></div></section>';
+  return (typeof mineTab!=='undefined' && mineTab==='newticket') ? (form + list) : (list + form);
 }
 function renderHelpTab(){
   var h = '<div class="sec-head" style="margin-top:2px"><h2>محادثة الدعم</h2><span class="line"></span></div>'
@@ -20056,7 +20143,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'coupons', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting', 'receipt-review':'__owner__', broadcast:'__owner__', sessionpolicy:'__owner__', ownerprofile:'__owner__'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', receivables:'budget', 'budget-planning':'budget', recurring:'budget', 'budget-alerts':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', wallet:'wallet', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'coupons', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting', 'receipt-review':'__owner__', broadcast:'__owner__', sessionpolicy:'__owner__', ownerprofile:'__owner__'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -20139,6 +20226,7 @@ function adminTabVisible(tab){
     merchants: ['vendors.view', 'vendors.approve', 'vendors.manage'],
     trust: ['vendors.view', 'vendors.approve', 'vendors.manage'],
     subs: ['subscriptions.view', 'subscriptions.manage'],
+    wallet: ['wallet.view', 'subscriptions.manage'],
     /* القسم المالي: تقرير (admin.reports/budget) أو تسويات
        (subscriptions.manage) — والأقسام داخله مفصولة بنفس الأكواد */
     finance: ['admin.reports', 'budget.view', 'budget.manage', 'subscriptions.manage'],
@@ -25128,7 +25216,7 @@ function renderBizPage(){
     h += '<div class="sec-head"><h2>'+(_isOutBiz ? 'حجز مكان الألعاب' : 'حجز الملعب')+'</h2><span class="line"></span><p>اختر التاريخ وبعدين الفترة المتاحة</p></div>'
        + '<section class="card form-card" id="bkZone">'+bookingHTML(b)+'</section>';
   }
-  h += '<div class="sec-head"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
+  h += '<div class="sec-head" id="book-service"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة وطلب الخدمة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
   if(!prods.length && !dnCatalogReady()){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); }
   else if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
   else { h += '<div class="grid prod-grid">'; prods.forEach(function(p){ h += prodCard(p,false); }); h += '</div>'; }
@@ -25256,9 +25344,9 @@ function renderCatPage(){
   h += '<div class="cat-hero" style="background:linear-gradient(140deg,'+(c.color||'#4b3ca3')+','+shade(c.color||'#4b3ca3')+')"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+esc(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
   if(!c.enabled) h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span>هذا القسم معطّل دلوقتي من لوحة الإدارة (المالك) — يظهر هنا للمراجعة بس، ولا يظهر في الصفحة الرئيسية للمستخدم.</span></div>';
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
-  if(c.id==='doctors' || c.id==='outings'){ h += extras; }
+  if(c.id==='doctors' || c.id==='outings' || c.id==='homesvc' || c.id==='transport' || c.id==='edu' || c.id==='gov' || c.id==='estate' || c.id==='cars' || c.id==='classified'){ h += extras; }
   if(!dnCatalogReady() && !list.length){ h += dnCatalogStateHTML('جاري تحميل أنشطة هذا القسم…'); return h; }
-  if(!list.length && c.id!=='doctors' && c.id!=='outings' && !(c.id==='cars' && CARS_KIND_FILTER)){ h += '<div class="empty">لسه مفيش أنشطة ظاهرة في هذا القسم — جرّب قسمًا تاني أو ارجع بعد شوية.</div>'; if(c.id!=='doctors' && c.id!=='outings') h += extras; return h; }
+  if(!list.length && c.id!=='doctors' && c.id!=='outings' && !(c.id==='cars' && CARS_KIND_FILTER)){ h += '<div class="empty">لسه مفيش أنشطة ظاهرة في هذا القسم — جرّب قسمًا تاني أو ارجع بعد شوية.</div>'; if(['doctors','outings','homesvc','transport','edu','gov','estate','cars','classified'].indexOf(c.id)<0) h += extras; return h; }
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this, \'.biz-card\', \'.biz-grid\')" /></div>'
     /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
@@ -25273,7 +25361,7 @@ function renderCatPage(){
     h += '<div class="empty">لا توجد أنشطة «'+esc(carsKindLabel(CARS_KIND_FILTER))+'» مطابقة للفلتر الحالي — جرّب «الكل» أو نوعًا آخر من الفلتر أعلاه.</div>';
   }
   h += (typeof adsCatHTML==='function' ? adsCatHTML(c.id) : '');
-  if(c.id!=='doctors' && c.id!=='outings') h += extras;
+  if(['doctors','outings','homesvc','transport','edu','gov','estate','cars','classified'].indexOf(c.id)<0) h += extras;
   return h;
 }
 /* ---------- التسجيل برقم سري + تسجيل الدخول بالإيميل والرقم السري ---------- */
@@ -26099,7 +26187,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (19)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق كاش'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount(((typeof W4!=='undefined' && W4 && W4.refundsSrv)||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!((typeof W4!=='undefined' && W4 && W4.refundsSrv)))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['wallet','محفظة الاستردادات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق كاش'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount(((typeof W4!=='undefined' && W4 && W4.refundsSrv)||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!((typeof W4!=='undefined' && W4 && W4.refundsSrv)))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount((S.listings||[]).filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount((S.reports||[]).filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount((S.complaints||[]).filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['backup','النسخ الاحتياطي'],['broadcast','إعلان عام — إشعار للكل'],['sessionpolicy','سياسة الجلسات'],['ownerprofile','حسابي — ملف المالك'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -26137,6 +26225,7 @@ function renderAdmin(){
   else if(adminTab==='resprices' && typeof adminResPrices==='function') h += adminResPrices();
   else if(adminTab==='prodreview') h += adminProdReview();
   else if(adminTab==='finance') h += adminFinance();
+  else if(adminTab==='wallet') h += '<div class="sec-head"><h2>محفظة الاستردادات</h2><span class="line"></span></div>' + ((typeof w4OwnerWalletHTML==='function') ? w4OwnerWalletHTML() : '<div class="empty">المحفظة غير متاحة دلوقتي.</div>');
   else if(adminTab==='empcomm') h += adminEmpComm();
   else if(adminTab==='budget') h += adminBudgetPL();
   else if(adminTab==='budget-compare') h += adminBudgetCompare();
@@ -51862,7 +51951,17 @@ function adminBackup(){
       try{
         if(window.__dnEntered && !__dnSyncScheduled){
           __dnSyncScheduled = true;
-          var run = function(){ __dnSyncScheduled = false; try{ dnSyncScreenHash(); }catch(e){} };
+          var run = function(){ __dnSyncScheduled = false; try{
+              var _h = (typeof navHash==='function') ? navHash() : '';
+              if(window.__dnLastScreenHash && _h && window.__dnLastScreenHash !== _h){
+                var _z = document.getElementById('toastZone');
+                if(_z) Array.prototype.slice.call(_z.children).forEach(function(c){ if(!(c.getAttribute && c.getAttribute('data-sticky'))) c.remove(); });
+              }
+              if(_h) window.__dnLastScreenHash = _h;
+              dnSyncScreenHash();
+              var _at = document.querySelector('.tabs .tab-btn.active');
+              if(_at && _at.scrollIntoView) _at.scrollIntoView({block:'nearest', inline:'center'});
+            }catch(e){} };
           if(window.queueMicrotask) window.queueMicrotask(run); else setTimeout(run, 0);
         }
       }catch(e){}
@@ -52325,7 +52424,7 @@ var DICT = {
     'بنراجع حالة توليد الصور…':'Checking image generation status…',
     'باقي توليدات النهاردة:':'Generations left today:',
     'معاينة الصورة المولّدة بالذكاء الاصطناعي':'AI-generated image preview','تعديل المنتج':'Edit product','مسح المنتج':'Delete product',
-    'إعلاناتي':'My ads','إضافة إعلان':'Add ad','موظفو نشاطي':'My business team','طلبات نشاطي':'My business orders',
+    'إعلاناتي':'My ads','تذاكري':'My tickets','فتح تذكرة دعم':'Open a support ticket','طلبات الاسترداد':'Refund requests','حركات محفظتي':'My wallet transactions','محفظة الاستردادات':'Refund wallet','تم بنجاح':'Done successfully','مفيش حاجة هنا لسه':'Nothing here yet','طلب خدمة حكومية — الخطوات':'Government service request — steps','إضافة إعلان':'Add ad','موظفو نشاطي':'My business team','طلبات نشاطي':'My business orders',
     'حجوزات نشاطي':'My business bookings','مدفوعات نشاطي':'My business payments','تقارير نشاطي':'My business reports',
     'نسخ المنتج':'Copy product','عاوز تبيع حاجة؟':'Want to sell something?',
     'أضف منتج لنشاطي':'Add a product to my business','انشر إعلان في الإعلانات المبوبة':'Post a classified ad',
