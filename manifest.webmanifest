@@ -1,5 +1,5 @@
 {
-  "background_color": "#0b3d2a",
+  "background_color": "#241a4d",
   "categories": [
     "shopping",
     "business"
@@ -33,5 +33,5 @@
   "scope": "./",
   "short_name": "ديرب نجم",
   "start_url": "./",
-  "theme_color": "#0b3d2a"
+  "theme_color": "#241a4d"
 }
