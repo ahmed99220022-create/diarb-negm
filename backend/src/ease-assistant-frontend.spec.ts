@@ -87,6 +87,13 @@ describe('how-to guides: 3 steps + navigation button', () => {
     expect(HTML).toContain("teamCan('viewOrders')) ? dnDashMirror(newCount)");
     expect(HTML).toContain('ASST = []; HELPCHAT = [];');
   });
+  it('assistant data answers do not mislabel (specialty, service type, stock)', () => {
+    expect(HTML).toContain("'جلديه'");
+    expect(HTML).not.toContain("'جعنده'");
+    expect(HTML).toContain('normAr(svcHit)');
+    expect(HTML).toContain('p.qtyOut || p.stock===0');
+    expect(HTML).toContain("mineTab='help';goMine()");
+  });
   it('guide runs before generic answers in asstAnswer', () => {
     expect(HTML).toContain('var _guide = asstGuideAnswer(Q); if(_guide) return _guide;');
   });

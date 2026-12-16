@@ -19515,7 +19515,7 @@ function asstAnswer(q){
   }
   /* صاحب المنصة */
   if(Q.indexOf('صاحب المنص')>-1 || Q.indexOf('صاحب التطبيق')>-1 || Q.indexOf('مالك المنص')>-1 || Q.indexOf('مين صاحب')>-1 || Q.indexOf('احمد نجاح')>-1){
-    return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b> — مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goMine()">مركز المساعدة</button>';
+    return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b> — مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.<br /><button class="btn btn-green btn-sm" onclick="closeModal();mineTab='help';goMine()">مركز المساعدة</button>';
   }
   /* نشاط بعينه مذكور بالاسم في السؤال — يُجاب عنه هو قبل القائمة العامة */
   var namedBiz = null;
@@ -19557,7 +19557,7 @@ function asstAnswer(q){
   }
   /* Outings & games availability — نفس فرع الملعب أعلاه بصياغة المكان
      (ملاهي أطفال/بلايستيشن/بولينج/خروجات/ألعاب) */
-  if(Q.indexOf('ملاهي')>-1 || Q.indexOf('بلايستيشن')>-1 || Q.indexOf('بلاي ستيشن')>-1 || Q.indexOf('بولينج')>-1 || Q.indexOf('خروج')>-1 || Q.indexOf('العاب')>-1 || Q.indexOf('ألعاب')>-1){
+  if(Q.indexOf('ملاهي')>-1 || Q.indexOf('بلايستيشن')>-1 || Q.indexOf('بلاي ستيشن')>-1 || Q.indexOf('بولينج')>-1 || (Q.indexOf('خروج')>-1 && Q.indexOf('حساب')<0) || Q.indexOf('العاب')>-1 || Q.indexOf('ألعاب')>-1){
     var ob = asstOutingsBiz();
     if(!ob) return asstNoResult();
     var of = (S.outings && S.outings[ob.id]) || null;
@@ -19574,10 +19574,10 @@ function asstAnswer(q){
   }
   /* Doctor by specialty */
   if(Q.indexOf('دكتور')>-1 || Q.indexOf('طبيب')>-1 || Q.indexOf('عياده')>-1){
-    var specs = ['اطفال','اسنان','عيون','جعنده','عظام','باطنه','تقويم'];
+    var specs = ['اطفال','اسنان','عيون','جلديه','عظام','باطنه','تقويم','نسا','قلب','مخ','اعصاب','انف','اذن','مسالك','جراحه'];
     var found = null;
     specs.forEach(function(s){ if(Q.indexOf(s)>-1) found = s; });
-    var docs = found ? S.doctors.filter(function(d){ var b = bizOf(d.biz); return normAr(d.spec).indexOf(found)>-1 || normAr(d.name).indexOf(found)>-1 || (b && normAr(b.name + ' ' + (b.desc||'')).indexOf(found)>-1); }) : S.doctors.slice(0,3);
+    var docs = (S.doctors||[]).filter(function(d){ var b = bizOf(d.biz); if(!b || !b.active) return false; if(!found) return true; return normAr(d.spec||'').indexOf(found)>-1 || (b && normAr(b.name + ' ' + (b.desc||'')).indexOf(found)>-1); }).slice(0,5);
     if(!docs.length) return asstNoResult();
     var h = 'دي النتائج الحقيقية من دليل أطباء التطبيق:<br />';
     docs.forEach(function(d){
@@ -19588,7 +19588,7 @@ function asstAnswer(q){
   }
   /* Cheapest mobile shop */
   if(Q.indexOf('موبايل')>-1 || Q.indexOf('هاتف')>-1){
-    var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; var nm = normAr(p.name || ''); return nm.indexOf('هاتف')>-1 || nm.indexOf('موبايل')>-1 || p.cmp==='smartx5'; }).slice().sort(function(a,b2){ return a.price-b2.price; });
+    var phones = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || b.cat!=='mobiles' || !b.active || !prodVisible(p)) return false; var nm = normAr(p.name || ''); if(p.qtyOut || p.stock===0) return false; return nm.indexOf('هاتف')>-1 || nm.indexOf('موبايل')>-1 || p.cmp==='smartx5'; }).slice().sort(function(a,b2){ return a.price-b2.price; });
     if(!phones.length) return asstNoResult();
     var best = phones[0]; var bb = bizOf(best.biz);
     return 'أرخص موبايل على المنصة من بين '+phones.length+' هاتفًا معروضًا: <b>'+esc(best.name)+'</b> بسعر <b>'+egp(best.price)+'</b> في محل «'+esc(bb?bb.name:'')+'».<br />' + (best.cmp ? '<button class="btn btn-green btn-sm" onclick="closeModal();openCompare(\''+best.id+'\')">قارن السعر في كل المحلات</button> ' : '') + '<button class="btn btn-soft btn-sm" onclick="closeModal();goCat(\'mobiles\')">قسم الموبايلات</button>';
@@ -19601,28 +19601,28 @@ function asstAnswer(q){
   if(svcHit){
     var provs = [];
     (S.businesses||[]).filter(function(b){ return b.cat==='homesvc' && b.active; }).forEach(function(b){
-      (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p); }).forEach(function(p){ provs.push({name:b.name+' — '+p.name, price:p.price}); });
+      (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p) && normAr(p.name+' '+(p.desc||'')+' '+(b.desc||'')).indexOf(normAr(svcHit))>-1; }).forEach(function(p){ provs.push({name:b.name+' — '+p.name, price:p.price}); });
     });
     if(!provs.length) return asstNoResult();
     var h2 = 'مقدمو خدمة «'+esc(svcHit)+'» المسجلون على المنصة:<br />';
-    provs.forEach(function(p){ h2 += '<br /><b>'+esc(p.name)+'</b> — '+egp(p.price); });
+    provs.slice(0,5).forEach(function(p){ h2 += '<br /><b>'+esc(p.name)+'</b> — '+egp(p.price); });
     return h2 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'homesvc\')">اطلب الخدمة واستقبل العروض</button>';
   }
   /* Open pharmacy */
   if(Q.indexOf('صيدليه')>-1 || Q.indexOf('صيدلية')>-1 || Q.indexOf('دواء')>-1 || Q.indexOf('دوا')>-1){
-    var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active && x.hours.indexOf('24')>-1; });
+    var open24 = S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active && String(x.hours||'').indexOf('24')>-1; });
     var list = open24.length ? open24 : S.businesses.filter(function(x){ return x.cat==='pharmacy' && x.active; });
     if(!list.length) return asstNoResult();
     var h3 = 'الصيدليات المسجلة في التطبيق:<br />';
-    list.forEach(function(x){ h3 += '<br /><b>'+esc(x.name)+'</b> — '+esc(x.area)+' — مواعيدها: '+esc(x.hours); });
+    list.forEach(function(x){ h3 += '<br /><b>'+esc(x.name)+'</b> — '+esc(x.area)+' — مواعيدها: '+esc(x.hours||'—'); });
     return h3 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'pharmacy\')">ابحث عن دواء أو ارفع روشتة</button>';
   }
   /* Restaurant */
   if(Q.indexOf('مطعم')>-1 || Q.indexOf('اكل')>-1 || Q.indexOf('مشويات')>-1){
-    var rests = S.businesses.filter(function(x){ return x.cat==='food' && x.active; }).slice().sort(function(a,b2){ return b2.rating-a.rating; });
+    var rests = S.businesses.filter(function(x){ return x.cat==='food' && x.active; }).slice().sort(function(a,b2){ return (b2.rating||0)-(a.rating||0); });
     if(!rests.length) return asstNoResult();
     var h4 = 'أعلى المطاعم تقييمًا:<br />';
-    rests.slice(0,3).forEach(function(x){ h4 += '<br /><b>'+esc(x.name)+'</b> — ★ '+x.rating.toFixed(1)+' — '+esc(x.area); });
+    rests.slice(0,3).forEach(function(x){ h4 += '<br /><b>'+esc(x.name)+'</b> — ★ '+(typeof x.rating==='number' ? x.rating.toFixed(1) : '—')+' — '+esc(x.area); });
     return h4 + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'food\')">تصفح المطاعم واطلب</button>';
   }
   /* Jobs */
