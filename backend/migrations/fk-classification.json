@@ -246,6 +246,16 @@
    "class": "C-varchar-convert-first"
   },
   {
+   "table": "bookable_resources",
+   "column": "assignedUserId",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; assigned employee account, assignment grants nothing alone; convert type after orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
    "table": "bookings",
    "column": "userId",
    "target": "users",

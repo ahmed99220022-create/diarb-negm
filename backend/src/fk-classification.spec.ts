@@ -40,7 +40,7 @@ describe('fk-classification manifest', () => {
     const unclassified = [...live].filter((k) => !classified.has(k)).sort();
     const stale = [...classified.keys()].filter((k) => !live.has(k)).sort();
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] });
-    expect(live.size).toBe(190); // +ai_product_image_variants (4) +points_ledger_entries userId/sourceId (2)
+    expect(live.size).toBe(191); // +ai_product_image_variants (4) +points_ledger_entries userId/sourceId (2)
 
     // Every row carries a decision, and only D-non-fk may lack a target.
     for (const r of manifest.columns) {
@@ -51,7 +51,7 @@ describe('fk-classification manifest', () => {
     expect(byClass('A-existing-fk')).toBe(5);
     expect(byClass('B-uuid-ready')).toBe(27); // +ai_product_image_variants vendorId/productId
     expect(byClass('D-non-fk')).toBe(16); // +points_ledger_entries.sourceId polymorphic (sourceType)
-    expect(byClass('C-varchar-convert-first')).toBe(102); // +points_ledger_entries.userId varchar
+    expect(byClass('C-varchar-convert-first')).toBe(103); // +points_ledger_entries.userId varchar
     expect(byClass('E-actor')).toBe(40); // +ai variants requestedBy/decidedBy
   });
 });

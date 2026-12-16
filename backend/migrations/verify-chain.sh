@@ -121,6 +121,7 @@ FILES=(
   ai-product-image-variants.sql
   notification-en-columns.sql
   content-i18n-ar-columns.sql
+  clinic-emergency-scheduling.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

@@ -536,6 +536,14 @@ export class FinanceService {
     const teamVendorIds: string[] = [];
     for (const r of teamRows) {
       if (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')) {
+        // Clinic scope fail-closed: finance reports/exports aggregate
+        // the whole activity, so a payments.view grant scoped to
+        // named doctors (or none) must not open activity-wide
+        // reports. The scoped secretary still gets his doctors'
+        // filtered payments list; activity-wide finance needs a
+        // legacy/all-scope grant from the activity owner.
+        const entry = r.resourceScopes?.['payments.view'];
+        if (entry !== undefined && !entry.includes('*')) continue;
         teamVendorIds.push(r.vendorId);
       }
     }

@@ -362,6 +362,13 @@
       .dn-auth-form .dn-auth-grid>.field{margin-top:0 !important}
       @media (min-width:900px){.sheet:has(>.dn-auth-form){max-width:1180px}.dn-auth-form .dn-auth-grid{grid-template-columns:1fr 1fr;gap:14px 18px}}
       .form-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+      /* زوج حقول (من/حتى الطارئ واقتراحاته): عمودان متساويان يملآن
+         عرض المحتوى على الديسكتوب — .form-grid بـauto-fill كان
+         بيحصر الحقلين في أول عمودين ~210px فالتاريخ/الوقت يتقص
+         (إنجليزي ديسكتوب) وباقي العرض فاضي؛ الموبايل عمود واحد. */
+      .dn-pair-grid{display:grid;grid-template-columns:1fr;gap:12px}
+      .dn-pair-grid>.field{min-width:0}
+      @media (min-width:700px){.dn-pair-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 18px}}
       .field{display:flex;flex-direction:column;gap:5px}
       .field label{font-weight:800;font-size:.88rem;color:var(--ink-2)}
       .field input,.field select,.field textarea{border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface);outline:0;width:100%}
@@ -7191,16 +7198,19 @@ function renderVendor(){
      اللي بره صلاحيته من الـ HTML قبل العرض. */
   try{
     if(typeof isVendorStaffOf === 'function' && isVendorStaffOf(VENDOR_BIZ)){
-      var _tabPerm = {orders:'viewOrders', bookings:'viewBookings',
+      var _tabPerm = {orders:'viewOrders', bookings:'viewBookings', hours:'rescheduleBookings',
         payments:null, doctor:'viewBookings', svc:'viewBookings', rx:'viewOrders', svcreq:'viewServiceRequests',
         reports:'viewPayments'};
-      var _ownerOnlyTabs = ['sub','paydetails','ads','team','jobs','field','hall','hours','customers','offers'];
+      /* hours مش هنا: السكرتير بصلاحية إعادة جدولة/إدارة موارد
+         يفتح المواعيد والغياب الطارئ، وبتتفلتر بالصلاحية تحت */
+      var _ownerOnlyTabs = ['sub','paydetails','ads','team','jobs','field','hall','customers','offers'];
       _ownerOnlyTabs.forEach(function(t){
         h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
       });
       Object.keys(_tabPerm).forEach(function(t){
         var perm = _tabPerm[t];
-        var ok = (t === 'payments') ? (teamCan('viewPayments') || teamCan('confirmReceipts') || teamCan('viewRefunds') || teamCan('cashProofRefunds')) : teamCan(perm);
+        var ok = (t === 'payments') ? (teamCan('viewPayments') || teamCan('confirmReceipts') || teamCan('viewRefunds') || teamCan('cashProofRefunds'))
+          : (t === 'hours') ? (teamCan('rescheduleBookings') || teamCan('manageResources')) : teamCan(perm);
         if(!ok) h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
       });
       /* أزرار أفعال بره الصلاحية تتشال أصلًا */
@@ -7254,8 +7264,86 @@ function vendorHoursTab(b){
     + '<button class="btn btn-ghost" onclick="clearVendorVacation(\''+b.id+'\')">إنهاء الإجازة</button></div>'
     + ((b.closedFrom && b.closedUntil) ? '<div class="form-actions" style="margin-top:10px"><button class="btn btn-soft" onclick="loadAffectedBookings(\''+b.id+'\',\''+escJs(b.closedFrom)+'\',\''+escJs(b.closedUntil)+'\')">عرض المواعيد المتأثرة بالإجازة</button></div>' : '')
     + '<div id="vh-affected" style="margin-top:14px"></div>'
+    + resourceAbsenceHTML(b)
     + '</section>';
   return h;
+}
+/* غياب طارئ لطبيب/مورد واحد (أحمد 2026-12-16): باقي الأطباء يفضلوا
+   شغالين، والحجز الجديد في فترة الغياب يقف، والمتأثرين يظهروا
+   باقتراحات متسلسلة حوالين الحجوزات القائمة — النقل بتأكيد بشري. */
+function resourceAbsenceHTML(b){
+  var resources = [];
+  try{ resources = (W3.resources||[]).filter(function(r){ return r.vendorId===b.id; }); }catch(e){}
+  if(!resources.length) return '';
+  return '<hr style="margin:18px 0" /><h3>غياب طارئ لطبيب أو مورد واحد</h3>'
+    + '<p class="small muted">اختر الطبيب وفترة غيابه — باقي الأطباء والموارد يفضلوا متاحين، والحجز الجديد عند الطبيب ده في الفترة دي يقف فورًا، والمواعيد المتأثرة تظهر باقتراحات جديدة حوالين حجوزات المرضى التانيين.</p>'
+    + '<div class="field"><label for="ra-resource">الطبيب / المورد</label><select id="ra-resource">'
+    + resources.map(function(r){ return '<option value="'+esc(r.id)+'">'+esc(r.nameAr||r.id)+'</option>'; }).join('')
+    + '</select></div>'
+    + '<div class="dn-pair-grid"><div class="field"><label for="ra-from">الغياب من</label><input id="ra-from" type="datetime-local" /></div>'
+    + '<div class="field"><label for="ra-to">الغياب حتى</label><input id="ra-to" type="datetime-local" /></div></div>'
+    + '<div class="field"><label for="ra-reason">السبب (اختياري — بيظهر للعميل المتأثر)</label><input id="ra-reason" placeholder="مثال: ظرف طارئ" /></div>'
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="submitResourceAbsence(\''+b.id+'\')">تسجيل الغياب وعرض المواعيد المتأثرة</button></div>'
+    + '<div id="ra-result" style="margin-top:14px"></div>';
+}
+function submitResourceAbsence(bizId){
+  var resourceId = ((document.getElementById('ra-resource')||{}).value || '').trim();
+  var from = ((document.getElementById('ra-from')||{}).value || '').trim();
+  var to = ((document.getElementById('ra-to')||{}).value || '').trim();
+  var reason = ((document.getElementById('ra-reason')||{}).value || '').trim();
+  var box = document.getElementById('ra-result');
+  if(!resourceId || !from || !to){ toast('اختر الطبيب وفترة الغياب من وإلى الأول.', true); return; }
+  if(box) box.innerHTML = '<p class="small muted">جاري تسجيل الغياب وحساب المواعيد المتأثرة والاقتراحات…</p>';
+  apiPost('/resources/' + resourceId + '/emergency-absence', {
+    startsAt: new Date(from).toISOString(), endsAt: new Date(to).toISOString(),
+    reason: reason || null
+  }).then(function(res){
+    window.__raProposals = res;
+    window.__raBizId = bizId;
+    var affected = res.affected || [], proposals = res.proposedMoves || [];
+    if(!box) return;
+    if(!affected.length){
+      box.innerHTML = '<div class="notice notice-green">'+icon('info')+'<span>اتسجل الغياب ومفيش مواعيد متأثرة — الحجز الجديد في الفترة دي واقف عند المورد ده بس.</span></div>';
+      return;
+    }
+    var byId = {};
+    proposals.forEach(function(m){ byId[m.bookingId] = m; });
+    var h = '<div class="notice notice-gold">'+icon('info')+'<span><b>'+affected.length+' موعد متأثر</b> — العملاء اتبلغوا إن موعدهم هيتجدول. راجع الاقتراحات دي وعدّل أي معاد قبل التأكيد؛ مفيش موعد اتنقل لسه.</span></div><div class="grid" style="gap:10px;margin-top:10px">';
+    affected.forEach(function(a, i){
+      var m = byId[a.id] || {};
+      h += '<div class="card row-card"><div class="grow"><b>'+esc(a.bookingNumber||'')+' — '+esc(a.customerName||'عميل')+'</b>'
+        + (a.customerPhone ? ' <span class="small muted">'+ltr(a.customerPhone)+'</span>' : '')
+        + '<br /><span class="small muted">القديم: '+esc(a.date||'')+' '+esc(a.startTime||'')+'</span>'
+        + (m.date ? '<div class="dn-pair-grid" style="margin-top:8px"><div class="field"><label for="ra-date-'+i+'">التاريخ المقترح</label><input id="ra-date-'+i+'" type="date" value="'+esc(m.date)+'" /></div><div class="field"><label for="ra-time-'+i+'">الوقت المقترح</label><input id="ra-time-'+i+'" type="time" value="'+esc(m.startTime||'')+'" /></div></div>'
+          : '<br /><span class="small" style="color:var(--danger,#b91c1c)">مفيش معاد مقترح متاح في الأفق الحالي — تواصل مع العميل لمعاد أبعد أو إلغاء واسترداد حسب السياسة.</span>')
+        + '</div></div>';
+    });
+    h += '</div><div class="form-actions" style="margin-top:12px"><button class="btn btn-green" onclick="confirmResourceAbsenceMoves()">تأكيد نقل المواعيد المقترحة</button></div>';
+    box.innerHTML = h;
+  }).catch(function(err){
+    if(box) box.innerHTML = '';
+    toast(srvErrMsg(err, 'ماقدرناش نسجل الغياب — حاول مرة أخرى.'), true);
+  });
+}
+function confirmResourceAbsenceMoves(){
+  var res = window.__raProposals, bizId = window.__raBizId;
+  if(!res || !bizId){ toast('سجل الغياب الأول عشان تظهر الاقتراحات.', true); return; }
+  var moves = [];
+  (res.affected || []).forEach(function(a, i){
+    var date = ((document.getElementById('ra-date-' + i)||{}).value || '').trim();
+    var startTime = ((document.getElementById('ra-time-' + i)||{}).value || '').trim();
+    if(date && startTime) moves.push({bookingId: a.id, date: date, startTime: startTime});
+  });
+  if(!moves.length){ toast('مفيش مواعيد مقترحة جاهزة للنقل.', true); return; }
+  apiPost('/bookings/reschedule-batch', {
+    vendorId: bizId, moves: moves,
+    reason: (res.window && res.window.reason) || 'ظرف طارئ'
+  }).then(function(){
+    toast('تم نقل '+moves.length+' موعد وإبلاغ العملاء بالمواعيد الجديدة.');
+    window.__raProposals = null;
+    try{ if(typeof w3RefreshAll === 'function') w3RefreshAll().catch(function(){}); }catch(e){}
+    render();
+  }).catch(function(err){ toast(vhAffectedErrMsg(err), true); });
 }
 function saveVendorHours(bizId){
   var days = [];
@@ -17000,7 +17088,7 @@ function toggleDocSlot(docId, idx, on){
   /* R35 (D6): التعطيل يُحفَظ على المنصة (PATCH /resources/:id
      {disabledSlots}) — لا محلي بعض بس، وإلا عادت الفترة مع أول مزامنة. */
   var resId = null;
-  try{ (W3.resources||[]).forEach(function(r){ if(r.vendorId===d.biz && r.type==='doctor') resId = r.id; }); }catch(e){}
+  try{ (W3.resources||[]).forEach(function(r){ if(r.id===docId && r.type==='doctor') resId = r.id; }); }catch(e){}
   var disabled = [];
   (d.slots||[]).forEach(function(s){ var f = (s.from!==undefined ? s.from : s.h); if(f!==undefined && !s.on) disabled.push(f); });
   var applyLocal = function(){
@@ -17080,7 +17168,7 @@ function saveDoctorProfile(docId){
     prices.push(pv);
   }
   var resId = null;
-  (W3.resources||[]).forEach(function(r){ if(r.vendorId===d.biz && r.type==='doctor') resId = r.id; });
+  (W3.resources||[]).forEach(function(r){ if(r.id===docId && r.type==='doctor') resId = r.id; });
   /* R35 (D6): الفترات المعطَّلة تُرسَل مع بيانات الطبيب — حفظ واحد
      على المنصة يشمل السعر والساعات والأيام والإجازات والإعادات
      والفترات المعطَّلة. */
@@ -20123,7 +20211,7 @@ function saveDoctorHours(docId){
      بس، وإلا عادت القيم القديمة مع أول مزامنة. بلا مورد خادم يُطبَّق
      الحفظ المحلي كما قبل. */
   var resId = null;
-  try{ (W3.resources||[]).forEach(function(r){ if(r.vendorId===d.biz && r.type==='doctor') resId = r.id; }); }catch(e){}
+  try{ (W3.resources||[]).forEach(function(r){ if(r.id===docId && r.type==='doctor') resId = r.id; }); }catch(e){}
   if(!resId){ applyLocal(); toast('حُفظت ساعات عمل «'+d.name+'» (من '+fmtHour(from)+' إلى '+fmtHour(to)+') وسعر الكشف '+egp(fee)+' — الفترات الجديدة ظاهرة الآن للمرضى.'); return; }
   /* R35 (D6): الفترات المعطَّلة داخل النافذة الجديدة تُرسَل مع
      الساعات — حفظ واحد على المنصة يشمل الساعات والفترات. */
@@ -38480,6 +38568,24 @@ function teamPermRowHTML(b, m, p, busy){
     return teamKeyForCode(w.code) === p.key && teamWindowState(w) !== 'past';
   }).map(function(w){ return teamWindowPillHTML(b.id, m, w, busy); }).join(' ');
   if(pills) h += '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:2px 0 8px">' + pills + '</div>';
+  /* نطاق الطبيب/المورد (عيادة متعددة الأطباء): السكرتير يشوف
+     وينقل مواعيد الأطباء المحددين بس، أو كل الموارد صراحة. */
+  var scopedCodes = ['bookings.view','bookings.create','bookings.cancel','bookings.reschedule','bookings.confirm_payment','bookings.delete','resources.create','payments.view','refunds.view'];
+  if(on && scopedCodes.indexOf(p.code) > -1){
+    var resources = [];
+    try{ resources = (W3.resources||[]).filter(function(r){ return r.vendorId===b.id; }); }catch(e){}
+    if(resources.length){
+      var scopes = (m.server && m.server.resourceScopes) || m.resourceScopes || {};
+      var cur = scopes[p.code];
+      var curVal = !cur ? '*' : (cur.indexOf('*') > -1 ? '*' : (cur[0] || ''));
+      h += '<div class="field" style="margin:0 0 10px"><label for="tm-scope-'+esc(m.id)+'-'+esc(p.key)+'">نطاق «'+esc(p.label)+'»</label>'
+        + '<select id="tm-scope-'+esc(m.id)+'-'+esc(p.key)+'" onchange="setTeamResourceScope(\''+escJs(m.id)+'\',\''+escJs(p.code)+'\',this.value)"'+(busy?' disabled':'')+'>'
+        + '<option value="*"'+(curVal==='*'?' selected':'')+'>كل الأطباء / الموارد</option>'
+        + resources.map(function(r){ return '<option value="'+esc(r.id)+'"'+(curVal===r.id?' selected':'')+'>'+esc(r.nameAr||r.id)+' بس</option>'; }).join('')
+        + '<option value=""'+(curVal===''?' selected':'')+'>ولا مورد (موقوفة عمليًا)</option>'
+        + '</select></div>';
+    }
+  }
   return h;
 }
 function teamGroupedPermsHTML(b, m, busy){
@@ -38978,6 +39084,29 @@ setTeamPerm = function(memberId, key, on){
     teamResyncThenRender(bizId);
   });
 };
+function setTeamResourceScope(memberId, code, value){
+  if(guardVendorOwner('تغيير صلاحيات أعضاء الفريق')){ render(); return; }
+  var bizId = null;
+  try{ bizId = VENDOR_BIZ; }catch(e){}
+  var m = null;
+  try{ m = teamMemberOf(bizId, memberId); }catch(e){}
+  if(!bizId || !m || TEAM_UI.busy[memberId]) return;
+  var scopes = {};
+  var cur = (m.server && m.server.resourceScopes) || m.resourceScopes || {};
+  Object.keys(cur).forEach(function(k){ scopes[k] = (cur[k]||[]).slice(); });
+  scopes[code] = value ? [value] : [];
+  TEAM_UI.busy[memberId] = true;
+  render();
+  apiPatch('/vendors/' + bizId + '/team/' + memberId, {resourceScopes: scopes}).then(function(){
+    TEAM_UI.busy[memberId] = false;
+    toast('اتضبط نطاق الصلاحية للموظف «' + m.name + '».');
+    teamResyncThenRender(bizId);
+  }).catch(function(e){
+    TEAM_UI.busy[memberId] = false;
+    w4Err(e);
+    teamResyncThenRender(bizId);
+  });
+}
 function applyTeamMemberPreset(memberId, role){
   if(guardVendorOwner('تغيير صلاحيات أعضاء الفريق')) return;
   var bizId = null;
@@ -54776,6 +54905,30 @@ var DICT = {
 'توصيل للعنوان':'Delivery to address',
 'إجازة حتى يوم':'Leave until',
 'إنهاء الإجازة':'End leave',
+'غياب طارئ لطبيب أو مورد واحد':'Emergency absence for one doctor or resource',
+'اختر الطبيب وفترة غيابه — باقي الأطباء والموارد يفضلوا متاحين، والحجز الجديد عند الطبيب ده في الفترة دي يقف فورًا، والمواعيد المتأثرة تظهر باقتراحات جديدة حوالين حجوزات المرضى التانيين.':'Choose the doctor and absence period — other doctors and resources stay available, new bookings for this doctor in this period stop immediately, and affected appointments appear with new proposals around other patients’ bookings.',
+'الطبيب / المورد':'Doctor / resource',
+'الغياب من':'Absent from',
+'الغياب حتى':'Absent until',
+'السبب (اختياري — بيظهر للعميل المتأثر)':'Reason (optional — shown to the affected customer)',
+'مثال: ظرف طارئ':'Example: emergency',
+'تسجيل الغياب وعرض المواعيد المتأثرة':'Record absence and show affected appointments',
+'اختر الطبيب وفترة الغياب من وإلى الأول.':'Choose the doctor and the absence start and end first.',
+'جاري تسجيل الغياب وحساب المواعيد المتأثرة والاقتراحات…':'Recording the absence and calculating affected appointments and proposals…',
+'اتسجل الغياب ومفيش مواعيد متأثرة — الحجز الجديد في الفترة دي واقف عند المورد ده بس.':'Absence recorded and no appointments are affected — new bookings in this period are blocked for this resource only.',
+'موعد متأثر':'affected appointment(s)',
+'العملاء اتبلغوا إن موعدهم هيتجدول. راجع الاقتراحات دي وعدّل أي معاد قبل التأكيد؛ مفيش موعد اتنقل لسه.':'Customers were notified their appointment will be rescheduled. Review these proposals and adjust any time before confirming; nothing has moved yet.',
+'القديم:':'Original:',
+'التاريخ المقترح':'Proposed date',
+'الوقت المقترح':'Proposed time',
+'مفيش معاد مقترح متاح في الأفق الحالي — تواصل مع العميل لمعاد أبعد أو إلغاء واسترداد حسب السياسة.':'No proposed time is available in the current horizon — contact the customer for a later time or cancellation and refund per policy.',
+'تأكيد نقل المواعيد المقترحة':'Confirm moving the proposed appointments',
+'ماقدرناش نسجل الغياب — حاول مرة أخرى.':'We could not record the absence — try again.',
+'سجل الغياب الأول عشان تظهر الاقتراحات.':'Record the absence first so proposals appear.',
+'مفيش مواعيد مقترحة جاهزة للنقل.':'No proposed appointments are ready to move.',
+'كل الأطباء / الموارد':'All doctors / resources',
+'ولا مورد (موقوفة عمليًا)':'No resource (effectively disabled)',
+'نطاق':'Scope of',
 'أيام المعاينة':'Viewing days',
 'هل تريد مسح «':'Do you want to delete «',
 'تحقق من الربط':'Check connection',

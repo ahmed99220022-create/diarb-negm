@@ -78,7 +78,7 @@ describe('db constraints coverage', () => {
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(175); // +ai variants (4) +points userId; points sourceId is D-polymorphic, unscanned
+    expect(expected.length).toBe(176); // +ai variants (4) +points userId; points sourceId is D-polymorphic, unscanned
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 

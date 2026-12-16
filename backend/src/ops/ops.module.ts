@@ -54,6 +54,7 @@ import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, isTeamSensitivePermission, } from '../rbac';
 import { parseGrantExpiry, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
+import { normalizeResourceScopes } from '../clinic-scheduling';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
 /** S3 — the owner-set default delivery fee, shared with the quote
@@ -230,6 +231,7 @@ export class TeamMemberDto {
   @IsOptional() @IsArray() @ArrayMaxSize(100) permissionWindows?: unknown[];
   /** مدة المنح (أحمد 2026-12-15): تاريخ انتهاء العضوية/الصلاحيات (ISO) أو فاضي للدائم. */
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
+  @IsOptional() resourceScopes?: Record<string, string[]>;
 }
 export class CreateTaskDto {
   @IsString() @IsIn(['complaint', 'order', 'booking', 'ops_issue']) sourceType!: string;
@@ -340,6 +342,7 @@ export class UpdateTeamMemberDto {
   @IsOptional() @IsArray() @ArrayMaxSize(50) permissionWindows?: unknown[];
   /** مدة المنح: غائبة = زي ما هي، فاضية = دائمة، تاريخ = لمدة. */
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
+  @IsOptional() resourceScopes?: Record<string, string[]>;
 }
 /** Vendor employee option (Ahmed 2026-12-15): the activity owner
  *  enables/disables one team-grantable option for his whole team
@@ -1101,6 +1104,8 @@ export class OpsService {
       categoryNameAr: cat?.nameAr ?? null,
       carsKind: vendor.carsKind ?? null,
       options: teamPermissionOptionsForActivity(cat?.slug ?? null, vendor.carsKind ?? null),
+      resources: (await this.resources.find({ where: { vendorId } }))
+        .map((r) => ({ id: r.id, nameAr: r.nameAr, type: r.type, assignedUserId: r.assignedUserId ?? null })),
     };
   }
   /** إشعار نافذة مؤقتة للموظف وصاحب النشاط معًا (نفس هوية الحدث
@@ -1248,8 +1253,12 @@ export class OpsService {
     const nameById = new Map(users.map((u) => [u.id, u.fullName]));
     try {
       const grid = parseProductImportFile(file.buffer, file.originalname ?? '');
+      const vendorResources = await this.resources.find({
+        where: { vendorId }, select: { id: true },
+      });
       const plan = planPermissionsImport(grid, {
         vendorId,
+        resourceIds: new Set(vendorResources.map((r) => r.id)),
         members: rows.map((r) => ({
           id: r.id, userId: r.userId,
           name: nameById.get(r.userId) ?? null,
@@ -1323,8 +1332,13 @@ export class OpsService {
       const touched = new Set<string>();
       for (const r of plan.rows) {
         const m = byId.get(r.memberId)!;
-        if (r.effect === 'grant' && r.changes) {
-          m.permissions = validateTeamPermissions([...(m.permissions ?? []), r.code]);
+        if (r.effect === 'grant' && (r.changes || r.resourceScope !== undefined)) {
+          if (r.changes) {
+            m.permissions = validateTeamPermissions([...(m.permissions ?? []), r.code]);
+          }
+          if (r.resourceScope !== undefined) {
+            m.resourceScopes = { ...(m.resourceScopes ?? {}), [r.code]: r.resourceScope };
+          }
           touched.add(m.id);
         } else if (r.effect === 'revoke' && r.changes) {
           m.permissions = validateTeamPermissions(
@@ -1350,6 +1364,7 @@ export class OpsService {
           rows: plan.rows.map((r) => ({
             memberId: r.memberId, code: r.code, effect: r.effect,
             sensitive: r.sensitive, startsAt: r.startsAt, endsAt: r.endsAt,
+            resourceScope: r.resourceScope ?? null,
             changes: r.changes,
           })),
         },
@@ -1365,6 +1380,20 @@ export class OpsService {
     return { executed: true, ...result.plan };
   }
 
+  private async validateResourceScopes(vendorId: string, raw: unknown) {
+    if (raw === undefined) return undefined;
+    let scopes: Record<string, string[]>;
+    try { scopes = normalizeResourceScopes(raw); }
+    catch (e) { throw new BadRequestException((e as Error).message); }
+    const ids = [...new Set(Object.values(scopes).flat().filter((x) => x !== '*'))];
+    if (ids.length) {
+      const rows = await this.resources.find({ where: ids.map((id) => ({ id })) });
+      if (rows.length !== ids.length || rows.some((r) => r.vendorId !== vendorId)) {
+        throw new BadRequestException('نطاق الموارد فيه مورد مش تابع للنشاط ده');
+      }
+    }
+    return scopes;
+  }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
@@ -1378,6 +1407,7 @@ export class OpsService {
     return this.people.inviteTeamMember(vendorId, user, {
       name: dto.name, phone: dto.phone, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
       permissionWindows: dto.permissionWindows,
+      resourceScopes: dto.resourceScopes,
       expiresAt: dto.expiresAt,
     });
   }
@@ -1387,7 +1417,9 @@ export class OpsService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team permission grant
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
-    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows', 'expiresAt']);
+    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows', 'resourceScopes', 'expiresAt']);
+    const newResourceScopes = dto.resourceScopes !== undefined
+      ? await this.validateResourceScopes(vendorId, dto.resourceScopes) : undefined;
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     // تدقيق العقد 2026-12-15 §10 (عالي): التعديل كان يقرأ الصف بلا
     // قفل ويحفظ الكيان كله — نافذة منع تُنشأ متزامنة بين القراءة
@@ -1405,6 +1437,7 @@ export class OpsService {
       const before = {
         role: m.role, permissions: [...(m.permissions ?? [])], status: m.status,
         permissionWindows: visibleTeamWindows(m),
+        resourceScopes: m.resourceScopes ?? {},
       };
       // R1of3 (جولة موظفي التاجر): الدور كان نصًا حرًا عند التعديل —
       // «garbage»/«owner» تتخزن، و«courier» عند نشاط غير شركة توصيل
@@ -1432,6 +1465,7 @@ export class OpsService {
       if (dto.status !== undefined && dto.status !== 'active' && dto.status !== 'inactive') {
         throw new BadRequestException('حالة العضو لازم تكون نشط أو غير نشط بس');
       }
+      if (newResourceScopes !== undefined) m.resourceScopes = newResourceScopes;
       if (dto.role !== undefined) m.role = dto.role;
       if (dto.status !== undefined) m.status = dto.status as 'active' | 'inactive';
       if (dto.permissionWindows !== undefined) {
@@ -1458,7 +1492,8 @@ export class OpsService {
           vendorId, memberUserId: row.userId, nameAr: teamVendor.nameAr, before,
           after: {
             role: row.role, permissions: [...(row.permissions ?? [])],
-            status: row.status, permissionWindows: visibleTeamWindows(row), expiresAt: row.expiresAt ?? null,
+            status: row.status, permissionWindows: visibleTeamWindows(row),
+            resourceScopes: row.resourceScopes ?? {}, expiresAt: row.expiresAt ?? null,
           },
         },
       }));

@@ -97,4 +97,16 @@ describe('floating search/assistant overlap',()=>{
     expect(html).toContain('.dn-fee-preview{padding-bottom:var(--dn-fab-clearance);scroll-margin-bottom:var(--dn-fab-clearance)}');
     expect(html).toContain('class="dn-fee-preview" style="display:none;flex-basis:100%"');
   });
+  it('emergency absence pair fills desktop width, one column on mobile',()=>{
+    // EN desktop REVISE: .form-grid auto-fill confined the absence
+    // from/to datetime fields to the first two ~210px tracks, clipping
+    // the value and leaving the rest of the content width empty.
+    // .dn-pair-grid: two equal minmax(0,1fr) columns >=700px, one
+    // column below; used by the absence pair and proposal date/time.
+    expect(html).toContain('.dn-pair-grid{display:grid;grid-template-columns:1fr;gap:12px}');
+    expect(html).toContain('@media (min-width:700px){.dn-pair-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 18px}}');
+    expect(html).toContain("'<div class=\"dn-pair-grid\"><div class=\"field\"><label for=\"ra-from\">");
+    expect(html).toContain("'<div class=\"dn-pair-grid\" style=\"margin-top:8px\"><div class=\"field\"><label for=\"ra-date-'");
+    expect(html).not.toContain("'<div class=\"form-grid\"><div class=\"field\"><label for=\"ra-from\">");
+  });
 });
