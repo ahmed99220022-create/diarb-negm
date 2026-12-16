@@ -3094,6 +3094,7 @@ function applyPublicSettings(ps){
   try{
     if(!S.settings) S.settings = {};
     if(typeof ps.newsVisible === 'boolean') S.settings.newsVisible = !!ps.newsVisible;
+    S.settings.cardPaymentAvailable = ps.cardPaymentAvailable === true;
     if(ps.vendorVisibility && typeof ps.vendorVisibility === 'object') S.settings.vendorVisibility = ps.vendorVisibility;
     if(ps.city && typeof ps.city === 'object'){
       var c = {};
@@ -3756,8 +3757,8 @@ var DOC_TYPE_AR = {national_id:'بطاقة الرقم القومي', trade_licen
 function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
-var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد'};
-var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ'};
+var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', timed_options:'الخيارات المؤقتة', owner_option:'خيار المالك', option_toggle:'خيار مؤقت', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية', wallet:'محفظة الاسترداد', card_gateway:'بوابة الدفع بالبطاقة'};
+var ACTION_VERB_AR = {set:'ضبط', clear:'إلغاء ضبط', created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cash_proof_rejected:'رفض إثبات دفع الكاش', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', config_changed:'تغيير الإعدادات', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', delivered_status_forced:'فرض حالة التسليم', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية', sessions_revoked:'إغلاق كل الجلسات', sequence_forced:'فرض تسلسل الحالة', marked_paid:'تعليم التسوية مدفوعة', ledger_negative:'رصيد سالب في دفتر المحفظة', member_updated:'تحديث عضو الفريق', member_removed:'إزالة عضو الفريق', invitation_cancelled:'إلغاء دعوة الفريق', window_created:'إنشاء مدة مؤقتة لعضو الفريق', window_deleted:'مسح مدة مؤقتة لعضو الفريق', permissions_imported:'استيراد صلاحيات الفريق من Excel', permissions_import_rejected:'رفض ملف استيراد صلاحيات الفريق', permissions_import_escalation_rejected:'رفض محاولة تصعيد في ملف صلاحيات الفريق', broadcast:'إرسال إعلان عام', emergency_absence_set:'تسجيل غياب طارئ', emergency_absence_cleared:'إلغاء الغياب الطارئ', checkout_paid:'نجاح دفع بالبطاقة', checkout_failed:'فشل دفع بالبطاقة', checkout_expired:'انتهاء جلسة دفع بالبطاقة', checkout_cancelled:'إلغاء جلسة دفع بالبطاقة', refund_requested:'طلب استرداد بطاقة', refund_succeeded:'نجاح استرداد بطاقة', refund_failed:'فشل استرداد بطاقة', dispute_open:'فتح نزاع بطاقة', dispute_won:'كسب نزاع بطاقة', dispute_lost:'خسارة نزاع بطاقة', dispute_closed:'إغلاق نزاع بطاقة'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -8115,12 +8116,21 @@ var R63_METHODS = [
   {code:'bank_transfer', input:'bank', label:'تحويل بنكي', kind:'bank', ph:'رقم الحساب البنكي'},
   {code:'cash_on_delivery', input:null, label:'الدفع عند الاستلام', kind:'cash', ph:''}
 ];
+/* البطاقة تظهر للتاجر الجديد والحالي بس بعد تفعيل المالك؛ قبل كده
+   مخفية تمامًا. بعد التفعيل كل تاجر يضمّنها أو يستبعدها بنفسه. */
+function r63Methods(){
+  var out = R63_METHODS.slice();
+  if(typeof S !== 'undefined' && S.settings && S.settings.cardPaymentAvailable === true){
+    out.splice(out.length - 1, 0, {code:'card_gateway', input:null, label:'الدفع بالبطاقة', kind:'gateway', ph:''});
+  }
+  return out;
+}
 /* تسمية طريقة بالعربية من كود الخادم. */
 function r63MethodLabelAr(code){
   if(typeof w3MethodLabelAr === 'function') return w3MethodLabelAr(code);
   if(typeof W3_METHOD_AR !== 'undefined' && W3_METHOD_AR[code]) return W3_METHOD_AR[code];
   var local = null;
-  R63_METHODS.forEach(function(m){ if(m.code === code) local = m.label; });
+  r63Methods().forEach(function(m){ if(m.code === code) local = m.label; });
   return local || '—';
 }
 /* القائمة المفعّلة لنشاط — من enabledPaymentMethods الصريحة إن وُجدت،
@@ -8169,10 +8179,10 @@ function r63StoredBankName(b){
    يبقى ظاهرًا فيه مع تلميح «محفوظ — فعّله لعرضه». */
 function r63PayFieldsHTML(b, prefix){
   var enabled = r63EnabledForBiz(b);
-  return R63_METHODS.map(function(m){
+  return r63Methods().map(function(m){
     var on = enabled.indexOf(m.code) > -1;
     var cb = '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="' + prefix + '-en-' + m.code + '"' + (on ? ' checked' : '') + ' onchange="r63OnPayToggle(\'' + prefix + '\',\'' + m.code + '\',this)" style="width:17px;height:17px;accent-color:var(--link)" /> ' + m.label + '</label>';
-    if(!m.input) return '<div class="field">' + cb + '<span class="small muted">يُحصَّل كاش عند التسليم — بلا رقم تحويل.</span></div>';
+    if(!m.input) return '<div class="field">' + cb + '<span class="small muted">'+(m.kind==='gateway' ? 'الدفع في صفحة بوابة الدفع نفسها — بلا رقم تحويل وبلا بيانات بطاقة عندنا.' : 'يُحصَّل كاش عند التسليم — بلا رقم تحويل.')+'</span></div>';
     var val = r63StoredValue(b, m.input);
     var hintShow = (!on && val) ? '' : 'none';
     /* S4b — حقل الاسم إجباري مع الرقم: اسم صاحب الحساب كما يظهر على
@@ -8221,7 +8231,7 @@ function r63PolicyFieldsHTML(b, prefix){
 /* مزامنة حقل رقم مع مربع تفعيله (تفعيل/تعطيل + إظهار التلميح). */
 function r63SyncPayInput(prefix, code){
   var m = null;
-  R63_METHODS.forEach(function(x){ if(x.code === code) m = x; });
+  r63Methods().forEach(function(x){ if(x.code === code) m = x; });
   if(!m || !m.input) return;
   var cb = document.getElementById(prefix + '-en-' + code);
   var inp = document.getElementById(prefix + '-' + m.input);
@@ -8242,7 +8252,7 @@ function r63SyncPayInput(prefix, code){
 function r63OnPayToggle(prefix, code, el){
   if(!el.checked){
     var anyOther = false;
-    R63_METHODS.forEach(function(m){
+    r63Methods().forEach(function(m){
       if(m.code !== code){ var o = document.getElementById(prefix + '-en-' + m.code); if(o && o.checked) anyOther = true; }
     });
     if(!anyOther){ el.checked = true; toast('لازم تفضل طريقة دفع واحدة مفعّلة على الأقل.', true); return; }
@@ -8274,7 +8284,7 @@ function r63ReadPayForm(prefix){
   if(ip) pd.instapay = ip;
   if(ipName) pd.instapayName = ipName;
   var enabled = [];
-  R63_METHODS.forEach(function(m){ var cb = document.getElementById(prefix + '-en-' + m.code); if(cb && cb.checked) enabled.push(m.code); });
+  r63Methods().forEach(function(m){ var cb = document.getElementById(prefix + '-en-' + m.code); if(cb && cb.checked) enabled.push(m.code); });
   /* سياسة الدفع (حجوزات): تُقرأ بس لو قسم السياسة موجود في النموذج
      (تبويب التاجر 'vpd') — نافذة المالك 'w45' مفيهاش القسم، فترجع
      undefined عشان الحفظ ميبعتش السياسة أبدًا (القرار للتاجر). */
@@ -8357,7 +8367,7 @@ function vendorPayDetailsTab(b){
     /* S4b — تنبيه هادئ: طريقة مسجلة برقم من غير اسم (بيانات قديمة) —
        المطابقة تتخطاها، فكمّل الاسم عشان النظام يقدر يطابق اسم
        المستلم في الإيصالات. */
-    + (function(){ var missing = []; R63_METHODS.forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (اسم صاحب الحساب البنكي بيظهر للعميل مع البنك والرقم عشان يحوّل؛ أسماء المحافظ/إنستاباي بتظهر لك وللمالك بس).</span></div>' : ''; })()
+    + (function(){ var missing = []; r63Methods().forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (اسم صاحب الحساب البنكي بيظهر للعميل مع البنك والرقم عشان يحوّل؛ أسماء المحافظ/إنستاباي بتظهر لك وللمالك بس).</span></div>' : ''; })()
     /* اسم البنك ناقص (أحمد 2026-12-08): رقم بنكي مسجّل بلا اسم بنك. */
     + (function(){ if(enabled.indexOf('bank_transfer') === -1 || !r63StoredValue(b, 'bank') || r63StoredBankName(b)) return ''; return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل <b>اسم البنك</b> للتحويل البنكي — من غيره العميل هيشوف رقم الحساب بس ومش هيعرف يحوّل على أنهو بنك.</span></div>'; })()
     + '<div class="notice '+(dig.length ? 'notice-green' : 'notice-red')+' style="margin-bottom:12px">'+icon('info')+'<span>'+(dig.length ? 'طرق الدفع المفعّلة عندك الآن: <b>'+enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'</b> — يقدروا المستخدمين يدفعوا مقدمًا عبر أي طريقة رقمية منها.' : (enabled.indexOf('cash_on_delivery') > -1 ? '<b>مفعّل عندك «الدفع عند الاستلام» بس</b> — مش هيقدروا المستخدمين يكملوا أي دفع مقدم ليك (حجوزات وأدوية وطلبات مدفوعة) حتى تفعّل طريقة رقمية واحدة على الأقل أدناه.' : '<b>مفيش طريقة دفع مفعّلة</b> — فعّل طريقة واحدة على الأقل أدناه.'))+'</span></div>'
@@ -10006,6 +10016,24 @@ function adminSettings(){
       + (__wa.activationUrl ? '<div style="margin-top:8px"><button class="btn" onclick="waOpenActivation()">فتح صفحة التفعيل في Meta</button></div>' : '')
       + '</div>' : '')
     + '<p class="small muted" style="margin:10px 0 0">اكتب الرقم واضغط «تفعيل» — الرقم بيتحفظ لوحده مع الضغطة. أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
+  /* بوابة الدفع بالبطاقة — للمالك نفسه بس، مقفلة ومخفية افتراضيًا
+     (أحمد 2026-12-16): لا تظهر لأي عميل أو تاجر أو موظف، ولا تعمل
+     إلا بعد تجهيز بوابة حقيقية في البيئة وضغط المالك «تفعيل». */
+  if(typeof w4IsOwner === 'function' && w4IsOwner()){
+    if(typeof W4 !== 'undefined' && W4 && !W4.cardGatewayStatus && !W4._cardGatewayLoading && typeof apiGet === 'function'){
+      W4._cardGatewayLoading = true;
+      apiGet('/admin/card-gateway/status').then(function(st){ W4.cardGatewayStatus = st; W4._cardGatewayLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._cardGatewayLoading = false; W4.cardGatewayStatus = {error:true}; try{ render(); }catch(e){} });
+    }
+    var __cg = (typeof W4 !== 'undefined' && W4 && W4.cardGatewayStatus) ? W4.cardGatewayStatus : null;
+    var __cgState = !__cg ? 'جاري التحميل…' : (__cg.error ? 'ماقدرناش نحمّل الحالة' : (__cg.enabled ? 'مفعّل' : 'غير مفعّل — مخفي عن كل المستخدمين'));
+    var __cgCheck = (__cg && __cg.checklist) ? __cg.checklist.map(function(c){ return '<div class="small" style="margin-top:4px">'+(c.ready ? 'جاهز ✓' : 'مش جاهز ✗')+' — '+esc(c.labelAr)+'</div>'; }).join('') : '';
+    h += '<section class="card form-card" id="card-gateway-owner-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">الدفع بالبطاقة <span class="demo-badge">للمالك بس</span></h3>'
+      + '<p class="small muted" style="margin:0 0 12px">الطريقة دي مقفلة ومخفية عن العملاء والتجار والموظفين. بعد ما نجيب بوابة دفع حقيقية ونضبط بياناتها في البيئة، اضغط «تفعيل» بنفسك وساعتها بس تظهر. الدفع هيكون في صفحة البوابة نفسها، وبيانات البطاقة مش هتوصل للمنصة ولا تتخزن فيها.</p>'
+      + '<div class="small" style="margin-bottom:10px">الحالة: <b id="card-gateway-status-line">'+esc(__cgState)+'</b></div>'
+      + '<div class="form-actions" style="gap:8px"><button class="btn btn-green" id="card-gateway-btn-enable" onclick="cardGatewayEnable()">تفعيل الدفع بالبطاقة</button><button class="btn" id="card-gateway-btn-disable" onclick="cardGatewayDisable()">عدم تفعيل</button></div>'
+      + (__cgCheck ? '<div style="margin-top:12px"><b class="small">جاهزية البوابة:</b>'+__cgCheck+'</div>' : '')
+      + '</section>';
+  }
   return h;
 }
 /* R35 (S12-D-02): the local city form is gone — the single
@@ -10127,6 +10155,27 @@ function waCopyVerifyToken(){
   var t = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.verifyToken) ? W4.waStatus.verifyToken : '';
   if(!t) return;
   if(typeof copyText === 'function') copyText(t); else toast(t, false);
+}
+
+/* بوابة الدفع بالبطاقة: المالك نفسه بس، والخادم يعيد التحقق من الدور
+   وخطوة تأكيد كلمة المرور. وهي مقفلة لا تظهر الطريقة لأي مستخدم. */
+function cardGatewayEnable(){
+  if(window.__cardGatewayBusy) return; window.__cardGatewayBusy = true;
+  apiPost('/admin/card-gateway/enable', {}).then(function(res){
+    window.__cardGatewayBusy = false;
+    if(typeof W4 !== 'undefined' && W4) W4.cardGatewayStatus = res;
+    toast(res && res.enabled ? 'تم تفعيل الدفع بالبطاقة.' : 'لسه البوابة مش جاهزة — الطريقة فضلت مقفلة ومخفية.', !(res && res.enabled));
+    try{ render(); }catch(e){}
+  }).catch(function(){ window.__cardGatewayBusy = false; toast('ماقدرناش نفعّل الدفع بالبطاقة — حاول تاني.', true); });
+}
+function cardGatewayDisable(){
+  if(window.__cardGatewayBusy) return; window.__cardGatewayBusy = true;
+  apiPost('/admin/card-gateway/disable', {}).then(function(res){
+    window.__cardGatewayBusy = false;
+    if(typeof W4 !== 'undefined' && W4) W4.cardGatewayStatus = res;
+    toast('تم عدم تفعيل الدفع بالبطاقة — الطريقة مخفية عن كل المستخدمين.');
+    try{ render(); }catch(e){}
+  }).catch(function(){ window.__cardGatewayBusy = false; toast('ماقدرناش نعدم تفعيل الدفع بالبطاقة — حاول تاني.', true); });
 }
 function adminDash(){
   /* D-12: إعادة إطلاق أي مزامنة عالقة (عدّادات «…») — بحد أقصى مرة كل 15 ثانية لكل مصدر */
@@ -11182,7 +11231,7 @@ var PAY_METHODS = [
   {id:'cod',        name:'الدفع عند الاستلام', desc:'يُحصَّل كاش من المستخدم عند تسليم الطلب'},
   {id:'cash_site',  name:'كاش في الموقع', desc:'يُدفع كاش داخل النشاط عند الحضور'}
 ];
-function methodLabel(id){ for(var i=0;i<PAY_METHODS.length;i++) if(PAY_METHODS[i].id===id) return PAY_METHODS[i].name; var srv = {vodafone_cash:'فودافون كاش', etisalat_cash:'اتصالات كاش', orange_cash:'أورانج كاش', instapay:'إنستا باي', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'كاش في الموقع', cash:'نقدي', wallet:'محفظة'}; return srv[id] || '—'; }
+function methodLabel(id){ for(var i=0;i<PAY_METHODS.length;i++) if(PAY_METHODS[i].id===id) return PAY_METHODS[i].name; var srv = {vodafone_cash:'فودافون كاش', etisalat_cash:'اتصالات كاش', orange_cash:'أورانج كاش', instapay:'إنستا باي', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'كاش في الموقع', card_gateway:'الدفع بالبطاقة', cash:'نقدي', wallet:'محفظة'}; return srv[id] || '—'; }
 function payStatusPill(st){
   if(st==='success') return '<span class="pill pill-paid">ناجحة</span>';
   if(st==='pending') return '<span class="pill pill-conf">معلّقة</span>';
@@ -11296,6 +11345,11 @@ function showDirectDetail(){
   var btn = document.getElementById('direct-confirm-btn');
   var ctx = PAYCTX;
   if(!method){ box.innerHTML = ''; return; }
+  if(method==='card_gateway'){
+    box.innerHTML = '<div class="notice notice-gold">'+icon('info')+'<span>هتروح لصفحة دفع البوابة الآمنة وتدخل بيانات بطاقتك هناك — المنصة لا تستلم رقم البطاقة أبدًا.</span></div>';
+    if(btn){ btn.textContent = 'ادفع بالبطاقة — '+egp(ctx.amount); btn.disabled = false; }
+    return;
+  }
   if(method==='cod' || method==='cash_site'){
     box.innerHTML = '<div class="notice notice-gold">'+icon('info')+'<span>هيتحصّل المبلغ <b>'+egp(ctx?ctx.amount:0)+'</b> كاش '+(method==='cod' ? 'منك عند تسليم الطلب' : 'داخل النشاط عند الحضور')+' — ولن يُحتسب الطلب مدفوع قبل التحصيل.</span></div>';
     if(btn){ btn.textContent = 'تأكيد الطلب — '+(method==='cod' ? 'الدفع عند الاستلام' : 'كاش في الموقع'); btn.disabled = false; }
@@ -11345,6 +11399,14 @@ function submitDirectTransfer(){
   var method = sel ? sel.value : null;
   if(!method){ toast('اختار طريقة الدفع الأول.', true); return; }
   if(method==='cod' || method==='cash_site'){ recordCodOrder(ctx, method); return; }
+  if(method==='card_gateway'){
+    var _mir = null; try{ _mir = w3FindMirror(ctx.refType, ctx.refIds[0]); }catch(e){}
+    var _purpose = (ctx.refType==='order' || ctx.refType==='rx') ? 'order' : 'booking';
+    apiPost('/card-gateway/checkout', {purpose:_purpose, referenceId:(_mir && _mir.serverId) || ctx.refIds[0], successUrl:location.href, cancelUrl:location.href, idempotencyKey:'card-'+Date.now()+'-'+Math.random().toString(36).slice(2,12)})
+      .then(function(r){ if(r && r.hostedCheckoutUrl) location.href = r.hostedCheckoutUrl; else toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); })
+      .catch(function(){ toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); });
+    return;
+  }
   if(ctx.prepaid && vendorDirectMethods(ctx.biz).indexOf(method)<0){ toast('طريقة الدفع المختارة غير مسجلة لدى هذا النشاط.', true); return; }
   if(ctx.refIds.some(function(_rid){ return successPaymentFor(_rid); })){ toast('تم دفع هذا الطلب بالفعل.', true); return; }
   if(ctx.refIds.some(function(_rid){ return awaitingPaymentFor(_rid); })){ toast('يوجد تحويل بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل.', true); return; }
@@ -11429,6 +11491,12 @@ var SUB_PAY_METHODS = [
   {id:'instapay', name:'إنستا باي', desc:'حوّل عبر إنستاباي إلى حساب المالك'},
   {id:'bank_transfer', name:'تحويل بنكي', desc:'حوّل إلى الحساب البنكي للمالك'}
 ];
+function cardPayAvailable(){ return typeof S !== 'undefined' && S.settings && S.settings.cardPaymentAvailable === true; }
+function subPayMethods(){ var m = SUB_PAY_METHODS.slice(); if(cardPayAvailable()) m.push({id:'card_gateway', name:'الدفع بالبطاقة', desc:'صفحة دفع البوابة الآمنة — التأكيد على طول'}); return m; }
+function cardCheckoutRedirect(purpose, referenceId, amountMinor){
+  return apiPost('/card-gateway/checkout', {purpose:purpose, referenceId:referenceId, amountMinor:amountMinor || undefined, successUrl:location.href, cancelUrl:location.href, idempotencyKey:'card-'+purpose+'-'+referenceId+'-'+Date.now()})
+    .then(function(r){ if(r && r.hostedCheckoutUrl){ location.href = r.hostedCheckoutUrl; return true; } toast('ماقدرناش نفتح صفحة الدفع دلوقتي.', true); return false; });
+}
 function subPayMethodLabel(id){ for(var i=0;i<SUB_PAY_METHODS.length;i++) if(SUB_PAY_METHODS[i].id===id) return SUB_PAY_METHODS[i].name; return methodLabel(id); }
 /* undefined = still loading; null = load failed; object = the details. */
 var SUB_PAY_DETAILS = undefined;
@@ -11437,6 +11505,7 @@ function subPayDetailsHTML(method){
   if(d === undefined) return '<div class="notice">'+icon('info')+'<span>جاري تحميل بيانات دفع المالك…</span></div>';
   if(!d) return '<div class="notice notice-gold">'+icon('info')+'<span>ماقدرناش نحمّل بيانات دفع المالك — نسّق الدفع مع الإدارة على طول.</span></div>';
   if(!d.configured) return '<div class="notice notice-gold">'+icon('info')+'<span>مالك المنصة لم يسجّل بيانات دفعه بعد — نسّق الدفع مع الإدارة على طول قبل إرسال الإيصال.</span></div>';
+  if(method==='card_gateway') return '<div class="notice notice-gold">'+icon('info')+'<span>هتروح لصفحة دفع البوابة الآمنة وتدخل بيانات بطاقتك هناك — المنصة لا تستلم رقم البطاقة أبدًا، والتأكيد بييجي على طول بعد الدفع.</span></div>';
   if(method==='cash') return '<div class="notice">'+icon('info')+'<span>الدفع كاش يكون للمالك على طول — ادّيله المبلغ وهيسجّل هو الدفعة، أو أرسل الإيصال هنا بلا رقم عملية.</span></div>';
   if(method==='wallet'){
     var w = d.wallets || {};
@@ -11460,7 +11529,10 @@ function subPayMethodChanged(){
   var box = document.getElementById('sub-pay-details');
   if(box) box.innerHTML = subPayDetailsHTML(method);
   var rc = document.getElementById('sub-receipt-field');
-  if(rc) rc.style.display = (method === 'cash') ? 'none' : '';
+  if(rc) rc.style.display = (method === 'cash' || method === 'card_gateway') ? 'none' : '';
+  var pf = document.getElementById('sub-receipt-photo'); if(pf && pf.closest('.field')) pf.closest('.field').style.display = (method === 'card_gateway') ? 'none' : '';
+  var sb = document.getElementById('sub-receipt-submit'); if(sb) sb.textContent = (method === 'card_gateway') ? 'ادفع بالبطاقة' : sb.textContent.replace('ادفع بالبطاقة','إرسال إيصال الدفع');
+  var cb = document.getElementById('comm-receipt-submit'); if(cb) cb.textContent = (method === 'card_gateway') ? 'ادفع بالبطاقة' : 'إرسال إيصال العمولة';
 }
 async function openSubPayment(ctx){
   PAYCTX = ctx;
@@ -11471,7 +11543,7 @@ async function openSubPayment(ctx){
     + '<div class="kv"><span>المطلوب دفعه</span><b class="price" style="font-size:1.2rem">'+egp(ctx.amount)+'</b></div>'
     + '<div class="kv"><span>مقابل</span><b>'+esc(ctx.label)+'</b></div>'
     + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label><div class="pay-grid">'
-    + SUB_PAY_METHODS.map(function(m, i){
+    + subPayMethods().map(function(m, i){
         return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="'+m.id+'"'+(i===0?' checked':'')+' onclick="subPayMethodChanged()" /><span>'+esc(m.name)+'<small>'+esc(m.desc)+'</small></span></label>';
       }).join('')
     + '</div></div>'
@@ -11510,7 +11582,7 @@ async function submitSubReceipt(){
   var method = sel ? sel.value : 'cash';
   var receiptEl = document.getElementById('sub-receipt-number');
   var receipt = receiptEl ? receiptEl.value.trim() : '';
-  if(method !== 'cash' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
+  if(method !== 'cash' && method !== 'card_gateway' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
   var b = bizOf(ctx.biz);
   if(!b || !b.uuid){ toast('ماقدرناش نحدّد نشاطك على المنصة — نسّق الدفع مع الإدارة على طول.', true); return; }
   var btn = document.getElementById('sub-receipt-submit');
@@ -11518,7 +11590,8 @@ async function submitSubReceipt(){
   try {
     var photoUrl;
     try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
-    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl});
+    var _rcpt = await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: ctx.amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl});
+    if(method === 'card_gateway'){ await cardCheckoutRedirect('subscription', _rcpt.id); return; }
     closeModal();
     addLog('أرسل «'+b.name+'» إيصال دفع اشتراك ('+egp(ctx.amount)+' عبر '+subPayMethodLabel(method)+') — بانتظار تأكيد المالك.');
     toast('تم إرسال الإيصال — بانتظار تأكيد مالك المنصة، وسيُفعَّل اشتراكك فور تأكيده.');
@@ -13106,7 +13179,7 @@ function submitCashProof(refundId){
 /* Refund loop — تسمية وسيلة دفع بقيم الخادم (vodafone_cash…).
    methodLabel يعرف المعرّفات القصيرة القديمة بس. */
 function w8SrvMethodLabel(id){
-  var map = {vodafone_cash:'فودافون كاش', etisalat_cash:'اتصالات كاش', orange_cash:'أورانج كاش', instapay:'إنستا باي', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'كاش في الموقع', cash:'نقدي', wallet:'محفظة'};
+  var map = {vodafone_cash:'فودافون كاش', etisalat_cash:'اتصالات كاش', orange_cash:'أورانج كاش', instapay:'إنستا باي', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'كاش في الموقع', card_gateway:'الدفع بالبطاقة', cash:'نقدي', wallet:'محفظة'};
   return map[id] || methodLabel(id);
 }
 /* Refund loop — مودال إثبات تحويل الاسترداد (التاجر): رقم إيصال
@@ -17804,7 +17877,7 @@ function adSubmitUnlock(){ window.__adSubmitting = false; }
    the platform owner's registered details (owner payee config D-61 lands
    separately); the receipt is the verifiable evidence, same standard as
    order receipts. */
-function adPayMethodOpts(){ return '<option value="">— اختر طريقة الدفع —</option><option value="cash">كاش</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank">حساب بنكي</option>'; }
+function adPayMethodOpts(){ return '<option value="">— اختر طريقة الدفع —</option><option value="cash">كاش</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank">حساب بنكي</option>' + (typeof cardPayAvailable === 'function' && cardPayAvailable() ? '<option value="card_gateway">الدفع بالبطاقة</option>' : ''); }
 function adPkgServerId(id){ return id==='mo' ? 'monthly' : 'weekly'; }
 /* بيانات دفع مالك المنصة داخل نموذج الإعلان المدفوع قبل الإرسال —
    نفس مصدر إعدادات المالك (GET /subscriptions/owner-payment-details،
@@ -17862,7 +17935,7 @@ function adPayRead(pfx){
   var method = ((document.getElementById(pfx+'-method')||{}).value||'').trim();
   var receipt = ((document.getElementById(pfx+'-receipt')||{}).value||'').trim();
   if(!method){ dnFieldError(pfx+'-method','اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).'); return null; }
-  if(!receipt){ dnFieldError(pfx+'-receipt','أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).'); return null; }
+  if(method !== 'card_gateway' && !receipt){ dnFieldError(pfx+'-receipt','أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).'); return null; }
   var start = (typeof w4Today==='function') ? w4Today() : new Date().toISOString().slice(0, 10);
   var end = (typeof w4AddDays==='function') ? w4AddDays(start, pkg.days) : start;
   return {pkg: pkg, method: method, receipt: receipt, startsAt: start, endsAt: end};
@@ -23648,7 +23721,7 @@ function openCommPayment(bizId){
     + '<div class="notice" style="margin-bottom:12px">' + icon('info') + '<span><b>الدفع لمالك المنصة بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</b> حوّل من تطبيقك إلى بيانات الدفع المسجلة أدناه، وبعدين أدخل رقم العملية — ولا يُسجَّل أي مبلغ قبل أن يؤكد المالك استلامه.</span></div>'
     + '<div class="field"><label for="comm-pay-amount">المبلغ (ج.م) — المستحق عليك ' + egp(d.owed) + '</label><input id="comm-pay-amount" type="number" min="1" step="any" value="' + d.owed + '" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
     + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label><div class="pay-grid">'
-    + SUB_PAY_METHODS.map(function(m, i){ return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="' + m.id + '"' + (i === 0 ? ' checked' : '') + ' onclick="subPayMethodChanged()" /><span>' + escJs(m.name) + '<small>' + escJs(m.desc) + '</small></span></label>'; }).join('')
+    + subPayMethods().map(function(m, i){ return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="' + m.id + '"' + (i === 0 ? ' checked' : '') + ' onclick="subPayMethodChanged()" /><span>' + escJs(m.name) + '<small>' + escJs(m.desc) + '</small></span></label>'; }).join('')
     + '</div></div>'
     + '<div id="sub-pay-details" style="margin-top:10px"></div>'
     + '<div class="field" id="sub-receipt-field" style="display:none;margin-top:12px"><label for="sub-receipt-number">رقم العملية / الإيصال (إلزامي للتحويل)</label><input id="sub-receipt-number" type="text" maxlength="64" placeholder="مثال: TXN-123456" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
@@ -23670,7 +23743,7 @@ async function submitCommReceipt(){
   if(d && d.owed > 0 && amount > d.owed){ toast('المبلغ أكبر من العمولة المستحقة عليك (' + egp(d.owed) + ').', true); return; }
   var receiptEl = document.getElementById('sub-receipt-number');
   var receipt = receiptEl ? receiptEl.value.trim() : '';
-  if(method !== 'cash' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
+  if(method !== 'cash' && method !== 'card_gateway' && !receipt && !subReceiptPhotoSelected()){ toast('أدخل رقم العملية / الإيصال أو أرفق صورة الإيصال للتحويل.', true); return; }
   var b = bizOf(ctx.biz);
   if(!b || !b.uuid){ toast('ماقدرناش نحدّد نشاطك على المنصة — نسّق الدفع مع الإدارة على طول.', true); return; }
   var btn = document.getElementById('comm-receipt-submit');
@@ -23678,7 +23751,8 @@ async function submitCommReceipt(){
   try{
     var photoUrl;
     try{ photoUrl = await subReceiptPhotoUrl(); }catch(pe){ if(btn) btn.disabled = false; toast('ماقدرناش نرفع صورة الإيصال: ' + (pe && pe.message ? pe.message : 'خطأ غير معروف'), true); return; }
-    await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl, kind: 'commission'});
+    var _crcpt = await apiPost('/subscriptions/vendor/' + b.uuid + '/submit-receipt', {method: method, amount: amount, receiptNumber: receipt || undefined, receiptPhotoUrl: photoUrl, kind: 'commission'});
+    if(method === 'card_gateway'){ await cardCheckoutRedirect('commission', _crcpt.id); return; }
     closeModal();
     W2_VENDOR_COMM[ctx.biz] = null;
     addLog('أرسل «' + b.name + '» إيصال دفع عمولة (' + egp(amount) + ' عبر ' + subPayMethodLabel(method) + ') — بانتظار تأكيد المالك.');
@@ -27600,7 +27674,7 @@ function submitListing(kind){
     var adIdemFp = [kind, type, title, price, size, area, contact, desc, features, secUuid, (myBiz ? myBiz.id : ''), isEstAd ? 'estate-free' : (pay.pkg.id + '|' + pay.pkg.price + '|' + pay.method + '|' + pay.receipt), adImgFp('lst-' + kind)];
     var adBody = isEstAd
       ? {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)}
-      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)};
+      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.method === 'card_gateway' ? undefined : pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)};
     if(myBiz) adBody.vendorId = myBiz.id;
     if(size && size > 0) adBody.sizeSqm = size;
     if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    /* R56 (Defect 1): صورة الإعلان data: URL كانت تُرسَل كما هي إلى الخادم
@@ -27614,6 +27688,7 @@ function submitListing(kind){
     resolvePhotoValue((typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : '', 'ad').then(function(upUrl){
     if(upUrl) adBody.imageUrl = upUrl;
     dnCreatePost('/ads', adBody).then(function(ad){
+      if(!isEstAd && pay && pay.method === 'card_gateway' && ad && ad.id){ cardCheckoutRedirect('advertisement', ad.id); return; }
       adIdemClear(adIdemScope);
       if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
       W8_LISTING_GATE = '';
@@ -29110,9 +29185,9 @@ var W3 = {
   geo: {status:'off', watchId:null, lastSent:0, lat:null, lng:null, lastAt:0}
 };
 window.W3 = W3;
-var W3_SRV_METHOD = {vodafone:'vodafone_cash', etisalat:'etisalat_cash', orange:'orange_cash', instapay:'instapay', bank:'bank_transfer', cod:'cash_on_delivery', cash_site:'cash_on_site', visa:'visa', mastercard:'mastercard'};
-var W3_LOCAL_METHOD = {vodafone_cash:'vodafone', etisalat_cash:'etisalat', orange_cash:'orange', instapay:'instapay', bank_transfer:'bank', cash_on_delivery:'cod', cash_on_site:'cash_site'};
-var W3_METHOD_AR = {vodafone_cash:'فودافون كاش', etisalat_cash:'اتصالات كاش', orange_cash:'أورانج كاش', instapay:'إنستا باي', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'كاش في الموقع'};
+var W3_SRV_METHOD = {vodafone:'vodafone_cash', etisalat:'etisalat_cash', orange:'orange_cash', instapay:'instapay', bank:'bank_transfer', cod:'cash_on_delivery', cash_site:'cash_on_site', card_gateway:'card_gateway'};
+var W3_LOCAL_METHOD = {vodafone_cash:'vodafone', etisalat_cash:'etisalat', orange_cash:'orange', instapay:'instapay', bank_transfer:'bank', cash_on_delivery:'cod', cash_on_site:'cash_site', card_gateway:'card_gateway'};
+var W3_METHOD_AR = {vodafone_cash:'فودافون كاش', etisalat_cash:'اتصالات كاش', orange_cash:'أورانج كاش', instapay:'إنستا باي', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'كاش في الموقع', card_gateway:'الدفع بالبطاقة'};
 /* تسمية طريقة الدفع بالعربية من أي صيغة: كود الخادم (vodafone_cash)
    أو الكود المحلي (vodafone) — بلا كود خام أبدًا. */
 function w3MethodLabelAr(m){
@@ -30226,7 +30301,7 @@ function w3PickedMethod(radioName){
 /* R15: كود طريقة الدفع كما يريده الخادم (vodafone_cash / etisalat_cash /
    orange_cash / instapay / bank_transfer) — أيًّا كان المخزّن في المرآة
    (كود خادم أو كود محلي أو بيانات الطريقة المعروضة). */
-var W3_LOCAL_TO_SERVER_METHOD = {vodafone:'vodafone_cash', etisalat:'etisalat_cash', orange:'orange_cash', instapay:'instapay', bank:'bank_transfer', cod:'cash_on_delivery', cash_site:'cash_on_site'};
+var W3_LOCAL_TO_SERVER_METHOD = {vodafone:'vodafone_cash', etisalat:'etisalat_cash', orange:'orange_cash', instapay:'instapay', bank:'bank_transfer', cod:'cash_on_delivery', cash_site:'cash_on_site', card_gateway:'card_gateway'};
 function w3ServerMethodOf(ent){
   if(!ent) return null;
   /* المصدر الأول: بيانات الطريقة المعروضة — بناها الخادم نفسه بالكود الصحيح. */
@@ -39334,6 +39409,10 @@ function i2CompanyCardHTML(b){
     + '<div class="form-actions"><button class="btn btn-soft" onclick="i2SearchCourier(\'' + b.id + '\')">بحث بالاسم والموبايل معًا</button>'
     + '<button class="btn btn-green" onclick="i2InviteCourier(\'' + b.id + '\')">إرسال دعوة مندوب</button></div>'
     + '<div id="i2-search-result" class="small" style="margin-top:8px">' + (I2.inviteSearchMsg ? '<span class="pill ' + (I2.inviteSearchOk ? 'pill-paid' : 'pill-late') + '" role="' + (I2.inviteSearchOk ? 'status' : 'alert') + '">' + esc(I2.inviteSearchMsg) + '</span>' : '') + '</div>';
+  if(c && c.billing && typeof cardPayAvailable === 'function' && cardPayAvailable() && c.company && c.company.id){
+    if(c.billing.commissionDue > 0) h += '<div class="form-actions"><button class="btn btn-gold" onclick="cardCheckoutRedirect(\'company_commission\',\'' + c.company.id + '\',' + Math.round(c.billing.commissionDue * 100) + ')">ادفع عمولة الشركة بالبطاقة — ' + egp(c.billing.commissionDue) + '</button></div>';
+    if(c.billing.subscriptionDue > 0) h += '<div class="form-actions"><button class="btn btn-gold" onclick="cardCheckoutRedirect(\'company_subscription\',\'' + c.company.id + '\',' + Math.round(c.billing.subscriptionDue * 100) + ')">ادفع اشتراك الشركة بالبطاقة — ' + egp(c.billing.subscriptionDue) + '</button></div>';
+  }
   if(c){
     if((c.pendingInvitations || []).length){
       h += '<div class="sec-head" style="margin-top:12px"><h2>دعوات معلّقة — مستنية قبول العميل</h2><span class="line"></span></div>';
@@ -55084,6 +55163,23 @@ var DICT = {
 'طلب إعلان جديد':'Request new ad',
 'حدود الاسترداد':'Refund limits',
 'تنبيهات واتساب':'WhatsApp alerts',
+'الدفع بالبطاقة':'Card payment',
+'الدفع في صفحة بوابة الدفع نفسها — بلا رقم تحويل وبلا بيانات بطاقة عندنا.':'Payment happens on the payment gateway page itself — no transfer number and no card details with us.',
+'الطريقة دي مقفلة ومخفية عن العملاء والتجار والموظفين. بعد ما نجيب بوابة دفع حقيقية ونضبط بياناتها في البيئة، اضغط «تفعيل» بنفسك وساعتها بس تظهر. الدفع هيكون في صفحة البوابة نفسها، وبيانات البطاقة مش هتوصل للمنصة ولا تتخزن فيها.':'This method is off and hidden from customers, vendors and employees. After a real payment gateway is ready and configured in the environment, press Enable yourself and only then will it appear. Payment happens on the gateway page itself, and card details never reach or get stored on the platform.',
+'غير مفعّل — مخفي عن كل المستخدمين':'Not enabled — hidden from all users',
+'تفعيل الدفع بالبطاقة':'Enable card payment',
+'جاهزية البوابة:':'Gateway readiness:',
+'تم تفعيل الدفع بالبطاقة.':'Card payment enabled.',
+'لسه البوابة مش جاهزة — الطريقة فضلت مقفلة ومخفية.':'The gateway is not ready yet — the method stayed off and hidden.',
+'ماقدرناش نفعّل الدفع بالبطاقة — حاول تاني.':'We could not enable card payment — try again.',
+'تم عدم تفعيل الدفع بالبطاقة — الطريقة مخفية عن كل المستخدمين.':'Card payment disabled — the method is hidden from all users.',
+'ماقدرناش نعدم تفعيل الدفع بالبطاقة — حاول تاني.':'We could not disable card payment — try again.',
+'اختيار البوابة CARD_GATEWAY_PROVIDER':'Gateway selection CARD_GATEWAY_PROVIDER',
+'مفتاح البوابة CARD_GATEWAY_API_KEY في البيئة':'Gateway key CARD_GATEWAY_API_KEY in the environment',
+'سر توقيع الـ webhook CARD_GATEWAY_WEBHOOK_SECRET في البيئة':'Webhook signing secret CARD_GATEWAY_WEBHOOK_SECRET in the environment',
+'رابط صفحة الدفع المستضافة CARD_GATEWAY_CHECKOUT_BASE_URL':'Hosted checkout URL CARD_GATEWAY_CHECKOUT_BASE_URL',
+'ربط البطاقة بكل المعاملات وتأكيد الدفع من الـ webhook':'Card linked to all transactions with webhook payment confirmation',
+
 'إدارة الاشتراك':'Manage subscription',
 'إضافة قسم جديد':'Add new section',
 'الاسم الجديد *':'New name *',

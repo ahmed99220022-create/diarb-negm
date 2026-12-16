@@ -28,7 +28,7 @@ export interface OrderPaymentPlan {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const DIRECT: PaymentMethod[] = [
-  'vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer',
+  'vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer', 'card_gateway',
 ];
 
 /**
