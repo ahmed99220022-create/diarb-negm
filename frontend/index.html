@@ -2682,14 +2682,14 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
      banners in the shell state are demo content and must not show on
      the home page. An empty server list means no banners, not the seed. */
   st.banners = (srvBanners || []).map(function(b){
-    return {id: b.id, uuid: b.id, title: b.title, titleEn: b.titleEn || '', text: b.text, textEn: b.textEn || '', color: b.color || '#11603f', active: b.active !== false};
+    return {id: b.id, uuid: b.id, title: b.titleAr || b.title, titleAr: b.titleAr || b.title, titleEn: b.titleEn || '', text: b.textAr || b.text, textAr: b.textAr || b.text, textEn: b.textEn || '', color: b.color || '#11603f', active: b.active !== false};
   });
   st.businesses = (srvVendors || []).map(function(v){
     var biz = {
       id: v.id, uuid: v.id, ownerId: v.ownerId || '', createdAt: v.createdAt || '',
       name: v.nameAr || v.nameEn || '', nameAr: v.nameAr || '', nameEn: v.nameEn || '', cat: byUuid[v.categoryId] || '',
-      area: v.area || '', areaEn: v.areaEn || '', city: v.city || '', rating: parseFloat(v.ratingAvg) || 0, ratingCount: v.ratingCount || 0,
-      phone: v.phone || '', hours: v.hours || '', hoursEn: v.hoursEn || '', desc: v.description || '', descEn: v.descriptionEn || '',
+      area: v.areaAr || v.area || '', areaAr: v.areaAr || v.area || '', areaEn: v.areaEn || '', city: v.city || '', rating: parseFloat(v.ratingAvg) || 0, ratingCount: v.ratingCount || 0,
+      phone: v.phone || '', hours: v.hoursAr || v.hours || '', hoursAr: v.hoursAr || v.hours || '', hoursEn: v.hoursEn || '', desc: v.descriptionAr || v.description || '', descAr: v.descriptionAr || v.description || '', descEn: v.descriptionEn || '',
       active: (typeof v.active === 'boolean') ? v.active : (v.status === 'approved'), status: v.status || '',
       commissionPercent: parseFloat(v.commissionPercent) || 0,
       /* Final-audit W6 (D-W4-2) — carry the server-computed ownerTitle
@@ -2746,7 +2746,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     return {
       id: p.id, uuid: p.id, biz: p.vendorId, cat: catLocal,
       name: p.nameAr || '', nameAr: p.nameAr || '', nameEn: p.nameEn || '', kind: p.kind || '', price: parseFloat(p.price) || 0, oldPrice: p.oldPrice ? (parseFloat(p.oldPrice) || 0) : 0,
-      desc: p.description || '', descAr: p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
+      desc: p.description || '', descAr: p.descriptionAr || p.description || '', descEn: p.descriptionEn || '', stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType === 'open' ? 'open' : 'limited'),
       color: seedCat.color || '#11603f', icon: seedCat.icon || 'box', orders: 0,
       img: p.imageUrl || '', cmp: (typeof w3CmpKey === 'function' ? w3CmpKey(p.nameAr||'') : ''), active: p.isAvailable !== false, reviewStatus: 'approved', unit: p.unit || '',
       sizes: (Array.isArray(p.sizes) && p.sizes.length) ? parseSizesList(p.sizes.join(',')) : ((typeof p.sizes === 'string' && p.sizes) ? parseSizesList(p.sizes) : [])

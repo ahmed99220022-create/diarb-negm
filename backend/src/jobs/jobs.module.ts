@@ -90,15 +90,15 @@ function presentJob(j: Job) {
   // الأصل حرفيًا في حقله والترجمة في حقلها المنفصل *En — اختيار
   // لغة المشاهد يعرض من الحقلين ولا يستبدل الأصل بترجمته.
   return {
-    id: j.id, title: j.title, titleEn: j.titleEn ?? null,
-    companyName: j.companyName, companyNameEn: j.companyNameEn ?? null,
+    id: j.id, title: j.title, titleAr: j.titleAr ?? null, titleEn: j.titleEn ?? null,
+    companyName: j.companyName, companyNameAr: j.companyNameAr ?? null, companyNameEn: j.companyNameEn ?? null,
     vendorId: j.vendorId,
-    location: j.location ?? null, locationEn: j.locationEn ?? null,
-    type: j.type ?? null, typeEn: j.typeEn ?? null,
-    salaryText: j.salaryText ?? null, salaryTextEn: j.salaryTextEn ?? null,
-    description: j.description ?? null,
+    location: j.location ?? null, locationAr: j.locationAr ?? null, locationEn: j.locationEn ?? null,
+    type: j.type ?? null, typeAr: j.typeAr ?? null, typeEn: j.typeEn ?? null,
+    salaryText: j.salaryText ?? null, salaryTextAr: j.salaryTextAr ?? null, salaryTextEn: j.salaryTextEn ?? null,
+    description: j.description ?? null, descriptionAr: j.descriptionAr ?? null,
     descriptionEn: j.descriptionEn ?? null,
-    specialization: j.specialization ?? null,
+    specialization: j.specialization ?? null, specializationAr: j.specializationAr ?? null,
     specializationEn: j.specializationEn ?? null, createdAt: j.createdAt,
   };
 }
@@ -113,10 +113,10 @@ function presentJob(j: Job) {
 function presentSeeker(s: SeekerProfile, phoneVisible = false) {
   return {
     id: s.id, userId: s.userId, name: s.name, title: s.title,
-    titleEn: s.titleEn ?? null,
-    specialization: s.specialization ?? null,
+    titleAr: s.titleAr ?? null, titleEn: s.titleEn ?? null,
+    specialization: s.specialization ?? null, specializationAr: s.specializationAr ?? null,
     specializationEn: s.specializationEn ?? null,
-    experience: s.experience ?? null,
+    experience: s.experience ?? null, experienceAr: s.experienceAr ?? null,
     experienceEn: s.experienceEn ?? null,
     phone: phoneVisible ? (s.phone ?? null) : null, phoneVisible,
     area: (s as SeekerProfile).area ?? null,

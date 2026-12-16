@@ -3860,10 +3860,11 @@ export class CatalogService {
       const ds = bilingualPair(p.description, p.descriptionEn);
       return slimProductForList({
         ...p,
-        nameAr: p.nameAr?.trim() ? p.nameAr : (nm.ar || p.nameAr),
+        nameAr: nm.ar || p.nameAr,
         nameEn: p.nameEn?.trim() ? p.nameEn : (nm.en || null),
         description: p.description?.trim()
           ? p.description : (ds.ar || p.description || null),
+        descriptionAr: p.descriptionAr?.trim() ? p.descriptionAr : (ds.ar || null),
         descriptionEn: p.descriptionEn?.trim()
           ? p.descriptionEn : (ds.en || null),
         imageUrl: presentProductImage({

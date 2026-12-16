@@ -40,13 +40,12 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
   it('bilingualPair: الأصل حرفيًا في حقله والترجمة في حقل منفصل', () => {
     expect(bilingualPair('كفتة مشوية', null))
       .toEqual({ ar: 'كفتة مشوية', en: 'Grilled Kofta' });
-    // أصل إنجليزي لا يُستبدل بترجمته العربية في حقله أبدًا
-    // (fix-r2-forms: عنوان وظيفة 'R2 owner job N' رجع
-    // 'R2 owner وظيفة N') — حقل الإنجليزي هو الأصل حرفيًا.
+    // أصل إنجليزي: ترجمته العربية مخزنة في جهة ar والأصل حرفيًا
+    // في en (فجوة EN->AR 2026-12-16 — قبل كده الجهتين إنجليزي).
     expect(bilingualPair('R2 owner job 7', null))
-      .toEqual({ ar: 'R2 owner job 7', en: 'R2 owner job 7' });
+      .toEqual({ ar: 'R2 مالك وظيفة 7', en: 'R2 owner job 7' });
     expect(bilingualPair('Grilled Chicken', null))
-      .toEqual({ ar: 'Grilled Chicken', en: 'Grilled Chicken' });
+      .toEqual({ ar: 'فراخ مشوية', en: 'Grilled Chicken' });
     expect(bilingualPair('كفتة', 'My Kofta'))
       .toEqual({ ar: 'كفتة', en: 'My Kofta' });
     // إنجليزي مكتوب وحده والأصلي فاضي: الأصل محفوظ في حقل
@@ -68,14 +67,14 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     // مسح الإنجليزي = إعادة توليد.
     expect(resolveBilingualUpdate('كفتة', 'Kofta', 'كفتة', ''))
       .toEqual({ ar: 'كفتة', en: 'Kofta' });
-    // تغيير الأصل لإنجليزي: يفضل حرفيًا في حقله، والمولد يتجدد له.
+    // تغيير الأصل لإنجليزي: العربي المخزن يتولد منه والإنجليزي حرفيًا.
     expect(resolveBilingualUpdate('مطلوب موظف', 'Employee Wanted', 'R2 owner job 7', 'Employee Wanted'))
-      .toEqual({ ar: 'R2 owner job 7', en: 'R2 owner job 7' });
+      .toEqual({ ar: 'R2 مالك وظيفة 7', en: 'R2 owner job 7' });
     // تعديل الترجمة يدويًا لا يعيد ترجمتها فوق الأصل أبدًا.
     expect(resolveBilingualUpdate('مطلوب موظف', 'Employee Wanted', 'مطلوب موظف', 'Senior Employee Wanted'))
       .toEqual({ ar: 'مطلوب موظف', en: 'Senior Employee Wanted' });
-    expect(resolveBilingualUpdate('R2 owner job 7', 'R2 owner job 7', 'R2 owner job 7', 'وظيفة المالك'))
-      .toEqual({ ar: 'R2 owner job 7', en: 'وظيفة المالك' });
+    expect(resolveBilingualUpdate('R2 مالك وظيفة 7', 'R2 owner job 7', 'R2 مالك وظيفة 7', 'Owner Job'))
+      .toEqual({ ar: 'R2 مالك وظيفة 7', en: 'Owner Job' });
   });
 
   it('applyContentI18n: كل أزواج المحتوى، وأسماء الأشخاص بره', () => {
@@ -99,32 +98,52 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     expect(String(job.companyNameEn)).toContain('Company');
     expect(job.descriptionEn).toBe('Full Time');
 
-    // وظيفة المالك بعنوان إنجليزي (fix-r2-forms): العنوان يرجع
-    // حرفيًا والترجمة/النسخة الإنجليزية في حقلها المنفصل بس.
+    // وظيفة بعنوان إنجليزي: الأصل حرفيًا في title/titleEn
+    // وترجمته العربية مخزنة في التوأم titleAr (EN->AR).
     const ownerJob: Record<string, unknown> = {
-      title: 'R2 owner job 7', titleEn: null,
-      companyName: 'R2 Company', companyNameEn: null,
-      description: 'Full time job', descriptionEn: null,
+      title: 'R2 owner job 7', titleAr: null, titleEn: null,
+      companyName: 'R2 Company', companyNameAr: null, companyNameEn: null,
+      description: 'Full time job', descriptionAr: null, descriptionEn: null,
     };
     applyContentI18n(ownerJob);
     expect(ownerJob.title).toBe('R2 owner job 7');
     expect(ownerJob.titleEn).toBe('R2 owner job 7');
+    expect(ownerJob.titleAr).toBe('R2 مالك وظيفة 7');
     expect(ownerJob.companyName).toBe('R2 Company');
+    expect(String(ownerJob.companyNameAr)).toContain('شركة');
     expect(ownerJob.description).toBe('Full time job');
+    expect(String(ownerJob.descriptionAr)).toContain('وظيفة');
 
-    // نفس الحماية لأسماء nameAr/titleAr/name الإنجليزية.
+    // أسماء *Ar الإنجليزية: الأصل يتنقل حرفيًا لـ*En والعربي
+    // المخزن يحل في *Ar؛ وname غير العربي يفضل مع توأم nameAr.
     const named: Record<string, unknown> = {
       nameAr: 'Grilled Chicken', nameEn: null,
       titleAr: 'Senior Job', titleEn: null,
     };
     applyContentI18n(named);
-    expect(named.nameAr).toBe('Grilled Chicken');
+    expect(named.nameAr).toBe('فراخ مشوية');
     expect(named.nameEn).toBe('Grilled Chicken');
-    expect(named.titleAr).toBe('Senior Job');
-    const company: Record<string, unknown> = { name: 'Nile Company', nameEn: null };
+    expect(String(named.titleAr)).toContain('وظيفة');
+    expect(named.titleEn).toBe('Senior Job');
+    const company: Record<string, unknown> = { name: 'Nile Company', nameAr: null, nameEn: null };
     applyContentI18n(company);
     expect(company.name).toBe('Nile Company');
     expect(company.nameEn).toBe('Nile Company');
+    expect(String(company.nameAr)).toContain('شركة');
+
+    // صف قديم أصلُه إنجليزي وتوأمه فاضي: العربي يتولد عند الحفظ،
+    // وتغيير الأصل يجدد التوأم المولد بس لا اليدوي.
+    const legacy: Record<string, unknown> = {
+      title: 'Grilled Chicken', titleAr: null, titleEn: 'Grilled Chicken',
+    };
+    applyContentI18n(legacy, { title: 'Grilled Chicken', titleAr: null, titleEn: 'Grilled Chicken' });
+    expect(legacy.titleAr).toBe('فراخ مشوية');
+    const changed: Record<string, unknown> = {
+      title: 'Olive Oil', titleAr: 'فراخ مشوية', titleEn: 'Grilled Chicken',
+    };
+    applyContentI18n(changed, { title: 'Grilled Chicken', titleAr: 'فراخ مشوية', titleEn: 'Grilled Chicken' });
+    expect(changed.titleAr).toBe('زيت زيتون');
+    expect(changed.titleEn).toBe('Olive Oil');
 
     // تحديث كيان كامل أرسل nameEn=null (نموذج المنتج): الترجمة
     // المولدة ترجع لحقلها ولا تُحفظ null؛ الأصل لا يُمس.
@@ -151,9 +170,9 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     expect(res.valid[0].data.nameEn).toBe('Grilled Kofta');
     expect(res.valid[0].data.price).toBe(150);
     expect(res.valid[1].data.nameEn).toBe('Grilled Chicken');
-    // الاسم الإنجليزي المكتوب في عمود الاسم يفضل حرفيًا فيه،
-    // لا يُستبدل بترجمته العربية.
-    expect(res.valid[1].data.nameAr).toBe('Grilled Chicken');
+    // الاسم الإنجليزي في عمود الاسم: أصله في nameEn وترجمته
+    // العربية مخزنة في nameAr (EN->AR).
+    expect(res.valid[1].data.nameAr).toBe('فراخ مشوية');
     expect(res.valid[1].data.price).toBe(200.5);
   });
 
@@ -169,23 +188,29 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
       path.join(root, 'migrations/content-i18n-columns.sql'), 'utf8');
     expect(mig).toContain('ENABLE ROW LEVEL SECURITY');
     expect(mig).toContain("'products', 'nameEn'");
+    const migAr = fs.readFileSync(
+      path.join(root, 'migrations/content-i18n-ar-columns.sql'), 'utf8');
+    expect(migAr).toContain('ENABLE ROW LEVEL SECURITY');
+    expect(migAr).toContain("'jobs', 'titleAr'");
+    expect(runAll.indexOf('content-i18n-ar-columns.sql'))
+      .toBeLessThan(runAll.indexOf('rls-deny-all-tables.sql'));
   });
 
   it('العروض ترجع الأصل والترجمة المنفصلة معًا (وظائف/بانر/كوبون/منتج)', () => {
     const src = (rel: string) => fs.readFileSync(
       path.join(__dirname, rel), 'utf8');
     const jobs = src('jobs/jobs.module.ts');
-    expect(jobs).toContain('title: j.title, titleEn: j.titleEn ?? null');
+    expect(jobs).toContain('title: j.title, titleAr: j.titleAr ?? null, titleEn: j.titleEn ?? null');
     expect(jobs).toContain('companyNameEn: j.companyNameEn ?? null');
     expect(jobs).toContain('titleEn: s.titleEn ?? null');
     expect(src('banners/banners.module.ts'))
-      .toContain('title: b.title, titleEn: b.titleEn ?? null');
+      .toContain('title: b.title, titleAr: b.titleAr ?? null, titleEn: b.titleEn ?? null');
     expect(src('coupons/coupons.module.ts'))
       .toContain('descriptionEn: c.descriptionEn ?? null');
     // عرض المنتجات عند القراءة لا يستبدل الاسم/الوصف الأصلي بترجمته.
     const catalog = src('catalog/catalog.module.ts');
-    expect(catalog).toContain(
-      'nameAr: p.nameAr?.trim() ? p.nameAr : (nm.ar || p.nameAr)');
+    expect(catalog).toContain('nameAr: nm.ar || p.nameAr,');
+    expect(catalog).toContain('descriptionAr: p.descriptionAr');
     expect(catalog).not.toContain('description: ds.ar,');
   });
 

@@ -45,8 +45,8 @@ export class UpdateBannerDto {
 
 function presentBanner(b: Banner) {
   return {
-    id: b.id, title: b.title, titleEn: b.titleEn ?? null,
-    text: b.text, textEn: b.textEn ?? null, color: b.color,
+    id: b.id, title: b.title, titleAr: b.titleAr ?? null, titleEn: b.titleEn ?? null,
+    text: b.text, textAr: b.textAr ?? null, textEn: b.textEn ?? null, color: b.color,
     active: b.active, sortOrder: b.sortOrder,
     createdAt: b.createdAt, updatedAt: b.updatedAt,
   };

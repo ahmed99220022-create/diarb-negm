@@ -120,6 +120,7 @@ FILES=(
   points-ledger.sql
   ai-product-image-variants.sql
   notification-en-columns.sql
+  content-i18n-ar-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

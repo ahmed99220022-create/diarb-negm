@@ -343,8 +343,6 @@ export function translateEnToAr(text?: string | null): string {
   return out.replace(/\s+/g, ' ').trim();
 }
 
-export interface BilingualPair { ar: string; en: string }
-
 /** النسخة الإنجليزية من نص أصلي: عربي يُترجم، وإنجليزي/أرقام
  *  يفضل حرفيًا كما كتبه صاحبه (هو نفسه النسخة الإنجليزية). */
 function englishVersionOf(primary: string): string {
@@ -353,35 +351,48 @@ function englishVersionOf(primary: string): string {
     : primary;
 }
 
+/** النسخة العربية من نص أصلي (فجوة EN->AR 2026-12-16): إنجليزي
+ *  يُترجم عربيًا ويُخزن، وعربي/أرقام يفضل حرفيًا. قبل كده المحتوى
+ *  الإنجليزي كان بيتخزن إنجليزي في الجهتين فالمشاهد العربي يشوف
+ *  إنجليزي — دلوقتي الترجمة العربية مخزنة دايمًا في حقلها. */
+function arabicVersionOf(primary: string): string {
+  return detectContentLang(primary) === 'en'
+    ? translateEnToAr(primary)
+    : primary;
+}
+
+export interface BilingualPair { ar: string; en: string }
+
 /**
- * زوج (أصلي، إنجليزي) من إدخال صاحب المحتوى: الأصل يفضل حرفيًا
- * في حقله (`primaryField`: nameAr/title/description...) مهما كانت
- * لغته — لا يُنقل ولا يُستبدل بترجمته أبدًا (وظيفة عنوانها
- * 'R2 owner job N' ترجع بنفس العنوان، لا 'R2 owner وظيفة N').
- * الترجمة وحدها تسكن الحقل المنفصل `enField`. لو صاحب المحتوى
- * كتب الاتنين بنفسه يفضلوا كما هم. الحقل الأصلي الفاضي بس هو
- * اللي يتملى من الإنجليزي المكتوب وحده (أصله محفوظ في حقل
- * الإنجليزي، والترجمة العربية تتملى في الأصلي الفاضي).
+ * زوج (عربي مخزن، إنجليزي مخزن) من إدخال صاحب المحتوى أيًا كانت
+ * لغته: العربي دايمًا في جهة ar والإنجليزي دايمًا في جهة en —
+ * الأصل الإنجليزي حرفيًا في en وترجمته العربية في ar، والعكس.
+ * لو صاحب المحتوى كتب الجهتين بنفسه يفضلوا كما هم (إلا لو الجهة
+ * العربية نفسها إنجليزية والـen مختلفة: ar تتولد من الأصل).
  */
 export function bilingualPair(
   primaryField?: string | null, enField?: string | null,
 ): BilingualPair {
   const primaryIn = String(primaryField ?? '').trim();
   const enIn = String(enField ?? '').trim();
-  if (primaryIn && enIn) return { ar: primaryIn, en: enIn };
+  if (primaryIn && enIn) {
+    return detectContentLang(primaryIn) === 'en'
+      && detectContentLang(enIn) === 'en'
+      ? { ar: arabicVersionOf(primaryIn), en: enIn }
+      : { ar: primaryIn, en: enIn };
+  }
   if (enIn && !primaryIn) {
-    return detectContentLang(enIn) === 'ar'
-      ? { ar: enIn, en: translateArToEn(enIn) }
-      : { ar: translateEnToAr(enIn), en: enIn };
+    return { ar: arabicVersionOf(enIn), en: englishVersionOf(enIn) };
   }
   if (!primaryIn) return { ar: '', en: '' };
-  return { ar: primaryIn, en: englishVersionOf(primaryIn) };
+  return { ar: arabicVersionOf(primaryIn), en: englishVersionOf(primaryIn) };
 }
 
 /**
  * تحديث زوج موجود: تعديل صاحب المحتوى اليدوي لأي جهة يفضل،
  * والجهة التانية تتجدد بس لو كانت مولدة تلقائيًا من الأصل القديم
- * (أو فاضية) — تعديل يدوي سابق لا يُمسح أبدًا. مسح جهة = إعادة توليد.
+ * (أو فاضية/إنجليزية قديمة في الجهة العربية) — تعديل يدوي سابق
+ * لا يُمسح أبدًا. مسح جهة = إعادة توليد من الجهة التانية.
  */
 export function resolveBilingualUpdate(
   oldAr: string | null | undefined, oldEn: string | null | undefined,
@@ -392,31 +403,31 @@ export function resolveBilingualUpdate(
   const enProvided = newEn !== undefined && newEn !== null;
   const nAr = arProvided ? String(newAr).trim() : oAr;
   const nEn = enProvided ? String(newEn).trim() : oEn;
-  // الجهتان مرسلتان لكن واحدة لم تتغير = تعديل جهة واحدة فعليًا
-  // (نموذج التعديل يرسل الكل) — لا تعامل الثابتة كتعديل يدوي جديد.
   if (arProvided && enProvided && nAr !== oAr && nEn !== oEn) {
     return bilingualPair(nAr, nEn);
   }
   if (arProvided && nAr !== oAr) {
-    if (!nAr) return { ar: '', en: nEn };
-    // الأصل الجديد يفضل حرفيًا في حقله أيًا كانت لغته؛ الإنجليزي
-    // يتجدد بس لو كان مولدًا تلقائيًا (أو صف قديم كان الأصل
-    // الإنجليزي فيه منقولًا لحقل الإنجليزي والعربي ترجمته).
+    if (!nAr) return { ar: nEn ? arabicVersionOf(nEn) : '', en: nEn };
     const enWasAuto = !oEn || oEn === englishVersionOf(oAr)
-      || (!!oEn && oAr === translateEnToAr(oEn));
-    return { ar: nAr, en: enWasAuto ? englishVersionOf(nAr) : oEn };
+      || oAr === arabicVersionOf(oEn);
+    return { ar: arabicVersionOf(nAr), en: enWasAuto ? englishVersionOf(nAr) : oEn };
   }
   if (enProvided && nEn !== oEn) {
-    // تعديل الترجمة اليدوي لا يمس الأصل أبدًا: لا يُعاد ترجمته
-    // عكسيًا فوق الحقل الأصلي. مسحها = إعادة توليد من الأصل.
     if (!nEn) return { ar: nAr, en: nAr ? englishVersionOf(nAr) : '' };
-    return { ar: nAr, en: nEn };
+    // تعديل الإنجليزي يدويًا: العربي اليدوي يفضل، والعربي المولد
+    // (أو الإنجليزي القديم المخزن في الجهة العربية) يتجدد منه.
+    // عربي مخزن فعلًا يفضل عند تعديل الإنجليزي يدويًا؛ التجديد
+    // بس لو العربي فاضي أو إنجليزي قديم.
+    const arWasAuto = !oAr || detectContentLang(oAr) === 'en';
+    return { ar: arWasAuto ? arabicVersionOf(nEn) : oAr, en: nEn };
   }
-  // بلا تغيير نصي: املأ الناقص بس (صفوف قديمة قبل الميزة).
   return bilingualPair(nAr, nEn);
 }
 
-/** أزواج حقول المحتوى على أي كيان: [حقل عربي/أصلي, حقل إنجليزي]. */
+/** أزواج حقول المحتوى على أي كيان: [حقل أصلي, حقل إنجليزي].
+ *  الحقل العربي المخزن مشتق: الأصلي لو اسمه *Ar، وإلا *Ar توأم
+ *  (title->titleAr) — الأصل غير العربي الاسم يفضل حرفيًا في حقله
+ *  (عنوان وظيفة إنجليزي يرجع كما هو) وترجمته العربية تسكن التوأم. */
 export const CONTENT_I18N_PAIRS: Array<[string, string]> = [
   ['nameAr', 'nameEn'],
   ['titleAr', 'titleEn'],
@@ -439,42 +450,77 @@ export const CONTENT_I18N_PAIRS: Array<[string, string]> = [
   ['experience', 'experienceEn'],
 ];
 
+function arabicTwinKey(primaryKey: string): string {
+  return primaryKey.endsWith('Ar') ? primaryKey : `${primaryKey}Ar`;
+}
+
 /**
  * يطبق الترجمة على كيان قبل الحفظ: كل زوج موجود فعليًا على الكيان
- * (الحقل الإنجليزي معرف في الكيان) يُحسم. أسماء الأشخاص لا تمر
- * هنا: لا زوج لها (User.name/Courier.name بلا حقل إنجليزي).
+ * (الحقل الإنجليزي معرف) يُحسم ثلاثيًا — أصل + عربي مخزن +
+ * إنجليزي مخزن. أسماء الأشخاص لا تمر هنا (بلا حقل إنجليزي).
+ * الأصل غير *Ar لا يُكتب فوقه أبدًا؛ الأصل *Ar الإنجليزي يتنقل
+ * حرفيًا لحقل الإنجليزي وترجمته العربية تحل في *Ar.
  */
 export function applyContentI18n(
   entity: Record<string, unknown>,
   old?: Record<string, unknown> | null,
 ): void {
-  for (const [arKey, enKey] of CONTENT_I18N_PAIRS) {
+  for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
+    const arKey = arabicTwinKey(primaryKey);
     if (!(enKey in entity) && !(old && enKey in old)) continue;
-    if (!(arKey in entity) && !(old && arKey in old)) continue;
+    if (!(primaryKey in entity) && !(arKey in entity)
+      && !(old && (primaryKey in old || arKey in old))) continue;
+    const curPrimary = entity[primaryKey] as string | null | undefined;
     const curAr = entity[arKey] as string | null | undefined;
     const curEn = entity[enKey] as string | null | undefined;
-    if (typeof curAr !== 'string' && curAr != null) continue;
-    if (typeof curEn !== 'string' && curEn != null) continue;
-    if (!String(curAr ?? '').trim() && !String(curEn ?? '').trim()) continue;
+    if ([curPrimary, curAr, curEn].some((v) => typeof v !== 'string' && v != null)) continue;
+    const primary = String(curPrimary ?? '').trim();
+    const arIn = String(curAr ?? '').trim();
+    const enIn = String(curEn ?? '').trim();
+    if (!primary && !arIn && !enIn) continue;
+    // مصدر الحسم: الأصل المكتوب، وإلا العربي/الإنجليزي الموجود.
+    // صف قديم أصلُه إنجليزي وتوأمه العربي فاضي/إنجليزي: يتولد دلوقتي.
     const pair = old
       ? resolveBilingualUpdate(
-        old[arKey] as string | null, old[enKey] as string | null, curAr, curEn)
-      : bilingualPair(curAr, curEn);
-    // الأصل المكتوب لا يُعاد كتابته أبدًا (حرفيًا كما أُرسل،
-    // بمسافاته وحالته) — يتملى بس لو كان فاضيًا والترجمة وحدها
-    // موجودة. ولا يُكتب فوق قيمة مخزنة مطابقة في تحديث جزئي.
-    if (pair.ar && !String(curAr ?? '').trim()
-      && !(curAr == null && !(arKey in entity) && old
-        && pair.ar === String(old[arKey] ?? '').trim())) {
-      entity[arKey] = pair.ar;
+        (old[arKey] as string | null) ?? (old[primaryKey] as string | null),
+        old[enKey] as string | null,
+        arKey === primaryKey ? curPrimary : (arIn || primary),
+        curEn)
+      : bilingualPair(arKey === primaryKey ? primary : (arIn || primary), enIn);
+    // لما الأصل غير *Ar ومكتوب إنجليزي والتوأم العربي جاي من
+    // النموذج فاضي: pair.ar مولدة من الأصل (arIn||primary) صح.
+    // ولما التوأم عربي يدوي والأصل إنجليزي: يفضل اليدوي.
+    let arOut = pair.ar;
+    // الأصل نفسه اتغير والتوأم العربي ثابت من الصف القديم وكان
+    // مولدًا منه: يتجدد من الأصل الجديد (اليدوي المختلف يفضل).
+    if (old && arKey !== primaryKey && primary
+      && primary !== String(old[primaryKey] ?? '').trim()
+      && arIn === String(old[arKey] ?? '').trim()
+      && (!arIn || arIn === arabicVersionOf(String(old[primaryKey] ?? ''))
+        || arIn === arabicVersionOf(String(old[enKey] ?? '')))) {
+      arOut = arabicVersionOf(primary);
     }
-    // الترجمة تسكن حقلها المنفصل؛ المكتوبة يدويًا تفضل حرفيًا،
-    // والمولدة/المجددة بس هي اللي تُكتب. حقل حاضر بقيمة null في
-    // كيان كامل يُحفظ يتملى، وحقل غائب في تحديث جزئي لا يُلمس.
-    if (pair.en && pair.en !== String(curEn ?? '').trim()
+    if (arKey !== primaryKey && arIn && detectContentLang(arIn) === 'ar'
+      && primary && detectContentLang(primary) === 'en' && !old) {
+      arOut = arIn;
+    }
+    if (arOut && arOut !== arIn
+      && !(curAr == null && !(arKey in entity) && old
+        && arOut === String(old[arKey] ?? '').trim())) {
+      entity[arKey] = arOut;
+    }
+    let enOut = pair.en || (primary ? englishVersionOf(primary) : '');
+    if (old && primary
+      && primary !== String(old[primaryKey] ?? '').trim()
+      && enIn === String(old[enKey] ?? '').trim()
+      && (!enIn || enIn === englishVersionOf(String(old[primaryKey] ?? ''))
+        || enIn === englishVersionOf(String(old[arKey] ?? '')))) {
+      enOut = englishVersionOf(primary);
+    }
+    if (enOut && enOut !== enIn
       && !(curEn == null && !(enKey in entity) && old
-        && pair.en === String(old[enKey] ?? '').trim())) {
-      entity[enKey] = pair.en;
+        && enOut === String(old[enKey] ?? '').trim())) {
+      entity[enKey] = enOut;
     }
   }
 }
