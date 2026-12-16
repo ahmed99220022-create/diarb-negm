@@ -19897,6 +19897,7 @@ function asstAsk(q){
   asstSpeak(ans);
 }
 function asstNoResult(){
+  if(asstEn()) return '<b>No matching result</b> for your question. The assistant never invents data — try different wording or browse the sections from the home page.';
   return '<b>لا توجد نتيجة مطابقة</b> لسؤالك. المساعد لا يختلق بيانات — جرّب صياغة أخرى أو تصفّح الأقسام من الصفحة الرئيسية.';
 }
 function asstFieldBiz(){
@@ -19919,10 +19920,12 @@ function asstAnswer(q){
   /* تحية — يرد السلام الأول */
   var _greetOnly = Q.length < 30 && !/عاوز|دكتور|ملعب|صيدليه|مطعم|موبايل|سباك|طلب|حجز/.test(Q);
   if(_greetOnly && (Q.indexOf('سلام')>-1 || Q.indexOf('اهلا')>-1 || Q.indexOf('مرحبا')>-1 || Q.indexOf('صباح الخير')>-1 || Q.indexOf('مساء الخير')>-1 || Q.indexOf('ازيك')>-1 || Q==='هاي' || Q==='hi' || Q==='hello')){
+    if(asstEn()) return 'Hello, and welcome to the Diarb Negm platform. I can help with any order or service here: book a pitch, find a doctor, order from a restaurant or pharmacy, or learn about the platform businesses and their owners. Ask me about any of these.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goMine()">My orders and bookings</button> <button class="btn btn-soft btn-sm" onclick="closeModal();goHome()">Browse sections</button>';
     return 'وعليكم السلام ورحمة الله وبركاته، أهلًا بيك في منصة ديرب نجم. أقدر أساعدك في أي طلب أو خدمة داخل المنصة: تحجز ملعب، تلاقي دكتور، تطلب من مطعم أو صيدلية، أو تعرف أنشطة المنصة وأصحابها. اسألني عن أي حاجة من دي.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goMine()">طلباتي وحجوزاتي</button> <button class="btn btn-soft btn-sm" onclick="closeModal();goHome()">تصفح الأقسام</button>';
   }
   /* صاحب المنصة */
   if(Q.indexOf('صاحب المنص')>-1 || Q.indexOf('صاحب التطبيق')>-1 || Q.indexOf('مالك المنص')>-1 || Q.indexOf('مين صاحب')>-1 || Q.indexOf('احمد نجاح')>-1){
+    if(asstEn()) return 'The platform owner is <b>Eng. Ahmed Nagah Farag</b> — owner of the Diarb Negm platform, who personally reviews ads and requests and approves businesses. If you have a request or suggestion about the platform, send it from the help centre and it will reach him right away.<br /><button class="btn btn-green btn-sm" onclick="closeModal();mineTab=\'help\';goMine()">Help centre</button>';
     return 'صاحب المنصة هو <b>المهندس أحمد نجاح فرج</b> — مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.<br /><button class="btn btn-green btn-sm" onclick="closeModal();mineTab=\'help\';goMine()">مركز المساعدة</button>';
   }
   /* نشاط بعينه مذكور بالاسم في السؤال — يُجاب عنه هو قبل القائمة العامة */
@@ -19937,15 +19940,16 @@ function asstAnswer(q){
   if(namedBiz){
     var nc = (typeof catOf==='function') ? catOf(namedBiz.cat) : null;
     var nrt = (typeof namedBiz.rating==='number') ? namedBiz.rating.toFixed(1) : (namedBiz.rating || '—');
+    if(asstEn()) return 'Business “<b>'+esc(namedBiz.name)+'</b>” — '+(nc ? esc(nc.name) : '')+' — '+esc(namedBiz.area)+' — Working hours: '+esc(namedBiz.hours || '—')+' — Rating: ★ '+nrt+'.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+namedBiz.id+'\')">View business</button>';
     return 'نشاط «<b>'+esc(namedBiz.name)+'</b> — '+(nc ? esc(nc.name) : '')+' — '+esc(namedBiz.area)+' — مواعيد العمل: '+esc(namedBiz.hours || '—')+' — التقييم: ★ '+nrt+'.<br /><button class="btn btn-green btn-sm" onclick="closeModal();goBiz(\''+namedBiz.id+'\')">عرض النشاط</button>';
   }
   /* أنشطة المنصة وأصحابها */
   if(Q.indexOf('انشطه')>-1 || Q.indexOf('الانشطه')>-1 || Q.indexOf('تجار المنص')>-1 || Q.indexOf('اصحاب الانشطه')>-1 || Q.indexOf('ايه في المنص')>-1 || Q.indexOf('اقسام المنص')>-1 || Q.indexOf('محلات')>-1){
     var biz = (S.businesses||[]).filter(function(x){ return x.active; }).slice().sort(function(a,b2){ return (b2.rating||0)-(a.rating||0); }).slice(0,5);
     if(!biz.length) return asstNoResult();
-    var h = 'دي بعض أنشطة المنصة المسجلة — كل نشاط باسمه وقسمه ومكانه:<br />';
+    var h = asstEn() ? 'Here are some registered platform businesses — each with its name, section and location:<br />' : 'دي بعض أنشطة المنصة المسجلة — كل نشاط باسمه وقسمه ومكانه:<br />';
     biz.forEach(function(x){ var c = (typeof catOf==='function') ? catOf(x.cat) : null; h += '<br /><b>'+esc(x.name)+'</b> — '+esc(c?c.name:'')+' — '+esc(x.area); });
-    return h + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">تصفح كل الأقسام</button>';
+    return h + '<br /><button class="btn btn-green btn-sm" onclick="closeModal();goHome()">' + (asstEn() ? 'Browse all sections' : 'تصفح كل الأقسام') + '</button>';
   }
   /* Field availability */
   if(Q.indexOf('ملعب')>-1){
@@ -52918,7 +52922,8 @@ var DICT = {
 'نظام الإيراد:':'Revenue model:','فريق التوصيل':'Delivery team','العدد':'Count','الإجمالي الشهري':'Monthly total',
 'مسترد':'Refunded','المنتج':'Product','أونلاين':'Online','محاسب':'Accountant',
 'إدارة الاشتراكات':'Manage subscriptions','بانتظار القبول':'Awaiting acceptance','مقبولة':'Accepted',
-'مكان ألعاب':'Games venue','صاحب مكان الألعاب':'Games venue owner','صاحب الملعب':'Pitch owner',
+'مكان ألعاب':'Games venue','النمط: شهري':'Pattern: Monthly','— ألعاب':'— Games',
+'ملاهي أطفال':'Kids playground','بلايستيشن':'PlayStation','بولينج':'Bowling','صاحب مكان الألعاب':'Games venue owner','صاحب الملعب':'Pitch owner',
 'إسناد مسؤولي التوصيل':'Assign delivery managers','إعادة جدولة الحجوزات':'Reschedule bookings',
 'الشكوى':'The complaint','أوقف':'Stop','بنوك':'Banks','أجهزتي المسجّلة':'My registered devices',
 'جاري الاتصال بالمنصة…':'Connecting to the platform…','متاحة':'Available','التوصيل':'Delivery',
@@ -62691,6 +62696,39 @@ var DICT = {
 'إرسال':'Send',
 'موافق':'OK',
 'لمدة…':'For a period…',
+/* EN worst-residue (2026-12-17): owner subscriptions / doctor /
+   home / assistant-owner composites. Labels + seed plan names only;
+   business/doctor/product names stay Arabic (data). */
+'الباقة:':'Package:','اسم الباقة':'Package name','طريقة دفع العمولة':'Commission payment method',
+'باقة المطاعم والكافيهات':'Restaurants & cafés package','باقة الملابس والأزياء':'Fashion package',
+'باقة الموبايلات والإلكترونيات':'Mobiles & electronics package','باقة الأطباء والعيادات':'Doctors & clinics package',
+'باقة الصيدليات':'Pharmacies package','باقة السوبر ماركت والمواد الغذائية':'Supermarket & groceries package',
+'باقة العقارات':'Real estate package','باقة السيارات والمركبات':'Cars & vehicles package',
+'باقة الوظائف والتوظيف':'Jobs package','باقة التعليم':'Education package','باقة الخدمات المنزلية':'Home services package',
+'باقة المناسبات والأفراح':'Events & weddings package','باقة النقل والتوصيل':'Transport & delivery package',
+'باقة المحلات والمولات':'Shops & malls package','باقة الخدمات الحكومية والمجتمعية':'Government & community package',
+'باقة الإعلانات المبوبة':'Classifieds package','باقة الأخبار والفعاليات المحلية':'Local news & events package',
+'باقة الخروجات والألعاب':'Outings & games package','باقة الملاعب والرياضة':'Sports & pitches package',
+'باقة مطعم':'Restaurant package','باقة محل':'Shop package','باقة عيادة':'Clinic package','باقة سوبر ماركت':'Supermarket package',
+'(نقدي)':'(Cash)','(محفظة)':'(Wallet)','(إنستاباي)':'(InstaPay)','(تحويل بنكي)':'(Bank transfer)','(حساب بنكي)':'(Bank account)','(كاش)':'(Cash)',
+'ينتهي:':'Ends:','ينتهي خلال':'Ends within',
+'الحالة: نشط':'Status: Active','الحالة: مدفوع':'Status: Paid','الحالة: مستحق':'Status: Due',
+'الحالة: متأخر':'Status: Overdue','الحالة: في فترة السماح':'Status: In grace period',
+'الحالة: موقوف مؤقت':'Status: Temporarily suspended','الحالة: ملغى':'Status: Cancelled',
+'حالة الاشتراك: نشط':'Subscription status: Active','حالة الاشتراك: مدفوع':'Subscription status: Paid',
+'حالة الاشتراك: مستحق':'Subscription status: Due','حالة الاشتراك: متأخر':'Subscription status: Overdue',
+'حالة الاشتراك: في فترة السماح':'Subscription status: In grace period',
+'حالة الاشتراك: موقوف مؤقت':'Subscription status: Temporarily suspended',
+'حالة الاشتراك: ملغى':'Subscription status: Cancelled','حالة الاشتراك: لا يوجد اشتراك':'Subscription status: No subscription',
+'النمط: مستمر':'Pattern: Continuous','النمط: متقطع':'Pattern: Intermittent',
+'النمط: لم يدفع بعد':'Pattern: Has not paid yet','النمط: لا يوجد اشتراك':'Pattern: No subscription',
+'النمط: اشترك وبعدين توقف':'Pattern: Subscribed then stopped','النمط: اشترك شهرًا وبعدين توقف':'Pattern: Subscribed for a month then stopped',
+'أيام العمل: يوميًا':'Working days: Daily',': مجانية':': Free',
+'حسابك محظور من إدارة المنصة':'Your account is blocked by the platform admin',
+'حسابك موقوف مؤقت من إدارة المنصة':'Your account is temporarily suspended by the platform admin',
+'في منطقتك':'In your area','/ للكيلو':'/ kg','/ للتر':'/ litre','/ للعبوة':'/ pack',
+'للكيلو':'per kg','للتر':'per litre','للعبوة':'per pack',
+'ج.م نهاري':'EGP daytime','ج.م ليلي':'EGP night','مكان ألعاب':'Games venue',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
@@ -62709,7 +62747,7 @@ var PHRASE_RES = KEYS.filter(function(k){return k.length>=3 && (/\s/.test(k) || 
 });
 function digits(s){return s.replace(/[\u0660-\u0669]/g,function(c){return String(c.charCodeAt(0)-0x660);})
   .replace(/[\u06F0-\u06F9]/g,function(c){return String(c.charCodeAt(0)-0x6F0);})
-  .replace(/\u066B/g,'.').replace(/\u066C/g,',').replace(/\u066A/g,'%').replace(/،/g,', ');}
+  .replace(/\u066B/g,'.').replace(/\u066C/g,',').replace(/\u066A/g,'%').replace(/،/g,', ').replace(/؟/g,'?').replace(/؛/g,';');}
 var translateCache = (typeof Map !== 'undefined') ? new Map() : null;
 function translateString(s){
   if(!s || !AR.test(s)) return s;
@@ -62778,6 +62816,33 @@ function translateStringUncached(s){
   var om = core.match(/^(\d+)\s+طلب جديد$/);
   if(om) return lead + om[1] + (om[1]==='1' ? ' new order' : ' new orders') + trail;
   var out = core.replace(/(\d+)\s+طلب جديد(?![\u0621-\u064A\u0671-\u06D3])/g, function(m,n){ return n + (n==='1' ? ' new order' : ' new orders'); });
+  /* EN worst-residue (2026-12-17): anchored composites whose parts are
+     UI labels/numbers only — names/data inside them stay untouched.
+     Weekday lists (doctor working days): translate day names only in
+     a working-days/list/parenthesised context, never inside a name. */
+  var DAY_EN = {'الأحد':'Sunday','الاثنين':'Monday','الثلاثاء':'Tuesday','الأربعاء':'Wednesday','الخميس':'Thursday','الجمعة':'Friday','السبت':'Saturday'};
+  var dayHits = out.match(/(الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|السبت)/g) || [];
+  if(dayHits.length >= 2 || out.indexOf('أيام العمل') !== -1){
+    out = out.replace(/(الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|السبت)/g, function(m){ return DAY_EN[m]; });
+  } else {
+    out = out.replace(/\((الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|السبت)\)/g, function(m,d){ return '(' + DAY_EN[d] + ')'; });
+  }
+  /* Clock times + ranges («من 5 مساءً إلى 10 مساءً», subscription
+     «من 01/12/2026 إلى …»): digit-anchored, so prose/names are safe. */
+  out = out.replace(/(\d+(?::\d+)?)\s*(صباحًا|مساءً|ظهرًا)(?![\u0621-\u064A\u0671-\u06D3])/g, function(m,n,s){
+    return n + ' ' + (s === 'صباحًا' ? 'AM' : (s === 'مساءً' ? 'PM' : 'noon')); });
+  out = out.replace(/(^|—\s*|:\s*)من (?=\d)/g, '$1from ');
+  out = out.replace(/\sإلى (?=\d)/g, ' to ');
+  out = out.replace(/(?<!سماح)\sحتى (?=\d)/g, ' until ');
+  /* Doctor follow-ups («الإعادة 1: مجانية», «إعادة رقم 1 من 2»). */
+  out = out.replace(/الإعادة (\d+):/g, 'Follow-up $1:');
+  out = out.replace(/إعادة رقم (\d+) من (\d+) \(مستخدم (\d+)\)/g, 'Follow-up $1 of $2 ($3 used)');
+  out = out.replace(/إعادة رقم (\d+)/g, 'Follow-up $1');
+  /* Greeting before a preserved name («أهلًا أحمد — …»). */
+  out = out.replace(/^أهلًا\s+/, 'Hello ');
+  /* Distance («على بُعد ~500 م» / «~2.5 كم»). */
+  out = out.replace(/على بُعد ~([\d.]+) (م|كم)(?![\u0621-\u064A\u0671-\u06D3])/g, function(m,n,u){
+    return '~' + n + ' ' + (u === 'كم' ? 'km' : 'm') + ' away'; });
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
   }
@@ -62791,10 +62856,10 @@ function translateStringUncached(s){
   /* Number + known UI noun anywhere in a composite («عندك 14 أنشطة»,
      «0 شهر», «4 أشخاص — العربون:») and rate suffix («400.00 EGP/شهر»).
      Whitelist nouns only, so user text/names are not rewritten. */
-  out = out.replace(/(\d[\d.,]*)\s+(أنشطة|أشخاص|شهرًا|شهر|جديدة|جديد|صلاحية|حجزًا|حجز|مريضًا|مريض|عميلًا|مستندًا|مستند|يومًا|أيام|دقيقة|ساعة|منتجًا|إعلانًا|موظفًا|تذكرة|بلاغًا|مهمة|حسابًا|نشاطًا)(?![\u0621-\u064A\u0671-\u06D3])/g, function(m, n, noun){
+  out = out.replace(/(\d[\d.,]*)\s+(أنشطة|أشخاص|شهرًا|شهر|جديدة|جديد|صلاحية|حجزًا|حجز|مريضًا|مريض|عميلًا|مستندًا|مستند|يومًا|يوم|أيام|دقيقة|ساعة|منتجًا|إعلانًا|موظفًا|تذكرة|بلاغًا|مهمة|حسابًا|نشاطًا)(?![\u0621-\u064A\u0671-\u06D3])/g, function(m, n, noun){
     var unit = {'أنشطة':'businesses','أشخاص':'guests','شهر':'month','شهرًا':'month','جديد':'new','جديدة':'new',
       'صلاحية':'permissions','حجز':'bookings','حجزًا':'bookings','مريض':'patients','مريضًا':'patients',
-      'عميلًا':'customers','مستند':'documents','مستندًا':'documents','يومًا':'days','أيام':'days',
+      'عميلًا':'customers','مستند':'documents','مستندًا':'documents','يومًا':'days','يوم':'days','أيام':'days',
       'دقيقة':'minutes','ساعة':'hours','منتجًا':'products','إعلانًا':'ads','موظفًا':'employees',
       'تذكرة':'tickets','بلاغًا':'reports','مهمة':'tasks','حسابًا':'accounts','نشاطًا':'businesses'}[noun];
     if(n==='1') unit = unit.replace(/s$/,'').replace('businesse','business');
