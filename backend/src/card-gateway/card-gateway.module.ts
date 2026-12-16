@@ -37,7 +37,9 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { assertStepUpFor } from '../auth/session-revoke';
 
-import { CARD_GATEWAY_SETTINGS_KEY, CARD_GATEWAY_PROVIDER_GENERIC, CARD_GATEWAY_TRANSACTIONS_INTEGRATED, cardGatewayEnvReady } from './card-gateway-state';
+import { CARD_GATEWAY_SETTINGS_KEY, CARD_GATEWAY_PROVIDER_GENERIC, CARD_GATEWAY_TRANSACTIONS_INTEGRATED, CARD_GATEWAY_PROVIDERS, cardGatewayEnvReady, cardGatewayCredentialsComplete, cardGatewayAdapterReady } from './card-gateway-state';
+import { encryptCardGatewayCredentials, decryptCardGatewayCredentials, cardGatewayCredentialsFingerprint, cardGatewayMasterKey } from './card-gateway-credentials';
+import type { CardGatewayCredentials } from './card-gateway-credentials';
 import { PeopleModule, PeopleService } from '../people/people.module';
 export { CARD_GATEWAY_SETTINGS_KEY, CARD_GATEWAY_PROVIDER_GENERIC, CARD_GATEWAY_TRANSACTIONS_INTEGRATED, cardGatewayEnvReady, cardGatewayEffectivelyActive } from './card-gateway-state';
 
@@ -47,6 +49,15 @@ export interface CardGatewaySettings {
   mode: 'test' | 'live';
   activatedAt?: string | null;
   activatedBy?: string | null;
+  /** بيانات البوابة مشفّرة AES-256-GCM — لا ترجع للمتصفح أبدًا. */
+  credentialsEncrypted?: string | null;
+  credentialMeta?: {
+    provider: string; mode: 'test' | 'live';
+    merchantId?: string | null; integrationId?: string | null;
+    publicKey?: string | null; checkoutBaseUrl?: string | null;
+    fieldsPresent: string[]; fingerprint: string; savedAt: string;
+  } | null;
+  lastTest?: { ok: boolean; at: string; fingerprint: string; messageAr: string } | null;
 }
 
 export const CARD_GATEWAY_DEFAULT_SETTINGS: CardGatewaySettings = {
@@ -182,6 +193,76 @@ export class CreateCardRefundDto {
   @IsString() @MaxLength(191) idempotencyKey!: string;
   @IsOptional() @IsString() @MaxLength(255) reason?: string;
 }
+export class SaveCardGatewayCredentialsDto {
+  @IsIn(['kashier', 'paymob', 'generic_hosted']) provider!: string;
+  @IsOptional() @IsIn(['test', 'live']) mode?: string;
+  @IsOptional() @IsString() @MaxLength(128) merchantId?: string;
+  @IsOptional() @IsString() @MaxLength(64) integrationId?: string;
+  @IsOptional() @IsString() @MaxLength(512) publicKey?: string;
+  @IsOptional() @IsString() @MaxLength(1024) apiKey?: string;
+  @IsOptional() @IsString() @MaxLength(1024) secretKey?: string;
+  @IsOptional() @IsString() @MaxLength(1024) webhookSecret?: string;
+  @IsOptional() @IsString() @MaxLength(2048) checkoutBaseUrl?: string;
+}
+
+/** Kashier (مصر): جلسة دفع مستضافة بمفتاح سري + Payment API Key،
+ *  والـ webhook موقّع بـ Payment API Key (x-kashier-signature). */
+export class KashierCheckoutAdapter implements CardGatewayAdapter {
+  provider = 'kashier';
+  constructor(private creds: CardGatewayCredentials, private fetchFn: FetchFn = fetch) {}
+  private base() {
+    return this.creds.mode === 'live'
+      ? 'https://api.kashier.io' : 'https://test-api.kashier.io';
+  }
+  async createHostedCheckout(input: HostedCheckoutInput): Promise<HostedCheckoutResult> {
+    const res = await this.fetchFn(this.base() + '/v3/payment/sessions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: String(this.creds.secretKey ?? ''),
+        'api-key': String(this.creds.apiKey ?? ''),
+      },
+      body: JSON.stringify({
+        expireAt: new Date(Date.now() + 30 * 60000).toISOString(),
+        maxFailureAttempts: 3,
+        paymentType: 'credit',
+        amount: (input.amountMinor / 100).toFixed(2),
+        currency: input.currency,
+        order: input.sessionId,
+        merchantRedirect: input.successUrl,
+        display: 'ar',
+        type: 'one-time',
+        allowedMethods: 'card',
+        defaultMethod: 'card',
+        merchantId: this.creds.merchantId,
+        failureRedirect: false,
+        enable3DS: true,
+        metaData: { purpose: input.purpose, referenceId: input.referenceId },
+      }),
+    });
+    if (!res.ok) throw new Error('provider-http-' + res.status);
+    const data: any = await res.json().catch(() => null);
+    const url = String(data?.sessionUrl ?? data?.data?.sessionUrl ?? '').trim();
+    const id = String(data?.sessionId ?? data?.data?.sessionId ?? data?._id ?? '').trim();
+    if (!url || !/^https:\/\//i.test(url)) throw new Error('provider-invalid-response');
+    return { providerSessionId: id || input.sessionId, hostedCheckoutUrl: url };
+  }
+  async getPaymentStatus(providerSessionId: string) {
+    const res = await this.fetchFn(
+      this.base() + '/v3/payment/sessions/' + encodeURIComponent(providerSessionId) + '/payment',
+      { headers: { Authorization: String(this.creds.secretKey ?? '') } },
+    );
+    if (!res.ok) throw new Error('provider-http-' + res.status);
+    const data: any = await res.json().catch(() => null);
+    const st = String(data?.status ?? data?.data?.status ?? 'unknown').toUpperCase();
+    return {
+      status: st === 'SUCCESS' || st === 'PAID' ? 'paid' : st.toLowerCase(),
+      amountMinor: data?.amount != null ? Math.round(Number(data.amount) * 100) : undefined,
+      currency: data?.currency,
+    };
+  }
+}
+
 function envValue(name: string): string {
   return (process.env[name] ?? '').trim();
 }
@@ -231,6 +312,10 @@ export class CardGatewayService {
       enabled: v.enabled === true,
       provider: typeof v.provider === 'string' && v.provider ? v.provider : null,
       mode: v.mode === 'live' ? 'live' : 'test',
+      credentialsEncrypted: typeof v.credentialsEncrypted === 'string'
+        ? v.credentialsEncrypted : null,
+      credentialMeta: (v as any).credentialMeta ?? null,
+      lastTest: (v as any).lastTest ?? null,
     };
   }
 
@@ -267,50 +352,52 @@ export class CardGatewayService {
       : 'test';
   }
 
-  /** جاهزية البيئة بأسماء المتغيرات وحالتها بس — بلا أي قيمة سرية. */
-  readiness() {
-    const provider = this.providerFromEnv();
-    const adapterKnown =
-      provider === CARD_GATEWAY_PROVIDER_GENERIC || !!this.injectedAdapter;
+  private storedCredentials(s?: CardGatewaySettings): CardGatewayCredentials | null {
+    return s ? decryptCardGatewayCredentials(s.credentialsEncrypted) : null;
+  }
+
+  /** جاهزية التفعيل بأسماء الخطوات وحالتها بس — بلا أي قيمة سرية.
+   *  البيانات إما ملصوقة في خانات المالك ومشفّرة، أو في البيئة. */
+  readiness(s?: CardGatewaySettings) {
+    const creds = this.storedCredentials(s);
+    const envReady = cardGatewayEnvReady();
+    const provider = creds?.provider ?? this.providerFromEnv();
+    const mode = creds?.mode ?? this.modeFromEnv();
+    const complete = !!creds && cardGatewayCredentialsComplete(creds);
+    const adapterReady = !!this.injectedAdapter
+      || cardGatewayAdapterReady(provider);
+    const fingerprint = creds
+      ? cardGatewayCredentialsFingerprint(creds) : null;
+    const tested = envReady || !!this.injectedAdapter
+      || (!!fingerprint && s?.lastTest?.ok === true
+        && s.lastTest.fingerprint === fingerprint);
     const checklist = [
-      {
-        key: 'provider',
-        labelAr: 'اختيار البوابة CARD_GATEWAY_PROVIDER',
-        ready: !!provider && adapterKnown,
-      },
-      {
-        key: 'apiKey',
-        labelAr: 'مفتاح البوابة CARD_GATEWAY_API_KEY في البيئة',
-        ready: secretReady('CARD_GATEWAY_API_KEY'),
-      },
-      {
-        key: 'webhookSecret',
-        labelAr: 'سر توقيع الـ webhook CARD_GATEWAY_WEBHOOK_SECRET في البيئة',
-        ready: secretReady('CARD_GATEWAY_WEBHOOK_SECRET'),
-      },
-      {
-        key: 'transactionsIntegrated',
-        labelAr: 'ربط البطاقة بكل المعاملات وتأكيد الدفع من الـ webhook',
-        ready: CARD_GATEWAY_TRANSACTIONS_INTEGRATED || !!this.injectedAdapter,
-      },
-      {
-        key: 'checkoutBaseUrl',
-        labelAr: 'رابط صفحة الدفع المستضافة CARD_GATEWAY_CHECKOUT_BASE_URL',
-        ready: httpsUrlReady(envValue('CARD_GATEWAY_CHECKOUT_BASE_URL')),
-      },
+      { key: 'provider', labelAr: 'اختيار بوابة الدفع', ready: !!provider },
+      { key: 'credentials', labelAr: 'لصق بيانات البوابة في الخانات وحفظها مشفّرة', ready: complete || envReady },
+      { key: 'encryption', labelAr: 'تشفير البيانات على الخادم', ready: !!cardGatewayMasterKey() || envReady },
+      { key: 'adapter', labelAr: 'ربط البوابة المختارة بالدفع والإشعارات', ready: adapterReady },
+      { key: 'connectionTest', labelAr: 'نجاح اختبار الاتصال بنفس البيانات', ready: tested },
+      { key: 'transactionsIntegrated', labelAr: 'ربط البطاقة بكل المعاملات', ready: CARD_GATEWAY_TRANSACTIONS_INTEGRATED || !!this.injectedAdapter },
     ];
     return {
-      provider,
-      mode: this.modeFromEnv(),
+      provider, mode, fingerprint,
       ready: checklist.every((c) => c.ready),
       checklist,
     };
   }
 
-  private adapter(): CardGatewayAdapter | null {
+  private adapter(s?: CardGatewaySettings): CardGatewayAdapter | null {
     if (this.injectedAdapter) return this.injectedAdapter;
-    const r = this.readiness();
-    if (!r.ready || r.provider !== CARD_GATEWAY_PROVIDER_GENERIC) return null;
+    const creds = this.storedCredentials(s);
+    if (creds && cardGatewayCredentialsComplete(creds)) {
+      if (creds.provider === 'kashier') return new KashierCheckoutAdapter(creds);
+      if (creds.provider === CARD_GATEWAY_PROVIDER_GENERIC) {
+        return new GenericHostedCheckoutAdapter(
+          String(creds.checkoutBaseUrl), String(creds.apiKey));
+      }
+      return null;
+    }
+    if (!cardGatewayEnvReady()) return null;
     return new GenericHostedCheckoutAdapter(
       envValue('CARD_GATEWAY_CHECKOUT_BASE_URL'),
       envValue('CARD_GATEWAY_API_KEY'),
@@ -336,11 +423,11 @@ export class CardGatewayService {
   }
 
   private effectivelyEnabled(s: CardGatewaySettings): boolean {
-    return s.enabled && this.readiness().ready && !!this.adapter();
+    return s.enabled && this.readiness(s).ready && !!this.adapter(s);
   }
 
   private statusView(s: CardGatewaySettings) {
-    const r = this.readiness();
+    const r = this.readiness(s);
     return {
       enabled: this.effectivelyEnabled(s),
       configuredEnabled: s.enabled,
@@ -350,6 +437,10 @@ export class CardGatewayService {
       mode: s.enabled ? s.mode : r.mode,
       checklist: r.checklist,
       webhookPath: '/card-gateway/webhook',
+      providers: [...CARD_GATEWAY_PROVIDERS],
+      credentialMeta: s.credentialMeta ?? null,
+      lastTest: s.lastTest ?? null,
+      credentialsSaved: !!s.credentialsEncrypted,
       hostedCheckoutOnly: true,
       cardDataStored: false,
       activatedAt: s.activatedAt ?? null,
@@ -368,17 +459,18 @@ export class CardGatewayService {
     await this.assertOwner(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const s = await this.readSettings();
-    const r = this.readiness();
-    if (!r.ready || !this.adapter()) {
+    const r = this.readiness(s);
+    if (!r.ready || !this.adapter(s)) {
       return {
         ...this.statusView({ ...s, enabled: false }),
         needsConnection: true,
         messageAr:
-          'لسه البوابة مش جاهزة — كمّل بياناتها في متغيرات البيئة الأول، وبعدها اضغط تفعيل. الطريقة فضلت مقفولة ومخفية.',
+          'لسه البوابة مش جاهزة — اختر البوابة والصق بياناتها في الخانات واختبر الاتصال، وبعدها اضغط تفعيل. الطريقة فضلت مقفولة ومخفية.',
       };
     }
     if (!s.enabled) {
       const next: CardGatewaySettings = {
+        ...s,
         enabled: true,
         provider: r.provider,
         mode: r.mode,
@@ -408,7 +500,124 @@ export class CardGatewayService {
       });
       return { ...this.statusView(next), needsConnection: false };
     }
-    return { ...this.statusView(s), needsConnection: !this.readiness().ready };
+    return { ...this.statusView(s), needsConnection: !this.readiness(s).ready };
+  }
+
+  private normalizeCredentials(dto: SaveCardGatewayCredentialsDto): CardGatewayCredentials {
+    const clean = (v?: string) => {
+      const t = String(v ?? '').trim();
+      return t ? t.slice(0, 1024) : undefined;
+    };
+    const creds: CardGatewayCredentials = {
+      provider: dto.provider,
+      mode: dto.mode === 'live' ? 'live' : 'test',
+      merchantId: clean(dto.merchantId),
+      integrationId: clean(dto.integrationId),
+      publicKey: clean(dto.publicKey),
+      apiKey: clean(dto.apiKey),
+      secretKey: clean(dto.secretKey),
+      webhookSecret: clean(dto.webhookSecret),
+      checkoutBaseUrl: clean(dto.checkoutBaseUrl)?.replace(/\/+$/, ''),
+    };
+    if (!cardGatewayCredentialsComplete(creds)) {
+      throw new BadRequestException(
+        'بيانات البوابة ناقصة أو شكلها مش مظبوط — راجع الخانات المطلوبة للبوابة المختارة');
+    }
+    return creds;
+  }
+
+  /** حفظ بيانات البوابة مشفّرة — المالك نفسه + تأكيد كلمة مرور.
+   *  الحفظ لا يفعّل شيئًا: الطريقة تفضل مخفية لحد ضغط «تفعيل». */
+  async saveCredentials(user: AuthedUser, dto: SaveCardGatewayCredentialsDto) {
+    await this.assertOwner(user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+    const creds = this.normalizeCredentials(dto);
+    if (!cardGatewayMasterKey()) {
+      throw new ServiceUnavailableException(
+        'مفتاح تشفير الخادم مش مضبوط — البيانات ما اتحفظتش');
+    }
+    const s = await this.readSettings();
+    const fields = ['merchantId','integrationId','publicKey','apiKey',
+      'secretKey','webhookSecret','checkoutBaseUrl']
+      .filter((k) => !!(creds as any)[k]);
+    const next: CardGatewaySettings = {
+      ...s,
+      enabled: false,
+      provider: creds.provider,
+      mode: creds.mode,
+      credentialsEncrypted: encryptCardGatewayCredentials(creds),
+      credentialMeta: {
+        provider: creds.provider, mode: creds.mode,
+        merchantId: creds.merchantId ?? null,
+        integrationId: creds.integrationId ?? null,
+        publicKey: creds.publicKey ?? null,
+        checkoutBaseUrl: creds.checkoutBaseUrl ?? null,
+        fieldsPresent: fields,
+        fingerprint: cardGatewayCredentialsFingerprint(creds),
+        savedAt: new Date().toISOString(),
+      },
+      lastTest: null,
+    };
+    await this.writeSettings(next);
+    await this.log(user.id, 'card_gateway.credentials_saved', {
+      provider: creds.provider, mode: creds.mode, fields,
+    });
+    return this.statusView(next);
+  }
+
+  /** اختبار اتصال بلا دفع وبلا تفعيل — نتيجة مربوطة ببصمة البيانات. */
+  async testConnection(user: AuthedUser, dto?: SaveCardGatewayCredentialsDto) {
+    await this.assertOwner(user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+    const s = await this.readSettings();
+    const hasDraft = !!dto?.provider
+      && ['apiKey','secretKey','webhookSecret'].some((k) => !!(dto as any)[k]);
+    const creds = hasDraft
+      ? this.normalizeCredentials(dto as SaveCardGatewayCredentialsDto)
+      : this.storedCredentials(s);
+    if (!creds) {
+      throw new BadRequestException('الصق بيانات البوابة واحفظها الأول، وبعدها اختبر الاتصال');
+    }
+    let ok = false; let messageAr = '';
+    try {
+      if (this.injectedAdapter) { ok = true; messageAr = 'الاتصال التجريبي ناجح.'; }
+      else if (creds.provider === 'kashier') {
+        const base = creds.mode === 'live'
+          ? 'https://api.kashier.io' : 'https://test-api.kashier.io';
+        const res = await fetch(
+          base + '/v3/payment/sessions/connection-test/payment',
+          { headers: { Authorization: String(creds.secretKey ?? '') },
+            signal: AbortSignal.timeout(10000) });
+        ok = res.status !== 401 && res.status !== 403;
+        messageAr = ok
+          ? 'البوابة ردت وقبلت المفتاح السري.'
+          : 'البوابة رفضت المفتاح السري — راجع البيانات والوضع (تجريبي/حقيقي).';
+      } else if (creds.provider === CARD_GATEWAY_PROVIDER_GENERIC) {
+        const res = await fetch(
+          String(creds.checkoutBaseUrl).replace(/\/+$/, '') + '/health',
+          { headers: { Authorization: 'Bearer ' + String(creds.apiKey ?? '') },
+            signal: AbortSignal.timeout(10000) });
+        ok = res.ok;
+        messageAr = ok ? 'البوابة ردت بنجاح.'
+          : 'البوابة ما ردتش بنجاح على اختبار الاتصال.';
+      } else {
+        messageAr = 'بيانات Paymob اتحفظت، وربطها بالدفع والإشعارات لسه بيكمل — التفعيل هيفتح بعد اكتماله واختباره.';
+      }
+    } catch {
+      ok = false;
+      messageAr = 'ماقدرناش نوصل للبوابة دلوقتي — راجع البيانات وحاول تاني.';
+    }
+    const fingerprint = cardGatewayCredentialsFingerprint(creds);
+    const savedFingerprint = s.credentialMeta?.fingerprint;
+    if (!hasDraft || savedFingerprint === fingerprint) {
+      const next = { ...s, lastTest: {
+        ok, at: new Date().toISOString(), fingerprint, messageAr } };
+      await this.writeSettings(next);
+      await this.log(user.id, 'card_gateway.connection_tested', {
+        provider: creds.provider, mode: creds.mode, ok });
+      return { ...this.statusView(next), testOk: ok, testMessageAr: messageAr };
+    }
+    return { ...this.statusView(s), testOk: ok, testMessageAr: messageAr };
   }
 
   private sanitizeMetadata(
@@ -612,7 +821,7 @@ export class CardGatewayService {
     if (amountMinor <= 0 || (session.refundedMinor || 0) + (session.disputedMinor || 0) + amountMinor > session.amountMinor) {
       throw new BadRequestException('مبلغ الاسترداد أكبر من المدفوع المتبقي');
     }
-    const adapter = this.adapter();
+    const adapter = this.adapter(await this.readSettings());
     if (!adapter?.createRefund) throw new ServiceUnavailableException('البوابة لا تدعم الاسترداد من هنا');
     let row = await refunds.save(refunds.create({
       checkoutSessionId: sessionId, requestedBy: user.id, amountMinor,
@@ -673,7 +882,7 @@ export class CardGatewayService {
     await this.assertOwner(user);
     const session: any = await this.sessions.findOne({ where: { id: sessionId } });
     if (!session) throw new NotFoundException();
-    const adapter = this.adapter();
+    const adapter = this.adapter(await this.readSettings());
     if (!adapter?.getPaymentStatus || !session.providerSessionId) {
       return { id: sessionId, localStatus: session.status, providerStatus: null, match: null };
     }
@@ -690,7 +899,7 @@ export class CardGatewayService {
   async createCheckout(user: AuthedUser, dto: CreateCardCheckoutDto) {
     const settings = await this.readSettings();
     if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
-    const adapter = this.adapter();
+    const adapter = this.adapter(settings);
     if (!adapter) {
       throw new ServiceUnavailableException('بوابة الدفع مش جاهزة دلوقتي');
     }
@@ -786,16 +995,31 @@ export class CardGatewayService {
     return this.sessionView(session);
   }
 
-  private verifySignature(rawBody: Buffer | undefined, header: string | undefined): boolean {
-    const secret = envValue('CARD_GATEWAY_WEBHOOK_SECRET');
-    if (!secretReady('CARD_GATEWAY_WEBHOOK_SECRET') || !rawBody || !header) {
-      return false;
-    }
+  private verifySignature(
+    settings: CardGatewaySettings, body: any,
+    rawBody: Buffer | undefined, header: string | undefined,
+  ): boolean {
+    if (!header) return false;
+    const creds = this.storedCredentials(settings);
     const given = header.replace(/^sha256=/i, '').trim().toLowerCase();
-    const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
-    const a = Buffer.from(given);
-    const b = Buffer.from(expected);
-    return a.length === b.length && timingSafeEqual(a, b);
+    const eq = (expected: string) => {
+      const a = Buffer.from(given); const b = Buffer.from(expected);
+      return a.length === b.length && timingSafeEqual(a, b);
+    };
+    if (creds?.provider === 'kashier') {
+      const data = body?.data ?? {};
+      const keys = Array.isArray(data.signatureKeys)
+        ? [...data.signatureKeys].map(String).sort() : [];
+      if (!keys.length || !creds.apiKey) return false;
+      const payload = keys.map((k) =>
+        k + '=' + encodeURIComponent(String(data[k] ?? ''))).join('&');
+      return eq(createHmac('sha256', String(creds.apiKey))
+        .update(payload).digest('hex'));
+    }
+    const secret = creds?.webhookSecret
+      ?? envValue('CARD_GATEWAY_WEBHOOK_SECRET');
+    if (!secret || secret.length < 16 || !rawBody) return false;
+    return eq(createHmac('sha256', secret).update(rawBody).digest('hex'));
   }
 
   /** Webhook البوابة — مقفل = 404، توقيع غلط = 403، تكرار = بلا أثر. */
@@ -806,13 +1030,29 @@ export class CardGatewayService {
   ) {
     const settings = await this.readSettings();
     if (!this.effectivelyEnabled(settings)) throw new NotFoundException();
-    if (!this.verifySignature(rawBody, signature)) {
+    if (!this.verifySignature(settings, body, rawBody, signature)) {
       throw new ForbiddenException('توقيع webhook غير صالح');
     }
     const provider = settings.provider ?? this.providerFromEnv() ?? '';
-    const providerEventId = String(body?.id ?? body?.eventId ?? '').trim();
-    const eventType = String(body?.type ?? body?.eventType ?? '').trim();
     const data = body?.data ?? body ?? {};
+    if (provider === 'kashier') {
+      // تطبيع حدث Kashier لشكلنا الداخلي: merchantOrderId هو رقم
+      // جلستنا، والمبلغ بالجنيه فيتحول لقروش، والحالة SUCCESS.
+      if (data.amount != null && data.amountMinor == null) {
+        data.amountMinor = Math.round(Number(data.amount) * 100);
+      }
+      data.sessionId = data.sessionId ?? data.merchantOrderId;
+    }
+    const providerEventId = String(
+      body?.id ?? body?.eventId ?? data?.transactionId ?? '').trim();
+    const eventType = String(
+      body?.type ?? body?.event ?? body?.eventType
+      ?? (provider === 'kashier'
+        ? (/refund/i.test(String(data?.status ?? ''))
+          ? 'refund.succeeded'
+          : String(data?.status ?? '').toUpperCase() === 'SUCCESS'
+            ? 'checkout.paid' : 'checkout.failed')
+        : '')).trim();
     const providerSessionId = String(
       data?.sessionId ?? data?.providerSessionId ?? data?.id ?? '',
     ).trim();
@@ -827,7 +1067,7 @@ export class CardGatewayService {
 
     const session = await this.sessions.findOne({
       where: { providerSessionId },
-    });
+    }) ?? await this.sessions.findOne({ where: { id: providerSessionId } });
     const payloadHash = sha256(rawBody ?? Buffer.from(JSON.stringify(body ?? {})));
     const record = async (
       status: 'processed' | 'ignored',
@@ -977,6 +1217,20 @@ export class CardGatewayAdminController {
 
   @RequirePermissions('admin.config')
   @HttpCode(200)
+  @Post('credentials')
+  saveCredentials(@CurrentUser() u: AuthedUser, @Body() dto: SaveCardGatewayCredentialsDto) {
+    return this.svc.saveCredentials(u, dto);
+  }
+
+  @RequirePermissions('admin.config')
+  @HttpCode(200)
+  @Post('test-connection')
+  testConnection(@CurrentUser() u: AuthedUser, @Body() dto: SaveCardGatewayCredentialsDto) {
+    return this.svc.testConnection(u, dto);
+  }
+
+  @RequirePermissions('admin.config')
+  @HttpCode(200)
   @Post('enable')
   enable(@CurrentUser() u: AuthedUser) { return this.svc.enable(u); }
 
@@ -1023,7 +1277,7 @@ export class CardGatewayController {
   @HttpCode(200)
   @Post('webhook')
   webhook(@Body() body: unknown, @Req() req: Request & { rawBody?: Buffer }) {
-    const header = req?.headers?.['x-card-gateway-signature'];
+    const header = req?.headers?.['x-card-gateway-signature'] ?? req?.headers?.['x-kashier-signature'];
     return this.svc.receiveWebhook(
       body,
       req?.rawBody,
