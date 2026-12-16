@@ -20,7 +20,7 @@ export type ResourceScopes = Record<string, string[]>;
 export const RESOURCE_SCOPED_PERMISSIONS = new Set([
   'bookings.view', 'bookings.create', 'bookings.cancel',
   'bookings.reschedule', 'bookings.confirm_payment', 'bookings.delete',
-  'resources.create',
+  'resources.create', 'payments.view', 'refunds.view',
 ]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

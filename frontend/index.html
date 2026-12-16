@@ -38174,7 +38174,7 @@ function teamPermRowHTML(b, m, p, busy){
   if(pills) h += '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:2px 0 8px">' + pills + '</div>';
   /* نطاق الطبيب/المورد (عيادة متعددة الأطباء): السكرتير يشوف
      وينقل مواعيد الأطباء المحددين بس، أو كل الموارد صراحة. */
-  var scopedCodes = ['bookings.view','bookings.create','bookings.cancel','bookings.reschedule','bookings.confirm_payment','bookings.delete','resources.create'];
+  var scopedCodes = ['bookings.view','bookings.create','bookings.cancel','bookings.reschedule','bookings.confirm_payment','bookings.delete','resources.create','payments.view','refunds.view'];
   if(on && scopedCodes.indexOf(p.code) > -1){
     var resources = [];
     try{ resources = (W3.resources||[]).filter(function(r){ return r.vendorId===b.id; }); }catch(e){}

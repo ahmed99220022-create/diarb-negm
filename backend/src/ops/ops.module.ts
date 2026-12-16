@@ -1253,8 +1253,12 @@ export class OpsService {
     const nameById = new Map(users.map((u) => [u.id, u.fullName]));
     try {
       const grid = parseProductImportFile(file.buffer, file.originalname ?? '');
+      const vendorResources = await this.resources.find({
+        where: { vendorId }, select: { id: true },
+      });
       const plan = planPermissionsImport(grid, {
         vendorId,
+        resourceIds: new Set(vendorResources.map((r) => r.id)),
         members: rows.map((r) => ({
           id: r.id, userId: r.userId,
           name: nameById.get(r.userId) ?? null,
@@ -1328,8 +1332,13 @@ export class OpsService {
       const touched = new Set<string>();
       for (const r of plan.rows) {
         const m = byId.get(r.memberId)!;
-        if (r.effect === 'grant' && r.changes) {
-          m.permissions = validateTeamPermissions([...(m.permissions ?? []), r.code]);
+        if (r.effect === 'grant' && (r.changes || r.resourceScope !== undefined)) {
+          if (r.changes) {
+            m.permissions = validateTeamPermissions([...(m.permissions ?? []), r.code]);
+          }
+          if (r.resourceScope !== undefined) {
+            m.resourceScopes = { ...(m.resourceScopes ?? {}), [r.code]: r.resourceScope };
+          }
           touched.add(m.id);
         } else if (r.effect === 'revoke' && r.changes) {
           m.permissions = validateTeamPermissions(
@@ -1355,6 +1364,7 @@ export class OpsService {
           rows: plan.rows.map((r) => ({
             memberId: r.memberId, code: r.code, effect: r.effect,
             sensitive: r.sensitive, startsAt: r.startsAt, endsAt: r.endsAt,
+            resourceScope: r.resourceScope ?? null,
             changes: r.changes,
           })),
         },

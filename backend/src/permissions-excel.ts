@@ -28,6 +28,7 @@ export const PERMISSIONS_IMPORT_HEADERS = [
   'تأكيد صريح للحساسة',
   'بداية المنع المؤقت',
   'نهاية المنع المؤقت',
+  'نطاق الموارد (resourceIds)',
 ] as const;
 
 export type PermissionImportEffect = 'grant' | 'revoke' | 'deny';
@@ -49,6 +50,9 @@ export interface PermissionImportRow {
   /** deny فقط: نافذة المنع [startsAt, endsAt) ISO. */
   startsAt: string | null;
   endsAt: string | null;
+  /** نطاق الموارد للمنح: undefined = بلا تغيير، ['*'] = كل
+   *  الموارد، [ids] = أطباء/موارد محددة، [] = لا مورد. */
+  resourceScope?: string[];
   /** هل الصف يغيّر الحالة الحالية فعلًا؟ */
   changes: boolean;
   noteAr: string;
@@ -83,6 +87,7 @@ alias('effect', ['الإجراء', 'الاجراء', 'effect', 'action']);
 alias('explicitSensitive', ['تأكيد صريح للحساسة', 'تاكيد صريح للحساسة', 'explicitSensitive', 'sensitive confirm']);
 alias('startsAt', ['بداية المنع المؤقت', 'بداية المنع', 'startsAt']);
 alias('endsAt', ['نهاية المنع المؤقت', 'نهاية المنع', 'endsAt']);
+alias('resourceScope', ['نطاق الموارد', 'resourceIds', 'resourceScope', 'نطاق الأطباء']);
 // أعمدة هوية/نطاق: وجودها بقيمة مخالفة = تصعيد؛ بقيمة مطابقة
 // تُتجاهل. أي عمود آخر غير معروف يرفض الملف (لا تجاهل صامت
 // لعمود قد يحمل نية تصعيد).
@@ -102,6 +107,8 @@ export interface PermissionImportContext {
   members: PermissionImportMember[];
   grantable: ReadonlySet<string>;
   sensitive: ReadonlySet<string>;
+  /** موارد النشاط الصالحة لنطاق المنح (عيادة: الأطباء). */
+  resourceIds?: ReadonlySet<string>;
   now?: Date;
 }
 
@@ -207,11 +214,32 @@ export function planPermissionsImport(
     } else if (cell(cells, 'startsAt') || cell(cells, 'endsAt')) {
       fail('تواريخ المنع المؤقت للمنع المؤقت بس — المنح والسحب دائمين، احذف التواريخ.');
     }
+    let resourceScope: string[] | undefined;
+    const scopeCell = cell(cells, 'resourceScope');
+    if (scopeCell) {
+      if (effect !== 'grant') {
+        fail('نطاق الموارد لصفوف المنح بس — احذفه من صف السحب/المنع.');
+      }
+      const raw = scopeCell.trim();
+      if (raw === '*' || normalizeAr(raw) === normalizeAr('الكل')) {
+        resourceScope = ['*'];
+      } else if (normalizeAr(raw) === normalizeAr('لا شيء') || raw === '[]') {
+        resourceScope = [];
+      } else {
+        const ids = [...new Set(raw.split(/[,،;\s]+/).map((x) => x.trim()).filter(Boolean))];
+        const valid = ctx.resourceIds ?? new Set<string>();
+        const bad = ids.filter((id) => !valid.has(id));
+        if (!ids.length || bad.length) {
+          fail('نطاق الموارد فيه مورد مش من موارد نشاطك — اكتب * للكل أو أرقام موارد نشاطك مفصولة بفاصلة.', true);
+        }
+        resourceScope = ids;
+      }
+    }
     const has = (member!.permissions ?? []).includes(code);
     const changes = effect === 'grant' ? !has : effect === 'revoke' ? has : true;
     rows.push({
       row, memberId, memberName: member!.name ?? null, code,
-      effect: effect!, sensitive, startsAt, endsAt, changes,
+      effect: effect!, sensitive, startsAt, endsAt, resourceScope, changes,
       noteAr: effect === 'grant'
         ? (has ? 'عنده الصلاحية أصلًا — بلا تغيير' : 'منح جديد')
         : effect === 'revoke'
@@ -243,15 +271,17 @@ export function buildPermissionsTemplateXlsx(): Buffer {
     ['٤) المعاينة الأول: هنوريك كل تغيير قبل ما يتنفذ أي حاجة. التطبيق الكل أو لا شيء — أي صف غلط أو محاولة منح صلاحية بره نطاق نشاطك ترفض الملف كله.'],
     ['٥) مفيش أعضاء جدد من الملف: العضو الجديد بالدعوة وقبوله، وبعدها عدّل صلاحياته من هنا.'],
     ['٦) أكواد الصلاحيات هي نفس أكواد شاشة صلاحيات الفريق (مثال: orders.view).'],
+    ['٧) نطاق الموارد (اختياري، للمنح بس): * = كل الأطباء/الموارد، أو أرقام موارد نشاطك مفصولة بفاصلة (سكرتير دكتور محدد)، أو «لا شيء». فاضي = بلا تغيير للنطاق الحالي.'],
     [''],
     ['مثال (انسخ الشكل ده في ورقة «الصلاحيات»):'],
     [...PERMISSIONS_IMPORT_HEADERS],
-    ['<memberId>', 'orders.view', 'منح', '', '', ''],
-    ['<memberId>', 'payments.view', 'منح', 'نعم', '', ''],
-    ['<memberId>', 'orders.cancel', 'منع مؤقت', '', '2026-12-20T00:00:00+02:00', '2026-12-27T00:00:00+02:00'],
+    ['<memberId>', 'orders.view', 'منح', '', '', '', ''],
+    ['<memberId>', 'payments.view', 'منح', 'نعم', '', '', '*'],
+    ['<memberId>', 'bookings.reschedule', 'منح', '', '', '', '<resourceId>'],
+    ['<memberId>', 'orders.cancel', 'منع مؤقت', '', '2026-12-20T00:00:00+02:00', '2026-12-27T00:00:00+02:00', ''],
   ];
   return buildXlsx([
-    { name: 'الصلاحيات', rows: [[...PERMISSIONS_IMPORT_HEADERS]], headerRow: true, widths: [38, 26, 16, 22, 26, 26] },
+    { name: 'الصلاحيات', rows: [[...PERMISSIONS_IMPORT_HEADERS]], headerRow: true, widths: [38, 26, 16, 22, 26, 26, 30] },
     { name: 'الشرح والمثال', rows: help, widths: [110] },
   ]);
 }

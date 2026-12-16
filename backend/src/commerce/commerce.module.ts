@@ -1421,6 +1421,26 @@ export class CommerceService {
     if (!scopes || !(perm in scopes)) return false;
     return !resourceScopeAllows(scopes, perm, resourceId);
   }
+  /** Clinic scope: the caller's team row at a vendor (null if none). */
+  private async teamRowOf(userId: string, vendorId: string) {
+    return this.ds.getRepository(VendorTeamMember).findOne({
+      where: { userId, vendorId },
+    });
+  }
+  /** True when money/read rows must be narrowed for this caller:
+   *  not admin, not activity owner, and his team row explicitly
+   *  scopes `perm` to named resources (or none). Legacy/all-scope
+   *  rows and platform employees keep existing behaviour. */
+  private async teamScopeNarrows(
+    user: AuthedUser, vendor: Vendor, perm: string,
+  ): Promise<Record<string, string[]> | null> {
+    if (user.role === 'admin' || vendor.ownerId === user.id) return null;
+    const row = await this.teamRowOf(user.id, vendor.id);
+    if (!row || !teamMembershipActive(row)) return null;
+    const entry = row.resourceScopes?.[perm];
+    if (entry === undefined || entry.includes('*')) return null;
+    return row.resourceScopes;
+  }
   private async assertTeamResourceScope(
     user: AuthedUser, vendor: Vendor | null, perm: string,
     resourceId: string | null | undefined,
@@ -7020,6 +7040,7 @@ export class CommerceService {
     // orders.confirm_payment لإيصالات الطلبات و
     // bookings.confirm_payment لإيصالات الحجوزات، كلٌّ على حدة.
     const teamKinds = new Map<string, Set<string>>();
+    const teamRowByVendor = new Map<string, VendorTeamMember>();
     if (user.role !== 'admin') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       vendorIds = mine.map((v) => v.id);
@@ -7033,6 +7054,7 @@ export class CommerceService {
         if (await teamRowGrantsWithToggles(this.ds, row, 'bookings.confirm_payment')) kinds.add('booking');
         if (kinds.size) {
           teamKinds.set(row.vendorId, kinds);
+          teamRowByVendor.set(row.vendorId, row);
           if (!vendorIds.includes(row.vendorId)) vendorIds.push(row.vendorId);
         }
       }
@@ -7091,7 +7113,23 @@ export class CommerceService {
       if (!prev || a.isDefault) defaultAddrByUid.set(a.userId, a);
     }
     const _mt = await this.vendorTitlesById([...vids]);
-    return rows.map((r) => {
+    // Clinic scope: a secretary scoped to named doctors sees only
+    // those doctors' booking receipts (order receipts only when his
+    // orders.confirm_payment scope is legacy/all). Owner/admin and
+    // platform-employee access unchanged.
+    const visibleRows = rows.filter((r) => {
+      if (user.role === 'admin' || ownedIds.has(r.vendorId)) return true;
+      const trow = teamRowByVendor.get(r.vendorId);
+      if (!trow) return true; // scoped platform employee path
+      if (r.kind === 'booking') {
+        const b = r.bookingId ? byBid.get(r.bookingId) : undefined;
+        return resourceScopeAllows(trow.resourceScopes,
+          'bookings.confirm_payment', b?.resourceId ?? null);
+      }
+      return resourceScopeAllows(trow.resourceScopes,
+        'orders.confirm_payment', null);
+    });
+    return visibleRows.map((r) => {
       const customer = byUid.get(r.userId);
       const o = r.orderId ? byOid.get(r.orderId) : undefined;
       const b = r.bookingId ? byBid.get(r.bookingId) : undefined;
@@ -8659,6 +8697,34 @@ export class CommerceService {
     };
   }
 
+  private async narrowRefundsByScope(
+    user: AuthedUser, list: RefundRequest[],
+  ): Promise<RefundRequest[]> {
+    if (user.role === 'admin' || !list.length) return list;
+    const vendorIds = [...new Set(list.map((r) => r.vendorId))];
+    const vendors = await this.vendors.find({
+      where: vendorIds.map((id) => ({ id })),
+    });
+    const scopesByVendor = new Map<string, Record<string, string[]> | null>();
+    for (const v of vendors) {
+      scopesByVendor.set(v.id,
+        await this.teamScopeNarrows(user, v, 'refunds.view'));
+    }
+    if (![...scopesByVendor.values()].some(Boolean)) return list;
+    const bookingIds = [...new Set(list.map((r) => r.bookingId)
+      .filter((x): x is string => !!x))];
+    const bookings = bookingIds.length
+      ? await this.bookings.find({ where: bookingIds.map((id) => ({ id })) })
+      : [];
+    const byBid = new Map(bookings.map((b) => [b.id, b]));
+    return list.filter((r) => {
+      const scopes = scopesByVendor.get(r.vendorId);
+      if (!scopes) return true;
+      const bk = r.bookingId ? byBid.get(r.bookingId) : undefined;
+      return !!bk && resourceScopeAllows(scopes, 'refunds.view', bk.resourceId);
+    });
+  }
+
   /** The customer's own refund requests (every status). */
   async listMyRefunds(user: AuthedUser) {
     const list = await this.refunds.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
@@ -8713,7 +8779,10 @@ export class CommerceService {
       })),
       order: { createdAt: 'DESC' },
     });
-    return this.presentRefunds(virtualFilter(list));
+    // Clinic scope: refunds.view scoped to named doctors narrows
+    // booking refunds to those doctors; order refunds excluded.
+    const narrowed = await this.narrowRefundsByScope(user, list);
+    return this.presentRefunds(virtualFilter(narrowed));
   }
 
   async getRefund(id: string, user: AuthedUser) {
@@ -8723,6 +8792,20 @@ export class CommerceService {
     if (user.role === 'admin' || r.userId === user.id) return this.presentRefund(r);
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (mine.some((v) => v.id === r.vendorId)) return this.presentRefund(r);
+    // Clinic scope: a named-doctor refunds.view team grant does not
+    // open another doctor's (or an order) refund.
+    const refundVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (refundVendor) {
+      const scopes = await this.teamScopeNarrows(user, refundVendor, 'refunds.view');
+      if (scopes) {
+        const bk = r.bookingId
+          ? await this.bookings.findOne({ where: { id: r.bookingId } }) : null;
+        if (!bk || !resourceScopeAllows(scopes, 'refunds.view', bk.resourceId)) {
+          throw new ForbiddenException('طلب الاسترداد ده خارج نطاق الأطباء/الموارد المخوّل لك');
+        }
+        return this.presentRefund(r);
+      }
+    }
     // R35 — a scoped employee reads his scope vendor's refund requests.
     if (await this.employeeMayReadVendor(user, r.vendorId, 'refunds.view')) {
       return this.presentRefund(r);
@@ -12711,8 +12794,18 @@ export class CommerceService {
       this.orders.find({ where: { vendorId, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
     ]);
     const seen = new Set<string>();
-    const uniqBookings = bookings.filter((b) => (seen.has(b.id) ? false : (seen.add(b.id), true)));
-    return this.paymentRows(uniqBookings, orders, true);
+    let uniqBookings = bookings.filter((b) => (seen.has(b.id) ? false : (seen.add(b.id), true)));
+    let visibleOrders = orders;
+    // Clinic scope: payments.view scoped to named doctors narrows
+    // booking payments to those doctors; order payments (no
+    // resource) are excluded for a named-scope secretary.
+    const narrowScopes = await this.teamScopeNarrows(user, v, 'payments.view');
+    if (narrowScopes) {
+      uniqBookings = uniqBookings.filter((b) =>
+        resourceScopeAllows(narrowScopes, 'payments.view', b.resourceId));
+      visibleOrders = [];
+    }
+    return this.paymentRows(uniqBookings, visibleOrders, true);
   }
 
   /** Shared row builder for listMyPayments / listVendorPayments — one

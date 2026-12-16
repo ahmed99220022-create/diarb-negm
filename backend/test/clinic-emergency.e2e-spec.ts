@@ -65,9 +65,13 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     // Secretary scoped to doctor A for view+reschedule.
     const invite = await req('POST', `/vendors/${clinicId}/team`, owner, {
       name: 'صاحب نشاط 4', phone: '01000000012', role: 'receptionist',
-      permissions: ['bookings.view', 'bookings.reschedule'],
+      permissions: ['bookings.view', 'bookings.reschedule',
+        'payments.view', 'bookings.confirm_payment', 'refunds.view'],
       resourceScopes: {
         'bookings.view': [docA.id], 'bookings.reschedule': [docA.id],
+        'payments.view': [docA.id],
+        'bookings.confirm_payment': [docA.id],
+        'refunds.view': [docA.id],
       },
     });
     expect([200, 201]).toContain(invite.status);
@@ -163,5 +167,42 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
       clearWindowId: windowId,
     });
     expect([200, 201]).toContain(clear.status);
+  });
+
+  it('money reads narrowed: pending receipts, payments, refunds', async () => {
+    const stamp = Date.now().toString().slice(-8);
+    for (const [b, n] of [[bA1, 'A'], [bB, 'B']] as const) {
+      const r = await req('POST', `/bookings/${b.id}/receipt`, customer, {
+        method: 'orange_cash', receiptNumber: `CLINIC-${n}-${stamp}`,
+        amount: Number(b.totalPrice),
+      });
+      expect([200, 201]).toContain(r.status);
+    }
+    const pending = await req('GET', '/payments/pending-receipts', secretary);
+    expect(pending.status).toBe(200);
+    const pendingBookingIds = (pending.body as any[])
+      .map((x) => x.bookingId).filter(Boolean);
+    expect(pendingBookingIds).toContain(bA1.id);
+    expect(pendingBookingIds).not.toContain(bB.id);
+    for (const b of [bA1, bB]) {
+      const c = await req('POST', `/bookings/${b.id}/confirm-receipt`, owner, {});
+      expect([200, 201]).toContain(c.status);
+    }
+    const payments = await req('GET',
+      `/payments/vendor?vendorId=${clinicId}`, secretary);
+    expect(payments.status).toBe(200);
+    const paymentIds = (payments.body as any[]).map((x) => x.id);
+    expect(paymentIds).toContain(bA1.id);
+    expect(paymentIds).not.toContain(bB.id);
+    const refund = await req('POST', '/refunds', customer,
+      { bookingId: bB.id, reason: 'اختبار نطاق' });
+    expect([200, 201]).toContain(refund.status);
+    const refundId = refund.body.id ?? refund.body.request?.id;
+    const refunds = await req('GET',
+      `/refunds?vendorId=${clinicId}`, secretary);
+    expect(refunds.status).toBe(200);
+    const refundIds = (Array.isArray(refunds.body)
+      ? refunds.body : refunds.body.items ?? []).map((x: any) => x.id);
+    if (refundId) expect(refundIds).not.toContain(refundId);
   });
 });
