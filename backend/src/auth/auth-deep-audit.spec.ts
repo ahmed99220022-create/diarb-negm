@@ -11,6 +11,10 @@ import { effectivePermissions, staffMayReadAll } from '../rbac';
 import { User, RoleEntity, Employee, Vendor, Courier } from '../entities';
 import { applyOwnerPassword } from '../seed';
 
+// bcrypt-heavy flows (register+verify+2 logins per test) exceed the 5s
+// default on slow CI executors — same allowance as fix-temppass.spec.ts.
+jest.setTimeout(30000);
+
 type Row = Record<string, any>;
 let seq = 0;
 function memRepo(rows: Row[] = []) {
