@@ -10050,10 +10050,10 @@ function adminSettings(){
       + '<option value="paymob"'+(__cgProv==='paymob'?' selected':'')+'>Paymob</option>'
       + '<option value="generic_hosted"'+(__cgProv==='generic_hosted'?' selected':'')+'>بوابة تانية (صفحة دفع مستضافة)</option></select>'
       + '<div class="small muted" style="margin-top:4px">الخانات اللي تحت هتتغير حسب اختيارك، والمطلوب بس هو اللي هيظهر.</div></div>'
-      + '<div class="field"><label for="cg-mode">الوضع — مطلوب: اختر حسب المفاتيح اللي هتلصقها</label><select id="cg-mode">'
+      + '<div class="field"><label for="cg-mode">الوضع — مطلوب: اختر حسب المفاتيح اللي هتلصقها</label><select id="cg-mode" onchange="cardGatewayModeChanged()">'
       + '<option value="test"'+(__cgMode==='test'?' selected':'')+'>تجريبي (Test)</option>'
       + '<option value="live"'+(__cgMode==='live'?' selected':'')+'>حقيقي (Live)</option></select>'
-      + '<div class="small muted" style="margin-top:4px">مفاتيح التجريبي للتجربة بس، ومفاتيح الحقيقي للفلوس الحقيقية — لازم الوضع يطابق المفاتيح.</div></div>'
+      + '<div class="small muted" style="margin-top:4px">مفاتيح التجريبي للتجربة بس وزر التفعيل مقفول فيها، ومفاتيح الحقيقي للفلوس الحقيقية — لازم الوضع يطابق المفاتيح.</div></div>'
       + '</div>'
       + '<div id="cg-fields-kashier" class="form-grid" style="margin-top:10px'+(__cgProv==='kashier'?'':';display:none')+'">'
       + __cgField('cg-kashier-merchant','رقم التاجر Merchant ID — مطلوب','انسخه من لوحة Kashier تحت اسم حسابك، وشكله MID-XXXX-XXX.','text',__cgMeta&&__cgMeta.merchantId)
@@ -10077,10 +10077,11 @@ function adminSettings(){
       + '<div class="small muted" style="margin-top:4px">الصقه في لوحة البوابة في خانة Webhook أو Callback URL، عشان البوابة تبلغنا بنجاح الدفع. من غيره الدفع مش هيتأكد.</div></div>'
       + ((__cg && __cg.lastTest) ? '<div class="small" style="margin-top:10px">آخر اختبار اتصال: <b>'+(__cg.lastTest.ok ? 'ناجح ✓' : 'مش ناجح ✗')+'</b> — '+esc(__cg.lastTest.messageAr || '')+'</div>' : '')
       + '<div class="form-actions" style="gap:8px;margin-top:12px;flex-wrap:wrap">'
-      + '<button class="btn btn-green" id="card-gateway-btn-enable" onclick="cardGatewayActivate()">تفعيل الآن</button>'
+      + '<button class="btn btn-green" id="card-gateway-btn-enable" onclick="cardGatewayActivate()"'+(__cgMode==='live'?'':' disabled aria-disabled="true" title="التفعيل مقفول في الوضع التجريبي"')+'>تفعيل الآن</button>'
       + '<button class="btn" onclick="cardGatewaySave()">حفظ البيانات</button>'
       + '<button class="btn" onclick="cardGatewayTest()">اختبار الاتصال</button>'
       + '<button class="btn" id="card-gateway-btn-disable" onclick="cardGatewayDisable()">عدم تفعيل</button></div>'
+      + '<div class="small muted" id="cg-test-note" style="margin-top:8px'+(__cgMode==='live'?';display:none':'')+'">انت في الوضع التجريبي (Test): تقدر تحفظ وتختبر الاتصال، لكن زر «تفعيل الآن» مقفول ومش هيظهر الدفع بالبطاقة لحد. عشان تفعّل بجد بدّل للوضع الحقيقي (Live) والصق المفاتيح الحقيقية.</div>'
       + (__cgCheck ? '<div style="margin-top:12px"><b class="small">جاهزية البوابة:</b>'+__cgCheck+'</div>' : '')
       + '</section>';
   }
@@ -10283,7 +10284,17 @@ function cardGatewayTest(){
 }
 /* ضغطة واحدة: لو فيه بيانات جديدة تتحفظ، وبعدها اختبار اتصال،
    وبعدها التفعيل — ولو الاختبار فشل تفضل مقفلة ومخفية. */
+function cardGatewayModeChanged(){
+  var m = document.getElementById('cg-mode');
+  var b = document.getElementById('card-gateway-btn-enable');
+  var n = document.getElementById('cg-test-note');
+  var live = m && m.value === 'live';
+  if(b){ b.disabled = !live; b.setAttribute('aria-disabled', live ? 'false' : 'true'); }
+  if(n) n.style.display = live ? 'none' : '';
+}
 function cardGatewayActivate(){
+  var __m = document.getElementById('cg-mode');
+  if(__m && __m.value !== 'live'){ toast('التفعيل مقفول في الوضع التجريبي (Test) — بدّل للوضع الحقيقي (Live) والصق المفاتيح الحقيقية الأول.', true); return; }
   if(window.__cardGatewayBusy) return; window.__cardGatewayBusy = true;
   var dto = cardGatewayReadFields();
   var fail = function(msg){

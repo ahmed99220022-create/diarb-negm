@@ -377,6 +377,7 @@ export class CardGatewayService {
       { key: 'encryption', labelAr: 'تشفير البيانات على الخادم', ready: !!cardGatewayMasterKey() || envReady },
       { key: 'adapter', labelAr: 'ربط البوابة المختارة بالدفع والإشعارات', ready: adapterReady },
       { key: 'connectionTest', labelAr: 'نجاح اختبار الاتصال بنفس البيانات', ready: tested },
+      { key: 'liveMode', labelAr: 'الوضع الحقيقي (Live) بمفاتيح حقيقية — التجريبي للاختبار بس ومش بيفتح التفعيل', ready: mode === 'live' },
       { key: 'transactionsIntegrated', labelAr: 'ربط البطاقة بكل المعاملات', ready: CARD_GATEWAY_TRANSACTIONS_INTEGRATED || !!this.injectedAdapter },
     ];
     return {
@@ -433,6 +434,7 @@ export class CardGatewayService {
       configuredEnabled: s.enabled,
       visibleToCustomers: this.effectivelyEnabled(s),
       ready: r.ready,
+      canActivate: r.ready && r.mode === 'live' && !!this.adapter(s),
       provider: s.provider ?? r.provider,
       mode: s.enabled ? s.mode : r.mode,
       checklist: r.checklist,
@@ -464,8 +466,9 @@ export class CardGatewayService {
       return {
         ...this.statusView({ ...s, enabled: false }),
         needsConnection: true,
-        messageAr:
-          'لسه البوابة مش جاهزة — اختر البوابة والصق بياناتها في الخانات واختبر الاتصال، وبعدها اضغط تفعيل. الطريقة فضلت مقفولة ومخفية.',
+        messageAr: r.mode !== 'live'
+          ? 'انت في الوضع التجريبي (Test) — ده للاختبار بس والتفعيل مقفول فيه. بدّل للوضع الحقيقي (Live) والصق المفاتيح الحقيقية واختبر الاتصال، وبعدها فعّل. الطريقة فضلت مقفولة ومخفية.'
+          : 'لسه البوابة مش جاهزة — اختر البوابة والصق بياناتها في الخانات واختبر الاتصال، وبعدها اضغط تفعيل. الطريقة فضلت مقفولة ومخفية.',
       };
     }
     if (!s.enabled) {

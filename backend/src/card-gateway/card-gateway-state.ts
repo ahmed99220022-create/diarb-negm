@@ -57,9 +57,11 @@ export async function cardGatewayEffectivelyActive(config: Repository<AppConfig>
     const row = await config.findOne({ where: { key: CARD_GATEWAY_SETTINGS_KEY } });
     const v = (row?.value ?? {}) as any;
     if (v.enabled !== true) return false;
-    if (cardGatewayEnvReady(env)) return true;
+    // الوضع التجريبي للاختبار بس: لا تفعيل ولا ظهور للعملاء أبدًا.
+    if (cardGatewayEnvReady(env)
+      && (env.CARD_GATEWAY_MODE ?? '').trim().toLowerCase() === 'live') return true;
     const creds = decryptCardGatewayCredentials(v.credentialsEncrypted, env);
-    if (!creds || !cardGatewayCredentialsComplete(creds)
+    if (!creds || creds.mode !== 'live' || !cardGatewayCredentialsComplete(creds)
       || !cardGatewayAdapterReady(creds.provider)) return false;
     // التفعيل لا يصمد إلا لو اختبار الاتصال نجح لنفس البيانات.
     return v.lastTest?.ok === true
