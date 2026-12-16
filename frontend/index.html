@@ -62817,6 +62817,24 @@ var DICT = {
 'طرق الدفع':'Payment methods','منتج جديد':'New product','من الفريق':'from the team',
 '. إن أفاد':'. If','بأنه لم يصله المبلغ':'reports that the amount did not reach him','هترجع حالة الطلب إلى':'the order status will return to',
 'رُفض صورة الإيصال':'Rejected the receipt photo','رُفض الإيصال رقم':'Rejected receipt no.',
+/* EN residue classification (2026-12-17, on main 3d411ad): the real
+   residue left in the ~144-segment audit. Clean DOM text/attrs only —
+   assistant matching keywords and names/data stay Arabic. The
+   «name» fragments translate around the preserved plan name. */
+'معاينة الصورة المرفوعة':'Preview of the uploaded image',
+'تقدّم رفع الصورة':'Image upload progress',
+'اكتب ملخص خبراتك ومهاراتك…':'Write a summary of your experience and skills…',
+'ابدأ كده:':'Start like this:',
+'من \\ إلى':'From \\ To',
+'سعر باقة «':'Package price «','مدة باقة «':'Package duration «',
+'ادفع اشتراك الشركة بالبطاقة —':'Pay the company subscription by card —',
+'ادفع عمولة الشركة بالبطاقة —':'Pay the company commission by card —',
+'استبدال نقاطي بخصم (100 نقطة =':'Redeem my points for a discount (100 points =',
+'تأكيد والدفع المباشر لصاحب النشاط — عربون':'Confirm and pay the business owner directly — deposit',
+'تأكيد ودفع العربون المباشر لصاحب النشاط —':'Confirm and pay the deposit directly to the business owner —',
+'ج.م بنسبة':'EGP at a rate of',
+'1 نجوم':'1 star','2 نجوم':'2 stars','3 نجوم':'3 stars','4 نجوم':'4 stars','5 نجوم':'5 stars',
+'مثال:\nصفط زريق\nبهنيا\nعزبة الجندي\nديرب نجم':'Example:\nSaft Zureik\nBahniya\nEzbet El-Gendy\nDiarb Negm',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
 var AR = /[\u0600-\u06FF]/;
@@ -62934,6 +62952,9 @@ function translateStringUncached(s){
   /* Doctor emergency regroup result (digit-anchored composite). */
   out = out.replace(/^اتجمع (\d+) مريض في مواعيدهم الجديدة، والساعة بقى فيها (\d+) مريض، واتبعت إشعار لكل مريض بموعدِه الجديد\.$/,
     'Grouped $1 patients into their new appointments; the hour now has $2 patients, and every patient was notified of their new time.');
+  /* Counted existence composite («توجد 3 مهمة نشطة…»): digit-anchored
+     at string start, so prose/user text starting with توجد is safe. */
+  out = out.replace(/^توجد (\d+) /, function(m,n){ return n==='1' ? 'There is 1 ' : 'There are ' + n + ' '; });
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
   }
