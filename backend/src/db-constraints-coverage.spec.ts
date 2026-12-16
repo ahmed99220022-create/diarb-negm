@@ -53,7 +53,7 @@ const ckRows = [
 describe('db constraints coverage', () => {
   it('every class-B column has an FK_dbh constraint with its classified delete policy', () => {
     const classB = manifest.columns.filter((c) => c.class === 'B-uuid-ready');
-    expect(classB.length).toBe(27); // +ai_product_image_variants vendorId/productId
+    expect(classB.length).toBe(31); // +card gateway (4)
     for (const c of classB) {
       const fk = fkRows.find(
         (f) => f.table === c.table && f.column === c.column,
@@ -78,7 +78,7 @@ describe('db constraints coverage', () => {
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(176); // +ai variants (4) +points userId; points sourceId is D-polymorphic, unscanned
+    expect(expected.length).toBe(181); // +card gateway scannable (5); provider/reference ids are D, unscanned
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 
@@ -141,7 +141,7 @@ describe('db constraints coverage', () => {
     const names = [...fkRows.map((f) => f.name), ...ckRows.map((c) => c.name)];
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
-    expect(fkRows.length).toBe(27); // +ai_product_image_variants vendorId/productId
-    expect(ckRows.length).toBe(124); // +amountDueNow/balanceDue/extrasTotal
+    expect(fkRows.length).toBe(31); // +card gateway (4)
+    expect(ckRows.length).toBe(129); // +card gateway amounts (5)
   });
 });

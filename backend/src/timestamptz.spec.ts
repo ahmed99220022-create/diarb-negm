@@ -106,7 +106,7 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // VendorTeamMember.expiresAt + VendorTeamInvitation.expiresAt = 215.
     // + 5 (2026-12-15): Order.balancePaidAt + PointsLedgerEntry.createdAt
     // + AiProductImageVariant.decidedAt/createdAt/updatedAt = 220.
-    expect(timestamptz).toBe(220);
+    expect(timestamptz).toBe(233); // +card gateway instants (13)
     await ds.destroy().catch(() => undefined);
   });
 });
