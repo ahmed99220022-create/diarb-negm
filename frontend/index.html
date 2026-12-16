@@ -216,8 +216,8 @@
       .pill-done{background:var(--ok-bg);color:var(--ok)} .pill-off{background:var(--surface-2);color:var(--ink-3)}
       .empty{padding:34px 18px;text-align:center;color:var(--ink-3);border:1.5px dashed var(--line);border-radius:var(--radius);background:var(--surface)}
       .grid{display:grid;gap:14px}
-      .toast-zone{position:fixed;bottom:var(--dn-fab-bottom);inset-inline-start:max(18px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));z-index:300;pointer-events:none;display:flex;flex-direction:column;gap:8px;max-width:min(380px,calc(100vw - 280px))}
-      .toast{background:var(--green-950);color:#eef6ef;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
+      .toast-zone{position:fixed;bottom:var(--dn-fab-bottom);max-height:calc(100dvh - var(--dn-fab-clearance) - 16px);overflow:hidden;inset-inline-start:max(18px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));z-index:300;pointer-events:none;display:flex;flex-direction:column;gap:8px;max-width:min(380px,calc(100vw - 280px))}
+      .toast{max-height:min(40dvh,320px);overflow:auto;overscroll-behavior:contain;background:var(--green-950);color:#eef6ef;border:1px solid rgba(233,217,174,.4);border-radius:13px;padding:11px 15px;font-weight:700;box-shadow:var(--shadow);display:flex;gap:9px;align-items:flex-start;font-size:.94rem}
       .toast.err{background:#4a1712}
       .toast .toast-x{pointer-events:auto;margin-inline-start:auto;background:transparent;border:1px solid rgba(255,255,255,.45);color:#fff;border-radius:8px;padding:2px 9px;font-weight:800;cursor:pointer;flex:none;min-width:44px;min-height:44px}
 
@@ -4110,12 +4110,18 @@ function taskPill(st){
   var x = m[st] || ['pill','—']; return '<span class="pill '+x[0]+'">'+x[1]+'</span>';
 }
 function toast(msg, err){
-  var z = document.getElementById('toastZone');
+  var z = document.getElementById('toastZone'); if(!z) return;
+  /* تنبيهات قابلة للإغلاق دايمًا (خصوصًا تنبيه GPS الطويل): زر ✕ 44px،
+     وسقف 3 تنبيهات وارتفاع محدود عشان ما تغطيش الكروت ولا الشريط السفلي */
+  while(z.children.length >= 3){ var _old = z.querySelector('.toast:not([data-sticky])') || z.firstChild; if(!_old) break; _old.remove(); }
   var d = document.createElement('div'); d.className = 'toast' + (err?' err':''); d.setAttribute('role', err ? 'alert' : 'status');
   d.innerHTML = icon(err?'x':'check') + '<span>'+esc(isolateLtr(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
+  var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
+  var timer = setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, err ? Math.max(6500, Math.min(12000, String(msg || '').length * 70)) : 3400); /* EASE-UI: رسالة خطأ طويلة تقعد على قد قراءتها */
+  x.onclick = function(){ clearTimeout(timer); try{ d.remove(); }catch(e){} };
+  d.appendChild(x);
   z.appendChild(d);
-  setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, err ? Math.max(6500, Math.min(12000, String(msg || '').length * 70)) : 3400); /* EASE-UI: رسالة خطأ طويلة تقعد على قد قراءتها */
 }
 /* R28 (F2): رسالة رفض ثابتة — لا تختفي لوحده. سببها: رفض مسحٍ
    (409) كان يُعرض toast عابرًا 3.4 ثوانٍ بس، فيفوت المستخدم إن كان
@@ -4123,10 +4129,11 @@ function toast(msg, err){
    المحلي) — فيرى البطاقة اختفت ولا يرى سبب الرفض أبدًا. الرسالة
    الثابتة تبقى في نفس مكان الـtoast وبنفس شكله حتى يغلقها المستخدم
    بنفسه (✕)، فماينفعش تفوته. */
-function toastSticky(msg){
+function toastSticky(msg, key){
   var z = document.getElementById('toastZone');
   if(!z) return;
-  var d = document.createElement('div'); d.className = 'toast err'; d.setAttribute('role', 'alert');
+  if(key && z.querySelector('[data-toast-key="'+key+'"]')) return; /* نفس التنبيه ما يتكررش فوق نفسه */
+  var d = document.createElement('div'); d.className = 'toast err'; d.setAttribute('role', 'alert'); d.setAttribute('data-sticky','1'); if(key) d.setAttribute('data-toast-key', key);
   d.innerHTML = icon('x') + '<span>'+esc(msg)+'</span>';
   var svg = d.querySelector('svg'); if(svg) svg.style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   var x = document.createElement('button'); x.className = 'toast-x'; x.setAttribute('aria-label', 'إغلاق'); x.textContent = '✕';
@@ -29495,7 +29502,7 @@ function w3RefreshAll(){
   jobs.push(w3SyncSvcRequests());
   /* R35 (D-44): news from the server, like the other synced lists. */
   jobs.push(w4SyncNews().catch(function(){}));
-  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ بس عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود على طول إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} /* R53: فشل الاستئناف الصامت بعد التحديث — إن كان إذن الموقع مرفوضًا في المتصفح فلن تبدأ المشاركة أبدًا ولن يعرف المندوب إلا من حبة اللوحة؛ نبّهه مرة واحدة هنا (Permissions API إن توفر، وإلا لا شيء). */ try{ if(navigator.permissions && navigator.permissions.query){ navigator.permissions.query({name:'geolocation'}).then(function(r){ if(r && r.state==='denied'){ toast('الموقع (GPS) مرفوض من المتصفح — موقعك مش بيتبعت دلوقتي رغم إنك «متاح». فعّله من إعدادات المتصفح عشان تفضل ظاهر كأقرب مسؤول توصيل.', true); } }).catch(function(){}); } }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
+  jobs.push(apiGet('/couriers/me').then(function(c){ W3.myCourier=c||null; w3ApplyCourierGrant(); /* R35: استئناف مشاركة الموقع بعد إعادة تحميل الصفحة — المندوب المتاح والمعتمد يشارك موقعه طوال فترة التوفر؛ قبل هذا السطر كانت المشاركة تبدأ بس عند التحوّل إلى «متاح» أو قبول مهمة، فتتوقف صامتة بعد أي تحديث للصفحة. w3GeoWatchStart آمنة للتكرار (تعود على طول إن كان التتبع يعمل أصلًا). */ if(c && c.status==='approved' && c.availability==='available' && typeof w3GeoWatchStart==='function'){ try{ w3GeoWatchStart(); }catch(e){} /* R53: فشل الاستئناف الصامت بعد التحديث — إن كان إذن الموقع مرفوضًا في المتصفح فلن تبدأ المشاركة أبدًا ولن يعرف المندوب إلا من حبة اللوحة؛ نبّهه مرة واحدة هنا (Permissions API إن توفر، وإلا لا شيء). */ try{ if(navigator.permissions && navigator.permissions.query){ navigator.permissions.query({name:'geolocation'}).then(function(r){ if(r && r.state==='denied'){ toastSticky('الموقع (GPS) مرفوض من المتصفح — موقعك مش بيتبعت دلوقتي رغم إنك «متاح». فعّله من إعدادات المتصفح عشان تفضل ظاهر كأقرب مسؤول توصيل.', 'gps-denied'); } }).catch(function(){}); } }catch(e){} } }).catch(function(){ W3.myCourier=null; }));  /* W20-M1: role-gated fetches never fire for a plain customer. */
   if(w4IsOwner()) jobs.push(w3RefreshCouriers());
   /* Courier-affiliation billing (2026-12-08): the public list of
      registered delivery companies — only id+name, no billing terms —

@@ -21,4 +21,11 @@ describe('floating search/assistant overlap',()=>{
     expect(html).not.toContain('--dn-fab-bottom:calc(84px');
     expect(html).not.toContain('.asst-fab .asst-fab-label{display:none}');
   });
+  it('GPS toast is dismissible, deduped and height-capped above the dock',()=>{
+    expect(html).toContain("'gps-denied'");
+    expect(html).toContain('data-toast-key');
+    expect(html).toContain('.toast{max-height:min(40dvh,320px);overflow:auto');
+    expect(html).toContain('while(z.children.length >= 3)');
+    expect(html).toContain('clearTimeout(timer)');
+  });
 });
