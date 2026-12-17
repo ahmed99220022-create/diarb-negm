@@ -270,6 +270,27 @@ function fcmTopic(tag: string): string | undefined {
   return /^[A-Za-z0-9\-_]{1,32}$/.test(t) ? t : undefined;
 }
 
+/** Gap 2026-12-17: only an in-app path may ride a push payload.
+ *  The service worker already refuses cross-origin targets, but
+ *  the server must not emit a phishing URL in the first place
+ *  (defence in depth; a future SW change must not reopen it). */
+export function safePushUrl(raw: string | undefined): string {
+  const u = String(raw ?? '').trim();
+  if (!u || u.length > 500) return '/';
+  if (!u.startsWith('/') || u.startsWith('//') || u.includes('\\')
+    || /[\u0000-\u001f\u007f]/.test(u)) return '/';
+  return u;
+}
+
+/** Slice without splitting a surrogate pair (emoji) at the cut. */
+export function slicePushText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = text.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut;
+}
+
 export interface PushSendResult {
   endpoint: string;
   ok: boolean;
@@ -1205,9 +1226,9 @@ export class PushService {
     // explicit tag each send gets a fresh unique one.
     const tag = payload.tag?.trim() ? payload.tag.trim().slice(0, 100) : uniqueTag();
     const body = JSON.stringify({
-      title: maskPrivateForPush(payload.title).slice(0, 100),
-      body: maskPrivateForPush(payload.body).slice(0, 200),
-      url: payload.url ?? '/',
+      title: slicePushText(maskPrivateForPush(payload.title), 100),
+      body: slicePushText(maskPrivateForPush(payload.body), 200),
+      url: safePushUrl(payload.url),
       tag,
     });
     // Audit-resilience (Team O): sends were sequential with NO

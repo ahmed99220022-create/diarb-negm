@@ -34,7 +34,9 @@ export class InProcessEventBus implements EventBus {
     for (const h of this.handlers) h(full);
   }
   async subscribe(handler: (event: BusEvent) => void): Promise<void> {
-    this.handlers.push(handler);
+    // Gap 2026-12-17: subscribing the same handler twice used to
+    // deliver every event twice (duplicate notifications).
+    if (!this.handlers.includes(handler)) this.handlers.push(handler);
   }
   close(): void { this.handlers = []; }
 }

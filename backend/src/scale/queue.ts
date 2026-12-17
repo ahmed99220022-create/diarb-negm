@@ -53,6 +53,8 @@ export class InProcessQueue implements JobQueue {
   private dead: Array<{ job: Job; error: string }> = [];
   private waiters: Array<() => void> = [];
   private seq = 0;
+  private closed = false;
+  private retryTimers = new Set<NodeJS.Timeout>();
   constructor(
     private concurrency = 8,
     private maxPending = 10000,
@@ -75,6 +77,9 @@ export class InProcessQueue implements JobQueue {
     if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
   }
   async enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }) {
+    // Gap 2026-12-17: enqueue after close() used to accept and
+    // run jobs on a queue its owner believed shut down.
+    if (this.closed) throw new Error('queue closed — enqueue refused after close()');
     const key = opts?.idempotencyKey;
     // Dedupe hit first: it adds no work, so a full queue must not
     // reject (and thereby retry-amplify) an already-accepted job.
@@ -134,15 +139,23 @@ export class InProcessQueue implements JobQueue {
     } catch (e) {
       if (job.attempts < MAX_ATTEMPTS) {
         const delay = this.retryDelayMs * 2 ** (job.attempts - 1);
-        setTimeout(() => { this.pending.push(job); this.pump(); }, delay).unref?.();
+        // Gap 2026-12-17: retry timers are tracked so close()
+        // cancels a pending retry instead of firing it later.
+        const t1 = setTimeout(() => {
+          this.retryTimers.delete(t1);
+          if (!this.closed) { this.pending.push(job); this.pump(); }
+        }, delay);
+        t1.unref?.(); this.retryTimers.add(t1);
         // Keep drain() honest while a retry is scheduled.
         this.running++;
-        setTimeout(() => {
+        const t2 = setTimeout(() => {
+          this.retryTimers.delete(t2);
           this.running--;
           if (!this.pending.length && this.running === 0) {
             for (const w of this.waiters.splice(0)) w();
           }
-        }, delay + 1).unref?.();
+        }, delay + 1);
+        t2.unref?.(); this.retryTimers.add(t2);
       } else {
         console.error(`[queue] job ${job.type} dead-lettered:`, redactLogString(e instanceof Error ? e.message : String(e)));
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
@@ -154,7 +167,13 @@ export class InProcessQueue implements JobQueue {
     return new Promise((resolve) => this.waiters.push(resolve));
   }
   deadLetters() { return [...this.dead]; }
-  close(): void { /* timers are unref'd; nothing to release */ }
+  close(): void {
+    this.closed = true;
+    for (const t of this.retryTimers) clearTimeout(t);
+    this.retryTimers.clear();
+    this.pending = [];
+    for (const w of this.waiters.splice(0)) w();
+  }
 }
 
 /** Redis-list reliable queue (Phase3 Team C).
@@ -349,8 +368,16 @@ export class RedisQueue implements JobQueue {
       for (const w of wrappers) {
         if (typeof w !== 'string') continue;
         let parsed: { job?: unknown; claimedAt?: unknown };
-        try { parsed = JSON.parse(w); } catch { continue; }
-        if (typeof parsed.job !== 'string' || typeof parsed.claimedAt !== 'number') continue;
+        try { parsed = JSON.parse(w); } catch { parsed = {}; }
+        if (typeof parsed.job !== 'string' || typeof parsed.claimedAt !== 'number') {
+          // Gap 2026-12-17: a malformed claimed wrapper (poison)
+          // was skipped by every sweep forever, pinning the list.
+          // Dead-letter it exactly like a malformed job frame.
+          const removed = await this.producer.command(
+            'LREM', this.claimedKey, 1, w).catch(() => 0);
+          if (removed === 1) await this.pushDlq(w).catch(() => undefined);
+          continue;
+        }
         if (now - parsed.claimedAt < this.visibilityTimeoutMs) continue;
         const moved = await this.producer.command(
           'EVAL', REQUEUE_CLAIMED_LUA, 2, this.claimedKey, this.listKey, w, parsed.job);
