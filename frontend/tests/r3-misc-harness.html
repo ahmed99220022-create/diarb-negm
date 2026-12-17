@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><title>r3 misc harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="m" src="../index.html" width="390" height="844"></iframe>
+<iframe id="d" src="../index.html" width="1440" height="900"></iframe>
+<script>
+var out=[];function log(n,ok,x){out.push((ok?'PASS':'FAIL')+' '+n+(x?' :: '+x:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+var GLYPH='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+var TABS=['المنتجات (3)','الطلبات (0)','حجوزات الطاولات (0)','مدفوعات نشاطي والتسويات','الاشتراك الشهري','تقاريري','مواعيد العمل والإجازات','بيانات الدفع الخاصة بي','الإعلانات المدفوعة (0)','فريقي (0)','عملائي وتقييماتي','العروض والكوبونات'];
+function probe(doc){
+  var p=doc.createElement('div');p.className='wrap';
+  p.innerHTML='<div class="form-actions"><button class="btn btn-gold" id="probeGold">'+GLYPH+' احجز موعدًا وادفع الكشف أونلاين — من دليل الأطباء</button></div>'
+   +'<div class="tabs" id="probeTabs">'+TABS.map(function(t,i){return '<button class="tab-btn'+(i===0?' active':'')+'">'+t+'</button>';}).join('')+'</div>';
+  doc.body.appendChild(p);return p;
+}
+(async function(){
+ var m=document.getElementById('m'),d=document.getElementById('d');
+ await Promise.all([new Promise(function(r){m.onload=r;}),new Promise(function(r){d.onload=r;})]);
+ await sleep(2500);
+ try{
+  /* desktop: doctors-detail CTA is a normal button, glyph text-size */
+  var dd=d.contentDocument;dd.getElementById('splash').classList.add('hide');
+  var pd=probe(dd);await sleep(150);
+  var gold=pd.querySelector('#probeGold'),gr=gold.getBoundingClientRect(),gs=gold.querySelector('svg').getBoundingClientRect();
+  log('desktop-gold-cta-normal-height',gr.height<=64,Math.round(gr.width)+'x'+Math.round(gr.height));
+  log('desktop-gold-glyph-text-size',gs.width<=20&&gs.height<=20,Math.round(gs.width)+'x'+Math.round(gs.height));
+  var dt=pd.querySelector('#probeTabs'),dcs=d.contentWindow.getComputedStyle(dt);
+  log('desktop-tabs-single-row-strip',dcs.flexWrap==='nowrap'&&dcs.overflowX==='auto',dcs.flexWrap+'/'+dcs.overflowX);
+ }catch(e){log('desktop-probe-exception',false,e.message);}
+ try{
+  /* mobile: vendor tabs wrap, every label fully visible, no clip */
+  var md=m.contentDocument;md.getElementById('splash').classList.add('hide');
+  var pm=probe(md);await sleep(150);
+  var gold2=pm.querySelector('#probeGold'),g2=gold2.getBoundingClientRect();
+  log('mobile-gold-cta-normal-height',g2.height<=80,Math.round(g2.width)+'x'+Math.round(g2.height));
+  var mt=pm.querySelector('#probeTabs'),mcs=m.contentWindow.getComputedStyle(mt);
+  log('mobile-tabs-wrap-visible',mcs.flexWrap==='wrap'&&mcs.overflowX==='visible',mcs.flexWrap+'/'+mcs.overflowX);
+  log('mobile-tabs-no-horizontal-scroll',mt.scrollWidth<=mt.clientWidth+1,mt.scrollWidth+'/'+mt.clientWidth);
+  var btns=[].slice.call(mt.querySelectorAll('.tab-btn'));
+  var clipped=btns.filter(function(b){return b.scrollWidth>b.clientWidth+1;});
+  log('mobile-tab-labels-unclipped',clipped.length===0,clipped.length+' clipped of '+btns.length);
+  var rows={};btns.forEach(function(b){rows[Math.round(b.getBoundingClientRect().top)]=1;});
+  log('mobile-tabs-multiple-horizontal-rows',Object.keys(rows).length>=2,Object.keys(rows).length+' rows');
+  log('mobile-no-page-h-overflow',md.documentElement.scrollWidth<=md.documentElement.clientWidth+1,md.documentElement.scrollWidth+'/'+md.documentElement.clientWidth);
+ }catch(e){log('mobile-probe-exception',false,e.message);}
+ document.getElementById('out').textContent=out.join('\n')+'\nDONE';
+ document.title='HARNESS-DONE';
+})();
+</script>
+</body>
