@@ -27,9 +27,10 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   function appText(){return d.getElementById('app').textContent;}
   function pos(t){return appText().indexOf(t);}
   /* Pattern 6: discovery (search + biz card) before request form */
+  /* R3-TXID (cus-067): gov is a transaction screen — its request
+     hero now leads, directory/search stay below (see r3 harness). */
   var cases=[['homesvc','اطلب خدمة منزلية واستقبل عروض الأسعار','شركة خدمات تجريبية'],
-             ['transport','اطلب توصيلًا أو احجز مندوب نقل','شركة نقل تجريبية'],
-             ['gov','طلب خدمة حكومية — الخطوات','جهة حكومية تجريبية']];
+             ['transport','اطلب توصيلًا أو احجز مندوب نقل','شركة نقل تجريبية']];
   for(var i=0;i<cases.length;i++){
     w.W8_HS_VENDOR=''; w.W8_TRN_VENDOR='';
     w.goCat(cases[i][0]); await sleep(400);
@@ -52,8 +53,8 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
       &&pos('قدّم الآن')>-1&&pos('الوظائف المتاحة والتقديم')<pos('المنتجات والخدمات')
       &&pos('الوظائف المتاحة والتقديم')<pos('تقييمات المستخدمين'));
   w.goBiz('b-t1-gov'); await sleep(400);
-  log('biz-gov-steps-first', pos('طلب خدمة حكومية من هذه الجهة')>-1
-      &&pos('طلب خدمة حكومية من هذه الجهة')<pos('بيانات الجهة وطلب الخدمة')
+  log('biz-gov-steps-first', pos('اطلب خدمة حكومية — ابدأ الطلب')>-1
+      &&pos('اطلب خدمة حكومية — ابدأ الطلب')<pos('بيانات الجهة وطلب الخدمة')
       &&pos('بلّغ عن بيانات جهة')>-1);
   w.goBiz('b-t1-hs'); await sleep(400);
   log('biz-homesvc-cta-first', pos('اطلب خدمة منزلية من هذا المقدّم')>-1
@@ -69,7 +70,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   log('en-jobs-heading', pos('Available jobs & applying')>-1&&pos('Apply now')>-1&&d.documentElement.dir==='ltr',
       appText().replace(/\s+/g,' ').slice(0,200));
   w.goBiz('b-t1-gov'); await sleep(400);
-  log('en-gov-heading', pos('Government service request at this entity')>-1&&pos('Report entity details')>-1);
+  log('en-gov-heading', pos('Request a government service — start the request')>-1);
   w.goCat('transport'); await sleep(400);
   log('en-landing-discovery-first', pos('Search in this section')>-1
       &&pos('Search in this section')<pos('Request delivery or book a transport courier'));

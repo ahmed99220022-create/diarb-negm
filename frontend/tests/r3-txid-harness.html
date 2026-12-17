@@ -1,0 +1,112 @@
+<!doctype html><meta charset="utf-8"><title>R3 transaction identity harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="390" height="844"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true;
+  [['doctors','الأطباء والعيادات'],['cars','السيارات'],['edu','التعليم'],['gov','الخدمات الحكومية والمجتمعية'],['outings','الخروجات والألعاب'],['food','المطاعم']].forEach(function(c){
+    if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
+  });
+  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
+  biz('b-r3-doc','doctors','عيادة تجريبية');
+  biz('b-r3-edu','edu','مركز تعليم تجريبي');
+  biz('b-r3-gov','gov','جهة حكومية تجريبية');
+  biz('b-r3-out','outings','ملاهي تجريبية');
+  biz('b-r3-car','cars','مكتب تأجير تجريبي',{carsKind:'rental'});
+  biz('b-r3-food','food','مطعم تجريبي',{paymentMode:'split_cash',depositAmount:50});
+  var today=w.cairoToday(0);
+  w.S.doctors=w.S.doctors||[];
+  w.S.doctors.push({id:'doc-r3',biz:'b-r3-doc',name:'د. تجريبي',spec:'باطنة',fee:200,slots:[{from:10,to:11,on:true},{from:11,to:12,on:true}],workFrom:10,workTo:12,daysOff:[]});
+  w.S.products.push({id:'p-r3-edu',biz:'b-r3-edu',name:'دورة رياضيات تجريبية',price:300,stock:5,desc:'وصف'});
+  w.S.products.push({id:'p-r3-food',biz:'b-r3-food',name:'وجبة تجريبية',price:200,stock:5,desc:'وصف'});
+  w.S.outings=w.S.outings||{};
+  w.S.outings['b-r3-out']={subtype:'kids_play',dayPrice:100,nightPrice:150,nightFrom:18,openHour:10,closeHour:23,disabledSlots:[]};
+  w.W3.resources=(w.W3.resources||[]).concat([{id:'res-r3-car',type:'rental',vendorId:'b-r3-car',nameAr:'عربية إيجار تجريبية',pricePerUnit:800}]);
+  w.guardCustomerAction=function(){return false;};
+  function appText(){return d.getElementById('app').textContent;}
+  function hero(key){return d.querySelector('[data-tx-hero="'+key+'"]');}
+  function before(a,b){var x=appText().indexOf(a),y=appText().indexOf(b);return x>-1&&y>-1&&x<y;}
+
+  /* cus-034 doctors: hero first, real slot click starts booking */
+  w.goCat('doctors'); await sleep(500);
+  log('cus034-hero-before-directory', !!hero('doctors')&&before('احجز موعد طبيب','دليل الأطباء'));
+  var slot=hero('doctors')&&hero('doctors').querySelector('.slot.avail');
+  log('cus034-slot-available', !!slot);
+  if(slot){slot.click(); await sleep(600);}
+  log('cus034-slot-starts-booking', w.DOC.id==='doc-r3'&&w.DOC.time!==null&&!!d.getElementById('doc-booking-summary')&&!!d.getElementById('pat-name-doc-r3'),
+      'DOC='+JSON.stringify(w.DOC));
+
+  /* cus-052 education: hero first, CTA reaches service booking */
+  var eduCap=null; w.w8OpenServiceBooking=function(o){eduCap=o;};
+  w.goCat('edu'); await sleep(500);
+  log('cus052-hero-before-list', !!hero('education')&&before('سجّل في حصة أو دورة','المدرسون والمراكز'));
+  var eduBtn=hero('education')&&hero('education').querySelector('.btn-green');
+  if(eduBtn){eduBtn.click(); await sleep(300);}
+  log('cus052-enrol-executable', !!eduCap&&eduCap.productId==='p-r3-edu'&&eduCap.price===300, JSON.stringify(eduCap));
+
+  /* cus-067 government: hero first, CTA creates guidance ticket */
+  var govCap=null; w.dnCreatePost=function(url,body){govCap={url:url,body:body};return Promise.resolve({ticketNumber:'T-R3-1'});};
+  w.goMine=function(){};
+  w.goCat('gov'); await sleep(500);
+  log('cus067-hero-before-directory', !!hero('government')&&before('اطلب خدمة حكومية','بحث داخل القسم'));
+  var svc=d.getElementById('gov-tx-service'); if(svc)svc.value='استخراج بطاقة';
+  var govBtn=hero('government')&&hero('government').querySelector('.btn-green');
+  if(govBtn){govBtn.click(); await sleep(400);}
+  log('cus067-request-executable', !!govCap&&govCap.url==='/tickets'&&/استخراج بطاقة/.test(govCap.body.subject), JSON.stringify(govCap&&govCap.body));
+
+  /* cus-076 outings: hero first, CTA lands on venue slot grid preset */
+  w.goCat('outings'); await sleep(500);
+  log('cus076-hero-before-list', !!hero('outings')&&before('احجز مكان ألعاب','نوع المكان'));
+  var outBtn=hero('outings')&&hero('outings').querySelector('.btn-green');
+  if(outBtn){outBtn.click(); await sleep(700);}
+  log('cus076-booking-executable', w.view.page==='biz'&&w.view.biz==='b-r3-out'&&!!d.getElementById('bkZone')&&appText().indexOf('حجز مكان الألعاب')>-1,
+      'view='+JSON.stringify(w.view));
+
+  /* cus-046 cars: rental hero first, CTA reaches resource booking; biz page tx block */
+  var carCap=null; w.w3BookResource=function(b,type,date,time,hours,kind,x,extra){carCap={biz:b.id,type:type,date:date,extra:extra};};
+  w.goCat('cars'); await sleep(500);
+  log('cus046-hero-before-list', !!hero('cars')&&before('احجز عربية للإيجار','سيارات وموتوسيكلات'));
+  var carBtn=hero('cars')&&hero('cars').querySelector('.btn-green');
+  if(carBtn){carBtn.click(); await sleep(300);}
+  log('cus046-rental-executable', !!carCap&&carCap.type==='rental'&&carCap.extra.resourceId==='res-r3-car', JSON.stringify(carCap));
+  w.goBiz('b-r3-car'); await sleep(500);
+  log('cus046-biz-tx-block', !!d.querySelector('[data-tx-hero="cars-biz"]')&&before('إجراء المعاملة مع هذا النشاط','المنتجات والخدمات'));
+
+  /* cus-085 full/partial explicit with amounts, all four policies */
+  var split=w.dnPayPlanCardHTML({paymentMode:'split_cash',depositAmount:50},200,'التسليم');
+  log('cus085-split-amounts', split.indexOf('دفع جزئي')>-1&&split.indexOf('50')>-1&&split.indexOf('150')>-1&&split.indexOf('دفع كامل')>-1);
+  var full=w.dnPayPlanCardHTML({paymentMode:'online_full'},200,'التسليم');
+  log('cus085-full-amounts', full.indexOf('دفع كامل أونلاين دلوقتي')>-1&&full.indexOf('200')>-1&&full.indexOf('دفع جزئي')>-1);
+  var cash=w.dnPayPlanCardHTML({paymentMode:'cash_full'},200,'التسليم');
+  log('cus085-cash-full', cash.indexOf('دفع كامل كاش')>-1&&cash.indexOf('200')>-1);
+  var legacy=w.dnPayPlanCardHTML({},200,'التسليم');
+  log('cus085-legacy-choice', legacy.indexOf('دفع كامل — اختر طريقته')>-1&&legacy.indexOf('غير متاح من النشاط ده')>-1);
+  log('cus085-no-fawry-no-card', (split+full+cash+legacy).indexOf('فوري')===-1&&(split+full+cash+legacy).indexOf('بطاقة')===-1);
+  /* cart surface carries the plan too */
+  w.S.cart=[{pid:'p-r3-food',qty:1}];
+  var cartHtml=w.dnCartPayWhenHTML();
+  log('cus085-cart-plan', cartHtml.indexOf('data-pay-plan')>-1&&cartHtml.indexOf('دفع جزئي')>-1);
+
+  /* EN: heroes render English via dnPick */
+  w.dnI18n.setLang('en'); await sleep(400);
+  w.goCat('doctors'); await sleep(500);
+  log('en-doctors-hero', !!hero('doctors')&&hero('doctors').textContent.indexOf('Book a doctor appointment')>-1,
+      hero('doctors')?hero('doctors').textContent.slice(0,80):'no hero');
+  w.goCat('gov'); await sleep(500);
+  log('en-gov-hero', !!hero('government')&&hero('government').textContent.indexOf('Request a government service')>-1);
+  var enPlan=w.dnPayPlanCardHTML({paymentMode:'split_online',depositAmount:50},200,'delivery');
+  log('en-pay-plan', enPlan.indexOf('Partial payment')>-1&&enPlan.indexOf('Full payment')>-1);
+  w.dnI18n.setLang('ar'); await sleep(300);
+ }catch(e){ log('exception',false,String(e&&e.stack||e)); }
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>
