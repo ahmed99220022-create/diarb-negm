@@ -455,6 +455,12 @@
       .dn-track-money,.dn-track-fresh{margin-top:6px}
       .dn-track-fresh.stale{color:var(--warn);font-weight:800}
       .track-step.on{background:var(--green-800);color:#fff}
+      /* BATCH4-TRANSACTION (CUS-025/028): checkout progress on the
+         orderable product page + cart/checkout modals. Reuses the
+         track-step system; flex row follows dir, so RTL/LTR and
+         mobile (4 equal steps) need no extra rules. */
+      .dn-checkout-steps{margin:0 0 14px}
+      .dn-checkout-steps .track-steps{margin-top:0}
       .track-step.done{background:var(--green-100);color:var(--link)}
       /* شات الطلب (فكرة 2 — القسم (ب)): محادثة قصيرة بين العميل والمندوب
          جوه شاشة تتبع الطلب النشط بس — لا عنصر جديد على الرئيسية.
@@ -4111,6 +4117,18 @@ function dnStepperHTML(stages, idx, label){
   });
   return h + '</ol>';
 }
+/* BATCH4-TRANSACTION (CUS-025 restaurants / CUS-028 fashion): the
+   agreed transaction-flow progress, bound to the REAL screens —
+   0 product page + cart contents, 1 cart modal (delivery address
+   chosen there), 2 confirm modal (delivery type, phone and the
+   per-vendor payment method chosen there), 3 order-created screen
+   (confirmation; direct payment completed from there). Labels go
+   through the i18n dictionary like every other UI string. */
+function dnCheckoutStepsHTML(idx){
+  return '<div class="dn-checkout-steps">'
+    + dnStepperHTML(['المنتج والسلة','بيانات التوصيل','الدفع','التأكيد'], idx, 'خطوات إتمام الطلب')
+    + '</div>';
+}
 function dnTrackModel(o, t, d){
   o = o || {}; t = t || null; d = d || (t && t._srv) || null;
   var pickup = o.deliveryType==='pickup' || o.pickup===true || (d && d.isPickup===true);
@@ -5603,6 +5621,10 @@ function openCart(){
     })(S.cartCoupon);
   }
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>سلة الطلبات وإتمام الطلب</h3><p class="muted small" style="margin-top:0">الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</p>';
+  /* BATCH4-TRANSACTION: signed-in cart = delivery-details step
+     (address is chosen in this modal); empty/guest cart is still
+     step 0 — registration gates the rest. */
+  h += dnCheckoutStepsHTML((S.cart.length && (typeof accountActive !== 'function' || accountActive())) ? 1 : 0);
   var _guestLines = (typeof accountActive==='function' && !accountActive()) ? w9GuestCartLines() : [];
   if(!S.cart.length && !_guestLines.length){ h += '<div class="empty">السلة فارغة — لم تضف أي منتج بعد.<br /><br /><button class="btn btn-green btn-sm" onclick="closeModal();goCat(\'food\')">تصفح المطاعم</button> <button class="btn btn-ghost btn-sm" onclick="closeModal();goCat(\'grocery\')">تصفح السوبر ماركت</button></div>'; }
   else if(!S.cart.length && _guestLines.length){
@@ -25203,6 +25225,12 @@ function renderProductPage(){
     + (b ? ' ‹ <button onclick="goBiz(\''+b.id+'\')">'+escU(b.name)+'</button>' : '')
     + ' ‹ <span>'+escU(p.name)+'</span></nav>';
   h += '<div class="panel-head"><h1>'+escU(p.name)+'</h1></div>';
+  /* BATCH4-TRANSACTION: orderable products show where the customer
+     is in the transaction (step 0); no-pay/booking/service products
+     have no cart flow, so no stepper. */
+  if(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1
+     && !(typeof w8IsServiceProduct === 'function' && w8IsServiceProduct(p)))
+    h += dnCheckoutStepsHTML(0);
   if(b && b.closedStatus && b.closedStatus.closed) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>';
   if(b && !b.active) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة — ماينفعش الطلب منه دلوقتي.</span></div>';
   h += '<div class="dn-product-detail">' + prodCard(p, true) + '</div>';
@@ -31963,6 +31991,7 @@ placeOrder = function(){
   window.__placeOrderBusy = true;
   Promise.all(bizIds.map(function(bid){ return w3VendorMethods(bid); })).then(function(methodsList){
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد طلبك — الدفع مباشر لصاحب النشاط</h3>'
+      + dnCheckoutStepsHTML(2)
       + '<div class="notice notice-gold">'+icon('info')+'<span>ستدفع <b>على طول لكل صاحب نشاط</b> ببيانات دفعه الخاصة — اختار طريقة الدفع لكل نشاط، وهتظهر لك بيانات التحويل بتاعتها بس بعد التأكيد.</span></div>'
       + (addr
         ? '<div class="field" style="margin-top:12px"><label for="w3-place" id="w3-place-label">مكان التوصيل — من عنوانك المختار (رسوم التوصيل ثابتة من المنصة — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')</label><select id="w3-place" disabled title="مكان التوصيل من عنوانك المختار — ماينفعش تغييره لأنه يحدد رسوم التوصيل">'
@@ -32243,6 +32272,7 @@ function w3SubmitCheckout(){
       return;
     }
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم إنشاء طلبك — أكمل الدفع المباشر</h3>'
+      + dnCheckoutStepsHTML(3)
       + '<div class="notice notice-green">'+icon('check')+'<span>أُفرغت سلتك من أصناف '+(done.length===1 ? 'هذا الطلب' : 'هذه الطلبات')+' — لن تُطلب مرة أخرى عند إتمام شراء جديد.</span></div>';
     done.forEach(function(m){
       var b = bizOf(m.biz);
@@ -62771,7 +62801,7 @@ var DICT = {
 'اكتب نوع المكان (حتى 40 حرفًا)':'Type the venue type (up to 40 characters)','بدون خصم':'No discount','بدون عرض':'No offer',
 'بدون حد':'No limit','سبب الإيقاف':'Suspension reason','صورة الروشتة':'Prescription photo',
 'حدّد السعر':'Set the price','اسم الدور':'Role name','درجة المخالفة':'Violation severity',
-'خطوات الاعتماد':'Approval steps','عدد الأشهر المُسدَّدة':'Number of months paid','أيام فترة السماح':'Grace period days',
+'خطوات الاعتماد':'Approval steps','خطوات إتمام الطلب':'Checkout steps','المنتج والسلة':'Product & cart','التأكيد':'Confirmation','عدد الأشهر المُسدَّدة':'Number of months paid','أيام فترة السماح':'Grace period days',
 'حالة طلب الخدمة':'Service request status','عمولة طلب':'Order commission','طلب متأخر':'Overdue order',
 'عرض سعر':'Price quote','عرض يومي':'Daily view','صفحة نشاط':'Business page',
 'صفحة منتج':'Product page','الروشتات':'Prescriptions','بياناتي':'My details',
