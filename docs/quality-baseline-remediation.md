@@ -97,3 +97,33 @@ implied-eval typing, unused-var omissions.
   Remaining in file: prettier + 1 irregular-whitespace (Arabic regex
   literal, intentional) + 1 unnecessary-assertion.
 - Tests: product-excel.spec 26/26 PASS; tsc full --noEmit exit 0.
+
+## Batch 6 (continuation)
+- Production unsafe/base-to-string (catalog/catalog.module.ts):
+  159 -> 0 (unsafe-assignment 36, member-access 96, return 4,
+  argument 12, call 6, base-to-string 5). Typed
+  VendorSubscriptionSummary for enrichVendor/enrichVendors/
+  summaryFor/summariesFor (was any through PeopleService's
+  Record<string, any>); nestedBankAccount() unknown guard for the
+  legacy nested bank shape (normalize + strip + audit mask);
+  scalarIdText() for notify customer/order/booking ids and the
+  payment mask (objects no longer stringify to [object Object]);
+  normalizeSizes scalar guard; Record view for enrichVendor's
+  dynamic/private base keys; ReturnType annotation on the two
+  `let clean` vendor-closed inputs; typed req/res in
+  CreateProductGuard + ProductImportMulterFilter; __deduped marker
+  typed at create + controller; parseImportOptions JSON as unknown
+  with a typed mapping cast; dropped redundant `as any` on
+  receiptStatus / category slug / owner phone / dto.isActive.
+  Remaining in file: prettier 1076 (was 1083; no wholesale
+  reformat), unnecessary-assertion 40 (was 46), unused-vars 7.
+- Formatting small batch: review-prompt.ts + team-candidate-match.ts
+  prettier (1 finding each) -> lint-clean.
+- Next measured: security-headers.ts 17 unsafe (10 member-access +
+  7 call) + 2 prettier — later phased batch.
+- Tests: payment-details + product-excel + security-audit-2026-12-12
+  + product-quantity + phase3-perf 70/70; ultimate-business +
+  audit-api-edge + r4-massassign-negative + content-i18n +
+  prio-roles-self-dealing + product-rules-audit 110/110;
+  review-prompt + team-candidate-match 12/12 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0. Zero fail.

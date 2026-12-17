@@ -32,7 +32,9 @@ export interface ReviewPromptOrderState {
 
 /** Has this order reached a completed state (delivered / picked up)? */
 export function isOrderReviewComplete(o: ReviewPromptOrderState): boolean {
-  return (REVIEW_COMPLETED_ORDER_STATUSES as readonly string[]).includes(o.status ?? '');
+  return (REVIEW_COMPLETED_ORDER_STATUSES as readonly string[]).includes(
+    o.status ?? '',
+  );
 }
 
 /** May the prompt be shown for this order, right now? Complete, not

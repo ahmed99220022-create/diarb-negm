@@ -106,6 +106,54 @@ import { VendorTeamInvitation, VendorVerification, VerificationDocument, AiProdu
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Quality batch 6 — typed view of the ledger summary enrichVendor
+ *  consumes (PeopleService.buildSubscriptionSummary row, delivered
+ *  through subscriptionSummariesFor's Record<string, any>). Only the
+ *  fields this module reads; money fields stay private-gated below. */
+interface VendorSubscriptionSummary {
+  status?: string | null;
+  startsAt?: string | null;
+  pattern?: string | null;
+  firstSubscriptionPaid?: boolean;
+  firstListingBlocked?: boolean;
+  firstListingAllowed?: boolean;
+  subscriptionPaidUntil?: string | null;
+  totalPaidLifetime?: number;
+  paidThisMonth?: number;
+  owedMonths?: number;
+  owedAmount?: number;
+  amountMonthly?: number;
+  commissionPercent?: number;
+  revenueModel?: string;
+}
+
+/** Legacy nested bank-account shape (Audit R1-A): bankAccount held an
+ *  object instead of the flat number string. Unknown-guarded read —
+ *  a flat string (canonical) or anything else yields null. */
+interface LegacyNestedBankAccount {
+  accountNumber?: unknown;
+  bankName?: unknown;
+  accountHolderName?: unknown;
+}
+function nestedBankAccount(
+  d?: PaymentDetails | null,
+): LegacyNestedBankAccount | null {
+  const raw: unknown = d?.bankAccount;
+  return raw !== null && typeof raw === 'object'
+    ? (raw as LegacyNestedBankAccount)
+    : null;
+}
+
+/** Scalar id text: strings pass, numbers stringify, objects never
+ *  become '[object Object]' in a comparison or a push tag. */
+function scalarIdText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
+}
+
 export class CategoryDto {
   @IsString() @MaxLength(255) nameAr!: string;
   @IsOptional() @IsString() @MaxLength(255) nameEn?: string;
@@ -381,11 +429,18 @@ export class UpdateProductDto {
  *  product write (array or comma text) into the stored string array. */
 export function normalizeSizes(input: unknown): string[] | null {
   if (input == null) return null;
+  // Non-scalar entries never stringify to '[object Object]' sizes.
+  const scalar = (x: unknown): string =>
+    typeof x === 'string'
+      ? x
+      : typeof x === 'number' || typeof x === 'boolean'
+        ? String(x)
+        : '';
   const raw: string[] = Array.isArray(input)
-    ? input.map((s) => String(s))
+    ? input.map(scalar)
     // Split on the ASCII comma AND the Arabic comma (،) — a vendor
     // typing sizes in Arabic writes «XL، XXL», not «XL, XXL».
-    : String(input).split(/[,،]/);
+    : scalar(input).split(/[,،]/);
   const out: string[] = [];
   for (const s of raw) {
     const t = s.trim();
@@ -447,13 +502,13 @@ function hasPaymentDetail(d?: PaymentDetails | null): boolean {
  *  (sanitize + vendor creation), and strip defensively on read. */
 export function normalizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   if (!d) return {};
-  const out: PaymentDetails = { ...(d as PaymentDetails) };
-  const nested: any = (d as any).bankAccount;
-  if (nested && typeof nested === 'object') {
+  const out: PaymentDetails = { ...d };
+  const nested = nestedBankAccount(d);
+  if (nested) {
     if (typeof nested.accountNumber === 'string') out.bankAccount = nested.accountNumber;
-    else delete (out as any).bankAccount;
-    if (typeof nested.bankName === 'string' && !(out as any).bankName) out.bankName = nested.bankName;
-    if (typeof nested.accountHolderName === 'string' && !(out as any).bankAccountName) {
+    else delete out.bankAccount;
+    if (typeof nested.bankName === 'string' && !out.bankName) out.bankName = nested.bankName;
+    if (typeof nested.accountHolderName === 'string' && !out.bankAccountName) {
       out.bankAccountName = nested.accountHolderName;
     }
   }
@@ -508,13 +563,16 @@ export function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetai
   // pass through whole as the value. Emit the account-number string
   // + bank name + holder name as flat fields (فكرة 3).
   if (typeof d.bankAccount === 'string') out.bankAccount = d.bankAccount;
-  else if (d.bankAccount && typeof (d.bankAccount as any).accountNumber === 'string') {
-    out.bankAccount = (d.bankAccount as any).accountNumber;
-    if (typeof (d.bankAccount as any).bankName === 'string' && !d.bankName) {
-      out.bankName = (d.bankAccount as any).bankName;
-    }
-    if (typeof (d.bankAccount as any).accountHolderName === 'string' && !d.bankAccountName) {
-      out.bankAccountName = (d.bankAccount as any).accountHolderName;
+  else {
+    const nested = nestedBankAccount(d);
+    if (nested && typeof nested.accountNumber === 'string') {
+      out.bankAccount = nested.accountNumber;
+      if (typeof nested.bankName === 'string' && !d.bankName) {
+        out.bankName = nested.bankName;
+      }
+      if (typeof nested.accountHolderName === 'string' && !d.bankAccountName) {
+        out.bankAccountName = nested.accountHolderName;
+      }
     }
   }
   // اسم البنك + اسم صاحب الحساب يفضلوا مع الرقم (أحمد 2026-12-08
@@ -555,7 +613,7 @@ async function enrichVendor(
    *  ONE truth — attached on owner/single reads so business management
    *  agrees with the subscribers tab; the public list stays light
    *  unless ?withSubs=1 is passed). */
-  summary?: any,
+  summary?: VendorSubscriptionSummary,
   users?: Repository<User>,
   /** Fix round 6, I8 — preloaded row/plan/owner for list enrichment
    *  (enrichVendors loads all three once for the whole list instead of
@@ -584,24 +642,27 @@ async function enrichVendor(
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
   const base = full ? { ...v } : publicVendor(v, visibility?.phoneVisible === true, visibility?.cardGatewayActive === true);
-  if (full) (base as any).paymentMethods = availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods, visibility?.cardGatewayActive === true);
+  // Dynamic keys (paymentMethods / phoneVisible) and private-field
+  // deletions ride on a Record view of the same object.
+  const baseRec = base as unknown as Record<string, unknown>;
+  if (full) baseRec.paymentMethods = availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods, visibility?.cardGatewayActive === true);
   // القراءة الكاملة دايمًا لقارئ مسجَّل (مالك النشاط/المالك/عميل
   // حي) — رقم التواصل ظاهر له، فالعلامة true موحَّدة مع publicVendor.
-  if (full) (base as any).phoneVisible = true;
-  if (full && !namesVisible && (base as Vendor).paymentDetails) {
-    (base as Vendor).paymentDetails = stripPaymentDetailNames((base as Vendor).paymentDetails);
+  if (full) baseRec.phoneVisible = true;
+  if (full && !namesVisible && baseRec.paymentDetails) {
+    baseRec.paymentDetails = stripPaymentDetailNames(baseRec.paymentDetails as PaymentDetails);
   }
   // Final-merge follow-up — wrongfulRejectStrikes is an internal trust
   // signal (S4b symmetric flagging): like the registered names above,
   // a live customer must never see it; only the vendor himself and the
   // platform owner do (their reads keep the column via the spread).
   if (full && !namesVisible) {
-    delete (base as any).wrongfulRejectStrikes;
+    delete baseRec.wrongfulRejectStrikes;
     // نفس الحقول الداخلية بتاعة publicVendor: العميل الحي يشوف
     // أرقام الدفع اللي هيحوّل عليها بس، لا شؤون التاجر مع المنصة.
     for (const k of ['frozenAt', 'frozenById', 'freezeReason', 'termsAgreedAt',
       'recruitedByEmployeeId', 'firstListingAllowed']) {
-      delete (base as any)[k];
+      delete baseRec[k];
     }
   }
   // S4b (N5) — commissionPercent is a real COLUMN, so the `{ ...v }`
@@ -610,7 +671,7 @@ async function enrichVendor(
   // readers). subscriptionAmount is computed, not a column, so the
   // block gate alone covers it.
   if (full && !moneyVisible) {
-    delete (base as any).commissionPercent;
+    delete baseRec.commissionPercent;
   }
   const sub = preload?.sub !== undefined
     ? preload.sub
@@ -725,12 +786,12 @@ async function enrichVendor(
       // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): كلمات
       // حالة عامة (مثل subscriptionStanding) — تقود تنبيه لوحة
       // التاجر وقفل أزرار النشر. أول-اشتراك مدفوع؟ البوابة مقفولة؟
-      firstSubscriptionPaid: !!(summary as any).firstSubscriptionPaid,
-      firstListingBlocked: !!(summary as any).firstListingBlocked,
-      firstListingAllowed: !!(summary as any).firstListingAllowed,
+      firstSubscriptionPaid: !!summary.firstSubscriptionPaid,
+      firstListingBlocked: !!summary.firstListingBlocked,
+      firstListingAllowed: !!summary.firstListingAllowed,
       // النموذج المتدحرج: «شغال لحد» — كانت غايبة من كائن النشاط فلوحة
       // المالك مبتعرضهاش (صف المشتركين وتبويب التاجر بس اللي شايفينها).
-      subscriptionPaidUntil: (summary as any).subscriptionPaidUntil ?? null,
+      subscriptionPaidUntil: summary.subscriptionPaidUntil ?? null,
       // S4b (N5) — the money half of the summary is private too (see
       // above); the standing words stay public.
       ...(full && moneyVisible ? {
@@ -744,7 +805,7 @@ async function enrichVendor(
 }
 async function enrichVendors(
   subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>, list: Vendor[],
-  summaries?: Record<string, any>, users?: Repository<User>,
+  summaries?: Record<string, VendorSubscriptionSummary | undefined>, users?: Repository<User>,
   /** R35 — per-row full-read set: null = every row full (owner),
    *  undefined/empty = no row full (guest). */
   fullIds?: Set<string> | null,
@@ -889,7 +950,7 @@ export class CatalogService {
     const active = new Set(cats.filter((c) => isCategoryActive(c)).map((c) => c.id));
     return new Set(uniq.filter((id) => !active.has(id)));
   }
-  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean; cardGatewayActive?: boolean }) {
+  private async enrichVendorRow(v: Vendor, full: boolean, summary?: VendorSubscriptionSummary, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean; cardGatewayActive?: boolean }) {
     const slugs = await this.categorySlugMap([v.categoryId]);
     const cardGatewayActive = visibility?.cardGatewayActive ?? await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig));
     return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
@@ -930,7 +991,7 @@ export class CatalogService {
       const out = new Set<string>();
       const orders = await this.ds.getRepository(Order).find({ where: { userId } });
       const LIVE_ORDER = ['awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way'];
-      for (const o of orders) if (o.vendorId && (LIVE_ORDER.includes(o.status) || (o as any).receiptStatus === 'pending')) out.add(o.vendorId);
+      for (const o of orders) if (o.vendorId && (LIVE_ORDER.includes(o.status) || o.receiptStatus === 'pending')) out.add(o.vendorId);
       const bookings = await this.ds.getRepository(Booking).find({ where: { userId } });
       const resIds = [...new Set(bookings.filter((b) => !b.vendorId && b.resourceId).map((b) => b.resourceId!))];
       const resById = new Map<string, string>();
@@ -939,7 +1000,7 @@ export class CatalogService {
         for (const r of rows) resById.set(r.id, r.vendorId);
       }
       for (const b of bookings) {
-        if (!['awaiting_payment_confirmation', 'confirmed'].includes(b.status) && (b as any).receiptStatus !== 'pending') continue;
+        if (!['awaiting_payment_confirmation', 'confirmed'].includes(b.status) && b.receiptStatus !== 'pending') continue;
         if (b.vendorId) out.add(b.vendorId);
         else if (b.resourceId && resById.get(b.resourceId)) out.add(resById.get(b.resourceId)!);
       }
@@ -1001,10 +1062,24 @@ export class CatalogService {
     void withSubs;
     // PHASE4-PERF: the list shape never carries commission accrual
     // (see loadSubscriptionContext) — skip its 4 historical-row loads.
-    return this.people.subscriptionSummariesWithContextFor(ids, preloaded, { commission: false });
+    const res = await this.people.subscriptionSummariesWithContextFor(
+      ids,
+      preloaded,
+      { commission: false },
+    );
+    return {
+      summaries: res.summaries as Record<
+        string,
+        VendorSubscriptionSummary | undefined
+      >,
+      ctx: res.ctx,
+    };
   }
-  private async summaryFor(id: string) {
-    return (await this.people.subscriptionSummariesFor([id]))[id];
+  private async summaryFor(
+    id: string,
+  ): Promise<VendorSubscriptionSummary | undefined> {
+    const all = await this.people.subscriptionSummariesFor([id]);
+    return all[id] as VendorSubscriptionSummary | undefined;
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -1018,7 +1093,13 @@ export class CatalogService {
     // An explicit data.senderName always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (
+        d.customerId != null &&
+        scalarIdText(d.customerId) !== '' &&
+        scalarIdText(d.customerId) === String(userId) &&
+        d.merchantName
+      )
+        d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
@@ -1034,8 +1115,8 @@ export class CatalogService {
     // MANDATORY: a push failure — including unconfigured VAPID
     // (sendToUser throws 503 push-not-configured) — must NEVER fail
     // the transition that called notify. Swallow everything.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = scalarIdText(data.orderId);
+    const bid = scalarIdText(data.bookingId);
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
       await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
@@ -1123,10 +1204,10 @@ export class CatalogService {
     // move the config too, server-side, so they can never diverge
     // whichever client path writes. (The reverse direction lives in
     // AdminService.setConfig.)
-    if (c.slug === 'news' && typeof (dto as any).isActive === 'boolean') {
+    if (c.slug === 'news' && typeof dto.isActive === 'boolean') {
       const cfg = this.ds.getRepository(AppConfig);
       const row = await cfg.findOne({ where: { key: 'news_visible' } });
-      const value = { visible: !!(dto as any).isActive };
+      const value = { visible: !!dto.isActive };
       if (row) { row.value = value; await cfg.save(row); }
       else await cfg.save(cfg.create({ key: 'news_visible', value, description: 'News section visibility (mirrors the news category isActive).' }));
       await syncNewsSectionBase(cfg, value.visible, actorId ?? null);
@@ -1286,7 +1367,13 @@ export class CatalogService {
       order: { createdAt: 'ASC' },
     });
     if (existing) {
-      const out: any = await this.enrichVendorRow(existing, true, await this.summaryFor(existing.id));
+      const out: Awaited<ReturnType<typeof enrichVendor>> & {
+        __deduped?: boolean;
+      } = await this.enrichVendorRow(
+        existing,
+        true,
+        await this.summaryFor(existing.id),
+      );
       out.__deduped = true;
       return out;
     }
@@ -1420,7 +1507,7 @@ export class CatalogService {
     // تدفق التفعيل: إنشاء المالك المباشر مفعّل افتراضيًا (المالك
     // نفسه أنشأه)؛ لو اختار صراحةً شروط/تجربة يمشي التدفق العادي.
     if (activationMode) {
-      const sum: any = await this.summaryFor(saved.id);
+      const sum = await this.summaryFor(saved.id);
       await this.people.beginVendorActivation(saved.id, {
         amountMonthly: Number(sum?.amountMonthly ?? 0),
         commissionPercent: Number(sum?.commissionPercent ?? 0),
@@ -1683,9 +1770,9 @@ export class CatalogService {
     ]);
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
     const rows = await enrichVendors(this.subs, this.plans, out, summariesWithCtx.summaries, this.users, fullIds, undefined, privateIds, !!requester, summariesWithCtx.ctx);
-    return rows.map((r: any) => ({
+    return rows.map((r) => ({
       // R3 EN residue: fill missing nameEn/descriptionEn/areaEn on read.
-      ...fillContentI18nOnRead(r as Record<string, unknown>),
+      ...fillContentI18nOnRead(r as unknown as Record<string, unknown>),
       isFavorite: requester ? favVendorIds.has(r.id) : false,
       distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
       inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
@@ -1864,7 +1951,7 @@ export class CatalogService {
       throw new BadRequestException((e as Error).message);
     }
     const maskDetail = (x: unknown) => {
-      const str = String(x ?? '').trim();
+      const str = scalarIdText(x).trim();
       return str ? `***${str.slice(-4)}` : null;
     };
     const oldDetails = v.paymentDetails ?? {};
@@ -1895,14 +1982,14 @@ export class CatalogService {
         // Finance audit #9: masked old->new so a number swap is
         // visible in audit without leaking full values.
         maskedOld: {
-          bank: maskDetail((oldDetails as any).bankAccount?.accountNumber ?? oldDetails.bankAccount),
+          bank: maskDetail(nestedBankAccount(oldDetails)?.accountNumber ?? oldDetails.bankAccount),
           instapay: maskDetail(oldDetails.instapay),
           vodafone: maskDetail(oldDetails.wallets?.vodafone),
           etisalat: maskDetail(oldDetails.wallets?.etisalat),
           orange: maskDetail(oldDetails.wallets?.orange),
         },
         maskedNew: {
-          bank: maskDetail((details as any)?.bankAccount?.accountNumber ?? details?.bankAccount),
+          bank: maskDetail(nestedBankAccount(details)?.accountNumber ?? details.bankAccount),
           instapay: maskDetail(details?.instapay),
           vodafone: maskDetail(details?.wallets?.vodafone),
           etisalat: maskDetail(details?.wallets?.etisalat),
@@ -2034,7 +2121,7 @@ export class CatalogService {
     if (b.workingDays !== undefined || b.workingHours !== undefined
       || b.closedFrom !== undefined || b.closedUntil !== undefined
       || b.closedReason !== undefined) {
-      let clean;
+      let clean: ReturnType<typeof validateVendorClosedInput>;
       try {
         clean = validateVendorClosedInput({
           workingDays: b.workingDays, workingHours: b.workingHours,
@@ -2171,7 +2258,7 @@ export class CatalogService {
       const actor = await this.users.findOne({ where: { id: u.id } });
       assertActivityNotFrozen(v, actor?.role === 'admin');
     }
-    let clean;
+    let clean: ReturnType<typeof validateVendorClosedInput>;
     try {
       clean = validateVendorClosedInput({
         closedFrom: b.closedFrom, closedUntil: b.closedUntil, closedReason: b.closedReason,
@@ -2509,7 +2596,7 @@ export class CatalogService {
     // اعتماد مستقل (PATCH status من pending): نفس تدفق التفعيل —
     // الشروط من الملخص بعد ensureTerms، وبلا صلاحيات قبل الإكمال.
     if (prevStatus === 'pending' && status === 'approved') {
-      const sum: any = await this.summaryFor(id);
+      const sum = await this.summaryFor(id);
       await this.people.beginVendorActivation(id, {
         amountMonthly: Number(sum?.amountMonthly ?? 0),
         commissionPercent: Number(sum?.commissionPercent ?? 0),
@@ -2659,7 +2746,7 @@ export class CatalogService {
     {
       const finalCatId = dto.categoryId ?? v.categoryId;
       const finalCat = changedCat ?? await this.cats.findOne({ where: { id: finalCatId } });
-      const finalSlug = (finalCat as any)?.slug as string | undefined;
+      const finalSlug = finalCat?.slug;
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
         if (!isCarsKind(dto.carsKind)) throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
         if (finalSlug !== 'cars') throw new BadRequestException('نوع السيارات لقسم السيارات بس');
@@ -2726,7 +2813,7 @@ export class CatalogService {
       let g1WouldCreate = false;
       if (willCreateSub) {
         const cat = changedCat ?? await this.cats.findOne({ where: { id: v.categoryId } });
-        const slug = (cat as any)?.slug as string | undefined;
+        const slug = cat?.slug;
         g1WouldCreate = slug ? (await this.people.getTierAmount(slug)) > 0 : false;
       }
       const t = await this.setVendorTerms(id, {
@@ -2770,9 +2857,9 @@ export class CatalogService {
     // التاجر تفعّل؛ اشتراك > 0 موافقة ثم دفع ثم «تم الاستلام».
     // قبل إكمال التدفق مفيش صلاحيات تاجر (403) — ومفيش سماح نشر.
     const activation = await this.people.beginVendorActivation(id, {
-      amountMonthly: Number((summaryRow as any)?.amountMonthly ?? 0),
-      commissionPercent: Number((summaryRow as any)?.commissionPercent ?? 0),
-      revenueModel: (summaryRow as any)?.revenueModel ?? 'subscription',
+      amountMonthly: Number(summaryRow?.amountMonthly ?? 0),
+      commissionPercent: Number(summaryRow?.commissionPercent ?? 0),
+      revenueModel: summaryRow?.revenueModel ?? 'subscription',
     }, { mode: dto.activationMode, trialDays: dto.trialDays, actorId: admin.id });
     const activatedRow = await this.vendors.findOne({ where: { id } });
     const activatedVendor = activatedRow
@@ -2786,7 +2873,7 @@ export class CatalogService {
     let deliveryCompany: unknown = null;
     {
       const finalCat = changedCat ?? await this.cats.findOne({ where: { id: v.categoryId } });
-      if ((finalCat as any)?.slug === 'transport' && freshRow) {
+      if (finalCat?.slug === 'transport' && freshRow) {
         deliveryCompany = await this.people.ensureDeliveryCompanyForVendor(freshRow);
       }
     }
@@ -2850,7 +2937,7 @@ export class CatalogService {
     const cat = await this.cats.findOne({ where: { id: v.categoryId } });
     // قسم السيارات — التأجير بس بياخد النسبة العامة (حجوزات بتجمع
     // فلوس)؛ مستعملة/جديدة/ورشة = 0 صريح.
-    const percent = commissionCanAccrueForSection((cat as any)?.slug, v.carsKind)
+    const percent = commissionCanAccrueForSection(cat?.slug, v.carsKind)
       ? await this.people.globalCommissionRate()
       : 0;
     // R35 fix — partial update ONLY, never a full-entity save: callers
@@ -2900,7 +2987,7 @@ export class CatalogService {
     await assertNotSelfDealing(this.ds, admin, v.ownerId);
     // تغيير رسوم بتاريخ تنفيذ: تدفق الرسوم الجديدة، مش تطبيق فوري.
     if (dto.effectiveDate) {
-      const sum: any = await this.summaryFor(id);
+      const sum = await this.summaryFor(id);
       // R3-D202: الغياب يمر كما هو — changeVendorFees يحفظ
       // المكوّن غير المرسل من الشروط القائمة؛ التعويض هنا من
       // ملخص قديم كان يصفّر/يرجّع مكوّنًا لم يقصده المالك.
@@ -3075,7 +3162,7 @@ export class CatalogService {
           // clamp his startsAt to 2026-12-01. A self-registered
           // vendor (real owner phone) keeps his real creation date.
           const owner = await this.users.findOne({ where: { id: v.ownerId } }).catch(() => null);
-          startsAt = seedTermsStartsAt(v.createdAt, (owner as any)?.phone ?? null);
+          startsAt = seedTermsStartsAt(v.createdAt, owner?.phone ?? null);
           // The period rolls forward from the EFFECTIVE startsAt (so
           // a clamped seed vendor's endsAt rolls from 2026-12-01,
           // not from the November creation date).
@@ -4593,8 +4680,10 @@ export class CreateProductGuard implements CanActivate {
   constructor(@InjectDataSource() private ds: DataSource) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest();
-    const user = req.user as AuthedUser | undefined;
+    const req = ctx
+      .switchToHttp()
+      .getRequest<{ user?: AuthedUser; params?: { id?: string } }>();
+    const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
     const { permissions } = await effectivePermissions(this.ds, user);
     // Timed option toggles: a global/user disable vetoes
@@ -4605,7 +4694,7 @@ export class CreateProductGuard implements CanActivate {
       throw new ForbiddenException('الخيار ده معطّل حاليًا (products.create)');
     }
     if (permissions.includes('*') || permissions.includes('products.create')) return true;
-    const vendorId = req.params?.id as string | undefined;
+    const vendorId = req.params?.id;
     if (vendorId && UUID_RE.test(vendorId)) {
       const v = await this.ds.getRepository(Vendor).findOne({ where: { id: vendorId } });
       if (v && v.ownerId === user.id && v.status === 'pending') return true;
@@ -4632,7 +4721,7 @@ export class CreateProductGuard implements CanActivate {
 @Catch()
 export class ProductImportMulterFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
-    const res = host.switchToHttp().getResponse();
+    const res = host.switchToHttp().getResponse<Response>();
     const code = (exception as { code?: string })?.code;
     const status = exception instanceof HttpException
       ? exception.getStatus() : null;
@@ -4664,8 +4753,12 @@ export class VendorsController {
     // Fix round 22 (W1 / B1): a deduped create returns the EXISTING
     // vendor with HTTP 200 (not a fresh 201) — the service marks it
     // with __deduped; strip the marker before responding.
-    return this.svc.createVendor(u.id, dto).then((v: any) => {
-      if (v && v.__deduped) { delete v.__deduped; res.status(200); }
+    return this.svc.createVendor(u.id, dto).then((v) => {
+      const marked = v as typeof v & { __deduped?: boolean };
+      if (marked && marked.__deduped) {
+        delete marked.__deduped;
+        res.status(200);
+      }
       return v;
     });
   }
@@ -4863,14 +4956,21 @@ export class VendorsController {
     limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
   }))
   private parseImportOptions(body: Record<string, unknown> | undefined) {
-    const parseJson = (raw: unknown) => {
+    const parseJson = (raw: unknown): unknown => {
       if (typeof raw !== 'string' || !raw.trim()) return undefined;
-      try { return JSON.parse(raw); } catch { return undefined; }
+      try {
+        return JSON.parse(raw) as unknown;
+      } catch {
+        return undefined;
+      }
     };
     const mapping = parseJson(body?.mapping);
     const onlyRows = parseJson(body?.onlyRows);
     return {
-      mapping: mapping && typeof mapping === 'object' ? mapping : undefined,
+      mapping:
+        mapping && typeof mapping === 'object'
+          ? (mapping as Partial<Record<ProductImportField, number>>)
+          : undefined,
       duplicateStrategy: body?.duplicateStrategy === 'skip_existing'
         ? 'skip_existing' as const : 'allow' as const,
       onlyRows: Array.isArray(onlyRows)
