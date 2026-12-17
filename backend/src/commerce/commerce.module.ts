@@ -749,6 +749,18 @@ export function normalizePatientName(name: string): string {
 export function isFourPartName(name: string): boolean {
   return normalizePatientName(name).split(' ').filter(Boolean).length >= 4;
 }
+/** A live booking interval, or a waitlist-hold interval merged
+ *  into the same list by withWaitlistHolds. */
+type LiveBookingInterval =
+  | (Booking & { startMin: number; endMin: number })
+  | {
+      id: string;
+      startTime: string;
+      endTime: string;
+      status: string;
+      startMin: number;
+      endMin: number;
+    };
 /** Scalar id text: strings pass, numbers stringify, objects never
  *  become '[object Object]' in a comparison or a push tag. */
 function scalarIdText(x: unknown): string {
@@ -4526,7 +4538,7 @@ export class CommerceService {
       // 'paid' ما دام جزئيًا.
       refundAmount: o.refundAmount != null ? Number(o.refundAmount) : null,
       // R1: central display proof — pending/legacy-paid never proves payment.
-      paymentProof: paymentProof(o as never),
+      paymentProof: paymentProof(o),
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
@@ -10957,7 +10969,7 @@ export class CommerceService {
     // hour capacity at the doctor's discretion (Ahmed 2026-12-16) —
     // such a booking's receipt must still confirm; only the past
     // check above applies to it.
-    if ((b as Booking).emergencyRecovery) return;
+    if (b.emergencyRecovery) return;
     const clash =
       'الفترة دي اتحجزت خلاص لحجز تاني — مينفعش تأكيد الإيصال، ارفضه وسوِّ المبلغ مع العميل';
     const { startMin, endMin } = bookingInterval(b, 0);
@@ -11012,7 +11024,7 @@ export class CommerceService {
         throw new ConflictException(clash);
       return;
     }
-    let liveShifted: Array<any> = [
+    let liveShifted: LiveBookingInterval[] = [
       ...live.map((x) => ({ ...x, ...bookingInterval(x, 0) })),
     ];
     for (const off of [-1, 1]) {
@@ -12446,6 +12458,9 @@ export class CommerceService {
           'مفيش إيصال دفع مرتبط بالنزاع — مفيش أثر مالي ممكن، التذكرة تفضل مفتوحة للتسوية اليدوية',
         );
       }
+      // Legacy rows can carry a status outside the typed union;
+      // keep the raw text for the refusal message below.
+      const receiptStatus: string = receipt.status;
       if (receipt.status === 'confirmed') {
         disputeEffect = 'already_confirmed';
       } else if (
@@ -12497,7 +12512,7 @@ export class CommerceService {
         }
       } else {
         throw new ConflictException(
-          `حالة الإيصال «${receipt.status}» مفيش أثر مالي ممكن عليها — التذكرة تفضل مفتوحة للتسوية اليدوية`,
+          `حالة الإيصال «${receiptStatus}» مفيش أثر مالي ممكن عليها — التذكرة تفضل مفتوحة للتسوية اليدوية`,
         );
       }
     }
@@ -20555,7 +20570,7 @@ export class CommerceService {
       payDetailsChanged: this.payDetailsChanged(b.payDetailsSnapshot, vendor),
       ...this.receiptDeadlineFields(b),
       // R1: central display proof — pending/legacy-paid never proves payment.
-      paymentProof: paymentProof(b as never),
+      paymentProof: paymentProof(b),
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -21253,7 +21268,7 @@ export class CommerceService {
             status: In(['confirmed', 'awaiting_payment_confirmation']),
           },
         });
-        let liveShifted: Array<any> = [
+        let liveShifted: LiveBookingInterval[] = [
           ...live.map((b) => ({ ...b, ...bookingInterval(b, 0) })),
         ];
         for (const off of [-1, 1]) {
@@ -23319,7 +23334,7 @@ export class CommerceService {
         },
       });
       const live = liveAll.filter((x) => x.id !== b.id);
-      let liveShifted: Array<any> = live.map((x) => ({
+      let liveShifted: LiveBookingInterval[] = live.map((x) => ({
         ...x,
         ...bookingInterval(x, 0),
       }));

@@ -207,8 +207,6 @@ import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state
 import {
   unpaidMonths,
   priceAtMonth,
-  pickSettlementMonths,
-  isSeedVendor,
   seedTermsStartsAt,
   SEED_ARREARS_RESET_STARTS_AT,
   SUBSCRIPTION_GRACE_DAYS_KEY,
@@ -222,10 +220,7 @@ import {
   paidWithinDays,
   commissionSettlementDuePeriod,
 } from './subscription-math';
-import {
-  computeCompanyBilling,
-  companyBillable,
-} from './delivery-company-math';
+import { computeCompanyBilling } from './delivery-company-math';
 import {
   vendorSubscriptionDueForMonth,
   vendorCommissionTermsAt,
@@ -275,6 +270,10 @@ type SubscriptionSummary = Awaited<
   ReturnType<PeopleService['subscriptionSummary']>
 >;
 type SubscriberRow = SubscriptionSummary & { ownerActivityCount?: number };
+/** suspendVendorInternal outcome: the suspended vendor, or the
+ *  recheck skip verdict (no write happened). */
+type SuspendVendorOutcome =
+  Vendor | { skipped: true; vendorId: string; reason: string };
 /** Company-payment row plus the notify-after-commit fields the locked
  *  writer attaches and the outer door strips before returning. */
 type CompanyPaymentWithNotify = DeliveryCompanyPayment & {
@@ -8091,7 +8090,7 @@ export class PeopleService {
       }
       const claim = await vendors.update(
         { id: v.id, activationState: v.activationState, status: v.status },
-        patch as never,
+        patch,
       );
       if (!claim.affected) return false;
       Object.assign(v, patch);
@@ -8386,11 +8385,14 @@ export class PeopleService {
     // resurrect whatever status/pendingTerms changed concurrently
     // since the caller read the vendor.
     if (typeof vendors.update === 'function') {
-      await vendors.update({ id: v.id }, {
-        revenueModel: v.revenueModel,
-        commissionPercent: v.commissionPercent,
-        commissionExplicit: true,
-      } as never);
+      await vendors.update(
+        { id: v.id },
+        {
+          revenueModel: v.revenueModel,
+          commissionPercent: v.commissionPercent,
+          commissionExplicit: true,
+        },
+      );
     } else {
       await vendors.save(v);
     }
@@ -8410,7 +8412,7 @@ export class PeopleService {
         if (typeof subs.update === 'function') {
           await subs.update(
             { id: existing.id, status: Not('cancelled' as never) },
-            { planId: plan.id } as never,
+            { planId: plan.id },
           );
         } else {
           existing.planId = plan.id;
@@ -11666,10 +11668,7 @@ export class PeopleService {
     available: number;
     allocations: { paymentId: string; amount: number }[];
   }> {
-    const kind =
-      (r as SubscriptionPaymentReceipt).kind === 'commission'
-        ? 'commission'
-        : 'subscription';
+    const kind = r.kind === 'commission' ? 'commission' : 'subscription';
     const pool = [...poolPayments]
       .sort(
         (a, b) => new Date(a.paidAt).getTime() - new Date(b.paidAt).getTime(),
@@ -11684,24 +11683,28 @@ export class PeopleService {
         await this.subReceipts.find({
           where: { vendorId: r.vendorId, kind, status: 'confirmed' },
         })
-      ).filter((o: any) => o.id !== r.id);
+      ).filter((o) => o.id !== r.id);
       if (others.length) {
         const audits = await this.audit.find({
-          where: others.map((o: any) => ({
+          where: others.map((o) => ({
             action: `${kind}.receipt_already_settled`,
             resourceId: o.id,
           })),
         });
-        for (const a of audits as any[]) {
-          const allocs = (a.details as any)?.consumedAllocations;
+        for (const a of audits) {
+          const allocs: unknown = a.details?.consumedAllocations;
           if (Array.isArray(allocs) && allocs.length) {
-            for (const al of allocs) {
-              const row = pool.find((p) => p.id === al?.paymentId);
-              if (row) row.left = round2(row.left - Number(al.amount ?? 0));
+            for (const al of allocs as unknown[]) {
+              const alloc = (al ?? {}) as {
+                paymentId?: unknown;
+                amount?: unknown;
+              };
+              const row = pool.find((p) => p.id === alloc.paymentId);
+              if (row) row.left = round2(row.left - Number(alloc.amount ?? 0));
             }
           } else if (new Date(a.createdAt) >= new Date(r.createdAt)) {
             legacyConsumed = round2(
-              legacyConsumed + Number((a.details as any)?.amount ?? 0),
+              legacyConsumed + Number(a.details?.amount ?? 0),
             );
           }
         }
@@ -13163,9 +13166,9 @@ export class PeopleService {
     // vendor stayed suspended/overdue despite the owner's grant.
     const todayD = dayStr(new Date())!;
     const stored = s.graceUntil
-      ? dayStr(s.graceUntil as unknown as string)
+      ? dayStr(s.graceUntil)
       : s.endsAt
-        ? dayStr(s.endsAt as unknown as string)
+        ? dayStr(s.endsAt)
         : null;
     const baseDay = stored && stored > todayD ? stored : todayD;
     s.graceUntil = addCalendarDays(baseDay, days);
@@ -13335,8 +13338,11 @@ export class PeopleService {
   ): Promise<{
     pastDue: boolean;
     vendor: Vendor | null;
-    sub: any;
-    summary: any;
+    sub:
+      | Subscription
+      | Awaited<ReturnType<PeopleService['vendorSubscription']>>
+      | null;
+    summary: SubscriptionSummary | null;
   }> {
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor)
@@ -13349,7 +13355,7 @@ export class PeopleService {
         })
         .catch(() => null)) ??
       (await this.vendorSubscription(vendorId).catch(() => null));
-    const summary: any = await this.subscriptionSummary(vendor, null, null);
+    const summary = await this.subscriptionSummary(vendor, null, null);
     const base = { vendor, sub, summary };
     if (!sub || sub.status === 'cancelled' || sub.status === 'suspended') {
       return { pastDue: false, ...base };
@@ -13360,18 +13366,17 @@ export class PeopleService {
     if (mode === 'daily' && vendor.status !== 'approved') {
       return { pastDue: false, ...base };
     }
-    if ((vendor as Vendor).revenueModel === 'commission') {
+    if (vendor.revenueModel === 'commission') {
       return { pastDue: false, ...base };
     }
     if (
-      (vendor as any).activationState === 'trial' &&
-      (!(vendor as any).trialEndsAt ||
-        String((vendor as any).trialEndsAt).slice(0, 10) >= today)
+      vendor.activationState === 'trial' &&
+      (!vendor.trialEndsAt || String(vendor.trialEndsAt).slice(0, 10) >= today)
     ) {
       return { pastDue: false, ...base };
     }
-    const owedMonths = Number(summary?.owedMonths ?? 0);
-    const owedAmount = Number(summary?.owedAmount ?? 0);
+    const owedMonths = Number(summary.owedMonths ?? 0);
+    const owedAmount = Number(summary.owedAmount ?? 0);
     if (owedAmount <= 0) return { pastDue: false, ...base };
     const graceActive =
       mode === 'daily'
@@ -13379,16 +13384,15 @@ export class PeopleService {
           !!sub.graceUntil &&
           String(sub.graceUntil) >= today
         : !!(sub.graceUntil && String(sub.graceUntil) >= today);
-    const firstMonth =
-      (summary?.startsAt as string | null)?.slice(0, 7) ?? null;
-    const paidMonths = (summary?.paidMonths ?? []) as string[];
+    const firstMonth = summary.startsAt?.slice(0, 7) ?? null;
+    const paidMonths = summary.paidMonths ?? [];
     const oldest =
-      (summary?.oldestOwedMonth as string | null) ??
+      summary.oldestOwedMonth ??
       oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
-    const lastPaidDay = summary?.lastPaidAt
+    const lastPaidDay = summary.lastPaidAt
       ? dayStr(new Date(summary.lastPaidAt))
       : null;
-    const paidUntil = (summary as any)?.subscriptionPaidUntil as string | null;
+    const paidUntil = summary.subscriptionPaidUntil ?? null;
     let pastDue: boolean;
     if (paidUntil) {
       pastDue = shouldSuspendVendorRolling({
@@ -13409,7 +13413,7 @@ export class PeopleService {
         lastPaidDay,
         graceDays,
         owedAmount,
-        startsAt: (summary?.startsAt as string | null) ?? null,
+        startsAt: summary.startsAt ?? null,
       });
     } else {
       const lastDayOfMonth = (ym: string) => {
@@ -13436,7 +13440,7 @@ export class PeopleService {
       };
       quiet?: boolean;
     } = {},
-  ) {
+  ): Promise<SuspendVendorOutcome> {
     // Phase4 workflow2: same sub-pay serialisation — the daily job
     // suspending while a payment/cancel lands must not overwrite a
     // terminal 'cancelled' back to revivable 'suspended' (the old
@@ -13459,9 +13463,12 @@ export class PeopleService {
       };
       quiet?: boolean;
     } = {},
-  ) {
+  ): Promise<SuspendVendorOutcome> {
     let v: Vendor | null;
-    let s: any;
+    let s:
+      | Subscription
+      | Awaited<ReturnType<PeopleService['vendorSubscription']>>
+      | null;
     if (opts.recheck) {
       // Gap ops F: the caller's decision came from a run-start
       // snapshot — re-verify against fresh dues inside the lock
@@ -13476,7 +13483,7 @@ export class PeopleService {
       );
       if (!fresh.vendor) throw new NotFoundException('النشاط غير موجود');
       if (!fresh.pastDue) {
-        return { skipped: true, vendorId, reason: 'no_longer_past_due' } as any;
+        return { skipped: true, vendorId, reason: 'no_longer_past_due' };
       }
       v = fresh.vendor;
       s = fresh.sub;
@@ -13495,7 +13502,7 @@ export class PeopleService {
       );
       if (!claim.affected) {
         if (opts.recheck) {
-          return { skipped: true, vendorId, reason: 'status_changed' } as any;
+          return { skipped: true, vendorId, reason: 'status_changed' };
         }
         throw new ConflictException(
           'حالة النشاط اتغيرت في نفس اللحظة — حدّث الصفحة وحاول تاني',
@@ -14010,13 +14017,13 @@ export class PeopleService {
         // the sub-pay lock; quiet keeps this sweep's own audit/
         // notification wording below, written only on a real
         // suspension.
-        const out: any = await this.suspendVendorInternal(
+        const out = await this.suspendVendorInternal(
           v.id,
           `owed ${owedAmount} EGP (due-sweep)`,
           null,
           { recheck: { mode: 'due-sweep', today, graceDays }, quiet: true },
         );
-        if (out?.skipped) continue;
+        if (out && 'skipped' in out && out.skipped) continue;
         await this.audit.save(
           this.audit.create({
             actorId: ownerAdmin?.id ?? v.ownerId,

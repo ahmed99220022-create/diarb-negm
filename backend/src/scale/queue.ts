@@ -104,55 +104,57 @@ export class InProcessQueue implements JobQueue {
     this.dead.push({ job, error });
     if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
   }
-  async enqueue<T>(
+  enqueue<T>(
     type: string,
     payload: T,
     opts?: { idempotencyKey?: string },
-  ) {
-    // Gap 2026-12-17: enqueue after close() used to accept and
-    // run jobs on a queue its owner believed shut down.
-    if (this.closed)
-      throw new Error('queue closed — enqueue refused after close()');
-    const key = opts?.idempotencyKey;
-    // Dedupe hit first: it adds no work, so a full queue must not
-    // reject (and thereby retry-amplify) an already-accepted job.
-    // A NEW key is only consumed after the shed-load check below,
-    // so a rejected enqueue stays retryable, not deduped away.
-    if (key) {
-      const seenAt = this.seenKeys.get(key);
-      if (seenAt && Date.now() - seenAt < this.dedupeWindowMs) {
-        return { id: `dedupe:${key}`, deduped: true };
-      }
-    }
-    if (this.pending.length >= this.maxPending) {
-      throw new Error(
-        `queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`,
-      );
-    }
-    if (key) {
-      this.seenKeys.set(key, Date.now());
-      if (this.seenKeys.size > 50000) {
-        const cutoff = Date.now() - this.dedupeWindowMs;
-        for (const [k, t] of this.seenKeys)
-          if (t < cutoff) this.seenKeys.delete(k);
-        // Still over cap (all keys inside the window): evict oldest
-        // — the map itself must stay bounded under a key flood.
-        while (this.seenKeys.size > 50000) {
-          this.seenKeys.delete(this.seenKeys.keys().next().value as string);
+  ): Promise<{ id: string; deduped: boolean }> {
+    return settled(() => {
+      // Gap 2026-12-17: enqueue after close() used to accept and
+      // run jobs on a queue its owner believed shut down.
+      if (this.closed)
+        throw new Error('queue closed — enqueue refused after close()');
+      const key = opts?.idempotencyKey;
+      // Dedupe hit first: it adds no work, so a full queue must not
+      // reject (and thereby retry-amplify) an already-accepted job.
+      // A NEW key is only consumed after the shed-load check below,
+      // so a rejected enqueue stays retryable, not deduped away.
+      if (key) {
+        const seenAt = this.seenKeys.get(key);
+        if (seenAt && Date.now() - seenAt < this.dedupeWindowMs) {
+          return { id: `dedupe:${key}`, deduped: true };
         }
       }
-    }
-    const job: Job = {
-      id: `job-${Date.now().toString(36)}-${++this.seq}`,
-      type,
-      payload,
-      idempotencyKey: key,
-      attempts: 0,
-      enqueuedAt: Date.now(),
-    };
-    this.pending.push(job);
-    this.pump();
-    return { id: job.id, deduped: false };
+      if (this.pending.length >= this.maxPending) {
+        throw new Error(
+          `queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`,
+        );
+      }
+      if (key) {
+        this.seenKeys.set(key, Date.now());
+        if (this.seenKeys.size > 50000) {
+          const cutoff = Date.now() - this.dedupeWindowMs;
+          for (const [k, t] of this.seenKeys)
+            if (t < cutoff) this.seenKeys.delete(k);
+          // Still over cap (all keys inside the window): evict oldest
+          // — the map itself must stay bounded under a key flood.
+          while (this.seenKeys.size > 50000) {
+            this.seenKeys.delete(this.seenKeys.keys().next().value as string);
+          }
+        }
+      }
+      const job: Job = {
+        id: `job-${Date.now().toString(36)}-${++this.seq}`,
+        type,
+        payload,
+        idempotencyKey: key,
+        attempts: 0,
+        enqueuedAt: Date.now(),
+      };
+      this.pending.push(job);
+      this.pump();
+      return { id: job.id, deduped: false };
+    });
   }
   private pump(): void {
     while (this.running < this.concurrency && this.pending.length) {
@@ -491,7 +493,7 @@ export class RedisQueue implements JobQueue {
         if (typeof w !== 'string') continue;
         let parsed: { job?: unknown; claimedAt?: unknown };
         try {
-          parsed = JSON.parse(w);
+          parsed = JSON.parse(w) as { job?: unknown; claimedAt?: unknown };
         } catch {
           parsed = {};
         }

@@ -47,6 +47,17 @@ import {
   teamRowGrantsWithToggles,
 } from './rbac';
 
+/** Scalar id text: strings pass, numbers stringify, objects never
+ *  become '[object Object]' in a comparison or an event key (same
+ *  shape as commerce/catalog scalarIdText). */
+function scalarIdText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
+}
+
 /** أنواع إشعارات الشغل اللي تتمسّخ للشركة/التاجر. الإشعارات
  *  الشخصية (محفظة، استرداد كعميل، حساب) ما تروحش لصاحب الشغل. */
 export const WORK_NOTIFICATION_TYPES = new Set([
@@ -93,7 +104,8 @@ export function eventEntityOf(
 ): { field: string; id: string } | null {
   for (const field of EVENT_ENTITY_FIELDS) {
     const v = data[field];
-    if (v != null && String(v) !== '') return { field, id: String(v) };
+    const id = scalarIdText(v);
+    if (id !== '') return { field, id };
   }
   return null;
 }
@@ -110,8 +122,9 @@ export function mirrorEventKey(
 ): string | null {
   void type; // الهوية للحدث لا لنوع الإشعار ولا عنوانه
   if (typeof data.eventKey === 'string' && data.eventKey) return data.eventKey;
-  if (data.eventId != null && String(data.eventId) !== '') {
-    return `event:${String(data.eventId)}`;
+  const eventId = scalarIdText(data.eventId);
+  if (eventId !== '') {
+    return `event:${eventId}`;
   }
   const entity = eventEntityOf(data);
   if (!entity) return null;
@@ -221,11 +234,11 @@ async function recipientIsEventCustomer(
   userId: string,
   data: Record<string, unknown>,
 ): Promise<boolean> {
-  if (data.customerId != null && String(data.customerId) === userId)
+  if (data.customerId != null && scalarIdText(data.customerId) === userId)
     return true;
-  if (data.applicantId != null && String(data.applicantId) === userId)
+  if (data.applicantId != null && scalarIdText(data.applicantId) === userId)
     return true;
-  if (data.requesterId != null && String(data.requesterId) === userId)
+  if (data.requesterId != null && scalarIdText(data.requesterId) === userId)
     return true;
   const scalarId = (v: unknown): string | null =>
     typeof v === 'string' && v !== ''
@@ -309,7 +322,7 @@ export async function mirrorOwnersForWorkNotification(
     return []; // النسخة جهد إضافي — فشلها ما يكسرش الإشعار الأصلي
   }
   owners.delete(userId); // من غير تكرار لنفس الشخص
-  if (data.actorId) owners.delete(String(data.actorId)); // الفاعل نفسه ما ياخدش نسخة من فعله
+  if (data.actorId) owners.delete(scalarIdText(data.actorId)); // الفاعل نفسه ما ياخدش نسخة من فعله
   return [...owners];
 }
 
@@ -338,7 +351,7 @@ function ownerAlreadyHasEvent(
     const d = (n.data ?? {}) as Record<string, unknown>;
     if (d.eventKey === key || d.mirrorEventKey === key) return true;
     if (d.eventKey || d.mirrorEventKey || !entity) return false;
-    if (String(d[entity.field] ?? '') !== entity.id) return false;
+    if (scalarIdText(d[entity.field]) !== entity.id) return false;
     const at =
       n.createdAt instanceof Date ||
       typeof n.createdAt === 'string' ||

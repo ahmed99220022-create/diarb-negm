@@ -133,7 +133,7 @@ export async function runWithSchedulerTaskTimeout<T>(
           () => reject(new SchedulerTaskTimeoutError(name, timeoutMs)),
           timeoutMs,
         );
-        if (typeof (timer as any)?.unref === 'function') (timer as any).unref();
+        if (typeof timer?.unref === 'function') timer.unref();
       }),
     ]);
   } catch (e) {
@@ -764,9 +764,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           // (إصلاح فلوس 2026-12-11؛ كان بيتحسب شهرها دينًا
           // ويتوقف النشاط بعد يوم السماح).
           if (
-            (vendor as any).activationState === 'trial' &&
-            (!(vendor as any).trialEndsAt ||
-              String((vendor as any).trialEndsAt).slice(0, 10) >= today)
+            vendor.activationState === 'trial' &&
+            (!vendor.trialEndsAt ||
+              String(vendor.trialEndsAt).slice(0, 10) >= today)
           )
             continue;
           // A business the owner switched OFF himself is never
@@ -803,13 +803,12 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           // arrears that predate the job (live 2026-12-03). The
           // oldest unpaid month and the last payment day come from
           // the same summary the snapshot already carries.
-          const firstMonth =
-            (summary?.startsAt as string | null)?.slice(0, 7) ?? null;
-          const paidMonths = (summary?.paidMonths ?? []) as string[];
+          const firstMonth = summary?.startsAt?.slice(0, 7) ?? null;
+          const paidMonths = summary?.paidMonths ?? [];
           // أقدم شهر مستحق فعلًا (مبلغه > 0) — شهور التجربة/
           // العمولة-فقط صفرية لا تبدأ ساعة الإيقاف.
           const oldest =
-            (summary?.oldestOwedMonth as string | null) ??
+            summary?.oldestOwedMonth ??
             oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
           const lastPaidDay = summary?.lastPaidAt
             ? dayStr(new Date(summary.lastPaidAt))
@@ -819,8 +818,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           // السماح — فلا يُوقف أبدًا وشهره المدفوع لسه مخلصش، حتى
           // لو قال التقويم «عليه الشهر الحالي». بلا paidUntil (لم
           // يدفع أي اشتراك بعد) تبقى القاعدة التقويمية كما كانت.
-          const paidUntil = (summary as any)?.subscriptionPaidUntil as
-            string | null;
+          const paidUntil = summary?.subscriptionPaidUntil ?? null;
           const pastDue = paidUntil
             ? shouldSuspendVendorRolling({
                 paidUntil,
@@ -839,7 +837,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
                 lastPaidDay,
                 graceDays,
                 owedAmount: Number(summary?.owedAmount ?? 0),
-                startsAt: (summary?.startsAt as string | null) ?? null,
+                startsAt: summary?.startsAt ?? null,
               });
           if (
             vendor.status === 'approved' &&
@@ -858,7 +856,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
               // Gap ops F+H: snapshot decision re-verified against
               // fresh dues inside the sub-pay lock (paid during the
               // run => skipped), wrapped in the per-vendor timeout.
-              const out: any = await runWithSchedulerTaskTimeout(
+              const out = await runWithSchedulerTaskTimeout(
                 `daily-suspend:${vendor.id}`,
                 () =>
                   this.people.suspendVendorInternal(vendor.id, reason, null, {
@@ -866,7 +864,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
                   }),
                 Math.min(resolveSchedulerTaskTimeoutMs(), 5 * 60 * 1000),
               );
-              if (!out?.skipped) {
+              if (!(out && 'skipped' in out && out.skipped)) {
                 suspendedNow.add(vendor.id);
                 report.suspended.push({
                   vendorId: vendor.id,
@@ -880,7 +878,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           // 7 days — unless they were just suspended above (they
           // already got the suspension notice).
           if (!suspendedNow.has(vendor.id) && vendor.status !== 'suspended') {
-            const endsAt = (summary?.endsAt as string | null) ?? null;
+            const endsAt = summary?.endsAt ?? null;
             const dueSoon = !!endsAt && endsAt <= dueSoonUntil;
             if (owedMonths > 0 || dueSoon) {
               const r = await runWithSchedulerTaskTimeout(
@@ -928,8 +926,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         notified: s.notified,
         skippedZero: s.skippedZero,
         skippedExisting: s.skippedExisting,
-        alreadySettled: (s as any).alreadySettled ?? false,
-        markerInitialized: (s as any).markerInitialized ?? false,
+        alreadySettled: s.alreadySettled ?? false,
+        markerInitialized:
+          'markerInitialized' in s ? (s.markerInitialized ?? false) : false,
       };
     } catch (e: unknown) {
       console.error(
