@@ -4925,7 +4925,7 @@ function dnCopyProductLink(id){ var url = location.href.split('#')[0] + '#produc
 function goMap(zoneId){ try{ closeModal(); }catch(e){} view = {page:'map', cat:null, biz:null, q:''}; if(zoneId) mapZoneFilter = zoneId; render(); pushNavState(); window.scrollTo(0,0); }
 /* فتح الخريطة مفلترة على منطقة صاحب نشاط بعينه (من صفحة النشاط) — منطقة غير محددة تعني كل المناطق */
 function goMapZone(zoneId){ goMap(zoneId || 'all'); }
-function goMine(){ try{ closeModal(); }catch(e){} if(role==='vendor'){ browseAsCustomer('mine'); return; } if(role!=='customer'){ if(typeof accountActive==='function' && accountActive()){ view = {page:'mine', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); } else { toast('سجّل الدخول بحسابك الأول لعرض «حسابي».', true); } return; } if(!VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){ openRegister('لعرض حسابك وطلباتك سجّل الأول بالاسم والإيميل وفعّل حسابك بكود التفعيل الذي يصلك على الإيميل.'); return; } view = {page:'mine', cat:null, biz:null, q:''}; mineFilterType = 'all'; mineFilterStatus = 'all'; try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ delete W6_DRAFTS['mine-f-type']; delete W6_DRAFTS['mine-f-status']; } }catch(e){} if(typeof w4ReloadMyOrdersForView === 'function'){ render(); w4ReloadMyOrdersForView(); } else { render(); } pushNavState(); window.scrollTo(0,0); }
+function goMine(){ try{ closeModal(); }catch(e){} if(role==='vendor'){ browseAsCustomer('mine'); return; } if(role!=='customer'){ if(typeof accountActive==='function' && accountActive()){ view = {page:'mine', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); } else { toast('سجّل الدخول بحسابك الأول لعرض «حسابي».', true); } return; } if(!VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){ goGuestGate('طلباتي وحجوزاتي'); return; } view = {page:'mine', cat:null, biz:null, q:''}; mineFilterType = 'all'; mineFilterStatus = 'all'; try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ delete W6_DRAFTS['mine-f-type']; delete W6_DRAFTS['mine-f-status']; } }catch(e){} if(typeof w4ReloadMyOrdersForView === 'function'){ render(); w4ReloadMyOrdersForView(); } else { render(); } pushNavState(); window.scrollTo(0,0); }
 function searchMicBtnHtml(){
   var SR = (typeof window !== 'undefined') ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
   if(!SR) return '<button type="button" class="btn btn-soft search-mic" disabled aria-label="بحث بالصوت" title="البحث الصوتي غير متاح في هذا المتصفح — جرّب متصفح كروم">🎤 صوت</button>';
@@ -5019,6 +5019,9 @@ function navHash(){
     if(view.page==='product' && view.prod) return '#product/' + encodeURIComponent(view.prod);
     if(view.page==='search') return '#search?q=' + encodeURIComponent(view.q || '');
     if(view.page==='map') return '#map';
+    if(view.page==='offers') return '#offers';
+    if(view.page==='guest-gate') return '#guest-gate';
+    if(view.page==='estate-inquiry' && view.listing) return '#estate-inquiry/' + encodeURIComponent(view.listing);
     if(view.page==='mine') return '#mine/' + dnTabOr('mine', (typeof mineTab !== 'undefined') ? mineTab : 'orders', 'orders');
     if(view.page==='state' && view.state) return '#state/' + view.state;
     if(view.page==='onboarding') return '#onboarding';
@@ -5054,6 +5057,10 @@ function parseNavHash(h){
     m = h.match(/^search\?q=(.*)$/);
     if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
     if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
+    if(h === 'offers' || h === 'deals') return {page:'offers', cat:null, biz:null, q:''};
+    if(h === 'guest-gate' || h === 'guest' || h === 'sign-in') return {page:'guest-gate', cat:null, biz:null, q:''};
+    m = h.match(/^(?:estate-inquiry|inquiry\/estate)\/(.+)$/);
+    if(m) return {page:'estate-inquiry', listing:decodeURIComponent(m[1]), cat:'estate', biz:null, q:''};
     if(h === 'cart' || h === 'checkout') return {page:'cart', cat:null, biz:null, q:''};
     if(h === 'onboarding') return {page:'onboarding', cat:null, biz:null, q:''};
     if(h === 'courier-setup') return {page:'courier-setup', cat:null, biz:null, q:''};
@@ -5200,7 +5207,7 @@ function applyNavHash(replace, hashOverride){
       var _bbk = bizOf(v.biz);
       if(_bbk && _bbk.cat === 'doctors'){ v = {page:'cat', cat:'doctors', biz:null, q:'', doctor:v.biz, focus:'doctor-card'}; }
     }
-    view = {page:v.page, cat:(v.cat || null), biz:(v.biz || null), q:(v.q || '')}; if(v.prod) view.prod = v.prod;
+    view = {page:v.page, cat:(v.cat || null), biz:(v.biz || null), q:(v.q || '')}; if(v.prod) view.prod = v.prod; if(v.listing) view.listing = v.listing;
     if(v.state) view.state = v.state;
     if(v.doctor) view.doctor = v.doctor;
     if(v.page === 'mine' && v.tab){ try{ mineTab = v.tab; }catch(e){} }
@@ -5414,6 +5421,9 @@ function renderCustomer(){
   if(view.page==='search') return renderSearchPage();
   if(view.page==='mine') return renderMine();
   if(view.page==='map') return renderMapPage();
+  if(view.page==='offers') return renderOffersPage();
+  if(view.page==='guest-gate') return renderGuestGatePage();
+  if(view.page==='estate-inquiry') return renderEstateInquiryPage();
   if(view.page==='state') return dnStatePageHTML();
 
   return renderHome();
@@ -6414,13 +6424,18 @@ function setMineFilter(type, status){
 }
 /* صفحة «حسابي»: طلباتي وحجوزاتي، مدفوعاتي، التتبع، محفظتي، عناويني، تقديماتي، مركز المساعدة — وتبويب النقاط يظهر بس إن فعّله المالك. */
 function dnGuestGateHTML(){
-  return '<section class="card" style="padding:28px 22px;text-align:center;max-width:560px;margin:24px auto">'
-    + '<h2 style="margin:0 0 8px">سجّل دخولك عشان تكمل</h2>'
-    + '<p class="muted" style="margin:0 0 18px">التصفح مفتوح للكل. حسابك بيحفظ طلباتك وحجوزاتك وعناوينك ومحفظتك في مكان واحد.</p>'
-    + '<div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="openLogin()">تسجيل الدخول</button>'
-    + '<button class="btn btn-gold" onclick="openRegister()">إنشاء حساب جديد</button></div>'
-    + '<div class="form-actions" style="justify-content:center;margin-top:10px"><button class="btn btn-soft" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
-    + '<button class="btn btn-soft" onclick="mineTab=\'settings\';render()">الإعدادات</button></div></section>';
+  var act = '';
+  try{ act = String(window.__dnGuestGateAction || ''); }catch(e){}
+  return '<section class="card" style="padding:28px 22px;text-align:center;max-width:560px;margin:24px auto" data-screen="guest-gate">'
+    + '<h2 style="margin:0 0 8px">' + dnPick('سجّل دخولك عشان تكمل', 'Sign in to continue') + '</h2>'
+    + (act ? '<p style="margin:0 0 8px"><b>' + dnPick('الإجراء اللي كنت هتعمله: ', 'What you were about to do: ') + esc(act) + '</b></p>' : '')
+    + '<p class="muted" style="margin:0 0 10px">' + dnPick('التصفح مفتوح للكل من غير حساب. الطلب والحجز والدفع وطلباتك وحجوزاتك محتاجة حساب مسجّل ومفعّل.', 'Browsing is open to everyone without an account. Ordering, booking, paying, and your orders & bookings need a registered, activated account.') + '</p>'
+    + '<div class="notice notice-gold" style="text-align:start;margin:0 0 18px">' + icon('info') + '<span>' + dnPick('تسجيل الدخول مش هينفّذ أي إجراء لوحده — لا طلب ولا حجز ولا دفع. بعد ما تسجّل دخولك ارجع واضغط الزر بنفسك وراجع التفاصيل قبل التأكيد. سلة الضيف المحفوظة على جهازك بتفضل زي ما هي لحد ما تأكد الطلب بنفسك.', 'Signing in will not execute anything by itself — no order, booking, or payment. After signing in, go back, press the button yourself, and review the details before confirming. Your saved guest cart stays as it is until you confirm the order yourself.') + '</span></div>'
+    + '<div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="openLogin()">' + dnPick('تسجيل الدخول', 'Sign in') + '</button>'
+    + '<button class="btn btn-gold" onclick="openRegister()">' + dnPick('إنشاء حساب جديد', 'Create a new account') + '</button></div>'
+    + '<div class="form-actions" style="justify-content:center;margin-top:10px"><button class="btn btn-soft" onclick="goHome()">' + dnPick('كمّل تصفح من غير حساب', 'Keep browsing without an account') + '</button>'
+    + '<button class="btn btn-soft" onclick="mineTab=\'help\';view={page:\'mine\',cat:null,biz:null,q:\'\'};render()">' + dnPick('مركز المساعدة', 'Help centre') + '</button>'
+    + '<button class="btn btn-soft" onclick="mineTab=\'settings\';view={page:\'mine\',cat:null,biz:null,q:\'\'};render()">' + dnPick('الإعدادات', 'Settings') + '</button></div></section>';
 }
 function dnGuestSettingsHTML(){
   return '<div class="sec-head"><h2>الإعدادات</h2><span class="line"></span></div>'
@@ -6508,6 +6523,240 @@ function renderMine(){
   if(mineTab==='baskets') return mineHead() + recBasketsTabHTML();
   return mineHead() + renderMineOrders() + mineHeadExtras();
 }
+/* ================= CUS-011 / CUS-016 / CUS-043 (team B, 2026-12-17) =================
+   CUS-011 offers: a dedicated customer offers screen (#offers) — real
+   discounted products + active platform coupons with discount, terms
+   and period. It is NOT the categories grid: categories never render
+   here, and an empty result says so honestly instead of substituting
+   sections. Product offers carry no recorded end date in the catalog
+   contract (oldPrice only), so the period line says exactly that;
+   coupons carry a real expiresAt from GET /coupons (public, active
+   only) and show it, or state that none is recorded.
+   CUS-016 guest gate: #guest-gate is its own screen (sign-in gate,
+   never orders/bookings); the intended action is kept as a LABEL
+   only, so signing in can never auto-execute it.
+   CUS-043 estate inquiry: #estate-inquiry/<id> is inquiry ONLY —
+   listing summary + message to the advertiser (existing
+   POST /ads/:id/reply) + direct-deal terms. No add-listing fields,
+   no price/payment/booking through the platform. */
+function goOffers(){ try{ closeModal(); }catch(e){} view = {page:'offers', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
+function goGuestGate(action){
+  try{ closeModal(); }catch(e){}
+  try{ window.__dnGuestGateAction = String(action || ''); }catch(e){}
+  view = {page:'guest-gate', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0);
+}
+function goEstateInquiry(listingId){
+  try{ closeModal(); }catch(e){}
+  view = {page:'estate-inquiry', listing:String(listingId || ''), cat:'estate', biz:null, q:''};
+  render(); pushNavState(); window.scrollTo(0,0);
+}
+/* After a successful sign-in/activation: if the guest was stopped at
+   the gate, say plainly that nothing ran by itself and clear the
+   label. This deliberately executes NOTHING — no stored callback
+   exists to run (guardCustomerAction/goGuestGate keep text only). */
+function dnGuestGateAfterSignIn(){
+  var act = '';
+  try{ act = String(window.__dnGuestGateAction || ''); window.__dnGuestGateAction = ''; }catch(e){}
+  if(!act) return false;
+  var msg = dnPick('سجّلت دخولك — «' + act + '» ما اتنفّذش لوحده. ارجع واضغط الزر بنفسك وراجع التفاصيل قبل التأكيد.',
+                   'You are signed in — “' + act + '” was not executed automatically. Go back, press the button yourself, and review the details before confirming.');
+  if(typeof toastSticky === 'function') toastSticky(msg); else toast(msg);
+  try{ if(view && view.page === 'guest-gate') render(); }catch(e){}
+  return true;
+}
+function renderGuestGatePage(){
+  if(typeof accountActive === 'function' && accountActive()){
+    return '<section class="card" style="padding:28px 22px;text-align:center;max-width:560px;margin:24px auto" data-screen="guest-gate">'
+      + '<h1 style="margin:0 0 8px;font-size:1.4rem">' + dnPick('أنت مسجّل دخولك بالفعل', 'You are already signed in') + '</h1>'
+      + '<p class="muted" style="margin:0 0 18px">' + dnPick('مفيش إجراء اتنفّذ لوحده بعد تسجيل الدخول — أي طلب أو حجز أو دفع بيتم بس لما تضغط زر التأكيد بنفسك.', 'Nothing was executed automatically after signing in — any order, booking, or payment happens only when you press its confirm button yourself.') + '</p>'
+      + '<div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="goMine()">' + dnPick('طلباتي وحجوزاتي', 'My orders & bookings') + '</button>'
+      + '<button class="btn btn-soft" onclick="goHome()">' + dnPick('الرئيسية', 'Home') + '</button></div></section>';
+  }
+  return '<div class="panel-head"><h1>' + dnPick('بوابة تسجيل الدخول', 'Sign-in gate') + '</h1></div>' + dnGuestGateHTML();
+}
+/* ---- CUS-011: real offers ---- */
+function dnOfferProducts(){
+  return (S.products || []).filter(function(p){
+    if(!prodVisible(p) || !(p.oldPrice && p.oldPrice > p.price) || qtyOut(p)) return false;
+    var b = bizOf(p.biz); if(!b || !b.active) return false;
+    var sub = S.subs ? S.subs[b.id] : null;
+    if(sub && sub.status !== 'paid' && sub.status !== 'grace') return false;
+    var end = p.offerEndsAt || p.offerExpiresAt || null;
+    if(end && Date.parse(end) <= Date.now()) return false;
+    return true;
+  }).slice().sort(function(a, b){ return (1 - b.price / b.oldPrice) - (1 - a.price / a.oldPrice); });
+}
+function dnLoadOfferCoupons(){
+  var c = window.__dnOfferCoupons;
+  if(c && (c.loading || Date.now() - c.at < 60000)) return;
+  window.__dnOfferCoupons = {loading:true, at:Date.now(), data:(c && c.data) || null, error:null};
+  apiGet('/coupons').then(function(res){
+    window.__dnOfferCoupons = {loading:false, at:Date.now(), data:Array.isArray(res) ? res : ((res && res.coupons) || []), error:null};
+    try{ if(view && view.page === 'offers') render(); }catch(e){}
+  }).catch(function(e){
+    window.__dnOfferCoupons = {loading:false, at:Date.now(), data:null, error:(e && e.message) || 'error'};
+    try{ if(view && view.page === 'offers') render(); }catch(e2){}
+  });
+}
+function dnOfferPeriodHTML(endIso){
+  if(endIso) return dnPick('فترة العرض: ساري لحد ', 'Offer period: valid until ') + esc(String(endIso).slice(0, 10));
+  return dnPick('فترة العرض: ساري طول ما هو ظاهر هنا — مفيش تاريخ انتهاء مسجّل لهذا العرض، والسعر المحسوب هو السعر الظاهر وقت تأكيد الطلب.',
+                'Offer period: valid while shown here — no end date is recorded for this offer, and the price charged is the one shown when you confirm the order.');
+}
+function renderOffersPage(){
+  dnLoadOfferCoupons();
+  var offers = dnOfferProducts();
+  var h = '<nav class="crumb"><button onclick="goHome()">' + dnPick('الرئيسية', 'Home') + '</button> ‹ <span>' + dnPick('العروض والخصومات', 'Offers & discounts') + '</span></nav>'
+    + '<div class="panel-head"><h1>' + dnPick('العروض والخصومات الحقيقية', 'Real offers & discounts') + '</h1></div>'
+    + '<p class="muted" style="margin-top:0">' + dnPick('كل عرض هنا خصم فعلي على منتج أو كوبون مفعّل من المنصة — بالسعر قبل وبعد، ونسبة الخصم، وشروطه، وفترته. دي مش قائمة أقسام.', 'Every offer here is a real discount on a product or an active platform coupon — with before/after prices, the discount, its terms, and its period. This is not a list of categories.') + '</p>';
+  h += '<div class="sec-head"><h2>' + dnPick('خصومات على منتجات', 'Discounted products') + '</h2><span class="line"></span><p>' + offers.length + ' ' + dnPick('عرض', 'offers') + '</p></div>';
+  if(!offers.length){
+    h += (typeof dnCatalogReady === 'function' && !dnCatalogReady())
+      ? dnCatalogStateHTML(dnPick('جاري تحميل العروض… هتظهر أول ما البيانات توصل.', 'Loading offers… they will appear as soon as the data arrives.'))
+      : '<div class="empty">' + dnPick('مفيش خصومات منتجات سارية دلوقتي. أول ما صاحب نشاط ينزّل سعر منتج عن سعره قبل الخصم هيظهر هنا على طول.', 'There are no live product discounts right now. As soon as a business drops a price below its before-discount price, it will appear here.') + '</div>';
+  } else {
+    h += '<div class="grid prod-grid">';
+    offers.forEach(function(p){
+      var b = bizOf(p.biz);
+      var pct = Math.round((1 - p.price / p.oldPrice) * 100);
+      h += '<div>' + prodCard(p, true)
+        + '<section class="card" style="padding:10px 14px;margin-top:8px" data-offer-terms="' + esc(p.id) + '">'
+        + '<div class="kv"><span>' + dnPick('الخصم', 'Discount') + '</span><b>' + pct + '% — ' + dnPick('بتوفّر', 'you save') + ' ' + egp(p.oldPrice - p.price) + '</b></div>'
+        + '<div class="kv"><span>' + dnPick('السعر قبل / بعد', 'Price before / after') + '</span><b><s>' + egp(p.oldPrice) + '</s> ← ' + egp(p.price) + '</b></div>'
+        + (b ? '<div class="kv"><span>' + dnPick('عند', 'At') + '</span><b>' + escU(b.name) + '</b></div>' : '')
+        + '<p class="small muted" style="margin:6px 0 0">' + dnOfferPeriodHTML(p.offerEndsAt || p.offerExpiresAt || null) + ' '
+        + dnPick('الشروط: الخصم على سعر المنتج نفسه، ورسوم التوصيل (إن وجدت) بتتحسب لوحدها وتظهر قبل تأكيد الطلب.', 'Terms: the discount is on the product price itself; any delivery fee is calculated separately and shown before you confirm the order.')
+        + '</p></section></div>';
+    });
+    h += '</div>';
+  }
+  var c = window.__dnOfferCoupons || {};
+  h += '<div class="sec-head" style="margin-top:22px"><h2>' + dnPick('كوبونات خصم مفعّلة', 'Active discount coupons') + '</h2><span class="line"></span></div>';
+  if(c.loading && !c.data) h += '<div class="empty">' + dnPick('جاري تحميل الكوبونات…', 'Loading coupons…') + '</div>';
+  else if(c.error && !c.data) h += '<div class="empty">' + dnPick('ماقدرناش نحمّل الكوبونات دلوقتي.', 'We could not load the coupons right now.') + ' <button class="btn btn-gold btn-sm" onclick="window.__dnOfferCoupons=null;render()">' + dnPick('إعادة المحاولة', 'Retry') + '</button></div>';
+  else if(!(c.data || []).length) h += '<div class="empty">' + dnPick('مفيش كوبونات مفعّلة دلوقتي.', 'There are no active coupons right now.') + '</div>';
+  else {
+    h += '<div class="grid" style="gap:10px">';
+    (c.data || []).forEach(function(x){
+      var val = x.type === 'pct' ? (Number(x.value) + '%') : egp(Number(x.value) || 0);
+      var scope = x.vendorId
+        ? dnPick('يسري على نشاط واحد: ', 'Applies to one business: ') + escU((bizOf(x.vendorId) || {}).name || x.vendorId)
+        : dnPick('يسري على كل أنشطة المنصة', 'Applies to all businesses on the platform');
+      h += '<section class="card row-card" data-coupon="' + esc(x.code) + '"><div class="grow">'
+        + '<b class="t" dir="ltr">' + esc(x.code) + '</b> — ' + dnPick('خصم', 'Discount') + ' <b>' + esc(val) + '</b>'
+        + '<br /><span class="small">' + scope + '</span>'
+        + ((x.description || x.desc) ? '<br /><span class="small">' + dnContentSpan(x.description || x.desc, x.descriptionEn || x.description || x.desc) + '</span>' : '')
+        + '<br /><span class="small muted">' + dnOfferPeriodHTML(x.expiresAt || null) + '</span>'
+        + '<br /><span class="small muted">' + dnPick('الشروط: كوبون واحد في الطلب، والخصم على إجمالي منتجات النشاط بس (مش على رسوم التوصيل)، وبيتأكد على المنصة وقت تأكيد الطلب — اكتب الكود في السلة قبل التأكيد.', 'Terms: one coupon per order; the discount applies to the business subtotal only (not the delivery fee) and is verified by the platform when you confirm — enter the code in the cart before confirming.') + '</span>'
+        + '</div></section>';
+    });
+    h += '</div>';
+  }
+  return h;
+}
+/* ---- CUS-043: estate inquiry only ---- */
+function dnEstateListing(id){
+  var found = null;
+  (S.listings || []).forEach(function(l){ if(l && (l.id === id || (l.serverAdId && l.serverAdId === id))) found = l; });
+  return found;
+}
+function dnEstateInquiryDraft(id){
+  var d = window.__dnEstateInquiry;
+  if(!d || d.id !== id){ d = {id:id, msg:'', pref:'inapp', sending:false, sent:false}; window.__dnEstateInquiry = d; }
+  return d;
+}
+function submitEstateInquiry(listingId){
+  var l = dnEstateListing(listingId); if(!l) return;
+  var d = dnEstateInquiryDraft(listingId);
+  if(d.sending || d.sent) return;
+  if(!(typeof accountActive === 'function' && accountActive())){
+    try{ window.__dnGuestGateAction = 'استفسار عن عقار'; }catch(e){}
+    openRegister('سجّل حسابك وفعّله الأول عشان يتبعت استفسارك للمعلن — وبعد الدخول اضغط «ابعت الاستفسار» بنفسك، مش هيتبعت لوحده.');
+    return;
+  }
+  var el = document.getElementById('estate-inquiry-msg');
+  var msg = el ? el.value.trim() : String(d.msg || '').trim();
+  var prefEl = document.getElementById('estate-inquiry-pref');
+  var pref = prefEl ? prefEl.value : d.pref;
+  if(!msg){ toast(dnPick('اكتب استفسارك الأول.', 'Write your inquiry first.'), true); return; }
+  if(!l.serverAdId || l.mine){ toast(dnPick('الإعلان ده مش مربوط بمعلن على المنصة — استخدم «إظهار رقم التواصل».', 'This listing is not linked to an advertiser on the platform — use “Show contact number”.'), true); return; }
+  var prefAr = pref === 'phone' ? 'أفضّل التواصل بمكالمة تليفون' : (pref === 'whatsapp' ? 'أفضّل التواصل واتساب' : 'أفضّل الرد داخل المنصة');
+  d.sending = true; render();
+  apiPost('/ads/' + l.serverAdId + '/reply', {message: 'استفسار عن عقار «' + (l.title || '') + '» — ' + prefAr + '.\n' + msg}).then(function(){
+    d.sending = false; d.sent = true; d.msg = '';
+    render();
+    toast(dnPick('وصل استفسارك للمعلن — هيجيله إشعار بيه.', 'Your inquiry reached the advertiser — they will get a notification.'));
+  }).catch(function(err){
+    d.sending = false; render();
+    toast(srvErrMsg(err, dnPick('ماقدرناش نبعت استفسارك — حاول مرة أخرى.', 'We could not send your inquiry — please try again.')), true);
+  });
+}
+function renderEstateInquiryPage(){
+  var id = (view && view.listing) || '';
+  var l = dnEstateListing(id);
+  var crumb = '<nav class="crumb"><button onclick="goHome()">' + dnPick('الرئيسية', 'Home') + '</button> ‹ <button onclick="goCat(\'estate\')">' + dnPick('العقارات', 'Real estate') + '</button> ‹ <span>' + dnPick('استفسار عن عقار', 'Property inquiry') + '</span></nav>';
+  if(!l){
+    if(typeof dnCatalogReady === 'function' && !dnCatalogReady()) return crumb + dnCatalogStateHTML(dnPick('جاري تحميل بيانات العقار…', 'Loading the property…'));
+    return crumb + '<div class="empty"><b>' + dnPick('العقار ده مش متاح دلوقتي.', 'This property is not available right now.') + '</b><br />'
+      + dnPick('ممكن يكون اتشال أو الرابط قديم.', 'It may have been removed, or the link is old.')
+      + '<br /><br /><button class="btn btn-green btn-sm" onclick="goCat(\'estate\')">' + dnPick('تصفح إعلانات العقارات', 'Browse property listings') + '</button></div>';
+  }
+  var d = dnEstateInquiryDraft(id);
+  var signedIn = typeof accountActive === 'function' && accountActive();
+  var h = crumb
+    + '<div class="panel-head"><h1>' + dnPick('استفسار عن عقار', 'Property inquiry') + '</h1></div>'
+    + '<section class="card" style="padding:16px 18px;margin-bottom:14px" data-screen="estate-inquiry">'
+    + '<b style="font-size:1.15rem">' + esc(l.title) + '</b>'
+    + '<div class="biz-meta" style="margin-top:6px"><span class="pill pill-new">' + esc(l.type || '') + '</span><span>' + icon('pin') + esc(l.areaName || '') + '</span>'
+    + (l.size ? '<span>' + dnPick('المساحة: ', 'Area: ') + esc(l.size) + ' م²</span>' : '') + '</div>'
+    + '<p>' + esc(l.desc || '') + '</p>'
+    + (l.features ? '<p class="small"><b>' + dnPick('المميزات:', 'Features:') + '</b> ' + esc(l.features) + '</p>' : '')
+    + '<div class="kv"><span>' + dnPick('المعلن', 'Advertiser') + '</span><b>' + esc(adPublicOwnerName(l.owner)) + '</b></div>'
+    + (l.hidePrice ? '' : '<div class="kv"><span>' + dnPick('السعر المعلن', 'Listed price') + '</span><b class="price">' + egp(l.price) + '</b></div>')
+    + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
+    + dnPick('دي شاشة استفسار بس: الاتفاق والدفع على طول بينك وبين المعلن — مفيش حجز ولا دفع ولا عمولة على الصفقة عبر المنصة، والمنصة مش طرف في الاتفاق. اتأكد من الأوراق والمعاينة بنفسك قبل أي دفع.',
+             'This is an inquiry screen only: agreement and payment are directly between you and the advertiser — there is no booking, payment, or deal commission through the platform, and the platform is not a party to the deal. Check the paperwork and view the property yourself before paying anything.')
+    + '</span></div></section>';
+  if(d.sent){
+    return h + '<div class="notice notice-green" role="status">' + icon('check') + '<span><b>'
+      + dnPick('تم إرسال استفسارك للمعلن.', 'Your inquiry was sent to the advertiser.') + '</b> '
+      + dnPick('هيجيله إشعار بيه، والرد والاتفاق بينكم على طول.', 'They will get a notification; the reply and any agreement are directly between you.')
+      + '</span></div><div class="form-actions"><button class="btn btn-soft" onclick="goCat(\'estate\')">' + dnPick('رجوع لإعلانات العقارات', 'Back to property listings') + '</button></div>';
+  }
+  if(l.mine){
+    return h + '<div class="empty">' + dnPick('ده إعلانك أنت — الاستفسارات اللي توصلك بتظهر لك إشعارات.', 'This is your own listing — inquiries you receive arrive as notifications.') + '</div>';
+  }
+  h += '<section class="card form-card"><h2 style="margin:0 0 10px;font-size:1.1rem">' + dnPick('ابعت استفسارك للمعلن', 'Send your inquiry to the advertiser') + '</h2>'
+    + '<div class="field"><label for="estate-inquiry-msg">' + dnPick('استفسارك', 'Your inquiry') + ' *</label>'
+    + '<textarea id="estate-inquiry-msg" aria-required="true" rows="4" maxlength="1000" placeholder="'
+    + dnPick('مثال: هل العقار لسه متاح؟ وإمتى ممكن أعاينه؟ وهل السعر قابل للتفاوض؟', 'Example: Is the property still available? When can I view it? Is the price negotiable?')
+    + '" oninput="dnEstateInquiryDraft(\'' + escJs(id) + '\').msg=this.value">' + esc(d.msg || '') + '</textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label for="estate-inquiry-pref">' + dnPick('أفضّل يرد عليّا إزاي؟', 'How should they reply?') + '</label>'
+    + '<select id="estate-inquiry-pref" onchange="dnEstateInquiryDraft(\'' + escJs(id) + '\').pref=this.value">'
+    + '<option value="inapp"' + (d.pref === 'inapp' ? ' selected' : '') + '>' + dnPick('رد داخل المنصة', 'Reply inside the platform') + '</option>'
+    + '<option value="phone"' + (d.pref === 'phone' ? ' selected' : '') + '>' + dnPick('مكالمة تليفون', 'Phone call') + '</option>'
+    + '<option value="whatsapp"' + (d.pref === 'whatsapp' ? ' selected' : '') + '>' + dnPick('واتساب', 'WhatsApp') + '</option></select></div>';
+  if(!signedIn){
+    h += '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
+      + dnPick('عشان استفسارك يوصل للمعلن لازم تسجّل دخولك الأول. كلامك المكتوب هنا محفوظ على الشاشة، وبعد تسجيل الدخول اضغط «ابعت الاستفسار» بنفسك — مش هيتبعت لوحده.',
+               'To send your inquiry to the advertiser you need to sign in first. What you wrote stays on this screen, and after signing in you press “Send inquiry” yourself — it will not be sent automatically.')
+      + '</span></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="window.__dnGuestGateAction=\'استفسار عن عقار\';openLogin()">' + dnPick('تسجيل الدخول', 'Sign in') + '</button>'
+      + '<button class="btn btn-gold" onclick="window.__dnGuestGateAction=\'استفسار عن عقار\';openRegister()">' + dnPick('إنشاء حساب جديد', 'Create a new account') + '</button></div>';
+  } else if(l.serverAdId){
+    h += '<div class="form-actions"><button class="btn btn-green" onclick="submitEstateInquiry(\'' + escJs(id) + '\')"' + (d.sending ? ' disabled' : '') + '>'
+      + (d.sending ? dnPick('جاري الإرسال…', 'Sending…') : dnPick('ابعت الاستفسار للمعلن', 'Send inquiry to the advertiser')) + '</button>'
+      + '<button class="btn btn-soft" onclick="trackContact(\'lst\',\'' + escJs(l.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button></div>';
+  } else {
+    h += '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
+      + dnPick('الإعلان ده مش مربوط بمعلن بيستقبل رسائل على المنصة، فمفيش إرسال من هنا — تواصل مع المعلن على طول من رقم التواصل.',
+               'This listing is not linked to an advertiser who receives messages on the platform, so there is no sending from here — contact the advertiser directly using the contact number.')
+      + '</span></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="trackContact(\'lst\',\'' + escJs(l.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button></div>';
+  }
+  return h + '</section>';
+}
+
 /* ================= «سلاتي المحفوظة» — الطلب الدوري المتكرر =================
  * شريحة 6 (فكرة 4 من القسم (ب) في better-features-PROPOSAL.md):
  * «اشتراك الطلب الأسبوعي» — العميل يضبط «كل خميس الساعة 10: نفس السلة
@@ -14661,7 +14910,11 @@ function custBlocked(){
 function guardCustomerAction(action){
   /* بوابة التسجيل: استخدام الخدمات (طلب/حجز/دفع) يتطلب حسابًا مسجلًا ومفعّلًا بكود التفعيل */
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
-    openRegister('لإتمام «'+action+'» سجّل حسابك الأول بالاسم والإيميل وفعّله بكود التفعيل الذي يصلك على الإيميل — التسجيل مرة واحدة بس.');
+    /* CUS-016: remember the action LABEL only — no callback/closure is
+       stored, so signing in can never auto-execute it. The user must
+       press the original button again and confirm himself. */
+    try{ window.__dnGuestGateAction = String(action || ''); }catch(e){}
+    openRegister('لإتمام «'+action+'» سجّل حسابك الأول بالاسم والإيميل وفعّله بكود التفعيل الذي يصلك على الإيميل — التسجيل مرة واحدة بس. تسجيل الدخول مش هينفّذ «'+action+'» لوحده؛ بعد الدخول ارجع واضغط الزر بنفسك للتأكيد.');
     return true;
   }
   var c = custBlocked();
@@ -25278,6 +25531,7 @@ function renderHome(){
     + '<button class="quick-tile" onclick="goMap()">'+icon('pin')+'الخريطة</button>'
     + '<button class="quick-tile" onclick="mineTab=\'help\';goMine()">'+icon('bell')+'مركز المساعدة</button>'
     + '<button class="quick-tile" onclick="openCart()">'+icon('cart')+'سلة الطلبات</button>'
+    + '<button class="quick-tile" onclick="goOffers()">'+icon('tag')+'العروض والخصومات</button>'
     + '</div>';
   if(role==='customer' && !VENDOR_AS_CUSTOMER){
     if(typeof accountActive==='function' && !accountActive() && !(typeof getToken==='function' && getToken())){
@@ -25375,7 +25629,7 @@ function renderHome(){
     h += '</div>';
   }
   if(offers.length){
-    h += '<div class="sec-head" id="dn-offers"><h2>عروض اليوم</h2><span class="line"></span><p>عروض من أصحاب أنشطة مشتركين في المنصة</p></div><div class="grid prod-grid">';
+    h += '<div class="sec-head" id="dn-offers"><h2>عروض اليوم</h2><span class="line"></span><p>عروض من أصحاب أنشطة مشتركين في المنصة</p><button class="btn btn-soft btn-sm" onclick="goOffers()">كل العروض والخصومات والكوبونات</button></div><div class="grid prod-grid">';
     offers.slice(0,8).forEach(function(p){ h += prodCard(p, true); });
     h += '</div>';
   }
@@ -25978,6 +26232,7 @@ function verifyRegCode(){
     closeModal();
     if(typeof playSuccess==='function') playSuccess();
     toast('تم تفعيل حسابك بنجاح — أهلًا بك في المنصة، تقدر دلوقتي تطلب وتحجز.');
+    try{ if(typeof dnGuestGateAfterSignIn === 'function') dnGuestGateAfterSignIn(); }catch(e){}
     try{ w9RestoreSignedCart(); }catch(e){}
     try{ w9MergeGuestCart(); }catch(e){}
     try{ w9SaveSignedCart(); }catch(e){}
@@ -26159,6 +26414,7 @@ function submitLogin(){
     });
     closeModal();
     toast('أهلًا بعودتك، '+S.account.name+'.');
+    try{ if(typeof dnGuestGateAfterSignIn === 'function') dnGuestGateAfterSignIn(); }catch(e){}
   }).catch(function(err){
     __lgRestore();
     var m = (err && err.message) || '';
@@ -28845,7 +29101,8 @@ function listingCard(l, showReport){
     + '<div class="biz-meta"><span>المعلن: '+esc(adPublicOwnerName(l.owner))+'</span></div>'
     + '<div class="biz-foot">'+(l.hidePrice ? '' : '<span class="price" style="align-self:center;font-size:1.15rem">'+egp(l.price)+'</span>')
     + '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="trackContact(\'lst\',\''+l.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>'
-    + ((l.serverAdId && !l.mine) ? '<button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="openAdReply(\''+l.serverAdId+'\',\''+escJs(String(l.title||'').replace(/'/g,''))+'\')">رد على الإعلان</button>' : '')
+    + (l.kind==='estate' && !l.mine ? '<button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="goEstateInquiry(\''+escJs(l.id)+'\')">استفسر عن العقار</button>' : '')
+    + ((l.serverAdId && !l.mine) ? '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="openAdReply(\''+l.serverAdId+'\',\''+escJs(String(l.title||'').replace(/'/g,''))+'\')">رد على الإعلان</button>' : '')
     + (showReport ? '<button class="btn btn-danger btn-sm" style="flex:0 1 auto" onclick="reportListing(\''+l.id+'\')">'+(l.kind==='estate'?'الإبلاغ عن إعلان وهمي':'إبلاغ عن إعلان مخالف')+'</button>' : '')
     + '</div></div></article>';
 }
