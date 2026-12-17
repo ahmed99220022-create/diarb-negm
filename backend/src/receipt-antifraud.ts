@@ -27,7 +27,9 @@
 //    the order is NEVER rejected for the name alone.
 import { createHash } from 'crypto';
 import {
-  fetchPinnedPublicUrl, readResponseBodyCapped, resolvePublicHost,
+  fetchPinnedPublicUrl,
+  readResponseBodyCapped,
+  resolvePublicHost,
 } from './ssrf-guard';
 export { isPrivateOrReservedIp } from './ssrf-guard';
 import { isLocalDevEnv } from './prod-env';
@@ -35,12 +37,14 @@ import { isLocalDevEnv } from './prod-env';
 /** S4b (Ahmed, 2026-12-07 21:23 — «ساعة مش ٢٤»): vendor reply deadline
  *  on a payment confirmation is ONE HOUR. Env-overridable for tests;
  *  Ahmed can change the number any time. */
-export const RECEIPT_ESCALATION_HOURS = Number(process.env.RECEIPT_ESCALATION_HOURS ?? 1) || 1;
+export const RECEIPT_ESCALATION_HOURS =
+  Number(process.env.RECEIPT_ESCALATION_HOURS ?? 1) || 1;
 /** G2 (fix-s4-n1) — how often the escalation sweep runs: the deadline
  *  is 1 hour, so the sweep must run well INSIDE the hour, not once a
  *  day. Default 15 minutes (env-overridable). The sweep is idempotent
  *  (escalationNotifiedAt guard), so a short cadence is safe. */
-export const RECEIPT_ESCALATION_SWEEP_MINUTES = Number(process.env.RECEIPT_ESCALATION_SWEEP_MINUTES ?? 15) || 15;
+export const RECEIPT_ESCALATION_SWEEP_MINUTES =
+  Number(process.env.RECEIPT_ESCALATION_SWEEP_MINUTES ?? 15) || 15;
 /** S4b — fake-receipt strikes on a customer: 2 → flagged for the owner;
  *  3rd → online payment locked (cash only) until the owner reviews.
  *  Owner-changeable numbers (Ahmed: «الافتراضات الرقمية اختياري»). */
@@ -56,8 +60,16 @@ export const RECEIPT_PHOTO_MAX_BYTES = 5 * 1024 * 1024;
 // 1. Reference normalisation
 // ---------------------------------------------------------------------------
 const ARABIC_INDIC_DIGITS: Record<string, string> = {
-  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
-  '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
 };
 
 /** Audit finance-deep (H2) — zero codepoints of the common Unicode
@@ -68,22 +80,24 @@ const ARABIC_INDIC_DIGITS: Record<string, string> = {
  *  split one reference into a «different» one. Every Nd digit now
  *  folds to its Western value. */
 const DIGIT_BLOCK_ZEROS = [
-  0x0030, 0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6,
-  0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66, 0x0de6, 0x0e50, 0x0ed0,
-  0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80,
-  0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900,
-  0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10,
+  0x0030, 0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66,
+  0x0be6, 0x0c66, 0x0ce6, 0x0d66, 0x0de6, 0x0e50, 0x0ed0, 0x0f20, 0x1040,
+  0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0,
+  0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+  0xff10,
 ];
 
 function foldUnicodeDigits(s: string): string {
-  return [...s].map((c) => {
-    if (ARABIC_INDIC_DIGITS[c]) return ARABIC_INDIC_DIGITS[c];
-    const cp = c.codePointAt(0) ?? 0;
-    for (const zero of DIGIT_BLOCK_ZEROS) {
-      if (cp >= zero && cp <= zero + 9) return String(cp - zero);
-    }
-    return c;
-  }).join('');
+  return [...s]
+    .map((c) => {
+      if (ARABIC_INDIC_DIGITS[c]) return ARABIC_INDIC_DIGITS[c];
+      const cp = c.codePointAt(0) ?? 0;
+      for (const zero of DIGIT_BLOCK_ZEROS) {
+        if (cp >= zero && cp <= zero + 9) return String(cp - zero);
+      }
+      return c;
+    })
+    .join('');
 }
 
 /** Normalise a receipt/transaction reference so the same real payment
@@ -91,7 +105,9 @@ function foldUnicodeDigits(s: string): string {
  *  dashes / dots, Arabic-Indic digits → Western, uppercase Latin.
  *  «123 456» / «123-456» / «123456» / « 123456 » are ONE reference.
  *  Returns null for an empty / non-string value. */
-export function normalizeReceiptRef(ref: string | null | undefined): string | null {
+export function normalizeReceiptRef(
+  ref: string | null | undefined,
+): string | null {
   if (typeof ref !== 'string') return null;
   let s = ref.trim();
   if (!s) return null;
@@ -133,7 +149,10 @@ function normalizeOcrDigits(text: string): string {
  *  الإيصال), then a generic fallback: the longest digit run (6–20
  *  digits) that is NOT an Egyptian mobile (01 + 9 digits) and NOT part
  *  of a longer run. Returns the NORMALISED reference or null. */
-export function extractReceiptReference(ocrText: string, _method?: string): string | null {
+export function extractReceiptReference(
+  ocrText: string,
+  _method?: string,
+): string | null {
   void _method; // kept for call-site compatibility
   if (!ocrText || typeof ocrText !== 'string') return null;
   const text = normalizeOcrDigits(ocrText);
@@ -142,7 +161,8 @@ export function extractReceiptReference(ocrText: string, _method?: string): stri
   const m = labelRe.exec(text);
   if (m) {
     const norm = normalizeReceiptRef(m[1]);
-    if (norm && norm.length >= 6 && norm.length <= 32 && /\d{4}/.test(norm)) return norm;
+    if (norm && norm.length >= 6 && norm.length <= 32 && /\d{4}/.test(norm))
+      return norm;
   }
   // Generic fallback: longest digit run, skipping mobiles and dates.
   const runs = text.match(/\d{6,20}/g) ?? [];
@@ -170,10 +190,14 @@ export function extractReceiptPayee(
     /(?:إلى|الى|إلي|المستلم|اسم المستلم|إسم المستلم|to|recipient|beneficiary|receiver|payee)\s*[:#\-–—]?\s*([^\n,؛;]{2,60})/i;
   const nm = nameRe.exec(text);
   if (nm) {
-    const name = nm[1].replace(/[\d:()[\]]+$/g, '').replace(/\s+/g, ' ').trim();
+    const name = nm[1]
+      .replace(/[\d:()[\]]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (name && name.length >= 2) out.name = name;
   }
-  const numRe = /(?:إلى|المستلم|to|recipient|beneficiary)\D{0,30}?(01[0-9]{9})/i;
+  const numRe =
+    /(?:إلى|المستلم|to|recipient|beneficiary)\D{0,30}?(01[0-9]{9})/i;
   const nn = numRe.exec(text);
   if (nn) out.number = nn[1];
   if (!out.number) {
@@ -197,7 +221,10 @@ export function extractReceiptSender(
     /(?:من|المرسل|اسم المرسل|إسم المرسل|from|sender|sent by|paid by)\s*[:#\-–—]?\s*([^\n,؛;]{2,60})/i;
   const nm = nameRe.exec(text);
   if (!nm) return null;
-  const name = nm[1].replace(/[\d:()[\]]+$/g, '').replace(/\s+/g, ' ').trim();
+  const name = nm[1]
+    .replace(/[\d:()[\]]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   return name && name.length >= 2 ? { name } : null;
 }
 
@@ -248,14 +275,38 @@ export function normalizePersonName(name: string): string {
  *  so the map covers the frequent names; anything else falls back to
  *  same-script token matching + initials. */
 export const COMMON_NAME_TRANSLITERATION: Record<string, string> = {
-  'احمد': 'ahmed', 'محمد': 'mohamed', 'محمود': 'mahmoud', 'مصطفي': 'mostafa',
-  'علي': 'ali', 'حسن': 'hassan', 'ابراهيم': 'ibrahim', 'عمر': 'omar',
-  'خالد': 'khaled', 'سارة': 'sara', 'مني': 'mona', 'فاطمه': 'fatma',
-  'كريم': 'karim', 'يوسف': 'youssef', 'طه': 'taha', 'سعيد': 'saeed',
-  'رمضان': 'ramadan', 'عبدالله': 'abdullah', 'عبد': 'abd', 'سمير': 'samir',
-  'هاني': 'hany', 'وليد': 'walid', 'اشرف': 'ashraf', 'طارق': 'tarek',
-  'عمرو': 'amr', 'شريف': 'sherif', 'نور': 'nour', 'هدي': 'hoda',
-  'اماني': 'amany', 'ايمان': 'iman', 'رانيا': 'rania', 'دينا': 'dina',
+  احمد: 'ahmed',
+  محمد: 'mohamed',
+  محمود: 'mahmoud',
+  مصطفي: 'mostafa',
+  علي: 'ali',
+  حسن: 'hassan',
+  ابراهيم: 'ibrahim',
+  عمر: 'omar',
+  خالد: 'khaled',
+  سارة: 'sara',
+  مني: 'mona',
+  فاطمه: 'fatma',
+  كريم: 'karim',
+  يوسف: 'youssef',
+  طه: 'taha',
+  سعيد: 'saeed',
+  رمضان: 'ramadan',
+  عبدالله: 'abdullah',
+  عبد: 'abd',
+  سمير: 'samir',
+  هاني: 'hany',
+  وليد: 'walid',
+  اشرف: 'ashraf',
+  طارق: 'tarek',
+  عمرو: 'amr',
+  شريف: 'sherif',
+  نور: 'nour',
+  هدي: 'hoda',
+  اماني: 'amany',
+  ايمان: 'iman',
+  رانيا: 'rania',
+  دينا: 'dina',
 };
 const LATIN_TO_ARABIC: Record<string, string> = Object.fromEntries(
   Object.entries(COMMON_NAME_TRANSLITERATION).map(([ar, la]) => [la, ar]),
@@ -269,10 +320,34 @@ function tokensOf(normalized: string): string[] {
  *  the vendor registers «محمد أحمد علي حسن» in Arabic, the receipt
  *  shows the recipient in English initials «M A A H»). */
 export const ARABIC_INITIAL_LATIN: Record<string, string> = {
-  'ا': 'A', 'ب': 'B', 'ت': 'T', 'ث': 'TH', 'ج': 'G', 'ح': 'H', 'خ': 'KH',
-  'د': 'D', 'ذ': 'TH', 'ر': 'R', 'ز': 'Z', 'س': 'S', 'ش': 'SH', 'ص': 'S',
-  'ض': 'D', 'ط': 'T', 'ظ': 'Z', 'ع': 'A', 'غ': 'GH', 'ف': 'F', 'ق': 'Q',
-  'ك': 'K', 'ل': 'L', 'م': 'M', 'ن': 'N', 'ه': 'H', 'و': 'W', 'ي': 'Y',
+  ا: 'A',
+  ب: 'B',
+  ت: 'T',
+  ث: 'TH',
+  ج: 'G',
+  ح: 'H',
+  خ: 'KH',
+  د: 'D',
+  ذ: 'TH',
+  ر: 'R',
+  ز: 'Z',
+  س: 'S',
+  ش: 'SH',
+  ص: 'S',
+  ض: 'D',
+  ط: 'T',
+  ظ: 'Z',
+  ع: 'A',
+  غ: 'GH',
+  ف: 'F',
+  ق: 'Q',
+  ك: 'K',
+  ل: 'L',
+  م: 'M',
+  ن: 'N',
+  ه: 'H',
+  و: 'W',
+  ي: 'Y',
 };
 
 /** Initials string of a name, always Latin: Latin words contribute
@@ -286,7 +361,9 @@ export function initialsOf(name: string): string {
   // every letter; anything else contributes its first letter (mapped
   // when Arabic). Normalising first would lowercase «MAAH» → «maah»
   // and lose the all-caps signal, so the caps test runs on raw tokens.
-  const rawTokens = String(name).split(/[^A-Za-z\u0600-\u06FF]+/).filter(Boolean);
+  const rawTokens = String(name)
+    .split(/[^A-Za-z\u0600-\u06FF]+/)
+    .filter(Boolean);
   for (const raw of rawTokens) {
     if (/^[A-Z]{2,}$/.test(raw)) {
       for (const ch of raw) out.push(ch);
@@ -348,7 +425,10 @@ export function escalationDeadline(submittedAt: Date | string): Date {
 }
 
 /** Is a still-pending receipt past the vendor reply deadline? */
-export function isReceiptEscalated(submittedAt: Date | string, now: Date = new Date()): boolean {
+export function isReceiptEscalated(
+  submittedAt: Date | string,
+  now: Date = new Date(),
+): boolean {
   return now.getTime() >= escalationDeadline(submittedAt).getTime();
 }
 
@@ -390,8 +470,10 @@ export async function fetchReceiptPhotoBytes(
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   if (parsed.username || parsed.password) return null;
-  const allowLoopback = isLocalDevEnv() &&
-    (process.env.NODE_ENV === 'test' || process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1');
+  const allowLoopback =
+    isLocalDevEnv() &&
+    (process.env.NODE_ENV === 'test' ||
+      process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1');
   try {
     if (!fetchFn) {
       const res = await fetchPinnedPublicUrl(url, {
@@ -401,17 +483,33 @@ export async function fetchReceiptPhotoBytes(
       });
       if (!res.ok || res.body.length === 0) return null;
       const ctype = String(res.headers?.['content-type'] ?? '').toLowerCase();
-      if (ctype && !ctype.startsWith('image/') && !ctype.startsWith('application/octet-stream')) return null;
+      if (
+        ctype &&
+        !ctype.startsWith('image/') &&
+        !ctype.startsWith('application/octet-stream')
+      )
+        return null;
       return res.body;
     }
     await resolvePublicHost(parsed.hostname, { allowLoopback });
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), RECEIPT_PHOTO_FETCH_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => ctrl.abort(),
+      RECEIPT_PHOTO_FETCH_TIMEOUT_MS,
+    );
     try {
-      const res = await fetchFn(url, { signal: ctrl.signal, redirect: 'manual' });
+      const res = await fetchFn(url, {
+        signal: ctrl.signal,
+        redirect: 'manual',
+      });
       if (!res.ok) return null;
       const ctype = (res.headers?.get?.('content-type') ?? '').toLowerCase();
-      if (ctype && !ctype.startsWith('image/') && !ctype.startsWith('application/octet-stream')) return null;
+      if (
+        ctype &&
+        !ctype.startsWith('image/') &&
+        !ctype.startsWith('application/octet-stream')
+      )
+        return null;
       const buf = await readResponseBodyCapped(res, RECEIPT_PHOTO_MAX_BYTES);
       if (!buf || buf.length === 0) return null;
       return buf;

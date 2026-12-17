@@ -284,3 +284,28 @@ implied-eval typing, unused-var omissions.
 - Remaining: prettier in 40 large production modules (>400
   lines, up to commerce 17k) + spec files; full lint + gate
   on final merged SHA.
+
+## Batches 13-15 (continuation)
+- Prettier phased formatting of large production modules, two
+  files per batch, smallest first (40 files >400 lines remained
+  after batch 12): batch 13 expansion-center.module.ts (409) +
+  people/subscription-math.ts (410); batch 14
+  finance/budget-export.ts (411) + coupons/coupons.module.ts
+  (414); batch 15 receipt-antifraud.ts (424) +
+  whatsapp/whatsapp.module.ts (427). Prettier --check clean on
+  all six; eslint exit 0 zero findings on all six. No rule
+  relaxed, no eslint-disable, no wholesale reformat.
+- Non-prettier findings in the six -> 0: scalar guards in
+  expansion-center clean() and budget-export csvCell/xlsx cells
+  (objects never '[object Object]'; string/number/bigint/
+  boolean preserved), whatsapp embeddedSignupReturn async
+  without await -> sync handler.
+- Tests: expansion-center + subscription-math 61/61;
+  budget-export + coupons 23/23; receipt-antifraud +
+  whatsapp-toggle-frontend 39/39; whatsapp.service +
+  whatsapp-metrics 28/28 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: prettier in 34 large production modules
+  (>400 lines, refund-rules 435 up to commerce 17k) + spec
+  files; full lint + gate on final merged SHA.
