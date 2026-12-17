@@ -470,3 +470,32 @@ implied-eval typing, unused-var omissions.
 - Remaining: 0 unformatted non-spec production files (prettier
   --check over all of src excluding *.spec.ts: clean) + spec
   files; full lint + gate on final merged SHA.
+
+## Batches 33-35 (spec files, continuation)
+- Spec phased formatting, smallest first, 30 files per batch
+  (326 unformatted spec files measured after batch 32):
+  batch 33 smallest 30 (<=52 lines), batch 34 next 30
+  (52-73 lines), batch 35 next 30 (74-86 lines). Prettier
+  --check clean and eslint exit 0 zero findings on all 90.
+  No rule relaxed, no eslint-disable added, no any.
+- Non-prettier findings -> 0: batch 33 85 (typed vm sandboxes,
+  restore-tool require casts, scalar esc guard, observability
+  req/res, offline Function constructor typed, full
+  OptionToggleRow); batch 34 108 (typed mocks/repos/sandboxes,
+  Promise.resolve instead of async-without-await, courier
+  statement input type, redundant assertions dropped);
+  batch 35 190 (expansion-center 98 typed mocks/AuthedUser/
+  StatusView, offline-finance/perm-owner-only/rbac typed,
+  counts-audit/i18n/perf-pagination typed sandboxes).
+- Source pins made whitespace-insensitive where production
+  formatting (batches 28-32) broke them, same fields/guards
+  verified (display-audit-server, prio-reports,
+  reports-money-wallet-verify, global-gap-p0,
+  product-quantity, place-name-en, counts-audit-redaction,
+  offline-finance-idem-scope); F32 pin narrowed to the dead
+  rejected filter/tab (cancelled/rejected fee label stays).
+- Tests: batch 33 133/133, batch 34 158/158, batch 35
+  227/227 (single worker, --experimental-vm-modules);
+  tsc full --noEmit exit 0. Zero fail.
+- Remaining: 236 unformatted spec files; full lint + gate
+  on final merged SHA.
