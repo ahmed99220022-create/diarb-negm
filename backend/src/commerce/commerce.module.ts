@@ -2237,7 +2237,9 @@ export class CommerceService {
     // fake number is never stored on the delivery job.
     const deliveryPhone = realPhone(o.deliveryPhone)
       ?? realPhone(addr?.phone)
-      ?? realPhone((await this.users.findOne({ where: { id: o.userId } }))?.phone) ?? undefined;    if (o.deliveryGroupId) {
+      ?? realPhone((await this.users.findOne({ where: { id: o.userId } }))?.phone) ?? undefined;
+    let missedNearJoin = false;
+    if (o.deliveryGroupId) {
       const siblings = await this.orders.find({
         where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
       });
@@ -2245,26 +2247,69 @@ export class CommerceService {
       if (sibIds.length) {
         const candidates = await this.deliveries.find({ where: sibIds.map((id) => ({ orderId: id })) });
         for (const d of candidates) {
-          if (!['pending', 'accepted', 'picked_up', 'on_way'].includes(d.status)) continue;
           const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
           if (groupIds.includes(o.id)) return d; // already riding this job
           const groupOrders = await this.orders.find({ where: groupIds.map((id) => ({ id })) });
           const groupVendors = await this.vendors.find({ where: groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x).map((id) => ({ id })) });
           const points = [...groupVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
           // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
-          if (allMerchantsNear(points, await this.zoneKeywords())) {
-            d.groupOrderIds = [...new Set([...groupIds, o.id])];
-            await this.deliveries.save(d);
+          if (!allMerchantsNear(points, await this.zoneKeywords())) continue;
+          // Gap-ops A (2026-12-17): a NEW joiner may only board a job
+          // that has not picked anything up yet (pending/accepted).
+          // Joining a picked_up/on_way job would add an order the
+          // courier never collected to a trip already under way (and
+          // zero its fee) — it gets its own independent job below,
+          // with its own leg fee restored (missedNearJoin).
+          if (!['pending', 'accepted'].includes(d.status)) {
+            if (['picked_up', 'on_way', 'delivered'].includes(d.status)) missedNearJoin = true;
+            continue;
+          }
+          {
+            // Atomic append guarded on the joinable status: a full
+            // save(d) from this stale read could revert a courier
+            // stage that landed meanwhile (accepted -> picked_up)
+            // or drop a member another joiner just appended. The
+            // CAS loser (job picked up in between) falls through
+            // and creates its own job instead of boarding.
+            const joined: Array<{ groupOrderIds: string[]; status: string }> =
+              await this.deliveries.query(
+                `UPDATE deliveries
+                    SET "groupOrderIds" = CASE
+                          WHEN "groupOrderIds" @> $2::jsonb THEN "groupOrderIds"
+                          ELSE "groupOrderIds" || $2::jsonb END,
+                        "updatedAt" = now()
+                  WHERE id = $1 AND status IN ('pending', 'accepted')
+                  RETURNING "groupOrderIds", status`,
+                [d.id, JSON.stringify([o.id])],
+              );
+            if (!joined.length) { missedNearJoin = true; continue; }
+            d.groupOrderIds = joined[0].groupOrderIds;
+            d.status = joined[0].status as Delivery['status'];
             // Fix round 15 follow-up (B-R12): the joiner stores no fee
             // at all in a NEAR group — the anchor carries the group's
             // single fee (cashOnDeliveryFee was already zeroed here;
             // deliveryFee now too, so the two fields never disagree).
+            // Partial update only: save(o) would write this stale
+            // copy's status over a transition that landed meanwhile.
             o.cashOnDeliveryFee = 0;
             o.deliveryFee = 0;
-            await this.orders.save(o);
+            await this.orders.update({ id: o.id }, { cashOnDeliveryFee: 0, deliveryFee: 0 });
             return d;
           }
         }
+      }
+    }
+    // Gap-ops A: the near-group trip this order was priced into
+    // (fee 0 — the anchor carried the single fee) has already left,
+    // so its independent job needs its own leg fee restored, like a
+    // FAR leg (repriceGroupLegs). Partial update — never save(o)
+    // over a status that may have moved meanwhile.
+    if (missedNearJoin && Number(o.cashOnDeliveryFee ?? 0) <= 0 && Number(o.deliveryFee ?? 0) <= 0) {
+      const leg = await this.deliveryFeeForRoute(vendor.area ?? vendor.city ?? null, o.place);
+      if (leg.fee > 0) {
+        o.cashOnDeliveryFee = leg.fee;
+        o.deliveryFee = leg.fee;
+        await this.orders.update({ id: o.id }, { cashOnDeliveryFee: leg.fee, deliveryFee: leg.fee });
       }
     }
     // بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): لحظة الجاهزية
@@ -4405,6 +4450,32 @@ export class CommerceService {
     if (!(ORDER_STATUSES as readonly string[]).includes(status)) {
       throw new BadRequestException(`حالة طلب غير معروفة: ${status}`);
     }
+    // Gap-ops A (2026-12-17): an invalid prepMinutes is rejected
+    // BEFORE any change. It used to be validated only after the
+    // status claim, history, delivery creation and notifications —
+    // the vendor got a 400 for a confirmation that had already
+    // happened. Validated here, applied below as before.
+    let prepMinutesOverride: number | null = null;
+    if ((status === 'confirmed' || status === 'preparing')
+      && opts.prepMinutes !== undefined && opts.prepMinutes !== null) {
+      prepMinutesOverride = clampPrepMinutes(opts.prepMinutes);
+      if (prepMinutesOverride == null) {
+        throw new BadRequestException('وقت التحضير لازم يكون عددًا صحيحًا بين 0 و480 دقيقة');
+      }
+    }
+    // Gap-ops A (2026-12-17): PATCH delivered on an already-delivered
+    // order is idempotent — return it as-is with NO second history
+    // row, deliveredAt rewrite, or delivered notification (the old
+    // path re-ran the whole delivered branch on every repeat).
+    if (status === 'delivered' && o.status === 'delivered') {
+      // …unless a live delivery row still needs completing (an
+      // inconsistent state another path left behind) — then the
+      // normal branch below finishes it instead of trapping it.
+      const liveJob = await this.findDeliveryForOrder(o);
+      if (!liveJob || ['delivered', 'cancelled'].includes(liveJob.status)) {
+        return this.presentOrderLoaded(o);
+      }
+    }
     if (['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered'].includes(status)
       && ['awaiting_payment_confirmation', 'receipt_submitted'].includes(o.paymentStatus)) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
@@ -4495,6 +4566,42 @@ export class CommerceService {
     // ممنوع كما في doCancelOrder (الطلب اتجهز فعلًا).
     if (status === 'cancelled' && ['preparing', 'with_courier', 'on_way'].includes(statusBefore)) {
       throw new BadRequestException('لا يمكن إلغاء الطلب بعد بدء التجهيز — الطلب قيد التجهيز أو التوصيل');
+    }
+    // Gap-ops A (2026-12-17): the order status can lag the delivery
+    // job (courier picked up / is on his way while the order still
+    // reads confirmed/preparing) — the job is the truth about who
+    // holds the goods, so PATCH-cancel checks it too, exactly like
+    // doCancelOrder now does.
+    if (status === 'cancelled' && statusBefore !== 'cancelled') {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way'].includes(dj.status)) {
+        throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم مسؤول التوصيل أو الدعم');
+      }
+    }
+    // Gap-ops A (2026-12-17): the vendor may not PATCH 'delivered'
+    // over a courier who is on his way carrying the goods — least
+    // of all while the delivery code is locked after wrong attempts
+    // (that escalation is the owner's to unlock; a vendor-side
+    // delivered mark silently bypassed it and completed the job).
+    // Delivery completes through the customer's code confirmation.
+    // Pickup orders and jobs with no active courier keep the old
+    // vendor hand-over path. The owner may still force it with an
+    // explicit {force: true} (audited, same contract as above).
+    if (status === 'delivered' && statusBefore !== 'delivered' && o.deliveryType !== 'pickup') {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && dj.status === 'on_way' && (dj.courierId || dj.deliveryCodeLockedAt)) {
+        const dbUser = statusActorKind === 'admin'
+          ? await this.users.findOne({ where: { id: user.id } }) : null;
+        if (!opts.force || !dbUser || dbUser.role !== 'admin') {
+          throw new ConflictException(dj.deliveryCodeLockedAt
+            ? 'كود التسليم مقفل والمندوب في الطريق بالطلب — التسليم بيتم بكود العميل بعد فك القفل من الإدارة، مش بعلامة تسليم من النشاط'
+            : 'المندوب في الطريق بالطلب دلوقتي — التسليم بيتم بتأكيد كود العميل عند الوصول، مش بعلامة تسليم من النشاط');
+        }
+        await this.audit.save(this.audit.create({
+          actorId: user.id, action: 'order.delivered_over_courier_forced', resourceType: 'order',
+          resourceId: o.id, details: { orderNumber: o.orderNumber, deliveryId: dj.id, codeLocked: !!dj.deliveryCodeLockedAt },
+        }));
+      }
     }
     // Finance audit #16: delivered is terminal — PATCH must not flip
     // it to cancelled (sale erased + stock restored after receipt).
@@ -4646,9 +4753,8 @@ export class CommerceService {
     // الطلب عند التأكيد/التجهيز — يُعيد حساب جاهزية المهمة. يسري فقط
     // والمهمة لسه pending (لم يقبلها مندوب بعد)؛ بعد القبول لا يتغير
     // وقت الجاهزية الذي قبله المندوب على أساسه. قيمة غير صالحة = 400.
-    if ((status === 'confirmed' || status === 'preparing') && opts.prepMinutes !== undefined && opts.prepMinutes !== null) {
-      const pm = clampPrepMinutes(opts.prepMinutes);
-      if (pm == null) throw new BadRequestException('وقت التحضير لازم يكون عددًا صحيحًا بين 0 و480 دقيقة');
+    if (prepMinutesOverride != null) {
+      const pm = prepMinutesOverride;
       const dj = await this.findDeliveryForOrder(o);
       if (dj && dj.status === 'pending') {
         dj.prepMinutes = pm;
@@ -5182,6 +5288,19 @@ export class CommerceService {
     if (!opts.autoApprove && o.userId === user.id && !o.isOpenRequest
       && ['with_courier', 'on_way'].includes(o.status)) {
       throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم النشاط أو الدعم');
+    }
+    // Gap-ops A (2026-12-17): both guards above read only the ORDER
+    // status, which can lag the delivery job — a courier who has
+    // picked the goods up (picked_up/on_way) while the order still
+    // reads confirmed/preparing left customer-cancel and vendor-
+    // refuse wide open: full refund + restock while the courier
+    // carries the goods. The job's stage is the truth; once he
+    // holds the goods, neither side cancels/refuses here.
+    {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way'].includes(dj.status)) {
+        throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم النشاط أو الدعم');
+      }
     }
     const statusBefore = o.status;
     const dispatched = await this.orderWasDispatched(o);
@@ -15650,6 +15769,38 @@ export class CommerceService {
     return this.enrichDelivery(d);
   }
 
+  /** Gap-ops A (2026-12-17): apologize/reassign returned the job to
+   *  'pending' but left its orders reading 'with_courier' — a state
+   *  that blocks customer-cancel AND vendor-cancel/refuse, so an
+   *  order whose courier had just walked away could neither move
+   *  nor be cancelled. Put every riding order back to the status it
+   *  had before the courier assignment (from its status history:
+   *  new for an open request, else confirmed/preparing; preparing
+   *  when history has nothing to say, so the staff no-cancel-after-
+   *  preparing rule is never silently relaxed). Runs inside the
+   *  caller's transaction, orders locked in id order. */
+  private async revertOrdersAfterCourierRelease(
+    tx: EntityManager, d: Delivery, actorId: string,
+  ): Promise<void> {
+    const ids = [...new Set(d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])].sort();
+    for (const oid of ids) {
+      const o = await tx.findOne(Order, { where: { id: oid }, lock: { mode: 'pessimistic_write' } });
+      if (!o || !['with_courier', 'on_way'].includes(o.status)) continue;
+      const history = await tx.find(OrderStatusHistory, {
+        where: { orderId: oid }, order: { createdAt: 'DESC' },
+      });
+      const prior = history.find((h) => ['new', 'confirmed', 'preparing'].includes(h.status))?.status;
+      const target = (prior ?? (o.isOpenRequest ? 'new' : 'preparing')) as Order['status'];
+      const claim = await tx.update(Order,
+        { id: oid, status: o.status }, { status: target });
+      if (!claim.affected) continue;
+      await tx.save(OrderStatusHistory, {
+        orderId: oid, status: target, changedBy: actorId,
+        note: 'رجع الطلب لحالته قبل إسناد مسؤول التوصيل — المهمة رجعت للمجمّع',
+      });
+    }
+  }
+
   /** بطاقة مهمة المندوب (أحمد 2026-12-08 §4أ): اعتذار المندوب عن
    *  مشوار قبله — يلغي قبوله من السيستم ويرجع الطلب للمجمّع فورًا.
    *  يختلف عن reject() (رفض عرض قبل القبول): هنا الحالة 'accepted'
@@ -15674,6 +15825,7 @@ export class CommerceService {
       row.courierId = null; // back to the pool — must be null, not undefined (see reject())
       row.handoverRequestedAt = null;
       await tx.save(row);
+      await this.revertOrdersAfterCourierRelease(tx, row, user.id);
       return row;
     });
     await this.freeCourierIfIdle(c.id);
@@ -15776,6 +15928,7 @@ export class CommerceService {
       row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
       row.handoverRequestedAt = null;
       await tx.save(row);
+      await this.revertOrdersAfterCourierRelease(tx, row, user.id);
       return row;
     });
     // AFTER commit: فرّغ القديم، وأشعر الأطراف، وسجّل التدقيق.
