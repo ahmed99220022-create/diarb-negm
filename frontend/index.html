@@ -6808,8 +6808,8 @@ function renderEstateInquiryPage(){
   var signedIn = typeof accountActive === 'function' && accountActive();
   var h = crumb
     + '<div class="panel-head"><h1>' + dnPick('استفسار عن عقار', 'Property inquiry') + '</h1></div>'
-    + '<section class="card" style="padding:16px 18px;margin-bottom:14px" data-screen="estate-inquiry">'
-    + '<b style="font-size:1.15rem">' + dnContentSpan(l.title, l.titleEn) + '</b>'
+    + '<section class="card" style="padding:12px 14px;margin-bottom:12px" data-screen="estate-inquiry">'
+    + '<b style="font-size:1.05rem">' + dnContentSpan(l.title, l.titleEn) + '</b>'
     + '<div class="biz-meta" style="margin-top:6px"><span class="pill pill-new">' + dnContentSpan(l.type || '', l.typeEn) + '</span><span>' + icon('pin') + dnContentSpan(l.areaName || '', l.areaNameEn) + '</span>'
     + (l.size ? '<span>' + dnPick('المساحة: ', 'Area: ') + esc(l.size) + dnPick(' م²', ' m²') + '</span>' : '') + '</div>'
     + '<div class="kv"><span>' + dnPick('المعلن', 'Advertiser') + '</span><b>' + dnContentSpan(adPublicOwnerName(l.owner), l.ownerEn || adPublicOwnerName(l.owner)) + '</b></div>'
