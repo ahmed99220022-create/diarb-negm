@@ -68,7 +68,10 @@ export function normalizeArea(area?: string | null): string {
  *  pass the server-owned `city.zoneKeywords` so an owner keyword edit
  *  changes server and UI together. */
 // من نص العنوان إلى معرّف منطقة التوصيل (بكلمات مفتاحية لكل منطقة)؛ null إن لم يُعرف العنوان.
-export function areaZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
+export function areaZoneId(
+  area?: string | null,
+  keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS,
+): string | null {
   if (!area) return null;
   const bestIn = (text: string): string | null => {
     let bestZone: string | null = null;
@@ -104,7 +107,10 @@ export function areaZoneId(area?: string | null, keywords: Record<string, string
  *  keyword is a place-type designator.
  *  R35 (S12/F-D8): `keywords` defaults to the compiled table. */
 // منطقة سُمّيت على اسم مكان (مثل «عزبة X») — تُطابَق بالاسم لا بالكلمات المفتاحية.
-export function namesakeZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
+export function namesakeZoneId(
+  area?: string | null,
+  keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS,
+): string | null {
   const base = normalizeArea(area);
   if (!base) return null;
   for (const zoneId of Object.keys(keywords)) {
@@ -132,7 +138,12 @@ export const DEFAULT_DELIVERY_FEE = 15;
  *  destination zone instead. The four zone ids are the same tiers the
  *  fee table already uses (z-city / z-near / z-far / z-hamlet). */
 // معرّفات مناطق التوصيل الأربع — نفس شرائح جدول الرسوم.
-export const DELIVERY_ZONE_IDS = ['z-city', 'z-near', 'z-far', 'z-hamlet'] as const;
+export const DELIVERY_ZONE_IDS = [
+  'z-city',
+  'z-near',
+  'z-far',
+  'z-hamlet',
+] as const;
 
 /** Arabic display name of each delivery zone (the seeded tier-row
  *  names; the matrix editor prefers the live tier-row name when it
@@ -185,7 +196,10 @@ export function sameZoneDeliveryFeeOf(value: unknown): number {
  *  البلد» is in the city). Null when the place maps to no zone — the
  *  caller falls back to the legacy per-place fee table. */
 // منطقة مكان ما (بالاسم الصارم أولًا ثم الكلمات المفتاحية)؛ null إن لم تُعرف.
-export function placeZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
+export function placeZoneId(
+  area?: string | null,
+  keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS,
+): string | null {
   return namesakeZoneId(area, keywords) ?? areaZoneId(area, keywords);
 }
 
@@ -230,7 +244,8 @@ export function resolveRouteFee(i: RouteFeeInput): RouteFeeResult {
   const reverseFee = cell(i.reverseFee);
   if (i.originZone && i.destZone) {
     if (matrixFee !== null) return { fee: matrixFee, source: 'matrix' };
-    if (i.originZone === i.destZone) return { fee: i.sameZoneFee, source: 'same-zone' };
+    if (i.originZone === i.destZone)
+      return { fee: i.sameZoneFee, source: 'same-zone' };
     if (reverseFee !== null) return { fee: reverseFee, source: 'reverse' };
   }
   return { fee: i.fallbackFee, source: 'fallback' };
@@ -246,14 +261,25 @@ export function resolveRouteFee(i: RouteFeeInput): RouteFeeResult {
  *  (listings, orders, fees fall back to the area) and the owner /
  *  vendor panel prompts them to add the pin instead of breaking. */
 // هل سجّل التاجر موقعه كاملًا (منطقة + إحداثيات)؟ الصفوف القديمة بلا موقع تستمر وتُطالب بإضافته.
-export function vendorLocationComplete(v: { area?: string | null; lat?: unknown; lng?: unknown }): boolean {
-  return !!(v.area?.trim() && numCoord(v.lat) !== null && numCoord(v.lng) !== null);
+export function vendorLocationComplete(v: {
+  area?: string | null;
+  lat?: unknown;
+  lng?: unknown;
+}): boolean {
+  return !!(
+    v.area?.trim() &&
+    numCoord(v.lat) !== null &&
+    numCoord(v.lng) !== null
+  );
 }
 
 /** Google Maps directions URL for a vendor's registered pin (free
  *  external link — no API key), or null when the vendor has no pin. */
 // رابط اتجاهات جوجل لموقع التاجر؛ null بلا دبوس مسجل.
-export function vendorDirectionsUrl(v: { lat?: unknown; lng?: unknown }): string | null {
+export function vendorDirectionsUrl(v: {
+  lat?: unknown;
+  lng?: unknown;
+}): string | null {
   const lat = numCoord(v.lat);
   const lng = numCoord(v.lng);
   if (lat === null || lng === null) return null;
@@ -278,30 +304,45 @@ export function defaultDeliveryFeeOf(value: unknown): number {
 // من نوع المكان (مدينة/قرية/عزبة) إلى معرّف المنطقة.
 export function zoneIdFromPlaceType(placeType?: string | null): string | null {
   switch ((placeType ?? '').trim()) {
-    case 'center': return 'z-city';
-    case 'near': return 'z-near';
-    case 'far': return 'z-far';
-    case 'hamlet': return 'z-hamlet';
-    default: return null;
+    case 'center':
+      return 'z-city';
+    case 'near':
+      return 'z-near';
+    case 'far':
+      return 'z-far';
+    case 'hamlet':
+      return 'z-hamlet';
+    default:
+      return null;
   }
 }
 
 // هل لهذا النشاط إحداثيات حقيقية مسجلة؟ (بلا إحداثيات لا دبوس على الخريطة أبدًا)
-function hasCoords(p: MerchantPoint): p is MerchantPoint & { lat: number; lng: number } {
-  return typeof p.lat === 'number' && typeof p.lng === 'number'
-    && Number.isFinite(p.lat) && Number.isFinite(p.lng);
+function hasCoords(
+  p: MerchantPoint,
+): p is MerchantPoint & { lat: number; lng: number } {
+  return (
+    typeof p.lat === 'number' &&
+    typeof p.lng === 'number' &&
+    Number.isFinite(p.lat) &&
+    Number.isFinite(p.lng)
+  );
 }
 
 /** Great-circle distance in kilometres (mean Earth radius 6371 km). */
 // المسافة بالكيلومتر بين نقطتين بخط مستقيم (معادلة هافرساين) — للترتيب «الأقرب» فقط، لا تُعرض كمسافة دقيقة.
 export function haversineKm(
-  lat1: number, lng1: number, lat2: number, lng2: number,
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number,
 ): number {
   const toRad = (d: number) => (d * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLng = toRad(lng2 - lng1);
-  const a = Math.sin(dLat / 2) ** 2
-    + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
   return 2 * 6371 * Math.asin(Math.sqrt(a));
 }
 
@@ -310,7 +351,11 @@ export function haversineKm(
  *  registered area name decides — same delivery zone (keyword), else
  *  the same normalised base area; no data at all means far. */
 // هل النشاطان في المنطقة نفسها (أو قريبان جغرافيًا)؟
-export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): boolean {
+export function merchantsAreNear(
+  a: MerchantPoint,
+  b: MerchantPoint,
+  keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS,
+): boolean {
   if (hasCoords(a) && hasCoords(b)) {
     return haversineKm(a.lat, a.lng, b.lat, b.lng) < NEAR_MERCHANT_KM;
   }
@@ -326,7 +371,10 @@ export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint, keywords: R
 /** True when every pair in the list is near (a one-trip group). A list
  *  of 0–1 merchants is trivially one trip. */
 // هل كل الأنشطة في القائمة قريبة من بعضها؟
-export function allMerchantsNear(points: MerchantPoint[], keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): boolean {
+export function allMerchantsNear(
+  points: MerchantPoint[],
+  keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS,
+): boolean {
   for (let i = 0; i < points.length; i++) {
     for (let j = i + 1; j < points.length; j++) {
       if (!merchantsAreNear(points[i], points[j], keywords)) return false;
@@ -343,7 +391,12 @@ export function maxPairwiseKm(points: MerchantPoint[]): number | null {
   for (let i = 0; i < points.length; i++) {
     for (let j = i + 1; j < points.length; j++) {
       if (!hasCoords(points[i]) || !hasCoords(points[j])) return null;
-      const d = haversineKm(points[i].lat!, points[i].lng!, points[j].lat!, points[j].lng!);
+      const d = haversineKm(
+        points[i].lat!,
+        points[i].lng!,
+        points[j].lat!,
+        points[j].lng!,
+      );
       if (max === null || d > max) max = d;
     }
   }
@@ -366,7 +419,9 @@ export function maxPairwiseKm(points: MerchantPoint[]): number | null {
  *  Ordering inside each group is createdAt DESC (the list's standing
  *  order), so the sort is stable and never reorders equal rows. */
 export function vendorDistanceKm(
-  lat: number, lng: number, v: MerchantPoint,
+  lat: number,
+  lng: number,
+  v: MerchantPoint,
 ): number | null {
   // R53 lesson: Postgres decimal columns read back as STRINGS
   // ("30.7515") — numCoord coerces them, or the sort would treat
@@ -411,27 +466,46 @@ export function sortVendorsNearest<T extends NearestSortRow>(
     const t = new Date(r.createdAt).getTime();
     return Number.isFinite(t) ? t : 0;
   };
-  if (typeof opts.lat === 'number' && typeof opts.lng === 'number'
-    && Number.isFinite(opts.lat) && Number.isFinite(opts.lng)) {
+  if (
+    typeof opts.lat === 'number' &&
+    typeof opts.lng === 'number' &&
+    Number.isFinite(opts.lat) &&
+    Number.isFinite(opts.lng)
+  ) {
     const annotated = rows.map((r, i) => ({
-      row: r, i,
+      row: r,
+      i,
       distanceKm: vendorDistanceKm(opts.lat as number, opts.lng as number, r),
     }));
     annotated.sort((a, b) => {
-      if (a.distanceKm === null && b.distanceKm === null) return createdMs(b.row) - createdMs(a.row) || a.i - b.i;
+      if (a.distanceKm === null && b.distanceKm === null)
+        return createdMs(b.row) - createdMs(a.row) || a.i - b.i;
       if (a.distanceKm === null) return 1;
       if (b.distanceKm === null) return -1;
       if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
       return createdMs(b.row) - createdMs(a.row) || a.i - b.i;
     });
-    return annotated.map(({ row, distanceKm }) => ({ ...row, distanceKm, inMyZone: null }));
+    return annotated.map(({ row, distanceKm }) => ({
+      ...row,
+      distanceKm,
+      inMyZone: null,
+    }));
   }
   if (opts.area) {
     const annotated = rows.map((r, i) => ({
-      row: r, i, rank: zoneRank(opts.area ?? null, r.area),
+      row: r,
+      i,
+      rank: zoneRank(opts.area ?? null, r.area),
     }));
-    annotated.sort((a, b) => (a.rank - b.rank) || (createdMs(b.row) - createdMs(a.row)) || (a.i - b.i));
-    return annotated.map(({ row, rank }) => ({ ...row, distanceKm: null, inMyZone: rank === 0 }));
+    annotated.sort(
+      (a, b) =>
+        a.rank - b.rank || createdMs(b.row) - createdMs(a.row) || a.i - b.i,
+    );
+    return annotated.map(({ row, rank }) => ({
+      ...row,
+      distanceKm: null,
+      inMyZone: rank === 0,
+    }));
   }
   return rows.map((r) => ({ ...r, distanceKm: null, inMyZone: null }));
 }
@@ -456,12 +530,15 @@ export interface CourierPoint {
 // حوّل أي قيمة إلى رقم إحداثي صالح، أو null إن كانت غير صالحة.
 export function numCoord(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
-  if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
+  if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)))
+    return Number(v);
   return null;
 }
 
 // هل لدى المندوب موقع حيّ مسجل؟
-function courierHasCoords(c: CourierPoint): c is CourierPoint & { lat: number; lng: number } {
+function courierHasCoords(
+  c: CourierPoint,
+): c is CourierPoint & { lat: number; lng: number } {
   return numCoord(c.lat) !== null && numCoord(c.lng) !== null;
 }
 
@@ -491,7 +568,8 @@ export function courierDistanceKm(
   const vLng = vendor ? numCoord(vendor.lng) : null;
   const cLat = numCoord(c.lat);
   const cLng = numCoord(c.lng);
-  if (vLat === null || vLng === null || cLat === null || cLng === null) return null;
+  if (vLat === null || vLng === null || cLat === null || cLng === null)
+    return null;
   return haversineKm(vLat, vLng, cLat, cLng);
 }
 
@@ -526,16 +604,22 @@ export function sortCouriersForVendor<T extends CourierPoint>(
   });
   withDist.sort((a, b) => {
     const group = (x: (typeof withDist)[number]) =>
-      (x._fresh && x.distanceKm !== null) ? 0
-      : x._fresh ? 1
-      : x._hasLoc ? 2 : 3;
-    const ga = group(a); const gb = group(b);
+      x._fresh && x.distanceKm !== null ? 0 : x._fresh ? 1 : x._hasLoc ? 2 : 3;
+    const ga = group(a);
+    const gb = group(b);
     if (ga !== gb) return ga - gb;
-    if (ga === 0 && a.distanceKm !== b.distanceKm) return (a.distanceKm ?? 0) - (b.distanceKm ?? 0);
+    if (ga === 0 && a.distanceKm !== b.distanceKm)
+      return (a.distanceKm ?? 0) - (b.distanceKm ?? 0);
     if (a._lastMs !== b._lastMs) return b._lastMs - a._lastMs;
     return a._createdMs - b._createdMs;
   });
-  return withDist.map(({ _fresh, _hasLoc, _lastMs, _createdMs, ...rest }) => { void _fresh; void _hasLoc; void _lastMs; void _createdMs; return rest as (T & { distanceKm: number | null }); });
+  return withDist.map(({ _fresh, _hasLoc, _lastMs, _createdMs, ...rest }) => {
+    void _fresh;
+    void _hasLoc;
+    void _lastMs;
+    void _createdMs;
+    return rest as T & { distanceKm: number | null };
+  });
 }
 
 // ---- تنبيه «المندوب قرب منك» (فكرة 8 من better-features-PROPOSAL.md) ----
@@ -560,15 +644,31 @@ export const COURIER_NEARBY_TOWN_SPEED_KMH = 20;
 
 // هل الإحداثيتان صالحتان (أرقام محدودة وفي النطاق الجغرافي)؟
 export function isValidLatLng(lat: unknown, lng: unknown): lat is number {
-  return typeof lat === 'number' && typeof lng === 'number'
-    && Number.isFinite(lat) && Number.isFinite(lng)
-    && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
 }
 
 /** الوقت المتوقع بالدقائق لمسافة (كم) بالسرعة المعطاة — سقف صحيح،
 // بحد أدنى دقيقة واحدة (مسافة صفر لا تعني «وصل فورًا» في نص الإشعار). */
-export function etaMinutesForKm(km: number, speedKmh: number = COURIER_NEARBY_TOWN_SPEED_KMH): number {
-  if (!Number.isFinite(km) || km <= 0 || !Number.isFinite(speedKmh) || speedKmh <= 0) return 1;
+export function etaMinutesForKm(
+  km: number,
+  speedKmh: number = COURIER_NEARBY_TOWN_SPEED_KMH,
+): number {
+  if (
+    !Number.isFinite(km) ||
+    km <= 0 ||
+    !Number.isFinite(speedKmh) ||
+    speedKmh <= 0
+  )
+    return 1;
   return Math.max(1, Math.ceil((km / speedKmh) * 60));
 }
 
@@ -585,15 +685,18 @@ export function etaMinutesAr(etaMinutes: number): string {
  *  ولا «بعيد»، فلا إشعار يُبنى على تخمين أبدًا. */
 // هل المندوب قريب من مكان التوصيل؟ null بلا إحداثيات صالحة من الطرفين.
 export function courierNearDestination(
-  courierLat: unknown, courierLng: unknown,
-  destLat: unknown, destLng: unknown,
+  courierLat: unknown,
+  courierLng: unknown,
+  destLat: unknown,
+  destLng: unknown,
   thresholdKm: number = COURIER_NEARBY_KM,
 ): { near: boolean; distanceKm: number; etaMinutes: number } | null {
   const cLat = numCoord(courierLat);
   const cLng = numCoord(courierLng);
   const dLat = numCoord(destLat);
   const dLng = numCoord(destLng);
-  if (cLat === null || cLng === null || dLat === null || dLng === null) return null;
+  if (cLat === null || cLng === null || dLat === null || dLng === null)
+    return null;
   if (!isValidLatLng(cLat, cLng) || !isValidLatLng(dLat, dLng)) return null;
   const distanceKm = haversineKm(cLat, cLng, dLat, dLng);
   return {
@@ -614,5 +717,5 @@ export function courierNearDestination(
 // وسم push قصير (≤32 حرفًا) لإشعار قرب المندوب — فريد لكل طلب.
 export function courierNearbyPushTag(orderId: string): string {
   const clean = String(orderId ?? '').replace(/[^A-Za-z0-9\-_]/g, '');
-  return (`near-${clean}`).slice(0, 32);
+  return `near-${clean}`.slice(0, 32);
 }
