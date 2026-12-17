@@ -3,8 +3,18 @@
 // analysis where practical). Money is stored as integer piasters? No — as numeric
 // EGP with 2 decimals (type 'decimal'), matching the spec currency EGP.
 import {
-  Entity, PrimaryGeneratedColumn, PrimaryColumn, Column, CreateDateColumn, UpdateDateColumn,
-  Index, Unique, Check, ManyToOne, OneToMany, JoinColumn,
+  Entity,
+  PrimaryGeneratedColumn,
+  PrimaryColumn,
+  Column,
+  CreateDateColumn,
+  UpdateDateColumn,
+  Index,
+  Unique,
+  Check,
+  ManyToOne,
+  OneToMany,
+  JoinColumn,
 } from 'typeorm';
 
 /** TIMESTAMP RULE (fix round 15, R-17, 2026-11-30) — every column that
@@ -25,9 +35,13 @@ import {
 export type Role = 'customer' | 'vendor' | 'courier' | 'admin';
 export type UserStatus = 'active' | 'blocked' | 'suspended' | 'banned';
 export type PaymentMethod =
-  | 'vodafone_cash' | 'etisalat_cash' | 'orange_cash'
-  | 'instapay' | 'bank_transfer'
-  | 'cash_on_delivery' | 'cash_on_site'
+  | 'vodafone_cash'
+  | 'etisalat_cash'
+  | 'orange_cash'
+  | 'instapay'
+  | 'bank_transfer'
+  | 'cash_on_delivery'
+  | 'cash_on_site'
   | 'card_gateway';
 // 'visa' | 'mastercard' are NOT method codes. Ahmed 2026-12-16:
 // card payment is a hosted-gateway foundation, OFF and hidden from
@@ -39,30 +53,61 @@ export type PaymentMethod =
  *  'card_gateway' exists in the type only for the hidden foundation;
  *  every offer path gates it on owner activation + vendor inclusion. */
 export type OrderStatus =
-  | 'awaiting_payment_confirmation' | 'new' | 'confirmed' | 'preparing'
-  | 'with_courier' | 'on_way' | 'delivered' | 'cancelled';
+  | 'awaiting_payment_confirmation'
+  | 'new'
+  | 'confirmed'
+  | 'preparing'
+  | 'with_courier'
+  | 'on_way'
+  | 'delivered'
+  | 'cancelled';
 export type PaymentStatus =
-  | 'awaiting_payment_confirmation' | 'receipt_submitted' | 'paid' | 'partially_paid' | 'pending_cod' | 'refunded';
+  | 'awaiting_payment_confirmation'
+  | 'receipt_submitted'
+  | 'paid'
+  | 'partially_paid'
+  | 'pending_cod'
+  | 'refunded';
 export type BookingStatus =
-  | 'awaiting_payment_confirmation' | 'confirmed' | 'cancelled'
-  | 'completed' | 'no_show';
+  | 'awaiting_payment_confirmation'
+  | 'confirmed'
+  | 'cancelled'
+  | 'completed'
+  | 'no_show';
 export type DeliveryStatus =
-  | 'pending' | 'accepted' | 'picked_up' | 'on_way' | 'delivered' | 'cancelled';
+  'pending' | 'accepted' | 'picked_up' | 'on_way' | 'delivered' | 'cancelled';
 export type VendorStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
-export type CourierStatus = 'pending_approval' | 'approved' | 'rejected' | 'suspended';
-export type SubscriptionStatus = 'active' | 'grace' | 'past_due' | 'suspended' | 'cancelled';
-export type BadgeStatus = 'unverified' | 'docs_pending' | 'verified' | 'trusted' | 'premium_partner';
-export type TicketType = 'order_issue' | 'booking_issue' | 'payment' | 'delivery' | 'account' | 'other';
+export type CourierStatus =
+  'pending_approval' | 'approved' | 'rejected' | 'suspended';
+export type SubscriptionStatus =
+  'active' | 'grace' | 'past_due' | 'suspended' | 'cancelled';
+export type BadgeStatus =
+  'unverified' | 'docs_pending' | 'verified' | 'trusted' | 'premium_partner';
+export type TicketType =
+  | 'order_issue'
+  | 'booking_issue'
+  | 'payment'
+  | 'delivery'
+  | 'account'
+  | 'other';
 /** R47 (a) — the ticket's own category as the user chose it in the Help
  *  Center form: complaint (شكوى) / suggestion (اقتراح) / inquiry (استفسار).
  *  This is NOT the problem kind (TicketType: order/booking/payment/…) —
  *  it is the label both «تذاكري» and the admin «الدعم» list display. */
 export type TicketCategory = 'complaint' | 'suggestion' | 'inquiry';
-export type TicketStatus = 'new' | 'under_review' | 'in_progress' | 'waiting_customer' | 'resolved' | 'closed';
+export type TicketStatus =
+  | 'new'
+  | 'under_review'
+  | 'in_progress'
+  | 'waiting_customer'
+  | 'resolved'
+  | 'closed';
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
-export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
+export type TaskStatus =
+  'open' | 'in_progress' | 'blocked' | 'done' | 'cancelled';
 export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
-export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped' | 'banned';
+export type AdStatus =
+  'pending' | 'approved' | 'rejected' | 'stopped' | 'banned';
 export type AdPackage = 'weekly' | 'monthly';
 /** Ad payment state (D-05 campaigns): the payment state of a paid
  *  campaign's package. 'unpaid' = package price due and not yet
@@ -71,23 +116,26 @@ export type AdPackage = 'weekly' | 'monthly';
  *  owner confirmed the receipt; 'paid' = legacy value (kept for
  *  existing rows). Estate listings are free (no per-ad fee) and
  *  always carry 'unpaid' with no price due — nothing is gated on it. */
-export type AdPaymentStatus = 'unpaid' | 'receipt_submitted' | 'verified' | 'paid';
+export type AdPaymentStatus =
+  'unpaid' | 'receipt_submitted' | 'verified' | 'paid';
 /** R35 (D-01) — the «النوع» values the estate form offers. An ad is an
  *  estate listing iff its targetSectionId is the real-estate category
  *  OR its adType is one of these (the frontend estate form only
  *  offers these five; the classified form's AD_TYPES has none of
  *  them, so the two signals never collide). */
 export const ESTATE_AD_TYPES: string[] = [
-  'شقة للبيع', 'شقة للإيجار', 'أرض للبيع', 'محل للإيجار', 'مكتب إداري',
+  'شقة للبيع',
+  'شقة للإيجار',
+  'أرض للبيع',
+  'محل للإيجار',
+  'مكتب إداري',
 ];
 /** قسم السيارات (أحمد 2026-12-09) — «النوع» بتاع إعلانات بيع
  *  السيارات (مستعملة/جديدة): إعلان بيع سيارة بلا رسم نشر زي
  *  العقارات (معفي من باقة D-05) تحت اشتراك التاجر — بلا رسم لكل
  *  إعلان؛ التواصل مجاني للعميل. التأجير والورشة مش إعلانات بيع
  *  أصلًا (حجز/تواصل). */
-export const CARS_SALE_AD_TYPES: string[] = [
-  'سيارات ومركبات', 'سيارات جديدة',
-];
+export const CARS_SALE_AD_TYPES: string[] = ['سيارات ومركبات', 'سيارات جديدة'];
 /** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
  *  «الإعلانات المبوبة», fix round 15 R-18 — it replaced the two legacy
  *  activities «إعلانات أهالي ديرب» + «سوق ديرب المستعمل») carries a
@@ -96,17 +144,40 @@ export const CARS_SALE_AD_TYPES: string[] = [
  *  5–6. The frontend reads it from GET /ads/types; createAd rejects a
  *  type outside this list (400). */
 export const AD_TYPES: string[] = [
-  'بيع', 'شراء', 'إيجار', 'خدمة', 'عرض عمل', 'مطلوب موظف',
-  'مفقودات', 'موجودات', 'مناسبة', 'سيارات ومركبات', 'سيارات جديدة', 'موبايلات',
-  'أثاث مستعمل', 'أجهزة كهربائية', 'إلكترونيات', 'ملابس',
-  'عقارات', 'أراضي', 'محلات', 'حيوانات', 'مستلزمات أطفال',
-  'أدوات منزلية', 'كتب وتعليم', 'رياضة', 'صحة', 'إعلان عام', 'أخرى',
+  'بيع',
+  'شراء',
+  'إيجار',
+  'خدمة',
+  'عرض عمل',
+  'مطلوب موظف',
+  'مفقودات',
+  'موجودات',
+  'مناسبة',
+  'سيارات ومركبات',
+  'سيارات جديدة',
+  'موبايلات',
+  'أثاث مستعمل',
+  'أجهزة كهربائية',
+  'إلكترونيات',
+  'ملابس',
+  'عقارات',
+  'أراضي',
+  'محلات',
+  'حيوانات',
+  'مستلزمات أطفال',
+  'أدوات منزلية',
+  'كتب وتعليم',
+  'رياضة',
+  'صحة',
+  'إعلان عام',
+  'أخرى',
 ];
 /** Viewing-request status: pending (new) / confirmed (owner confirmed
  *  the slot) / cancelled (customer or owner cancelled) / rejected
  *  (owner declined). Only pending/confirmed block the slot. */
 export type ViewingStatus = 'pending' | 'confirmed' | 'cancelled' | 'rejected';
-export type EmployeeAccountStatus = 'active' | 'suspended' | 'on_leave' | 'terminated';
+export type EmployeeAccountStatus =
+  'active' | 'suspended' | 'on_leave' | 'terminated';
 
 /** Vendor direct-payment details (Ahmed 2026-11-25 20:07).
  *  The vendor registers ONLY the methods he actually has. Money goes
@@ -140,7 +211,11 @@ export interface PaymentDetails {
 
 /** The ONLY direct-payment methods (customer transfers from his own app). */
 export const DIRECT_PAYMENT_METHODS: PaymentMethod[] = [
-  'vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer',
+  'vodafone_cash',
+  'etisalat_cash',
+  'orange_cash',
+  'instapay',
+  'bank_transfer',
 ];
 
 /** R63 — the methods a vendor may explicitly enable: the five direct
@@ -152,19 +227,26 @@ export const CARD_GATEWAY_METHOD: PaymentMethod = 'card_gateway';
  *  deliberately NOT in DIRECT_PAYMENT_METHODS: no vendor number, no
  *  receipt/OCR flow — hosted checkout + signed webhook only. */
 export const ONLINE_PAYMENT_METHODS: PaymentMethod[] = [
-  ...DIRECT_PAYMENT_METHODS, CARD_GATEWAY_METHOD,
+  ...DIRECT_PAYMENT_METHODS,
+  CARD_GATEWAY_METHOD,
 ];
 export const ENABLEABLE_PAYMENT_METHODS: PaymentMethod[] = [
-  ...DIRECT_PAYMENT_METHODS, CARD_GATEWAY_METHOD, 'cash_on_delivery',
+  ...DIRECT_PAYMENT_METHODS,
+  CARD_GATEWAY_METHOD,
+  'cash_on_delivery',
 ];
 
 /** سياسة دفع الحجوزات للتاجر (Ahmed 2026-12-08 20:24 + 20:29):
  *  4 اختيارات يختار التاجر واحدًا منها — كله أونلاين، كله كاش،
  *  جزء أونلاين + الباقي كاش عند الحضور، جزء أونلاين + الباقي
  *  أونلاين عند الحضور. */
-export type VendorPaymentMode = 'online_full' | 'cash_full' | 'split_cash' | 'split_online';
+export type VendorPaymentMode =
+  'online_full' | 'cash_full' | 'split_cash' | 'split_online';
 export const VENDOR_PAYMENT_MODES: VendorPaymentMode[] = [
-  'online_full', 'cash_full', 'split_cash', 'split_online',
+  'online_full',
+  'cash_full',
+  'split_cash',
+  'split_online',
 ];
 /** طريقة تحصيل الباقي في التقسيم: كاش عند الحضور أو أونلاين عند الحضور. */
 export type BalanceMethod = 'cash_on_delivery' | 'online';
@@ -189,17 +271,23 @@ export function cappedDepositAmount(deposit: unknown, total: unknown): number {
 /** الوضع الافتراضي لتاجر لسه محددش سياسته: كله أونلاين. */
 export const DEFAULT_VENDOR_PAYMENT_MODE: VendorPaymentMode = 'online_full';
 /** الوضع الفعلي لتاجر: NULL (لسه محددش) = الافتراضي. */
-export function vendorPaymentMode(v: { paymentMode?: VendorPaymentMode | null } | null | undefined): VendorPaymentMode {
-  return (v && VENDOR_PAYMENT_MODES.includes(v.paymentMode as VendorPaymentMode))
+export function vendorPaymentMode(
+  v: { paymentMode?: VendorPaymentMode | null } | null | undefined,
+): VendorPaymentMode {
+  return v && VENDOR_PAYMENT_MODES.includes(v.paymentMode as VendorPaymentMode)
     ? (v.paymentMode as VendorPaymentMode)
     : DEFAULT_VENDOR_PAYMENT_MODE;
 }
 /** هل الوضع ده تقسيم (عربون + باقي)؟ */
-export function isSplitPaymentMode(mode: VendorPaymentMode | null | undefined): boolean {
+export function isSplitPaymentMode(
+  mode: VendorPaymentMode | null | undefined,
+): boolean {
   return mode === 'split_cash' || mode === 'split_online';
 }
 /** طريقة تحصيل الباقي لوضعٍ ما (null للكامل — مفيش باقي أصلًا). */
-export function balanceMethodForMode(mode: VendorPaymentMode | null | undefined): BalanceMethod | null {
+export function balanceMethodForMode(
+  mode: VendorPaymentMode | null | undefined,
+): BalanceMethod | null {
   if (mode === 'split_cash') return 'cash_on_delivery';
   if (mode === 'split_online') return 'online';
   return null;
@@ -209,7 +297,12 @@ export function balanceMethodForMode(mode: VendorPaymentMode | null | undefined)
  *  ملاهي أطفال، بلايستيشن، بولينج — والقائمة قابلة للإضافة: أي نص
  *  حر (حتى 40 حرفًا) يتقبل كنوع جديد، فيظهر كخيار تصفية في القسم.
  *  القيم المخزنة مفاتيح لاتينية؛ العربي للعرض بس. */
-export const OUTINGS_VENUE_TYPES = ['kids_play', 'playstation', 'bowling', 'other'] as const;
+export const OUTINGS_VENUE_TYPES = [
+  'kids_play',
+  'playstation',
+  'bowling',
+  'other',
+] as const;
 export type OutingsVenueType = (typeof OUTINGS_VENUE_TYPES)[number];
 export const OUTINGS_VENUE_TYPE_LABELS_AR: Record<string, string> = {
   kids_play: 'ملاهي أطفال',
@@ -234,7 +327,9 @@ export function normalizeOutingsSubtype(value: unknown): string | null {
   return t;
 }
 /** التسمية العربية لنوع مكان ألعاب مخزّن (مفتاح معروف أو نص حر). */
-export function outingsSubtypeLabelAr(subtype: string | null | undefined): string | null {
+export function outingsSubtypeLabelAr(
+  subtype: string | null | undefined,
+): string | null {
   if (!subtype) return null;
   return OUTINGS_VENUE_TYPE_LABELS_AR[subtype] ?? subtype;
 }
@@ -248,14 +343,32 @@ export function paymentDetailForMethod(
    *  disabled returns null even when its number is still stored
    *  (D2: disabling keeps the number). */
   enabled?: PaymentMethod[] | null,
-): { method: PaymentMethod; label: string; value: string; bankName?: string; bankAccountName?: string } | null {
+): {
+  method: PaymentMethod;
+  label: string;
+  value: string;
+  bankName?: string;
+  bankAccountName?: string;
+} | null {
   if (!d) return null;
   if (enabled && !enabled.includes(method)) return null;
   switch (method) {
-    case 'vodafone_cash': return d.wallets?.vodafone ? { method, label: 'Vodafone Cash', value: d.wallets.vodafone } : null;
-    case 'etisalat_cash': return d.wallets?.etisalat ? { method, label: 'Etisalat Cash', value: d.wallets.etisalat } : null;
-    case 'orange_cash': return d.wallets?.orange ? { method, label: 'Orange Cash', value: d.wallets.orange } : null;
-    case 'instapay': return d.instapay ? { method, label: 'InstaPay', value: d.instapay } : null;
+    case 'vodafone_cash':
+      return d.wallets?.vodafone
+        ? { method, label: 'Vodafone Cash', value: d.wallets.vodafone }
+        : null;
+    case 'etisalat_cash':
+      return d.wallets?.etisalat
+        ? { method, label: 'Etisalat Cash', value: d.wallets.etisalat }
+        : null;
+    case 'orange_cash':
+      return d.wallets?.orange
+        ? { method, label: 'Orange Cash', value: d.wallets.orange }
+        : null;
+    case 'instapay':
+      return d.instapay
+        ? { method, label: 'InstaPay', value: d.instapay }
+        : null;
     case 'bank_transfer': {
       // اسم البنك + اسم صاحب الحساب يرجعوا مع الرقم — العميل يشوف
       // «البنك + رقم الحساب + اسم صاحب الحساب» في شاشة الدفع (اسم
@@ -265,20 +378,37 @@ export function paymentDetailForMethod(
       // never be returned as `value`. Emit only the account-number
       // string (+ bank name + holder name as flat fields).
       const raw: unknown = d.bankAccount;
-      const nested = raw && typeof raw === 'object'
-        ? raw as { accountNumber?: unknown; bankName?: unknown; accountHolderName?: unknown } : null;
+      const nested =
+        raw && typeof raw === 'object'
+          ? (raw as {
+              accountNumber?: unknown;
+              bankName?: unknown;
+              accountHolderName?: unknown;
+            })
+          : null;
       const num = typeof raw === 'string' ? raw : nested?.accountNumber;
       if (!num || typeof num !== 'string') return null;
-      const out: { method: PaymentMethod; label: string; value: string; bankName?: string; bankAccountName?: string } =
-        { method, label: 'Bank account', value: num };
-      const bn = (d.bankName?.trim()) || (typeof nested?.bankName === 'string' ? nested.bankName.trim() : '');
+      const out: {
+        method: PaymentMethod;
+        label: string;
+        value: string;
+        bankName?: string;
+        bankAccountName?: string;
+      } = { method, label: 'Bank account', value: num };
+      const bn =
+        d.bankName?.trim() ||
+        (typeof nested?.bankName === 'string' ? nested.bankName.trim() : '');
       if (bn) out.bankName = bn;
-      const holder = (d.bankAccountName?.trim())
-        || (typeof nested?.accountHolderName === 'string' ? nested.accountHolderName.trim() : '');
+      const holder =
+        d.bankAccountName?.trim() ||
+        (typeof nested?.accountHolderName === 'string'
+          ? nested.accountHolderName.trim()
+          : '');
       if (holder) out.bankAccountName = holder;
       return out;
     }
-    default: return null;
+    default:
+      return null;
   }
 }
 
@@ -296,19 +426,29 @@ export function paymentDetailNameForMethod(
   if (!d) return null;
   if (enabled && !enabled.includes(method)) return null;
   switch (method) {
-    case 'vodafone_cash': return d.walletNames?.vodafone?.trim() || null;
-    case 'etisalat_cash': return d.walletNames?.etisalat?.trim() || null;
-    case 'orange_cash': return d.walletNames?.orange?.trim() || null;
-    case 'instapay': return d.instapayName?.trim() || null;
+    case 'vodafone_cash':
+      return d.walletNames?.vodafone?.trim() || null;
+    case 'etisalat_cash':
+      return d.walletNames?.etisalat?.trim() || null;
+    case 'orange_cash':
+      return d.walletNames?.orange?.trim() || null;
+    case 'instapay':
+      return d.instapayName?.trim() || null;
     case 'bank_transfer': {
       const raw: unknown = d.bankAccount;
-      const nested = raw && typeof raw === 'object'
-        ? raw as { accountHolderName?: unknown } : null;
-      return d.bankAccountName?.trim()
-        || (typeof nested?.accountHolderName === 'string'
-          ? nested.accountHolderName.trim() || null : null);
+      const nested =
+        raw && typeof raw === 'object'
+          ? (raw as { accountHolderName?: unknown })
+          : null;
+      return (
+        d.bankAccountName?.trim() ||
+        (typeof nested?.accountHolderName === 'string'
+          ? nested.accountHolderName.trim() || null
+          : null)
+      );
     }
-    default: return null;
+    default:
+      return null;
   }
 }
 
@@ -331,7 +471,8 @@ export function availablePaymentMethods(
     for (const m of DIRECT_PAYMENT_METHODS) {
       if (enabled.includes(m) && paymentDetailForMethod(m, d)) out.push(m);
     }
-    if (cardGatewayActive && enabled.includes(CARD_GATEWAY_METHOD)) out.push(CARD_GATEWAY_METHOD);
+    if (cardGatewayActive && enabled.includes(CARD_GATEWAY_METHOD))
+      out.push(CARD_GATEWAY_METHOD);
     return out;
   }
   const out: PaymentMethod[] = ['cash_on_delivery'];
@@ -355,10 +496,15 @@ export const BANK_ACCOUNT_RE = /^[A-Za-z0-9]{8,34}$/;
 
 /** R63 (D6) — is this value well-formed for the method? Cash has
  *  no number and is never checked here. */
-export function paymentMethodValueValid(method: PaymentMethod, value: string): boolean {
+export function paymentMethodValueValid(
+  method: PaymentMethod,
+  value: string,
+): boolean {
   const v = (value ?? '').trim();
   switch (method) {
-    case 'vodafone_cash': case 'etisalat_cash': case 'orange_cash':
+    case 'vodafone_cash':
+    case 'etisalat_cash':
+    case 'orange_cash':
       return WALLET_NUMBER_RE.test(v);
     case 'instapay':
       return v.length >= 3 && v.length <= 64 && INSTAPAY_VALUE_RE.test(v);
@@ -404,31 +550,58 @@ export function validateVendorPaymentPolicy(
   // stays «no deposit». A legacy out-of-bound stored value surfaces
   // here on the next payment save with this named message (set a
   // valid amount or clear it) instead of silently pricing orders.
-  if (depositAmount !== undefined && depositAmount !== null && depositAmount !== '') {
+  if (
+    depositAmount !== undefined &&
+    depositAmount !== null &&
+    depositAmount !== ''
+  ) {
     const dep = Number(depositAmount);
     if (!Number.isFinite(dep)) throw new Error('مبلغ العربون لازم يكون رقمًا');
-    if (dep < VENDOR_DEPOSIT_MIN_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MIN_EGP} جنيه على الأقل`);
-    if (dep > VENDOR_DEPOSIT_MAX_EGP) throw new Error(`مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MAX_EGP} جنيه على الأكثر`);
+    if (dep < VENDOR_DEPOSIT_MIN_EGP)
+      throw new Error(
+        `مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MIN_EGP} جنيه على الأقل`,
+      );
+    if (dep > VENDOR_DEPOSIT_MAX_EGP)
+      throw new Error(
+        `مبلغ العربون لازم يكون ${VENDOR_DEPOSIT_MAX_EGP} جنيه على الأكثر`,
+      );
   }
   if (mode === undefined || mode === null) return;
-  if (typeof mode !== 'string' || !VENDOR_PAYMENT_MODES.includes(mode as VendorPaymentMode)) {
-    throw new Error(`طريقة دفع غير معروفة: ${String(mode)}`);
+  if (
+    typeof mode !== 'string' ||
+    !VENDOR_PAYMENT_MODES.includes(mode as VendorPaymentMode)
+  ) {
+    throw new Error(
+      `طريقة دفع غير معروفة: ${typeof mode === 'string' || typeof mode === 'number' ? String(mode) : typeof mode}`,
+    );
   }
   const m = mode as VendorPaymentMode;
-  const offered = availablePaymentMethods(details ?? {}, enabled ?? null, cardGatewayActive);
+  const offered = availablePaymentMethods(
+    details ?? {},
+    enabled ?? null,
+    cardGatewayActive,
+  );
   const hasDirect = offered.some((x) => ONLINE_PAYMENT_METHODS.includes(x));
   const hasCash = offered.includes('cash_on_delivery');
   if (m === 'online_full' && !hasDirect) {
-    throw new Error('الدفع الكامل أونلاين يحتاج طريقة أونلاين مفعّلة واحدة على الأقل');
+    throw new Error(
+      'الدفع الكامل أونلاين يحتاج طريقة أونلاين مفعّلة واحدة على الأقل',
+    );
   }
   if (m === 'cash_full' && !hasCash) {
     throw new Error('الدفع الكامل كاش يحتاج «الدفع عند الاستلام» مفعّلًا');
   }
   if (isSplitPaymentMode(m)) {
     if (!hasDirect) {
-      throw new Error('الدفع الجزئي يحتاج طريقة أونلاين مفعّلة — العربون بيتدفع أونلاين دائمًا');
+      throw new Error(
+        'الدفع الجزئي يحتاج طريقة أونلاين مفعّلة — العربون بيتدفع أونلاين دائمًا',
+      );
     }
-    if (depositAmount === undefined || depositAmount === null || depositAmount === '') {
+    if (
+      depositAmount === undefined ||
+      depositAmount === null ||
+      depositAmount === ''
+    ) {
       throw new Error('الدفع الجزئي يحتاج مبلغ عربون — حدد مبلغ العربون');
     }
     // Bounds already enforced above for any stored deposit value.
@@ -441,7 +614,8 @@ export function validateVendorPaymentSave(
 ): string | null {
   const details = d ?? {};
   if (enabled !== undefined && enabled !== null) {
-    if (!Array.isArray(enabled)) return 'قائمة طرق الدفع المفعّلة يجب أن تكون قائمة';
+    if (!Array.isArray(enabled))
+      return 'قائمة طرق الدفع المفعّلة يجب أن تكون قائمة';
     const seen = new Set<string>();
     for (const m of enabled) {
       if (typeof m !== 'string' || !ENABLEABLE_PAYMENT_METHODS.includes(m)) {
@@ -521,7 +695,8 @@ export class User {
    *  (different professions → different titles per vendor), and the
    *  same field serves the customer honorific («السيد/السيدة»).
    *  Added by synchronize (house style, no SQL migration). */
-  @Column({ type: 'varchar', nullable: true }) gender?: 'male' | 'female' | null;
+  @Column({ type: 'varchar', nullable: true }) gender?:
+    'male' | 'female' | null;
   @Column({ type: 'varchar', default: 'customer' }) role!: Role;
   @Column({ type: 'varchar', default: 'active' }) status!: UserStatus;
   /** R35 (D-23) — owner toggle: may this user write reviews/ratings?
@@ -533,7 +708,8 @@ export class User {
   /** إيقاف التقييم لمدة (أحمد 2026-12-15): تاريخ انتهاء الإيقاف —
    *  بعده canReview يرجع مسموحًا تلقائيًا. NULL = إيقاف دائم.
    *  Migration: prio-roles-grant-duration.sql. */
-  @Column({ type: 'timestamptz', nullable: true }) canReviewExpiresAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  canReviewExpiresAt?: Date | null;
   /** True once the user completed the 6-digit email activation code flow
    *  (POST /auth/verify-email). Email login is rejected until then. */
   @Column({ default: false }) emailVerified!: boolean;
@@ -555,7 +731,8 @@ export class User {
    *  First activation wins: a later vouch/code never overwrites the
    *  method that first activated the account. Added by synchronize
    *  (house style, no SQL migration). */
-  @Column({ type: 'varchar', nullable: true }) activationMethod?: 'code' | 'manual' | null;
+  @Column({ type: 'varchar', nullable: true }) activationMethod?:
+    'code' | 'manual' | null;
   /** True while a temporary password (employee temp password or an admin
    *  reset) is in force — the user MUST change it on next login. */
   @Column({ default: false }) mustChangePassword!: boolean;
@@ -583,7 +760,8 @@ export class User {
    *  server-side on every create. */
   @Column({ default: true }) canAds!: boolean;
   /** إيقاف الإعلانات لمدة — زي canReviewExpiresAt بالظبط. */
-  @Column({ type: 'timestamptz', nullable: true }) canAdsExpiresAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  canAdsExpiresAt?: Date | null;
   /** S4b — fake-receipt strikes: how many of this customer's payment
    *  confirmations were rejected AS FAKE (reasonCode 'fake' — a forged
    *  / someone-else's receipt, not a merely unclear one). 2 strikes →
@@ -598,8 +776,10 @@ export class User {
    *  direct method AND at receipt submission; /auth/me exposes it so
    *  the UI hides online methods for a locked customer. */
   @Column({ default: false }) onlinePayLocked!: boolean;
-  @Column({ type: 'timestamptz', nullable: true }) onlinePayLockedAt?: Date | null;
-  @Column({ type: 'varchar', nullable: true }) onlinePayLockReason?: string | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  onlinePayLockedAt?: Date | null;
+  @Column({ type: 'varchar', nullable: true }) onlinePayLockReason?:
+    string | null;
   /** Custom staff role (e.g. vendor receptionist with limited permissions).
    *  When set, the user's effective permissions come from this role instead
    *  of the base role — Ahmed manages these roles from the admin panel. */
@@ -610,13 +790,15 @@ export class User {
    *  الدور — بعده effectivePermissions تتجاهل الدور ونطاقه وصاحبه
    *  يرجع لقدراته العادية. NULL = منح دائم (كل الصفوف القديمة).
    *  Migration: prio-roles-grant-duration.sql. */
-  @Column({ type: 'timestamptz', nullable: true }) customRoleExpiresAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  customRoleExpiresAt?: Date | null;
   /** إيقاف حساب لمدة (أحمد 2026-12-15): تاريخ انتهاء الإيقاف —
    *  بعده الحساب يرجع نشطًا تلقائيًا (effectiveAccountStatus).
    *  يسري على 'suspended' بس؛ الحظر ما بينتهيش من نفسه. NULL =
    *  إيقاف دائم لحد ما المالك يفكّه. Migration:
    *  prio-roles-grant-duration.sql. */
-  @Column({ type: 'timestamptz', nullable: true }) statusExpiresAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  statusExpiresAt?: Date | null;
   @Column({ type: 'varchar', nullable: true }) email?: string | null;
   @Column({ nullable: true }) city?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -646,7 +828,8 @@ export class OtpCode {
    *  password — so whoever set the password must also hold the code
    *  (inbox/phone) before that password can ever sign in. Null on a
    *  first registration / plain resend (account password already set). */
-  @Column({ type: 'varchar', nullable: true }) pendingPasswordHash?: string | null;
+  @Column({ type: 'varchar', nullable: true }) pendingPasswordHash?:
+    string | null;
   @Column({ type: 'varchar', nullable: true }) pendingFullName?: string | null;
   @Column({ type: 'varchar', nullable: true }) pendingPhone?: string | null;
   @Column({ type: 'varchar', nullable: true }) pendingGender?: string | null;
@@ -676,10 +859,16 @@ export class Category {
 // the page query sorts the whole table. Migration:
 // migrations/ultimate-perf-indexes.sql (same names).
 @Index('IDX_uperf_vendors_status_created', ['status', 'createdAt'])
-@Index('IDX_uperf_vendors_cat_status_created', ['categoryId', 'status', 'createdAt'])
+@Index('IDX_uperf_vendors_cat_status_created', [
+  'categoryId',
+  'status',
+  'createdAt',
+])
 export class Vendor {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @ManyToOne(() => User, (u) => u.vendors) @JoinColumn({ name: 'ownerId' }) owner!: User;
+  @ManyToOne(() => User, (u) => u.vendors)
+  @JoinColumn({ name: 'ownerId' })
+  owner!: User;
   @Column() ownerId!: string;
   @Column() nameAr!: string;
   @Column({ nullable: true }) nameEn?: string;
@@ -705,7 +894,10 @@ export class Vendor {
    *  إجازة. نفس الأسماء والدلالات في vendorops عشان الدمج الجاي.
    *  Added by synchronize (NULL لكل الصفوف القديمة = فاتح على طول). */
   @Column({ type: 'jsonb', nullable: true }) workingDays?: number[] | null;
-  @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string } | null;
+  @Column({ type: 'jsonb', nullable: true }) workingHours?: {
+    from: string;
+    to: string;
+  } | null;
   @Column({ type: 'varchar', nullable: true }) closedFrom?: string | null;
   @Column({ type: 'varchar', nullable: true }) closedUntil?: string | null;
   @Column({ type: 'varchar', nullable: true }) closedReason?: string | null;
@@ -764,7 +956,10 @@ export class Vendor {
    *  amountMonthly, commissionPercent, revenueModel,
    *  effectiveDate, agreedAt, paidConfirmedAt}. null = مفيش
    *  شروط معلّقة. jsonb صريح (درس R60). */
-  @Column({ type: 'jsonb', nullable: true }) pendingTerms?: Record<string, unknown> | null;
+  @Column({ type: 'jsonb', nullable: true }) pendingTerms?: Record<
+    string,
+    unknown
+  > | null;
   @Column({ type: 'timestamptz', nullable: true }) termsAgreedAt?: Date | null;
   /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): وقت تجهيز
    *  الطلب الافتراضي بالدقائق — الطلب يكون جاهزًا بعد هذه المدة من
@@ -777,7 +972,8 @@ export class Vendor {
   @Column({ type: 'int', default: 30 }) pickupWindowMinutes!: number;
   /** Owner-set commission % on online-buy sections (Ahmed 2026-11-26:
    *  fixed at 10%, adjustable any time, owner-only). 0 = no commission. */
-  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 })
+  commissionPercent!: number;
   /** R35 (S12-D-03) — true once the owner has explicitly set this vendor's
    *  commission via setVendorTerms (any value incl. 0%). Distinguishes an
    *  owner-approved 0% from "no per-vendor rate set" (the column default
@@ -793,7 +989,8 @@ export class Vendor {
    *  setVendorTerms / approveVendorJoin). Default 'subscription' =
    *  today's behaviour for every existing vendor. Added by
    *  synchronize (default for all pre-existing rows). */
-  @Column({ type: 'varchar', default: 'subscription' }) revenueModel!: 'subscription' | 'commission' | 'both';
+  @Column({ type: 'varchar', default: 'subscription' }) revenueModel!:
+    'subscription' | 'commission' | 'both';
   /** قسم السيارات — النوع الفرعي للنشاط (أحمد 2026-12-09: السيارات
    *  4 أنواع: مستعملة للبيع / جديدة للبيع / تأجير / ورش صيانة).
    *  معنى بس لما تكون فئة التاجر هي السيارات؛ null = قديم/غير
@@ -806,8 +1003,10 @@ export class Vendor {
    *  REJECTED entirely — no Maps key field/setting anywhere in this backend
    *  or API. Geography stays PostGIS-only (no external key); the frontend
    *  draws its own map from the city-centre coordinates, no external library. */
-  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?:
+    number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?:
+    number | null;
   @Column({ type: 'jsonb', default: {} }) paymentDetails!: PaymentDetails;
   /** R63 — the vendor's EXPLICITLY enabled payment methods (server
    *  codes), or NULL = legacy derive mode: cash always on + every
@@ -819,7 +1018,8 @@ export class Vendor {
    *  Explicit `type: 'jsonb'` (R60 lesson: a typeless nullable
    *  column makes TypeORM infer `Object` and refuse to boot).
    *  No SQL migration (house style: synchronize: true). */
-  @Column({ type: 'jsonb', nullable: true }) enabledPaymentMethods!: PaymentMethod[] | null;
+  @Column({ type: 'jsonb', nullable: true }) enabledPaymentMethods!:
+    PaymentMethod[] | null;
   /** S4b — wrongful-rejection strikes: how many of this vendor's
    *  receipt rejections the OWNER later overturned as wrong (dispute
    *  upheld for the customer, or the receipt confirmed after a
@@ -834,7 +1034,8 @@ export class Vendor {
    *  ملف التاجر، ويغيّره المالك بس (تصحيح، مع تدقيق). التقرير
    *  «عمولات الموظفين» يجمع طلبات كل تاجر على جالبه. Added by
    *  synchronize (NULL لكل الصفوف القديمة = مباشر). */
-  @Column({ type: 'varchar', nullable: true }) recruitedByEmployeeId?: string | null;
+  @Column({ type: 'varchar', nullable: true }) recruitedByEmployeeId?:
+    string | null;
   /** سياسة دفع الحجوزات (Ahmed 2026-12-08 20:24 + 20:26 + 20:29 —
    *  يلغي قاعدة «ملعب/دكتور = كامل بس» الصلبة من فرع
    *  fix-field-booking-fullpay): التاجر هو اللي يحدد. 4 اختيارات:
@@ -844,14 +1045,17 @@ export class Vendor {
    *  NULL = لسه محددش = كله أونلاين (الافتراضي). السياسة تسري على كل المعاملات (Design216 ease c): طلبات المنتجات
    *  زي الحجوزات — كامل/جزئي حسب اختيار التاجر. تاجر لسه محددش
    *  (NULL) طلباته على السلوك القديم: الطريقة اللي العميل اختارها. */
-  @Column({ type: 'varchar', nullable: true }) paymentMode?: VendorPaymentMode | null;
+  @Column({ type: 'varchar', nullable: true })
+  paymentMode?: VendorPaymentMode | null;
   /** مبلغ العربون اللي التاجر حدده بنفسه (جنيه) — إجباري لما يفعّل
    *  التقسيم (split_cash / split_online)، وبيسري على الحجوزات اللي
    *  ملهاش عربون محدد من نوعها (ملعب/كشف/خدمة/درس). القاعة عربونها
    *  من المورد نفسه (BookableResource.depositAmount)، والطاولة
    *  إجماليها هو العربون نفسه — فالمبلغ ده مبيسريش عليهم. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) depositAmount?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  depositAmount?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  ratingAvg!: number;
   @Column({ default: 0 }) ratingCount!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -867,7 +1071,9 @@ export class Vendor {
 @Index('IDX_uperf_products_vendor_created', ['vendorId', 'createdAt'])
 export class Product {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @ManyToOne(() => Vendor, (v) => v.products) @JoinColumn({ name: 'vendorId' }) vendor!: Vendor;
+  @ManyToOne(() => Vendor, (v) => v.products)
+  @JoinColumn({ name: 'vendorId' })
+  vendor!: Vendor;
   @Column() vendorId!: string;
   @Column() categoryId!: string;
   // بلا length عمدًا: العمودان varchar بلا حد في القاعدة الحية من
@@ -877,13 +1083,15 @@ export class Product {
   @Column() nameAr!: string;
   /** وصف المنتج — حده التطبيقي PRODUCT_DESCRIPTION_MAX (2000). */
   @Column({ type: 'varchar', nullable: true }) description?: string | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  price!: number; /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
   @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) descriptionEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) descriptionAr?: string | null;
 
   /** Price before discount (shown struck through on the product card). */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) oldPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  oldPrice?: number | null;
   @Column({ nullable: true }) imageUrl?: string;
   @Column({ default: 'piece' }) unit!: string;
   @Column({ default: 0 }) stock!: number;
@@ -892,7 +1100,8 @@ export class Product {
    *  لكنه لا ينقص ولا يحجب (مطعم). الافتراضي 'limited' يحفظ سلوك
    *  كل البيانات القديمة حرفيًا. الخدمات تُخزَّن 'open' (سعتها من
    *  الحجوزات). انظر product-quantity.ts لعقد API/Excel. */
-  @Column({ type: 'varchar', default: 'limited' }) quantityType!: 'limited' | 'open';
+  @Column({ type: 'varchar', default: 'limited' }) quantityType!:
+    'limited' | 'open';
   @Column({ default: true }) isAvailable!: boolean;
   /** F32 DISCOVERY — back-in-stock notify-me: the moment this product
    *  last went out of stock (stock hit 0, or isAvailable flipped
@@ -924,7 +1133,9 @@ export class Product {
 @Index(['userId'])
 export class Address {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @ManyToOne(() => User, (u) => u.addresses) @JoinColumn({ name: 'userId' }) user!: User;
+  @ManyToOne(() => User, (u) => u.addresses)
+  @JoinColumn({ name: 'userId' })
+  user!: User;
   @Column() userId!: string;
   @Column({ default: 'البيت' }) label!: string;
   @Column({ nullable: true }) governorate?: string;
@@ -960,7 +1171,9 @@ export class Address {
 // (NULL للطلبات القديمة وبلا مفتاح — Postgres يسمح بتعدد NULL في
 // الفهرس الفريد). الاسم صريح ليتطابق إنشاء synchronize مع هجرة
 // backend/migrations/r2fix-order-idempotency.sql.
-@Index('IDX_orders_user_idempotency', ['userId', 'idempotencyKey'], { unique: true })
+@Index('IDX_orders_user_idempotency', ['userId', 'idempotencyKey'], {
+  unique: true,
+})
 @Index(['vendorId'])
 @Index(['userId'])
 // Finish-line perf slice (2026-12-07): the report/list hot paths filter
@@ -996,9 +1209,11 @@ export class Order {
   /** المبلغ اللي دفعه المندوب فعلًا من جيبه عند الشراء (جنيه) —
    *  null قبل ما يشتري. يظهر للعميل قبل/عند التسليم عشان مفيش
    *  مفاجأة؛ والكاش المستحق = المبلغ ده + أجرة التوصيل الثابتة. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) purchaseAmount?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  purchaseAmount?: number | null;
   /** صورة إيصال المحل (اختياري) — رابط/ـdata URL زي receiptPhotoUrl. */
-  @Column({ type: 'text', nullable: true }) purchaseReceiptPhotoUrl?: string | null;
+  @Column({ type: 'text', nullable: true }) purchaseReceiptPhotoUrl?:
+    string | null;
   /** وقت تسجيل المندوب مبلغ الشراء. */
   @Column({ type: 'timestamptz', nullable: true }) purchasedAt?: Date | null;
   /** R61 — the recipient's mobile for THIS order, supplied at checkout
@@ -1013,19 +1228,30 @@ export class Order {
    *  الطلب، تُرسل اختياريًا من العميل عند إنشاء الطلب (الدفع). بلا
    *  إحداثيات لا يُحسب قربٌ أبدًا: لا إشعار يُبنى على عنوان نصي.
    *  Nullable — كل الطلبات السابقة بلا إحداثيات (synchronize). */
-  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) deliveryLat?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) deliveryLng?: number | null;
-  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: OrderStatus;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  deliveryLat?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true })
+  deliveryLng?: number | null;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' })
+  status!: OrderStatus;
   @Column({ type: 'varchar', default: 'delivery' }) deliveryType!: string;
   /** Fix round 10 follow-up (2026-11-29) — Rx prescription orders have
    *  NO payment method yet: the customer uploads the prescription with
    *  empty items and the pharmacist prices it later, so paymentMethod
    *  is null until a method is chosen. Normal orders (items present)
    *  still REQUIRE a paymentMethod (enforced in createOrder). */
-  @Column({ type: 'varchar', nullable: true }) paymentMethod?: PaymentMethod | null;
-  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
+  @Column({ type: 'varchar', nullable: true })
+  paymentMethod?: PaymentMethod | null;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' })
+  paymentStatus!: PaymentStatus;
   /** Snapshot of ONLY the chosen method's vendor payment detail (audit + re-display). */
-  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string; bankName?: string; bankAccountName?: string } | null;
+  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: {
+    method: string;
+    label: string;
+    value: string;
+    bankName?: string;
+    bankAccountName?: string;
+  } | null;
   /** S4b — full snapshot of the vendor's payment setup at ORDER time:
    *  `{ details: PaymentDetails, enabled: PaymentMethod[] | null }`.
    *  The pay modal compares the vendor's CURRENT details against
@@ -1034,24 +1260,32 @@ export class Order {
    *  («بيانات دفع التاجر اتغيرت بعد الطلب — راجع الرقم قبل الدفع»).
    *  Names are stripped before the snapshot reaches the customer.
    *  Added by synchronize (house style, no SQL migration). */
-  @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: { details: PaymentDetails; enabled: PaymentMethod[] | null } | null;
+  @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: {
+    details: PaymentDetails;
+    enabled: PaymentMethod[] | null;
+  } | null;
   /** قرار منتج 3 (Subs F3) — لقطة شروط عمولة التاجر وقت إنشاء الطلب:
    *  النسبة الفعالة + هل تستحق أصلًا (حسب نموذجه يومها). تغيير نموذج
    *  التاجر/نسبته لاحقًا يسري من تاريخ التغيير وبس — الطلبات القديمة
    *  تفضل على لقطتها، فلا عمولة بأثر رجعي. null = طلب قديم بلا لقطة
    *  (يُحسب بشروط التاجر الحالية كما كان). */
-  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true }) commissionRateSnapshot?: number | null;
-  @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?: boolean | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true })
+  commissionRateSnapshot?: number | null;
+  @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?:
+    boolean | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  subtotal!: number;
   /** Fix round 2 (D7) — server-side coupons: the discount the server
    *  computed at creation from the coupon code (never a client claim),
    *  and the code itself. `total` is subtotal − discount. Added by
    *  synchronize (0 / NULL for pre-existing rows); the migration
    *  backend/migrations/r2-forms-coupons.sql is the backstop for a
    *  DB_SYNCHRONIZE=false deploy. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) discount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  discount!: number;
   @Column({ type: 'varchar', nullable: true }) couponCode?: string | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) deliveryFee!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  deliveryFee!: number;
   /** Fix round 14 (note 31, Ahmed 2026-11-29 21:50 — delivery fee is
    *  CASH on delivery, all sections): the delivery fee is NEVER part of
    *  the online payable total. `total` is merchant money ONLY (what the
@@ -1059,7 +1293,8 @@ export class Order {
    *  hands the courier on delivery. For a multi-merchant NEAR group it
    *  is charged on the anchor order only — later orders in the same
    *  group carry 0 here (one trip = one fee). 0 for pickup. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) cashOnDeliveryFee!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  cashOnDeliveryFee!: number;
   /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
    *  (one UUID per multi-merchant checkout). Orders sharing it are one
    *  checkout; when their merchants are near each other they are served
@@ -1082,7 +1317,8 @@ export class Order {
    *  DB_SYNCHRONIZE=false backstop. */
   @Column({ type: 'varchar', length: 64, nullable: true })
   idempotencyFingerprint?: string | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  total!: number;
   @Column({ nullable: true }) notes?: string;
   /** R35 (D-13) — the prescription photo itself, as a resized data URL
    *  (max 880px, JPEG — the same pattern as the cash-proof image):
@@ -1119,11 +1355,16 @@ export class Order {
    *  addition to, the receipt number. Text column: a public URL is
    *  short, but text costs nothing and matches the Rx photo precedent. */
   @Column({ type: 'text', nullable: true }) receiptPhotoUrl?: string | null;
-  @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
-  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
+  @Column({ type: 'varchar', nullable: true })
+  receiptMethod?: PaymentMethod | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  receiptAmount?: number | null;
+  @Column({ type: 'varchar', nullable: true }) receiptStatus?:
+    'pending' | 'confirmed' | 'rejected' | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  receiptConfirmedAt?: Date | null;
   /** Fix round 8 (D3/N8) — when the payment was confirmed as received
    *  (vendor confirm-payment). GET /payments/mine reads this as the
    *  payment date; without it the date fell back to updatedAt, which
@@ -1134,15 +1375,18 @@ export class Order {
    *  مرّت 6 ساعات على آخر تذكير (أول تذكير عند أول اكتشاف للتأخر).
    *  الإلغاء/الدفع/الاكتمال يخرج الطلب من قاعدة «متأخر» فيوقف
    *  التذكير وحده. Added by synchronize (NULL/0 للصفوف السابقة). */
-  @Column({ type: 'timestamptz', nullable: true }) staleRemindedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  staleRemindedAt?: Date | null;
   /** F32 delivery (restored 2026-12-10) — automatic rating prompt:
    *  stamped when the customer submits the vendor review FROM this
    *  delivered order's prompt, so the prompt shows once per order.
    *  A later delivered order prompts again and updates the same
    *  single Review row. Added by synchronize (NULL for old rows). */
-  @Column({ type: 'timestamptz', nullable: true }) reviewSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  reviewSubmittedAt?: Date | null;
   @Column({ default: 0 }) staleReminderCount!: number;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  refundAmount?: number | null;
   @Column({ nullable: true }) refundReason?: string;
   @Column({ type: 'timestamptz', nullable: true }) refundedAt?: Date;
   /** Fix round 14 (refunds-only wallet, notes 4–7/15/18) — wallet credit
@@ -1153,7 +1397,8 @@ export class Order {
    *  الجديدة»). 0 = no credit applied. The amount the customer still
    *  has to transfer is total − walletCreditApplied. Never set by the
    *  client — computed server-side from the wallet ledger. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) walletCreditApplied!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  walletCreditApplied!: number;
   /** Design216 ease (c) — vendor full/partial policy snapshot for
    *  product orders (order-payment-policy.ts): the explicit mode at
    *  creation (null = legacy vendor, method decided), the online
@@ -1161,19 +1406,26 @@ export class Order {
    *  credit), and the balance due on delivery/pickup + how it is
    *  collected. Legacy rows: null mode, 0 amounts — presenters fall
    *  back to total/cash by method, exactly the old behaviour. */
-  @Column({ type: 'varchar', nullable: true }) paymentModeSnapshot?: VendorPaymentMode | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) amountDueNow!: number;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) balanceDue!: number;
-  @Column({ type: 'varchar', nullable: true }) balanceMethod?: BalanceMethod | null;
+  @Column({ type: 'varchar', nullable: true })
+  paymentModeSnapshot?: VendorPaymentMode | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  amountDueNow!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  balanceDue!: number;
+  @Column({ type: 'varchar', nullable: true })
+  balanceMethod?: BalanceMethod | null;
   /** Split-online second receipt: how/when the remaining balance
    *  was actually collected ('online' + timestamp on vendor
    *  confirm of the balance receipt). Null until then. */
-  @Column({ type: 'varchar', nullable: true }) balancePaidMethod?: 'cash_on_delivery' | 'online' | null;
+  @Column({ type: 'varchar', nullable: true }) balancePaidMethod?:
+    'cash_on_delivery' | 'online' | null;
   @Column({ type: 'timestamptz', nullable: true }) balancePaidAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
-  @OneToMany(() => OrderItem, (i) => i.order, { cascade: true }) items!: OrderItem[];
-  @OneToMany(() => OrderStatusHistory, (h) => h.order, { cascade: true }) history!: OrderStatusHistory[];
+  @OneToMany(() => OrderItem, (i) => i.order, { cascade: true })
+  items!: OrderItem[];
+  @OneToMany(() => OrderStatusHistory, (h) => h.order, { cascade: true })
+  history!: OrderStatusHistory[];
 }
 
 @Entity('order_items')
@@ -1184,7 +1436,9 @@ export class Order {
 @Index('IDX_dbh_order_items_product', ['productId'])
 export class OrderItem {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @ManyToOne(() => Order, (o) => o.items) @JoinColumn({ name: 'orderId' }) order!: Order;
+  @ManyToOne(() => Order, (o) => o.items)
+  @JoinColumn({ name: 'orderId' })
+  order!: Order;
   @Column() orderId!: string;
   @Column() productId!: string;
   @Column() nameSnapshot!: string;
@@ -1198,21 +1452,26 @@ export class OrderItem {
    *  المخزون فقط لو البند اتحجز من مخزون محدود فعلًا — حتى لو
    *  التاجر غيّر نوع المنتج بعد الطلب. الافتراضي 'limited' لأن كل
    *  الطلبات القديمة حجزت من المخزون. */
-  @Column({ type: 'varchar', default: 'limited' }) quantityType!: 'limited' | 'open';
+  @Column({ type: 'varchar', default: 'limited' }) quantityType!:
+    'limited' | 'open';
   /** Design216 ease (a) — server-priced cart extras snapshot
    *  [{code,nameAr,price}] (order-extras.ts catalogue) + per-unit
    *  total. Item total = (priceSnapshot + extrasTotal) x quantity;
    *  subtotal/commission/refund all read the item total, so the
    *  vendor is paid for extras. Null/0 = no extras (legacy rows). */
-  @Column({ type: 'jsonb', nullable: true }) extras?: { code: string; nameAr: string; price: number }[] | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) extrasTotal!: number;
+  @Column({ type: 'jsonb', nullable: true }) extras?:
+    { code: string; nameAr: string; price: number }[] | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  extrasTotal!: number;
 }
 
 @Entity('order_status_history')
 @Index('IDX_arch_order_history_order_created', ['orderId', 'createdAt'])
 export class OrderStatusHistory {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @ManyToOne(() => Order, (o) => o.history) @JoinColumn({ name: 'orderId' }) order!: Order;
+  @ManyToOne(() => Order, (o) => o.history)
+  @JoinColumn({ name: 'orderId' })
+  order!: Order;
   @Column() orderId!: string;
   @Column() status!: string;
   @Column({ nullable: true }) changedBy?: string;
@@ -1290,10 +1549,12 @@ export class BookableResource {
    *  null = الافتراضي 1. الملاعب دايمًا 1 (منع الحجز المزدوج
    *  للملاعب فقط)؛ غيرها من إعداد صاحب النشاط (مثال: بلايستيشن
    *  4 حجوزات في الساعة). */
-  @Column({ type: 'int', nullable: true }) maxBookingsPerHalfHour?: number | null;
+  @Column({ type: 'int', nullable: true }) maxBookingsPerHalfHour?:
+    number | null;
   @Column({ type: 'int', nullable: true }) maxBookingsPerHour?: number | null;
   @Column() nameAr!: string;
-  @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  pricePerUnit!: number; /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
   @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
 
   /** Night rate for field-type resources (e.g. floodlit hours). When set,
@@ -1301,10 +1562,12 @@ export class BookableResource {
    *  pricePerUnit (the daytime rate). Single source of truth for the
    *  booking price — it must match the matching products' day/night
    *  prices (field: 150 day / 200 night). */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) nightPricePerUnit?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  nightPricePerUnit?: number | null;
   /** Hour (0–23) from which the night rate applies. Default 18. */
   @Column({ type: 'int', nullable: true }) nightFromHour?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositAmount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  depositAmount!: number;
   /** R35 — ONE disabled-slots column, TWO shapes by resource type
    *  (jsonb, so the DB holds either): doctor rows store slot
    *  start-HOURS as numbers (D6 — set from toggleDocSlot /
@@ -1313,10 +1576,16 @@ export class BookableResource {
    *  read by createBooking + availability). Readers must coerce:
    *  doctorSettingsOf maps strings to hours, availability maps
    *  numbers to "HH:00". */
-  @Column({ type: 'jsonb', nullable: true }) disabledSlots?: Array<string | number> | null;
+  @Column({ type: 'jsonb', nullable: true }) disabledSlots?: Array<
+    string | number
+  > | null;
   @Column({ nullable: true }) depositRefundPolicy?: string;
   /** Doctor/field working hours: { from: "09:00", to: "17:00", slotMinutes: 30 } */
-  @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string; slotMinutes: number } | null;
+  @Column({ type: 'jsonb', nullable: true }) workingHours?: {
+    from: string;
+    to: string;
+    slotMinutes: number;
+  } | null;
   /** Fix round 14 — doctor profile settings (Ahmed notes 19/37).
    *  Only meaningful on type='doctor' rows; null = unrestricted /
    *  defaults (see DoctorSettings + healDoctorFollowUpDefaults). */
@@ -1337,17 +1606,25 @@ export class BookableResource {
    *  [{id,startsAt,endsAt,reason,createdBy,createdAt}] — one doctor
    *  away never closes the whole clinic. [] = none. */
   @Column({ type: 'jsonb', default: [] }) absenceWindows!: Array<{
-    id: string; startsAt: string; endsAt: string;
-    reason: string | null; createdBy: string; createdAt: string;
+    id: string;
+    startsAt: string;
+    endsAt: string;
+    reason: string | null;
+    createdBy: string;
+    createdAt: string;
   }>;
   /** Emergency recovery (Ahmed 2026-12-16): voluntary extra slots the
    *  doctor/secretary opened for emergency-affected patients
    *  [{id,date,startTime,createdBy,usedByBookingId}]. [] = none.
    *  Stripped from public presentation. */
   @Column({ type: 'jsonb', default: [] }) emergencyExtraSlots!: Array<{
-    id: string; date: string; startTime: string;
-    durationMins?: number; insertBetween?: boolean;
-    createdBy: string; usedByBookingId: string | null;
+    id: string;
+    date: string;
+    startTime: string;
+    durationMins?: number;
+    insertBetween?: boolean;
+    createdBy: string;
+    usedByBookingId: string | null;
   }>;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -1370,10 +1647,14 @@ export class BookableResource {
 // a period cannot be expressed in this index without a generated column.
 // Named (blocker-drift): three-changes-booking-capacity.sql created
 // this same partial unique under a stale auto name; one name only now.
-@Index('IDX_bookings_field_double_booking', ['resourceId', 'date', 'startTime'], {
-  unique: true,
-  where: `"status" IN ('confirmed','awaiting_payment_confirmation') AND "resourceType" = 'field'`,
-})
+@Index(
+  'IDX_bookings_field_double_booking',
+  ['resourceId', 'date', 'startTime'],
+  {
+    unique: true,
+    where: `"status" IN ('confirmed','awaiting_payment_confirmation') AND "resourceType" = 'field'`,
+  },
+)
 @Index(['userId'])
 // Finish-line perf slice (2026-12-07): report/list hot paths filter by
 // vendor + creation day and by status (see perf-REPORT.md).
@@ -1414,7 +1695,8 @@ export class Booking {
   @Column() endTime!: string;
   @Column({ default: 1 }) hoursCount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) totalPrice!: number;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) depositPaid!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  depositPaid!: number;
   /** R35-HALLS (D-02 staged deposit): cumulative CONFIRMED receipt
    *  money on this booking (deposit + any balance paid). depositPaid
    *  tracks only the deposit portion; paidAmount tracks everything, so
@@ -1422,32 +1704,39 @@ export class Booking {
    *  engine prices what was actually paid (not the full total). 0
    *  until a receipt is vendor-confirmed; legacy rows stay 0 and the
    *  refund path falls back to paymentStatus='paid' => totalPrice. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidAmount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  paidAmount!: number;
   /** سياسة الدفع اللي اتحجز بيها (لقطة من التاجر وقت الإنشاء —
    *  تغيير التاجر لسياسته بعدها مبيغيّرش حجوزات قديمة):
    *  'online_full' | 'cash_full' | 'split_cash' | 'split_online'.
    *  NULL = حجز قديم قبل الميزة = كله أونلاين. */
-  @Column({ type: 'varchar', nullable: true }) paymentMode?: VendorPaymentMode | null;
+  @Column({ type: 'varchar', nullable: true })
+  paymentMode?: VendorPaymentMode | null;
   /** طريقة تحصيل الباقي (لقطة — للتقسيم بس): 'cash_on_delivery'
    *  (كاش عند الحضور) أو 'online' (أونلاين عند الحضور). NULL
    *  للكامل (مفيش باقي أصلًا) وللحجوزات القديمة. */
-  @Column({ type: 'varchar', nullable: true }) balanceMethod?: 'cash_on_delivery' | 'online' | null;
+  @Column({ type: 'varchar', nullable: true }) balanceMethod?:
+    'cash_on_delivery' | 'online' | null;
   /** لقطة عمولة التاجر وقت الحجز (أحمد 2026-12-09 — تأجير
    *  السيارات باشتراك وعمولة): نفس قرار منتج 3 بتاع الطلبات —
    *  حجز أُنشئ قبل تغيير النموذج/النسبة يفضل على لقطته (لا
    *  رجعية). حجز قديم بلا لقطة (null) يُحسب بالشروط الحالية.
    *  null = قبل الميزة أو بلا عمولة مستحقة. */
-  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true }) commissionRateSnapshot?: number | null;
-  @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?: boolean | null;
+  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true })
+  commissionRateSnapshot?: number | null;
+  @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?:
+    boolean | null;
   /** مبلغ العربون اللي اتحجز بيه (لقطة وقت الإنشاء: من التاجر
    *  للتقسيم، ومن المورد للقاعة/الطاولة — مجمدة، تعديل التاجر/
    *  المورد بعدها لا يغيّر حجزًا قائمًا). NULL للكامل بلا عربون
    *  وللحجوزات القديمة (ترجع للقيم الحية). */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) vendorDepositAmount?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  vendorDepositAmount?: number | null;
   /** طريقة تحصيل الباقي فعلًا (لما يتحصّل): 'cash_on_delivery' أو
    *  'online'. NULL لحد ما الباقي يتحصّل. التقارير بتقسم المدفوع
    *  بيها (paidOnline / paidCash). */
-  @Column({ type: 'varchar', nullable: true }) balancePaidMethod?: 'cash_on_delivery' | 'online' | null;
+  @Column({ type: 'varchar', nullable: true }) balancePaidMethod?:
+    'cash_on_delivery' | 'online' | null;
   /** وقت تحصيل الباقي (لعمولة الموظف على كل دفعة: العربون بعمولة
    *  وقت دفعه paidAt، والباقي بعمولة وقت دفعه balancePaidAt). */
   @Column({ type: 'timestamptz', nullable: true }) balancePaidAt?: Date | null;
@@ -1455,11 +1744,15 @@ export class Booking {
    *  (تأكيد التاجر لاستلام الكاش) — مجموعهما = paidAmount دائمًا.
    *  صفوف قديمة (قبل الميزة) بصفر في الاتنين: التقارير بترجع
    *  لطريقة الدفع (paymentMethod) في الحالة دي. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidOnlineAmount!: number;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidCashAmount!: number;
-  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) status!: BookingStatus;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  paidOnlineAmount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  paidCashAmount!: number;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' })
+  status!: BookingStatus;
   @Column({ type: 'varchar' }) paymentMethod!: PaymentMethod;
-  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
+  @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' })
+  paymentStatus!: PaymentStatus;
   /** Fix round 14 — doctor visit (Ahmed notes 19/20/37). The PATIENT
    *  chooses «كشف جديد» ('new') or «إعادة» ('followup') at booking;
    *  the price follows the choice (consultation price vs the
@@ -1489,22 +1782,37 @@ export class Booking {
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
   /** R60 — receipt photo, same shape as Order.receiptPhotoUrl. */
   @Column({ type: 'text', nullable: true }) receiptPhotoUrl?: string | null;
-  @Column({ type: 'varchar', nullable: true }) receiptMethod?: PaymentMethod | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
-  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
-  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string; bankName?: string; bankAccountName?: string } | null;
+  @Column({ type: 'varchar', nullable: true })
+  receiptMethod?: PaymentMethod | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  receiptAmount?: number | null;
+  @Column({ type: 'varchar', nullable: true }) receiptStatus?:
+    'pending' | 'confirmed' | 'rejected' | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  receiptSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  receiptConfirmedAt?: Date | null;
+  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: {
+    method: string;
+    label: string;
+    value: string;
+    bankName?: string;
+    bankAccountName?: string;
+  } | null;
   /** S4b — full snapshot of the vendor's payment setup at BOOKING
    *  time (same purpose as Order.payDetailsSnapshot: warn the
    *  customer if the vendor changed his payment details after the
    *  booking was created). Added by synchronize (house style). */
-  @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: { details: PaymentDetails; enabled: PaymentMethod[] | null } | null;
+  @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: {
+    details: PaymentDetails;
+    enabled: PaymentMethod[] | null;
+  } | null;
   /** Emergency recovery (Ahmed 2026-12-16): when a doctor emergency
    *  hits this booking, the customer's options live here (substitute
    *  doctor / earliest / extra slot / priority waitlist / full
    *  refund). Nothing moves without the customer's choice. */
-  @Column({ type: 'jsonb', nullable: true }) emergencyRecovery?: import('./emergency-recovery').EmergencyRecoveryState | null;
+  @Column({ type: 'jsonb', nullable: true }) emergencyRecovery?:
+    import('./emergency-recovery').EmergencyRecoveryState | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -1535,7 +1843,8 @@ export class Courier {
    *  ملفه (السلوك القديم). 'owner' = مالك المنصة ضبطه. NULL = حر
    *  أو صف قديم قبل العمود (يُعامل معاملة 'self' — ما يكسرش حد).
    *  Added by synchronize (NULL لكل الصفوف القديمة). */
-  @Column({ type: 'varchar', nullable: true }) affiliationSource?: 'company' | 'self' | 'owner' | null;
+  @Column({ type: 'varchar', nullable: true }) affiliationSource?:
+    'company' | 'self' | 'owner' | null;
   /** Free-text note the courier wrote with his join request (fix round 4,
    *  G7: the join page's «عايز توصّل طلبات؟» form has only an optional
    *  detail field — the note is kept so the owner sees it with the
@@ -1544,15 +1853,18 @@ export class Courier {
   @Column({ nullable: true }) vehicleType?: string;
   @Column({ nullable: true }) licenseNo?: string;
   @Column({ type: 'jsonb', default: [] }) coverageAreas!: string[];
-  @Column({ type: 'varchar', default: 'pending_approval' }) status!: CourierStatus;
-  @Column({ type: 'varchar', default: 'available' }) availability!: 'available' | 'busy';
+  @Column({ type: 'varchar', default: 'pending_approval' })
+  status!: CourierStatus;
+  @Column({ type: 'varchar', default: 'available' }) availability!:
+    'available' | 'busy';
   /** Why the flag has its current value: 'delivery' = set by accept/deliver
    *  (delivery-driven), 'manual' = the courier toggled himself off duty.
    *  The read-side availability check heals a 'delivery' busy flag when
    *  no active delivery exists (stale busy after a delivery completed
    *  through another path); a 'manual' busy flag is never healed — the
    *  courier chose to be off duty. */
-  @Column({ type: 'varchar', nullable: true }) availabilitySource?: 'manual' | 'delivery' | null;
+  @Column({ type: 'varchar', nullable: true }) availabilitySource?:
+    'manual' | 'delivery' | null;
   /** Courier GPS acknowledgement (Ahmed 2026-11-26): the courier must keep
    *  location ON at all times so the merchant sees the nearest courier.
    *  Registration is REJECTED without it. */
@@ -1566,10 +1878,13 @@ export class Courier {
    *  value written DB-side in +03 read by a Cairo (+02) process skews
    *  +1h and a stale location looks fresh (F17 failed on the merge
    *  run for exactly this reason). */
-  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lat?:
+    number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 7, nullable: true }) lng?:
+    number | null;
   @Column({ type: 'timestamptz', nullable: true }) lastLocationAt?: Date | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  ratingAvg!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -1610,7 +1925,9 @@ export class DeliveryCompany {
   /** Company name — unique, the same name couriers see in the
    *  registration dropdown and in their affiliation label. */
   @Column() name!: string;
-  @Column({ type: 'varchar', nullable: true }) phone?: string | null;  /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
+  @Column({ type: 'varchar', nullable: true }) phone?:
+    | string
+    | null; /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
   @Column({ type: 'varchar', nullable: true }) nameEn?: string | null;
   @Column({ type: 'varchar', nullable: true }) nameAr?: string | null;
 
@@ -1621,12 +1938,15 @@ export class DeliveryCompany {
    *  fees only, 'both' = both. Null = no billing model yet — the
    *  company is registered but NOT billable (billing reads billable
    *  false and recording a payment 400s) until the owner sets terms. */
-  @Column({ type: 'varchar', nullable: true }) revenueModel?: 'subscription' | 'commission' | 'both' | null;
+  @Column({ type: 'varchar', nullable: true }) revenueModel?:
+    'subscription' | 'commission' | 'both' | null;
   /** Monthly subscription amount (EGP) when the model includes it. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subscriptionAmountMonthly!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  subscriptionAmountMonthly!: number;
   /** Commission % of the delivery fees of delivered orders executed
    *  by the company's couriers, when the model includes it. */
-  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 })
+  commissionPercent!: number;
   @Column({ default: true }) isActive!: boolean;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -1644,9 +1964,12 @@ export class DeliveryCompany {
 export class DeliveryCompanyRateHistory {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() companyId!: string;
-  @Column({ type: 'varchar', nullable: true }) revenueModel?: 'subscription' | 'commission' | 'both' | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subscriptionAmountMonthly!: number;
-  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  @Column({ type: 'varchar', nullable: true }) revenueModel?:
+    'subscription' | 'commission' | 'both' | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  subscriptionAmountMonthly!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 })
+  commissionPercent!: number;
   @Column({ type: 'timestamptz' }) validFrom!: Date;
   @Column({ type: 'timestamptz', nullable: true }) validTo?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -1703,7 +2026,8 @@ export class Delivery {
   @Column({ type: 'jsonb', default: [] }) declinedCourierIds!: string[];
   @Column({ type: 'uuid', nullable: true }) courierId?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: DeliveryStatus;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) fee!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  fee!: number;
   @Column({ nullable: true }) pickupAddress?: string;
   @Column({ nullable: true }) deliveryAddress?: string;
   /** R35 (D-56/D3) — delivery contact phone from the chosen address
@@ -1716,7 +2040,8 @@ export class Delivery {
    *  courier photographs the delivery and the frontend sends a base64
    *  data URL (typically 60–200 KB); varchar(255) rejected it and the
    *  proof could never be saved. No new file-storage infra in R35. */
-  @Column({ type: 'text', nullable: true }) proofImageUrl?: string;  @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
+  @Column({ type: 'text', nullable: true }) proofImageUrl?: string;
+  @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
   /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): لحظة جاهزية
    *  الطلب للاستلام — تُحسب عند إنشاء المهمة (تأكيد الطلب) = وقت
    *  التأكيد + وقت تجهيز التاجر. تُعرض على بطاقة المهمة («جاهز الساعة
@@ -1737,18 +2062,23 @@ export class Delivery {
    *  وصلاحية 7 أيام كحد أقصى. لا يظهر أبدًا للمندوب أو التاجر أو في
    *  المجمّع — يظهر فقط `deliveryCodeSet` (هل يوجد كود فعّال). */
   @Column({ type: 'varchar', nullable: true }) deliveryCode?: string | null;
-  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeIssuedAt?: Date | null;
-  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeExpiresAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  deliveryCodeIssuedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  deliveryCodeExpiresAt?: Date | null;
   @Column({ type: 'int', default: 0 }) deliveryCodeAttempts!: number;
-  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeUsedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  deliveryCodeUsedAt?: Date | null;
   /** قفل الكود (أحمد 2026-12-08 §5 — يختلف عن تصميم F32-delivery
    *  الذي كان يعيد إصدار كود جديد تلقائيًا عند استنفاد المحاولات):
    *  بعد 5 محاولات خاطئة يُقفل الكود ويُصعَّد للإدارة (إشعار + تدقيق)
    *  ولا يُقبل أي كود حتى يفك المالك القفل (POST /deliveries/:id/unlock-code). */
-  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeLockedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  deliveryCodeLockedAt?: Date | null;
   /** لحظة ضغطة المندوب «تم التسليم» — من هنا ينتظر السيستم كود العميل
    *  (handoverPending). تُمسح عند تأكيد الكود (تسليم) أو الإلغاء. */
-  @Column({ type: 'timestamptz', nullable: true }) handoverRequestedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  handoverRequestedAt?: Date | null;
   /** تنبيه «المندوب قرب منك» (فكرة 8) — علَم مرة-واحدة: لحظة إرسال
    *  إشعار القرب لعميل هذه المهمة. null = لم يُرسل بعد؛ غير null =
    *  أُرسل ولن يُرسل مجددًا مهما تحدّث موقع المندوب بعدها. علَم واحد
@@ -1756,7 +2086,8 @@ export class Delivery {
    *  لعنوان واحد (قاعدة ONE courier، جولة 14)، فإشعار واحد يكفي
    *  العميل بدل N إشعارات متطابقة. يُحجز ذرّيًا (UPDATE بشرط
    *  IS NULL) قبل الإرسال، فيفوز به أول تحديث موقع يعبر الحد فقط. */
-  @Column({ type: 'timestamptz', nullable: true }) courierNearbyNotifiedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  courierNearbyNotifiedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -1870,9 +2201,12 @@ export class VendorTermsHistory {
   @Column() vendorId!: string;
   /** 'terms' = شروط سارية؛ 'trial' = فترة تجربة بلا رسوم. */
   @Column({ type: 'varchar', default: 'terms' }) kind!: 'terms' | 'trial';
-  @Column({ type: 'varchar', nullable: true }) revenueModel?: 'subscription' | 'commission' | 'both' | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) amountMonthly!: number;
-  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  @Column({ type: 'varchar', nullable: true }) revenueModel?:
+    'subscription' | 'commission' | 'both' | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  amountMonthly!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 })
+  commissionPercent!: number;
   @Column({ type: 'timestamptz' }) validFrom!: Date;
   @Column({ type: 'timestamptz', nullable: true }) validTo?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -1926,7 +2260,8 @@ export class SubscriptionPaymentReceipt {
    *  receipt per vendor PER KIND (a pending commission receipt never
    *  blocks a subscription receipt, and vice versa). Default
    *  'subscription' = every pre-existing row. Added by synchronize. */
-  @Column({ type: 'varchar', default: 'subscription' }) kind!: 'subscription' | 'commission';
+  @Column({ type: 'varchar', default: 'subscription' }) kind!:
+    'subscription' | 'commission';
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   /** cash | wallet | instapay | bank_transfer — the four real methods. */
   @Column({ type: 'varchar' }) method!: string;
@@ -1938,19 +2273,23 @@ export class SubscriptionPaymentReceipt {
   /** S4 — normalised reference, the dedup key (same rule as
    *  PaymentReceipt.receiptNumberNorm). Backfilled by the S4
    *  migration. */
-  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?: string | null;
+  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?:
+    string | null;
   /** دفع المستحقات (أحمد 2026-12-08): التاجر يرفق رقم الإيصال أو
    *  صورته — صورة الإيصال (رابط عام) وبصمتها SHA-256 لتدقيق S4.3
    *  (صورة واحدة لا تثبت دفعتين). Null للكاش ولكل صف قديم. */
   @Column({ type: 'varchar', nullable: true }) receiptPhotoUrl?: string | null;
-  @Column({ type: 'varchar', length: 64, nullable: true }) receiptPhotoHash?: string | null;
-  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
+  @Column({ type: 'varchar', length: 64, nullable: true }) receiptPhotoHash?:
+    string | null;
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    'pending' | 'confirmed' | 'rejected';
   @Column() submittedBy!: string;
   @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
   @Column({ type: 'varchar', nullable: true }) confirmedBy?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) confirmedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
-  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;}
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
 
 @Entity('delivery_fees')
 @Index(['placeName'], { unique: true })
@@ -2013,7 +2352,11 @@ export class DeliveryFeeMatrix {
 
 @Entity('notifications')
 @Index(['userId'])
-@Index('IDX_arch_notifications_user_read_created', ['userId', 'isRead', 'createdAt'])
+@Index('IDX_arch_notifications_user_read_created', [
+  'userId',
+  'isRead',
+  'createdAt',
+])
 export class Notification {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -2095,7 +2438,8 @@ export class StockWatcher {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
   @Column() productId!: string;
-  @Column({ type: 'timestamptz', nullable: true }) lastNotifiedStockoutAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  lastNotifiedStockoutAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -2209,7 +2553,8 @@ export class VendorVerification {
   /** Fix round 8 (ratings honesty) — null when the vendor has zero
    *  reviews (ratingCount === 0); a 4.x average with no reviews is a
    *  self-contradiction. Mirrors the vendor ratingAvg rule. */
-  @Column({ type: 'decimal', precision: 3, scale: 2, nullable: true }) avgRating?: number | null;
+  @Column({ type: 'decimal', precision: 3, scale: 2, nullable: true })
+  avgRating?: number | null;
   @Column({ default: 0 }) openComplaints!: number;
   @Column({ default: 0 }) violationsCount!: number;
   @Column({ nullable: true }) grantedBy?: string;
@@ -2231,7 +2576,8 @@ export class VerificationDocument {
   // 2048 — a long ref failed at the DB). Holds only an app-issued
   // private 'document' upload ref; see parseVerificationDocumentRef.
   @Column({ type: 'text', nullable: true }) fileUrl?: string;
-  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'approved' | 'rejected';
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    'pending' | 'approved' | 'rejected';
   @Column({ nullable: true }) reviewedBy?: string;
   @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date;
   @Column({ nullable: true }) reviewNote?: string;
@@ -2246,7 +2592,8 @@ export class VendorViolation {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
   @Column() reason!: string;
-  @Column({ type: 'varchar', default: 'minor' }) severity!: 'minor' | 'major' | 'critical';
+  @Column({ type: 'varchar', default: 'minor' }) severity!:
+    'minor' | 'major' | 'critical';
   @Column({ nullable: true }) reportedBy?: string;
   @Column({ nullable: true }) ticketId?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -2337,12 +2684,17 @@ export class VendorTeamMember {
    *  في rbac (effectiveTeamPermissions)، والمنع يكسب. [] = السلوك
    *  القديم بالظبط. الشكل: {id, code, effect, startsAt, endsAt,
    *  createdBy, createdAt} — الكتابة لصاحب النشاط بس. */
-  @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
+  @Column({ type: 'jsonb', default: [] })
+  permissionWindows!: TeamPermissionWindow[];
   /** Resource scope per booking/resource permission (Ahmed
    *  2026-12-16): {code: ['*'] | [resourceId...] | []}. Absent code =
    *  legacy activity-wide; secretary may hold named doctors or '*'. */
-  @Column({ type: 'jsonb', default: {} }) resourceScopes!: Record<string, string[]>;
-  @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
+  @Column({ type: 'jsonb', default: {} }) resourceScopes!: Record<
+    string,
+    string[]
+  >;
+  @Column({ type: 'varchar', default: 'active' }) status!:
+    'active' | 'inactive';
   /** مدة منح عضوية الفريق (أحمد 2026-12-15): تاريخ انتهاء
    *  الصلاحيات عند النشاط — بعده الصف ما يمنحش حاجة في أي نقطة
    *  فرض (teamGrantActive) وصاحبه يفضل عميلًا عاديًا. NULL =
@@ -2366,8 +2718,15 @@ export class VendorTeamMember {
 // Explicit names MUST match idea2-delivery-company-couriers.sql, which
 // creates this table on a fresh DB before synchronize ever runs —
 // unnamed indexes made the SQL-created table drift (blocker-drift).
-@Index('IDX_vendor_team_invitations_vendor_invitee_status', ['vendorId', 'inviteeUserId', 'status'])
-@Index('IDX_vendor_team_invitations_invitee_status', ['inviteeUserId', 'status'])
+@Index('IDX_vendor_team_invitations_vendor_invitee_status', [
+  'vendorId',
+  'inviteeUserId',
+  'status',
+])
+@Index('IDX_vendor_team_invitations_invitee_status', [
+  'inviteeUserId',
+  'status',
+])
 export class VendorTeamInvitation {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -2381,10 +2740,15 @@ export class VendorTeamInvitation {
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
   /** نوافذ الصلاحيات المؤقتة المعروضة مع الدعوة — تُنسخ لصف الفريق
    *  لحظة القبول بس؛ الدعوة المعلّقة ما تمنحش حاجة. */
-  @Column({ type: 'jsonb', default: [] }) permissionWindows!: TeamPermissionWindow[];
+  @Column({ type: 'jsonb', default: [] })
+  permissionWindows!: TeamPermissionWindow[];
   /** Offered resource scopes — copied to the team row only on accept. */
-  @Column({ type: 'jsonb', default: {} }) resourceScopes!: Record<string, string[]>;
-  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'cancelled';
+  @Column({ type: 'jsonb', default: {} }) resourceScopes!: Record<
+    string,
+    string[]
+  >;
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    'pending' | 'accepted' | 'rejected' | 'cancelled';
   /** مدة المنح المعروضة مع الدعوة — تنتقل لصف الفريق لحظة
    *  القبول. NULL = عضوية دائمة. Migration:
    *  prio-roles-grant-duration.sql. */
@@ -2450,8 +2814,10 @@ export class Report {
   @Column({ type: 'text' }) reason!: string;
   @Column({ type: 'varchar' }) reporterId!: string;
   @Column({ type: 'varchar' }) reporterName!: string;
-  @Column({ type: 'varchar', default: 'new' }) status!: 'new' | 'actioned' | 'dismissed';
-  @Column({ type: 'varchar', nullable: true }) actionTaken?: 'ban' | 'disable' | 'dismiss' | null;
+  @Column({ type: 'varchar', default: 'new' }) status!:
+    'new' | 'actioned' | 'dismissed';
+  @Column({ type: 'varchar', nullable: true }) actionTaken?:
+    'ban' | 'disable' | 'dismiss' | null;
   @Column({ type: 'varchar', nullable: true }) actionBy?: string | null;
   @Column({ type: 'text', nullable: true }) actionNote?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -2515,8 +2881,10 @@ export class AdCampaign {
    *  `kind` separates a market listing from a sponsored campaign, so
    *  a paid campaign's package price can never render as an item's
    *  sale price (D15). */
-  @Column({ type: 'varchar', default: 'campaign' }) kind!: 'campaign' | 'listing';
-  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true }) itemPrice?: number | null;
+  @Column({ type: 'varchar', default: 'campaign' }) kind!:
+    'campaign' | 'listing';
+  @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true })
+  itemPrice?: number | null;
   @Column({ type: 'text', nullable: true }) description?: string | null;
   @Column({ type: 'varchar', nullable: true }) contactPhone?: string | null;
   /** ترجمة إنجليزية تلقائية (أحمد 2026-12-15) — content-i18n.ts. */
@@ -2540,7 +2908,8 @@ export class AdCampaign {
    *  revenue. Owner approval remains the only gate to visibility. */
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
   @Column({ type: 'varchar', nullable: true }) paymentMethod?: string | null;
-  @Column({ type: 'varchar', default: 'unpaid' }) paymentStatus!: AdPaymentStatus;
+  @Column({ type: 'varchar', default: 'unpaid' })
+  paymentStatus!: AdPaymentStatus;
   // One paymentStatus for the F-Ads creation receipt flow
   // (unpaid -> receipt_submitted -> verified).
   /** R35 F-Ads (R35-SCOPE) — idempotency key for POST /ads. A retry
@@ -2553,7 +2922,8 @@ export class AdCampaign {
    *  while creating the ad; the ad appears ONLY after owner approval).
    *  No gateway is connected — this is the manual/direct payment record
    *  (amount + time), set when the caller passes paidAmount. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) paidAmount?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  paidAmount?: number | null;
   @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
   @Column({ type: 'date', nullable: true }) startsAt?: string | null;
   @Column({ type: 'date', nullable: true }) endsAt?: string | null;
@@ -2603,7 +2973,9 @@ export class AdPayment {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
-/** Company department — CRUD from the admin panel (friend prompt §4). */@Entity('departments')
+/** Company department — CRUD from the admin panel (friend prompt §4). */ @Entity(
+  'departments',
+)
 @Index(['nameAr'], { unique: true })
 export class Department {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -2631,7 +3003,8 @@ export class Employee {
   @Column({ nullable: true }) departmentId?: string;
   @Column({ nullable: true }) managerId?: string; // Employee.id of direct manager
   @Column({ type: 'date', nullable: true }) hireDate?: string | null;
-  @Column({ type: 'varchar', default: 'active' }) accountStatus!: EmployeeAccountStatus;
+  @Column({ type: 'varchar', default: 'active' })
+  accountStatus!: EmployeeAccountStatus;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -2691,11 +3064,13 @@ export class PaymentConfirmation {
   // 'booking_create' (sections audit): offline-queue replay of a
   // booking create dedupes on (kind, idempotencyKey) exactly like
   // payment confirmations/refunds — varchar column, no migration.
-  @Column({ type: 'varchar' }) kind!: 'payment_confirmation' | 'refund' | 'booking_create';
+  @Column({ type: 'varchar' }) kind!:
+    'payment_confirmation' | 'refund' | 'booking_create';
   @Column() orderId!: string;
   @Column() idempotencyKey!: string;
   @Column({ nullable: true }) actorId?: string;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) amount?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  amount?: number | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -2802,7 +3177,8 @@ export class JobApplication {
   @Column() name!: string;
   @Column() phone!: string;
   @Column({ nullable: true }) notes?: string;
-  @Column({ type: 'varchar', default: 'review' }) status!: 'review' | 'accepted' | 'rejected';
+  @Column({ type: 'varchar', default: 'review' }) status!:
+    'review' | 'accepted' | 'rejected';
   @Column({ nullable: true }) cvFileName?: string;
   /** R35 (S4-D03/D-55): the CV FILE itself as a data URL (text column
    *  — a varchar(255) cannot hold it, same lesson as the cash-proof
@@ -2877,10 +3253,14 @@ export class SeekerProfile {
 // so a rejected number/photo is freed FOR THE SAME CUSTOMER ONLY —
 // the service check (assertReceiptNumberFree) additionally forbids
 // another customer from ever reusing a rejected number.
-@Index('IDX_payment_receipts_live_method_ref', ['method', 'receiptNumberNorm'], {
-  unique: true,
-  where: `"status" IN ('pending','confirmed') AND "receiptNumberNorm" IS NOT NULL`,
-})
+@Index(
+  'IDX_payment_receipts_live_method_ref',
+  ['method', 'receiptNumberNorm'],
+  {
+    unique: true,
+    where: `"status" IN ('pending','confirmed') AND "receiptNumberNorm" IS NOT NULL`,
+  },
+)
 @Index('IDX_payment_receipts_live_photo_hash', ['receiptPhotoHash'], {
   unique: true,
   where: `"status" IN ('pending','confirmed') AND "receiptPhotoHash" IS NOT NULL`,
@@ -2912,7 +3292,8 @@ export class PaymentReceipt {
    *  variants «123 456» / «123-456» / «123456» all normalise to one
    *  value, so editing the spacing cannot bypass the uniqueness
    *  check. Backfilled from receiptNumber by the S4 migration. */
-  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?: string | null;
+  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?:
+    string | null;
   /** R60 — receipt photo (Supabase public URL), same shape as the
    *  Order/Booking snapshot columns. */
   @Column({ type: 'text', nullable: true }) receiptPhotoUrl?: string | null;
@@ -2921,7 +3302,8 @@ export class PaymentReceipt {
    *  uniqueness check skips a NULL hash, never blocks the customer).
    *  The live-photo-hash index rejects any second live receipt with
    *  the same image, even if the reference number was edited. */
-  @Column({ type: 'varchar', length: 64, nullable: true }) receiptPhotoHash?: string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true }) receiptPhotoHash?:
+    string | null;
   /** S4 follow-up 1 — soft warning: this reference already exists
    *  under a DIFFERENT payment method (same number, other method).
    *  Never rejects — the reviewer (vendor/owner) sees «الرقم ده ظهر
@@ -2935,7 +3317,8 @@ export class PaymentReceipt {
    *  and the owner sees the same flag. payeeMismatchDetail names the
    *  mismatch reason (e.g. 'name_mismatch' / 'number_mismatch'). */
   @Column({ default: false }) payeeMismatch!: boolean;
-  @Column({ type: 'varchar', nullable: true }) payeeMismatchDetail?: string | null;
+  @Column({ type: 'varchar', nullable: true }) payeeMismatchDetail?:
+    string | null;
   /** Part-B (بند 3) — WARNING ONLY, same standing rule as the payee
    *  mismatch: the OCR-read SENDER name on the receipt does not
    *  fuzzy-match the customer's account name (namesMatch in
@@ -2946,14 +3329,17 @@ export class PaymentReceipt {
    *  name as-is, so the reviewer sees WHAT was read. Added by
    *  synchronize (house style, no SQL migration). */
   @Column({ default: false }) senderMismatch!: boolean;
-  @Column({ type: 'varchar', nullable: true }) senderMismatchDetail?: string | null;
+  @Column({ type: 'varchar', nullable: true }) senderMismatchDetail?:
+    string | null;
   /** S4b — when the owner was last notified about this receipt's
    *  1-hour escalation (guard: the daily task notifies once per
    *  receipt; a manual sweep re-notifies only when the guard is
    *  cleared). NULL = never escalated/notified. */
-  @Column({ type: 'timestamptz', nullable: true }) escalationNotifiedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  escalationNotifiedAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
-  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    'pending' | 'confirmed' | 'rejected';
   @Column({ nullable: true }) rejectReason?: string;
   @Column({ nullable: true }) confirmedBy?: string;
   @Column({ type: 'timestamptz', nullable: true }) confirmedAt?: Date | null;
@@ -2985,7 +3371,11 @@ export class PaymentReceipt {
  *  enforced at boot for every entity table (src/rls.ts) and recorded
  *  in migrations/r4-payment-reference-claims-rls.sql. */
 @Entity('payment_reference_claims')
-@Index('IDX_payment_reference_claims_method_norm', ['method', 'receiptNumberNorm'], { unique: true })
+@Index(
+  'IDX_payment_reference_claims_method_norm',
+  ['method', 'receiptNumberNorm'],
+  { unique: true },
+)
 @Index(['ownerId'])
 export class PaymentReferenceClaim {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -3020,16 +3410,25 @@ export class HallPricing {
   @Column({ type: 'decimal', precision: 10, scale: 2 }) dayPrice!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) nightPrice!: number;
   /** Seasonal prices (EGP, nullable = fall back to the base price). */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) winterDayPrice?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) winterNightPrice?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) springDayPrice?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) springNightPrice?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) summerDayPrice?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) summerNightPrice?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) autumnDayPrice?: number | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) autumnNightPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  winterDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  winterNightPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  springDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  springNightPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  summerDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  summerNightPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  autumnDayPrice?: number | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  autumnNightPrice?: number | null;
   /** Thursday premium, percent over the (seasonal) price. > 0 always. */
-  @Column({ type: 'decimal', precision: 5, scale: 2, default: 20 }) thursdayPremiumPercent!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 20 })
+  thursdayPremiumPercent!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -3119,7 +3518,8 @@ export class RefundRequest {
   /** Refundable amount per the rules engine (EGP, 2 decimals). 0 when
    *  the rule gives no refund (e.g. cancelled <24h before the
    *  appointment) — the row still exists so the outcome is VISIBLE. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) amount!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  amount!: number;
   /** True when the amount includes the delivery fee (vendor-refused
    *  paid orders and preparing-stage orders refund the fee too). */
   @Column({ default: false }) deliveryFeeIncluded!: boolean;
@@ -3130,7 +3530,8 @@ export class RefundRequest {
    *  refund row, and the audit log records them. NULL for refunds
    *  created before S4b or for cash orders (no reference exists). */
   @Column({ type: 'varchar', nullable: true }) originalMethod?: string | null;
-  @Column({ type: 'varchar', nullable: true }) originalReference?: string | null;
+  @Column({ type: 'varchar', nullable: true }) originalReference?:
+    string | null;
   /** Rules-engine key (booking_full_24h, field_half_48_24h, …). */
   @Column({ type: 'varchar' }) rule!: string;
   @Column({ nullable: true }) ruleLabelAr?: string;
@@ -3144,9 +3545,14 @@ export class RefundRequest {
   // file; the type is the only change, no behaviour changes. */
   @Column({ type: 'varchar', nullable: true }) reason?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!:
-    | 'pending' | 'approved' | 'rejected'
-    | 'cash_pending_admin' | 'settled_cash' | 'settled_wallet'
-    | 'disputed' | 'settled_customer';
+    | 'pending'
+    | 'approved'
+    | 'rejected'
+    | 'cash_pending_admin'
+    | 'settled_cash'
+    | 'settled_wallet'
+    | 'disputed'
+    | 'settled_customer';
   /** R35 (refunds D7 / D-04) — cash-hold: the vendor reserves this
    *  approved refund for a cash payout BEFORE handing the cash over.
    *  While held, applyWalletCreditTx skips it, so the customer cannot
@@ -3175,7 +3581,8 @@ export class RefundRequest {
   @Column({ type: 'varchar', nullable: true }) proofImageSha?: string | null;
 
   /** Refund loop — وقت إرفاق التاجر إثبات التحويل (رقم/صورة). */
-  @Column({ type: 'timestamptz', nullable: true }) proofSubmittedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  proofSubmittedAt?: Date | null;
 
   /** Refund loop — رقم تذكرة النزاع المفتوحة (العميل يقول مستلمش). */
   @Column({ type: 'varchar', nullable: true }) disputeTicketId?: string | null;
@@ -3270,21 +3677,37 @@ export class ViewingRequest {
  *  this row to 'confirmed'. `date` is a Cairo calendar day (type
  *  'date', like Booking/ViewingRequest); instants are timestamptz. */
 export const SERVICE_REQUEST_TYPES: string[] = [
-  'سباكة', 'كهرباء', 'نجارة', 'دهانات', 'تكييف',
-  'صيانة أجهزة', 'تنظيف', 'مكافحة حشرات', 'نقل أثاث', 'حدائق',
-  'توصيل طلبات', 'نقل بضائع',
+  'سباكة',
+  'كهرباء',
+  'نجارة',
+  'دهانات',
+  'تكييف',
+  'صيانة أجهزة',
+  'تنظيف',
+  'مكافحة حشرات',
+  'نقل أثاث',
+  'حدائق',
+  'توصيل طلبات',
+  'نقل بضائع',
 ];
 /** §14 transport request types (R35 D-22): 'توصيل طلبات' and 'نقل
  *  بضائع' match transport vendors ONLY; 'نقل أثاث' is shared with
  *  home-services (it already lived in SVC_TYPES there). */
-export const TRANSPORT_REQUEST_TYPES: string[] = ['توصيل طلبات', 'نقل بضائع', 'نقل أثاث'];
+export const TRANSPORT_REQUEST_TYPES: string[] = [
+  'توصيل طلبات',
+  'نقل بضائع',
+  'نقل أثاث',
+];
 export type ServiceRequestStatus =
-  | 'open' | 'accepted' | 'assigned' | 'confirmed' | 'done' | 'cancelled';
+  'open' | 'accepted' | 'assigned' | 'confirmed' | 'done' | 'cancelled';
 /** Legal status moves. The customer may cancel his own open request
  *  and confirm it (offer chosen, bookingId attached); a matching
  *  vendor may accept/assign it; the owner may move it anywhere
  *  legal — 'open' is never re-entered once left. */
-export const SERVICE_REQUEST_TRANSITIONS: Record<ServiceRequestStatus, ServiceRequestStatus[]> = {
+export const SERVICE_REQUEST_TRANSITIONS: Record<
+  ServiceRequestStatus,
+  ServiceRequestStatus[]
+> = {
   open: ['accepted', 'assigned', 'confirmed', 'cancelled'],
   accepted: ['assigned', 'confirmed', 'done', 'cancelled'],
   assigned: ['confirmed', 'done', 'cancelled'],
@@ -3352,7 +3775,8 @@ export class ServiceRequestQuote {
   @Column() productId!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   @Column({ nullable: true }) note?: string;
-  @Column({ type: 'varchar', default: 'open' }) status!: 'open' | 'chosen' | 'withdrawn';
+  @Column({ type: 'varchar', default: 'open' }) status!:
+    'open' | 'chosen' | 'withdrawn';
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -3385,7 +3809,8 @@ export class PartialOffer {
   }>;
   /** المبلغ المسترد المقترح = مجموع قيمة الأصناف غير المتوفرة. */
   @Column({ type: 'decimal', precision: 10, scale: 2 }) proposedRefund!: number;
-  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'void';
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    'pending' | 'accepted' | 'rejected' | 'void';
   /** ملاحظة التاجر للعميل (اختياري). */
   @Column({ type: 'varchar', nullable: true }) note?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) decidedAt?: Date | null;
@@ -3415,17 +3840,23 @@ export class PartialOffer {
 @Index('IDX_wallet_ledger_user_vendor_amount', ['userId', 'vendorId', 'amount'])
 @Index('IDX_wallet_ledger_request_amount', ['refundRequestId', 'amount'])
 // Finance audit #12: one refund_credit per refund request, ever.
-@Index('UQ_wallet_ledger_refund_credit', ['refundRequestId'],
-  { unique: true, where: `"kind" = 'refund_credit' AND "refundRequestId" IS NOT NULL` })
+@Index('UQ_wallet_ledger_refund_credit', ['refundRequestId'], {
+  unique: true,
+  where: `"kind" = 'refund_credit' AND "refundRequestId" IS NOT NULL`,
+})
 // Global money (2026-12-15): idempotency backstops — one wallet
 // spend and one spend reversal per (order, refund request), ever.
 // Payout kinds stay non-unique (a reversal can reopen a settled
 // request; a second payout is then legitimate). Migration twin:
 // migrations/global-money-wallet-ledger-immutable.sql.
-@Index('UQ_wallet_ledger_wallet_spend', ['orderId', 'refundRequestId'],
-  { unique: true, where: `"kind" = 'wallet_spend' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL` })
-@Index('UQ_wallet_ledger_spend_reversal', ['orderId', 'refundRequestId'],
-  { unique: true, where: `"kind" = 'spend_reversal' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL` })
+@Index('UQ_wallet_ledger_wallet_spend', ['orderId', 'refundRequestId'], {
+  unique: true,
+  where: `"kind" = 'wallet_spend' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
+})
+@Index('UQ_wallet_ledger_spend_reversal', ['orderId', 'refundRequestId'], {
+  unique: true,
+  where: `"kind" = 'spend_reversal' AND "orderId" IS NOT NULL AND "refundRequestId" IS NOT NULL`,
+})
 export class WalletLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -3446,7 +3877,12 @@ export class WalletLedgerEntry {
    *  backfill. */
   @Column({ type: 'varchar', nullable: true }) requestNumber?: string | null;
   @Column({ type: 'varchar', nullable: true }) orderId?: string | null;
-  @Column({ type: 'varchar' }) kind!: 'refund_credit' | 'wallet_spend' | 'cash_payout' | 'spend_reversal' | 'vendor_payout';
+  @Column({ type: 'varchar' }) kind!:
+    | 'refund_credit'
+    | 'wallet_spend'
+    | 'cash_payout'
+    | 'spend_reversal'
+    | 'vendor_payout';
   /** Signed EGP: +credit, −spend, −payout. */
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) balanceAfter!: number;
@@ -3517,21 +3953,25 @@ export class CommissionStatement {
   /** العمولة المستحقة لحظة إنشاء الكشف (جنيه) — الرصيد المستحق كاملًا. */
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   /** ما سُدد من هذا الكشف حتى الآن (جنيه) — يُخصم من أقدم كشف أولًا. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidAmount!: number;
-  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'partial' | 'paid';
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  paidAmount!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    'pending' | 'partial' | 'paid';
   /** لحظة تصعيد التأخير للمالك/المفوَّض (null = لم يُصعَّد بعد). */
   @Column({ type: 'timestamptz', nullable: true }) escalatedAt?: Date | null;
   /** R3-D129 — آخر يوم أُرسل فيه تذكير الاستحقاق ('YYYY-MM-DD')؛
    *  مطالبة ذرّية عليه تمنع تذكيرين في اليوم نفسه تحت التزامن.
    *  يُنشئه synchronize؛ وهجرة SQL للتشغيل الحي. */
-  @Column({ type: 'varchar', length: 10, nullable: true }) lastRemindedOn?: string | null;
+  @Column({ type: 'varchar', length: 10, nullable: true }) lastRemindedOn?:
+    string | null;
   /** تمديد مهلة التاجر (أحمد 2026-12-11): آخر يوم مهلة بعد التمديد
    *  ('YYYY-MM-DD') — أحمد أو صاحب صلاحية subscriptions.manage
    *  يمدد، فالتأخر/التصعيد يتحسب من اليوم ده بدل أسبوع الكشف،
    *  ويتصفّر escalatedAt عشان يتصعّد من جديد لو عدّت المهلة
    *  الجديدة بلا دفع. null = المهلة الأصلية (أسبوع بعد الكشف).
    *  يُنشئه synchronize؛ وهجرة SQL للتشغيل الحي. */
-  @Column({ type: 'varchar', length: 10, nullable: true }) extendedUntil?: string | null;
+  @Column({ type: 'varchar', length: 10, nullable: true }) extendedUntil?:
+    string | null;
   /** من مدّد المهلة آخر مرة (users.id) — للتدقيق والعرض. */
   @Column({ type: 'varchar', nullable: true }) extendedById?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -3547,9 +3987,12 @@ export class Settlement {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
   @Column() period!: string;
-  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) sales!: number;
-  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) refundsAmt!: number;
-  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 }) net!: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
+  sales!: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
+  refundsAmt!: number;
+  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0 })
+  net!: number;
   @Column({ type: 'varchar', default: 'review' }) status!: SettlementStatus;
   @Column({ type: 'varchar', nullable: true }) createdBy?: string | null;
   @Column({ type: 'varchar', nullable: true }) paidDate?: string | null;
@@ -3636,7 +4079,11 @@ export class RecurringOrder {
   /** اسم يعرضه العميل لاشتراكه، مثلاً «طلب الخميس من سوبر ماركت الخير». */
   @Column() name!: string;
   /** بنود السلة الثابتة: [{ productId, quantity, size? }] — بلا أسعار. */
-  @Column({ type: 'jsonb', default: [] }) items!: { productId: string; quantity: number; size?: string | null }[];
+  @Column({ type: 'jsonb', default: [] }) items!: {
+    productId: string;
+    quantity: number;
+    size?: string | null;
+  }[];
   /** يوم الأسبوع بتوقيت القاهرة: 0 = الأحد … 6 = السبت (JS getDay). */
   @Column({ type: 'int' }) dayOfWeek!: number;
   /** وقت التنفيذ بتوقيت القاهرة «HH:MM» (مثلاً «10:00»). */
@@ -3645,8 +4092,10 @@ export class RecurringOrder {
   @Column({ type: 'varchar', default: 'delivery' }) deliveryType!: string;
   /** طريقة الدفع المفضلة للاشتراك (تُستخدم كافتراضي عند التأكيد،
    *  والعميل يقدر يغيّرها في كل مرة — التأكيد نفسه هو الموافقة). */
-  @Column({ type: 'varchar', nullable: true }) paymentMethod?: PaymentMethod | null;
-  @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'cancelled';
+  @Column({ type: 'varchar', nullable: true })
+  paymentMethod?: PaymentMethod | null;
+  @Column({ type: 'varchar', default: 'active' }) status!:
+    'active' | 'cancelled';
   /** موعد التجهيز الجاي (يُحسب عند الإنشاء ويتقدم أسبوعًا بعد كل توليد). */
   @Column({ type: 'timestamptz' }) nextRunAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) lastDraftAt?: Date | null;
@@ -3702,12 +4151,23 @@ export class RecurringOrderDraft {
   @Column() vendorId!: string;
   /** لقطة البنود وقت التجهيز (أسماء وأسعار حية للعرض فقط — التأكيد
    *  يعيد التسعير من الكتالوج الحي عبر createOrder). */
-  @Column({ type: 'jsonb', default: [] }) items!: { productId: string; nameSnapshot: string; priceSnapshot: number; quantity: number; size?: string | null; total: number }[];
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
+  @Column({ type: 'jsonb', default: [] }) items!: {
+    productId: string;
+    nameSnapshot: string;
+    priceSnapshot: number;
+    quantity: number;
+    size?: string | null;
+    total: number;
+  }[];
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  subtotal!: number;
   /** رسوم التوصيل كاش للمندوب (لقطة للعرض — createOrder يعيد حسابها). */
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) deliveryFee!: number;
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
-  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'expired' | 'cancelled';
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  deliveryFee!: number;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
+  total!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!:
+    'pending' | 'confirmed' | 'expired' | 'cancelled';
   /** موعد الاشتراك الذي ولّد المسودة. */
   @Column({ type: 'timestamptz' }) scheduledFor!: Date;
   /** نهاية مهلة التأكيد (الإنشاء + 12 ساعة). */
@@ -3741,7 +4201,8 @@ export class ReceivableAlert {
   /** المبلغ وقت الإرسال (جنيه) — لقطة لا تتغير. */
   @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
   /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
-  @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?: string | null;
+  @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?:
+    string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -3796,7 +4257,8 @@ export class RecurringReminderAlert {
   /** المبلغ وقت الإرسال (جنيه) — لقطة لا تتغير. */
   @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
   /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
-  @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?: string | null;
+  @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?:
+    string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -3845,7 +4307,8 @@ export class BudgetAlert {
   /** المستوى: 'warning' (80%) أو 'over' (تجاوز 100%). */
   @Column({ type: 'varchar', length: 10 }) level!: string;
   /** نسبة الاستهلاك وقت الإرسال (فعلي/مخطط × 100) — لقطة لا تتغير. */
-  @Column({ type: 'decimal', precision: 6, scale: 2, nullable: true }) usedPercent?: number | null;
+  @Column({ type: 'decimal', precision: 6, scale: 2, nullable: true })
+  usedPercent?: number | null;
   /** المبلغ المخطط وقت الإرسال (جنيه) — لقطة. */
   @Column({ type: 'decimal', precision: 12, scale: 2 }) planned!: number;
   /** المصروف الفعلي وقت الإرسال (جنيه) — لقطة. */
@@ -3884,14 +4347,18 @@ export class PlatformBackup {
   @Column({ type: 'uuid', nullable: true }) createdBy?: string | null;
   @Column({ type: 'varchar' }) fileName!: string;
   @Column({ type: 'bigint', default: 0 }) sizeBytes!: string;
-  @Column({ type: 'varchar', length: 64, nullable: true }) sha256?: string | null;
+  @Column({ type: 'varchar', length: 64, nullable: true }) sha256?:
+    string | null;
   @Column({ type: 'int', default: 1 }) formatVersion!: number;
   /** إصدار التطبيق وقت النسخ — إلزامي، غيابه يُفشل الإنشاء. */
   @Column({ type: 'varchar' }) appCommit!: string;
   @Column({ type: 'int', default: 0 }) tablesCount!: number;
   @Column({ type: 'bigint', default: 0 }) rowsTotal!: string;
   /** بيان النسخة (عدّ كل جدول وبصمته والمخطط) — بلا بيانات مستخدمين. */
-  @Column({ type: 'jsonb', nullable: true }) manifest?: Record<string, unknown> | null;
+  @Column({ type: 'jsonb', nullable: true }) manifest?: Record<
+    string,
+    unknown
+  > | null;
   /** سبب فشل مختصر (بلا بيانات وبلا أسرار) + كود آلي في details التدقيق. */
   @Column({ type: 'varchar', nullable: true }) error?: string | null;
   @Column({ type: 'int', default: 1 }) attemptNo!: number;
@@ -3908,7 +4375,6 @@ export class PlatformBackupChunk {
   @Column({ type: 'int', primary: true }) seq!: number;
   @Column({ type: 'bytea' }) data!: Buffer;
 }
-
 
 /** Continuous-session registry (2026-12-13): one row per signed-in
  *  device. The access JWT (10 min) carries `sid` = this id and the
@@ -4043,14 +4509,20 @@ export class LogoutNonce {
  *  New table: RLS enabled in its own migration
  *  (option-toggles.sql) per AGENTS.md, plus boot discovery. */
 @Entity('option_toggles')
-@Check('CHK_option_toggles_scope', `"scope" IN ('global', 'vendor', 'user', 'employee')`)
-@Index('IDX_option_toggles_key_scope', ['optionKey', 'scope', 'scopeId'], { unique: true })
+@Check(
+  'CHK_option_toggles_scope',
+  `"scope" IN ('global', 'vendor', 'user', 'employee')`,
+)
+@Index('IDX_option_toggles_key_scope', ['optionKey', 'scope', 'scopeId'], {
+  unique: true,
+})
 @Index('IDX_option_toggles_vendor', ['vendorId'])
 @Index('IDX_option_toggles_user', ['userId'])
 export class OptionToggle {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'varchar', length: 128 }) optionKey!: string;
-  @Column({ type: 'varchar', length: 16 }) scope!: 'global' | 'vendor' | 'user' | 'employee';
+  @Column({ type: 'varchar', length: 16 }) scope!:
+    'global' | 'vendor' | 'user' | 'employee';
   /** '' for global, vendorId / userId / '<vendorId>:<userId>' —
    *  NOT NULL so the unique index really is one row per scope
    *  (Postgres unique indexes treat NULLs as distinct). */
@@ -4066,14 +4538,16 @@ export class OptionToggle {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
-
 /** دفتر نقاط الولاء — أساس خادمي فقط، مخفي ومقفل افتراضيًا بقرار
  *  المالك (ADM-030): لا يظهر للعميل ولا يُحتسب ولا يُستبدل إلا بعد
  *  تفعيل المالك صراحة. append-only: كل حركة صف، والرصيد مجموع
  *  الحركات، والإلغاء حركة عكسية لا حذف. idempotencyKey يمنع التكرار. */
 @Entity('points_ledger_entries')
 @Index('IDX_points_ledger_user', ['userId', 'createdAt'])
-@Check('points_ledger_entries_kind_check', `"kind" IN ('earn','redeem','reverse','expire','adjust')`)
+@Check(
+  'points_ledger_entries_kind_check',
+  `"kind" IN ('earn','redeem','reverse','expire','adjust')`,
+)
 @Check('points_ledger_entries_points_check', `"points" <> 0`)
 export class PointsLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -4097,7 +4571,10 @@ export class PointsLedgerEntry {
  *  الجدول يُنشأ بهجرة ai-product-image-variants.sql مع RLS في
  *  نفس الملف. */
 @Entity('ai_product_image_variants')
-@Check('CHK_ai_image_variant_state', `"state" IN ('preview', 'approved', 'rejected')`)
+@Check(
+  'CHK_ai_image_variant_state',
+  `"state" IN ('preview', 'approved', 'rejected')`,
+)
 @Index('IDX_ai_image_variants_vendor_state', ['vendorId', 'state'])
 @Index('IDX_ai_image_variants_vendor_day', ['vendorId', 'dayKey'])
 export class AiProductImageVariant {
@@ -4128,7 +4605,10 @@ export class AiProductImageVariant {
  *  الدفع hosted عند البوابة فقط: لا رقم بطاقة ولا CVV يصل للمنصة
  *  أو يتخزن فيها أبدًا. الجدولان بهجرة card-gateway-off.sql مع RLS. */
 @Entity('card_gateway_checkout_sessions')
-@Check('CHK_card_gateway_session_status', `"status" IN ('created','pending','paid','failed','expired','cancelled','partially_refunded','refunded','disputed')`)
+@Check(
+  'CHK_card_gateway_session_status',
+  `"status" IN ('created','pending','paid','failed','expired','cancelled','partially_refunded','refunded','disputed')`,
+)
 @Check('CHK_card_gateway_session_amount', `"amountMinor" > 0`)
 @Index('IDX_card_gateway_session_user', ['userId', 'createdAt'])
 @Index('IDX_card_gateway_session_reference', ['purpose', 'referenceId'])
@@ -4143,7 +4623,16 @@ export class CardGatewayCheckoutSession {
   @Column({ type: 'int' }) amountMinor!: number;
   @Column({ type: 'varchar', length: 3, default: 'EGP' }) currency!: string;
   @Column({ type: 'varchar', length: 16, default: 'created' })
-  status!: 'created' | 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled' | 'partially_refunded' | 'refunded' | 'disputed';
+  status!:
+    | 'created'
+    | 'pending'
+    | 'paid'
+    | 'failed'
+    | 'expired'
+    | 'cancelled'
+    | 'partially_refunded'
+    | 'refunded'
+    | 'disputed';
   @Column({ type: 'varchar', length: 64 }) provider!: string;
   @Column({ type: 'varchar', length: 191, nullable: true, unique: true })
   providerSessionId?: string | null;
@@ -4159,7 +4648,8 @@ export class CardGatewayCheckoutSession {
   /** مبلغ متنازع عليه chargeback مفتوح (قروش). */
   @Column({ type: 'int', default: 0 }) disputedMinor!: number;
   /** تسوية المعاملة الداخلية بعد تأكيد الـ webhook: pending|settled|exception */
-  @Column({ type: 'varchar', length: 16, default: 'pending' }) settlementStatus!: string;
+  @Column({ type: 'varchar', length: 16, default: 'pending' })
+  settlementStatus!: string;
   @Column({ type: 'timestamptz', nullable: true }) settledAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -4168,9 +4658,15 @@ export class CardGatewayCheckoutSession {
 /** استرداد بطاقة عبر البوابة — جزئي أو كلي، بمفتاح منع تكرار،
  *  ولا يُعد منجزًا إلا بتأكيد webhook البوابة. بلا بيانات بطاقة. */
 @Entity('card_gateway_refunds')
-@Check('CHK_card_gateway_refund_status', `"status" IN ('requested','pending','succeeded','failed')`)
+@Check(
+  'CHK_card_gateway_refund_status',
+  `"status" IN ('requested','pending','succeeded','failed')`,
+)
 @Check('CHK_card_gateway_refund_amount', `"amountMinor" > 0`)
-@Unique('UQ_card_gateway_refund_idempotency', ['checkoutSessionId', 'idempotencyKey'])
+@Unique('UQ_card_gateway_refund_idempotency', [
+  'checkoutSessionId',
+  'idempotencyKey',
+])
 @Index('IDX_card_gateway_refund_session', ['checkoutSessionId'])
 export class CardGatewayRefund {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -4184,7 +4680,8 @@ export class CardGatewayRefund {
   @Column({ type: 'varchar', length: 191, nullable: true, unique: true })
   providerRefundId?: string | null;
   @Column({ type: 'varchar', length: 191 }) idempotencyKey!: string;
-  @Column({ type: 'varchar', length: 255, nullable: true }) reason?: string | null;
+  @Column({ type: 'varchar', length: 255, nullable: true }) reason?:
+    string | null;
   @Column({ type: 'timestamptz', nullable: true }) succeededAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -4192,7 +4689,10 @@ export class CardGatewayRefund {
 
 /** نزاع chargeback من البوابة — سجل مستقل لا يتحول لاسترداد تلقائي. */
 @Entity('card_gateway_disputes')
-@Check('CHK_card_gateway_dispute_status', `"status" IN ('open','won','lost','closed')`)
+@Check(
+  'CHK_card_gateway_dispute_status',
+  `"status" IN ('open','won','lost','closed')`,
+)
 @Unique('UQ_card_gateway_dispute_provider', ['provider', 'providerDisputeId'])
 @Index('IDX_card_gateway_dispute_session', ['checkoutSessionId'])
 export class CardGatewayDispute {
@@ -4204,7 +4704,8 @@ export class CardGatewayDispute {
   @Column({ type: 'varchar', length: 3, default: 'EGP' }) currency!: string;
   @Column({ type: 'varchar', length: 16, default: 'open' })
   status!: 'open' | 'won' | 'lost' | 'closed';
-  @Column({ type: 'varchar', length: 128, nullable: true }) reason?: string | null;
+  @Column({ type: 'varchar', length: 128, nullable: true }) reason?:
+    string | null;
   @Column({ type: 'timestamptz', nullable: true }) evidenceDueAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) decidedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -4225,7 +4726,8 @@ export class CardGatewayWebhookEvent {
   @Column({ type: 'uuid', nullable: true }) checkoutSessionId?: string | null;
   @Column({ type: 'varchar', length: 64 }) payloadHash!: string;
   @Column({ type: 'varchar', length: 16 }) status!: 'processed' | 'ignored';
-  @Column({ type: 'varchar', length: 128, nullable: true }) reason?: string | null;
+  @Column({ type: 'varchar', length: 128, nullable: true }) reason?:
+    string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
@@ -4236,9 +4738,20 @@ export class CardGatewayWebhookEvent {
  *  الترجمة قرار الباشمهندس أحمد (قابلة للضبط، الافتراضي الحالي).
  *  هجرة translation-lifecycle.sql مع RLS في نفس الملف. */
 @Entity('content_translations')
-@Check('CHK_content_translation_status', `"status" IN ('pending','completed','failed','stale')`)
-@Check('CHK_content_translation_langs', `"sourceLang" IN ('ar','en') AND "targetLang" IN ('ar','en') AND "sourceLang" <> "targetLang"`)
-@Unique('UQ_content_translation_field', ['entityTable', 'entityId', 'field', 'targetLang'])
+@Check(
+  'CHK_content_translation_status',
+  `"status" IN ('pending','completed','failed','stale')`,
+)
+@Check(
+  'CHK_content_translation_langs',
+  `"sourceLang" IN ('ar','en') AND "targetLang" IN ('ar','en') AND "sourceLang" <> "targetLang"`,
+)
+@Unique('UQ_content_translation_field', [
+  'entityTable',
+  'entityId',
+  'field',
+  'targetLang',
+])
 @Index('IDX_content_translation_status', ['status', 'attemptAt'])
 export class ContentTranslation {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -4254,7 +4767,8 @@ export class ContentTranslation {
   status!: 'pending' | 'completed' | 'failed' | 'stale';
   @Column({ type: 'boolean', default: false }) manual!: boolean;
   @Column({ type: 'timestamptz' }) attemptAt!: Date;
-  @Column({ type: 'varchar', length: 500, nullable: true }) failureReason?: string | null;
+  @Column({ type: 'varchar', length: 500, nullable: true }) failureReason?:
+    string | null;
   @Column({ type: 'uuid', nullable: true }) reviewedBy?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -4262,25 +4776,97 @@ export class ContentTranslation {
 }
 
 export const ALL_ENTITIES = [
-  User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
-  OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
-  DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, VendorTermsHistory, SubscriptionPaymentReceipt, CommissionStatement, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,
-  VendorVerification, VerificationDocument, VendorViolation,
-  SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, VendorTeamInvitation, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
-  Department, Employee, EmployeeActivity, PaymentConfirmation,
-  EmployeeCommissionRate, EmployeeCommissionPayment,
-  Job, JobApplication, SeekerProfile,
-  PaymentReceipt, PaymentReferenceClaim,
+  User,
+  OtpCode,
+  Category,
+  Vendor,
+  Product,
+  Address,
+  Order,
+  OrderItem,
+  OrderStatusHistory,
+  OrderMessage,
+  BookableResource,
+  Booking,
+  Courier,
+  Delivery,
+  DeliveryCompany,
+  DeliveryCompanyRateHistory,
+  DeliveryCompanyPayment,
+  SubscriptionPlan,
+  Subscription,
+  SubscriptionPayment,
+  PlanPriceHistory,
+  VendorTermsHistory,
+  SubscriptionPaymentReceipt,
+  CommissionStatement,
+  DeliveryFee,
+  DeliveryFeeMatrix,
+  Notification,
+  RoleEntity,
+  AuditLog,
+  AppConfig,
+  VendorVerification,
+  VerificationDocument,
+  VendorViolation,
+  SupportTicket,
+  TicketReply,
+  TicketInternalNote,
+  VendorTeamMember,
+  VendorTeamInvitation,
+  CompanyTask,
+  AdCampaign,
+  AdPayment,
+  NewsItem,
+  Report,
+  Department,
+  Employee,
+  EmployeeActivity,
+  PaymentConfirmation,
+  EmployeeCommissionRate,
+  EmployeeCommissionPayment,
+  Job,
+  JobApplication,
+  SeekerProfile,
+  PaymentReceipt,
+  PaymentReferenceClaim,
   Coupon,
-  RefundRequest, WalletLedgerEntry,
-  HallPricing, ViewingHours, ViewingRequest, ServiceRequest,
-  Banner, Settlement,
+  RefundRequest,
+  WalletLedgerEntry,
+  HallPricing,
+  ViewingHours,
+  ViewingRequest,
+  ServiceRequest,
+  Banner,
+  Settlement,
   Review,
   PushSubscription,
-  Favorite, StockWatcher,
-  ServiceRequestQuote, PlatformCost,
-  RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
-  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant, CardGatewayCheckoutSession, CardGatewayWebhookEvent, CardGatewayRefund, CardGatewayDispute, ContentTranslation,];
+  Favorite,
+  StockWatcher,
+  ServiceRequestQuote,
+  PlatformCost,
+  RecurringOrder,
+  RecurringOrderDraft,
+  ExpenseCategory,
+  PartialOffer,
+  ReceivableAlert,
+  Budget,
+  RecurringExpenseRule,
+  RecurringExpenseGeneration,
+  RecurringReminderAlert,
+  BudgetAlert,
+  PlatformBackup,
+  PlatformBackupChunk,
+  AuthSession,
+  AuthRefreshToken,
+  LogoutNonce,
+  AuthLockoutCounter,
+  OptionToggle,
+  PointsLedgerEntry,
+  AiProductImageVariant,
+  CardGatewayCheckoutSession,
+  CardGatewayWebhookEvent,
+  CardGatewayRefund,
+  CardGatewayDispute,
+  ContentTranslation,
+];
