@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="description" content="سياسة خصوصية المنصة الخدمية — مدينة ديرب نجم: البيانات التي نجمعها وكيف نستخدمها." />
+<meta name="description" id="meta-desc" content="سياسة خصوصية المنصة الخدمية — مدينة ديرب نجم: البيانات التي نجمعها وكيف نستخدمها." />
+<script>try{var _q=new URLSearchParams(location.search).get('lang');var _l=(_q==='en'||_q==='ar')?_q:localStorage.getItem('dn-lang');if(_l==='en'){document.documentElement.setAttribute('lang','en');document.documentElement.setAttribute('dir','ltr');}}catch(e){}</script>
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#241a4d" />
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c130f" />
 <link rel="icon" type="image/png" sizes="48x48" href="./favicon.png" />
@@ -28,6 +29,8 @@
   a{color:var(--green-700);font-weight:700}
   .updated{color:var(--ink-2);font-size:.9rem}
   .back-link{display:inline-flex;align-items:center;min-height:44px;padding:8px 4px}
+  html[lang="en"] #content-ar{display:none}
+  html[lang="ar"] #content-en{display:none}
   @media (prefers-color-scheme: dark){
     :root{--bg:#0c130f;--surface:#14211a;--ink:#eef4ee;--ink-2:#b9c8bc;--line:#26382d;--gold-bg:#2b2413}
     h2{color:#8fd3a8}
@@ -164,6 +167,10 @@
     document.title = en ? 'Privacy policy — Diarb Negm' : 'سياسة الخصوصية — ديرب نجم';
     document.getElementById('lang-toggle').textContent = en ? 'العربية' : 'English';
     document.getElementById('back-link').textContent = en ? '← Back to the app' : '← العودة إلى التطبيق';
+    document.getElementById('back-link').setAttribute('href', './?lang=' + lang);
+    var md = document.getElementById('meta-desc');
+    if(md) md.setAttribute('content', en ? 'Privacy policy of the Diarb Negm services platform: what data we collect and how we use it.' : 'سياسة خصوصية المنصة الخدمية — مدينة ديرب نجم: البيانات التي نجمعها وكيف نستخدمها.');
+    try{ var u = new URL(location.href); u.searchParams.set('lang', lang); history.replaceState(null, '', u); }catch(e){}
     document.getElementById('page-subtitle').textContent = en ? 'The services platform — Diarb Negm city' : 'المنصة الخدمية — مدينة ديرب نجم | Diarb Negm';
     document.getElementById('footer-name').textContent = en ? 'The services platform — Diarb Negm city' : 'المنصة الخدمية — مدينة ديرب نجم | Diarb Negm';
     document.getElementById('footer-slogan').textContent = en ? 'All your needs in one place.' : 'كل احتياجاتك في مكان واحد.';
