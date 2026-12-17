@@ -3146,14 +3146,14 @@ export class OpsService {
       pending: all.filter((a) => a.status === 'pending').length,
       totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
       totalClicks: all.reduce((s, a) => s + a.clicks, 0),
-      revenueAds: live.reduce((s, a) => s + paid(a), 0),
+      revenueAds: revenuePaidTotal,
       // LEDGER (reversed on campaign delete) — money actually received
       // for campaigns that still exist.
       revenuePaidTotal,
       paidCampaignsEver: ledger.length,
       // LIVE (0 when there are 0 campaigns) — the "sum of approved
       // campaigns" card must read THESE, not the ledger totals.
-      approvedCampaignsRevenue: approved.reduce((s, a) => s + paid(a), 0),
+      approvedCampaignsRevenue: ledger.filter((p) => { const a = all.find((x) => x.id === p.adId); return a?.status === 'approved' && !(a.endsAt && new Date(a.endsAt).getTime() < Date.now()); }).reduce((s, p) => s + Number(p.amount), 0),
       livePaidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
       revenuePending: all.filter((a) => a.status === 'pending').reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),
       paidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
@@ -3242,6 +3242,12 @@ export class OpsService {
         receiptMethod: o.receiptMethod ?? null,
         receiptStatus: o.receiptStatus ?? null,
         paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus,
+        paymentMode: o.paymentModeSnapshot ?? null, paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+        amountDueNow: Number(o.amountDueNow ?? 0), balanceDue: Number(o.balanceDue ?? 0),
+        balanceMethod: o.balanceMethod ?? null,
+        paidAmount: o.paymentStatus === 'paid' && o.receiptStatus !== 'pending' && o.receiptStatus !== 'rejected' ? Number(o.total)
+          : o.paymentStatus === 'partially_paid' ? Math.max(0, Number(o.total) - Number(o.balanceDue ?? 0)) : 0,
+        depositPaid: o.paymentStatus === 'partially_paid' ? Math.max(0, Number(o.total) - Number(o.balanceDue ?? 0)) : 0,
         createdAt: o.createdAt,
         timeline: hist.map((h) => ({ status: h.status, at: h.createdAt, note: h.note ?? null })),
         // Ahmed 2026-12-09 — الإلغاء يلغي الطلب كامل، ويتكتب جنبه
@@ -3282,6 +3288,12 @@ export class OpsService {
         receiptMethod: b.receiptMethod ?? null,
         receiptStatus: b.receiptStatus ?? null,
         paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
+        paymentMode: b.paymentMode ?? null, paymentModeSnapshot: b.paymentMode ?? null,
+        amountDueNow: Math.max(0, Number(b.totalPrice) - Number(b.paidAmount ?? 0)),
+        balanceDue: Math.max(0, Number(b.totalPrice) - Number(b.paidAmount ?? 0)),
+        balanceMethod: b.balanceMethod ?? null,
+        paidAmount: Number(b.paidAmount ?? 0), depositPaid: Number(b.depositPaid ?? 0),
+        vendorDepositAmount: b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : null,
         date: b.date, startTime: b.startTime, endTime,
         emergencyRecovery: b.emergencyRecovery ?? null,
         durationMinutes, slotMinutes,

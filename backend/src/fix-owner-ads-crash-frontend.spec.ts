@@ -64,7 +64,7 @@ const RAW_ADS = [1, 2].map((n) => ({
 function makeSandbox(finData: unknown) {
   const parts = ['esc', 'fmt', 'egp', 'catOf', 'bizOf', 'zoneName', 'adZoneLabel', 'dateISO',
     'w3FmtCairoDate', 'adFreeFlags', 'adPackages', 'adPkgById', 'adPkgName', 'adStatusPill',
-    'adCtr', 'adRevenue', 'subRevenue', 'icon', 'dnDashKind', 'dnDashNum', 'dnDashFmt', 'dnDashEgp', 'dnDashSum', 'dnDashMirror', 'statCard', 'w4UuidToLocal', 'w4MapAd',
+    'adCtr', 'dnAdPayText', 'adRevenue', 'subRevenue', 'icon', 'dnDashKind', 'dnDashNum', 'dnDashFmt', 'dnDashEgp', 'dnDashSum', 'dnDashMirror', 'statCard', 'w4UuidToLocal', 'w4MapAd',
     'w9MenuCount'].map(extractFn);
   const statusLine = HTML.split('\n').find((l) => l.startsWith('var W4_AD_STATUS_LOCAL'));
   expect(statusLine).toBeTruthy();

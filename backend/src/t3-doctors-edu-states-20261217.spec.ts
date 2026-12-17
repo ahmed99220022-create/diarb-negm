@@ -122,7 +122,11 @@ describe('15 states identity + no duplicate notices', () => {
 });
 
 describe('16 CUS-085 full vs partial + CUS-086 receipt identity', () => {
-  const SRC = slice('function dnPayPlanLineHTML(e)', '/* سطر الدفع المناسب');
+  // Display audit 2026-12-17: dnPayPlanLineHTML reads the shared
+  // dn* payment-truth helpers defined earlier in the page.
+  const SRC =
+    slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') +
+    slice('function dnPayPlanLineHTML(e)', '/* سطر الدفع المناسب');
   function plan(e: any) {
     const ctx: any = vm.createContext({ console, egp, esc, dnPick: (ar: string) => ar });
     vm.runInContext(SRC, ctx);

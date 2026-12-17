@@ -362,8 +362,8 @@ export function supplementaryRefundAmount(
 }
 /** المال المؤكد فعلًا على حجز: paidAmount المتتبع (إيصالات مؤكدة /
  *  كاش مؤكد من التاجر) أولًا؛ وحجز قديم paymentStatus='paid' بلا
- *  paidAmount يُحسب بإجماليه — إلا لو إيصالُه لسه معلّقًا
- *  (receiptStatus='pending': إعلان تحويل قديم لم يؤكده التاجر)،
+ *  paidAmount يُحسب بإجماليه — إلا لو إيصالُه معلّق أو مرفوض
+ *  (receiptStatus pending/rejected: إعلان تحويل لم يؤكده التاجر)،
  *  فالمؤكد صفر: لا استرداد لإيصال غير مؤكد أبدًا. */
 export function bookingConfirmedPaidAmount(b: {
   paidAmount?: number | string | null; totalPrice?: number | string | null;
@@ -371,7 +371,7 @@ export function bookingConfirmedPaidAmount(b: {
 }): number {
   const tracked = round2(Number(b.paidAmount ?? 0));
   if (tracked > 0) return tracked;
-  if (b.paymentStatus === 'paid' && b.receiptStatus !== 'pending') {
+  if (b.paymentStatus === 'paid' && b.receiptStatus !== 'pending' && b.receiptStatus !== 'rejected') {
     return round2(Number(b.totalPrice ?? 0));
   }
   return 0;
@@ -1911,6 +1911,16 @@ export class CommerceService {
         ? (c.company?.trim() ? `شركة ${c.company.trim().replace(/^شركة\s+/, '').trim()}` : 'حر')
         : null,
       paymentStatus: o?.paymentStatus ?? null,
+      // Display-audit: courier must know exact cash to collect.
+      receiptStatus: o?.receiptStatus ?? null,
+      paymentMode: o?.paymentModeSnapshot ?? null,
+      balanceDue: o ? Number(o.balanceDue ?? 0) : null,
+      balanceMethod: o?.balanceMethod ?? null,
+      cashToCollect: o ? round2((o.isOpenRequest ? cashTotalDue(o.purchaseAmount != null ? Number(o.purchaseAmount) : null, displayFee)
+        : o.paymentStatus === 'paid' && o.receiptStatus !== 'pending' && o.receiptStatus !== 'rejected' ? displayFee
+        : o.paymentStatus === 'partially_paid' && o.balanceMethod === 'cash_on_delivery' ? Number(o.balanceDue ?? 0) + displayFee
+        : o.paymentStatus === 'partially_paid' ? displayFee
+        : Number(o.total) + displayFee)) : null,
       // R35 (D5): live-location truth on the delivery row — the vendor
       // sees whether the assigned courier is sharing a live position
       // (accept deliberately proceeds without one, R15 — but the
@@ -13357,8 +13367,8 @@ export class CommerceService {
    *  newest first. */
   async listMyPayments(user: AuthedUser) {
     const [bookings, orders] = await Promise.all([
-      this.bookings.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
-      this.orders.find({ where: { userId: user.id, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
+      this.bookings.find({ where: [{ userId: user.id, paymentStatus: 'paid' }, { userId: user.id, paymentStatus: 'partially_paid' }], order: { createdAt: 'DESC' } }),
+      this.orders.find({ where: [{ userId: user.id, paymentStatus: 'paid' }, { userId: user.id, paymentStatus: 'partially_paid' }], order: { createdAt: 'DESC' } }),
     ]);
     return this.paymentRows(bookings, orders, false);
   }
@@ -13397,13 +13407,13 @@ export class CommerceService {
     const [bookings, orders] = await Promise.all([
       this.bookings.find({
         where: [
-          { vendorId, paymentStatus: 'paid' },
-          ...(resIds.length ? [{ resourceId: In(resIds), paymentStatus: 'paid' as const }] : []),
-          ...(prodIds.length ? [{ productId: In(prodIds), paymentStatus: 'paid' as const }] : []),
+          { vendorId, paymentStatus: 'paid' }, { vendorId, paymentStatus: 'partially_paid' },
+          ...(resIds.length ? [{ resourceId: In(resIds), paymentStatus: 'paid' as const }, { resourceId: In(resIds), paymentStatus: 'partially_paid' as const }] : []),
+          ...(prodIds.length ? [{ productId: In(prodIds), paymentStatus: 'paid' as const }, { productId: In(prodIds), paymentStatus: 'partially_paid' as const }] : []),
         ],
         order: { createdAt: 'DESC' },
       }),
-      this.orders.find({ where: { vendorId, paymentStatus: 'paid' }, order: { createdAt: 'DESC' } }),
+      this.orders.find({ where: [{ vendorId, paymentStatus: 'paid' }, { vendorId, paymentStatus: 'partially_paid' }], order: { createdAt: 'DESC' } }),
     ]);
     const seen = new Set<string>();
     let uniqBookings = bookings.filter((b) => (seen.has(b.id) ? false : (seen.add(b.id), true)));
@@ -13455,6 +13465,10 @@ export class CommerceService {
     const buyerById = new Map(buyerRows.map((u) => [u.id, u.fullName ?? null]));
     const rows: Record<string, unknown>[] = [];
     for (const b of bookings) {
+      // Display-audit: legacy paid with pending/rejected receipt is
+      // unconfirmed money — never a successful payment row. Partial
+      // rows carry only the confirmed tracked amount.
+      if (b.paymentStatus === 'paid' && (b.receiptStatus === 'pending' || b.receiptStatus === 'rejected') && !(Number(b.paidAmount ?? 0) > 0)) continue;
       const r = b.resourceId ? resById.get(b.resourceId) : undefined;
       const p = b.productId ? prodById.get(b.productId) : undefined;
       const vId = b.vendorId ?? r?.vendorId ?? null;
@@ -13462,7 +13476,7 @@ export class CommerceService {
       rows.push({
         kind: 'booking', id: b.id, code: b.bookingNumber,
         title: r?.nameAr ?? p?.nameAr ?? 'حجز',
-        amount: Number(b.totalPrice), method: b.paymentMethod,
+        amount: b.paymentStatus === 'partially_paid' ? Number(b.paidAmount ?? 0) : Number(b.totalPrice), method: b.paymentMethod, paymentStatus: b.paymentStatus,
         vendorId: vId, vendorName: v?.nameAr ?? null,
         ...(withCustomer ? { customerName: buyerById.get(b.userId) ?? null } : {}),
         date: (b.paidAt ?? b.updatedAt)?.toISOString?.() ?? b.updatedAt,
@@ -13475,6 +13489,7 @@ export class CommerceService {
       });
     }
     for (const o of orders) {
+      if (o.paymentStatus === 'paid' && (o.receiptStatus === 'pending' || o.receiptStatus === 'rejected')) continue;
       const v = vById.get(o.vendorId ?? '');
       const cashFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
       rows.push({
@@ -13483,7 +13498,7 @@ export class CommerceService {
         // Fix round 14: `amount` is the merchant money paid online
         // (total excludes the delivery fee); the fee is cash on
         // delivery and never appears in the online amount.
-        amount: Number(o.total), method: o.paymentMethod,
+        amount: o.paymentStatus === 'partially_paid' ? Math.max(0, Number(o.total) - Number(o.balanceDue ?? 0)) : Number(o.total), method: o.paymentMethod, paymentStatus: o.paymentStatus,
         deliveryFee: Number(o.deliveryFee), cashOnDeliveryFee: cashFee,
         cashOnDeliveryMessageAr: cashFee > 0
           ? `ادفع للمندوب ${cashFee} جنيه عند الاستلام`
