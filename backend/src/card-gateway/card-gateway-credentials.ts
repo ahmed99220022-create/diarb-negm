@@ -82,8 +82,14 @@ export function decryptCardGatewayCredentials(
     const pt = Buffer.concat([
       decipher.update(Buffer.from(ctB64, 'base64')), decipher.final(),
     ]);
-    const parsed = JSON.parse(pt.toString('utf8'));
-    if (!parsed || typeof parsed.provider !== 'string') return null;
+    const parsed: unknown = JSON.parse(pt.toString('utf8'));
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof (parsed as { provider?: unknown }).provider !== 'string'
+    ) {
+      return null;
+    }
     return parsed as CardGatewayCredentials;
   } catch { return null; }
 }
