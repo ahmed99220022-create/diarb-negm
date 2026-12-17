@@ -53556,7 +53556,7 @@ function wfinCourierTasksHTML(){
     h += '<div class="card row-card"><div class="grow"><b class="t">توصيلة طلب — ' + esc(w4DeliveryCustomerName(d)) + '</b> ' + w3DeliveryPill(d.status) + '<br />'
       + '<span>استلام من: ' + esc(d.vendorName || d.pickupAddress || '') + '</span><br />'
       + '<span>' + icon('pin') + ' التسليم إلى: ' + esc(d.deliveryAddress || '—') + '</span><br />'
-      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — الكاش الواجب تحصيله: </span><b class="price">' + egp(deliveryPayable(d)) + '</b><span class="muted small"> — ' + (d.isPickup ? 'استلام من المتجر — بلا أجر توصيل' : (d.status==='delivered' ? 'أجرك: ' : ((d.status==='cancelled' || d.status==='rejected') ? 'أجرة المهمة الملغاة (لا أجر مستحق): ' : 'الأجر المتوقع عند التسليم: '))) + '</span>' + (d.isPickup ? '' : '<b>' + egp(Number(d.fee || 0)) + '</b>') + '</span>'
+      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — الكاش الواجب تحصيله: </span><b class="price">' + egp(deliveryPayable(d)) + '</b><span class="muted small"> — ' + (d.isPickup ? 'استلام من المتجر — بلا أجر توصيل' : (d.status==='delivered' ? 'أجرك: ' : (d.status==='cancelled' ? 'أجرة المهمة الملغاة (لا أجر مستحق): ' : 'الأجر المتوقع عند التسليم: '))) + '</span>' + (d.isPickup ? '' : '<b>' + egp(Number(d.fee || 0)) + '</b>') + '</span>'
       + '</div><div class="row-actions">' + w3CourierTaskActions(d, true) + '</div></div>';
   });
   return h + '</div>';
