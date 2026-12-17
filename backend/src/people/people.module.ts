@@ -36,7 +36,7 @@ import {
 } from '../product-contract';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
@@ -53,8 +53,8 @@ import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
 import { duesContext } from '../dues-context';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
-import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
-import { computeCompanyBilling, companyBillable } from './delivery-company-math';
+import { unpaidMonths, priceAtMonth, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
+import { computeCompanyBilling } from './delivery-company-math';
 import {
   vendorSubscriptionDueForMonth, vendorCommissionTermsAt, vendorInTrialAt,
   owedSubscriptionMonths, commissionStatementAmountForPeriod, reconcileOpenStatements,
@@ -2111,7 +2111,7 @@ export class PeopleService {
     });
 
     // الإشعارات بعد الالتزام، من الفائز وحده — مرة واحدة بالظبط.
-    const { inv, me, courier, courierCreated, teamRow } = outcome;
+    const { inv, me, courier, courierCreated } = outcome;
     if (!accept) {
       await this.notify(vendor.ownerId, 'team_invitation', 'رُفضت دعوة انضمام',
         `رفض «${me?.fullName ?? 'العميل'}» دعوة الانضمام لفريق نشاط «${vendor.nameAr}» بدور «${roleAr(inv.role)}».`,
@@ -3062,7 +3062,7 @@ export class PeopleService {
     // approve path skips G1 before the model lands (see
     // approveVendorJoin), and this is the backstop for every other
     // caller (boot heal, lazy heal, owner-create).
-    if ((v as Vendor).revenueModel === 'commission') return { created: false, reason: 'commission-only (no subscription terms)' };
+    if ((v).revenueModel === 'commission') return { created: false, reason: 'commission-only (no subscription terms)' };
     const existing = await this.subs.findOne({ where: { vendorId } });
     if (existing) return { created: false, reason: 'has subscription' };
     const cat = v.categoryId
@@ -3127,7 +3127,7 @@ export class PeopleService {
       if (hasSub.has(v.id)) continue;
       // R65 — commission-only vendors never get terms (see
       // ensureTermsForVendor above).
-      if ((v as Vendor).revenueModel === 'commission') continue;
+      if ((v).revenueModel === 'commission') continue;
       const slug = catById.get(v.categoryId)?.slug;
       const tier = slug ? await this.getTierAmount(slug) : 0;
       if (!tier || tier <= 0) continue;
@@ -3814,7 +3814,7 @@ export class PeopleService {
       .getMany();
     if (!expect || !Object.keys(expect).length) return rows[0] ?? null;
     const matches = (row: AuditLog) => {
-      const d = (row?.details ?? {}) as Record<string, unknown>;
+      const d = (row?.details ?? {});
       return Object.entries(expect).every(([field, want]) => {
         if (want === undefined) return true;
         if (field === 'amount') {
@@ -4204,7 +4204,7 @@ export class PeopleService {
       commissionAccruedByVendor.set(vid, round2((commissionAccruedByVendor.get(vid) ?? 0) + amount));
       // نفس المبلغ في دلو شهر المعاملة — كشف فترة بعينها لا
       // يشمل كسب شهور بعدها (إصلاح فلوس 2026-12-11).
-      const mk = at ? dayStr(at as Date)?.slice(0, 7) : null;
+      const mk = at ? dayStr(at)?.slice(0, 7) : null;
       if (mk) {
         const byMonth = commissionAccruedByVendorMonth.get(vid) ?? new Map<string, number>();
         byMonth.set(mk, round2((byMonth.get(mk) ?? 0) + amount));
@@ -4273,7 +4273,6 @@ export class PeopleService {
     }
     for (const b of bookingRows) {
       if (!b.vendorId) continue;
-      const t = termsOf(b.vendorId);
       // R1-D203/D301: عمولة الحجز لتأجير السيارات بس — لقطة قديمة
       // true على طبيب/ملعب/خدمة لا تُنتج مستحقًا (بلا إعادة كتابة).
       const bEligible = bookingCommissionEligible(
@@ -4348,7 +4347,7 @@ export class PeopleService {
         ? this.priceAtMonthFor(latestPlan.id, mm, Number(latestPlan.priceMonthly), ctx.priceHistoryByPlan)
         : 0;
       return vendorSubscriptionDueForMonth(termsHist, {
-        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+        revenueModel: (v).revenueModel ?? 'subscription',
         amountMonthly: planPriceAt,
         commissionPercent: Number(v.commissionPercent ?? 0),
       }, mm);
@@ -4472,7 +4471,7 @@ export class PeopleService {
     // بعمولة كسبها قبل التبديل، وبدّل لعمولة-فقط تفضل متأخرات
     // اشتراكه قبل التبديل قائمة، وشهور العمولة-فقط نفسها
     // استحقاقها صفر من سجل الشروط فما ترجعش دينًا لو بدّل تاني.
-    const revenueModel = (v as Vendor).revenueModel ?? 'subscription';
+    const revenueModel = (v).revenueModel ?? 'subscription';
     const subAccrues = subscriptionAccrues(revenueModel);
     if (!subAccrues && owedMonths === 0) status = 'none';
     const row = {
@@ -4554,14 +4553,14 @@ export class PeopleService {
       // توافق قديم = نفس قفل التفعيل، وسماح النشر الأول اتلغى.
       firstSubscriptionPaid: paidMonths.length > 0,
       firstListingAllowed: false,
-      activationState: (v as Vendor).activationState ?? 'active',
-      trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
-      trialDays: (v as Vendor).trialDays ?? null,
-      pendingTerms: normalizePendingTerms((v as Vendor).pendingTerms),
+      activationState: (v).activationState ?? 'active',
+      trialEndsAt: (v).trialEndsAt ? String((v).trialEndsAt).slice(0, 10) : null,
+      trialDays: (v).trialDays ?? null,
+      pendingTerms: normalizePendingTerms((v).pendingTerms),
       // R4-D424: رسوم سارية غير مكتملة تقفل الصلاحيات من يوم
       // تنفيذها، لا من سويب المهمة اليومية.
-      activationPowersOn: activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v as Vendor).pendingTerms)),
-      firstListingBlocked: !activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v as Vendor).pendingTerms)),
+      activationPowersOn: activationPowersOn((v).activationState, (v).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v).pendingTerms)),
+      firstListingBlocked: !activationPowersOn((v).activationState, (v).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v).pendingTerms)),
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
@@ -5104,7 +5103,7 @@ export class PeopleService {
     const row = this.buildSubscriptionSummary(v, ctx, null, null);
     return {
       vendorId: v.id, businessName: v.nameAr,
-      revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+      revenueModel: (v).revenueModel ?? 'subscription',
       // R65 — the EFFECTIVE % from the summary row (0 for a
       // subscription-only vendor), not the raw stored %.
       commissionPercent: row.commissionPercent,
@@ -5140,7 +5139,7 @@ export class PeopleService {
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    const model = (v as Vendor).revenueModel ?? 'subscription';
+    const model = (v).revenueModel ?? 'subscription';
     const pct = commissionAccrues(model) ? Number(v.commissionPercent ?? 0) : 0;
     const ctx = await this.loadSubscriptionContext([v]);
     const row = this.buildSubscriptionSummary(v, ctx, null, null);
@@ -5155,7 +5154,7 @@ export class PeopleService {
     const detailCat = v.categoryId
       ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
       : null;
-    const orderEligible = isOrderCategorySlug((detailCat as Category | null)?.slug ?? null);
+    const orderEligible = isOrderCategorySlug((detailCat)?.slug ?? null);
     const refundReqs = await this.refunds.find({ where: { vendorId } });
     const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
     const refundByOrder = new Map<string, { amount: number; originalTotal: number | null }>();
@@ -5258,7 +5257,7 @@ export class PeopleService {
         subscriptionStanding: s?.status ?? null,
         commissionPercent: Number(v.commissionPercent),
         // R65 — the per-vendor revenue model.
-        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+        revenueModel: (v).revenueModel ?? 'subscription',
         createdAt: v.createdAt,
       });
     }
@@ -5548,7 +5547,7 @@ export class PeopleService {
     }
     // وقف مؤقت: تجربة خلصت أو تاريخ رسوم عدى بلا إكمال.
     v.activationState = 'paused_terms';
-    if (p) v.pendingTerms = { ...p, pausedNotifiedAt: new Date().toISOString() } as unknown as Record<string, unknown>;
+    if (p) v.pendingTerms = { ...p, pausedNotifiedAt: new Date().toISOString() };
     await vendors.save(v);
     const why = t === 'trial_expired_paused'
       ? `خلصت فترة تجربة نشاط «${v.nameAr}»`
@@ -5655,7 +5654,7 @@ export class PeopleService {
       amountMonthly: prevPlan ? Number(prevPlan.priceMonthly) : 0,
       commissionPercent: Number(v.commissionPercent ?? 0),
     };
-    v.revenueModel = (isRevenueModel(p.revenueModel) ? p.revenueModel : v.revenueModel) as Vendor['revenueModel'];
+    v.revenueModel = (isRevenueModel(p.revenueModel) ? p.revenueModel : v.revenueModel);
     v.commissionPercent = p.commissionPercent;
     v.commissionExplicit = true;
     await vendors.save(v);
@@ -6338,7 +6337,7 @@ export class PeopleService {
     const planPrice = Number(plan?.priceMonthly ?? 0);
     // Finance audit #22: no subscription payment for commission-only
     // / zero-price vendors (invented money).
-    if ((v as Vendor).revenueModel === 'commission' || planPrice <= 0) {
+    if ((v).revenueModel === 'commission' || planPrice <= 0) {
       throw new BadRequestException('النشاط ده مفيش عليه اشتراك يتدفع (عمولة بس أو رسوم صفر)');
     }
     const now = new Date();
@@ -6651,7 +6650,7 @@ export class PeopleService {
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     if (vElig) await assertNotSelfDealing(this.ds, admin, vElig.ownerId);
-    if (vElig && (vElig as Vendor).revenueModel === 'commission') {
+    if (vElig && (vElig).revenueModel === 'commission') {
       throw new BadRequestException('النشاط ده عمولة بس — مفيش اشتراك يتسجل له دفع');
     }
     const plan = await this.plans.findOne({ where: { id: s.planId } });
@@ -6717,7 +6716,7 @@ export class PeopleService {
       vendorId, amount, method,
     });
     if (priorComm && priorComm.details?.vendorId === vendorId) {
-      return { vendorId, amount: Number(priorComm.details?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription', idempotentReplay: true };
+      return { vendorId, amount: Number(priorComm.details?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v).revenueModel ?? 'subscription', idempotentReplay: true };
     }
     const summary = await this.subscriptionSummary(v, null, null);
     const owed = round2(Number(summary.commissionOwed ?? 0));
@@ -6762,7 +6761,7 @@ export class PeopleService {
     await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
       `تم دفع عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
       { vendorId, merchantName: v.nameAr, amount, method });
-    return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription' };
+    return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v).revenueModel ?? 'subscription' };
   }
 
   // ── كشف العمولة الشهري + التصعيد (أحمد 2026-12-09: توضيح ثانٍ
@@ -6944,7 +6943,7 @@ export class PeopleService {
   async runMonthlyCommissionSettlement(periodYm?: string, actorId?: string | null) {
     const explicitPeriod = !!(periodYm && /^\d{4}-\d{2}$/.test(periodYm));
     const period = explicitPeriod
-      ? periodYm!
+      ? periodYm
       : shiftMonthKey(monthKey(new Date()), -1);
     // تسوية الكشوف المفتوحة أولًا دائمًا — حتى لو الفترة مسوّاة
     // أصلًا، استرداد بعد الكشف ما يسيبش رصيدًا وهميًا لليوم اللي
@@ -7860,7 +7859,7 @@ export class PeopleService {
       throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     // R65 — only a vendor whose model accrues commission can owe any.
-    if (!commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) {
+    if (!commissionAccrues((v).revenueModel ?? 'subscription')) {
       throw new BadRequestException('النشاط ده اشتراك بس — مفيش عمولة مستحقة تتدفع');
     }
     const amount = Number.isFinite(Number(dto?.amount)) ? round2(Number(dto?.amount)) : NaN;
@@ -8117,7 +8116,7 @@ export class PeopleService {
     // confirms his own activity's subscription/commission receipt.
     const receiptVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!viaCardGateway) await assertNotSelfDealing(this.ds, admin, receiptVendor?.ownerId);
-    if ((r as SubscriptionPaymentReceipt).kind === 'commission') {
+    if ((r).kind === 'commission') {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
       const summary = await this.subscriptionSummary(v, null, null);
@@ -8322,7 +8321,7 @@ export class PeopleService {
     await this.claimSubReceipt(r, 'rejected', { rejectReason: String(reason ?? '').trim() || null });
     // R65 — a commission receipt is rejected with commission wording
     // and its own audit action (the money never moved either way).
-    const isCommission = (r as SubscriptionPaymentReceipt).kind === 'commission';
+    const isCommission = (r).kind === 'commission';
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v) {
       // F32: via notify() — adds sender + best-effort push.
@@ -8636,7 +8635,7 @@ export class PeopleService {
     // R65 — a commission-only vendor gets no subscription reminders
     // (no dues exist to remind about). A legacy subscription row does
     // not change that — the model, not the row, decides.
-    if ((v as Vendor).revenueModel === 'commission') return { sent: false, reason: 'commission_only', vendorId };
+    if ((v).revenueModel === 'commission') return { sent: false, reason: 'commission_only', vendorId };
     const summary = await this.subscriptionSummary(v, null, null);
     const today = dayStr(new Date())!;
     const endsAt = summary.endsAt;
@@ -8848,11 +8847,11 @@ export class PeopleService {
       const sub = latestSub.get(v.id);
       // R65 — commission-only vendors are skipped ENTIRELY: no dues,
       // no reminders, no subscription suspension.
-      if ((v as Vendor).revenueModel === 'commission') continue;
+      if ((v).revenueModel === 'commission') continue;
       // فترة تجربة سارية: لا تذكير ولا إيقاف اشتراك أثناءها
       // (إصلاح فلوس 2026-12-11 — نفس حارس المهمة اليومية).
-      if ((v as Vendor).activationState === 'trial'
-        && (!(v as Vendor).trialEndsAt || String((v as Vendor).trialEndsAt).slice(0, 10) >= today)) continue;
+      if ((v).activationState === 'trial'
+        && (!(v).trialEndsAt || String((v).trialEndsAt).slice(0, 10) >= today)) continue;
       if (!s || !sub) continue;
       // R45 (owner-options G3-1): a cancelled subscription is terminal
       // — the sweep never reminds or re-suspends it.
@@ -8861,7 +8860,7 @@ export class PeopleService {
       if (owedAmount <= 0) continue;
       // أقدم شهر مستحق فعلًا من الملخص (شهور التجربة/العمولة-فقط
       // صفرية برّه)؛ الحساب القديم احتياطي لملخص بلا الحقل.
-      const paid = new Set<string>((s.paidMonths ?? []) as string[]);
+      const paid = new Set<string>((s.paidMonths ?? []));
       const firstMonth = (s.startsAt ?? '').slice(0, 7) || null;
       let oldestUnpaid: string | null = s.oldestOwedMonth ?? null;
       if (firstMonth) {
@@ -8907,7 +8906,7 @@ export class PeopleService {
       // بانتهاء أقدم شهر تقويمي. بلا paidUntil (لم يدفع أبدًا) تبقى
       // القاعدة التقويمية كما كانت. القرار واحد هنا وفي المهمة
       // اليومية (shouldSuspendVendorRolling).
-      const paidUntil = s.subscriptionPaidUntil as string | null;
+      const paidUntil = s.subscriptionPaidUntil;
       const suspendNow = paidUntil
         ? shouldSuspendVendorRolling({ paidUntil, today, graceActive: graceRunning, lastPaidDay, graceDays, owedAmount })
         : (pastGraceWeek && !graceRunning && !paidRecently);
@@ -9161,9 +9160,10 @@ export class PeopleService {
       // الجرس عشان زر «فتح الطلب» يظهر للعميل والتاجر والموظف.
       'stale_order_reminder'];
     return rows.map((n) => {
-      const d = (n.data ?? {}) as Record<string, unknown>;
+      const d = (n.data ?? {});
       if (OWN_ACTION_KINDS.includes(d.actionKind as string)) return n;
       const { actionKind: _ak, actions: _ac, ...rest } = d;
+      void _ak; void _ac; // omission: own-action fields stripped
       return { ...n, data: rest };
     });
   }

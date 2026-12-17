@@ -444,7 +444,7 @@ export function validateVendorPaymentSave(
     if (!Array.isArray(enabled)) return 'قائمة طرق الدفع المفعّلة يجب أن تكون قائمة';
     const seen = new Set<string>();
     for (const m of enabled) {
-      if (typeof m !== 'string' || !ENABLEABLE_PAYMENT_METHODS.includes(m as PaymentMethod)) {
+      if (typeof m !== 'string' || !ENABLEABLE_PAYMENT_METHODS.includes(m)) {
         return `طريقة دفع غير معروفة: ${String(m)}`;
       }
       if (seen.has(m)) return `طريقة دفع مكررة: ${m}`;
@@ -453,7 +453,7 @@ export function validateVendorPaymentSave(
     if (enabled.length === 0) return 'يجب تفعيل طريقة دفع واحدة على الأقل';
     for (const m of enabled) {
       if (m === 'cash_on_delivery' || m === CARD_GATEWAY_METHOD) continue;
-      if (!paymentDetailForMethod(m as PaymentMethod, details)) {
+      if (!paymentDetailForMethod(m, details)) {
         return `طريقة الدفع '${m}' تحتاج رقمًا مسجلًا`;
       }
     }

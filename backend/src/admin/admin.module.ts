@@ -79,7 +79,7 @@ const firstCount = (rows: unknown): number => {
   if (!Array.isArray(rows) || !rows.length) return 0;
   const row: unknown = rows[0];
   if (!row || typeof row !== 'object' || !('c' in row)) return 0;
-  const c: unknown = (row as { c: unknown }).c;
+  const c: unknown = (row).c;
   return typeof c === 'number' || typeof c === 'string' ? Number(c) || 0 : 0;
 };
 // Audit details name fallback: first present name-ish field, unknown-safe.
@@ -331,7 +331,7 @@ export class AdminService {
     // shapes (array of codes / editor map) without breaking either —
     // normalizeRolePermissions then bounds codes to the grantable set.
     const n = Array.isArray(input) ? input.length
-      : input && typeof input === 'object' ? Object.keys(input as Record<string, unknown>).length : 0;
+      : input && typeof input === 'object' ? Object.keys(input).length : 0;
     if (n > 200) throw new BadRequestException('الصلاحيات كتيرة أوي — الحد الأقصى 200، راجع القائمة');
     try {
       return normalizeRolePermissions(input);
@@ -343,7 +343,7 @@ export class AdminService {
    *  mergeRolePermissionsFromMap) — خطأ في الشكل 400، لا حذف صامت. */
   private permsMergeOf(existing: string[], input: unknown): string[] {
     const n = Array.isArray(input) ? input.length
-      : input && typeof input === 'object' ? Object.keys(input as Record<string, unknown>).length : 0;
+      : input && typeof input === 'object' ? Object.keys(input).length : 0;
     if (n > 200) throw new BadRequestException('الصلاحيات كتيرة أوي — الحد الأقصى 200، راجع القائمة');
     try {
       return mergeRolePermissionsFromMap(existing, input);
@@ -1089,7 +1089,7 @@ export class AdminService {
         ownerTitle: vendorTitleFor(detailSlugByCat.get(v.categoryId) ?? null, normalizeGender(u.gender)),
         phone: v.phone ?? null, commissionPercent: Number(v.commissionPercent),
         // R65 — the per-vendor revenue model.
-        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+        revenueModel: (v).revenueModel ?? 'subscription',
         // S4b — wrongful-rejection strikes (the owner overturned this
         // many of the vendor's receipt rejections as wrong; 2 =
         // flagged for the owner).
@@ -1643,10 +1643,10 @@ export class AdminService {
           // time by the Z3 guard; that pre-existing double-restore is
           // out of scope here, and the grouped UPDATE preserves it
           // rather than silently changing it).
-          const grouped = await tx.query(
+          const grouped = await tx.query<{ productId: string; qty: string }[]>(
             'SELECT "productId", SUM(quantity) AS qty FROM order_items WHERE "orderId" = ANY($1) AND COALESCE("quantityType", \'limited\') <> \'open\' GROUP BY "productId"',
             [myOrderIds],
-          ) as { productId: string; qty: string }[];
+          );
           for (const row of grouped) {
             await tx.query('UPDATE products SET stock = stock + $1 WHERE id = $2', [Number(row.qty), row.productId]);
           }
@@ -2226,7 +2226,7 @@ export class AdminService {
       ? ['customer', 'vendor', 'courier']
       : [{ customers: 'customer', vendors: 'vendor', couriers: 'courier' }[dto.audience]];
     const recipients = await this.users.find({
-      where: roles.map((role) => ({ role: role as User['role'], status: 'active' as User['status'] })),
+      where: roles.map((role) => ({ role: role as User['role'], status: 'active' })),
       select: { id: true },
     });
     const repo = this.ds.getRepository(Notification);
@@ -2259,7 +2259,7 @@ export class AdminService {
       : [{ customers: 'customer', vendors: 'vendor', couriers: 'courier' }[audience as 'customers']].filter(Boolean);
     if (!roles.length) throw new BadRequestException('حدّد الجمهور: الكل أو العملاء أو أصحاب الأنشطة أو مسؤولو التوصيل');
     const count = await this.users.count({
-      where: roles.map((role) => ({ role: role as User['role'], status: 'active' as User['status'] })),
+      where: roles.map((role) => ({ role: role as User['role'], status: 'active' })),
     });
     return { audience, count };
   }
@@ -2527,14 +2527,14 @@ export class AdminService {
       if (o.texts !== undefined) {
         const t = asObj(o.texts, 'نصوص السياسة غير صحيحة');
         for (const k of Object.keys(t)) {
-          if (typeof t[k] !== 'string' || !(t[k] as string).trim()) bad(`نص ${k} ماينفعش يكون فاضي`);
+          if (typeof t[k] !== 'string' || !(t[k]).trim()) bad(`نص ${k} ماينفعش يكون فاضي`);
         }
       }
     } else if (key === 'policy_texts') {
       // R35 (S12/T-D3): the three booking-notice policy texts (were local-only).
       const o = asObj(value, 'نصوص السياسات ناقصة أو غير صحيحة');
       for (const f of ['fieldCancel', 'tableCancel', 'orderRefund'] as const) {
-        if (o[f] !== undefined && (typeof o[f] !== 'string' || !(o[f] as string).trim())) bad(`نص ${f} ماينفعش يكون فاضي`);
+        if (o[f] !== undefined && (typeof o[f] !== 'string' || !(o[f]).trim())) bad(`نص ${f} ماينفعش يكون فاضي`);
       }
     } else if (key === 'owner_payment_details') {
       // R35 (S12/T-D6, D-61): Ahmed's receiving details for
@@ -2580,9 +2580,9 @@ export class AdminService {
   effectiveCommissionPercent(v: Vendor | null | undefined, globalPct: number): number {
     if (!v) return globalPct;
     return effectiveCommissionPercentForModel(
-      (v as Vendor).revenueModel ?? 'subscription',
+      (v).revenueModel ?? 'subscription',
       Number(v.commissionPercent ?? 0),
-      (v as Vendor).commissionExplicit,
+      (v).commissionExplicit,
       globalPct,
     );
   }
@@ -3071,7 +3071,7 @@ export class AdminService {
     const pHeadOrd: unknown[] = [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat, f.headlineVendorId ?? null];
     const nHeadOrd = narrow(pHeadOrd, 'order');
     const [headSections, headOrders] = await Promise.all([
-      this.ds.query(
+      this.ds.query<{ cat: string | null; rtype: string | null; n: number }[]>(
         `SELECT COALESCE(r."categoryId", v."categoryId", pv."categoryId") AS cat, r."type" AS rtype, COUNT(*)::int AS n
          FROM bookings b
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
@@ -3084,8 +3084,8 @@ export class AdminService {
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nHeadBook}
          GROUP BY cat, rtype`,
         pHeadBook,
-      ) as Promise<{ cat: string | null; rtype: string | null; n: number }[]>,
-      this.ds.query(
+      ),
+      this.ds.query<{ orders_total: number; orders_cancelled: number }[]>(
         `SELECT COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders_total,
                 COUNT(*) FILTER (WHERE o.status = 'cancelled')::int AS orders_cancelled
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
@@ -3093,7 +3093,7 @@ export class AdminService {
            AND ($7::text IS NULL OR o."vendorId" = $7::text)
            ${rangeTail(orderDay, 'o."vendorId"')}${nHeadOrd}`,
         pHeadOrd,
-      ) as Promise<{ orders_total: number; orders_cancelled: number }[]>,
+      ),
     ]);
     const pOrdVend: unknown[] = [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat, f.globalPct];
     const nOrdVend = narrow(pOrdVend, 'order');
@@ -3110,7 +3110,7 @@ export class AdminService {
     const nPaidBook = narrow(pPaid, 'booking');
     const nPaidBookRest = narrow(pPaid, 'booking');
     const [ordersByVendor, bookingsByVendor, ordersByDay, bookingsByDay, refundsOwed, pendingRefunds, paidByDay] = await Promise.all([
-      this.ds.query(
+      this.ds.query<{ vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[]>(
         `SELECT o."vendorId" AS vid, COALESCE(v."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
@@ -3123,7 +3123,7 @@ export class AdminService {
          ${rangeTail(orderDay, 'o."vendorId"')}${nOrdVend}
          GROUP BY o."vendorId", cat`,
         pOrdVend,
-      ) as Promise<{ vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[]>,
+      ),
       // Priorities audit 2026-12-15: booking refunds were invisible
       // in every report total — this query filtered cancelled rows
       // out (a refunded booking IS cancelled) and had no refunds
@@ -3134,7 +3134,7 @@ export class AdminService {
       // amount over ALL rows, mirroring ordersByVendor; HAVING
       // keeps cancelled-without-refund vendors from sprouting
       // zero rows under a date/narrow filter.
-      this.ds.query(
+      this.ds.query<{ vid: string; cat: string; bookings: number; revenue: number; commissions: number; refunds: number }[]>(
         `SELECT COALESCE(b."vendorId", r."vendorId") AS vid, COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
                 COALESCE(SUM(b."totalPrice") FILTER (WHERE b.status <> 'cancelled'), 0)::float AS revenue,
@@ -3151,8 +3151,8 @@ export class AdminService {
          HAVING COUNT(*) FILTER (WHERE b.status <> 'cancelled') > 0
              OR COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0) > 0`,
         pBookVend,
-      ) as Promise<{ vid: string; cat: string; bookings: number; revenue: number; commissions: number; refunds: number }[]>,
-      this.ds.query(
+      ),
+      this.ds.query<{ d: string; orders: number; refunds: number; rx: number }[]>(
         `SELECT ${orderDay}::text AS d,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds,
@@ -3163,11 +3163,11 @@ export class AdminService {
          ${rangeTail(orderDay, 'o."vendorId"')}${nOrdDay}
          GROUP BY d ORDER BY d`,
         pOrdDay,
-      ) as Promise<{ d: string; orders: number; refunds: number; rx: number }[]>,
+      ),
       // Same booking-refund fix for the windows: refunds bucket by
       // the booking's Cairo creation day (like orders), bookings
       // still count non-cancelled only.
-      this.ds.query(
+      this.ds.query<{ d: string; rtype: string | null; bookings: number; refunds: number }[]>(
         `SELECT (b."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text AS d, r."type" AS rtype,
                 COUNT(*) FILTER (WHERE b.status <> 'cancelled')::int AS bookings,
                 COALESCE(SUM(COALESCE(rf.amt, CASE WHEN b."paymentStatus" = 'refunded' THEN COALESCE(NULLIF(b."paidAmount", 0), b."totalPrice", 0) ELSE 0 END)), 0)::float AS refunds
@@ -3180,8 +3180,8 @@ export class AdminService {
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}${nBookDay}
          GROUP BY d, rtype ORDER BY d`,
         pBookDay,
-      ) as Promise<{ d: string; rtype: string | null; bookings: number; refunds: number }[]>,
-      this.ds.query(
+      ),
+      this.ds.query<{ vid: string; d: string; remaining: number }[]>(
         `SELECT rr."vendorId" AS vid, (rr."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text AS d,
                 SUM(GREATEST(0, COALESCE(ls.s, 0)))::float AS remaining
          FROM refund_requests rr
@@ -3190,19 +3190,19 @@ export class AdminService {
          WHERE rr.status IN ('approved', 'cash_pending_admin', 'disputed')${nRefOwed}
          GROUP BY rr."vendorId", d`,
         pRefOwed,
-      ) as Promise<{ vid: string; d: string; remaining: number }[]>,
+      ),
       // F-A3 (audit-decisions-6) — طلبات الاسترداد الـ pending
       // (لسه بلا قرار): مجموع مبالغها لكل تاجر/يوم، سطر مستقل
       // «مستحق معلّق» — لا تدخل refunds ولا refundsOwed ولا netDue.
-      this.ds.query(
+      this.ds.query<{ vid: string; d: string; pending: number }[]>(
         `SELECT rr."vendorId" AS vid, (rr."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text AS d,
                 COALESCE(SUM(rr.amount), 0)::float AS pending
          FROM refund_requests rr
          WHERE rr.status = 'pending'${nRefPend}
          GROUP BY rr."vendorId", d`,
         pRefPend,
-      ) as Promise<{ vid: string; d: string; pending: number }[]>,
-      this.ds.query(
+      ),
+      this.ds.query<{ d: string; kind: 'orders' | 'bookings'; n: number; revenue: number }[]>(
         // Priorities audit 2026-12-15 — the paid cards are COLLECTED
         // money, and two collected streams were invisible: (1) a
         // delivered COD order (cash collected, paymentStatus stays
@@ -3253,7 +3253,7 @@ export class AdminService {
            GROUP BY d
          ) u GROUP BY d, kind ORDER BY d, kind`,
         pPaid,
-      ) as Promise<{ d: string; kind: 'orders' | 'bookings'; n: number; revenue: number }[]>,
+      ),
     ]);
     return {
       headline: {

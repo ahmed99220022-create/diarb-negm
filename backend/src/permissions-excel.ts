@@ -192,7 +192,7 @@ export function planPermissionsImport(
       fail('نفس العضو والصلاحية بإجراءين متعارضين في نفس الملف.');
     }
     if (prev === effect) fail('الصف مكرر بنفس العضو والصلاحية والإجراء.');
-    seen.set(dupKey, effect!);
+    seen.set(dupKey, effect);
 
     const sensitive = ctx.sensitive.has(code);
     if (effect === 'grant' && sensitive
@@ -239,7 +239,7 @@ export function planPermissionsImport(
     const changes = effect === 'grant' ? !has : effect === 'revoke' ? has : true;
     rows.push({
       row, memberId, memberName: member!.name ?? null, code,
-      effect: effect!, sensitive, startsAt, endsAt, resourceScope, changes,
+      effect: effect, sensitive, startsAt, endsAt, resourceScope, changes,
       noteAr: effect === 'grant'
         ? (has ? 'عنده الصلاحية أصلًا — بلا تغيير' : 'منح جديد')
         : effect === 'revoke'

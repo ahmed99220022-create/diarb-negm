@@ -187,7 +187,7 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       && typeof rawBody === 'object'
       && (rawBody as Record<string, unknown>).code === 'sse-capacity';
     if (status >= 500 && !sseShed) {
-      // eslint-disable-next-line no-console
+       
       // Ultimate-infra: structured prefix ties the line to the
       // X-Request-Id the client saw; path only (query may carry
       // codes/tokens). Stack follows for diagnosis.

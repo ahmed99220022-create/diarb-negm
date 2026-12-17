@@ -746,7 +746,7 @@ export function validateProductImport(
           const nm = bilingualPair(nameAr, nameEnRaw);
           const ds = bilingualPair(description, descriptionEnRaw);
           return {
-          nameAr: nm.ar, nameEn: nm.en, price: round2(price as number), oldPrice,
+          nameAr: nm.ar, nameEn: nm.en, price: round2(price), oldPrice,
           description: ds.ar, descriptionEn: ds.en,
           quantityType: kind === 'service' ? 'open' : quantityType,
           stock, unit, imageUrl,

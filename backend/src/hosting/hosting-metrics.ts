@@ -162,8 +162,8 @@ export function railwayUsageToUsd(input: unknown): {
   if (Array.isArray(obj.measurements)) {
     for (const m of obj.measurements as Record<string, unknown>[]) {
       if (typeof m !== 'object' || m === null) continue;
-      const name = String((m as Record<string, unknown>).measurement ?? '');
-      const value = Number((m as Record<string, unknown>).value);
+      const name = String((m).measurement ?? '');
+      const value = Number((m).value);
       if (!Number.isFinite(value) || value < 0) continue;
       // قياس مجهول الاسم لا يُحتسب — رد بلا قياسات معروفة يعيد null
       // فيتحول المتصل إلى التقدير.

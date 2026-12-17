@@ -946,7 +946,7 @@ export class UploadsService {
    *  كائنات المستخدمين المحذوفين حتى لو لم يعد صفها في قاعدة
    *  البيانات يحمل الرابط. يعيد المسارات الكاملة داخل الدلو. */
   async listObjects(prefix: string): Promise<string[]> {
-    const cfg = this.requireConfigured();
+    this.requireConfigured();
     const out: string[] = [];
     const kind = prefix.split('/')[0];
     const buckets = isSensitivePhotoKind(kind)

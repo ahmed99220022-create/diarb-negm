@@ -343,12 +343,12 @@ export async function healMergedAdsActivity(
     }
   }
   const run = healMergedAdsActivityInner(ds).then((r) => {
-    st!.lastOkAt = Date.now();
-    st!.lastResult = r;
+    st.lastOkAt = Date.now();
+    st.lastResult = r;
     return r;
   });
   st.inFlight = run;
-  const clear = () => { if (st!.inFlight === run) st!.inFlight = null; };
+  const clear = () => { if (st.inFlight === run) st.inFlight = null; };
   run.then(clear, clear);
   return run;
 }
@@ -402,19 +402,19 @@ async function healMergedAdsActivityInner(ds: DataSource) {
     await vendors.save(target);
     renamed = true;
   }
-  const doomed = [...legacy.filter((v) => v.id !== target!.id), ...duplicateMerged];
+  const doomed = [...legacy.filter((v) => v.id !== target.id), ...duplicateMerged];
   let removed = 0;
   for (const dup of doomed) {
     await ds.transaction(async (tx) => {
       // Content follows the merged activity…
-      await tx.update(Product, { vendorId: dup.id }, { vendorId: target!.id });
-      await tx.update(AdCampaign, { vendorId: dup.id }, { vendorId: target!.id });
-      await tx.update(BookableResource, { vendorId: dup.id }, { vendorId: target!.id });
-      await tx.update(Booking, { vendorId: dup.id }, { vendorId: target!.id });
-      await tx.update(Order, { vendorId: dup.id }, { vendorId: target!.id });
-      await tx.update(VendorTeamMember, { vendorId: dup.id }, { vendorId: target!.id });
-      await tx.update(VendorVerification, { vendorId: dup.id }, { vendorId: target!.id });
-      await tx.update(VendorViolation, { vendorId: dup.id }, { vendorId: target!.id });
+      await tx.update(Product, { vendorId: dup.id }, { vendorId: target.id });
+      await tx.update(AdCampaign, { vendorId: dup.id }, { vendorId: target.id });
+      await tx.update(BookableResource, { vendorId: dup.id }, { vendorId: target.id });
+      await tx.update(Booking, { vendorId: dup.id }, { vendorId: target.id });
+      await tx.update(Order, { vendorId: dup.id }, { vendorId: target.id });
+      await tx.update(VendorTeamMember, { vendorId: dup.id }, { vendorId: target.id });
+      await tx.update(VendorVerification, { vendorId: dup.id }, { vendorId: target.id });
+      await tx.update(VendorViolation, { vendorId: dup.id }, { vendorId: target.id });
       // …but the removed row's own subscription terms/ledger die with it:
       // re-pointing them would give the merged activity two terms ledgers.
       await tx.delete(SubscriptionPayment, { vendorId: dup.id });
@@ -725,7 +725,7 @@ export async function seed(ds: DataSource) {
     'z-hamlet': [30.72, 31.42],
   };
   let bizIdx = 0;
-  for (const [bizId, nameAr, fcat, area, rating, phone, hours, description] of BIZ_SEED) {
+  for (const [bizId, nameAr, fcat, area, , phone, hours, description] of BIZ_SEED) {
     const slug = CAT_MAP[fcat];
     const cleanPhone = phone.replace(/\s+/g, '');
     const bizPin = area.trim() === 'أونلاين'

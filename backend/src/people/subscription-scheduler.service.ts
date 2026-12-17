@@ -506,11 +506,11 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             // arrears that predate the job (live 2026-12-03). The
             // oldest unpaid month and the last payment day come from
             // the same summary the snapshot already carries.
-            const firstMonth = (summary?.startsAt as string | null)?.slice(0, 7) ?? null;
-            const paidMonths = (summary?.paidMonths ?? []) as string[];
+            const firstMonth = (summary?.startsAt)?.slice(0, 7) ?? null;
+            const paidMonths = (summary?.paidMonths ?? []);
             // أقدم شهر مستحق فعلًا (مبلغه > 0) — شهور التجربة/
             // العمولة-فقط صفرية لا تبدأ ساعة الإيقاف.
-            const oldest = (summary?.oldestOwedMonth as string | null)
+            const oldest = (summary?.oldestOwedMonth)
               ?? oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
             const lastPaidDay = summary?.lastPaidAt ? dayStr(new Date(summary.lastPaidAt)) : null;
             // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي له شهر
@@ -521,7 +521,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             const paidUntil = summary?.subscriptionPaidUntil ?? null;
             const pastDue = paidUntil
               ? shouldSuspendVendorRolling({ paidUntil, today, graceActive, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) })
-              : shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0), startsAt: (summary?.startsAt as string | null) ?? null });
+              : shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0), startsAt: (summary?.startsAt) ?? null });
             if (vendor.status === 'approved' && !vendor.manuallySuspended && pastDue) {
               const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
               if (!suspendEnabled) {
@@ -537,7 +537,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             // 7 days — unless they were just suspended above (they
             // already got the suspension notice).
             if (!suspendedNow.has(vendor.id) && vendor.status !== 'suspended') {
-              const endsAt = (summary?.endsAt as string | null) ?? null;
+              const endsAt = (summary?.endsAt) ?? null;
               const dueSoon = !!endsAt && endsAt <= dueSoonUntil;
               if (owedMonths > 0 || dueSoon) {
                 const r = await this.people.sendDueReminder(vendor.id);

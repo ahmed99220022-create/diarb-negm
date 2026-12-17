@@ -37,7 +37,7 @@ import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches, IsNotEmpty, Min, Max, IsInt, MaxLength, ArrayMaxSize } from 'class-validator';
 import {
   AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
-  Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
+  Subscription, SubscriptionPlan, availablePaymentMethods,
   paymentDetailForMethod, validateVendorPaymentSave, validateVendorPaymentPolicy,
   BookableResource, Order, Booking, RefundRequest, Employee, VendorTeamMember,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
@@ -45,7 +45,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, cairoDayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import type { Response } from 'express';
@@ -66,7 +66,7 @@ import { pickAllowed } from '../update-whitelist';
 import { bilingualPair, fillContentI18nOnRead } from '../content-i18n';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
-import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
+import { isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
 import { ACTIVITY_FROZEN_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 import { isCategoryActive, categorySlugChangeAllowed, CATEGORY_DISABLED_MESSAGE_AR, PROTECTED_CATEGORY_SLUG_MESSAGE_AR } from '../category-gates';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
@@ -140,7 +140,7 @@ function nestedBankAccount(
 ): LegacyNestedBankAccount | null {
   const raw: unknown = d?.bankAccount;
   return raw !== null && typeof raw === 'object'
-    ? (raw as LegacyNestedBankAccount)
+    ? (raw)
     : null;
 }
 
@@ -650,7 +650,7 @@ async function enrichVendor(
   // حي) — رقم التواصل ظاهر له، فالعلامة true موحَّدة مع publicVendor.
   if (full) baseRec.phoneVisible = true;
   if (full && !namesVisible && baseRec.paymentDetails) {
-    baseRec.paymentDetails = stripPaymentDetailNames(baseRec.paymentDetails as PaymentDetails);
+    baseRec.paymentDetails = stripPaymentDetailNames(baseRec.paymentDetails);
   }
   // Final-merge follow-up — wrongfulRejectStrikes is an internal trust
   // signal (S4b symmetric flagging): like the registered names above,
@@ -715,11 +715,11 @@ async function enrichVendor(
     // R4-D424: pendingTerms تمر هنا عشان رسوم سارية غير مكتملة
     // تخفي النشاط من الجمهور عند منتصف ليل تاريخ التنفيذ، من
     // غير انتظار سويب المهمة اليومية أو انتقال كسول في الكتالوج.
-    active: v.status === 'approved' && activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(new Date())!, v.status, normalizePendingTerms((v as Vendor).pendingTerms)),
-    activationState: (v as Vendor).activationState ?? 'active',
-    trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
-    trialDays: (v as Vendor).trialDays ?? null,
-    pendingTerms: full && moneyVisible ? normalizePendingTerms((v as Vendor).pendingTerms) : undefined,
+    active: v.status === 'approved' && activationPowersOn((v).activationState, (v).trialEndsAt, dayStr(new Date())!, v.status, normalizePendingTerms((v).pendingTerms)),
+    activationState: (v).activationState ?? 'active',
+    trialEndsAt: (v).trialEndsAt ? String((v).trialEndsAt).slice(0, 10) : null,
+    trialDays: (v).trialDays ?? null,
+    pendingTerms: full && moneyVisible ? normalizePendingTerms((v).pendingTerms) : undefined,
     // Zone-to-zone (2026-12-08) — location completeness + directions:
     // the vendor's registered place (GPS pin + area) is the delivery-
     // fee origin and the customer's directions target. `false` for
@@ -732,21 +732,21 @@ async function enrichVendor(
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
     // panel can show WHY a business is off (owner-switched-off vs
     // suspended for non-payment).
-    manuallySuspended: (v as Vendor).manuallySuspended ?? false,
+    manuallySuspended: (v).manuallySuspended ?? false,
     // تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): علم حالة زي
     // manuallySuspended — الواجهة تعرض شارة «مجمّد» وزر التجميد/الفك.
-    activityFrozen: !!(v as Vendor).activityFrozen,
+    activityFrozen: !!(v).activityFrozen,
     // R35 (S12-D-03): whether the owner explicitly set this vendor's
     // commission (any value incl. 0%) — the frontend's effective-rate
     // fallback needs it to tell an approved 0% from "never set". A
     // boolean flag, not money, so it rides on every read.
-    commissionExplicit: !!(v as Vendor).commissionExplicit,
+    commissionExplicit: !!(v).commissionExplicit,
     // R65 — the per-vendor revenue model ('subscription' | 'commission'
     // | 'both'). A model flag, not money, so it rides on every read
     // like commissionExplicit above — the frontend needs it to show
     // the right terms and to know which money accrues. Legacy rows
     // read 'subscription' (the column default).
-    revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+    revenueModel: (v).revenueModel ?? 'subscription',
     // R35 — money fields only on a full read (see above).
     // S4b (N5) — the money half is private: only the vendor himself
     // and the platform owner see it; a live customer sees the payment
@@ -1339,7 +1339,7 @@ export class CatalogService {
     // shape FIRST — storing it raw left legacy rows the read/write
     // paths could not handle (name leak + PATCH wipe).
     const paymentDetails = hasPaymentDetail(normalizePaymentDetails(dto.paymentDetails))
-      ? sanitizePaymentDetails(dto.paymentDetails)!
+      ? sanitizePaymentDetails(dto.paymentDetails)
       : {};
     // Fix round 22 (W1 / B1): one vendor per merchant per category per NAME.
     // finishOnboarding's else branch used to POST /vendors on every
@@ -1468,6 +1468,7 @@ export class CatalogService {
     // بيخلق نشاطًا معتمدًا مفعّلًا ثم يرجع خطأ.
     await this.assertValidTermsInput(dto);
     const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, activationMode, trialDays, recruitedByEmployeeId: _rec, ...business } = dto as OwnerVendorDto & { ownerId: string };
+    void _oid; void _rec; // omission: owner/recruiter never mass-assigned
     await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
@@ -1484,7 +1485,7 @@ export class CatalogService {
       // Audit R1-A (F-A2): normalize the legacy nested bankAccount
       // shape FIRST — see normalizePaymentDetails.
       paymentDetails: hasPaymentDetail(normalizePaymentDetails(dto.paymentDetails))
-        ? sanitizePaymentDetails(dto.paymentDetails)!
+        ? sanitizePaymentDetails(dto.paymentDetails)
         : {},
     }));
     if (owner.role === 'customer' && !owner.customRoleId) {
@@ -3013,7 +3014,7 @@ export class CatalogService {
       ? await this.plans.findOne({ where: { id: prevSubRow.planId } }).catch(() => null)
       : null;
     const beforeTerms = {
-      revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+      revenueModel: (v).revenueModel ?? 'subscription',
       amountMonthly: prevPlanRow ? Number(prevPlanRow.priceMonthly) : 0,
       commissionPercent: Number(v.commissionPercent ?? 0),
     };
@@ -3057,13 +3058,13 @@ export class CatalogService {
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
       throw new BadRequestException(`نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`);
     }
-    const effectiveModel = dto.revenueModel ?? (v as Vendor).revenueModel ?? 'subscription';
+    const effectiveModel = dto.revenueModel ?? (v).revenueModel ?? 'subscription';
     const modelIncludesCommission = effectiveModel === 'commission' || effectiveModel === 'both';
     if (effectiveModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
       throw new BadRequestException('نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى');
     }
     if (dto.revenueModel !== undefined) {
-      v.revenueModel = dto.revenueModel as Vendor['revenueModel'];
+      v.revenueModel = dto.revenueModel;
     }
     if (dto.commissionPercent !== undefined) {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
@@ -3222,9 +3223,9 @@ export class CatalogService {
     // الفوري لازم يزامن الشروط المعلّقة، وإلا الموافقة/الدفع
     // بيطبّقوا نسخة الاعتماد القديمة فوق تعديل المالك (عمولة 10
     // اتكتبت ثم رجعت 0 عند التفعيل).
-    const pending = (v as Vendor).pendingTerms as Record<string, unknown> | null;
+    const pending = (v).pendingTerms as Record<string, unknown> | null;
     if (pending && (pending.kind === 'initial' || pending.kind === 'trial')) {
-      (v as Vendor).pendingTerms = {
+      (v).pendingTerms = {
         ...pending,
         amountMonthly: plan ? Number(plan.priceMonthly) : Number(pending.amountMonthly ?? 0),
         commissionPercent: Number(v.commissionPercent ?? 0),
@@ -3236,7 +3237,7 @@ export class CatalogService {
       actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
       resourceId: id, details: {
         commissionPercent: Number(v.commissionPercent),
-        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+        revenueModel: (v).revenueModel ?? 'subscription',
         planId: plan?.id ?? null, amountMonthly: plan ? Number(plan.priceMonthly) : null,
         categoryId: v.categoryId, categoryChanged,
       },
@@ -3519,7 +3520,7 @@ export class CatalogService {
   }
   async aiImageStatus(vendorId: string, userId: string, isAdmin = false) {
     await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.create');
-    const { config } = resolveAiImageProvider(process.env, fetch as never);
+    const { config } = resolveAiImageProvider(process.env, fetch);
     const dayKey = cairoDayStr(new Date())!;
     const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
     const pending = await this.aiImageRepo().find({
@@ -3537,7 +3538,7 @@ export class CatalogService {
   async generateAiProductImage(vendorId: string, userId: string,
     body: { nameAr?: unknown; description?: unknown; productId?: unknown }, isAdmin = false) {
     const v = await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.create');
-    const { config, provider } = resolveAiImageProvider(process.env, fetch as never);
+    const { config, provider } = resolveAiImageProvider(process.env, fetch);
     const dayKey = cairoDayStr(new Date())!;
     const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
     const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
@@ -3596,7 +3597,7 @@ export class CatalogService {
     const buffer = Buffer.from(m[2], 'base64');
     const up = await this.uploads.uploadPhoto(userId, {
       buffer, mimetype: m[1], size: buffer.length, originalname: 'ai-product-image',
-    } as never, 'product');
+    }, 'product');
     row.state = 'approved'; row.publishedUrl = up.url;
     row.decidedBy = userId; row.decidedAt = new Date();
     await this.aiImageRepo().save(row);
@@ -3606,7 +3607,7 @@ export class CatalogService {
     }
     const dayKey = cairoDayStr(new Date())!;
     const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
-    const { config } = resolveAiImageProvider(process.env, fetch as never);
+    const { config } = resolveAiImageProvider(process.env, fetch);
     return this.aiImagePresent(row, Math.max(0, config.dailyLimitPerActivity - used));
   }
   async rejectAiProductImage(vendorId: string, variantId: string, userId: string, isAdmin = false) {
@@ -3713,7 +3714,7 @@ export class CatalogService {
       isAvailable: src.isAvailable,
       kind: src.kind ?? 'product',
       sizes: src.sizes ?? null,
-    } as ProductDto, isAdmin);
+    }, isAdmin);
   }
 
   /** Phase A-1 — قالب Excel جاهز للتنزيل. ملف فاضي لا ينشر شيئًا،
@@ -4168,10 +4169,10 @@ export class CatalogService {
       }
     }
     Object.assign(p, rest);
-    p.nameAr = (merged.nameAr as string).trim();
+    p.nameAr = (merged.nameAr).trim();
     p.description = typeof merged.description === 'string' ? merged.description.trim() : '';
-    p.price = roundPrice(merged.price as number);
-    p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice as number) : null;
+    p.price = roundPrice(merged.price);
+    p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice) : null;
     p.imageUrl = resolveProductImageForWrite(merged.imageUrl, {
       nameAr: p.nameAr, description: p.description,
       categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
@@ -4465,16 +4466,16 @@ export class CatalogService {
         // the seed list only — nothing is guessed from names at
         // runtime, and a row already flagged is untouched.
         // Idempotent; also runs on boot via main.ts.
-        if (p.kind === 'service' && (existing as Product).kind !== 'service') {
-          (existing as Product).kind = 'service';
+        if (p.kind === 'service' && (existing).kind !== 'service') {
+          (existing).kind = 'service';
           await this.products.save(existing);
           out.productsKindFixed = (out.productsKindFixed ?? 0) + 1;
         }
         // Fix round 35 (D-S3-07/S5-D11) — backfill imageUrl for seeded
         // products whose seed gained a photo after they were inserted
         // (vehicles + shops); a row that already has one is untouched.
-        if (p.imageUrl && !(existing as Product).imageUrl) {
-          (existing as Product).imageUrl = p.imageUrl;
+        if (p.imageUrl && !(existing).imageUrl) {
+          (existing).imageUrl = p.imageUrl;
           await this.products.save(existing);
           out.productsImageFixed = (out.productsImageFixed ?? 0) + 1;
         }
@@ -4507,8 +4508,8 @@ export class CatalogService {
       if (!v) continue;
       const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr } });
       if (!existing) continue;
-      if (((existing as Product).unit || 'piece') === 'piece') {
-        (existing as Product).unit = unit;
+      if (((existing).unit || 'piece') === 'piece') {
+        (existing).unit = unit;
         await this.products.save(existing);
         out.productsUnitFixed = (out.productsUnitFixed ?? 0) + 1;
       }
@@ -4534,8 +4535,8 @@ export class CatalogService {
     for (const [vendorName, imageUrl] of VENDOR_IMG_HEAL) {
       const v = byName.get(vendorName);
       if (!v) continue;
-      if (!(v as Vendor).imageUrl) {
-        (v as Vendor).imageUrl = imageUrl;
+      if (!(v).imageUrl) {
+        (v).imageUrl = imageUrl;
         await this.vendors.save(v);
         out.vendorImageFixed = (out.vendorImageFixed ?? 0) + 1;
       }
@@ -4558,8 +4559,8 @@ export class CatalogService {
       if (!v) continue;
       const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr } });
       if (!existing) continue;
-      if (!(existing as Product).imageUrl) {
-        (existing as Product).imageUrl = imageUrl;
+      if (!(existing).imageUrl) {
+        (existing).imageUrl = imageUrl;
         await this.products.save(existing);
         out.productsPhotoFixed = (out.productsPhotoFixed ?? 0) + 1;
       }

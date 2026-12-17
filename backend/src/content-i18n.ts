@@ -675,9 +675,9 @@ export function fillContentI18nOnRead<T extends Record<string, unknown>>(row: T)
   const out: Record<string, unknown> = { ...row };
   for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
     const arKey = arabicTwinKey(primaryKey);
-    const primary = typeof out[primaryKey] === 'string' ? (out[primaryKey] as string).trim() : '';
-    const arIn = typeof out[arKey] === 'string' ? (out[arKey] as string).trim() : '';
-    const enIn = typeof out[enKey] === 'string' ? (out[enKey] as string).trim() : '';
+    const primary = typeof out[primaryKey] === 'string' ? (out[primaryKey]).trim() : '';
+    const arIn = typeof out[arKey] === 'string' ? (out[arKey]).trim() : '';
+    const enIn = typeof out[enKey] === 'string' ? (out[enKey]).trim() : '';
     const source = primary || arIn;
     if (!source && !enIn) continue;
     if (!enIn && source) {

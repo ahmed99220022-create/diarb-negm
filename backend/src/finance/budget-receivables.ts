@@ -476,7 +476,7 @@ export interface ReceivableFilterOpts {
 export function receivableAttribution(item: ReceivableItem): {
   vendorIds: string[]; customerId: string | null; courierId: string | null;
 } {
-  const d = (item.details ?? {}) as Record<string, unknown>;
+  const d = (item.details ?? {});
   switch (item.kind) {
     case 'subscription': // المدين هو النشاط
       return { vendorIds: item.debtorId ? [item.debtorId] : [], customerId: null, courierId: null };

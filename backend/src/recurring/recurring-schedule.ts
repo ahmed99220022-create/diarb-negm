@@ -163,9 +163,9 @@ export function checkRecurringInput(input: {
   return {
     ok: true,
     value: {
-      name, vendorId: (input.vendorId as string).trim(), items,
+      name, vendorId: (input.vendorId).trim(), items,
       dayOfWeek: input.dayOfWeek as number, timeOfDay,
-      addressId, deliveryType: deliveryType as 'delivery' | 'pickup', paymentMethod,
+      addressId, deliveryType: deliveryType, paymentMethod,
     },
   };
 }

@@ -308,7 +308,7 @@ export async function loadGuardAuthRows(
     impersonator = await ds.getRepository(User).findOne({
       where: { id: payload.impBy },
       select: { id: true, status: true, role: true, tokenVersion: true },
-    }) as GuardAuthRows['impersonator'];
+    });
     if (payload.impSid) {
       impSession = await ds.getRepository(AuthSession).findOne({
         where: { id: payload.impSid },

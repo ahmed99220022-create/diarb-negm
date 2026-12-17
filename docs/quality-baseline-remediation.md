@@ -221,3 +221,32 @@ implied-eval typing, unused-var omissions.
   owner-options + scheduler-lock 55/55; tsc full --noEmit exit 0.
 - Remaining: prettier in large modules + unnecessary-assertion/
   unused-vars phases; full lint + gate on final merged SHA.
+
+## Batch 11 (continuation)
+- Production unnecessary-assertion + unused-vars -> 0 across all
+  non-spec src (measured 279 + 64 in 36 files; targeted two-rule
+  eslint run, exit 0 after). Assertions removed by autofix; the 14
+  generic-call assertions became explicit query<T> type arguments
+  (admin/commerce/finance/reset/audit-append-only); service-booking
+  status/paymentStatus literal unions pinned per-branch `as const`
+  after autofix widened them to string (tsc caught it).
+- Unused: dead imports removed; dead helpers/constants removed
+  (clampPickupWindowMinutes duplicate, DATE_RE/HHMM_RE, adReport
+  paid helper, bookingWhere/vendorById/missing/found/teamRow/t);
+  omission destructuring and compatibility params kept with
+  explicit `void` + reason; side-effecting calls kept as bare
+  statements (requireConfigured, paymentMethod trim assert);
+  expansion decryptSecret exported instead of deleted (stored
+  secrets stay decryptable for activation). No rule relaxed, no
+  eslint-disable added (one stale disable directive removed by
+  autofix in http-exception-filter).
+- Formatting small batch: audit-append-only.ts +
+  content-i18n.subscriber.ts prettier -> clean.
+- Tests: content-i18n + delivery-math + receipt-antifraud + rbac +
+  report-filters + employee-commission + recurring-schedule +
+  company-notify 155/155; audit-arch2 + product-excel +
+  expansion-center + priorities-reports-money + reset no-caller/
+  spare 63/63 (single worker, --experimental-vm-modules); tsc full
+  --noEmit exit 0. Zero fail.
+- Remaining: prettier in large modules; full lint + gate on final
+  merged SHA.

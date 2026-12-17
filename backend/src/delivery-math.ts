@@ -408,7 +408,7 @@ export function sortVendorsNearest<T extends NearestSortRow>(
   opts: { lat?: number | null; lng?: number | null; area?: string | null },
 ): Array<T & { distanceKm: number | null; inMyZone: boolean | null }> {
   const createdMs = (r: T): number => {
-    const t = new Date(r.createdAt as string).getTime();
+    const t = new Date(r.createdAt).getTime();
     return Number.isFinite(t) ? t : 0;
   };
   if (typeof opts.lat === 'number' && typeof opts.lng === 'number'
@@ -535,7 +535,7 @@ export function sortCouriersForVendor<T extends CourierPoint>(
     if (a._lastMs !== b._lastMs) return b._lastMs - a._lastMs;
     return a._createdMs - b._createdMs;
   });
-  return withDist.map(({ _fresh, _hasLoc, _lastMs, _createdMs, ...rest }) => rest as (T & { distanceKm: number | null }));
+  return withDist.map(({ _fresh, _hasLoc, _lastMs, _createdMs, ...rest }) => { void _fresh; void _hasLoc; void _lastMs; void _createdMs; return rest as (T & { distanceKm: number | null }); });
 }
 
 // ---- تنبيه «المندوب قرب منك» (فكرة 8 من better-features-PROPOSAL.md) ----

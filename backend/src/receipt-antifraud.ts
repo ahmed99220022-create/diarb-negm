@@ -134,6 +134,7 @@ function normalizeOcrDigits(text: string): string {
  *  digits) that is NOT an Egyptian mobile (01 + 9 digits) and NOT part
  *  of a longer run. Returns the NORMALISED reference or null. */
 export function extractReceiptReference(ocrText: string, _method?: string): string | null {
+  void _method; // kept for call-site compatibility
   if (!ocrText || typeof ocrText !== 'string') return null;
   const text = normalizeOcrDigits(ocrText);
   const labelRe =
@@ -161,6 +162,7 @@ export function extractReceiptPayee(
   ocrText: string,
   _method?: string,
 ): { name?: string; number?: string } | null {
+  void _method; // kept for call-site compatibility
   if (!ocrText || typeof ocrText !== 'string') return null;
   const text = normalizeOcrDigits(ocrText);
   const out: { name?: string; number?: string } = {};

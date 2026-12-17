@@ -23,7 +23,7 @@
 //    يطلب وسيلة دفع في حسابه — قرار المالك وقتها، مش قرارنا.
 import {
   Module, Injectable, Controller, Get, Post, Body, Query, Res, Req,
-  UseGuards, ForbiddenException, BadRequestException, Optional, Inject,
+  UseGuards, BadRequestException, Optional, Inject,
   HttpCode,
 } from '@nestjs/common';
 import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';

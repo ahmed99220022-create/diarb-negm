@@ -140,7 +140,7 @@ export function computeEmployeeCommission(
     commission: Math.max(0, round2(v.commission)),
   }));
   const sum = (k: 'executedCount' | 'executedTotal' | 'pendingCount' | 'pendingTotal' | 'refundedCount' | 'refundedTotal' | 'net' | 'commission') =>
-    sumMoney(perVendor.map((v) => v[k] as number));
+    sumMoney(perVendor.map((v) => v[k]));
   const ratesUsed = [...new Set(perVendor.flatMap((v) => v.ratesUsed))].sort((a, b) => a - b);
   return {
     executedCount: sum('executedCount'),

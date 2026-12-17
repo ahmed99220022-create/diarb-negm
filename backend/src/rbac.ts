@@ -27,7 +27,7 @@ import {
   type EntityTarget,
   type FindOptionsSelect,
 } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig, type TeamPermissionWindow } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, type TeamPermissionWindow } from './entities';
 import type { AuthedUser } from './common';
 import { isGrantExpired, effectiveAccountStatus } from './grant-duration';
 import { SENSITIVE_TEAM_PERMISSIONS } from './role-permissions';
@@ -647,7 +647,7 @@ interface ParsedTeamPermissionWindow {
 }
 
 function parseTeamPermissionWindows(row: TeamRowLike | null | undefined): ParsedTeamPermissionWindow[] {
-  const list = (row as TeamRowLike | null | undefined)?.permissionWindows;
+  const list = (row)?.permissionWindows;
   if (!Array.isArray(list)) return [];
   const out: ParsedTeamPermissionWindow[] = [];
   for (const item of list) {
@@ -655,7 +655,7 @@ function parseTeamPermissionWindows(row: TeamRowLike | null | undefined): Parsed
     const w = item as Record<string, unknown>;
     if (w.effect !== 'allow' && w.effect !== 'deny') continue;
     if (w.code !== null && typeof w.code !== 'string') continue;
-    const code = w.code as string | null;
+    const code = w.code;
     // سماح بكود مش قابل للمنح (admin-only/مخترع) ما يمنحش أبدًا.
     if (w.effect === 'allow' && code !== null && !TEAM_GRANTABLE_PERMISSIONS.has(code)) continue;
     const endsMs = typeof w.endsAt === 'string' ? Date.parse(w.endsAt) : NaN;
@@ -917,7 +917,7 @@ export function buildTeamPermissionWindow(
   }
   return {
     id: opts.id,
-    code: code as string | null,
+    code: code,
     effect: dto.effect,
     startsAt: new Date(startsMs).toISOString(),
     endsAt: new Date(endsMs).toISOString(),

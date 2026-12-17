@@ -322,7 +322,7 @@ export function mergeRolePermissionsFromMap(existing: string[], map: unknown): s
   const fresh = rolePermissionsFromMap(map);
   // خريطة فارغة صراحةً تعني «بلا صلاحيات» (نفس عقد permsOf) —
   // لا دمج هنا وإلا استحال مسح دور من المصفوفة.
-  if (map && typeof map === 'object' && Object.keys(map as Record<string, unknown>).length === 0) {
+  if (map && typeof map === 'object' && Object.keys(map).length === 0) {
     return [];
   }
   // قرار جولة إصلاح تدقيق الأدوار (F15 B15-6): الخريطة بيان كامل
@@ -337,7 +337,7 @@ export function mergeRolePermissionsFromMap(existing: string[], map: unknown): s
     'view', 'create', 'update', 'approve', 'delete', 'manage',
   ]);
   const mapKeys = new Set(
-    map && typeof map === 'object' ? Object.keys(map as Record<string, unknown>) : [],
+    map && typeof map === 'object' ? Object.keys(map) : [],
   );
   const kept = (existing ?? []).filter((c) => {
     if (typeof c !== 'string' || !c.trim()) return false;

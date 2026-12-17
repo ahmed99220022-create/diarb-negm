@@ -53,9 +53,9 @@ import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, REFUND_RULE_LABELS, hoursUntil,
   cairoAppointmentInstant, orderMoneyCollected, orderCollectedAmount,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
-import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
+import type { RefundComputation, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails, VendorPaymentMode } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser } from '../common';
 import { isCategoryActive, resourceBookingAllowedInCategory, resourcePubliclyVisible, canSeePatientFollowUpState, CATEGORY_DISABLED_MESSAGE_AR } from '../category-gates';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
@@ -72,11 +72,11 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertNotSelfDealing, teamRowGrants, effectiveTeamPermissions, teamRowDenies, teamOptionEnabled, teamMembershipActive, teamRowGrantsWithToggles, } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertNotSelfDealing, teamRowGrants, teamRowDenies, teamOptionEnabled, teamMembershipActive, teamRowGrantsWithToggles, } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
-import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
+import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS } from '../stale-orders';
 /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
  *  منطق الإغلاق على مستوى التاجر (دوام/إجازات) من open-now. */
 import { vendorClosedStatus, vendorClosedOnDate, vendorSlotAvailable } from '../open-now';
@@ -97,7 +97,6 @@ import { CouponsModule, CouponsService, computeCouponDiscount } from '../coupons
 import { markupWholeEgp, toPiasters, fromPiasters, parsePiastersStrict, piastersToString } from '../money';
 // قرار منتج 3 (Subs F3) — لقطة شروط عمولة التاجر وقت إنشاء الطلب.
 import {
-  effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
   isOrderCategorySlug, isNoPaymentCategorySlug,
   bookingCommissionEligible, commissionSnapshotFor,
@@ -117,7 +116,7 @@ import {
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
 import {
   isValidOpenRequestText, isValidOpenRequestShop, isValidPurchaseAmount,
-  cashTotalDue, canCancelOpenRequest, canRecordPurchase,
+  cashTotalDue, canRecordPurchase,
 } from '../open-request';
 import {
   orderTransitionAllowed, courierStageAllowsOrderStatus, groupOrderDeliveredEligible,
@@ -141,7 +140,7 @@ export { formatAddressAr } from '../booking-contact';
 // الاستلام؛ هنا يدخله العميل في تطبيقه بعد ضغطة المندوب «تم التسليم».
 import {
   DELIVERY_CODE_MAX_ATTEMPTS, makeDeliveryCode, isDeliveryCodeFormat,
-  deliveryCodeActive, deliveryCodeLocked, deliveryCodeExpiryFrom,
+  deliveryCodeActive, deliveryCodeExpiryFrom,
 } from '../delivery-code';
 
 // بطاقة مهمة المندوب (أحمد 2026-12-08): وقت التجهيز بالدقائق —
@@ -149,10 +148,6 @@ import {
 // (يردّها المتصل 400). نافذة الاستلام بين 5 و240 دقيقة.
 function clampPrepMinutes(v: unknown): number | null {
   if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 480) return null;
-  return v;
-}
-function clampPickupWindowMinutes(v: unknown): number | null {
-  if (typeof v !== 'number' || !Number.isInteger(v) || v < 5 || v > 240) return null;
   return v;
 }
 /** شات الطلب — القواعد النقية (طول الرسالة، منع الأرقام، سكوب
@@ -445,7 +440,6 @@ export function normalizePatientName(name: string): string {
 export function isFourPartName(name: string): boolean {
   return normalizePatientName(name).split(' ').filter(Boolean).length >= 4;
 }
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Scalar id text: strings pass, numbers stringify, objects never
  *  become '[object Object]' in a comparison or a push tag. */
 function scalarIdText(x: unknown): string {
@@ -460,8 +454,6 @@ function scalarText(x: unknown): string {
   return typeof x === 'boolean' ? String(x) : scalarIdText(x);
 }
 
-/** R35 (D5) — strict HH:MM (00:00–23:59, two digits). */
-const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** R35 (D5) — normalize a time to padded HH:MM ("9:00" → "09:00");
  *  anything else (missing, "25:00", "9:5") returns null. Used by
  *  createBooking so a non-padded start time can never defeat the
@@ -2627,8 +2619,6 @@ export class CommerceService {
       where: dto.vendorIds.map((id) => ({ id })),
     });
     if (vendors.length !== new Set(dto.vendorIds).size) {
-      const found = new Set(vendors.map((v) => v.id));
-      const missing = dto.vendorIds.find((id) => !found.has(id));
       throw new NotFoundException(`النشاط غير موجود`);
     }
     const byId = new Map(vendors.map((v) => [v.id, v]));
@@ -2883,7 +2873,7 @@ export class CommerceService {
 
   private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null; gender?: string | null } | null, address?: Address | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null, vendor?: Vendor | null, cancelledByName?: string | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
-    const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
+    const walletCredit = Number((o).walletCreditApplied ?? 0);
     // R35 (D-56/D3) + R36 (Decision 9): the vendor sees the FULL
     // chosen address — the structured record plus its one-line
     // rendering — and the delivery contact phone, not the opaque
@@ -2921,8 +2911,8 @@ export class CommerceService {
       // ride on every order read (the spread above already carries
       // them; the explicit numbers keep the shape stable like
       // subtotal/total).
-      discount: Number((o as Order).discount ?? 0),
-      couponCode: (o as Order).couponCode ?? null,
+      discount: Number((o).discount ?? 0),
+      couponCode: (o).couponCode ?? null,
       deliveryFee: Number(o.deliveryFee),
       cashOnDeliveryFee: fee,
       total: Number(o.total),
@@ -2956,19 +2946,19 @@ export class CommerceService {
       // Design216 ease (c): due-now follows the policy snapshot;
       // legacy rows (no snapshot amounts) fall back to the old
       // total-minus-credit / cash-by-method reading.
-      paymentModeSnapshot: (o as Order).paymentModeSnapshot ?? null,
-      amountDueNow: (o as Order).paymentModeSnapshot
-        ? Number((o as Order).amountDueNow ?? 0)
+      paymentModeSnapshot: (o).paymentModeSnapshot ?? null,
+      amountDueNow: (o).paymentModeSnapshot
+        ? Number((o).amountDueNow ?? 0)
         : (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? Number(o.total) : 0),
-      balanceDue: (o as Order).paymentModeSnapshot
-        ? Number((o as Order).balanceDue ?? 0)
+      balanceDue: (o).paymentModeSnapshot
+        ? Number((o).balanceDue ?? 0)
         : (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? 0 : Number(o.total)),
-      balancePaidMethod: (o as Order).balancePaidMethod ?? null,
-      balancePaidAt: (o as Order).balancePaidAt ?? null,
-      balanceMethod: (o as Order).balanceMethod
+      balancePaidMethod: (o).balancePaidMethod ?? null,
+      balancePaidAt: (o).balancePaidAt ?? null,
+      balanceMethod: (o).balanceMethod
         ?? (DIRECT_PAYMENT_METHODS.includes(o.paymentMethod as PaymentMethod) ? null : 'cash_on_delivery'),
-      amountDueOnline: round2(((o as Order).paymentModeSnapshot
-        ? Number((o as Order).amountDueNow ?? 0) : Number(o.total)) - walletCredit),
+      amountDueOnline: round2(((o).paymentModeSnapshot
+        ? Number((o).amountDueNow ?? 0) : Number(o.total)) - walletCredit),
       cashOnDeliveryMessageAr: fee > 0
         ? `ادفع للمندوب ${fee} جنيه عند الاستلام`
         : null,
@@ -3031,8 +3021,8 @@ export class CommerceService {
       canEdit: isOrderEditable({
         status: o.status, paymentStatus: o.paymentStatus,
         receiptStatus: o.receiptStatus ?? null,
-        walletCreditApplied: Number((o as Order).walletCreditApplied ?? 0),
-        items: (o as Order).items ?? null,
+        walletCreditApplied: Number((o).walletCreditApplied ?? 0),
+        items: (o).items ?? null,
       }),
       /** Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: الإلغاء
        *  يلغي الطلب كاملًا، ويُعرض جنب الطلب مين اللي لغاه
@@ -4221,7 +4211,7 @@ export class CommerceService {
       throw new BadRequestException('اختر طريقة الدفع');
     }
     await assertCreationMethod(this.config, paymentMethod as PaymentMethod);
-    await assertPaymentMethodOptionEnabled(this.config, paymentMethod as string);
+    await assertPaymentMethodOptionEnabled(this.config, paymentMethod);
     if (!DIRECT_PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
       throw new BadRequestException('طلبات الروشتة دفع مقدّم بس — اختر طريقة دفع مباشرة');
     }
@@ -4621,7 +4611,7 @@ export class CommerceService {
         // claim — revert the claim so the paid order is not left
         // cancelled with no refund; owner can retry.
         await this.orders.update(
-          { id: o.id, status: 'cancelled' }, { status: statusBefore as Order['status'] })
+          { id: o.id, status: 'cancelled' }, { status: statusBefore })
           .catch(() => undefined);
         throw e;
       }
@@ -6310,7 +6300,7 @@ export class CommerceService {
    *  (حجوزات قديمة قبل الميزة لقطتها null). */
   private bookingPaymentMode(bk: Booking, vendor?: Vendor | null): VendorPaymentMode {
     if (bk.paymentMode && (VENDOR_PAYMENT_MODES as readonly string[]).includes(bk.paymentMode)) {
-      return bk.paymentMode as VendorPaymentMode;
+      return bk.paymentMode;
     }
     return vendorPaymentMode(vendor ?? null);
   }
@@ -7988,10 +7978,9 @@ export class CommerceService {
   private async ledgerSumPiasters(
     whereSql: string, params: string[], em?: EntityManager,
   ): Promise<{ piasters: bigint; entries: number }> {
-    const rows = await (em ?? this.ds).query(
+    const rows = await (em ?? this.ds).query<Array<{ total: string | null; entries: string }>>(
       `SELECT COALESCE(SUM(amount), 0)::text AS total, COUNT(*)::text AS entries
-         FROM wallet_ledger WHERE ${whereSql}`, params) as
-      Array<{ total: string | null; entries: string }>;
+         FROM wallet_ledger WHERE ${whereSql}`, params);
     const total = rows?.[0]?.total;
     const piasters = total == null ? 0n : parsePiastersStrict(total);
     if (piasters === null) {
@@ -10327,6 +10316,7 @@ export class CommerceService {
       throw new BadRequestException('المورد لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
     }
     const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number; doctorSettings?: Record<string, unknown> };
+    void _lcCount; void _lcPrices; void _nestedSettings; // omission: legacy fields never attach to entity
     // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
     // resource stores ONE day price, never two.
     const pricePerUnit = dayPricePerUnit ?? dto.pricePerUnit;
@@ -10453,6 +10443,7 @@ export class CommerceService {
     // validateDoctorSettings below); leaving them in would attach a
     // non-column property to the entity.
     const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as Partial<CreateResourceDto> & { dayPricePerUnit?: number | null; followupCount?: unknown; followupPrices?: unknown; doctorSettings?: Record<string, unknown> };
+    void _lcCount; void _lcPrices; void _nestedSettings; // omission: legacy fields never attach to entity
     if (dayPricePerUnit !== undefined && dayPricePerUnit !== null) {
       (rest as Partial<CreateResourceDto>).pricePerUnit = dayPricePerUnit;
     }
@@ -10503,7 +10494,7 @@ export class CommerceService {
     // المُطَبَّعة هي اللي تتخزن (rest بيحمل الخام).
     if ((rest as Partial<CreateResourceDto>).subtype !== undefined) {
       (rest as Partial<CreateResourceDto>).subtype = validateOutingsSubtype(
-        rest as Partial<CreateResourceDto>, r.type === 'outings',
+        rest, r.type === 'outings',
       );
     }
     // سعة الحجوزات (أحمد 2026-12-09): 1–50؛ null تمسح للافتراضي
@@ -10587,7 +10578,7 @@ export class CommerceService {
   async getResource(id: string, requester?: AuthedUser) {
     const r = await this.getResourceRaw(id);
     // مورد نشاط غير معتمد/قسم معطّل = 404 للعامة (وجوده نفسه مخفي).
-    if (!(await this.resourceVisibleTo(r as BookableResource, requester))) {
+    if (!(await this.resourceVisibleTo(r, requester))) {
       throw new NotFoundException('المورد غير موجود');
     }
     return r;
@@ -13198,9 +13189,9 @@ export class CommerceService {
       commissionAccruesSnapshot: svcSnapAccrues,
       balanceMethod: balanceMethodForMode(svcMode),
       vendorDepositAmount: isSplitPaymentMode(svcMode) ? cappedDepositAmount(vendor.depositAmount ?? 0, quotedPrice ?? Number(product.price)) || null : null,
-      status: (svcMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation') as 'confirmed' | 'awaiting_payment_confirmation',
+      status: svcMode === 'cash_full' ? 'confirmed' as const : 'awaiting_payment_confirmation' as const,
       paymentMethod: dto.paymentMethod,
-      paymentStatus: (svcMode === 'cash_full' ? 'pending_cod' : 'awaiting_payment_confirmation') as 'pending_cod' | 'awaiting_payment_confirmation',
+      paymentStatus: svcMode === 'cash_full' ? 'pending_cod' as const : 'awaiting_payment_confirmation' as const,
       vendorPaymentDetail: detail,
       // S4b — snapshot the vendor's payment details at booking creation
       // (same as createOrder/createBooking): if the vendor changes his
@@ -16164,7 +16155,7 @@ export class CommerceService {
       // courierId in the CAS (see handover claim above): status alone
       // let the previous courier advance a reassigned job once the
       // new courier had accepted it back into the same status.
-      { id: d.id, courierId: c.id, status: stageFrom[status] as Delivery['status'] },
+      { id: d.id, courierId: c.id, status: stageFrom[status] },
       { status: status as Delivery['status'], ...(proofImageUrl ? { proofImageUrl } : {}) },
     );
     if (!stageClaim.affected) {

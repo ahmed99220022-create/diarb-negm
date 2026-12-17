@@ -12,7 +12,7 @@ import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsIn, MaxLength } from 'class-validator';
 import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog, VendorTeamMember } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
@@ -119,7 +119,7 @@ function presentSeeker(s: SeekerProfile, phoneVisible = false) {
     experience: s.experience ?? null, experienceAr: s.experienceAr ?? null,
     experienceEn: s.experienceEn ?? null,
     phone: phoneVisible ? (s.phone ?? null) : null, phoneVisible,
-    area: (s as SeekerProfile).area ?? null,
+    area: (s).area ?? null,
     notes: s.notes ?? null, note: s.notes ?? null,
     createdAt: s.createdAt,
   };

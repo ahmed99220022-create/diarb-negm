@@ -52,17 +52,18 @@ export async function enforceAuditAppendOnly(
   ds: DataSource,
 ): Promise<AuditAppendOnlyResult> {
   await ds.query(AUDIT_APPEND_ONLY_SQL);
-  const rows = await ds.query(
+  const rows = await ds.query<Array<{ tgname: string }>>(
     `SELECT tgname FROM pg_trigger
       WHERE tgrelid = 'public.audit_log'::regclass
         AND NOT tgisinternal
         AND tgname IN ('trg_audit_log_append_only', 'trg_audit_log_no_truncate')
       ORDER BY tgname`,
-  ) as Array<{ tgname: string }>;
+  );
   const triggers = rows.map((r) => r.tgname);
   if (triggers.length !== 2) {
     throw new Error(
-      `audit append-only triggers missing after enforce: ${triggers.join(',') || 'none'}`);
+      `audit append-only triggers missing after enforce: ${triggers.join(',') || 'none'}`,
+    );
   }
   return { enforced: true, triggers };
 }

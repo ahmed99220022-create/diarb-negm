@@ -43,7 +43,6 @@ import {
 } from './entities';
 import {
   teamRowEffectiveActive,
-  teamRowGrants,
   teamMembershipActive,
   teamRowGrantsWithToggles,
 } from './rbac';

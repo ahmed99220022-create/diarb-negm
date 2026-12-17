@@ -133,7 +133,7 @@ export class StockWatchService {
       p.lastStockoutAt = new Date();
       await this.products.save(p);
     }
-    const eventAt = p.lastStockoutAt as Date;
+    const eventAt = p.lastStockoutAt;
     const eventMs = new Date(eventAt).getTime();
     const rows = await this.watchers.find({ where: { productId } });
     const vendor = await this.vendors.findOne({ where: { id: p.vendorId } });

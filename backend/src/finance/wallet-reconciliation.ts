@@ -68,7 +68,7 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
   let totalDebit = 0n;
 
   for (const r of sorted) {
-    const amt = toPiasters(r.amount as never);
+    const amt = toPiasters(r.amount);
     if (amt > 0n) totalCredit += amt; else if (amt < 0n) totalDebit += -amt;
     const base = {
       userId: r.userId ?? null, vendorId: r.vendorId ?? null,
@@ -111,7 +111,7 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
     // balanceAfter is the running sum clamped at 0 for its CHECK
     // (commerce balanceAfterOf) — anything else is drift/tampering.
     const expected = w.running < 0n ? 0n : w.running;
-    const actual = toPiasters(r.balanceAfter as never);
+    const actual = toPiasters(r.balanceAfter);
     if (actual !== expected) {
       add({ ...base, kind: 'balance_after_drift', amount: fromPiasters(actual - expected) });
     }
@@ -132,7 +132,7 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
       : key.startsWith('duplicate_wallet_spend')
         ? 'duplicate_wallet_spend' : 'duplicate_spend_reversal';
     add({
-      kind: kind as WalletIssueKind,
+      kind: kind,
       userId: list[0].userId, vendorId: list[0].vendorId,
       refundRequestId: list[0].refundRequestId ?? null,
       orderId: list[0].orderId ?? null,
@@ -193,7 +193,7 @@ export function walletAccountsOverview(rows: WalletLedgerRow[]) {
   let totalCredit = 0n;
   let totalDebit = 0n;
   for (const r of rows) {
-    const amt = toPiasters(r.amount as never);
+    const amt = toPiasters(r.amount);
     const key = `${r.userId}|${r.vendorId}`;
     const a = accounts.get(key) ?? {
       userId: r.userId, vendorId: r.vendorId, balance: 0n,

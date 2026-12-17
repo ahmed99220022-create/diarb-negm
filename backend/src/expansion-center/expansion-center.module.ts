@@ -5,7 +5,7 @@
 // للخدمات الاختيارية فقط حتى لا ينكسر التطبيق. الأسرار مشفّرة على
 // الخادم ولا ترجع للمتصفح أو سجل التدقيق أبدًا.
 import {
-  Module, Injectable, Controller, Get, Post, Body, Param, UseGuards,
+  Module, Injectable, Controller, Get, Post, Body, UseGuards,
   ForbiddenException, BadRequestException, HttpCode, Optional, Inject,
 } from '@nestjs/common';
 import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -124,7 +124,7 @@ function encryptSecret(secret: string): string {
   const ct = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
   return ['v1', nonce.toString('base64'), ct.toString('base64'), cipher.getAuthTag().toString('base64')].join('.');
 }
-function decryptSecret(blob: string | null): string | null {
+export function decryptSecret(blob: string | null): string | null {
   if (!blob) return null;
   const key = cardGatewayMasterKey();
   if (!key) return null;

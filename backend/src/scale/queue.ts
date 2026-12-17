@@ -68,7 +68,7 @@ export class InProcessQueue implements JobQueue {
     private retryDelayMs = 1000,
   ) {}
   register<T>(type: string, handler: JobHandler<T>): void {
-    this.handlers.set(type, handler as JobHandler);
+    this.handlers.set(type, handler);
   }
   /** Phase6 Team D metrics seam: counts only, no payloads/ids. */
   metricsSnapshot(): { pending: number; running: number; dead_letters: number } {
@@ -245,7 +245,7 @@ export class RedisQueue implements JobQueue {
   private get processingKey(): string { return `${this.listKey}:processing`; }
   private get claimedKey(): string { return `${this.listKey}:claimed`; }
   register<T>(type: string, handler: JobHandler<T>): void {
-    this.handlers.set(type, handler as JobHandler);
+    this.handlers.set(type, handler);
     void this.loop();
     this.startSweeper();
   }

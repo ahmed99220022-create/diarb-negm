@@ -69,8 +69,7 @@ import { pickAllowed } from '../update-whitelist';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
   isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
-  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
-} from '../product-contract';
+  } from '../product-contract';
 import { assertMoneyCap, assertNumericCap, assertPasswordByteCap, isRealDateStr } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
 import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
@@ -1488,7 +1487,7 @@ export class OpsService {
       }
       if (newResourceScopes !== undefined) m.resourceScopes = newResourceScopes;
       if (dto.role !== undefined) m.role = dto.role;
-      if (dto.status !== undefined) m.status = dto.status as 'active' | 'inactive';
+      if (dto.status !== undefined) m.status = dto.status;
       if (dto.permissionWindows !== undefined) {
         try {
           m.permissionWindows = buildTeamPermissionWindows(
@@ -2075,6 +2074,7 @@ export class OpsService {
     return { packages: OpsService.DEFAULT_AD_PACKAGES.map((x) => ({ ...x })) };
   }
   private async adPackage(_pkg: 'weekly' | 'monthly'): Promise<{ price: number; days: number }> {
+    void _pkg; // one package whatever old clients send
     // Ahmed 2026-12-09: ONE package (monthly 200 EGP / 30 days) —
     // whatever the caller sends ('weekly' or 'monthly', old clients
     // included), it prices as the single package. No 150/500 fallback.
@@ -2147,6 +2147,7 @@ export class OpsService {
   async createAd(user: AuthedUser, dto: CreateAdDto) {
     // Team Q: per-user ad-creation cap (spam guard; bump cap exists).
     // Phase6: shared across replicas when SCALE_RATE_LIMIT_REDIS on.
+    const caller = await this.users.findOne({ where: { id: user.id } });
     this.limiter ??= sharedLimiter();
     if (!(await this.limiter.reserve(`ad-create:${user.id}`, 30, 60 * 60 * 1000))) {
       throw new HttpException('إعلانات كتير في وقت قصير — حاول مرة أخرى بعد ساعة', 429);
@@ -2159,7 +2160,6 @@ export class OpsService {
     // R35 F-Ads (canAds): the owner's per-user ads toggle is enforced
     // HERE, server-side, on every create — the frontend's local
     // `cu.canAds` mirror alone could never stop another device.
-    const caller = await this.users.findOne({ where: { id: user.id } });
     if (caller && !userToggleAllowed(caller.canAds, caller.canAdsExpiresAt)) {
       throw new ForbiddenException('الإعلانات موقوفة لحسابك من مالك المنصة');
     }
@@ -2385,7 +2385,7 @@ export class OpsService {
       }
       let replayed = false;
       const ad = await adsRepo.save(adsRepo.create({
-      vendorId: vendorId!, package: dto.package, titleAr: dto.titleAr,
+      vendorId: vendorId, package: dto.package, titleAr: dto.titleAr,
       imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
       targetZone: dto.targetZone, price: serverPrice,
       adType: dto.adType ?? null, area: dto.area ?? null,
@@ -2470,7 +2470,7 @@ export class OpsService {
     } else if (!paidReceipt) {
       created = await createLocked();
     } else {
-      const method = dto.paymentMethod!.trim();
+      dto.paymentMethod!.trim(); // presence asserted; value validated upstream
       const norm = normalizeReceiptRef(dto.receiptNumber!.trim());
       created = await runReceiptSerialized(freeTwoGuard ? [`free-listings:${user.id}`, receiptRefLockKey(norm!)] : [receiptRefLockKey(norm!)], async () => {
         // Idempotent replay re-check INSIDE the lock (R3-D130): a
@@ -2502,7 +2502,7 @@ export class OpsService {
       // the business in the body AND in `data` (same pattern as B6).
       const _r15submitter = await this.users.findOne({ where: { id: user.id } });
       const _r15adv = await this.vendors.findOne({ where: { id: vendorId } });
-      await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} جنيه` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
+      await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} جنيه` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId });
     }
     return ad;
   }
@@ -2624,7 +2624,7 @@ export class OpsService {
     // أطول من الباقة (endsAt ممدود من العميل قبل الإصلاح) ينتهي
     // فعليًا عند startsAt + أيام الباقة، لا عند endsAt المخزن.
     const pkgDays = (await this.adPackage('monthly')).days;
-    const adVendorIds = [...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!))];
+    const adVendorIds = [...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId))];
     const adVendors = adVendorIds.length ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) }) : [];
     const adVendorById = new Map(adVendors.map((v) => [v.id, v]));
     const isEstateAd = (a: AdCampaign) =>
@@ -2962,7 +2962,7 @@ export class OpsService {
     if (dto.itemPrice !== undefined) {
       if (dto.itemPrice !== null && (typeof dto.itemPrice !== 'number' || !Number.isFinite(dto.itemPrice) || dto.itemPrice < 0))
         throw new BadRequestException('سعر السلعة لازم يكون صفر أو أكتر');
-      a.itemPrice = dto.itemPrice as number | null;
+      a.itemPrice = dto.itemPrice;
     }
     if (dto.sizeSqm !== undefined) {
       if (dto.sizeSqm !== null && (!Number.isInteger(dto.sizeSqm) || (dto.sizeSqm as number) < 1))
@@ -3022,7 +3022,6 @@ export class OpsService {
    *  DB role is checked here (not just the JWT claim) so no custom
    *  role that somehow holds the permission can delete. */
   async deleteTicket(id: string, user: AuthedUser) {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['tickets.delete']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('تذكرة الدعم غير موجودة');
@@ -3052,8 +3051,8 @@ export class OpsService {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
     const today = dayStr(new Date())!;
-    const start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
-    const end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+    const start = a.startsAt ? dayStr(a.startsAt) : null;
+    const end = a.endsAt ? dayStr(a.endsAt) : null;
     if (a.status !== 'approved' || (start && start > today) || (end && end < today)) {
       throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
     }
@@ -3136,8 +3135,6 @@ export class OpsService {
     // the earliest one. Idempotent; a no-op once the ledger is clean.
     await this.healAdLedger();
     const all = await this.ads.find();
-    const paid = (a: AdCampaign) =>
-      a.paidAmount != null ? Number(a.paidAmount) : Number(a.price);
     const live = all.filter((a) => a.status === 'approved' || a.status === 'stopped');
     const approved = all.filter((a) => a.status === 'approved');
     // Fix round 7, N7 — backfill the ledger from campaigns that were
@@ -3418,7 +3415,7 @@ export class OpsService {
     if (target?.role === 'admin') {
       throw new ForbiddenException('ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل');
     }
-    if (await isManagerOf(this.ds as never, user.id, targetUserId)) {
+    if (await isManagerOf(this.ds, user.id, targetUserId)) {
       throw new ForbiddenException('ممنوع تتصرف في حساب مديرك — حماية التسلسل');
     }
     await assertCanActOnUser(this.ds, user, targetUserId);
@@ -3800,7 +3797,6 @@ export class OpsService {
    *  The DB-role owner check closes that chain; the tokenVersion bump
    *  kills every already-issued token for the account at once. */
   async tempPasswordForEmployee(id: string, user: AuthedUser) {
-    const caller = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -3841,7 +3837,6 @@ export class OpsService {
     // Security finish-line (2026-12-07): owner-only, like
     // tempPasswordForEmployee above — a grantable `employees.manage`
     // must never be enough to set another person's password.
-    const caller = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -4019,7 +4014,6 @@ export class OpsService {
     const vendors = scopedEmployeeIds && scopedEmployeeIds.length === 0
       ? []
       : await this.vendors.find({ where: vendorWhere });
-    const vendorById = new Map(vendors.map((v) => [v.id, v]));
     const vendorIds = vendors.map((v) => v.id);
     // الموظفون في النطاق (للأسماء والنسب)، حتى لو بلا تجار في الفترة.
     const employeeIds = scopedEmployeeIds ?? [...new Set(vendors.map((v) => v.recruitedByEmployeeId).filter((x): x is string => !!x))];
@@ -4483,7 +4477,7 @@ export class PublicSettingsController {
           (p) =>
             p && typeof p.id === 'string' && typeof p.name === 'string'
             && Number.isInteger(p.days) && (p.days as number) >= 1
-            && typeof p.price === 'number' && (p.price as number) >= 0,
+            && typeof p.price === 'number' && (p.price) >= 0,
         ).map((p) => ({ id: p.id as string, name: p.name as string, days: p.days as number, price: p.price as number }))
       : [];
     // R35 (S12/F-D8): the map centre + zone keywords the UI consumes

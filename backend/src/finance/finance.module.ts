@@ -423,7 +423,7 @@ export class FinanceService {
     const paidUntilByVendor = new Map<string, Date>();
     for (const p of subPayRows) {
       if (!p.periodEnd) continue;
-      const d = new Date(p.periodEnd as unknown as string);
+      const d = new Date(p.periodEnd);
       if (isNaN(d.getTime())) continue;
       const prev = paidUntilByVendor.get(p.vendorId);
       if (!prev || d > prev) paidUntilByVendor.set(p.vendorId, d);
@@ -439,7 +439,7 @@ export class FinanceService {
       inputs.push({
         vendorId: s.vendorId,
         vendorName: v?.nameAr ?? s.vendorId,
-        endsAt: paidUntilByVendor.has(s.vendorId) ? dayStr(paidUntilByVendor.get(s.vendorId)!) ?? s.endsAt : s.endsAt,
+        endsAt: paidUntilByVendor.has(s.vendorId) ? dayStr(paidUntilByVendor.get(s.vendorId)) ?? s.endsAt : s.endsAt,
         status: s.status,
         // Finance audit #32: forecast at the vendor's own last
         // paid subscription amount when known, else plan price.
@@ -631,7 +631,7 @@ export class FinanceService {
       model, Number(v.commissionPercent ?? 0), v.commissionExplicit, globalPct,
     );
     const orderEligible = isOrderCategorySlug(slug);
-    const rentalEligible = slug === 'cars' && isRentalCarsKind((v as Vendor).carsKind);
+    const rentalEligible = slug === 'cars' && isRentalCarsKind((v).carsKind);
     const accrues = commissionAccrues(model) && (orderEligible || rentalEligible);
     return {
       rate, model, accrues, orderEligible, rentalEligible,
@@ -1074,7 +1074,6 @@ export class FinanceService {
     const scope = await this.resolveScope(user);
     const realCustomerScope = scope.kind === 'customer' || scope.kind === 'courier';
     const range = this.parseRange(q);
-    const between = this.between(range.start, range.end);
 
     // فلتر الشخص الذي يطلبه المالك (أو يرفضه لغير المالك).
     let person: { type: 'vendor' | 'customer'; id: string; name: string } | null = null;
@@ -1139,6 +1138,7 @@ export class FinanceService {
       v.id, this.vendorTermsFor(v, vendorSlugs.get(v.id) ?? null, globalPct),
     ]));
 
+    const between = this.between(range.start, range.end);
     const lines: ReportLine[] = [];
 
     // ---- الطلبات (ليست للمندوب — المندوب يرى مهام التوصيل فقط) ----
@@ -1239,7 +1239,6 @@ export class FinanceService {
     const bookingIdsInReport = new Set<string>();
     // ---- الحجوزات (ليست للمندوب) ----
     if (scope.kind !== 'courier') {
-      const bookingWhere: Record<string, unknown>[] = [];
       const createdAt = between ? Between(between.start, between.end) : undefined;
       if (scope.vendorIds) {
         // الحجز يعرف نشاطه مباشرة أو عبر المورد.
@@ -2186,7 +2185,6 @@ export class FinanceService {
   private async ledgerRows(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
     const scope = await this.resolveScope(user);
     const range = this.parseRange(q);
-    const between = this.between(range.start, range.end);
     const inRange = (d: Date | string | null | undefined): boolean => {
       if (!d) return false;
       const dt = d instanceof Date ? d : new Date(d);
@@ -2548,7 +2546,7 @@ export class FinanceService {
           .orderBy('a."createdAt"', 'ASC')
           .getMany();
         for (const prior of priors) {
-          const d = (prior.details ?? {}) as Record<string, unknown>;
+          const d = (prior.details ?? {});
           const sameIntent = d.date === fields.date && d.label === fields.label
             && Math.abs(Number(d.amount) - fields.amount) < 0.005
             && (d.categoryId ?? null) === fields.categoryId;
@@ -3302,7 +3300,7 @@ export class FinanceService {
       push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
     }> = [];
     for (const item of items) {
-      const level = item.status as RecurringReminderLevel;
+      const level = item.status;
       const dueMonth = recurringReminderDueMonth(item);
       if (sentKeys.has(`${item.ruleId}:${level}:${dueMonth}`)) continue;
       let alert: RecurringReminderAlert;
@@ -3655,9 +3653,9 @@ export class FinanceService {
     // أدوار كاملة هنا؛ الاسم فقط للعرض).
     const roleNames = new Map<string, string>();
     if (roleIds.length) {
-      const roleRows = await this.ds.query(
+      const roleRows = await this.ds.query<{ id: string; name: string }[]>(
         'SELECT id, name FROM roles WHERE id = ANY($1)', [roleIds],
-      ) as { id: string; name: string }[];
+      );
       for (const r of roleRows) roleNames.set(r.id, r.name);
     }
     // Fix round 2 (D9c) — حلّ اسم المورد لكل صف اعتماد: التفاصيل
@@ -3769,15 +3767,15 @@ export class FinanceService {
           : null,
         time: r.createdAt ? new Date(r.createdAt).toISOString() : '',
         resourceName: redactAuditText((r.resourceName ?? '').trim()
-          || (det.orderNumber as string | undefined)
-          || (det.bookingNumber as string | undefined)
-          || (det.requestNumber as string | undefined)
-          || (det.titleAr as string | undefined)
-          || (det.nameAr as string | undefined)
-          || (det.vendorName as string | undefined)
-          || (det.userName as string | undefined)
-          || (det.name as string | undefined)
-          || (det.receiptNumber as string | undefined)
+          || (det.orderNumber)
+          || (det.bookingNumber)
+          || (det.requestNumber)
+          || (det.titleAr)
+          || (det.nameAr)
+          || (det.vendorName)
+          || (det.userName)
+          || (det.name)
+          || (det.receiptNumber)
           || (r.resourceId ? (resNameById.get(r.resourceId) ?? null) : null)
           || null),
         // Gap audit 2026-12-15: never hand raw audit details to a
@@ -4843,6 +4841,7 @@ export class FinanceController {
   @RequirePermissions('expenses.view')
   @Get('expense-categories')
   expenseCategories(@CurrentUser() u: AuthedUser) {
+    void u; // permission guard already ran; list is platform-wide
     return this.svc.listExpenseCategories();
   }
 
@@ -4974,6 +4973,7 @@ export class FinanceController {
   @RequirePermissions('budget.view')
   @Get('recurring-rules')
   recurringRules(@CurrentUser() u: AuthedUser) {
+    void u;
     return this.svc.listRecurringRules();
   }
 
@@ -5037,6 +5037,7 @@ export class FinanceController {
   @RequirePermissions('budget.view')
   @Get('recurring-reminders')
   recurringReminders(@CurrentUser() u: AuthedUser) {
+    void u;
     return this.svc.listRecurringReminders();
   }
 

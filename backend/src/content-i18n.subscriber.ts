@@ -8,8 +8,10 @@
 // كتابة الحالة نفسها يُسجل بصوت عالٍ ولا يُخفى، لكنه لا يكسر
 // حفظ المحتوى نفسه (الجدول قد لا يكون هُجّر بعد في بيئة قديمة).
 import {
-  EntitySubscriberInterface, EventSubscriber,
-  InsertEvent, UpdateEvent,
+  EntitySubscriberInterface,
+  EventSubscriber,
+  InsertEvent,
+  UpdateEvent,
 } from 'typeorm';
 import { applyContentI18n } from './content-i18n';
 import { redactLogString } from './observability';
@@ -23,29 +25,29 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
 
   beforeUpdate(event: UpdateEvent<Record<string, unknown>>): void {
     if (event.entity) {
-      applyContentI18n(
-        event.entity,
-        (event.databaseEntity ?? null) as Record<string, unknown> | null,
-      );
+      applyContentI18n(event.entity, event.databaseEntity ?? null);
     }
   }
 
-  async afterInsert(event: InsertEvent<Record<string, unknown>>): Promise<void> {
+  async afterInsert(
+    event: InsertEvent<Record<string, unknown>>,
+  ): Promise<void> {
     await this.persistLifecycle(event, null);
   }
 
-  async afterUpdate(event: UpdateEvent<Record<string, unknown>>): Promise<void> {
-    await this.persistLifecycle(
-      event,
-      (event.databaseEntity ?? null) as Record<string, unknown> | null,
-    );
+  async afterUpdate(
+    event: UpdateEvent<Record<string, unknown>>,
+  ): Promise<void> {
+    await this.persistLifecycle(event, event.databaseEntity ?? null);
   }
 
   private async persistLifecycle(
-    event: InsertEvent<Record<string, unknown>> | UpdateEvent<Record<string, unknown>>,
+    event:
+      | InsertEvent<Record<string, unknown>>
+      | UpdateEvent<Record<string, unknown>>,
     old: Record<string, unknown> | null,
   ): Promise<void> {
-    const entity = event.entity as Record<string, unknown> | undefined;
+    const entity = event.entity;
     if (!entity || typeof entity.id !== 'string') return;
     const table = event.metadata?.tableName;
     if (!table || table === 'content_translations') return;
@@ -67,16 +69,29 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
              "attemptAt"=EXCLUDED."attemptAt",
              "failureReason"=EXCLUDED."failureReason",
              "updatedAt"=now()`,
-          [r.entityTable, r.entityId, r.field, r.sourceText, r.sourceLang,
-            r.targetLang, r.translatedText, r.sourceVersion, r.status,
-            r.manual, r.attemptAt, r.failureReason, r.reviewedBy, r.reviewedAt],
+          [
+            r.entityTable,
+            r.entityId,
+            r.field,
+            r.sourceText,
+            r.sourceLang,
+            r.targetLang,
+            r.translatedText,
+            r.sourceVersion,
+            r.status,
+            r.manual,
+            r.attemptAt,
+            r.failureReason,
+            r.reviewedBy,
+            r.reviewedAt,
+          ],
         );
       } catch (e) {
         // لا إخفاء: يُسجل الفشل صراحة، وحفظ المحتوى لا ينكسر.
         // رسالة الخطأ منقحة: تفاصيل DB قد تحمل نص المحتوى نفسه.
         console.error(
-          `[translation-lifecycle] persist failed ${table}.${r.field} `
-          + `status=${r.status}:`,
+          `[translation-lifecycle] persist failed ${table}.${r.field} ` +
+            `status=${r.status}:`,
           redactLogString(e instanceof Error ? e.message : String(e)),
         );
       }

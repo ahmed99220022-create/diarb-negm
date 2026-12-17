@@ -280,10 +280,10 @@ export class RecurringService {
         vendorId: d.vendorId,
         items: d.items.map((it) => ({ productId: it.productId, quantity: it.quantity, size: it.size ?? undefined })),
         addressId: sub.addressId ?? undefined,
-        deliveryType: sub.deliveryType as 'delivery' | 'pickup',
+        deliveryType: sub.deliveryType,
         paymentMethod: method as PaymentMethod,
         idempotencyKey: `recurring-draft:${d.id}`,
-      }) as { id: string };
+      });
     } catch (e) {
       await this.drafts.update(
         { id: d.id, status: 'confirmed', confirmedOrderId: IsNull() },
@@ -414,7 +414,7 @@ export class RecurringService {
     if (sub.deliveryType !== 'pickup') {
       try {
         const q = await this.commerce.quoteDeliveryFees(
-          { id: sub.userId, sub: sub.userId, phone: null, role: 'customer' } as AuthedUser,
+          { id: sub.userId, sub: sub.userId, phone: null, role: 'customer' },
           { vendorIds: [sub.vendorId], addressId: sub.addressId ?? undefined },
         );
         deliveryFee = Number(q.totalFee ?? 0);

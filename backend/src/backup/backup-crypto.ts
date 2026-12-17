@@ -217,7 +217,7 @@ export function decryptBackupBuffer(
   ) {
     throw new Error('backup-decryption-failed: unsupported envelope header');
   }
-  const nonce = Buffer.from(header.nonce as string, 'base64');
+  const nonce = Buffer.from(header.nonce, 'base64');
   if (nonce.length !== NONCE_BYTES) {
     throw new Error('backup-decryption-failed: malformed envelope nonce');
   }
