@@ -31,6 +31,7 @@ import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
+import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
 import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, IsBoolean, Min, Max, ArrayMaxSize, MaxLength } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
@@ -416,6 +417,20 @@ const TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
   closed: [],
 };
 
+/** Scalar id text: strings pass, numbers stringify, objects never
+ *  become '[object Object]' in a comparison or a push tag. */
+function scalarIdText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
+}
+/** Scalar text incl. booleans (stored package name / error message). */
+function scalarText(x: unknown): string {
+  return typeof x === 'boolean' ? String(x) : scalarIdText(x);
+}
+
 @Injectable()
 export class OpsService {
   constructor(
@@ -481,7 +496,7 @@ export class OpsService {
     // An explicit data.senderName always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (d.customerId != null && scalarIdText(d.customerId) === userId && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
@@ -499,8 +514,8 @@ export class OpsService {
     // MANDATORY: a push failure — including unconfigured VAPID
     // (sendToUser throws 503 push-not-configured) — must NEVER fail
     // the transition that called notify. Swallow everything.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = scalarIdText(data.orderId);
+    const bid = scalarIdText(data.bookingId);
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
       await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
@@ -1027,12 +1042,13 @@ export class OpsService {
     // resolvedAt/closedAt (F32-SUP: save(undefined) is skipped).
     const claim = await this.tickets.update(
       { id: t.id, status: t.status },
-      { status: 'in_progress', resolvedAt: null, closedAt: null } as any);
+      { status: 'in_progress', resolvedAt: null, closedAt: null } as unknown as QueryDeepPartialEntity<SupportTicket>);
     if (!claim.affected) {
       throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
     }
     t.status = 'in_progress';
-    (t as any).resolvedAt = null; (t as any).closedAt = null;
+    (t as { resolvedAt: Date | null }).resolvedAt = null;
+    (t as { closedAt: Date | null }).closedAt = null;
     // Sections audit: reopening told the other side nothing — the
     // assignee/admins never saw the ticket come back, and a staff
     // reopen never reached the creator.
@@ -1139,7 +1155,7 @@ export class OpsService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: timed permission grant
     assertActivityNotFrozen(teamVendor);
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
-    let window;
+    let window: ReturnType<typeof buildTeamPermissionWindow>;
     try {
       window = buildTeamPermissionWindow(dto, {
         createdBy: user.id, id: crypto.randomUUID(),
@@ -1225,7 +1241,7 @@ export class OpsService {
     const removedCode = (removed as { code?: unknown })?.code;
     const removedWhat = removedCode === null || removedCode === undefined
       ? 'عضويتك في فريق النشاط كلها'
-      : `صلاحية «${teamPermissionLabelAr(String(removedCode))}»`;
+      : `صلاحية «${teamPermissionLabelAr(scalarIdText(removedCode))}»`;
     await this.notifyTeamWindow(teamVendor, saved, user.id,
       'اتشالت نافذة مؤقتة من خياراتك',
       `شال صاحب نشاط «${teamVendor.nameAr}» النافذة المؤقتة عن ${removedWhat} — رجع لحالته الأساسية فورًا.`,
@@ -1627,7 +1643,7 @@ export class OpsService {
       throw new BadRequestException(
         `«${optionKey}» صلاحية حساسة وموقوفة افتراضيًا — فعّلها بس بتأكيد صريح من صاحب النشاط`);
     }
-    let saved;
+    let saved: Awaited<ReturnType<typeof setOptionToggle>>;
     try {
       saved = await setOptionToggle(this.ds, {
         optionKey,
@@ -1657,7 +1673,7 @@ export class OpsService {
     const { vendor, member } = await this.employeeOptionTarget(vendorId, user, q.memberId);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     assertActivityNotFrozen(vendor);
-    let cleared;
+    let cleared: Awaited<ReturnType<typeof clearOptionToggle>>;
     try {
       cleared = await clearOptionToggle(this.ds, {
         optionKey: q.optionKey,
@@ -2036,12 +2052,25 @@ export class OpsService {
   static readonly DEFAULT_AD_PACKAGES = [
     { id: 'mo', name: 'شهري', days: 30, price: 200 },
   ];
-  async adPackages() {
+  async adPackages(): Promise<{
+    packages: { id: string; name: string; days: number; price: number }[];
+  }> {
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
     const v = row?.value as { packages?: unknown } | null | undefined;
-    const pkgs = Array.isArray((v as any)?.packages) ? (v as any).packages : null;
-    if (pkgs && pkgs.length === 1 && pkgs.every((x: any) => x && typeof x.id === 'string' && Number(x.days) >= 1 && Number(x.price) >= 0)) {
-      return { packages: pkgs.map((x: any) => ({ id: String(x.id), name: String(x.name ?? x.id), days: Number(x.days), price: Number(x.price) })) };
+    const pkgs: unknown[] | null = Array.isArray(v?.packages) ? v.packages : null;
+    const isPkg = (x: unknown): x is {
+      id: string; name?: unknown; days: unknown; price: unknown;
+    } => !!x && typeof x === 'object'
+      && typeof (x as { id?: unknown }).id === 'string'
+      && Number((x as { days?: unknown }).days) >= 1
+      && Number((x as { price?: unknown }).price) >= 0;
+    if (pkgs && pkgs.length === 1 && pkgs.every(isPkg)) {
+      return {
+        packages: pkgs.map((x) => ({
+          id: x.id, name: scalarText(x.name ?? x.id),
+          days: Number(x.days), price: Number(x.price),
+        })),
+      };
     }
     return { packages: OpsService.DEFAULT_AD_PACKAGES.map((x) => ({ ...x })) };
   }
@@ -2377,10 +2406,13 @@ export class OpsService {
       idempotencyKey: dto.idempotencyKey?.trim() || null,
       // Paid at creation (the customer pays while creating the ad).
       paidAmount: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? paid : null), paidAt: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? new Date() : null),
-      })).catch(async (e: any) => {
+      })).catch(async (e: unknown) => {
+        const errCode = e && typeof e === 'object' ? (e as { code?: unknown }).code : undefined;
+        const errMessage = e && typeof e === 'object'
+          ? scalarText((e as { message?: unknown }).message) : '';
         // Unique-key race: two concurrent posts with the same key —
         // return the winner instead of a 500.
-        if (e?.code === '23505' || /duplicate key/i.test(String(e?.message ?? ''))) {
+        if (errCode === '23505' || /duplicate key/i.test(errMessage)) {
           if (dto.idempotencyKey) {
             const prior = await (mgr ? mgr.getRepository(AdCampaign) : this.ads)
               .findOne({ where: { idempotencyKey: dto.idempotencyKey } });
@@ -3981,7 +4013,7 @@ export class OpsService {
     // التجار في النطاق: المجالَبون من الموظفين المطلوبين. قائمة
     // موظفين فارغة = تاجر مباشر بلا جالب → لا تجار في النطاق أصلًا
     // (In([]) يولّد SQL باطلًا، فتُتخطى القراءة).
-    const vendorWhere: any = {};
+    const vendorWhere: FindOptionsWhere<Vendor> = {};
     if (scopedEmployeeIds) vendorWhere.recruitedByEmployeeId = In(scopedEmployeeIds);
     if (vendorFilter) vendorWhere.id = vendorFilter.id;
     const vendors = scopedEmployeeIds && scopedEmployeeIds.length === 0
@@ -4065,7 +4097,22 @@ export class OpsService {
       list.push(r);
       refundsByVendor.set(r.vendorId, list);
     }
-    const employeesOut: Array<Record<string, any>> = [];
+    type EmployeeCommissionOut = {
+      employeeId: string; employeeName: string; currentRate: number;
+      executedCount: number; executedTotal: number;
+      pendingCount: number; pendingTotal: number;
+      refundedCount: number; refundedTotal: number;
+      net: number; commission: number; ratesUsed: number[];
+      paidPeriods: { fromDate: string; toDate: string; paidAt: Date }[];
+      vendors: {
+        vendorId: string; vendorName: string;
+        executedCount: number; executedTotal: number;
+        pendingCount: number; pendingTotal: number;
+        refundedCount: number; refundedTotal: number;
+        net: number; commission: number; ratesUsed: number[];
+      }[];
+    };
+    const employeesOut: EmployeeCommissionOut[] = [];
     let grand = { executedCount: 0, executedTotal: 0, pendingCount: 0, pendingTotal: 0, refundedCount: 0, refundedTotal: 0, net: 0, commission: 0 };
     for (const emp of emps) {
       const rates = ratesByEmp.get(emp.id) ?? [];
@@ -4308,7 +4355,7 @@ export class VendorTeamController {
   @Get('permission-options') permissionOptions(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.teamPermissionOptions(id, u);
   }
-  @Post(':memberId/windows') createWindow(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser, @Body() _dto: TeamWindowDto, @Req() req: any) {
+  @Post(':memberId/windows') createWindow(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser, @Body() _dto: TeamWindowDto, @Req() req: { body?: unknown }) {
     // الجسم الخام: الـwhitelist العالمي كان هيسقط حقول الهوية بصمت،
     // والمطلوب رفضها صراحة في buildTeamPermissionWindow.
     return this.svc.createTeamWindow(id, mid, u, req?.body);
@@ -4556,8 +4603,8 @@ export class AdsController {
   @Post(':id/reply') reply(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { message?: string }) {
     return this.svc.replyAd(id, u, b?.message);
   }
-  @Post(':id/impression') impression(@Param('id') id: string, @Req() req: any) { return this.svc.bumpAd(id, 'impressions', req?.ip ?? 'unknown'); }
-  @Post(':id/click') click(@Param('id') id: string, @Req() req: any) { return this.svc.bumpAd(id, 'clicks', req?.ip ?? 'unknown'); }
+  @Post(':id/impression') impression(@Param('id') id: string, @Req() req: { ip?: string }) { return this.svc.bumpAd(id, 'impressions', req?.ip ?? 'unknown'); }
+  @Post(':id/click') click(@Param('id') id: string, @Req() req: { ip?: string }) { return this.svc.bumpAd(id, 'clicks', req?.ip ?? 'unknown'); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped' | 'banned'; note?: string; banOwner?: boolean }) {
     return this.svc.reviewAd(id, u, b.status, b.note, !!b.banOwner);

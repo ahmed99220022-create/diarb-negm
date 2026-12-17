@@ -26,6 +26,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between, LessThan } from 'typeorm';
+import type { EntityTarget, FindOptionsWhere, ObjectLiteral } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize, ArrayMaxSize, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -445,6 +446,20 @@ export function isFourPartName(name: string): boolean {
   return normalizePatientName(name).split(' ').filter(Boolean).length >= 4;
 }
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Scalar id text: strings pass, numbers stringify, objects never
+ *  become '[object Object]' in a comparison or a push tag. */
+function scalarIdText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
+}
+/** Scalar text incl. booleans (idempotency-key shape check). */
+function scalarText(x: unknown): string {
+  return typeof x === 'boolean' ? String(x) : scalarIdText(x);
+}
+
 /** R35 (D5) — strict HH:MM (00:00–23:59, two digits). */
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** R35 (D5) — normalize a time to padded HH:MM ("9:00" → "09:00");
@@ -539,7 +554,7 @@ export type PresentedResource = BookableResource & {
   doctorSettings: DoctorSettingsResolved | null;
 };
 export function presentResource(r: BookableResource): PresentedResource {
-  const base = { ...(r as unknown as Record<string, any>) } as unknown as PresentedResource;
+  const base = { ...(r as unknown as Record<string, unknown>) } as unknown as PresentedResource;
   // Employee assignment is internal; absence reason/actor are internal.
   delete (base as unknown as Record<string, unknown>).assignedUserId;
   // Emergency extra slots are offered only to affected patients.
@@ -1377,10 +1392,12 @@ export class CommerceService {
    *  Unit fakes without ds.transaction get em=null + injected
    *  repositories, identical legacy behaviour. */
   private async moneyTx<T>(fn: (em: EntityManager | null) => Promise<T>): Promise<T> {
-    if (typeof (this.ds as any)?.transaction !== 'function') return fn(null);
+    if (typeof this.ds?.transaction !== 'function') return fn(null);
     return this.ds.transaction(async (tx) => fn(tx));
   }
-  private moneyRepo(em: EntityManager | null, entity: any, fallback: any): any {
+  private moneyRepo<E extends ObjectLiteral>(
+    em: EntityManager | null, entity: EntityTarget<E>, fallback: Repository<E>,
+  ): Repository<E> {
     return em ? em.getRepository(entity) : fallback;
   }
 
@@ -1978,7 +1995,7 @@ export class CommerceService {
     // data.senderName (courier accept, ticket, …) always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (d.customerId != null && scalarIdText(d.customerId) === userId && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
       // Many customer notices carry merchantName but no customerId
       // (booking created, payment confirmed, refund approved, …) —
@@ -1990,8 +2007,8 @@ export class CommerceService {
       // order transition that called notify.
       else if (d.merchantName && d.vendorId) {
         try {
-          const _snV = await this.vendors.findOne({ where: { id: String(d.vendorId) } });
-          if (_snV && String(_snV.ownerId) !== String(userId)) d.senderName = d.merchantName;
+          const _snV = await this.vendors.findOne({ where: { id: scalarIdText(d.vendorId) } });
+          if (_snV && _snV.ownerId !== userId) d.senderName = d.merchantName;
           // R4-D448: صاحب النشاط نفسه لا يسمع «من: نشاطه» — المنصة هي المرسل.
           else if (_snV) d.senderName = 'ديرب نجم';
         } catch { /* sender stays unset; frontend fallback applies */ }
@@ -2013,8 +2030,8 @@ export class CommerceService {
     // R60+R62 — same-order/booking updates share one tag (order-<id> /
     // booking-<id>) so a newer one replaces the older on the device;
     // events with no order/booking get R62's fresh unique tag.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = scalarIdText(data.orderId);
+    const bid = scalarIdText(data.bookingId);
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
       await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
@@ -2742,13 +2759,22 @@ export class CommerceService {
    *  Normalize on READ: value becomes the account-number string, and
    *  bank name + holder name ride as flat fields (فكرة 3، أحمد
    *  2026-12-10). Applied in presentOrder / presentBooking. */
-  private normalizeStoredPaymentDetail(d: any): any {
+  private normalizeStoredPaymentDetail(
+    d: Order['vendorPaymentDetail'],
+  ): Order['vendorPaymentDetail'] {
     if (!d || typeof d !== 'object') return d;
-    const v: any = (d as any).value;
+    const v: unknown = (d as { value: unknown }).value;
     if (v && typeof v === 'object') {
-      const out: any = { ...d, value: typeof v.accountNumber === 'string' ? v.accountNumber : '' };
-      if (typeof v.bankName === 'string' && !out.bankName) out.bankName = v.bankName;
-      if (typeof v.accountHolderName === 'string' && !out.bankAccountName) out.bankAccountName = v.accountHolderName;
+      const nested = v as {
+        accountNumber?: unknown; bankName?: unknown; accountHolderName?: unknown;
+      };
+      const out: NonNullable<Order['vendorPaymentDetail']> = {
+        ...d, value: typeof nested.accountNumber === 'string' ? nested.accountNumber : '',
+      };
+      if (typeof nested.bankName === 'string' && !out.bankName) out.bankName = nested.bankName;
+      if (typeof nested.accountHolderName === 'string' && !out.bankAccountName) {
+        out.bankAccountName = nested.accountHolderName;
+      }
       return out;
     }
     return d;
@@ -2759,16 +2785,18 @@ export class CommerceService {
     // Audit R1-A (F-A1): a LEGACY nested bankAccount object must never
     // pass through whole as the value. Emit the account-number string
     // + bank name + holder name (فكرة 3، أحمد 2026-12-10) flat.
+    // Legacy nested bank shape rides in the string column at runtime.
+    const bankRaw: unknown = d.bankAccount;
+    const nestedBank = bankRaw && typeof bankRaw === 'object'
+      ? bankRaw as { accountNumber?: unknown; bankName?: unknown; accountHolderName?: unknown }
+      : null;
     const bankNum = typeof d.bankAccount === 'string'
       ? d.bankAccount
-      : (d.bankAccount && typeof (d.bankAccount as any).accountNumber === 'string'
-        ? (d.bankAccount as any).accountNumber : null);
+      : (typeof nestedBank?.accountNumber === 'string' ? nestedBank.accountNumber : null);
     const bankName = d.bankName
-      || (d.bankAccount && typeof (d.bankAccount as any).bankName === 'string'
-        ? (d.bankAccount as any).bankName : null);
+      || (typeof nestedBank?.bankName === 'string' ? nestedBank.bankName : null);
     const bankHolder = d.bankAccountName
-      || (d.bankAccount && typeof (d.bankAccount as any).accountHolderName === 'string'
-        ? (d.bankAccount as any).accountHolderName : null);
+      || (typeof nestedBank?.accountHolderName === 'string' ? nestedBank.accountHolderName : null);
     if (!method) {
       const out: PaymentDetails = {};
       if (bankNum) out.bankAccount = bankNum;
@@ -2869,7 +2897,7 @@ export class CommerceService {
       idempotencyFingerprint: undefined,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
       // (nested `value` object) on read into flat bank fields.
-      vendorPaymentDetail: this.normalizeStoredPaymentDetail((o as any).vendorPaymentDetail),
+      vendorPaymentDetail: this.normalizeStoredPaymentDetail(o.vendorPaymentDetail),
       address: address ? {
         id: address.id, label: address.label, governorate: address.governorate ?? null,
         city: address.city ?? null, area: address.area ?? null, street: address.street,
@@ -3072,8 +3100,9 @@ export class CommerceService {
    *  شكله: فارغ/غائب = بلا مفتاح (null)؛ شكل غير صالح = 400 عربي
    *  صريح بدل تخزين مفتاح لا يمكن الوثوق به. */
   private normalizeIdempotencyKey(raw: unknown): string | null {
-    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
-    const key = String(raw).trim();
+    if (raw === undefined || raw === null) return null;
+    const key = scalarText(raw).trim();
+    if (key === '' && typeof raw === 'string') return null;
     if (!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
       throw new BadRequestException('مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق');
     }
@@ -3512,7 +3541,7 @@ export class CommerceService {
         // Design216 ease (a) — extras priced from the SERVER
         // catalogue; unknown/duplicate codes and a tampered claimed
         // total are 400s. Extras exist only on food customize.
-        let pricedExtras;
+        let pricedExtras: ReturnType<typeof priceOrderExtras>;
         try { pricedExtras = priceOrderExtras(it.extras, it.extrasTotal); }
         catch (e) { throw new BadRequestException((e as Error).message); }
         if (pricedExtras.extras.length && _orderSlug !== 'food') {
@@ -3559,7 +3588,7 @@ export class CommerceService {
         storedPercent: Number(vendor.commissionPercent ?? 0),
         commissionExplicit: vendor.commissionExplicit,
         globalPct: parseGlobalCommissionRate(globalPctRow?.value),
-        trialActive: (vendor as any).activationState === 'trial' && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= dayStr(new Date())!),
+        trialActive: vendor.activationState === 'trial' && (!vendor.trialEndsAt || vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!),
       });
       const snapRate = _snap.rate;
       const snapAccrues = _snap.accrues;
@@ -3646,13 +3675,14 @@ export class CommerceService {
         }
       }
       return { order: o, replayed: false };
-    }).catch(async (e: any) => {
+    }).catch(async (e: unknown) => {
+      const errCode = e && typeof e === 'object' ? (e as { code?: unknown }).code : undefined;
       // R2-OBS-DOUBLE-SUBMIT backstop: the unique (userId,
       // idempotencyKey) index is the last line if a writer ever
       // bypasses the advisory lock — replay the winner's order
       // instead of surfacing a 500. The loser's transaction (stock
       // included) has already rolled back.
-      if (idemKey && idemFingerprint && e?.code === '23505') {
+      if (idemKey && idemFingerprint && errCode === '23505') {
         const prior = await this.priorOrderByIdempotencyKey(
           user.id, idemKey, vendor.id, idemFingerprint, legacyOrderMatch);
         if (prior) return { order: prior, replayed: true };
@@ -3824,8 +3854,9 @@ export class CommerceService {
         pickupAddress: shopName, deliveryAddress, deliveryPhone: deliveryPhoneStored,
       }));
       return { order: o, replayed: false };
-    }).catch(async (e: any) => {
-      if (idemKey && idemFingerprint && e?.code === '23505') {
+    }).catch(async (e: unknown) => {
+      const errCode = e && typeof e === 'object' ? (e as { code?: unknown }).code : undefined;
+      if (idemKey && idemFingerprint && errCode === '23505') {
         const prior = await this.priorOrderByIdempotencyKey(
           user.id, idemKey, null, idemFingerprint, legacyOpenMatch);
         if (prior) return { order: prior, replayed: true };
@@ -4942,7 +4973,7 @@ export class CommerceService {
         }
         // الزيادة تُخصم من المخزون الحالي (المتاح بعد حجز الكمية
         // الأصلية) — النقصان يرجّع الفرق.
-        let pricedExtras;
+        let pricedExtras: ReturnType<typeof priceOrderExtras>;
         try { pricedExtras = priceOrderExtras(it.extras, it.extrasTotal); }
         catch (e) { throw new BadRequestException((e as Error).message); }
         const oldLine = oldByKey.get(keyOf(it.productId, size, it.extras));
@@ -5920,10 +5951,11 @@ export class CommerceService {
     // customer order payment too (one transfer, two settlements).
     // Same S4 semantics: live row blocks anyone; a rejected row
     // frees the image for its own submitter only.
-    const subRepo = (this.ds as any)?.manager?.getRepository?.(SubscriptionPaymentReceipt);
+    const subManager = this.ds?.manager as Partial<EntityManager> | undefined;
+    const subRepo = subManager?.getRepository?.(SubscriptionPaymentReceipt);
     if (subRepo) {
       const subRows = await subRepo.find({ where: { receiptPhotoHash: hash } });
-      const subClash = subRows.find((r: any) => r.status !== 'rejected'
+      const subClash = subRows.find((r) => r.status !== 'rejected'
         || r.submittedBy !== customerId);
       if (subClash) {
         throw new ConflictException({
@@ -9475,32 +9507,37 @@ export class CommerceService {
     method: string, receiptNumber: string | null, photoSha: string | null,
     actorId: string, em?: EntityManager,
   ): Promise<void> {
-    const mgr: any = em ?? (this.ds as any)?.manager;
+    const mgr: Partial<EntityManager> | undefined = em ?? this.ds?.manager;
     if (!mgr?.getRepository) return;
+    const manager = mgr as Pick<EntityManager, 'getRepository'>;
     const norm = receiptNumber ? normalizeReceiptRef(receiptNumber) : null;
-    const tables: { entity: any; submitter: (row: any) => string }[] = [
-      { entity: PaymentReceipt, submitter: (row) => row.userId },
-      { entity: SubscriptionPaymentReceipt, submitter: (row) => row.submittedBy },
-    ];
-    for (const t of tables) {
-      const repo = mgr.getRepository(t.entity);
+    const checkTable = async <E extends PaymentReceipt | SubscriptionPaymentReceipt>(
+      entity: EntityTarget<E>, submitter: (row: E) => string,
+    ): Promise<void> => {
+      const repo = manager.getRepository(entity);
       if (norm) {
-        const rows = await repo.find({ where: { receiptNumberNorm: norm } });
-        const clash = rows.find((row: any) => paymentMethodsCompatible(method, row.method)
-          && (row.status !== 'rejected' || t.submitter(row) !== actorId));
+        const rows = await repo.find({
+          where: { receiptNumberNorm: norm } as FindOptionsWhere<E>,
+        });
+        const clash = rows.find((row) => paymentMethodsCompatible(method, row.method)
+          && (row.status !== 'rejected' || submitter(row) !== actorId));
         if (clash) {
           throw new ConflictException('رقم الإيصال دا مستخدم قبل كده في عملية دفع تانية على نفس وسيلة الدفع — كل عملية دفع ليها إيصالها الخاص');
         }
       }
       if (photoSha) {
-        const rows = await repo.find({ where: { receiptPhotoHash: photoSha } });
-        const clash = rows.find((row: any) => row.status !== 'rejected'
-          || t.submitter(row) !== actorId);
+        const rows = await repo.find({
+          where: { receiptPhotoHash: photoSha } as FindOptionsWhere<E>,
+        });
+        const clash = rows.find((row) => row.status !== 'rejected'
+          || submitter(row) !== actorId);
         if (clash) {
           throw new ConflictException('صورة الإثبات دي مستخدمة قبل كده في عملية دفع تانية — كل عملية دفع ليها إيصالها الخاص');
         }
       }
-    }
+    };
+    await checkTable(PaymentReceipt, (row) => row.userId);
+    await checkTable(SubscriptionPaymentReceipt, (row) => row.submittedBy);
   }
 
   async submitPayoutProof(id: string, user: AuthedUser, dto: PayoutProofDto) {
@@ -12242,7 +12279,7 @@ export class CommerceService {
       ...b,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
       // (nested `value` object) on read into flat bank fields.
-      vendorPaymentDetail: this.normalizeStoredPaymentDetail((b as any).vendorPaymentDetail),
+      vendorPaymentDetail: this.normalizeStoredPaymentDetail(b.vendorPaymentDetail),
       endTime,
       durationMinutes,
       slotMinutes,
@@ -12740,7 +12777,7 @@ export class CommerceService {
       storedPercent: Number(vendor.commissionPercent ?? 0),
       commissionExplicit: vendor.commissionExplicit,
       globalPct: parseGlobalCommissionRate(bkGlobalPctRow?.value),
-      trialActive: (vendor as any).activationState === 'trial' && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= dayStr(new Date())!),
+      trialActive: vendor.activationState === 'trial' && (!vendor.trialEndsAt || vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!),
     });
     const bkSnapRate = _bkSnap.rate;
     const bkSnapAccrues = _bkSnap.accrues;
@@ -13145,7 +13182,7 @@ export class CommerceService {
       storedPercent: Number(vendor.commissionPercent ?? 0),
       commissionExplicit: vendor.commissionExplicit,
       globalPct: parseGlobalCommissionRate(svcGlobalPctRow?.value),
-      trialActive: (vendor as any).activationState === 'trial' && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= dayStr(new Date())!),
+      trialActive: vendor.activationState === 'trial' && (!vendor.trialEndsAt || vendor.trialEndsAt.slice(0, 10) >= dayStr(new Date())!),
     });
     const svcSnapRate = _svcSnap.rate;
     const svcSnapAccrues = _svcSnap.accrues;
