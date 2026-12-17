@@ -78,7 +78,7 @@ describe('grantExpiryLabelAr', () => {
 
 describe('userToggleAllowed — إيقاف خيار لمدة', () => {
   it('مفعّل دايمًا مسموح، وموقوف دائمًا ممنوع، وموقوف لمدة خلصت يرجع', async () => {
-    const { userToggleAllowed } = await import('./grant-duration' as string);
+    const { userToggleAllowed } = await import('./grant-duration.js');
     expect(userToggleAllowed(true, null, NOW)).toBe(true);
     expect(userToggleAllowed(undefined, null, NOW)).toBe(true);
     expect(userToggleAllowed(false, null, NOW)).toBe(false);

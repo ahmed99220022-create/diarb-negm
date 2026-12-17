@@ -310,7 +310,7 @@ describe('security invariants unchanged on backdated sessions', () => {
     await expect(w.svc.refresh(b.refreshToken, w.web)).rejects.toThrow('انتهت جلستك');
     const cont: any = await w.svc.refresh(changed.refreshToken, w.web);
     expect(cont.token).toBeTruthy();
-    expect(new Date(w.sessions.rows.find((s) => s.id === a.sessionId)!.expiresAt).getTime())
+    expect(new Date(w.sessions.rows.find((s) => s.id === a.sessionId)?.expiresAt as Date).getTime())
       .toBe(SESSION_NO_EXPIRY_AT.getTime());
   });
   it('prune: unset idle+cap keeps idle-expired session+token, still prunes revoked>7d; opt-in prunes expired', async () => {

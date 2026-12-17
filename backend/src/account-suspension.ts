@@ -42,8 +42,12 @@ export function suspensionNoticeFor(
  *  الكشف القائم (الحالة نفسها كانت بتظهر خامًا بالإنجليزية
  *  «حالة الحساب: suspended») — بلا سبب ولا مدة ولا طريق
  *  اعتراض مخترع. */
-export function accountStatusLoginMessageAr(status: string | null | undefined): string {
-  if (status === 'suspended') return 'حسابك موقوف حاليًا — تواصل مع الدعم لو محتاج مساعدة';
-  if (status === 'banned') return 'حسابك محظور حاليًا — تواصل مع الدعم لو محتاج مساعدة';
+export function accountStatusLoginMessageAr(
+  status: string | null | undefined,
+): string {
+  if (status === 'suspended')
+    return 'حسابك موقوف حاليًا — تواصل مع الدعم لو محتاج مساعدة';
+  if (status === 'banned')
+    return 'حسابك محظور حاليًا — تواصل مع الدعم لو محتاج مساعدة';
   return 'حسابك غير نشط حاليًا — تواصل مع الدعم لو محتاج مساعدة';
 }

@@ -108,7 +108,7 @@ describe('slow-consumer bound (fake sink)', () => {
       const rt = withBufferedCap('16384');
       const seen: string[] = [];
       const sub = rt.stream('slow', { sink: { writableLength: 9000 } })
-        .subscribe((m) => seen.push(m.type!));
+        .subscribe((m) => seen.push(m.type as string));
       rt.emit('slow', { kind: 'notification', tag: 'x', at: 1 });
       expect(rt.connectionCount('slow')).toBe(1);
       jest.advanceTimersByTime(11_000);

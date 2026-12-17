@@ -97,8 +97,11 @@ export class ProductImportFileError extends Error {}
 
 /** تطبيع للمقارنة بس (عناوين/أسماء مكررة): تشكيل وتطويل يتشالوا،
  *  وهمزات/تاء مربوطة/ألف مقصورة تتوحّد — «كفتة» و«كفته» نفس المنتج. */
+const scalarText = (v: unknown): string =>
+  typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+
 export function normalizeAr(s: unknown): string {
-  return String(s ?? '')
+  return scalarText(s)
     .replace(/[ً-ٰٟـ]/g, '')
     .replace(/[إأآ]/g, 'ا')
     .replace(/ى/g, 'ي')
@@ -118,7 +121,7 @@ function normalizeHeader(s: unknown): string {
 /** رقم من خلية: أرقام عربية (٠١٢٣) وفاصلة عشرية وفواصل آلاف و«ج.م»
  *  كلها تتفهم. null = مش رقم. */
 export function parseArNumber(raw: unknown): number | null {
-  let s = String(raw ?? '').trim();
+  let s = scalarText(raw).trim();
   if (!s) return null;
   s = s.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
     .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
@@ -295,8 +298,8 @@ function xmlDecode(s: string): string {
     return String.fromCodePoint(n);
   };
   return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => cp(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => cp(parseInt(d, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_: string, h: string) => cp(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_: string, d: string) => cp(parseInt(d, 10)))
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
     .replace(/&amp;/g, '&');

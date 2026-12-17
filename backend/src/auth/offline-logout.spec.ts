@@ -330,7 +330,8 @@ describe('suspended reconnect: refresh refusal must not burn the token or centra
     const dev2 = await w.login(w.A, w.mobile);
     await w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie'); // rotate: dev1 token now used
     const used = w.refreshTokens.rows.find((r: any) => r.sessionId === dev1.sessionId && r.usedAt);
-    used!.usedAt = new Date(Date.now() - 60_000); // past reuse leeway
+    if (!used) throw new Error('used refresh token row missing');
+    used.usedAt = new Date(Date.now() - 60_000); // past reuse leeway
     w.user.status = 'suspended';
     await expect(w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie')).rejects.toThrow('انتهت جلستك');
     for (const s of w.sessions.rows) expect(s.revokedAt).toBeFalsy();
@@ -351,7 +352,7 @@ describe('frontend behavioural: restart offline / reconnect / account switch (VM
     const calls: string[] = [];
     const sandbox: Record<string, any> = {
       console, clearTimeout, atob,
-      setTimeout: (fn: any, ms?: number) => { const t = setTimeout(fn, ms); (t as any).unref?.(); return t; }, Promise, Date, JSON, Error,
+      setTimeout: (fn: (...args: unknown[]) => void, ms?: number) => { const t = setTimeout(fn, ms); (t as any).unref?.(); return t; }, Promise, Date, JSON, Error,
       API_BASE: 'https://api.test', TOKEN_KEY: 'dnToken',
       window: {}, navigator: {},
       localStorage: {

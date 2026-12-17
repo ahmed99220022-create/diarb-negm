@@ -6,8 +6,16 @@
 export function isUndeliverableEmailDomain(email: unknown): boolean {
   if (typeof email !== 'string') return false;
   const domain = email.trim().toLowerCase().split('@').pop() ?? '';
-  return domain === 'example.com' || domain === 'example.net' || domain === 'example.org'
-    || domain.endsWith('.example.com') || domain.endsWith('.example.net') || domain.endsWith('.example.org')
-    || domain.endsWith('.test') || domain.endsWith('.invalid') || domain.endsWith('.localhost')
-    || domain === 'localhost';
+  return (
+    domain === 'example.com' ||
+    domain === 'example.net' ||
+    domain === 'example.org' ||
+    domain.endsWith('.example.com') ||
+    domain.endsWith('.example.net') ||
+    domain.endsWith('.example.org') ||
+    domain.endsWith('.test') ||
+    domain.endsWith('.invalid') ||
+    domain.endsWith('.localhost') ||
+    domain === 'localhost'
+  );
 }

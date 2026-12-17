@@ -72,8 +72,25 @@ import { BACKUP_PERMISSION, isBaseRoleName } from '../backup/backup-math';
 import { inflightUserDeletes, resetFlight, tryPlatformDestructiveLock } from '../single-flight';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { resolveReportFilters, reportFiltersEcho } from '../report-filters';
-import type { ReportFilterOpts } from '../report-filters';
+import type { ReportFilterOpts, ResolvedReportFilters } from '../report-filters';
 import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
+
+// Quality batch 4: raw-query rows arrive as unknown; read the COUNT(*)
+// cell through a guard instead of any-indexing (same Number(...)||0
+// outcome for missing/malformed rows).
+const firstCount = (rows: unknown): number => {
+  if (!Array.isArray(rows) || !rows.length) return 0;
+  const row: unknown = rows[0];
+  if (!row || typeof row !== 'object' || !('c' in row)) return 0;
+  const c: unknown = (row as { c: unknown }).c;
+  return typeof c === 'number' || typeof c === 'string' ? Number(c) || 0 : 0;
+};
+// Audit details name fallback: first present name-ish field, unknown-safe.
+const detailName = (details: unknown): unknown => {
+  if (!details || typeof details !== 'object') return null;
+  const d = details as Record<string, unknown>;
+  return d.nameAr ?? d.titleAr ?? d.vendorName ?? d.userName ?? d.name ?? null;
+};
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -280,14 +297,14 @@ export class AdminService {
     if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (typeof d.customerId === 'string' && d.customerId === userId && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
     titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
     await this.ds.getRepository(Notification).save(this.ds.getRepository(Notification).create({ userId, type, titleAr, bodyAr, data: _prep.data }));
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = typeof data.orderId === 'string' ? data.orderId : '';
+    const bid = typeof data.bookingId === 'string' ? data.bookingId : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
       await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
@@ -934,10 +951,10 @@ export class AdminService {
     // holding 'admin.users' must not browse the full member list.
     await this.assertOwner(admin, 'admin.users');
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
-    const withStatus = list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => ({
+    const withStatus = list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => { void _h; void _lo; return ({
       ...rest,
       activationStatus: userActivationStatus(rest),
-    }));
+    }); });
     let out = withStatus;
     if (opts.status) out = out.filter((u) => u.status === opts.status);
     if (opts.pending === 'true') out = out.filter((u) => u.activationStatus === 'pending');
@@ -966,7 +983,7 @@ export class AdminService {
     const vendorOwners = await this.ds.getRepository(Vendor).createQueryBuilder('v')
       .select('v.ownerId', 'ownerId')
       .where(`${norm('v.phone')} ILIKE ${normLike}`, { q: like })
-      .getRawMany();
+      .getRawMany<{ ownerId: string }>();
     const ownerIds = (vendorOwners || []).map((r) => r.ownerId).filter(Boolean);
     // W3 audit (note 47): optional registration-date window (YYYY-MM-DD,
     // inclusive both ends). The date filter ANDs with the whole text
@@ -1001,7 +1018,7 @@ export class AdminService {
     const list = await qb.orderBy('u.createdAt', 'DESC').limit(limit).offset(offset).getMany();
     const roles = await this.roles.find();
     const rById = new Map(roles.map((r) => [r.id, r.name]));
-    return list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => ({
+    return list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => { void _h; void _lo; return ({
       ...rest,
       // R44: search rows are rendered by the same directory rows as
       // listUsers (w4DirRowHTML), so they carry the same activationStatus
@@ -1009,7 +1026,7 @@ export class AdminService {
       // no activation info at all.
       activationStatus: userActivationStatus(rest),
       customRoleName: rest.customRoleId ? (rById.get(rest.customRoleId) ?? null) : null,
-    }));
+    }); });
   }
 
   /** Full person details for the owner directory (Ahmed 2026-11-27): profile
@@ -1024,7 +1041,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    const { passwordHash: _h, logoutNonceHash: _lo, ...user } = u;
+    const { passwordHash: _h, logoutNonceHash: _lo, ...user } = u; void _h; void _lo;
     // R44: the detail view renders a «التفعيل» line from this field — the
     // same derivation listUsers returns, so the profile no longer shows
     // only the account status ('active' by default) for a pending account.
@@ -1067,7 +1084,8 @@ export class AdminService {
       if (pd?.bankAccount) methods.push('bank');
       if (pd?.wallets) methods.push(...Object.keys(pd.wallets));
       if (pd?.instapay) methods.push('instapay');
-      const standing = subSummaries[v.id]?.status ?? null;
+      const rawStanding: unknown = (subSummaries as Record<string, { status?: unknown } | undefined>)[v.id]?.status;
+      const standing = typeof rawStanding === 'string' ? rawStanding : null;
       vendorDetails.push({
         id: v.id, nameAr: v.nameAr, status: v.status, categoryId: v.categoryId,
         categorySlug: detailSlugByCat.get(v.categoryId) ?? null,
@@ -1667,8 +1685,8 @@ export class AdminService {
           const grouped = await tx.query(
             'SELECT "productId", SUM(quantity) AS qty FROM order_items WHERE "orderId" = ANY($1) AND COALESCE("quantityType", \'limited\') <> \'open\' GROUP BY "productId"',
             [myOrderIds],
-          );
-          for (const row of grouped as { productId: string; qty: string }[]) {
+          ) as { productId: string; qty: string }[];
+          for (const row of grouped) {
             await tx.query('UPDATE products SET stock = stock + $1 WHERE id = $2', [Number(row.qty), row.productId]);
           }
           bump('orderItems', (await tx.getRepository(OrderItem).delete({ orderId: In(myOrderIds) })).affected);
@@ -1831,9 +1849,9 @@ export class AdminService {
           // Fix round 14, B6 (note 39) — a deleted vendor's join-approval
           // notifications must not survive as orphans: the owner's bell
           // would otherwise open an empty page («الفيندور غير موجود»).
-          bump('notifications', Number((await tx.query(
+          bump('notifications', firstCount(await tx.query(
             "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'vendorId' = $1", [v.id],
-          ))?.[0]?.c ?? 0));
+          )));
           await tx.query("DELETE FROM notifications WHERE data ->> 'vendorId' = $1", [v.id]);
         }
         // Courier record (his deliveries lose the link, history kept).
@@ -1866,33 +1884,33 @@ export class AdminService {
         // Fix round 14, B6 (note 39) — notifications that pointed at the
         // deleted tickets must not survive as orphans either.
         if (myTickets.length) {
-          bump('notifications', Number((await tx.query(
+          bump('notifications', firstCount(await tx.query(
             "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)],
-          ))?.[0]?.c ?? 0));
+          )));
           await tx.query("DELETE FROM notifications WHERE data ->> 'ticketId' = ANY($1)", [myTickets.map((t) => t.id)]);
         }
         // Fix round 17 — notifications that pointed at the deleted orders
         // / bookings (e.g. the vendor's «new order» notice) would
         // otherwise open an empty page for their recipient.
         if (allOrderIds.length) {
-          bump('notifications', Number((await tx.query(
+          bump('notifications', firstCount(await tx.query(
             "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds],
-          ))?.[0]?.c ?? 0));
+          )));
           await tx.query("DELETE FROM notifications WHERE data ->> 'orderId' = ANY($1)", [allOrderIds]);
         }
         if (allBookingIds.length) {
-          bump('notifications', Number((await tx.query(
+          bump('notifications', firstCount(await tx.query(
             "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds],
-          ))?.[0]?.c ?? 0));
+          )));
           await tx.query("DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)", [allBookingIds]);
         }
         // Audit-followup-4 (W1) — same rule for his viewing requests:
         // a status/creation notice pointing at a deleted viewing row
         // would otherwise open an empty page for its recipient.
         if (allViewingIds.length) {
-          bump('notifications', Number((await tx.query(
+          bump('notifications', firstCount(await tx.query(
             "SELECT COUNT(*) AS c FROM notifications WHERE data ->> 'viewingRequestId' = ANY($1)", [allViewingIds],
-          ))?.[0]?.c ?? 0));
+          )));
           await tx.query("DELETE FROM notifications WHERE data ->> 'viewingRequestId' = ANY($1)", [allViewingIds]);
         }
         // Unlink (do not delete) tickets/tasks assigned to him.
@@ -2379,13 +2397,15 @@ export class AdminService {
     // F21 (role-audit): news_visible and the news category's isActive
     // are ONE key — writing the config must move the category too.
     // (The reverse direction lives in CatalogService.updateCategory.)
-    if (dto.key === 'news_visible' && dto.value && typeof (dto.value as any).visible === 'boolean') {
+    const newsVisible: unknown = dto.value && typeof dto.value === 'object'
+      ? (dto.value as Record<string, unknown>).visible : undefined;
+    if (dto.key === 'news_visible' && typeof newsVisible === 'boolean') {
       const news = await this.categories.findOne({ where: { slug: 'news' } });
-      if (news && news.isActive !== !!(dto.value as any).visible) {
-        news.isActive = !!(dto.value as any).visible;
+      if (news && news.isActive !== newsVisible) {
+        news.isActive = newsVisible;
         await this.categories.save(news);
       }
-      await syncNewsSectionBase(this.config, !!(dto.value as any).visible, admin.id);
+      await syncNewsSectionBase(this.config, newsVisible, admin.id);
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'admin.config_changed', resourceType: 'app_config',
@@ -2539,13 +2559,13 @@ export class AdminService {
         if (typeof pkg.id !== 'string' || !pkg.id.trim() || typeof pkg.name !== 'string' || !pkg.name.trim()) bad('كل باقة محتاجة معرّف واسم غير فاضيين');
         if (!Number.isInteger(pkg.days) || (pkg.days as number) < 1) bad('أيام كل باقة لازم تكون يومًا واحدًا على الأقل');
         if (!numIn(pkg.price, 0, 1e9)) bad('سعر كل باقة لازم يكون صفر أو أكتر');
-        if (ids.has(pkg.id as string)) bad('معرّف باقة مكرر: ' + String(pkg.id));
+        if (ids.has(pkg.id as string)) bad('معرّف باقة مكرر');
         ids.add(pkg.id as string);
       }
     } else if (key === 'loyalty') {
       const o = asObj(value, 'القيمة لازم تكون بيانات صحيحة');
       if (o.visible !== undefined && typeof o.visible !== 'boolean') bad('حالة الظهور لازم تكون نعم أو لا');
-      if (o.audience !== undefined && !['all', 'specific', 'none'].includes(String(o.audience))) bad('الجمهور لازم يكون الكل أو محددين أو لا أحد');
+      if (o.audience !== undefined && !(typeof o.audience === 'string' && ['all', 'specific', 'none'].includes(o.audience))) bad('الجمهور لازم يكون الكل أو محددين أو لا أحد');
       for (const f of ['earnPer100', 'redeemRate', 'redeemMin'] as const) {
         if (o[f] !== undefined && !numIn(o[f], 0, 1e9)) bad(`قيمة ${f} لازم تكون رقمًا صفر أو أكتر`);
       }
@@ -2561,7 +2581,7 @@ export class AdminService {
       const o = asObj(value, 'قيمة المدينة لازم تكون نصًا');
       const v = o[field];
       if (typeof v !== 'string' || !v.trim() || v.trim().length > 120
-        || /[<>&"'`\\]/.test(v) || /[\u0000-\u001f\u007f]/.test(v)) {
+        || /[<>&"'`\\]/.test(v) || /\p{Cc}/u.test(v)) {
         bad('قيمة المدينة لازم تكون نصًا عاديًا قصيرًا بلا رموز HTML');
       }
     } else if (key === 'city.mapCenter') {
@@ -2773,11 +2793,7 @@ export class AdminService {
         createdAtCairo: formatCairoDateTime(r.createdAt),
         resourceName: redactAuditText(
           r.resourceName
-          ?? (r.details as any)?.nameAr
-          ?? (r.details as any)?.titleAr
-          ?? (r.details as any)?.vendorName
-          ?? (r.details as any)?.userName
-          ?? (r.details as any)?.name
+          ?? detailName(r.details)
           ?? (r.resourceId ? (resById.get(r.resourceId) ?? null) : null)),
       };
     });
@@ -2888,7 +2904,13 @@ export class AdminService {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     await assertCanActOnUser(this.ds, admin, u.id);
-    const rows = await this.ds.query(
+    const rows: Array<Record<string, unknown> & {
+      createdAt?: string | Date | null; lastUsedAt?: string | Date | null;
+      expiresAt?: string | Date | null;
+    }> = await this.ds.query<Array<Record<string, unknown> & {
+      createdAt?: string | Date | null; lastUsedAt?: string | Date | null;
+      expiresAt?: string | Date | null;
+    }>>(
       `SELECT id, client, "deviceLabel", "createdAt", "lastUsedAt", "expiresAt", "stepUpRequired"
          FROM auth_sessions
         WHERE "userId" = $1 AND "revokedAt" IS NULL
@@ -2896,7 +2918,7 @@ export class AdminService {
     // Policy expiry (idle+cap unset = never expires by inactivity),
     // not the stored column alone — legacy rows stay listed/live.
     const sessions = (Array.isArray(rows) ? rows : [])
-      .filter((r: any) => !sessionPolicyExpired(u.role, r));
+      .filter((r) => !sessionPolicyExpired(u.role, r));
     return { userId: id, sessions };
   }
   async revokeUserSessions(id: string, admin: AuthedUser, sessionId?: string | null) {
@@ -3361,7 +3383,7 @@ export class AdminService {
       this.ds.getRepository(Courier).find(),
       this.ds.getRepository(DeliveryCompany).find(),
     ]);
-    let narrow;
+    let narrow: ResolvedReportFilters;
     try {
       narrow = resolveReportFilters(opts, { vendors, users, couriers, companies, categories: cats });
     } catch (e) {
@@ -3438,7 +3460,7 @@ export class AdminService {
       vendorIds: [...ctx.allowedVendorIds], vendorFilterActive: ctx.vendorFilterActive,
       from: opts.from ?? null, to: opts.to ?? null,
       globalPct, pharmCatId: ctx.pharmCatId,
-      headlineVendorId: (opts as any).__scopeVendorId ?? null,
+      headlineVendorId: opts.__scopeVendorId ?? null,
       customerIds: ctx.narrow?.customerIds ?? null, courierIds: ctx.narrow?.courierIds ?? null,
       timeFrom: ctx.narrow?.timeFrom ?? null, timeTo: ctx.narrow?.timeTo ?? null,
     });
@@ -3983,7 +4005,7 @@ export class AdminService {
   async bookingsCountsCsv(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<string> {
     const rows = await this.bookingsCountsRows(opts, caller);
     const cell = (val: unknown): string => {
-      let s = val == null ? '' : String(val);
+      let s = typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' ? String(val) : '';
       if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
         && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -4017,7 +4039,7 @@ export class AdminService {
  *  bookings-counts export. */
 export function reportRowsToCsv(rows: unknown[][]): string {
   const cell = (val: unknown): string => {
-    let s = val == null ? '' : String(val);
+    let s = typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' ? String(val) : '';
     if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
       && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -4226,7 +4248,7 @@ export class AdminController {
    *  أصلًا). */
   @RequirePermissions('admin.storage') @Delete('storage/*path')
   deleteStorageObject(@Param('path') path: unknown, @CurrentUser() u: AuthedUser) {
-    const raw = Array.isArray(path) ? path.join('/') : String(path ?? '').split(',').join('/');
+    const raw = Array.isArray(path) ? path.join('/') : typeof path === 'string' ? path.split(',').join('/') : '';
     return this.resetSvc.deleteStorageObject(raw, u);
   }
   /** حذف مهمة شركة (D21-B7، D1 #9 — مالك فقط). */
