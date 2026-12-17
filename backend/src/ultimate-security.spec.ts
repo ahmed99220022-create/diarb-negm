@@ -6,6 +6,7 @@
 // 9) upload rate cap  10) banner colour hex-only  11) product image
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 import { JwtService } from '@nestjs/jwt';
 import { JwtAuthGuard, escapeLikePattern } from './common';
 import {
@@ -49,23 +50,30 @@ describe('1) JwtAuthGuard role/phone come from DB, not stale JWT', () => {
       {
         get: () => ({
           getRepository: (e: { name?: string }) => ({
-            findOne: async () =>
-              e?.name === 'AuthSession'
-                ? {
-                    id: 's1',
-                    userId: 'u1',
-                    revokedAt: null,
-                    expiresAt: new Date(Date.now() + 86400000),
-                    createdAt: new Date(),
-                    lastUsedAt: new Date(),
-                    authTimeAt: new Date(),
-                  }
-                : dbUser,
+            findOne: () =>
+              Promise.resolve(
+                e?.name === 'AuthSession'
+                  ? {
+                      id: 's1',
+                      userId: 'u1',
+                      revokedAt: null,
+                      expiresAt: new Date(Date.now() + 86400000),
+                      createdAt: new Date(),
+                      lastUsedAt: new Date(),
+                      authTimeAt: new Date(),
+                    }
+                  : dbUser,
+              ),
           }),
         }),
       } as never,
     );
-    const req: any = {
+    const req: {
+      headers: { authorization: string };
+      method: string;
+      path: string;
+      user?: { role: string; phone: string };
+    } = {
       headers: { authorization: `Bearer ${token}` },
       method: 'GET',
       path: '/orders',
@@ -76,8 +84,8 @@ describe('1) JwtAuthGuard role/phone come from DB, not stale JWT', () => {
       getClass: () => undefined,
     };
     await expect(guard.canActivate(ctx as never)).resolves.toBe(true);
-    expect(req.user.role).toBe('customer');
-    expect(req.user.phone).toBe('01000000002');
+    expect(req.user?.role).toBe('customer');
+    expect(req.user?.phone).toBe('01000000002');
   });
 });
 
@@ -131,16 +139,16 @@ describe('3) frontend escJs for inline-handler JS strings', () => {
     const escJsLine = html
       .split('\n')
       .find((l) => l.startsWith('function escJs('))!;
-    // eslint-disable-next-line no-eval
-    const escJs = eval(`${escLine}\n${escJsLine}\nescJs`) as (
+
+    const escJs = vm.runInNewContext(`${escLine}\n${escJsLine}\nescJs`) as (
       s: string,
     ) => string;
     const payload = "x');alert(1);//";
     const out = escJs(payload);
     expect(out).toContain(String.fromCharCode(92) + String.fromCharCode(39));
     // The generated JS string literal round-trips to the payload.
-    // eslint-disable-next-line no-new-func
-    expect(new Function(`return '${out}'`)()).toBe(payload);
+
+    expect(vm.runInNewContext(`'${out}'`) as string).toBe(payload);
     expect(html).toContain("w3CoverageAddChip(\\''+escJs(nm)+'\\')");
     // No esc() left inside a single-quoted onclick JS arg.
     // Gap-security 2026-12-17: this loop previously asserted `out`
@@ -262,15 +270,15 @@ describe('7) ad impression/click cap + atomic increment', () => {
       startsAt: new Date(Date.now() - 86400000),
       endsAt: new Date(Date.now() + 86400000),
     };
-    (svc as any).ads = {
-      increment: jest.fn(
-        async (_w: unknown, field: 'impressions' | 'clicks') => {
+    Object.assign(svc, {
+      ads: {
+        increment: jest.fn((_w: unknown, field: 'impressions' | 'clicks') => {
           row[field] += 1;
-          return { affected: 1 };
-        },
-      ),
-      findOne: jest.fn(async () => row),
-    };
+          return Promise.resolve({ affected: 1 });
+        }),
+        findOne: jest.fn(() => Promise.resolve(row)),
+      },
+    });
     // Audit-api-edge (LOW): cap lowered 60 -> 30/min/IP+ad+field.
     for (let i = 0; i < 30; i++) await svc.bumpAd(row.id, 'clicks', '1.2.3.4');
     await expect(svc.bumpAd(row.id, 'clicks', '1.2.3.4')).rejects.toMatchObject(
@@ -291,9 +299,9 @@ describe('8) LIKE wildcards are escaped', () => {
 
 describe('9) upload per-user rate cap', () => {
   it('121st upload in an hour is refused before storage', async () => {
-    const svc = new UploadsService((async () => {
-      throw new Error('no network in test');
-    }) as never);
+    const svc = new UploadsService(() => {
+      return Promise.reject(new Error('no network in test'));
+    });
     const jpeg = Buffer.from([
       0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
       0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11,
@@ -317,20 +325,21 @@ describe('9) upload per-user rate cap', () => {
 
 describe('10) banner colour is hex-only (style injection)', () => {
   it('non-hex colour falls back to the default on create/update', async () => {
-    const saved: any[] = [];
+    const saved: Array<Record<string, unknown>> = [];
     const svc = new BannersService(
       {
-        create: (x: unknown) => x,
-        save: async (x: unknown) => {
+        create: (x: Record<string, unknown>) => x,
+        save: (x: Record<string, unknown>) => {
           saved.push(x);
-          return { id: 'b1', ...(x as object) };
+          return Promise.resolve({ id: 'b1', ...x });
         },
-        findOne: async () => ({
-          id: 'b1',
-          title: 't',
-          text: 'x',
-          color: '#11603f',
-        }),
+        findOne: () =>
+          Promise.resolve({
+            id: 'b1',
+            title: 't',
+            text: 'x',
+            color: '#11603f',
+          }),
       } as never,
       {} as never,
       {} as never,
@@ -339,11 +348,11 @@ describe('10) banner colour is hex-only (style injection)', () => {
       title: 't',
       text: 'x',
       color: 'red;position:fixed;inset:0',
-    } as never);
+    });
     expect(created.color).toBe('#11603f');
     const updated = await svc.update('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', {
       color: 'url(javascript:alert(1))',
-    } as never);
+    });
     expect(updated.color).toBe('#11603f');
     expect(saved.length).toBeGreaterThan(0);
   });

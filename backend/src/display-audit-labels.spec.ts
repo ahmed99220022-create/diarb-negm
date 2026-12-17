@@ -17,27 +17,53 @@ function slice(from: string, to: string): string {
   expect(b).toBeGreaterThan(a);
   return HTML.slice(a, b);
 }
-function ctxWith(src: string, stubs: Record<string, any> = {}): any {
-  const ctx: any = vm.createContext({
+type LabelFn = (...args: unknown[]) => string;
+interface DisplayCtx {
+  dnPaymentStateHTML: LabelFn;
+  empStatusLabel: LabelFn;
+  empStatusPill: LabelFn;
+  listingStatusPill: LabelFn;
+  mineStatusGroup: LabelFn;
+  orderActions: LabelFn;
+  orderPill: LabelFn;
+  payStatusPill: LabelFn;
+  reviewPill: LabelFn;
+  ticketPill: LabelFn;
+  w45OrderStatusSelect: LabelFn;
+  w4ActivationLabel: (...args: unknown[]) => string | null;
+  w4ActivationPill: LabelFn;
+  w4StatusLabelAr: LabelFn;
+  w4StatusPill: LabelFn;
+  wrcStatusBadge: LabelFn;
+}
+interface ReceiptEnt {
+  receiptStatus?: string | null;
+  paymentStatus?: string | null;
+}
+function ctxWith(src: string, stubs: Record<string, unknown> = {}): DisplayCtx {
+  const sandbox: Record<string, unknown> = {
     console,
-    esc: (v: any) => String(v == null ? '' : v),
-    egp: (v: any) => `${v} ج.م`,
-    ltr: (v: any) => String(v),
+    esc: (v: string | number | null | undefined) => String(v == null ? '' : v),
+    egp: (v: unknown) => `${String(v)} ج.م`,
+    ltr: (v: unknown) => String(v),
     safeUrl: () => false,
-    safeHref: (v: any) => String(v),
+    safeHref: (v: unknown) => String(v),
     methodLabel: () => '—',
     teamCan: () => true,
     w3HasReceipt: () => true,
-    w3OnlineTotalOf: (o: any) => o.total || 0,
-    dnReceiptPending: (e: any) => e?.receiptStatus === 'pending',
-    dnReceiptRejected: (e: any) => e?.receiptStatus === 'rejected',
-    dnIsFullyPaid: (e: any) =>
+    w3OnlineTotalOf: (o: { total?: number }) => o.total || 0,
+    dnReceiptPending: (e: ReceiptEnt | null | undefined) =>
+      e?.receiptStatus === 'pending',
+    dnReceiptRejected: (e: ReceiptEnt | null | undefined) =>
+      e?.receiptStatus === 'rejected',
+    dnIsFullyPaid: (e: ReceiptEnt | null | undefined) =>
       e?.paymentStatus === 'paid' &&
       e?.receiptStatus !== 'pending' &&
       e?.receiptStatus !== 'rejected',
     dnHasConfirmedMoney: () => false,
     ...stubs,
-  });
+  };
+  const ctx = vm.createContext(sandbox);
   // R1/orders: extracted surfaces may read the central proof helpers.
   const helpers = src.includes('function dnPayTotalOf')
     ? ''
@@ -46,7 +72,7 @@ function ctxWith(src: string, stubs: Record<string, any> = {}): any {
         'function dnTrackModel(o, t, d){',
       );
   vm.runInContext(helpers + src, ctx);
-  return ctx;
+  return sandbox as unknown as DisplayCtx;
 }
 
 describe('user / activation status (blocked is not «نشط»)', () => {
@@ -250,9 +276,13 @@ describe('order actions / pill / mine grouping', () => {
     );
     const ctx = ctxWith(src, {
       orderStatusLabel: (s: string) =>
-        (({ new: 'جديد', cancelled: 'ملغي', delivered: 'تم التسليم' }) as any)[
-          s
-        ] || s,
+        (
+          ({
+            new: 'جديد',
+            cancelled: 'ملغي',
+            delivered: 'تم التسليم',
+          }) as Record<string, string>
+        )[s] || s,
       ORDER_LABELS: {
         received: 'جديد',
         preparing: 'تحضير',

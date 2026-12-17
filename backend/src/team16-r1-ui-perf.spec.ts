@@ -15,12 +15,18 @@ const SW = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'sw.js'),
   'utf-8',
 );
+interface Manifest {
+  lang: string;
+  dir: string;
+  display: string;
+  icons: Array<{ sizes: string }>;
+}
 const MANIFEST = JSON.parse(
   fs.readFileSync(
     path.join(__dirname, '..', '..', 'frontend', 'manifest.webmanifest'),
     'utf-8',
   ),
-);
+) as Manifest;
 
 // AUDIT-PERF: اختبارات gzip/Cache-Control انتقلت لـhttp-cache.spec +
 // audit-perf.spec — middleware الضغط القديم (http-compression) اتشال
@@ -41,7 +47,7 @@ describe('Team16 R1 — واجهة/PWA', () => {
     expect(MANIFEST.lang).toBe('ar');
     expect(MANIFEST.dir).toBe('rtl');
     expect(MANIFEST.display).toBe('standalone');
-    const sizes = MANIFEST.icons.map((i: any) => i.sizes);
+    const sizes = MANIFEST.icons.map((i) => i.sizes);
     expect(sizes).toContain('192x192');
     expect(sizes).toContain('512x512');
   });

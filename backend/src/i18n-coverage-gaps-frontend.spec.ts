@@ -17,6 +17,7 @@
 // the tool can never silently disagree about the metric.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { runInNewContext } from 'vm';
 
 const html = readFileSync(
   join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -24,16 +25,20 @@ const html = readFileSync(
 );
 const m = html.match(/var DICT = (\{[\s\S]*?\n\});/);
 if (!m) throw new Error('DICT not found in frontend/index.html');
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const DICT: Record<string, string> = eval('(' + m[1] + ')');
+
+const DICT = runInNewContext('(' + m[1] + ')') as Record<string, string>;
 const KEYS = Object.keys(DICT).sort((a, b) => b.length - a.length);
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const AR_LETTER = '[\\u0621-\\u064A\\u0671-\\u06D3]';
 const RES = KEYS.filter(
-  (k) => k.length >= 3 && (/\s/.test(k) || /[:\uFF1A\u00AB\u00BB()\/]/.test(k)),
+  (k) => k.length >= 3 && (/\s/.test(k) || /[:\uFF1A\u00AB\u00BB()/]/.test(k)),
 ).map((k) => {
-  const pre = new RegExp('^' + AR_LETTER).test(k) ? '(?<!' + AR_LETTER + ')' : '';
-  const post = new RegExp(AR_LETTER + '$').test(k) ? '(?!' + AR_LETTER + ')' : '';
+  const pre = new RegExp('^' + AR_LETTER).test(k)
+    ? '(?<!' + AR_LETTER + ')'
+    : '';
+  const post = new RegExp(AR_LETTER + '$').test(k)
+    ? '(?!' + AR_LETTER + ')'
+    : '';
   return { k, re: new RegExp(pre + esc(k) + post, 'g') };
 });
 const AR = /[\u0600-\u06FF]/;
@@ -41,7 +46,8 @@ function translate(s: string): string {
   const core = s.trim();
   if (core in DICT) return DICT[core];
   let out = core;
-  for (const { k, re } of RES) if (out.includes(k)) out = out.replace(re, DICT[k]);
+  for (const { k, re } of RES)
+    if (out.includes(k)) out = out.replace(re, DICT[k]);
   return out;
 }
 
@@ -53,125 +59,121 @@ const EXCLUDED: string[] = [
   //    (replace() normalisers, indexOf probes, a comment, a label === probe).
   //    Never rendered as UI text; translating them would corrupt matching logic.
   "-1 && Q.indexOf('حساب')",
-  ";      /* منطقة المستخدم المرجعية لترتيب «الأقرب» —",
-  ": name).replace(/\\s*\\(أنت\\)\\s*$/,",
-  ").replace(/،/g,",
-  ").replace(/؛/g,",
-  ").replace(/؟/g,",
-  ").replace(/ـ/g,",
-  ").replace(/\\s*ج\\.م$/,",
-  ").replace(/^\\s*مدينة\\s*/,",
-  ").replace(/^\\s*مركز\\s*/,",
-  ").replace(/ئ/g,",
-  ").replace(/ة/g,",
-  ").replace(/ى/g,",
-  "[\\s\\S]*?مسددون[\\s\\S]*?",
-  "= الكل، وإلا مفتاح نوع أو",
+  ';      /* منطقة المستخدم المرجعية لترتيب «الأقرب» —',
+  ': name).replace(/\\s*\\(أنت\\)\\s*$/,',
+  ').replace(/،/g,',
+  ').replace(/؛/g,',
+  ').replace(/؟/g,',
+  ').replace(/ـ/g,',
+  ').replace(/\\s*ج\\.م$/,',
+  ').replace(/^\\s*مدينة\\s*/,',
+  ').replace(/^\\s*مركز\\s*/,',
+  ').replace(/ئ/g,',
+  ').replace(/ة/g,',
+  ').replace(/ى/g,',
+  '[\\s\\S]*?مسددون[\\s\\S]*?',
+  '= الكل، وإلا مفتاح نوع أو',
   "';\n  if(label === 'مفعّل') return '",
   // B. Arabic-Indic digits table — a digit-conversion lookup string,
   //    not copy; digits are converted by digits(), never translated.
-  "٠١٢٣٤٥٦٧٨٩",
+  '٠١٢٣٤٥٦٧٨٩',
   // C. Proper name — a person's name (seed/demo doctor); names stay as-is.
-  "د. محمد علي",
+  'د. محمد علي',
   // D. Unit-map keys — accusative count units translated by the regex
   //    unit map in translateString (e.g. '5 يومًا' -> '5 days'), so a DICT
   //    entry is neither needed nor correct for the bare key.
-  "شهرًا",
-  "مريضًا",
-  "عميلًا",
-  "مستندًا",
-  "يومًا",
-  "منتجًا",
-  "موظفًا",
-  "بلاغًا",
-  "حسابًا",
+  'شهرًا',
+  'مريضًا',
+  'عميلًا',
+  'مستندًا',
+  'يومًا',
+  'منتجًا',
+  'موظفًا',
+  'بلاغًا',
+  'حسابًا',
   // E. Assistant/search intent keywords — Arabic matching vocabulary the
   //    smart assistant and search normaliser match user input against
   //    (incl. specialty synonyms and the owner's name as a search term).
   //    They are input patterns, never displayed UI; translating them
   //    would break Arabic intent matching.
-  "اعمل ايه",
-  "ابدأ منين",
-  "مش فاهم",
-  "ساعدني",
-  "اعمل حساب",
-  "اسجل حساب",
-  "اطلب ازاي",
-  "اشتري",
-  "اتابع",
-  "تتبع",
-  "طلبي فين",
-  "وصل فين",
-  "الغي",
-  "محفظه",
-  "انضم",
-  "ابيع",
-  "افتح نشاط",
-  "لغه",
-  "انجليزي",
-  "اكسل",
-  "اضيف منتج",
-  "أكد تحويل",
-  "اجازه",
-  "مش ظاهر",
-  "مش باين",
-  "عموله",
-  "مهمه",
-  "اسلم",
-  "انضمام",
-  "احمد نجاح",
-  "جلديه",
-  "نسا",
-  "مخ",
-  "اعصاب",
-  "انف",
-  "اذن",
-  "مسالك",
-  "جراحه",
+  'اعمل ايه',
+  'ابدأ منين',
+  'مش فاهم',
+  'ساعدني',
+  'اعمل حساب',
+  'اسجل حساب',
+  'اطلب ازاي',
+  'اشتري',
+  'اتابع',
+  'تتبع',
+  'طلبي فين',
+  'وصل فين',
+  'الغي',
+  'محفظه',
+  'انضم',
+  'ابيع',
+  'افتح نشاط',
+  'لغه',
+  'انجليزي',
+  'اكسل',
+  'اضيف منتج',
+  'أكد تحويل',
+  'اجازه',
+  'مش ظاهر',
+  'مش باين',
+  'عموله',
+  'مهمه',
+  'اسلم',
+  'انضمام',
+  'احمد نجاح',
+  'جلديه',
+  'نسا',
+  'مخ',
+  'اعصاب',
+  'انف',
+  'اذن',
+  'مسالك',
+  'جراحه',
   // F. Extraction fragments — pieces of longer strings split by the
   //    extractor ('يا' is half of a dnPick pair whose EN side is supplied
   //    at render; the other is a truncated escape). Not standalone UI.
-  "يا",
-  "احذف\\",
+  'يا',
+  'احذف\\',
 ];
 
 describe('i18n coverage — no real UI string left untranslated', () => {
-  it(
-    'partial = 0 and none = exactly the 67 documented exclusions',
-    () => {
-      const src = html
-        .replace(/data:image[^"']+/g, '')
-        .replace(/var DICT = \{[\s\S]*?\n\};/, '');
-      const counts = new Map<string, number>();
-      const add = (t: string) => {
-        t = t.trim();
-        if (t && AR.test(t) && !/[{}+]/.test(t))
-          counts.set(t, (counts.get(t) || 0) + 1);
-      };
-      for (const t of src.matchAll(/>([^<>]{2,90})</g)) add(t[1]);
-      for (const t of src.matchAll(/'([^'\n]{2,90})'|"([^"\n]{2,90})"/g)) {
-        const v = t[1] || t[2];
-        if (!/[<>]/.test(v)) add(v);
-      }
-      const partial: string[] = [];
-      const none: string[] = [];
-      for (const [s] of counts) {
-        const out = translate(s);
-        if (!AR.test(out)) continue;
-        if (out !== s) partial.push(s);
-        else none.push(s);
-      }
-      // No partially-translated UI string may remain or regress.
-      expect(partial).toEqual([]);
-      // Untranslated = the documented exclusions, nothing more, and
-      // every exclusion is still present (a stale entry fails too, so
-      // the list is pruned deliberately, never silently).
-      expect(none.sort()).toEqual([...EXCLUDED].sort());
-      expect(EXCLUDED.length).toBe(67);
-      expect(new Set(EXCLUDED).size).toBe(67);
-    },
-    120000,
-  );
+  it('partial = 0 and none = exactly the 67 documented exclusions', () => {
+    const src = html
+      .replace(/data:image[^"']+/g, '')
+      .replace(/var DICT = \{[\s\S]*?\n\};/, '');
+    const counts = new Map<string, number>();
+    const add = (t: string) => {
+      t = t.trim();
+      if (t && AR.test(t) && !/[{}+]/.test(t))
+        counts.set(t, (counts.get(t) || 0) + 1);
+    };
+    for (const t of src.matchAll(/>([^<>]{2,90})</g)) add(t[1]);
+    for (const t of src.matchAll(/'([^'\n]{2,90})'|"([^"\n]{2,90})"/g)) {
+      const v = t[1] || t[2];
+      if (!/[<>]/.test(v)) add(v);
+    }
+    const partial: string[] = [];
+    const none: string[] = [];
+    for (const [s] of counts) {
+      const out = translate(s);
+      if (!AR.test(out)) continue;
+      if (out !== s) partial.push(s);
+      else none.push(s);
+    }
+    // No partially-translated UI string may remain or regress.
+    expect(partial).toEqual([]);
+    // Untranslated = the documented exclusions, nothing more, and
+    // every exclusion is still present (a stale entry fails too, so
+    // the list is pruned deliberately, never silently).
+    expect(none.sort()).toEqual([...EXCLUDED].sort());
+    expect(EXCLUDED.length).toBe(67);
+    expect(new Set(EXCLUDED).size).toBe(67);
+  }, 120000);
 
   it('exclusions are not DICT entries (they must stay Arabic patterns)', () => {
     for (const s of EXCLUDED) expect(DICT).not.toHaveProperty(s);
@@ -179,12 +181,24 @@ describe('i18n coverage — no real UI string left untranslated', () => {
 
   it('representative fixed gaps translate fully (exact DICT entries)', () => {
     const cases: Array<[string, string]> = [
-      ['الإلغاء نهائي وماينفعش التراجع عنه.', 'Cancellation is final and cannot be undone.'],
-      ['أكّد إلغاء طلب الروشتة ده', 'Confirm cancelling this prescription request'],
+      [
+        'الإلغاء نهائي وماينفعش التراجع عنه.',
+        'Cancellation is final and cannot be undone.',
+      ],
+      [
+        'أكّد إلغاء طلب الروشتة ده',
+        'Confirm cancelling this prescription request',
+      ],
       ['استفسار عن عقار', 'Property inquiry'],
       ['المدفوع المؤكد', 'Confirmed paid'],
-      ['ما اتدفعش مبلغ مؤكد لسه، فمفيش استرداد.', 'No confirmed amount has been paid yet, so there is no refund.'],
-      ['حجز ملعب النجوم الخماسي — BK-1000', 'Al-Nujoom five-a-side pitch booking — BK-1000'],
+      [
+        'ما اتدفعش مبلغ مؤكد لسه، فمفيش استرداد.',
+        'No confirmed amount has been paid yet, so there is no refund.',
+      ],
+      [
+        'حجز ملعب النجوم الخماسي — BK-1000',
+        'Al-Nujoom five-a-side pitch booking — BK-1000',
+      ],
       ['استيراد من Excel', 'Import from Excel'],
       ['أفضّل التواصل واتساب', 'I prefer WhatsApp contact'],
       ['— محجوز/معلّق:', '— held/pending:'],

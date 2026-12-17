@@ -34,7 +34,7 @@ describe('R4-D421 إشعار تعليق الحساب', () => {
   });
   it('رسالة رفض الدخول عربية عامة بلا حالة خام', () => {
     for (const s of ['suspended', 'banned', 'whatever', null, undefined]) {
-      const m = accountStatusLoginMessageAr(s as any);
+      const m = accountStatusLoginMessageAr(s);
       expect(m).toMatch(/[\u0600-\u06FF]/);
       expect(m).not.toContain('suspended');
       expect(m).not.toContain('banned');

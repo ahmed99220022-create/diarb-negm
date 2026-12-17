@@ -26,25 +26,79 @@ const UUID = '11111111-1111-4111-8111-111111111111';
 const UUID2 = '22222222-2222-4222-8222-222222222222';
 const ADMIN = '33333333-3333-4333-8333-333333333333';
 
-function commerceSvc(): any {
-  return Object.create(CommerceService.prototype);
+type Row = Record<string, unknown>;
+interface CommerceMock {
+  ds?: unknown;
+  receipts?: unknown;
+  audit?: unknown;
+  assertPayoutProofFreeCrossTable: (
+    method: string,
+    receiptNumber: string | null,
+    photoSha: string | null,
+    userId: string,
+  ) => Promise<void>;
+  checkReceiptPhotoHashFree: (
+    kind: string,
+    id: string,
+    url: string,
+    userId: string,
+    flag: boolean,
+  ) => Promise<string>;
+}
+interface PeopleMock {
+  ds?: unknown;
+  assertOwner?: unknown;
+  vendors?: unknown;
+  priorIdempotentAudit?: unknown;
+  subscriptionSummary?: unknown;
+  notify?: unknown;
+  notifyTeamPaymentsView?: unknown;
+  notifyAdmins?: unknown;
+  maybeUnfreezeAfterCommissionPayment?: unknown;
+  currentPaidUntil?: unknown;
+  plans?: unknown;
+  subs?: unknown;
+  markCommissionCashPaidLocked: (
+    vendorId: string,
+    admin: { id: string },
+    amount: number,
+    method: string,
+  ) => Promise<{ amount: number }>;
+  finalizeSubscriptionPayment: (
+    sub: { id: string; vendorId: string; planId: string; status: string },
+    opts: { method: string; admin: { id: string }; auditAction: string },
+  ) => Promise<unknown>;
+}
+interface TxEm {
+  getRepository: (entity: { name: string }) => {
+    create: <T>(x: T) => T;
+    save: () => Promise<Record<string, unknown>>;
+    find: () => Promise<unknown[]>;
+    update: () => Promise<{ affected: number }>;
+    findOne: () => Promise<null>;
+  };
+}
+function commerceSvc(): CommerceMock {
+  return Object.create(CommerceService.prototype) as CommerceMock;
 }
 
 describe('prio-money 2 — payout proof cross-table dedup', () => {
-  function svcWith(rows: { payment?: any[]; sub?: any[] }): any {
+  function svcWith(rows: { payment?: Row[]; sub?: Row[] }): CommerceMock {
     const s = commerceSvc();
     s.ds = {
       manager: {
-        getRepository: (entity: any) => ({
-          find: async ({ where }: any) => {
+        getRepository: (entity: unknown) => ({
+          find: ({ where }: { where: Row }) => {
             const all =
               entity === PaymentReceipt
                 ? (rows.payment ?? [])
                 : entity === SubscriptionPaymentReceipt
                   ? (rows.sub ?? [])
                   : [];
-            return all.filter((r) =>
-              Object.entries(where).every(([k, v]) => r[k] === v),
+            return Promise.resolve(
+              all.filter((r) =>
+                Object.entries(where).every(([k, v]) => r[k] === v),
+              ),
             );
           },
         }),
@@ -171,18 +225,25 @@ describe('prio-money 1 — order receipt photo vs dues receipts', () => {
     url = `http://127.0.0.1:${addr.port}/receipt.jpg`;
   });
   afterAll(async () => {
-    await new Promise((r) => server.close(r));
+    await new Promise<void>((r) => {
+      server.close(() => r());
+    });
   });
 
-  function svcWithSubRows(subRows: any[]): any {
+  function svcWithSubRows(subRows: Row[]): CommerceMock {
     const s = commerceSvc();
-    s.receipts = { find: async () => [] };
-    s.audit = { save: async () => undefined, create: (x: any) => x };
+    s.receipts = { find: () => Promise.resolve([]) };
+    s.audit = {
+      save: () => Promise.resolve(undefined),
+      create: <T>(x: T) => x,
+    };
     s.ds = {
       manager: {
-        getRepository: (entity: any) => ({
-          find: async () =>
-            entity === SubscriptionPaymentReceipt ? subRows : [],
+        getRepository: (entity: unknown) => ({
+          find: () =>
+            Promise.resolve(
+              entity === SubscriptionPaymentReceipt ? subRows : [],
+            ),
         }),
       },
     };
@@ -224,8 +285,8 @@ describe('prio-money 1 — order receipt photo vs dues receipts', () => {
 });
 
 describe('prio-money 3 — atomic money tails (people)', () => {
-  function peopleSvc(): any {
-    return Object.create(PeopleService.prototype);
+  function peopleSvc(): PeopleMock {
+    return Object.create(PeopleService.prototype) as PeopleMock;
   }
 
   it('markCommissionCashPaid: ledger+statements+audit share one tx; audit failure => no notify', async () => {
@@ -233,50 +294,55 @@ describe('prio-money 3 — atomic money tails (people)', () => {
     const writes: string[] = [];
     let txUsed = false;
     const em = {
-      getRepository: (entity: any) => ({
-        create: (x: any) => x,
-        save: async () => {
+      getRepository: (entity: { name: string }) => ({
+        create: <T>(x: T) => x,
+        save: () => {
           writes.push(entity.name);
-          if (entity.name === 'AuditLog') throw new Error('audit down');
-          return {};
+          if (entity.name === 'AuditLog')
+            return Promise.reject(new Error('audit down'));
+          return Promise.resolve({});
         },
-        find: async () => [],
-        update: async () => ({ affected: 1 }),
-        findOne: async () => null,
+        find: () => Promise.resolve([]),
+        update: () => Promise.resolve({ affected: 1 }),
+        findOne: () => Promise.resolve(null),
       }),
     };
     s.ds = {
-      transaction: async (fn: any) => {
+      transaction: (fn: (em: TxEm) => Promise<unknown>) => {
         txUsed = true;
         return fn(em);
       },
       getRepository: () => ({
-        findOne: async () => ({ id: ADMIN, role: 'admin' }),
+        findOne: () => Promise.resolve({ id: ADMIN, role: 'admin' }),
       }),
     };
-    s.assertOwner = async () => undefined;
+    s.assertOwner = () => Promise.resolve(undefined);
     s.vendors = {
-      findOne: async () => ({
-        id: UUID,
-        ownerId: UUID2,
-        nameAr: 'نشاط',
-        commissionPercent: 10,
-        revenueModel: 'commission',
-      }),
+      findOne: () =>
+        Promise.resolve({
+          id: UUID,
+          ownerId: UUID2,
+          nameAr: 'نشاط',
+          commissionPercent: 10,
+          revenueModel: 'commission',
+        }),
     };
-    s.priorIdempotentAudit = async () => null;
-    s.subscriptionSummary = async () => ({ commissionOwed: 100 });
+    s.priorIdempotentAudit = () => Promise.resolve(null);
+    s.subscriptionSummary = () => Promise.resolve({ commissionOwed: 100 });
     let notified = 0;
-    s.notify = async () => {
+    s.notify = () => {
       notified++;
+      return Promise.resolve();
     };
-    s.notifyTeamPaymentsView = async () => {
+    s.notifyTeamPaymentsView = () => {
       notified++;
+      return Promise.resolve();
     };
-    s.notifyAdmins = async () => {
+    s.notifyAdmins = () => {
       notified++;
+      return Promise.resolve();
     };
-    s.maybeUnfreezeAfterCommissionPayment = async () => false;
+    s.maybeUnfreezeAfterCommissionPayment = () => Promise.resolve(false);
     await expect(
       s.markCommissionCashPaidLocked(UUID, { id: ADMIN }, 50, 'cash'),
     ).rejects.toThrow('audit down');
@@ -291,46 +357,50 @@ describe('prio-money 3 — atomic money tails (people)', () => {
     const s = peopleSvc();
     const writes: string[] = [];
     const em = {
-      getRepository: (entity: any) => ({
-        create: (x: any) => x,
-        save: async () => {
+      getRepository: (entity: { name: string }) => ({
+        create: <T>(x: T) => x,
+        save: () => {
           writes.push(entity.name);
-          return {};
+          return Promise.resolve({});
         },
-        find: async () => [],
-        update: async () => ({ affected: 1 }),
-        findOne: async () => null,
+        find: () => Promise.resolve([]),
+        update: () => Promise.resolve({ affected: 1 }),
+        findOne: () => Promise.resolve(null),
       }),
     };
     s.ds = {
-      transaction: async (fn: any) => fn(em),
+      transaction: (fn: (em: TxEm) => Promise<unknown>) => fn(em),
       getRepository: () => ({
-        findOne: async () => ({ id: ADMIN, role: 'admin' }),
+        findOne: () => Promise.resolve({ id: ADMIN, role: 'admin' }),
       }),
     };
-    s.assertOwner = async () => undefined;
+    s.assertOwner = () => Promise.resolve(undefined);
     s.vendors = {
-      findOne: async () => ({
-        id: UUID,
-        ownerId: UUID2,
-        nameAr: 'نشاط',
-        commissionPercent: 10,
-        revenueModel: 'commission',
-      }),
+      findOne: () =>
+        Promise.resolve({
+          id: UUID,
+          ownerId: UUID2,
+          nameAr: 'نشاط',
+          commissionPercent: 10,
+          revenueModel: 'commission',
+        }),
     };
-    s.priorIdempotentAudit = async () => null;
-    s.subscriptionSummary = async () => ({ commissionOwed: 100 });
+    s.priorIdempotentAudit = () => Promise.resolve(null);
+    s.subscriptionSummary = () => Promise.resolve({ commissionOwed: 100 });
     let notified = 0;
-    s.notify = async () => {
+    s.notify = () => {
       notified++;
+      return Promise.resolve();
     };
-    s.notifyTeamPaymentsView = async () => {
+    s.notifyTeamPaymentsView = () => {
       notified++;
+      return Promise.resolve();
     };
-    s.notifyAdmins = async () => {
+    s.notifyAdmins = () => {
       notified++;
+      return Promise.resolve();
     };
-    s.maybeUnfreezeAfterCommissionPayment = async () => false;
+    s.maybeUnfreezeAfterCommissionPayment = () => Promise.resolve(false);
     const out = await s.markCommissionCashPaidLocked(
       UUID,
       { id: ADMIN },
@@ -347,23 +417,26 @@ describe('prio-money 3 — atomic money tails (people)', () => {
   it('finalizeSubscriptionPayment: zero amount refuses before any write (zero = silence)', async () => {
     const s = peopleSvc();
     let saved = 0;
-    s.currentPaidUntil = async () => null;
+    s.currentPaidUntil = () => Promise.resolve(null);
     s.vendors = {
-      findOne: async () => ({
-        id: UUID,
-        ownerId: UUID2,
-        nameAr: 'نشاط',
-        status: 'approved',
-      }),
+      findOne: () =>
+        Promise.resolve({
+          id: UUID,
+          ownerId: UUID2,
+          nameAr: 'نشاط',
+          status: 'approved',
+        }),
     };
-    s.plans = { findOne: async () => ({ id: UUID, priceMonthly: 0 }) };
+    s.plans = { findOne: () => Promise.resolve({ id: UUID, priceMonthly: 0 }) };
     s.subs = {
-      save: async () => {
+      save: () => {
         saved++;
+        return Promise.resolve();
       },
     };
-    s.notify = async () => {
+    s.notify = () => {
       saved++;
+      return Promise.resolve();
     };
     const sub = { id: UUID, vendorId: UUID, planId: UUID, status: 'past_due' };
     await expect(
