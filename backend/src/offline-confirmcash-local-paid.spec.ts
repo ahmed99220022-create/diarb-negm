@@ -32,18 +32,41 @@ function extractConfirmCash(): string {
   return HTML.slice(start, end);
 }
 
-type Ctx = Record<string, any>;
+type Biz = {
+  id: string;
+  uuid?: string;
+  name: string;
+  cat: string;
+  active: boolean;
+};
+type Sub = {
+  status: string;
+  graceExtra: number;
+  reminders: number;
+  lastReminder: string;
+  fromServer?: boolean;
+  serverSub?: { id: string };
+};
+type Call = { path: string; body: Record<string, unknown> };
+type Toast = { msg: string; isErr: boolean };
+type Ctx = Record<string, unknown> & {
+  __calls: Call[];
+  __toasts: Toast[];
+  confirmCash: (id: string) => void;
+  saveState: jest.Mock;
+  dnIdemClear: jest.Mock;
+};
 
 function boot(opts: {
-  biz: any;
-  sub: any;
-  subsByVendor?: Record<string, any>;
+  biz: Biz;
+  sub: Sub;
+  subsByVendor?: Record<string, { id: string }>;
   token?: string;
-  apiPostImpl?: (p: string, body: any) => Promise<any>;
+  apiPostImpl?: (p: string, body: Record<string, unknown>) => Promise<unknown>;
 }): Ctx {
-  const calls: any[] = [];
-  const toasts: Array<{ msg: string; isErr: boolean }> = [];
-  const ctx: Ctx = {
+  const calls: Call[] = [];
+  const toasts: Toast[] = [];
+  const ctx: Record<string, unknown> = {
     console,
     setTimeout,
     clearTimeout,
@@ -55,7 +78,7 @@ function boot(opts: {
     },
     W4: { subsByVendor: opts.subsByVendor ?? {} },
     getToken: () => opts.token ?? '',
-    apiPost: (p: string, body: any) => {
+    apiPost: (p: string, body: Record<string, unknown>) => {
       calls.push({ path: p, body });
       return opts.apiPostImpl
         ? opts.apiPostImpl(p, body)
@@ -70,8 +93,12 @@ function boot(opts: {
     render: jest.fn(),
     saveState: jest.fn(),
     egp: (n: number) => n + ' ج.م',
-    srvErrMsg: (err: any, fallback: string) =>
-      err && err.isNetwork ? 'ماقدرناش نتصل بالمنصة… حاول تاني' : fallback,
+    srvErrMsg: (err: unknown, fallback: string) =>
+      typeof err === 'object' &&
+      err !== null &&
+      (err as { isNetwork?: unknown }).isNetwork
+        ? 'ماقدرناش نتصل بالمنصة… حاول تاني'
+        : fallback,
     toast: (msg: string, isErr?: boolean) =>
       toasts.push({ msg: String(msg), isErr: !!isErr }),
     __calls: calls,
@@ -81,11 +108,11 @@ function boot(opts: {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(extractConfirmCash(), ctx);
-  return ctx;
+  return ctx as Ctx;
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
-const toastText = (ctx: Ctx) => ctx.__toasts.map((t: any) => t.msg).join(' | ');
+const toastText = (ctx: Ctx) => ctx.__toasts.map((t) => t.msg).join(' | ');
 
 const serverBiz = () => ({
   id: 'vendor-uuid-1',
@@ -94,7 +121,7 @@ const serverBiz = () => ({
   cat: 'food',
   active: false,
 });
-const lateSub = (extra: any = {}) => ({
+const lateSub = (extra: Partial<Sub> = {}): Sub => ({
   status: 'late',
   graceExtra: 3,
   reminders: 1,
@@ -138,7 +165,12 @@ describe('offline confirmCash — server vendor never shows local paid', () => {
   });
 
   it('server-marked sub (fromServer/serverSub) without uuid + no token: still refuses local paid', async () => {
-    const biz = { id: 'b-food1', name: 'نشاط خادم', cat: 'food', active: false };
+    const biz = {
+      id: 'b-food1',
+      name: 'نشاط خادم',
+      cat: 'food',
+      active: false,
+    };
     const sub = lateSub({ fromServer: true, serverSub: { id: 'sub-1' } });
     const ctx = boot({ biz, sub, subsByVendor: {}, token: '' });
     ctx.confirmCash(biz.id);
@@ -219,7 +251,7 @@ describe('offline confirmCash — server vendor never shows local paid', () => {
     expect(sub.status).toBe('late');
     expect(biz.active).toBe(false);
     expect(ctx.saveState).not.toHaveBeenCalled();
-    expect(ctx.__toasts.some((t: any) => t.isErr)).toBe(true);
+    expect(ctx.__toasts.some((t) => t.isErr)).toBe(true);
     expect(toastText(ctx)).not.toContain('الحالة: مدفوع');
   });
 
@@ -243,7 +275,12 @@ describe('offline confirmCash — server vendor never shows local paid', () => {
   });
 
   it('genuine local-only vendor (seed/demo, no server markers): local fallback unchanged', async () => {
-    const biz = { id: 'b-food1', name: 'مطعم تجريبي', cat: 'food', active: false };
+    const biz = {
+      id: 'b-food1',
+      name: 'مطعم تجريبي',
+      cat: 'food',
+      active: false,
+    };
     const sub = lateSub();
     const ctx = boot({ biz, sub, subsByVendor: {}, token: '' });
     ctx.confirmCash(biz.id);

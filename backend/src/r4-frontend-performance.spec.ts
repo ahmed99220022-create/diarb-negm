@@ -22,19 +22,30 @@ function slice(startMarker: string, endMarker: string): string {
   return HTML.slice(start, end);
 }
 
+type DedupeSandbox = Record<string, unknown> & {
+  dnGetDeduped: (p: string, force?: boolean) => Promise<unknown>;
+  dnBumpGetGen: (p: Promise<unknown>) => Promise<unknown>;
+  __dnGetCache: Record<string, { at: number }>;
+};
+
 function runDedupe() {
   const calls: string[] = [];
-  const pending: Array<{ resolve: (v: any) => void; reject: (e: any) => void }> = [];
-  const sandbox: any = {
+  const pending: Array<{
+    resolve: (v: unknown) => void;
+    reject: (e: unknown) => void;
+  }> = [];
+  const sandbox: Record<string, unknown> = {
     console,
     apiGet: (p: string) => {
       calls.push(p);
-      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+      return new Promise<unknown>((resolve, reject) =>
+        pending.push({ resolve, reject }),
+      );
     },
   };
   vm.createContext(sandbox);
   vm.runInContext(slice('/* R4-D443:', '/* R4-D443-END */'), sandbox);
-  return { sandbox, calls, pending };
+  return { sandbox: sandbox as DedupeSandbox, calls, pending };
 }
 
 describe('R4-D443 — dedupe طلبات الإقلاع المكررة', () => {
@@ -142,20 +153,30 @@ describe('R4-D443 — dedupe طلبات الإقلاع المكررة', () => {
     // PERF-LAZY (2026-12-12): الإقلاع بلا كتالوج — لا /vendors ولا
     // /products ولا /news في المرحلة الأولى؛ تُجلب عند دخول شاشة
     // تحتاجها (dnLoadCatalog).
-    expect(HTML).toContain("apiGet('/categories', __bootOpts), dnGetDeduped('/resources', false, __bootOpts), apiGet('/ads/active', __bootOpts)");
-    expect(HTML).not.toContain("apiGet('/categories'), apiGet('/vendors'), apiGet('/products')");
+    expect(HTML).toContain(
+      "apiGet('/categories', __bootOpts), dnGetDeduped('/resources', false, __bootOpts), apiGet('/ads/active', __bootOpts)",
+    );
+    expect(HTML).not.toContain(
+      "apiGet('/categories'), apiGet('/vendors'), apiGet('/products')",
+    );
     expect(HTML).toContain('function dnLoadCatalog()');
     expect(HTML).toContain("dnGetDeduped('/delivery-fees', !!force)");
     expect(HTML).toContain("jobs.push(dnGetDeduped('/resources')");
-    expect(HTML).toContain("dnGetDeduped(_adminNews ? '/news/admin' : '/news', !!force)");
+    expect(HTML).toContain(
+      "dnGetDeduped(_adminNews ? '/news/admin' : '/news', !!force)",
+    );
     expect(HTML).toContain("dnGetDeduped('/join-requests', !!force)");
     expect(HTML).toContain('var jobs = [w3LoadFees(true)]');
     expect(HTML).toContain('w4SyncNews(true)');
-    expect((HTML.match(/refreshServerJoinRequests\([^)]*, true\)/g) || []).length).toBeGreaterThanOrEqual(8);
+    expect(
+      (HTML.match(/refreshServerJoinRequests\([^)]*, true\)/g) || []).length,
+    ).toBeGreaterThanOrEqual(8);
     // refreshServerVendors (/vendors?withSubs=1) لم يُلمس
     expect(HTML).toContain("apiGet('/vendors?withSubs=1')");
     // تبديل الجلسة يفرّغ الخريطة
-    expect((HTML.match(/__dnGetCache = \{\}/g) || []).length).toBeGreaterThanOrEqual(2);
+    expect(
+      (HTML.match(/__dnGetCache = \{\}/g) || []).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -164,7 +185,7 @@ function runPolling() {
   let nextId = 1;
   const listeners: Record<string, Array<() => void>> = {};
   const state = { authed: true, refreshes: 0 };
-  const sandbox: any = {
+  const sandbox: Record<string, unknown> = {
     console,
     window: {},
     document: {
@@ -178,7 +199,7 @@ function runPolling() {
     w4IsAuthed: () => state.authed,
     w4RefreshAll: () => {
       state.refreshes++;
-      sandbox.W4.lastSync = Date.now();
+      (sandbox.W4 as { lastSync: number }).lastSync = Date.now();
       return Promise.resolve();
     },
     w6SafeRender: () => undefined,
@@ -195,7 +216,18 @@ function runPolling() {
   vm.runInContext(slice('/* R4-D444:', '/* R4-D444-END */'), sandbox);
   const fireVisibility = () =>
     (listeners['visibilitychange'] || []).forEach((cb) => cb());
-  return { sandbox, timers, listeners, state, fireVisibility };
+  return {
+    sandbox: sandbox as Record<string, unknown> & {
+      document: { hidden: boolean };
+      W4: { lastSync: number; _refreshing: boolean };
+      w4Init: () => void;
+      w4MaybeRefresh: () => void;
+    },
+    timers,
+    listeners,
+    state,
+    fireVisibility,
+  };
 }
 
 describe('R4-D444 — إيقاف polling W4 عند إخفاء التبويب', () => {
