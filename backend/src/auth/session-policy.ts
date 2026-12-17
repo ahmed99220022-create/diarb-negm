@@ -22,7 +22,9 @@ export const ACCESS_TOKEN_TTL_SECONDS = 10 * 60;
  *  policy (sessionPolicyExpired), not by this column alone — a
  *  legacy row whose stored expiry passed under the retired
  *  30d/180d idle windows is still live while idle+cap are unset. */
-export const SESSION_NO_EXPIRY_AT = new Date(Date.UTC(9999, 11, 31, 23, 59, 59));
+export const SESSION_NO_EXPIRY_AT = new Date(
+  Date.UTC(9999, 11, 31, 23, 59, 59),
+);
 /** Concurrent-tab leeway: two tabs refreshing with the same token
  *  within this window is a race, not theft. After it, presenting an
  *  already-rotated token is reuse and revokes the family. */
@@ -47,8 +49,10 @@ export function refreshIdleMs(
   role: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): number {
-  const key = role === 'admin'
-    ? 'AUTH_IDLE_SESSION_DAYS_ADMIN' : 'AUTH_IDLE_SESSION_DAYS_CUSTOMER';
+  const key =
+    role === 'admin'
+      ? 'AUTH_IDLE_SESSION_DAYS_ADMIN'
+      : 'AUTH_IDLE_SESSION_DAYS_CUSTOMER';
   const raw = env[key]?.trim();
   if (raw !== undefined && raw !== '') {
     const n = Number(raw);
@@ -71,8 +75,10 @@ export function absoluteSessionCapMs(
   role: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): number {
-  const key = role === 'admin'
-    ? 'AUTH_ABSOLUTE_SESSION_DAYS_ADMIN' : 'AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER';
+  const key =
+    role === 'admin'
+      ? 'AUTH_ABSOLUTE_SESSION_DAYS_ADMIN'
+      : 'AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER';
   const raw = env[key]?.trim();
   if (raw !== undefined && raw !== '') {
     const n = Number(raw);
@@ -86,7 +92,9 @@ export function absoluteSessionCapMs(
  *  when neither is configured. Returns null when already past a
  *  configured cap. */
 export function sessionExpiry(
-  role: string | null | undefined, createdAtMs: number, nowMs: number,
+  role: string | null | undefined,
+  createdAtMs: number,
+  nowMs: number,
   env: NodeJS.ProcessEnv = process.env,
 ): Date | null {
   const cap = absoluteSessionCapMs(role, env);
@@ -159,43 +167,78 @@ export const REFRESH_GRACE_MAX_REDEMPTIONS = 3;
  *  (POST /auth/step-up; frontend prompts + retries once on
  *  STEP_UP_REQUIRED). Tier 2: password in the request itself. */
 export const STEP_UP_TIER1_ACTIONS = [
-  'auth.impersonate', 'auth.sessions.revoke-all', 'auth.logout-all',
-  'admin.user.reset-password', 'admin.user.sessions.revoke',
-  'admin.user.disable', 'admin.user.delete', 'admin.role.assign',
+  'auth.impersonate',
+  'auth.sessions.revoke-all',
+  'auth.logout-all',
+  'admin.user.reset-password',
+  'admin.user.sessions.revoke',
+  'admin.user.disable',
+  'admin.user.delete',
+  'admin.role.assign',
   // auth/stepup-coverage: alternate-route audit closed the former
   // follow-ups — every route that reaches the same sensitive write
   // is gated at the service layer (sid-less/impersonation fails
   // closed), not only the canonical controller path.
-  'admin.role.create', 'admin.role.update', 'admin.role.delete',
-  'admin.user.grant', 'admin.user.revoke', 'admin.user.reactivate',
-  'admin.user.identity-change', 'admin.user.activate',
-  'admin.employee.create', 'admin.employee.status-change',
-  'admin.employee.delete', 'admin.employee.reset-password',
-  'backup.create', 'backup.download', 'backup.delete',
-  'owner.payment-details.change', 'admin.config.write',
-  'vendor.bank-details.change', 'vendor.approve', 'vendor.status',
-  'vendor.active-toggle', 'vendor.create-by-owner', 'vendor.delete',
-  'fees.vendor-terms', 'fees.change-fees', 'fees.grant-trial',
-  'fees.category-tiers', 'fees.delivery-fees', 'fees.fee-matrix',
-  'subscription.plan.create', 'subscription.plan.update',
-  'subscription.plan.delete', 'subscription.create',
-  'subscription.delete', 'subscription.suspend',
-  'subscription.cancel', 'subscription.reactivate',
-  'subscription.freeze', 'subscription.extend-grace',
-  'subscription.receipt.confirm', 'subscription.receipt.reject',
-  'subscription.cash-paid', 'subscription.record-payment',
+  'admin.role.create',
+  'admin.role.update',
+  'admin.role.delete',
+  'admin.user.grant',
+  'admin.user.revoke',
+  'admin.user.reactivate',
+  'admin.user.identity-change',
+  'admin.user.activate',
+  'admin.employee.create',
+  'admin.employee.status-change',
+  'admin.employee.delete',
+  'admin.employee.reset-password',
+  'backup.create',
+  'backup.download',
+  'backup.delete',
+  'owner.payment-details.change',
+  'admin.config.write',
+  'vendor.bank-details.change',
+  'vendor.approve',
+  'vendor.status',
+  'vendor.active-toggle',
+  'vendor.create-by-owner',
+  'vendor.delete',
+  'fees.vendor-terms',
+  'fees.change-fees',
+  'fees.grant-trial',
+  'fees.category-tiers',
+  'fees.delivery-fees',
+  'fees.fee-matrix',
+  'subscription.plan.create',
+  'subscription.plan.update',
+  'subscription.plan.delete',
+  'subscription.create',
+  'subscription.delete',
+  'subscription.suspend',
+  'subscription.cancel',
+  'subscription.reactivate',
+  'subscription.freeze',
+  'subscription.extend-grace',
+  'subscription.receipt.confirm',
+  'subscription.receipt.reject',
+  'subscription.cash-paid',
+  'subscription.record-payment',
   'subscription.commission-cash-paid',
   'subscription.commission-delegate',
-  'hosting.payment.initiate', 'hosting.switch.request',
-  'admin.seed-demo', 'courier.approve', 'courier.suspend',
-  'courier.delete', 'vendor.team.grant',
+  'hosting.payment.initiate',
+  'hosting.switch.request',
+  'admin.seed-demo',
+  'courier.approve',
+  'courier.suspend',
+  'courier.delete',
+  'vendor.team.grant',
   // Company-courier permission set/remove (activity-owner only):
   // same sensitive class as vendor.team.grant, gated in people.
   'delivery_company.courier_permissions_set',
   'delivery_company.courier_removed',
 ] as const;
 export const STEP_UP_TIER2_ACTIONS = [
-  'auth.change-password', 'admin.reset',
+  'auth.change-password',
+  'admin.reset',
 ] as const;
 // Still tier-0 by design: backup list/status (panel render; the
 // file itself is tier-1), vendor self-registration incl. initial
@@ -212,9 +255,14 @@ export function mintRefreshToken(sessionId: string): string {
 export function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
 }
-export function parseRefreshToken(token: unknown): { sessionId: string } | null {
+export function parseRefreshToken(
+  token: unknown,
+): { sessionId: string } | null {
   if (typeof token !== 'string') return null;
-  const m = /^dnr\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{32,})$/.exec(token.trim());
+  const m =
+    /^dnr\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([A-Za-z0-9_-]{32,})$/.exec(
+      token.trim(),
+    );
   return m ? { sessionId: m[1] } : null;
 }
 
@@ -235,28 +283,45 @@ export function isMobileClient(ctx?: RequestContext | null): boolean {
  *  stored (privacy + the registry UI shows a friendly label only). */
 export function deviceFingerprint(ctx?: RequestContext | null): string {
   const ua = String(ctx?.userAgent ?? '').toLowerCase();
-  const family = /android/.test(ua) ? 'android'
-    : /iphone|ipad|ios/.test(ua) ? 'ios'
-    : /windows/.test(ua) ? 'windows'
-    : /macintosh|mac os/.test(ua) ? 'macos'
-    : /linux/.test(ua) ? 'linux' : 'other';
-  const browser = /edg\//.test(ua) ? 'edge'
-    : /chrome|crios/.test(ua) ? 'chrome'
-    : /firefox|fxios/.test(ua) ? 'firefox'
-    : /safari/.test(ua) ? 'safari' : 'other';
-  return crypto.createHash('sha256')
+  const family = /android/.test(ua)
+    ? 'android'
+    : /iphone|ipad|ios/.test(ua)
+      ? 'ios'
+      : /windows/.test(ua)
+        ? 'windows'
+        : /macintosh|mac os/.test(ua)
+          ? 'macos'
+          : /linux/.test(ua)
+            ? 'linux'
+            : 'other';
+  const browser = /edg\//.test(ua)
+    ? 'edge'
+    : /chrome|crios/.test(ua)
+      ? 'chrome'
+      : /firefox|fxios/.test(ua)
+        ? 'firefox'
+        : /safari/.test(ua)
+          ? 'safari'
+          : 'other';
+  return crypto
+    .createHash('sha256')
     .update(`${family}|${browser}|${isMobileClient(ctx) ? 'mobile' : 'web'}`)
-    .digest('hex').slice(0, 32);
+    .digest('hex')
+    .slice(0, 32);
 }
 export function ipHash(ip?: string | null): string | null {
   if (!ip) return null;
   // /24 (v4) bucket: carrier NAT churn inside a block is not risk.
   const v4 = /^(\d+\.\d+\.\d+)\.\d+$/.exec(ip.trim());
-  const bucket = v4 ? `${v4[1]}.0/24` : ip.trim().split(':').slice(0, 4).join(':');
+  const bucket = v4
+    ? `${v4[1]}.0/24`
+    : ip.trim().split(':').slice(0, 4).join(':');
   return crypto.createHash('sha256').update(bucket).digest('hex').slice(0, 32);
 }
 export function deviceLabel(ctx?: RequestContext | null): string {
-  const given = String(ctx?.deviceLabel ?? '').trim().slice(0, 80);
+  const given = String(ctx?.deviceLabel ?? '')
+    .trim()
+    .slice(0, 80);
   if (given) return given;
   const ua = String(ctx?.userAgent ?? '');
   if (/android/i.test(ua)) return 'موبايل أندرويد';
@@ -284,11 +349,27 @@ export const REFRESH_COOKIE_MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
 export function refreshCookieOptions(
   env: NodeJS.ProcessEnv = process.env,
   maxAgeMs: number = REFRESH_COOKIE_MAX_AGE_MS,
-): { httpOnly: true; secure: boolean; sameSite: 'none' | 'lax' | 'strict'; partitioned: boolean; path: string; maxAge: number } {
-  const raw = String(env.AUTH_COOKIE_SAMESITE ?? '').trim().toLowerCase();
-  const local = env.NODE_ENV === 'development' || env.NODE_ENV === 'test' || env.LOCAL_DEV === 'true';
-  const sameSite = raw === 'lax' || raw === 'strict' || raw === 'none'
-    ? raw : (local ? 'lax' : 'none');
+): {
+  httpOnly: true;
+  secure: boolean;
+  sameSite: 'none' | 'lax' | 'strict';
+  partitioned: boolean;
+  path: string;
+  maxAge: number;
+} {
+  const raw = String(env.AUTH_COOKIE_SAMESITE ?? '')
+    .trim()
+    .toLowerCase();
+  const local =
+    env.NODE_ENV === 'development' ||
+    env.NODE_ENV === 'test' ||
+    env.LOCAL_DEV === 'true';
+  const sameSite =
+    raw === 'lax' || raw === 'strict' || raw === 'none'
+      ? raw
+      : local
+        ? 'lax'
+        : 'none';
   const secure = sameSite === 'none' ? true : !local;
   return {
     httpOnly: true,
@@ -318,17 +399,24 @@ export function serializeRefreshCookie(
   if (o.partitioned) parts.push('Partitioned');
   return parts.join('; ');
 }
-export function clearRefreshCookie(env: NodeJS.ProcessEnv = process.env): string {
+export function clearRefreshCookie(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   return serializeRefreshCookie('', env, 0);
 }
-export function readRefreshCookie(cookieHeader: string | undefined | null): string | null {
+export function readRefreshCookie(
+  cookieHeader: string | undefined | null,
+): string | null {
   if (!cookieHeader) return null;
   for (const part of String(cookieHeader).split(';')) {
     const i = part.indexOf('=');
     if (i < 0) continue;
     if (part.slice(0, i).trim() === REFRESH_COOKIE_NAME) {
-      try { return decodeURIComponent(part.slice(i + 1).trim()) || null; }
-      catch { return null; }
+      try {
+        return decodeURIComponent(part.slice(i + 1).trim()) || null;
+      } catch {
+        return null;
+      }
     }
   }
   return null;

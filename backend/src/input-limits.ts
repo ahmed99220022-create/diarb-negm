@@ -38,7 +38,11 @@ export function assertMoneyCap(value: unknown, labelAr: string): void {
 }
 
 /** Same shape for non-money numeric ceilings (days, percent, …). */
-export function assertNumericCap(value: unknown, max: number, labelAr: string): void {
+export function assertNumericCap(
+  value: unknown,
+  max: number,
+  labelAr: string,
+): void {
   const n = typeof value === 'number' ? value : Number(value);
   if (Number.isFinite(n) && n > max) {
     throw new BadRequestException(
@@ -61,11 +65,16 @@ export function clampOffset(raw: unknown): number {
  *  over to Mar 2 in JS, and a regex alone lets it reach a `date`
  *  column and 500 — the round-trip check catches both. */
 export function isRealDateStr(date: unknown): boolean {
-  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date))
+    return false;
   const [y, m, d] = date.split('-').map(Number);
   if (y < 2000 || y > 2100) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
 }
 
 /** Arabic 400 for an impossible/out-of-window date. */
@@ -83,7 +92,10 @@ export function assertRealDateStr(date: unknown, labelAr = 'التاريخ'): vo
  *  at login / current-password verification — an account whose
  *  password was set before this cap must still be able to sign in. */
 export function assertPasswordByteCap(password: unknown): void {
-  if (typeof password === 'string' && Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
+  if (
+    typeof password === 'string' &&
+    Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES
+  ) {
     throw new BadRequestException(
       `كلمة المرور طويلة أوي — الحد الأقصى ${MAX_PASSWORD_BYTES} بايت، اختر كلمة أقصر`,
     );

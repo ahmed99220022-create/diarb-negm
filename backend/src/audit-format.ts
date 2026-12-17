@@ -26,17 +26,28 @@ export const LOGIN_AUDIT_ACTION = 'user.login';
  *  خوارزمية w3FmtCairo في الواجهة (بما فيها إصلاح ساعة '24' عند
  *  منتصف الليل)، حتى يتطابق العرضان حرفيًا. قيمة فارغة أو غير
  *  صالحة تعود إلى قصّ السلسلة كما كان. */
-export function formatCairoDateTime(input: Date | string | null | undefined): string {
+export function formatCairoDateTime(
+  input: Date | string | null | undefined,
+): string {
   if (!input) return '';
   const s = input instanceof Date ? input.toISOString() : String(input);
   const d = new Date(s);
   if (Number.isNaN(d.getTime())) return s.slice(0, 16).replace('T', ' ');
   try {
     const p = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit',
-      day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
     }).formatToParts(d);
-    let y = '', m = '', dd = '', hh = '', mm = '';
+    let y = '',
+      m = '',
+      dd = '',
+      hh = '',
+      mm = '';
     for (const x of p) {
       if (x.type === 'year') y = x.value;
       else if (x.type === 'month') m = x.value;
@@ -60,9 +71,7 @@ export function actorRoleLabel(input: {
   customRoleName?: string | null;
   jobTitle?: string | null;
 }): string {
-  return input.jobTitle?.trim()
-    || input.customRoleName?.trim()
-    || input.role;
+  return input.jobTitle?.trim() || input.customRoleName?.trim() || input.role;
 }
 
 /** صف سجل دخول جاهز لـ audit.create — نفس حقول AuditLog. */
@@ -77,7 +86,7 @@ export interface LoginAuditRow {
 }
 
 export type LoginAuditMethod =
-  | 'phone' | 'email' | 'verify-email' | 'verify-phone' | 'impersonate';
+  'phone' | 'email' | 'verify-email' | 'verify-phone' | 'impersonate';
 
 /** ابنِ صف تسجيل الدخول (F12a): الفاعل باسمه ودوره ولقطة وقت
  *  الحدث، والطريقة في التفاصيل. لا كلمة مرور ولا رمز هنا أبدًا. */
@@ -95,7 +104,8 @@ export function buildLoginAuditRow(input: {
   if (input.method === 'impersonate') {
     details.impersonated = true;
     if (input.impersonatedBy) details.impersonatedBy = input.impersonatedBy;
-    if (input.impersonatedByName) details.impersonatedByName = input.impersonatedByName;
+    if (input.impersonatedByName)
+      details.impersonatedByName = input.impersonatedByName;
   }
   return {
     actorId: input.userId,
