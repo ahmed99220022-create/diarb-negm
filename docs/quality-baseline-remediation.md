@@ -73,3 +73,19 @@ implied-eval typing, unused-var omissions.
 2. require-await / unnecessary-assertion in spec, per directory.
 3. prettier per directory in small commits with affected-suite runs.
 4. Re-run full lint chunked on final SHA; full gate on merge SHA.
+
+## Batch 4 (continuation)
+- Production unsafe (admin.module.ts): 52 unsafe + 1 base-to-string -> 0.
+  Typed getRawMany owner ids, subscription standing unknown-guard,
+  grouped stock query cast at source, firstCount() guard for 5 raw
+  COUNT(*) notification sites, news_visible boolean guard (no any),
+  detailName() unknown-safe audit-name fallback, typed auth_sessions
+  rows (ds.query generic), ResolvedReportFilters annotation for
+  report narrowing, opts.__scopeVendorId typed field, loyalty audience
+  typeof-string check. Remaining in file: prettier + unnecessary-
+  assertion only (formatting later per directory).
+- Formatting small batch: admin/activation.ts prettier (2 findings).
+- Next measured: catalog.module.ts 159 unsafe/base-to-string,
+  product-excel.ts 4 — later phased batches.
+- Tests: report-filters + priorities-reports-money + activation +
+  activation-method 36/36 PASS; tsc full --noEmit exit 0. Zero fail.
