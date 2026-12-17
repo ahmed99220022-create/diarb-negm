@@ -308,7 +308,7 @@ describe('sections audit — offline bookings idempotency', () => {
     const cm = SRC('commerce/commerce.module.ts');
     expect(cm).toContain("kind: 'booking_create'");
     // capacity check stays lesson-only on the keyed service path
-    expect(cm).toContain('if (isLesson && !capacityAllows');
+    expect(cm).toMatch(/if \(\s*isLesson &&\s*!capacityAllows\(/);
   });
 });
 

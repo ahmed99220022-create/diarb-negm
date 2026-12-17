@@ -231,7 +231,7 @@ describe('R4-D445..D450 مسح ثابت للمصدر', () => {
     expect(commerce).toContain("'إيصال دفع جديد لطلب'");
     expect(commerce).toContain("'إيصال دفع جديد لحجز'");
     expect(commerce).not.toContain("'إيصال دفع جديد',");
-    expect(commerce).toContain("notifyAdmins('viewing', _r35vTitle");
+    expect(commerce).toMatch(/notifyAdmins\(\s*'viewing',\s*_r35vTitle/);
     const people = src('people/people.module.ts');
     expect(people).toContain('بقرار من إدارة المنصة');
     expect(people).toContain('suspensionReasonAr(reason)');
@@ -271,9 +271,9 @@ describe('R4-D445..D450 مسح ثابت للمصدر', () => {
     const commerce = src('commerce/commerce.module.ts');
     // طلب: لصاحب orders.confirm_payment وحده، بنفس حقائق الصاحب.
     expect(commerce).toMatch(
-      /notifyVendorTeamWithPerm\(v, 'orders\.confirm_payment'.*payeeAlert.*senderAlert.*crossMethodDuplicate.*receiptPhotoUrl.*payeeMismatch.*senderMismatch/);
+      /notifyVendorTeamWithPerm\(\s*v,\s*'orders\.confirm_payment'[\s\S]*?payeeAlert[\s\S]*?senderAlert[\s\S]*?crossMethodDuplicate[\s\S]*?receiptPhotoUrl[\s\S]*?payeeMismatch[\s\S]*?senderMismatch/);
     // حجز: لصاحب bookings.confirm_payment وحده، بنفس الحقائق.
     expect(commerce).toMatch(
-      /notifyVendorTeamWithPerm\(v, 'bookings\.confirm_payment'.*bkPayeeAlert.*bkSenderAlert.*bkCrossMethodDuplicate.*receiptPhotoUrl.*payeeMismatch.*senderMismatch/);
+      /notifyVendorTeamWithPerm\(\s*v,\s*'bookings\.confirm_payment'[\s\S]*?bkPayeeAlert[\s\S]*?bkSenderAlert[\s\S]*?bkCrossMethodDuplicate[\s\S]*?receiptPhotoUrl[\s\S]*?payeeMismatch[\s\S]*?senderMismatch/);
   });
 });

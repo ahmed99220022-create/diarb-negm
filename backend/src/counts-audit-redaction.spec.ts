@@ -65,7 +65,7 @@ describe('counts/money gate', () => {
     const admin = read('admin/admin.module.ts');
     for (const route of ['reports/bookings-counts', 'reports/dues', 'reports/revenue', 'reports/bookings-counts.csv']) {
       expect(admin).toMatch(new RegExp(
-        `@RequirePermissions\\('admin\\.reports'\\) @Get\\('${route.replace(/\//g, '\\/')}`));
+        `@RequirePermissions\\('admin\\.reports'\\)\\s+@Get\\('${route.replace(/\//g, '\\/')}`));
     }
     // Counters: scoped to scopeVendorId, custom-role codes only, and a
     // timed option-toggle veto (global/user disable) hides the counter

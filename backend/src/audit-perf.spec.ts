@@ -33,8 +33,8 @@ describe('audit-perf: تركيب الـmiddleware في main', () => {
     // Global-scale: httpPerf may receive CDN options from env
     // flags (default off = {}), still the ONLY compression/cache
     // middleware mounted.
-    expect(MAIN).toContain('app.use(httpPerfMiddleware(');
-    expect(MAIN.match(/app\.use\(httpPerfMiddleware\(/g)).toHaveLength(1);
+    expect(MAIN).toMatch(/app\.use\(\s*httpPerfMiddleware\(/);
+    expect(MAIN.match(/app\.use\(\s*httpPerfMiddleware\(/g)).toHaveLength(1);
     expect(MAIN).not.toContain('app.use(httpCompression)');
     expect(fs.existsSync(path.join(__dirname, 'http-compression.ts'))).toBe(false);
   });

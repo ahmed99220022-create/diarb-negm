@@ -64,10 +64,10 @@ describe('OFF-14 priorIdempotentAudit scoping', () => {
 
   it('call sites pass intent expectations (wiring pin)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'people', 'people.module.ts'), 'utf-8');
-    expect(src).toMatch(/priorIdempotentAudit\('commission\.cash_paid', idempotencyKey, \{/);
-    expect(src).toMatch(/priorIdempotentAudit\('delivery_company\.payment_recorded', dto\.idempotencyKey, \{/);
-    expect(src).toMatch(/priorIdempotentAudit\('subscription\.paid', dto\?\.idempotencyKey, \{/);
-    expect(src).toMatch(/priorIdempotentAudit\('subscription\.cash_paid', opts\.idempotencyKey, \{/);
+    expect(src).toMatch(/priorIdempotentAudit\(\s*'commission\.cash_paid',\s*idempotencyKey,\s*\{/);
+    expect(src).toMatch(/priorIdempotentAudit\(\s*'delivery_company\.payment_recorded',\s*dto\.idempotencyKey,\s*\{/);
+    expect(src).toMatch(/priorIdempotentAudit\(\s*'subscription\.paid',\s*dto\?\.idempotencyKey,\s*\{/);
+    expect(src).toMatch(/priorIdempotentAudit\(\s*'subscription\.cash_paid',\s*opts\.idempotencyKey,\s*\{/);
   });
 
   it('OFF-14 ads unique-race catch enforces createdBy like the pre-check (no cross-account leak)', () => {

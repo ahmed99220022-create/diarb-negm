@@ -61,7 +61,7 @@ describe('place-name-en — الحفظ والعرض (فحص ثابت)', () => {
     expect(admin).toContain('row.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(dto.placeName)');
     expect(admin).toContain('dto.placeNameEn?.trim() || autoPlaceNameEn(existing.placeName)');
     expect(admin).toContain('nameChanged || !f.placeNameEn');
-    expect(admin).toContain("'placeName', 'placeNameEn', 'placeType'");
+    expect(admin).toMatch(/'placeName',\s*'placeNameEn',\s*'placeType',/);
   });
 
   it('الواجهة تعرض الإنجليزي في النسخة الإنجليزية والقيمة تبقى عربية', () => {

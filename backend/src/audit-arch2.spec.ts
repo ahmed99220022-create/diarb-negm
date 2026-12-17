@@ -77,7 +77,9 @@ describe('resolveTrustProxy', () => {
   it('main.ts wires it into Express before the auth flood guard', () => {
     const main = readFileSync(join(__dirname, 'main.ts'), 'utf8');
     expect(main).toContain("set('trust proxy', trustProxy)");
-    expect(main.indexOf("set('trust proxy'")).toBeLessThan(main.indexOf("app.use('/auth'"));
+    const authGuardAt = main.search(/app\.use\(\s*'\/auth'/);
+    expect(authGuardAt).toBeGreaterThan(-1);
+    expect(main.indexOf("set('trust proxy'")).toBeLessThan(authGuardAt);
   });
 });
 
@@ -143,6 +145,6 @@ describe('OTP retention', () => {
   });
   it('main.ts registers the prune on the existing scheduler', () => {
     const main = readFileSync(join(__dirname, 'main.ts'), 'utf8');
-    expect(main).toContain("registerIntervalTask('prune-expired-otps'");
+    expect(main).toMatch(/registerIntervalTask\(\s*'prune-expired-otps'/);
   });
 });

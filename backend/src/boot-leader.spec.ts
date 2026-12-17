@@ -172,7 +172,7 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     // catalog, trial wording, jobs, coupons, ad ledger, doctor
     // slots, doctor follow-up. A new boot heal must be guarded too
     // and this count updated consciously.
-    expect(main.match(/if \(runBootWork\) try \{/g)).toHaveLength(21);
+    expect(main.match(/if \(runBootWork\)\s*try \{/g)).toHaveLength(21);
     expect(main).toContain(
       "if (runBootWork && process.env.SEED !== 'false')");
     for (const step of [

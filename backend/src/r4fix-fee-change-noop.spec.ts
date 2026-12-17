@@ -174,7 +174,7 @@ describe('R4-D501 change-fees بلا تغيير مرفوض بلا أثر', () =>
     // Wiring: changeVendorFees passes what was explicitly sent.
     const people = readFileSync(
       join(__dirname, 'people', 'people.module.ts'), 'utf8');
-    expect(people).toContain('revenueModelSent: dto.revenueModel !== undefined');
+    expect(people).toMatch(/revenueModelSent:\s*dto\.revenueModel !== undefined/);
   });
 
   it('الواجهة تمنع الحقلين فاضيين قبل الإرسال', () => {

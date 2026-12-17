@@ -140,10 +140,10 @@ describe('commerce/main source pins', () => {
   it('no non-tx repository reads inside commerce transactions', () => {
     expect(commerce).not.toContain('await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })\n        ?? await this.config');
     expect(commerce).toContain('tx.findOne(AppConfig');
-    expect(commerce).toContain('resolveForOrder(orderInTx.couponCode, subtotal, v.id, tx)');
+    expect(commerce).toMatch(/resolveForOrder\(\s*couponCode,\s*subtotal,\s*vendor\.id,\s*tx,?\s*\)/);
   });
   it('restock is an atomic claim + increment, not read-modify-write', () => {
-    expect(commerce).toContain("{ id: o.id, stockRestored: false }, { stockRestored: true }");
+    expect(commerce).toMatch(/\{ id: o\.id, stockRestored: false \},\s*\{ stockRestored: true \}/);
     expect(commerce).toContain('UPDATE products SET stock = stock + $1');
     expect(commerce).not.toContain('p.stock += it.quantity;\n        await this.products.save(p);');
   });

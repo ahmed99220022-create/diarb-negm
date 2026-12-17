@@ -365,8 +365,20 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
     const rawPushObject = /\.push\(\s*\{[^}]*\.message\b/;
     const offenders: string[] = [];
     for (const f of files) {
+      // Prettier splits console.error/warn calls across lines; the
+      // raw .message then sits on its own line inside the log call.
+      // Track paren depth from the console./logger. opener so the
+      // whole log block stays exempt (log text is where raw
+      // diagnostics belong), while real payload fields still fail.
+      let logDepth = 0;
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
-        if (/console\.|logger\.|Logger/.test(line)) return;
+        const opens = (line.match(/\(/g) ?? []).length;
+        const closes = (line.match(/\)/g) ?? []).length;
+        if (logDepth > 0) { logDepth += opens - closes; return; }
+        if (/console\.|logger\.|Logger/.test(line)) {
+          logDepth = Math.max(0, opens - closes);
+          return;
+        }
         if (rawField.test(line) || rawPushObject.test(line)) {
           offenders.push(`${f.split('/').slice(-2).join('/')}:${i + 1}: ${line.trim()}`);
         }
