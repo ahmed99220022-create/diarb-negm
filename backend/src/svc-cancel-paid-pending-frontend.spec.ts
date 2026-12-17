@@ -91,7 +91,7 @@ function harness(svOverrides: any, opts: { can?: boolean } = {}): Harness {
     'S', 'teamCan', 'teamDeny', 'toast', 'pushHistory', 'apiPost',
     'w3MirrorBooking', 'notify', 'saveState', 'render', 'addLog',
     'w8ReloadWalletRefunds', 'egp',
-    `${extractFn('w3CancelRefundMsg')}\n${extractFn('setSvcStatus')}\nreturn setSvcStatus;`,
+    `${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('w3CancelRefundMsg')}\n${extractFn('setSvcStatus')}\nreturn setSvcStatus;`,
   );
   const setSvcStatus = factory(
     { svcBookings: [sv] },

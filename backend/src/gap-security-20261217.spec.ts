@@ -280,7 +280,7 @@ describe('gap-security 10) raw SQL interpolation allowlist', () => {
               'nHeadBook', 'nHeadOrd', 'nOrdVend', 'nBookVend', 'nOrdDay',
               'nBookDay', 'nRefOwed', 'nRefPend', 'orderDay',
               'orderAccruesSql', 'collectedOrderTotalSql', 'orderPctSql',
-              'bookingCommissionSql',
+              'bookingCommissionSql', 'insertGuard', 'updateOrderGuard',
             ].includes(expr);
           if (!safe) bad.push(`${path.relative(ROOT, file)}: \${${expr}}`);
         }

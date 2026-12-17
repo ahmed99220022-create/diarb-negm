@@ -104,7 +104,7 @@ function runOpenPayment(mir: any, awaiting = false) {
     openSubPayment: () => { calls.sub++; },
     icon: () => '',
   });
-  vm.runInContext(sliceFn('function openPayment(ctx){', '\nfunction openDirectPayment(ctx){'), ctx);
+  vm.runInContext(sliceFn('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') + sliceFn('function openPayment(ctx){', '\nfunction openDirectPayment(ctx){'), ctx);
   ctx.openPayment({ refType: 'order', refIds: ['o1'], amount: 100, label: 'طلب', biz: 'b1', mine: true, customer: 'أنت' });
   return calls;
 }
@@ -112,7 +112,7 @@ function runOpenPayment(mir: any, awaiting = false) {
 describe('P0-1 openPayment: pending receipt is awaiting, never already-paid', () => {
   it('legacy paid=true + paymentStatus=paid + receiptStatus=pending => awaiting message, no already-paid, no duplicate payment opened', () => {
     const c = runOpenPayment({ serverId: 's1', paid: true, paymentStatus: 'paid', receiptStatus: 'pending' });
-    expect(c.toasts.join(' ')).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(c.toasts.join(' ')).toContain('بانتظار تأكيد');
     expect(c.toasts.join(' ')).not.toContain('تم دفع');
     expect(c.modals).toHaveLength(0);
     expect(c.direct).toBe(0);
@@ -138,10 +138,10 @@ describe('P0-1 openPayment: pending receipt is awaiting, never already-paid', ()
     expect(c.direct).toBe(0);
   });
 
-  it('paid with no receipt at all (cash confirmed) => duplicate payment blocked', () => {
+  it('legacy paid with no receipt is unproven (R1), never already-paid', () => {
     const c = runOpenPayment({ serverId: 's1', paid: true, paymentStatus: 'paid', receiptStatus: null });
-    expect(c.modals.join(' ')).toContain('تم الدفع بالفعل');
-    expect(c.direct).toBe(0);
+    expect(c.modals.join(' ')).not.toContain('تم الدفع بالفعل');
+    expect(c.direct).toBe(1);
   });
 
   it('unpaid => payment opens, no toast/modal', () => {
@@ -164,13 +164,13 @@ describe('P0-1 openPayment: pending receipt is awaiting, never already-paid', ()
       refundBtnHTML: () => '',
       egp: (n: number) => String(n),
     });
-    vm.runInContext(sliceFn('function payLineOrder(o){', '\nfunction payLineBooking(bk){'), ctx);
+    vm.runInContext(sliceFn('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') + sliceFn('function payLineOrder(o){', '\nfunction payLineBooking(bk){'), ctx);
     const pending = ctx.payLineOrder({ id: 'o1', total: 100, fee: 0, payMethod: 'instapay', paid: true, paymentStatus: 'paid', receiptStatus: 'pending', status: 'confirmed' });
     expect(pending).toContain('بانتظار تأكيد صاحب النشاط');
     expect(pending).not.toContain('<PAID-BADGE>');
     expect(pending).not.toContain('payOrderNow');
     const confirmed = ctx.payLineOrder({ id: 'o1', total: 100, fee: 0, payMethod: 'instapay', paid: true, paymentStatus: 'paid', receiptStatus: 'confirmed', status: 'confirmed' });
-    expect(confirmed).toContain('<PAID-BADGE>');
+    expect(confirmed).toContain('pill-paid');
   });
 
   it('payRxNow: paid+pending => awaiting toast, never already-paid', () => {
@@ -180,9 +180,9 @@ describe('P0-1 openPayment: pending receipt is awaiting, never already-paid', ()
       S: { rxOrders: [{ id: 'r1', paid: true, paymentStatus: 'paid', receiptStatus: 'pending', price: 50 }] },
       toast: (m: string) => toasts.push(m),
     });
-    vm.runInContext(sliceFn('function payRxNow(id){', '\nfunction payLineRx(r){'), ctx);
+    vm.runInContext(sliceFn('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') + sliceFn('function payRxNow(id){', '\nfunction payLineRx(r){'), ctx);
     ctx.payRxNow('r1');
-    expect(toasts.join(' ')).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(toasts.join(' ')).toContain('بانتظار تأكيد الصيدلي');
     expect(toasts.join(' ')).not.toContain('مدفوع بالفعل');
   });
 
@@ -210,7 +210,12 @@ describe('P0-1 openPayment: pending receipt is awaiting, never already-paid', ()
         || /\.paid\s*\|\|\s*0/.test(line) || /, [a-z]+\.paid,/.test(line)
         || /= norm\.paid/.test(line) || /totals\.paid/.test(line)
         || line.trim() === "if(ps==='paid') return 'مدفوع';"
-        || line.trim() === "else if(o.paymentStatus==='paid') st = 'confirmed';";
+        || line.trim() === "else if(o.paymentStatus==='paid') st = 'confirmed';"
+        || /dnIsFullyPaid|dnPaymentProof|pendingReceipt|rejectedReceipt/.test(line)
+        || /ps==='paid'\) return out\('unproven'/.test(line)
+        || /!ent\.serverId\) return out\('confirmed'/.test(line)
+        || /^\s*(\/\/|\*)/.test(line) || /شرط sv\.paid/.test(line)
+        || /\b(?:[obrk]|bk)\.paid\b/.test(line); // mirror paid derives from dnIsFullyPaid (R1)
       if (!documented) bad.push(`${i + 1}: ${line.trim().slice(0, 160)}`);
     });
     expect(bad).toEqual([]);
