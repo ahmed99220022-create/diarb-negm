@@ -3760,6 +3760,71 @@ function dnLang(){ try{ return (document.documentElement.getAttribute('lang')===
 function dnPick(ar, en){ return dnLang()==='en' ? (en || ar || '') : (ar || en || ''); }
 function dnContentSpan(ar, en){ ar = ar || ''; en = en || ar;
   return '<span data-no-i18n data-dn-ar="'+esc(ar)+'" data-dn-en="'+esc(en)+'">'+esc(dnPick(ar,en))+'</span>'; }
+
+/* ===== Team C 2026-12-17: CUS-090/098/101 =====
+   CUS-090 cancel: every customer cancel opens a SEPARATE confirm that
+   first summarises exactly what will be cancelled, then states the
+   effect (refund / slot / stock / notification / irreversibility).
+   CUS-101 self-order: a vendor browsing as a customer sees his own
+   business marked and ordering from it blocked in the real UI (home,
+   cards, product, business page, cart entry) — not only in captures;
+   the server refuses createOrder/createBooking for the owner too.
+   Labels render ar+en via dnContentSpan (in-place language switch). */
+function dnT(ar, en){ return dnContentSpan(ar, en); }
+function dnOwnBizIds(){
+  var ids = {};
+  try{
+    var uid = (typeof S !== 'undefined' && S && ((S.account && S.account.customerId) || S.currentCustomerId)) || '';
+    if(typeof S !== 'undefined' && S){
+      (S.meVendorIds || []).forEach(function(id){ if(id) ids[String(id)] = 1; });
+      if(S.meVendorId) ids[String(S.meVendorId)] = 1;
+      (S.businesses || []).forEach(function(b){ if(b && uid && b.ownerId === uid) ids[String(b.id)] = 1; });
+    }
+    if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER && typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) ids[String(VENDOR_BIZ)] = 1;
+  }catch(e){}
+  return ids;
+}
+function dnIsOwnBiz(bizOrId){
+  try{
+    if(!bizOrId) return false;
+    var id = (typeof bizOrId === 'object') ? bizOrId.id : bizOrId;
+    if(!id) return false;
+    if(dnOwnBizIds()[String(id)]) return true;
+    var b = (typeof bizOrId === 'object') ? bizOrId : ((typeof bizOf === 'function') ? bizOf(id) : null);
+    var uid = (typeof S !== 'undefined' && S && ((S.account && S.account.customerId) || S.currentCustomerId)) || '';
+    return !!(b && uid && b.ownerId === uid);
+  }catch(e){ return false; }
+}
+function dnSelfOrderMsgAr(bizName){
+  return 'ده نشاطك «' + (bizName || '') + '» — ماينفعش تطلب أو تحجز من نشاطك بنفس حسابك. اطلب من أي نشاط تاني، أو افتح إدارة نشاطك.';
+}
+function dnSelfOrderBlockedHTML(b){
+  if(!dnIsOwnBiz(b)) return '';
+  var name = (b && b.name) || '';
+  return '<div class="notice notice-gold" role="status" data-self-order-blocked="1" style="margin:10px 0">' + icon('store')
+    + '<span><b>' + dnT('نشاطك — الطلب الذاتي مقفول', 'Your business — self-ordering is blocked') + '</b> — '
+    + dnT('ماينفعش تطلب أو تحجز من نشاطك بنفس حسابك، عشان ما يحصلش طلب وهمي أو عمولة/استرداد على نفسك. تقدر تطلب من أي نشاط تاني بحسابك نفسه.',
+          'You cannot order or book from your own business with the same account, so no fake order or self commission/refund is created. You can order from any other business with this account.')
+    + ' <button class="btn btn-gold btn-sm" onclick="backToVendorPanel()">' + dnT('إدارة نشاطي', 'Manage my business') + '</button></span></div>';
+}
+/* Separate cancel confirm: summary rows [[ar,en,valueHtml],...],
+   effects [[ar,en],...]; confirm is its own explicit button, apart
+   from the back button — nothing cancels from the list row itself. */
+function dnCancelConfirmHTML(o){
+  var rows = (o.rows || []).filter(function(r){ return r && r[2] !== '' && r[2] != null; }).map(function(r){
+    return '<div class="kv"><span>' + dnT(r[0], r[1]) + '</span><b>' + r[2] + '</b></div>';
+  }).join('');
+  var eff = (o.effects || []).map(function(e){
+    return '<li>' + dnT(e[0], e[1]) + '</li>';
+  }).join('');
+  return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
+    + '<h3>' + dnT(o.titleAr, o.titleEn) + (o.ref ? ' ' + esc(o.ref) : '') + '</h3>'
+    + '<section aria-label="cancel-summary" style="margin-bottom:10px"><b>' + dnT('اللي هيتلغي بالظبط', 'Exactly what will be cancelled') + '</b>' + rows + '</section>'
+    + '<section aria-label="cancel-effect" class="notice notice-gold" style="display:block;margin-bottom:12px"><b>' + dnT('إيه اللي هيحصل بعد الإلغاء', 'What happens after cancelling') + '</b><ul style="margin:6px 0 0;padding-inline-start:20px">' + eff + '</ul></section>'
+    + (o.reasonId ? '<div class="field"><label for="' + o.reasonId + '">' + dnT('سبب الإلغاء (اختياري)', 'Cancellation reason (optional)') + '</label><input id="' + o.reasonId + '" placeholder="' + esc(dnPick('مثال: غيّرت رأيي', 'e.g. I changed my mind')) + '" /></div>' : '')
+    + '<div class="form-actions"><button class="btn btn-danger" data-cancel-confirm="1" onclick="' + o.confirmOnclick + '">' + dnT(o.confirmAr || 'أكّد الإلغاء', o.confirmEn || 'Confirm cancellation') + '</button>'
+    + '<button class="btn btn-ghost" onclick="closeModal()">' + dnT('تراجع — ما تلغيش', 'Go back — do not cancel') + '</button></div>';
+}
 function dnSwapContent(lang){ document.querySelectorAll('[data-dn-ar]').forEach(function(el){
   el.textContent = lang==='en' ? (el.getAttribute('data-dn-en') || el.getAttribute('data-dn-ar') || '')
                                : (el.getAttribute('data-dn-ar') || ''); }); }
@@ -4626,7 +4691,7 @@ function browseAsCustomer(page){
   if(page === 'mine'){ view = {page:'mine', cat:null, biz:null, q:''}; }
   else { view = {page:'home', cat:null, biz:null, q:''}; }
   render(); pushNavState(); window.scrollTo(0,0);
-  toast('أنت الآن في وضع التصفح من حساب نشاطك «'+(bizOf(VENDOR_BIZ)?bizOf(VENDOR_BIZ).name:'')+'» — اطلب واحجز من أي قسم آخر بحسابك نفسه، من غير أي تقييد.');
+  toast('أنت الآن في وضع التصفح من حساب نشاطك «'+(bizOf(VENDOR_BIZ)?bizOf(VENDOR_BIZ).name:'')+'» — اطلب واحجز من أي نشاط تاني بحسابك نفسه. الطلب من نشاطك نفسه مقفول.');
 }
 function backToVendorPanel(){
   VENDOR_AS_CUSTOMER = false;
@@ -4946,7 +5011,7 @@ function navHash(){
 function dnScreenTabs(kind){
   if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team','customers','offers'];
   if(kind === 'admin') return ['dash','wallet','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','comm','log','loyalty','broadcast','sessionpolicy','ownerprofile'];
-  if(kind === 'mine') return ['orders','favorites','reports','payments','refunds','tracking','wallet','wallettx','loyalty','addresses','baskets','apps','ads','tickets','newticket','help','join','settings'];
+  if(kind === 'mine') return ['orders','favorites','reports','payments','refunds','tracking','wallet','wallettx','loyalty','addresses','baskets','apps','ads','tickets','newticket','help','join','profile','settings'];
   return [];
 }
 function dnTabOr(kind, tab, dflt){ return dnScreenTabs(kind).indexOf(tab) > -1 ? tab : dflt; }
@@ -5270,7 +5335,10 @@ function bizCard(b){
     + ((S.outings && S.outings[b.id]) ? '<div class="biz-meta"><span>'+icon('games')+'سعر الساعة: '+((S.outings[b.id].dayPrice!=null && Number(S.outings[b.id].dayPrice)>0) ? egp(S.outings[b.id].dayPrice) : '…')+' نهاري / '+((S.outings[b.id].nightPrice!=null && Number(S.outings[b.id].nightPrice)>0) ? egp(S.outings[b.id].nightPrice) : '…')+' ليلي — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</span></div>' : '')
     + '<div class="biz-meta"><span>'+icon('clock')+escU(b.hours)+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<span>'+icon('tel')+ltr(b.phone)+'</span>' : ''; })()+openNowBadgeHTML(b)+'</div>'
     + '<p>'+escU(b.desc)+'</p>'
-    + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">'+(b.cat==='gov'?'عرض بيانات الجهة':'عرض النشاط والمنتجات')+'</button></div>'
+    + (dnIsOwnBiz(b) ? '<div data-self-order-blocked="1"><span class="pill pill-conf">' + dnT('نشاطك — الطلب الذاتي مقفول', 'Your business — self-ordering blocked') + '</span><p class="small muted" style="margin:6px 0">' + dnT('تقدر تشوف نشاطك زي العميل، بس الطلب والحجز منه بنفس حسابك مقفولين. اطلب من أي نشاط تاني.', 'You can view your business as a customer sees it, but ordering/booking from it with the same account is blocked. Order from any other business.') + '</p></div>' : '')
+    + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">'+(b.cat==='gov'?'عرض بيانات الجهة':'عرض النشاط والمنتجات')+'</button>'
+    + (dnIsOwnBiz(b) ? '<button class="btn btn-gold" onclick="backToVendorPanel()">' + dnT('إدارة نشاطي', 'Manage my business') + '</button>' : '')
+    + '</div>'
     + '</div></article>';
 }
 function w8RatingStarsHTML(b){
@@ -5463,6 +5531,7 @@ function lineUnit(c){ var p = prodOf(c.pid); return (p? p.price:0) + (c.extrasTo
 /* إضافة منتج إلى السلة: يتحقق من الحظر والمخزون وتفعيل النشاط، وبعدين يضيف الكمية أو يزيدها. */
 function addToCart(pid, extras, extrasTotal, note, size){
   var _pp = prodOf(pid);
+  if(_pp && dnIsOwnBiz(_pp.biz)){ toast(dnSelfOrderMsgAr((bizOf(_pp.biz) || {}).name), true); return; }
   if(_pp && (_pp.reviewStatus==='pending' || _pp.reviewStatus==='rejected')){ toast('هذا المنتج قيد مراجعة الإدارة — مش متاح للطلب دلوقتي.', true); return; }
   var _szBb = _pp ? bizOf(_pp.biz) : null;
   if(_szBb && _szBb.cat==='fashion' && w8SizeOptions(_pp) && !(size||'')){ toast('اختار المقاس الأول.', true); return; }
@@ -5494,6 +5563,7 @@ function w8AddToCart(pid, btn){
   var _sz = ''; try{ var card = btn ? btn.closest('.prod-card') : null; var sel = card ? card.querySelector('select[id^="size-"]') : null; _sz = sel ? sel.value : w8ProdSize(pid); }catch(e){ _sz = w8ProdSize(pid); }
   var _pp = null; try{ _pp = prodOf(pid); }catch(e){}
   var _bb = _pp ? bizOf(_pp.biz) : null;
+  if(_bb && dnIsOwnBiz(_bb)){ toast(dnSelfOrderMsgAr(_bb.name), true); return; }
   if(_bb && _bb.cat==='gov'){ toast('هذا القسم دليل إرشادي بس — لا بيع فيه.', true); return; }
   /* إعادة الجدولة (2026-12-09): التاجر المقفول (closedStatus.closed)
      ماينفعش الطلب منه — زرار «أضف للسلة» مقفول برسالة واضحة. */
@@ -5535,6 +5605,7 @@ function w9MergeGuestCart(){
     if(!g || !g.pid) return;
     var p = null; try{ p = prodOf(g.pid); }catch(e){}
     if(!p) return;
+    if(typeof dnIsOwnBiz === 'function' && dnIsOwnBiz(p.biz)) return;
     var line = null;
     S.cart.forEach(function(c){ if(c.pid===g.pid && (c.extrasTotal||0)===(g.extrasTotal||0) && (c.note||'')===(g.note||'') && (c.size||'')===(g.size||'') && (c.extras||[]).join('|')===(g.extras||[]).join('|')) line = c; });
     if(line){ line.qty = Math.min(line.qty + (g.qty||1), Math.max(1, qtyCap(p))); }
@@ -5550,6 +5621,7 @@ function w9MergeGuestCart(){
 }
 function openCustomize(pid){
   var p = prodOf(pid); if(!p) return;
+  if(dnIsOwnBiz(p.biz)){ toast(dnSelfOrderMsgAr((bizOf(p.biz) || {}).name), true); return; }
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:[], extrasTotal:0, note:''}); }catch(e){}
     try{ renderCartBtn(); }catch(e){}
@@ -5922,6 +5994,9 @@ function cartQty(i, d){
 /* إتمام الطلب من السلة: ينشئ طلب لكل صاحب نشاط في السلة (طلبات متعددة أصحاب الأنشطة تُدفع لكل صاحب نشاط على حدة)، ويحسب رسوم التوصيل والكوبون. ميت — لا يستدعيه أحد بعد غلاف W3 (~15281)؛ الإصلاح هنا للاتساق بس. */
 function placeOrder(){
   if(!S.cart.length) return;
+  var _ownLine = null;
+  S.cart.forEach(function(c){ var pp = prodOf(c.pid); if(pp && dnIsOwnBiz(pp.biz)) _ownLine = pp; });
+  if(_ownLine){ toast(dnSelfOrderMsgAr((bizOf(_ownLine.biz) || {}).name) + ' شيل أصناف نشاطك من السلة الأول.', true); return; }
   if(guardCustomerAction('إتمام الطلب')) return;
   /* QA-fix C05/M01: the delivery address comes from the address book; the fee is
      derived from that address's zone — the customer never picks a zone manually */
@@ -6124,10 +6199,25 @@ function askCancelBooking(id){
   if(!bk) return;
   var rf = refundFor(bk.date, bk.start, ((bizOf(bk.biz)||{}).cat==='outings' ? 'outings' : 'field'));
   var refundAmt = Math.round(bk.total * rf.pct / 100);
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+ltr(bk.no)+'</h3>'
-    + '<p>'+(((bizOf(bk.biz)||{}).cat==='outings' ? 'مكان الألعاب' : 'الملعب'))+': <b>'+esc(bizOf(bk.biz).name)+'</b> — '+esc(bk.date)+' الساعة '+fmtHour(bk.start)+' — المبلغ المدفوع: <b>'+egp(bk.total)+'</b></p>'
-    + '<div class="notice '+(rf.pct===100?'notice-green':(rf.pct===50?'notice-gold':'notice-red'))+'">'+icon('info')+'<span>وفق سياسة الإلغاء المعلنة: <b>'+esc(rf.label)+'</b> — مبلغ الاسترداد: <b>'+egp(refundAmt)+'</b></span></div>'
-    + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelBooking(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء الحجز', titleEn: 'Cancel booking', ref: bk.no || '',
+    rows: [
+      ['رقم الحجز', 'Booking number', esc(bk.no || '—')],
+      ['المكان', 'Place', escU((bizOf(bk.biz) || {}).name || '—')],
+      ['الموعد', 'When', esc(bk.date) + ' — ' + fmtHour(bk.start)],
+      ['المبلغ', 'Amount', '<span class="price">' + egp(bk.total) + '</span>'],
+      ['الاسترداد حسب السياسة', 'Refund under the policy', esc(rf.label) + ' — <b>' + egp(bk.paid ? refundAmt : 0) + '</b>']
+    ],
+    effects: [
+      ['الحجز ده بس هيتلغي — حسابك وحجوزاتك التانية زي ما هي.', 'Only this booking is cancelled — your account and other bookings stay untouched.'],
+      ['الفترة هتتحرر على طول وتبقى متاحة لغيرك، وصاحب المكان هيوصله إشعار.', 'The slot is freed immediately for others and the place owner is notified.'],
+      bk.paid ? ['مبلغ الاسترداد اللي فوق هيتطلب من «طلباتي وحجوزاتي» ويتراجع في الإدارة.', 'The refund above is requested from My orders & bookings and reviewed by admin.']
+              : ['ما اتدفعش مبلغ لسه، فمفيش استرداد.', 'Nothing was paid yet, so there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه.', 'Cancellation is final and cannot be undone.']
+    ],
+    confirmOnclick: "cancelBooking('" + escJs(id) + "')",
+    confirmAr: 'أكّد إلغاء الحجز ده', confirmEn: 'Confirm cancelling this booking'
+  }));
 }
 function cancelBooking(id){
   var bk = null; S.bookings.forEach(function(x){ if(x.id===id) bk=x; });
@@ -6225,10 +6315,25 @@ function askCancelTable(id){
   if(!tb) return;
   var rf = refundFor(tb.date, tb.time);
   var refundable = rf.pct===100;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء حجز الطاولة '+esc(tb.no)+'</h3>'
-    + '<p>المطعم: <b>'+esc(bizOf(tb.biz).name)+'</b> — '+esc(tb.date)+' الساعة '+fmtHour(tb.time)+' — العربون: <b>'+egp(tb.deposit)+'</b></p>'
-    + '<div class="notice '+(refundable?'notice-green':'notice-red')+'">'+icon('info')+'<span>'+(refundable ? 'الإلغاء قبل أكثر من 24 ساعة من الموعد — سيُسترد العربون كاملًا: <b>'+egp(tb.deposit)+'</b>' : 'تبقّى أقل من 24 ساعة على الموعد — وفق الشروط المعلنة <b>لا يُسترد العربون</b> عند هذا الإلغاء.')+'</span></div>'
-    + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelTable(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء حجز الطاولة', titleEn: 'Cancel table booking', ref: tb.no || '',
+    rows: [
+      ['رقم الحجز', 'Booking number', esc(tb.no || '—')],
+      ['المطعم', 'Restaurant', escU((bizOf(tb.biz) || {}).name || '—')],
+      ['الموعد', 'When', esc(tb.date) + ' — ' + fmtHour(tb.time) + (tb.guests ? ' — ' + tb.guests + ' ' + dnT('أشخاص', 'guests') : '')],
+      ['العربون', 'Deposit', '<span class="price">' + egp(tb.deposit) + '</span>'],
+      ['الاسترداد حسب الشروط', 'Refund under the terms', refundable ? dnT('العربون كامل (الإلغاء قبل أكثر من 24 ساعة)', 'Full deposit (cancelling more than 24 hours ahead)') : dnT('لا يُسترد العربون (تبقّى أقل من 24 ساعة)', 'Deposit not refunded (less than 24 hours left)')]
+    ],
+    effects: [
+      ['حجز الطاولة ده بس هيتلغي — حسابك وحجوزاتك التانية زي ما هي.', 'Only this table booking is cancelled — your account and other bookings stay untouched.'],
+      ['الطاولة هتتحرر لغيرك والمطعم هيوصله إشعار بالإلغاء.', 'The table is freed for others and the restaurant is notified.'],
+      tb.paid ? ['استرداد العربون حسب اللي فوق هيتطلب من «طلباتي وحجوزاتي» ويتراجع في الإدارة.', 'Any deposit refund above is requested from My orders & bookings and reviewed by admin.']
+              : ['ما اتدفعش عربون لسه، فمفيش استرداد.', 'No deposit was paid yet, so there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه.', 'Cancellation is final and cannot be undone.']
+    ],
+    confirmOnclick: "cancelTable('" + escJs(id) + "')",
+    confirmAr: 'أكّد إلغاء حجز الطاولة ده', confirmEn: 'Confirm cancelling this table booking'
+  }));
 }
 function cancelTable(id){
   var tb = null; S.tableBookings.forEach(function(x){ if(x.id===id) tb=x; });
@@ -6294,6 +6399,49 @@ function dnGuestSettingsHTML(){
     + '<button class="btn btn-soft" onclick="openPolicyPage(\'terms\')">شروط الاستخدام</button>'
     + '<button class="btn btn-soft" onclick="mineTab=\'help\';render()">مركز المساعدة</button></div></section>';
 }
+
+/* CUS-098: a REAL profile, distinct from Settings. Profile = who I am
+   (name/email/mobile/role/status + account actions); Settings stays
+   language/appearance/policies only. Never title one as the other. */
+function dnProfileHTML(){
+  var a = (typeof S !== 'undefined' && S.account) || {};
+  var cu = null; try{ cu = (typeof currentCustomer === 'function') ? currentCustomer() : null; }catch(e){}
+  var name = a.name || (cu && cu.name) || '—';
+  var email = a.email || (cu && cu.email) || '—';
+  var phone = a.phone || (cu && cu.phone) || '—';
+  var status = (cu && cu.status) || a.status || 'active';
+  var statusHtml = status === 'active' ? '<span class="pill pill-paid">' + dnT('نشط', 'Active') + '</span>'
+    : (status === 'suspended' ? '<span class="pill pill-conf">' + dnT('موقوف مؤقت', 'Temporarily suspended') + '</span>'
+    : '<span class="pill pill-late">' + dnT('محظور', 'Blocked') + '</span>');
+  var roleAr = 'عميل', roleEn = 'Customer';
+  try{
+    if(S && S.isOwner && !(typeof actingAs !== 'undefined' && actingAs)){ roleAr = 'مالك المنصة'; roleEn = 'Platform owner'; }
+    else if(S && ((S.meVendorIds && S.meVendorIds.length) || S.meRole === 'vendor')){ roleAr = 'صاحب نشاط'; roleEn = 'Business owner'; }
+    else if(S && (S.meCourier || S.meRole === 'courier')){ roleAr = 'مسؤول توصيل'; roleEn = 'Delivery courier'; }
+    else if(S && S.meTeamMemberships && S.meTeamMemberships.length){ roleAr = 'عضو فريق في نشاط'; roleEn = 'Business team member'; }
+  }catch(e){}
+  var ownBiz = [];
+  try{ ownBiz = (S.businesses || []).filter(function(b){ return dnIsOwnBiz(b); }); }catch(e){}
+  var h = '<div class="sec-head"><h2>' + dnT('بياناتي الشخصية', 'My profile') + '</h2><span class="line"></span></div>'
+    + '<section class="card" style="padding:18px" data-profile="1">'
+    + '<div class="kv"><span>' + dnT('الاسم', 'Name') + '</span><b>' + escU(name) + '</b></div>'
+    + '<div class="kv"><span>' + dnT('البريد الإلكتروني (هوية الدخول)', 'Email (sign-in identity)') + '</span><b dir="ltr">' + esc(email) + '</b></div>'
+    + '<div class="kv"><span>' + dnT('رقم الموبايل', 'Mobile') + '</span><b dir="ltr">' + esc(phone) + '</b></div>'
+    + '<div class="kv"><span>' + dnT('نوع الحساب', 'Account type') + '</span><b>' + dnT(roleAr, roleEn) + '</b></div>'
+    + '<div class="kv"><span>' + dnT('حالة الحساب', 'Account status') + '</span><b>' + statusHtml + '</b></div>'
+    + (ownBiz.length ? '<div class="kv"><span>' + dnT('أنشطتي', 'My businesses') + '</span><b>' + ownBiz.map(function(b){ return escU(b.name); }).join('، ') + '</b></div>' : '')
+    + '<div class="kv"><span>' + dnT('عناويني المحفوظة', 'My saved addresses') + '</span><b>' + ((S.addresses || []).length) + '</b></div>'
+    + '<p class="small muted">' + dnT('دي بيانات حسابك الشخصية. اللغة والمظهر وسياسات المنصة في «الإعدادات» — شاشة تانية خالص.', 'These are your personal account details. Language, appearance and platform policies live in Settings — a separate screen.') + '</p>'
+    + '<div class="form-actions">'
+    + '<button class="btn btn-gold" onclick="w45EditMe()">' + dnT('تعديل بياناتي', 'Edit my details') + '</button>'
+    + '<button class="btn btn-soft" onclick="openChangePass()">' + dnT('تغيير كلمة المرور', 'Change password') + '</button>'
+    + '<button class="btn btn-soft" onclick="dnShowSessions()">' + dnT('أجهزتي المسجّلة', 'My registered devices') + '</button>'
+    + '<button class="btn btn-soft" onclick="mineTab=\'addresses\';render()">' + dnT('عناويني', 'My addresses') + '</button>'
+    + '<button class="btn btn-soft" onclick="mineTab=\'settings\';render()">' + dnT('الإعدادات', 'Settings') + '</button>'
+    + '<button class="btn btn-danger" onclick="doLogout()">' + dnT('تسجيل الخروج', 'Log out') + '</button>'
+    + '</div></section>';
+  return h;
+}
 function dnMyAdsTabHTML(){
   var mine = (S.listings||[]).filter(function(l){ return l.mine; });
   var h = '<div class="sec-head"><h2>إعلاناتي</h2><span class="line"></span><p>'+mine.length+' إعلان</p></div>';
@@ -6311,6 +6459,7 @@ function renderMine(){
     if(mineTab==='settings') return dnGuestSettingsHTML();
     return dnGuestGateHTML();
   }
+  if(mineTab==='profile') return mineHead() + dnProfileHTML();
   if(mineTab==='settings') return mineHead() + dnGuestSettingsHTML();
   if(mineTab==='favorites'){ try{ if(typeof refreshMyFavorites==='function') refreshMyFavorites(); }catch(e){} return mineHead() + renderFavoritesTab(); }
   if(mineTab==='loyalty' && !loyaltyVisibleForCustomer()) mineTab = 'orders';
@@ -6408,9 +6557,7 @@ function recBasketsTabHTML(){
       var next = '';
       try{ next = new Date(s.nextRunAt).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
       var cancelBtn = s.status === 'active'
-        ? (REC_CANCEL_ARMED === s.id
-          ? '<button class="btn btn-danger btn-sm" onclick="recCancelSub(\'' + s.id + '\', true)">اضغط تاني للتأكيد — الإلغاء يوقف المسودات الجاية على طول</button>'
-          : '<button class="btn btn-ghost btn-sm" onclick="recCancelSub(\'' + s.id + '\', false)">إلغاء الاشتراك</button>')
+        ? '<button class="btn btn-ghost btn-sm" onclick="recAskCancelSub(\'' + s.id + '\')">إلغاء الاشتراك الأسبوعي</button>'
         : '<span class="pill pill-conf">ملغى</span>';
       return '<section class="card" style="padding:12px 16px;margin-bottom:12px"><b>' + esc(s.name) + '</b> — ' + esc(s.vendorName || '')
         + ' <span class="pill ' + (s.status === 'active' ? 'pill-paid' : 'pill-conf') + '">' + (s.status === 'active' ? 'نشط' : 'ملغى') + '</span>'
@@ -6487,11 +6634,38 @@ function recConfirmDraft(draftId){
     REC_SUBS = null; REC_DRAFTS = null; recLoadAll();
   }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نأكد المسودة', true); });
 }
-/* ألغِ اشتراكًا: الضغطة الأولى تسليح، والثانية تأكيد — الإلغاء يوقف المسودات الجاية على طول. */
-function recCancelSub(id, armed){
-  if(!armed){ REC_CANCEL_ARMED = id; render(); return; }
+/* CUS-090: إلغاء الاشتراك الأسبوعي بتأكيد منفصل يلخّص الاشتراك
+   وأثر الإلغاء — مش ضغطة تانية على نفس الزر في القائمة. */
+function recAskCancelSub(id){
+  var s = null;
+  (REC_SUBS || []).forEach(function(x){ if(x.id === id) s = x; });
+  if(!s){ toast('ماقدرناش نلاقي الاشتراك — حدّث القائمة وحاول تاني.', true); return; }
+  var next = '';
+  try{ next = new Date(s.nextRunAt).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
+  var itemsTxt = (s.items || []).map(function(it){ return esc(it.nameSnapshot || it.name || 'صنف') + ' × ' + (it.quantity || 1); }).join('، ');
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء الاشتراك الأسبوعي', titleEn: 'Cancel weekly subscription', ref: '',
+    rows: [
+      ['اسم الاشتراك', 'Subscription name', escU(s.name || '—')],
+      ['المحل', 'Shop', escU(s.vendorName || '—')],
+      ['الموعد', 'Schedule', dnT('كل', 'Every') + ' ' + esc(REC_DAYS[s.dayOfWeek] || '') + ' — ' + esc(s.timeOfDay || '')],
+      ['التنفيذ الجاي', 'Next run', esc(next)],
+      ['الأصناف', 'Items', itemsTxt]
+    ],
+    effects: [
+      ['الاشتراك الأسبوعي ده بس هيتلغي — حسابك وطلباتك المؤكدة قبل كده زي ما هي ومش هتتلغي.', 'Only this weekly subscription is cancelled — your account and already-confirmed orders stay untouched.'],
+      ['مفيش مسودات جاية هتتجهز للاشتراك ده بعد الإلغاء.', 'No future drafts will be prepared for this subscription after cancelling.'],
+      ['مفيش خصم حصل ولا هيحصل بسبب الإلغاء — الدفع كان بيتم بس عند تأكيد كل مسودة بنفسك.', 'No charge was or will be made for cancelling — payment only ever happened when you confirmed a draft yourself.'],
+      ['تقدر تعمل اشتراك أسبوعي جديد من سلتك في أي وقت.', 'You can create a new weekly subscription from your cart at any time.']
+    ],
+    confirmOnclick: "recCancelSubGo('" + escJs(id) + "')",
+    confirmAr: 'أكّد إلغاء الاشتراك ده', confirmEn: 'Confirm cancelling this subscription'
+  }));
+}
+function recCancelSubGo(id){
   REC_CANCEL_ARMED = null;
   apiPatch('/recurring-orders/' + id + '/cancel', {}).then(function(){
+    closeModal();
     toast('تم إلغاء الاشتراك الأسبوعي — مفيش مسودات جاية هتتجهز.');
     REC_SUBS = null; recLoadAll();
   }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نلغي الاشتراك', true); });
@@ -6499,7 +6673,7 @@ function recCancelSub(id, armed){
 function mineHead(){
   /* إشعارات الحساب الحالي بس: أي إشعار موسوم بـ userId لا يظهر إلا لصاحبه */
   var notifs = S.notifications.filter(function(n){ return n.to==='customer' && (!n.userId || n.userId===S.currentCustomerId); }).slice(0,5);
-  var _mt = {orders:'طلباتي وحجوزاتي',favorites:'مفضلتي',reports:'تقاريري',payments:'مدفوعاتي',refunds:'طلبات الاسترداد',tracking:'تتبع طلبي',wallet:'محفظتي',wallettx:'حركات محفظتي',addresses:'عناويني',baskets:'سلاتي المحفوظة',apps:'تقديماتي على الوظائف',ads:'إعلاناتي',tickets:'تذاكري',newticket:'فتح تذكرة دعم',help:'مركز المساعدة',join:'الانضمام للمنصة',settings:'الإعدادات',loyalty:'نقاطي ومكافآتي'}[mineTab] || 'حسابي';
+  var _mt = {orders:'طلباتي وحجوزاتي',favorites:'مفضلتي',reports:'تقاريري',payments:'مدفوعاتي',refunds:'طلبات الاسترداد',tracking:'تتبع طلبي',wallet:'محفظتي',wallettx:'حركات محفظتي',addresses:'عناويني',baskets:'سلاتي المحفوظة',apps:'تقديماتي على الوظائف',ads:'إعلاناتي',tickets:'تذاكري',newticket:'فتح تذكرة دعم',help:'مركز المساعدة',join:'الانضمام للمنصة',settings:'الإعدادات',profile:'بياناتي الشخصية',loyalty:'نقاطي ومكافآتي'}[mineTab] || 'حسابي';
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>حسابي</span> ‹ <span>'+_mt+'</span></nav>'
     + '<div class="panel-head"><h1>'+_mt+'</h1></div>'
     + '<div class="tabs">'
@@ -6516,10 +6690,12 @@ function mineHead(){
     + '<button class="tab-btn'+(mineTab==='ads'?' active':'')+'"'+(mineTab==='ads'?' aria-current="true"':'')+' data-focus-key="mine-ads" onclick="mineTab=\'ads\';render()">إعلاناتي</button>'
     + '<button class="tab-btn'+(mineTab==='help'?' active':'')+'"'+(mineTab==='help'?' aria-current="true"':'')+' data-focus-key="mine-help" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
     + '<button class="tab-btn'+(mineTab==='join'?' active':'')+'"'+(mineTab==='join'?' aria-current="true"':'')+' data-focus-key="mine-join" onclick="mineTab=\'join\';render()">الانضمام للمنصة'+(myJoinPendingCount()?' ('+myJoinPendingCount()+' قيد المراجعة)':'')+'</button>'
+    + '<button class="tab-btn'+(mineTab==='profile'?' active':'')+'"'+(mineTab==='profile'?' aria-current="true"':'')+' data-focus-key="mine-profile" onclick="mineTab=\'profile\';render()">بياناتي الشخصية</button>'
+    + '<button class="tab-btn'+(mineTab==='settings'?' active':'')+'"'+(mineTab==='settings'?' aria-current="true"':'')+' data-focus-key="mine-settings" onclick="mineTab=\'settings\';render()">الإعدادات</button>'
     + '</div>'
     + (mineTab==='orders' && typeof sellRouteHTML === 'function' ? sellRouteHTML() : '');
   if(typeof COURIER_AS_CUSTOMER !== 'undefined' && COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب التوصيل بتاعك — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
-  if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب نشاطك «' + escU((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
+  if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب نشاطك «' + escU((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي نشاط تاني بحسابك نفسه، والطلب من نشاطك نفسه مقفول. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
   /* R9/5a: حمّل عمليات الدفع من الخادم عند فتح «حسابي» حتى يتحدث عدّاد
      «مدفوعاتي» قبل دخول التبويب نفسه */
   try{ if(typeof w8LoadMyPayments==='function' && !W8_MY_PAYMENTS && !(typeof W8_MY_PAYMENTS_ERR!=='undefined' && W8_MY_PAYMENTS_ERR) && !window.__w8PayLoading){ window.__w8PayLoading = true; w8LoadMyPayments().then(function(){ window.__w8PayLoading = false; try{ if(view.page==='mine') render(); }catch(e){} }); } }catch(e){}
@@ -15338,11 +15514,27 @@ function askCancelSvc(id){
   var sv = null; S.svcBookings.forEach(function(x){ if(x.id===id) sv=x; });
   if(!sv) return;
   var rf = refundForSvc(sv.date, sv.time);
-  var amt = Math.round(sv.price * rf.pct / 100);
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الحجز '+ltr(sv.no)+'</h3>'
-    + '<p><b>'+esc(sv.title)+'</b> — '+esc(sv.date)+' '+fmtHour(sv.time)+' — المدفوع: <b>'+egp(sv.price)+'</b></p>'
-    + '<div class="notice '+(rf.pct===100?'notice-green':(rf.pct===50?'notice-gold':'notice-red'))+'">'+icon('info')+'<span>وفق سياسة الإلغاء المعلنة: <b>'+esc(rf.label)+'</b> — مبلغ الاسترداد: <b>'+egp(amt)+'</b></span></div>'
-    + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelSvc(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  var amt = sv.paid ? Math.round(sv.price * rf.pct / 100) : 0;
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء حجز الخدمة', titleEn: 'Cancel service booking', ref: sv.no || '',
+    rows: [
+      ['رقم الحجز', 'Booking number', esc(sv.no || '—')],
+      ['الخدمة', 'Service', escU(sv.title || '—')],
+      ['مقدم الخدمة', 'Provider', escU(((bizOf(sv.biz) || {}).name) || '—')],
+      ['الموعد', 'When', esc(sv.date) + ' — ' + fmtHour(sv.time)],
+      ['المبلغ', 'Amount', '<span class="price">' + egp(sv.price) + '</span>'],
+      ['الاسترداد حسب السياسة', 'Refund under the policy', esc(rf.label) + ' — <b>' + egp(amt) + '</b>']
+    ],
+    effects: [
+      ['حجز الخدمة ده بس هيتلغي — حسابك وحجوزاتك التانية زي ما هي.', 'Only this service booking is cancelled — your account and other bookings stay untouched.'],
+      ['الفترة هتتحرر لغيرك ومقدم الخدمة هيوصله إشعار بالإلغاء.', 'The slot is freed for others and the provider is notified.'],
+      sv.paid ? ['مبلغ الاسترداد اللي فوق هيتطلب من «طلباتي وحجوزاتي» ويتراجع في الإدارة.', 'The refund above is requested from My orders & bookings and reviewed by admin.']
+              : ['ما اتدفعش مبلغ لسه، فمفيش استرداد.', 'Nothing was paid yet, so there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه.', 'Cancellation is final and cannot be undone.']
+    ],
+    confirmOnclick: "cancelSvc('" + escJs(id) + "')",
+    confirmAr: 'أكّد إلغاء حجز الخدمة ده', confirmEn: 'Confirm cancelling this service booking'
+  }));
 }
 function cancelSvc(id){
   var sv = null; S.svcBookings.forEach(function(x){ if(x.id===id) sv=x; });
@@ -15406,9 +15598,25 @@ function askCancelMed(id){
   /* R35 fix (Fields D3 sub-defect) — an unpaid appointment has nothing
      to refund: the dialog shows 0, like cancelSvc/cancelBooking do. */
   var amt = a.paid ? Math.round(a.fee * rf.pct / 100) : 0;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الموعد '+ltr(a.no)+'</h3>'
-    + '<div class="notice '+(rf.pct===100?'notice-green':(rf.pct===50?'notice-gold':'notice-red'))+'">'+icon('info')+'<span>وفق سياسة الإلغاء: <b>'+esc(rf.label)+'</b> — مبلغ الاسترداد: <b>'+egp(amt)+'</b>. هتتحرر الفترة على طول لمرضى آخرين.</span></div>'
-    + '<div class="form-actions"><button class="btn btn-danger" onclick="cancelMed(\''+id+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء موعد الطبيب', titleEn: 'Cancel doctor appointment', ref: a.no || '',
+    rows: [
+      ['رقم الموعد', 'Appointment number', esc(a.no || '—')],
+      ['الطبيب / العيادة', 'Doctor / clinic', escU(a.doctorName || ((bizOf(a.biz) || {}).name) || '—')],
+      ['الموعد', 'When', esc(a.date) + ' — ' + fmtHour(a.time)],
+      ['الكشف', 'Fee', '<span class="price">' + egp(a.fee) + '</span>'],
+      ['الاسترداد حسب السياسة', 'Refund under the policy', esc(rf.label) + ' — <b>' + egp(amt) + '</b>']
+    ],
+    effects: [
+      ['الموعد ده بس هيتلغي — حسابك ومواعيدك التانية زي ما هي.', 'Only this appointment is cancelled — your account and other appointments stay untouched.'],
+      ['الفترة هتتحرر على طول لمرضى آخرين والعيادة هيوصلها إشعار.', 'The slot is freed immediately for other patients and the clinic is notified.'],
+      a.paid ? ['مبلغ الاسترداد اللي فوق هيتطلب من «طلباتي وحجوزاتي» ويتراجع في الإدارة.', 'The refund above is requested from My orders & bookings and reviewed by admin.']
+             : ['ما اتدفعش مبلغ لسه، فمفيش استرداد.', 'Nothing was paid yet, so there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه — احجز موعد جديد لو احتجته.', 'Cancellation is final and cannot be undone — book a new appointment if you need one.']
+    ],
+    confirmOnclick: "cancelMed('" + escJs(id) + "')",
+    confirmAr: 'أكّد إلغاء الموعد ده', confirmEn: 'Confirm cancelling this appointment'
+  }));
 }
 function cancelMed(id){
   var a = null; S.medAppts.forEach(function(x){ if(x.id===id) a=x; });
@@ -18122,7 +18330,31 @@ function vendorSvcReqTab(b){
 /* R35 (S4-D12): the customer cancels his own open service request. */
 function w3CancelSvcRequest(serverId){
   if(!serverId) return;
+  var r = null;
+  try{ (S.svcRequests || []).forEach(function(x){ if(x.serverId === serverId) r = x; }); }catch(e){}
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء طلب الخدمة', titleEn: 'Cancel service request', ref: (r && r.no) || '',
+    rows: [
+      ['رقم الطلب', 'Request number', esc((r && r.no) || '—')],
+      ['نوع الخدمة', 'Service type', escU((r && r.type) || '—')],
+      ['المكان والموعد', 'Place & when', r ? escU(r.area || '') + ' — ' + esc(r.date || '') + ' ' + fmtHour(r.time || 0) : ''],
+      ['وصف المشكلة', 'Problem description', escU((r && r.desc) || '')],
+      ['الحالة دلوقتي', 'Current status', esc((r && r.status) || '—')]
+    ],
+    effects: [
+      ['طلب الخدمة ده بس هيتلغي — حسابك وطلباتك التانية زي ما هي.', 'Only this service request is cancelled — your account and other requests stay untouched.'],
+      ['عروض الأسعار المرتبطة بالطلب ده هتقف، ومقدمو الخدمة مش هيقدروا يكملوا عليه.', 'Quotes tied to this request stop and providers cannot continue on it.'],
+      ['مفيش دفع تم على الطلب ده قبل اختيار عرض، فمفيش استرداد.', 'No payment was made on this request before choosing a quote, so there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه — اعمل طلب جديد لو احتجت الخدمة.', 'Cancellation is final and cannot be undone — create a new request if you still need the service.']
+    ],
+    confirmOnclick: "w3CancelSvcRequestGo('" + escJs(serverId) + "')",
+    confirmAr: 'أكّد إلغاء طلب الخدمة ده', confirmEn: 'Confirm cancelling this service request'
+  }));
+}
+function w3CancelSvcRequestGo(serverId){
+  if(!serverId) return;
   apiPatch('/service-requests/' + serverId, {status: 'cancelled'}).then(function(){
+    closeModal();
     w3SyncSvcRequests().then(function(){ try{ render(); }catch(e){} });
     toast('اتلغى طلب الخدمة.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نلغي الطلب.', true); });
@@ -24881,7 +25113,7 @@ function renderHome(){
      status==='approved' على الخادم. */
   var top = S.products.filter(function(p){ if(!prodVisible(p)) return false; var b = bizOf(p.biz); if(!b || !b.active) return false; return true; }).slice().sort(function(a,b){return (b.orders||0)-(a.orders||0);}).slice(0,8);
   var h = '';
-  if(VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:0 0 12px">'+icon('store')+'<span>أنت بتتصفح دلوقتي من حساب نشاطك «'+esc(bizOf(VENDOR_BIZ)?bizOf(VENDOR_BIZ).name:'')+'» — تطلب والحجز من أي قسم آخر بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
+  if(VENDOR_AS_CUSTOMER){ var _ownHome = (S.businesses || []).filter(function(b){ return dnIsOwnBiz(b); }); h += '<div class="notice notice-gold" data-self-order-blocked="1" style="margin:0 0 12px">'+icon('store')+'<span><b>' + dnT('وضع التصفح كعميل — الطلب الذاتي مقفول', 'Browsing as a customer — self-ordering is blocked') + '</b> — ' + dnT('أنت بتتصفح من حساب نشاطك', 'You are browsing from your business account') + ' «'+esc(_ownHome.map(function(b){ return b.name; }).join('، ') || (bizOf(VENDOR_BIZ)?bizOf(VENDOR_BIZ).name:''))+'». ' + dnT('اطلب واحجز من أي نشاط تاني بحسابك نفسه، أما نشاطك فهيظهر بعلامة «نشاطك» ومش هتقدر تطلب منه.', 'Order and book from any other business with this account; your own business is marked “Your business” and cannot be ordered from.') + ' <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">' + dnT('عودة إلى إدارة نشاطي', 'Back to managing my business') + '</button></span></div>'; }
   if(COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:0 0 12px">' + icon('store') + '<span>أنت بتتصفح دلوقتي من حساب التوصيل بتاعك — تطلب والحجز من أي قسم آخر بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
   h += '<section class="hero"><h1>'+esc(citySlogan())+'</h1>'
      + '<p>اطلب من مطاعم ومحلات '+esc(cityName())+'، احجز ملعبًا، اعثر على طبيب أو صيدلية أو خدمة منزلية — كل أنشطة '+esc(cityCoverage())+' في تطبيق واحد.</p>'
@@ -25156,7 +25388,8 @@ function prodCard(p, showBiz){
   var isNoPay = !!(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1);
   var isOrderable = !!(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1);
   var noPayHtml = '<span class="small muted">تواصل مع صاحب النشاط على طول — هذا القسم بلا دفع داخل التطبيق</span>';
-  var stockHtml = isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc ? (isNoPay ? noPayHtml : '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>') : (!isOrderable ? noPayHtml : (!qtyOut(p) ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>')));  var extraBtns = '';
+  var _ownProd = dnIsOwnBiz(b);
+  var stockHtml = _ownProd ? '<span class="pill pill-conf" data-self-order-blocked="1">' + dnT('نشاطك — الطلب الذاتي مقفول', 'Your business — self-ordering blocked') + '</span>' : (isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc ? (isNoPay ? noPayHtml : '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>') : (!isOrderable ? noPayHtml : (!qtyOut(p) ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>'))));  var extraBtns = '';
   /* F32 DISCOVERY — pin/star (same mechanism as the vendor/category
      stars) + «notify me» on an out-of-stock product: one bell tap
      subscribes the account; the server notifies once per restock. */
@@ -25164,10 +25397,10 @@ function prodCard(p, showBiz){
   var _pstar = '<button title="'+(_pfav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+(_pfav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(p.name)+'" onclick="toggleFavProduct(\''+p.id+'\')" style="border:0;background:transparent;font-size:1.25rem;cursor:pointer;color:'+(_pfav?'#c19a3f':'var(--line)')+';padding:0 2px;vertical-align:middle">'+(_pfav?'★':'☆')+'</button>';
   var _watching = (S.stockWatch||[]).indexOf(p.id)>-1;
   var _notifyHtml = '';
-  if(!isGov && !isSvc && isOrderable && qtyOut(p) && !isOpenQty(p)){
+  if(!_ownProd && !isGov && !isSvc && isOrderable && qtyOut(p) && !isOpenQty(p)){
     _notifyHtml = '<div style="margin-top:8px"><button class="btn '+(_watching?'btn-green':'btn-soft')+' btn-sm" onclick="toggleStockWatch(\''+p.id+'\')">🔔 '+(_watching?'سيصلك إشعار عند التوفر ✓ — إلغاء التنبيه':'نبّهني عند التوفر')+'</button></div>';
   }
-  if(b && b.cat==='food' && !qtyOut(p)) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
+  if(!_ownProd && b && b.cat==='food' && !qtyOut(p)) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp && !isGov){
     var alts = S.products.filter(function(x){ if(!(x.cmp===p.cmp && x.biz!==p.biz && prodVisible(x))) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; });
     if(alts.length) extraBtns += '<button class="btn btn-ghost btn-sm" style="flex:1" onclick="openCompare(\''+p.id+'\')">قارن السعر في المحلات الأخرى</button>';
@@ -25274,6 +25507,7 @@ function renderProductPage(){
     h += dnCheckoutStepsHTML(0);
   if(b && b.closedStatus && b.closedStatus.closed) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>';
   if(b && !b.active) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة — ماينفعش الطلب منه دلوقتي.</span></div>';
+  if(b) h += dnSelfOrderBlockedHTML(b);
   h += '<div class="dn-product-detail">' + prodCard(p, true) + '</div>';
   h += '<div class="form-actions" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">'
     + (b ? '<button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">عرض كل منتجات '+escU(b.name)+'</button>' : '')
@@ -25298,6 +25532,7 @@ function renderBizPage(){
   var w23OwnBizPage = (typeof w4IsOwner === 'function' && w4IsOwner()) || (b.ownerId && S.account && S.account.customerId && b.ownerId===S.account.customerId);
   var prods = (!b.active && !w23OwnBizPage) ? [] : S.products.filter(function(p){return p.biz===b.id && prodVisible(p);});
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+b.cat+'\')">'+esc(c?c.name:'')+'</button> ‹ <span>'+escU(b.name)+'</span></nav>';
+  h += dnSelfOrderBlockedHTML(b);
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
   h += '<section class="card dn-fab-clearance-card" style="overflow:hidden">'
      + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" data-no-i18n alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
@@ -32416,12 +32651,33 @@ payLineTable = function(tb){
 function w3AskCancelOrder(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
   if(!o) return;
-  var __who = o.isOpenRequest ? 'طلبك المفتوح من «'+esc(o.shopName||'')+'»' : '«'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+'»';
-  var __amt = o.isOpenRequest ? (o.cashTotalDue!=null ? o.cashTotalDue : o.payableTotal) : o.total;
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+esc(o.no||'')+'</h3>'
-    + '<p>سيُلغى الطلب «'+esc(o.no||'')+'» لدى '+__who+' — الإجمالي: <b class="price">'+egp(__amt)+'</b></p>'
-    + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
-    + '<div class="form-actions"><button class="btn btn-danger" onclick="w3CancelOrder(\''+localId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  var bizName = o.isOpenRequest ? (o.shopName || '') : ((bizOf(o.biz) || {}).name || '');
+  var amt = o.isOpenRequest ? (o.cashTotalDue!=null ? o.cashTotalDue : o.payableTotal) : o.total;
+  var items = (o.itemsRaw || o.items || []);
+  var itemsTxt = items.length ? items.map(function(it){ return esc(it.nameSnapshot || it.nameAr || it.name || 'صنف') + ' × ' + (it.quantity || it.qty || 1); }).join('، ') : '';
+  var paid = !!(o.paid || o.paymentStatus === 'paid' || o.receiptAmount);
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء الطلب', titleEn: 'Cancel order', ref: o.no || '',
+    rows: [
+      ['رقم الطلب', 'Order number', esc(o.no || '—')],
+      ['النشاط', 'Business', escU(bizName || '—')],
+      ['الأصناف', 'Items', itemsTxt],
+      ['الإجمالي', 'Total', '<span class="price">' + egp(amt) + '</span>'],
+      ['حالة الطلب دلوقتي', 'Current status', esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(o.serverStatus || o.status) : (o.status || '—'))],
+      ['حالة الدفع', 'Payment status', paid ? dnT('مدفوع', 'Paid') : dnT('لسه ما اتدفعش', 'Not paid yet')]
+    ],
+    effects: [
+      ['الطلب ده بس هيتلغي — حسابك وطلباتك التانية زي ما هي.', 'Only this order is cancelled — your account and other orders stay untouched.'],
+      ['صاحب النشاط هيوصله إشعار بالإلغاء، وأي توصيل مرتبط بالطلب هيقف.', 'The business is notified of the cancellation and any delivery tied to this order stops.'],
+      ['الأصناف المحجوزة هترجع للمخزون.', 'Reserved items go back into stock.'],
+      paid ? ['المبلغ المدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة المنصة ويظهر في «مدفوعاتي».', 'The amount actually paid gets a refund request under the platform policy, shown in My payments.']
+           : ['ما اتدفعش مبلغ لسه، فمفيش استرداد.', 'Nothing was paid yet, so there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه — لو عاوز الطلب تاني اعمل طلب جديد.', 'Cancellation is final and cannot be undone — place a new order if you want it again.']
+    ],
+    reasonId: 'w3-cancel-reason',
+    confirmOnclick: "w3CancelOrder('" + escJs(localId) + "')",
+    confirmAr: 'أكّد إلغاء الطلب ده', confirmEn: 'Confirm cancelling this order'
+  }));
 }
 /* R26 (W1): نصّ توست الإلغاء الصادق — الخادم يردّ دائمًا بكتلة refund
    حتى للملغى غير المدفوع (amount 0 وrule/status 'not_paid' وrequest
@@ -41277,10 +41533,23 @@ function w4CancelUnified(kind, id){
         toast('ماقدرناش نلاقي الطلب — حدّث القائمة وحاول تاني.', true);
         return;
       }
-      openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+esc(rx.no||'')+'</h3>'
-        + '<p>سيُلغى الطلب «'+esc(rx.no||'')+'» لدى «'+esc(bizOf(rx.biz)?bizOf(rx.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(rx.price||0)+'</b></p>'
-        + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
-        + '<div class="form-actions"><button class="btn btn-danger" onclick="w4CancelRxGo(\''+escJs(rx.serverId||'')+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+      openModal(dnCancelConfirmHTML({
+        titleAr: 'إلغاء طلب الروشتة', titleEn: 'Cancel prescription order', ref: rx.no || '',
+        rows: [
+          ['رقم الطلب', 'Order number', esc(rx.no || '—')],
+          ['الصيدلية', 'Pharmacy', escU((bizOf(rx.biz) || {}).name || '—')],
+          ['الإجمالي', 'Total', '<span class="price">' + egp(rx.price || 0) + '</span>']
+        ],
+        effects: [
+          ['طلب الروشتة ده بس هيتلغي — حسابك وطلباتك التانية زي ما هي.', 'Only this prescription order is cancelled — your account and other orders stay untouched.'],
+          ['الصيدلية هيوصلها إشعار بالإلغاء وأي توصيل مرتبط هيقف.', 'The pharmacy is notified and any tied delivery stops.'],
+          ['أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة المنصة؛ لو ما اتدفعش حاجة مفيش استرداد.', 'Any amount actually paid gets a refund request under the platform policy; if nothing was paid there is no refund.'],
+          ['الإلغاء نهائي وماينفعش التراجع عنه.', 'Cancellation is final and cannot be undone.']
+        ],
+        reasonId: 'w3-cancel-reason',
+        confirmOnclick: "w4CancelRxGo('" + escJs(rx.serverId || '') + "')",
+        confirmAr: 'أكّد إلغاء طلب الروشتة ده', confirmEn: 'Confirm cancelling this prescription order'
+      }));
       return;
     }
     /* GAPS: a viewing request is NOT a booking — resolve its server
@@ -41317,7 +41586,24 @@ function w4CancelUnified(kind, id){
    Confirm dialog, then the viewing status route. */
 function w4AskCancelViewing(serverId){
   if(!serverId || String(serverId).indexOf('srv') === 0){ toast('ماقدرناش نلغي — معرّف غير صالح. حدّث القائمة وحاول تاني.', true); return; }
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء طلب المعاينة</h3><p>هيتلغي طلب المعاينة نهائي وماينفعش ترجع فيه — والفترة هتبقى متاحة تاني لغيرك.</p><div class="form-actions"><button class="btn btn-danger" onclick="w4CancelViewingGo(\''+serverId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  var vr = null;
+  try{ (S.viewingRequests || []).forEach(function(x){ if(x.serverId === serverId || x.id === serverId) vr = x; }); }catch(e){}
+  openModal(dnCancelConfirmHTML({
+    titleAr: 'إلغاء طلب المعاينة', titleEn: 'Cancel viewing request', ref: (vr && vr.no) || '',
+    rows: [
+      ['رقم الطلب', 'Request number', esc((vr && vr.no) || '—')],
+      ['العقار / النشاط', 'Property / business', escU((vr && (vr.title || vr.bizName || ((bizOf(vr.biz) || {}).name))) || '—')],
+      ['الموعد', 'When', vr ? esc(String(vr.date || vr.requestedAt || '—')) + (vr.time != null ? ' — ' + fmtHour(vr.time) : '') : '']
+    ],
+    effects: [
+      ['طلب المعاينة ده بس هيتلغي — حسابك وطلباتك التانية زي ما هي.', 'Only this viewing request is cancelled — your account and other requests stay untouched.'],
+      ['الفترة هتبقى متاحة تاني لغيرك وصاحب النشاط هيوصله إشعار.', 'The slot becomes available to others again and the business owner is notified.'],
+      ['مفيش مبلغ مدفوع على طلب المعاينة، فمفيش استرداد.', 'No amount was paid for a viewing request, so there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه.', 'Cancellation is final and cannot be undone.']
+    ],
+    confirmOnclick: "w4CancelViewingGo('" + escJs(serverId) + "')",
+    confirmAr: 'أكّد إلغاء طلب المعاينة ده', confirmEn: 'Confirm cancelling this viewing request'
+  }));
 }
 function w4CancelViewingGo(serverId){
   apiPatch('/viewing-requests/' + serverId + '/status', {status: 'cancelled'}).then(function(){
@@ -41355,8 +41641,31 @@ function w4CancelRxGo(serverId){
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نلغي الطلب.', true); });
 }
 function w4CancelDirect(kind, serverId){
-  var title = (kind === 'order') ? 'إلغاء الطلب' : 'إلغاء الحجز';
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+title+'</h3><p>سيُلغى هذا العنصر نهائي وماينفعش التراجع.</p><div class="form-actions"><button class="btn btn-danger" onclick="w4CancelDirectGo(\''+kind+'\',\''+serverId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  var ent = null, titleAr = (kind === 'order') ? 'إلغاء الطلب' : 'إلغاء الحجز';
+  var titleEn = (kind === 'order') ? 'Cancel order' : 'Cancel booking';
+  try{
+    var list = (typeof mineUnifiedList === 'function') ? mineUnifiedList() : [];
+    for(var i=0;i<list.length;i++){ if(list[i] && list[i].ent && list[i].ent.serverId === serverId){ ent = list[i]; break; } }
+  }catch(e){}
+  var e2 = (ent && ent.ent) || {};
+  openModal(dnCancelConfirmHTML({
+    titleAr: titleAr, titleEn: titleEn, ref: e2.no || (ent && ent.no) || '',
+    rows: [
+      ['النوع', 'Type', esc((ent && ent.typeLabel) || titleAr)],
+      ['الرقم', 'Number', esc(e2.no || (ent && ent.no) || '—')],
+      ['النشاط', 'Business', escU((ent && ent.provider) || ((bizOf(e2.biz) || {}).name) || '—')],
+      ['التفاصيل', 'Details', escU((ent && ent.details) || '')],
+      ['المبلغ', 'Amount', (ent && ent.amount) ? '<span class="price">' + egp(ent.amount) + '</span>' : (e2.total != null ? '<span class="price">' + egp(e2.total) + '</span>' : '')]
+    ],
+    effects: [
+      ['العنصر المذكور فوق بس هيتلغي — حسابك وباقي طلباتك وحجوزاتك زي ما هي.', 'Only the item named above is cancelled — your account and your other orders/bookings stay untouched.'],
+      ['صاحب النشاط هيوصله إشعار بالإلغاء، وأي فترة أو توصيل مرتبط هيتحرر/يقف.', 'The business owner is notified, and any tied slot or delivery is freed/stopped.'],
+      ['أي مبلغ مدفوع فعلًا هيتفتح له طلب استرداد حسب سياسة الإلغاء المعلنة؛ لو ما اتدفعش حاجة مفيش استرداد.', 'Any amount actually paid gets a refund request under the published cancellation policy; if nothing was paid there is no refund.'],
+      ['الإلغاء نهائي وماينفعش التراجع عنه.', 'Cancellation is final and cannot be undone.']
+    ],
+    confirmOnclick: "w4CancelDirectGo('" + escJs(kind) + "','" + escJs(serverId) + "')",
+    confirmAr: 'أكّد الإلغاء', confirmEn: 'Confirm cancellation'
+  }));
 }
 function w4CancelDirectGo(kind, serverId){
   /* R20 (Y1): a local mirror id (srv-…) must never reach the API — it 404s and leaves the confirm dialog open. Refuse loudly instead. */
@@ -56399,7 +56708,6 @@ var DICT = {
 'التأكيد ينشئ طلبًا عاديًا — تدفع بعدها بالإيصال كأي طلب، ومفيش أي خصم قبل التأكيد.':'Confirming creates a regular order — you then pay by receipt like any order, and there is no charge before confirmation.',
 'أكّد الطلب ونفّذه':'Confirm and place the order',
 'لسه مفيش اشتراك أسبوعي — أنشئ واحدًا من سلة الشراء الحالية بالأسفل.':'There\'s no weekly subscription yet — create one from your current shopping cart below.',
-'اضغط تاني للتأكيد — الإلغاء يوقف المسودات الجاية على طول':'Tap again to confirm — cancelling stops upcoming drafts immediately',
 'طريقة الدفع المفضلة':'Preferred payment method',
 'اشتراك أسبوعي جديد من سلتي الحالية':'New weekly subscription from my current cart',
 'سلتك فاضية دلوقتي — أضف منتجات من أي محل للسلة، وبعدها ارجع هنا تحوّلها لطلب أسبوعي ثابت.':'Your cart is empty right now — add products from any shop to the cart, then come back here to turn it into a fixed weekly order.',
@@ -57600,7 +57908,6 @@ var DICT = {
 'تعديل بيانات العضو':'Edit member details',
 'ماقدرناش نحمّل الملف الكامل.':'We couldn\'t load the full profile.',
 'هيتلغي طلب المعاينة نهائي وماينفعش ترجع فيه — والفترة هتبقى متاحة تاني لغيرك.':'The viewing request will be permanently cancelled and cannot be undone — and the slot will become available to others again.',
-'سيُلغى هذا العنصر نهائي وماينفعش التراجع.':'This item will be permanently cancelled and cannot be undone.',
 'كل طلباتي وحجوزاتي':'All my orders and bookings',
 'لا توجد عناصر مطابقة للفلتر الحالي — جرّب «إظهار الكل».':'No items match the current filter — try «Show all».',
 'ملغي — لا يظهر في التتبع النشط':'Cancelled — does not appear in active tracking',
@@ -60674,7 +60981,6 @@ var DICT = {
 'أنت الآن في لوحة «':'You are now in the “','أنت الآن تتصرف بصفة':'You are now acting as',
 'أي إجراء خارج صلاحيات الدور سيُمنع برسالة واضحة.':'Any action outside the role permissions will be blocked with a clear message.',
 'أنت الآن في وضع التصفح من حساب نشاطك «':'You are now browsing from your business account “',
-'اطلب واحجز من أي قسم آخر بحسابك نفسه، من غير أي تقييد.':'Order and book from any other section with the same account, with no restriction.',
 'أنت الآن تتصفح من حساب التوصيل الخاص بك — اطلب واحجز من أي قسم آخر بحسابك نفسه، دون أي تقييد.':'You are now browsing from your delivery account — order and book from any other section with the same account, with no restriction.',
 'أنت تتصفح كضيف الآن — لا توجد جلسة مسجّلة للخروج منها.':'You are browsing as a guest now — there is no signed-in session to sign out of.',
 'أنت بتتصفح دلوقتي من حساب نشاطك «':'You are now browsing from your business account “',
