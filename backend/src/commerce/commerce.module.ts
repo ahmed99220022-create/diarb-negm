@@ -3138,6 +3138,13 @@ export class CommerceService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    // CUS-101 (2026-12-17): self-order prevention on the server too —
+    // a vendor browsing as a customer may order from any OTHER
+    // business, never his own (fake order / self commission+refund
+    // loop). Platform owner (admin) exempt for operations/testing.
+    if (user.role !== 'admin' && vendor.ownerId === user.id) {
+      throw new ForbiddenException('ده نشاطك — ماينفعش تطلب من نشاطك بنفس حسابك. اطلب من أي نشاط تاني، أو افتح إدارة نشاطك.');
+    }
     // R3-D201: حد الكمية الموحّد (1,000,000 = حد مخزون Excel)
     // قبل أي فحص/حركة — كمية خيالية 400 عربي لا 500 overflow.
     // الحارس هنا ثانٍ بعد DTO لمن ينادي الخدمة بلا أنبوب تحقق.
@@ -12456,6 +12463,10 @@ export class CommerceService {
     await assertPaymentMethodOptionEnabled(this.config, dto.paymentMethod);
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    // CUS-101: self-booking prevention, mirror of createOrder above.
+    if (user.role !== 'admin' && vendor.ownerId === user.id) {
+      throw new ForbiddenException('ده نشاطك — ماينفعش تحجز من نشاطك بنفس حسابك. احجز من أي نشاط تاني، أو افتح إدارة نشاطك.');
+    }
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو
     // اللي يحدد — كله أونلاين (الافتراضي) يرفض الكاش؛ كله كاش يرفض
     // الأونلاين؛ التقسيم عربونه أونلاين دائمًا فالكاش مرفوض عند الإنشاء.
