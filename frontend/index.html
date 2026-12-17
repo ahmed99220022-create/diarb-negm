@@ -4461,9 +4461,9 @@ function dnTrackMoneyHTML(o, d, pickup){
   var feePart = pickup ? 'الاستلام من النشاط من غير رسوم توصيل'
     : (fee>0 ? ('رسوم التوصيل '+egp(fee)+' كاش عند التسليم') : 'من غير رسوم توصيل');
   var line;
-  if(o.paid || o.paymentStatus==='paid')
+  if((o.paid || o.paymentStatus==='paid') && o.receiptStatus!=='pending')
     line = 'قيمة الطلب '+egp(items)+' مدفوعة'+(mLabel?' ('+mLabel+')':'')+' — '+feePart+'.';
-  else if(o.status==='awaiting_payment_confirmation' || o.paymentStatus==='awaiting_payment_confirmation')
+  else if(o.status==='awaiting_payment_confirmation' || o.paymentStatus==='awaiting_payment_confirmation' || o.paymentStatus==='receipt_submitted' || o.receiptStatus==='pending')
     line = 'قيمة الطلب '+egp(items)+' اتحوّلت وبانتظار تأكيد النشاط لاستلامها — '+feePart+'.';
   else if(method==='cod' || method==='cash_on_delivery')
     line = 'هتدفع كاش عند التسليم: قيمة الطلب '+egp(items)+(fee>0?' + رسوم توصيل '+egp(fee):'')+' = '+egp(payable)+' — مش محتاج تدفع حاجة دلوقتي.';
@@ -7589,7 +7589,7 @@ function dnPayPlanLineHTML(e){
   };
   if(st==='cancelled' || st==='rejected'){
     h += '<p class="small muted" style="margin:8px 0 0">'+dnPick('المعاملة ملغية — مفيش دفع مطلوب.','This transaction is cancelled — no payment is due.')+'</p>';
-  } else if(ent.paid || ps==='paid'){
+  } else if((ent.paid || ps==='paid') && ent.receiptStatus!=='pending'){
     h += '<p class="small" style="margin:8px 0 0">✓ <b>'+dnPick('الدفع مكتمل','Payment complete')+'</b> — '+amt(total)+'</p>';
   } else if(ps==='awaiting_payment_confirmation' || ps==='receipt_submitted' || ent.receiptStatus==='pending'){
     h += '<p class="small muted" style="margin:8px 0 0">'+dnPick('الإيصال اتبعت وبانتظار تأكيد صاحب النشاط.','Receipt sent — awaiting the business confirmation.')+'</p>'
@@ -31947,7 +31947,13 @@ function w3OrderItemsText(o){
 function w3PayStatusLabel(ent){
   if(!ent) return '…';
   var ps = ent.paymentStatus;
+  /* P1 أمان/فلوس: إيصال معلّق = دفع غير مؤكد أبدًا، حتى لو صف قديم
+     paymentStatus='paid' وإيصالُه لسه pending (إعلان تحويل لم يؤكده
+     النشاط — نفس قاعدة bookingConfirmedPaidAmount في الخادم). */
+  if(ps==='partially_paid' && ent.receiptStatus==='pending') return 'العربون مؤكد — إيصال الباقي بانتظار تأكيد صاحب النشاط';
+  if(ent.receiptStatus==='pending' || ps==='receipt_submitted') return 'الإيصال اتبعت — بانتظار تأكيد صاحب النشاط، الدفع لسه مش مؤكد';
   if(ps==='paid') return 'مدفوع';
+  if(ps==='partially_paid') return 'مدفوع جزئيًا — لسه فيه باقي مستحق';
   if(ps==='awaiting_payment_confirmation'){
     var ml = ent.payMethod ? methodLabel(ent.payMethod) : '';
     return 'بانتظار تأكيد الدفع'+((ml && ml!=='—') ? ' — الطريقة: '+ml : '')+' — لم يؤكد صاحب النشاط استلام التحويل بعد';
@@ -32015,7 +32021,7 @@ function w3MirrorOrder(o){
     onlineTotal:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : (o.onlineTotal!=null ? Number(o.onlineTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0))))),
     subtotal:((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)), status:W3_ORDER_STATUS[o.status]||o.status, flow:'v2',
     address:(o.deliveryAddress || (o.address && o.address.fullText) || o.place || ''), addressObj:(o.address || null), deliveryPhone:(o.deliveryPhone || o.customerPhone || null), addressId:o.addressId||'', zone:w3ZoneIdForPlace(o.place),
-    payment:null, paid:o.paymentStatus==='paid', paymentStatus:o.paymentStatus||null,
+    payment:null, paid:(o.paymentStatus==='paid' && o.receiptStatus!=='pending'), paymentStatus:o.paymentStatus||null,
     payMethod:W3_LOCAL_METHOD[o.paymentMethod]||o.paymentMethod,
     userId:o.userId||'',
     mine:o.userId===w3MeId(),
@@ -32079,7 +32085,7 @@ function w3MirrorRxOrder(o){
   else if(o.status==='preparing') st = 'preparing';
   else if(o.status==='confirmed') st = 'confirmed';
   else if(o.status==='cancelled') st = 'cancelled';
-  else if(o.paymentStatus==='receipt_submitted') st = 'awaiting_payment_confirmation';
+  else if(o.paymentStatus==='receipt_submitted' || o.receiptStatus==='pending') st = 'awaiting_payment_confirmation';
   else if(o.paymentStatus==='paid') st = 'confirmed';
   else st = (price>0 ? 'pending_payment' : 'received');
   /* label/note: للروشتة (بلا أصناف) يأتيان من notes الخادم
@@ -32095,7 +32101,7 @@ function w3MirrorRxOrder(o){
     id:'srvrx-'+o.id, serverId:o.id, no:o.orderNumber || '', biz:o.vendorId,
     kind:(hasItems ? 'med' : 'rx'), label:label, price:price,
     note:note, status:st,
-    paid:o.paymentStatus==='paid', paymentStatus:o.paymentStatus||null,
+    paid:(o.paymentStatus==='paid' && o.receiptStatus!=='pending'), paymentStatus:o.paymentStatus||null,
     payMethod:W3_LOCAL_METHOD[o.paymentMethod]||o.paymentMethod||null, fee:Number(o.deliveryFee||0),
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
     onlineTotal:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : (o.onlineTotal!=null ? Number(o.onlineTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0))))),
@@ -32160,7 +32166,7 @@ function w3MirrorOrphanBooking(b){
   if(!b || w9IsDeleted('booking', b.id)) return null;
   var mine = b.userId===w3MeId();
   var st = W3_BK_STATUS[b.status]||b.status;
-  var paid = b.paymentStatus==='paid';
+  var paid = (b.paymentStatus==='paid' && b.receiptStatus!=='pending');
   var pm = W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod;
   var stParts = String(b.startTime||'0').split(':');
   var hh = parseInt(stParts[0],10) || 0;
@@ -32210,7 +32216,7 @@ function w3MirrorBooking(b){
   if(!r) return w3MirrorOrphanBooking(b);
   var mine = b.userId===w3MeId();
   var st = W3_BK_STATUS[b.status]||b.status;
-  var paid = b.paymentStatus==='paid';
+  var paid = (b.paymentStatus==='paid' && b.receiptStatus!=='pending');
   var pm = W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod;
   var stParts = String(b.startTime||'0').split(':');
   var hh = parseInt(stParts[0],10) || 0;
@@ -32345,7 +32351,7 @@ function w3MirrorServiceBooking(b){
     paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null),
     /* R35 fix (D-77) — same translation as tables: the server's
        'completed' reads 'done' («مكتملة») on the vendor panel. */
-    status:(b.status==='completed' ? 'done' : st), paid:(b.paymentStatus==='paid'), paymentStatus:b.paymentStatus||null,
+    status:(b.status==='completed' ? 'done' : st), paid:(b.paymentStatus==='paid' && b.receiptStatus!=='pending'), paymentStatus:b.paymentStatus||null,
     payMethod:(W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod), mine:mine,
     customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز '+(bizOf(b.vendorId)?bizOf(b.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
