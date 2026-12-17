@@ -556,3 +556,31 @@ implied-eval typing, unused-var omissions.
   after merge. Zero fail remaining.
 - Remaining: 56 unformatted spec files; full lint +
   gate on final merged SHA.
+
+## Batches 42-43 (spec files, final)
+- Spec phased formatting, smallest first (56 unformatted spec
+  files remained after batch 41): batch 42 next 30 (281-383
+  lines), batch 43 final 26 (386-810 lines), run in parallel
+  on separate branches from ea27427 and merged. Prettier
+  --check clean over ALL src/**/*.spec.ts and eslint exit 0
+  zero findings on all 56. No rule relaxed, no eslint-disable
+  added (2 pre-existing removed via typed solutions), no any.
+- Non-prettier findings -> 0: batch 42 4810 total findings,
+  batch 43 5835 (typed mocks/guards/sandboxes, vm instead of
+  new Function, createRequire typed interfaces,
+  Promise.resolve/reject instead of async-without-await,
+  redundant assertions dropped).
+- Three pre-existing failures on ea27427 fixed without
+  weakening: r4-frontend-arabic audit-code extraction now
+  catches multi-line ternaries split by production formatting
+  (10 real codes; recount 272, all Arabic-labelled, pin was
+  270); vendor-team-windows accepts teamMembershipActive
+  (the rbac helper commission-freeze decides with, delegating
+  to teamRowEffectiveActive); r4fix-arabic-rejections log-line
+  exemption tracks multi-line console calls by paren depth
+  (raw .message in responses still an offender).
+- Tests: merged 56/56 suites, 1493/1493 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: 0 unformatted spec files; full lint + gate on
+  final merged SHA.

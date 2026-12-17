@@ -2,13 +2,25 @@
 // (role-audit fix round, S1 / F7 / F8 / F11). Pure functions —
 // no Nest, no DB (same pattern as role-permissions.spec.ts).
 import {
-  orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals,
-  isDirectPaymentMethod, isCodPaymentMethod, bookingPaymentParts,
+  orderBucket,
+  bookingBucket,
+  orderMoney,
+  bookingMoney,
+  computeTotals,
+  isDirectPaymentMethod,
+  isCodPaymentMethod,
+  bookingPaymentParts,
 } from './finance-buckets';
 
 describe('finance buckets', () => {
   it('sold order statuses bucket as sold', () => {
-    for (const s of ['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered']) {
+    for (const s of [
+      'confirmed',
+      'preparing',
+      'with_courier',
+      'on_way',
+      'delivered',
+    ]) {
       expect(orderBucket(s, 0)).toBe('sold');
     }
   });
@@ -36,9 +48,15 @@ describe('finance buckets', () => {
 
 describe('order money', () => {
   const base = {
-    status: 'confirmed', paymentMethod: 'vodafone_cash', paymentStatus: 'paid',
-    total: 100, subtotal: 100, cashOnDeliveryFee: 15,
-    approvedRefundAmount: 0, commissionRate: 10, commissionAccrues: true,
+    status: 'confirmed',
+    paymentMethod: 'vodafone_cash',
+    paymentStatus: 'paid',
+    total: 100,
+    subtotal: 100,
+    cashOnDeliveryFee: 15,
+    approvedRefundAmount: 0,
+    commissionRate: 10,
+    commissionAccrues: true,
   };
   it('a paid direct order: paid = total, supplied = subtotal, commission 10%', () => {
     const m = orderMoney(base);
@@ -53,7 +71,12 @@ describe('order money', () => {
     expect(m.commission).toBe(0);
   });
   it('a COD order pays nothing until delivered, then total (fee is courier money, not paid)', () => {
-    const cod = { ...base, paymentMethod: 'cash_on_delivery', paymentStatus: 'pending_cod', commissionRate: 10 };
+    const cod = {
+      ...base,
+      paymentMethod: 'cash_on_delivery',
+      paymentStatus: 'pending_cod',
+      commissionRate: 10,
+    };
     expect(orderMoney({ ...cod, status: 'new' }).paid).toBe(0);
     expect(orderMoney({ ...cod, status: 'new' }).hold).toBe(100);
     expect(orderMoney({ ...cod, status: 'new' }).commission).toBe(0);
@@ -66,7 +89,11 @@ describe('order money', () => {
     expect(delivered.commission).toBe(10);
   });
   it('a receipt-submitted order holds its total', () => {
-    const m = orderMoney({ ...base, status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted' });
+    const m = orderMoney({
+      ...base,
+      status: 'awaiting_payment_confirmation',
+      paymentStatus: 'receipt_submitted',
+    });
     expect(m.hold).toBe(100);
     expect(m.paid).toBe(0);
     expect(m.supplied).toBe(0);
@@ -75,7 +102,12 @@ describe('order money', () => {
     // المرتجع السالب (2026-12-08): الإلغاء يخصم من مبيعات التاجر
     // بقيمة المبلغ المسترد مرة واحدة — قبل الإصلاح كان السطر يعطي
     // paid=0 مع refunded=المبلغ فينزل صافي مبيعاته إلى سالب المبلغ.
-    const m = orderMoney({ ...base, status: 'cancelled', paymentStatus: 'refunded', approvedRefundAmount: 100 });
+    const m = orderMoney({
+      ...base,
+      status: 'cancelled',
+      paymentStatus: 'refunded',
+      approvedRefundAmount: 100,
+    });
     expect(m.paid).toBe(100);
     expect(m.refunded).toBe(100);
     expect(m.netSales).toBe(0);
@@ -86,13 +118,23 @@ describe('order money', () => {
     // القبول الجزئي يقلّل total الطلب؛ paid يجب أن يبقى الإجمالي
     // الأصلي المستلم، وإلا حُسب المرتجع مرتين (مرة في تقليل total
     // ومرة في عمود refunded).
-    const m = orderMoney({ ...base, total: 80, subtotal: 80, approvedRefundAmount: 20, paidTotal: 100 });
+    const m = orderMoney({
+      ...base,
+      total: 80,
+      subtotal: 80,
+      approvedRefundAmount: 20,
+      paidTotal: 100,
+    });
     expect(m.paid).toBe(100);
     expect(m.refunded).toBe(20);
     expect(m.netSales).toBe(80);
   });
   it('a cancelled order holds nothing and supplies nothing', () => {
-    const m = orderMoney({ ...base, status: 'cancelled', paymentStatus: 'awaiting_payment_confirmation' });
+    const m = orderMoney({
+      ...base,
+      status: 'cancelled',
+      paymentStatus: 'awaiting_payment_confirmation',
+    });
     expect(m.hold).toBe(0);
     expect(m.supplied).toBe(0);
     expect(m.paid).toBe(0);
@@ -101,13 +143,22 @@ describe('order money', () => {
     // طلب مباع (confirmed) لسه ما اتدفعش — paid=0 فعمولته صفر،
     // مش 10% من الإجمالي زي قبل. المدفوع كاملًا (الاختبار الأول
     // أعلاه) عمولته 10 زي ما هي.
-    const m = orderMoney({ ...base, paymentStatus: 'awaiting_payment_confirmation' });
+    const m = orderMoney({
+      ...base,
+      paymentStatus: 'awaiting_payment_confirmation',
+    });
     expect(m.paid).toBe(0);
     expect(m.commission).toBe(0);
   });
   it('audit-decisions-6: a partially refunded paid order accrues commission on the net collected (paid - refunded)', () => {
     // استلم 100 ورجع 20: المحصّل الصافي 80 × 10% = 8.
-    const m = orderMoney({ ...base, total: 80, subtotal: 80, approvedRefundAmount: 20, paidTotal: 100 });
+    const m = orderMoney({
+      ...base,
+      total: 80,
+      subtotal: 80,
+      approvedRefundAmount: 20,
+      paidTotal: 100,
+    });
     expect(m.paid).toBe(100);
     expect(m.commission).toBe(8);
   });
@@ -115,70 +166,127 @@ describe('order money', () => {
 
 describe('booking money', () => {
   it('a paid booking: paid = paidAmount when present, supplied = total', () => {
-    const m = bookingMoney({ status: 'confirmed', paymentStatus: 'paid', totalPrice: 500, paidAmount: 500, approvedRefundAmount: 0 });
+    const m = bookingMoney({
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      totalPrice: 500,
+      paidAmount: 500,
+      approvedRefundAmount: 0,
+    });
     expect(m.paid).toBe(500);
     expect(m.supplied).toBe(500);
     expect(m.commission).toBe(0);
   });
   it('a partially-paid booking pays only the paid portion, holds the rest', () => {
-    const m = bookingMoney({ status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200, approvedRefundAmount: 0 });
+    const m = bookingMoney({
+      status: 'confirmed',
+      paymentStatus: 'partially_paid',
+      totalPrice: 500,
+      paidAmount: 200,
+      approvedRefundAmount: 0,
+    });
     expect(m.paid).toBe(200);
     // المعلّق = الباقي المنتظر (الإجمالي − المدفوع) — كان صفر غلط.
     expect(m.hold).toBe(300);
   });
   it('a cancelled partially-paid booking holds nothing', () => {
-    const m = bookingMoney({ status: 'cancelled', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200, approvedRefundAmount: 0 });
+    const m = bookingMoney({
+      status: 'cancelled',
+      paymentStatus: 'partially_paid',
+      totalPrice: 500,
+      paidAmount: 200,
+      approvedRefundAmount: 0,
+    });
     expect(m.paid).toBe(200);
     expect(m.hold).toBe(0);
   });
   it('a receipt-submitted booking with a deposit paid holds the unpaid remainder', () => {
-    const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 10000, paidAmount: 3000, approvedRefundAmount: 0 });
+    const m = bookingMoney({
+      status: 'awaiting_payment_confirmation',
+      paymentStatus: 'receipt_submitted',
+      totalPrice: 10000,
+      paidAmount: 3000,
+      approvedRefundAmount: 0,
+    });
     // العربون المحصّل يبقى مدفوعًا أثناء انتظار تأكيد إيصال الباقي
     // (كان يصفر فيختفي من المدفوع والمستحقات).
     expect(m.paid).toBe(3000);
     expect(m.hold).toBe(7000);
   });
   it('a refunded booking: paid stays the money received, net is zero after a full refund', () => {
-    const m = bookingMoney({ status: 'cancelled', paymentStatus: 'refunded', totalPrice: 500, paidAmount: 500, approvedRefundAmount: 500 });
+    const m = bookingMoney({
+      status: 'cancelled',
+      paymentStatus: 'refunded',
+      totalPrice: 500,
+      paidAmount: 500,
+      approvedRefundAmount: 500,
+    });
     expect(m.paid).toBe(500);
     expect(m.refunded).toBe(500);
     expect(m.netSales).toBe(0);
   });
   it('a deposit-only refunded booking: net is zero (deposit received, deposit returned)', () => {
-    const m = bookingMoney({ status: 'cancelled', paymentStatus: 'refunded', totalPrice: 500, paidAmount: 200, approvedRefundAmount: 200 });
+    const m = bookingMoney({
+      status: 'cancelled',
+      paymentStatus: 'refunded',
+      totalPrice: 500,
+      paidAmount: 200,
+      approvedRefundAmount: 200,
+    });
     expect(m.paid).toBe(200);
     expect(m.refunded).toBe(200);
     expect(m.netSales).toBe(0);
   });
   it('a receipt-submitted booking holds the unpaid remainder', () => {
-    const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 0, approvedRefundAmount: 0 });
+    const m = bookingMoney({
+      status: 'awaiting_payment_confirmation',
+      paymentStatus: 'receipt_submitted',
+      totalPrice: 500,
+      paidAmount: 0,
+      approvedRefundAmount: 0,
+    });
     expect(m.hold).toBe(500);
     expect(m.paid).toBe(0);
   });
   it('audit-decisions-6: a partially-paid rental booking accrues commission on the collected deposit only', () => {
     // تأجير سيارات: إجمالي 500، عربون محصّل 200 × 10% = 20 — مش 50.
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200,
-      approvedRefundAmount: 0, paymentMethod: 'instapay',
-      commissionRate: 10, commissionAccrues: true,
+      status: 'confirmed',
+      paymentStatus: 'partially_paid',
+      totalPrice: 500,
+      paidAmount: 200,
+      approvedRefundAmount: 0,
+      paymentMethod: 'instapay',
+      commissionRate: 10,
+      commissionAccrues: true,
     });
     expect(m.paid).toBe(200);
     expect(m.commission).toBe(20);
   });
   it('audit-decisions-6: a fully paid rental booking accrues commission on the full total (unchanged)', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'paid', totalPrice: 500, paidAmount: 500,
-      approvedRefundAmount: 0, paymentMethod: 'instapay',
-      commissionRate: 10, commissionAccrues: true,
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      totalPrice: 500,
+      paidAmount: 500,
+      approvedRefundAmount: 0,
+      paymentMethod: 'instapay',
+      commissionRate: 10,
+      commissionAccrues: true,
     });
     expect(m.paid).toBe(500);
     expect(m.commission).toBe(50);
   });
   it('audit-decisions-6: a cash rental booking completed accrues commission on the collected cash', () => {
     const m = bookingMoney({
-      status: 'completed', paymentStatus: 'paid', totalPrice: 500, paidAmount: 500,
-      approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery',
-      commissionRate: 10, commissionAccrues: true,
+      status: 'completed',
+      paymentStatus: 'paid',
+      totalPrice: 500,
+      paidAmount: 500,
+      approvedRefundAmount: 0,
+      paymentMethod: 'cash_on_delivery',
+      commissionRate: 10,
+      commissionAccrues: true,
     });
     expect(m.commission).toBe(50);
   });
@@ -186,18 +294,28 @@ describe('booking money', () => {
     // العربون 200 اتأكد قبل كده؛ إيصال الباقي لسه بانتظار التأكيد —
     // paid يبقى العربون والعمولة عليه 20، مش صفر.
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 200,
-      approvedRefundAmount: 0, paymentMethod: 'instapay',
-      commissionRate: 10, commissionAccrues: true,
+      status: 'confirmed',
+      paymentStatus: 'receipt_submitted',
+      totalPrice: 500,
+      paidAmount: 200,
+      approvedRefundAmount: 0,
+      paymentMethod: 'instapay',
+      commissionRate: 10,
+      commissionAccrues: true,
     });
     expect(m.paid).toBe(200);
     expect(m.commission).toBe(20);
   });
   it('audit-decisions-6: an unpaid booking (mark-paid declaration only, nothing collected) accrues no commission', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 0,
-      approvedRefundAmount: 0, paymentMethod: 'instapay',
-      commissionRate: 10, commissionAccrues: true,
+      status: 'confirmed',
+      paymentStatus: 'receipt_submitted',
+      totalPrice: 500,
+      paidAmount: 0,
+      approvedRefundAmount: 0,
+      paymentMethod: 'instapay',
+      commissionRate: 10,
+      commissionAccrues: true,
     });
     expect(m.commission).toBe(0);
   });
@@ -217,11 +335,29 @@ describe('computeTotals', () => {
   it('profit = commission + subscription + adRevenue - costs - employeeCommission (paid/refunded مال تاجر)', () => {
     const t = computeTotals({
       lines: [
-        { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 },
-        { paid: 0, supplied: 0, hold: 50, refunded: 20, commission: 0, gross: 50, netSales: -20 },
+        {
+          paid: 100,
+          supplied: 100,
+          hold: 0,
+          refunded: 0,
+          commission: 10,
+          gross: 115,
+          netSales: 100,
+        },
+        {
+          paid: 0,
+          supplied: 0,
+          hold: 50,
+          refunded: 20,
+          commission: 0,
+          gross: 50,
+          netSales: -20,
+        },
       ],
       buckets: ['sold', 'refunded'],
-      subscription: 300, adRevenue: 150, costs: 40,
+      subscription: 300,
+      adRevenue: 150,
+      costs: 40,
     });
     expect(t.count).toBe(2);
     expect(t.soldCount).toBe(1);
@@ -237,16 +373,28 @@ describe('computeTotals', () => {
     expect(t.platformRevenue).toBe(10 + 300 + 150);
     expect(t.profit).toBe(10 + 300 + 150 - 40);
     expect(t.employeeCommission).toBe(0);
-    expect(t.profitFormula).toBe('commission + subscription + adRevenue - costs - employeeCommission');
+    expect(t.profitFormula).toBe(
+      'commission + subscription + adRevenue - costs - employeeCommission',
+    );
   });
 
   it('employee commission is the only commission expense: it reduces profit', () => {
     const t = computeTotals({
       lines: [
-        { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 },
+        {
+          paid: 100,
+          supplied: 100,
+          hold: 0,
+          refunded: 0,
+          commission: 10,
+          gross: 115,
+          netSales: 100,
+        },
       ],
       buckets: ['sold'],
-      subscription: 0, adRevenue: 0, costs: 0,
+      subscription: 0,
+      adRevenue: 0,
+      costs: 0,
       employeeCommission: 5,
     });
     expect(t.employeeCommission).toBe(5);
@@ -258,14 +406,38 @@ describe('computeTotals', () => {
     // نفس المدفوع (مال التاجر) بعمولة 10 مرة و0 مرة — الربح يفرق
     // بالعمولة وحدها.
     const withComm = computeTotals({
-      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 }],
+      lines: [
+        {
+          paid: 100,
+          supplied: 100,
+          hold: 0,
+          refunded: 0,
+          commission: 10,
+          gross: 115,
+          netSales: 100,
+        },
+      ],
       buckets: ['sold'],
-      subscription: 0, adRevenue: 0, costs: 0,
+      subscription: 0,
+      adRevenue: 0,
+      costs: 0,
     });
     const noComm = computeTotals({
-      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 0, gross: 115, netSales: 100 }],
+      lines: [
+        {
+          paid: 100,
+          supplied: 100,
+          hold: 0,
+          refunded: 0,
+          commission: 0,
+          gross: 115,
+          netSales: 100,
+        },
+      ],
       buckets: ['sold'],
-      subscription: 0, adRevenue: 0, costs: 0,
+      subscription: 0,
+      adRevenue: 0,
+      costs: 0,
     });
     expect(withComm.profit).toBe(10);
     expect(noComm.profit).toBe(0);
@@ -275,10 +447,20 @@ describe('computeTotals', () => {
   it('commissionSettled is informational only — it never enters the profit formula', () => {
     const t = computeTotals({
       lines: [
-        { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 },
+        {
+          paid: 100,
+          supplied: 100,
+          hold: 0,
+          refunded: 0,
+          commission: 10,
+          gross: 115,
+          netSales: 100,
+        },
       ],
       buckets: ['sold'],
-      subscription: 300, adRevenue: 0, costs: 0,
+      subscription: 300,
+      adRevenue: 0,
+      costs: 0,
       commissionSettled: 10,
     });
     // العمولة المسددة (10) لا تدخل؛ المتراكمة (10) هي الإيراد:
@@ -291,7 +473,9 @@ describe('computeTotals', () => {
     const t = computeTotals({
       lines: [],
       buckets: [],
-      subscription: 0, adRevenue: 0, costs: 0,
+      subscription: 0,
+      adRevenue: 0,
+      costs: 0,
     });
     expect(t.commissionSettled).toBe(0);
     expect(t.profit).toBe(0);
@@ -301,9 +485,16 @@ describe('computeTotals', () => {
 describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/20:29/20:30)', () => {
   it('split_cash partially-paid: paid online = deposit, hold cash = balance', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 200, paidAmount: 50,
-      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery',
-      paidOnlineAmount: 50, paidCashAmount: 0, depositAmount: 50,
+      status: 'confirmed',
+      paymentStatus: 'partially_paid',
+      totalPrice: 200,
+      paidAmount: 50,
+      approvedRefundAmount: 0,
+      paymentMethod: 'wallet',
+      balanceMethod: 'cash_on_delivery',
+      paidOnlineAmount: 50,
+      paidCashAmount: 0,
+      depositAmount: 50,
     });
     expect(m.paid).toBe(50);
     expect(m.paidOnline).toBe(50);
@@ -314,9 +505,16 @@ describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/
   });
   it('split_cash before deposit: hold splits into deposit online + balance cash', () => {
     const m = bookingMoney({
-      status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 200, paidAmount: 0,
-      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery',
-      paidOnlineAmount: 0, paidCashAmount: 0, depositAmount: 50,
+      status: 'awaiting_payment_confirmation',
+      paymentStatus: 'receipt_submitted',
+      totalPrice: 200,
+      paidAmount: 0,
+      approvedRefundAmount: 0,
+      paymentMethod: 'wallet',
+      balanceMethod: 'cash_on_delivery',
+      paidOnlineAmount: 0,
+      paidCashAmount: 0,
+      depositAmount: 50,
     });
     expect(m.paid).toBe(0);
     expect(m.hold).toBe(200);
@@ -325,9 +523,16 @@ describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/
   });
   it('split_online partially-paid: hold online = balance', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 200, paidAmount: 50,
-      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'online',
-      paidOnlineAmount: 50, paidCashAmount: 0, depositAmount: 50,
+      status: 'confirmed',
+      paymentStatus: 'partially_paid',
+      totalPrice: 200,
+      paidAmount: 50,
+      approvedRefundAmount: 0,
+      paymentMethod: 'wallet',
+      balanceMethod: 'online',
+      paidOnlineAmount: 50,
+      paidCashAmount: 0,
+      depositAmount: 50,
     });
     expect(m.paidOnline).toBe(50);
     expect(m.holdOnline).toBe(150);
@@ -335,9 +540,15 @@ describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/
   });
   it('split_cash fully paid: paid splits online deposit + cash balance', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'paid', totalPrice: 200, paidAmount: 200,
-      approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery',
-      paidOnlineAmount: 50, paidCashAmount: 150,
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      totalPrice: 200,
+      paidAmount: 200,
+      approvedRefundAmount: 0,
+      paymentMethod: 'wallet',
+      balanceMethod: 'cash_on_delivery',
+      paidOnlineAmount: 50,
+      paidCashAmount: 150,
     });
     expect(m.paid).toBe(200);
     expect(m.paidOnline).toBe(50);
@@ -346,8 +557,12 @@ describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/
   });
   it('cash_full pending_cod: hold cash = total, nothing paid', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'pending_cod', totalPrice: 200, paidAmount: 0,
-      approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery',
+      status: 'confirmed',
+      paymentStatus: 'pending_cod',
+      totalPrice: 200,
+      paidAmount: 0,
+      approvedRefundAmount: 0,
+      paymentMethod: 'cash_on_delivery',
     });
     expect(m.paid).toBe(0);
     expect(m.hold).toBe(200);
@@ -356,17 +571,26 @@ describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/
   });
   it('cash_full paid: paid cash = total', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'paid', totalPrice: 200, paidAmount: 200,
-      approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery',
-      paidOnlineAmount: 0, paidCashAmount: 200,
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      totalPrice: 200,
+      paidAmount: 200,
+      approvedRefundAmount: 0,
+      paymentMethod: 'cash_on_delivery',
+      paidOnlineAmount: 0,
+      paidCashAmount: 200,
     });
     expect(m.paidCash).toBe(200);
     expect(m.paidOnline).toBe(0);
   });
   it('legacy booking without tracking: paid falls back to payment method', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'paid', totalPrice: 500, paidAmount: 500,
-      approvedRefundAmount: 0, paymentMethod: 'wallet',
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      totalPrice: 500,
+      paidAmount: 500,
+      approvedRefundAmount: 0,
+      paymentMethod: 'wallet',
     });
     expect(m.paidOnline).toBe(500);
     expect(m.paidCash).toBe(0);
@@ -374,11 +598,31 @@ describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/
   it('computeTotals reconciles the split: paid = paidOnline + paidCash, hold = holdOnline + holdCash', () => {
     const t = computeTotals({
       lines: [
-        bookingMoney({ status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 200, paidAmount: 50, approvedRefundAmount: 0, paymentMethod: 'wallet', balanceMethod: 'cash_on_delivery', paidOnlineAmount: 50, paidCashAmount: 0, depositAmount: 50 }),
-        bookingMoney({ status: 'confirmed', paymentStatus: 'pending_cod', totalPrice: 200, paidAmount: 0, approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery' }),
+        bookingMoney({
+          status: 'confirmed',
+          paymentStatus: 'partially_paid',
+          totalPrice: 200,
+          paidAmount: 50,
+          approvedRefundAmount: 0,
+          paymentMethod: 'wallet',
+          balanceMethod: 'cash_on_delivery',
+          paidOnlineAmount: 50,
+          paidCashAmount: 0,
+          depositAmount: 50,
+        }),
+        bookingMoney({
+          status: 'confirmed',
+          paymentStatus: 'pending_cod',
+          totalPrice: 200,
+          paidAmount: 0,
+          approvedRefundAmount: 0,
+          paymentMethod: 'cash_on_delivery',
+        }),
       ],
       buckets: ['sold', 'pending'],
-      subscription: 0, adRevenue: 0, costs: 0,
+      subscription: 0,
+      adRevenue: 0,
+      costs: 0,
     });
     expect(t.paid).toBe(50);
     expect(t.paidOnline).toBe(50);
@@ -394,13 +638,25 @@ describe('booking money — vendor payment policy split (Ahmed 2026-12-08 20:26/
 describe('bookingPaymentParts — employee commission accrues per payment (Ahmed 2026-12-08 20:31)', () => {
   it('deposit-only: one part, the deposit, at paidAt', () => {
     const d1 = new Date('2026-12-08T10:00:00Z');
-    const parts = bookingPaymentParts({ paidAmount: 50, paidOnlineAmount: 50, paidCashAmount: 0, paidAt: d1, balancePaidAt: null });
+    const parts = bookingPaymentParts({
+      paidAmount: 50,
+      paidOnlineAmount: 50,
+      paidCashAmount: 0,
+      paidAt: d1,
+      balancePaidAt: null,
+    });
     expect(parts).toEqual([{ amount: 50, at: d1 }]);
   });
   it('deposit + balance: two parts — balance at balancePaidAt, total = paid', () => {
     const d1 = new Date('2026-12-08T10:00:00Z');
     const d2 = new Date('2026-12-08T18:00:00Z');
-    const parts = bookingPaymentParts({ paidAmount: 200, paidOnlineAmount: 50, paidCashAmount: 150, paidAt: d1, balancePaidAt: d2 });
+    const parts = bookingPaymentParts({
+      paidAmount: 200,
+      paidOnlineAmount: 50,
+      paidCashAmount: 150,
+      paidAt: d1,
+      balancePaidAt: d2,
+    });
     expect(parts).toHaveLength(2);
     expect(parts[0]).toEqual({ amount: 50, at: d1 });
     expect(parts[1]).toEqual({ amount: 150, at: d2 });
@@ -408,15 +664,35 @@ describe('bookingPaymentParts — employee commission accrues per payment (Ahmed
   });
   it('cash_full: one cash part at balancePaidAt', () => {
     const d2 = new Date('2026-12-08T18:00:00Z');
-    const parts = bookingPaymentParts({ paidAmount: 200, paidOnlineAmount: 0, paidCashAmount: 200, paidAt: d2, balancePaidAt: d2 });
+    const parts = bookingPaymentParts({
+      paidAmount: 200,
+      paidOnlineAmount: 0,
+      paidCashAmount: 200,
+      paidAt: d2,
+      balancePaidAt: d2,
+    });
     expect(parts).toEqual([{ amount: 200, at: d2 }]);
   });
   it('unpaid booking: no parts', () => {
-    expect(bookingPaymentParts({ paidAmount: 0, paidOnlineAmount: 0, paidCashAmount: 0, paidAt: null, balancePaidAt: null })).toEqual([]);
+    expect(
+      bookingPaymentParts({
+        paidAmount: 0,
+        paidOnlineAmount: 0,
+        paidCashAmount: 0,
+        paidAt: null,
+        balancePaidAt: null,
+      }),
+    ).toEqual([]);
   });
   it('legacy row without tracking: one part with the full paid amount', () => {
     const d1 = new Date('2026-12-08T10:00:00Z');
-    const parts = bookingPaymentParts({ paidAmount: 500, paidOnlineAmount: 0, paidCashAmount: 0, paidAt: d1, balancePaidAt: null });
+    const parts = bookingPaymentParts({
+      paidAmount: 500,
+      paidOnlineAmount: 0,
+      paidCashAmount: 0,
+      paidAt: d1,
+      balancePaidAt: null,
+    });
     expect(parts).toEqual([{ amount: 500, at: d1 }]);
   });
 });

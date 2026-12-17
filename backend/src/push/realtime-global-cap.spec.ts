@@ -38,23 +38,33 @@ function withCap(value: string | undefined): RealtimeService {
 
 describe('resolveRealtimeSseMaxConnections (env, safe default)', () => {
   it('unset/blank/invalid/non-positive => safe default, never unlimited', () => {
-    for (const env of [{}, { [ENV_KEY]: '' }, { [ENV_KEY]: '  ' },
-      { [ENV_KEY]: 'abc' }, { [ENV_KEY]: '0' }, { [ENV_KEY]: '-5' },
-      { [ENV_KEY]: 'NaN' }]) {
-      expect(resolveRealtimeSseMaxConnections(env))
-        .toBe(REALTIME_SSE_MAX_CONNECTIONS_DEFAULT);
+    for (const env of [
+      {},
+      { [ENV_KEY]: '' },
+      { [ENV_KEY]: '  ' },
+      { [ENV_KEY]: 'abc' },
+      { [ENV_KEY]: '0' },
+      { [ENV_KEY]: '-5' },
+      { [ENV_KEY]: 'NaN' },
+    ]) {
+      expect(resolveRealtimeSseMaxConnections(env)).toBe(
+        REALTIME_SSE_MAX_CONNECTIONS_DEFAULT,
+      );
     }
     expect(REALTIME_SSE_MAX_CONNECTIONS_DEFAULT).toBeGreaterThan(0);
-    expect(REALTIME_SSE_MAX_CONNECTIONS_DEFAULT)
-      .toBeLessThan(REALTIME_SSE_MAX_CONNECTIONS_CEILING);
+    expect(REALTIME_SSE_MAX_CONNECTIONS_DEFAULT).toBeLessThan(
+      REALTIME_SSE_MAX_CONNECTIONS_CEILING,
+    );
   });
 
   it('valid value honoured; huge/Infinity clamps to the hard ceiling', () => {
     expect(resolveRealtimeSseMaxConnections({ [ENV_KEY]: '250' })).toBe(250);
-    expect(resolveRealtimeSseMaxConnections({ [ENV_KEY]: '999999999' }))
-      .toBe(REALTIME_SSE_MAX_CONNECTIONS_CEILING);
-    expect(resolveRealtimeSseMaxConnections({ [ENV_KEY]: '1e999' }))
-      .toBe(REALTIME_SSE_MAX_CONNECTIONS_CEILING);
+    expect(resolveRealtimeSseMaxConnections({ [ENV_KEY]: '999999999' })).toBe(
+      REALTIME_SSE_MAX_CONNECTIONS_CEILING,
+    );
+    expect(resolveRealtimeSseMaxConnections({ [ENV_KEY]: '1e999' })).toBe(
+      REALTIME_SSE_MAX_CONNECTIONS_CEILING,
+    );
     expect(resolveRealtimeSseMaxConnections({ [ENV_KEY]: '12.9' })).toBe(12);
   });
 });
@@ -64,9 +74,16 @@ describe('global SSE ceiling + shed', () => {
     const rt = withCap('3');
     const seen: string[] = [];
     const subs = ['a', 'b', 'c'].map((u) =>
-      rt.stream(u).subscribe((m) => { if (m.type === 'dn') seen.push(u); }));
+      rt.stream(u).subscribe((m) => {
+        if (m.type === 'dn') seen.push(u);
+      }),
+    );
     let err: unknown;
-    try { rt.stream('d-secret-user-id'); } catch (e) { err = e; }
+    try {
+      rt.stream('d-secret-user-id');
+    } catch (e) {
+      err = e;
+    }
     expect(err).toBeInstanceOf(RealtimeCapacityError);
     const retry = (err as RealtimeCapacityError).retryAfterSeconds;
     expect(retry).toBeGreaterThanOrEqual(REALTIME_SSE_RETRY_AFTER_MIN_SECONDS);
@@ -76,8 +93,12 @@ describe('global SSE ceiling + shed', () => {
     expect(rt.emit('b', { kind: 'notification', at: 1 })).toBe(1);
     expect(seen).toEqual(['b']);
     expect(rt.capacitySnapshot()).toMatchObject({
-      activeConnections: 3, maxConnections: 3, connectedUsers: 3,
-      admittedTotal: 3, shedTotal: 1, peakConnections: 3,
+      activeConnections: 3,
+      maxConnections: 3,
+      connectedUsers: 3,
+      admittedTotal: 3,
+      shedTotal: 1,
+      peakConnections: 3,
     });
     subs.forEach((s) => s.unsubscribe());
     expect(rt.capacitySnapshot().activeConnections).toBe(0);
@@ -96,7 +117,9 @@ describe('global SSE ceiling + shed', () => {
     expect(rt.closeUser('b', 'revoked')).toBe(1);
     const s4 = rt.stream('d').subscribe(() => {});
     expect(rt.capacitySnapshot()).toMatchObject({
-      activeConnections: 2, admittedTotal: 4, shedTotal: 2,
+      activeConnections: 2,
+      admittedTotal: 4,
+      shedTotal: 2,
     });
     [s2, s3, s4].forEach((s) => s.unsubscribe());
     expect(rt.capacitySnapshot().activeConnections).toBe(0);
@@ -108,9 +131,14 @@ describe('global SSE ceiling + shed', () => {
     let oldestCompleted = false;
     const subs = Array.from({ length: 5 }, (_, i) =>
       rt.stream('a').subscribe({
-        next: (m) => { if (i === 0 && m.type === 'evicted') oldestEvicted = true; },
-        complete: () => { if (i === 0) oldestCompleted = true; },
-      }));
+        next: (m) => {
+          if (i === 0 && m.type === 'evicted') oldestEvicted = true;
+        },
+        complete: () => {
+          if (i === 0) oldestCompleted = true;
+        },
+      }),
+    );
     // Global ceiling is full, but A's 6th tab evicts A's oldest:
     // total stays 5, so it must not be shed.
     const sixth = rt.stream('a').subscribe(() => {});
@@ -118,7 +146,9 @@ describe('global SSE ceiling + shed', () => {
     expect(oldestCompleted).toBe(true);
     expect(rt.connectionCount('a')).toBe(5);
     expect(rt.capacitySnapshot()).toMatchObject({
-      activeConnections: 5, evictedTotal: 1, shedTotal: 0,
+      activeConnections: 5,
+      evictedTotal: 1,
+      shedTotal: 0,
     });
     expect(() => rt.stream('b')).toThrow(RealtimeCapacityError);
     subs.forEach((s) => s.unsubscribe());
@@ -144,14 +174,16 @@ describe('global SSE ceiling + shed', () => {
   });
 
   it('shed logging is throttled, aggregated and carries no user id (no PII)', () => {
-    const warn = jest.spyOn(Logger.prototype, 'warn')
+    const warn = jest
+      .spyOn(Logger.prototype, 'warn')
       .mockImplementation(() => undefined);
     try {
       const rt = withCap('1');
       const sub = rt.stream('owner-1').subscribe(() => {});
       for (let i = 0; i < 20; i++) {
-        expect(() => rt.stream(`shed-user-${i}`))
-          .toThrow(RealtimeCapacityError);
+        expect(() => rt.stream(`shed-user-${i}`)).toThrow(
+          RealtimeCapacityError,
+        );
       }
       // One aggregate line for the burst, not one per shed.
       expect(warn).toHaveBeenCalledTimes(1);
@@ -168,8 +200,9 @@ describe('global SSE ceiling + shed', () => {
 
   it('default ceiling applies when env is unset', () => {
     const rt = withCap(undefined);
-    expect(rt.capacitySnapshot().maxConnections)
-      .toBe(REALTIME_SSE_MAX_CONNECTIONS_DEFAULT);
+    expect(rt.capacitySnapshot().maxConnections).toBe(
+      REALTIME_SSE_MAX_CONNECTIONS_DEFAULT,
+    );
   });
 });
 
@@ -178,15 +211,25 @@ describe('PushController shed response: 503 + Retry-After', () => {
     const rt = withCap('1');
     const ctrl = new PushController({} as never, rt);
     const headers: Record<string, string> = {};
-    const res = { setHeader: (k: string, v: string) => { headers[k] = v; } };
-    const ok = ctrl.events({ id: 'a' } as never, res as never);
+    const res = {
+      setHeader: (k: string, v: string) => {
+        headers[k] = v;
+      },
+    };
+    const ok = ctrl.events({ id: 'a' } as never, res);
     const sub = ok.subscribe(() => {});
     let err: unknown;
-    try { ctrl.events({ id: 'b' } as never, res as never); } catch (e) { err = e; }
+    try {
+      ctrl.events({ id: 'b' } as never, res);
+    } catch (e) {
+      err = e;
+    }
     expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect((err as ServiceUnavailableException).getStatus()).toBe(503);
-    const body = (err as ServiceUnavailableException).getResponse() as
-      Record<string, unknown>;
+    const body = (err as ServiceUnavailableException).getResponse() as Record<
+      string,
+      unknown
+    >;
     expect(body.code).toBe('sse-capacity');
     const retry = Number(headers['Retry-After']);
     expect(retry).toBeGreaterThanOrEqual(REALTIME_SSE_RETRY_AFTER_MIN_SECONDS);
@@ -201,9 +244,16 @@ describe('PushController shed response: 503 + Retry-After', () => {
     let status = 0;
     let payload: Record<string, unknown> = {};
     const res = {
-      setHeader: (k: string, v: string) => { headers[k] = v; },
-      status: (s: number) => { status = s; return res; },
-      json: (b: Record<string, unknown>) => { payload = b; },
+      setHeader: (k: string, v: string) => {
+        headers[k] = v;
+      },
+      status: (s: number) => {
+        status = s;
+        return res;
+      },
+      json: (b: Record<string, unknown>) => {
+        payload = b;
+      },
     };
     const host = {
       switchToHttp: () => ({
@@ -211,13 +261,19 @@ describe('PushController shed response: 503 + Retry-After', () => {
         getRequest: () => ({ method: 'GET', path: '/push/events' }),
       }),
     } as never;
-    const consoleErr = jest.spyOn(console, 'error')
+    const consoleErr = jest
+      .spyOn(console, 'error')
       .mockImplementation(() => undefined);
     try {
-      filter.catch(new ServiceUnavailableException({
-        statusCode: 503, code: 'sse-capacity',
-        message: 'مشغول', retryAfterSeconds: 21,
-      }), host);
+      filter.catch(
+        new ServiceUnavailableException({
+          statusCode: 503,
+          code: 'sse-capacity',
+          message: 'مشغول',
+          retryAfterSeconds: 21,
+        }),
+        host,
+      );
     } finally {
       expect(consoleErr).not.toHaveBeenCalled();
       consoleErr.mockRestore();
@@ -240,11 +296,18 @@ describe('real HTTP: held stream + shed connect (loopback Nest app)', () => {
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({
-        canActivate: (ctx: { switchToHttp: () => { getRequest: () => Record<string, unknown> } }) => {
+        canActivate: (ctx: {
+          switchToHttp: () => { getRequest: () => Record<string, unknown> };
+        }) => {
           const req = ctx.switchToHttp().getRequest() as {
-            user?: unknown; headers: Record<string, string>;
+            user?: unknown;
+            headers: Record<string, string>;
           };
-          req.user = { id: req.headers['x-test-user'] ?? 'a', tv: 0, sid: null };
+          req.user = {
+            id: req.headers['x-test-user'] ?? 'a',
+            tv: 0,
+            sid: null,
+          };
           return true;
         },
       })
@@ -257,31 +320,43 @@ describe('real HTTP: held stream + shed connect (loopback Nest app)', () => {
     const port = (server.address() as { port: number }).port;
     // Hold one real SSE connection open.
     const held = http.get({
-      host: '127.0.0.1', port, path: '/push/events',
+      host: '127.0.0.1',
+      port,
+      path: '/push/events',
       headers: { 'x-test-user': 'a', accept: 'text/event-stream' },
     });
     try {
-      const heldRes = await new Promise<http.IncomingMessage>((resolve, reject) => {
-        held.on('response', resolve);
-        held.on('error', reject);
-      });
+      const heldRes = await new Promise<http.IncomingMessage>(
+        (resolve, reject) => {
+          held.on('response', resolve);
+          held.on('error', reject);
+        },
+      );
       expect(heldRes.statusCode).toBe(200);
-      expect(String(heldRes.headers['content-type']))
-        .toContain('text/event-stream');
+      expect(String(heldRes.headers['content-type'])).toContain(
+        'text/event-stream',
+      );
       const shed = await request(server)
         .get('/push/events')
         .set('x-test-user', 'b')
         .set('accept', 'text/event-stream');
       expect(shed.status).toBe(503);
       const retry = Number(shed.headers['retry-after']);
-      expect(retry).toBeGreaterThanOrEqual(REALTIME_SSE_RETRY_AFTER_MIN_SECONDS);
+      expect(retry).toBeGreaterThanOrEqual(
+        REALTIME_SSE_RETRY_AFTER_MIN_SECONDS,
+      );
       expect(retry).toBeLessThanOrEqual(REALTIME_SSE_RETRY_AFTER_MAX_SECONDS);
-      expect(shed.body.code).toBe('sse-capacity');
-      expect(shed.body.retryAfterSeconds).toBe(retry);
+      const shedBody = shed.body as {
+        code: string;
+        retryAfterSeconds: number;
+      };
+      expect(shedBody.code).toBe('sse-capacity');
+      expect(shedBody.retryAfterSeconds).toBe(retry);
       // The held stream was not disturbed by the shed.
       expect(heldRes.destroyed).toBe(false);
       expect(rt.capacitySnapshot()).toMatchObject({
-        activeConnections: 1, shedTotal: 1,
+        activeConnections: 1,
+        shedTotal: 1,
       });
     } finally {
       held.destroy();
@@ -295,21 +370,28 @@ describe('production config gate for the SSE ceiling', () => {
     NODE_ENV: 'production',
     JWT_SECRET: 'x'.repeat(40),
     DATABASE_URL: 'postgres://u:p@db.example.com:5432/app?sslmode=verify-full',
-    GMAIL_CLIENT_ID: 'a', GMAIL_CLIENT_SECRET: 'b', GMAIL_REFRESH_TOKEN: 'c',
+    GMAIL_CLIENT_ID: 'a',
+    GMAIL_CLIENT_SECRET: 'b',
+    GMAIL_REFRESH_TOKEN: 'c',
   };
   it('unset/blank/valid-at-ceiling accepted', () => {
     expect(() => assertProductionConfig(valid)).not.toThrow();
-    expect(() => assertProductionConfig({ ...valid, [ENV_KEY]: ' ' }))
-      .not.toThrow();
-    expect(() => assertProductionConfig({
-      ...valid, [ENV_KEY]: String(REALTIME_SSE_MAX_CONNECTIONS_CEILING),
-    })).not.toThrow();
+    expect(() =>
+      assertProductionConfig({ ...valid, [ENV_KEY]: ' ' }),
+    ).not.toThrow();
+    expect(() =>
+      assertProductionConfig({
+        ...valid,
+        [ENV_KEY]: String(REALTIME_SSE_MAX_CONNECTIONS_CEILING),
+      }),
+    ).not.toThrow();
   });
   it.each(['999999999', 'Infinity', '1e999', '0', '-1', '12.5', 'abc', 'off'])(
     'refuses %s in production (would disable/invalid the ceiling)',
     (v) => {
-      expect(() => assertProductionConfig({ ...valid, [ENV_KEY]: v }))
-        .toThrow(new RegExp(ENV_KEY));
+      expect(() => assertProductionConfig({ ...valid, [ENV_KEY]: v })).toThrow(
+        new RegExp(ENV_KEY),
+      );
     },
   );
 });

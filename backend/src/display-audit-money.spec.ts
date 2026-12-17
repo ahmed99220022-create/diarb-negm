@@ -5,6 +5,30 @@
 // *-frontend.spec.ts suites) — no DB, no HTTP.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
+
+function evalFactory<T>(params: string[], body: string): T {
+  return vm.runInNewContext(
+    `(function(${params.join(',')}){ ${body} })`,
+    {},
+  ) as T;
+}
+type Biz = {
+  id: string;
+  name?: string;
+  cat?: string;
+  paidUntil?: string;
+  activityFrozen?: boolean;
+  subscriptionStanding?: string;
+  subscriptionOwedAmount?: number;
+  subscriptionAmount?: number;
+  activationState?: string;
+  trialEndsAt?: string;
+};
+const scalar = (x: unknown): string =>
+  typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean'
+    ? String(x)
+    : '';
 
 const HTML = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -21,25 +45,31 @@ function extractFn(name: string): string {
   }
   throw new Error(`function ${name} unbalanced`);
 }
-const esc = (s: any) => String(s ?? '');
-const egp = (n: any) => `${Number(n) || 0} ج.م`;
+const esc = (s: unknown) => scalar(s ?? '');
+const egp = (n: unknown) => `${Number(n) || 0} ج.م`;
 
 describe('refund status display (refundBtnHTML / mineRefundLine)', () => {
-  function btn(status: string, extra: any = {}): string {
-    const factory = new Function(
-      'w8RefundForServerId',
-      'S',
-      'esc',
-      'egp',
-      'refundAmountFor',
-      'dnEnrichFromMirror',
-      'dnPayTotalOf',
-      'dnReceiptPending',
-      'dnReceiptRejected',
-      'dnPaymentProof',
-      'dnConfirmedPaidAmount',
-      'dnHasConfirmedMoney',
-      'dnIsFullyPaid',
+  function btn(status: string, extra: Record<string, unknown> = {}): string {
+    const factory = evalFactory<
+      (
+        ...args: unknown[]
+      ) => (kind: string, e: Record<string, unknown>) => string
+    >(
+      [
+        'w8RefundForServerId',
+        'S',
+        'esc',
+        'egp',
+        'refundAmountFor',
+        'dnEnrichFromMirror',
+        'dnPayTotalOf',
+        'dnReceiptPending',
+        'dnReceiptRejected',
+        'dnPaymentProof',
+        'dnConfirmedPaidAmount',
+        'dnHasConfirmedMoney',
+        'dnIsFullyPaid',
+      ],
       `${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('refundBtnHTML')}; return refundBtnHTML;`,
     );
     const fn = factory(
@@ -54,7 +84,7 @@ describe('refund status display (refundBtnHTML / mineRefundLine)', () => {
       esc,
       egp,
       () => 0,
-      (e: any) => e,
+      (e: unknown) => e,
     );
     return fn('order', {
       id: 'o1',
@@ -87,12 +117,14 @@ describe('refund status display (refundBtnHTML / mineRefundLine)', () => {
     expect(btn('approved', { remainingBalance: 40 })).toContain('المتبقي منه');
   });
   it('mineRefundLine: disputed/cash_pending are not green pill-paid', () => {
-    const factory = new Function(
-      'esc',
-      'egp',
-      'w8RefundStatusPill',
-      'refundBtnHTML',
-      'S',
+    const factory = evalFactory<
+      (
+        ...args: unknown[]
+      ) => (e: {
+        refundRec: { no: string; status: string; amount: number };
+      }) => string
+    >(
+      ['esc', 'egp', 'w8RefundStatusPill', 'refundBtnHTML', 'S'],
       `${extractFn('mineRefundLine')}; return mineRefundLine;`,
     );
     const pill = (st: string) => `<pill:${st}>`;
@@ -117,9 +149,10 @@ describe('refund status display (refundBtnHTML / mineRefundLine)', () => {
 
 describe('w8RefundForServerId returns the newest (server DESC)', () => {
   it('first match wins, older rejected does not hide newer approved', () => {
-    const factory = new Function(
-      'W4',
-      'esc',
+    const factory = evalFactory<
+      (...args: unknown[]) => (id: string) => { requestNumber: string } | null
+    >(
+      ['W4', 'esc'],
       `${extractFn('w8RefundStatusPill')}\n${extractFn('w8RefundForServerId')}; return w8RefundForServerId;`,
     );
     const fn = factory(
@@ -132,19 +165,21 @@ describe('w8RefundForServerId returns the newest (server DESC)', () => {
       },
       esc,
     );
-    expect(fn('o1').requestNumber).toBe('NEW');
-    expect(fn('b1').requestNumber).toBe('BK');
+    expect(fn('o1')?.requestNumber).toBe('NEW');
+    expect(fn('b1')?.requestNumber).toBe('BK');
     expect(fn('nope')).toBeNull();
   });
 });
 
 describe('commForOrder estimate corrections (no server commission field)', () => {
-  function comm(order: any, bizOverride?: any): number {
-    const factory = new Function(
-      'bizOf',
-      'REV_BUY_CATS',
-      'revHasComm',
-      'bizCommRate',
+  function comm(
+    order: Record<string, unknown>,
+    bizOverride?: { id: string; cat: string; activationState?: string },
+  ): number {
+    const factory = evalFactory<
+      (...args: unknown[]) => (o: Record<string, unknown>) => number
+    >(
+      ['bizOf', 'REV_BUY_CATS', 'revHasComm', 'bizCommRate'],
       `${extractFn('moneyRound2')}\n${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('commForOrder')}; return commForOrder;`,
     );
     const fn = factory(
@@ -251,23 +286,25 @@ describe('commForOrder estimate corrections (no server commission field)', () =>
 });
 
 describe('wallet spendable vs held + negative + tx kinds', () => {
-  function walletHTML(w: any, mineTab = 'wallet'): string {
-    const factory = new Function(
-      'W4',
-      'mineTab',
-      'icon',
-      'esc',
-      'egp',
-      'dnLoadErrHTML',
-      'dnStaleNoteHTML',
-      'dnDashEgp',
-      'dnDashNum',
-      'dnDashKind',
-      'loyaltyVisibleForCustomer',
-      'w8RefundRowHTML',
-      'w3FmtCairo',
-      'w8LoadWallet',
-      'render',
+  function walletHTML(w: Record<string, unknown>, mineTab = 'wallet'): string {
+    const factory = evalFactory<(...args: unknown[]) => () => string>(
+      [
+        'W4',
+        'mineTab',
+        'icon',
+        'esc',
+        'egp',
+        'dnLoadErrHTML',
+        'dnStaleNoteHTML',
+        'dnDashEgp',
+        'dnDashNum',
+        'dnDashKind',
+        'loyaltyVisibleForCustomer',
+        'w8RefundRowHTML',
+        'w3FmtCairo',
+        'w8LoadWallet',
+        'render',
+      ],
       `${extractFn('moneyRound2')}\n${extractFn('dnWalletTxHTML')}\n${extractFn('renderWalletTab')}; return renderWalletTab;`,
     );
     const fn = factory(
@@ -278,11 +315,11 @@ describe('wallet spendable vs held + negative + tx kinds', () => {
       egp,
       () => 'ERR',
       () => '',
-      (v: any) => (v == null ? null : egp(v)),
-      (v: any) => (v == null ? null : Number(v)),
+      (v: unknown) => (v == null ? null : egp(v)),
+      (v: unknown) => (v == null ? null : Number(v)),
       () => 'ok',
       () => false,
-      (r: any) => `<refund:${r.status}>`,
+      (r: { status: string }) => `<refund:${r.status}>`,
       () => 'وقت',
       () => Promise.resolve(),
       () => {},
@@ -375,29 +412,37 @@ describe('wallet spendable vs held + negative + tx kinds', () => {
 });
 
 describe('vendorSub standing/frozen/trial/receipt-pending', () => {
-  function subHTML(biz: any, amt: any, receipts: any = []): string {
-    const factory = new Function(
-      'bizSubAmount',
-      'bizCommRate',
-      'S',
-      'VENDOR_BIZ',
-      'w8LoadVendorSubComm',
-      'bizOf',
-      'w4LocalSubStatus',
-      'dnActivationCardHTML',
-      'revHasComm',
-      'revHasSub',
-      'revTermsText',
-      'w4SubStatusAr',
-      'nextDueStr',
-      'w4ShortDate',
-      'icon',
-      'esc',
-      'egp',
-      'W2_VENDOR_RECEIPTS',
-      'w2VendorAccountHTML',
-      'w2VendorCommHTML',
-      'vendorTab',
+  function subHTML(
+    biz: Biz,
+    amt: number,
+    receipts: Array<Record<string, unknown>> = [],
+  ): string {
+    const factory = evalFactory<
+      (...args: unknown[]) => (biz: Biz, sub: Record<string, unknown>) => string
+    >(
+      [
+        'bizSubAmount',
+        'bizCommRate',
+        'S',
+        'VENDOR_BIZ',
+        'w8LoadVendorSubComm',
+        'bizOf',
+        'w4LocalSubStatus',
+        'dnActivationCardHTML',
+        'revHasComm',
+        'revHasSub',
+        'revTermsText',
+        'w4SubStatusAr',
+        'nextDueStr',
+        'w4ShortDate',
+        'icon',
+        'esc',
+        'egp',
+        'W2_VENDOR_RECEIPTS',
+        'w2VendorAccountHTML',
+        'w2VendorCommHTML',
+        'vendorTab',
+      ],
       `${extractFn('vendorSub')}; return vendorSub;`,
     );
     const fn = factory(
@@ -415,7 +460,7 @@ describe('vendorSub standing/frozen/trial/receipt-pending', () => {
       () => 'شروط',
       (st: string) => st,
       () => 'قادم',
-      (d: any) => String(d),
+      (d: unknown) => scalar(d),
       () => '',
       esc,
       egp,
@@ -495,29 +540,31 @@ describe('vendorSub standing/frozen/trial/receipt-pending', () => {
 });
 
 describe('w4SubRow pill + dashboard subs alert', () => {
-  function rowHTML(biz: any, sub: any): string {
-    const factory = new Function(
-      'W4',
-      'w4PlanById',
-      'bizRevenueModel',
-      'W2_VENDOR_COMM',
-      'S',
-      'egp',
-      'esc',
-      'revHasComm',
-      'revHasSub',
-      'w2LoadVendorCommission',
-      'w2ScheduleSubsRender',
-      'W2_VENDOR_COMM_STATEMENTS',
-      'w2LoadVendorCommStatements',
-      'w4CatName',
-      'revModelBadge',
-      'w4SubStatusAr',
-      'w4ShortDate',
-      'w3MethodLabelAr',
-      'revModelChoiceHTML',
-      'revIsBookingCat',
-      'msT',
+  function rowHTML(biz: Biz, sub: Record<string, unknown>): string {
+    const factory = evalFactory<(...args: unknown[]) => (biz: Biz) => string>(
+      [
+        'W4',
+        'w4PlanById',
+        'bizRevenueModel',
+        'W2_VENDOR_COMM',
+        'S',
+        'egp',
+        'esc',
+        'revHasComm',
+        'revHasSub',
+        'w2LoadVendorCommission',
+        'w2ScheduleSubsRender',
+        'W2_VENDOR_COMM_STATEMENTS',
+        'w2LoadVendorCommStatements',
+        'w4CatName',
+        'revModelBadge',
+        'w4SubStatusAr',
+        'w4ShortDate',
+        'w3MethodLabelAr',
+        'revModelChoiceHTML',
+        'revIsBookingCat',
+        'msT',
+      ],
       `${extractFn('w4SubRow')}; return w4SubRow;`,
     );
     const fn = factory(
@@ -537,7 +584,7 @@ describe('w4SubRow pill + dashboard subs alert', () => {
       () => 'قسم',
       () => '',
       (st: string) => st,
-      (d: any) => String(d || ''),
+      (d: unknown) => scalar(d || ''),
       () => '',
       () => '',
       () => false,
@@ -545,7 +592,7 @@ describe('w4SubRow pill + dashboard subs alert', () => {
     );
     return fn(biz);
   }
-  const sub = (over: any = {}) => ({
+  const sub = (over: Record<string, unknown> = {}) => ({
     id: 's1',
     status: 'active',
     amountMonthly: null,
@@ -614,10 +661,17 @@ describe('w4SubRow pill + dashboard subs alert', () => {
 
 describe('ads status + payment receipt state', () => {
   function pills() {
-    const factory = new Function(
-      'esc',
-      'dateISO',
-      'egp',
+    const factory = evalFactory<
+      (...args: unknown[]) => {
+        adStatusPill: (a: { status: string; endDate?: string }) => string;
+        dnAdPayText: (a: {
+          paymentStatus: string;
+          paidAmount: number;
+        }) => string;
+        listingStatusPill: (a: { status: string; endDate?: string }) => string;
+      }
+    >(
+      ['esc', 'dateISO', 'egp'],
       `${extractFn('adStatusPill')}\n${extractFn('dnAdPayText')}\n${extractFn('listingStatusPill')}; return { adStatusPill, dnAdPayText, listingStatusPill };`,
     );
     return factory(esc, () => '2026-12-17', egp);
@@ -640,11 +694,8 @@ describe('ads status + payment receipt state', () => {
     expect(listingStatusPill({ status: 'approved' })).toContain('منشور');
   });
   it('dnMyAdsTabHTML uses the unified pill', () => {
-    const factory = new Function(
-      'S',
-      'esc',
-      'egp',
-      'listingStatusPill',
+    const factory = evalFactory<(...args: unknown[]) => () => string>(
+      ['S', 'esc', 'egp', 'listingStatusPill'],
       `${extractFn('dnMyAdsTabHTML')}; return dnMyAdsTabHTML;`,
     );
     const { listingStatusPill } = pills();
@@ -681,19 +732,21 @@ describe('ads status + payment receipt state', () => {
 
 describe('delivery company / courier / platform profit scope', () => {
   it('company revenueModel=null shows neither subscription nor commission', () => {
-    const factory = new Function(
-      'hasAnyCode',
-      'W3',
-      'hasCode',
-      'dnDashEmptyHTML',
-      'esc',
-      'ltr',
-      'w8CompanyModelLabel',
-      'dnDashEgp',
-      'dnDashFmt',
+    const factory = evalFactory<(...args: unknown[]) => () => string>(
+      [
+        'hasAnyCode',
+        'W3',
+        'hasCode',
+        'dnDashEmptyHTML',
+        'esc',
+        'ltr',
+        'w8CompanyModelLabel',
+        'dnDashEgp',
+        'dnDashFmt',
+      ],
       `${extractFn('w8CompaniesSectionHTML')}; return w8CompaniesSectionHTML;`,
     );
-    const label = (m: any) =>
+    const label = (m: unknown) =>
       m === 'subscription'
         ? 'اشتراك بس'
         : m === 'commission'
@@ -721,10 +774,10 @@ describe('delivery company / courier / platform profit scope', () => {
       () => false,
       () => '',
       esc,
-      (s: any) => String(s || ''),
+      (s: unknown) => scalar(s || ''),
       label,
-      (v: any) => egp(v),
-      (v: any) => String(v),
+      (v: unknown) => egp(v),
+      (v: unknown) => scalar(v),
     );
     const h = fn();
     expect(h).toContain('بلا نموذج محاسبة');
@@ -743,21 +796,21 @@ describe('delivery company / courier / platform profit scope', () => {
     expect(HTML).toContain('لا أجر مستحق');
   });
   it('wfinTotalsHTML profit only in owner/employee scope (opts.extra)', () => {
-    const factory = new Function(
-      'statCard',
-      'dnDashEgp',
-      'dnDashFmt',
-      'egp',
-      'dnDashNum',
+    const factory = evalFactory<
+      (
+        ...args: unknown[]
+      ) => (t: Record<string, number>, opts: { extra?: boolean }) => string
+    >(
+      ['statCard', 'dnDashEgp', 'dnDashFmt', 'egp', 'dnDashNum'],
       `${extractFn('wfinTotalsSplitText')}\n${extractFn('wfinTotalsHTML')}; return wfinTotalsHTML;`,
     );
     const fn = factory(
-      (_i: string, label: string, val: any, sub: string) =>
-        `<card:${label}=${val}|${sub}>`,
-      (v: any) => (v == null ? null : egp(v)),
-      (v: any) => (v == null ? null : String(v)),
+      (_i: string, label: string, val: unknown, sub: string) =>
+        `<card:${label}=${scalar(val)}|${sub}>`,
+      (v: unknown) => (v == null ? null : egp(v)),
+      (v: unknown) => (v == null ? null : scalar(v)),
       egp,
-      (v: any) => (v == null ? null : Number(v)),
+      (v: unknown) => (v == null ? null : Number(v)),
     );
     const t = {
       paid: 1000,
