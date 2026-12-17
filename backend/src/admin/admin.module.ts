@@ -71,7 +71,7 @@ import { BACKUP_PERMISSION, isBaseRoleName } from '../backup/backup-math';
 // R64 Path A (D17) — سجل التشغيل الواحد المشترك مع ResetService.
 import { inflightUserDeletes, resetFlight, tryPlatformDestructiveLock } from '../single-flight';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
-import { resolveReportFilters, reportFiltersEcho } from '../report-filters';
+import { resolveReportFilters, reportFiltersEcho, resolveCategoryId } from '../report-filters';
 import type { ReportFilterOpts, ResolvedReportFilters } from '../report-filters';
 import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
 
@@ -3854,47 +3854,14 @@ export class AdminService {
     return this.people.duesSummary(eff.scopeVendorId ?? null);
   }
 
-  /** Fix round 15 (R-16) — resolve a `category` filter value to a category
-   *  UUID. Accepts, in order: the UUID itself (the B6 contract), the
-   *  canonical slug (`sports`, `pharmacies`, `restaurants`, … — what the
-   *  UI sends), the Arabic name (`الملاعب والرياضة`), a singular/plural
-   *  variant (`pharmacy` → `pharmacies`, `foods` → `food`), and the
-   *  frontend's local keys, which `localToSlug()` passes through
-   *  unchanged (`food` → restaurants, `grocery` → supermarkets,
-   *  `gov` → government, `classified` → classifieds). Returns null for
-   *  an empty or unresolvable value (the caller then matches nothing,
-   *  i.e. zero rows — the pre-fix behaviour for unknown values). */
+  /** Fix round 15 (R-16) — resolve a `category` filter value to a
+   *  category UUID (id / slug / Arabic name / singular-plural /
+   *  frontend local key). RC fix 2026-12-17: delegates to the shared
+   *  resolver in report-filters.ts — resolveReportFilters uses the
+   *  same one, so a value this resolves can never be intersected
+   *  down to zero rows by the narrow filter (Python R15). */
   private resolveCategoryId(raw: string | undefined, cats: Category[]): string | null {
-    if (!raw) return null;
-    const v = raw.trim();
-    if (!v) return null;
-    const byId = cats.find((c) => c.id === v);
-    if (byId) return byId.id;
-    const lower = v.toLowerCase();
-    const bySlug = cats.find((c) => c.slug.toLowerCase() === lower);
-    if (bySlug) return bySlug.id;
-    const byName = cats.find((c) => c.nameAr.trim() === v);
-    if (byName) return byName.id;
-    // Frontend local keys (see R14-FRONTEND-PATCH-SPEC-C: slugToLocal /
-    // LOCAL_TO_SLUG) that reach this endpoint unchanged.
-    const aliases: Record<string, string> = {
-      food: 'restaurants', grocery: 'supermarkets',
-      gov: 'government', classified: 'classifieds',
-    };
-    // Singular/plural forms of the value: strip a trailing 's', add one,
-    // and the y<->ies pair ('pharmacy' <-> 'pharmacies' — plain +'s'
-    // would give the non-word 'pharmacys').
-    const forms = new Set<string>([lower]);
-    if (lower.endsWith('ies')) forms.add(`${lower.slice(0, -3)}y`);
-    if (lower.endsWith('s')) forms.add(lower.slice(0, -1));
-    else forms.add(`${lower}s`);
-    if (lower.endsWith('y')) forms.add(`${lower.slice(0, -1)}ies`);
-    for (const cand of forms) {
-      const hit = cats.find((c) => c.slug.toLowerCase() === cand)
-        ?? cats.find((c) => c.slug.toLowerCase() === (aliases[cand] ?? ''));
-      if (hit) return hit.id;
-    }
-    return null;
+    return resolveCategoryId(raw, cats);
   }
 
   /** Fix round 15 (R-22) — server-side CSV export of the SAME report the

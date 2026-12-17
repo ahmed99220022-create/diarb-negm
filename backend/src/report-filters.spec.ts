@@ -1,4 +1,4 @@
-import { resolveReportFilters, parseClockTime, financeRowMatches, hasNarrowReportFilters } from './report-filters';
+import { resolveReportFilters, parseClockTime, financeRowMatches, hasNarrowReportFilters, resolveCategoryId } from './report-filters';
 
 const data = {
   vendors: [
@@ -131,6 +131,16 @@ describe('financeRowMatches (Slice B finance report/ledger filters)', () => {
     expect([...resolveReportFilters({ category: 'المطاعم' }, data).vendorNameIds!].sort())
       .toEqual(['v1', 'v3']);
     expect(resolveReportFilters({ category: 'no-such' }, data).vendorNameIds!.size).toBe(0);
+    // RC 2026-12-17 (Python R15): singular + frontend local key must
+    // resolve here too — the narrow filter used to intersect a
+    // category the admin context had resolved down to zero rows.
+    expect([...resolveReportFilters({ category: 'pharmacy' }, data).vendorNameIds!]).toEqual(['v2']);
+    expect([...resolveReportFilters({ category: 'food' }, data).vendorNameIds!].sort())
+      .toEqual(['v1', 'v3']);
+    expect(resolveCategoryId('pharmacy', data.categories)).toBe('cat-pharm');
+    expect(resolveCategoryId('food', data.categories)).toBe('cat-rest');
+    expect(resolveCategoryId('grocery', data.categories)).toBeNull();
+    expect(resolveCategoryId('zzz-no-such', data.categories)).toBeNull();
     expect(resolveReportFilters({ vendorId: 'no-such' }, data).vendorNameIds!.size).toBe(0);
     expect([...resolveReportFilters(
       { category: 'restaurants', ownerId: 'u1' }, data).vendorNameIds!]).toEqual(['v1']);

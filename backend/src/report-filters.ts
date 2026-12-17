@@ -75,6 +75,56 @@ type CompanyRow = { id: string; name?: string | null };
 const intersect = (a: Set<string> | null, b: Set<string>): Set<string> =>
   a ? new Set([...a].filter((x) => b.has(x))) : b;
 
+/** Fix round 15 (R-16) — resolve a `category` filter value to a category
+ *  id. Accepts, in order: the id itself, the canonical slug
+ *  (`sports`, `pharmacies`, `restaurants`, … — what the UI sends), the
+ *  Arabic name (`الملاعب والرياضة`), a singular/plural variant
+ *  (`pharmacy` → `pharmacies`, `foods` → `food`), and the frontend's
+ *  local keys, which `localToSlug()` passes through unchanged
+ *  (`food` → restaurants, `grocery` → supermarkets, `gov` →
+ *  government, `classified` → classifieds). Returns null for an empty
+ *  or unresolvable value (the caller then matches nothing).
+ *  RC fix 2026-12-17: this used to live only in AdminService while
+ *  resolveReportFilters (A2-06) re-implemented a narrower id/slug/name
+ *  match — `category=pharmacy`/`food` resolved in the admin context
+ *  but the narrow filter then intersected with the empty set, so the
+ *  report returned zero rows (Python R15). One shared resolver now. */
+export function resolveCategoryId(
+  raw: string | undefined,
+  cats: CategoryRow[],
+): string | null {
+  if (!raw) return null;
+  const v = raw.trim();
+  if (!v) return null;
+  const byId = cats.find((c) => c.id === v);
+  if (byId) return byId.id;
+  const lower = v.toLowerCase();
+  const bySlug = cats.find((c) => (c.slug ?? '').toLowerCase() === lower);
+  if (bySlug) return bySlug.id;
+  const byName = cats.find((c) => (c.nameAr ?? '').trim() === v);
+  if (byName) return byName.id;
+  // Frontend local keys (see R14-FRONTEND-PATCH-SPEC-C: slugToLocal /
+  // LOCAL_TO_SLUG) that reach the report endpoints unchanged.
+  const aliases: Record<string, string> = {
+    food: 'restaurants', grocery: 'supermarkets',
+    gov: 'government', classified: 'classifieds',
+  };
+  // Singular/plural forms of the value: strip a trailing 's', add one,
+  // and the y<->ies pair ('pharmacy' <-> 'pharmacies' — plain +'s'
+  // would give the non-word 'pharmacys').
+  const forms = new Set<string>([lower]);
+  if (lower.endsWith('ies')) forms.add(`${lower.slice(0, -3)}y`);
+  if (lower.endsWith('s')) forms.add(lower.slice(0, -1));
+  else forms.add(`${lower}s`);
+  if (lower.endsWith('y')) forms.add(`${lower.slice(0, -1)}ies`);
+  for (const cand of forms) {
+    const hit = cats.find((c) => (c.slug ?? '').toLowerCase() === cand)
+      ?? cats.find((c) => (c.slug ?? '').toLowerCase() === (aliases[cand] ?? ''));
+    if (hit) return hit.id;
+  }
+  return null;
+}
+
 export function resolveReportFilters(
   opts: ReportFilterOpts,
   data: { vendors: VendorRow[]; users: UserRow[]; couriers: CourierRow[]; companies: CompanyRow[]; categories?: CategoryRow[] },
@@ -101,8 +151,11 @@ export function resolveReportFilters(
   // finance report/ledger `filters` but never applied there (only in
   // receivables) — a supplied filter returned the UNFILTERED records.
   // Same intersection rule as every other dimension: a filter that
-  // matches nothing matches NOTHING. Category accepts id, slug or
-  // Arabic name (the receivables spelling).
+  // matches nothing matches NOTHING. Category accepts id, slug,
+  // Arabic name, a singular/plural variant and the frontend local
+  // keys — the SAME resolver the admin report context uses (R-16),
+  // so the two can never disagree and intersect a resolved
+  // category down to zero rows (RC 2026-12-17, Python R15).
   if (opts.vendorId?.trim()) {
     // A vendor row id, or an owning user's id (all his activities) —
     // the admin reports' documented spelling, kept identical here.
@@ -115,12 +168,9 @@ export function resolveReportFilters(
       new Set(data.vendors.filter((v) => v.ownerId === opts.ownerId!.trim()).map((v) => v.id)));
   }
   if (opts.category?.trim()) {
-    const raw = opts.category.trim();
-    const cat = (data.categories ?? []).find((c) => c.id === raw
-      || (c.slug ?? '').toLowerCase() === raw.toLowerCase()
-      || (c.nameAr ?? '').trim() === raw);
-    vendorNameIds = intersect(vendorNameIds, new Set(cat
-      ? data.vendors.filter((v) => v.categoryId === cat.id).map((v) => v.id)
+    const catId = resolveCategoryId(opts.category, data.categories ?? []);
+    vendorNameIds = intersect(vendorNameIds, new Set(catId
+      ? data.vendors.filter((v) => v.categoryId === catId).map((v) => v.id)
       : []));
   }
 
