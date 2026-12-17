@@ -411,3 +411,28 @@ implied-eval typing, unused-var omissions.
 - Remaining: 10 unformatted non-spec production files (reset,
   rbac, auth, entities, admin, ops, catalog, finance, people,
   commerce) + spec files; full lint + gate on final merged SHA.
+
+## Batches 28-30 (continuation)
+- Prettier phased formatting, two files per batch, smallest first
+  (10 unformatted non-spec production files remained after batch
+  27): batch 28 reset/reset.module.ts + rbac.ts; batch 29
+  auth/auth.module.ts + entities.ts; batch 30
+  admin/admin.module.ts + ops/ops.module.ts. Prettier --check
+  clean (second pass needed around Arabic string width) and
+  eslint exit 0 zero findings on all six. No rule relaxed, no
+  eslint-disable, no wholesale reformat.
+- Non-prettier findings -> 0: reset replay status typed
+  HttpStatus and getStatus compared via Number(HttpStatus...);
+  rbac scopeVendorId let -> const; entities unknown payment
+  mode stringified via scalar typeof guard (no [object Object]);
+  ops bannedSiblingIds let -> const. Auth/admin were pure
+  prettier findings.
+- Tests: rbac + reset-modes + reset/no-caller 26/26;
+  logout + continuous-session 27/27; vendor-payment-methods
+  19/19; admin activation + activation-method +
+  display-audit-server 18/18 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: 4 unformatted non-spec production files (catalog,
+  finance, people, commerce) + spec files; full lint + gate on
+  final merged SHA.
