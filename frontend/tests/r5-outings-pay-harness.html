@@ -12,6 +12,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
 (async function(){
  var q=new URLSearchParams(location.search);
  var W=parseInt(q.get('w')||'390',10), H=parseInt(q.get('h')||'844',10);
+ var shot=q.get('shot'); if(shot) document.getElementById('out').style.display='none';
  var f=document.getElementById('f'); f.width=W; f.height=H;
  await new Promise(function(r){f.onload=r;});
  await sleep(3500);
@@ -72,6 +73,7 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
     if(slot && !slot.disabled){ slot.click(); await sleep(500); }
     var bkText=d.getElementById('bkZone')?d.getElementById('bkZone').textContent:'';
     log(lang+'-cus076-slot-selects', w.BK.start!==null, 'BK='+JSON.stringify(w.BK));
+    if(shot==='outings'&&li===0) throw {shotDone:true};
     log(lang+'-cus076-summary', bkText.indexOf(lang==='ar'?'الحجز المختار':'Selected booking')>-1 || bkText.indexOf('120')>-1, bkText.slice(-160));
 
     /* ---- cus-085: cart at split vendor, pay-plan first screen ---- */
@@ -92,9 +94,10 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
     log(lang+'-cus085-partial-chosen-text', lang==='ar'
       ? (ptext.indexOf('دفع جزئي')>-1 && ptext.indexOf('غير متاح')>-1)
       : (ptext.indexOf('Partial payment')>-1 && ptext.indexOf('unavailable')>-1));
+    if(shot==='cart'&&li===0) throw {shotDone:true};
     w.closeModal(); await sleep(200);
   }
- }catch(e){ log('exception',false,String(e&&e.stack||e)); }
+ }catch(e){ if(!(e&&e.shotDone)) log('exception',false,String(e&&e.stack||e)); }
  out.push('DONE');document.getElementById('out').textContent=out.join('\n');
  document.title='HARNESS-DONE';
 })();

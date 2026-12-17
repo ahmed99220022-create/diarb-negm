@@ -518,7 +518,9 @@
         .dn-out-book .track-steps{margin-top:0}
         .dn-out-book .form-grid{grid-template-columns:1fr 1fr;gap:8px}
         .dn-out-book .radio-cards{gap:5px;flex-wrap:nowrap}
-        .dn-out-book .radio-card{padding:7px 6px;font-size:.82rem;gap:4px;flex:1 1 0;justify-content:center;white-space:nowrap}
+        .dn-out-book .radio-card{padding:7px 4px;font-size:.8rem;gap:4px;flex:1 1 0;min-width:0;justify-content:center;white-space:nowrap;position:relative}
+        .dn-out-book .radio-card input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
+        .dn-out-book .radio-card:has(input:focus-visible){outline:3px solid var(--gold);outline-offset:2px}
         .dn-out-book .track-step{padding:4px 2px}
         .dn-out-book .slot{padding:5px 4px;font-size:.84rem;line-height:1.35}
         .dn-out-book .slot small{font-size:.72rem}
