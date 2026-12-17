@@ -5,6 +5,7 @@
 // صغيرة — اختبار سلوك فعلي لا مجرد وجود نص.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 
 const HTML = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -27,25 +28,18 @@ describe('R3-D501 — تبويب العروض يختفي عمن لا محتوى 
   function offersVisible(perms: string[]): boolean {
     const canNow = (domain: string, level: string) =>
       perms.includes(`${domain}.${level}`);
-    const factory = new Function(
-      'canNow',
-      'ADMIN_TAB_DOMAINS',
-      'actingAs',
-      'EMP_SESSION',
-      'S',
-      'w18HasReportsPerm',
-      'wHostCanView',
-      `${extractFn('adminTabVisible')}; return adminTabVisible('offers');`,
-    );
-    return factory(
-      canNow,
-      { offers: 'coupons' },
-      null,
-      null,
-      { isOwner: false },
-      () => false,
-      () => false,
-    );
+    return vm.runInNewContext(
+      `${extractFn('adminTabVisible')}; adminTabVisible('offers')`,
+      {
+        canNow,
+        ADMIN_TAB_DOMAINS: { offers: 'coupons' },
+        actingAs: null,
+        EMP_SESSION: null,
+        S: { isOwner: false },
+        w18HasReportsPerm: () => false,
+        wHostCanView: () => false,
+      },
+    ) as boolean;
   }
   it('merchants.r وحدها لا ترى التبويب أصلًا', () => {
     expect(offersVisible(['merchants.r'])).toBe(false);
@@ -71,21 +65,26 @@ describe('R3-D501 — تبويب العروض يختفي عمن لا محتوى 
 
 describe('R3-D502 — commForOrder يطابق مستحق الخادم', () => {
   const biz = { id: 'b1', cat: 'food' };
-  function comm(order: Record<string, unknown>, bizOverride?: any): number {
-    const factory = new Function(
-      'bizOf',
-      'REV_BUY_CATS',
-      'revHasComm',
-      'bizCommRate',
-      `${extractFn('moneyRound2')}\n${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('commForOrder')};` +
-        ' return commForOrder;',
-    );
-    const fn = factory(
-      () => bizOverride ?? biz,
-      ['food', 'fashion', 'mobiles', 'pharmacy', 'grocery', 'shops'],
-      () => true,
-      () => 10,
-    );
+  function comm(
+    order: Record<string, unknown>,
+    bizOverride?: { id: string; cat: string },
+  ): number {
+    const fn = vm.runInNewContext(
+      `${extractFn('moneyRound2')}\n${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('commForOrder')}; commForOrder`,
+      {
+        bizOf: () => bizOverride ?? biz,
+        REV_BUY_CATS: [
+          'food',
+          'fashion',
+          'mobiles',
+          'pharmacy',
+          'grocery',
+          'shops',
+        ],
+        revHasComm: () => true,
+        bizCommRate: () => 10,
+      },
+    ) as (o: Record<string, unknown>) => number;
     return fn({ biz: 'b1', total: 300, ...order });
   }
   it('COD قبل التسليم صفر، وبعد التسليم والتحصيل عمولته كاملة', () => {
@@ -260,23 +259,24 @@ describe('R3-D503 — بصمة idempotency في الواجهة تشمل المح
   });
   it('dnIdemKey: بصمة مختلفة = مفتاح جديد، ونفسها = نفس المفتاح', () => {
     // Team B: idem keys persist in localStorage (hashed fingerprint).
-    const factory = new Function(
-      'window',
-      'localStorage',
+    const store = new Map<string, string>();
+    const { dnIdemKey, dnIdemClear } = vm.runInNewContext(
       `var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;\n` +
         `${extractFn('dnIdemHash')}\n${extractFn('dnIdemHashLegacy')}\n${extractFn('dnIdemLoad')}\n${extractFn('dnIdemSave')}\n` +
         `${extractFn('dnNewIdemKey')}\n${extractFn('dnTokenClaims')}\n${extractFn('dnIdemScope')}\n${extractFn('dnIdemKey')}\n` +
-        `${extractFn('dnIdemClear')}; return { dnIdemKey, dnIdemClear };`,
-    );
-    const store = new Map<string, string>();
-    const { dnIdemKey, dnIdemClear } = factory(
-      {},
+        `${extractFn('dnIdemClear')}; ({ dnIdemKey, dnIdemClear })`,
       {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => void store.set(k, v),
-        removeItem: (k: string) => void store.delete(k),
+        window: {},
+        localStorage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => void store.set(k, v),
+          removeItem: (k: string) => void store.delete(k),
+        },
       },
-    );
+    ) as {
+      dnIdemKey: (scope: string, fp: string) => string;
+      dnIdemClear: (scope: string) => void;
+    };
     const k1 = dnIdemKey('checkout:b1', 'fp-a');
     expect(dnIdemKey('checkout:b1', 'fp-a')).toBe(k1);
     const k2 = dnIdemKey('checkout:b1', 'fp-b');

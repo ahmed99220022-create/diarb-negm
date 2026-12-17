@@ -25,18 +25,28 @@ import {
   employeeTemplatePermissions,
   isGrantablePermission,
 } from './role-permissions';
+import type { OptionToggleRow } from './option-toggles';
+import type { DataSource } from 'typeorm';
 
 const read = (...p: string[]) =>
   fs.readFileSync(path.join(__dirname, ...p), 'utf8');
 const V = '11111111-1111-4111-8111-111111111111';
 const U = '22222222-2222-4222-8222-222222222222';
 
-function fakeDs(toggleRows: any[]) {
+function fakeDs(toggleRows: OptionToggleRow[]): DataSource {
   return {
-    getRepository: () => ({ find: async () => toggleRows }),
-  } as any;
+    getRepository: () => ({ find: () => Promise.resolve(toggleRows) }),
+  } as unknown as DataSource;
 }
-const row = (permissions: string[], extra: any = {}) => ({
+interface TeamRow {
+  vendorId: string;
+  userId: string;
+  status: string;
+  permissions: string[];
+  permissionWindows: unknown[];
+  expiresAt: Date | null;
+}
+const row = (permissions: string[], extra: Partial<TeamRow> = {}): TeamRow => ({
   vendorId: V,
   userId: U,
   status: 'active',
@@ -116,7 +126,7 @@ describe('list-all delegation wiring (no DB-admin-only dead end)', () => {
 
 describe('deny-wins: toggles honoured at team decision sites', () => {
   it('vendor disable vetoes a row grant; employee enable grants', async () => {
-    const disable = [
+    const disable: OptionToggleRow[] = [
       {
         optionKey: 'payments.view',
         scope: 'vendor',
@@ -133,7 +143,7 @@ describe('deny-wins: toggles honoured at team decision sites', () => {
         'payments.view',
       ),
     ).resolves.toBe(false);
-    const enable = [
+    const enable: OptionToggleRow[] = [
       {
         optionKey: 'payments.view',
         scope: 'employee',
@@ -166,7 +176,7 @@ describe('deny-wins: toggles honoured at team decision sites', () => {
     ).resolves.toBe(false);
   });
   it('deny window and expired grant still win over toggle enable', async () => {
-    const enable = [
+    const enable: OptionToggleRow[] = [
       {
         optionKey: 'orders.view',
         scope: 'vendor',
@@ -200,7 +210,7 @@ describe('deny-wins: toggles honoured at team decision sites', () => {
     ).resolves.toBe(false);
   });
   it('effective list = row grants minus vetoes plus toggle enables', async () => {
-    const rows = [
+    const rows: OptionToggleRow[] = [
       {
         optionKey: 'orders.view',
         scope: 'user',

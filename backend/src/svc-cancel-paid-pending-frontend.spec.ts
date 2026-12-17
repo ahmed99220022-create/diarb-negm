@@ -20,9 +20,12 @@
 // approval even for a 0 / already-approved refund.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 
 const HTML = fs.readFileSync(
-  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 /** Extract a top-level `function name(...)` verbatim (brace-matched,
  *  string/comment aware). */
@@ -37,96 +40,191 @@ function extractFn(name: string): string {
   for (; i < HTML.length; i++) {
     const c = HTML[i];
     const n = HTML[i + 1] ?? '';
-    if (inLine) { if (c === '\n') inLine = false; continue; }
-    if (inBlock) { if (c === '*' && n === '/') { inBlock = false; i++; } continue; }
+    if (inLine) {
+      if (c === '\n') inLine = false;
+      continue;
+    }
+    if (inBlock) {
+      if (c === '*' && n === '/') {
+        inBlock = false;
+        i++;
+      }
+      continue;
+    }
     if (inStr) {
-      if (c === '\\') { i++; continue; }
+      if (c === '\\') {
+        i++;
+        continue;
+      }
       if (c === inStr) inStr = null;
       continue;
     }
-    if (c === '/' && n === '/') { inLine = true; i++; continue; }
-    if (c === '/' && n === '*') { inBlock = true; i++; continue; }
-    if (c === "'" || c === '"' || c === '`') { inStr = c; continue; }
+    if (c === '/' && n === '/') {
+      inLine = true;
+      i++;
+      continue;
+    }
+    if (c === '/' && n === '*') {
+      inBlock = true;
+      i++;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      inStr = c;
+      continue;
+    }
     if (c === '{') depth++;
-    if (c === '}') { depth--; if (depth === 0) return HTML.slice(start, i + 1); }
+    if (c === '}') {
+      depth--;
+      if (depth === 0) return HTML.slice(start, i + 1);
+    }
   }
   throw new Error(`function ${name} not brace-balanced`);
 }
 
+interface Refund {
+  amount: number;
+  rule: string;
+  status: string;
+  requestNumber: string | null;
+  ruleLabelAr?: string;
+}
+interface CancelRes {
+  id: string;
+  status: string;
+  refund: Refund;
+}
+interface SvBooking {
+  id: string;
+  serverId: string | null;
+  no: string;
+  title: string;
+  status: string;
+  paid: boolean;
+  paymentStatus: string;
+  receiptStatus: string | null;
+  price: number;
+  refund?: number;
+  history: Array<{ st: string; note: string }>;
+}
 interface Harness {
   setSvcStatus: (id: string, st: string) => void;
-  sv: any;
-  calls: Array<{ path: string; body: any }>;
+  sv: SvBooking;
+  calls: Array<{ path: string; body: { reason: string } }>;
   toasts: Array<{ msg: string; err?: boolean }>;
   denied: string[];
   logs: string[];
-  resolveApi: (res: any) => void;
-  rejectApi: (e: any) => void;
+  resolveApi: (res: CancelRes) => void;
+  rejectApi: (e: Error) => void;
 }
 
-function harness(svOverrides: any, opts: { can?: boolean } = {}): Harness {
-  const sv: any = {
-    id: 'srvs-1', serverId: '11111111-1111-4111-8111-111111111111',
-    no: 'BK-TEST-1', title: 'خدمة اختبار', status: 'confirmed',
-    paid: true, paymentStatus: 'paid', receiptStatus: 'confirmed',
-    price: 200, history: [], ...svOverrides,
+function harness(
+  svOverrides: Partial<SvBooking>,
+  opts: { can?: boolean } = {},
+): Harness {
+  const sv: SvBooking = {
+    id: 'srvs-1',
+    serverId: '11111111-1111-4111-8111-111111111111',
+    no: 'BK-TEST-1',
+    title: 'خدمة اختبار',
+    status: 'confirmed',
+    paid: true,
+    paymentStatus: 'paid',
+    receiptStatus: 'confirmed',
+    price: 200,
+    history: [],
+    ...svOverrides,
   };
   const calls: Harness['calls'] = [];
   const toasts: Harness['toasts'] = [];
   const denied: string[] = [];
   const logs: string[] = [];
-  let resolveApi!: (res: any) => void;
-  let rejectApi!: (e: any) => void;
-  const apiPost = (p: string, body: any) => {
+  let resolveApi!: (res: CancelRes) => void;
+  let rejectApi!: (e: Error) => void;
+  const apiPost = (p: string, body: { reason: string }) => {
     calls.push({ path: p, body });
-    return new Promise((res, rej) => { resolveApi = res; rejectApi = rej; });
+    return new Promise<CancelRes>((res, rej) => {
+      resolveApi = res;
+      rejectApi = rej;
+    });
   };
   // Mirror stub: applies the server status like w3MirrorBooking does.
-  const w3MirrorBooking = (res: any) => {
+  const w3MirrorBooking = (res: CancelRes | null) => {
     if (!res) return null;
     sv.status = res.status === 'completed' ? 'done' : res.status;
     return sv;
   };
-  const factory = new Function(
-    'S', 'teamCan', 'teamDeny', 'toast', 'pushHistory', 'apiPost',
-    'w3MirrorBooking', 'notify', 'saveState', 'render', 'addLog',
-    'w8ReloadWalletRefunds', 'egp',
-    `${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('w3CancelRefundMsg')}\n${extractFn('setSvcStatus')}\nreturn setSvcStatus;`,
-  );
-  const setSvcStatus = factory(
-    { svcBookings: [sv] },
-    () => opts.can !== false,
-    (what: string) => denied.push(what),
-    (msg: string, err?: boolean) => toasts.push({ msg, err }),
-    (row: any, st: string, note: string) => row.history.push({ st, note }),
+  const sandbox: Record<string, unknown> = {
+    S: { svcBookings: [sv] },
+    teamCan: () => opts.can !== false,
+    teamDeny: (what: string) => denied.push(what),
+    toast: (msg: string, err?: boolean) => toasts.push({ msg, err }),
+    pushHistory: (row: SvBooking, st: string, note: string) =>
+      row.history.push({ st, note }),
     apiPost,
     w3MirrorBooking,
-    () => undefined,
-    () => undefined,
-    () => undefined,
-    (m: string) => logs.push(m),
-    () => undefined,
-    (n: number) => `${n} جنيه`,
+    notify: () => undefined,
+    saveState: () => undefined,
+    render: () => undefined,
+    addLog: (m: string) => logs.push(m),
+    w8ReloadWalletRefunds: () => undefined,
+    egp: (n: number) => `${n} جنيه`,
+  };
+  vm.runInNewContext(
+    `${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('w3CancelRefundMsg')}\n${extractFn('setSvcStatus')}`,
+    sandbox,
   );
+  const setSvcStatus = (
+    sandbox as unknown as {
+      setSvcStatus: (id: string, st: string) => void;
+    }
+  ).setSvcStatus;
   return {
-    setSvcStatus, sv, calls, toasts, denied, logs,
-    resolveApi: (r) => resolveApi(r), rejectApi: (e) => rejectApi(e),
+    setSvcStatus,
+    sv,
+    calls,
+    toasts,
+    denied,
+    logs,
+    resolveApi: (r) => resolveApi(r),
+    rejectApi: (e) => rejectApi(e),
   };
 }
 
-const tick = () => new Promise((r) => setImmediate(r));
-const cancelRes = (refund: any) => ({ id: 'x', status: 'cancelled', refund });
+const tick = () =>
+  new Promise<void>((r) => {
+    setImmediate(r);
+  });
+const cancelRes = (refund: Refund): CancelRes => ({
+  id: 'x',
+  status: 'cancelled',
+  refund,
+});
 
 describe('setSvcStatus vendor cancel (executed real frontend code)', () => {
   it('paid + receipt pending: cancel reaches the server, refund 0, local flips only after success', async () => {
-    const h = harness({ status: 'awaiting_payment_confirmation', paid: true, paymentStatus: 'paid', receiptStatus: 'pending' });
+    const h = harness({
+      status: 'awaiting_payment_confirmation',
+      paid: true,
+      paymentStatus: 'paid',
+      receiptStatus: 'pending',
+    });
     h.setSvcStatus(h.sv.id, 'cancelled');
-    expect(h.calls).toEqual([{
-      path: `/bookings/${h.sv.serverId}/cancel`,
-      body: { reason: 'ألغى صاحب النشاط حجز الخدمة' },
-    }]);
+    expect(h.calls).toEqual([
+      {
+        path: `/bookings/${h.sv.serverId}/cancel`,
+        body: { reason: 'ألغى صاحب النشاط حجز الخدمة' },
+      },
+    ]);
     expect(h.sv.status).toBe('awaiting_payment_confirmation'); // not yet
-    h.resolveApi(cancelRes({ amount: 0, rule: 'not_paid', status: 'rejected', requestNumber: 'RF-1' }));
+    h.resolveApi(
+      cancelRes({
+        amount: 0,
+        rule: 'not_paid',
+        status: 'rejected',
+        requestNumber: 'RF-1',
+      }),
+    );
     await tick();
     expect(h.sv.status).toBe('cancelled');
     expect(h.sv.refund).toBe(0);
@@ -136,29 +234,66 @@ describe('setSvcStatus vendor cancel (executed real frontend code)', () => {
   });
 
   it('receipt submitted + pending (paid=false): cancel still reaches the server', async () => {
-    const h = harness({ status: 'awaiting_payment_confirmation', paid: false, paymentStatus: 'receipt_submitted', receiptStatus: 'pending' });
+    const h = harness({
+      status: 'awaiting_payment_confirmation',
+      paid: false,
+      paymentStatus: 'receipt_submitted',
+      receiptStatus: 'pending',
+    });
     h.setSvcStatus(h.sv.id, 'cancelled');
     expect(h.calls.length).toBe(1);
-    h.resolveApi(cancelRes({ amount: 0, rule: 'not_paid', status: 'rejected', requestNumber: 'RF-2' }));
+    h.resolveApi(
+      cancelRes({
+        amount: 0,
+        rule: 'not_paid',
+        status: 'rejected',
+        requestNumber: 'RF-2',
+      }),
+    );
     await tick();
     expect(h.sv.status).toBe('cancelled');
   });
 
   it('unpaid (pending_payment): cancel reaches the server, refund 0', async () => {
-    const h = harness({ status: 'pending_payment', paid: false, paymentStatus: 'unpaid', receiptStatus: null });
+    const h = harness({
+      status: 'pending_payment',
+      paid: false,
+      paymentStatus: 'unpaid',
+      receiptStatus: null,
+    });
     h.setSvcStatus(h.sv.id, 'cancelled');
     expect(h.calls.length).toBe(1);
-    h.resolveApi(cancelRes({ amount: 0, rule: 'not_paid', status: 'not_paid', requestNumber: null }));
+    h.resolveApi(
+      cancelRes({
+        amount: 0,
+        rule: 'not_paid',
+        status: 'not_paid',
+        requestNumber: null,
+      }),
+    );
     await tick();
     expect(h.sv.status).toBe('cancelled');
     expect(h.toasts.map((t) => t.msg).join(' ')).toContain('لا يوجد ما يُسترد');
   });
 
   it('partially_paid (confirmed deposit): cancel reaches the server and the real refund is announced', async () => {
-    const h = harness({ status: 'confirmed', paid: false, paymentStatus: 'partially_paid', receiptStatus: 'confirmed' });
+    const h = harness({
+      status: 'confirmed',
+      paid: false,
+      paymentStatus: 'partially_paid',
+      receiptStatus: 'confirmed',
+    });
     h.setSvcStatus(h.sv.id, 'cancelled');
     expect(h.calls.length).toBe(1);
-    h.resolveApi(cancelRes({ amount: 50, rule: 'full', status: 'approved', requestNumber: 'RF-3', ruleLabelAr: 'استرداد كامل' }));
+    h.resolveApi(
+      cancelRes({
+        amount: 50,
+        rule: 'full',
+        status: 'approved',
+        requestNumber: 'RF-3',
+        ruleLabelAr: 'استرداد كامل',
+      }),
+    );
     await tick();
     expect(h.sv.status).toBe('cancelled');
     expect(h.sv.refund).toBe(50);
@@ -169,7 +304,15 @@ describe('setSvcStatus vendor cancel (executed real frontend code)', () => {
     const h = harness({});
     h.setSvcStatus(h.sv.id, 'cancelled');
     expect(h.calls.length).toBe(1);
-    h.resolveApi(cancelRes({ amount: 200, rule: 'full', status: 'approved', requestNumber: 'RF-4', ruleLabelAr: 'استرداد كامل' }));
+    h.resolveApi(
+      cancelRes({
+        amount: 200,
+        rule: 'full',
+        status: 'approved',
+        requestNumber: 'RF-4',
+        ruleLabelAr: 'استرداد كامل',
+      }),
+    );
     await tick();
     expect(h.sv.status).toBe('cancelled');
     expect(h.sv.refund).toBe(200);
@@ -188,7 +331,14 @@ describe('setSvcStatus vendor cancel (executed real frontend code)', () => {
     h.setSvcStatus(h.sv.id, 'cancelled');
     h.setSvcStatus(h.sv.id, 'cancelled'); // double click while in flight
     expect(h.calls.length).toBe(1);
-    h.resolveApi(cancelRes({ amount: 0, rule: 'not_paid', status: 'not_paid', requestNumber: null }));
+    h.resolveApi(
+      cancelRes({
+        amount: 0,
+        rule: 'not_paid',
+        status: 'not_paid',
+        requestNumber: null,
+      }),
+    );
     await tick();
     h.setSvcStatus(h.sv.id, 'cancelled'); // after success: already cancelled
     expect(h.calls.length).toBe(1);
@@ -203,15 +353,30 @@ describe('setSvcStatus vendor cancel (executed real frontend code)', () => {
   });
 
   it('server refusal: local row stays live, error shown, retry possible', async () => {
-    const h = harness({ status: 'awaiting_payment_confirmation', paid: false, paymentStatus: 'receipt_submitted', receiptStatus: 'pending' });
+    const h = harness({
+      status: 'awaiting_payment_confirmation',
+      paid: false,
+      paymentStatus: 'receipt_submitted',
+      receiptStatus: 'pending',
+    });
     h.setSvcStatus(h.sv.id, 'cancelled');
     h.rejectApi(new Error('النشاط مجمّد'));
     await tick();
     expect(h.sv.status).toBe('awaiting_payment_confirmation');
-    expect(h.toasts[h.toasts.length - 1]).toEqual({ msg: 'النشاط مجمّد', err: true });
+    expect(h.toasts[h.toasts.length - 1]).toEqual({
+      msg: 'النشاط مجمّد',
+      err: true,
+    });
     h.setSvcStatus(h.sv.id, 'cancelled'); // retry is not blocked
     expect(h.calls.length).toBe(2);
-    h.resolveApi(cancelRes({ amount: 0, rule: 'not_paid', status: 'rejected', requestNumber: 'RF-5' }));
+    h.resolveApi(
+      cancelRes({
+        amount: 0,
+        rule: 'not_paid',
+        status: 'rejected',
+        requestNumber: 'RF-5',
+      }),
+    );
     await tick();
     expect(h.sv.status).toBe('cancelled');
   });
@@ -222,7 +387,9 @@ describe('setSvcStatus vendor cancel (executed real frontend code)', () => {
     expect(h.calls.length).toBe(0);
     expect(h.sv.status).toBe('cancelled');
     expect(h.logs.join(' ')).toContain('لا طلب استرداد من المنصة');
-    expect(h.toasts.map((t) => t.msg).join(' ')).not.toContain('اتعمل طلب استرداد');
+    expect(h.toasts.map((t) => t.msg).join(' ')).not.toContain(
+      'اتعمل طلب استرداد',
+    );
   });
 
   it('completed (done) booking: cancel refused locally, never posted', () => {

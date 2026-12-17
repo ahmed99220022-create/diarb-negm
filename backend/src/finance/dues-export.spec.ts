@@ -15,23 +15,34 @@ const owner = { id: 'owner-1', role: 'admin' } as AuthedUser;
 const vendorOwner = { id: 'vo1', role: 'vendor' } as AuthedUser;
 const customer = { id: 'u1', role: 'customer' } as AuthedUser;
 
-function matchWhere(row: any, where: any): boolean {
+type Row = Record<string, unknown>;
+type Where = Record<string, unknown> | Array<Record<string, unknown>>;
+function matchWhere(row: Row, where: Where | undefined): boolean {
   if (!where) return true;
   if (Array.isArray(where)) return where.some((w) => matchWhere(row, w));
-  return Object.entries(where).every(([k, v]: [string, any]) => {
-    const type = v?.type ?? v?._type;
-    const val = v?.value ?? v?._value;
+  return Object.entries(where).every(([k, v]) => {
+    const op =
+      v && typeof v === 'object'
+        ? (v as {
+            type?: unknown;
+            _type?: unknown;
+            value?: unknown;
+            _value?: unknown;
+          })
+        : undefined;
+    const type = op?.type ?? op?._type;
+    const val = op?.value ?? op?._value;
     if (type === 'in') return (val as unknown[]).includes(row[k]);
     return row[k] === v;
   });
 }
-function repo(rows: any[]) {
+function repo(rows: Row[]) {
   return {
-    find: jest.fn(async (q: any = {}) =>
-      rows.filter((r) => matchWhere(r, q?.where)),
+    find: jest.fn((q: { where?: Where } = {}) =>
+      Promise.resolve(rows.filter((r) => matchWhere(r, q?.where))),
     ),
-    findOne: jest.fn(
-      async (q: any = {}) => rows.find((r) => matchWhere(r, q?.where)) ?? null,
+    findOne: jest.fn((q: { where?: Where } = {}) =>
+      Promise.resolve(rows.find((r) => matchWhere(r, q?.where)) ?? null),
     ),
   };
 }
@@ -49,7 +60,9 @@ function svc() {
       { id: 'u1', role: 'customer', fullName: 'عميل الاختبار' },
       { id: 'uc', role: 'courier', fullName: 'مندوب النور' },
     ]),
-    config: { findOne: jest.fn(async () => ({ value: { percent: 10 } })) },
+    config: {
+      findOne: jest.fn(() => Promise.resolve({ value: { percent: 10 } })),
+    },
     orders: repo([
       {
         id: 'o1',
@@ -168,7 +181,7 @@ function svc() {
     employees: empty,
     audit: empty,
     ds: {
-      query: jest.fn(async () => []),
+      query: jest.fn(() => Promise.resolve([])),
       getRepository: jest.fn(() => repo([])),
     },
   });
@@ -177,7 +190,7 @@ function svc() {
 
 describe('dues export: headline = detail = export, same filters', () => {
   it('unfiltered: totals are the exact sum of detail items', async () => {
-    const rep: any = await svc().receivables(owner);
+    const rep = await svc().receivables(owner);
     // due_to: installment 150 + COD 300; due_from: refund 80 + settlement 120
     expect(rep.totals).toEqual({
       dueToUs: 450,
@@ -186,12 +199,8 @@ describe('dues export: headline = detail = export, same filters', () => {
       countToUs: 2,
       countFromUs: 2,
     });
-    expect(
-      rep.dueToUs.items.reduce((a: number, i: any) => a + i.amount, 0),
-    ).toBe(450);
-    expect(
-      rep.dueFromUs.items.reduce((a: number, i: any) => a + i.amount, 0),
-    ).toBe(200);
+    expect(rep.dueToUs.items.reduce((a, i) => a + i.amount, 0)).toBe(450);
+    expect(rep.dueFromUs.items.reduce((a, i) => a + i.amount, 0)).toBe(200);
     const csv = await svc().exportReceivablesCsv(owner);
     expect(csv).toContain('450.00');
     expect(csv).toContain('200.00');
@@ -200,7 +209,7 @@ describe('dues export: headline = detail = export, same filters', () => {
 
   it('kind filter narrows headline, detail and file together', async () => {
     const s = svc();
-    const rep: any = await s.receivables(owner, { kind: 'installment' });
+    const rep = await s.receivables(owner, { kind: 'installment' });
     expect(rep.totals).toEqual({
       dueToUs: 150,
       dueFromUs: 0,
@@ -216,7 +225,7 @@ describe('dues export: headline = detail = export, same filters', () => {
 
   it('no-match filter = zero headline, empty detail, zero file (never unfiltered)', async () => {
     const s = svc();
-    const rep: any = await s.receivables(owner, { q: 'لا-يوجد-أبدًا-zzz' });
+    const rep = await s.receivables(owner, { q: 'لا-يوجد-أبدًا-zzz' });
     expect(rep.totals).toEqual({
       dueToUs: 0,
       dueFromUs: 0,
@@ -233,18 +242,18 @@ describe('dues export: headline = detail = export, same filters', () => {
 
   it('date/vendor/activity/customer/courier/company/category filters intersect', async () => {
     const s = svc();
-    const byDate: any = await s.receivables(owner, {
+    const byDate = await s.receivables(owner, {
       from: '2026-12-15',
       to: '2026-12-31',
     });
     expect(byDate.totals.dueToUs).toBe(150); // installment due 2026-12-20 only
     expect(byDate.totals.dueFromUs).toBe(0);
-    const byVendorName: any = await s.receivables(owner, {
+    const byVendorName = await s.receivables(owner, {
       vendorName: 'احمد',
     });
     expect(byVendorName.totals.dueToUs).toBe(450);
     expect(byVendorName.totals.dueFromUs).toBe(80); // settlement is V2
-    const byActivity: any = await s.receivables(owner, { activity: 'ملعب' });
+    const byActivity = await s.receivables(owner, { activity: 'ملعب' });
     expect(byActivity.totals).toEqual({
       dueToUs: 0,
       dueFromUs: 120,
@@ -252,31 +261,31 @@ describe('dues export: headline = detail = export, same filters', () => {
       countToUs: 0,
       countFromUs: 1,
     });
-    const byCustomer: any = await s.receivables(owner, {
+    const byCustomer = await s.receivables(owner, {
       customerName: 'عميل الاختبار',
     });
     expect(byCustomer.totals.dueToUs).toBe(150);
     expect(byCustomer.totals.dueFromUs).toBe(80);
-    const byCourier: any = await s.receivables(owner, {
+    const byCourier = await s.receivables(owner, {
       courierName: 'مندوب النور',
     });
     expect(byCourier.totals.dueToUs).toBe(300);
-    const byCompany: any = await s.receivables(owner, {
+    const byCompany = await s.receivables(owner, {
       companyName: 'شركة النور',
     });
     expect(byCompany.totals.dueToUs).toBe(300);
-    const freelance: any = await s.receivables(owner, { companyName: 'حر' });
+    const freelance = await s.receivables(owner, { companyName: 'حر' });
     expect(freelance.totals.dueToUs).toBe(0);
-    const byCategory: any = await s.receivables(owner, { category: 'sports' });
+    const byCategory = await s.receivables(owner, { category: 'sports' });
     expect(byCategory.totals.dueFromUs).toBe(120);
-    const byVendorId: any = await s.receivables(owner, {
+    const byVendorId = await s.receivables(owner, {
       vendorId: 'no-such-vendor',
     });
     expect(byVendorId.totals.net).toBe(0);
     expect(byVendorId.totals.countToUs + byVendorId.totals.countFromUs).toBe(0);
     // Dues items carry a due DATE, no clock time: a time filter is
     // an explicit zero, never silently ignored.
-    const byTime: any = await s.receivables(owner, {
+    const byTime = await s.receivables(owner, {
       timeFrom: '09:00',
       timeTo: '17:00',
     });
@@ -306,7 +315,7 @@ describe('dues export: sensitive gate separate from view', () => {
 
   it('permitted scoped: activity owner exports ONLY his scope, no sensitive column', async () => {
     const s = svc();
-    const rep: any = await s.receivables(vendorOwner);
+    const rep = await s.receivables(vendorOwner);
     expect(rep.totals.dueToUs).toBe(450);
     expect(rep.totals.dueFromUs).toBe(80); // V2 settlement never leaks
     const csv = await s.exportReceivablesCsv(vendorOwner);
@@ -318,7 +327,7 @@ describe('dues export: sensitive gate separate from view', () => {
 
   it('customer may view his dues but may NOT export (separate gate)', async () => {
     const s = svc();
-    const rep: any = await s.receivables(customer);
+    const rep = await s.receivables(customer);
     expect(rep.totals.dueFromUs).toBe(80);
     await expect(s.exportReceivablesCsv(customer)).rejects.toThrow(
       /حساسة منفصلة/,

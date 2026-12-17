@@ -20,6 +20,16 @@ import {
 } from './rbac';
 import { isGrantablePermission, STAFF_ROLE_DEFS } from './role-permissions';
 import { ReportsService } from './reports/reports.module';
+import type { DataSource } from 'typeorm';
+
+interface MockRepo {
+  findOne?: (q?: { where?: { id?: string } }) => Promise<unknown>;
+  find?: () => Promise<unknown[]>;
+  count?: () => Promise<number>;
+}
+type ReportArg<I extends number> = ConstructorParameters<
+  typeof ReportsService
+>[I];
 
 const SCOPE = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -44,50 +54,70 @@ function mockDs(opts: { scoped?: boolean; perms?: string[] } = {}) {
     customRoleId: 'role-1',
     scopeVendorId: scoped ? SCOPE : null,
   };
-  const vendors: Record<string, any> = {
+  const vendors: Record<string, { id: string; ownerId: string }> = {
     [SCOPE]: { id: SCOPE, ownerId: 'u-merchant' },
     [OTHER]: { id: OTHER, ownerId: 'u-other' },
   };
-  const repos: Record<string, any> = {
-    User: { findOne: async () => userRow },
-    Employee: { findOne: async () => null },
+  const repos: Record<string, MockRepo> = {
+    User: { findOne: () => Promise.resolve(userRow) },
+    Employee: { findOne: () => Promise.resolve(null) },
     Vendor: {
-      count: async () => 0,
-      findOne: async (q: any) => vendors[q?.where?.id] ?? null,
-      find: async () => [],
+      count: () => Promise.resolve(0),
+      findOne: (q) =>
+        Promise.resolve(q?.where?.id ? (vendors[q.where.id] ?? null) : null),
+      find: () => Promise.resolve([]),
     },
-    Courier: { count: async () => 0, findOne: async () => null },
+    Courier: {
+      count: () => Promise.resolve(0),
+      findOne: () => Promise.resolve(null),
+    },
     RoleEntity: {
-      find: async () => [],
-      findOne: async (q: any) =>
-        q?.where?.id === 'role-1'
-          ? {
-              id: 'role-1',
-              name: 'scoped-role',
-              permissions: opts.perms ?? ROLE_PERMS,
-            }
-          : null,
+      find: () => Promise.resolve([]),
+      findOne: (q) =>
+        Promise.resolve(
+          q?.where?.id === 'role-1'
+            ? {
+                id: 'role-1',
+                name: 'scoped-role',
+                permissions: opts.perms ?? ROLE_PERMS,
+              }
+            : null,
+        ),
     },
-    VendorTeamMember: { findOne: async () => null, find: async () => [] },
+    VendorTeamMember: {
+      findOne: () => Promise.resolve(null),
+      find: () => Promise.resolve([]),
+    },
     Order: {
-      findOne: async (q: any) =>
-        q?.where?.id === ORDER_MINE
-          ? { id: ORDER_MINE, vendorId: OTHER, userId: 'u-staff' }
-          : null,
+      findOne: (q) =>
+        Promise.resolve(
+          q?.where?.id === ORDER_MINE
+            ? { id: ORDER_MINE, vendorId: OTHER, userId: 'u-staff' }
+            : null,
+        ),
     },
   };
   return {
-    getRepository: (e: any) =>
+    getRepository: (e: { name: string }) =>
       repos[e.name] ?? {
-        findOne: async () => null,
-        find: async () => [],
-        count: async () => 0,
+        findOne: () => Promise.resolve(null),
+        find: () => Promise.resolve([]),
+        count: () => Promise.resolve(0),
       },
-  } as any;
+  } as unknown as DataSource;
 }
 
-async function runGuard(required: string[], req: any = {}, opts: any = {}) {
-  const reflector = { getAllAndOverride: () => required } as any;
+function runGuard(
+  required: string[],
+  req: {
+    params?: Record<string, string>;
+    query?: Record<string, string>;
+  } = {},
+  opts: { scoped?: boolean; perms?: string[] } = {},
+) {
+  const reflector = {
+    getAllAndOverride: () => required,
+  } as unknown as ConstructorParameters<typeof PermissionsGuard>[0];
   const ctx = {
     getHandler: () => ({}),
     getClass: () => ({}),
@@ -99,7 +129,7 @@ async function runGuard(required: string[], req: any = {}, opts: any = {}) {
         ...req,
       }),
     }),
-  } as any;
+  } as unknown as Parameters<PermissionsGuard['canActivate']>[0];
   return new PermissionsGuard(reflector, mockDs(opts)).canActivate(ctx);
 }
 
@@ -193,44 +223,68 @@ describe('audit-perm — user reports split from financial reports', () => {
       reporterName: 'c',
       status: 'new',
     };
-    const mk = (ownerId: string, teamRows: any[]) =>
+    const mk = (
+      ownerId: string,
+      teamRows: Array<{ vendorId: string; userId: string; status: string }>,
+    ) =>
       new ReportsService(
-        {} as any,
-        { findOne: async () => ({ ...report }) } as any,
-        { findOne: async () => null } as any,
+        {} as unknown as ReportArg<0>,
         {
-          findOne: async () => ({ id: OTHER, ownerId, nameAr: 'نشاط' }),
-        } as any,
-        { findOne: async () => null, find: async () => [] } as any,
-        {} as any,
-        {} as any,
+          findOne: () => Promise.resolve({ ...report }),
+        } as unknown as ReportArg<1>,
+        { findOne: () => Promise.resolve(null) } as unknown as ReportArg<2>,
         {
-          getRepository: (e: any) =>
-            ({
-              User: {
-                findOne: async (q: any) => ({
-                  id: q.where.id,
-                  role: 'customer',
-                }),
-              },
-              VendorTeamMember: { find: async () => teamRows },
-              Vendor: { find: async () => [{ id: OTHER, ownerId }] },
-              Employee: { findOne: async () => null },
-            })[e.name] ?? { findOne: async () => null, find: async () => [] },
-        } as any,
-        {} as any,
+          findOne: () =>
+            Promise.resolve({ id: OTHER, ownerId, nameAr: 'نشاط' }),
+        } as unknown as ReportArg<3>,
+        {
+          findOne: () => Promise.resolve(null),
+          find: () => Promise.resolve([]),
+        } as unknown as ReportArg<4>,
+        {} as unknown as ReportArg<5>,
+        {} as unknown as ReportArg<6>,
+        {
+          getRepository: (e: { name: string }) =>
+            (
+              ({
+                User: {
+                  findOne: (q?: { where?: { id?: string } }) =>
+                    Promise.resolve({ id: q?.where?.id, role: 'customer' }),
+                },
+                VendorTeamMember: {
+                  find: () => Promise.resolve(teamRows),
+                },
+                Vendor: {
+                  find: () => Promise.resolve([{ id: OTHER, ownerId }]),
+                },
+                Employee: { findOne: () => Promise.resolve(null) },
+              }) as Record<string, MockRepo>
+            )[e.name] ?? {
+              findOne: () => Promise.resolve(null),
+              find: () => Promise.resolve([]),
+            },
+        } as unknown as ReportArg<7>,
+        {} as unknown as ReportArg<8>,
       );
     await expect(
-      mk('u-staff', []).actionReport(report.id, { id: 'u-staff' } as any, {
-        action: 'disable',
-      }),
+      mk('u-staff', []).actionReport(
+        report.id,
+        { id: 'u-staff' } as Parameters<ReportsService['actionReport']>[1],
+        {
+          action: 'disable',
+        },
+      ),
     ).rejects.toMatchObject({ status: 403 });
     await expect(
       mk('u-manager', [
         { vendorId: OTHER, userId: 'u-staff', status: 'active' },
-      ]).actionReport(report.id, { id: 'u-staff' } as any, {
-        action: 'disable',
-      }),
+      ]).actionReport(
+        report.id,
+        { id: 'u-staff' } as Parameters<ReportsService['actionReport']>[1],
+        {
+          action: 'disable',
+        },
+      ),
     ).rejects.toMatchObject({ status: 403 });
   });
 });

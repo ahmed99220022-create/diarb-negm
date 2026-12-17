@@ -12,16 +12,27 @@ import { join } from 'path';
 import { randomBytes } from 'crypto';
 import * as webpush from 'web-push';
 import {
-  parseArNumber, parseCsv, parseProductImportFile, parseXlsx,
-  validateProductImport, zipStore, ProductImportFileError,
+  parseArNumber,
+  parseCsv,
+  parseProductImportFile,
+  parseXlsx,
+  validateProductImport,
+  zipStore,
+  ProductImportFileError,
 } from './catalog/product-excel';
 import {
-  encryptBackupBuffer, decryptBackupBuffer, parseBackupKey,
+  encryptBackupBuffer,
+  decryptBackupBuffer,
+  parseBackupKey,
 } from './backup/backup-crypto';
 import { InProcessQueue, RedisQueue } from './scale/queue';
-import { InProcessEventBus } from './scale/pubsub';
-import { PushService } from './push/push.module';
-import { translateArToEn, translateEnToAr, ensureLocalTranslation } from './content-i18n';
+import { InProcessEventBus, type BusEvent } from './scale/pubsub';
+import { PushService, type PushSenderFn } from './push/push.module';
+import {
+  translateArToEn,
+  translateEnToAr,
+  ensureLocalTranslation,
+} from './content-i18n';
 import { AUDIT_APPEND_ONLY_SQL } from './audit-append-only';
 
 const MIG = join(__dirname, '..', 'migrations');
@@ -30,24 +41,39 @@ const FRONT = join(__dirname, '..', '..', 'frontend', 'index.html');
 /** Minimal xlsx from raw sheet XML (store zip, like the template). */
 function xlsxWithSheet(sheetBody: string, shared?: string): Buffer {
   const files = [
-    { name: 'xl/workbook.xml', data: Buffer.from(
-      '<?xml version="1.0"?><workbook xmlns:r="urn:r"><sheets>'
-      + '<sheet name="المنتجات" sheetId="1" r:id="rId1"/></sheets></workbook>') },
-    { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(
-      '<?xml version="1.0"?><Relationships>'
-      + '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>') },
-    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(
-      `<?xml version="1.0"?><worksheet><sheetData>${sheetBody}</sheetData></worksheet>`) },
+    {
+      name: 'xl/workbook.xml',
+      data: Buffer.from(
+        '<?xml version="1.0"?><workbook xmlns:r="urn:r"><sheets>' +
+          '<sheet name="المنتجات" sheetId="1" r:id="rId1"/></sheets></workbook>',
+      ),
+    },
+    {
+      name: 'xl/_rels/workbook.xml.rels',
+      data: Buffer.from(
+        '<?xml version="1.0"?><Relationships>' +
+          '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      ),
+    },
+    {
+      name: 'xl/worksheets/sheet1.xml',
+      data: Buffer.from(
+        `<?xml version="1.0"?><worksheet><sheetData>${sheetBody}</sheetData></worksheet>`,
+      ),
+    },
   ];
   if (shared !== undefined) {
-    files.push({ name: 'xl/sharedStrings.xml', data: Buffer.from(
-      `<?xml version="1.0"?><sst>${shared}</sst>`) });
+    files.push({
+      name: 'xl/sharedStrings.xml',
+      data: Buffer.from(`<?xml version="1.0"?><sst>${shared}</sst>`),
+    });
   }
   return zipStore(files);
 }
-const HEAD = '<row r="1">'
-  + '<c r="A1" t="inlineStr"><is><t>اسم المنتج</t></is></c>'
-  + '<c r="B1" t="inlineStr"><is><t>السعر</t></is></c></row>';
+const HEAD =
+  '<row r="1">' +
+  '<c r="A1" t="inlineStr"><is><t>اسم المنتج</t></is></c>' +
+  '<c r="B1" t="inlineStr"><is><t>السعر</t></is></c></row>';
 
 describe('gap: Excel ملفات متنوعة وحدود', () => {
   it('سعر Excel بالصيغة العلمية (1.2E+06) يتقري بقيمته لا يترفض', () => {
@@ -55,45 +81,61 @@ describe('gap: Excel ملفات متنوعة وحدود', () => {
     expect(parseArNumber('2.5e2')).toBe(250);
     expect(parseArNumber('+150')).toBe(150);
     expect(parseArNumber('1e999')).toBeNull(); // Infinity never a price
-    const grid = parseXlsx(xlsxWithSheet(HEAD
-      + '<row r="2"><c r="A2" t="inlineStr"><is><t>ثلاجة</t></is></c>'
-      + '<c r="B2"><v>1.25E4</v></c></row>'));
+    const grid = parseXlsx(
+      xlsxWithSheet(
+        HEAD +
+          '<row r="2"><c r="A2" t="inlineStr"><is><t>ثلاجة</t></is></c>' +
+          '<c r="B2"><v>1.25E4</v></c></row>',
+      ),
+    );
     const v = validateProductImport(grid, {});
     expect(v.errors).toEqual([]);
     expect(v.valid[0].data.price).toBe(12500);
   });
 
   it('خلية خطأ Excel (#DIV/0!) لا تدخل كاسم منتج ولا كسعر', () => {
-    const grid = parseXlsx(xlsxWithSheet(HEAD
-      + '<row r="2"><c r="A2" t="e"><v>#DIV/0!</v></c><c r="B2"><v>10</v></c></row>'
-      + '<row r="3"><c r="A3" t="inlineStr"><is><t>عسل</t></is></c>'
-      + '<c r="B3" t="e"><v>#VALUE!</v></c></row>'));
+    const grid = parseXlsx(
+      xlsxWithSheet(
+        HEAD +
+          '<row r="2"><c r="A2" t="e"><v>#DIV/0!</v></c><c r="B2"><v>10</v></c></row>' +
+          '<row r="3"><c r="A3" t="inlineStr"><is><t>عسل</t></is></c>' +
+          '<c r="B3" t="e"><v>#VALUE!</v></c></row>',
+      ),
+    );
     const v = validateProductImport(grid, {});
     expect(v.valid).toEqual([]);
     expect(v.errors.map((e) => e.row)).toEqual([2, 3]);
   });
 
   it('صف/خلية مكررة في xlsx ترفض الملف — لا كتابة صامتة فوق صف', () => {
-    const dupRow = xlsxWithSheet(HEAD
-      + '<row r="2"><c r="A2" t="inlineStr"><is><t>أول</t></is></c><c r="B2"><v>10</v></c></row>'
-      + '<row r="2"><c r="A2" t="inlineStr"><is><t>ثاني</t></is></c><c r="B2"><v>99</v></c></row>');
+    const dupRow = xlsxWithSheet(
+      HEAD +
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>أول</t></is></c><c r="B2"><v>10</v></c></row>' +
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>ثاني</t></is></c><c r="B2"><v>99</v></c></row>',
+    );
     expect(() => parseXlsx(dupRow)).toThrow(ProductImportFileError);
-    const dupCell = xlsxWithSheet(HEAD
-      + '<row r="2"><c r="A2" t="inlineStr"><is><t>عسل</t></is></c>'
-      + '<c r="B2"><v>10</v></c><c r="B2"><v>999</v></c></row>');
+    const dupCell = xlsxWithSheet(
+      HEAD +
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>عسل</t></is></c>' +
+        '<c r="B2"><v>10</v></c><c r="B2"><v>999</v></c></row>',
+    );
     expect(() => parseXlsx(dupCell)).toThrow(ProductImportFileError);
   });
 
   it('sharedString خارج النطاق يرفض الملف بدل فراغ صامت', () => {
-    const bad = xlsxWithSheet(HEAD
-      + '<row r="2"><c r="A2" t="s"><v>77</v></c><c r="B2"><v>10</v></c></row>',
-    '<si><t>واحد بس</t></si>');
+    const bad = xlsxWithSheet(
+      HEAD +
+        '<row r="2"><c r="A2" t="s"><v>77</v></c><c r="B2"><v>10</v></c></row>',
+      '<si><t>واحد بس</t></si>',
+    );
     expect(() => parseXlsx(bad)).toThrow(ProductImportFileError);
   });
 
   it('CRC تالف في مدخل xlsx يرفض الملف (فساد بنفس الطول)', () => {
-    const good = xlsxWithSheet(HEAD
-      + '<row r="2"><c r="A2" t="inlineStr"><is><t>عسل</t></is></c><c r="B2"><v>10</v></c></row>');
+    const good = xlsxWithSheet(
+      HEAD +
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>عسل</t></is></c><c r="B2"><v>10</v></c></row>',
+    );
     const corrupt = Buffer.from(good);
     const at = corrupt.indexOf(Buffer.from('<v>10</v>'));
     corrupt[at + 3] = '9'.charCodeAt(0); // price 10 -> 90, same length
@@ -102,7 +144,9 @@ describe('gap: Excel ملفات متنوعة وحدود', () => {
   });
 
   it('CSV: اقتباس غير مقفول يرفض، وعلامة اقتباس وسط خلية حرفية', () => {
-    expect(() => parseCsv('الاسم,السعر\n"عسل,150')).toThrow(ProductImportFileError);
+    expect(() => parseCsv('الاسم,السعر\n"عسل,150')).toThrow(
+      ProductImportFileError,
+    );
     const rows = parseCsv('الاسم,السعر\nعسل "بلدي,150');
     expect(rows[1]).toEqual(['عسل "بلدي', '150']);
   });
@@ -124,8 +168,9 @@ describe('gap: Excel ملفات متنوعة وحدود', () => {
     const rows = [['اسم المنتج', 'السعر']];
     for (let i = 0; i < 500; i++) rows.push([`منتج ${i}`, '10']);
     expect(validateProductImport(rows, {}).valid).toHaveLength(500);
-    expect(() => parseProductImportFile(Buffer.from('a,b\n1,2'), 'x.xlsx'))
-      .toThrow(ProductImportFileError);
+    expect(() =>
+      parseProductImportFile(Buffer.from('a,b\n1,2'), 'x.xlsx'),
+    ).toThrow(ProductImportFileError);
   });
 });
 
@@ -142,34 +187,54 @@ describe('gap: نسخ مشفر — بيانات معقدة ومفتاح غلط �
     ];
     for (const plain of samples) {
       const enc = encryptBackupBuffer(plain, key, { context: 'gap-test' });
-      expect(decryptBackupBuffer(enc, key, { context: 'gap-test' }).equals(plain)).toBe(true);
-      expect(() => decryptBackupBuffer(enc, other, { context: 'gap-test' }))
-        .toThrow(/backup-decryption-failed/);
+      expect(
+        decryptBackupBuffer(enc, key, { context: 'gap-test' }).equals(plain),
+      ).toBe(true);
+      expect(() =>
+        decryptBackupBuffer(enc, other, { context: 'gap-test' }),
+      ).toThrow(/backup-decryption-failed/);
     }
   });
 
   it('عبث في كل منطقة (ترويسة/نص مشفر/وسم) واقتطاع بنايت واحد يفشل مغلقًا', () => {
-    const enc = encryptBackupBuffer(Buffer.from('بيانات سرية '.repeat(50)), key, { context: 'gap-test' });
+    const enc = encryptBackupBuffer(
+      Buffer.from('بيانات سرية '.repeat(50)),
+      key,
+      { context: 'gap-test' },
+    );
     const headerLen = enc.readUInt32BE(7);
-    for (const at of [11, 11 + headerLen - 2, 11 + headerLen + 5, enc.length - 1]) {
+    for (const at of [
+      11,
+      11 + headerLen - 2,
+      11 + headerLen + 5,
+      enc.length - 1,
+    ]) {
       const tampered = Buffer.from(enc);
       tampered[at] ^= 0xff;
-      expect(() => decryptBackupBuffer(tampered, key, { context: 'gap-test' }))
-        .toThrow(/backup-decryption-failed/);
+      expect(() =>
+        decryptBackupBuffer(tampered, key, { context: 'gap-test' }),
+      ).toThrow(/backup-decryption-failed/);
     }
-    expect(() => decryptBackupBuffer(enc.subarray(0, enc.length - 1), key, { context: 'gap-test' }))
-      .toThrow(/backup-decryption-failed/);
-    expect(() => decryptBackupBuffer(enc, key, { context: 'other-purpose' }))
-      .toThrow(/backup-decryption-failed/);
+    expect(() =>
+      decryptBackupBuffer(enc.subarray(0, enc.length - 1), key, {
+        context: 'gap-test',
+      }),
+    ).toThrow(/backup-decryption-failed/);
+    expect(() =>
+      decryptBackupBuffer(enc, key, { context: 'other-purpose' }),
+    ).toThrow(/backup-decryption-failed/);
   });
 
   it('key_id في الترويسة لا يطابق المفتاح = رفض حتى لو التشفير سليم الشكل', () => {
     // Re-encrypt with `other`, then present `key`: GCM would fail
     // anyway; the explicit key_id check must reject BEFORE decrypt
     // with the same fail-closed error (no oracle difference).
-    const enc = encryptBackupBuffer(Buffer.from('x'), other, { context: 'gap-test' });
-    expect(() => decryptBackupBuffer(enc, key, { context: 'gap-test' }))
-      .toThrow(/backup-decryption-failed/);
+    const enc = encryptBackupBuffer(Buffer.from('x'), other, {
+      context: 'gap-test',
+    });
+    expect(() =>
+      decryptBackupBuffer(enc, key, { context: 'gap-test' }),
+    ).toThrow(/backup-decryption-failed/);
   });
 });
 
@@ -177,12 +242,23 @@ describe('gap: طابور/Redis — تكرار وتأخر وسقوط ورجوع'
   it('InProcess: dedupe ينتهي بانتهاء النافذة، والمهمة المتأخرة لا تضيع', async () => {
     const q = new InProcessQueue(1, 10, 20, 5);
     const seen: string[] = [];
-    q.register('t', async (job) => { seen.push(String(job.payload)); });
-    expect((await q.enqueue('t', 'a', { idempotencyKey: 'k1' })).deduped).toBe(false);
-    expect((await q.enqueue('t', 'a', { idempotencyKey: 'k1' })).deduped).toBe(true);
+    q.register<string>('t', (job) => {
+      seen.push(job.payload);
+      return Promise.resolve();
+    });
+    expect((await q.enqueue('t', 'a', { idempotencyKey: 'k1' })).deduped).toBe(
+      false,
+    );
+    expect((await q.enqueue('t', 'a', { idempotencyKey: 'k1' })).deduped).toBe(
+      true,
+    );
     await q.drain();
-    await new Promise((r) => setTimeout(r, 90));
-    expect((await q.enqueue('t', 'a2', { idempotencyKey: 'k1' })).deduped).toBe(false);
+    await new Promise<void>((r) => {
+      setTimeout(r, 90);
+    });
+    expect((await q.enqueue('t', 'a2', { idempotencyKey: 'k1' })).deduped).toBe(
+      false,
+    );
     await q.drain();
     expect(seen).toEqual(['a', 'a2']);
     q.close();
@@ -191,40 +267,56 @@ describe('gap: طابور/Redis — تكرار وتأخر وسقوط ورجوع'
   it('InProcess: close يلغي إعادة المحاولة المعلقة ويرفض enqueue جديد', async () => {
     const q = new InProcessQueue(1, 10, 1000, 20);
     let calls = 0;
-    q.register('boom', async () => { calls++; throw new Error('down'); });
+    q.register('boom', () => {
+      calls++;
+      return Promise.reject(new Error('down'));
+    });
     await q.enqueue('boom', null);
-    await new Promise((r) => setTimeout(r, 5)); // first attempt failed, retry pending
+    await new Promise<void>((r) => {
+      setTimeout(r, 5);
+    }); // first attempt failed, retry pending
     q.close();
     await expect(q.enqueue('boom', null)).rejects.toThrow(/closed/);
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise<void>((r) => {
+      setTimeout(r, 80);
+    });
     expect(calls).toBe(1); // retry never fired after close
   });
 
   it('Redis sweep: غلاف claimed تالف (poison) يروح DLQ لا يفضل للأبد', async () => {
-    const q = new RedisQueue('redis://127.0.0.1:6399', 'dn:gap:jobs', 1,
-      { visibilityTimeoutMs: 1000, sweepIntervalMs: 0 });
+    const q = new RedisQueue('redis://127.0.0.1:6399', 'dn:gap:jobs', 1, {
+      visibilityTimeoutMs: 1000,
+      sweepIntervalMs: 0,
+    });
     const lists = new Map<string, string[]>([
       ['dn:gap:jobs:claimed', ['not-json{{{', JSON.stringify({ job: 42 })]],
       ['dn:gap:jobs:processing', []],
       ['dn:gap:jobs:dlq', []],
       ['dn:gap:jobs', []],
     ]);
-    (q as any).producer = {
-      command: async (cmd: string, ...args: any[]) => {
-        if (cmd === 'LRANGE') return [...(lists.get(args[0]) ?? [])];
-        if (cmd === 'LPUSH') { lists.get(args[0])!.unshift(args[1]); return 1; }
-        if (cmd === 'LTRIM') return 'OK';
-        if (cmd === 'LREM') {
-          const l = lists.get(args[0])!;
-          const i = l.indexOf(args[2]);
-          if (i < 0) return 0;
-          l.splice(i, 1); return 1;
-        }
-        throw new Error(`unexpected ${cmd}`);
+    Object.assign(q, {
+      producer: {
+        command: (cmd: string, ...args: string[]) => {
+          if (cmd === 'LRANGE')
+            return Promise.resolve([...(lists.get(args[0]) ?? [])]);
+          if (cmd === 'LPUSH') {
+            lists.get(args[0])!.unshift(args[1]);
+            return Promise.resolve(1);
+          }
+          if (cmd === 'LTRIM') return Promise.resolve('OK');
+          if (cmd === 'LREM') {
+            const l = lists.get(args[0])!;
+            const i = l.indexOf(args[2]);
+            if (i < 0) return Promise.resolve(0);
+            l.splice(i, 1);
+            return Promise.resolve(1);
+          }
+          return Promise.reject(new Error(`unexpected ${cmd}`));
+        },
+        close: () => undefined,
       },
-      close: () => undefined,
-    };
-    (q as any).worker = { close: () => undefined };
+      worker: { close: () => undefined },
+    });
     const res = await q.sweepOnce(Date.now());
     expect(res.claimed).toBe(0);
     expect(lists.get('dn:gap:jobs:claimed')).toEqual([]);
@@ -235,7 +327,7 @@ describe('gap: طابور/Redis — تكرار وتأخر وسقوط ورجوع'
   it('EventBus: نشر بعد close لا يوصل، واشتراك مكرر لا يضاعف بصمت', async () => {
     const bus = new InProcessEventBus('gap');
     const got: string[] = [];
-    const handler = (e: any) => got.push(e.kind);
+    const handler = (e: BusEvent) => got.push(e.kind);
     await bus.subscribe(handler);
     await bus.subscribe(handler);
     await bus.publish({ userId: 'u1', kind: 'notification', at: 1 });
@@ -255,31 +347,74 @@ describe('gap: إشعارات — حالات الإرسال', () => {
     process.env.VAPID_PRIVATE_KEY = keys.privateKey;
     process.env.VAPID_SUBJECT = 'mailto:test@example.invalid';
   });
-  afterAll(() => { process.env = { ...OLD }; });
+  afterAll(() => {
+    process.env = { ...OLD };
+  });
 
-  function svcWith(sender: any, rows: any[]) {
-    const repo: any = {
-      find: jest.fn(async () => rows),
-      delete: jest.fn(async () => ({ affected: 1 })),
+  interface SubRow {
+    id: string;
+    userId: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+  }
+  function svcWith(
+    sender: jest.Mock<
+      Promise<{ statusCode: number }>,
+      [{ endpoint: string }, string?]
+    >,
+    rows: SubRow[],
+  ) {
+    const repo = {
+      find: jest.fn(() => Promise.resolve(rows)),
+      delete: jest.fn(() => Promise.resolve({ affected: 1 })),
     };
-    return { svc: new PushService(repo, sender), repo };
+    return {
+      svc: new PushService(
+        repo as unknown as ConstructorParameters<typeof PushService>[0],
+        sender as unknown as PushSenderFn,
+      ),
+      repo,
+    };
   }
   const row = (id: string) => ({
-    id, userId: 'u1',
+    id,
+    userId: 'u1',
     endpoint: `https://fcm.googleapis.com/fcm/send/${id}`,
     p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
     auth: 'tBHItJI5svbpez7KI4CCXg',
   });
 
   it('429/500 لا يحذف الاشتراك، 410 يحذفه، والنجاح يعدّ صح', async () => {
-    const sender = jest.fn(async (sub: any) => {
-      if (sub.endpoint.endsWith('/gone')) throw Object.assign(new Error('gone'), { statusCode: 410 });
-      if (sub.endpoint.endsWith('/busy')) throw Object.assign(new Error('busy'), { statusCode: 429 });
-      if (sub.endpoint.endsWith('/err')) throw Object.assign(new Error('err'), { statusCode: 500 });
-      return { statusCode: 201 };
+    const sender = jest.fn<
+      Promise<{ statusCode: number }>,
+      [{ endpoint: string }, string?]
+    >((sub) => {
+      if (sub.endpoint.endsWith('/gone'))
+        return Promise.reject(
+          Object.assign(new Error('gone'), { statusCode: 410 }),
+        );
+      if (sub.endpoint.endsWith('/busy'))
+        return Promise.reject(
+          Object.assign(new Error('busy'), { statusCode: 429 }),
+        );
+      if (sub.endpoint.endsWith('/err'))
+        return Promise.reject(
+          Object.assign(new Error('err'), { statusCode: 500 }),
+        );
+      return Promise.resolve({ statusCode: 201 });
     });
-    const { svc, repo } = svcWith(sender, [row('ok'), row('gone'), row('busy'), row('err')]);
-    const res = await svc.sendToUser('u1', { title: 'طلبك اتحرك', body: 'في الطريق', tag: 'order-1' });
+    const { svc, repo } = svcWith(sender, [
+      row('ok'),
+      row('gone'),
+      row('busy'),
+      row('err'),
+    ]);
+    const res = await svc.sendToUser('u1', {
+      title: 'طلبك اتحرك',
+      body: 'في الطريق',
+      tag: 'order-1',
+    });
     expect(res.sent).toBe(1);
     expect(res.failed).toBe(3);
     expect(repo.delete).toHaveBeenCalledTimes(1);
@@ -288,22 +423,30 @@ describe('gap: إشعارات — حالات الإرسال', () => {
 
   it('رابط إشعار خارجي/خطير يُستبدل بمسار داخلي، وقص العنوان لا يكسر إيموجي', async () => {
     const bodies: string[] = [];
-    const sender = jest.fn(async (_sub: any, body: string) => {
-      bodies.push(body); return { statusCode: 201 };
+    const sender = jest.fn((_sub: { endpoint: string }, body: string) => {
+      bodies.push(body);
+      return Promise.resolve({ statusCode: 201 });
     });
     const { svc } = svcWith(sender, [row('ok')]);
     await svc.sendToUser('u1', {
-      title: '🛒'.repeat(80), body: 'x'.repeat(300),
-      url: 'https://evil.example/phish', tag: 'order-2',
+      title: '🛒'.repeat(80),
+      body: 'x'.repeat(300),
+      url: 'https://evil.example/phish',
+      tag: 'order-2',
     });
-    const payload = JSON.parse(bodies[0]);
+    const payload = JSON.parse(bodies[0]) as { url: string; title: string };
     expect(payload.url).toBe('/');
     expect(payload.title.length).toBeLessThanOrEqual(100);
     // No lone surrogate at the cut point.
     const last = payload.title.charCodeAt(payload.title.length - 1);
     expect(last < 0xd800 || last > 0xdbff).toBe(true);
-    await svc.sendToUser('u1', { title: 't', body: 'b', url: '/orders/123', tag: 'order-3' });
-    expect(JSON.parse(bodies[1]).url).toBe('/orders/123');
+    await svc.sendToUser('u1', {
+      title: 't',
+      body: 'b',
+      url: '/orders/123',
+      tag: 'order-3',
+    });
+    expect((JSON.parse(bodies[1]) as { url: string }).url).toBe('/orders/123');
   });
 });
 
@@ -314,10 +457,14 @@ describe('gap: ترجمة — تغطية وجودة', () => {
     expect(ensureLocalTranslation('منتج جديد ٢٤ ساعة', 'en')).toContain('24');
   });
   it('نص مخلوط عربي/إنجليزي/ماركة يفضل سليمًا بلا رموز تحكم', () => {
-    for (const s of ['iPhone 15 برو ماكس', 'Samsung غسالة 7 كيلو', 'كفتة & ريش (كيلو)']) {
+    for (const s of [
+      'iPhone 15 برو ماكس',
+      'Samsung غسالة 7 كيلو',
+      'كفتة & ريش (كيلو)',
+    ]) {
       const en = ensureLocalTranslation(s, 'en');
       expect(en.length).toBeGreaterThan(0);
-      expect(en).not.toMatch(/[\u0000-\u0008]/);
+      expect([...en].some((ch) => ch.charCodeAt(0) <= 8)).toBe(false);
     }
     expect(ensureLocalTranslation('iPhone 15 برو', 'en')).toContain('iPhone');
     expect(ensureLocalTranslation('   ', 'en')).toBe('');
@@ -334,8 +481,12 @@ describe('gap: هجرات وأوديت — ثوابت ثابتة', () => {
   });
   it('مرآة الأوديت: SQL الهجرة = SQL الإقلاع (نفس الزنادين)', () => {
     const mig = readFileSync(join(MIG, 'audit-append-only.sql'), 'utf8');
-    for (const needle of ['trg_audit_log_append_only', 'trg_audit_log_no_truncate',
-      'BEFORE UPDATE OR DELETE', 'BEFORE TRUNCATE']) {
+    for (const needle of [
+      'trg_audit_log_append_only',
+      'trg_audit_log_no_truncate',
+      'BEFORE UPDATE OR DELETE',
+      'BEFORE TRUNCATE',
+    ]) {
       expect(mig).toContain(needle);
       expect(AUDIT_APPEND_ONLY_SQL).toContain(needle);
     }
@@ -350,18 +501,25 @@ describe('gap: هجرات وأوديت — ثوابت ثابتة', () => {
       // Snapshot 2026-12-17: only these applied (immutable) files
       // create tables without same-file RLS; the chain-end sweep
       // covers them (verified live: 97 tables, 0 without RLS).
-      'archive-estate-listing-fee.sql', 'fresh-schema-convergence.sql',
-      'r2-forms-coupons.sql', 'r35-receipt-partial-unique-index.sql',
+      'archive-estate-listing-fee.sql',
+      'fresh-schema-convergence.sql',
+      'r2-forms-coupons.sql',
+      'r35-receipt-partial-unique-index.sql',
       'recurring-orders.sql',
     ]);
     const offenders: string[] = [];
     for (const f of readdirSync(MIG).filter((x) => x.endsWith('.sql'))) {
       const sql = readFileSync(join(MIG, f), 'utf8');
-      const created = [...sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?(\w+)"?/gi)]
-        .map((m) => m[1]);
+      const created = [
+        ...sql.matchAll(
+          /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?(\w+)"?/gi,
+        ),
+      ].map((m) => m[1]);
       for (const table of created) {
         const rls = new RegExp(
-          `ALTER TABLE (?:public\\.)?"?${table}"? ENABLE ROW LEVEL SECURITY`, 'i');
+          `ALTER TABLE (?:public\\.)?"?${table}"? ENABLE ROW LEVEL SECURITY`,
+          'i',
+        );
         if (!rls.test(sql) && !legacy.has(f)) offenders.push(`${f}:${table}`);
       }
     }
@@ -374,27 +532,45 @@ describe('gap: هجرات وأوديت — ثوابت ثابتة', () => {
 describe('gap: واجهة — عرض مقابل سيرفر وتبديل لغة RTL/LTR', () => {
   const html = readFileSync(FRONT, 'utf8');
   it('تبديل اللغة في نفس الشاشة: dir/lang يتبدلان بلا إعادة تحميل', () => {
-    expect(html).toContain("document.documentElement.setAttribute('dir', lang==='en' ? 'ltr' : 'rtl')");
-    expect(html).toContain("document.documentElement.setAttribute('lang', lang)");
-    const setLang = html.slice(html.indexOf('function setLang(next, opts)'),
-      html.indexOf('function setLang(next, opts)') + 3000);
+    expect(html).toContain(
+      "document.documentElement.setAttribute('dir', lang==='en' ? 'ltr' : 'rtl')",
+    );
+    expect(html).toContain(
+      "document.documentElement.setAttribute('lang', lang)",
+    );
+    const setLang = html.slice(
+      html.indexOf('function setLang(next, opts)'),
+      html.indexOf('function setLang(next, opts)') + 3000,
+    );
     expect(setLang).not.toMatch(/location\.reload|location\.href\s*=/);
   });
   it('عرض الفلوس دايمًا خانتين عشريتين زي السيرفر (piastre-exact)', () => {
-    expect(html).toMatch(/function egp\(n\)[^}]*minimumFractionDigits: 2, maximumFractionDigits: 2/);
+    expect(html).toMatch(
+      /function egp\(n\)[^}]*minimumFractionDigits: 2, maximumFractionDigits: 2/,
+    );
   });
   it('حذف مستخدم: الحارس المالي واليتامى موجودان في الكود', () => {
-    const admin = readFileSync(join(__dirname, 'admin', 'admin.module.ts'), 'utf8');
+    const admin = readFileSync(
+      join(__dirname, 'admin', 'admin.module.ts'),
+      'utf8',
+    );
     // Slice to the next method (prettier expanded deleteUser past
     // the old fixed 30000-char window; OrderMessage sits beyond it).
-    const del = admin.slice(admin.indexOf('async deleteUser('),
-      admin.indexOf('async deleteCourierCompany('));
+    const del = admin.slice(
+      admin.indexOf('async deleteUser('),
+      admin.indexOf('async deleteCourierCompany('),
+    );
     // Money guard: non-zero wallet / unsettled own refund / card
     // session refuse with 409 before anything is deleted.
     expect(del).toContain('WALLET_BALANCE_NOT_ZERO');
     expect(del).toContain('UNSETTLED_OWN_REFUND');
     // Orphan cascade rows that used to survive the account.
-    for (const name of ['Favorite', 'StockWatcher', 'VendorTeamInvitation', 'OrderMessage']) {
+    for (const name of [
+      'Favorite',
+      'StockWatcher',
+      'VendorTeamInvitation',
+      'OrderMessage',
+    ]) {
       expect(del).toContain(name);
     }
   });

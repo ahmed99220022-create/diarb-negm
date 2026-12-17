@@ -10,6 +10,7 @@
 // receipt). Business/doctor/product/person names stay Arabic (data).
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { runInNewContext } from 'vm';
 
 const html = readFileSync(
   join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -19,10 +20,9 @@ const seg = html.slice(
   html.indexOf('var DICT = {'),
   html.indexOf("var lang = 'ar';"),
 );
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const { translateString } = new Function(
-  seg + '; return { translateString: translateString };',
-)() as { translateString: (s: string) => string };
+const { translateString } = runInNewContext(
+  seg + '; ({ translateString: translateString })',
+) as { translateString: (s: string) => string };
 
 const AR = /[\u0600-\u06FF]/;
 

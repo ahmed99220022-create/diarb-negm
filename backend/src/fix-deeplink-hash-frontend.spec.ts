@@ -32,26 +32,45 @@ const NAV_SRC = slice(
   "window.addEventListener('popstate'",
 );
 
+interface NavView {
+  page: string;
+  cat: string | null;
+  biz: string | null;
+  q: string;
+}
+interface NavState {
+  view: NavView;
+}
+interface NavSandbox {
+  view: NavView;
+  location: { hash: string };
+  [key: string]: unknown;
+}
 function makeCtx(hash: string) {
-  const calls: any = { renders: 0, replaced: [], pushed: [], scrolled: 0 };
-  const listeners: Record<string, Function> = {};
-  const sandbox: Record<string, unknown> = {
+  const calls: {
+    renders: number;
+    replaced: Array<{ st: NavState; url: string }>;
+    pushed: Array<{ st: NavState; url: string }>;
+    scrolled: number;
+  } = { renders: 0, replaced: [], pushed: [], scrolled: 0 };
+  const listeners: Record<string, () => void> = {};
+  const sandbox: NavSandbox = {
     console,
     view: { page: 'home', cat: null, biz: null, q: '' },
     S: { isOwner: false },
     actingAs: null,
     location: { hash },
     history: {
-      replaceState: (st: unknown, _t: string, url: string) =>
+      replaceState: (st: NavState, _t: string, url: string) =>
         calls.replaced.push({ st, url }),
-      pushState: (st: unknown, _t: string, url: string) =>
+      pushState: (st: NavState, _t: string, url: string) =>
         calls.pushed.push({ st, url }),
     },
     render: () => {
       calls.renders++;
     },
     window: {
-      addEventListener: (ev: string, fn: Function) => {
+      addEventListener: (ev: string, fn: () => void) => {
         listeners[ev] = fn;
       },
       scrollTo: () => {
@@ -72,9 +91,9 @@ describe('deep link hash routing (frontend)', () => {
 
   it('#cat/cars lands on the cars section, state bound via replaceState', () => {
     const { ctx, sandbox, calls } = makeCtx('#cat/cars');
-    const ok = vm.runInContext('applyNavHash(true)', ctx);
+    const ok = vm.runInContext('applyNavHash(true)', ctx) as boolean;
     expect(ok).toBe(true);
-    expect((sandbox as any).view).toEqual({
+    expect(sandbox.view).toEqual({
       page: 'cat',
       cat: 'cars',
       biz: null,
@@ -90,7 +109,7 @@ describe('deep link hash routing (frontend)', () => {
   it('parses biz/search/map/mine/home and round-trips navHash', () => {
     const { ctx } = makeCtx('');
     const parse = (h: string) =>
-      vm.runInContext(`parseNavHash(${JSON.stringify(h)})`, ctx);
+      vm.runInContext(`parseNavHash(${JSON.stringify(h)})`, ctx) as NavView;
     expect(parse('#biz/b-123')).toEqual({
       page: 'biz',
       biz: 'b-123',
@@ -111,8 +130,8 @@ describe('deep link hash routing (frontend)', () => {
   it('empty/unknown hash does not route (normal open behaviour)', () => {
     for (const h of ['', '#', '#nonsense', '#cat', '#admin/xyz']) {
       const { ctx, sandbox, calls } = makeCtx(h);
-      expect(vm.runInContext('applyNavHash(true)', ctx)).toBe(false);
-      expect((sandbox as any).view.page).toBe('home');
+      expect(vm.runInContext('applyNavHash(true)', ctx) as boolean).toBe(false);
+      expect(sandbox.view.page).toBe('home');
       expect(calls.renders).toBe(0);
     }
   });
@@ -120,9 +139,9 @@ describe('deep link hash routing (frontend)', () => {
   it('hashchange routes a link pasted while the app is open', () => {
     const { sandbox, listeners } = makeCtx('');
     expect(typeof listeners.hashchange).toBe('function');
-    (sandbox as any).location.hash = '#cat/cars';
+    sandbox.location.hash = '#cat/cars';
     listeners.hashchange();
-    expect((sandbox as any).view).toEqual({
+    expect(sandbox.view).toEqual({
       page: 'cat',
       cat: 'cars',
       biz: null,

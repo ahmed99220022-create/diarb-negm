@@ -16,28 +16,60 @@ function slice(from: string, to: string): string {
   expect(b).toBeGreaterThan(a);
   return HTML.slice(a, b);
 }
-const esc = (s: any) =>
+const esc = (s: string | number | null | undefined) =>
   String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/"/g, '&quot;');
-const egp = (n: any) => Number(n || 0).toFixed(2) + ' ج.م';
+const egp = (n: number | string | null | undefined) =>
+  Number(n || 0).toFixed(2) + ' ج.م';
+type HtmlFn = (...args: unknown[]) => string;
+interface PlanCtx {
+  dnPayPlanLineHTML: HtmlFn;
+  dnPayPlanCardHTML: HtmlFn;
+}
+interface PayLineCtx {
+  payLineOrder: HtmlFn;
+  payLineBooking: HtmlFn;
+}
+interface MappedBiz {
+  paymentMode: string | null;
+  depositAmount: number | null;
+  paymentMethods: string[];
+  enabledPaymentMethods: string[] | null;
+  paymentDetails: Record<string, string>;
+}
+interface MapperCtx {
+  srvVendorToBiz: (v: unknown) => MappedBiz;
+  dnPayPlanCardHTML: HtmlFn;
+  dnOrderPayPlan: (
+    biz: MappedBiz,
+    method: string,
+    total: number,
+  ) => {
+    mode: string;
+    dueNow: number;
+    balance: number;
+    balanceMethod: string;
+  };
+}
 
-function ctxFor(lang: 'ar' | 'en') {
-  const ctx: any = vm.createContext({
+function ctxFor(lang: 'ar' | 'en'): PlanCtx {
+  const sandbox: Record<string, unknown> = {
     console,
     egp,
     esc,
     // dnPayPlanLineHTML's pay button escapes ids with the page's
     // escJs (gap-security merge) — provide it like the page does.
-    escJs: (s: any) =>
+    escJs: (s: string | number | null | undefined) =>
       esc(
         String(s ?? '')
           .replace(/\\/g, '\\\\')
           .replace(/'/g, "\\'"),
       ),
     dnPick: (ar: string, en: string) => (lang === 'en' ? en || ar : ar || en),
-  });
+  };
+  const ctx = vm.createContext(sandbox);
   vm.runInContext(
     // Display audit 2026-12-17: dnPayPlanLineHTML reads the shared
     // dn* payment-truth helpers defined earlier in the page.
@@ -49,7 +81,7 @@ function ctxFor(lang: 'ar' | 'en') {
       slice('function dnPayPlanCardHTML(', 'function dnPayWhenLabel'),
     ctx,
   );
-  return ctx;
+  return sandbox as unknown as PlanCtx;
 }
 
 describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
@@ -241,21 +273,23 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   });
 
   it('pay-now line never contradicts the plan: split shows deposit, full shows total', () => {
-    const ctx: any = vm.createContext({
+    const sandbox: Record<string, unknown> = {
       console,
       egp,
       esc,
       methodLabel: (m: string) => m,
       paidBadge: () => '',
       refundBtnHTML: () => '',
-    });
+    };
+    const vmCtx = vm.createContext(sandbox);
     vm.runInContext(
       slice(
         'function dnPayTotalOf(ent, hint){',
         'function dnTrackModel(o, t, d){',
       ) + slice('function payLineOrder(o)', 'function payLineTable'),
-      ctx,
+      vmCtx,
     );
+    const ctx = sandbox as unknown as PayLineCtx;
     const split = ctx.payLineOrder({
       id: 'o1',
       total: 200,
@@ -304,12 +338,14 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
 // paymentDetails); an absent field in a PATCH reply keeps the
 // mirror, an explicit null/[] clears it.
 describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
-  function mapperCtx(mirror: any) {
-    const ctx: any = vm.createContext({
+  function mapperCtx(
+    mirror: { id: string; [key: string]: unknown } | null,
+  ): MapperCtx {
+    const sandbox: Record<string, unknown> = {
       console,
       egp,
       esc,
-      escJs: (s: any) =>
+      escJs: (s: string | number | null | undefined) =>
         esc(
           String(s ?? '')
             .replace(/\\/g, '\\\\')
@@ -318,13 +354,14 @@ describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
       S: { catByUuid: { 'cat-1': 'food' } },
       bizOf: (id: string) => (mirror && mirror.id === id ? mirror : null),
       dnPick: (ar: string) => ar,
-    });
+    };
+    const ctx = vm.createContext(sandbox);
     vm.runInContext(
       slice('function srvVendorToBiz(v)', '/* R35 (D-MOB-1)') +
         slice('function dnOrderPayPlan(', 'function dnPayWhenLabel'),
       ctx,
     );
-    return ctx;
+    return sandbox as unknown as MapperCtx;
   }
   const srvSplit = {
     id: 'v-split',

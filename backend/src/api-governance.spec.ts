@@ -20,6 +20,19 @@ const run = (args: string[]) =>
     maxBuffer: 32 * 1024 * 1024,
   });
 
+interface Inventory {
+  summary: {
+    total: number;
+    byMethod: Record<string, number>;
+    controllers: number;
+    duplicates: unknown[];
+    byAuth: Record<string, number>;
+    withPermissions: number;
+    withBodyDto: number;
+    withInlineBody: number;
+  };
+  routes: Route[];
+}
 interface Route {
   method: string;
   path: string;
@@ -31,10 +44,7 @@ interface Route {
 }
 
 describe('api-governance: route inventory', () => {
-  const inv = JSON.parse(run(['--format', 'json'])) as {
-    summary: Record<string, unknown>;
-    routes: Route[];
-  };
+  const inv = JSON.parse(run(['--format', 'json'])) as Inventory;
 
   it('pins the total surface (564 routes: 560 +4 gap-ops escalation/no-show; none removed)', () => {
     expect(inv.summary.total).toBe(564);
@@ -157,9 +167,13 @@ describe('api-governance: route inventory', () => {
   });
 
   it('OpenAPI skeleton covers every route exactly once', () => {
-    const oa = JSON.parse(run(['--format', 'openapi']));
+    const oa = JSON.parse(run(['--format', 'openapi'])) as {
+      openapi: string;
+      paths: Record<string, Record<string, { security?: unknown }>>;
+      components: { schemas: { Error: { required: string[] } } };
+    };
     expect(oa.openapi).toBe('3.1.0');
-    const ops = Object.values(oa.paths as Record<string, object>).reduce(
+    const ops = Object.values(oa.paths).reduce(
       (n, p) => n + Object.keys(p).length,
       0,
     );
@@ -187,11 +201,13 @@ describe('api-governance: route inventory', () => {
         }
       `,
       );
-      const fixture = JSON.parse(run(['--format', 'json', '--src', dir]));
+      const fixture = JSON.parse(
+        run(['--format', 'json', '--src', dir]),
+      ) as Inventory;
       expect(fixture.summary.total).toBe(3);
       const byPath = Object.fromEntries(
         fixture.routes.map((r: Route) => [`${r.method} ${r.path}`, r]),
-      );
+      ) as Record<string, Route>;
       expect(byPath['GET /things/:id'].auth).toBe('required');
       expect(byPath['GET /things/:id'].permissions).toEqual(['things.view']);
       expect(byPath['POST /things'].bodyDto).toBe('CreateThingDto');

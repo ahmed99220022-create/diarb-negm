@@ -9,6 +9,7 @@ import {
   bootLeaderGateEnabled,
   bootLockClientConfig,
   BOOT_LEADER_LOCK_NAME,
+  type BootLockClientConfig,
 } from './boot-leader';
 
 function fakeClient(
@@ -25,21 +26,23 @@ function fakeClient(
     get ended() {
       return ended;
     },
-    connect: async () => {
-      if (opts.connectFail) throw new Error('db down');
+    connect: () => {
+      if (opts.connectFail) return Promise.reject(new Error('db down'));
+      return Promise.resolve();
     },
-    query: async (sql: string) => {
+    query: (sql: string) => {
       queries.push(sql);
       if (sql.includes('pg_try_advisory_lock')) {
-        return { rows: [{ locked: opts.locked ?? true }] };
+        return Promise.resolve({ rows: [{ locked: opts.locked ?? true }] });
       }
       if (sql.includes('pg_advisory_unlock')) {
-        return { rows: [{ unlocked: opts.unlockOk ?? true }] };
+        return Promise.resolve({ rows: [{ unlocked: opts.unlockOk ?? true }] });
       }
-      return { rows: [] };
+      return Promise.resolve({ rows: [] });
     },
-    end: async () => {
+    end: () => {
       ended++;
+      return Promise.resolve();
     },
   };
   return client;
@@ -66,7 +69,7 @@ describe('D2 boot leader gate', () => {
       env: { BOOT_LEADER_GATE: 'off' },
       factory: () => {
         created++;
-        return fakeClient() as any;
+        return fakeClient();
       },
     });
     expect(gate).toMatchObject({ runBootWork: true, reason: 'gate-off' });
@@ -78,7 +81,7 @@ describe('D2 boot leader gate', () => {
     const client = fakeClient({ locked: true });
     const gate = await acquireBootLeaderLock({
       env: { DATABASE_URL: 'postgres://u:p@db.example.com:5432/app' },
-      factory: () => client as any,
+      factory: () => client,
     });
     expect(gate).toMatchObject({ runBootWork: true, reason: 'acquired' });
     await gate.release();
@@ -94,7 +97,7 @@ describe('D2 boot leader gate', () => {
     const client = fakeClient({ locked: false });
     const gate = await acquireBootLeaderLock({
       env: { DATABASE_URL: 'postgres://u:p@db.example.com:5432/app' },
-      factory: () => client as any,
+      factory: () => client,
     });
     expect(gate).toMatchObject({ runBootWork: false, reason: 'held-by-other' });
     expect(client.ended).toBe(1);
@@ -107,7 +110,7 @@ describe('D2 boot leader gate', () => {
   it('lock infra error fails OPEN to the historical ungated boot', async () => {
     const gate = await acquireBootLeaderLock({
       env: { DATABASE_URL: 'postgres://u:p@db.example.com:5432/app' },
-      factory: () => fakeClient({ connectFail: true }) as any,
+      factory: () => fakeClient({ connectFail: true }),
     });
     expect(gate).toMatchObject({ runBootWork: true, reason: 'lock-error' });
   });
@@ -115,7 +118,7 @@ describe('D2 boot leader gate', () => {
   it('malformed lock answer fails OPEN, never skips heals forever', async () => {
     const gate = await acquireBootLeaderLock({
       env: { DATABASE_URL: 'postgres://u:p@db.example.com:5432/app' },
-      factory: () => fakeClient({ locked: 'yes' }) as any,
+      factory: () => fakeClient({ locked: 'yes' }),
     });
     expect(gate).toMatchObject({ runBootWork: true, reason: 'lock-error' });
   });
@@ -129,7 +132,7 @@ describe('D2 boot leader gate', () => {
       },
       factory: () => {
         created++;
-        return fakeClient() as any;
+        return fakeClient();
       },
     });
     expect(gate).toMatchObject({
@@ -140,7 +143,7 @@ describe('D2 boot leader gate', () => {
   });
 
   it('dedicated lock URL wins and is used even in transaction mode', async () => {
-    let seen: any;
+    let seen: BootLockClientConfig | undefined;
     const gate = await acquireBootLeaderLock({
       env: {
         DB_POOL_MODE: 'transaction',
@@ -150,11 +153,11 @@ describe('D2 boot leader gate', () => {
       },
       factory: (config) => {
         seen = config;
-        return fakeClient() as any;
+        return fakeClient();
       },
     });
     expect(gate).toMatchObject({ runBootWork: true, reason: 'acquired' });
-    expect(seen.connectionString).toBe(
+    expect(seen?.connectionString).toBe(
       'postgres://u:p@direct.example.com:5432/app',
     );
     await gate.release();
@@ -164,7 +167,7 @@ describe('D2 boot leader gate', () => {
     const client = fakeClient({ locked: true, unlockOk: false });
     const gate = await acquireBootLeaderLock({
       env: { DATABASE_URL: 'postgres://u:p@db.example.com:5432/app' },
-      factory: () => client as any,
+      factory: () => client,
     });
     await gate.release();
     expect(client.queries.some((q) => q.includes('pg_terminate_backend'))).toBe(
