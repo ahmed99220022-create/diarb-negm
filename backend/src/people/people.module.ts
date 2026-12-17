@@ -10,7 +10,7 @@ import { redactLogString } from '../observability';
 import { prepareNotification, paymentMethodAr, roleAr, permissionsAr, walletProviderAr, nameOrAr, suspensionReasonAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, EntityManager, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
+import { Repository, DataSource, EntityManager, In, IsNull, Brackets, QueryFailedError, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn, ArrayMaxSize, MaxLength } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
@@ -80,6 +80,142 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  *  تصلح داخل المعاملة (push شبكي + نسخ مرآة تقرأ صفوفًا ملتزمة)
  *  تُنفَّذ بعد الالتزام وتحرير الاتصال، وبجهد إضافي لا يفشل الرد. */
 type TermsTx = { mgr: EntityManager; afterCommit: Array<() => Promise<void>> };
+
+/** Quality (unsafe/base-to-string): explicit shapes for the JSON /
+ *  raw-query / summary values this module used to read through `any`.
+ *  Runtime behaviour is unchanged — these only name what the code
+ *  already assumed, and unknown JSON is narrowed by the guards below
+ *  instead of being stringified blindly ('[object Object]'). */
+type SubscriptionSummary = Awaited<
+  ReturnType<PeopleService['subscriptionSummary']>
+>;
+type SubscriberRow = SubscriptionSummary & { ownerActivityCount?: number };
+/** Company-payment row plus the notify-after-commit fields the locked
+ *  writer attaches and the outer door strips before returning. */
+type CompanyPaymentWithNotify = DeliveryCompanyPayment & {
+  _notifyOwnerId?: string | null;
+  _notifyAmount?: number;
+  _notifyCompanyName?: string;
+  _notifyVendorId?: string | null;
+};
+interface SeedArrearsCandidate {
+  subId: string;
+  vendorId: string;
+  oldStartsAt: string | Date;
+  vendorName: string;
+}
+interface GraceHealCandidate {
+  subId: string;
+  vendorId: string;
+  oldGraceUntil: string | Date;
+  vendorName: string;
+}
+interface HealProbeRow {
+  missingTermSlugs?: string | null;
+  needBackfill?: boolean;
+  needCleanup?: boolean;
+  needSeedArrearsReset?: boolean;
+  needGraceUntilHeal?: boolean;
+}
+/** pg DELETE through TypeORM query(): [rows, affectedCount]. */
+type DeleteQueryResult = [unknown[], number];
+interface OwnerPaymentDetailsValue {
+  bankAccount?: unknown;
+  bankName?: unknown;
+  bankAccountName?: unknown;
+  instapay?: unknown;
+  wallets?: Record<string, unknown>;
+}
+interface LedgerPaymentItem {
+  id: string;
+  vendorId: string;
+  vendorName: string | null;
+  ownerName: string | null;
+  kind: string;
+  amount: number;
+  method: string | null;
+  paidAt: Date;
+  periodStart: string | null;
+  periodEnd: string | null;
+  source: string;
+}
+interface VendorJoinRequestRow {
+  kind: 'vendor';
+  id: string;
+  refId: string;
+  vendorId: string;
+  ownerId: string;
+  userId: string;
+  name: string;
+  businessName: string;
+  ownerName: string | null;
+  ownerTitle: string | null;
+  phone: string | null;
+  email: string | null;
+  categoryId: string;
+  categorySlug: string | null;
+  categoryName: string | null;
+  detail: string | null;
+  status: Vendor['status'];
+  subscriptionAmount: number | null;
+  subscriptionStanding: string | null;
+  commissionPercent: number;
+  revenueModel: string;
+  createdAt: Date;
+}
+interface CourierJoinRequestRow {
+  kind: 'courier';
+  id: string;
+  refId: string;
+  courierId: string;
+  name: string;
+  ownerName: string | null;
+  phone: string | null;
+  email: string | null;
+  detail: string | null;
+  status: Courier['status'];
+  vehicleType: string | null;
+  coverageAreas: string[];
+  company: string | null;
+  affiliationLabel: string;
+  gpsAcknowledged: boolean;
+  createdAt: Date;
+}
+type JoinRequestRow = VendorJoinRequestRow | CourierJoinRequestRow;
+/** Heterogeneous loads of loadSubscriptionContext, in array order. */
+type LoadFns<T extends readonly unknown[]> = {
+  [K in keyof T]: () => Promise<T[K]>;
+};
+type SubscriptionLoads = [
+  User[],
+  Category[],
+  Subscription[],
+  SubscriptionPlan[],
+  SubscriptionPayment[],
+  RefundRequest[],
+  WalletLedgerEntry[],
+  PlanPriceHistory[],
+  Order[],
+  Booking[],
+  AppConfig | null,
+  VendorTermsHistory[],
+];
+/** Unknown JSON value -> plain record, else undefined (never throws). */
+function recordOf(v: unknown): Record<string, unknown> | undefined {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined;
+}
+/** Scalar text of an unknown JSON value: strings pass through,
+ *  numbers/booleans stringify, objects/arrays/null become '' instead
+ *  of '[object Object]'. */
+function scalarString(v: unknown): string {
+  return typeof v === 'string'
+    ? v
+    : typeof v === 'number' || typeof v === 'bigint' || typeof v === 'boolean'
+      ? String(v)
+      : '';
+}
 
 /** R35 (D-56/D9) — an address MUST carry a non-empty street and a
  *  delivery contact phone: the spec requires a phone to reach the
@@ -512,7 +648,7 @@ export class PeopleService {
         .select('d.courierId', 'courierId')
         .where('d.courierId IN (:...ids)', { ids })
         .andWhere(`d.status IN ('accepted','picked_up','on_way')`)
-        .getRawMany();
+        .getRawMany<{ courierId: string }>();
       rows.forEach((r) => activeIds.add(r.courierId));
     }
     const out = new Map<string, { availability: 'available' | 'busy'; hasActiveDelivery: boolean }>();
@@ -736,7 +872,7 @@ export class PeopleService {
     return this.ds.transaction(async (tx) => fn(tx));
   }
   /** Repository bound to the money transaction when present. */
-  private moneyRepo(em: EntityManager | null, entity: any, fallback: any): any {
+  private moneyRepo<E extends ObjectLiteral>(em: EntityManager | null, entity: EntityTarget<E>, fallback: Repository<E>): Repository<E> {
     return em ? em.getRepository(entity) : fallback;
   }
   /** R4-D440 — نفس assertOwner لكن على اتصال معاملة قائمة. */
@@ -1009,7 +1145,7 @@ export class PeopleService {
     const rows = effCompanies.scopeVendorId
       ? allRows.filter((c) => c.vendorId === effCompanies.scopeVendorId)
       : allRows;
-    const out: any[] = [];
+    const out: Array<ReturnType<PeopleService['companyView']> & { courierCount: number; billable: boolean; totalDue: number; totalPaid: number }> = [];
     for (const c of rows) {
       const billing = await this.getDeliveryCompanyBilling(c.id, admin, null, null);
       const courierCount = await this.couriers.count({ where: { companyId: c.id } });
@@ -1205,7 +1341,7 @@ export class PeopleService {
     const orders = orderIds.length
       ? await this.ds.getRepository(Order).find({ where: orderIds.map((id) => ({ id })) })
       : [];
-    const orderNoById = new Map(orders.map((o: any) => [o.id, o.orderNumber ?? null]));
+    const orderNoById = new Map(orders.map((o) => [o.id, o.orderNumber ?? null]));
     const payments = await this.companyPayments.find({ where: { companyId }, order: { paidAt: 'ASC' } });
     const billing = computeCompanyBilling({
       companyId: c.id, createdAt: c.createdAt,
@@ -1242,7 +1378,7 @@ export class PeopleService {
     // Finance audit #21 + audit finance-deep (H3): serialised per
     // company — in-process mutex plus a cross-process advisory xact
     // lock, so concurrent records cannot both pass the due cap.
-    const saved: any = await runReceiptSerialized([`dcp-pay:${companyId}`], () =>
+    const saved: CompanyPaymentWithNotify = await runReceiptSerialized([`dcp-pay:${companyId}`], () =>
       typeof this.ds?.transaction !== 'function'
         ? this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto, viaCardGateway)
         : this.ds.transaction(async (tx) => {
@@ -1264,7 +1400,7 @@ export class PeopleService {
     }
     return saved;
   }
-  private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto, viaCardGateway = false) {
+  private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto, viaCardGateway = false): Promise<CompanyPaymentWithNotify> {
     if (!viaCardGateway) await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
@@ -1310,8 +1446,8 @@ export class PeopleService {
     const priorDcp = await this.priorIdempotentAudit('delivery_company.payment_recorded', dto.idempotencyKey, {
       companyId, amount, method: dto.method, kind: dto.kind, periodStart: period?.first ?? null,
     });
-    if (priorDcp && (priorDcp.details as any)?.companyId === companyId) {
-      const pid = (priorDcp.details as any)?.paymentId;
+    if (priorDcp && priorDcp.details?.companyId === companyId) {
+      const pid = typeof priorDcp.details?.paymentId === 'string' ? priorDcp.details.paymentId : null;
       const existing = pid ? await this.companyPayments.findOne({ where: { id: pid } }) : null;
       if (existing) return existing;
     }
@@ -1501,7 +1637,7 @@ export class PeopleService {
     const teamByUser = new Map(teamRows.map((r) => [r.userId, r]));
     const pendingInvitations = (await this.listVendorInvitations(vendor.id, user))
       .filter((i) => i.status === 'pending' && i.role === 'courier');
-    const billing: any = await this.getDeliveryCompanyBilling(company.id, user, null, null).catch(() => null);
+    const billing = await this.getDeliveryCompanyBilling(company.id, user, null, null).catch(() => null);
     return {
       company: this.companyView(company),
       billing: billing ? { billable: billing.billable, subscriptionDue: billing.subscription?.totalDue ?? 0, commissionDue: Math.max(0, billing.commission?.balance ?? 0) } : null,
@@ -2211,19 +2347,19 @@ export class PeopleService {
     const orders = orderIds.length
       ? await this.ds.getRepository(Order).find({ where: orderIds.map((id) => ({ id })) })
       : [];
-    const orderById = new Map(orders.map((o: any) => [o.id, o]));
-    const vendorIds = [...new Set(orders.map((o: any) => o.vendorId).filter(Boolean))];
+    const orderById = new Map(orders.map((o) => [o.id, o]));
+    const vendorIds = [...new Set(orders.map((o) => o.vendorId).filter((x): x is string => !!x))];
     const vendors = vendorIds.length
       ? await this.vendors.find({ where: vendorIds.map((id: string) => ({ id })) })
       : [];
     const vendorNameById = new Map(vendors.map((v) => [v.id, v.nameAr]));
     const owner = await this.users.findOne({ where: { id: courier.userId } });
     const statement = computeCourierStatement(deliveries.map((d) => {
-      const anchor: any = orderById.get(d.orderId);
+      const anchor = orderById.get(d.orderId);
       // مهمة مجموعة: نقدية COD بحوزته هي مجموع طلبات المجموعة اللي
       // لسه pending_cod (مال كل تاجر فيها)، والأجر أجر المهمة الواحدة.
       const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
-        .map((id) => orderById.get(id)).filter(Boolean) as any[];
+        .map((id) => orderById.get(id)).filter((o): o is Order => !!o);
       const cashOrders = group.filter((o) => o.paymentStatus === 'pending_cod');
       return {
         deliveryId: d.id, orderId: d.orderId,
@@ -2668,9 +2804,11 @@ export class PeopleService {
       : await readRow(config);
     let tiers: { category: string; size: string; amount: number }[] | null = null;
     if (row && Array.isArray(row.value)) {
-      tiers = (row.value as any[])
-        .filter((t) => t && typeof t.category === 'string' && Number.isFinite(Number(t.amount)))
-        .map((t) => ({ category: String(t.category), size: String(t.size || PeopleService.DEFAULT_TIER_SIZE), amount: Number(t.amount) }));
+      tiers = (row.value as unknown[])
+        .map((t) => recordOf(t))
+        .filter((t): t is Record<string, unknown> =>
+          !!t && typeof t.category === 'string' && Number.isFinite(Number(t.amount)))
+        .map((t) => ({ category: t.category as string, size: scalarString(t.size || PeopleService.DEFAULT_TIER_SIZE), amount: Number(t.amount) }));
     }
     if (!tiers) {
       tiers = PeopleService.DEFAULT_SUBSCRIPTION_TIERS.map((t) => ({ ...t }));
@@ -2703,14 +2841,14 @@ export class PeopleService {
    *  table, and price history (D-17) protects past unpaid months. */
   async setCategoryTiers(tiers: { category: string; size?: string; amount: number }[], admin: AuthedUser) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    const cats = await this.vendors.manager.getRepository(Category).find().catch(() => []);
-    const knownSlugs = new Set((cats as any[]).map((c: any) => c.slug));
+    const cats: Category[] = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const knownSlugs = new Set(cats.map((c) => c.slug));
     const clean: { category: string; size: string; amount: number }[] = [];
     const seen = new Set<string>();
     for (const t of tiers ?? []) {
-      const category = String((t as any)?.category ?? '').trim();
-      const size = String((t as any)?.size ?? PeopleService.DEFAULT_TIER_SIZE).trim().slice(0, 40) || PeopleService.DEFAULT_TIER_SIZE;
-      const amount = Number((t as any)?.amount);
+      const category = String(t?.category ?? '').trim();
+      const size = String(t?.size ?? PeopleService.DEFAULT_TIER_SIZE).trim().slice(0, 40) || PeopleService.DEFAULT_TIER_SIZE;
+      const amount = Number(t?.amount);
       if (!category || !Number.isFinite(amount) || amount < 0) {
         throw new BadRequestException('كل شريحة محتاجة قسم ومبلغ صفر أو أكتر');
       }
@@ -2766,8 +2904,8 @@ export class PeopleService {
     const tier = await this.getTierAmount(slug, size);
     const plans = preloaded ?? await this.plans.find();
     const hit = plans.find((p) => {
-      const f: any = (p.features ?? {}) as any;
-      return f?.category === slug && (f?.size ?? PeopleService.DEFAULT_TIER_SIZE) === size && Number(p.priceMonthly) === tier;
+      const f = p.features ?? {};
+      return f.category === slug && (f.size ?? PeopleService.DEFAULT_TIER_SIZE) === size && Number(p.priceMonthly) === tier;
     });
     if (hit) return hit;
     const cat = await this.vendors.manager.getRepository(Category).findOne({ where: { slug } }).catch(() => null);
@@ -2817,12 +2955,12 @@ export class PeopleService {
     const readCat = (m: EntityManager) =>
       m.getRepository(Category).findOne({ where: { id: categoryId } }).catch(() => null);
     const cat = tx ? await this.termsSavepoint(tx, (t) => readCat(t.mgr)) : await readCat(mgr);
-    const slug = (cat as any)?.slug as string | undefined;
+    const slug = cat?.slug;
     const plans = await plansRepo.find({ where: { priceMonthly: amount, isActive: true } });
     const byCategoryId = plans.find((p) => p.categoryId === categoryId);
     if (byCategoryId) return byCategoryId;
     if (slug) {
-      const byFeature = plans.find((p) => (p.features as any)?.category === slug);
+      const byFeature = plans.find((p) => p.features?.category === slug);
       if (byFeature) return byFeature;
     }
     const tier = slug ? await this.getTierAmount(slug, PeopleService.DEFAULT_TIER_SIZE, tx) : null;
@@ -2855,19 +2993,19 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     const catRepo = this.vendors.manager.getRepository(Category);
     const cats = await catRepo.find();
-    const catById = new Map(cats.map((c: any) => [c.id, c]));
-    const catBySlug = new Map(cats.map((c: any) => [c.slug, c]));
+    const catById = new Map(cats.map((c) => [c.id, c]));
+    const catBySlug = new Map(cats.map((c) => [c.slug, c]));
     const plans = await this.plans.find();
     const planById = new Map(plans.map((p) => [p.id, p]));
     const planCategorySlug = (p: SubscriptionPlan): string | null => {
-      if (p.categoryId && catById.get(p.categoryId)) return (catById.get(p.categoryId) as any).slug;
-      return (p.features as any)?.category ?? null;
+      if (p.categoryId && catById.get(p.categoryId)) return catById.get(p.categoryId)!.slug;
+      return typeof p.features?.category === 'string' ? p.features.category : null;
     };
     let backfilled = 0;
     for (const p of plans) {
-      const fslug = (p.features as any)?.category as string | undefined;
+      const fslug = typeof p.features?.category === 'string' ? p.features.category : undefined;
       if (!p.categoryId && fslug && catBySlug.get(fslug)) {
-        p.categoryId = (catBySlug.get(fslug) as any).id;
+        p.categoryId = catBySlug.get(fslug)!.id;
         await this.plans.save(p);
         backfilled++;
       }
@@ -2879,7 +3017,7 @@ export class PeopleService {
     for (const [vendorId, sub] of latestByVendor) {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
       if (!v) continue;
-      const vendorSlug = (catById.get(v.categoryId) as any)?.slug as string | undefined;
+      const vendorSlug = catById.get(v.categoryId)?.slug;
       if (!vendorSlug) continue;
       const plan = planById.get(sub.planId);
       if (!plan) continue;
@@ -2930,7 +3068,7 @@ export class PeopleService {
     const cat = v.categoryId
       ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
       : null;
-    const slug = (cat as any)?.slug as string | undefined;
+    const slug = cat?.slug;
     const tier = slug ? await this.getTierAmount(slug) : 0;
     if (!tier || tier <= 0) return { created: false, reason: 'tier 0 (no subscription)' };
     const plan = await this.tierPlanFor(slug!);
@@ -2942,7 +3080,7 @@ export class PeopleService {
     const owner = v.ownerId
       ? await this.users.findOne({ where: { id: v.ownerId } }).catch(() => null)
       : null;
-    const startsAt = seedTermsStartsAt(v.createdAt, (owner as any)?.phone ?? null);
+    const startsAt = seedTermsStartsAt(v.createdAt, owner?.phone ?? null);
     // R35 (D-06/D-16, D-07): endsAt is the last day of the CURRENT
     // calendar month — the old anniversary roll-forward (setMonth+1
     // until future) is gone. startsAt stays the vendor's creation
@@ -2974,14 +3112,14 @@ export class PeopleService {
     const cats = catIds.length
       ? await this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
       : [];
-    const catById = new Map<string, any>(cats.map((c: any) => [c.id, c]));
+    const catById = new Map<string, Category>(cats.map((c) => [c.id, c]));
     const plans = await this.plans.find();
     // R44 — owners for the seed clamp below (one query, not per vendor):
     // a fixture-owned vendor created in the November seed window gets
     // startsAt 2026-12-01 instead of his creation date.
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const owners = ownerIds.length ? await this.users.find({ where: ownerIds.map((id) => ({ id })) }) : [];
-    const phoneByOwnerId = new Map<string, string | null>(owners.map((u: any) => [u.id, u.phone ?? null]));
+    const phoneByOwnerId = new Map<string, string | null>(owners.map((u) => [u.id, u.phone ?? null]));
     const today = new Date();
     const endsAt = endOfCalendarMonth(today);
     let created = 0;
@@ -2990,7 +3128,7 @@ export class PeopleService {
       // R65 — commission-only vendors never get terms (see
       // ensureTermsForVendor above).
       if ((v as Vendor).revenueModel === 'commission') continue;
-      const slug = (catById.get(v.categoryId) as any)?.slug as string | undefined;
+      const slug = catById.get(v.categoryId)?.slug;
       const tier = slug ? await this.getTierAmount(slug) : 0;
       if (!tier || tier <= 0) continue;
       const plan = await this.tierPlanFor(slug!, PeopleService.DEFAULT_TIER_SIZE, plans);
@@ -3029,7 +3167,7 @@ export class PeopleService {
    *  Runs at boot (main.ts, after ensureSubscriptionTerms) and lazily
    *  on dues/subscribers reads via runSubscriptionHealsOnce. */
   async resetSeedVendorArrears() {
-    const candidates: any[] = await this.subs.query(
+    const candidates = await this.subs.query<SeedArrearsCandidate[]>(
       `SELECT s.id AS "subId", s."vendorId" AS "vendorId",
               s."startsAt" AS "oldStartsAt", v."nameAr" AS "vendorName"
          FROM subscriptions s
@@ -3088,7 +3226,7 @@ export class PeopleService {
    *  preserved (the row stays status 'grace' with a date, so the daily
    *  job keeps it live through the corrected day). */
   async healGraceUntilKuwaitMidnight() {
-    const candidates: any[] = await this.subs.query(
+    const candidates = await this.subs.query<GraceHealCandidate[]>(
       `SELECT s.id AS "subId", s."vendorId" AS "vendorId",
               s."graceUntil" AS "oldGraceUntil", v."nameAr" AS "vendorName"
          FROM audit_log a
@@ -3167,13 +3305,13 @@ export class PeopleService {
   }
 
   async cleanupOrphanSubscriptions() {
-    const subRes: any = await this.subs.query(
+    const subRes = await this.subs.query<DeleteQueryResult>(
       `DELETE FROM subscriptions WHERE "vendorId" NOT IN (SELECT id::text FROM vendors)`,
     );
-    const payVendorRes: any = await this.payments.query(
+    const payVendorRes = await this.payments.query<DeleteQueryResult>(
       `DELETE FROM subscription_payments WHERE "vendorId" NOT IN (SELECT id::text FROM vendors)`,
     );
-    const paySubRes: any = await this.payments.query(
+    const paySubRes = await this.payments.query<DeleteQueryResult>(
       `DELETE FROM subscription_payments WHERE "subscriptionId" IS NOT NULL AND "subscriptionId" NOT IN (SELECT id::text FROM subscriptions)`,
     );
     const out = {
@@ -3456,13 +3594,13 @@ export class PeopleService {
         commissionAccrued: s0.commissionAccrued, commissionPaid: s0.commissionPaid, commissionOwed: s0.commissionOwed,
         // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): بلا صف
         // اشتراك لا اشتراك مستحق أصلًا → البوابة مفتوحة دائمًا هنا.
-        firstSubscriptionPaid: !!(s0 as any).firstSubscriptionPaid,
-        firstListingAllowed: !!(s0 as any).firstListingAllowed,
-        firstListingBlocked: !!(s0 as any).firstListingBlocked,
-        activationState: (s0 as any).activationState ?? 'active', trialEndsAt: (s0 as any).trialEndsAt ?? null, trialDays: (s0 as any).trialDays ?? null, pendingTerms: (s0 as any).pendingTerms ?? null, activationPowersOn: (s0 as any).activationPowersOn ?? true,
+        firstSubscriptionPaid: !!s0.firstSubscriptionPaid,
+        firstListingAllowed: !!s0.firstListingAllowed,
+        firstListingBlocked: !!s0.firstListingBlocked,
+        activationState: s0.activationState ?? 'active', trialEndsAt: s0.trialEndsAt ?? null, trialDays: s0.trialDays ?? null, pendingTerms: s0.pendingTerms ?? null, activationPowersOn: s0.activationPowersOn ?? true,
         // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
         // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
-        subscriptionPaidUntil: (s0 as any).subscriptionPaidUntil ?? null,
+        subscriptionPaidUntil: s0.subscriptionPaidUntil ?? null,
       };
     }
     const s = await this.subscriptionSummary(v, null, null);
@@ -3492,13 +3630,13 @@ export class PeopleService {
       // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): البوابة
       // مشتقة من الدفتر — تُقرأ من نفس الملخص، لا من حقل يدوي.
       commissionOwed: s.commissionOwed,
-      firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
-      firstListingAllowed: !!(s as any).firstListingAllowed,
-      firstListingBlocked: !!(s as any).firstListingBlocked,
-      activationState: (s as any).activationState ?? 'active', trialEndsAt: (s as any).trialEndsAt ?? null, trialDays: (s as any).trialDays ?? null, pendingTerms: (s as any).pendingTerms ?? null, activationPowersOn: (s as any).activationPowersOn ?? true,
+      firstSubscriptionPaid: !!s.firstSubscriptionPaid,
+      firstListingAllowed: !!s.firstListingAllowed,
+      firstListingBlocked: !!s.firstListingBlocked,
+      activationState: s.activationState ?? 'active', trialEndsAt: s.trialEndsAt ?? null, trialDays: s.trialDays ?? null, pendingTerms: s.pendingTerms ?? null, activationPowersOn: s.activationPowersOn ?? true,
       // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
       // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
-      subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
+      subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
       // F32-VENDOR — base grace window (see above).
       subscriptionGraceDays: graceDays,
     };
@@ -3580,11 +3718,11 @@ export class PeopleService {
           commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
           // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): بلا صف
           // اشتراك لا اشتراك مستحق أصلًا → البوابة مفتوحة دائمًا هنا.
-          firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
-          firstListingAllowed: !!(s as any).firstListingAllowed,
-          firstListingBlocked: !!(s as any).firstListingBlocked,
-      activationState: (s as any).activationState ?? 'active', trialEndsAt: (s as any).trialEndsAt ?? null, trialDays: (s as any).trialDays ?? null, pendingTerms: (s as any).pendingTerms ?? null, activationPowersOn: (s as any).activationPowersOn ?? true,
-          subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
+          firstSubscriptionPaid: !!s.firstSubscriptionPaid,
+          firstListingAllowed: !!s.firstListingAllowed,
+          firstListingBlocked: !!s.firstListingBlocked,
+      activationState: s.activationState ?? 'active', trialEndsAt: s.trialEndsAt ?? null, trialDays: s.trialDays ?? null, pendingTerms: s.pendingTerms ?? null, activationPowersOn: s.activationPowersOn ?? true,
+          subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
         };
       }
       const plan = planById.get(raw.planId);
@@ -3607,11 +3745,11 @@ export class PeopleService {
         commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
         // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): البوابة
         // مشتقة من الدفتر — تُقرأ من نفس الملخص، لا من حقل يدوي.
-        firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
-        firstListingAllowed: !!(s as any).firstListingAllowed,
-        firstListingBlocked: !!(s as any).firstListingBlocked,
-      activationState: (s as any).activationState ?? 'active', trialEndsAt: (s as any).trialEndsAt ?? null, trialDays: (s as any).trialDays ?? null, pendingTerms: (s as any).pendingTerms ?? null, activationPowersOn: (s as any).activationPowersOn ?? true,
-        subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
+        firstSubscriptionPaid: !!s.firstSubscriptionPaid,
+        firstListingAllowed: !!s.firstListingAllowed,
+        firstListingBlocked: !!s.firstListingBlocked,
+      activationState: s.activationState ?? 'active', trialEndsAt: s.trialEndsAt ?? null, trialDays: s.trialDays ?? null, pendingTerms: s.pendingTerms ?? null, activationPowersOn: s.activationPowersOn ?? true,
+        subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
       };
     });
   }
@@ -3675,7 +3813,7 @@ export class PeopleService {
       .orderBy('a."createdAt"', 'ASC')
       .getMany();
     if (!expect || !Object.keys(expect).length) return rows[0] ?? null;
-    const matches = (row: any) => {
+    const matches = (row: AuditLog) => {
       const d = (row?.details ?? {}) as Record<string, unknown>;
       return Object.entries(expect).every(([field, want]) => {
         if (want === undefined) return true;
@@ -3692,7 +3830,7 @@ export class PeopleService {
           return d.monthsCount == null || Number(d.monthsCount) === Number(want);
         }
         if (want === null) return d[field] == null;
-        return String(d[field] ?? '') === String(want);
+        return scalarString(d[field]) === scalarString(want);
       });
     };
     return rows.find(matches) ?? null;
@@ -3740,15 +3878,15 @@ export class PeopleService {
     const allPlans = await this.plans.find();
     const planById = new Map(allPlans.map((p) => [p.id, p]));
     for (const e of [...entries, ...commEntries]) {
-      const det: any = (e.details ?? {}) as any;
-      const vendorId = String(det.vendorId ?? e.resourceId ?? '');
+      const det = e.details ?? {};
+      const vendorId = scalarString(det.vendorId ?? e.resourceId ?? '');
       if (!vendorId) continue;
       const kind = e.action === 'commission.cash_paid' ? 'commission' : 'subscription';
       const paidAt = new Date(e.createdAt);
       if (seen.has(key(vendorId, kind, paidAt))) continue;
       let amount = 0; let method = 'cash'; let subscriptionId: string | null = null;
       if (kind === 'commission') {
-        amount = Number(det.amount ?? 0); method = String(det.method ?? 'cash');
+        amount = Number(det.amount ?? 0); method = scalarString(det.method ?? 'cash');
       } else {
         // F2 — the amount of a pre-ledger subscription payment is the
         // plan price of THE subscription row this audit line was written
@@ -3771,7 +3909,7 @@ export class PeopleService {
         }
       }
       if (!amount || amount <= 0) continue;
-      await this.recordPayment({ vendorId, subscriptionId, kind: kind as any, amount, method, paidAt, source: 'backfill' });
+      await this.recordPayment({ vendorId, subscriptionId, kind, amount, method, paidAt, source: 'backfill' });
       seen.add(key(vendorId, kind, paidAt)); inserted++;
     }
     const paidSubs = await this.subs.createQueryBuilder('s')
@@ -3868,9 +4006,9 @@ export class PeopleService {
     // R4-D452: داخل معاملة شروط النشاط كل القراءات على mgr نفسه
     // (اتصال واحد — درس D440) وبالتسلسل لا بالتوازي على اتصال
     // واحد؛ بلا tx نفس التوازي والمستودعات القائمة حرفيًا.
-    const repo = (entity: any, fallback: () => any): any =>
+    const repo = <E extends ObjectLiteral>(entity: EntityTarget<E>, fallback: () => Repository<E>): Repository<E> =>
       (tx ? tx.mgr.getRepository(entity) : fallback());
-    const loads: Array<() => Promise<any>> = [
+    const loads: LoadFns<SubscriptionLoads> = [
       // Global-scale narrowing: only the columns the summary /
       // enrich actually read (owner name/email/phone/gender,
       // category name/slug) — user rows carry heavy private fields
@@ -3920,7 +4058,7 @@ export class PeopleService {
       () => opts?.commission === false ? Promise.resolve([] as Order[]) : repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentMethod: true, paymentStatus: true, total: true, subtotal: true, cashOnDeliveryFee: true, deliveryFee: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, paymentModeSnapshot: true, amountDueNow: true, balanceDue: true, createdAt: true } }),
       () => opts?.commission === false ? Promise.resolve([] as Booking[]) : repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentStatus: true, totalPrice: true, paidAmount: true, paymentMethod: true, balanceMethod: true, paidOnlineAmount: true, paidCashAmount: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true, resourceId: true, resourceType: true } }),
       () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
-        .then((r: any) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
+        .then((r) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
       // سجل شروط التجار (تجربة/رسوم/نموذج) — غيابه (جدول لسه
       // ما اتنشأش في بيئة اختبار بمستودعات وهمية) = سلوك قديم
       // بالشروط الحالية، لا انهيار قراءة المستحقات كلها.
@@ -3932,7 +4070,7 @@ export class PeopleService {
         } catch { return [] as VendorTermsHistory[]; }
       },
     ];
-    const loaded: any[] = [];
+    const loaded: SubscriptionLoads[number][] = [];
     if (tx) { for (const load of loads) loaded.push(await load()); }
     else {
       // PHASE3-PERF (pool fairness): firing all 12 loads at once let
@@ -3942,7 +4080,7 @@ export class PeopleService {
       // flight: same queries/results/order, a request can no longer
       // monopolise the pool, and concurrent lists interleave.
       const MAX_IN_FLIGHT = 4;
-      const results: any[] = new Array(loads.length);
+      const results: SubscriptionLoads[number][] = new Array<SubscriptionLoads[number]>(loads.length);
       let next = 0;
       await Promise.all(Array.from(
         { length: Math.min(MAX_IN_FLIGHT, loads.length) },
@@ -3955,9 +4093,9 @@ export class PeopleService {
       ));
       loaded.push(...results);
     }
-    const [users, cats, subs, , payments, refundReqs, walletEntries, , orderRows, bookingRows, globalCfg, termsHist] = loaded;
+    const [users, cats, subs, , payments, refundReqs, walletEntries, , orderRows, bookingRows, globalCfg, termsHist] = loaded as SubscriptionLoads;
     // Scoped plan + price-history loads (referenced planIds only).
-    const planIds = [...new Set((subs as Subscription[]).map((x) => x.planId).filter(Boolean))];
+    const planIds = [...new Set(subs.map((x) => x.planId).filter(Boolean))];
     const loadPlans = (): Promise<SubscriptionPlan[]> => planIds.length
       ? repo(SubscriptionPlan, () => this.plans).find({ where: planIds.map((id) => ({ id })) })
       : Promise.resolve([]);
@@ -3976,8 +4114,8 @@ export class PeopleService {
       [plans, priceHist] = await Promise.all([loadPlans(), loadPriceHist()]);
     }
     users.forEach((u) => owners.set(u.id, u));
-    (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
-    (cats as any[]).forEach((c: any) => catSlugs.set(c.id, c?.slug ?? null));
+    cats.forEach((c) => catNames.set(c.id, c?.nameAr ?? (c as Category & { name?: string | null })?.name ?? null));
+    cats.forEach((c) => catSlugs.set(c.id, c?.slug ?? null));
     plans.forEach((p) => plansById.set(p.id, p));
     for (const h of priceHist) {
       const arr = priceHistoryByPlan.get(h.planId) ?? [];
@@ -3991,7 +4129,7 @@ export class PeopleService {
       const arr = paymentsByVendor.get(p.vendorId) ?? [];
       arr.push(p); paymentsByVendor.set(p.vendorId, arr);
     }
-    for (const h of (termsHist ?? []) as VendorTermsHistory[]) {
+    for (const h of termsHist ?? []) {
       const arr = termsHistoryByVendor.get(h.vendorId) ?? [];
       arr.push({
         revenueModel: h.revenueModel ?? null,
@@ -4022,7 +4160,7 @@ export class PeopleService {
       agg.total = round2(agg.total + remaining);
       pendingRefundsByVendor.set(r.vendorId, agg);
     }
-    const globalCommissionPercent = parseGlobalCommissionRate((globalCfg as AppConfig | null)?.value);
+    const globalCommissionPercent = parseGlobalCommissionRate(globalCfg?.value);
     // خريطة الاسترداد المعتمد (نفس حالات finance) + لقطة الإجمالي الأصلي.
     const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
     const refundByKey = new Map<string, { amount: number; originalTotal: number | null }>();
@@ -4048,7 +4186,7 @@ export class PeopleService {
       };
     };
     // نوع مورد الحجوزات القديمة بلا لقطة resourceType (تأجير أم لا).
-    const bookingResIds = [...new Set((bookingRows as Booking[])
+    const bookingResIds = [...new Set(bookingRows
       .filter((b) => !b.resourceType && b.resourceId).map((b) => b.resourceId as string))];
     const bookingResTypeById = new Map<string, string>();
     if (bookingResIds.length) {
@@ -4059,7 +4197,7 @@ export class PeopleService {
           .find({ where: bookingResIds.map((id) => ({ id })) })).catch(() => [] as BookableResource[])
         : await this.vendors.manager.getRepository(BookableResource)
           .find({ where: bookingResIds.map((id) => ({ id })) }).catch(() => [] as BookableResource[]);
-      for (const r of resRows as BookableResource[]) bookingResTypeById.set(r.id, r.type);
+      for (const r of resRows) bookingResTypeById.set(r.id, r.type);
     }
     const addAccrued = (vid: string | null | undefined, amount: number, at?: Date | string | null) => {
       if (!vid || !amount) return;
@@ -4112,7 +4250,7 @@ export class PeopleService {
         : { accrues: t.accrues, percent: t.rate };
       return { rate: atTerms.percent, accrues: atTerms.accrues };
     };
-    for (const o of orderRows as Order[]) {
+    for (const o of orderRows) {
       if (!o.vendorId) continue;
       const t = termsOf(o.vendorId);
       const refundEntry = refundByKey.get(`o:${o.id}`);
@@ -4133,7 +4271,7 @@ export class PeopleService {
       });
       addAccrued(o.vendorId, m.commission, o.createdAt);
     }
-    for (const b of bookingRows as Booking[]) {
+    for (const b of bookingRows) {
       if (!b.vendorId) continue;
       const t = termsOf(b.vendorId);
       // R1-D203/D301: عمولة الحجز لتأجير السيارات بس — لقطة قديمة
@@ -4182,14 +4320,14 @@ export class PeopleService {
     // legacy rows. Paying December in January must mark December
     // paid, not January.
     const paidMonths = [...new Set(subPayments.map((p) => {
-      const ps: any = (p as any).periodStart;
+      const ps = p.periodStart;
       const key = ps ? dayStr(ps)?.slice(0, 7) : null;
       return key ?? this.monthOf(new Date(p.paidAt));
     }))].sort();
     // First month of the obligation: earliest subscription start (or first payment month).
     let firstMonth: string | null = null;
     if (subs.length && subs[0].startsAt) {
-      const s0: any = subs[0].startsAt;
+      const s0 = subs[0].startsAt;
       firstMonth = dayStr(s0)?.slice(0, 7) ?? null;
     }
     if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
@@ -4228,7 +4366,7 @@ export class PeopleService {
       firstMonth ? unpaidMonths(firstMonth, [], curMonth) : [], dueForMonth);
     let allocable = round2(subPayments
       .filter((p) => {
-        const ps: any = (p as any).periodStart;
+        const ps = p.periodStart;
         const key = ps ? dayStr(ps)?.slice(0, 7) : this.monthOf(new Date(p.paidAt));
         return !key || key <= curMonth;
       })
@@ -4291,7 +4429,7 @@ export class PeopleService {
     // يناير نفسه أول يوم غير مغطى.
     let paidUntil: string | null = null;
     for (const p of subPayments) {
-      const pe: any = (p as any).periodEnd;
+      const pe = p.periodEnd;
       const d = pe ? dayStr(pe) : null;
       if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
     }
@@ -4525,7 +4663,7 @@ export class PeopleService {
   }
 
   private async runSubscriptionHealsOnce(): Promise<void> {
-    const rows: any[] = await this.subs.query(
+    const rows = await this.subs.query<HealProbeRow[]>(
       `SELECT
         (SELECT string_agg(DISTINCT c.slug, ',') FROM vendors v LEFT JOIN categories c ON c.id::text = v."categoryId" WHERE v.status = 'approved'
           AND v."revenueModel" IS DISTINCT FROM 'commission'
@@ -4567,7 +4705,7 @@ export class PeopleService {
                     AND s.status = 'grace'
                     AND s."graceUntil" = '2026-12-10')) AS "needGraceUntilHeal"`,
     );
-    const r = rows?.[0] ?? {};
+    const r: HealProbeRow = rows?.[0] ?? {};
     const missingTermSlugs = String(r.missingTermSlugs ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     // R35 (P1-6): the tier truth is the DB table, not the old static
     // map — a tier-0 slug never gets terms by design.
@@ -4579,12 +4717,12 @@ export class PeopleService {
     // converges any phantom-November seed row the boot heal missed
     // (e.g. a row created after boot by a terms edit), same predicate
     // as the boot heal; idempotent, no-op when nothing matches.
-    if ((r as any).needSeedArrearsReset) await this.resetSeedVendorArrears();
+    if (r.needSeedArrearsReset) await this.resetSeedVendorArrears();
     // R46 — lazy grace-date heal: a subscribers/dues read also
     // converges any Dec-10 grace row from the Dec 4 00:41 +03 mass
     // reactivation that the boot heal missed (e.g. a row restored
     // after boot), same predicate as the boot heal; idempotent.
-    if ((r as any).needGraceUntilHeal) await this.healGraceUntilKuwaitMidnight();
+    if (r.needGraceUntilHeal) await this.healGraceUntilKuwaitMidnight();
     if (r.needBackfill) await this.backfillSubscriptionPayments();
     if (r.needCleanup) await this.cleanupOrphanSubscriptions();
   }
@@ -4594,7 +4732,7 @@ export class PeopleService {
    *  ARE subscribers in arrears and stay, with their status shown.
    *  Shared by listSubscribers and duesSummary so the two surfaces
    *  can never disagree about who counts. */
-  private subscriberRows(rows: any[]) {
+  private subscriberRows(rows: SubscriptionSummary[]): SubscriberRow[] {
     // R65 — commission-only vendors are skipped ENTIRELY here (no
     // subscription row/dues/reminders/suspension): the status 'none'
     // gate below already excludes them (buildSubscriptionSummary
@@ -4611,11 +4749,11 @@ export class PeopleService {
    *  them entirely), so their `commission` bucket stays zero here —
    *  their owed commission lives in the revenue report's byModel and
    *  in GET /subscriptions/vendor/:vendorId/commission. */
-  private byModelBreakdown(rows: any[]) {
+  private byModelBreakdown(rows: SubscriptionSummary[]) {
     const blank = () => ({ vendorCount: 0, totalMonthly: 0, totalPaidLifetime: 0, totalPaidThisMonth: 0, totalOwed: 0, totalCommissionOwed: 0, totalCommissionPaid: 0 });
     const out: Record<string, ReturnType<typeof blank>> = { subscription: blank(), commission: blank(), both: blank() };
     for (const r of rows) {
-      const m = (r.revenueModel ?? 'subscription') as string;
+      const m: string = r.revenueModel ?? 'subscription';
       const b = out[m] ?? (out[m] = blank());
       b.vendorCount += 1;
       b.totalMonthly += Number(r.amountMonthly ?? 0);
@@ -4673,7 +4811,7 @@ export class PeopleService {
         return true;
       });
     }
-    const filtered: any[] = [];
+    const filtered: SubscriberRow[] = [];
     for (const row of rows) {
       if (q) {
         const hay = [row.businessName, row.ownerName, row.ownerEmail, row.categoryName].filter(Boolean).join(' ').toLowerCase();
@@ -4779,7 +4917,7 @@ export class PeopleService {
       hasMore: skip + rows.length < totalRows,
       nextOffset: skip + rows.length < totalRows ? skip + rows.length : null,
     };
-    if (!rows.length) return { items: [] as any[], page };
+    if (!rows.length) return { items: [] as LedgerPaymentItem[], page };
     const vendorIds = [...new Set(rows.map((r) => r.vendorId))];
     const vendors = await this.vendors.find({
       where: vendorIds.map((id) => ({ id })), select: { id: true, nameAr: true, ownerId: true },
@@ -4855,8 +4993,8 @@ export class PeopleService {
         // amount alone never says whether it is enforceable yet.
         ...duesContext(
           { status: r.status, owedAmount: r.owedAmount,
-            endsAt: (r as any).endsAt ?? null,
-            graceUntil: (r as any).graceUntil ?? null },
+            endsAt: r.endsAt ?? null,
+            graceUntil: r.graceUntil ?? null },
           dayStr(new Date()) ?? ''),
         // R35 (settings C-D1) — commission still owed, beside the
         // subscription debt (a separate line, never mixed into it).
@@ -4876,12 +5014,12 @@ export class PeopleService {
         .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0)),
       overdueCount: overdue.length,
       // Batch gaps: phase split of the same overdue rows.
-      pendingGraceCount: overdue.filter((r: any) => r.phase === 'pending_grace').length,
-      pendingGraceOwed: overdue.filter((r: any) => r.phase === 'pending_grace')
-        .reduce((a: number, r: any) => a + Number(r.owedAmount ?? 0), 0),
-      dueNowCount: overdue.filter((r: any) => r.phase === 'due' || r.phase === 'suspended').length,
-      dueNowOwed: overdue.filter((r: any) => r.phase === 'due' || r.phase === 'suspended')
-        .reduce((a: number, r: any) => a + Number(r.owedAmount ?? 0), 0),
+      pendingGraceCount: overdue.filter((r) => r.phase === 'pending_grace').length,
+      pendingGraceOwed: overdue.filter((r) => r.phase === 'pending_grace')
+        .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
+      dueNowCount: overdue.filter((r) => r.phase === 'due' || r.phase === 'suspended').length,
+      dueNowOwed: overdue.filter((r) => r.phase === 'due' || r.phase === 'suspended')
+        .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
       overdue,
       noSubscriptionCount,
       // R35 (B-D8): totalMonthly sums the included rows — the same
@@ -4909,7 +5047,7 @@ export class PeopleService {
    *  returns. The catalog module attaches these to GET /vendors rows
    *  so business management agrees with the subscribers tab. */
   async subscriptionSummariesFor(vendorIds: string[], preloaded?: Vendor[]) {
-    const out: Record<string, any> = {};
+    const out: Record<string, SubscriptionSummary> = {};
     if (!vendorIds.length) return out;
     // AUDIT-PERF: اللي محمّل الصفوف أصلًا (قائمة الأنشطة) بيمرّرها —
     // إعادة تحميل نفس الصفوف round-trip وegress على الفاضي.
@@ -4926,7 +5064,7 @@ export class PeopleService {
   /** BLOCKER-PERF: subscriptionSummariesFor + the loaded context
    *  (see subscriptionSummariesBatchWithContext). */
   async subscriptionSummariesWithContextFor(vendorIds: string[], preloaded?: Vendor[], opts?: { commission?: boolean }) {
-    const out: Record<string, any> = {};
+    const out: Record<string, SubscriptionSummary> = {};
     if (!vendorIds.length) return { summaries: out, ctx: null as SubscriptionContext | null };
     const vendors = preloaded && preloaded.length === vendorIds.length
       && preloaded.every((v, i) => v.id === vendorIds[i])
@@ -5090,7 +5228,7 @@ export class PeopleService {
     const byId = new Map(users.map((u) => [u.id, u]));
     const _jrCats = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
     const _jrSlugById = new Map(_jrCats.map((c) => [c.id, c.slug]));
-    const out: any[] = [];
+    const out: JoinRequestRow[] = [];
     for (const v of vendors) {
       const s = summaries[v.id];
       const owner = byId.get(v.ownerId);
@@ -5686,7 +5824,7 @@ export class PeopleService {
       const afterCommit: Array<() => Promise<void>> = [];
       const result = await this.ds.transaction(async (mgr) => {
         const key = `vendor-terms:${vendorId}`;
-        const rows = await mgr.query(
+        const rows = await mgr.query<Array<{ locked?: boolean | string }>>(
           'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked', [key]);
         const got = rows?.[0]?.locked === true || rows?.[0]?.locked === 't';
         if (!got) {
@@ -5838,7 +5976,7 @@ export class PeopleService {
     const trialEndsAt = end.toISOString().slice(0, 10);
     let p = normalizePendingTerms(v.pendingTerms);
     if (!p) {
-      const s: any = await this.subscriptionSummary(v, null, null, tx);
+      const s = await this.subscriptionSummary(v, null, null, tx);
       p = {
         kind: 'trial',
         amountMonthly: Number(s.amountMonthly ?? 0),
@@ -5927,7 +6065,7 @@ export class PeopleService {
     // الفعالة من ملخص الاشتراك (خطة الاشتراك + العمولة الفعالة
     // شاملة الافتراضي العام). التصفير بإرسال 0 صراحة بس.
     const pendingBase = normalizePendingTerms(v.pendingTerms);
-    const summaryBase: any = pendingBase ? null : await this.subscriptionSummary(v, null, null, tx);
+    const summaryBase = pendingBase ? null : await this.subscriptionSummary(v, null, null, tx);
     const baseTerms = pendingBase
       ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
       : {
@@ -6115,14 +6253,14 @@ export class PeopleService {
   async firstSubscriptionGate(vendorId: string) {
     const view = await this.vendorActivationView(vendorId);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    const s: any = v ? await this.subscriptionSummary(v, null, null) : {};
+    const s = v ? await this.subscriptionSummary(v, null, null) : null;
     return {
       vendorId,
       blocked: view.blocked,
       reason: view.blocked ? view.activationState : null,
-      amountMonthly: s.amountMonthly ?? view.pendingTerms?.amountMonthly ?? null,
-      revenueModel: s.revenueModel ?? 'subscription',
-      firstSubscriptionPaid: !!s.firstSubscriptionPaid,
+      amountMonthly: s?.amountMonthly ?? view.pendingTerms?.amountMonthly ?? null,
+      revenueModel: s?.revenueModel ?? 'subscription',
+      firstSubscriptionPaid: !!s?.firstSubscriptionPaid,
       firstListingAllowed: false,
       activationState: view.activationState,
       trialEndsAt: view.trialEndsAt,
@@ -6193,7 +6331,7 @@ export class PeopleService {
       ...(!opts.periods?.length && opts.months !== undefined ? { monthsCount: opts.months } : {}),
       ...(opts.amount !== undefined ? { amount: Number(opts.amount) } : {}),
     });
-    if (priorCash && (priorCash.details as any)?.vendorId === s.vendorId) {
+    if (priorCash && priorCash.details?.vendorId === s.vendorId) {
       return { ...s, settled: [], totalAmount: 0, idempotentReplay: true };
     }
     const plan = await this.plans.findOne({ where: { id: s.planId } });
@@ -6209,7 +6347,7 @@ export class PeopleService {
     // (periodStart month first — a payment settling an old month
     // credits THAT month — paidAt only as a legacy fallback).
     const summary = await this.subscriptionSummary(v, null, null);
-    const paidMonths: string[] = (summary as any).paidMonths ?? [];
+    const paidMonths: string[] = summary.paidMonths ?? [];
     const paidSet = new Set(paidMonths);
     const firstMonth: string | null = summary.startsAt ? String(summary.startsAt).slice(0, 7) : (paidMonths[0] ?? null);
     const history = plan ? await this.priceHistory.find({ where: { planId: plan.id } }) : [];
@@ -6219,7 +6357,7 @@ export class PeopleService {
     // عمولة-فقط صفر) — وسعر الخطة التاريخي للشهور المستقبلية
     // المدفوعة مقدمًا بس.
     const owedByMonthMap = new Map<string, number>(
-      ((summary as any).owedByMonth ?? []).map((r: any) => [r.month, Number(r.amount)]));
+      (summary.owedByMonth ?? []).map((r) => [r.month, Number(r.amount)] as [string, number]));
     const priceFor = (mm: string) => owedByMonthMap.has(mm)
       ? owedByMonthMap.get(mm)!
       : (plan ? this.priceAtMonthFor(plan.id, mm, planPrice, historyByPlan) : 0);
@@ -6265,8 +6403,8 @@ export class PeopleService {
       const existingEnd = await this.currentPaidUntil(s.vendorId, s);
       // Finance audit #22: paying during trial must not burn free
       // trial days — the paid window starts after the trial ends.
-      const trialEnd = (v as any).activationState === 'trial' && (v as any).trialEndsAt
-        ? addCalendarDays(String((v as any).trialEndsAt).slice(0, 10), 1) : null;
+      const trialEnd = v.activationState === 'trial' && v.trialEndsAt
+        ? addCalendarDays(String(v.trialEndsAt).slice(0, 10), 1) : null;
       const base = rollingWindowStart(
         trialEnd && (!existingEnd || trialEnd > existingEnd) ? trialEnd : existingEnd, now);
       settled = [];
@@ -6370,7 +6508,7 @@ export class PeopleService {
     const rows = await this.payments.find({ where: { vendorId, kind: 'subscription' } });
     let paidUntil: string | null = null;
     for (const p of rows) {
-      const pe: any = (p as any).periodEnd;
+      const pe = p.periodEnd;
       const d = pe ? dayStr(pe) : null;
       if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
     }
@@ -6407,8 +6545,8 @@ export class PeopleService {
     // endsAt الصف — فهي مصدر paidUntil الوحيد بعدها.
     const existingEnd = await this.currentPaidUntil(s.vendorId, s);
     const vTrial = await this.vendors.findOne({ where: { id: s.vendorId } });
-    const trialEnd = vTrial && (vTrial as any).activationState === 'trial' && (vTrial as any).trialEndsAt
-      ? addCalendarDays(String((vTrial as any).trialEndsAt).slice(0, 10), 1) : null;
+    const trialEnd = vTrial && vTrial.activationState === 'trial' && vTrial.trialEndsAt
+      ? addCalendarDays(String(vTrial.trialEndsAt).slice(0, 10), 1) : null;
     const startDay = rollingWindowStart(
       trialEnd && (!existingEnd || trialEnd > existingEnd) ? trialEnd : existingEnd, now);
     const endDay = rollingWindowEnd(startDay);
@@ -6495,7 +6633,7 @@ export class PeopleService {
     // already re-checks the DB role — this one did not.
     await this.assertOwner(admin, 'subscriptions.manage');
     const method = dto?.method ?? 'cash';
-    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
+    if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method)) {
       throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -6508,7 +6646,7 @@ export class PeopleService {
     const priorRec = await this.priorIdempotentAudit('subscription.paid', dto?.idempotencyKey, {
       vendorId: s.vendorId, method,
     });
-    if (priorRec && (priorRec.details as any)?.vendorId === s.vendorId) return s;
+    if (priorRec && priorRec.details?.vendorId === s.vendorId) return s;
     const vElig = await this.vendors.findOne({ where: { id: s.vendorId } });
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
@@ -6578,11 +6716,11 @@ export class PeopleService {
     const priorComm = await this.priorIdempotentAudit('commission.cash_paid', idempotencyKey, {
       vendorId, amount, method,
     });
-    if (priorComm && (priorComm.details as any)?.vendorId === vendorId) {
-      return { vendorId, amount: Number((priorComm.details as any)?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription', idempotentReplay: true };
+    if (priorComm && priorComm.details?.vendorId === vendorId) {
+      return { vendorId, amount: Number(priorComm.details?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription', idempotentReplay: true };
     }
     const summary = await this.subscriptionSummary(v, null, null);
-    const owed = round2(Number((summary as any).commissionOwed ?? 0));
+    const owed = round2(Number(summary.commissionOwed ?? 0));
     if (amount > owed) {
       throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
     }
@@ -6758,7 +6896,7 @@ export class PeopleService {
     const vendorIds = [...new Set(open.map((st) => st.vendorId))];
     const vendors = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
-    const owedByVendor = new Map(rows.map((r: any) => [r.vendorId, round2(Number(r.commissionOwed ?? 0))]));
+    const owedByVendor = new Map(rows.map((r) => [r.vendorId, round2(Number(r.commissionOwed ?? 0))]));
     let adjusted = 0;
     for (const vid of vendorIds) {
       if (!owedByVendor.has(vid)) continue; // نشاط محذوف — كشفه يتيم لا يُلمس
@@ -6854,7 +6992,7 @@ export class PeopleService {
     const statements: Record<string, unknown>[] = [];
     for (let i = 0; i < vendors.length; i++) {
       const v = vendors[i];
-      const row = rows[i] as any;
+      const row = rows[i];
       if (!row) continue;
       if (v.status === 'pending' || v.status === 'rejected') continue;
       // لا بوابة نموذج حالي: عمولة كسبها قبل تبديله لاشتراك-فقط
@@ -7032,7 +7170,7 @@ export class PeopleService {
     const d = await this.getCommissionEscalationDelegate();
     if (!d.userId || !d.user) return null;
     const u = await this.users.findOne({ where: { id: d.userId } });
-    if (!u || (u as any).status !== 'active') return null;
+    if (!u || u.status !== 'active') return null;
     return d.userId;
   }
 
@@ -7119,7 +7257,7 @@ export class PeopleService {
           .andWhere('n.type = :type', { type: 'commission_due_reminder' })
           .andWhere('n."createdAt" >= :since', { since: startOfDay })
           .getMany();
-        if (recent.some((n) => (n.data as any)?.statementId === st.id)) { skipped++; continue; }
+        if (recent.some((n) => n.data?.statementId === st.id)) { skipped++; continue; }
         // R3-D129 — claim today's reminder slot on the statement row
         // itself (only while money is still due): one winner notifies.
         const [claimedRows]: [{ id: string }[], number] = await this.ds.query(
@@ -7360,19 +7498,19 @@ export class PeopleService {
   async getOwnerPaymentDetails(tx?: TermsTx) {
     const row = await (tx ? tx.mgr.getRepository(AppConfig) : this.appConfig)
       .findOne({ where: { key: 'owner_payment_details' } });
-    const v = (row?.value ?? {}) as Record<string, any>;
+    const v = (recordOf(row?.value) ?? {}) as OwnerPaymentDetailsValue;
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange']) {
-      const n = String(v?.wallets?.[k] ?? '').trim();
+      const n = scalarString(v.wallets?.[k]).trim();
       if (n) wallets[k] = n;
     }
     return {
-      bankAccount: String(v?.bankAccount ?? '').trim() || null,
-      bankName: String(v?.bankName ?? '').trim() || null,
-      bankAccountName: String(v?.bankAccountName ?? '').trim() || null,
-      instapay: String(v?.instapay ?? '').trim() || null,
+      bankAccount: scalarString(v.bankAccount).trim() || null,
+      bankName: scalarString(v.bankName).trim() || null,
+      bankAccountName: scalarString(v.bankAccountName).trim() || null,
+      instapay: scalarString(v.instapay).trim() || null,
       wallets,
-      configured: !!(String(v?.bankAccount ?? '').trim() || String(v?.instapay ?? '').trim() || Object.keys(wallets).length),
+      configured: !!(scalarString(v.bankAccount).trim() || scalarString(v.instapay).trim() || Object.keys(wallets).length),
     };
   }
   /** Register / replace Ahmed's payment details. Blanks are
@@ -7386,10 +7524,10 @@ export class PeopleService {
     // permissions itself stays owner-only (2026-12-11 rule).
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
+    const clean = (x: unknown) => { const s = scalarString(x).trim(); return s || undefined; };
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
-      const n = clean((dto?.wallets as any)?.[k]);
+      const n = clean(dto?.wallets?.[k]);
       if (n) wallets[k] = n;
     }
     const value: Record<string, unknown> = {};
@@ -7406,13 +7544,13 @@ export class PeopleService {
     // Snapshot BEFORE the save mutates `existing` in place — the
     // audit row's maskedOld must be the previous details, not a
     // copy of the new ones.
-    const oldV = { ...((existing?.value ?? {}) as Record<string, any>) };
+    const oldV = { ...((recordOf(existing?.value) ?? {}) as OwnerPaymentDetailsValue) };
     if (existing) { existing.value = value; await this.appConfig.save(existing); }
     else await this.appConfig.save(this.appConfig.create({
       key: 'owner_payment_details', value,
       description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
     }));
-    const mask = (x: unknown) => { const str = String(x ?? '').trim(); return str ? `***${str.slice(-4)}` : null; };
+    const mask = (x: unknown) => { const str = scalarString(x).trim(); return str ? `***${str.slice(-4)}` : null; };
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'owner_payment_details.updated', resourceType: 'app_config',
       resourceId: 'owner_payment_details',
@@ -7421,7 +7559,7 @@ export class PeopleService {
         maskedOld: { bank: mask(oldV.bankAccount), instapay: mask(oldV.instapay),
           vodafone: mask(oldV.wallets?.vodafone), etisalat: mask(oldV.wallets?.etisalat), orange: mask(oldV.wallets?.orange) },
         maskedNew: { bank: mask(value.bankAccount), instapay: mask(value.instapay),
-          vodafone: mask((value.wallets as any)?.vodafone), etisalat: mask((value.wallets as any)?.etisalat), orange: mask((value.wallets as any)?.orange) },
+          vodafone: mask(wallets.vodafone), etisalat: mask(wallets.etisalat), orange: mask(wallets.orange) },
       },
     }));
     return this.getOwnerPaymentDetails();
@@ -7488,7 +7626,7 @@ export class PeopleService {
       bytes = await fetchReceiptPhotoBytes(photoUrl);
     } catch (e) {
       const host = (() => { try { return new URL(photoUrl).host; } catch { return null; } })();
-      console.warn('[dues-receipt-photo] could not fetch receipt photo', { host, message: redactLogString((e as any)?.message) });
+      console.warn('[dues-receipt-photo] could not fetch receipt photo', { host, message: redactLogString(e instanceof Error ? e.message : scalarString(recordOf(e)?.message)) });
       await this.audit.save(this.audit.create({
         actorId: submittedBy, action: 'receipt.photo_unfetchable', resourceType: 'subscription_payment_receipt',
         resourceId: vendorId, details: { photoHost: host },
@@ -7619,7 +7757,7 @@ export class PeopleService {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
-    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)
+    if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method)
       || (method === 'card_gateway' && !(await cardGatewayEffectivelyActive(this.config)))) {
       throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
@@ -7628,7 +7766,7 @@ export class PeopleService {
     // تدفق التفعيل/الرسوم: المبلغ المطلوب هو مبلغ الشروط المعلّقة
     // لو فيه (رسوم جديدة لسه ما اتطبقتش على الخطة)، وإلا سعر الخطة.
     const pendingTerms = normalizePendingTerms(v.pendingTerms);
-    const planAmount = Number((s as any)?.amountMonthly ?? 0);
+    const planAmount = Number(s?.amountMonthly ?? 0);
     const amountMonthly = pendingTerms && pendingTerms.amountMonthly > 0
       ? pendingTerms.amountMonthly : planAmount;
     if (!s && !(pendingTerms && pendingTerms.amountMonthly > 0)) {
@@ -7673,10 +7811,10 @@ export class PeopleService {
           method, receiptNumber, ownerId: user.id, kind: 'subscription', recordId: vendorId,
         })
       : null;
-    let saved;
+    let saved: SubscriptionPaymentReceipt;
     try {
     saved = await this.saveSubReceiptRow(this.subReceipts.create({
-      vendorId, subscriptionId: (s as any)?.id ?? null, kind: 'subscription', amount: amountMonthly, method,
+      vendorId, subscriptionId: s?.id ?? null, kind: 'subscription', amount: amountMonthly, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
@@ -7717,7 +7855,7 @@ export class PeopleService {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
-    if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)
+    if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method)
       || (method === 'card_gateway' && !(await cardGatewayEffectivelyActive(this.config)))) {
       throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
@@ -7730,7 +7868,7 @@ export class PeopleService {
       throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     }
     const summary = await this.subscriptionSummary(v, null, null);
-    const owed = round2(Number((summary as any).commissionOwed ?? 0));
+    const owed = round2(Number(summary.commissionOwed ?? 0));
     if (amount > owed) {
       throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
     }
@@ -7757,7 +7895,7 @@ export class PeopleService {
           method, receiptNumber, ownerId: user.id, kind: 'commission', recordId: vendorId,
         })
       : null;
-    let saved;
+    let saved: SubscriptionPaymentReceipt;
     try {
     saved = await this.saveSubReceiptRow(this.subReceipts.create({
       vendorId, subscriptionId: null, kind: 'commission', amount, method,
@@ -7808,7 +7946,7 @@ export class PeopleService {
   async ownerWallet(user: AuthedUser) {
     await this.assertOwner(user, 'subscriptions.manage');
     const pending = await this.listPendingSubscriptionReceipts();
-    const pendingTotal = pending.reduce((a, r) => a + Number((r as any).amount ?? 0), 0);
+    const pendingTotal = pending.reduce((a, r) => a + Number(r.amount ?? 0), 0);
     const all = await this.payments.find();
     const curMonth = this.monthOf(new Date());
     const sumKind = (kind: string, month?: string) => all
@@ -7856,13 +7994,13 @@ export class PeopleService {
   /** عكس استرداد بطاقة لاشتراك/عمولة: قيد سالب + إعادة فتح كشوف
    *  العمولة من الأحدث، فالمستحق يرجع ظاهرًا ولا يختفي. */
   async reverseCardGatewayReceiptRefund(receiptId: string, amount: number) {
-    const r: any = await this.subReceipts.findOne({ where: { id: receiptId } });
+    const r = await this.subReceipts.findOne({ where: { id: receiptId } });
     if (!r || !(amount > 0)) return;
     await this.recordPayment({ vendorId: r.vendorId, subscriptionId: r.subscriptionId ?? null,
       kind: r.kind, amount: -amount, method: 'card_gateway_refund', paidAt: new Date() });
     if (r.kind === 'commission') {
       let left = amount;
-      const stmts = (await this.commissionStatements.find({ where: { vendorId: r.vendorId }, order: { createdAt: 'DESC' } })) as any[];
+      const stmts = await this.commissionStatements.find({ where: { vendorId: r.vendorId }, order: { createdAt: 'DESC' } });
       for (const st of stmts) {
         if (left <= 0.009) break;
         const paid = Number(st.paidAmount || 0); if (paid <= 0) continue;
@@ -7881,11 +8019,11 @@ export class PeopleService {
    *  بس، والمبلغ لا يتجاوز المستحق الحالي (اشتراك الشهر/العمولة). */
   async cardGatewayCompanyCheckout(companyId: string, payerId: string, kind: 'subscription' | 'commission', amountMinor?: number): Promise<number> {
     if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
-    const c: any = await this.companies.findOne({ where: { id: companyId } });
+    const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
     const ownerId = c.ownerUserId ?? (c.vendorId ? (await this.vendors.findOne({ where: { id: c.vendorId } }))?.ownerId : null);
     if (!ownerId || ownerId !== payerId) throw new NotFoundException('شركة التوصيل غير موجودة');
-    const billing: any = await this.getDeliveryCompanyBilling(companyId, { id: payerId } as AuthedUser, null, null);
+    const billing = await this.getDeliveryCompanyBilling(companyId, { id: payerId } as AuthedUser, null, null);
     if (!billing.billable) throw new BadRequestException('الشركة ملهاش نموذج فوترة — حدّد شروط الاشتراك/العمولة الأول');
     const due = kind === 'commission' ? Math.max(0, round2(billing.commission.balance))
       : Math.max(0, round2(billing.subscription.totalDue));
@@ -7898,7 +8036,7 @@ export class PeopleService {
     const now = new Date();
     const periodStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
     return this.recordDeliveryCompanyPayment(companyId, { id: payerId } as AuthedUser,
-      { kind, amount, method: 'card_gateway', periodStart: kind === 'subscription' ? periodStart : undefined, idempotencyKey } as any, true);
+      { kind, amount, method: 'card_gateway', periodStart: kind === 'subscription' ? periodStart : undefined, idempotencyKey }, true);
   }
   async reverseCardGatewayCompanyPayment(companyId: string, kind: 'subscription' | 'commission', amount: number, payerId: string) {
     if (!(amount > 0)) return;
@@ -7907,7 +8045,7 @@ export class PeopleService {
     await this.companyPayments.save(this.companyPayments.create({
       companyId, kind, amount: -amount, method: 'card_gateway_refund', paidAt: now,
       periodStart: kind === 'subscription' ? periodStart : null, periodEnd: null, source: 'live',
-    } as any));
+    }));
     await this.audit.save(this.audit.create({ actorId: payerId, action: 'delivery_company.payment_recorded',
       resourceType: 'delivery_company', resourceId: companyId,
       details: { kind, amount: -amount, method: 'card_gateway_refund', companyId } }));
@@ -7983,7 +8121,7 @@ export class PeopleService {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
       const summary = await this.subscriptionSummary(v, null, null);
-      const owed = Number((summary as any).commissionOwed ?? 0);
+      const owed = Number(summary.commissionOwed ?? 0);
       if (Number(r.amount) > owed + 0.009) {
         // Revenue-followup-2 W1 — ALREADY-SETTLED confirm: the
         // receipt's money may already have arrived through the MANUAL
@@ -8112,7 +8250,7 @@ export class PeopleService {
     }
     const s = r.subscriptionId
       ? await this.subs.findOne({ where: { id: r.subscriptionId } })
-      : await this.vendorSubscription(r.vendorId).then((x: any) => (x ? this.subs.findOne({ where: { id: x.id } }) : null));
+      : await this.vendorSubscription(r.vendorId).then((x) => (x ? this.subs.findOne({ where: { id: x.id } }) : null));
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
     // تدفق التفعيل/الرسوم: إيصال بمبلغ الشروط المعلّقة يطبّقها قبل
     // كتابة الدفتر عشان المبلغ المسجل يكون الجديد؛ ورسوم مستقبلية
@@ -8501,9 +8639,9 @@ export class PeopleService {
     if ((v as Vendor).revenueModel === 'commission') return { sent: false, reason: 'commission_only', vendorId };
     const summary = await this.subscriptionSummary(v, null, null);
     const today = dayStr(new Date())!;
-    const endsAt = (summary as any).endsAt as string | null;
-    const paidUntil = (summary as any).subscriptionPaidUntil as string | null;
-    const amountMonthly = Number((summary as any).amountMonthly ?? 0);
+    const endsAt = summary.endsAt;
+    const paidUntil = summary.subscriptionPaidUntil;
+    const amountMonthly = Number(summary.amountMonthly ?? 0);
     // قاعدة «الصفر = سكوت» (أحمد 2026-12-09): اشتراك بمبلغ 0 لا
     // يُذكَّر به أبدًا — إشعار «عليك صفر» لا يُرسَل، لا هنا ولا في
     // السويب ولا في المهمة اليومية (كلها تمر من هنا).
@@ -8511,8 +8649,8 @@ export class PeopleService {
       return { sent: false, reason: 'zero_amount', vendorId, owedMonths: 0, owedAmount: 0 };
     }
     const dueWithin7 = !!endsAt && endsAt <= addCalendarDays(today, 7); // R4-D426
-    const owedMonths = Number((summary as any).owedMonths ?? 0);
-    const owedAmount = Number((summary as any).owedAmount ?? 0);
+    const owedMonths = Number(summary.owedMonths ?? 0);
+    const owedAmount = Number(summary.owedAmount ?? 0);
     // النموذج المتدحرج: انتهاء التغطية المدفوعة نفسه يستدعي تذكيرًا
     // (حتى لو قال التقويم «لا شيء مستحق» — وهو لا يقوله عمليًا).
     const rollingExpired = !!paidUntil && today >= paidUntil;
@@ -8526,11 +8664,11 @@ export class PeopleService {
         .andWhere('n.type = :type', { type: 'subscription_due_reminder' })
         .andWhere('n."createdAt" >= :since', { since: startOfDay })
         .getMany();
-      if (recent.some((n) => (n.data as any)?.vendorId === vendorId)) {
+      if (recent.some((n) => n.data?.vendorId === vendorId)) {
         return { sent: false, reason: 'already_sent_today', vendorId, owedMonths, owedAmount };
       }
     }
-    const graceUntil = (sub as any).graceUntil as string | null;
+    const graceUntil = sub.graceUntil ?? null;
     // النموذج المتدحرج: نص التذكير يُقاس بنهاية الشهر المفعّل، لا
     // بالمتأخرات التقويمية — فالتاجر الذي انتهى شهره يُطالَب بشهر
     // تجديد واحد (المبلغ الشهري)، لا بعدة شهور تقويمية قد تشمل شهرًا
@@ -8591,7 +8729,7 @@ export class PeopleService {
     const latestSub = new Map<string, Subscription>();
     for (const s of subs) latestSub.set(s.vendorId, s);
     return vendors.map((v, i) => ({
-      vendor: v, summary: rows[i] as any, subscription: latestSub.get(v.id) ?? null,
+      vendor: v, summary: rows[i], subscription: latestSub.get(v.id) ?? null,
     }));
   }
 
@@ -8725,7 +8863,7 @@ export class PeopleService {
       // صفرية برّه)؛ الحساب القديم احتياطي لملخص بلا الحقل.
       const paid = new Set<string>((s.paidMonths ?? []) as string[]);
       const firstMonth = (s.startsAt ?? '').slice(0, 7) || null;
-      let oldestUnpaid: string | null = (s as any).oldestOwedMonth ?? null;
+      let oldestUnpaid: string | null = s.oldestOwedMonth ?? null;
       if (firstMonth) {
         let [y, m] = firstMonth.split('-').map(Number);
         const [cy, cm] = today.slice(0, 7).split('-').map(Number);
@@ -8769,7 +8907,7 @@ export class PeopleService {
       // بانتهاء أقدم شهر تقويمي. بلا paidUntil (لم يدفع أبدًا) تبقى
       // القاعدة التقويمية كما كانت. القرار واحد هنا وفي المهمة
       // اليومية (shouldSuspendVendorRolling).
-      const paidUntil = (s as any).subscriptionPaidUntil as string | null;
+      const paidUntil = s.subscriptionPaidUntil as string | null;
       const suspendNow = paidUntil
         ? shouldSuspendVendorRolling({ paidUntil, today, graceActive: graceRunning, lastPaidDay, graceDays, owedAmount })
         : (pastGraceWeek && !graceRunning && !paidRecently);
@@ -8800,9 +8938,9 @@ export class PeopleService {
       const names = remindedVendors.map((id) => {
         const s = summaryById.get(id);
         const vn = vendors.find((x) => x.id === id);
-        return `«${vn?.nameAr ?? id}» — ${Number((s as any)?.owedAmount ?? 0)} جنيه`;
+        return `«${vn?.nameAr ?? id}» — ${Number(s?.owedAmount ?? 0)} جنيه`;
       });
-      const commissionTotal = rows.reduce((a, r) => a + Number((r as any).commissionOwed ?? 0), 0);
+      const commissionTotal = rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0);
       await this.notifyAdmins('subscription_overdue_digest', 'مستحقات متأخرة بانتظار التحصيل',
         `${remindedVendors.length} ${remindedVendors.length === 1 ? 'تاجر' : 'تجار'} عليهم مستحقات متأخرة: ${names.join('، ')}. إجمالي العمولة المستحقة على المنصة: ${commissionTotal} جنيه.`,
         { vendorIds: remindedVendors, commissionOwedTotal: commissionTotal });
@@ -8843,7 +8981,7 @@ export class PeopleService {
     // An explicit data.senderName always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (d.customerId != null && scalarString(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
@@ -8860,8 +8998,8 @@ export class PeopleService {
       // F32 (notifs-matrix) — every bell row ALSO gets a best-effort
       // web push; failure isolation is MANDATORY (incl. unconfigured
       // VAPID 503) and must NEVER fail the calling transition.
-      const oid = data.orderId != null ? String(data.orderId) : '';
-      const bid = data.bookingId != null ? String(data.bookingId) : '';
+      const oid = data.orderId != null ? scalarString(data.orderId) : '';
+      const bid = data.bookingId != null ? scalarString(data.bookingId) : '';
       const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
       try {
         await this.push?.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
@@ -8924,25 +9062,32 @@ export class PeopleService {
   async cleanupOrphanNotifications(admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     const all = await this.notifications.find();
-    const vendorRefs = [...new Set(all.map((n) => (n.data as any)?.vendorId).filter((x): x is string => !!x))];
-    const ticketRefs = [...new Set(all.map((n) => (n.data as any)?.ticketId).filter((x): x is string => !!x))];
+    const refsOf = (key: string): string[] =>
+      [...new Set(all.map((n) => n.data?.[key]).filter((x): x is string => typeof x === 'string' && !!x))];
+    const orphanBy = (key: string, live: Set<string>) =>
+      all.filter((n) => {
+        const ref = n.data?.[key];
+        return !!ref && !(typeof ref === 'string' && live.has(ref));
+      });
+    const vendorRefs = refsOf('vendorId');
+    const ticketRefs = refsOf('ticketId');
     const liveVendors = vendorRefs.length ? await this.vendors.findBy({ id: In(vendorRefs) }) : [];
     const liveTickets = ticketRefs.length ? await this.tickets.findBy({ id: In(ticketRefs) }) : [];
     const liveV = new Set(liveVendors.map((v) => v.id));
     const liveT = new Set(liveTickets.map((t) => t.id));
-    const orphanV = all.filter((n) => (n.data as any)?.vendorId && !liveV.has((n.data as any).vendorId));
-    const orphanT = all.filter((n) => (n.data as any)?.ticketId && !liveT.has((n.data as any).ticketId));
+    const orphanV = orphanBy('vendorId', liveV);
+    const orphanT = orphanBy('ticketId', liveT);
     // R64 Path A (D21-B5) — نفس الكسح لإشعارات الطلبات والحجوزات:
     // طلب/حجز حُذف (قبل R64 بلا تنظيف، أو بأي مسار) لا يبقى
     // إشعاره يفتح صفحة فارغة.
-    const orderRefs = [...new Set(all.map((n) => (n.data as any)?.orderId).filter((x): x is string => !!x))];
-    const bookingRefs = [...new Set(all.map((n) => (n.data as any)?.bookingId).filter((x): x is string => !!x))];
+    const orderRefs = refsOf('orderId');
+    const bookingRefs = refsOf('bookingId');
     const liveOrders = orderRefs.length ? await this.ds.getRepository(Order).findBy({ id: In(orderRefs) }) : [];
     const liveBookings = bookingRefs.length ? await this.ds.getRepository(Booking).findBy({ id: In(bookingRefs) }) : [];
     const liveO = new Set(liveOrders.map((o) => o.id));
     const liveB = new Set(liveBookings.map((b) => b.id));
-    const orphanO = all.filter((n) => (n.data as any)?.orderId && !liveO.has((n.data as any).orderId));
-    const orphanB = all.filter((n) => (n.data as any)?.bookingId && !liveB.has((n.data as any).bookingId));
+    const orphanO = orphanBy('orderId', liveO);
+    const orphanB = orphanBy('bookingId', liveB);
     const ids = [...new Set([...orphanV, ...orphanT, ...orphanO, ...orphanB].map((n) => n.id))];
     if (ids.length) await this.notifications.delete({ id: In(ids) });
     return { deleted: ids.length, deletedVendors: orphanV.length, deletedTickets: orphanT.length, deletedOrders: orphanO.length, deletedBookings: orphanB.length };
@@ -9472,7 +9617,7 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('admin/payments') async ledgerPayments(
     @Query('limit') limit?: string, @Query('offset') offset?: string,
-    @Query('meta') meta?: string, @Res({ passthrough: true }) res?: any,
+    @Query('meta') meta?: string, @Res({ passthrough: true }) res?: { setHeader?: (name: string, value: string) => unknown },
   ) {
     // Page metadata ALWAYS in headers (array body unchanged for
     // existing consumers); ?meta=1 returns {items,page} in body.
@@ -9543,7 +9688,7 @@ export class SubscriptionsController {
     // R65 reconciliation: kind 'commission' is the frontend's alias for
     // the dedicated commission-receipt endpoint — same guards, same
     // owed cap, same one-pending-per-kind rule.
-    if ((dto as any).kind === 'commission') return this.svc.submitCommissionReceipt(u, vendorId, dto);
+    if (dto.kind === 'commission') return this.svc.submitCommissionReceipt(u, vendorId, dto);
     return this.svc.submitSubscriptionReceipt(u, vendorId, dto);
   }
   /** R65 — the merchant submits his COMMISSION-payment receipt
