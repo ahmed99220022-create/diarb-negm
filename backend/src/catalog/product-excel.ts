@@ -77,7 +77,7 @@ export type ProductImportField = 'nameAr' | 'price' | 'oldPrice' | 'description'
   | 'isAvailable' | 'category' | 'nameEn' | 'descriptionEn';
 export const PRODUCT_IMPORT_FIELDS: ProductImportField[] = [
   'nameAr','price','oldPrice','description','quantityType','stock','unit',
-  'imageUrl','sizes','kind','isAvailable','category',
+  'imageUrl','sizes','kind','isAvailable','category','nameEn','descriptionEn',
 ];
 export interface ImportValidation {
   totalRows: number;
@@ -130,7 +130,11 @@ export function parseArNumber(raw: unknown): number | null {
     // فاصلة واحدة وبعدها رقم أو رقمين = عشرية (12,5)؛ غير كده آلاف.
     s = /^-?\d+,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
   }
-  if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+  // Gap 2026-12-17: Excel writes large/small numeric cells in
+  // scientific notation (1.25E4) — the raw <v> reached here and
+  // was rejected as "not a number". Accept it (finite only), and
+  // a leading '+' like typed input.
+  if (!/^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(s)) return null;
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
 }
@@ -227,6 +231,7 @@ function unzipEntries(buf: Buffer): Map<string, Buffer> {
   for (let i = 0; i < count; i++) {
     if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw bad();
     const method = buf.readUInt16LE(p + 10);
+    const centralCrc = buf.readUInt32LE(p + 16);
     const compSize = buf.readUInt32LE(p + 20);
     const rawSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
@@ -243,6 +248,13 @@ function unzipEntries(buf: Buffer): Map<string, Buffer> {
     if (out.has(name)) throw bad();
     if (rawSize > ZIP_MAX_ENTRY_BYTES) throw bad();
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) throw bad();
+    // Gap 2026-12-17: local header must agree with the central
+    // directory (method + name) — a swapped local entry used to
+    // be read under the central entry's identity.
+    if (buf.readUInt16LE(localOffset + 8) !== method) throw bad();
+    const lNameLen0 = buf.readUInt16LE(localOffset + 26);
+    if (buf.subarray(localOffset + 30, localOffset + 30 + lNameLen0).toString('utf8')
+      .replace(/^\//, '') !== name) throw bad();
     const lNameLen = buf.readUInt16LE(localOffset + 26);
     const lExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
@@ -263,6 +275,10 @@ function unzipEntries(buf: Buffer): Map<string, Buffer> {
     }
     // Declared-vs-actual mismatch = lying central directory.
     if (data.length !== rawSize) throw bad();
+    // Gap 2026-12-17: CRC was never verified — same-length
+    // corruption (price digit flipped in transit/storage) parsed
+    // as a valid product. Verify against the central directory.
+    if (crc32(data) !== centralCrc) throw bad();
     total += data.length;
     if (total > ZIP_MAX_TOTAL_BYTES) throw bad();
     out.set(name, data);
@@ -354,6 +370,7 @@ export function parseXlsx(buf: Buffer): string[][] {
   const MAX_GRID_ROW = 2000;
   const MAX_GRID_COL = 32;
   const grid: string[][] = [];
+  const seenRows = new Set<number>();
   let cellCount = 0;
   for (const rowMatch of sheetXml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g)) {
     const rowAttrs = rowMatch[1] ?? rowMatch[3] ?? '';
@@ -363,7 +380,13 @@ export function parseXlsx(buf: Buffer): string[][] {
       throw new ProductImportFileError(
         'الملف فيه صفوف كتير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.');
     }
+    // Gap 2026-12-17: a repeated row index silently overwrote the
+    // earlier row (last-wins) — reject the file instead.
+    if (seenRows.has(rowIdx)) throw new ProductImportFileError(
+      'الملف فيه صف مكرر — نزّل القالب من هنا واملاه وحاول تاني.');
+    seenRows.add(rowIdx);
     const cells: string[] = [];
+    const seenCols = new Set<number>();
     let nextCol = 0;
     const body = rowMatch[2] ?? '';
     for (const c of body.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/g)) {
@@ -376,6 +399,9 @@ export function parseXlsx(buf: Buffer): string[][] {
         throw new ProductImportFileError(
           'الملف فيه أعمدة كتير أوي — نزّل القالب من هنا واملا أعمدته بس وحاول تاني.');
       }
+      if (seenCols.has(col)) throw new ProductImportFileError(
+        'الملف فيه خلية مكررة في نفس الصف — نزّل القالب من هنا واملاه وحاول تاني.');
+      seenCols.add(col);
       nextCol = col + 1;
       const type = attr(cAttrs, 't');
       const inner = c[2] ?? '';
@@ -384,9 +410,21 @@ export function parseXlsx(buf: Buffer): string[][] {
       else {
         const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1];
         if (v !== undefined) {
-          value = type === 's' ? (shared[parseInt(v, 10)] ?? '')
-            : type === 'b' ? (v === '1' ? 'نعم' : 'لا')
-            : xmlDecode(v);
+          if (type === 'e') {
+            // Gap 2026-12-17: an Excel error cell (#DIV/0!) used
+            // to import as a literal product name. It is a missing
+            // value — the row validator reports it in Arabic.
+            value = '';
+          } else if (type === 's') {
+            const idx = parseInt(v, 10);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= shared.length) {
+              throw new ProductImportFileError(
+                'الملف مش ملف Excel سليم (.xlsx) — نزّل القالب من هنا واملاه وحاول تاني.');
+            }
+            value = shared[idx];
+          } else {
+            value = type === 'b' ? (v === '1' ? 'نعم' : 'لا') : xmlDecode(v);
+          }
         }
       }
       while (cells.length <= col) cells.push('');
@@ -421,13 +459,20 @@ export function parseCsv(text: string): string[][] {
       if (ch === '"') {
         if (src[i + 1] === '"') { cell += '"'; i++; } else quoted = false;
       } else cell += ch;
-    } else if (ch === '"') quoted = true;
+    // Gap 2026-12-17: a quote mid-cell (عسل "بلدي) used to flip
+    // into quoted mode and swallow delimiters/newlines; RFC4180
+    // quoting only starts at the beginning of a cell.
+    } else if (ch === '"' && cell === '') quoted = true;
     else if (ch === delim) { row.push(cell); cell = ''; }
     else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && src[i + 1] === '\n') i++;
       row.push(cell); cell = ''; pushRow(); row = [];
     } else cell += ch;
   }
+  // Gap 2026-12-17: an unterminated quote silently merged the
+  // rest of the file into one cell — reject with an Arabic fix.
+  if (quoted) throw new ProductImportFileError(
+    'الملف فيه علامة اقتباس مش مقفولة — راجع الصفوف اللي فيها اقتباس وحاول تاني، أو نزّل القالب من هنا.');
   if (cell !== '' || row.length) { row.push(cell); pushRow(); }
   return rows;
 }

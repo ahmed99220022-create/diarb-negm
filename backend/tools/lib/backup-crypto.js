@@ -194,6 +194,11 @@ function decryptBackupBuffer(buf, key, { context } = {}) {
   }
   assertKey(key);
   const { header, nonce, prefix, ciphertext, tag } = parseEnvelope(buf);
+  // Gap 2026-12-17: explicit key_id check (custody mixups fail
+  // closed before any decrypt attempt, same error as wrong key).
+  if (header.key_id !== undefined && header.key_id !== keyFingerprint(key)) {
+    throw new Error('backup-decryption-failed: wrong key or corrupted/tampered backup');
+  }
   if (context !== undefined && header.context !== context) {
     throw new Error('backup-decryption-failed: envelope context mismatch (file replayed under a different purpose)');
   }

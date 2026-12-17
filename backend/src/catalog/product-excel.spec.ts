@@ -19,7 +19,16 @@ import { User, Vendor, VendorTeamMember } from '../entities';
 const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
 
-/** ZIP مضغوط deflate زي ما Excel بيكتب فعلًا (قارئنا لا يفحص CRC). */
+/** ZIP مضغوط deflate زي ما Excel بيكتب فعلًا (CRC حقيقي — القارئ
+ *  بيتحقق منه من 2026-12-17، فالفيكستشر لازم يكتب CRC صح زي Excel). */
+function crc32Fixture(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
 function zipDeflate(entries: Array<{ name: string; data: string }>): Buffer {
   const locals: Buffer[] = []; const centrals: Buffer[] = []; let offset = 0;
   for (const e of entries) {
@@ -28,12 +37,14 @@ function zipDeflate(entries: Array<{ name: string; data: string }>): Buffer {
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
     local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc32Fixture(raw), 14);
     local.writeUInt32LE(comp.length, 18); local.writeUInt32LE(raw.length, 22);
     local.writeUInt16LE(name.length, 26);
     locals.push(local, name, comp);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6); central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc32Fixture(raw), 16);
     central.writeUInt32LE(comp.length, 20); central.writeUInt32LE(raw.length, 24);
     central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
     centrals.push(central, name);

@@ -36,6 +36,9 @@ import {
   RefundRequest, WalletLedgerEntry, Review, Settlement,
   PushSubscription, SubscriptionPaymentReceipt,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
+  Favorite, StockWatcher, VendorTeamInvitation, OrderMessage,
+  RecurringOrder, RecurringOrderDraft, Coupon, PartialOffer,
+  ServiceRequestQuote, CardGatewayCheckoutSession,
 } from '../entities';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
@@ -1608,6 +1611,42 @@ export class AdminService {
             );
           }
         }
+        // Gap 2026-12-17 — money-linked account guard: deleting a
+        // user used to silently destroy his non-zero wallet
+        // balance (ledger rows deleted below), his unsettled own
+        // refund, and then 500 on the card-session RESTRICT FK.
+        // Refuse 409 BEFORE anything is deleted; settle first.
+        const walletRow = await tx.query(
+          'SELECT COALESCE(SUM(amount),0) AS bal FROM wallet_ledger WHERE "userId" = $1', [id]);
+        const walletBal = Number(walletRow?.[0]?.bal ?? 0);
+        if (Math.abs(walletBal) > 0.004) {
+          throw new ConflictException({
+            code: 'WALLET_BALANCE_NOT_ZERO',
+            message: `ماينفعش تمسح المستخدم ده: محفظته فيها رصيد ${walletBal.toFixed(2)} جنيه — صفّي الرصيد الأول (صرف/استخدام) وبعدين امسح`,
+          });
+        }
+        const ownUnsettled = await tx.getRepository(RefundRequest).count({
+          where: { userId: id, status: In(['pending', 'cash_pending_admin']) },
+        });
+        if (ownUnsettled > 0) {
+          throw new ConflictException({
+            code: 'UNSETTLED_OWN_REFUND',
+            message: `ماينفعش تمسح المستخدم ده: عنده ${ownUnsettled} طلب استرداد لم يُحسم — احسمه الأول وبعدين امسح`,
+          });
+        }
+        const cardMoney = await tx.getRepository(CardGatewayCheckoutSession).count({
+          where: { userId: id, status: In(['pending', 'paid', 'partially_refunded', 'refunded', 'disputed']) },
+        });
+        if (cardMoney > 0) {
+          throw new ConflictException({
+            code: 'CARD_SESSION_MONEY_HISTORY',
+            message: 'ماينفعش تمسح المستخدم ده: عنده عمليات دفع بالبطاقة لها أثر مالي — دي سجلات مال لا تُحذف',
+          });
+        }
+        // Non-money card sessions (never paid) go with the account;
+        // otherwise the RESTRICT FK turned the delete into a 500.
+        bump('cardGatewaySessions', (await tx.getRepository(CardGatewayCheckoutSession)
+          .delete({ userId: id })).affected);
         // Own orders (same cascade as the order hard-delete).
         const myOrders = await tx.getRepository(Order).find({ where: { userId: id } });
         for (const o of myOrders) allOrderIds.push(o.id);
@@ -1667,6 +1706,22 @@ export class AdminService {
         // وإيصالات دفع الاشتراك التي قدّمها هو (submittedBy) تذهب
         // معه؛ إيصالات أنشطته تأتي في حلقة النشاط أدناه.
         bump('pushSubscriptions', (await tx.getRepository(PushSubscription).delete({ userId: id })).affected);
+        // Gap 2026-12-17 — orphan rows that survived the account:
+        // favorites, stock watchers, team invitations (either
+        // side), recurring orders/drafts, partial offers.
+        bump('favorites', (await tx.getRepository(Favorite).delete({ userId: id })).affected);
+        bump('stockWatchers', (await tx.getRepository(StockWatcher).delete({ userId: id })).affected);
+        bump('vendorTeamInvitations', (await tx.getRepository(VendorTeamInvitation).delete({ inviteeUserId: id })).affected);
+        bump('vendorTeamInvitations', (await tx.getRepository(VendorTeamInvitation).delete({ invitedBy: id })).affected);
+        const myRecurring = await tx.getRepository(RecurringOrder).find({
+          where: { userId: id }, select: { id: true },
+        });
+        if (myRecurring.length) {
+          bump('recurringOrderDrafts', (await tx.getRepository(RecurringOrderDraft)
+            .delete({ recurringOrderId: In(myRecurring.map((r) => r.id)) })).affected);
+        }
+        bump('recurringOrders', (await tx.getRepository(RecurringOrder).delete({ userId: id })).affected);
+        bump('partialOffers', (await tx.getRepository(PartialOffer).delete({ userId: id })).affected);
         bump('subscriptionPaymentReceipts', (await tx.getRepository(SubscriptionPaymentReceipt).delete({ submittedBy: id })).affected);
         const myViewing = await tx.getRepository(ViewingRequest).find({ where: { userId: id }, select: { id: true } });
         allViewingIds.push(...myViewing.map((v) => v.id));
@@ -1703,6 +1758,25 @@ export class AdminService {
             bump('paymentConfirmations', (await tx.getRepository(PaymentConfirmation).delete({ orderId: In(vOrderIds) })).affected);
             bump('orders', (await tx.getRepository(Order).delete({ vendorId: v.id })).affected);
           }
+          // Gap 2026-12-17 — vendor orphans: coupons, service
+          // quotes, team invitations, favorites pointing at this
+          // business or its products, watchers on its products.
+          const vProductIds = (await tx.getRepository(Product).find({
+            where: { vendorId: v.id }, select: { id: true },
+          })).map((p) => p.id);
+          if (vProductIds.length) {
+            bump('stockWatchers', (await tx.getRepository(StockWatcher)
+              .delete({ productId: In(vProductIds) })).affected);
+            bump('favorites', (await tx.getRepository(Favorite)
+              .delete({ targetType: 'product', targetId: In(vProductIds) })).affected);
+          }
+          bump('favorites', (await tx.getRepository(Favorite)
+            .delete({ targetType: 'vendor', targetId: v.id })).affected);
+          bump('coupons', (await tx.getRepository(Coupon).delete({ vendorId: v.id })).affected);
+          bump('serviceRequestQuotes', (await tx.getRepository(ServiceRequestQuote).delete({ vendorId: v.id })).affected);
+          bump('vendorTeamInvitations', (await tx.getRepository(VendorTeamInvitation).delete({ vendorId: v.id })).affected);
+          bump('partialOffers', (await tx.getRepository(PartialOffer).delete({ vendorId: v.id })).affected);
+          bump('recurringOrders', (await tx.getRepository(RecurringOrder).delete({ vendorId: v.id })).affected);
           bump('products', (await tx.getRepository(Product).delete({ vendorId: v.id })).affected);
           bump('bookableResources', (await tx.getRepository(BookableResource).delete({ vendorId: v.id })).affected);
           bump('subscriptionPayments', (await tx.getRepository(SubscriptionPayment).delete({ vendorId: v.id })).affected);
@@ -1836,6 +1910,13 @@ export class AdminService {
         bump('companyTasksCreatorNulled', (await tx.getRepository(CompanyTask).createQueryBuilder()
           .update().set({ createdById: () => 'NULL' })
           .where('createdById = :id', { id }).execute()).affected ?? 0);
+        // Gap 2026-12-17 — order chat messages orphaned when
+        // their order (or their sender) was deleted.
+        if (allOrderIds.length) {
+          bump('orderMessages', (await tx.getRepository(OrderMessage)
+            .delete({ orderId: In(allOrderIds) })).affected);
+        }
+        bump('orderMessages', (await tx.getRepository(OrderMessage).delete({ senderId: id })).affected);
         bump('addresses', (await tx.getRepository(Address).delete({ userId: id })).affected);
         bump('notifications', (await tx.getRepository(Notification).delete({ userId: id })).affected);
         if (email) bump('otpCodes', (await tx.getRepository(OtpCode).delete({ email })).affected);

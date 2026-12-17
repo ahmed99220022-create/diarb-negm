@@ -165,6 +165,12 @@ export function decryptBackupBuffer(
     || typeof header.nonce !== 'string') {
     throw new Error('backup-decryption-failed: unsupported envelope header');
   }
+  // Gap 2026-12-17: reject a key whose fingerprint does not
+  // match the envelope key_id up front (wrong-key custody mixups
+  // fail with the same closed error, before any decrypt attempt).
+  if (header.key_id !== undefined && header.key_id !== keyFingerprint(key)) {
+    throw new Error('backup-decryption-failed: wrong key or corrupted/tampered backup');
+  }
   const nonce = Buffer.from(header.nonce as string, 'base64');
   if (nonce.length !== NONCE_BYTES) {
     throw new Error('backup-decryption-failed: malformed envelope nonce');
