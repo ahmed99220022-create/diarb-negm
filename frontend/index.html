@@ -6844,7 +6844,7 @@ function submitEstateInquiry(listingId){
 function renderEstateInquiryPage(){
   var id = (view && view.listing) || '';
   var l = dnEstateListing(id);
-  var crumb = '<nav class="crumb"><button onclick="goHome()">' + dnPick('الرئيسية', 'Home') + '</button> ‹ <button onclick="goCat(\'estate\')">' + dnPick('العقارات', 'Real estate') + '</button> ‹ <span>' + dnPick('استفسار عن عقار', 'Property inquiry') + '</span></nav>';
+  var crumb = '<nav class="crumb" style="margin-bottom:6px"><button onclick="goHome()">' + dnPick('الرئيسية', 'Home') + '</button> ‹ <button onclick="goCat(\'estate\')">' + dnPick('العقارات', 'Real estate') + '</button> ‹ <span>' + dnPick('استفسار عن عقار', 'Property inquiry') + '</span></nav>';
   if(!l){
     if(typeof dnCatalogReady === 'function' && !dnCatalogReady()) return crumb + dnCatalogStateHTML(dnPick('جاري تحميل بيانات العقار…', 'Loading the property…'));
     return crumb + '<div class="empty"><b>' + dnPick('العقار ده مش متاح دلوقتي.', 'This property is not available right now.') + '</b><br />'
@@ -6853,19 +6853,22 @@ function renderEstateInquiryPage(){
   }
   var d = dnEstateInquiryDraft(id);
   var signedIn = typeof accountActive === 'function' && accountActive();
+  /* R5 (cus-043 REVISE): identity + form + send action live in ONE
+     compact card at the top. The old stack (panel-head + summary
+     card with two kv rows + form card) pushed the send button below
+     the first mobile viewport (measured bottom 882px ar / 1087px en
+     at 390x844, worse for guests) even though the form preceded the
+     details. Identity is now two compact lines inside the form
+     card; the long explanations sit below the action. */
   var h = crumb
-    + '<div class="panel-head"><h1>' + dnPick('استفسار عن عقار', 'Property inquiry') + '</h1></div>'
-    + '<section class="card" style="padding:12px 14px;margin-bottom:12px" data-screen="estate-inquiry">'
-    + '<b style="font-size:1.05rem">' + dnContentSpan(l.title, l.titleEn) + '</b>'
-    + '<div class="biz-meta" style="margin-top:6px"><span class="pill pill-new">' + dnContentSpan(l.type || '', l.typeEn) + '</span><span>' + icon('pin') + dnContentSpan(l.areaName || '', l.areaNameEn) + '</span>'
-    + (l.size ? '<span>' + dnPick('المساحة: ', 'Area: ') + esc(l.size) + dnPick(' م²', ' m²') + '</span>' : '') + '</div>'
-    + '<div class="kv"><span>' + dnPick('المعلن', 'Advertiser') + '</span><b>' + dnContentSpan(adPublicOwnerName(l.owner), l.ownerEn || adPublicOwnerName(l.owner)) + '</b></div>'
-    + (l.hidePrice ? '' : '<div class="kv"><span>' + dnPick('السعر المعلن', 'Listed price') + '</span><b class="price">' + egp(l.price) + '</b></div>')
-    + '</section>';
-  /* R4-TX (cus-043): the inquiry form itself is the transaction — it
-     renders right under the compact summary, before the long
-     description/features/terms, so it is visible on open (mobile
-     included) instead of buried under the details. */
+    + '<section class="card form-card" style="padding:12px 14px" data-screen="estate-inquiry">'
+    + '<h1 style="margin:0 0 4px;font-size:1.15rem">' + dnPick('استفسار عن عقار', 'Property inquiry') + '</h1>'
+    + '<b style="font-size:1.02rem">' + dnContentSpan(l.title, l.titleEn) + '</b>'
+    + '<div class="small" style="margin-top:4px;line-height:1.7"><span class="pill pill-new">' + dnContentSpan(l.type || '', l.typeEn) + '</span> '
+    + '<span class="biz-meta" style="display:inline-flex;vertical-align:middle"><span>' + icon('pin') + dnContentSpan(l.areaName || '', l.areaNameEn) + '</span></span>'
+    + (l.size ? ' • ' + dnPick('المساحة: ', 'Area: ') + esc(l.size) + dnPick(' م²', ' m²') : '')
+    + ' • ' + dnPick('المعلن: ', 'Advertiser: ') + '<b>' + dnContentSpan(adPublicOwnerName(l.owner), l.ownerEn || adPublicOwnerName(l.owner)) + '</b>'
+    + (l.hidePrice ? '' : ' • ' + dnPick('السعر المعلن: ', 'Listed price: ') + '<b class="price">' + egp(l.price) + '</b>') + '</div>';
   var details = '<section class="card" style="padding:16px 18px;margin-top:14px">'
     + '<h2 style="margin:0 0 8px;font-size:1.05rem">' + dnPick('تفاصيل العقار وشروط التعامل', 'Property details & deal terms') + '</h2>'
     + '<p>' + dnContentSpan(l.desc || '', l.descEn) + '</p>'
@@ -6875,41 +6878,42 @@ function renderEstateInquiryPage(){
              'This is an inquiry screen only: agreement and payment are directly between you and the advertiser — there is no booking, payment, or deal commission through the platform, and the platform is not a party to the deal. Check the paperwork and view the property yourself before paying anything.')
     + '</span></div></section>';
   if(d.sent){
-    return h + '<div class="notice notice-green" role="status">' + icon('check') + '<span><b>'
+    return h + '<div class="notice notice-green" role="status" style="margin-top:12px">' + icon('check') + '<span><b>'
       + dnPick('تم إرسال استفسارك للمعلن.', 'Your inquiry was sent to the advertiser.') + '</b> '
       + dnPick('هيجيله إشعار بيه، والرد والاتفاق بينكم على طول.', 'They will get a notification; the reply and any agreement are directly between you.')
-      + '</span></div><div class="form-actions"><button class="btn btn-soft" onclick="goCat(\'estate\')">' + dnPick('رجوع لإعلانات العقارات', 'Back to property listings') + '</button></div>' + details;
+      + '</span></div><div class="form-actions"><button class="btn btn-soft" onclick="goCat(\'estate\')">' + dnPick('رجوع لإعلانات العقارات', 'Back to property listings') + '</button></div></section>' + details;
   }
   if(l.mine){
-    return h + '<div class="empty">' + dnPick('ده إعلانك أنت — الاستفسارات اللي توصلك بتظهر لك إشعارات.', 'This is your own listing — inquiries you receive arrive as notifications.') + '</div>' + details;
+    return h + '<div class="empty" style="margin-top:12px">' + dnPick('ده إعلانك أنت — الاستفسارات اللي توصلك بتظهر لك إشعارات.', 'This is your own listing — inquiries you receive arrive as notifications.') + '</div></section>' + details;
   }
-  h += '<section class="card form-card"><h2 style="margin:0 0 10px;font-size:1.1rem">' + dnPick('ابعت استفسارك للمعلن', 'Send your inquiry to the advertiser') + '</h2>'
+  h += '<h2 style="margin:10px 0 6px;font-size:1.05rem">' + dnPick('ابعت استفسارك للمعلن', 'Send your inquiry to the advertiser') + '</h2>'
+    + (signedIn ? '' : '<p class="small" style="margin:0 0 6px">' + dnPick('سجّل دخولك عشان الاستفسار يوصل للمعلن — كلامك هنا محفوظ.', 'Sign in so your inquiry reaches the advertiser — your text here is kept.') + '</p>')
     + '<div class="field"><label for="estate-inquiry-msg">' + dnPick('استفسارك', 'Your inquiry') + ' *</label>'
-    + '<textarea id="estate-inquiry-msg" aria-required="true" rows="4" maxlength="1000" placeholder="'
+    + '<textarea id="estate-inquiry-msg" aria-required="true" rows="2" maxlength="1000" placeholder="'
     + dnPick('مثال: هل العقار لسه متاح؟ وإمتى ممكن أعاينه؟ وهل السعر قابل للتفاوض؟', 'Example: Is the property still available? When can I view it? Is the price negotiable?')
     + '" oninput="dnEstateInquiryDraft(\'' + escJs(id) + '\').msg=this.value">' + esc(d.msg || '') + '</textarea></div>'
-    + '<div class="field" style="margin-top:10px"><label for="estate-inquiry-pref">' + dnPick('أفضّل يرد عليّا إزاي؟', 'How should they reply?') + '</label>'
-    + '<select id="estate-inquiry-pref" onchange="dnEstateInquiryDraft(\'' + escJs(id) + '\').pref=this.value">'
+    + '<div class="field" style="margin-top:8px;flex-direction:row;align-items:center;gap:10px"><label for="estate-inquiry-pref" style="flex:none">' + dnPick('أفضّل يرد عليّا إزاي؟', 'How should they reply?') + '</label>'
+    + '<select id="estate-inquiry-pref" style="flex:1;min-width:0" onchange="dnEstateInquiryDraft(\'' + escJs(id) + '\').pref=this.value">'
     + '<option value="inapp"' + (d.pref === 'inapp' ? ' selected' : '') + '>' + dnPick('رد داخل المنصة', 'Reply inside the platform') + '</option>'
     + '<option value="phone"' + (d.pref === 'phone' ? ' selected' : '') + '>' + dnPick('مكالمة تليفون', 'Phone call') + '</option>'
     + '<option value="whatsapp"' + (d.pref === 'whatsapp' ? ' selected' : '') + '>' + dnPick('واتساب', 'WhatsApp') + '</option></select></div>';
   if(!signedIn){
-    h += '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
+    h += '<div class="form-actions" style="margin-top:10px"><button class="btn btn-green" style="flex:1 1 150px" onclick="window.__dnGuestGateAction=\'استفسار عن عقار\';openLogin()">' + dnPick('تسجيل الدخول', 'Sign in') + '</button>'
+      + '<button class="btn btn-gold" style="flex:1 1 150px" onclick="window.__dnGuestGateAction=\'استفسار عن عقار\';openRegister()">' + dnPick('إنشاء حساب جديد', 'Create a new account') + '</button></div>'
+      + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
       + dnPick('عشان استفسارك يوصل للمعلن لازم تسجّل دخولك الأول. كلامك المكتوب هنا محفوظ على الشاشة، وبعد تسجيل الدخول اضغط «ابعت الاستفسار» بنفسك — مش هيتبعت لوحده.',
                'To send your inquiry to the advertiser you need to sign in first. What you wrote stays on this screen, and after signing in you press “Send inquiry” yourself — it will not be sent automatically.')
-      + '</span></div>'
-      + '<div class="form-actions"><button class="btn btn-green" onclick="window.__dnGuestGateAction=\'استفسار عن عقار\';openLogin()">' + dnPick('تسجيل الدخول', 'Sign in') + '</button>'
-      + '<button class="btn btn-gold" onclick="window.__dnGuestGateAction=\'استفسار عن عقار\';openRegister()">' + dnPick('إنشاء حساب جديد', 'Create a new account') + '</button></div>';
+      + '</span></div>';
   } else if(l.serverAdId){
-    h += '<div class="form-actions"><button class="btn btn-green" onclick="submitEstateInquiry(\'' + escJs(id) + '\')"' + (d.sending ? ' disabled' : '') + '>'
+    h += '<div class="form-actions" style="margin-top:10px"><button class="btn btn-green" style="flex:1 1 200px" onclick="submitEstateInquiry(\'' + escJs(id) + '\')"' + (d.sending ? ' disabled' : '') + '>'
       + (d.sending ? dnPick('جاري الإرسال…', 'Sending…') : dnPick('ابعت الاستفسار للمعلن', 'Send inquiry to the advertiser')) + '</button>'
-      + '<button class="btn btn-soft" onclick="trackContact(\'lst\',\'' + escJs(l.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button></div>';
+      + '<button class="btn btn-soft" style="flex:1 1 150px" onclick="trackContact(\'lst\',\'' + escJs(l.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button></div>';
   } else {
-    h += '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
+    h += '<div class="form-actions" style="margin-top:10px"><button class="btn btn-green" style="flex:1 1 200px" onclick="trackContact(\'lst\',\'' + escJs(l.id) + '\')">' + icon('tel') + ' ' + dnPick('تواصل مع المعلن — إظهار رقم التواصل', 'Contact the advertiser — Show contact number') + '</button></div>'
+      + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
       + dnPick('الإعلان ده مش مربوط بمعلن بيستقبل رسائل على المنصة، فمفيش إرسال من هنا — تواصل مع المعلن على طول من رقم التواصل.',
                'This listing is not linked to an advertiser who receives messages on the platform, so there is no sending from here — contact the advertiser directly using the contact number.')
-      + '</span></div>'
-      + '<div class="form-actions"><button class="btn btn-green" onclick="trackContact(\'lst\',\'' + escJs(l.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button></div>';
+      + '</span></div>';
   }
   return h + '</section>' + details;
 }
@@ -26373,11 +26377,22 @@ function dnProductTxHTML(p, b){
       ? dnTxHeroHTML(key, title, steps, 0, body)
       : '<section class="card form-card" data-tx-hero="' + key + '" style="margin-bottom:14px"><h2 style="margin:0 0 8px;font-size:1.25rem">' + esc(title) + '</h2>' + body + '</section>';
   };
+  /* R5 (cus-046 REVISE): the contact action itself comes FIRST in
+     the hero — before the stepper, the price row and the long note.
+     The old order (title + stepper + kv + note + buttons) pushed
+     the button below the first mobile viewport (measured bottom
+     984px en / 883px ar-guest at 390x844) and left EN web with no
+     visible contact action. Explanation stays, below the action. */
+  var carsHero = function(title, steps, body){
+    return '<section class="card form-card" data-tx-hero="cars-product" style="margin-bottom:14px;border-inline-start:6px solid #5f7290;padding:14px 16px">'
+      + '<h2 style="margin:0 0 8px;font-size:1.2rem">' + esc(title) + '</h2>' + body
+      + (typeof dnStepperHTML === 'function' ? dnStepperHTML(steps, 0, title) : '') + '</section>';
+  };
   var contactBody = function(noteAr, noteEn){
-    return '<div class="kv"><span>' + dnPick('النشاط والسعر المعلن', 'Business & listed price') + '</span><b>' + escU(b.name) + ' — <span class="price">' + egp(p.price) + '</span></b></div>'
-      + '<p class="small muted" style="margin:6px 0 0">' + dnPick(noteAr, noteEn) + '</p>'
-      + '<div class="form-actions"><button class="btn btn-green" onclick="trackContact(\'biz\',\'' + escJs(b.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button>'
-      + '<button class="btn btn-soft" onclick="goBiz(\'' + escJs(b.id) + '\')">' + dnPick('صفحة النشاط', 'Business page') + '</button></div>';
+    return '<div class="form-actions" style="margin-top:0"><button class="btn btn-green" style="flex:1 1 220px" onclick="trackContact(\'biz\',\'' + escJs(b.id) + '\')">' + icon('tel') + ' ' + dnPick('تواصل مع صاحب النشاط — إظهار رقم التواصل', 'Contact the business owner — Show contact number') + '</button>'
+      + '<button class="btn btn-soft" style="flex:1 1 140px" onclick="goBiz(\'' + escJs(b.id) + '\')">' + dnPick('صفحة النشاط', 'Business page') + '</button></div>'
+      + '<div class="kv" style="margin-top:8px"><span>' + dnPick('النشاط والسعر المعلن', 'Business & listed price') + '</span><b>' + escU(b.name) + ' — <span class="price">' + egp(p.price) + '</span></b></div>'
+      + '<p class="small muted" style="margin:6px 0 0">' + dnPick(noteAr, noteEn) + '</p>';
   };
   if(b.cat === 'cars'){
     var kind = (typeof carsKindOf === 'function') ? carsKindOf(b) : 'used';
@@ -26385,17 +26400,17 @@ function dnProductTxHTML(p, b){
       ? carsRentalResources().filter(function(r){ return r.vendorId === b.id; }) : [];
     if(rentals.length){
       var times = ''; for(var hr=9; hr<=20; hr++) times += '<option value="' + String(hr).padStart(2,'0') + ':00">' + fmtHour(hr) + '</option>';
-      var body = '<div class="form-grid">'
-        + '<div class="field"><label for="prod-rent-car">' + dnPick('عربية للإيجار باليوم', 'Car for daily rental') + '</label><select id="prod-rent-car">'
+      var body = '<div class="field"><label for="prod-rent-car">' + dnPick('عربية للإيجار باليوم', 'Car for daily rental') + '</label><select id="prod-rent-car">'
         + rentals.map(function(r){ return '<option value="' + esc(r.id) + '">' + esc(r.nameAr) + ' — ' + egp(r.pricePerUnit) + ' / ' + dnPick('يوم', 'day') + '</option>'; }).join('') + '</select></div>'
+        + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">'
         + '<div class="field"><label for="prod-rent-date">' + dnPick('يوم الاستلام', 'Pickup day') + '</label><input id="prod-rent-date" type="date" min="' + dateISO(0) + '" max="' + dateISO(30) + '" value="' + dateISO(0) + '" /></div>'
         + '<div class="field"><label for="prod-rent-time">' + dnPick('وقت الاستلام', 'Pickup time') + '</label><select id="prod-rent-time">' + times + '</select></div></div>'
-        + '<p class="small muted" style="margin:6px 0 0">' + dnPick('الخطوة الجاية: خطة الدفع (كامل أو جزئي بعربون حسب سياسة المكتب) بالمبالغ، وبعدين التأكيد.', 'Next: the payment plan (full, or partial with a deposit per office policy) with amounts, then confirmation.') + '</p>'
-        + '<div class="form-actions"><button class="btn btn-green" onclick="dnProdRentalBook()">' + dnPick('احجز العربية باليوم — متابعة لخطة الدفع', 'Book the car by the day — continue to payment plan') + '</button></div>';
-      return hero('cars-product', dnPick('احجز عربية للإيجار — ابدأ الحجز', 'Book a rental car — start booking'),
+        + '<div class="form-actions" style="margin-top:10px"><button class="btn btn-green" style="flex:1 1 220px" onclick="dnProdRentalBook()">' + dnPick('احجز العربية باليوم — متابعة لخطة الدفع', 'Book the car by the day — continue to payment plan') + '</button></div>'
+        + '<p class="small muted" style="margin:8px 0 0">' + dnPick('الخطوة الجاية: خطة الدفع (كامل أو جزئي بعربون حسب سياسة المكتب) بالمبالغ، وبعدين التأكيد.', 'Next: the payment plan (full, or partial with a deposit per office policy) with amounts, then confirmation.') + '</p>';
+      return carsHero(dnPick('احجز عربية للإيجار — ابدأ الحجز', 'Book a rental car — start booking'),
         [dnPick('العربية واليوم', 'Car & day'), dnPick('خطة الدفع كامل/جزئي', 'Full/partial payment plan'), dnPick('التأكيد', 'Confirmation')], body);
     }
-    return hero('cars-product', dnPick('تواصل مع النشاط — ابدأ من هنا', 'Contact the business — start here'),
+    return carsHero(dnPick('تواصل مع النشاط — ابدأ من هنا', 'Contact the business — start here'),
       [dnPick('أظهر رقم التواصل', 'Reveal the number'), dnPick('اتفق على المعاينة والسعر', 'Agree inspection & price'), dnPick('الاتفاق على طول بينكم', 'Deal directly between you')],
       contactBody('بيع السيارات والصيانة تواصل مباشر بلا دفع جوه التطبيق — أظهر الرقم واتفق على المعاينة والسعر النهائي على طول مع النشاط.',
                   'Car sales and maintenance are direct contact with no in-app payment — reveal the number and agree inspection and final price directly with the business.'));
@@ -26437,11 +26452,17 @@ function renderProductPage(){
     return '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>تفاصيل المنتج</span></nav><div class="empty"><b>المنتج ده مش متاح دلوقتي.</b><br />ممكن يكون اتشال أو لسه قيد المراجعة — جرّب تتصفح الأقسام أو ابحث عن بديل.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">تصفح الأقسام</button></div>';
   }
   var b = bizOf(p.biz); var c = b ? catOf(b.cat) : null;
-  var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button>'
+  /* R5 (cus-046): cars product identity stays, compact — the tall
+     crumb + panel-head stack ate ~189px of the first mobile screen
+     before the contact/booking hero even started. */
+  var _carsProd = !!(b && b.cat === 'cars');
+  var h = '<nav class="crumb"' + (_carsProd ? ' style="margin-bottom:6px"' : '') + '><button onclick="goHome()">الرئيسية</button>'
     + (c ? ' ‹ <button onclick="goCat(\''+c.id+'\')">'+esc(c.name)+'</button>' : '')
     + (b ? ' ‹ <button onclick="goBiz(\''+b.id+'\')">'+escU(b.name)+'</button>' : '')
     + ' ‹ <span>'+escU(p.name)+'</span></nav>';
-  h += '<div class="panel-head"><h1>'+escU(p.name)+'</h1></div>';
+  h += _carsProd
+    ? '<div class="panel-head" style="padding:10px 14px;margin-bottom:10px"><h1 style="font-size:1.15rem">'+escU(p.name)+'</h1></div>'
+    : '<div class="panel-head"><h1>'+escU(p.name)+'</h1></div>';
   /* BATCH4-TRANSACTION: orderable products show where the customer
      is in the transaction (step 0); no-pay/booking/service products
      have no cart flow, so no stepper. */
