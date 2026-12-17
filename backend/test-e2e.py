@@ -129,6 +129,31 @@ def _session_expired(status, body):
     return (status == 401 and isinstance(body, dict)
             and "جلستك انتهت" in str(body.get("message", "")))
 
+def _maybe_refresh_expiring(token):
+    """Proactive twin of the 401 refresh: optional-auth endpoints
+    (e.g. GET /ads/active) answer an EXPIRED token with the guest
+    shape instead of 401 — contactPhone null — so the reactive
+    refresh never fires and a second-account check fails on a slow
+    stack (gate e6892a0a R35). Like the real client, renew before
+    expiry when the JWT exp is near. Only tokens with a captured
+    refresh credential are renewed; forged/impersonation tokens
+    (no cred) pass through untouched, so negative checks keep
+    their teeth."""
+    if not token or token not in _REFRESH_CREDS:
+        return token
+    try:
+        import base64 as _b64
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        exp = json.loads(_b64.urlsafe_b64decode(payload)).get("exp")
+    except Exception:
+        return token
+    if exp and exp - time.time() < 90:
+        fresh = _refresh_access(token)
+        if fresh:
+            return fresh
+    return token
+
 def _call_once(method, path, token, body, timeout):
     # Round 8: Arabic query values (e.g. ?specialization=محاسبة) must be
     # percent-encoded — urllib sends the raw path as ASCII otherwise.
@@ -172,7 +197,7 @@ def _step_up_access(tok):
 
 def call(method, path, token=None, body=None, timeout=180):
     if token:
-        token = _resolve_access(token)
+        token = _maybe_refresh_expiring(_resolve_access(token))
     status, resp, headers = _call_once(method, path, token, body, timeout)
     _capture_refresh(resp, headers)
     if (path in ("/auth/login", "/auth/login-email") and isinstance(body, dict)
@@ -220,7 +245,7 @@ def call_raw(method, path, token=None):
     R15 CSV export, which is text/csv, not JSON (json.loads would crash).
     Same transparent refresh-on-401 as call()."""
     if token:
-        token = _resolve_access(token)
+        token = _maybe_refresh_expiring(_resolve_access(token))
     status, headers, text = _call_raw_once(method, path, token)
     if token and status == 401 and "جلستك انتهت" in text:
         fresh = _refresh_access(token)
@@ -1985,7 +2010,7 @@ def w2_call_long(method, path, token=None, body=None, timeout=60):
     delete runs for seconds, and call()'s 10 s timeout would abort the
     client mid-cascade (which is exactly the bug this round fixes)."""
     if token:
-        token = _resolve_access(token)
+        token = _maybe_refresh_expiring(_resolve_access(token))
     path = urllib.parse.quote(path, safe="/:?&=%")
     req = _w2_urllib_request.Request(BASE + path, method=method)
     req.add_header("Content-Type", "application/json")
@@ -9669,7 +9694,8 @@ _r35_seen = next((a for a in _r35_act if a.get("id") == _r35_lst["id"]), None) i
 check("R35 approved listing visible to a second account with price/description/contact/size intact",
       _r35_seen is not None and float(_r35_seen.get("itemPrice") or 0) == 75000
       and "سوبر لوكس" in (_r35_seen.get("description") or "") and _r35_seen.get("contactPhone") == "01012345678"
-      and int(_r35_seen.get("sizeSqm") or 0) == 120 and "أسانسير" in (_r35_seen.get("features") or ""), _r35_seen)
+      and int(_r35_seen.get("sizeSqm") or 0) == 120 and "أسانسير" in (_r35_seen.get("features") or ""),
+      {k: (_r35_seen or {}).get(k) for k in ("itemPrice", "description", "contactPhone", "contactVisible", "sizeSqm", "features")})
 s, _r35_uni = call("GET", "/ads/unified", mail_token)
 check("R35 listing appears in the merged GET /ads/unified", s == 200 and any(a.get("id") == _r35_lst["id"] for a in (_r35_uni.get("ads") or [])), _r35_uni)
 s, _b = call("DELETE", f"/ads/{_r35_lst['id']}", admin)
