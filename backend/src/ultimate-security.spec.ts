@@ -76,13 +76,15 @@ describe('3) frontend escJs for inline-handler JS strings', () => {
     // eslint-disable-next-line no-new-func
     expect(new Function(`return '${out}'`)()).toBe(payload);
     expect(html).toContain("w3CoverageAddChip(\\''+escJs(nm)+'\\')");
-    // No esc() left inside an onclick attribute segment.
-    for (const line of html.split('\n')) {
-      const idx = line.indexOf('onclick=');
-      if (idx < 0) continue;
-      const seg = line.slice(idx, line.indexOf('">', idx) > idx ? line.indexOf('">', idx) : idx + 800);
-    expect(out).toContain(String.fromCharCode(92) + String.fromCharCode(39));
-    }
+    // No esc() left inside a single-quoted onclick JS arg.
+    // Gap-security 2026-12-17: this loop previously asserted `out`
+    // again instead of the segment (vacuous), letting 19 esc() sites
+    // slip through — now it really scans (see gap-security spec §2).
+    const bad = html.split('\n')
+      .map((line, i) => ({ line, i: i + 1 }))
+      .filter(({ line }) => /\\''\s*\+\s*esc\(/.test(line))
+      .map(({ i }) => i);
+    expect(bad).toEqual([]);
   });
 });
 

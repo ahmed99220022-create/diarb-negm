@@ -4600,7 +4600,7 @@ function dnMinePayBtnHTML(e){
   var st = ent.serverStatus || ent.status || e.status || '';
   if(['cancelled','rejected','completed','done','attended','no_show','delivered','refunded'].indexOf(st)>-1) return '';
   var btn = function(label){
-    return '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+esc(ent.serverId)+'\',\''+e.kind+'\')">'+label+'</button>';
+    return '<button class="btn btn-gold btn-sm" onclick="w3ShowPayDetailForMine(\''+escJs(ent.serverId)+'\',\''+escJs(e.kind)+'\')">'+label+'</button>';
   };
   if(dnReceiptPending(ent)) return btn('عرض الإيصال المُرسل');
   if(dnIsFullyPaid(ent) || ent.paymentStatus==='pending_cod' || ent.paymentMode==='cash_full' || ent.paymentModeSnapshot==='cash_full') return '';
@@ -7872,7 +7872,7 @@ function dnPayPlanLineHTML(e){
   var sid = ent.serverId || '';
   var btn = function(label){
     return (sid && kind!=='rx' && kind!=='svcreq')
-      ? '<div class="form-actions" style="margin-top:8px"><button class="btn btn-gold btn-sm" data-pay-action="1" onclick="w3ShowPayDetailForMine(\''+esc(sid)+'\',\''+esc(kind)+'\')">'+label+'</button></div>'
+      ? '<div class="form-actions" style="margin-top:8px"><button class="btn btn-gold btn-sm" data-pay-action="1" onclick="w3ShowPayDetailForMine(\''+escJs(sid)+'\',\''+escJs(kind)+'\')">'+label+'</button></div>'
       : '<p class="small" style="margin:8px 0 0"><b>'+label+'</b></p>';
   };
   if(st==='cancelled' || st==='rejected'){
@@ -14048,7 +14048,7 @@ function adminPendingReceipts(){
         /* R64: مسح الإيصال — التبويب payments لا __owner__، فالزر خلف
            بوابة مالك inline والمعالج يفحص المالك الأول. معرّف الإيصال
            r.id (صف GET /payments/pending-receipts) لا معرّف الطلب. */
-        + '<div class="row-actions">' + (hasCode(r.kind==='order' ? 'orders.confirm_payment' : 'bookings.confirm_payment') ? '<button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+escJs(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteReceipt === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteReceipt(\''+esc(r.id)+'\')" aria-haspopup="dialog">امسح نهائي…</button>' : '') + '</div>'
+        + '<div class="row-actions">' + (hasCode(r.kind==='order' ? 'orders.confirm_payment' : 'bookings.confirm_payment') ? '<button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+escJs(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+escJs(srvId)+'\')">رفض الإيصال</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteReceipt === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteReceipt(\''+escJs(r.id)+'\')" aria-haspopup="dialog">امسح نهائي…</button>' : '') + '</div>'
         + '</div>';
     });
     h += '</div>';
@@ -16958,28 +16958,28 @@ function renderSearchPage(){
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
   if(docRes.length){
     h += '<h3 style="margin:20px 0 10px">أطباء</h3><div class="grid" style="gap:10px">';
-    docRes.forEach(function(d){ var b = bizOf(d.biz); h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(d.name)+'</b> — '+esc(d.spec)+'<br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+' — الكشف: </span><b class="price">'+egp(d.fee)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoBiz(\''+(d.biz||'')+'\', \''+esc(String(d.name||'').replace(/'/g,''))+'\')">احجز موعد</button></div></div>'; });
+    docRes.forEach(function(d){ var b = bizOf(d.biz); h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(d.name)+'</b> — '+esc(d.spec)+'<br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+' — الكشف: </span><b class="price">'+egp(d.fee)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoBiz(\''+(d.biz||'')+'\', \''+escJs(String(d.name||''))+'\')">احجز موعد</button></div></div>'; });
     h += '</div>';
   }
   if(prodRes.length){ h += '<h3 style="margin:20px 0 10px">منتجات وخدمات</h3><div class="grid prod-grid">'; prodRes.forEach(function(p){ h += prodCard(p,true); }); h += '</div>'; }
   if(jobRes.length){
     h += '<h3 style="margin:20px 0 10px">وظائف</h3><div class="grid" style="gap:10px">';
-    jobRes.forEach(function(j){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(j.title)+'</b> — '+esc(j.employer)+'<br /><span class="small muted">'+esc(j.spec)+' — '+esc(j.area)+' — الراتب: </span><b class="price">'+esc(j.salaryText||'—')+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoCat(\'jobs\', \''+esc(String(j.title||'').replace(/'/g,''))+'\')">التفاصيل والتقديم</button></div></div>'; });
+    jobRes.forEach(function(j){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(j.title)+'</b> — '+esc(j.employer)+'<br /><span class="small muted">'+esc(j.spec)+' — '+esc(j.area)+' — الراتب: </span><b class="price">'+esc(j.salaryText||'—')+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoCat(\'jobs\', \''+escJs(String(j.title||''))+'\')">التفاصيل والتقديم</button></div></div>'; });
     h += '</div>';
   }
   if(lstRes.length){
     h += '<h3 style="margin:20px 0 10px">عقارات وإعلانات</h3><div class="grid" style="gap:10px">';
-    lstRes.forEach(function(l){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> — '+esc(l.type)+listingDemoBadge(l)+'<br /><span class="small muted">'+esc(l.areaName)+' — السعر: </span><b class="price">'+egp(l.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoCat(\''+l.kind+'\', \''+esc(String(l.title||'').replace(/'/g,''))+'\')">عرض الإعلان</button></div></div>'; });
+    lstRes.forEach(function(l){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> — '+esc(l.type)+listingDemoBadge(l)+'<br /><span class="small muted">'+esc(l.areaName)+' — السعر: </span><b class="price">'+egp(l.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoCat(\''+l.kind+'\', \''+escJs(String(l.title||''))+'\')">عرض الإعلان</button></div></div>'; });
     h += '</div>';
   }
   if(vehRes.length){
     h += '<h3 style="margin:20px 0 10px">سيارات ومركبات</h3><div class="grid" style="gap:10px">';
-    vehRes.forEach(function(v){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.title)+'</b> — '+esc(v.kind)+'<br /><span class="small muted">السعر: </span><b class="price">'+egp(v.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="'+(v.biz ? 'dnSearchGoBiz(\''+v.biz+'\', \''+esc(String(v.title||'').replace(/'/g,''))+'\')' : 'dnSearchGoCat(\'cars\', \''+esc(String(v.title||'').replace(/'/g,''))+'\')')+'">عرض التفاصيل</button></div></div>'; });
+    vehRes.forEach(function(v){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(v.title)+'</b> — '+esc(v.kind)+'<br /><span class="small muted">السعر: </span><b class="price">'+egp(v.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="'+(v.biz ? 'dnSearchGoBiz(\''+v.biz+'\', \''+escJs(String(v.title||''))+'\')' : 'dnSearchGoCat(\'cars\', \''+escJs(String(v.title||''))+'\')')+'">عرض التفاصيل</button></div></div>'; });
     h += '</div>';
   }
   if(newsRes.length){
     h += '<h3 style="margin:20px 0 10px">أخبار وفعاليات</h3><div class="grid" style="gap:10px">';
-    newsRes.forEach(function(n){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(n.title)+'</b> — '+esc(n.cat||'')+'<br /><span class="small muted">المصدر: '+esc(n.source||'')+' — '+esc(n.date||'')+'</span><br /><span>'+esc((n.body||'').slice(0,160))+'</span></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoCat(\'news\', \''+esc(String(n.title||'').replace(/'/g,''))+'\')">عرض الخبر</button></div></div>'; });
+    newsRes.forEach(function(n){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(n.title)+'</b> — '+esc(n.cat||'')+'<br /><span class="small muted">المصدر: '+esc(n.source||'')+' — '+esc(n.date||'')+'</span><br /><span>'+esc((n.body||'').slice(0,160))+'</span></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoCat(\'news\', \''+escJs(String(n.title||''))+'\')">عرض الخبر</button></div></div>'; });
     h += '</div>';
   }
   if(adRes.length){
@@ -16989,7 +16989,7 @@ function renderSearchPage(){
   }
   if(tchRes.length){
     h += '<h3 style="margin:20px 0 10px">تعليم ودورات</h3><div class="grid" style="gap:10px">';
-    tchRes.forEach(function(t){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(t.name)+'</b> — '+esc(t.subject)+(t.subtype ? ' — '+esc(t.subtype) : '')+(t.stage ? ' ('+esc(t.stage)+')' : '')+'<br /><span class="small muted">الحصة/الدورة: </span><b class="price">'+egp(t.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoBiz(\''+(t.biz||'')+'\', \''+esc(String(t.name||'').replace(/'/g,''))+'\')">احجز حصة</button></div></div>'; });
+    tchRes.forEach(function(t){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(t.name)+'</b> — '+esc(t.subject)+(t.subtype ? ' — '+esc(t.subtype) : '')+(t.stage ? ' ('+esc(t.stage)+')' : '')+'<br /><span class="small muted">الحصة/الدورة: </span><b class="price">'+egp(t.price)+'</b></div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="dnSearchGoBiz(\''+(t.biz||'')+'\', \''+escJs(String(t.name||''))+'\')">احجز حصة</button></div></div>'; });
     h += '</div>';
   }
   return h;
@@ -28601,7 +28601,7 @@ function adminExpenses(){
       + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تفصيلة المصروفات</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">الفئة</th><th scope="col">البيان</th><th scope="col">المبلغ</th><th scope="col">أضافه</th><th scope="col">الإيصال</th>' + (manage ? '<th scope="col">إجراءات</th>' : '') + '</tr></thead><tbody>';
     items.forEach(function(i){
       h += '<tr><td>' + esc(i.date || '') + '</td><td>' + esc(i.categoryName || '—') + '</td><td><b>' + esc(i.label || '—') + '</b></td><td><b>' + egp(Number(i.amount || 0)) + '</b></td><td>' + esc(i.createdByName || '—') + '</td><td>' + (safeUrl(i.receiptUrl,{image:true}) ? '<a href="' + safeHref(i.receiptUrl, {image:true}) + '" target="_blank" rel="noopener noreferrer">عرض الإيصال</a>' : '—') + '</td>'
-        + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="expEdit(\'' + escJs(i.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="expDel(\'' + esc(i.id) + '\',\'' + esc((i.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
+        + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="expEdit(\'' + escJs(i.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="expDel(\'' + escJs(i.id) + '\',\'' + escJs((i.label || '')) + '\')">مسح</button></td>' : '')
         + '</tr>';
     });
     h += '</tbody></table></section>';
@@ -28630,7 +28630,7 @@ function adminExpenses(){
         h += '<tr><td><b>' + esc(c.name) + '</b>' + (c.isDefault ? ' <span class="small muted">(جاهزة)</span>' : '') + '</td><td>' + fmt(Number(c.expenseCount || 0)) + '</td>'
           + '<td><input id="exp-cat-name-' + esc(c.id) + '" value="' + esc(c.name) + '" style="min-width:140px" /></td>'
           + '<td><button class="btn btn-soft btn-sm" onclick="expCatRename(\'' + escJs(c.id) + '\')">حفظ الاسم</button>'
-          + (Number(c.expenseCount || 0) === 0 ? ' <button class="btn btn-danger btn-sm" onclick="expCatDel(\'' + escJs(c.id) + '\',\'' + escJs(c.name.replace(/'/g, '')) + '\')">مسح</button>' : ' <span class="small muted">مستخدمة — لا تُمسح</span>')
+          + (Number(c.expenseCount || 0) === 0 ? ' <button class="btn btn-danger btn-sm" onclick="expCatDel(\'' + escJs(c.id) + '\',\'' + escJs(c.name) + '\')">مسح</button>' : ' <span class="small muted">مستخدمة — لا تُمسح</span>')
           + '</td></tr>';
       });
       h += '</tbody></table></div>';
@@ -28779,7 +28779,7 @@ function adminBudgetPlanning(){
         + '<td' + (over ? ' style="color:#c0392b;font-weight:700"' : '') + '>' + egp(Number(r.remaining || 0)) + '</td>'
         + '<td>' + pct + '</td><td>' + status + '</td>'
         + (manage ? '<td>' + (b
-          ? '<button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + escJs(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((r.categoryName || '').replace(/'/g, '')) + '\')">مسح</button>'
+          ? '<button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + escJs(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + escJs(b.id) + '\',\'' + escJs((r.categoryName || '')) + '\')">مسح</button>'
           : (r.categoryId ? '<button class="btn btn-soft btn-sm" onclick="budgetSetForCategory(\'' + escJs(r.categoryId) + '\')">تحديد ميزانية</button>' : '—'))
           + '</td>' : '')
         + '</tr>';
@@ -28805,7 +28805,7 @@ function adminBudgetPlanning(){
       budgets.forEach(function(b){
         var setAt = b.setAt ? String(b.setAt).slice(0, 19).replace('T', ' ') : '—';
         h += '<tr><td><b>' + esc(b.categoryName || '—') + '</b></td><td>' + egp(Number(b.amount || 0)) + '</td><td>' + esc(b.setByName || '—') + '</td><td>' + esc(setAt) + '</td>'
-          + '<td><button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + escJs(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((b.categoryName || '').replace(/'/g, '')) + '\')">مسح</button></td></tr>';
+          + '<td><button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + escJs(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + escJs(b.id) + '\',\'' + escJs((b.categoryName || '')) + '\')">مسح</button></td></tr>';
       });
       h += '</tbody></table></div></section>';
     }
@@ -28993,7 +28993,7 @@ function adminBudgetRecurring(){
           + (r.isActive
             ? '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + escJs(r.id) + '\',false)">إيقاف</button> '
             : '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + escJs(r.id) + '\',true)">تفعيل</button> ')
-          + '<button class="btn btn-danger btn-sm" onclick="recDel(\'' + escJs(r.id) + '\',\'' + escJs((r.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
+          + '<button class="btn btn-danger btn-sm" onclick="recDel(\'' + escJs(r.id) + '\',\'' + escJs((r.label || '')) + '\')">مسح</button></td>' : '')
         + '</tr>';
     });
     h += '</tbody></table></section>';
@@ -30274,7 +30274,7 @@ function listingCard(l, showReport){
     + '<div class="biz-foot">'+(l.hidePrice ? '' : '<span class="price" style="align-self:center;font-size:1.15rem">'+egp(l.price)+'</span>')
     + '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="trackContact(\'lst\',\''+l.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>'
     + (l.kind==='estate' && !l.mine ? '<button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="goEstateInquiry(\''+escJs(l.id)+'\')">استفسر عن العقار</button>' : '')
-    + ((l.serverAdId && !l.mine) ? '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="openAdReply(\''+l.serverAdId+'\',\''+escJs(String(l.title||'').replace(/'/g,''))+'\')">رد على الإعلان</button>' : '')
+    + ((l.serverAdId && !l.mine) ? '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="openAdReply(\''+l.serverAdId+'\',\''+escJs(String(l.title||''))+'\')">رد على الإعلان</button>' : '')
     + (showReport ? '<button class="btn btn-danger btn-sm" style="flex:0 1 auto" onclick="reportListing(\''+l.id+'\')">'+(l.kind==='estate'?'الإبلاغ عن إعلان وهمي':'إبلاغ عن إعلان مخالف')+'</button>' : '')
     + '</div></div></article>';
 }

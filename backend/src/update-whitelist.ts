@@ -24,6 +24,10 @@ export function pickAllowed<T extends object>(
   if (!dto || typeof dto !== 'object') return out as Partial<T>;
   const src = dto as Record<string, unknown>;
   for (const f of fields) {
+    // Gap-security 2026-12-17: prototype-pollution keys are never
+    // copied, even if a future field list names one by mistake —
+    // Object.assign(entity, picked) must not swap the prototype.
+    if (f === '__proto__' || f === 'constructor' || f === 'prototype') continue;
     if (src[f] !== undefined) out[f] = src[f];
   }
   return out as Partial<T>;

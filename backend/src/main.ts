@@ -143,9 +143,12 @@ async function convertLegacyTimestamps() {
       // walls would have been read as Cairo instead of UTC.
       const zone = r.column_name === 'createdAt' || r.column_name === 'updatedAt' ? 'UTC' : 'Africa/Cairo';
       try {
+        // Gap-security 2026-12-17: identifiers from information_schema
+        // are quote-escaped before interpolation (rls.ts pattern).
+        const qIdent = (n: string) => `"${String(n).replace(/"/g, '""')}"`;
         await client.query(
-          `ALTER TABLE "${r.table_name}" ALTER COLUMN "${r.column_name}"
-            TYPE timestamptz USING "${r.column_name}" AT TIME ZONE '${zone}'`,
+          `ALTER TABLE ${qIdent(r.table_name)} ALTER COLUMN ${qIdent(r.column_name)}
+            TYPE timestamptz USING ${qIdent(r.column_name)} AT TIME ZONE '${zone}'`,
         );
         converted += 1;
       } catch (e) {

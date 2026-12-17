@@ -3290,8 +3290,8 @@ export class CatalogService {
       // so the DELETE request alone took ~6-11 s live — and the frontend
       // can only start its (already-wired) dues refresh after the DELETE
       // resolves, so the dashboard could not show fresh totals any
-      // sooner. The whole cascade now runs as ONE multi-statement query
-      // in the same transaction: same guards above, same statement order
+      // sooner. The whole cascade runs inside the same transaction:
+      // same guards above, same statement order
       // (children before parents), same tables, the order-scoped deletes
       // use a subquery instead of a pre-fetched id list. The casts are
       // per-column, not uniform: the FK columns are a mix — resourceId
@@ -3300,62 +3300,41 @@ export class CatalogService {
       // (Postgres has no varchar = uuid operator); orderId on
       // order_items and order_status_history is a real uuid column, so
       // those subqueries use the bare id (id::text there fails the other
-      // way: uuid = text). pg rejects parameters in multi-statement
-      // queries, so the id is embedded as
-      // a literal — but it is v.id READ BACK from the vendors table (a
-      // uuid column), asserted to UUID shape first; the raw URL param
-      // never reaches the SQL. Verified: TypeORM accepts unparameterised
-      // multi-statement queries, inside a transaction too.
+      // way: uuid = text). The id is v.id READ BACK from the vendors
+      // table (a uuid column), asserted to UUID shape first, and bound
+      // as a parameter per statement below.
       const vid = v.id;
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vid)) {
         throw new InternalServerErrorException('معرّف النشاط غير صحيح');
       }
-      await tx.query(
-        `DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = '${vid}');` +
-        // Fix round 8 — service bookings have no resource: delete them by
-        // the booking's own vendorId, or they would orphan on vendor delete.
-        `DELETE FROM bookings WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = '${vid}');` +
-        `DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = '${vid}');` +
-        `DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = '${vid}');` +
-        `DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = '${vid}');` +
-        `DELETE FROM orders WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM products WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM bookable_resources WHERE "vendorId" = '${vid}';` +
-        // Fix round 6, I1(b) — the ledger rows go with the business too:
-        // the old cascade deleted Subscription rows but left
-        // SubscriptionPayment rows behind (verified locally: deleting a
-        // vendor after a cash-paid mark left 1 orphan payment row, and 5
-        // accumulated across E2E fixture deletions). DELETE
-        // /admin/users/:id already deleted both; now both paths agree.
-        `DELETE FROM subscription_payments WHERE "vendorId" = '${vid}';` +
-        // سجل شروط التاجر التاريخي يموت مع نشاطه (إصلاح فلوس
-        // 2026-12-11) — وإلا فضل صفوف يتيمة بلا نشاط.
-        `DELETE FROM vendor_terms_history WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM subscriptions WHERE "vendorId" = '${vid}';` +
-        // R64 Path A (D21-B7) — إيصالات دفع اشتراك النشاط تذهب معه
-        // (نفس قاعدة D1-2: إيصال الاشتراك يموت مع اشتراكه).
-        `DELETE FROM subscription_payment_receipts WHERE "vendorId" = '${vid}';` +
-        // R64 (D2) — تقييمات النشاط تذهب معه (وإلا بقيت تشير إلى نشاط
-        // محذوف). تسويات «قيد المراجعة» تذهب معه أيضًا؛ أما المدفوعة
-        // (paid) فهي سجل دفع مكتمل وتبقى — نفس مبدأ سجل المحفظة
-        // (انظر D1-7 في REPORT).
-        `DELETE FROM reviews WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM settlements WHERE "vendorId" = '${vid}' AND status = 'review';` +
-        `DELETE FROM ad_campaigns WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM vendor_team_members WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM vendor_verifications WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM verification_documents WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM vendor_violations WHERE "vendorId" = '${vid}';` +
-        `DELETE FROM vendors WHERE id = '${vid}';` +
-        // R64 (D2) — موظفون كان نطاقهم هذا النشاط (scopeVendorId) لا
-        // يبقى نطاقهم معلقًا على نشاط محذوف.
-        `UPDATE users SET "scopeVendorId" = NULL WHERE "scopeVendorId" = '${vid}';` +
-        // Fix round 14, B6 (note 39) — the join-approval notifications
-        // that pointed at this vendor must not survive it: the owner's
-        // bell would otherwise open an empty page («الفيندور غير موجود»).
-        `DELETE FROM notifications WHERE data ->> 'vendorId' = '${vid}';`,
-      );
+      // Gap-security 2026-12-17: one parameterised statement per
+      // delete (pg rejects params in multi-statement queries) —
+      // the vendor id is bound as $1, never interpolated.
+      for (const sql of [
+        'DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = $1)',
+        'DELETE FROM bookings WHERE "vendorId" = $1',
+        'DELETE FROM order_items WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM order_status_history WHERE "orderId" IN (SELECT id FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM deliveries WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM payment_confirmations WHERE "orderId" IN (SELECT id::text FROM orders WHERE "vendorId" = $1)',
+        'DELETE FROM orders WHERE "vendorId" = $1',
+        'DELETE FROM products WHERE "vendorId" = $1',
+        'DELETE FROM bookable_resources WHERE "vendorId" = $1',
+        'DELETE FROM subscription_payments WHERE "vendorId" = $1',
+        'DELETE FROM vendor_terms_history WHERE "vendorId" = $1',
+        'DELETE FROM subscriptions WHERE "vendorId" = $1',
+        'DELETE FROM subscription_payment_receipts WHERE "vendorId" = $1',
+        'DELETE FROM reviews WHERE "vendorId" = $1',
+        'DELETE FROM settlements WHERE "vendorId" = $1 AND status = \'review\'',
+        'DELETE FROM ad_campaigns WHERE "vendorId" = $1',
+        'DELETE FROM vendor_team_members WHERE "vendorId" = $1',
+        'DELETE FROM vendor_verifications WHERE "vendorId" = $1',
+        'DELETE FROM verification_documents WHERE "vendorId" = $1',
+        'DELETE FROM vendor_violations WHERE "vendorId" = $1',
+        'DELETE FROM vendors WHERE id = $1',
+        'UPDATE users SET "scopeVendorId" = NULL WHERE "scopeVendorId" = $1',
+        'DELETE FROM notifications WHERE data ->> \'vendorId\' = $1',
+      ]) await tx.query(sql, [vid]);
     });
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.deleted', resourceType: 'vendor',
