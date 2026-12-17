@@ -2,68 +2,245 @@
 // approval, vendor subscriptions (plans, cash-paid marking, grace extension,
 // suspension), notifications.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe, Optional, Inject, Res,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  Query,
+  UseGuards,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  ValidationPipe,
+  Optional,
+  Inject,
+  Res,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
-import { prepareNotification, paymentMethodAr, roleAr, permissionsAr, walletProviderAr, nameOrAr, suspensionReasonAr } from '../notification-copy';
+import {
+  prepareNotification,
+  paymentMethodAr,
+  roleAr,
+  permissionsAr,
+  walletProviderAr,
+  nameOrAr,
+  suspensionReasonAr,
+} from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, EntityManager, In, IsNull, Brackets, QueryFailedError, type EntityTarget, type ObjectLiteral } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn, ArrayMaxSize, MaxLength } from 'class-validator';
+import {
+  Repository,
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  Brackets,
+  QueryFailedError,
+  type EntityTarget,
+  type ObjectLiteral,
+} from 'typeorm';
+import {
+  IsString,
+  IsOptional,
+  IsNumber,
+  IsBoolean,
+  IsArray,
+  Min,
+  Max,
+  IsNotEmpty,
+  IsIn,
+  ArrayMaxSize,
+  MaxLength,
+} from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import {
-  Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
-  SubscriptionPaymentReceipt, VendorTermsHistory, AppConfig,
-  Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
-  DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  CommissionStatement, VendorTeamMember, VendorTeamInvitation, BookableResource,
-  RoleEntity, Employee,
+  Address,
+  Courier,
+  Subscription,
+  SubscriptionPlan,
+  SubscriptionPayment,
+  PlanPriceHistory,
+  SubscriptionPaymentReceipt,
+  VendorTermsHistory,
+  AppConfig,
+  Notification,
+  Vendor,
+  Category,
+  Order,
+  Booking,
+  AuditLog,
+  User,
+  Delivery,
+  RefundRequest,
+  WalletLedgerEntry,
+  SupportTicket,
+  PaymentReceipt,
+  DeliveryFee,
+  DeliveryCompany,
+  DeliveryCompanyRateHistory,
+  DeliveryCompanyPayment,
+  CommissionStatement,
+  VendorTeamMember,
+  VendorTeamInvitation,
+  BookableResource,
+  RoleEntity,
+  Employee,
 } from '../entities';
 import {
-  ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen,
-  COMMISSION_CONTACT_PERMISSION, commissionStatementDueOn,
-  isCommissionStatementLate, extendedDueOn, shouldSuppressFrozenNotification,
+  ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
+  assertActivityNotFrozen,
+  COMMISSION_CONTACT_PERMISSION,
+  commissionStatementDueOn,
+  isCommissionStatementLate,
+  extendedDueOn,
+  shouldSuppressFrozenNotification,
 } from '../commission-freeze';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
-import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, etaMinutesAr } from '../delivery-math';
-import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import {
-  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
+  zoneIdFromPlaceType,
+  AREA_ZONE_KEYWORDS,
+  numCoord,
+  courierNearDestination,
+  etaMinutesAr,
+} from '../delivery-math';
+import {
+  normalizeReceiptRef,
+  isValidReceiptRef,
+  RECEIPT_REF_INVALID_AR,
+  fetchReceiptPhotoBytes,
+  sha256Hex,
+} from '../receipt-antifraud';
+import {
+  isOwnSensitivePhotoUrl,
+  SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
 } from '../product-contract';
-import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
-import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
-import { JwtAuthGuard, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
+import {
+  runReceiptSerialized,
+  RECEIPT_CONFLICT_AR,
+} from '../receipt-atomicity';
+import {
+  assertPaymentReferenceFree,
+  claimPaymentReference,
+  paymentMethodsCompatible,
+  receiptRefLockKey,
+} from '../payment-reference';
+import {
+  JwtAuthGuard,
+  CurrentUser,
+  dayStr,
+  dayStrInTz,
+  dayStart,
+  dayEnd,
+  monthKey,
+  monthBoundsOf,
+  endOfCalendarMonth,
+  shiftMonthKey,
+  addCalendarMonth,
+  addCalendarDays,
+  calendarDayDiff,
+  isProtectedUser,
+  PROTECTED_ACCOUNT_MESSAGE,
+  escapeLikePattern,
+} from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { employeeTemplatePermissions } from '../role-permissions';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, buildTeamPermissionWindows, visibleTeamWindows, effectiveTeamPermissions, invitationPermissionWindowsView, materializeInvitationPermissionWindows, teamPermissionLabelAr, teamRowDenies, teamOptionEnabled, teamMembershipActive, teamRowGrantsWithToggles, } from '../rbac';
-import { parseGrantExpiry, isGrantExpired, grantExpiryLabelAr } from '../grant-duration';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  validateTeamPermissions,
+  assertOwnerOrGranted,
+  assertOwnerOrGrantedForVendor,
+  assertActivityOwnerOnly,
+  effectivePermissions,
+  staffMayAccessVendor,
+  isManagerOf,
+  assertNotSelfDealing,
+  teamRowGrants,
+  teamRowEffectiveActive,
+  buildTeamPermissionWindows,
+  visibleTeamWindows,
+  effectiveTeamPermissions,
+  invitationPermissionWindowsView,
+  materializeInvitationPermissionWindows,
+  teamPermissionLabelAr,
+  teamRowDenies,
+  teamOptionEnabled,
+  teamMembershipActive,
+  teamRowGrantsWithToggles,
+} from '../rbac';
+import {
+  parseGrantExpiry,
+  isGrantExpired,
+  grantExpiryLabelAr,
+} from '../grant-duration';
 import { normalizeResourceScopes } from '../clinic-scheduling';
 import {
-  normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
-  dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
-  feeEffectiveDateError, mergeFeeChangeTerms, feeChangeNoopError,
+  normalizePendingTerms,
+  termsAreZero,
+  initialActivationState,
+  activationPowersOn,
+  dueActivationTransition,
+  stateAfterAgreement,
+  termsDetailsAr,
+  PendingTerms,
+  feeEffectiveDateError,
+  mergeFeeChangeTerms,
+  feeChangeNoopError,
 } from '../vendor-activation';
-import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
+import {
+  dispatchWorkMirror,
+  stampNotificationEventKey,
+} from '../company-notify';
 import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
 import { duesContext } from '../dues-context';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
-import { unpaidMonths, priceAtMonth, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
+import {
+  unpaidMonths,
+  priceAtMonth,
+  seedTermsStartsAt,
+  SEED_ARREARS_RESET_STARTS_AT,
+  SUBSCRIPTION_GRACE_DAYS_KEY,
+  DEFAULT_SUBSCRIPTION_GRACE_DAYS,
+  subscriptionGraceDaysOf,
+  rollingWindowStart,
+  rollingWindowEnd,
+  shouldSuspendVendorRolling,
+  paidWithinDays,
+  commissionSettlementDuePeriod,
+} from './subscription-math';
 import { computeCompanyBilling } from './delivery-company-math';
 import {
-  vendorSubscriptionDueForMonth, vendorCommissionTermsAt, vendorInTrialAt,
-  owedSubscriptionMonths, commissionStatementAmountForPeriod, reconcileOpenStatements,
+  vendorSubscriptionDueForMonth,
+  vendorCommissionTermsAt,
+  vendorInTrialAt,
+  owedSubscriptionMonths,
+  commissionStatementAmountForPeriod,
+  reconcileOpenStatements,
   type VendorTermsRow,
 } from './vendor-terms-math';
 import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { publishInvalidation, INVALIDATE_TIERS } from '../scale/pubsub';
-import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel, isOrderCategorySlug, bookingCommissionEligible } from '../commission';
+import {
+  GLOBAL_COMMISSION_RATE_KEY,
+  parseGlobalCommissionRate,
+  commissionAccrues,
+  subscriptionAccrues,
+  isRevenueModel,
+  effectiveCommissionPercentForModel,
+  isOrderCategorySlug,
+  bookingCommissionEligible,
+} from '../commission';
 import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
 import { toPiasters, fromPiasters, sumMoney, compareMoney } from '../money';
 
@@ -71,7 +248,8 @@ import { toPiasters, fromPiasters, sumMoney, compareMoney } from '../money';
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** R4-D440 — سياق معاملة موافقة الشروط: كل عمل الانتقال (قراءة/
  *  كتابة/إشعار جرس/تدقيق) على مدير معاملة الـadvisory نفسه، فلا
@@ -270,7 +448,13 @@ export class UpdateAddressDto {
  *  shows the Arabic label. 'توكتوك' (and 'tuk-tuk') are accepted as
  *  aliases of 'tuk_tuk'. Anything else is a 400 — the vehicle list is
  *  closed, so a typo can never silently become a vehicle. */
-export const COURIER_VEHICLE_TYPES = ['motorcycle', 'bicycle', 'car', 'on_foot', 'tuk_tuk'] as const;
+export const COURIER_VEHICLE_TYPES = [
+  'motorcycle',
+  'bicycle',
+  'car',
+  'on_foot',
+  'tuk_tuk',
+] as const;
 export type CourierVehicleType = (typeof COURIER_VEHICLE_TYPES)[number];
 export const COURIER_VEHICLE_LABELS_AR: Record<string, string> = {
   motorcycle: 'موتوسيكل',
@@ -280,7 +464,8 @@ export const COURIER_VEHICLE_LABELS_AR: Record<string, string> = {
   tuk_tuk: 'توكتوك',
 };
 export function normalizeVehicleType(v?: string | null): string | undefined {
-  if (v === undefined || v === null || String(v).trim() === '') return undefined;
+  if (v === undefined || v === null || String(v).trim() === '')
+    return undefined;
   const t = String(v).trim();
   if (t === 'توكتوك' || t === 'tuk-tuk' || t === 'tuktuk') return 'tuk_tuk';
   if ((COURIER_VEHICLE_TYPES as readonly string[]).includes(t)) return t;
@@ -294,13 +479,15 @@ export function normalizeVehicleType(v?: string | null): string | undefined {
  *  removed, at most 50 names. */
 export function cleanCoverageAreas(a?: string[] | null): string[] | undefined {
   if (a === undefined || a === null) return undefined;
-  if (!Array.isArray(a)) throw new BadRequestException('مناطق التغطية لازم تكون قائمة أسماء أماكن');
+  if (!Array.isArray(a))
+    throw new BadRequestException('مناطق التغطية لازم تكون قائمة أسماء أماكن');
   const out: string[] = [];
   for (const x of a) {
     const t = String(x ?? '').trim();
     if (t && !out.includes(t)) out.push(t);
   }
-  if (out.length > 50) throw new BadRequestException('أقصى عدد مناطق تغطية 50 منطقة');
+  if (out.length > 50)
+    throw new BadRequestException('أقصى عدد مناطق تغطية 50 منطقة');
   return out;
 }
 /** Finish-line onboarding — a courier's delivery profile is COMPLETE
@@ -391,8 +578,13 @@ export class DeliveryCompanyCreateDto {
   @IsOptional() @IsString() @MaxLength(32) phone?: string;
   @IsOptional() @IsString() @MaxLength(254) email?: string;
   @IsOptional() @IsString() @MaxLength(1000) address?: string;
-  @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel!: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
+  @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel!:
+    'subscription' | 'commission' | 'both';
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
 }
 /** Owner edits a delivery company: contact fields any time; terms
@@ -403,8 +595,15 @@ export class DeliveryCompanyUpdateDto {
   @IsOptional() @IsString() @MaxLength(32) phone?: string | null;
   @IsOptional() @IsString() @MaxLength(254) email?: string | null;
   @IsOptional() @IsString() @MaxLength(1000) address?: string | null;
-  @IsOptional() @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel?: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
+  @IsOptional()
+  @IsString()
+  @IsIn(['subscription', 'commission', 'both'])
+  revenueModel?: 'subscription' | 'commission' | 'both';
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -413,9 +612,15 @@ export class DeliveryCompanyUpdateDto {
  *  its month (periodStart YYYY-MM-DD); paying an already-paid month
  *  again is a 409. */
 export class DeliveryCompanyPaymentDto {
-  @IsString() @IsIn(['subscription', 'commission']) kind!: 'subscription' | 'commission';
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
-  @IsString() @IsIn(['cash', 'wallet', 'instapay', 'bank_transfer']) method!: string;
+  @IsString() @IsIn(['subscription', 'commission']) kind!:
+    'subscription' | 'commission';
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount!: number;
+  @IsString()
+  @IsIn(['cash', 'wallet', 'instapay', 'bank_transfer'])
+  method!: string;
   @IsOptional() @IsString() @MaxLength(64) periodStart?: string;
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
@@ -450,7 +655,13 @@ export class CourierLocationDto {
 export class PlanDto {
   @IsString() @MaxLength(255) nameAr!: string;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) priceMonthly!: number;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0, {
+    message:
+      'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر',
+  })
+  @Max(99999999.99)
+  priceMonthly!: number;
   @IsOptional() features?: Record<string, unknown>;
 }
 /** R4-D460: real all-optional DTO for PATCH plans/:id (was Partial<>).
@@ -458,15 +669,33 @@ export class PlanDto {
 export class UpdatePlanDto {
   @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
-  @IsOptional() @IsNumber({}, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' })
-  @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) priceMonthly?: number;
+  @IsOptional()
+  @IsNumber(
+    {},
+    {
+      message:
+        'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر',
+    },
+  )
+  @Min(0, {
+    message:
+      'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر',
+  })
+  @Max(99999999.99)
+  priceMonthly?: number;
   @IsOptional() features?: Record<string, unknown>;
 }
 
 /** R35 (D-1) — the FOUR real subscription-payment methods, both
  *  directions (merchant -> Ahmed, same as customer -> merchant).
  *  Anything else is rejected with 400. */
-export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank_transfer', 'card_gateway'] as const;
+export const SUBSCRIPTION_PAYMENT_METHODS = [
+  'cash',
+  'wallet',
+  'instapay',
+  'bank_transfer',
+  'card_gateway',
+] as const;
 
 /** R35 (D-1) — a merchant submits the evidence of a subscription
  *  payment he made OUTSIDE the app: the method he used, the amount
@@ -507,7 +736,11 @@ export class OwnerPaymentDetailsDto {
   @IsOptional() @IsString() @MaxLength(255) bankName?: string;
   @IsOptional() @IsString() @MaxLength(255) bankAccountName?: string;
   @IsOptional() @IsString() @MaxLength(128) instapay?: string;
-  @IsOptional() wallets?: { vodafone?: string; etisalat?: string; orange?: string };
+  @IsOptional() wallets?: {
+    vodafone?: string;
+    etisalat?: string;
+    orange?: string;
+  };
 }
 
 /** Fix round 6, I8 — preloaded inputs for buildSubscriptionSummary:
@@ -550,46 +783,62 @@ export type SubscriptionContext = {
    *  تسعير الشهور والعمولة بلا لقطة من الصف الساري وقتها. */
   termsHistoryByVendor: Map<string, VendorTermsRow[]>;
   /** النسبة العامة للعمولة — للنسبة الفعالة المعروضة (تاجر بلا نسبة صريحة). */
-  globalCommissionPercent: number;};
+  globalCommissionPercent: number;
+};
 
 @Injectable()
 export class PeopleService {
   constructor(
     @InjectRepository(Address) private addresses: Repository<Address>,
-    @InjectRepository(DeliveryFee) private deliveryFees: Repository<DeliveryFee>,
+    @InjectRepository(DeliveryFee)
+    private deliveryFees: Repository<DeliveryFee>,
     @InjectRepository(Courier) private couriers: Repository<Courier>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
-    @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
-    @InjectRepository(SubscriptionPayment) private payments: Repository<SubscriptionPayment>,
-    @InjectRepository(SubscriptionPaymentReceipt) private subReceipts: Repository<SubscriptionPaymentReceipt>,
+    @InjectRepository(SubscriptionPlan)
+    private plans: Repository<SubscriptionPlan>,
+    @InjectRepository(SubscriptionPayment)
+    private payments: Repository<SubscriptionPayment>,
+    @InjectRepository(SubscriptionPaymentReceipt)
+    private subReceipts: Repository<SubscriptionPaymentReceipt>,
     // كشف العمولة الشهري (أحمد 2026-12-09): كشف واحد لكل تاجر عن كل
     // شهر محاسبي — يُنشأ آخر الشهر ويُسدَّد من دفعات العمولة المؤكدة.
-    @InjectRepository(CommissionStatement) private commissionStatements: Repository<CommissionStatement>,
+    @InjectRepository(CommissionStatement)
+    private commissionStatements: Repository<CommissionStatement>,
     // S4 — cross-table receipt-number check: a subscription/commission
     // receipt number must not already evidence a customer payment.
-    @InjectRepository(PaymentReceipt) private paymentReceipts: Repository<PaymentReceipt>,
+    @InjectRepository(PaymentReceipt)
+    private paymentReceipts: Repository<PaymentReceipt>,
     @InjectRepository(AppConfig) private appConfig: Repository<AppConfig>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
     @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
-    @InjectRepository(WalletLedgerEntry) private walletLedger: Repository<WalletLedgerEntry>,
+    @InjectRepository(WalletLedgerEntry)
+    private walletLedger: Repository<WalletLedgerEntry>,
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
-    @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
-    @InjectRepository(VendorTermsHistory) private vendorTermsHistory: Repository<VendorTermsHistory>,
+    @InjectRepository(PlanPriceHistory)
+    private priceHistory: Repository<PlanPriceHistory>,
+    @InjectRepository(VendorTermsHistory)
+    private vendorTermsHistory: Repository<VendorTermsHistory>,
     // Delivery-company billing (2026-12-08): registered companies,
     // their forward-only terms history, and their payment ledger.
-    @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
-    @InjectRepository(DeliveryCompanyRateHistory) private companyRateHistory: Repository<DeliveryCompanyRateHistory>,
-    @InjectRepository(DeliveryCompanyPayment) private companyPayments: Repository<DeliveryCompanyPayment>,
+    @InjectRepository(DeliveryCompany)
+    private companies: Repository<DeliveryCompany>,
+    @InjectRepository(DeliveryCompanyRateHistory)
+    private companyRateHistory: Repository<DeliveryCompanyRateHistory>,
+    @InjectRepository(DeliveryCompanyPayment)
+    private companyPayments: Repository<DeliveryCompanyPayment>,
     // فكرة 2: مندوب الشركة موظف في فريق نشاطها (صف فريق بلا صلاحيات
     // لوحة — الانتماء والشغل من سجل المندوب نفسه، والفريق للظهور
     // كموظف تابع بس؛ صلاحيات admin-only عمرها ما تعدّي من الفريق).
-    @InjectRepository(VendorTeamMember) private team: Repository<VendorTeamMember>,
-    @InjectRepository(VendorTeamInvitation) private invitations: Repository<VendorTeamInvitation>,
+    @InjectRepository(VendorTeamMember)
+    private team: Repository<VendorTeamMember>,
+    @InjectRepository(VendorTeamInvitation)
+    private invitations: Repository<VendorTeamInvitation>,
     // R64 (D1-2) — deleteSubscription runs its cascade in one transaction.
     @InjectDataSource() private ds: DataSource,
     // تنبيه «المندوب قرب منك» (فكرة 8) + دفع المستحقات (أحمد 2026-12-08 22:26) —
@@ -624,8 +873,12 @@ export class PeopleService {
     return v || 'ديرب نجم';
   }
   private async configuredGovernorate(): Promise<string> {
-    const cfg = await this.config.findOne({ where: { key: 'city.governorate' } });
-    const v = (cfg?.value as { governorate?: string } | null)?.governorate?.trim();
+    const cfg = await this.config.findOne({
+      where: { key: 'city.governorate' },
+    });
+    const v = (
+      cfg?.value as { governorate?: string } | null
+    )?.governorate?.trim();
     return v || 'الشرقية';
   }
 
@@ -651,12 +904,16 @@ export class PeopleService {
         .getRawMany<{ courierId: string }>();
       rows.forEach((r) => activeIds.add(r.courierId));
     }
-    const out = new Map<string, { availability: 'available' | 'busy'; hasActiveDelivery: boolean }>();
+    const out = new Map<
+      string,
+      { availability: 'available' | 'busy'; hasActiveDelivery: boolean }
+    >();
     for (const c of couriers) {
       const busy = activeIds.has(c.id);
       let effective: 'available' | 'busy';
       if (busy) effective = 'busy';
-      else if (c.availability === 'busy' && c.availabilitySource !== 'manual') effective = 'available';
+      else if (c.availability === 'busy' && c.availabilitySource !== 'manual')
+        effective = 'available';
       else effective = c.availability;
       out.set(c.id, { availability: effective, hasActiveDelivery: busy });
       if (effective !== c.availability) {
@@ -686,11 +943,13 @@ export class PeopleService {
     zoneId?: string | null,
   ): Promise<{ placeName: string | null; zoneId: string | null }> {
     const knownZone = (z?: string | null): string | null =>
-      (z && Object.keys(AREA_ZONE_KEYWORDS).includes(z)) ? z : null;
+      z && Object.keys(AREA_ZONE_KEYWORDS).includes(z) ? z : null;
     const sentZone = knownZone(zoneId?.trim());
     const name = placeName?.trim() ? placeName.trim() : null;
     if (!name) return { placeName: null, zoneId: sentZone };
-    const row = await this.deliveryFees.findOne({ where: { placeName: name, isActive: true } });
+    const row = await this.deliveryFees.findOne({
+      where: { placeName: name, isActive: true },
+    });
     if (!row) return { placeName: null, zoneId: sentZone };
     return {
       placeName: row.placeName,
@@ -700,7 +959,10 @@ export class PeopleService {
 
   // ---- addresses ----
   async listAddresses(userId: string) {
-    return this.addresses.find({ where: { userId }, order: { isDefault: 'DESC', createdAt: 'DESC' } });
+    return this.addresses.find({
+      where: { userId },
+      order: { isDefault: 'DESC', createdAt: 'DESC' },
+    });
   }
   async createAddress(userId: string, dto: AddressDto) {
     const count = await this.addresses.count({ where: { userId } });
@@ -709,19 +971,33 @@ export class PeopleService {
     // no default at all. A later address is default only when asked.
     const isDefault = count === 0 ? true : !!dto.isDefault;
     if (isDefault) {
-      await this.addresses.update({ userId, isDefault: true }, { isDefault: false });
+      await this.addresses.update(
+        { userId, isDefault: true },
+        { isDefault: false },
+      );
     }
     // R35 (D-56/D8): city/governorate default from the owner's city
     // settings when the client sends none (see configuredCityName).
-    const city = dto.city?.trim() ? dto.city.trim() : await this.configuredCityName();
-    const governorate = dto.governorate?.trim() ? dto.governorate.trim() : await this.configuredGovernorate();
+    const city = dto.city?.trim()
+      ? dto.city.trim()
+      : await this.configuredCityName();
+    const governorate = dto.governorate?.trim()
+      ? dto.governorate.trim()
+      : await this.configuredGovernorate();
     // Fix round 2 (D6): the chosen zone/place is resolved against the
     // live fee table and stored — it is what the checkout prices from.
     const place = await this.resolveAddressPlace(dto.placeName, dto.zoneId);
-    return this.addresses.save(this.addresses.create({
-      ...dto, userId, city, governorate, isDefault,
-      zoneId: place.zoneId, placeName: place.placeName,
-    }));
+    return this.addresses.save(
+      this.addresses.create({
+        ...dto,
+        userId,
+        city,
+        governorate,
+        isDefault,
+        zoneId: place.zoneId,
+        placeName: place.placeName,
+      }),
+    );
   }
   /** R35 (D-56/D9+D10) — only the whitelisted address fields are ever
    *  assigned (userId/id/timestamps can no longer be smuggled in even
@@ -733,8 +1009,27 @@ export class PeopleService {
     const a = await this.addresses.findOne({ where: { id, userId } });
     if (!a) throw new NotFoundException('العنوان غير موجود');
     const patch: UpdateAddressDto = {};
-    (['label', 'governorate', 'city', 'area', 'street', 'building', 'floor', 'apartment', 'phone', 'isDefault', 'zoneId', 'placeName'] as const)
-      .forEach((k) => { if ((dto as Record<string, unknown>)[k] !== undefined) (patch as Record<string, unknown>)[k] = (dto as Record<string, unknown>)[k]; });
+    (
+      [
+        'label',
+        'governorate',
+        'city',
+        'area',
+        'street',
+        'building',
+        'floor',
+        'apartment',
+        'phone',
+        'isDefault',
+        'zoneId',
+        'placeName',
+      ] as const
+    ).forEach((k) => {
+      if ((dto as Record<string, unknown>)[k] !== undefined)
+        (patch as Record<string, unknown>)[k] = (
+          dto as Record<string, unknown>
+        )[k];
+    });
     /* Fix round 2 (D6): when the zone/place is touched, resolve it
        against the live fee table (same rule as create) and write the
        resolved pair straight onto the entity — a sent placeName that
@@ -743,7 +1038,9 @@ export class PeopleService {
        edit must not re-resolve — and drop — a stored place). */
     if (patch.zoneId !== undefined || patch.placeName !== undefined) {
       const place = await this.resolveAddressPlace(
-        patch.placeName !== undefined ? patch.placeName : (a.placeName ?? undefined),
+        patch.placeName !== undefined
+          ? patch.placeName
+          : (a.placeName ?? undefined),
         patch.zoneId !== undefined ? patch.zoneId : (a.zoneId ?? undefined),
       );
       a.zoneId = place.zoneId;
@@ -752,13 +1049,22 @@ export class PeopleService {
       delete (patch as Record<string, unknown>).placeName;
     }
     if (patch.isDefault === false && a.isDefault) {
-      const defaults = await this.addresses.count({ where: { userId, isDefault: true } });
-      if (defaults <= 1) throw new BadRequestException('ماينفعش تلغي العنوان الافتراضي الوحيد — حدّد عنوان تاني افتراضي الأول');
+      const defaults = await this.addresses.count({
+        where: { userId, isDefault: true },
+      });
+      if (defaults <= 1)
+        throw new BadRequestException(
+          'ماينفعش تلغي العنوان الافتراضي الوحيد — حدّد عنوان تاني افتراضي الأول',
+        );
     }
     if (patch.isDefault) {
-      await this.addresses.update({ userId, isDefault: true }, { isDefault: false });
+      await this.addresses.update(
+        { userId, isDefault: true },
+        { isDefault: false },
+      );
     }
-    Object.assign(a, patch); return this.addresses.save(a);
+    Object.assign(a, patch);
+    return this.addresses.save(a);
   }
   async deleteAddress(user: AuthedUser, id: string) {
     // Fix round 10 — the owner (platform owner, DB role admin) may
@@ -772,7 +1078,8 @@ export class PeopleService {
     if (!a) throw new NotFoundException('العنوان غير موجود');
     if (a.userId !== user.id) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
-      if (!dbUser || dbUser.role !== 'admin') throw new NotFoundException('العنوان غير موجود');
+      if (!dbUser || dbUser.role !== 'admin')
+        throw new NotFoundException('العنوان غير موجود');
     }
     await this.addresses.remove(a);
     // R35 (D-56/D10): deleting the default promotes the OLDEST
@@ -781,7 +1088,9 @@ export class PeopleService {
     // the caller's — the owner may delete someone else's address).
     if (a.isDefault) {
       const next = await this.addresses.find({
-        where: { userId: a.userId }, order: { createdAt: 'ASC' }, take: 1,
+        where: { userId: a.userId },
+        order: { createdAt: 'ASC' },
+        take: 1,
       });
       if (next.length && !next[0].isDefault) {
         next[0].isDefault = true;
@@ -850,7 +1159,10 @@ export class PeopleService {
    *  so every door for the same money serialises against the
    *  others, in any process. Unit fakes without ds.transaction
    *  run unlocked, exactly like the company-payment door. */
-  private async withVendorMoneyLock<T>(key: string | null, fn: () => Promise<T>): Promise<T> {
+  private async withVendorMoneyLock<T>(
+    key: string | null,
+    fn: () => Promise<T>,
+  ): Promise<T> {
     if (!key || typeof this.ds?.transaction !== 'function') return fn();
     return this.ds.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
@@ -867,16 +1179,26 @@ export class PeopleService {
    *  notify only after it commits. Unit fakes without ds.transaction
    *  get em=null and the injected repositories — identical legacy
    *  behaviour, exactly like withVendorMoneyLock above. */
-  private async moneyTx<T>(fn: (em: EntityManager | null) => Promise<T>): Promise<T> {
+  private async moneyTx<T>(
+    fn: (em: EntityManager | null) => Promise<T>,
+  ): Promise<T> {
     if (typeof this.ds?.transaction !== 'function') return fn(null);
     return this.ds.transaction(async (tx) => fn(tx));
   }
   /** Repository bound to the money transaction when present. */
-  private moneyRepo<E extends ObjectLiteral>(em: EntityManager | null, entity: EntityTarget<E>, fallback: Repository<E>): Repository<E> {
+  private moneyRepo<E extends ObjectLiteral>(
+    em: EntityManager | null,
+    entity: EntityTarget<E>,
+    fallback: Repository<E>,
+  ): Repository<E> {
     return em ? em.getRepository(entity) : fallback;
   }
   /** R4-D440 — نفس assertOwner لكن على اتصال معاملة قائمة. */
-  private async assertOwnerTx(tx: TermsTx | undefined, user: AuthedUser, ...granted: string[]) {
+  private async assertOwnerTx(
+    tx: TermsTx | undefined,
+    user: AuthedUser,
+    ...granted: string[]
+  ) {
     await assertOwnerOrGranted(tx ? tx.mgr : this.ds, user, granted);
   }
   /** R4-D440 — قراءة/كتابة جانبية «جهد إضافي» داخل معاملة الموافقة:
@@ -884,9 +1206,14 @@ export class PeopleService {
    *  المعاملة أي خطأ SQL يُجهضها كلها (25P02 لاحقًا). SAVEPOINT
    *  يعيد دلالة «الفشل يُبتلع» من غير اتصال ثانٍ. آثار afterCommit
    *  تُدمج عند النجاح فقط حتى لا يُدفع push لجرس تراجع. */
-  private async termsSavepoint<T>(tx: TermsTx, fn: (tx: TermsTx) => Promise<T>): Promise<T> {
+  private async termsSavepoint<T>(
+    tx: TermsTx,
+    fn: (tx: TermsTx) => Promise<T>,
+  ): Promise<T> {
     const buffered: Array<() => Promise<void>> = [];
-    const out = await tx.mgr.transaction((mgr) => fn({ mgr, afterCommit: buffered }));
+    const out = await tx.mgr.transaction((mgr) =>
+      fn({ mgr, afterCommit: buffered }),
+    );
     tx.afterCommit.push(...buffered);
     return out;
   }
@@ -900,20 +1227,27 @@ export class PeopleService {
    *  a free-text affiliation with no id — visible, but not billable
    *  until the owner registers the company. Empty/absent = freelance. */
   private async resolveCompanyAffiliation(input: {
-    companyId?: string | null; company?: string | null;
+    companyId?: string | null;
+    company?: string | null;
   }): Promise<{ companyId: string | null; company: string | null }> {
-    const id = typeof input.companyId === 'string' ? input.companyId.trim() : null;
+    const id =
+      typeof input.companyId === 'string' ? input.companyId.trim() : null;
     if (id) {
-      if (!UUID_RE.test(id)) throw new BadRequestException('شركة التوصيل غير معروفة');
+      if (!UUID_RE.test(id))
+        throw new BadRequestException('شركة التوصيل غير معروفة');
       const row = await this.companies.findOne({ where: { id } });
       if (!row) throw new BadRequestException('شركة التوصيل غير معروفة');
-      if (!row.isActive) throw new BadRequestException('شركة التوصيل دي غير نشطة دلوقتي');
+      if (!row.isActive)
+        throw new BadRequestException('شركة التوصيل دي غير نشطة دلوقتي');
       return { companyId: row.id, company: row.name };
     }
-    const name = typeof input.company === 'string' ? input.company.trim() : null;
+    const name =
+      typeof input.company === 'string' ? input.company.trim() : null;
     if (!name) return { companyId: null, company: null };
     const all = await this.companies.find();
-    const hit = all.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+    const hit = all.find(
+      (c) => c.name.trim().toLowerCase() === name.toLowerCase(),
+    );
     if (hit) return { companyId: hit.id, company: hit.name };
     return { companyId: null, company: name };
   }
@@ -923,22 +1257,34 @@ export class PeopleService {
     if (!companyId) return;
     const company = await this.companies.findOne({ where: { id: companyId } });
     if (!company?.vendorId) return;
-    const vendor = await this.vendors.findOne({ where: { id: company.vendorId } });
-    if (vendor?.activityFrozen) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+    const vendor = await this.vendors.findOne({
+      where: { id: company.vendorId },
+    });
+    if (vendor?.activityFrozen)
+      throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
   }
   /** Shared create/re-open for a courier join request (fix round 4, G7).
    *  A REJECTED courier may register again — the old row is re-opened as
    *  `pending_approval` with the new details instead of a 400 (the old
    *  code rejected every re-registration, so a refused courier could
    *  never come back). A pending/approved/suspended row still 400s. */
-  private async upsertCourierRequest(userId: string, dto: {
-    vehicleType?: string; licenseNo?: string; coverageAreas?: string[];
-    company?: string; companyId?: string | null; note?: string | null;
-  }) {
+  private async upsertCourierRequest(
+    userId: string,
+    dto: {
+      vehicleType?: string;
+      licenseNo?: string;
+      coverageAreas?: string[];
+      company?: string;
+      companyId?: string | null;
+      note?: string | null;
+    },
+  ) {
     // Fix round 14: tuk-tuk is a vehicle now (and 'توكتوك' is its alias);
     // an unknown vehicle is a 400, never stored silently.
-    const vehicleType = normalizeVehicleType(dto.vehicleType) ?? dto.vehicleType;
-    const coverageAreas = cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
+    const vehicleType =
+      normalizeVehicleType(dto.vehicleType) ?? dto.vehicleType;
+    const coverageAreas =
+      cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
     const aff = await this.resolveCompanyAffiliation(dto);
     await this.assertCompanyNotFrozen(aff.companyId);
     // ultimate-db: «ملف مندوب واحد لكل مستخدم» كان فحصًا ثم إنشاءً بلا
@@ -961,40 +1307,53 @@ export class PeopleService {
           throw new BadRequestException('ملف المندوب موجود أصلًا');
         }
         if (existing) {
-      existing.vehicleType = vehicleType ?? existing.vehicleType;
-      existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
-      existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
-      // F32 (courier-deep) + affiliation billing: a re-registration
-      // re-opens with the NEW details — but only the fields the new
-      // form actually carries. The affiliation is touched only when
-      // the caller sends company/companyId; a join form with no
-      // company field must NOT wipe it (old bug: unconditional
-      // overwrite with null).
-      if (dto.company !== undefined || dto.companyId !== undefined) {
-        // فكرة 2: انتماء قرّرته الشركة ما يتفكّش ولا يتبدّل من
-        // تسجيل المندوب نفسه — الشركة بس اللي تشيله.
-        if (existing.affiliationSource === 'company'
-          && (aff.companyId !== existing.companyId || aff.company !== existing.company)) {
-          throw new BadRequestException('انتماؤك لشركة التوصيل بيد الشركة نفسها — اطلب منها إزالتك أولًا لو عايز تشتغل حر');
-        }
-        existing.company = aff.company;
-        existing.companyId = aff.companyId;
-        existing.affiliationSource = aff.companyId || aff.company ? 'self' : null;
-      }
-      existing.note = dto.note ?? existing.note ?? null;
-      existing.status = 'pending_approval';
-      existing.gpsAcknowledged = true;
-      existing.gpsAckAt = new Date();
+          existing.vehicleType = vehicleType ?? existing.vehicleType;
+          existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
+          existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
+          // F32 (courier-deep) + affiliation billing: a re-registration
+          // re-opens with the NEW details — but only the fields the new
+          // form actually carries. The affiliation is touched only when
+          // the caller sends company/companyId; a join form with no
+          // company field must NOT wipe it (old bug: unconditional
+          // overwrite with null).
+          if (dto.company !== undefined || dto.companyId !== undefined) {
+            // فكرة 2: انتماء قرّرته الشركة ما يتفكّش ولا يتبدّل من
+            // تسجيل المندوب نفسه — الشركة بس اللي تشيله.
+            if (
+              existing.affiliationSource === 'company' &&
+              (aff.companyId !== existing.companyId ||
+                aff.company !== existing.company)
+            ) {
+              throw new BadRequestException(
+                'انتماؤك لشركة التوصيل بيد الشركة نفسها — اطلب منها إزالتك أولًا لو عايز تشتغل حر',
+              );
+            }
+            existing.company = aff.company;
+            existing.companyId = aff.companyId;
+            existing.affiliationSource =
+              aff.companyId || aff.company ? 'self' : null;
+          }
+          existing.note = dto.note ?? existing.note ?? null;
+          existing.status = 'pending_approval';
+          existing.gpsAcknowledged = true;
+          existing.gpsAckAt = new Date();
           return repo.save(existing);
         }
-        return repo.save(repo.create({
-          userId, vehicleType, licenseNo: dto.licenseNo,
-          coverageAreas: coverageAreas ?? [], status: 'pending_approval',
-          company: aff.company, companyId: aff.companyId,
-          affiliationSource: aff.companyId || aff.company ? 'self' : null,
-          note: dto.note ?? null,
-          gpsAcknowledged: true, gpsAckAt: new Date(),
-        }));
+        return repo.save(
+          repo.create({
+            userId,
+            vehicleType,
+            licenseNo: dto.licenseNo,
+            coverageAreas: coverageAreas ?? [],
+            status: 'pending_approval',
+            company: aff.company,
+            companyId: aff.companyId,
+            affiliationSource: aff.companyId || aff.company ? 'self' : null,
+            note: dto.note ?? null,
+            gpsAcknowledged: true,
+            gpsAckAt: new Date(),
+          }),
+        );
       });
     } catch (e) {
       if ((e as { code?: string })?.code === '23505') {
@@ -1011,14 +1370,25 @@ export class PeopleService {
     const _r16applicantName = _r16applicant?.fullName ?? null;
     // F32 (notifs-matrix): same notice via notifyAdmins — adds the
     // best-effort push (the direct save never woke a device).
-    await this.notifyAdmins('courier', 'طلب انضمام مسؤول توصيل جديد',
+    await this.notifyAdmins(
+      'courier',
+      'طلب انضمام مسؤول توصيل جديد',
       `طلب انضمام مسؤول توصيل جديد من «${_r16applicantName ?? 'مستخدم'}» — راجع طلبه وفعّل حسابه`,
-      { courierId: saved.id, actionKind: 'courier_approval', customerId: userId, customerName: _r16applicantName, userId });
+      {
+        courierId: saved.id,
+        actionKind: 'courier_approval',
+        customerId: userId,
+        customerName: _r16applicantName,
+        userId,
+      },
+    );
     return this.courierView(saved);
   }
   async registerCourier(userId: string, dto: CourierRegisterDto) {
     if (!dto.gpsAcknowledged) {
-      throw new BadRequestException('إقرار الموقع إجباري — المندوب لازم يخلّي الموقع شغال طول الوقت');
+      throw new BadRequestException(
+        'إقرار الموقع إجباري — المندوب لازم يخلّي الموقع شغال طول الوقت',
+      );
     }
     return this.upsertCourierRequest(userId, dto);
   }
@@ -1031,11 +1401,16 @@ export class PeopleService {
    *  and the owner approves it with PATCH /couriers/:id/approve. */
   async joinRequestCourier(userId: string, dto: CourierJoinRequestDto) {
     if (!dto.gpsAcknowledged) {
-      throw new BadRequestException('إقرار الموقع إجباري — المندوب لازم يخلّي الموقع شغال طول الوقت');
+      throw new BadRequestException(
+        'إقرار الموقع إجباري — المندوب لازم يخلّي الموقع شغال طول الوقت',
+      );
     }
     return this.upsertCourierRequest(userId, {
-      vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
-      coverageAreas: dto.coverageAreas, company: dto.company, companyId: dto.companyId,
+      vehicleType: dto.vehicleType,
+      licenseNo: dto.licenseNo,
+      coverageAreas: dto.coverageAreas,
+      company: dto.company,
+      companyId: dto.companyId,
       note: dto.detail?.trim() ? dto.detail.trim() : null,
     });
   }
@@ -1065,10 +1440,18 @@ export class PeopleService {
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
     if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
     const saved = await this.couriers.save(c);
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'courier.company_set', resourceType: 'courier',
-      resourceId: id, details: { company: saved.company ?? null, companyId: saved.companyId ?? null },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'courier.company_set',
+        resourceType: 'courier',
+        resourceId: id,
+        details: {
+          company: saved.company ?? null,
+          companyId: saved.companyId ?? null,
+        },
+      }),
+    );
     return this.courierView(saved);
   }
   /** Fix round 14 (note 10): the courier updates his OWN profile —
@@ -1090,13 +1473,18 @@ export class PeopleService {
       const aff = await this.resolveCompanyAffiliation(dto);
       // الانضمام الذاتي لشركة مجمّدة ممنوع؛ إعادة إرسال نفس الشركة
       // الحالية بلا تغيير انتماء تفضل شغالة.
-      if (aff.companyId !== c.companyId) await this.assertCompanyNotFrozen(aff.companyId);
+      if (aff.companyId !== c.companyId)
+        await this.assertCompanyNotFrozen(aff.companyId);
       // فكرة 2: مندوب ضافته الشركة كموظف تابع لها ما يغيّرش انتماءه
       // بنفسه (لا يفكّه ولا ينقل لشركة تانية) — الشركة تضيف وتشيل.
       // إعادة إرسال نفس الشركة كما هي مسموحة (حفظ ملف بلا تغيير).
-      if (c.affiliationSource === 'company'
-        && (aff.companyId !== c.companyId || aff.company !== c.company)) {
-        throw new BadRequestException('انتماؤك لشركة التوصيل بيد الشركة نفسها — اطلب منها إزالتك أولًا لو عايز تشتغل حر');
+      if (
+        c.affiliationSource === 'company' &&
+        (aff.companyId !== c.companyId || aff.company !== c.company)
+      ) {
+        throw new BadRequestException(
+          'انتماؤك لشركة التوصيل بيد الشركة نفسها — اطلب منها إزالتك أولًا لو عايز تشتغل حر',
+        );
       }
       c.company = aff.company;
       c.companyId = aff.companyId;
@@ -1105,11 +1493,20 @@ export class PeopleService {
       }
     }
     const saved = await this.couriers.save(c);
-    await this.audit.save(this.audit.create({
-      actorId: userId, action: 'courier.profile_updated', resourceType: 'courier',
-      resourceId: saved.id,
-      details: { vehicleType: saved.vehicleType ?? null, coverageAreas: saved.coverageAreas ?? [], company: saved.company ?? null, companyId: saved.companyId ?? null },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: userId,
+        action: 'courier.profile_updated',
+        resourceType: 'courier',
+        resourceId: saved.id,
+        details: {
+          vehicleType: saved.vehicleType ?? null,
+          coverageAreas: saved.coverageAreas ?? [],
+          company: saved.company ?? null,
+          companyId: saved.companyId ?? null,
+        },
+      }),
+    );
     return this.courierView(saved);
   }
   // ---------- شركات التوصيل: التسجيل + المحاسبة (2026-12-08) ----------
@@ -1128,8 +1525,15 @@ export class PeopleService {
   /** القائمة العامة للتسجيل: الاسم والمعرّف فقط، للشركات النشطة —
    *  بلا أي بيانات محاسبة (الأسعار والنسب للمالك وحده). */
   async listDeliveryCompanies() {
-    const rows = await this.companies.find({ where: { isActive: true }, order: { name: 'ASC' } });
-    return rows.map((c) => ({ id: c.id, name: c.name, nameEn: c.nameEn ?? null }));
+    const rows = await this.companies.find({
+      where: { isActive: true },
+      order: { name: 'ASC' },
+    });
+    return rows.map((c) => ({
+      id: c.id,
+      name: c.name,
+      nameEn: c.nameEn ?? null,
+    }));
   }
   /** قائمة المالك: كل شركة + عدد مناديبها + مستحقاتها الحالية. */
   async listDeliveryCompaniesAdmin(admin: AuthedUser) {
@@ -1145,10 +1549,24 @@ export class PeopleService {
     const rows = effCompanies.scopeVendorId
       ? allRows.filter((c) => c.vendorId === effCompanies.scopeVendorId)
       : allRows;
-    const out: Array<ReturnType<PeopleService['companyView']> & { courierCount: number; billable: boolean; totalDue: number; totalPaid: number }> = [];
+    const out: Array<
+      ReturnType<PeopleService['companyView']> & {
+        courierCount: number;
+        billable: boolean;
+        totalDue: number;
+        totalPaid: number;
+      }
+    > = [];
     for (const c of rows) {
-      const billing = await this.getDeliveryCompanyBilling(c.id, admin, null, null);
-      const courierCount = await this.couriers.count({ where: { companyId: c.id } });
+      const billing = await this.getDeliveryCompanyBilling(
+        c.id,
+        admin,
+        null,
+        null,
+      );
+      const courierCount = await this.couriers.count({
+        where: { companyId: c.id },
+      });
       out.push({
         ...this.companyView(c),
         courierCount,
@@ -1162,82 +1580,150 @@ export class PeopleService {
   /** المالك يسجّل شركة توصيل جديدة (الاسم فريد؛ النموذج إجباري).
    *  يُفتح صف شروط أول (validFrom = الآن). مناديب قدامى يحملون
    *  الاسم نفسه كنص حر يُربطون تلقائيًا بالشركة الجديدة. */
-  async createDeliveryCompany(admin: AuthedUser, dto: DeliveryCompanyCreateDto) {
+  async createDeliveryCompany(
+    admin: AuthedUser,
+    dto: DeliveryCompanyCreateDto,
+  ) {
     await this.assertOwner(admin, 'couriers.manage');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الشركة إجباري');
-    if (!isRevenueModel(dto.revenueModel)) throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
+    if (!isRevenueModel(dto.revenueModel))
+      throw new BadRequestException(
+        'نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين',
+      );
     const amount = Number(dto.subscriptionAmountMonthly ?? 0);
     const rate = Number(dto.commissionPercent ?? 0);
-    if (!Number.isFinite(amount) || amount < 0) throw new BadRequestException('مبلغ الاشتراك الشهري لازم يكون صفر أو أكتر');
+    if (!Number.isFinite(amount) || amount < 0)
+      throw new BadRequestException(
+        'مبلغ الاشتراك الشهري لازم يكون صفر أو أكتر',
+      );
     assertMoneyCap(amount, 'الاشتراك الشهري'); // R4-D462
-    if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100)
+      throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     const all = await this.companies.find();
     if (all.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) {
       throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
     }
-    const saved = await this.companies.save(this.companies.create({
-      name, phone: dto.phone?.trim() || null, email: dto.email?.trim() || null,
-      address: dto.address?.trim() || null, revenueModel: dto.revenueModel,
-      subscriptionAmountMonthly: amount, commissionPercent: rate, isActive: true,
-    }));
-    await this.companyRateHistory.save(this.companyRateHistory.create({
-      companyId: saved.id, revenueModel: dto.revenueModel,
-      subscriptionAmountMonthly: amount, commissionPercent: rate,
-      validFrom: new Date(), validTo: null,
-    }));
+    const saved = await this.companies.save(
+      this.companies.create({
+        name,
+        phone: dto.phone?.trim() || null,
+        email: dto.email?.trim() || null,
+        address: dto.address?.trim() || null,
+        revenueModel: dto.revenueModel,
+        subscriptionAmountMonthly: amount,
+        commissionPercent: rate,
+        isActive: true,
+      }),
+    );
+    await this.companyRateHistory.save(
+      this.companyRateHistory.create({
+        companyId: saved.id,
+        revenueModel: dto.revenueModel,
+        subscriptionAmountMonthly: amount,
+        commissionPercent: rate,
+        validFrom: new Date(),
+        validTo: null,
+      }),
+    );
     // ربط المناديب القدامى: من يحمل الاسم نفسه كنص حر يُربط بالشركة.
     const couriers = await this.couriers.find();
-    const mine = couriers.filter((c) => !c.companyId && (c.company ?? '').trim().toLowerCase() === name.toLowerCase());
+    const mine = couriers.filter(
+      (c) =>
+        !c.companyId &&
+        (c.company ?? '').trim().toLowerCase() === name.toLowerCase(),
+    );
     for (const c of mine) {
       c.companyId = saved.id;
       c.company = name;
       await this.couriers.save(c);
     }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: await this.auditActorName(admin.id),
-      action: 'delivery_company.created', resourceType: 'delivery_company',
-      resourceId: saved.id, resourceName: name,
-      details: { revenueModel: dto.revenueModel, subscriptionAmountMonthly: amount, commissionPercent: rate, linkedCouriers: mine.length },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: await this.auditActorName(admin.id),
+        action: 'delivery_company.created',
+        resourceType: 'delivery_company',
+        resourceId: saved.id,
+        resourceName: name,
+        details: {
+          revenueModel: dto.revenueModel,
+          subscriptionAmountMonthly: amount,
+          commissionPercent: rate,
+          linkedCouriers: mine.length,
+        },
+      }),
+    );
     return { ...this.companyView(saved), linkedCouriers: mine.length };
   }
   /** المالك يعدّل شركة: بيانات التواصل في أي وقت؛ تغيير الشروط
    *  (نموذج/مبالغ) يغلق صف الشروط المفتوح ويفتح صفًا جديدًا —
    *  الشهور والطلبات القديمة تحتفظ بسعرها (لا رجعية). تغيير الاسم
    *  يزامن نص الانتماء عند مناديب الشركة. */
-  async updateDeliveryCompany(id: string, admin: AuthedUser, dto: DeliveryCompanyUpdateDto) {
+  async updateDeliveryCompany(
+    id: string,
+    admin: AuthedUser,
+    dto: DeliveryCompanyUpdateDto,
+  ) {
     await this.assertOwner(admin, 'couriers.manage');
-    if (!UUID_RE.test(id)) throw new NotFoundException('شركة التوصيل غير موجودة');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
-    if (c.ownerUserId && await isManagerOf(this.ds, admin.id, c.ownerUserId)) {
+    if (
+      c.ownerUserId &&
+      (await isManagerOf(this.ds, admin.id, c.ownerUserId))
+    ) {
       throw new ForbiddenException('ممنوع تعدّل شركة مديرك — حماية التسلسل');
     }
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
       if (!name) throw new BadRequestException('اسم الشركة إجباري');
       const all = await this.companies.find();
-      if (all.some((x) => x.id !== id && x.name.trim().toLowerCase() === name.toLowerCase())) {
+      if (
+        all.some(
+          (x) =>
+            x.id !== id && x.name.trim().toLowerCase() === name.toLowerCase(),
+        )
+      ) {
         throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
       }
       if (name !== c.name) {
         const mine = await this.couriers.find({ where: { companyId: id } });
-        for (const cur of mine) { cur.company = name; await this.couriers.save(cur); }
+        for (const cur of mine) {
+          cur.company = name;
+          await this.couriers.save(cur);
+        }
         c.name = name;
       }
     }
-    if (dto.phone !== undefined) c.phone = dto.phone?.trim() ? dto.phone.trim() : null;
-    if (dto.email !== undefined) c.email = dto.email?.trim() ? dto.email.trim() : null;
-    if (dto.address !== undefined) c.address = dto.address?.trim() ? dto.address.trim() : null;
+    if (dto.phone !== undefined)
+      c.phone = dto.phone?.trim() ? dto.phone.trim() : null;
+    if (dto.email !== undefined)
+      c.email = dto.email?.trim() ? dto.email.trim() : null;
+    if (dto.address !== undefined)
+      c.address = dto.address?.trim() ? dto.address.trim() : null;
     if (dto.isActive !== undefined) c.isActive = !!dto.isActive;
     const newModel = dto.revenueModel ?? c.revenueModel;
-    const newAmount = dto.subscriptionAmountMonthly !== undefined ? Number(dto.subscriptionAmountMonthly) : Number(c.subscriptionAmountMonthly);
-    const newRate = dto.commissionPercent !== undefined ? Number(dto.commissionPercent) : Number(c.commissionPercent);
-    if (!isRevenueModel(newModel)) throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
-    if (!Number.isFinite(newAmount) || newAmount < 0) throw new BadRequestException('مبلغ الاشتراك الشهري لازم يكون صفر أو أكتر');
+    const newAmount =
+      dto.subscriptionAmountMonthly !== undefined
+        ? Number(dto.subscriptionAmountMonthly)
+        : Number(c.subscriptionAmountMonthly);
+    const newRate =
+      dto.commissionPercent !== undefined
+        ? Number(dto.commissionPercent)
+        : Number(c.commissionPercent);
+    if (!isRevenueModel(newModel))
+      throw new BadRequestException(
+        'نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين',
+      );
+    if (!Number.isFinite(newAmount) || newAmount < 0)
+      throw new BadRequestException(
+        'مبلغ الاشتراك الشهري لازم يكون صفر أو أكتر',
+      );
     assertMoneyCap(newAmount, 'الاشتراك الشهري'); // R4-D462
-    if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
+    if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100)
+      throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     // R1-D302 — عقد فوترة الشركة المرتبطة بنشاط نقل معتمد: مساران
     // منفصلان بلا ازدواج. (1) شروط النشاط كما اتفق عند الاعتماد:
     // اشتراك النشاط (وعمولته إن وجدت تستحق على معاملات مستحقة
@@ -1247,70 +1733,115 @@ export class PeopleService {
     // الشهري للشركة المرتبطة ممنوع (>0 مرفوض) حتى لا يُدفع اشتراك
     // مرتين على نفس الشغل — اشتراكها هو اشتراك النشاط.
     if (c.vendorId && newAmount > 0) {
-      throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها هو اشتراك النشاط نفسه، فاشتراك الشركة لازم يبقى صفر؛ هنا تتظبط عمولة أجرة التوصيل بس');
+      throw new BadRequestException(
+        'الشركة دي مربوطة بنشاط نقل — اشتراكها هو اشتراك النشاط نفسه، فاشتراك الشركة لازم يبقى صفر؛ هنا تتظبط عمولة أجرة التوصيل بس',
+      );
     }
-    const termsChanged = newModel !== c.revenueModel
-      || newAmount !== Number(c.subscriptionAmountMonthly)
-      || newRate !== Number(c.commissionPercent);
+    const termsChanged =
+      newModel !== c.revenueModel ||
+      newAmount !== Number(c.subscriptionAmountMonthly) ||
+      newRate !== Number(c.commissionPercent);
     if (termsChanged) {
       const now = new Date();
-      const history = await this.companyRateHistory.find({ where: { companyId: id }, order: { validFrom: 'DESC' } });
+      const history = await this.companyRateHistory.find({
+        where: { companyId: id },
+        order: { validFrom: 'DESC' },
+      });
       const open = history.find((h) => !h.validTo);
-      if (open) { open.validTo = now; await this.companyRateHistory.save(open); }
-      await this.companyRateHistory.save(this.companyRateHistory.create({
-        companyId: id, revenueModel: newModel,
-        subscriptionAmountMonthly: newAmount, commissionPercent: newRate,
-        validFrom: now, validTo: null,
-      }));
+      if (open) {
+        open.validTo = now;
+        await this.companyRateHistory.save(open);
+      }
+      await this.companyRateHistory.save(
+        this.companyRateHistory.create({
+          companyId: id,
+          revenueModel: newModel,
+          subscriptionAmountMonthly: newAmount,
+          commissionPercent: newRate,
+          validFrom: now,
+          validTo: null,
+        }),
+      );
       c.revenueModel = newModel;
       c.subscriptionAmountMonthly = newAmount;
       c.commissionPercent = newRate;
     }
     const saved = await this.companies.save(c);
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: await this.auditActorName(admin.id),
-      action: 'delivery_company.updated', resourceType: 'delivery_company',
-      resourceId: saved.id, resourceName: saved.name,
-      details: { revenueModel: saved.revenueModel, subscriptionAmountMonthly: Number(saved.subscriptionAmountMonthly), commissionPercent: Number(saved.commissionPercent), termsChanged },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: await this.auditActorName(admin.id),
+        action: 'delivery_company.updated',
+        resourceType: 'delivery_company',
+        resourceId: saved.id,
+        resourceName: saved.name,
+        details: {
+          revenueModel: saved.revenueModel,
+          subscriptionAmountMonthly: Number(saved.subscriptionAmountMonthly),
+          commissionPercent: Number(saved.commissionPercent),
+          termsChanged,
+        },
+      }),
+    );
     return this.companyView(saved);
   }
   /** المالك يحذف شركة: مناديبها يصبحون «حر» (بلا انتماء وبلا رابط)،
    *  وتُحذف شروطها ودفعاتها معها. حسابات المناديب نفسها لا تُحذف. */
   async deleteDeliveryCompany(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'couriers.manage');
-    if (!UUID_RE.test(id)) throw new NotFoundException('شركة التوصيل غير موجودة');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
-    if (c.ownerUserId && await isManagerOf(this.ds, admin.id, c.ownerUserId)) {
+    if (
+      c.ownerUserId &&
+      (await isManagerOf(this.ds, admin.id, c.ownerUserId))
+    ) {
       throw new ForbiddenException('ممنوع تمسح شركة مديرك — حماية التسلسل');
     }
     const mine = await this.couriers.find({ where: { companyId: id } });
     for (const cur of mine) {
-      cur.companyId = null; cur.company = null; cur.affiliationSource = null;
+      cur.companyId = null;
+      cur.company = null;
+      cur.affiliationSource = null;
       await this.couriers.save(cur);
     }
     // فكرة 2: صفوف فريق «موظف توصيل» عند نشاط الشركة تتشال معها —
     // المندوب بقى حر، فما يفضلش ظاهر كموظف عند نشاط ما عادش شركته.
     if (c.vendorId && mine.length) {
-      await this.team.delete({ vendorId: c.vendorId, userId: In(mine.map((x) => x.userId)), role: 'courier' });
+      await this.team.delete({
+        vendorId: c.vendorId,
+        userId: In(mine.map((x) => x.userId)),
+        role: 'courier',
+      });
     }
     await this.companyRateHistory.delete({ companyId: id });
     // Finance audit #24: payment ledger rows survive company
     // deletion (money history must not vanish with the company).
     await this.companies.remove(c);
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: await this.auditActorName(admin.id),
-      action: 'delivery_company.deleted', resourceType: 'delivery_company',
-      resourceId: id, resourceName: c.name,
-      details: { company: c.name, count: mine.length },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: await this.auditActorName(admin.id),
+        action: 'delivery_company.deleted',
+        resourceType: 'delivery_company',
+        resourceId: id,
+        resourceName: c.name,
+        details: { company: c.name, count: mine.length },
+      }),
+    );
     return { deleted: true, company: c.name, count: mine.length };
   }
   /** كشف حساب شركة: اشتراكات الشهور + عمولة الطلبات المنفذة −
    *  الدفعات. `from`/`to` بصيغة YYYY-MM-DD تضيّق النطاق. المالك فقط. */
-  async getDeliveryCompanyBilling(companyId: string, admin: AuthedUser, from: string | null, to: string | null) {
-    if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
+  async getDeliveryCompanyBilling(
+    companyId: string,
+    admin: AuthedUser,
+    from: string | null,
+    to: string | null,
+  ) {
+    if (!UUID_RE.test(companyId))
+      throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
     // R1-D302: كشف الشركة لمالك المنصة ولصاحب الشركة المرتبطة
@@ -1318,13 +1849,26 @@ export class PeopleService {
     if (c.ownerUserId !== admin.id) {
       // موظف مقيّد بنطاق نشاط يقرأ كشف شركة نشاطه وحده — لا كشف
       // أي شركة أخرى بصلاحية subscriptions.manage العامة.
-      await assertOwnerOrGrantedForVendor(this.ds, admin, c.vendorId ?? null, ['subscriptions.manage']);
+      await assertOwnerOrGrantedForVendor(this.ds, admin, c.vendorId ?? null, [
+        'subscriptions.manage',
+      ]);
     }
-    if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
-      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
+    if (
+      (from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) ||
+      (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))
+    ) {
+      throw new BadRequestException(
+        'تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD',
+      );
     }
-    if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
-    const history = await this.companyRateHistory.find({ where: { companyId }, order: { validFrom: 'ASC' } });
+    if (from && to && from > to)
+      throw new BadRequestException(
+        'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
+      );
+    const history = await this.companyRateHistory.find({
+      where: { companyId },
+      order: { validFrom: 'ASC' },
+    });
     const couriers = await this.couriers.find({ where: { companyId } });
     const courierIds = couriers.map((x) => x.id);
     const userIds = [...new Set(couriers.map((x) => x.userId))];
@@ -1332,19 +1876,32 @@ export class PeopleService {
       ? await this.users.find({ where: userIds.map((id) => ({ id })) })
       : [];
     const nameByUserId = new Map(users.map((u) => [u.id, u.fullName ?? '']));
-    const courierNameById = new Map(couriers.map((x) => [x.id, nameByUserId.get(x.userId) ?? '']));
+    const courierNameById = new Map(
+      couriers.map((x) => [x.id, nameByUserId.get(x.userId) ?? '']),
+    );
     const deliveries = courierIds.length
-      ? (await this.deliveries.find({ where: { courierId: In(courierIds), status: 'delivered' } }))
-        .filter((d) => !!d.deliveredAt)
+      ? (
+          await this.deliveries.find({
+            where: { courierId: In(courierIds), status: 'delivered' },
+          })
+        ).filter((d) => !!d.deliveredAt)
       : [];
     const orderIds = [...new Set(deliveries.map((d) => d.orderId))];
     const orders = orderIds.length
-      ? await this.ds.getRepository(Order).find({ where: orderIds.map((id) => ({ id })) })
+      ? await this.ds
+          .getRepository(Order)
+          .find({ where: orderIds.map((id) => ({ id })) })
       : [];
-    const orderNoById = new Map(orders.map((o) => [o.id, o.orderNumber ?? null]));
-    const payments = await this.companyPayments.find({ where: { companyId }, order: { paidAt: 'ASC' } });
+    const orderNoById = new Map(
+      orders.map((o) => [o.id, o.orderNumber ?? null]),
+    );
+    const payments = await this.companyPayments.find({
+      where: { companyId },
+      order: { paidAt: 'ASC' },
+    });
     const billing = computeCompanyBilling({
-      companyId: c.id, createdAt: c.createdAt,
+      companyId: c.id,
+      createdAt: c.createdAt,
       revenueModel: c.revenueModel ?? null,
       subscriptionAmountMonthly: Number(c.subscriptionAmountMonthly),
       commissionPercent: Number(c.commissionPercent),
@@ -1352,20 +1909,33 @@ export class PeopleService {
         revenueModel: h.revenueModel ?? null,
         subscriptionAmountMonthly: Number(h.subscriptionAmountMonthly),
         commissionPercent: Number(h.commissionPercent),
-        validFrom: h.validFrom, validTo: h.validTo ?? null,
+        validFrom: h.validFrom,
+        validTo: h.validTo ?? null,
       })),
       deliveries: deliveries.map((d) => ({
-        id: d.id, orderId: d.orderId, orderNumber: orderNoById.get(d.orderId) ?? null,
-        courierId: d.courierId ?? '', courierName: courierNameById.get(d.courierId ?? '') ?? null,
-        fee: Number(d.fee), deliveredAt: d.deliveredAt!,
+        id: d.id,
+        orderId: d.orderId,
+        orderNumber: orderNoById.get(d.orderId) ?? null,
+        courierId: d.courierId ?? '',
+        courierName: courierNameById.get(d.courierId ?? '') ?? null,
+        fee: Number(d.fee),
+        deliveredAt: d.deliveredAt!,
       })),
       payments: payments.map((p) => ({
-        kind: p.kind, amount: Number(p.amount), paidAt: p.paidAt,
-        periodStart: p.periodStart ?? null, periodEnd: p.periodEnd ?? null,
+        kind: p.kind,
+        amount: Number(p.amount),
+        paidAt: p.paidAt,
+        periodStart: p.periodStart ?? null,
+        periodEnd: p.periodEnd ?? null,
       })),
-      from, to,
+      from,
+      to,
     });
-    return { ...billing, vendorId: c.vendorId ?? null, linkedToActivity: !!c.vendorId };
+    return {
+      ...billing,
+      vendorId: c.vendorId ?? null,
+      linkedToActivity: !!c.vendorId,
+    };
   }
   /** المالك يسجّل دفعة استلمها من شركة (نفس طرق الدفع الأربع).
    *  شركة بلا نموذج محاسبة (أو بمبالغ صفر) لا تُحاسَب — 400.
@@ -1374,40 +1944,84 @@ export class PeopleService {
    *  الشهر بس — وأي دفعة (اشتراك/عمولة) أكبر من المستحق
    *  مرفوضة (إصلاح فلوس 2026-12-11: الجزئي كان بيصفّر الشهر
    *  ومفيش سقف فالزيادة كانت بتختفي من كل الكشوف). */
-  async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto, viaCardGateway = false) {
+  async recordDeliveryCompanyPayment(
+    companyId: string,
+    admin: AuthedUser,
+    dto: DeliveryCompanyPaymentDto,
+    viaCardGateway = false,
+  ) {
     // Finance audit #21 + audit finance-deep (H3): serialised per
     // company — in-process mutex plus a cross-process advisory xact
     // lock, so concurrent records cannot both pass the due cap.
-    const saved: CompanyPaymentWithNotify = await runReceiptSerialized([`dcp-pay:${companyId}`], () =>
-      typeof this.ds?.transaction !== 'function'
-        ? this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto, viaCardGateway)
-        : this.ds.transaction(async (tx) => {
-        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-          [`company-payment:${companyId}`]);
-        return this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto, viaCardGateway);
-      }));
+    const saved: CompanyPaymentWithNotify = await runReceiptSerialized(
+      [`dcp-pay:${companyId}`],
+      () =>
+        typeof this.ds?.transaction !== 'function'
+          ? this.recordDeliveryCompanyPaymentLocked(
+              companyId,
+              admin,
+              dto,
+              viaCardGateway,
+            )
+          : this.ds.transaction(async (tx) => {
+              await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+                `company-payment:${companyId}`,
+              ]);
+              return this.recordDeliveryCompanyPaymentLocked(
+                companyId,
+                admin,
+                dto,
+                viaCardGateway,
+              );
+            }),
+    );
     // Notify after commit — never hold the advisory lock across a
     // push send / pool reads (R4-D440 pattern).
     if (saved?._notifyOwnerId && saved._notifyOwnerId !== admin.id) {
-      await this.notify(saved._notifyOwnerId, dto.kind === 'commission' ? 'commission' : 'subscription',
-        dto.kind === 'commission' ? 'اتسجل دفع عمولة شركتك' : 'اتسجل دفع اشتراك شركتك',
+      await this.notify(
+        saved._notifyOwnerId,
+        dto.kind === 'commission' ? 'commission' : 'subscription',
+        dto.kind === 'commission'
+          ? 'اتسجل دفع عمولة شركتك'
+          : 'اتسجل دفع اشتراك شركتك',
         `اتسجل دفع ${saved._notifyAmount} جنيه (${dto.kind === 'commission' ? 'عمولة' : 'اشتراك'}) لشركة «${saved._notifyCompanyName}»`,
-        { companyId, vendorId: saved._notifyVendorId ?? undefined, amount: saved._notifyAmount, senderName: 'مالك المنصة' });
+        {
+          companyId,
+          vendorId: saved._notifyVendorId ?? undefined,
+          amount: saved._notifyAmount,
+          senderName: 'مالك المنصة',
+        },
+      );
     }
     if (saved && typeof saved === 'object') {
-      delete saved._notifyOwnerId; delete saved._notifyAmount;
-      delete saved._notifyCompanyName; delete saved._notifyVendorId;
+      delete saved._notifyOwnerId;
+      delete saved._notifyAmount;
+      delete saved._notifyCompanyName;
+      delete saved._notifyVendorId;
     }
     return saved;
   }
-  private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto, viaCardGateway = false): Promise<CompanyPaymentWithNotify> {
+  private async recordDeliveryCompanyPaymentLocked(
+    companyId: string,
+    admin: AuthedUser,
+    dto: DeliveryCompanyPaymentDto,
+    viaCardGateway = false,
+  ): Promise<CompanyPaymentWithNotify> {
     if (!viaCardGateway) await this.assertOwner(admin, 'subscriptions.manage');
-    if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
+    if (!UUID_RE.test(companyId))
+      throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
-    const billing = await this.getDeliveryCompanyBilling(companyId, admin, null, null);
+    const billing = await this.getDeliveryCompanyBilling(
+      companyId,
+      admin,
+      null,
+      null,
+    );
     if (!billing.billable) {
-      throw new BadRequestException('الشركة ملهاش نموذج فوترة — حدّد شروط الاشتراك/العمولة الأول');
+      throw new BadRequestException(
+        'الشركة ملهاش نموذج فوترة — حدّد شروط الاشتراك/العمولة الأول',
+      );
     }
     if (dto.kind !== 'subscription' && dto.kind !== 'commission') {
       throw new BadRequestException('النوع لازم يكون اشتراك أو عمولة');
@@ -1417,24 +2031,44 @@ export class PeopleService {
     // never typed (DTO maxDecimalPlaces is bypassed by direct
     // callers / offline replay).
     const amount = Number(dto.amount);
-    if (!Number.isFinite(amount) || amount <= 0
-      || fromPiasters(toPiasters(amount)) !== amount
-      || amount > 99999999.99) {
-      throw new BadRequestException('المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)');
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      fromPiasters(toPiasters(amount)) !== amount ||
+      amount > 99999999.99
+    ) {
+      throw new BadRequestException(
+        'المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)',
+      );
     }
-    if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(dto.method)) {
-      throw new BadRequestException('طريقة الدفع لازم تكون كاش أو محفظة أو إنستاباي أو تحويل بنكي');
+    if (
+      !(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(dto.method)
+    ) {
+      throw new BadRequestException(
+        'طريقة الدفع لازم تكون كاش أو محفظة أو إنستاباي أو تحويل بنكي',
+      );
     }
     let period: { first: string; last: string } | null = null;
     if (dto.kind === 'subscription') {
       if (!dto.periodStart || !/^\d{4}-\d{2}-\d{2}$/.test(dto.periodStart)) {
-        throw new BadRequestException('تاريخ بدء الفترة إجباري لدفع الاشتراك بصيغة YYYY-MM-DD');
+        throw new BadRequestException(
+          'تاريخ بدء الفترة إجباري لدفع الاشتراك بصيغة YYYY-MM-DD',
+        );
       }
-      if (!isRealDateStr(dto.periodStart)) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
+      if (!isRealDateStr(dto.periodStart))
+        throw new BadRequestException(
+          'تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا',
+        );
       const d = new Date(dto.periodStart + 'T00:00:00');
-      if (isNaN(d.getTime())) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
+      if (isNaN(d.getTime()))
+        throw new BadRequestException(
+          'تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا',
+        );
       const b = this.monthBounds(d);
-      if (!b.first || !b.last) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
+      if (!b.first || !b.last)
+        throw new BadRequestException(
+          'تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا',
+        );
       period = { first: b.first, last: b.last };
     }
     // Phase4 money2: idempotent replay BEFORE the due caps below.
@@ -1443,63 +2077,115 @@ export class PeopleService {
     // over due" instead of the replayed row — the client could not
     // distinguish "my payment landed" from a real rejection and a
     // manual re-entry without the key was the only path left.
-    const priorDcp = await this.priorIdempotentAudit('delivery_company.payment_recorded', dto.idempotencyKey, {
-      companyId, amount, method: dto.method, kind: dto.kind, periodStart: period?.first ?? null,
-    });
+    const priorDcp = await this.priorIdempotentAudit(
+      'delivery_company.payment_recorded',
+      dto.idempotencyKey,
+      {
+        companyId,
+        amount,
+        method: dto.method,
+        kind: dto.kind,
+        periodStart: period?.first ?? null,
+      },
+    );
     if (priorDcp && priorDcp.details?.companyId === companyId) {
-      const pid = typeof priorDcp.details?.paymentId === 'string' ? priorDcp.details.paymentId : null;
-      const existing = pid ? await this.companyPayments.findOne({ where: { id: pid } }) : null;
+      const pid =
+        typeof priorDcp.details?.paymentId === 'string'
+          ? priorDcp.details.paymentId
+          : null;
+      const existing = pid
+        ? await this.companyPayments.findOne({ where: { id: pid } })
+        : null;
       if (existing) return existing;
     }
     // R1-D302: شركة مرتبطة اشتراكها من اشتراك النشاط — دفعة اشتراك
     // شركة مرفوضة ما لم يوجد مستحق اشتراك تاريخي (شركة مستقلة
     // اتبنّاها نشاط بعد ما تراكم عليها اشتراك؛ تسويته مسموحة).
-    if (c.vendorId && dto.kind === 'subscription' && billing.subscription.totalDue <= 0) {
-      throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها يُدفع من اشتراك النشاط، وهنا عمولة أجرة التوصيل بس');
+    if (
+      c.vendorId &&
+      dto.kind === 'subscription' &&
+      billing.subscription.totalDue <= 0
+    ) {
+      throw new BadRequestException(
+        'الشركة دي مربوطة بنشاط نقل — اشتراكها يُدفع من اشتراك النشاط، وهنا عمولة أجرة التوصيل بس',
+      );
     }
     if (dto.kind === 'subscription') {
-      const monthRow = billing.subscription.months.find((m) => m.month === period!.first.slice(0, 7));
+      const monthRow = billing.subscription.months.find(
+        (m) => m.month === period!.first.slice(0, 7),
+      );
       if (monthRow) {
         if (monthRow.due <= 0.009) {
           throw new ConflictException('الشهر ده مدفوع للشركة دي أصلًا');
         }
         if (amount > monthRow.due + 0.009) {
-          throw new BadRequestException(`المبلغ ${amount} أكبر من مستحق اشتراك شهر ${monthRow.month} (${monthRow.due})`);
+          throw new BadRequestException(
+            `المبلغ ${amount} أكبر من مستحق اشتراك شهر ${monthRow.month} (${monthRow.due})`,
+          );
         }
       } else {
         // شهر برّه نطاق الكشف (قبل إنشاء الشركة أو مستقبلي):
         // سقفه مبلغ الاشتراك الشهري الحالي — لا دفعة بلا سقف.
         const cap = Number(c.subscriptionAmountMonthly) || 0;
         if (cap <= 0 || amount > cap + 0.009) {
-          throw new BadRequestException(`المبلغ ${amount} أكبر من اشتراك الشركة الشهري (${cap})`);
+          throw new BadRequestException(
+            `المبلغ ${amount} أكبر من اشتراك الشركة الشهري (${cap})`,
+          );
         }
       }
     } else {
       const due = Math.max(0, round2(billing.commission.balance));
       if (amount > due + 0.009) {
-        throw new BadRequestException(`المبلغ ${amount} أكبر من عمولة الشركة المستحقة (${due})`);
+        throw new BadRequestException(
+          `المبلغ ${amount} أكبر من عمولة الشركة المستحقة (${due})`,
+        );
       }
     }
-    const saved = await this.companyPayments.save(this.companyPayments.create({
-      companyId, kind: dto.kind, amount, method: dto.method,
-      paidAt: new Date(), periodStart: period?.first ?? null, periodEnd: period?.last ?? null,
-      source: 'live',
-    }));
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: await this.auditActorName(admin.id),
-      action: 'delivery_company.payment_recorded', resourceType: 'delivery_company',
-      resourceId: companyId, resourceName: c.name,
-      details: { kind: dto.kind, amount, method: dto.method, periodStart: period?.first ?? null, companyId, paymentId: saved.id, idempotencyKey: dto.idempotencyKey ?? null },
-    }));
+    const saved = await this.companyPayments.save(
+      this.companyPayments.create({
+        companyId,
+        kind: dto.kind,
+        amount,
+        method: dto.method,
+        paidAt: new Date(),
+        periodStart: period?.first ?? null,
+        periodEnd: period?.last ?? null,
+        source: 'live',
+      }),
+    );
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: await this.auditActorName(admin.id),
+        action: 'delivery_company.payment_recorded',
+        resourceType: 'delivery_company',
+        resourceId: companyId,
+        resourceName: c.name,
+        details: {
+          kind: dto.kind,
+          amount,
+          method: dto.method,
+          periodStart: period?.first ?? null,
+          companyId,
+          paymentId: saved.id,
+          idempotencyKey: dto.idempotencyKey ?? null,
+        },
+      }),
+    );
     // Sections audit: recording a delivery company's subscription/
     // commission payment told the company owner nothing (the vendor
     // equivalent paths all notify). Idempotent replay returns above
     // before this point, so no duplicate notice.
-    const _dcOwnerId = c.ownerUserId
-      ?? (c.vendorId ? (await this.vendors.findOne({ where: { id: c.vendorId } }))?.ownerId : null);
+    const _dcOwnerId =
+      c.ownerUserId ??
+      (c.vendorId
+        ? (await this.vendors.findOne({ where: { id: c.vendorId } }))?.ownerId
+        : null);
     return Object.assign(saved, {
-      _notifyOwnerId: _dcOwnerId ?? null, _notifyAmount: amount,
-      _notifyCompanyName: c.name, _notifyVendorId: c.vendorId ?? null,
+      _notifyOwnerId: _dcOwnerId ?? null,
+      _notifyAmount: amount,
+      _notifyCompanyName: c.name,
+      _notifyVendorId: c.vendorId ?? null,
     });
   }
   // ---------- فكرة 2 (أحمد 2026-12-10): الشركة تاجر، والمندوب موظفها ----------
@@ -1520,12 +2206,17 @@ export class PeopleService {
    *  (تبنّي، مناديبها القدامى يفضلوا تابعين لها)؛ غير كده صف جديد
    *  بلا نموذج فوترة (محاسبته محاسبة النشاط). المناديب اللي شايلين
    *  اسم الشركة كنص حر بيتربطوا بيها زي إنشاء المالك بالظبط. */
-  async ensureDeliveryCompanyForVendor(vendor: Vendor): Promise<DeliveryCompany> {
+  async ensureDeliveryCompanyForVendor(
+    vendor: Vendor,
+  ): Promise<DeliveryCompany> {
     let row = await this.companies.findOne({ where: { vendorId: vendor.id } });
     if (!row) {
       const all = await this.companies.find();
-      const byName = all.find((c) => !c.vendorId
-        && c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase());
+      const byName = all.find(
+        (c) =>
+          !c.vendorId &&
+          c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase(),
+      );
       if (byName) {
         byName.vendorId = vendor.id;
         byName.ownerUserId = vendor.ownerId;
@@ -1534,57 +2225,92 @@ export class PeopleService {
         // ونسبة عمولة الأجرة تفضل كما هي. للأمام بس: الشهور
         // القديمة تحتفظ بسعرها في سجل الشروط، والمستحق التاريخي
         // يفضل قابلًا للتسوية.
-        if (Number(byName.subscriptionAmountMonthly) > 0
-          && subscriptionAccrues(byName.revenueModel)) {
+        if (
+          Number(byName.subscriptionAmountMonthly) > 0 &&
+          subscriptionAccrues(byName.revenueModel)
+        ) {
           const now = new Date();
           const history = await this.companyRateHistory.find({
-            where: { companyId: byName.id }, order: { validFrom: 'DESC' },
+            where: { companyId: byName.id },
+            order: { validFrom: 'DESC' },
           });
           const open = history.find((h) => !h.validTo);
-          if (open) { open.validTo = now; await this.companyRateHistory.save(open); }
-          await this.companyRateHistory.save(this.companyRateHistory.create({
-            companyId: byName.id, revenueModel: 'commission',
-            subscriptionAmountMonthly: 0,
-            commissionPercent: Number(byName.commissionPercent),
-            validFrom: now, validTo: null,
-          }));
+          if (open) {
+            open.validTo = now;
+            await this.companyRateHistory.save(open);
+          }
+          await this.companyRateHistory.save(
+            this.companyRateHistory.create({
+              companyId: byName.id,
+              revenueModel: 'commission',
+              subscriptionAmountMonthly: 0,
+              commissionPercent: Number(byName.commissionPercent),
+              validFrom: now,
+              validTo: null,
+            }),
+          );
           byName.revenueModel = 'commission';
           byName.subscriptionAmountMonthly = 0;
         }
         row = await this.companies.save(byName);
       } else {
-        row = await this.companies.save(this.companies.create({
-          name: vendor.nameAr, phone: vendor.phone ?? null,
-          revenueModel: null, subscriptionAmountMonthly: 0, commissionPercent: 0,
-          isActive: true, vendorId: vendor.id, ownerUserId: vendor.ownerId,
-        }));
+        row = await this.companies.save(
+          this.companies.create({
+            name: vendor.nameAr,
+            phone: vendor.phone ?? null,
+            revenueModel: null,
+            subscriptionAmountMonthly: 0,
+            commissionPercent: 0,
+            isActive: true,
+            vendorId: vendor.id,
+            ownerUserId: vendor.ownerId,
+          }),
+        );
       }
       // ربط المناديب القدامى بالاسم (نفس قاعدة إنشاء المالك).
       const couriers = await this.couriers.find();
       for (const c of couriers) {
-        if (!c.companyId && (c.company ?? '').trim().toLowerCase() === row.name.trim().toLowerCase()) {
+        if (
+          !c.companyId &&
+          (c.company ?? '').trim().toLowerCase() ===
+            row.name.trim().toLowerCase()
+        ) {
           c.companyId = row.id;
           c.company = row.name;
           await this.couriers.save(c);
         }
       }
-      await this.audit.save(this.audit.create({
-        actorId: vendor.ownerId, action: 'delivery_company.linked_to_vendor',
-        resourceType: 'delivery_company', resourceId: row.id, resourceName: row.name,
-        details: { vendorId: vendor.id },
-      }));
-    } else if (row.ownerUserId !== vendor.ownerId || row.name !== vendor.nameAr) {
+      await this.audit.save(
+        this.audit.create({
+          actorId: vendor.ownerId,
+          action: 'delivery_company.linked_to_vendor',
+          resourceType: 'delivery_company',
+          resourceId: row.id,
+          resourceName: row.name,
+          details: { vendorId: vendor.id },
+        }),
+      );
+    } else if (
+      row.ownerUserId !== vendor.ownerId ||
+      row.name !== vendor.nameAr
+    ) {
       // مزامنة الاسم/الصاحب مع النشاط (تغيير اسم النشاط ينعكس على
       // انتماء المناديب الظاهر) — إلا لو الاسم الجديد محجوز لشركة
       // تانية، ساعتها الاسم القديم يفضل (لا كسر ولا خطأ صامت).
       const all = await this.companies.find();
-      const nameTaken = all.some((c) => c.id !== row!.id
-        && c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase());
+      const nameTaken = all.some(
+        (c) =>
+          c.id !== row!.id &&
+          c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase(),
+      );
       row.ownerUserId = vendor.ownerId;
       if (!nameTaken && row.name !== vendor.nameAr) {
         row.name = vendor.nameAr;
         const mine = await this.couriers.find({ where: { companyId: row.id } });
-        for (const cur of mine) { cur.company = row.name; await this.couriers.save(cur); }
+        for (const cur of mine) {
+          cur.company = row.name;
+          await this.couriers.save(cur);
+        }
       }
       row = await this.companies.save(row);
     }
@@ -1595,19 +2321,28 @@ export class PeopleService {
    *  معتمَد، والطالب صاحبه أو مالك المنصة. غير كده 403/404/400
    *  صريحة — الشركة ما تديرش مناديب نشاط غيرها أبدًا. */
   private async vendorCompanyOrThrow(vendorId: string, user: AuthedUser) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const me = await this.users.findOne({ where: { id: user.id } });
     if (!me || (me.role !== 'admin' && vendor.ownerId !== user.id)) {
-      throw new ForbiddenException('صاحب النشاط بس هو اللي يدير مناديب شركته وصلاحياتهم — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته');
+      throw new ForbiddenException(
+        'صاحب النشاط بس هو اللي يدير مناديب شركته وصلاحياتهم — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته',
+      );
     }
-    const cat = await this.ds.getRepository(Category).findOne({ where: { id: vendor.categoryId } });
+    const cat = await this.ds
+      .getRepository(Category)
+      .findOne({ where: { id: vendor.categoryId } });
     if (!cat || cat.slug !== 'transport') {
-      throw new BadRequestException('النشاط ده مش شركة توصيل — إدارة المناديب لقسم «النقل والتوصيل» بس');
+      throw new BadRequestException(
+        'النشاط ده مش شركة توصيل — إدارة المناديب لقسم «النقل والتوصيل» بس',
+      );
     }
     if (vendor.status !== 'approved') {
-      throw new BadRequestException('النشاط لسه مش معتمَد — إدارة المناديب بعد اعتماد النشاط');
+      throw new BadRequestException(
+        'النشاط لسه مش معتمَد — إدارة المناديب بعد اعتماد النشاط',
+      );
     }
     const company = await this.ensureDeliveryCompanyForVendor(vendor);
     return { vendor, company };
@@ -1617,14 +2352,19 @@ export class PeopleService {
    *  التوفر الفعلي، وعدد توصيلات كل واحد المنفذة وأجورها). */
   async getVendorDeliveryCompany(vendorId: string, user: AuthedUser) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
-    const mine = await this.couriers.find({ where: { companyId: company.id }, order: { createdAt: 'ASC' } });
+    const mine = await this.couriers.find({
+      where: { companyId: company.id },
+      order: { createdAt: 'ASC' },
+    });
     const eff = await this.effectiveAvailability(mine);
     const users = mine.length
       ? await this.users.find({ where: mine.map((c) => ({ id: c.userId })) })
       : [];
     const byId = new Map(users.map((u) => [u.id, u]));
     const delivered = mine.length
-      ? await this.deliveries.find({ where: { courierId: In(mine.map((c) => c.id)), status: 'delivered' } })
+      ? await this.deliveries.find({
+          where: { courierId: In(mine.map((c) => c.id)), status: 'delivered' },
+        })
       : [];
     const stats = new Map<string, { count: number; fees: number }>();
     for (const d of delivered) {
@@ -1635,12 +2375,24 @@ export class PeopleService {
     }
     const teamRows = await this.team.find({ where: { vendorId: vendor.id } });
     const teamByUser = new Map(teamRows.map((r) => [r.userId, r]));
-    const pendingInvitations = (await this.listVendorInvitations(vendor.id, user))
-      .filter((i) => i.status === 'pending' && i.role === 'courier');
-    const billing = await this.getDeliveryCompanyBilling(company.id, user, null, null).catch(() => null);
+    const pendingInvitations = (
+      await this.listVendorInvitations(vendor.id, user)
+    ).filter((i) => i.status === 'pending' && i.role === 'courier');
+    const billing = await this.getDeliveryCompanyBilling(
+      company.id,
+      user,
+      null,
+      null,
+    ).catch(() => null);
     return {
       company: this.companyView(company),
-      billing: billing ? { billable: billing.billable, subscriptionDue: billing.subscription?.totalDue ?? 0, commissionDue: Math.max(0, billing.commission?.balance ?? 0) } : null,
+      billing: billing
+        ? {
+            billable: billing.billable,
+            subscriptionDue: billing.subscription?.totalDue ?? 0,
+            commissionDue: Math.max(0, billing.commission?.balance ?? 0),
+          }
+        : null,
       pendingInvitations,
       vendor: { id: vendor.id, nameAr: vendor.nameAr, status: vendor.status },
       couriers: mine.map((c) => ({
@@ -1651,8 +2403,12 @@ export class PeopleService {
         phone: byId.get(c.userId)?.phone ?? null,
         teamMemberId: teamByUser.get(c.userId)?.id ?? null,
         permissions: teamByUser.get(c.userId)?.permissions ?? [],
-        effectivePermissions: effectiveTeamPermissions(teamByUser.get(c.userId)),
-        effectiveStatus: teamRowEffectiveActive(teamByUser.get(c.userId)) ? 'active' : 'inactive',
+        effectivePermissions: effectiveTeamPermissions(
+          teamByUser.get(c.userId),
+        ),
+        effectiveStatus: teamRowEffectiveActive(teamByUser.get(c.userId))
+          ? 'active'
+          : 'inactive',
         permissionWindows: visibleTeamWindows(teamByUser.get(c.userId)),
         deliveredCount: stats.get(c.id)?.count ?? 0,
         deliveredFees: round2(stats.get(c.id)?.fees ?? 0),
@@ -1680,13 +2436,19 @@ export class PeopleService {
    *  بالرقم نفسه، وصيغتا +20/0020 نفس الرقم). والاسم يكفي
    *  تشابهه مع المسجّل ≥70٪ بعد تطبيع عربي (team-candidate-match).
    *  الاتنين إجباري معًا، ولا قايمة عملاء أبدًا. */
-  private async resolveTeamCandidate(name?: string, phone?: string): Promise<User | null> {
+  private async resolveTeamCandidate(
+    name?: string,
+    phone?: string,
+  ): Promise<User | null> {
     if (!name?.trim() || !phone?.trim()) {
-      throw new BadRequestException('البحث بالاسم ورقم الموبايل معًا — الاتنين إجباري');
+      throw new BadRequestException(
+        'البحث بالاسم ورقم الموبايل معًا — الاتنين إجباري',
+      );
     }
     const wantedPhone = this.normalizePhoneExact(phone);
     const byPhone = await this.users.findOne({ where: { phone: wantedPhone } });
-    const target = byPhone && teamNameMatches(name, byPhone.fullName) ? byPhone : null;
+    const target =
+      byPhone && teamNameMatches(name, byPhone.fullName) ? byPhone : null;
     return target;
   }
   /** بوابة إدارة فريق النشاط: صاحب النشاط، أو مالك المنصة/ممنوح
@@ -1696,17 +2458,34 @@ export class PeopleService {
    *  يمسح حساب مديره (deleteUser) ولا يشيل صاحب النشاط من فريقه
    *  (صاحب النشاط مش صف فريق أصلًا). */
   private async vendorOwnerOrAdmin(vendorId: string, user: AuthedUser) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     if (vendor.ownerId === user.id) return vendor;
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return vendor;
-    const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
-    if (teamRow && teamMembershipActive(teamRow) && !teamRowDenies(teamRow, 'vendor_team.manage') && !teamRowDenies(teamRow, null)
-      && await teamOptionEnabled(this.ds, vendorId, user.id, 'vendor_team.manage', teamRowGrants(teamRow, 'vendor_team.manage'))) return vendor;
+    const teamRow = await this.team.findOne({
+      where: { vendorId, userId: user.id },
+    });
+    if (
+      teamRow &&
+      teamMembershipActive(teamRow) &&
+      !teamRowDenies(teamRow, 'vendor_team.manage') &&
+      !teamRowDenies(teamRow, null) &&
+      (await teamOptionEnabled(
+        this.ds,
+        vendorId,
+        user.id,
+        'vendor_team.manage',
+        teamRowGrants(teamRow, 'vendor_team.manage'),
+      ))
+    )
+      return vendor;
     // Phase1A.2: scoped vendors.manage holder — his vendor only.
-    await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['vendors.manage']);
+    await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, [
+      'vendors.manage',
+    ]);
     return vendor;
   }
   /** قاعدة أحمد (2026-12-11 19:37): منح/تعديل/سحب صلاحيات موظفي
@@ -1715,7 +2494,8 @@ export class PeopleService {
    *  vendor_team.manage)، وموظف المنصة/مالكها بره نطاق النشاط.
    *  القراءة (قائمة الفريق/الدعوات) زي ما هي — القفل على المنح. */
   private async vendorGrantOwnerOnly(vendorId: string, user: AuthedUser) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     assertActivityOwnerOnly(vendor, user);
@@ -1723,31 +2503,49 @@ export class PeopleService {
   }
   /** بحث آمن عن عميل مسجّل بالاسم + الموبايل بالظبط. النتيجة الاسم
    *  بس عند التطابق — لا معرّف ولا رقم ولا أي بيانات تانية. */
-  async searchTeamCandidate(vendorId: string, user: AuthedUser, name?: string, phone?: string) {
+  async searchTeamCandidate(
+    vendorId: string,
+    user: AuthedUser,
+    name?: string,
+    phone?: string,
+  ) {
     // البحث خطوة في منح الصلاحيات (إضافة موظف) — لصاحب النشاط بس.
     await this.vendorGrantOwnerOnly(vendorId, user);
     const target = await this.resolveTeamCandidate(name, phone);
-    return target ? { found: true, name: target.fullName } : { found: false, name: null };
+    return target
+      ? { found: true, name: target.fullName }
+      : { found: false, name: null };
   }
-  private invitationView(inv: VendorTeamInvitation, inviteeName?: string | null, vendorName?: string | null) {
+  private invitationView(
+    inv: VendorTeamInvitation,
+    inviteeName?: string | null,
+    vendorName?: string | null,
+  ) {
     return {
-      id: inv.id, vendorId: inv.vendorId, role: inv.role,
-      permissions: inv.permissions ?? [], status: inv.status,
+      id: inv.id,
+      vendorId: inv.vendorId,
+      role: inv.role,
+      permissions: inv.permissions ?? [],
+      status: inv.status,
       // دعوة معلّقة: نوافذ «مدة من القبول» تظهر حتى لو نهايتها
       // المخزنة عدّت وهي مستنية — المدعو يشوف اللي هيقبله (§5).
-      permissionWindows: inv.status === 'pending'
-        ? invitationPermissionWindowsView(inv)
-        : visibleTeamWindows(inv),
+      permissionWindows:
+        inv.status === 'pending'
+          ? invitationPermissionWindowsView(inv)
+          : visibleTeamWindows(inv),
       resourceScopes: inv.resourceScopes ?? {},
-      inviteeName: inviteeName ?? null, vendorName: vendorName ?? null,
+      inviteeName: inviteeName ?? null,
+      vendorName: vendorName ?? null,
       expiresAt: inv.expiresAt ?? null,
-      createdAt: inv.createdAt, respondedAt: inv.respondedAt ?? null,
+      createdAt: inv.createdAt,
+      respondedAt: inv.respondedAt ?? null,
     };
   }
   private cleanTeamWindows(windows: unknown, createdBy: string) {
     try {
       return buildTeamPermissionWindows(windows, {
-        createdBy, newId: () => randomUUID(),
+        createdBy,
+        newId: () => randomUUID(),
       });
     } catch (e) {
       throw new BadRequestException((e as Error).message);
@@ -1762,21 +2560,44 @@ export class PeopleService {
   }
   /** إرسال دعوة انضمام لفريق نشاط (أو مندوب شركة بدور courier).
    *  الدعوة المعلّقة ما تمنحش أي حاجة لحد ما العميل يقبلها. */
-  async inviteTeamMember(vendorId: string, user: AuthedUser, dto: {
-    name?: string; phone?: string; role?: string; permissions?: string[];
-    permissionWindows?: unknown; resourceScopes?: unknown; expiresAt?: string | null;
-  }) {
+  async inviteTeamMember(
+    vendorId: string,
+    user: AuthedUser,
+    dto: {
+      name?: string;
+      phone?: string;
+      role?: string;
+      permissions?: string[];
+      permissionWindows?: unknown;
+      resourceScopes?: unknown;
+      expiresAt?: string | null;
+    },
+  ) {
     // Tier-1 step-up (auth/stepup-coverage): inviting a team member
     // with permissions is a grant — stale vendor session must re-prove.
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const role = dto.role?.trim() || 'staff';
-    if (!['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier'].includes(role)) {
-      throw new BadRequestException('الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب');
+    if (
+      ![
+        'manager',
+        'supervisor',
+        'sales',
+        'cashier',
+        'accountant',
+        'receptionist',
+        'staff',
+        'courier',
+      ].includes(role)
+    ) {
+      throw new BadRequestException(
+        'الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب',
+      );
     }
     // دور المندوب لشركة توصيل معتمَدة بس (بوابة القسم والاعتماد).
-    const vendor = role === 'courier'
-      ? (await this.vendorCompanyOrThrow(vendorId, user)).vendor
-      : await this.vendorGrantOwnerOnly(vendorId, user);
+    const vendor =
+      role === 'courier'
+        ? (await this.vendorCompanyOrThrow(vendorId, user)).vendor
+        : await this.vendorGrantOwnerOnly(vendorId, user);
     // الشركة بس لموظفيها/مناديبها: صاحب نشاط الشركة نفسه، لا موظفها ولا مالك المنصة.
     if (role === 'courier') assertActivityOwnerOnly(vendor, user);
     // تجميد النشاط: دعوة موظف/مندوب ومنح صلاحيات كتابة نشاط —
@@ -1790,20 +2611,39 @@ export class PeopleService {
     // SENSITIVE_TEAM_PERMISSIONS code, so an omitted field can never
     // default an employee into money/destructive permissions. An
     // explicit list may still carry sensitive codes (owner's call).
-    const permissions = dto.permissions === undefined
-      ? this.cleanTeamPermissions(employeeTemplatePermissions(role) ?? [])
-      : this.cleanTeamPermissions(dto.permissions);
-    const permissionWindows = this.cleanTeamWindows(dto.permissionWindows, user.id);
+    const permissions =
+      dto.permissions === undefined
+        ? this.cleanTeamPermissions(employeeTemplatePermissions(role) ?? [])
+        : this.cleanTeamPermissions(dto.permissions);
+    const permissionWindows = this.cleanTeamWindows(
+      dto.permissionWindows,
+      user.id,
+    );
     let resourceScopes: Record<string, string[]> = {};
     if (dto.resourceScopes !== undefined) {
-      try { resourceScopes = normalizeResourceScopes(dto.resourceScopes); }
-      catch (e) { throw new BadRequestException((e as Error).message); }
-      const ids = [...new Set(Object.values(resourceScopes).flat().filter((x) => x !== '*'))];
+      try {
+        resourceScopes = normalizeResourceScopes(dto.resourceScopes);
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
+      const ids = [
+        ...new Set(
+          Object.values(resourceScopes)
+            .flat()
+            .filter((x) => x !== '*'),
+        ),
+      ];
       if (ids.length) {
-        const rows = await this.ds.getRepository(BookableResource)
+        const rows = await this.ds
+          .getRepository(BookableResource)
           .find({ where: ids.map((id) => ({ id })) });
-        if (rows.length !== ids.length || rows.some((r) => r.vendorId !== vendorId)) {
-          throw new BadRequestException('نطاق الموارد فيه مورد مش تابع للنشاط ده');
+        if (
+          rows.length !== ids.length ||
+          rows.some((r) => r.vendorId !== vendorId)
+        ) {
+          throw new BadRequestException(
+            'نطاق الموارد فيه مورد مش تابع للنشاط ده',
+          );
         }
       }
     }
@@ -1819,10 +2659,14 @@ export class PeopleService {
     // معرفة UUID العميل ما تعفيش من إثبات الاسم+الرقم.
     const target = await this.resolveTeamCandidate(dto.name, dto.phone);
     if (!target) {
-      throw new NotFoundException('مفيش حساب مسجّل برقم الموبايل ده واسم قريب منه — اتأكد من الرقم (لازم يطابق ١٠٠٪) والاسم، والموظف/المندوب يسجّل كعميل الأول');
+      throw new NotFoundException(
+        'مفيش حساب مسجّل برقم الموبايل ده واسم قريب منه — اتأكد من الرقم (لازم يطابق ١٠٠٪) والاسم، والموظف/المندوب يسجّل كعميل الأول',
+      );
     }
-    if (target.id === vendor.ownerId) throw new BadRequestException('صاحب النشاط ما يدعيش نفسه لفريقه');
-    if (target.role === 'admin') throw new BadRequestException('حساب مالك المنصة ما يبقاش موظف نشاط');
+    if (target.id === vendor.ownerId)
+      throw new BadRequestException('صاحب النشاط ما يدعيش نفسه لفريقه');
+    if (target.role === 'admin')
+      throw new BadRequestException('حساب مالك المنصة ما يبقاش موظف نشاط');
     if (role === 'courier') await this.assertCourierAttachable(vendor, target);
     // Workflows rerun (2026-12-14): member/pending checks were
     // check-then-insert with no lock and no unique index — a
@@ -1831,26 +2675,46 @@ export class PeopleService {
     // acceptable. Serialise per activity+invitee (advisory xact
     // lock, courier-upsert pattern) and re-check inside.
     const inv = await this.ds.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-        [`team-invite:${vendor.id}:${target.id}`]);
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `team-invite:${vendor.id}:${target.id}`,
+      ]);
       const existingMember = await tx.findOne(VendorTeamMember, {
         where: { vendorId: vendor.id, userId: target.id },
       });
-      if (teamMembershipActive(existingMember)) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+      if (teamMembershipActive(existingMember))
+        throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
       // تدقيق العقد §5: عضو قائم عليه نافذة مؤقتة سارية/قادمة (منع
       // خصوصًا) ما يتعادش دعوته — القبول كان هيكتب فوق الصف ويمسح
       // النافذة بره سجل تدقيقها. عدّل العضو أو انهِ مدته الأول.
       if (existingMember && visibleTeamWindows(existingMember).length) {
-        throw new ConflictException('العميل ده عضو في فريق النشاط وعليه مدة مؤقتة شغالة أو جاية — عدّل صلاحياته أو انهِ المدة من بطاقة العضو بدل دعوة جديدة تمسحها');
+        throw new ConflictException(
+          'العميل ده عضو في فريق النشاط وعليه مدة مؤقتة شغالة أو جاية — عدّل صلاحياته أو انهِ المدة من بطاقة العضو بدل دعوة جديدة تمسحها',
+        );
       }
       const pending = await tx.findOne(VendorTeamInvitation, {
-        where: { vendorId: vendor.id, inviteeUserId: target.id, status: 'pending' },
+        where: {
+          vendorId: vendor.id,
+          inviteeUserId: target.id,
+          status: 'pending',
+        },
       });
-      if (pending) throw new ConflictException('في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله');
-      return tx.save(tx.create(VendorTeamInvitation, {
-        vendorId: vendor.id, inviteeUserId: target.id, invitedBy: user.id,
-        role, permissions, permissionWindows, resourceScopes, status: 'pending', expiresAt: grantExpiresAt,
-      }));
+      if (pending)
+        throw new ConflictException(
+          'في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله',
+        );
+      return tx.save(
+        tx.create(VendorTeamInvitation, {
+          vendorId: vendor.id,
+          inviteeUserId: target.id,
+          invitedBy: user.id,
+          role,
+          permissions,
+          permissionWindows,
+          resourceScopes,
+          status: 'pending',
+          expiresAt: grantExpiresAt,
+        }),
+      );
     });
     const invitePermText = permissions.length
       ? ` الصلاحيات المعروضة عليك: ${permissions.map((c) => teamPermissionLabelAr(c)).join('، ')}.`
@@ -1858,63 +2722,122 @@ export class PeopleService {
     const inviteWindowText = permissionWindows.length
       ? ` ومعاها ${permissionWindows.map((w) => `${w.effect === 'deny' ? 'تعطيل' : 'تفعيل'} مؤقت لـ${w.code === null ? 'عضويتك كلها' : `صلاحية «${teamPermissionLabelAr(w.code)}»`} لمدة ${Math.round((Date.parse(w.endsAt) - Date.parse(w.startsAt)) / 3600000)} ساعة من أول ما تقبل الدعوة`).join('، ')}.`
       : '';
-    await this.notify(target.id, 'team_invitation',
-      role === 'courier' ? 'دعوة للانضمام مندوبًا لشركة توصيل' : 'دعوة للانضمام لفريق نشاط',
+    await this.notify(
+      target.id,
+      'team_invitation',
+      role === 'courier'
+        ? 'دعوة للانضمام مندوبًا لشركة توصيل'
+        : 'دعوة للانضمام لفريق نشاط',
       (role === 'courier'
         ? `دعتك شركة «${vendor.nameAr}» للانضمام مندوبًا تابعًا لها. اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش تابعًا لها ولا يظهر انتماؤك باسمها.`
-        : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${roleAr(role)}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`)
-        + invitePermText + inviteWindowText,
-      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role, senderName: vendor.nameAr });
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: await this.auditActorName(user.id),
-      action: 'vendor_team.invitation_sent', resourceType: 'vendor_team_invitation',
-      resourceId: inv.id, resourceName: vendor.nameAr,
-      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions, permissionWindows, resourceScopes, expiresAt: inv.expiresAt ?? null },
-    }));
+        : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${roleAr(role)}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`) +
+        invitePermText +
+        inviteWindowText,
+      {
+        invitationId: inv.id,
+        vendorId: vendor.id,
+        merchantName: vendor.nameAr,
+        role,
+        senderName: vendor.nameAr,
+      },
+    );
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        actorName: await this.auditActorName(user.id),
+        action: 'vendor_team.invitation_sent',
+        resourceType: 'vendor_team_invitation',
+        resourceId: inv.id,
+        resourceName: vendor.nameAr,
+        details: {
+          vendorId: vendor.id,
+          inviteeUserId: target.id,
+          role,
+          permissions,
+          permissionWindows,
+          resourceScopes,
+          expiresAt: inv.expiresAt ?? null,
+        },
+      }),
+    );
     return this.invitationView(inv, target.fullName, vendor.nameAr);
   }
   /** فحص قابلية ربط مندوب بشركة قبل الدعوة وعند القبول: تابع لشركة
    *  تانية أو موقوف من المالك = 409 صريح. */
   private async assertCourierAttachable(vendor: Vendor, target: User) {
     const company = await this.ensureDeliveryCompanyForVendor(vendor);
-    const courier = await this.couriers.findOne({ where: { userId: target.id } });
+    const courier = await this.couriers.findOne({
+      where: { userId: target.id },
+    });
     if (!courier) return { company, courier: null };
     if (courier.companyId && courier.companyId !== company.id) {
-      throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+      throw new ConflictException(
+        'المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه',
+      );
     }
-    if (!courier.companyId && courier.company?.trim()
-      && courier.company.trim().toLowerCase() !== company.name.trim().toLowerCase()) {
-      throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+    if (
+      !courier.companyId &&
+      courier.company?.trim() &&
+      courier.company.trim().toLowerCase() !== company.name.trim().toLowerCase()
+    ) {
+      throw new ConflictException(
+        'المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه',
+      );
     }
     if (courier.status === 'suspended') {
-      throw new ConflictException('المندوب موقوف من مالك المنصة — الدعوة ما تلغيش الإيقاف');
+      throw new ConflictException(
+        'المندوب موقوف من مالك المنصة — الدعوة ما تلغيش الإيقاف',
+      );
     }
     return { company, courier };
   }
   /** دعوات النشاط (لصاحبه) — المعلّقة والمنتهية، بالاسم بس. */
   async listVendorInvitations(vendorId: string, user: AuthedUser) {
     const vendor = await this.vendorOwnerOrAdmin(vendorId, user);
-    const rows = await this.invitations.find({ where: { vendorId: vendor.id }, order: { createdAt: 'DESC' } });
+    const rows = await this.invitations.find({
+      where: { vendorId: vendor.id },
+      order: { createdAt: 'DESC' },
+    });
     const users = rows.length
-      ? await this.users.find({ where: rows.map((r) => ({ id: r.inviteeUserId })) })
+      ? await this.users.find({
+          where: rows.map((r) => ({ id: r.inviteeUserId })),
+        })
       : [];
     const nameById = new Map(users.map((u) => [u.id, u.fullName]));
-    return rows.map((r) => this.invitationView(r, nameById.get(r.inviteeUserId) ?? null, vendor.nameAr));
+    return rows.map((r) =>
+      this.invitationView(
+        r,
+        nameById.get(r.inviteeUserId) ?? null,
+        vendor.nameAr,
+      ),
+    );
   }
   /** R2-D201 — اسم حالة الدعوة بالعربي لرسالة التعارض (لا كلمة
    *  إنجليزية خام في وجه المستخدم). */
   private invitationStatusAr(status: string): string {
-    return { pending: 'معلّقة', accepted: 'مقبولة', rejected: 'مرفوضة', cancelled: 'ملغية' }[status] ?? status;
+    return (
+      {
+        pending: 'معلّقة',
+        accepted: 'مقبولة',
+        rejected: 'مرفوضة',
+        cancelled: 'ملغية',
+      }[status] ?? status
+    );
   }
   private invitationConflict(inv: VendorTeamInvitation): ConflictException {
     return new ConflictException(
-      `الدعوة دي ${this.invitationStatusAr(inv.status)} خلاص — الرد والإلغاء للدعوة المعلّقة بس، ومفيش إجراء تاني عليها`);
+      `الدعوة دي ${this.invitationStatusAr(inv.status)} خلاص — الرد والإلغاء للدعوة المعلّقة بس، ومفيش إجراء تاني عليها`,
+    );
   }
   /** صاحب النشاط يلغي دعوة معلّقة، ويوصل المدعو إشعار بالإلغاء.
    *  R2-D201: الانتقال pending→cancelled ذرّي داخل معاملة تقفل صف
    *  الدعوة — إلغاء وقبول متزامنان لا ينجحان معًا أبدًا؛ الخاسر 409
    *  عربي واضح، وإشعار الإلغاء يطلع مرة واحدة من الفائز بعد الالتزام. */
-  async cancelInvitation(vendorId: string, user: AuthedUser, invitationId: string) {
+  async cancelInvitation(
+    vendorId: string,
+    user: AuthedUser,
+    invitationId: string,
+  ) {
     const vendor = await this.vendorGrantOwnerOnly(vendorId, user);
     // Tier-1 step-up (auth/stepup-coverage): cancelling a pending
     // invitation revokes a permission grant before it lands — same
@@ -1923,7 +2846,8 @@ export class PeopleService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     // تجميد النشاط: إدارة دعوات الفريق كتابة نشاط وقت التجميد.
     assertActivityNotFrozen(vendor);
-    if (!UUID_RE.test(invitationId)) throw new NotFoundException('الدعوة غير موجودة');
+    if (!UUID_RE.test(invitationId))
+      throw new NotFoundException('الدعوة غير موجودة');
     const inv = await this.ds.transaction(async (tx) => {
       const row = await tx.findOne(VendorTeamInvitation, {
         where: { id: invitationId, vendorId: vendor.id },
@@ -1932,39 +2856,65 @@ export class PeopleService {
       if (!row) throw new NotFoundException('الدعوة غير موجودة');
       if (row.status !== 'pending') throw this.invitationConflict(row);
       const before = {
-        status: row.status, role: row.role,
+        status: row.status,
+        role: row.role,
         permissions: [...(row.permissions ?? [])],
         permissionWindows: visibleTeamWindows(row),
       };
       row.status = 'cancelled';
       row.respondedAt = new Date();
       const savedInv = await tx.save(row);
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, action: 'vendor_team.invitation_cancelled',
-        resourceType: 'vendor_team_invitation', resourceId: savedInv.id,
-        resourceName: vendor.nameAr,
-        details: {
-          vendorId: vendor.id, inviteeUserId: savedInv.inviteeUserId, before,
-          after: { status: savedInv.status, role: savedInv.role, permissions: before.permissions, permissionWindows: before.permissionWindows },
-        },
-      }));
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          action: 'vendor_team.invitation_cancelled',
+          resourceType: 'vendor_team_invitation',
+          resourceId: savedInv.id,
+          resourceName: vendor.nameAr,
+          details: {
+            vendorId: vendor.id,
+            inviteeUserId: savedInv.inviteeUserId,
+            before,
+            after: {
+              status: savedInv.status,
+              role: savedInv.role,
+              permissions: before.permissions,
+              permissionWindows: before.permissionWindows,
+            },
+          },
+        }),
+      );
       return savedInv;
     });
-    await this.notify(inv.inviteeUserId, 'team_invitation', 'أُلغيت دعوة انضمام',
+    await this.notify(
+      inv.inviteeUserId,
+      'team_invitation',
+      'أُلغيت دعوة انضمام',
       `ألغى نشاط «${vendor.nameAr}» دعوة انضمامك لفريقه.`,
-      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, senderName: vendor.nameAr });
+      {
+        invitationId: inv.id,
+        vendorId: vendor.id,
+        merchantName: vendor.nameAr,
+        senderName: vendor.nameAr,
+      },
+    );
     return this.invitationView(inv, null, vendor.nameAr);
   }
   /** دعواتي المعلّقة (للمدعو نفسه). */
   async myInvitations(userId: string) {
     const rows = await this.invitations.find({
-      where: { inviteeUserId: userId, status: 'pending' }, order: { createdAt: 'DESC' },
+      where: { inviteeUserId: userId, status: 'pending' },
+      order: { createdAt: 'DESC' },
     });
     const vendors = rows.length
-      ? await this.vendors.find({ where: rows.map((r) => ({ id: r.vendorId })) })
+      ? await this.vendors.find({
+          where: rows.map((r) => ({ id: r.vendorId })),
+        })
       : [];
     const nameById = new Map(vendors.map((v) => [v.id, v.nameAr]));
-    return rows.map((r) => this.invitationView(r, null, nameById.get(r.vendorId) ?? null));
+    return rows.map((r) =>
+      this.invitationView(r, null, nameById.get(r.vendorId) ?? null),
+    );
   }
   /** المدعو يقبل أو يرفض. القبول وحده هو اللي يفعّل: صف فريق
    *  بالدور والصلاحيات المعروضة، وللمندوب ربط انتمائه بالشركة
@@ -1982,44 +2932,68 @@ export class PeopleService {
    *  إشعار قبول واحد بالظبط مهما تزامنت النقرات. تعارض ربط
    *  المندوب بشركة تانية يفضل 409 والدعوة معلّقة (المعاملة
    *  تتراجع كلها). */
-  async respondInvitation(invitationId: string, user: AuthedUser, accept: boolean) {
-    if (!UUID_RE.test(invitationId)) throw new NotFoundException('الدعوة غير موجودة');
+  async respondInvitation(
+    invitationId: string,
+    user: AuthedUser,
+    accept: boolean,
+  ) {
+    if (!UUID_RE.test(invitationId))
+      throw new NotFoundException('الدعوة غير موجودة');
     // قراءة تمهيدية بلا قفل: لمعرفة النشاط والدور وتجهيز سجل
     // الشركة (للمندوب) قبل المعاملة — الحكم النهائي على الحالة
     // والملكية داخل المعاملة على الصف المقفول.
     const pre = await this.invitations.findOne({ where: { id: invitationId } });
     if (!pre) throw new NotFoundException('الدعوة غير موجودة');
-    if (pre.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
+    if (pre.inviteeUserId !== user.id)
+      throw new ForbiddenException(
+        'الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها',
+      );
     const vendor = await this.vendors.findOne({ where: { id: pre.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // تجميد النشاط: قبول الدعوة يفعّل عضوية وصلاحيات في نشاط
     // مجمّد — ممنوع لحد الفك؛ الرفض حق المدعو ويفضل شغال.
     if (accept) assertActivityNotFrozen(vendor);
-    const company = accept && pre.role === 'courier'
-      ? await this.ensureDeliveryCompanyForVendor(vendor)
-      : null;
+    const company =
+      accept && pre.role === 'courier'
+        ? await this.ensureDeliveryCompanyForVendor(vendor)
+        : null;
 
     const outcome = await this.ds.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-        [`team-invitation-respond:${user.id}`]);
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `team-invitation-respond:${user.id}`,
+      ]);
       const inv = await tx.findOne(VendorTeamInvitation, {
         where: { id: invitationId },
         lock: { mode: 'pessimistic_write' },
       });
       if (!inv) throw new NotFoundException('الدعوة غير موجودة');
-      if (inv.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
+      if (inv.inviteeUserId !== user.id)
+        throw new ForbiddenException(
+          'الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها',
+        );
       if (inv.status !== 'pending') throw this.invitationConflict(inv);
       const me = await tx.findOne(User, { where: { id: user.id } });
       if (!accept) {
         inv.status = 'rejected';
         inv.respondedAt = new Date();
         await tx.save(inv);
-        await tx.save(tx.create(AuditLog, {
-          actorId: user.id, action: 'vendor_team.invitation_rejected',
-          resourceType: 'vendor_team_invitation', resourceId: inv.id,
-          details: { vendorId: vendor.id, role: inv.role },
-        }));
-        return { inv, me, courier: null as Courier | null, courierCreated: false, teamRow: null as VendorTeamMember | null, permissions: [] as string[] };
+        await tx.save(
+          tx.create(AuditLog, {
+            actorId: user.id,
+            action: 'vendor_team.invitation_rejected',
+            resourceType: 'vendor_team_invitation',
+            resourceId: inv.id,
+            details: { vendorId: vendor.id, role: inv.role },
+          }),
+        );
+        return {
+          inv,
+          me,
+          courier: null as Courier | null,
+          courierCreated: false,
+          teamRow: null as VendorTeamMember | null,
+          permissions: [] as string[],
+        };
       }
       // القبول: للمندوب إعادة فحص الربط لحظة القبول على صف مقفول
       // (ممكن يكون ارتبط بشركة تانية بعد الدعوة) — التعارض 409
@@ -2038,33 +3012,52 @@ export class PeopleService {
         });
         if (existing) {
           if (existing.companyId && existing.companyId !== company!.id) {
-            throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+            throw new ConflictException(
+              'المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه',
+            );
           }
-          if (!existing.companyId && existing.company?.trim()
-            && existing.company.trim().toLowerCase() !== company!.name.trim().toLowerCase()) {
-            throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+          if (
+            !existing.companyId &&
+            existing.company?.trim() &&
+            existing.company.trim().toLowerCase() !==
+              company!.name.trim().toLowerCase()
+          ) {
+            throw new ConflictException(
+              'المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه',
+            );
           }
           if (existing.status === 'suspended') {
-            throw new ConflictException('المندوب موقوف من مالك المنصة — الدعوة ما تلغيش الإيقاف');
+            throw new ConflictException(
+              'المندوب موقوف من مالك المنصة — الدعوة ما تلغيش الإيقاف',
+            );
           }
           existing.companyId = company!.id;
           existing.company = company!.name;
           existing.affiliationSource = 'company';
-          if (existing.status === 'rejected') existing.status = 'pending_approval';
+          if (existing.status === 'rejected')
+            existing.status = 'pending_approval';
           courier = await tx.save(existing);
         } else {
-          courier = await tx.save(tx.create(Courier, {
-            userId: user.id, coverageAreas: [], status: 'pending_approval',
-            company: company!.name, companyId: company!.id, affiliationSource: 'company',
-            gpsAcknowledged: false,
-          }));
+          courier = await tx.save(
+            tx.create(Courier, {
+              userId: user.id,
+              coverageAreas: [],
+              status: 'pending_approval',
+              company: company!.name,
+              companyId: company!.id,
+              affiliationSource: 'company',
+              gpsAcknowledged: false,
+            }),
+          );
           courierCreated = true;
         }
       }
       // مدة المنح خلصت قبل القبول: قبولها يولّد عضوية منتهية —
       // رفض عربي واضح وصاحب النشاط يدعو من جديد بمدة جديدة.
       if (isGrantExpired(inv.expiresAt)) {
-        throw new ConflictException('مدة صلاحيات الدعوة دي خلصت قبل قبولها — اطلب من صاحب النشاط دعوة جديدة');
+        throw new ConflictException(
+          'مدة صلاحيات الدعوة دي خلصت قبل قبولها — اطلب من صاحب النشاط دعوة جديدة',
+        );
       }
       const permissions = this.cleanTeamPermissions(inv.permissions ?? []);
       // نوافذ الدعوة تُفعَّل لحظة القبول بس: «مدة من القبول» تبدأ
@@ -2080,7 +3073,9 @@ export class PeopleService {
       // يمسحاش بصمت — الدعوة تفضل معلّقة وصاحب النشاط ينهي المدة
       // أو يعدّل العضو الأول (§5).
       if (teamRow && visibleTeamWindows(teamRow).length) {
-        throw new ConflictException('عليك مدة مؤقتة شغالة أو جاية عند النشاط ده — صاحب النشاط ينهيها أو يعدّل عضويتك الأول وبعدين تقبل الدعوة، عشان ما تتمسحش من غير ما حد ياخد باله');
+        throw new ConflictException(
+          'عليك مدة مؤقتة شغالة أو جاية عند النشاط ده — صاحب النشاط ينهيها أو يعدّل عضويتك الأول وبعدين تقبل الدعوة، عشان ما تتمسحش من غير ما حد ياخد باله',
+        );
       }
       if (teamRow) {
         teamRow.role = inv.role;
@@ -2091,46 +3086,99 @@ export class PeopleService {
         teamRow.expiresAt = inv.expiresAt ?? null;
         teamRow = await tx.save(teamRow);
       } else {
-        teamRow = await tx.save(tx.create(VendorTeamMember, {
-          vendorId: vendor.id, userId: user.id, role: inv.role,
-          permissions, permissionWindows, resourceScopes: inv.resourceScopes ?? {},
-          status: 'active', addedBy: inv.invitedBy,
-          expiresAt: inv.expiresAt ?? null,
-        }));
+        teamRow = await tx.save(
+          tx.create(VendorTeamMember, {
+            vendorId: vendor.id,
+            userId: user.id,
+            role: inv.role,
+            permissions,
+            permissionWindows,
+            resourceScopes: inv.resourceScopes ?? {},
+            status: 'active',
+            addedBy: inv.invitedBy,
+            expiresAt: inv.expiresAt ?? null,
+          }),
+        );
       }
       inv.status = 'accepted';
       inv.respondedAt = new Date();
       await tx.save(inv);
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, actorName: me?.fullName ?? null,
-        action: 'vendor_team.invitation_accepted', resourceType: 'vendor_team_invitation',
-        resourceId: inv.id, resourceName: vendor.nameAr,
-        details: { vendorId: vendor.id, role: inv.role, permissions, permissionWindows, resourceScopes: inv.resourceScopes ?? {}, expiresAt: inv.expiresAt ?? null, courierId: courier?.id ?? null, courierCreated },
-      }));
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: me?.fullName ?? null,
+          action: 'vendor_team.invitation_accepted',
+          resourceType: 'vendor_team_invitation',
+          resourceId: inv.id,
+          resourceName: vendor.nameAr,
+          details: {
+            vendorId: vendor.id,
+            role: inv.role,
+            permissions,
+            permissionWindows,
+            resourceScopes: inv.resourceScopes ?? {},
+            expiresAt: inv.expiresAt ?? null,
+            courierId: courier?.id ?? null,
+            courierCreated,
+          },
+        }),
+      );
       return { inv, me, courier, courierCreated, teamRow, permissions };
     });
 
     // الإشعارات بعد الالتزام، من الفائز وحده — مرة واحدة بالظبط.
     const { inv, me, courier, courierCreated } = outcome;
     if (!accept) {
-      await this.notify(vendor.ownerId, 'team_invitation', 'رُفضت دعوة انضمام',
+      await this.notify(
+        vendor.ownerId,
+        'team_invitation',
+        'رُفضت دعوة انضمام',
         `رفض «${me?.fullName ?? 'العميل'}» دعوة الانضمام لفريق نشاط «${vendor.nameAr}» بدور «${roleAr(inv.role)}».`,
-        { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
+        {
+          invitationId: inv.id,
+          vendorId: vendor.id,
+          senderName: me?.fullName ?? null,
+        },
+      );
       return this.invitationView(inv, me?.fullName ?? null, vendor.nameAr);
     }
     // قبول الدعوة غيّر صلاحيات المدعو فورًا: اقفل بثه المفتوح
     // فيعيد الاتصال والمزامنة بنطاقه الجديد (تدقيق العقد §6) —
     // قبل إشعار القبول زي باقي مسارات تغيير الصلاحيات.
-    try { this.realtime?.closeUser(user.id, 'permissions-changed'); } catch { /* */ }
-    await this.notify(vendor.ownerId, 'team_invitation', 'قُبلت دعوة انضمام',
+    try {
+      this.realtime?.closeUser(user.id, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    await this.notify(
+      vendor.ownerId,
+      'team_invitation',
+      'قُبلت دعوة انضمام',
       `قبل «${me?.fullName ?? 'العميل'}» دعوة الانضمام لنشاط «${vendor.nameAr}» بدور «${roleAr(inv.role)}» وبقى تابعًا له.`,
-      { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
+      {
+        invitationId: inv.id,
+        vendorId: vendor.id,
+        senderName: me?.fullName ?? null,
+      },
+    );
     // R4-D407 — لا نسخة مرآة للمدعو الفاعل عن قبوله هو؛ صاحب
     // النشاط أخذ إشعار القبول فوق، والمدعو عرف بالدعوة أصلًا.
-    if (inv.role === 'courier' && (courierCreated || courier?.status === 'pending_approval')) {
-      await this.notifyAdmins('courier', 'طلب انضمام مسؤول توصيل جديد',
+    if (
+      inv.role === 'courier' &&
+      (courierCreated || courier?.status === 'pending_approval')
+    ) {
+      await this.notifyAdmins(
+        'courier',
+        'طلب انضمام مسؤول توصيل جديد',
         `قبل «${me?.fullName ?? 'المندوب'}» دعوة شركة «${vendor.nameAr}» مندوبًا تابعًا لها — راجع طلبه وفعّل حسابه`,
-        { courierId: courier?.id, actionKind: 'courier_approval', customerId: user.id, customerName: me?.fullName ?? null, userId: user.id });
+        {
+          courierId: courier?.id,
+          actionKind: 'courier_approval',
+          customerId: user.id,
+          customerName: me?.fullName ?? null,
+          userId: user.id,
+        },
+      );
     }
     return {
       ...this.invitationView(inv, me?.fullName ?? null, vendor.nameAr),
@@ -2139,9 +3187,16 @@ export class PeopleService {
   }
   /** الشركة تدعو مندوبها بالاسم + الموبايل بالظبط (دعوة معلّقة لحد
    *  قبوله — مفيش إضافة مباشرة). */
-  async inviteCompanyCourier(vendorId: string, user: AuthedUser, dto: CompanyAddCourierDto) {
+  async inviteCompanyCourier(
+    vendorId: string,
+    user: AuthedUser,
+    dto: CompanyAddCourierDto,
+  ) {
     return this.inviteTeamMember(vendorId, user, {
-      name: dto.name, phone: dto.phone, role: 'courier', permissions: dto.permissions,
+      name: dto.name,
+      phone: dto.phone,
+      role: 'courier',
+      permissions: dto.permissions,
       permissionWindows: dto.permissionWindows,
       expiresAt: dto.expiresAt,
     });
@@ -2149,7 +3204,14 @@ export class PeopleService {
   /** الشركة/التاجر يضبط صلاحيات موظفه/مندوبه التابع بكامل حريته
    *  ضمن جانب التاجر — admin-only مرفوضة عند الكتابة. الإشعار
    *  يوصل الموظف، ونسخته للشركة ما تتكررش لصاحبها الفاعل. */
-  async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown, permissionWindows?: unknown, expiresAtInput?: unknown) {
+  async setCompanyCourierPermissions(
+    vendorId: string,
+    user: AuthedUser,
+    courierId: string,
+    permissions: unknown,
+    permissionWindows?: unknown,
+    expiresAtInput?: unknown,
+  ) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
     // Tier-1 step-up: company-courier permission grant/revoke is the
@@ -2158,9 +3220,11 @@ export class PeopleService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
     assertActivityNotFrozen(vendor);
-    if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
+    if (!UUID_RE.test(courierId))
+      throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
-    if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
+    if (!courier || courier.companyId !== company.id)
+      throw new NotFoundException('المندوب ده مش تابع لشركتك');
     const clean = this.cleanTeamPermissions(permissions);
     // Timed allow/deny windows (same rbac engine as vendor-team —
     // deny wins, [startsAt,endsAt), auto-revert at read time; no
@@ -2168,9 +3232,10 @@ export class PeopleService {
     // windows (the company-card PATCH sends permissions only and
     // must never silently wipe a deny); an explicit list replaces
     // them, [] clears them — updateTeamMember semantics exactly.
-    const cleanWindows = permissionWindows === undefined
-      ? undefined
-      : this.cleanTeamWindows(permissionWindows, user.id);
+    const cleanWindows =
+      permissionWindows === undefined
+        ? undefined
+        : this.cleanTeamWindows(permissionWindows, user.id);
     let grantExpiresAt: Date | null | undefined;
     if (expiresAtInput !== undefined) {
       try {
@@ -2188,57 +3253,100 @@ export class PeopleService {
     // قافل فعليًا ويظهر في effectiveStatus بدل ما يتخفى.
     const actorName = await this.auditActorName(user.id);
     const row = await this.ds.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-        [`team-invite:${vendor.id}:${courier.userId}`]);
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `team-invite:${vendor.id}:${courier.userId}`,
+      ]);
       let existing = await tx.findOne(VendorTeamMember, {
         where: { vendorId: vendor.id, userId: courier.userId },
         lock: { mode: 'pessimistic_write' },
       });
-      const before = existing ? {
-        role: existing.role, permissions: [...(existing.permissions ?? [])],
-        status: existing.status, permissionWindows: visibleTeamWindows(existing),
-        expiresAt: existing.expiresAt ?? null,
-      } : null;
+      const before = existing
+        ? {
+            role: existing.role,
+            permissions: [...(existing.permissions ?? [])],
+            status: existing.status,
+            permissionWindows: visibleTeamWindows(existing),
+            expiresAt: existing.expiresAt ?? null,
+          }
+        : null;
       if (existing) {
         existing.permissions = clean;
         existing.status = 'active';
-        if (cleanWindows !== undefined) existing.permissionWindows = cleanWindows;
+        if (cleanWindows !== undefined)
+          existing.permissionWindows = cleanWindows;
         if (grantExpiresAt !== undefined) existing.expiresAt = grantExpiresAt;
         existing = await tx.save(existing);
       } else {
-        existing = await tx.save(tx.create(VendorTeamMember, {
-          vendorId: vendor.id, userId: courier.userId, role: 'courier',
-          permissions: clean, permissionWindows: cleanWindows ?? [], status: 'active', addedBy: user.id, expiresAt: grantExpiresAt ?? null,
-        }));
+        existing = await tx.save(
+          tx.create(VendorTeamMember, {
+            vendorId: vendor.id,
+            userId: courier.userId,
+            role: 'courier',
+            permissions: clean,
+            permissionWindows: cleanWindows ?? [],
+            status: 'active',
+            addedBy: user.id,
+            expiresAt: grantExpiresAt ?? null,
+          }),
+        );
       }
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, actorName,
-        action: 'delivery_company.courier_permissions_set', resourceType: 'delivery_company',
-        resourceId: company.id, resourceName: company.name,
-        details: {
-          vendorId: vendor.id, courierId: courier.id, permissions: clean, before,
-          after: {
-            role: existing.role, permissions: [...(existing.permissions ?? [])],
-            status: existing.status, permissionWindows: visibleTeamWindows(existing),
-            expiresAt: existing.expiresAt ?? null,
-            effectivePermissions: effectiveTeamPermissions(existing),
-            effectiveStatus: teamMembershipActive(existing) ? 'active' : 'inactive',
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName,
+          action: 'delivery_company.courier_permissions_set',
+          resourceType: 'delivery_company',
+          resourceId: company.id,
+          resourceName: company.name,
+          details: {
+            vendorId: vendor.id,
+            courierId: courier.id,
+            permissions: clean,
+            before,
+            after: {
+              role: existing.role,
+              permissions: [...(existing.permissions ?? [])],
+              status: existing.status,
+              permissionWindows: visibleTeamWindows(existing),
+              expiresAt: existing.expiresAt ?? null,
+              effectivePermissions: effectiveTeamPermissions(existing),
+              effectiveStatus: teamMembershipActive(existing)
+                ? 'active'
+                : 'inactive',
+            },
           },
-        },
-      }));
+        }),
+      );
       return existing;
     });
-    try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
-    const windowNote = cleanWindows !== undefined
-      ? (cleanWindows.length
-        ? ` ومعاها ${cleanWindows.map((w) => `${w.effect === 'deny' ? 'تعطيل' : 'تفعيل'} مؤقت لـ${w.code === null ? 'عضويتك كلها' : `صلاحية «${teamPermissionLabelAr(w.code)}»`} لحد ${w.endsAt} وبعدها يرجع زي ما كان`).join('، ')}.`
-        : ' واتشالت أي مدد مؤقتة كانت عليك — رجعت للوضع الدائم.')
-      : '';
-    await this.notify(courier.userId, 'team', 'اتحدّثت صلاحياتك عند الشركة',
+    try {
+      this.realtime?.closeUser(courier.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    const windowNote =
+      cleanWindows !== undefined
+        ? cleanWindows.length
+          ? ` ومعاها ${cleanWindows.map((w) => `${w.effect === 'deny' ? 'تعطيل' : 'تفعيل'} مؤقت لـ${w.code === null ? 'عضويتك كلها' : `صلاحية «${teamPermissionLabelAr(w.code)}»`} لحد ${w.endsAt} وبعدها يرجع زي ما كان`).join('، ')}.`
+          : ' واتشالت أي مدد مؤقتة كانت عليك — رجعت للوضع الدائم.'
+        : '';
+    await this.notify(
+      courier.userId,
+      'team',
+      'اتحدّثت صلاحياتك عند الشركة',
       `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)} (${grantExpiryLabelAr(row.expiresAt)}).${windowNote}`,
-      { vendorId: vendor.id, merchantName: company.name, courierId: courier.id, senderName: company.name, actorId: user.id });
+      {
+        vendorId: vendor.id,
+        merchantName: company.name,
+        courierId: courier.id,
+        senderName: company.name,
+        actorId: user.id,
+      },
+    );
     return {
-      courierId: courier.id, teamMemberId: row.id, permissions: clean,
+      courierId: courier.id,
+      teamMemberId: row.id,
+      permissions: clean,
       status: row.status,
       permissionWindows: visibleTeamWindows(row),
       effectivePermissions: effectiveTeamPermissions(row),
@@ -2250,7 +3358,11 @@ export class PeopleService {
    *  فريقه عند النشاط يتشال، ويوصله إشعار. مهمة شغالة في إيده تفضل
    *  بتاعته لحد ما يخلّصها بنفس المراحل — الإزالة تسري لقدام بس،
    *  وتوصيلاته اللي فاتت تفضل في سجله وكشفه هو. */
-  async removeCompanyCourier(vendorId: string, user: AuthedUser, courierId: string) {
+  async removeCompanyCourier(
+    vendorId: string,
+    user: AuthedUser,
+    courierId: string,
+  ) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
     // Tier-1 step-up: removal revokes affiliation + every company
@@ -2259,7 +3371,8 @@ export class PeopleService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
     assertActivityNotFrozen(vendor);
-    if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
+    if (!UUID_RE.test(courierId))
+      throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) {
       throw new NotFoundException('المندوب ده مش تابع لشركتك');
@@ -2272,36 +3385,77 @@ export class PeopleService {
     courier.company = null;
     courier.affiliationSource = null;
     const saved = await this.couriers.save(courier);
-    await this.team.delete({ vendorId: vendor.id, userId: courier.userId, role: 'courier' });
-    try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
-    await this.notify(courier.userId, 'courier_company', 'تمت إزالتك من شركة توصيل',
+    await this.team.delete({
+      vendorId: vendor.id,
+      userId: courier.userId,
+      role: 'courier',
+    });
+    try {
+      this.realtime?.closeUser(courier.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    await this.notify(
+      courier.userId,
+      'courier_company',
+      'تمت إزالتك من شركة توصيل',
       `شالتك شركة «${company.name}» من مناديبها — بقيت مندوبًا حرًا، ومهامك وإشعاراتك وكشفك المنفصل زي ما هم.`,
-      { courierId: courier.id, companyId: company.id, companyName: company.name, vendorId: vendor.id, senderName: company.name, actorId: user.id });
+      {
+        courierId: courier.id,
+        companyId: company.id,
+        companyName: company.name,
+        vendorId: vendor.id,
+        senderName: company.name,
+        actorId: user.id,
+      },
+    );
     // R4-D418: الإزالة قطعت الانتماء قبل الإشعار فلا مرآة — صاحب
     // الشركة يأخذ نسخته صراحةً لو الفاعل أدمن/غيره.
-    if (company.ownerUserId && company.ownerUserId !== user.id
-      && company.ownerUserId !== courier.userId) {
+    if (
+      company.ownerUserId &&
+      company.ownerUserId !== user.id &&
+      company.ownerUserId !== courier.userId
+    ) {
       const _rmName = await this.auditActorName(courier.userId);
-      await this.notify(company.ownerUserId, 'courier_company', 'أُزيل مندوب من شركتك',
+      await this.notify(
+        company.ownerUserId,
+        'courier_company',
+        'أُزيل مندوب من شركتك',
         `أُزيل المندوب «${_rmName ?? 'مسؤول التوصيل'}» من شركة «${company.name}» — بقى مندوبًا حرًا`,
-        { courierId: courier.id, companyId: company.id, companyName: company.name, vendorId: vendor.id, actorId: user.id });
+        {
+          courierId: courier.id,
+          companyId: company.id,
+          companyName: company.name,
+          vendorId: vendor.id,
+          actorId: user.id,
+        },
+      );
     }
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: await this.auditActorName(user.id),
-      action: 'delivery_company.courier_removed', resourceType: 'delivery_company',
-      resourceId: company.id, resourceName: company.name,
-      details: {
-        vendorId: vendor.id, courierId: courier.id, courierUserId: courier.userId,
-        before: teamRowBefore ? {
-          role: teamRowBefore.role,
-          permissions: [...(teamRowBefore.permissions ?? [])],
-          status: teamRowBefore.status,
-          permissionWindows: visibleTeamWindows(teamRowBefore),
-          expiresAt: teamRowBefore.expiresAt ?? null,
-        } : null,
-        after: null,
-      },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        actorName: await this.auditActorName(user.id),
+        action: 'delivery_company.courier_removed',
+        resourceType: 'delivery_company',
+        resourceId: company.id,
+        resourceName: company.name,
+        details: {
+          vendorId: vendor.id,
+          courierId: courier.id,
+          courierUserId: courier.userId,
+          before: teamRowBefore
+            ? {
+                role: teamRowBefore.role,
+                permissions: [...(teamRowBefore.permissions ?? [])],
+                status: teamRowBefore.status,
+                permissionWindows: visibleTeamWindows(teamRowBefore),
+                expiresAt: teamRowBefore.expiresAt ?? null,
+              }
+            : null,
+          after: null,
+        },
+      }),
+    );
     return { ...this.courierView(saved), removed: true };
   }
 
@@ -2314,14 +3468,22 @@ export class PeopleService {
    *  2026-12-15: يقدر يفوّض أي حاجة لموظفينه). المقيّد بنطاق نشاط
    *  لا يقرأ كشف مندوب منصة — الكود لازم يكون بلا نطاق، والفيتو
    *  المؤقت (option toggle) يسري عبر effectivePermissions. */
-  async courierStatement(courierId: string, user: AuthedUser, from: string | null, to: string | null) {
-    if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
+  async courierStatement(
+    courierId: string,
+    user: AuthedUser,
+    from: string | null,
+    to: string | null,
+  ) {
+    if (!UUID_RE.test(courierId))
+      throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier) throw new NotFoundException('المندوب غير موجود');
     const me = await this.users.findOne({ where: { id: user.id } });
     let allowed = courier.userId === user.id || me?.role === 'admin';
     if (!allowed && courier.companyId) {
-      const company = await this.companies.findOne({ where: { id: courier.companyId } });
+      const company = await this.companies.findOne({
+        where: { id: courier.companyId },
+      });
       allowed = !!company && company.ownerUserId === user.id;
     }
     if (!allowed) {
@@ -2330,70 +3492,126 @@ export class PeopleService {
       // courier's cash position. effectivePermissions is already
       // toggle-veto filtered, so a disabled code opens nothing.
       const eff = await effectivePermissions(this.ds, user);
-      allowed = !eff.scopeVendorId
-        && (eff.permissions.includes('*')
-          || eff.permissions.includes('couriers.manage')
-          || eff.permissions.includes('subscriptions.manage'));
+      allowed =
+        !eff.scopeVendorId &&
+        (eff.permissions.includes('*') ||
+          eff.permissions.includes('couriers.manage') ||
+          eff.permissions.includes('subscriptions.manage'));
     }
-    if (!allowed) throw new ForbiddenException('كشف المندوب له ولمالك المنصة وصاحب شركته أو من منحه المالك صلاحية المندوبين/الاشتراكات بس');
-    if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
-      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
+    if (!allowed)
+      throw new ForbiddenException(
+        'كشف المندوب له ولمالك المنصة وصاحب شركته أو من منحه المالك صلاحية المندوبين/الاشتراكات بس',
+      );
+    if (
+      (from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) ||
+      (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))
+    ) {
+      throw new BadRequestException(
+        'تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD',
+      );
     }
-    if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
-    const deliveries = (await this.deliveries.find({
-      where: { courierId: courier.id, status: 'delivered' },
-    })).filter((d) => !!d.deliveredAt);
-    const orderIds = [...new Set(deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]))];
+    if (from && to && from > to)
+      throw new BadRequestException(
+        'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
+      );
+    const deliveries = (
+      await this.deliveries.find({
+        where: { courierId: courier.id, status: 'delivered' },
+      })
+    ).filter((d) => !!d.deliveredAt);
+    const orderIds = [
+      ...new Set(
+        deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]),
+      ),
+    ];
     const orders = orderIds.length
-      ? await this.ds.getRepository(Order).find({ where: orderIds.map((id) => ({ id })) })
+      ? await this.ds
+          .getRepository(Order)
+          .find({ where: orderIds.map((id) => ({ id })) })
       : [];
     const orderById = new Map(orders.map((o) => [o.id, o]));
-    const vendorIds = [...new Set(orders.map((o) => o.vendorId).filter((x): x is string => !!x))];
+    const vendorIds = [
+      ...new Set(orders.map((o) => o.vendorId).filter((x): x is string => !!x)),
+    ];
     const vendors = vendorIds.length
-      ? await this.vendors.find({ where: vendorIds.map((id: string) => ({ id })) })
+      ? await this.vendors.find({
+          where: vendorIds.map((id: string) => ({ id })),
+        })
       : [];
     const vendorNameById = new Map(vendors.map((v) => [v.id, v.nameAr]));
     const owner = await this.users.findOne({ where: { id: courier.userId } });
-    const statement = computeCourierStatement(deliveries.map((d) => {
-      const anchor = orderById.get(d.orderId);
-      // مهمة مجموعة: نقدية COD بحوزته هي مجموع طلبات المجموعة اللي
-      // لسه pending_cod (مال كل تاجر فيها)، والأجر أجر المهمة الواحدة.
-      const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
-        .map((id) => orderById.get(id)).filter((o): o is Order => !!o);
-      const cashOrders = group.filter((o) => o.paymentStatus === 'pending_cod');
-      return {
-        deliveryId: d.id, orderId: d.orderId,
-        orderNumber: anchor?.orderNumber ?? null,
-        vendorId: anchor?.vendorId ?? null,
-        vendorName: anchor?.vendorId ? (vendorNameById.get(anchor.vendorId) ?? null) : null,
-        fee: Number(d.fee), deliveredAt: d.deliveredAt!,
-        orderPaymentStatus: cashOrders.length ? 'pending_cod' : (anchor?.paymentStatus ?? null),
-        orderTotal: cashOrders.reduce((s, o) => s + (Number(o.total) || 0), 0),
-      };
-    }), { from, to });
+    const statement = computeCourierStatement(
+      deliveries.map((d) => {
+        const anchor = orderById.get(d.orderId);
+        // مهمة مجموعة: نقدية COD بحوزته هي مجموع طلبات المجموعة اللي
+        // لسه pending_cod (مال كل تاجر فيها)، والأجر أجر المهمة الواحدة.
+        const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
+          .map((id) => orderById.get(id))
+          .filter((o): o is Order => !!o);
+        const cashOrders = group.filter(
+          (o) => o.paymentStatus === 'pending_cod',
+        );
+        return {
+          deliveryId: d.id,
+          orderId: d.orderId,
+          orderNumber: anchor?.orderNumber ?? null,
+          vendorId: anchor?.vendorId ?? null,
+          vendorName: anchor?.vendorId
+            ? (vendorNameById.get(anchor.vendorId) ?? null)
+            : null,
+          fee: Number(d.fee),
+          deliveredAt: d.deliveredAt!,
+          orderPaymentStatus: cashOrders.length
+            ? 'pending_cod'
+            : (anchor?.paymentStatus ?? null),
+          orderTotal: cashOrders.reduce(
+            (s, o) => s + (Number(o.total) || 0),
+            0,
+          ),
+        };
+      }),
+      { from, to },
+    );
     const view = this.courierView(courier);
     return {
       courier: {
-        id: courier.id, userId: courier.userId, name: owner?.fullName ?? '',
-        status: courier.status, companyId: courier.companyId ?? null,
-        company: view.company, affiliationLabel: view.affiliationLabel,
+        id: courier.id,
+        userId: courier.userId,
+        name: owner?.fullName ?? '',
+        status: courier.status,
+        companyId: courier.companyId ?? null,
+        company: view.company,
+        affiliationLabel: view.affiliationLabel,
         affiliationSource: courier.affiliationSource ?? null,
         freelance: !courier.companyId && !view.company,
       },
-      from, to,
+      from,
+      to,
       rows: statement.rows,
       totals: statement.totals,
     };
   }
 
   /** كشف المندوب لنفسه (GET /couriers/me/statement). */
-  async myCourierStatement(userId: string, from: string | null, to: string | null) {
+  async myCourierStatement(
+    userId: string,
+    from: string | null,
+    to: string | null,
+  ) {
     const courier = await this.couriers.findOne({ where: { userId } });
     if (!courier) throw new NotFoundException('ملف المندوب غير موجود');
-    return this.courierStatement(courier.id, { id: userId } as AuthedUser, from, to);
+    return this.courierStatement(
+      courier.id,
+      { id: userId } as AuthedUser,
+      from,
+      to,
+    );
   }
   listCouriers(status?: string) {
-    return this.couriers.find({ where: status ? { status: status as Courier['status'] } : {}, order: { createdAt: 'DESC' } });
+    return this.couriers.find({
+      where: status ? { status: status as Courier['status'] } : {},
+      order: { createdAt: 'DESC' },
+    });
   }
   /** Admin list enriched with the courier's account name/phone (couriers
    *  have no name column of their own — the name lives on the User).
@@ -2407,7 +3625,9 @@ export class PeopleService {
       ? await this.users.find({ where: list.map((c) => ({ id: c.userId })) })
       : [];
     const byId: Record<string, (typeof users)[number]> = {};
-    users.forEach((u) => { byId[u.id] = u; });
+    users.forEach((u) => {
+      byId[u.id] = u;
+    });
     return list.map((c) => ({
       ...this.courierView(c),
       availability: eff.get(c.id)?.availability ?? c.availability,
@@ -2417,7 +3637,12 @@ export class PeopleService {
       phone: byId[c.userId]?.phone ?? null,
     }));
   }
-  async setCourierStatus(id: string, status: Courier['status'], adminId: string, sid?: string | null) {
+  async setCourierStatus(
+    id: string,
+    status: Courier['status'],
+    adminId: string,
+    sid?: string | null,
+  ) {
     await assertStepUpFor(this.ds, adminId, sid ?? null); // Tier-1: courier approve/reject/suspend
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
@@ -2426,9 +3651,15 @@ export class PeopleService {
     // حماية التسلسل: موظف ممنوح couriers.approve لا يوقف/يرفض
     // حساب توصيل مديره (نفس قاعدة حذف حساب المدير).
     if (await isManagerOf(this.ds, adminId, c.userId)) {
-      throw new ForbiddenException('ممنوع تتصرف في حساب توصيل مديرك — حماية التسلسل');
+      throw new ForbiddenException(
+        'ممنوع تتصرف في حساب توصيل مديرك — حماية التسلسل',
+      );
     }
-    await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, c.userId);
+    await assertNotSelfDealing(
+      this.ds,
+      { id: adminId } as AuthedUser,
+      c.userId,
+    );
     // Fix round 18 (B-03): the transition matters, not just the target.
     // An unsuspend (suspended -> approved) is a RESUMPTION, not a new
     // approval — it must not re-send «تم اعتماد حساب التوصيل» nor
@@ -2443,9 +3674,14 @@ export class PeopleService {
     // courier row and its company mirror share it, later cycles differ.
     const courierEventId = `courier-status-${randomUUID()}`;
     await this.couriers.save(c);
-    await this.audit.save(this.audit.create({
-      actorId: adminId, action: `courier.${status}`, resourceType: 'courier', resourceId: id,
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: adminId,
+        action: `courier.${status}`,
+        resourceType: 'courier',
+        resourceId: id,
+      }),
+    );
     // Phase 3 (mirrors the vendor promotion in Phase 2): approving a courier
     // promotes his account from customer to courier so he gains
     // deliveries.accept / deliveries.update_status. Admins, vendors and
@@ -2455,21 +3691,30 @@ export class PeopleService {
       if (u && u.role === 'customer' && !u.customRoleId) {
         u.role = 'courier';
         await this.users.save(u);
-        await this.audit.save(this.audit.create({
-          actorId: adminId, action: 'user.promoted_to_courier', resourceType: 'user',
-          resourceId: u.id, details: { courierId: c.id },
-        }));
+        await this.audit.save(
+          this.audit.create({
+            actorId: adminId,
+            action: 'user.promoted_to_courier',
+            resourceType: 'user',
+            resourceId: u.id,
+            details: { courierId: c.id },
+          }),
+        );
       }
       // Finish-line onboarding: the approval note must not promise
       // open tasks to a courier whose delivery profile is still
       // empty (no vehicle / no coverage areas) — his pool stays gated
       // until he completes «بيانات التوصيل»; say so plainly instead.
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-      await this.notify(c.userId, 'courier', 'تم اعتماد حساب التوصيل',
+      await this.notify(
+        c.userId,
+        'courier',
+        'تم اعتماد حساب التوصيل',
         courierProfileIncomplete(c)
           ? 'اعتمد مالك المنصة حساب التوصيل الخاص بك — أكمل بيانات التوصيل (وسيلة النقل ومناطق التغطية) من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل.'
           : 'اعتمد مالك المنصة حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك الآن.',
-        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId },
+      );
     }
     // Fix round 18 (B-03): suspending notifies the courier (mirrors the
     // approve notification; same type/data shape). The status alone
@@ -2477,21 +3722,33 @@ export class PeopleService {
     // updateLocation 403s non-approved — so the role is NOT demoted.
     if (status === 'suspended') {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-      await this.notify(c.userId, 'courier', 'تم إيقاف حساب التوصيل مؤقتًا',
+      await this.notify(
+        c.userId,
+        'courier',
+        'تم إيقاف حساب التوصيل مؤقتًا',
         'أوقف مالك المنصة حساب التوصيل الخاص بك مؤقتًا — لن تصلك مهام جديدة حتى يعيد تفعيله.',
-        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId },
+      );
     }
     // R4-D415: الرفض وفك الإيقاف كانا صامتين — المندوب يعرف،
     // وشركته تأخذ مرآة نوع courier (انتماؤه باقٍ في الحالتين).
     if (status === 'rejected' && prevStatus !== 'rejected') {
-      await this.notify(c.userId, 'courier', 'لم يُعتمد حساب التوصيل',
+      await this.notify(
+        c.userId,
+        'courier',
+        'لم يُعتمد حساب التوصيل',
         'راجع مالك المنصة طلب انضمامك كمسؤول توصيل ولم يعتمده — تواصل مع الإدارة لو عندك استفسار.',
-        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId },
+      );
     }
     if (status === 'approved' && prevStatus === 'suspended') {
-      await this.notify(c.userId, 'courier', 'اتفعّل حساب التوصيل من جديد',
+      await this.notify(
+        c.userId,
+        'courier',
+        'اتفعّل حساب التوصيل من جديد',
         'فكّ مالك المنصة إيقاف حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك من جديد.',
-        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId },
+      );
     }
     return this.courierView(c);
   }
@@ -2505,9 +3762,15 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
-    await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, c.userId);
-    if (c.status === 'suspended') throw new ConflictException('المندوب موقوف أصلًا');
-    if (c.status === 'pending_approval' || c.status === 'rejected') throw new ConflictException('المندوب ده عمره ما اتعتمد');
+    await assertNotSelfDealing(
+      this.ds,
+      { id: adminId } as AuthedUser,
+      c.userId,
+    );
+    if (c.status === 'suspended')
+      throw new ConflictException('المندوب موقوف أصلًا');
+    if (c.status === 'pending_approval' || c.status === 'rejected')
+      throw new ConflictException('المندوب ده عمره ما اتعتمد');
     return this.setCourierStatus(id, 'suspended', adminId, sid);
   }
   /** Fix round 18 (B-03, D-ROL-8) — resume a suspended courier. 409
@@ -2518,8 +3781,13 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
-    await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, c.userId);
-    if (c.status !== 'suspended') throw new ConflictException('المندوب مش موقوف أصلًا');
+    await assertNotSelfDealing(
+      this.ds,
+      { id: adminId } as AuthedUser,
+      c.userId,
+    );
+    if (c.status !== 'suspended')
+      throw new ConflictException('المندوب مش موقوف أصلًا');
     return this.setCourierStatus(id, 'approved', adminId, sid);
   }
   /** Owner hard-delete of a courier (Ahmed 2026-11-28: the owner can
@@ -2541,7 +3809,9 @@ export class PeopleService {
     // R64 (D0) — الحساب المرتبط محمي؟ (حساب أحمد 01000000004
     // مسؤول توصيل — لا يُحذف سجله أبدًا).
     if (await isManagerOf(this.ds, admin.id, c.userId)) {
-      throw new ForbiddenException('ممنوع تمسح حساب توصيل مديرك — حماية التسلسل');
+      throw new ForbiddenException(
+        'ممنوع تمسح حساب توصيل مديرك — حماية التسلسل',
+      );
     }
     await assertNotSelfDealing(this.ds, admin, c.userId);
     const linkedUser = await this.users.findOne({ where: { id: c.userId } });
@@ -2552,9 +3822,14 @@ export class PeopleService {
     const _delCompanyId = c.companyId ?? null;
     await this.deliveries.update({ courierId: id }, { courierId: null });
     await this.couriers.remove(c);
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'courier.deleted', resourceType: 'courier', resourceId: id,
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'courier.deleted',
+        resourceType: 'courier',
+        resourceId: id,
+      }),
+    );
     const u = await this.users.findOne({ where: { id: userId } });
     if (u && u.role === 'courier' && !u.customRoleId) {
       const remaining = await this.couriers.count({ where: { userId } });
@@ -2564,16 +3839,35 @@ export class PeopleService {
       }
     }
     // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-    await this.notify(userId, 'courier', 'تم حذف حساب التوصيل',
-      'حذف مالك المنصة حساب التوصيل الخاص بك نهائيًا.', { courierId: id, senderName: 'مالك المنصة' });
+    await this.notify(
+      userId,
+      'courier',
+      'تم حذف حساب التوصيل',
+      'حذف مالك المنصة حساب التوصيل الخاص بك نهائيًا.',
+      { courierId: id, senderName: 'مالك المنصة' },
+    );
     // R4-D418: حذف مندوب شركة يقطع المرآة — شركته تُشعَر صراحةً.
     if (_delCompanyId) {
-      const _delCompany = await this.companies.findOne({ where: { id: _delCompanyId } });
-      if (_delCompany?.ownerUserId && _delCompany.ownerUserId !== userId
-        && _delCompany.ownerUserId !== admin.id) {
-        await this.notify(_delCompany.ownerUserId, 'courier', 'اتحذف مندوب من شركتك',
+      const _delCompany = await this.companies.findOne({
+        where: { id: _delCompanyId },
+      });
+      if (
+        _delCompany?.ownerUserId &&
+        _delCompany.ownerUserId !== userId &&
+        _delCompany.ownerUserId !== admin.id
+      ) {
+        await this.notify(
+          _delCompany.ownerUserId,
+          'courier',
+          'اتحذف مندوب من شركتك',
           `حذف مالك المنصة حساب مندوب تابع لشركة «${_delCompany.name}» نهائيًا.`,
-          { courierId: id, companyId: _delCompany.id, senderName: 'مالك المنصة', actorId: admin.id });
+          {
+            courierId: id,
+            companyId: _delCompany.id,
+            senderName: 'مالك المنصة',
+            actorId: admin.id,
+          },
+        );
       }
     }
     return { deleted: true, courierId: id };
@@ -2584,28 +3878,43 @@ export class PeopleService {
     }
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('ملف المندوب غير موجود');
-    if (c.status !== 'approved') throw new ForbiddenException('حساب التوصيل مش معتمد أو موقوف — ما تقدرش تغيّر حالة التوفر');
+    if (c.status !== 'approved')
+      throw new ForbiddenException(
+        'حساب التوصيل مش معتمد أو موقوف — ما تقدرش تغيّر حالة التوفر',
+      );
     // B03 COU-003: backend authoritative — an active delivery means
     // busy; 'available' is rejected, never queued or stored.
     if (availability === 'available') {
       const eff = await this.effectiveAvailability([c]);
       if (eff.get(c.id)?.hasActiveDelivery) {
-        throw new ConflictException('عندك توصيلة شغالة دلوقتي — حالتك مشغول لحد ما تخلّصها');
+        throw new ConflictException(
+          'عندك توصيلة شغالة دلوقتي — حالتك مشغول لحد ما تخلّصها',
+        );
       }
     }
-    c.availability = availability; c.availabilitySource = 'manual';
+    c.availability = availability;
+    c.availabilitySource = 'manual';
     const saved = await this.couriers.save(c);
-    await this.audit.save(this.audit.create({
-      actorId: userId, action: 'courier.availability_changed', resourceType: 'courier', resourceId: c.id,
-      details: { availability, self: true },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: userId,
+        action: 'courier.availability_changed',
+        resourceType: 'courier',
+        resourceId: c.id,
+        details: { availability, self: true },
+      }),
+    );
     return this.courierView(saved);
   }
   /** Fix round 18 (B-07, A-05) — the OWNER sets a courier's availability
    *  by courier id (the only route before this was the courier's own
    *  PATCH /couriers/me/availability). Same manual semantics as
    *  setAvailability (never auto-healed), audited with the admin id. */
-  async setAvailabilityByCourierId(id: string, availability: 'available' | 'busy', adminId: string) {
+  async setAvailabilityByCourierId(
+    id: string,
+    availability: 'available' | 'busy',
+    adminId: string,
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
@@ -2613,15 +3922,23 @@ export class PeopleService {
     if (availability === 'available') {
       const eff = await this.effectiveAvailability([c]);
       if (eff.get(c.id)?.hasActiveDelivery) {
-        throw new ConflictException('المندوب عنده توصيلة شغالة — حالته مشغول لحد ما يخلّصها');
+        throw new ConflictException(
+          'المندوب عنده توصيلة شغالة — حالته مشغول لحد ما يخلّصها',
+        );
       }
     }
-    c.availability = availability; c.availabilitySource = 'manual';
+    c.availability = availability;
+    c.availabilitySource = 'manual';
     const saved = await this.couriers.save(c);
-    await this.audit.save(this.audit.create({
-      actorId: adminId, action: 'courier.availability_changed', resourceType: 'courier', resourceId: id,
-      details: { availability },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: adminId,
+        action: 'courier.availability_changed',
+        resourceType: 'courier',
+        resourceId: id,
+        details: { availability },
+      }),
+    );
     return this.courierView(saved);
   }
   /** D7 — courier posts his live position (free browser geolocation API:
@@ -2638,16 +3955,21 @@ export class PeopleService {
       // ويخالف إلزام الموقع طول التوصيل. الموقوف صاحب مهمة نشطة
       // (accepted/picked_up/on_way) يبث موقعه لإنهائها بس؛ بلا مهمة
       // نشطة يفضل 403 زي أي غير معتمد.
-      const active = c.status === 'suspended' ? await this.deliveries.findOne({
-        where: [
-          { courierId: c.id, status: 'accepted' },
-          { courierId: c.id, status: 'picked_up' },
-          { courierId: c.id, status: 'on_way' },
-        ],
-      }) : null;
+      const active =
+        c.status === 'suspended'
+          ? await this.deliveries.findOne({
+              where: [
+                { courierId: c.id, status: 'accepted' },
+                { courierId: c.id, status: 'picked_up' },
+                { courierId: c.id, status: 'on_way' },
+              ],
+            })
+          : null;
       if (!active) throw new ForbiddenException('المندوب لسه مش معتمد');
     }
-    c.lat = lat; c.lng = lng; c.lastLocationAt = new Date();
+    c.lat = lat;
+    c.lng = lng;
+    c.lastLocationAt = new Date();
     const saved = await this.couriers.save(c);
     // تنبيه «المندوب قرب منك» (فكرة 8) — بعد حفظ الموقع الحي مباشرة.
     // الفحص معزول الفشل تمامًا (انظر maybeNotifyCourierNearby) فلا
@@ -2677,19 +3999,30 @@ export class PeopleService {
    *  - مهمة المجموعة القريبة (groupOrderIds): مشوار واحد لعنوان
    *    واحد، فإشعار واحد بالطلب الأساسي (anchor) يكفي العميل بدل
    *    إشعار لكل طلب في المجموعة. */
-  private async maybeNotifyCourierNearby(c: Courier, lat: number, lng: number): Promise<void> {
+  private async maybeNotifyCourierNearby(
+    c: Courier,
+    lat: number,
+    lng: number,
+  ): Promise<void> {
     try {
-      const jobs = await this.deliveries.find({ where: [
-        { courierId: c.id, status: 'picked_up' },
-        { courierId: c.id, status: 'on_way' },
-      ] });
+      const jobs = await this.deliveries.find({
+        where: [
+          { courierId: c.id, status: 'picked_up' },
+          { courierId: c.id, status: 'on_way' },
+        ],
+      });
       if (!jobs.length) return;
       const ordersRepo = this.ds.getRepository(Order);
       for (const d of jobs) {
         if (d.courierNearbyNotifiedAt) continue; // أُرسل من قبل — مرة واحدة بس
         const order = await ordersRepo.findOne({ where: { id: d.orderId } });
         if (!order) continue;
-        const check = courierNearDestination(lat, lng, numCoord(order.deliveryLat), numCoord(order.deliveryLng));
+        const check = courierNearDestination(
+          lat,
+          lng,
+          numCoord(order.deliveryLat),
+          numCoord(order.deliveryLng),
+        );
         if (!check || !check.near) continue;
         // حجز ذرّي للعلَم قبل الإرسال: الفائز الوحيد يكمل.
         const claimed = await this.deliveries.update(
@@ -2698,14 +4031,20 @@ export class PeopleService {
         );
         if ((claimed.affected ?? 0) !== 1) continue;
         const vendor = order.vendorId
-          ? await this.vendors.findOne({ where: { id: order.vendorId } }).catch(() => null)
+          ? await this.vendors
+              .findOne({ where: { id: order.vendorId } })
+              .catch(() => null)
           : null;
         const titleAr = 'المندوب قرب منك';
         const bodyAr = `المندوب على بعد حوالي ${etaMinutesAr(check.etaMinutes)} من مكان التوصيل — جهّز نفسك لاستلام طلبك رقم ${order.orderNumber}.`;
         await this.notify(order.userId, 'courier_nearby', titleAr, bodyAr, {
-          orderId: order.id, orderNumber: order.orderNumber, deliveryId: d.id,
-          courierId: c.id, customerId: order.userId,
-          merchantName: vendor?.nameAr ?? null, vendorId: order.vendorId,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          deliveryId: d.id,
+          courierId: c.id,
+          customerId: order.userId,
+          merchantName: vendor?.nameAr ?? null,
+          vendorId: order.vendorId,
         });
         // R4-D447: لا push ثانٍ هنا — notify() أعلاه يرسل الـpush
         // أصلًا بوسم order-<id> ووجهة الطلب؛ الثاني بوسم مختلف كان
@@ -2713,14 +4052,19 @@ export class PeopleService {
         // القائم (مرة واحدة لكل مهمة بعلم courierNearbyNotifiedAt)
         // كما هو: مهمة/حالة جديدة بعلم جديد تُشعِر من جديد.
       }
-    } catch { /* عزل كامل: الإشعار لا يُسقِط تحديث الموقع أبدًا */ }
+    } catch {
+      /* عزل كامل: الإشعار لا يُسقِط تحديث الموقع أبدًا */
+    }
   }
   async myCourier(userId: string) {
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) return null;
     const eff = await this.effectiveAvailability([c]);
-    return { ...this.courierView(c), availability: eff.get(c.id)?.availability ?? c.availability,
-      hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false };
+    return {
+      ...this.courierView(c),
+      availability: eff.get(c.id)?.availability ?? c.availability,
+      hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false,
+    };
   }
   /** Fix round 15 (R-38, BD-4): GET /couriers/me/location — the read
    *  twin of POST /couriers/me/location (which was the only half
@@ -2731,7 +4075,14 @@ export class PeopleService {
    *  instead of an error. Never 404s. */
   async myLocation(userId: string) {
     const c = await this.couriers.findOne({ where: { userId } });
-    if (!c) return { courierId: null, lat: null, lng: null, lastLocationAt: null, hasLocation: false };
+    if (!c)
+      return {
+        courierId: null,
+        lat: null,
+        lng: null,
+        lastLocationAt: null,
+        hasLocation: false,
+      };
     const has = c.lat != null && c.lng != null;
     return {
       courierId: c.id,
@@ -2763,7 +4114,11 @@ export class PeopleService {
   static readonly SUBSCRIPTION_TIERS_KEY = 'subscription_tiers';
   static readonly DEFAULT_TIER_SIZE = 'standard';
   /** R35 — the DB tier rows (AppConfig `subscription_tiers` value). */
-  static readonly DEFAULT_SUBSCRIPTION_TIERS: { category: string; size: string; amount: number }[] = [
+  static readonly DEFAULT_SUBSCRIPTION_TIERS: {
+    category: string;
+    size: string;
+    amount: number;
+  }[] = [
     { category: 'sports', size: 'standard', amount: 600 },
     { category: 'restaurants', size: 'standard', amount: 500 },
     { category: 'fashion', size: 'standard', amount: 300 },
@@ -2786,39 +4141,66 @@ export class PeopleService {
   /** In-process tier cache (5 min TTL, invalidated on PATCH): the
    *  tiers are read on the subscribers hot path (heal probe), so a
    *  short cache keeps that read at one round trip. */
-  private tiersCache: { at: number; tiers: { category: string; size: string; amount: number }[] } | null = null;
+  private tiersCache: {
+    at: number;
+    tiers: { category: string; size: string; amount: number }[];
+  } | null = null;
   /** Phase6 Team C: cross-instance invalidation hook (main.ts bus
    *  subscriber) — next getCategoryTiers re-reads the DB row. */
-  clearTiersCache(): void { this.tiersCache = null; }
+  clearTiersCache(): void {
+    this.tiersCache = null;
+  }
 
   /** R35 (P1-6) — the tier table from the DB, seeded from
    *  DEFAULT_SUBSCRIPTION_TIERS on first read. Never falls back to
    *  the constant except to seed the row. */
-  async getCategoryTiers(tx?: TermsTx): Promise<{ category: string; size: string; amount: number }[]> {
-    if (this.tiersCache && Date.now() - this.tiersCache.at < 5 * 60 * 1000) return this.tiersCache.tiers;
+  async getCategoryTiers(
+    tx?: TermsTx,
+  ): Promise<{ category: string; size: string; amount: number }[]> {
+    if (this.tiersCache && Date.now() - this.tiersCache.at < 5 * 60 * 1000)
+      return this.tiersCache.tiers;
     const config = tx ? tx.mgr.getRepository(AppConfig) : this.config;
     const readRow = (repo: Repository<AppConfig>) =>
-      repo.findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } }).catch(() => null);
+      repo
+        .findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } })
+        .catch(() => null);
     const row = tx
-      ? await this.termsSavepoint(tx, (t) => readRow(t.mgr.getRepository(AppConfig)))
+      ? await this.termsSavepoint(tx, (t) =>
+          readRow(t.mgr.getRepository(AppConfig)),
+        )
       : await readRow(config);
-    let tiers: { category: string; size: string; amount: number }[] | null = null;
+    let tiers: { category: string; size: string; amount: number }[] | null =
+      null;
     if (row && Array.isArray(row.value)) {
       tiers = (row.value as unknown[])
         .map((t) => recordOf(t))
-        .filter((t): t is Record<string, unknown> =>
-          !!t && typeof t.category === 'string' && Number.isFinite(Number(t.amount)))
-        .map((t) => ({ category: t.category as string, size: scalarString(t.size || PeopleService.DEFAULT_TIER_SIZE), amount: Number(t.amount) }));
+        .filter(
+          (t): t is Record<string, unknown> =>
+            !!t &&
+            typeof t.category === 'string' &&
+            Number.isFinite(Number(t.amount)),
+        )
+        .map((t) => ({
+          category: t.category as string,
+          size: scalarString(t.size || PeopleService.DEFAULT_TIER_SIZE),
+          amount: Number(t.amount),
+        }));
     }
     if (!tiers) {
       tiers = PeopleService.DEFAULT_SUBSCRIPTION_TIERS.map((t) => ({ ...t }));
       // R4-D440: داخل معاملة قائمة لا نزرع صف الإعدادات — فشل إدراج
       // متزامن كان سيُجهض المعاملة كلها؛ أول نداء بلا معاملة يزرعه.
-      if (!tx) await config.save(config.create({
-        key: PeopleService.SUBSCRIPTION_TIERS_KEY,
-        value: tiers,
-        description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.',
-      })).catch(() => null);
+      if (!tx)
+        await config
+          .save(
+            config.create({
+              key: PeopleService.SUBSCRIPTION_TIERS_KEY,
+              value: tiers,
+              description:
+                'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.',
+            }),
+          )
+          .catch(() => null);
     }
     this.tiersCache = { at: Date.now(), tiers };
     return tiers;
@@ -2831,23 +4213,36 @@ export class PeopleService {
   // مهلة دفع الاشتراك التي يحددها المالك (أيام بعد أول الشهر) — الافتراضي 7.
   async subscriptionGraceDays(): Promise<number> {
     try {
-      const row = await this.config.findOne({ where: { key: SUBSCRIPTION_GRACE_DAYS_KEY } }).catch(() => null);
+      const row = await this.config
+        .findOne({ where: { key: SUBSCRIPTION_GRACE_DAYS_KEY } })
+        .catch(() => null);
       return subscriptionGraceDaysOf(row?.value);
-    } catch { return DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
+    } catch {
+      return DEFAULT_SUBSCRIPTION_GRACE_DAYS;
+    }
   }
   /** R35 (P1-6) — owner replaces the tier table (validated by the
    *  controller + setCategoryTiers below). Existing subscriptions
    *  keep their plans; only NEW vendors resolve against the new
    *  table, and price history (D-17) protects past unpaid months. */
-  async setCategoryTiers(tiers: { category: string; size?: string; amount: number }[], admin: AuthedUser) {
+  async setCategoryTiers(
+    tiers: { category: string; size?: string; amount: number }[],
+    admin: AuthedUser,
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    const cats: Category[] = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const cats: Category[] = await this.vendors.manager
+      .getRepository(Category)
+      .find()
+      .catch(() => [] as Category[]);
     const knownSlugs = new Set(cats.map((c) => c.slug));
     const clean: { category: string; size: string; amount: number }[] = [];
     const seen = new Set<string>();
     for (const t of tiers ?? []) {
       const category = String(t?.category ?? '').trim();
-      const size = String(t?.size ?? PeopleService.DEFAULT_TIER_SIZE).trim().slice(0, 40) || PeopleService.DEFAULT_TIER_SIZE;
+      const size =
+        String(t?.size ?? PeopleService.DEFAULT_TIER_SIZE)
+          .trim()
+          .slice(0, 40) || PeopleService.DEFAULT_TIER_SIZE;
       const amount = Number(t?.amount);
       if (!category || !Number.isFinite(amount) || amount < 0) {
         throw new BadRequestException('كل شريحة محتاجة قسم ومبلغ صفر أو أكتر');
@@ -2860,35 +4255,55 @@ export class PeopleService {
       seen.add(key);
       clean.push({ category, size, amount });
     }
-    const existing = await this.config.findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } }).catch(() => null);
+    const existing = await this.config
+      .findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } })
+      .catch(() => null);
     if (existing) {
       existing.value = clean;
       await this.config.save(existing);
     } else {
-      await this.config.save(this.config.create({
-        key: PeopleService.SUBSCRIPTION_TIERS_KEY, value: clean,
-        description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.',
-      }));
+      await this.config.save(
+        this.config.create({
+          key: PeopleService.SUBSCRIPTION_TIERS_KEY,
+          value: clean,
+          description:
+            'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.',
+        }),
+      );
     }
     this.tiersCache = { at: Date.now(), tiers: clean };
     // Phase6 Team C: other replicas drop their 5-min tiers cache now
     // instead of pricing new vendors from the old table until expiry
     // (no-op unless SCALE_SSE_REDIS is on).
     publishInvalidation(INVALIDATE_TIERS);
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'subscription.tiers_updated', resourceType: 'subscription_tier',
-      details: { tiers: clean },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'subscription.tiers_updated',
+        resourceType: 'subscription_tier',
+        details: { tiers: clean },
+      }),
+    );
     return clean;
   }
   /** R35 (P1-6) — the monthly amount for a category (+ size). Exact
    *  size match first, then the category's 'standard' tier, else 0
    *  (no subscription). */
-  async getTierAmount(categorySlug: string, size: string = PeopleService.DEFAULT_TIER_SIZE, tx?: TermsTx): Promise<number> {
+  async getTierAmount(
+    categorySlug: string,
+    size: string = PeopleService.DEFAULT_TIER_SIZE,
+    tx?: TermsTx,
+  ): Promise<number> {
     const tiers = await this.getCategoryTiers(tx);
-    const exact = tiers.find((t) => t.category === categorySlug && t.size === size);
+    const exact = tiers.find(
+      (t) => t.category === categorySlug && t.size === size,
+    );
     if (exact) return exact.amount;
-    const std = tiers.find((t) => t.category === categorySlug && t.size === PeopleService.DEFAULT_TIER_SIZE);
+    const std = tiers.find(
+      (t) =>
+        t.category === categorySlug &&
+        t.size === PeopleService.DEFAULT_TIER_SIZE,
+    );
     return std ? std.amount : 0;
   }
   /** The plan row for a category tier: the plan whose features.category
@@ -2898,17 +4313,28 @@ export class PeopleService {
    *  — e.g. «باقة مطعم» 300 — carry the same category with a DIFFERENT
    *  price and must NOT be reused: matching on category alone would
    *  attach the wrong amount.) Created on demand when missing. */
-  private async tierPlanFor(slug: string, size: string = PeopleService.DEFAULT_TIER_SIZE, preloaded?: SubscriptionPlan[]): Promise<SubscriptionPlan> {
+  private async tierPlanFor(
+    slug: string,
+    size: string = PeopleService.DEFAULT_TIER_SIZE,
+    preloaded?: SubscriptionPlan[],
+  ): Promise<SubscriptionPlan> {
     // Fix round 6, I8 — the batch caller passes the plans table ONCE;
     // the single-vendor path still loads it (one small query).
     const tier = await this.getTierAmount(slug, size);
-    const plans = preloaded ?? await this.plans.find();
+    const plans = preloaded ?? (await this.plans.find());
     const hit = plans.find((p) => {
       const f = p.features ?? {};
-      return f.category === slug && (f.size ?? PeopleService.DEFAULT_TIER_SIZE) === size && Number(p.priceMonthly) === tier;
+      return (
+        f.category === slug &&
+        (f.size ?? PeopleService.DEFAULT_TIER_SIZE) === size &&
+        Number(p.priceMonthly) === tier
+      );
     });
     if (hit) return hit;
-    const cat = await this.vendors.manager.getRepository(Category).findOne({ where: { slug } }).catch(() => null);
+    const cat = await this.vendors.manager
+      .getRepository(Category)
+      .findOne({ where: { slug } })
+      .catch(() => null);
     const nameAr = cat ? `باقة ${cat.nameAr}` : `باقة ${slug}`;
     // Finish-line DATA — the computed tier name must not collide with
     // a live plan of the same name at a different price (see
@@ -2916,9 +4342,13 @@ export class PeopleService {
     // that row by price, so without this the create below would add
     // a second «باقة <category>» row.
     const safeName = await this.collisionFreePlanName(nameAr, tier);
-    const created = await this.plans.save(this.plans.create({
-      nameAr: safeName, priceMonthly: tier, features: { category: slug, size, defaultTier: true },
-    }));
+    const created = await this.plans.save(
+      this.plans.create({
+        nameAr: safeName,
+        priceMonthly: tier,
+        features: { category: slug, size, defaultTier: true },
+      }),
+    );
     // The batch reuses this list for the next vendor — keep it current.
     if (preloaded) preloaded.push(created);
     return created;
@@ -2948,33 +4378,52 @@ export class PeopleService {
    *  created plan whose price differs from the category tier is
    *  therefore named «باقة <category> — <amount> جنيه»; only a
    *  recreation at exactly the tier amount keeps the plain tier name. */
-  async planForCategoryAmount(categoryId: string, amount: number, tx?: TermsTx): Promise<SubscriptionPlan> {
+  async planForCategoryAmount(
+    categoryId: string,
+    amount: number,
+    tx?: TermsTx,
+  ): Promise<SubscriptionPlan> {
     assertMoneyCap(amount, 'الاشتراك الشهري'); // R4-D462: never mint a plan above decimal(10,2)
     const mgr = tx ? tx.mgr : this.ds.manager;
     const plansRepo = tx ? tx.mgr.getRepository(SubscriptionPlan) : this.plans;
     const readCat = (m: EntityManager) =>
-      m.getRepository(Category).findOne({ where: { id: categoryId } }).catch(() => null);
-    const cat = tx ? await this.termsSavepoint(tx, (t) => readCat(t.mgr)) : await readCat(mgr);
+      m
+        .getRepository(Category)
+        .findOne({ where: { id: categoryId } })
+        .catch(() => null);
+    const cat = tx
+      ? await this.termsSavepoint(tx, (t) => readCat(t.mgr))
+      : await readCat(mgr);
     const slug = cat?.slug;
-    const plans = await plansRepo.find({ where: { priceMonthly: amount, isActive: true } });
+    const plans = await plansRepo.find({
+      where: { priceMonthly: amount, isActive: true },
+    });
     const byCategoryId = plans.find((p) => p.categoryId === categoryId);
     if (byCategoryId) return byCategoryId;
     if (slug) {
       const byFeature = plans.find((p) => p.features?.category === slug);
       if (byFeature) return byFeature;
     }
-    const tier = slug ? await this.getTierAmount(slug, PeopleService.DEFAULT_TIER_SIZE, tx) : null;
+    const tier = slug
+      ? await this.getTierAmount(slug, PeopleService.DEFAULT_TIER_SIZE, tx)
+      : null;
     const nameAr = cat
-      ? (tier !== null && Number(amount) === Number(tier) ? `باقة ${cat.nameAr}` : `باقة ${cat.nameAr} — ${Number(amount)} جنيه`)
+      ? tier !== null && Number(amount) === Number(tier)
+        ? `باقة ${cat.nameAr}`
+        : `باقة ${cat.nameAr} — ${Number(amount)} جنيه`
       : `باقة ${amount} جنيه`;
     // Finish-line DATA — same-name collision guard as tierPlanFor:
     // a live plan already named this at a different price must not
     // gain a twin (the price lookup above already excluded it).
     const safeName = await this.collisionFreePlanName(nameAr, amount, tx);
-    return plansRepo.save(plansRepo.create({
-      nameAr: safeName, priceMonthly: amount, categoryId,
-      features: slug ? { category: slug } : {},
-    }));
+    return plansRepo.save(
+      plansRepo.create({
+        nameAr: safeName,
+        priceMonthly: amount,
+        categoryId,
+        features: slug ? { category: slug } : {},
+      }),
+    );
   }
   /** Fix round 15 (R-31b) — heal for wrongly-bound subscriptions.
    *  For every vendor's CURRENT (latest) subscription, the plan must
@@ -2998,12 +4447,18 @@ export class PeopleService {
     const plans = await this.plans.find();
     const planById = new Map(plans.map((p) => [p.id, p]));
     const planCategorySlug = (p: SubscriptionPlan): string | null => {
-      if (p.categoryId && catById.get(p.categoryId)) return catById.get(p.categoryId)!.slug;
-      return typeof p.features?.category === 'string' ? p.features.category : null;
+      if (p.categoryId && catById.get(p.categoryId))
+        return catById.get(p.categoryId)!.slug;
+      return typeof p.features?.category === 'string'
+        ? p.features.category
+        : null;
     };
     let backfilled = 0;
     for (const p of plans) {
-      const fslug = typeof p.features?.category === 'string' ? p.features.category : undefined;
+      const fslug =
+        typeof p.features?.category === 'string'
+          ? p.features.category
+          : undefined;
       if (!p.categoryId && fslug && catBySlug.get(fslug)) {
         p.categoryId = catBySlug.get(fslug)!.id;
         await this.plans.save(p);
@@ -3012,8 +4467,18 @@ export class PeopleService {
     }
     const subs = await this.subs.find({ order: { createdAt: 'DESC' } });
     const latestByVendor = new Map<string, Subscription>();
-    for (const s of subs) if (!latestByVendor.has(s.vendorId)) latestByVendor.set(s.vendorId, s);
-    const corrected: { vendorId: string; vendorName: string; subscriptionId: string; fromPlanId: string; fromPlanName: string; toPlanId: string; toPlanName: string; amountMonthly: number }[] = [];
+    for (const s of subs)
+      if (!latestByVendor.has(s.vendorId)) latestByVendor.set(s.vendorId, s);
+    const corrected: {
+      vendorId: string;
+      vendorName: string;
+      subscriptionId: string;
+      fromPlanId: string;
+      fromPlanName: string;
+      toPlanId: string;
+      toPlanName: string;
+      amountMonthly: number;
+    }[] = [];
     for (const [vendorId, sub] of latestByVendor) {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
       if (!v) continue;
@@ -3022,22 +4487,42 @@ export class PeopleService {
       const plan = planById.get(sub.planId);
       if (!plan) continue;
       if (planCategorySlug(plan) === vendorSlug) continue;
-      const right = await this.planForCategoryAmount(v.categoryId, Number(plan.priceMonthly));
+      const right = await this.planForCategoryAmount(
+        v.categoryId,
+        Number(plan.priceMonthly),
+      );
       if (right.id === plan.id) continue;
       corrected.push({
-        vendorId, vendorName: v.nameAr, subscriptionId: sub.id,
-        fromPlanId: plan.id, fromPlanName: plan.nameAr,
-        toPlanId: right.id, toPlanName: right.nameAr,
+        vendorId,
+        vendorName: v.nameAr,
+        subscriptionId: sub.id,
+        fromPlanId: plan.id,
+        fromPlanName: plan.nameAr,
+        toPlanId: right.id,
+        toPlanName: right.nameAr,
         amountMonthly: Number(plan.priceMonthly),
       });
       sub.planId = right.id;
       await this.subs.save(sub);
     }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'subscription.plan_bindings_healed', resourceType: 'subscription',
-      details: { checked: latestByVendor.size, corrected: corrected.length, plansBackfilled: backfilled },
-    }));
-    return { checked: latestByVendor.size, corrected: corrected.length, plansBackfilled: backfilled, corrections: corrected };
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'subscription.plan_bindings_healed',
+        resourceType: 'subscription',
+        details: {
+          checked: latestByVendor.size,
+          corrected: corrected.length,
+          plansBackfilled: backfilled,
+        },
+      }),
+    );
+    return {
+      checked: latestByVendor.size,
+      corrected: corrected.length,
+      plansBackfilled: backfilled,
+      corrections: corrected,
+    };
   }
   /** Materialise subscription TERMS for one approved vendor that has no
    *  subscription row (fix round 4, G1). Root cause of the live F2
@@ -3056,21 +4541,30 @@ export class PeopleService {
    *  non-approved vendors are skipped. */
   async ensureTermsForVendor(vendorId: string) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v || v.status !== 'approved') return { created: false, reason: 'not approved' };
+    if (!v || v.status !== 'approved')
+      return { created: false, reason: 'not approved' };
     // R65 — a commission-only vendor takes NO subscription terms by
     // design: no row, no dues, no reminders, no suspension. The
     // approve path skips G1 before the model lands (see
     // approveVendorJoin), and this is the backstop for every other
     // caller (boot heal, lazy heal, owner-create).
-    if ((v).revenueModel === 'commission') return { created: false, reason: 'commission-only (no subscription terms)' };
+    if (v.revenueModel === 'commission')
+      return {
+        created: false,
+        reason: 'commission-only (no subscription terms)',
+      };
     const existing = await this.subs.findOne({ where: { vendorId } });
     if (existing) return { created: false, reason: 'has subscription' };
     const cat = v.categoryId
-      ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
+      ? await this.vendors.manager
+          .getRepository(Category)
+          .findOne({ where: { id: v.categoryId } })
+          .catch(() => null)
       : null;
     const slug = cat?.slug;
     const tier = slug ? await this.getTierAmount(slug) : 0;
-    if (!tier || tier <= 0) return { created: false, reason: 'tier 0 (no subscription)' };
+    if (!tier || tier <= 0)
+      return { created: false, reason: 'tier 0 (no subscription)' };
     const plan = await this.tierPlanFor(slug!);
     // R44 — seed vendors' terms start December 2026, not their
     // creation date (phantom November arrears — see
@@ -3086,12 +4580,22 @@ export class PeopleService {
     // until future) is gone. startsAt stays the vendor's creation
     // date and is NEVER moved (D-07: live dues baseline untouched).
     const endsAt = endOfCalendarMonth(new Date());
-    await this.subs.save(this.subs.create({
-      vendorId, planId: plan.id,
-      startsAt, endsAt,
-      status: 'active',
-    }));
-    return { created: true, vendorId, planId: plan.id, amountMonthly: tier, startsAt };
+    await this.subs.save(
+      this.subs.create({
+        vendorId,
+        planId: plan.id,
+        startsAt,
+        endsAt,
+        status: 'active',
+      }),
+    );
+    return {
+      created: true,
+      vendorId,
+      planId: plan.id,
+      amountMonthly: tier,
+      startsAt,
+    };
   }
   /** Ensure terms for EVERY approved vendor missing them (boot + lazy).
    *  Safe to run repeatedly — only vendors without a subscription row
@@ -3106,20 +4610,32 @@ export class PeopleService {
     const vendors = await this.vendors.find({ where: { status: 'approved' } });
     if (!vendors.length) return { checked: 0, created: 0 };
     const ids = vendors.map((v) => v.id);
-    const existing = await this.subs.find({ where: ids.map((id) => ({ vendorId: id })) });
+    const existing = await this.subs.find({
+      where: ids.map((id) => ({ vendorId: id })),
+    });
     const hasSub = new Set(existing.map((s) => s.vendorId));
-    const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
+    const catIds = [
+      ...new Set(vendors.map((v) => v.categoryId).filter(Boolean)),
+    ];
     const cats = catIds.length
-      ? await this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
+      ? await this.vendors.manager
+          .getRepository(Category)
+          .find({ where: catIds.map((id) => ({ id })) })
       : [];
     const catById = new Map<string, Category>(cats.map((c) => [c.id, c]));
     const plans = await this.plans.find();
     // R44 — owners for the seed clamp below (one query, not per vendor):
     // a fixture-owned vendor created in the November seed window gets
     // startsAt 2026-12-01 instead of his creation date.
-    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
-    const owners = ownerIds.length ? await this.users.find({ where: ownerIds.map((id) => ({ id })) }) : [];
-    const phoneByOwnerId = new Map<string, string | null>(owners.map((u) => [u.id, u.phone ?? null]));
+    const ownerIds = [
+      ...new Set(vendors.map((v) => v.ownerId).filter(Boolean)),
+    ];
+    const owners = ownerIds.length
+      ? await this.users.find({ where: ownerIds.map((id) => ({ id })) })
+      : [];
+    const phoneByOwnerId = new Map<string, string | null>(
+      owners.map((u) => [u.id, u.phone ?? null]),
+    );
     const today = new Date();
     const endsAt = endOfCalendarMonth(today);
     let created = 0;
@@ -3127,17 +4643,28 @@ export class PeopleService {
       if (hasSub.has(v.id)) continue;
       // R65 — commission-only vendors never get terms (see
       // ensureTermsForVendor above).
-      if ((v).revenueModel === 'commission') continue;
+      if (v.revenueModel === 'commission') continue;
       const slug = catById.get(v.categoryId)?.slug;
       const tier = slug ? await this.getTierAmount(slug) : 0;
       if (!tier || tier <= 0) continue;
-      const plan = await this.tierPlanFor(slug!, PeopleService.DEFAULT_TIER_SIZE, plans);
-      const startsAt = seedTermsStartsAt(v.createdAt, phoneByOwnerId.get(v.ownerId) ?? null);
-      await this.subs.save(this.subs.create({
-        vendorId: v.id, planId: plan.id,
-        startsAt, endsAt,
-        status: 'active',
-      }));
+      const plan = await this.tierPlanFor(
+        slug!,
+        PeopleService.DEFAULT_TIER_SIZE,
+        plans,
+      );
+      const startsAt = seedTermsStartsAt(
+        v.createdAt,
+        phoneByOwnerId.get(v.ownerId) ?? null,
+      );
+      await this.subs.save(
+        this.subs.create({
+          vendorId: v.id,
+          planId: plan.id,
+          startsAt,
+          endsAt,
+          status: 'active',
+        }),
+      );
       created++;
     }
     return { checked: vendors.length, created };
@@ -3183,25 +4710,50 @@ export class PeopleService {
     let reset = 0;
     const vendorIds: string[] = [];
     for (const c of candidates) {
-      await this.subs.update({ id: c.subId }, { startsAt: SEED_ARREARS_RESET_STARTS_AT });
+      await this.subs.update(
+        { id: c.subId },
+        { startsAt: SEED_ARREARS_RESET_STARTS_AT },
+      );
       vendorIds.push(c.vendorId);
       reset++;
     }
     if (reset) {
       try {
         for (const c of candidates) {
-          await this.audit.save(this.audit.create({
-            action: 'subscription.seed_arrears_reset', resourceType: 'subscription',
-            resourceId: c.subId, resourceName: c.vendorName,
-            details: { vendorId: c.vendorId, oldStartsAt: String(c.oldStartsAt).slice(0, 10), newStartsAt: SEED_ARREARS_RESET_STARTS_AT, reason: 'R44 phantom seed arrears — terms start December 2026' },
-          }));
+          await this.audit.save(
+            this.audit.create({
+              action: 'subscription.seed_arrears_reset',
+              resourceType: 'subscription',
+              resourceId: c.subId,
+              resourceName: c.vendorName,
+              details: {
+                vendorId: c.vendorId,
+                oldStartsAt: String(c.oldStartsAt).slice(0, 10),
+                newStartsAt: SEED_ARREARS_RESET_STARTS_AT,
+                reason: 'R44 phantom seed arrears — terms start December 2026',
+              },
+            }),
+          );
         }
       } catch (e: unknown) {
-        console.warn('[seed-arrears-reset] audit write failed (reset already applied):', redactLogString(e instanceof Error ? e.message : String(e)));
+        console.warn(
+          '[seed-arrears-reset] audit write failed (reset already applied):',
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
       }
-      console.log('[seed-arrears-reset]', redactLogString(JSON.stringify({ reset, vendors: [...new Set(vendorIds)].length }), 2000));
+      console.log(
+        '[seed-arrears-reset]',
+        redactLogString(
+          JSON.stringify({ reset, vendors: [...new Set(vendorIds)].length }),
+          2000,
+        ),
+      );
     }
-    return { examined: candidates.length, reset, vendors: [...new Set(vendorIds)] };
+    return {
+      examined: candidates.length,
+      reset,
+      vendors: [...new Set(vendorIds)],
+    };
   }
   /** R46 — grace-date heal for the 2026-12-04 00:41–00:53 +03 mass
    *  reactivation (37 activities). The grants stored graceUntil
@@ -3250,18 +4802,41 @@ export class PeopleService {
     if (healed) {
       try {
         for (const c of candidates) {
-          await this.audit.save(this.audit.create({
-            action: 'subscription.grace_until_healed', resourceType: 'subscription',
-            resourceId: c.subId, resourceName: c.vendorName,
-            details: { vendorId: c.vendorId, oldGraceUntil: String(c.oldGraceUntil).slice(0, 10), newGraceUntil: '2026-12-11', reason: 'R46 grace date — grant was Dec 4 00:41 +03 (Kuwait), Cairo clock read Dec 3; week ends Dec 11' },
-          }));
+          await this.audit.save(
+            this.audit.create({
+              action: 'subscription.grace_until_healed',
+              resourceType: 'subscription',
+              resourceId: c.subId,
+              resourceName: c.vendorName,
+              details: {
+                vendorId: c.vendorId,
+                oldGraceUntil: String(c.oldGraceUntil).slice(0, 10),
+                newGraceUntil: '2026-12-11',
+                reason:
+                  'R46 grace date — grant was Dec 4 00:41 +03 (Kuwait), Cairo clock read Dec 3; week ends Dec 11',
+              },
+            }),
+          );
         }
       } catch (e: unknown) {
-        console.warn('[grace-until-heal] audit write failed (heal already applied):', redactLogString(e instanceof Error ? e.message : String(e)));
+        console.warn(
+          '[grace-until-heal] audit write failed (heal already applied):',
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
       }
-      console.log('[grace-until-heal]', redactLogString(JSON.stringify({ healed, vendors: [...new Set(vendorIds)].length }), 2000));
+      console.log(
+        '[grace-until-heal]',
+        redactLogString(
+          JSON.stringify({ healed, vendors: [...new Set(vendorIds)].length }),
+          2000,
+        ),
+      );
     }
-    return { examined: candidates.length, healed, vendors: [...new Set(vendorIds)] };
+    return {
+      examined: candidates.length,
+      healed,
+      vendors: [...new Set(vendorIds)],
+    };
   }
   /** Fix round 6, I1(c) — BOOT HEAL for orphan subscription data.
    *  Deletes, idempotently: (1) subscription rows whose vendorId has no
@@ -3294,7 +4869,10 @@ export class PeopleService {
       .getMany();
     let renamed = 0;
     for (const u of dirty) {
-      const cleaned = u.fullName.replace(/ ?تجريبي[ة]?/g, '').replace(/\s{2,}/g, ' ').trim();
+      const cleaned = u.fullName
+        .replace(/ ?تجريبي[ة]?/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
       if (cleaned && cleaned !== u.fullName) {
         u.fullName = cleaned;
         await this.users.save(u);
@@ -3316,14 +4894,20 @@ export class PeopleService {
     );
     const out = {
       deletedSubscriptions: Number(subRes?.[1] ?? 0),
-      deletedPayments: Number(payVendorRes?.[1] ?? 0) + Number(paySubRes?.[1] ?? 0),
+      deletedPayments:
+        Number(payVendorRes?.[1] ?? 0) + Number(paySubRes?.[1] ?? 0),
     };
     if (out.deletedSubscriptions || out.deletedPayments) {
-      console.log('[orphan-subscriptions]', redactLogString(JSON.stringify(out), 2000));
+      console.log(
+        '[orphan-subscriptions]',
+        redactLogString(JSON.stringify(out), 2000),
+      );
     }
     return out;
   }
-  listPlans() { return this.plans.find({ where: { isActive: true } }); }
+  listPlans() {
+    return this.plans.find({ where: { isActive: true } });
+  }
   /** Finish-line DATA (duplicate package names) — active plan names
    *  are UNIQUE (normalised: trimmed, case-insensitive). The live
    *  table held the same «باقة …» name at 0/300/500 EGP, so every
@@ -3332,11 +4916,17 @@ export class PeopleService {
    *  own name (planForCategoryAmount suffixes «— N جنيه»); it must
    *  never reuse an existing live name. Inactive plans are retired
    *  rows and do not block the name. */
-  private async assertPlanNameFree(nameAr: string, excludeId?: string): Promise<void> {
+  private async assertPlanNameFree(
+    nameAr: string,
+    excludeId?: string,
+  ): Promise<void> {
     const norm = (nameAr ?? '').trim().toLowerCase();
     if (!norm) throw new BadRequestException('اسم الباقة إجباري');
     const plans = await this.plans.find({ where: { isActive: true } });
-    const clash = plans.find((p) => p.id !== excludeId && (p.nameAr ?? '').trim().toLowerCase() === norm);
+    const clash = plans.find(
+      (p) =>
+        p.id !== excludeId && (p.nameAr ?? '').trim().toLowerCase() === norm,
+    );
     if (clash) {
       throw new ConflictException(
         `في باقة اشتراك اسمها «${clash.nameAr}» بسعر ${Number(clash.priceMonthly)} جنيه أصلًا — اختر اسم تاني أو عدّل سعر الباقة الموجودة بدل ما تعمل نسخة مكررة`,
@@ -3348,11 +4938,23 @@ export class PeopleService {
    *  createPlan): if a live plan already carries the computed name
    *  at a DIFFERENT price, the new plan takes the amount-suffixed
    *  name instead of creating a second row under the same name. */
-  private async collisionFreePlanName(baseName: string, amount: number, tx?: TermsTx): Promise<string> {
+  private async collisionFreePlanName(
+    baseName: string,
+    amount: number,
+    tx?: TermsTx,
+  ): Promise<string> {
     const norm = baseName.trim().toLowerCase();
-    const plans = await (tx ? tx.mgr.getRepository(SubscriptionPlan) : this.plans).find({ where: { isActive: true } });
-    const clash = plans.find((p) => (p.nameAr ?? '').trim().toLowerCase() === norm && Number(p.priceMonthly) !== Number(amount));
-    return clash ? `${baseName.trim()} — ${Number(amount)} جنيه` : baseName.trim();
+    const plans = await (
+      tx ? tx.mgr.getRepository(SubscriptionPlan) : this.plans
+    ).find({ where: { isActive: true } });
+    const clash = plans.find(
+      (p) =>
+        (p.nameAr ?? '').trim().toLowerCase() === norm &&
+        Number(p.priceMonthly) !== Number(amount),
+    );
+    return clash
+      ? `${baseName.trim()} — ${Number(amount)} جنيه`
+      : baseName.trim();
   }
   // R35 (D-65) — plan creation is a money setter (a plan price re-prices
   // every subscription on it): Ahmed-alone, like the sibling deletePlan.
@@ -3368,7 +4970,9 @@ export class PeopleService {
     // assertPlanNameFree): the same name at a different price used
     // to be creatable from the owner panel with no check at all.
     await this.assertPlanNameFree(dto.nameAr);
-    return this.plans.save(this.plans.create({ ...dto, nameAr: dto.nameAr.trim() }));
+    return this.plans.save(
+      this.plans.create({ ...dto, nameAr: dto.nameAr.trim() }),
+    );
   }
 
   /** R35 (D-17) — ensure a plan has at least one price-history row
@@ -3377,15 +4981,24 @@ export class PeopleService {
   private async ensurePlanPriceHistory(plan: SubscriptionPlan) {
     const count = await this.priceHistory.count({ where: { planId: plan.id } });
     if (count > 0) return;
-    await this.priceHistory.save(this.priceHistory.create({
-      planId: plan.id, priceMonthly: Number(plan.priceMonthly),
-      validFrom: plan.createdAt ?? new Date(), validTo: null,
-    }));
+    await this.priceHistory.save(
+      this.priceHistory.create({
+        planId: plan.id,
+        priceMonthly: Number(plan.priceMonthly),
+        validFrom: plan.createdAt ?? new Date(),
+        validTo: null,
+      }),
+    );
   }
   /** R35 (D-17) — price in effect during month `yyyyMm` for a plan,
    *  from preloaded history rows (falls back to the current price
    *  when the plan has no history — legacy / seed plans). */
-  private priceAtMonthFor(planId: string, yyyyMm: string, currentPrice: number, historyByPlan: Map<string, PlanPriceHistory[]>): number {
+  private priceAtMonthFor(
+    planId: string,
+    yyyyMm: string,
+    currentPrice: number,
+    historyByPlan: Map<string, PlanPriceHistory[]>,
+  ): number {
     return priceAtMonth(historyByPlan.get(planId) ?? [], currentPrice, yyyyMm);
   }
 
@@ -3397,7 +5010,12 @@ export class PeopleService {
    *  change keep the old amount. Only the current and future months
    *  read the new price. */
   async updatePlan(id: string, rawDto: UpdatePlanDto, admin: AuthedUser) {
-    const dto = pickAllowed(rawDto, ['nameAr', 'categoryId', 'priceMonthly', 'features']);
+    const dto = pickAllowed(rawDto, [
+      'nameAr',
+      'categoryId',
+      'priceMonthly',
+      'features',
+    ]);
     // R35 (D-65) — see createPlan: a plan price re-prices every
     // subscription on it, so the edit is Ahmed-alone.
     await this.assertOwner(admin, 'subscriptions.manage');
@@ -3406,10 +5024,16 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الباقة غير موجودة');
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('الباقة غير موجودة');
-    if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
+    if (
+      dto.priceMonthly !== undefined &&
+      (typeof dto.priceMonthly !== 'number' ||
+        !Number.isFinite(dto.priceMonthly) ||
+        dto.priceMonthly < 0)
+    ) {
       throw new BadRequestException('السعر الشهري لازم يكون رقمًا صفر أو أكتر');
     }
-    if (dto.priceMonthly !== undefined) assertMoneyCap(dto.priceMonthly, 'سعر الباقة الشهري'); // R4-D462 ceiling on update too
+    if (dto.priceMonthly !== undefined)
+      assertMoneyCap(dto.priceMonthly, 'سعر الباقة الشهري'); // R4-D462 ceiling on update too
     // Finish-line DATA — renaming a package onto a live name is the
     // same duplicate the createPlan guard blocks (see
     // assertPlanNameFree); the plan itself is excluded from the check.
@@ -3423,13 +5047,21 @@ export class PeopleService {
     if (dto.priceMonthly !== undefined && Number(dto.priceMonthly) !== before) {
       await this.ensurePlanPriceHistory(plan);
       const now = new Date();
-      await this.priceHistory.createQueryBuilder()
-        .update(PlanPriceHistory).set({ validTo: now })
+      await this.priceHistory
+        .createQueryBuilder()
+        .update(PlanPriceHistory)
+        .set({ validTo: now })
         .where('"planId" = :planId', { planId: plan.id })
-        .andWhere('"validTo" IS NULL').execute();
-      await this.priceHistory.save(this.priceHistory.create({
-        planId: plan.id, priceMonthly: Number(dto.priceMonthly), validFrom: now, validTo: null,
-      }));
+        .andWhere('"validTo" IS NULL')
+        .execute();
+      await this.priceHistory.save(
+        this.priceHistory.create({
+          planId: plan.id,
+          priceMonthly: Number(dto.priceMonthly),
+          validFrom: now,
+          validTo: null,
+        }),
+      );
     }
     if (dto.nameAr !== undefined) plan.nameAr = dto.nameAr.trim();
     if (dto.categoryId !== undefined) plan.categoryId = dto.categoryId;
@@ -3437,12 +5069,21 @@ export class PeopleService {
     if (dto.features !== undefined) plan.features = dto.features;
     const saved = await this.plans.save(plan);
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action: 'plan.price_updated', resourceType: 'subscription_plan', resourceId: plan.id,
-      resourceName: plan.nameAr,
-      details: { nameAr: plan.nameAr, priceMonthlyBefore: before, priceMonthlyAfter: Number(plan.priceMonthly) },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: actor?.fullName ?? null,
+        action: 'plan.price_updated',
+        resourceType: 'subscription_plan',
+        resourceId: plan.id,
+        resourceName: plan.nameAr,
+        details: {
+          nameAr: plan.nameAr,
+          priceMonthlyBefore: before,
+          priceMonthlyAfter: Number(plan.priceMonthly),
+        },
+      }),
+    );
     return saved;
   }
 
@@ -3478,13 +5119,27 @@ export class PeopleService {
     }
     await this.plans.remove(plan);
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action: 'plan.deleted', resourceType: 'subscription_plan', resourceId: id,
-      resourceName: plan.nameAr,
-      details: { nameAr: plan.nameAr, priceMonthly: Number(plan.priceMonthly), categoryId: plan.categoryId ?? null },
-    }));
-    return { deleted: true, planId: id, nameAr: plan.nameAr, priceMonthly: Number(plan.priceMonthly) };
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: actor?.fullName ?? null,
+        action: 'plan.deleted',
+        resourceType: 'subscription_plan',
+        resourceId: id,
+        resourceName: plan.nameAr,
+        details: {
+          nameAr: plan.nameAr,
+          priceMonthly: Number(plan.priceMonthly),
+          categoryId: plan.categoryId ?? null,
+        },
+      }),
+    );
+    return {
+      deleted: true,
+      planId: id,
+      nameAr: plan.nameAr,
+      priceMonthly: Number(plan.priceMonthly),
+    };
   }
 
   /** R64 (D1-2) — حذف اشتراك واحد (مالك فقط، نمط F6). الاشتراك سجل
@@ -3501,21 +5156,34 @@ export class PeopleService {
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
     const { vendorId, planId, status } = s;
     await this.ds.transaction(async (tx) => {
-      await tx.getRepository(SubscriptionPayment).delete({ subscriptionId: id });
-      await tx.getRepository(SubscriptionPaymentReceipt).delete({ subscriptionId: id });
+      await tx
+        .getRepository(SubscriptionPayment)
+        .delete({ subscriptionId: id });
+      await tx
+        .getRepository(SubscriptionPaymentReceipt)
+        .delete({ subscriptionId: id });
       await tx.getRepository(Subscription).delete({ id });
     });
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action: 'subscription.deleted', resourceType: 'subscription', resourceId: id,
-      resourceName: null, details: { vendorId, planId, status },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: actor?.fullName ?? null,
+        action: 'subscription.deleted',
+        resourceType: 'subscription',
+        resourceId: id,
+        resourceName: null,
+        details: { vendorId, planId, status },
+      }),
+    );
     return { deleted: true, subscriptionId: id, vendorId };
   }
 
   async vendorSubscription(vendorId: string) {
-    const s = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const s = await this.subs.findOne({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+    });
     if (!s) return null;
     // D1: the subscription payload carries the plan's approved monthly
     // amount (the single source of truth) — never a category default.
@@ -3532,7 +5200,10 @@ export class PeopleService {
    *  cannot be the check — EVERY vendor holds it for his own standing,
    *  so it used to open every other vendor's standing too. A missing
    *  caller means an internal/service-to-service call, which is trusted. */
-  private async assertSubscriptionReader(vendorId: string, caller?: AuthedUser) {
+  private async assertSubscriptionReader(
+    vendorId: string,
+    caller?: AuthedUser,
+  ) {
     if (!caller) return;
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -3544,14 +5215,22 @@ export class PeopleService {
     // nothing — the view code must come from the explicit custom
     // role and the scope must match (staffMayAccessVendor).
     const eff = await effectivePermissions(this.ds, caller);
-    if (staffMayAccessVendor(eff, vendorId, 'subscriptions.view')
-      || staffMayAccessVendor(eff, vendorId, 'payments.view')) return;
+    if (
+      staffMayAccessVendor(eff, vendorId, 'subscriptions.view') ||
+      staffMayAccessVendor(eff, vendorId, 'payments.view')
+    )
+      return;
     // فكرة 1 (تحقق مالي 2026-12-10): موظف النشاط صاحب payments.view
     // الصريحة يقرأ دفتر نشاطه (عمولة/اشتراك/استردادات معلّقة) —
     // من غيرها 403، وبلا عضوية عند النشاط ده بالذات 403 برضه.
-    const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id } });
-    if (await teamRowGrantsWithToggles(this.ds, teamRow, 'payments.view')
-      || await teamRowGrantsWithToggles(this.ds, teamRow, 'subscriptions.view')) return;
+    const teamRow = await this.team.findOne({
+      where: { vendorId, userId: caller.id },
+    });
+    if (
+      (await teamRowGrantsWithToggles(this.ds, teamRow, 'payments.view')) ||
+      (await teamRowGrantsWithToggles(this.ds, teamRow, 'subscriptions.view'))
+    )
+      return;
     throw new ForbiddenException('الاشتراك ده مش بتاعك');
   }
 
@@ -3565,7 +5244,8 @@ export class PeopleService {
     // R55: guard BEFORE assertSubscriptionReader — it does a vendors
     // lookup on vendorId itself.
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -3583,21 +5263,45 @@ export class PeopleService {
       // is the one truth for the commission figures here.
       const s0 = await this.subscriptionSummary(v, null, null);
       return {
-        vendorId, subscription: null, amountMonthly: null, planName: null,
-        standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
+        vendorId,
+        subscription: null,
+        amountMonthly: null,
+        planName: null,
+        standing: 'none',
+        status: 'none',
+        subscriptionStatus: 'none',
+        subscriptionRowStatus: null,
+        startsAt: null,
+        endsAt: null,
+        graceUntil: null,
         subscriptionGraceDays: graceDays,
-        pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
-        totalPaidLifetime: 0, totalCommissionLifetime: s0.totalCommissionLifetime, paidThisMonth: 0,
-        owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
+        pattern: 'none',
+        patternLabel: 'لم يدفع أي اشتراك بعد',
+        paidMonths: [],
+        totalPaidLifetime: 0,
+        totalCommissionLifetime: s0.totalCommissionLifetime,
+        paidThisMonth: 0,
+        owedMonths: 0,
+        owedAmount: 0,
+        pendingRefundDeductions: 0,
+        pendingRefundDeductionCount: 0,
+        lastPaidAt: null,
+        lastPaymentMethod: null,
         revenueModel: s0.revenueModel ?? 'subscription',
         commissionPercent: s0.commissionPercent,
-        commissionAccrued: s0.commissionAccrued, commissionPaid: s0.commissionPaid, commissionOwed: s0.commissionOwed,
+        commissionAccrued: s0.commissionAccrued,
+        commissionPaid: s0.commissionPaid,
+        commissionOwed: s0.commissionOwed,
         // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): بلا صف
         // اشتراك لا اشتراك مستحق أصلًا → البوابة مفتوحة دائمًا هنا.
         firstSubscriptionPaid: !!s0.firstSubscriptionPaid,
         firstListingAllowed: !!s0.firstListingAllowed,
         firstListingBlocked: !!s0.firstListingBlocked,
-        activationState: s0.activationState ?? 'active', trialEndsAt: s0.trialEndsAt ?? null, trialDays: s0.trialDays ?? null, pendingTerms: s0.pendingTerms ?? null, activationPowersOn: s0.activationPowersOn ?? true,
+        activationState: s0.activationState ?? 'active',
+        trialEndsAt: s0.trialEndsAt ?? null,
+        trialDays: s0.trialDays ?? null,
+        pendingTerms: s0.pendingTerms ?? null,
+        activationPowersOn: s0.activationPowersOn ?? true,
         // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
         // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
         subscriptionPaidUntil: s0.subscriptionPaidUntil ?? null,
@@ -3612,15 +5316,24 @@ export class PeopleService {
       // ("terms are active"), and the frontend mapped 'active' → 'paid'
       // for vendors that never paid. The raw row status survives only
       // as `subscriptionRowStatus`; `subscriptionStatus` is the standing.
-      status: s.status, standing: s.status, subscriptionStatus: s.status,
+      status: s.status,
+      standing: s.status,
+      subscriptionStatus: s.status,
       subscriptionRowStatus: raw.status,
-      startsAt: s.startsAt, endsAt: s.endsAt,
-      pattern: s.pattern, patternLabel: s.patternLabel, paidMonths: s.paidMonths,
-      totalPaidLifetime: s.totalPaidLifetime, totalCommissionLifetime: s.totalCommissionLifetime,
+      startsAt: s.startsAt,
+      endsAt: s.endsAt,
+      pattern: s.pattern,
+      patternLabel: s.patternLabel,
+      paidMonths: s.paidMonths,
+      totalPaidLifetime: s.totalPaidLifetime,
+      totalCommissionLifetime: s.totalCommissionLifetime,
       paidThisMonth: s.paidThisMonth ?? 0,
-      owedMonths: s.owedMonths, owedAmount: s.owedAmount,
-      pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount,
-      lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
+      owedMonths: s.owedMonths,
+      owedAmount: s.owedAmount,
+      pendingRefundDeductions: s.pendingRefundDeductions,
+      pendingRefundDeductionCount: s.pendingRefundDeductionCount,
+      lastPaidAt: s.lastPaidAt,
+      lastPaymentMethod: s.lastPaymentMethod,
       // R35 (settings C-D1) — accrued commission owed, same row as the
       // subscribers list (the vendor's own payments tab reads these).
       revenueModel: s.revenueModel ?? 'subscription',
@@ -3633,7 +5346,11 @@ export class PeopleService {
       firstSubscriptionPaid: !!s.firstSubscriptionPaid,
       firstListingAllowed: !!s.firstListingAllowed,
       firstListingBlocked: !!s.firstListingBlocked,
-      activationState: s.activationState ?? 'active', trialEndsAt: s.trialEndsAt ?? null, trialDays: s.trialDays ?? null, pendingTerms: s.pendingTerms ?? null, activationPowersOn: s.activationPowersOn ?? true,
+      activationState: s.activationState ?? 'active',
+      trialEndsAt: s.trialEndsAt ?? null,
+      trialDays: s.trialDays ?? null,
+      pendingTerms: s.pendingTerms ?? null,
+      activationPowersOn: s.activationPowersOn ?? true,
       // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
       // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
       subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
@@ -3659,7 +5376,14 @@ export class PeopleService {
     // R55: non-UUID ids can match no vendor (unknown UUIDs are silently
     // dropped here) — filter them out before any In()/find reaches
     // Postgres as a uuid cast and 500.
-    const ids = [...new Set((vendorIds ?? []).map((s) => String(s).trim()).filter(Boolean).filter((s) => UUID_RE.test(s)))].slice(0, 100);
+    const ids = [
+      ...new Set(
+        (vendorIds ?? [])
+          .map((s) => String(s).trim())
+          .filter(Boolean)
+          .filter((s) => UUID_RE.test(s)),
+      ),
+    ].slice(0, 100);
     if (!ids.length) return [];
     // R35 (D-62) — the batch is filtered to the vendors the caller may
     // read (owner / own / scoped); any other id is silently dropped,
@@ -3668,24 +5392,33 @@ export class PeopleService {
     if (caller) {
       const me = await this.users.findOne({ where: { id: caller.id } });
       if (!me || me.role !== 'admin') {
-        const found = await this.vendors.find({ where: ids.map((id) => ({ id })) });
+        const found = await this.vendors.find({
+          where: ids.map((id) => ({ id })),
+        });
         // فكرة 1: عضوية payments.view عند النشاط تفتح صفه في الدفعة
         // زي القراءة المفردة بالظبط.
         const teamRows = await this.team.find({ where: { userId: caller.id } });
         const teamOk = new Set<string>();
         for (const r of teamRows) {
-          if (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')
-            || await teamRowGrantsWithToggles(this.ds, r, 'subscriptions.view')) {
+          if (
+            (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')) ||
+            (await teamRowGrantsWithToggles(this.ds, r, 'subscriptions.view'))
+          ) {
             teamOk.add(r.vendorId);
           }
         }
         const eff = await effectivePermissions(this.ds, caller);
-        const ok = new Set(found
-          .filter((v) => v.ownerId === caller.id
-            || staffMayAccessVendor(eff, v.id, 'subscriptions.view')
-            || staffMayAccessVendor(eff, v.id, 'payments.view')
-            || teamOk.has(v.id))
-          .map((v) => v.id));
+        const ok = new Set(
+          found
+            .filter(
+              (v) =>
+                v.ownerId === caller.id ||
+                staffMayAccessVendor(eff, v.id, 'subscriptions.view') ||
+                staffMayAccessVendor(eff, v.id, 'payments.view') ||
+                teamOk.has(v.id),
+            )
+            .map((v) => v.id),
+        );
         allowed = ids.filter((id) => ok.has(id));
         if (!allowed.length) return [];
       }
@@ -3694,34 +5427,63 @@ export class PeopleService {
       this.vendors.find({ where: allowed.map((id) => ({ id })) }),
       this.subscriptionSummariesFor(allowed),
     ]);
-    const subs = await this.subs.find({ where: allowed.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
+    const subs = await this.subs.find({
+      where: allowed.map((id) => ({ vendorId: id })),
+      order: { createdAt: 'ASC' },
+    });
     const latestByVendor = new Map<string, Subscription>();
     for (const s of subs) latestByVendor.set(s.vendorId, s);
     const planIds = [...new Set(subs.map((s) => s.planId))];
-    const plans = planIds.length ? await this.plans.find({ where: planIds.map((id) => ({ id })) }) : [];
+    const plans = planIds.length
+      ? await this.plans.find({ where: planIds.map((id) => ({ id })) })
+      : [];
     const planById = new Map(plans.map((p) => [p.id, p]));
     return vendors.map((v) => {
       const raw = latestByVendor.get(v.id);
       const s = summaries[v.id];
       if (!raw) {
         return {
-          vendorId: v.id, subscription: null, amountMonthly: null, planName: null,
-          standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
-          pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
-          totalPaidLifetime: 0, totalCommissionLifetime: s.totalCommissionLifetime, paidThisMonth: 0,
-          owedMonths: 0, owedAmount: 0, pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount, lastPaidAt: null, lastPaymentMethod: null,
+          vendorId: v.id,
+          subscription: null,
+          amountMonthly: null,
+          planName: null,
+          standing: 'none',
+          status: 'none',
+          subscriptionStatus: 'none',
+          subscriptionRowStatus: null,
+          startsAt: null,
+          endsAt: null,
+          graceUntil: null,
+          pattern: 'none',
+          patternLabel: 'لم يدفع أي اشتراك بعد',
+          paidMonths: [],
+          totalPaidLifetime: 0,
+          totalCommissionLifetime: s.totalCommissionLifetime,
+          paidThisMonth: 0,
+          owedMonths: 0,
+          owedAmount: 0,
+          pendingRefundDeductions: s.pendingRefundDeductions,
+          pendingRefundDeductionCount: s.pendingRefundDeductionCount,
+          lastPaidAt: null,
+          lastPaymentMethod: null,
           // R65 — same rule as vendorSubscriptionView: a commission-only
           // vendor accrues commission with no subscription row, so the
           // commission figures come from the summary, never hardcoded 0.
           revenueModel: s.revenueModel ?? 'subscription',
           commissionPercent: s.commissionPercent,
-          commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
+          commissionAccrued: s.commissionAccrued,
+          commissionPaid: s.commissionPaid,
+          commissionOwed: s.commissionOwed,
           // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): بلا صف
           // اشتراك لا اشتراك مستحق أصلًا → البوابة مفتوحة دائمًا هنا.
           firstSubscriptionPaid: !!s.firstSubscriptionPaid,
           firstListingAllowed: !!s.firstListingAllowed,
           firstListingBlocked: !!s.firstListingBlocked,
-      activationState: s.activationState ?? 'active', trialEndsAt: s.trialEndsAt ?? null, trialDays: s.trialDays ?? null, pendingTerms: s.pendingTerms ?? null, activationPowersOn: s.activationPowersOn ?? true,
+          activationState: s.activationState ?? 'active',
+          trialEndsAt: s.trialEndsAt ?? null,
+          trialDays: s.trialDays ?? null,
+          pendingTerms: s.pendingTerms ?? null,
+          activationPowersOn: s.activationPowersOn ?? true,
           subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
         };
       }
@@ -3730,25 +5492,40 @@ export class PeopleService {
         ...raw,
         amountMonthly: plan ? Number(plan.priceMonthly) : null,
         planName: plan?.nameAr ?? null,
-        status: s.status, standing: s.status, subscriptionStatus: s.status,
+        status: s.status,
+        standing: s.status,
+        subscriptionStatus: s.status,
         subscriptionRowStatus: raw.status,
-        startsAt: s.startsAt, endsAt: s.endsAt,
-        pattern: s.pattern, patternLabel: s.patternLabel, paidMonths: s.paidMonths,
-        totalPaidLifetime: s.totalPaidLifetime, totalCommissionLifetime: s.totalCommissionLifetime,
+        startsAt: s.startsAt,
+        endsAt: s.endsAt,
+        pattern: s.pattern,
+        patternLabel: s.patternLabel,
+        paidMonths: s.paidMonths,
+        totalPaidLifetime: s.totalPaidLifetime,
+        totalCommissionLifetime: s.totalCommissionLifetime,
         paidThisMonth: s.paidThisMonth ?? 0,
-        owedMonths: s.owedMonths, owedAmount: s.owedAmount,
-      pendingRefundDeductions: s.pendingRefundDeductions, pendingRefundDeductionCount: s.pendingRefundDeductionCount,
-        lastPaidAt: s.lastPaidAt, lastPaymentMethod: s.lastPaymentMethod,
+        owedMonths: s.owedMonths,
+        owedAmount: s.owedAmount,
+        pendingRefundDeductions: s.pendingRefundDeductions,
+        pendingRefundDeductionCount: s.pendingRefundDeductionCount,
+        lastPaidAt: s.lastPaidAt,
+        lastPaymentMethod: s.lastPaymentMethod,
         // R65 — the model + commission figures ride the batch view too.
         revenueModel: s.revenueModel ?? 'subscription',
         commissionPercent: s.commissionPercent,
-        commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
+        commissionAccrued: s.commissionAccrued,
+        commissionPaid: s.commissionPaid,
+        commissionOwed: s.commissionOwed,
         // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): البوابة
         // مشتقة من الدفتر — تُقرأ من نفس الملخص، لا من حقل يدوي.
         firstSubscriptionPaid: !!s.firstSubscriptionPaid,
         firstListingAllowed: !!s.firstListingAllowed,
         firstListingBlocked: !!s.firstListingBlocked,
-      activationState: s.activationState ?? 'active', trialEndsAt: s.trialEndsAt ?? null, trialDays: s.trialDays ?? null, pendingTerms: s.pendingTerms ?? null, activationPowersOn: s.activationPowersOn ?? true,
+        activationState: s.activationState ?? 'active',
+        trialEndsAt: s.trialEndsAt ?? null,
+        trialDays: s.trialDays ?? null,
+        pendingTerms: s.pendingTerms ?? null,
+        activationPowersOn: s.activationPowersOn ?? true,
         subscriptionPaidUntil: s.subscriptionPaidUntil ?? null,
       };
     });
@@ -3759,7 +5536,8 @@ export class PeopleService {
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
   }
   private monthBounds(d: Date) {
-    const y = d.getFullYear(), m = d.getMonth();
+    const y = d.getFullYear(),
+      m = d.getMonth();
     const first = dayStr(new Date(y, m, 1));
     const last = dayStr(new Date(y, m + 1, 0));
     return { first, last };
@@ -3771,25 +5549,45 @@ export class PeopleService {
    *  settling an OLD month (arrears) or a FUTURE month (prepay) must
    *  carry THAT month's bounds, or the month would be credited to
    *  the wrong period and the arrears would never clear. */
-  private async recordPayment(p: {
-    vendorId: string; subscriptionId?: string | null; kind: 'subscription' | 'commission';
-    amount: number; method?: string | null; paidAt: Date; source?: 'live' | 'backfill';
-    period?: { first: string; last: string } | null;
-  }, em?: EntityManager | null) {
+  private async recordPayment(
+    p: {
+      vendorId: string;
+      subscriptionId?: string | null;
+      kind: 'subscription' | 'commission';
+      amount: number;
+      method?: string | null;
+      paidAt: Date;
+      source?: 'live' | 'backfill';
+      period?: { first: string; last: string } | null;
+    },
+    em?: EntityManager | null,
+  ) {
     // Task-B piastre: the ledger is decimal(10,2); a sub-piastre
     // amount (0.001) must never mint a 0.00 ledger row, and every
     // stored amount is the exact rounded piastre value.
     const amount = round2(Number(p.amount));
     if (!amount || amount <= 0) return null;
-    const b = p.period ?? (p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null);
-    const payments = this.moneyRepo(em ?? null, SubscriptionPayment, this.payments);
-    return payments.save(payments.create({
-      vendorId: p.vendorId, subscriptionId: p.subscriptionId ?? null,
-      kind: p.kind, amount, method: p.method ?? null,
-      paidAt: p.paidAt,
-      periodStart: b ? b.first : null, periodEnd: b ? b.last : null,
-      source: p.source ?? 'live',
-    }));
+    const b =
+      p.period ??
+      (p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null);
+    const payments = this.moneyRepo(
+      em ?? null,
+      SubscriptionPayment,
+      this.payments,
+    );
+    return payments.save(
+      payments.create({
+        vendorId: p.vendorId,
+        subscriptionId: p.subscriptionId ?? null,
+        kind: p.kind,
+        amount,
+        method: p.method ?? null,
+        paidAt: p.paidAt,
+        periodStart: b ? b.first : null,
+        periodEnd: b ? b.last : null,
+        source: p.source ?? 'live',
+      }),
+    );
   }
   /** Finance audit #21: owner-payment idempotency. The key rides in
    *  the audit details of the original recording; a retry with the
@@ -3807,14 +5605,15 @@ export class PeopleService {
   ) {
     const k = String(key ?? '').trim();
     if (!k) return null;
-    const rows = await this.audit.createQueryBuilder('a')
+    const rows = await this.audit
+      .createQueryBuilder('a')
       .where('a.action = :action', { action })
       .andWhere(`a.details ->> 'idempotencyKey' = :k`, { k })
       .orderBy('a."createdAt"', 'ASC')
       .getMany();
     if (!expect || !Object.keys(expect).length) return rows[0] ?? null;
     const matches = (row: AuditLog) => {
-      const d = (row?.details ?? {});
+      const d = row?.details ?? {};
       return Object.entries(expect).every(([field, want]) => {
         if (want === undefined) return true;
         if (field === 'amount') {
@@ -3827,7 +5626,9 @@ export class PeopleService {
         if (field === 'monthsCount') {
           // Legacy audits (pre Phase4 money2) carry no monthsCount:
           // absent = cannot disprove same intent, replay as before.
-          return d.monthsCount == null || Number(d.monthsCount) === Number(want);
+          return (
+            d.monthsCount == null || Number(d.monthsCount) === Number(want)
+          );
         }
         if (want === null) return d[field] == null;
         return scalarString(d[field]) === scalarString(want);
@@ -3858,7 +5659,8 @@ export class PeopleService {
     const seen = new Set<string>();
     const key = (vendorId: string, kind: string, d: Date) =>
       vendorId + '|' + kind + '|' + dayStr(d);
-    for (const p of await this.payments.find()) seen.add(key(p.vendorId, p.kind, new Date(p.paidAt)));
+    for (const p of await this.payments.find())
+      seen.add(key(p.vendorId, p.kind, new Date(p.paidAt)));
     let inserted = 0;
     const entries = await this.audit.find({
       where: { action: 'subscription.cash_paid' },
@@ -3881,12 +5683,16 @@ export class PeopleService {
       const det = e.details ?? {};
       const vendorId = scalarString(det.vendorId ?? e.resourceId ?? '');
       if (!vendorId) continue;
-      const kind = e.action === 'commission.cash_paid' ? 'commission' : 'subscription';
+      const kind =
+        e.action === 'commission.cash_paid' ? 'commission' : 'subscription';
       const paidAt = new Date(e.createdAt);
       if (seen.has(key(vendorId, kind, paidAt))) continue;
-      let amount = 0; let method = 'cash'; let subscriptionId: string | null = null;
+      let amount = 0;
+      let method = 'cash';
+      let subscriptionId: string | null = null;
       if (kind === 'commission') {
-        amount = Number(det.amount ?? 0); method = scalarString(det.method ?? 'cash');
+        amount = Number(det.amount ?? 0);
+        method = scalarString(det.method ?? 'cash');
       } else {
         // F2 — the amount of a pre-ledger subscription payment is the
         // plan price of THE subscription row this audit line was written
@@ -3904,24 +5710,46 @@ export class PeopleService {
           amount = Number(rowPlan?.priceMonthly ?? 0);
         } else {
           const sub = latestSubByVendor.get(vendorId);
-          amount = Number(sub ? (planById.get(sub.planId)?.priceMonthly ?? 0) : 0);
+          amount = Number(
+            sub ? (planById.get(sub.planId)?.priceMonthly ?? 0) : 0,
+          );
           subscriptionId = sub?.id ?? null;
         }
       }
       if (!amount || amount <= 0) continue;
-      await this.recordPayment({ vendorId, subscriptionId, kind, amount, method, paidAt, source: 'backfill' });
-      seen.add(key(vendorId, kind, paidAt)); inserted++;
+      await this.recordPayment({
+        vendorId,
+        subscriptionId,
+        kind,
+        amount,
+        method,
+        paidAt,
+        source: 'backfill',
+      });
+      seen.add(key(vendorId, kind, paidAt));
+      inserted++;
     }
-    const paidSubs = await this.subs.createQueryBuilder('s')
-      .where('s."paidAt" IS NOT NULL').getMany();
+    const paidSubs = await this.subs
+      .createQueryBuilder('s')
+      .where('s."paidAt" IS NOT NULL')
+      .getMany();
     for (const s of paidSubs) {
       const paidAt = new Date(s.paidAt!);
       if (seen.has(key(s.vendorId, 'subscription', paidAt))) continue;
       const plan = planById.get(s.planId);
       const amount = Number(plan?.priceMonthly ?? 0);
       if (!amount || amount <= 0) continue;
-      await this.recordPayment({ vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription', amount, method: s.paymentMethod ?? 'cash', paidAt, source: 'backfill' });
-      seen.add(key(s.vendorId, 'subscription', paidAt)); inserted++;
+      await this.recordPayment({
+        vendorId: s.vendorId,
+        subscriptionId: s.id,
+        kind: 'subscription',
+        amount,
+        method: s.paymentMethod ?? 'cash',
+        paidAt,
+        source: 'backfill',
+      });
+      seen.add(key(s.vendorId, 'subscription', paidAt));
+      inserted++;
     }
     return { backfilled: inserted, skipped: false };
   }
@@ -3958,11 +5786,20 @@ export class PeopleService {
    *  `subscriptionSummary` (single) and `subscriptionSummariesBatch`
    *  (lists) share `buildSubscriptionSummary` — the computation below
    *  is unchanged, only its inputs are preloaded. */
-  async subscriptionSummary(v: Vendor, from: Date | null, to: Date | null, tx?: TermsTx) {
+  async subscriptionSummary(
+    v: Vendor,
+    from: Date | null,
+    to: Date | null,
+    tx?: TermsTx,
+  ) {
     const ctx = await this.loadSubscriptionContext([v], tx);
     return this.buildSubscriptionSummary(v, ctx, from, to);
   }
-  async subscriptionSummariesBatch(vendors: Vendor[], from: Date | null, to: Date | null) {
+  async subscriptionSummariesBatch(
+    vendors: Vendor[],
+    from: Date | null,
+    to: Date | null,
+  ) {
     const ctx = await this.loadSubscriptionContext(vendors);
     return vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to));
   }
@@ -3971,14 +5808,23 @@ export class PeopleService {
    *  plans / category slugs) instead of re-querying those four tables
    *  a second time in the same request. Summaries are identical —
    *  same loadSubscriptionContext, same buildSubscriptionSummary. */
-  async subscriptionSummariesBatchWithContext(vendors: Vendor[], from: Date | null, to: Date | null, opts?: { commission?: boolean }) {
+  async subscriptionSummariesBatchWithContext(
+    vendors: Vendor[],
+    from: Date | null,
+    to: Date | null,
+    opts?: { commission?: boolean },
+  ) {
     const ctx = await this.loadSubscriptionContext(vendors, undefined, opts);
     return {
       rows: vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to)),
       ctx,
     };
   }
-  private async loadSubscriptionContext(vendors: Vendor[], tx?: TermsTx, opts?: { commission?: boolean }): Promise<SubscriptionContext> {
+  private async loadSubscriptionContext(
+    vendors: Vendor[],
+    tx?: TermsTx,
+    opts?: { commission?: boolean },
+  ): Promise<SubscriptionContext> {
     // PHASE4-PERF: commission=false skips the Order/Booking/Refund/
     // Wallet loads (every historical row for the page) that exist
     // only to accrue commission. The vendor LIST never emits
@@ -3994,39 +5840,86 @@ export class PeopleService {
     const subsByVendor = new Map<string, Subscription[]>();
     const plansById = new Map<string, SubscriptionPlan>();
     const paymentsByVendor = new Map<string, SubscriptionPayment[]>();
-    const pendingRefundsByVendor = new Map<string, { count: number; total: number }>();
+    const pendingRefundsByVendor = new Map<
+      string,
+      { count: number; total: number }
+    >();
     const priceHistoryByPlan = new Map<string, PlanPriceHistory[]>();
     const commissionAccruedByVendor = new Map<string, number>();
-    const commissionAccruedByVendorMonth = new Map<string, Map<string, number>>();
+    const commissionAccruedByVendorMonth = new Map<
+      string,
+      Map<string, number>
+    >();
     const termsHistoryByVendor = new Map<string, VendorTermsRow[]>();
-    if (!vendors.length) return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, commissionAccruedByVendorMonth, termsHistoryByVendor, globalCommissionPercent: 10 };
+    if (!vendors.length)
+      return {
+        owners,
+        catNames,
+        catSlugs,
+        subsByVendor,
+        plansById,
+        paymentsByVendor,
+        pendingRefundsByVendor,
+        priceHistoryByPlan,
+        commissionAccruedByVendor,
+        commissionAccruedByVendorMonth,
+        termsHistoryByVendor,
+        globalCommissionPercent: 10,
+      };
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
-    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
-    const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
+    const ownerIds = [
+      ...new Set(vendors.map((v) => v.ownerId).filter(Boolean)),
+    ];
+    const catIds = [
+      ...new Set(vendors.map((v) => v.categoryId).filter(Boolean)),
+    ];
     // R4-D452: داخل معاملة شروط النشاط كل القراءات على mgr نفسه
     // (اتصال واحد — درس D440) وبالتسلسل لا بالتوازي على اتصال
     // واحد؛ بلا tx نفس التوازي والمستودعات القائمة حرفيًا.
-    const repo = <E extends ObjectLiteral>(entity: EntityTarget<E>, fallback: () => Repository<E>): Repository<E> =>
-      (tx ? tx.mgr.getRepository(entity) : fallback());
+    const repo = <E extends ObjectLiteral>(
+      entity: EntityTarget<E>,
+      fallback: () => Repository<E>,
+    ): Repository<E> => (tx ? tx.mgr.getRepository(entity) : fallback());
     const loads: LoadFns<SubscriptionLoads> = [
       // Global-scale narrowing: only the columns the summary /
       // enrich actually read (owner name/email/phone/gender,
       // category name/slug) — user rows carry heavy private fields
       // that never belong in a list-load anyway.
-      () => ownerIds.length ? repo(User, () => this.users).find({
-        where: ownerIds.map((id) => ({ id })),
-        select: { id: true, fullName: true, email: true, phone: true, gender: true },
-      }) : Promise.resolve([] as User[]),
-      () => catIds.length
-        ? repo(Category, () => this.vendors.manager.getRepository(Category)).find({
-          where: catIds.map((id) => ({ id })), select: { id: true, nameAr: true, slug: true },
-        })
-        : Promise.resolve([] as Category[]),
-      () => repo(Subscription, () => this.subs).find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
+      () =>
+        ownerIds.length
+          ? repo(User, () => this.users).find({
+              where: ownerIds.map((id) => ({ id })),
+              select: {
+                id: true,
+                fullName: true,
+                email: true,
+                phone: true,
+                gender: true,
+              },
+            })
+          : Promise.resolve([] as User[]),
+      () =>
+        catIds.length
+          ? repo(Category, () =>
+              this.vendors.manager.getRepository(Category),
+            ).find({
+              where: catIds.map((id) => ({ id })),
+              select: { id: true, nameAr: true, slug: true },
+            })
+          : Promise.resolve([] as Category[]),
+      () =>
+        repo(Subscription, () => this.subs).find({
+          where: vendorIds.map((id) => ({ vendorId: id })),
+          order: { createdAt: 'ASC' },
+        }),
       // Plans are loaded AFTER subs, scoped to the planIds those
       // subs actually reference (was: whole table every call).
       () => Promise.resolve([] as SubscriptionPlan[]),
-      () => repo(SubscriptionPayment, () => this.payments).find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { paidAt: 'ASC' } }),
+      () =>
+        repo(SubscriptionPayment, () => this.payments).find({
+          where: vendorIds.map((id) => ({ vendorId: id })),
+          order: { paidAt: 'ASC' },
+        }),
       // Fix round 14 (note 5): approved refunds still owed per business
       // (approved + cash-proof-pending). Remaining = ledger sum per
       // request (credit minus its spend/cash debits) — a settled request
@@ -4038,8 +5931,29 @@ export class PeopleService {
       // scale branch's extra id/vendorId are never read downstream,
       // so the narrower perf set wins). Adding a read below
       // without adding the column here breaks the math.
-      () => opts?.commission === false ? Promise.resolve([] as RefundRequest[]) : repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, kind: true, orderId: true, bookingId: true, amount: true, originalTotal: true } }),
-      () => opts?.commission === false ? Promise.resolve([] as WalletLedgerEntry[]) : repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { refundRequestId: true, amount: true } }),
+      () =>
+        opts?.commission === false
+          ? Promise.resolve([] as RefundRequest[])
+          : repo(RefundRequest, () => this.refunds).find({
+              where: vendorIds.map((id) => ({ vendorId: id })),
+              select: {
+                id: true,
+                vendorId: true,
+                status: true,
+                kind: true,
+                orderId: true,
+                bookingId: true,
+                amount: true,
+                originalTotal: true,
+              },
+            }),
+      () =>
+        opts?.commission === false
+          ? Promise.resolve([] as WalletLedgerEntry[])
+          : repo(WalletLedgerEntry, () => this.walletLedger).find({
+              where: vendorIds.map((id) => ({ vendorId: id })),
+              select: { refundRequestId: true, amount: true },
+            }),
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
       // Price history likewise scoped to referenced plans below.
@@ -4055,10 +5969,64 @@ export class PeopleService {
       // (orderMoney/bookingMoney) — notes/addresses/photos stay
       // in the DB instead of riding every summary load. Field
       // sets identical in final-gate-perf and global-scale.
-      () => opts?.commission === false ? Promise.resolve([] as Order[]) : repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentMethod: true, paymentStatus: true, total: true, subtotal: true, cashOnDeliveryFee: true, deliveryFee: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, paymentModeSnapshot: true, amountDueNow: true, balanceDue: true, createdAt: true } }),
-      () => opts?.commission === false ? Promise.resolve([] as Booking[]) : repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentStatus: true, totalPrice: true, paidAmount: true, paymentMethod: true, balanceMethod: true, paidOnlineAmount: true, paidCashAmount: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true, resourceId: true, resourceType: true } }),
-      () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
-        .then((r) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
+      () =>
+        opts?.commission === false
+          ? Promise.resolve([] as Order[])
+          : repo(Order, () => this.vendors.manager.getRepository(Order)).find({
+              where: vendorIds.map((id) => ({ vendorId: id })),
+              select: {
+                id: true,
+                vendorId: true,
+                status: true,
+                paymentMethod: true,
+                paymentStatus: true,
+                total: true,
+                subtotal: true,
+                cashOnDeliveryFee: true,
+                deliveryFee: true,
+                commissionRateSnapshot: true,
+                commissionAccruesSnapshot: true,
+                paymentModeSnapshot: true,
+                amountDueNow: true,
+                balanceDue: true,
+                createdAt: true,
+              },
+            }),
+      () =>
+        opts?.commission === false
+          ? Promise.resolve([] as Booking[])
+          : repo(Booking, () =>
+              this.vendors.manager.getRepository(Booking),
+            ).find({
+              where: vendorIds.map((id) => ({ vendorId: id })),
+              select: {
+                id: true,
+                vendorId: true,
+                status: true,
+                paymentStatus: true,
+                totalPrice: true,
+                paidAmount: true,
+                paymentMethod: true,
+                balanceMethod: true,
+                paidOnlineAmount: true,
+                paidCashAmount: true,
+                commissionRateSnapshot: true,
+                commissionAccruesSnapshot: true,
+                createdAt: true,
+                resourceId: true,
+                resourceType: true,
+              },
+            }),
+      () =>
+        repo(AppConfig, () => this.appConfig)
+          .findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+          .then(
+            (r) =>
+              r ??
+              repo(AppConfig, () => this.appConfig).findOne({
+                where: { key: 'commission_global' },
+              }),
+          ),
       // سجل شروط التجار (تجربة/رسوم/نموذج) — غيابه (جدول لسه
       // ما اتنشأش في بيئة اختبار بمستودعات وهمية) = سلوك قديم
       // بالشروط الحالية، لا انهيار قراءة المستحقات كلها.
@@ -4066,13 +6034,19 @@ export class PeopleService {
         try {
           const r = repo(VendorTermsHistory, () => this.vendorTermsHistory);
           if (!r) return [] as VendorTermsHistory[];
-          return await r.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { validFrom: 'ASC' } });
-        } catch { return [] as VendorTermsHistory[]; }
+          return await r.find({
+            where: vendorIds.map((id) => ({ vendorId: id })),
+            order: { validFrom: 'ASC' },
+          });
+        } catch {
+          return [] as VendorTermsHistory[];
+        }
       },
     ];
     const loaded: SubscriptionLoads[number][] = [];
-    if (tx) { for (const load of loads) loaded.push(await load()); }
-    else {
+    if (tx) {
+      for (const load of loads) loaded.push(await load());
+    } else {
       // PHASE3-PERF (pool fairness): firing all 12 loads at once let
       // ONE /vendors request check out the whole pool (max 10, less
       // per replica under the D1 budget) and starve every other
@@ -4080,29 +6054,51 @@ export class PeopleService {
       // flight: same queries/results/order, a request can no longer
       // monopolise the pool, and concurrent lists interleave.
       const MAX_IN_FLIGHT = 4;
-      const results: SubscriptionLoads[number][] = new Array<SubscriptionLoads[number]>(loads.length);
+      const results: SubscriptionLoads[number][] = new Array<
+        SubscriptionLoads[number]
+      >(loads.length);
       let next = 0;
-      await Promise.all(Array.from(
-        { length: Math.min(MAX_IN_FLIGHT, loads.length) },
-        async () => {
-          while (next < loads.length) {
-            const i = next++;
-            results[i] = await loads[i]();
-          }
-        },
-      ));
+      await Promise.all(
+        Array.from(
+          { length: Math.min(MAX_IN_FLIGHT, loads.length) },
+          async () => {
+            while (next < loads.length) {
+              const i = next++;
+              results[i] = await loads[i]();
+            }
+          },
+        ),
+      );
       loaded.push(...results);
     }
-    const [users, cats, subs, , payments, refundReqs, walletEntries, , orderRows, bookingRows, globalCfg, termsHist] = loaded as SubscriptionLoads;
+    const [
+      users,
+      cats,
+      subs,
+      ,
+      payments,
+      refundReqs,
+      walletEntries,
+      ,
+      orderRows,
+      bookingRows,
+      globalCfg,
+      termsHist,
+    ] = loaded as SubscriptionLoads;
     // Scoped plan + price-history loads (referenced planIds only).
     const planIds = [...new Set(subs.map((x) => x.planId).filter(Boolean))];
-    const loadPlans = (): Promise<SubscriptionPlan[]> => planIds.length
-      ? repo(SubscriptionPlan, () => this.plans).find({ where: planIds.map((id) => ({ id })) })
-      : Promise.resolve([]);
-    const loadPriceHist = (): Promise<PlanPriceHistory[]> => planIds.length
-      ? repo(PlanPriceHistory, () => this.priceHistory)
-        .find({ where: planIds.map((id) => ({ planId: id })) })
-      : Promise.resolve([]);
+    const loadPlans = (): Promise<SubscriptionPlan[]> =>
+      planIds.length
+        ? repo(SubscriptionPlan, () => this.plans).find({
+            where: planIds.map((id) => ({ id })),
+          })
+        : Promise.resolve([]);
+    const loadPriceHist = (): Promise<PlanPriceHistory[]> =>
+      planIds.length
+        ? repo(PlanPriceHistory, () => this.priceHistory).find({
+            where: planIds.map((id) => ({ planId: id })),
+          })
+        : Promise.resolve([]);
     // Same tx rule as above: sequential on the tx connection,
     // parallel otherwise.
     let plans: SubscriptionPlan[];
@@ -4114,20 +6110,28 @@ export class PeopleService {
       [plans, priceHist] = await Promise.all([loadPlans(), loadPriceHist()]);
     }
     users.forEach((u) => owners.set(u.id, u));
-    cats.forEach((c) => catNames.set(c.id, c?.nameAr ?? (c as Category & { name?: string | null })?.name ?? null));
+    cats.forEach((c) =>
+      catNames.set(
+        c.id,
+        c?.nameAr ?? (c as Category & { name?: string | null })?.name ?? null,
+      ),
+    );
     cats.forEach((c) => catSlugs.set(c.id, c?.slug ?? null));
     plans.forEach((p) => plansById.set(p.id, p));
     for (const h of priceHist) {
       const arr = priceHistoryByPlan.get(h.planId) ?? [];
-      arr.push(h); priceHistoryByPlan.set(h.planId, arr);
+      arr.push(h);
+      priceHistoryByPlan.set(h.planId, arr);
     }
     for (const s of subs) {
       const arr = subsByVendor.get(s.vendorId) ?? [];
-      arr.push(s); subsByVendor.set(s.vendorId, arr);
+      arr.push(s);
+      subsByVendor.set(s.vendorId, arr);
     }
     for (const p of payments) {
       const arr = paymentsByVendor.get(p.vendorId) ?? [];
-      arr.push(p); paymentsByVendor.set(p.vendorId, arr);
+      arr.push(p);
+      paymentsByVendor.set(p.vendorId, arr);
     }
     for (const h of termsHist ?? []) {
       const arr = termsHistoryByVendor.get(h.vendorId) ?? [];
@@ -4136,7 +6140,8 @@ export class PeopleService {
         amountMonthly: Number(h.amountMonthly),
         commissionPercent: Number(h.commissionPercent),
         kind: h.kind ?? 'terms',
-        validFrom: h.validFrom, validTo: h.validTo ?? null,
+        validFrom: h.validFrom,
+        validTo: h.validTo ?? null,
       });
       termsHistoryByVendor.set(h.vendorId, arr);
     }
@@ -4146,32 +6151,56 @@ export class PeopleService {
     const walletSumByRefund = new Map<string, number>();
     for (const e of walletEntries) {
       if (!e.refundRequestId) continue;
-      walletSumByRefund.set(e.refundRequestId,
-        (walletSumByRefund.get(e.refundRequestId) ?? 0) + Number(e.amount));
+      walletSumByRefund.set(
+        e.refundRequestId,
+        (walletSumByRefund.get(e.refundRequestId) ?? 0) + Number(e.amount),
+      );
     }
     for (const r of refundReqs) {
       // Refund loop — النزاع مال معلّق لسه مدين به التاجر، فيُحسب
       // مع المعلّق حتى يُحسم.
-      if (r.status !== 'approved' && r.status !== 'cash_pending_admin' && r.status !== 'disputed') continue;
+      if (
+        r.status !== 'approved' &&
+        r.status !== 'cash_pending_admin' &&
+        r.status !== 'disputed'
+      )
+        continue;
       const remaining = Math.max(0, round2(walletSumByRefund.get(r.id) ?? 0));
       if (remaining <= 0) continue;
-      const agg = pendingRefundsByVendor.get(r.vendorId) ?? { count: 0, total: 0 };
+      const agg = pendingRefundsByVendor.get(r.vendorId) ?? {
+        count: 0,
+        total: 0,
+      };
       agg.count += 1;
       agg.total = round2(agg.total + remaining);
       pendingRefundsByVendor.set(r.vendorId, agg);
     }
     const globalCommissionPercent = parseGlobalCommissionRate(globalCfg?.value);
     // خريطة الاسترداد المعتمد (نفس حالات finance) + لقطة الإجمالي الأصلي.
-    const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
-    const refundByKey = new Map<string, { amount: number; originalTotal: number | null }>();
+    const APPROVED = [
+      'approved',
+      'cash_pending_admin',
+      'settled_cash',
+      'settled_wallet',
+      'settled_customer',
+      'disputed',
+    ];
+    const refundByKey = new Map<
+      string,
+      { amount: number; originalTotal: number | null }
+    >();
     for (const r of refundReqs) {
       if (!APPROVED.includes(r.status)) continue;
       const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
       const prev = refundByKey.get(key);
       refundByKey.set(key, {
         amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
-        originalTotal: prev?.originalTotal != null ? prev.originalTotal
-          : (r.originalTotal != null ? Number(r.originalTotal) : null),
+        originalTotal:
+          prev?.originalTotal != null
+            ? prev.originalTotal
+            : r.originalTotal != null
+              ? Number(r.originalTotal)
+              : null,
       });
     }
     const vendorById = new Map(vendors.map((v) => [v.id, v]));
@@ -4179,34 +6208,59 @@ export class PeopleService {
       const v = vendorById.get(vid);
       const model = v?.revenueModel ?? 'subscription';
       return {
-        rate: effectiveCommissionPercentForModel(model, Number(v?.commissionPercent ?? 0), v?.commissionExplicit, globalCommissionPercent),
+        rate: effectiveCommissionPercentForModel(
+          model,
+          Number(v?.commissionPercent ?? 0),
+          v?.commissionExplicit,
+          globalCommissionPercent,
+        ),
         accrues: commissionAccrues(model),
         // R1-D203/D301: بوابة الاستحقاق — طلبات الأقسام الستة بس.
-        orderEligible: isOrderCategorySlug(v ? catSlugs.get(v.categoryId) ?? null : null),
+        orderEligible: isOrderCategorySlug(
+          v ? (catSlugs.get(v.categoryId) ?? null) : null,
+        ),
       };
     };
     // نوع مورد الحجوزات القديمة بلا لقطة resourceType (تأجير أم لا).
-    const bookingResIds = [...new Set(bookingRows
-      .filter((b) => !b.resourceType && b.resourceId).map((b) => b.resourceId as string))];
+    const bookingResIds = [
+      ...new Set(
+        bookingRows
+          .filter((b) => !b.resourceType && b.resourceId)
+          .map((b) => b.resourceId as string),
+      ),
+    ];
     const bookingResTypeById = new Map<string, string>();
     if (bookingResIds.length) {
       // R4-D452: «جهد إضافي» يبتلع فشله — داخل معاملة تحت
       // SAVEPOINT حتى لا يُجهض خطأ SQL جانبي المعاملة كلها.
       const resRows = tx
-        ? await this.termsSavepoint(tx, (t) => t.mgr.getRepository(BookableResource)
-          .find({ where: bookingResIds.map((id) => ({ id })) })).catch(() => [] as BookableResource[])
-        : await this.vendors.manager.getRepository(BookableResource)
-          .find({ where: bookingResIds.map((id) => ({ id })) }).catch(() => [] as BookableResource[]);
+        ? await this.termsSavepoint(tx, (t) =>
+            t.mgr
+              .getRepository(BookableResource)
+              .find({ where: bookingResIds.map((id) => ({ id })) }),
+          ).catch(() => [] as BookableResource[])
+        : await this.vendors.manager
+            .getRepository(BookableResource)
+            .find({ where: bookingResIds.map((id) => ({ id })) })
+            .catch(() => [] as BookableResource[]);
       for (const r of resRows) bookingResTypeById.set(r.id, r.type);
     }
-    const addAccrued = (vid: string | null | undefined, amount: number, at?: Date | string | null) => {
+    const addAccrued = (
+      vid: string | null | undefined,
+      amount: number,
+      at?: Date | string | null,
+    ) => {
       if (!vid || !amount) return;
-      commissionAccruedByVendor.set(vid, round2((commissionAccruedByVendor.get(vid) ?? 0) + amount));
+      commissionAccruedByVendor.set(
+        vid,
+        round2((commissionAccruedByVendor.get(vid) ?? 0) + amount),
+      );
       // نفس المبلغ في دلو شهر المعاملة — كشف فترة بعينها لا
       // يشمل كسب شهور بعدها (إصلاح فلوس 2026-12-11).
       const mk = at ? dayStr(at)?.slice(0, 7) : null;
       if (mk) {
-        const byMonth = commissionAccruedByVendorMonth.get(vid) ?? new Map<string, number>();
+        const byMonth =
+          commissionAccruedByVendorMonth.get(vid) ?? new Map<string, number>();
         byMonth.set(mk, round2((byMonth.get(mk) ?? 0) + amount));
         commissionAccruedByVendorMonth.set(vid, byMonth);
       }
@@ -4218,8 +6272,10 @@ export class PeopleService {
     // لو لقطتها القديمة قالت تستحق («من غير رسوم على أيام
     // التجربة» — واللقطات الجديدة بتتصفّر في المنشأ أصلًا).
     const commissionTermsFor = (
-      vid: string, eligible: boolean,
-      snapRate: number | null | undefined, snapAccrues: boolean | null | undefined,
+      vid: string,
+      eligible: boolean,
+      snapRate: number | null | undefined,
+      snapAccrues: boolean | null | undefined,
       at: Date | string | null | undefined,
     ): { rate: number; accrues: boolean } => {
       if (!eligible) return { rate: 0, accrues: false };
@@ -4234,19 +6290,28 @@ export class PeopleService {
         const t0 = termsOf(vid);
         const v0 = vendorById.get(vid);
         const accrues = at
-          ? vendorCommissionTermsAt(hist, {
-            revenueModel: v0?.revenueModel ?? 'subscription', effectivePercent: t0.rate,
-          }, at).accrues
+          ? vendorCommissionTermsAt(
+              hist,
+              {
+                revenueModel: v0?.revenueModel ?? 'subscription',
+                effectivePercent: t0.rate,
+              },
+              at,
+            ).accrues
           : t0.accrues;
         return { rate: Number(snapRate), accrues };
       }
       const t = termsOf(vid);
       const vRow = vendorById.get(vid);
       const atTerms = at
-        ? vendorCommissionTermsAt(hist, {
-          revenueModel: vRow?.revenueModel ?? 'subscription',
-          effectivePercent: t.rate,
-        }, at)
+        ? vendorCommissionTermsAt(
+            hist,
+            {
+              revenueModel: vRow?.revenueModel ?? 'subscription',
+              effectivePercent: t.rate,
+            },
+            at,
+          )
         : { accrues: t.accrues, percent: t.rate };
       return { rate: atTerms.percent, accrues: atTerms.accrues };
     };
@@ -4254,11 +6319,18 @@ export class PeopleService {
       if (!o.vendorId) continue;
       const t = termsOf(o.vendorId);
       const refundEntry = refundByKey.get(`o:${o.id}`);
-      const ct = commissionTermsFor(o.vendorId, t.orderEligible,
-        o.commissionRateSnapshot, o.commissionAccruesSnapshot, o.createdAt);
+      const ct = commissionTermsFor(
+        o.vendorId,
+        t.orderEligible,
+        o.commissionRateSnapshot,
+        o.commissionAccruesSnapshot,
+        o.createdAt,
+      );
       const m = orderMoney({
-        status: o.status, paymentMethod: o.paymentMethod ?? null,
-        paymentStatus: o.paymentStatus, total: Number(o.total),
+        status: o.status,
+        paymentMethod: o.paymentMethod ?? null,
+        paymentStatus: o.paymentStatus,
+        total: Number(o.total),
         subtotal: Number(o.subtotal),
         cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
         approvedRefundAmount: refundEntry?.amount ?? 0,
@@ -4276,13 +6348,21 @@ export class PeopleService {
       // R1-D203/D301: عمولة الحجز لتأجير السيارات بس — لقطة قديمة
       // true على طبيب/ملعب/خدمة لا تُنتج مستحقًا (بلا إعادة كتابة).
       const bEligible = bookingCommissionEligible(
-        b.resourceType ?? (b.resourceId ? bookingResTypeById.get(b.resourceId) : null),
+        b.resourceType ??
+          (b.resourceId ? bookingResTypeById.get(b.resourceId) : null),
       );
-      const ct = commissionTermsFor(b.vendorId, bEligible,
-        b.commissionRateSnapshot, b.commissionAccruesSnapshot, b.createdAt);
+      const ct = commissionTermsFor(
+        b.vendorId,
+        bEligible,
+        b.commissionRateSnapshot,
+        b.commissionAccruesSnapshot,
+        b.createdAt,
+      );
       const m = bookingMoney({
-        status: b.status, paymentStatus: b.paymentStatus,
-        totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
+        status: b.status,
+        paymentStatus: b.paymentStatus,
+        totalPrice: Number(b.totalPrice),
+        paidAmount: Number(b.paidAmount ?? 0),
         approvedRefundAmount: refundByKey.get(`b:${b.id}`)?.amount ?? 0,
         paymentMethod: b.paymentMethod ?? null,
         balanceMethod: b.balanceMethod ?? null,
@@ -4293,12 +6373,31 @@ export class PeopleService {
       });
       addAccrued(b.vendorId, m.commission, b.createdAt);
     }
-    return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, commissionAccruedByVendorMonth, termsHistoryByVendor, globalCommissionPercent };  }
+    return {
+      owners,
+      catNames,
+      catSlugs,
+      subsByVendor,
+      plansById,
+      paymentsByVendor,
+      pendingRefundsByVendor,
+      priceHistoryByPlan,
+      commissionAccruedByVendor,
+      commissionAccruedByVendorMonth,
+      termsHistoryByVendor,
+      globalCommissionPercent,
+    };
+  }
   /** Pure per-vendor computation — the SAME math every surface reads
    *  (subscribers list, dues alert, single-vendor view, join requests,
    *  vendor objects). Inputs come from loadSubscriptionContext; this
    *  function itself issues NO queries. */
-  private buildSubscriptionSummary(v: Vendor, ctx: SubscriptionContext, from: Date | null, to: Date | null) {
+  private buildSubscriptionSummary(
+    v: Vendor,
+    ctx: SubscriptionContext,
+    from: Date | null,
+    to: Date | null,
+  ) {
     const now = new Date();
     const curMonth = this.monthOf(now);
 
@@ -4308,7 +6407,11 @@ export class PeopleService {
     const latest = subs.length ? subs[subs.length - 1] : null;
     const latestPlan = latest ? ctx.plansById.get(latest.planId) : null;
     const sub = latest
-      ? { ...latest, amountMonthly: latestPlan ? Number(latestPlan.priceMonthly) : null, planName: latestPlan?.nameAr ?? null }
+      ? {
+          ...latest,
+          amountMonthly: latestPlan ? Number(latestPlan.priceMonthly) : null,
+          planName: latestPlan?.nameAr ?? null,
+        }
       : null;
     const amountMonthly = sub ? Number(sub.amountMonthly ?? 0) : null;
     const allPayments = ctx.paymentsByVendor.get(v.id) ?? [];
@@ -4318,18 +6421,23 @@ export class PeopleService {
     // recordPayment at payment time); paidAt is only the fallback for
     // legacy rows. Paying December in January must mark December
     // paid, not January.
-    const paidMonths = [...new Set(subPayments.map((p) => {
-      const ps = p.periodStart;
-      const key = ps ? dayStr(ps)?.slice(0, 7) : null;
-      return key ?? this.monthOf(new Date(p.paidAt));
-    }))].sort();
+    const paidMonths = [
+      ...new Set(
+        subPayments.map((p) => {
+          const ps = p.periodStart;
+          const key = ps ? dayStr(ps)?.slice(0, 7) : null;
+          return key ?? this.monthOf(new Date(p.paidAt));
+        }),
+      ),
+    ].sort();
     // First month of the obligation: earliest subscription start (or first payment month).
     let firstMonth: string | null = null;
     if (subs.length && subs[0].startsAt) {
       const s0 = subs[0].startsAt;
       firstMonth = dayStr(s0)?.slice(0, 7) ?? null;
     }
-    if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
+    if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth))
+      firstMonth = paidMonths[0];
     // R35 (D-17): months in [firstMonth .. current] with no
     // subscription payment, each priced from the plan price in effect
     // DURING that month — a later plan-price edit can never reprice
@@ -4344,13 +6452,22 @@ export class PeopleService {
     const dueForMonth = (mm: string): number => {
       if (!sub) return 0;
       const planPriceAt = latestPlan
-        ? this.priceAtMonthFor(latestPlan.id, mm, Number(latestPlan.priceMonthly), ctx.priceHistoryByPlan)
+        ? this.priceAtMonthFor(
+            latestPlan.id,
+            mm,
+            Number(latestPlan.priceMonthly),
+            ctx.priceHistoryByPlan,
+          )
         : 0;
-      return vendorSubscriptionDueForMonth(termsHist, {
-        revenueModel: (v).revenueModel ?? 'subscription',
-        amountMonthly: planPriceAt,
-        commissionPercent: Number(v.commissionPercent ?? 0),
-      }, mm);
+      return vendorSubscriptionDueForMonth(
+        termsHist,
+        {
+          revenueModel: v.revenueModel ?? 'subscription',
+          amountMonthly: planPriceAt,
+          commissionPercent: Number(v.commissionPercent ?? 0),
+        },
+        mm,
+      );
     };
     const unpaid = unpaidMonths(firstMonth, paidMonths, curMonth);
     // Finance audit #20/#22: allocate subscription money OLDEST
@@ -4362,32 +6479,59 @@ export class PeopleService {
     // prepayments stay future), oldest month first, and a month
     // with a partial remainder stays owed for the remainder.
     const dueMonthsAll = owedSubscriptionMonths(
-      firstMonth ? unpaidMonths(firstMonth, [], curMonth) : [], dueForMonth);
-    let allocable = round2(subPayments
-      .filter((p) => {
-        const ps = p.periodStart;
-        const key = ps ? dayStr(ps)?.slice(0, 7) : this.monthOf(new Date(p.paidAt));
-        return !key || key <= curMonth;
-      })
-      .reduce((a, p) => a + Number(p.amount ?? 0), 0));
+      firstMonth ? unpaidMonths(firstMonth, [], curMonth) : [],
+      dueForMonth,
+    );
+    let allocable = round2(
+      subPayments
+        .filter((p) => {
+          const ps = p.periodStart;
+          const key = ps
+            ? dayStr(ps)?.slice(0, 7)
+            : this.monthOf(new Date(p.paidAt));
+          return !key || key <= curMonth;
+        })
+        .reduce((a, p) => a + Number(p.amount ?? 0), 0),
+    );
     const owedByMonth: { month: string; amount: number }[] = [];
     for (const row of dueMonthsAll) {
       const covered = Math.min(allocable, row.amount);
       allocable = round2(allocable - covered);
       const remaining = round2(row.amount - covered);
-      if (remaining > 0.005) owedByMonth.push({ month: row.month, amount: remaining });
+      if (remaining > 0.005)
+        owedByMonth.push({ month: row.month, amount: remaining });
     }
     void unpaid;
     const owedMonths = owedByMonth.length;
-    const owedAmount = round2(owedByMonth.reduce((sum, r) => sum + r.amount, 0));
+    const owedAmount = round2(
+      owedByMonth.reduce((sum, r) => sum + r.amount, 0),
+    );
     const oldestOwedMonth = owedByMonth.length ? owedByMonth[0].month : null;
     let pattern: 'continuous' | 'stopped' | 'intermittent' | 'none';
     let patternLabel: string;
-    if (!paidMonths.length) { pattern = 'none'; patternLabel = 'لم يدفع أي اشتراك بعد'; }
-    else if (paidMonths[paidMonths.length - 1] === curMonth && owedMonths === 0) { pattern = 'continuous'; patternLabel = 'مستمر'; }
-    else if (owedMonths > 0 && paidMonths[paidMonths.length - 1] !== curMonth && this.monthsHaveGap(paidMonths)) { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
-    else if (paidMonths[paidMonths.length - 1] !== curMonth) { pattern = 'stopped'; patternLabel = 'اشترك ثم توقف'; }
-    else { pattern = 'intermittent'; patternLabel = 'متقطع — شهر وشهر'; }
+    if (!paidMonths.length) {
+      pattern = 'none';
+      patternLabel = 'لم يدفع أي اشتراك بعد';
+    } else if (
+      paidMonths[paidMonths.length - 1] === curMonth &&
+      owedMonths === 0
+    ) {
+      pattern = 'continuous';
+      patternLabel = 'مستمر';
+    } else if (
+      owedMonths > 0 &&
+      paidMonths[paidMonths.length - 1] !== curMonth &&
+      this.monthsHaveGap(paidMonths)
+    ) {
+      pattern = 'intermittent';
+      patternLabel = 'متقطع — شهر وشهر';
+    } else if (paidMonths[paidMonths.length - 1] !== curMonth) {
+      pattern = 'stopped';
+      patternLabel = 'اشترك ثم توقف';
+    } else {
+      pattern = 'intermittent';
+      patternLabel = 'متقطع — شهر وشهر';
+    }
     const inRange = (p: SubscriptionPayment) => {
       const t = new Date(p.paidAt).getTime();
       if (from && t < from.getTime()) return false;
@@ -4396,8 +6540,14 @@ export class PeopleService {
     };
     const rangeSub = subPayments.filter(inRange);
     const rangeComm = commPayments.filter(inRange);
-    const totalPaidLifetime = subPayments.reduce((a, p) => a + Number(p.amount), 0);
-    const totalCommissionLifetime = commPayments.reduce((a, p) => a + Number(p.amount), 0);
+    const totalPaidLifetime = subPayments.reduce(
+      (a, p) => a + Number(p.amount),
+      0,
+    );
+    const totalCommissionLifetime = commPayments.reduce(
+      (a, p) => a + Number(p.amount),
+      0,
+    );
     // Fix round 5, H1 — real money received THIS month (ledger rows
     // whose paidAt falls in the current calendar month). The dashboard
     // revenue card must read this, not a sum of monthly amounts for
@@ -4413,9 +6563,13 @@ export class PeopleService {
     // Previously startsAt came from the LATEST subscription row, and
     // reactivateVendor reset it to "today" whenever a period ended —
     // so the live tab showed «—»/a fresh date instead of the real start.
-    const toDayStr = (d: unknown): string | null => dayStr(d as Date | string | null);
-    let startsAt: string | null = subs.length ? toDayStr(subs[0].startsAt) : null;
-    if (!startsAt && subPayments.length) startsAt = toDayStr(subPayments[0].paidAt);
+    const toDayStr = (d: unknown): string | null =>
+      dayStr(d as Date | string | null);
+    let startsAt: string | null = subs.length
+      ? toDayStr(subs[0].startsAt)
+      : null;
+    if (!startsAt && subPayments.length)
+      startsAt = toDayStr(subPayments[0].paidAt);
     if (!startsAt && subs.length) startsAt = toDayStr(subs[0].createdAt);
     const endsAt: string | null = sub ? toDayStr(sub.endsAt) : null;
     // النموذج المتدحرج (أحمد 2026-12-09): نهاية التغطية المدفوعة —
@@ -4446,8 +6600,12 @@ export class PeopleService {
     // later — an expired grace is 'owed', never 'grace' (the daily
     // job also flips the stored row; this read-side rule is the
     // backstop so a missed job run can never hide arrears).
-    const graceActive = sub?.status === 'grace' && !!sub?.graceUntil && String(sub.graceUntil) >= dayStr(now)!;
-    if (v.status === 'suspended' || sub?.status === 'suspended') status = 'suspended';
+    const graceActive =
+      sub?.status === 'grace' &&
+      !!sub?.graceUntil &&
+      String(sub.graceUntil) >= dayStr(now)!;
+    if (v.status === 'suspended' || sub?.status === 'suspended')
+      status = 'suspended';
     else if (!sub) status = 'none';
     else if (graceActive) status = 'grace';
     // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي شهره المدفوع
@@ -4456,12 +6614,18 @@ export class PeopleService {
     // «عليه يناير» بينما شهره المفعّل لم ينتهِ بعد). هذا الفحص قبل
     // فحص owedMonths عمدًا. بلا paidUntil (لم يدفع أبدًا) تبقى
     // القاعدة التقويمية كما كانت.
-    else if (paidUntil && paidMonths.length > 0 && dayStr(now)! < paidUntil) status = 'paid';
+    else if (paidUntil && paidMonths.length > 0 && dayStr(now)! < paidUntil)
+      status = 'paid';
     else if (owedMonths > 0) status = 'owed';
     // الشهر الحالي غير المدفوع «مستحق» بس لو استحقاقه فعلًا > 0 —
     // شهر تجربة/عمولة-فقط/صفر مش دين (كان بيوسم التاجر مدينًا
     // أثناء تجربته ويوقّفه المجدول).
-    else if (amountMonthly != null && !paidMonths.includes(curMonth) && dueForMonth(curMonth) > 0) status = 'owed';
+    else if (
+      amountMonthly != null &&
+      !paidMonths.includes(curMonth) &&
+      dueForMonth(curMonth) > 0
+    )
+      status = 'owed';
     else status = 'paid';
     // R65 + إصلاح فلوس 2026-12-11 — بوابة النموذج بتسري لقدام
     // بس، مش بأثر رجعي: النموذج الحالي بيحدد الشروط المعروضة
@@ -4471,26 +6635,38 @@ export class PeopleService {
     // بعمولة كسبها قبل التبديل، وبدّل لعمولة-فقط تفضل متأخرات
     // اشتراكه قبل التبديل قائمة، وشهور العمولة-فقط نفسها
     // استحقاقها صفر من سجل الشروط فما ترجعش دينًا لو بدّل تاني.
-    const revenueModel = (v).revenueModel ?? 'subscription';
+    const revenueModel = v.revenueModel ?? 'subscription';
     const subAccrues = subscriptionAccrues(revenueModel);
     if (!subAccrues && owedMonths === 0) status = 'none';
     const row = {
-      vendorId: v.id, businessName: v.nameAr, categoryId: v.categoryId, categoryName: catName,
+      vendorId: v.id,
+      businessName: v.nameAr,
+      categoryId: v.categoryId,
+      categoryName: catName,
       // Contract aliases: `category` (= category name) and `amount`
       // (= the approved monthly amount) are the field names the
       // subscribers tab reads; amountMonthly/categoryName stay for
       // backwards compatibility.
-      category: catName, amount: subAccrues ? amountMonthly : null,
-      ownerId: v.ownerId, ownerName: owner?.fullName ?? null, ownerEmail: owner?.email ?? null, ownerPhone: owner?.phone ?? null,
+      category: catName,
+      amount: subAccrues ? amountMonthly : null,
+      ownerId: v.ownerId,
+      ownerName: owner?.fullName ?? null,
+      ownerEmail: owner?.email ?? null,
+      ownerPhone: owner?.phone ?? null,
       // Vendor title for the subscribers tab owner cell (null when
       // gender unknown / no personal title — neutral fallback).
-      ownerTitle: vendorTitleFor(ctx.catSlugs.get(v.categoryId) ?? null, normalizeGender(owner?.gender)),
+      ownerTitle: vendorTitleFor(
+        ctx.catSlugs.get(v.categoryId) ?? null,
+        normalizeGender(owner?.gender),
+      ),
       vendorStatus: v.status,
       // R65 — the per-vendor revenue model, on every row so the
       // subscribers/dues views and the reports can group by it.
       revenueModel,
-      subscriptionId: sub?.id ?? null, planName: sub?.planName ?? null,
-      amountMonthly: subAccrues ? amountMonthly : null, status,
+      subscriptionId: sub?.id ?? null,
+      planName: sub?.planName ?? null,
+      amountMonthly: subAccrues ? amountMonthly : null,
+      status,
       // Fix round 5, H1 — `subscriptionStatus` is the LEDGER-derived
       // standing, exactly like `status` (they are the same value on
       // purpose: two names for the one truth, because different
@@ -4500,8 +6676,10 @@ export class PeopleService {
       // `subscriptionRowStatus` — it means "terms are active", never
       // "this vendor paid". A vendor with standing 'none'/'owed' is
       // therefore never reported as paid by any endpoint.
-      subscriptionStatus: status, subscriptionRowStatus: sub?.status ?? null,
-      startsAt, endsAt,
+      subscriptionStatus: status,
+      subscriptionRowStatus: sub?.status ?? null,
+      startsAt,
+      endsAt,
       // النموذج المتدحرج (أحمد 2026-12-09): نهاية الشهر المفعّل
       // الحالي ('YYYY-MM-DD'، أو null لمن لم يدفع بعد) — الاستحقاق
       // عندها، والتذكيرات قبلها، والإيقاف بعد السماح. يقرأها المجدول
@@ -4515,10 +6693,17 @@ export class PeopleService {
       // for it and w15FillSubsByVendor already maps it. Null unless
       // the subscription row is in grace.
       graceUntil: sub?.graceUntil ?? null,
-      lastPaidAt: subPayments.length ? subPayments[subPayments.length - 1].paidAt : null,
-      lastPaymentMethod: subPayments.length ? subPayments[subPayments.length - 1].method : null,
-      pattern, patternLabel, paidMonths,
-      totalPaidLifetime, totalCommissionLifetime,
+      lastPaidAt: subPayments.length
+        ? subPayments[subPayments.length - 1].paidAt
+        : null,
+      lastPaymentMethod: subPayments.length
+        ? subPayments[subPayments.length - 1].method
+        : null,
+      pattern,
+      patternLabel,
+      paidMonths,
+      totalPaidLifetime,
+      totalCommissionLifetime,
       // R35 (settings C-D1) — accrued commission owed, on every row so
       // the subscribers/dues views show it without a second call:
       // accrued (Σ non-cancelled orders × the vendor's STORED %,
@@ -4529,18 +6714,34 @@ export class PeopleService {
       // never fall back to a hardcoded 10%.
       // النسبة المعروضة هي فعالة النموذج الحالي؛ المتراكم/
       // المستحق تاريخيان ولا يتصفّران بتبديل النموذج (فوق).
-      commissionPercent: effectiveCommissionPercentForModel(revenueModel, Number(v.commissionPercent ?? 0), v.commissionExplicit, ctx.globalCommissionPercent),
+      commissionPercent: effectiveCommissionPercentForModel(
+        revenueModel,
+        Number(v.commissionPercent ?? 0),
+        v.commissionExplicit,
+        ctx.globalCommissionPercent,
+      ),
       commissionAccrued: ctx.commissionAccruedByVendor.get(v.id) ?? 0,
       commissionPaid: totalCommissionLifetime,
-      commissionOwed: Math.max(0, round2((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime)),
+      commissionOwed: Math.max(
+        0,
+        round2(
+          (ctx.commissionAccruedByVendor.get(v.id) ?? 0) -
+            totalCommissionLifetime,
+        ),
+      ),
       // عمولة متراكمة بشهر المعاملة — كشف فترة بعينها بيتحسب
       // منها حتى نهاية فترته بس.
-      commissionAccruedByMonth: Object.fromEntries(ctx.commissionAccruedByVendorMonth?.get(v.id) ?? []),
+      commissionAccruedByMonth: Object.fromEntries(
+        ctx.commissionAccruedByVendorMonth?.get(v.id) ?? [],
+      ),
       paidThisMonth: subPayments
         .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
         .reduce((a, p) => a + Number(p.amount), 0),
       totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
-      totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
+      totalCommissionInRange: rangeComm.reduce(
+        (a, p) => a + Number(p.amount),
+        0,
+      ),
       // متأخرات تاريخية مجمّدة الأسعار (شهور التجربة/العمولة-فقط
       // برّه أصلًا) — لا تتصفّر بتبديل النموذج الحالي.
       owedMonths,
@@ -4553,24 +6754,59 @@ export class PeopleService {
       // توافق قديم = نفس قفل التفعيل، وسماح النشر الأول اتلغى.
       firstSubscriptionPaid: paidMonths.length > 0,
       firstListingAllowed: false,
-      activationState: (v).activationState ?? 'active',
-      trialEndsAt: (v).trialEndsAt ? String((v).trialEndsAt).slice(0, 10) : null,
-      trialDays: (v).trialDays ?? null,
-      pendingTerms: normalizePendingTerms((v).pendingTerms),
+      activationState: v.activationState ?? 'active',
+      trialEndsAt: v.trialEndsAt ? String(v.trialEndsAt).slice(0, 10) : null,
+      trialDays: v.trialDays ?? null,
+      pendingTerms: normalizePendingTerms(v.pendingTerms),
       // R4-D424: رسوم سارية غير مكتملة تقفل الصلاحيات من يوم
       // تنفيذها، لا من سويب المهمة اليومية.
-      activationPowersOn: activationPowersOn((v).activationState, (v).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v).pendingTerms)),
-      firstListingBlocked: !activationPowersOn((v).activationState, (v).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v).pendingTerms)),
+      activationPowersOn: activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        dayStr(now)!,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      ),
+      firstListingBlocked: !activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        dayStr(now)!,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      ),
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
       // owner) is NEVER reduced by customer refunds.
       pendingRefundDeductions: ctx.pendingRefundsByVendor.get(v.id)?.total ?? 0,
-      pendingRefundDeductionCount: ctx.pendingRefundsByVendor.get(v.id)?.count ?? 0,
-      paymentsInRange: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
+      pendingRefundDeductionCount:
+        ctx.pendingRefundsByVendor.get(v.id)?.count ?? 0,
+      paymentsInRange: rangeSub.map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        amount: Number(p.amount),
+        method: p.method,
+        paidAt: p.paidAt,
+        periodStart: p.periodStart,
+        periodEnd: p.periodEnd,
+      })),
       // Contract alias: `payments` = the in-range subscription payments.
-      payments: rangeSub.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt, periodStart: p.periodStart, periodEnd: p.periodEnd })),
-      commissionInRange: rangeComm.map((p) => ({ id: p.id, kind: p.kind, amount: Number(p.amount), method: p.method, paidAt: p.paidAt })),
+      payments: rangeSub.map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        amount: Number(p.amount),
+        method: p.method,
+        paidAt: p.paidAt,
+        periodStart: p.periodStart,
+        periodEnd: p.periodEnd,
+      })),
+      commissionInRange: rangeComm.map((p) => ({
+        id: p.id,
+        kind: p.kind,
+        amount: Number(p.amount),
+        method: p.method,
+        paidAt: p.paidAt,
+      })),
     };
     return row;
   }
@@ -4705,12 +6941,21 @@ export class PeopleService {
                     AND s."graceUntil" = '2026-12-10')) AS "needGraceUntilHeal"`,
     );
     const r: HealProbeRow = rows?.[0] ?? {};
-    const missingTermSlugs = String(r.missingTermSlugs ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    const missingTermSlugs = String(r.missingTermSlugs ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     // R35 (P1-6): the tier truth is the DB table, not the old static
     // map — a tier-0 slug never gets terms by design.
     const tiers = await this.getCategoryTiers();
-    const tierBySlug = new Map(tiers.filter((t) => t.size === PeopleService.DEFAULT_TIER_SIZE).map((t) => [t.category, t.amount]));
-    const needTerms = missingTermSlugs.some((s) => (tierBySlug.get(s) ?? 0) > 0);
+    const tierBySlug = new Map(
+      tiers
+        .filter((t) => t.size === PeopleService.DEFAULT_TIER_SIZE)
+        .map((t) => [t.category, t.amount]),
+    );
+    const needTerms = missingTermSlugs.some(
+      (s) => (tierBySlug.get(s) ?? 0) > 0,
+    );
     if (needTerms) await this.ensureSubscriptionTerms();
     // R44 — lazy seed-arrears reset: a dues/subscribers read also
     // converges any phantom-November seed row the boot heal missed
@@ -4738,7 +6983,14 @@ export class PeopleService {
     // reports 'none' for a commission-only vendor), and this explicit
     // model check keeps them out even if a legacy subscription row
     // predates a model switch.
-    return rows.filter((r) => r.subscriptionId && r.status !== 'none' && r.revenueModel !== 'commission' && r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected');
+    return rows.filter(
+      (r) =>
+        r.subscriptionId &&
+        r.status !== 'none' &&
+        r.revenueModel !== 'commission' &&
+        r.vendorStatus !== 'pending' &&
+        r.vendorStatus !== 'rejected',
+    );
   }
   /** R65 — per-model breakdown shared by listSubscribers totals and
    *  duesSummary: per-model vendor counts + subscription sums +
@@ -4749,8 +7001,20 @@ export class PeopleService {
    *  their owed commission lives in the revenue report's byModel and
    *  in GET /subscriptions/vendor/:vendorId/commission. */
   private byModelBreakdown(rows: SubscriptionSummary[]) {
-    const blank = () => ({ vendorCount: 0, totalMonthly: 0, totalPaidLifetime: 0, totalPaidThisMonth: 0, totalOwed: 0, totalCommissionOwed: 0, totalCommissionPaid: 0 });
-    const out: Record<string, ReturnType<typeof blank>> = { subscription: blank(), commission: blank(), both: blank() };
+    const blank = () => ({
+      vendorCount: 0,
+      totalMonthly: 0,
+      totalPaidLifetime: 0,
+      totalPaidThisMonth: 0,
+      totalOwed: 0,
+      totalCommissionOwed: 0,
+      totalCommissionPaid: 0,
+    });
+    const out: Record<string, ReturnType<typeof blank>> = {
+      subscription: blank(),
+      commission: blank(),
+      both: blank(),
+    };
     for (const r of rows) {
       const m: string = r.revenueModel ?? 'subscription';
       const b = out[m] ?? (out[m] = blank());
@@ -4764,7 +7028,13 @@ export class PeopleService {
     }
     return out;
   }
-  async listSubscribers(opts: { from?: string; to?: string; q?: string; limit?: string; offset?: string }) {
+  async listSubscribers(opts: {
+    from?: string;
+    to?: string;
+    q?: string;
+    limit?: string;
+    offset?: string;
+  }) {
     // G1 — heal before reading: materialise missing tier terms, then
     // rebuild any pre-ledger history (both idempotent). Round 32 (U1):
     // the probe above runs the full heals only when something is
@@ -4784,10 +7054,13 @@ export class PeopleService {
     // silently to Mar 2 in the range filter.
     for (const d of [opts.from, opts.to]) {
       if (d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isRealDateStr(d)) {
-        throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+        throw new BadRequestException(
+          'التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+        );
       }
     }
-    const from = opts.from && !isNaN(Date.parse(opts.from)) ? dayStart(opts.from) : null;
+    const from =
+      opts.from && !isNaN(Date.parse(opts.from)) ? dayStart(opts.from) : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? dayEnd(opts.to) : null;
     const q = (opts.q || '').trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
@@ -4799,8 +7072,14 @@ export class PeopleService {
     // R35 (B-D5, D-08): from/to filter the ROWS by subscription start
     // (startsAt in [from,to]) — they used to scope only the payment
     // sums, so the date filter changed nothing in the list itself.
-    const fromDate = opts.from && !isNaN(Date.parse(opts.from)) ? String(opts.from).slice(0, 10) : null;
-    const toDate = opts.to && !isNaN(Date.parse(opts.to)) ? String(opts.to).slice(0, 10) : null;
+    const fromDate =
+      opts.from && !isNaN(Date.parse(opts.from))
+        ? String(opts.from).slice(0, 10)
+        : null;
+    const toDate =
+      opts.to && !isNaN(Date.parse(opts.to))
+        ? String(opts.to).slice(0, 10)
+        : null;
     if (fromDate || toDate) {
       rows = rows.filter((r) => {
         if (!r.startsAt) return false;
@@ -4813,7 +7092,15 @@ export class PeopleService {
     const filtered: SubscriberRow[] = [];
     for (const row of rows) {
       if (q) {
-        const hay = [row.businessName, row.ownerName, row.ownerEmail, row.categoryName].filter(Boolean).join(' ').toLowerCase();
+        const hay = [
+          row.businessName,
+          row.ownerName,
+          row.ownerEmail,
+          row.categoryName,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
         if (!hay.includes(q)) continue;
       }
       filtered.push(row);
@@ -4824,8 +7111,13 @@ export class PeopleService {
     // gets a combined dues subtotal (owners[]).
     const ownerIds = [...new Set(rows.map((r) => r.ownerId).filter(Boolean))];
     const activitiesByOwner = new Map<string, number>();
-    for (const r of rows) activitiesByOwner.set(r.ownerId, (activitiesByOwner.get(r.ownerId) ?? 0) + 1);
-    for (const r of rows) r.ownerActivityCount = activitiesByOwner.get(r.ownerId) ?? 1;
+    for (const r of rows)
+      activitiesByOwner.set(
+        r.ownerId,
+        (activitiesByOwner.get(r.ownerId) ?? 0) + 1,
+      );
+    for (const r of rows)
+      r.ownerActivityCount = activitiesByOwner.get(r.ownerId) ?? 1;
     const owners = ownerIds.map((ownerId) => {
       const mine = rows.filter((r) => r.ownerId === ownerId);
       return {
@@ -4833,8 +7125,14 @@ export class PeopleService {
         ownerName: mine[0]?.ownerName ?? null,
         ownerEmail: mine[0]?.ownerEmail ?? null,
         activities: mine.length,
-        totalMonthly: mine.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
-        totalPaidLifetime: mine.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
+        totalMonthly: mine.reduce(
+          (a, r) => a + Number(r.amountMonthly ?? 0),
+          0,
+        ),
+        totalPaidLifetime: mine.reduce(
+          (a, r) => a + Number(r.totalPaidLifetime ?? 0),
+          0,
+        ),
         owedAmount: mine.reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
       };
     });
@@ -4848,14 +7146,23 @@ export class PeopleService {
       // sum of the rows shown above it.
       totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
       totalPaidInRange: rows.reduce((a, r) => a + r.totalPaidInRange, 0),
-      totalCommissionInRange: rows.reduce((a, r) => a + r.totalCommissionInRange, 0),
+      totalCommissionInRange: rows.reduce(
+        (a, r) => a + r.totalCommissionInRange,
+        0,
+      ),
       totalPaidLifetime: rows.reduce((a, r) => a + r.totalPaidLifetime, 0),
-      totalPaidThisMonth: rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0),
+      totalPaidThisMonth: rows.reduce(
+        (a, r) => a + Number(r.paidThisMonth ?? 0),
+        0,
+      ),
       totalOwed: rows.reduce((a, r) => a + r.owedAmount, 0),
       // R35 (settings C-D1) — accrued commission still owed, summed
       // over the same rows (subscription owed is totalOwed above;
       // this is the separate commission line).
-      totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
+      totalCommissionOwed: rows.reduce(
+        (a, r) => a + Number(r.commissionOwed ?? 0),
+        0,
+      ),
       // R65 — the same sums broken down per revenue model.
       byModel: this.byModelBreakdown(rows),
     };
@@ -4864,14 +7171,23 @@ export class PeopleService {
     // filtered set so the footer never disagrees with the data.
     // No limit param = today's full list, unchanged.
     const rawLimit = Number(opts.limit);
-    const pageLimit = Number.isFinite(rawLimit) && rawLimit > 0
-      ? Math.min(500, Math.floor(rawLimit)) : null;
+    const pageLimit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(500, Math.floor(rawLimit))
+        : null;
     const rawOffset = Number(opts.offset);
-    const pageOffset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
-    const pageRows = pageLimit ? rows.slice(pageOffset, pageOffset + pageLimit) : rows;
+    const pageOffset =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const pageRows = pageLimit
+      ? rows.slice(pageOffset, pageOffset + pageLimit)
+      : rows;
     return {
-      subscribers: pageRows, totals, owners,
-      from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null,
+      subscribers: pageRows,
+      totals,
+      owners,
+      from: opts.from ?? null,
+      to: opts.to ?? null,
+      q: opts.q ?? null,
       page: { limit: pageLimit, offset: pageOffset, totalRows: rows.length },
     };
   }
@@ -4903,15 +7219,22 @@ export class PeopleService {
     // 1000/page with ?offset= — was the whole ledger + whole
     // users table on every owner-panel load.
     const rawLimit = Number(opts.limit);
-    const take = Number.isFinite(rawLimit) && rawLimit > 0
-      ? Math.min(1000, Math.floor(rawLimit)) : 1000;
+    const take =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(1000, Math.floor(rawLimit))
+        : 1000;
     const rawOffset = Number(opts.offset);
-    const skip = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const skip =
+      Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
     const [rows, totalRows] = await this.payments.findAndCount({
-      order: { paidAt: 'DESC' }, take, skip,
+      order: { paidAt: 'DESC' },
+      take,
+      skip,
     });
     const page = {
-      limit: take, offset: skip, totalRows,
+      limit: take,
+      offset: skip,
+      totalRows,
       truncated: skip + rows.length < totalRows,
       hasMore: skip + rows.length < totalRows,
       nextOffset: skip + rows.length < totalRows ? skip + rows.length : null,
@@ -4919,20 +7242,32 @@ export class PeopleService {
     if (!rows.length) return { items: [] as LedgerPaymentItem[], page };
     const vendorIds = [...new Set(rows.map((r) => r.vendorId))];
     const vendors = await this.vendors.find({
-      where: vendorIds.map((id) => ({ id })), select: { id: true, nameAr: true, ownerId: true },
+      where: vendorIds.map((id) => ({ id })),
+      select: { id: true, nameAr: true, ownerId: true },
     });
     const venById = new Map(vendors.map((x) => [x.id, x]));
-    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
+    const ownerIds = [
+      ...new Set(vendors.map((v) => v.ownerId).filter(Boolean)),
+    ];
     const users = ownerIds.length
-      ? await this.users.find({ where: ownerIds.map((id) => ({ id })), select: { id: true, fullName: true } })
+      ? await this.users.find({
+          where: ownerIds.map((id) => ({ id })),
+          select: { id: true, fullName: true },
+        })
       : [];
     const userById = new Map(users.map((u) => [u.id, u]));
     const items = rows.map((r) => ({
-      id: r.id, vendorId: r.vendorId,
+      id: r.id,
+      vendorId: r.vendorId,
       vendorName: venById.get(r.vendorId)?.nameAr ?? null,
-      ownerName: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.fullName ?? null,
-      kind: r.kind, amount: Number(r.amount), method: r.method ?? null,
-      paidAt: r.paidAt, periodStart: r.periodStart ?? null, periodEnd: r.periodEnd ?? null,
+      ownerName:
+        userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.fullName ?? null,
+      kind: r.kind,
+      amount: Number(r.amount),
+      method: r.method ?? null,
+      paidAt: r.paidAt,
+      periodStart: r.periodStart ?? null,
+      periodEnd: r.periodEnd ?? null,
       source: r.source,
     }));
     return { items, page };
@@ -4967,7 +7302,9 @@ export class PeopleService {
     // R65 — commission-only vendors are excluded from it too: they
     // have no subscription BY DESIGN, so counting them would report
     // a coverage gap that does not exist.
-    const noSubscriptionCount = allRows.filter((r) => r.status === 'none' && r.revenueModel !== 'commission').length;
+    const noSubscriptionCount = allRows.filter(
+      (r) => r.status === 'none' && r.revenueModel !== 'commission',
+    ).length;
     const rows = this.subscriberRows(allRows);
     // Fix round 5, H1 — totalPaidThisMonth is the LEDGER sum of
     // subscription payments actually received this month (per-row
@@ -4977,24 +7314,37 @@ export class PeopleService {
     // revenue card must render `subscriptionRevenueThisMonth` (0)
     // with the label "paid this month" — it must never render the
     // owed total as revenue "from vendors in paid standing".
-    const totalPaidThisMonth = rows.reduce((a, r) => a + Number(r.paidThisMonth ?? 0), 0);
+    const totalPaidThisMonth = rows.reduce(
+      (a, r) => a + Number(r.paidThisMonth ?? 0),
+      0,
+    );
     const overdue = rows
       .filter((r) => Number(r.owedAmount) > 0 || r.status === 'suspended')
       .map((r) => ({
-        vendorId: r.vendorId, businessName: r.businessName, ownerName: r.ownerName,
-        amount: r.amountMonthly, status: r.status, pattern: r.pattern,
-        owedMonths: r.owedMonths, owedAmount: r.owedAmount,
-        totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
+        vendorId: r.vendorId,
+        businessName: r.businessName,
+        ownerName: r.ownerName,
+        amount: r.amountMonthly,
+        status: r.status,
+        pattern: r.pattern,
+        owedMonths: r.owedMonths,
+        owedAmount: r.owedAmount,
+        totalPaidLifetime: r.totalPaidLifetime,
+        startsAt: r.startsAt,
         // R65 — the per-vendor revenue model, on every overdue row.
         revenueModel: r.revenueModel ?? 'subscription',
         // R45 grace end date + batch-gaps pending-grace vs due vs
         // suspended context (duesContext carries graceUntil) —
         // amount alone never says whether it is enforceable yet.
         ...duesContext(
-          { status: r.status, owedAmount: r.owedAmount,
+          {
+            status: r.status,
+            owedAmount: r.owedAmount,
             endsAt: r.endsAt ?? null,
-            graceUntil: r.graceUntil ?? null },
-          dayStr(new Date()) ?? ''),
+            graceUntil: r.graceUntil ?? null,
+          },
+          dayStr(new Date()) ?? '',
+        ),
         // R35 (settings C-D1) — commission still owed, beside the
         // subscription debt (a separate line, never mixed into it).
         commissionOwed: r.commissionOwed ?? 0,
@@ -5008,23 +7358,36 @@ export class PeopleService {
       // was invisible here (subscriberRows excludes him by design for
       // subscription money, but his commission debt is real platform
       // money and the dashboard alert reads this total).
-      totalCommissionOwed: round2(allRows
-        .filter((r) => r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected')
-        .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0)),
+      totalCommissionOwed: round2(
+        allRows
+          .filter(
+            (r) =>
+              r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected',
+          )
+          .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
+      ),
       overdueCount: overdue.length,
       // Batch gaps: phase split of the same overdue rows.
-      pendingGraceCount: overdue.filter((r) => r.phase === 'pending_grace').length,
-      pendingGraceOwed: overdue.filter((r) => r.phase === 'pending_grace')
+      pendingGraceCount: overdue.filter((r) => r.phase === 'pending_grace')
+        .length,
+      pendingGraceOwed: overdue
+        .filter((r) => r.phase === 'pending_grace')
         .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
-      dueNowCount: overdue.filter((r) => r.phase === 'due' || r.phase === 'suspended').length,
-      dueNowOwed: overdue.filter((r) => r.phase === 'due' || r.phase === 'suspended')
+      dueNowCount: overdue.filter(
+        (r) => r.phase === 'due' || r.phase === 'suspended',
+      ).length,
+      dueNowOwed: overdue
+        .filter((r) => r.phase === 'due' || r.phase === 'suspended')
         .reduce((a, r) => a + Number(r.owedAmount ?? 0), 0),
       overdue,
       noSubscriptionCount,
       // R35 (B-D8): totalMonthly sums the included rows — the same
       // rows the subscribers footer sums — not an active/grace subset.
       totalMonthly: rows.reduce((a, r) => a + Number(r.amountMonthly ?? 0), 0),
-      totalPaidLifetime: rows.reduce((a, r) => a + Number(r.totalPaidLifetime ?? 0), 0),
+      totalPaidLifetime: rows.reduce(
+        (a, r) => a + Number(r.totalPaidLifetime ?? 0),
+        0,
+      ),
       totalPaidThisMonth,
       subscriptionRevenueThisMonth: totalPaidThisMonth,
       // Fix round 5 — `totalPaidInPeriod`: the dashboard revenue card's
@@ -5050,27 +7413,45 @@ export class PeopleService {
     if (!vendorIds.length) return out;
     // AUDIT-PERF: اللي محمّل الصفوف أصلًا (قائمة الأنشطة) بيمرّرها —
     // إعادة تحميل نفس الصفوف round-trip وegress على الفاضي.
-    const vendors = preloaded && preloaded.length === vendorIds.length
-      && preloaded.every((v, i) => v.id === vendorIds[i])
-      ? preloaded
-      : await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    const vendors =
+      preloaded &&
+      preloaded.length === vendorIds.length &&
+      preloaded.every((v, i) => v.id === vendorIds[i])
+        ? preloaded
+        : await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
     // Fix round 6, I8 — batched (was one subscriptionSummary call =
     // ~5 queries PER vendor in the list).
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
-    vendors.forEach((v, i) => { out[v.id] = rows[i]; });
+    vendors.forEach((v, i) => {
+      out[v.id] = rows[i];
+    });
     return out;
   }
   /** BLOCKER-PERF: subscriptionSummariesFor + the loaded context
    *  (see subscriptionSummariesBatchWithContext). */
-  async subscriptionSummariesWithContextFor(vendorIds: string[], preloaded?: Vendor[], opts?: { commission?: boolean }) {
+  async subscriptionSummariesWithContextFor(
+    vendorIds: string[],
+    preloaded?: Vendor[],
+    opts?: { commission?: boolean },
+  ) {
     const out: Record<string, SubscriptionSummary> = {};
-    if (!vendorIds.length) return { summaries: out, ctx: null as SubscriptionContext | null };
-    const vendors = preloaded && preloaded.length === vendorIds.length
-      && preloaded.every((v, i) => v.id === vendorIds[i])
-      ? preloaded
-      : await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
-    const { rows, ctx } = await this.subscriptionSummariesBatchWithContext(vendors, null, null, opts);
-    vendors.forEach((v, i) => { out[v.id] = rows[i]; });
+    if (!vendorIds.length)
+      return { summaries: out, ctx: null as SubscriptionContext | null };
+    const vendors =
+      preloaded &&
+      preloaded.length === vendorIds.length &&
+      preloaded.every((v, i) => v.id === vendorIds[i])
+        ? preloaded
+        : await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    const { rows, ctx } = await this.subscriptionSummariesBatchWithContext(
+      vendors,
+      null,
+      null,
+      opts,
+    );
+    vendors.forEach((v, i) => {
+      out[v.id] = rows[i];
+    });
     return { summaries: out, ctx };
   }
   /** R35 (Ordering D5 / settings C-D2 / sections 21) — the persisted
@@ -5084,7 +7465,9 @@ export class PeopleService {
    *  rate affects future approvals only, never a vendor whose % the
    *  owner already set (including an explicit 0). */
   async globalCommissionRate(): Promise<number> {
-    const row = await this.appConfig.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } });
+    const row = await this.appConfig.findOne({
+      where: { key: GLOBAL_COMMISSION_RATE_KEY },
+    });
     return parseGlobalCommissionRate(row?.value);
   }
   /** R35 (settings C-D1) — the accrued-commission-owed figure for ONE
@@ -5096,14 +7479,16 @@ export class PeopleService {
    *  disagree. */
   async commissionOwedFor(vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const ctx = await this.loadSubscriptionContext([v]);
     const row = this.buildSubscriptionSummary(v, ctx, null, null);
     return {
-      vendorId: v.id, businessName: v.nameAr,
-      revenueModel: (v).revenueModel ?? 'subscription',
+      vendorId: v.id,
+      businessName: v.nameAr,
+      revenueModel: v.revenueModel ?? 'subscription',
       // R65 — the EFFECTIVE % from the summary row (0 for a
       // subscription-only vendor), not the raw stored %.
       commissionPercent: row.commissionPercent,
@@ -5135,16 +7520,18 @@ export class PeopleService {
    *    subscription-only vendor, the stored % otherwise. */
   async commissionDetailFor(vendorId: string, caller?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    const model = (v).revenueModel ?? 'subscription';
+    const model = v.revenueModel ?? 'subscription';
     const pct = commissionAccrues(model) ? Number(v.commissionPercent ?? 0) : 0;
     const ctx = await this.loadSubscriptionContext([v]);
     const row = this.buildSubscriptionSummary(v, ctx, null, null);
     const orders = await this.vendors.manager.getRepository(Order).find({
-      where: { vendorId }, order: { createdAt: 'ASC' },
+      where: { vendorId },
+      order: { createdAt: 'ASC' },
     });
     // R2-D101/D102 — تفصيلة كل طلب بنفس orderMoney حرفيًا كما
     // التجميع أعلاه: العمولة على المحصّل الصافي (مدفوع − استرداد
@@ -5152,31 +7539,53 @@ export class PeopleService {
     // ومقرَّبة عشريًا للقرش (10.05 × 10% = 1.01) — لا نسخة
     // محلية تتجاهل الاسترداد أو تنحرف بقرش عن المستحق الكلي.
     const detailCat = v.categoryId
-      ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
+      ? await this.vendors.manager
+          .getRepository(Category)
+          .findOne({ where: { id: v.categoryId } })
+          .catch(() => null)
       : null;
-    const orderEligible = isOrderCategorySlug((detailCat)?.slug ?? null);
+    const orderEligible = isOrderCategorySlug(detailCat?.slug ?? null);
     const refundReqs = await this.refunds.find({ where: { vendorId } });
-    const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
-    const refundByOrder = new Map<string, { amount: number; originalTotal: number | null }>();
+    const APPROVED = [
+      'approved',
+      'cash_pending_admin',
+      'settled_cash',
+      'settled_wallet',
+      'settled_customer',
+      'disputed',
+    ];
+    const refundByOrder = new Map<
+      string,
+      { amount: number; originalTotal: number | null }
+    >();
     for (const r of refundReqs) {
       if (!APPROVED.includes(r.status) || !r.orderId) continue;
       const prev = refundByOrder.get(r.orderId);
       refundByOrder.set(r.orderId, {
         amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
-        originalTotal: prev?.originalTotal != null ? prev.originalTotal
-          : (r.originalTotal != null ? Number(r.originalTotal) : null),
+        originalTotal:
+          prev?.originalTotal != null
+            ? prev.originalTotal
+            : r.originalTotal != null
+              ? Number(r.originalTotal)
+              : null,
       });
     }
     const effectivePct = effectiveCommissionPercentForModel(
-      model, Number(v.commissionPercent ?? 0), v.commissionExplicit, ctx.globalCommissionPercent,
+      model,
+      Number(v.commissionPercent ?? 0),
+      v.commissionExplicit,
+      ctx.globalCommissionPercent,
     );
     const orderRows = orders
       .filter((o) => o.status !== 'cancelled')
       .map((o) => {
         const refundEntry = refundByOrder.get(o.id);
         const m = orderMoney({
-          status: o.status, paymentMethod: o.paymentMethod ?? null,
-          paymentStatus: o.paymentStatus, total: Number(o.total ?? 0),
+          status: o.status,
+          paymentMethod: o.paymentMethod ?? null,
+          paymentStatus: o.paymentStatus,
+          total: Number(o.total ?? 0),
           subtotal: Number(o.subtotal ?? o.total ?? 0),
           cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
           approvedRefundAmount: refundEntry?.amount ?? 0,
@@ -5185,9 +7594,15 @@ export class PeopleService {
           amountDueNow: o.amountDueNow ?? null,
           balanceDue: o.balanceDue ?? null,
           commissionRate: orderEligible
-            ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : effectivePct) : 0,
-          commissionAccrues: orderEligible
-            && (o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : commissionAccrues(model)),
+            ? o.commissionRateSnapshot != null
+              ? Number(o.commissionRateSnapshot)
+              : effectivePct
+            : 0,
+          commissionAccrues:
+            orderEligible &&
+            (o.commissionAccruesSnapshot != null
+              ? !!o.commissionAccruesSnapshot
+              : commissionAccrues(model)),
         });
         return {
           orderId: o.id,
@@ -5222,17 +7637,24 @@ export class PeopleService {
     await this.runSubscriptionHealsIfNeeded();
     const vendors = await this.vendors.find({ order: { createdAt: 'DESC' } });
     const couriers = await this.couriers.find({ order: { createdAt: 'DESC' } });
-    const summaries = await this.subscriptionSummariesFor(vendors.map((v) => v.id));
+    const summaries = await this.subscriptionSummariesFor(
+      vendors.map((v) => v.id),
+    );
     const users = await this.users.find();
     const byId = new Map(users.map((u) => [u.id, u]));
-    const _jrCats = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const _jrCats = await this.vendors.manager
+      .getRepository(Category)
+      .find()
+      .catch(() => [] as Category[]);
     const _jrSlugById = new Map(_jrCats.map((c) => [c.id, c.slug]));
     const out: JoinRequestRow[] = [];
     for (const v of vendors) {
       const s = summaries[v.id];
       const owner = byId.get(v.ownerId);
       out.push({
-        kind: 'vendor', id: v.id, refId: v.id,
+        kind: 'vendor',
+        id: v.id,
+        refId: v.id,
         // Fix round 14, B6 (note 39) — the explicit vendor id the
         // approval endpoint takes (POST /vendors/:id/approve). The old
         // shape carried only `id`/`refId`, so a frontend that resolved
@@ -5244,20 +7666,29 @@ export class PeopleService {
         // {ownerId}) and the frontend never has to guess it from a
         // locally resolved name. The missing ownerId here is what let
         // the approval land on a row whose owner was someone else.
-        ownerId: v.ownerId, userId: v.ownerId,
-        name: v.nameAr, businessName: v.nameAr, ownerName: owner?.fullName ?? null,
+        ownerId: v.ownerId,
+        userId: v.ownerId,
+        name: v.nameAr,
+        businessName: v.nameAr,
+        ownerName: owner?.fullName ?? null,
         // Vendor title for the join-request card (V4) — the pending
         // vendor's category is known, so the title applies already.
-        ownerTitle: vendorTitleFor(_jrSlugById.get(v.categoryId) ?? null, normalizeGender(owner?.gender)),
-        phone: v.phone ?? owner?.phone ?? null, email: owner?.email ?? null,
-        categoryId: v.categoryId, categorySlug: _jrSlugById.get(v.categoryId) ?? null, categoryName: s?.categoryName ?? null,
+        ownerTitle: vendorTitleFor(
+          _jrSlugById.get(v.categoryId) ?? null,
+          normalizeGender(owner?.gender),
+        ),
+        phone: v.phone ?? owner?.phone ?? null,
+        email: owner?.email ?? null,
+        categoryId: v.categoryId,
+        categorySlug: _jrSlugById.get(v.categoryId) ?? null,
+        categoryName: s?.categoryName ?? null,
         detail: v.description ?? null,
         status: v.status,
         subscriptionAmount: s?.amountMonthly ?? null,
         subscriptionStanding: s?.status ?? null,
         commissionPercent: Number(v.commissionPercent),
         // R65 — the per-vendor revenue model.
-        revenueModel: (v).revenueModel ?? 'subscription',
+        revenueModel: v.revenueModel ?? 'subscription',
         createdAt: v.createdAt,
       });
     }
@@ -5265,12 +7696,16 @@ export class PeopleService {
       const u = byId.get(c.userId);
       const labelName = this.companyLabelName(c.company);
       out.push({
-        kind: 'courier', id: c.id, refId: c.id,
+        kind: 'courier',
+        id: c.id,
+        refId: c.id,
         // Fix round 14, B6 (note 39) — same explicit id as the vendor
         // rows above, for the courier-approval path.
         courierId: c.id,
-        name: u?.fullName ?? '', ownerName: u?.fullName ?? null,
-        phone: u?.phone ?? null, email: u?.email ?? null,
+        name: u?.fullName ?? '',
+        ownerName: u?.fullName ?? null,
+        phone: u?.phone ?? null,
+        email: u?.email ?? null,
         detail: c.note ?? null,
         status: c.status,
         vehicleType: c.vehicleType ?? null,
@@ -5281,18 +7716,28 @@ export class PeopleService {
         createdAt: c.createdAt,
       });
     }
-    out.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    out.sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
     return {
       requests: out,
-      pendingVendorCount: out.filter((r) => r.kind === 'vendor' && r.status === 'pending').length,
-      pendingCourierCount: out.filter((r) => r.kind === 'courier' && r.status === 'pending_approval').length,
+      pendingVendorCount: out.filter(
+        (r) => r.kind === 'vendor' && r.status === 'pending',
+      ).length,
+      pendingCourierCount: out.filter(
+        (r) => r.kind === 'courier' && r.status === 'pending_approval',
+      ).length,
     };
   }
   /** True when the paid months contain a gap in the middle (a missed
    *  month followed later by another paid month). */
   private monthsHaveGap(paidMonths: string[]) {
     if (paidMonths.length < 2) return false;
-    const idx = (mm: string) => { const [y, m] = mm.split('-').map(Number); return y * 12 + m; };
+    const idx = (mm: string) => {
+      const [y, m] = mm.split('-').map(Number);
+      return y * 12 + m;
+    };
     for (let i = 1; i < paidMonths.length; i++) {
       if (idx(paidMonths[i]) - idx(paidMonths[i - 1]) > 1) return true;
     }
@@ -5309,10 +7754,12 @@ export class PeopleService {
     // sweep rides on (throttled; best-effort, never blocks the read).
     this.kickDueSubscriptionSweep();
     const until = addCalendarDays(dayStr(new Date())!, days); // R4-D426: أيام تقويمية عبر DST
-    const rows = await this.subs.createQueryBuilder('s')
+    const rows = await this.subs
+      .createQueryBuilder('s')
       .where('s.endsAt <= :until', { until })
       .andWhere('s.status IN (:...st)', { st: ['active', 'grace'] })
-      .orderBy('s.endsAt', 'ASC').getMany();
+      .orderBy('s.endsAt', 'ASC')
+      .getMany();
     if (!rows.length) return rows;
     const vendorIds = [...new Set(rows.map((s) => s.vendorId))];
     const planIds = [...new Set(rows.map((s) => s.planId))];
@@ -5322,10 +7769,17 @@ export class PeopleService {
     ]);
     const vendorById = new Map(vendors.map((v) => [v.id, v]));
     const planById = new Map(plans.map((p) => [p.id, p]));
-    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
-    const owners = ownerIds.length ? await this.users.find({ where: ownerIds.map((id) => ({ id })) }) : [];
+    const ownerIds = [
+      ...new Set(vendors.map((v) => v.ownerId).filter(Boolean)),
+    ];
+    const owners = ownerIds.length
+      ? await this.users.find({ where: ownerIds.map((id) => ({ id })) })
+      : [];
     const ownerById = new Map(owners.map((u) => [u.id, u]));
-    const _dueCats = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const _dueCats = await this.vendors.manager
+      .getRepository(Category)
+      .find()
+      .catch(() => [] as Category[]);
     const _dueSlugById = new Map(_dueCats.map((c) => [c.id, c.slug]));
     return rows.map((s) => {
       const v = vendorById.get(s.vendorId);
@@ -5336,7 +7790,10 @@ export class PeopleService {
         businessName: v?.nameAr ?? null,
         vendorName: v?.nameAr ?? null,
         ownerName: owner?.fullName ?? null,
-        ownerTitle: vendorTitleFor(_dueSlugById.get(v?.categoryId ?? '') ?? null, normalizeGender(owner?.gender)),
+        ownerTitle: vendorTitleFor(
+          _dueSlugById.get(v?.categoryId ?? '') ?? null,
+          normalizeGender(owner?.gender),
+        ),
         ownerEmail: owner?.email ?? null,
         planName: plan?.nameAr ?? null,
         amountMonthly: plan ? Number(plan.priceMonthly) : null,
@@ -5351,7 +7808,11 @@ export class PeopleService {
    *  with two plan prices, and every view picked "latest by createdAt"
    *  — a tie away from picking a different row. startsAt (the FIRST
    *  subscription date) is preserved on the existing row. */
-  async createSubscription(vendorId: string, planId: string, admin: AuthedUser) {
+  async createSubscription(
+    vendorId: string,
+    planId: string,
+    admin: AuthedUser,
+  ) {
     // R35 (D-65) — creating a subscription row is a money setter:
     // Ahmed-alone (route guard alone is not the check).
     await this.assertOwner(admin, 'subscriptions.manage');
@@ -5368,13 +7829,17 @@ export class PeopleService {
     // whose vendorId points at no vendor survived every wipe (the
     // wipe deletes subscriptions of vendors it deletes — an already
     // orphaned row matches no vendor). 404 here, never a 201.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     await assertNotSelfDealing(this.ds, admin, vendor.ownerId);
-    const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const existing = await this.subs.findOne({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+    });
     const now = new Date();
     // R35 (D-06/D-16): endsAt is the last day of the CURRENT calendar
     // month — never an anniversary date.
@@ -5383,7 +7848,9 @@ export class PeopleService {
       // إعادة توجيه لخطة بسعر مختلف = تغيير رسوم: السعر القديم
       // يتجمّد على الشهور اللي فاتت في سجل الشروط، والجديد
       // يسري من دلوقتي بس (إصلاح فلوس 2026-12-11).
-      const oldPlan = await this.plans.findOne({ where: { id: existing.planId } }).catch(() => null);
+      const oldPlan = await this.plans
+        .findOne({ where: { id: existing.planId } })
+        .catch(() => null);
       existing.planId = planId;
       existing.status = 'active';
       existing.graceUntil = null;
@@ -5394,7 +7861,9 @@ export class PeopleService {
       await this.recordVendorTermsChange(vendorId, {
         before: {
           revenueModel: vendor.revenueModel ?? 'subscription',
-          amountMonthly: oldPlan ? Number(oldPlan.priceMonthly) : Number(plan.priceMonthly),
+          amountMonthly: oldPlan
+            ? Number(oldPlan.priceMonthly)
+            : Number(plan.priceMonthly),
           commissionPercent: Number(vendor.commissionPercent ?? 0),
         },
         after: {
@@ -5406,20 +7875,30 @@ export class PeopleService {
       });
       return savedExisting;
     }
-    const saved = await this.subs.save(this.subs.create({
-      vendorId, planId,
-      startsAt: dayStr(now)!,
-      endsAt,
-      status: 'active',
-    }));
+    const saved = await this.subs.save(
+      this.subs.create({
+        vendorId,
+        planId,
+        startsAt: dayStr(now)!,
+        endsAt,
+        status: 'active',
+      }),
+    );
     // R35 (S11-D-06) — a brand-new subscription is owner-notified (the
     // update-in-place path above is a terms change on an existing row,
     // already visible to the owner who made it). The vendor was already
     // loaded + verified above (finish-line DATA orphan guard), so no
     // second lookup is needed here.
-    await this.notifyAdmins('subscription', 'اشتراك جديد',
+    await this.notifyAdmins(
+      'subscription',
+      'اشتراك جديد',
       `اشتراك جديد لنشاط «${nameOrAr(vendor?.nameAr, 'نشاط غير محدد')}» — خطة ${nameOrAr(plan.nameAr, 'غير محددة')}`,
-      { subscriptionId: saved.id, vendorId, merchantName: vendor?.nameAr ?? null });
+      {
+        subscriptionId: saved.id,
+        vendorId,
+        merchantName: vendor?.nameAr ?? null,
+      },
+    );
     return saved;
   }
   // ----------------------------------------------------------------
@@ -5433,20 +7912,31 @@ export class PeopleService {
   /** بيانات دفع المالك كنص عربي للإشعارات (فاضي = تواصل مع المالك). */
   private async ownerPaymentDetailsAr(tx?: TermsTx): Promise<string> {
     const pay = tx
-      ? await this.termsSavepoint(tx, (t) => this.getOwnerPaymentDetails(t)).catch(() => null)
+      ? await this.termsSavepoint(tx, (t) =>
+          this.getOwnerPaymentDetails(t),
+        ).catch(() => null)
       : await this.getOwnerPaymentDetails().catch(() => null);
     const bits: string[] = [];
-    if (pay?.bankName || pay?.bankAccount) bits.push(`حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`);
+    if (pay?.bankName || pay?.bankAccount)
+      bits.push(
+        `حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`,
+      );
     if (pay?.instapay) bits.push(`إنستاباي ${pay.instapay}`);
-    for (const [k, n] of Object.entries(pay?.wallets ?? {})) bits.push(`${walletProviderAr(k)} ${n}`);
+    for (const [k, n] of Object.entries(pay?.wallets ?? {}))
+      bits.push(`${walletProviderAr(k)} ${n}`);
     return bits.length ? bits.join('، ') : 'تواصل مع المالك لبيانات الدفع';
   }
 
   /** عرض حالة التفعيل للواجهة والبوابة معًا. بيانات دفع المالك
    *  بتظهر بس بعد ضغطة «موافق» (pending_payment / وقف وافق ولسه
    *  مدفعش) — قبلها التفاصيل بس. */
-  async vendorActivationView(vendorId: string, caller?: AuthedUser, tx?: TermsTx) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+  async vendorActivationView(
+    vendorId: string,
+    caller?: AuthedUser,
+    tx?: TermsTx,
+  ) {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendors = tx ? tx.mgr.getRepository(Vendor) : this.vendors;
     const users = tx ? tx.mgr.getRepository(User) : this.users;
     const team = tx ? tx.mgr.getRepository(VendorTeamMember) : this.team;
@@ -5454,9 +7944,20 @@ export class PeopleService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (caller) {
       const me = await users.findOne({ where: { id: caller.id } });
-      const teamRow = await team.findOne({ where: { vendorId, userId: caller.id } });
-      const teamOk = await teamRowGrantsWithToggles(tx ? tx.mgr : this.ds, teamRow, 'payments.view')
-        || await teamRowGrantsWithToggles(tx ? tx.mgr : this.ds, teamRow, 'subscriptions.view');
+      const teamRow = await team.findOne({
+        where: { vendorId, userId: caller.id },
+      });
+      const teamOk =
+        (await teamRowGrantsWithToggles(
+          tx ? tx.mgr : this.ds,
+          teamRow,
+          'payments.view',
+        )) ||
+        (await teamRowGrantsWithToggles(
+          tx ? tx.mgr : this.ds,
+          teamRow,
+          'subscriptions.view',
+        ));
       if (me?.role !== 'admin' && v.ownerId !== caller.id && !teamOk) {
         // موظف منصة ممنوح subscriptions.manage يقرأ الحالة برضه.
         await this.assertOwnerTx(tx, caller, 'subscriptions.manage');
@@ -5465,12 +7966,23 @@ export class PeopleService {
     v = await this.applyDueActivationTransition(v, undefined, tx);
     const p = normalizePendingTerms(v.pendingTerms);
     const today = dayStr(new Date())!;
-    const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today, v.status, p); // R4-D424
+    const powersOn = activationPowersOn(
+      v.activationState,
+      v.trialEndsAt,
+      today,
+      v.status,
+      p,
+    ); // R4-D424
     // R4-D420: رسوم 0/0 المعلّقة لا تحتاج موافقة أبدًا — تسري
     // مباشرة عند تاريخها، فلا زر «موافق» ولا بوابة كامنة.
-    const needsAgreement = !!p && !p.agreedAt && !termsAreZero(p) && v.activationState !== 'active';
-    const needsPayment = !!p && p.amountMonthly > 0 && !p.paidConfirmedAt
-      && (v.activationState === 'pending_payment' || v.activationState === 'paused_terms');
+    const needsAgreement =
+      !!p && !p.agreedAt && !termsAreZero(p) && v.activationState !== 'active';
+    const needsPayment =
+      !!p &&
+      p.amountMonthly > 0 &&
+      !p.paidConfirmedAt &&
+      (v.activationState === 'pending_payment' ||
+        v.activationState === 'paused_terms');
     return {
       vendorId: v.id,
       vendorStatus: v.status,
@@ -5483,20 +7995,29 @@ export class PeopleService {
       termsDetailsAr: p ? termsDetailsAr(p) : null,
       needsAgreement,
       needsPayment,
-      ownerPaymentDetails: needsPayment ? await this.getOwnerPaymentDetails(tx) : null,
+      ownerPaymentDetails: needsPayment
+        ? await this.getOwnerPaymentDetails(tx)
+        : null,
     };
   }
 
   /** انتقالات مستحقة اليوم: انتهاء تجربة / تاريخ تنفيذ رسوم.
    *  كسول (البوابة والعرض) + المهمة اليومية — الحالة نفسها هي
    *  مانع التكرار، فالإشعار يتبعت مرة واحدة عند الانتقال بس. */
-  async applyDueActivationTransition(v: Vendor, todayOverride?: string, tx?: TermsTx): Promise<Vendor> {
+  async applyDueActivationTransition(
+    v: Vendor,
+    todayOverride?: string,
+    tx?: TermsTx,
+  ): Promise<Vendor> {
     const vendors = tx ? tx.mgr.getRepository(Vendor) : this.vendors;
     const audit = tx ? tx.mgr.getRepository(AuditLog) : this.audit;
     const today = todayOverride || dayStr(new Date())!;
     const p = normalizePendingTerms(v.pendingTerms);
     const t = dueActivationTransition({
-      state: v.activationState, trialEndsAt: v.trialEndsAt, pendingTerms: p, today,
+      state: v.activationState,
+      trialEndsAt: v.trialEndsAt,
+      pendingTerms: p,
+      today,
     });
     if (!t) return v;
     if (t === 'apply_fee_change' && p) {
@@ -5513,23 +8034,35 @@ export class PeopleService {
       const zeroAlreadyNotified = termsAreZero(p) && !!p.zeroFeeNotifiedAt;
       if (!zeroAlreadyNotified) {
         const zero = termsAreZero(p);
-        await this.notify(v.ownerId, 'vendor_terms_applied',
+        await this.notify(
+          v.ownerId,
+          'vendor_terms_applied',
           zero ? 'رسوم نشاطك بقت صفر' : 'اتطبقت الرسوم الجديدة',
           zero
             ? `بدأ تطبيق رسوم صفر على نشاط «${v.nameAr}» من النهاردة — من غير اشتراك ولا عمولة، ومش محتاج توافق ولا تدفع حاجة.`
             : `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
-        await this.notifyTeamPaymentsView(v, 'vendor_terms_applied',
+          { vendorId: v.id, senderName: 'مالك المنصة' },
+          tx,
+        );
+        await this.notifyTeamPaymentsView(
+          v,
+          'vendor_terms_applied',
           zero ? 'رسوم نشاطكم بقت صفر' : 'اتطبقت الرسوم الجديدة',
           zero
             ? `بدأ تطبيق رسوم صفر على نشاط «${v.nameAr}» من النهاردة — من غير اشتراك ولا عمولة.`
             : `بدأ تطبيق رسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
+          { vendorId: v.id, senderName: 'مالك المنصة' },
+          tx,
+        );
       }
-      await audit.save(audit.create({
-        action: 'vendor.fee_change_applied', resourceType: 'vendor', resourceId: v.id,
-        details: { vendorId: v.id, ...p },
-      }));
+      await audit.save(
+        audit.create({
+          action: 'vendor.fee_change_applied',
+          resourceType: 'vendor',
+          resourceId: v.id,
+          details: { vendorId: v.id, ...p },
+        }),
+      );
       return v;
     }
     if (t === 'trial_expired_active') {
@@ -5537,31 +8070,62 @@ export class PeopleService {
       v.pendingTerms = null;
       v.trialEndsAt = null;
       await vendors.save(v);
-      await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
+      await this.notify(
+        v.ownerId,
+        'vendor_activated',
+        'تم الموافقة على كونك تاجر',
         `خلصت فترة تجربة نشاط «${v.nameAr}» وحسابك شغال بصلاحيات التاجر كاملة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
-      await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+        { vendorId: v.id, senderName: 'مالك المنصة' },
+        tx,
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_activated',
+        'اتفعّل نشاطكم',
         `خلصت فترة تجربة نشاط «${v.nameAr}» والنشاط شغال بصلاحيات كاملة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
+        { vendorId: v.id, senderName: 'مالك المنصة' },
+        tx,
+      );
       return v;
     }
     // وقف مؤقت: تجربة خلصت أو تاريخ رسوم عدى بلا إكمال.
     v.activationState = 'paused_terms';
-    if (p) v.pendingTerms = { ...p, pausedNotifiedAt: new Date().toISOString() };
+    if (p)
+      v.pendingTerms = { ...p, pausedNotifiedAt: new Date().toISOString() };
     await vendors.save(v);
-    const why = t === 'trial_expired_paused'
-      ? `خلصت فترة تجربة نشاط «${v.nameAr}»`
-      : `جه تاريخ تنفيذ الرسوم الجديدة على نشاط «${v.nameAr}»`;
-    await this.notify(v.ownerId, 'vendor_terms_paused', 'نشاطك واقف مؤقتًا — كمّل الموافقة على الشروط',
+    const why =
+      t === 'trial_expired_paused'
+        ? `خلصت فترة تجربة نشاط «${v.nameAr}»`
+        : `جه تاريخ تنفيذ الرسوم الجديدة على نشاط «${v.nameAr}»`;
+    await this.notify(
+      v.ownerId,
+      'vendor_terms_paused',
+      'نشاطك واقف مؤقتًا — كمّل الموافقة على الشروط',
       `${why} — الشروط: ${p ? termsDetailsAr(p) : ''}. اضغط «موافق»${p && p.amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال، وبعد ما المالك يضغط «تم الاستلام»' : ''} عشان نشاطك يرجع يشتغل على طول.`,
-      { vendorId: v.id, amountMonthly: p?.amountMonthly ?? 0, commissionPercent: p?.commissionPercent ?? 0, senderName: 'مالك المنصة' }, tx);
-    await this.notifyTeamPaymentsView(v, 'vendor_terms_paused', 'نشاطكم واقف مؤقتًا — مستني موافقة صاحب النشاط على الشروط',
+      {
+        vendorId: v.id,
+        amountMonthly: p?.amountMonthly ?? 0,
+        commissionPercent: p?.commissionPercent ?? 0,
+        senderName: 'مالك المنصة',
+      },
+      tx,
+    );
+    await this.notifyTeamPaymentsView(
+      v,
+      'vendor_terms_paused',
+      'نشاطكم واقف مؤقتًا — مستني موافقة صاحب النشاط على الشروط',
       `${why} — النشاط واقف مؤقتًا لحد ما صاحب النشاط يوافق على الشروط${p && p.amountMonthly > 0 ? ' ويدفع الاشتراك' : ''}.`,
-      { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
-    await audit.save(audit.create({
-      action: 'vendor.activation_paused', resourceType: 'vendor', resourceId: v.id,
-      details: { vendorId: v.id, reason: t, pendingTerms: p },
-    }));
+      { vendorId: v.id, senderName: 'مالك المنصة' },
+      tx,
+    );
+    await audit.save(
+      audit.create({
+        action: 'vendor.activation_paused',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        details: { vendorId: v.id, reason: t, pendingTerms: p },
+      }),
+    );
     return v;
   }
 
@@ -5574,93 +8138,161 @@ export class PeopleService {
    *  خلصت) بتتسد بصف الشروط اللي كانت سارية فيها (before)
    *  حتى شهور الفجوة ما تتلبسش سعر التغيير اللاحق. تجربة:
    *  kind='trial' بصفر وvalidTo اليوم بعد نهايتها. */
-  async recordVendorTermsChange(vendorId: string, change: {
-    before: { revenueModel: string | null; amountMonthly: number; commissionPercent: number } | null;
-    after: { revenueModel: string | null; amountMonthly: number; commissionPercent: number };
-    kind?: 'terms' | 'trial';
-    validFrom?: Date;
-    validTo?: Date | null;
-    baselineFrom?: Date | string | null;
-  }, tx?: TermsTx): Promise<void> {
-    const repo = tx ? tx.mgr.getRepository(VendorTermsHistory) : this.vendorTermsHistory;
+  async recordVendorTermsChange(
+    vendorId: string,
+    change: {
+      before: {
+        revenueModel: string | null;
+        amountMonthly: number;
+        commissionPercent: number;
+      } | null;
+      after: {
+        revenueModel: string | null;
+        amountMonthly: number;
+        commissionPercent: number;
+      };
+      kind?: 'terms' | 'trial';
+      validFrom?: Date;
+      validTo?: Date | null;
+      baselineFrom?: Date | string | null;
+    },
+    tx?: TermsTx,
+  ): Promise<void> {
+    const repo = tx
+      ? tx.mgr.getRepository(VendorTermsHistory)
+      : this.vendorTermsHistory;
     if (!repo) return; // بيئة اختبار بمستودعات وهمية — لا سجل
     const validFrom = change.validFrom ?? new Date();
-    const history = await repo.find({ where: { vendorId }, order: { validFrom: 'ASC' } });
-    const sameTerms = (r: VendorTermsHistory, t: { revenueModel: string | null; amountMonthly: number; commissionPercent: number }) =>
-      (r.revenueModel ?? null) === (t.revenueModel ?? null)
-      && Number(r.amountMonthly) === Number(t.amountMonthly)
-      && Number(r.commissionPercent) === Number(t.commissionPercent)
-      && (r.kind ?? 'terms') === (change.kind ?? 'terms');
+    const history = await repo.find({
+      where: { vendorId },
+      order: { validFrom: 'ASC' },
+    });
+    const sameTerms = (
+      r: VendorTermsHistory,
+      t: {
+        revenueModel: string | null;
+        amountMonthly: number;
+        commissionPercent: number;
+      },
+    ) =>
+      (r.revenueModel ?? null) === (t.revenueModel ?? null) &&
+      Number(r.amountMonthly) === Number(t.amountMonthly) &&
+      Number(r.commissionPercent) === Number(t.commissionPercent) &&
+      (r.kind ?? 'terms') === (change.kind ?? 'terms');
     const open = [...history].reverse().find((r) => !r.validTo);
     if (open && sameTerms(open, change.after) && !change.validTo) return;
     // مفيش ماضي يتجمّد (أول شروط) أو مفيش تغيير فعلي: لا صف —
     // سعر الخطة التاريخي يفضل هو الحاكم لحد أول تغيير حقيقي،
     // وساعتها الأساس بيتزرع بالشروط اللي قبل التغيير.
     if (!history.length && !change.before) return;
-    if (change.before && (change.kind ?? 'terms') === 'terms'
-      && (change.before.revenueModel ?? null) === (change.after.revenueModel ?? null)
-      && Number(change.before.amountMonthly) === Number(change.after.amountMonthly)
-      && Number(change.before.commissionPercent) === Number(change.after.commissionPercent)) return;
+    if (
+      change.before &&
+      (change.kind ?? 'terms') === 'terms' &&
+      (change.before.revenueModel ?? null) ===
+        (change.after.revenueModel ?? null) &&
+      Number(change.before.amountMonthly) ===
+        Number(change.after.amountMonthly) &&
+      Number(change.before.commissionPercent) ===
+        Number(change.after.commissionPercent)
+    )
+      return;
     if (!history.length && change.before) {
       const base = change.baselineFrom ? new Date(change.baselineFrom) : null;
-      const baselineFrom = base && !isNaN(base.getTime()) && base < validFrom ? base : validFrom;
-      await repo.save(repo.create({
-        vendorId, kind: 'terms',
-        revenueModel: (change.before.revenueModel ?? null) as VendorTermsHistory['revenueModel'],
-        amountMonthly: Number(change.before.amountMonthly) || 0,
-        commissionPercent: Number(change.before.commissionPercent) || 0,
-        validFrom: baselineFrom, validTo: validFrom,
-      }));
+      const baselineFrom =
+        base && !isNaN(base.getTime()) && base < validFrom ? base : validFrom;
+      await repo.save(
+        repo.create({
+          vendorId,
+          kind: 'terms',
+          revenueModel: (change.before.revenueModel ??
+            null) as VendorTermsHistory['revenueModel'],
+          amountMonthly: Number(change.before.amountMonthly) || 0,
+          commissionPercent: Number(change.before.commissionPercent) || 0,
+          validFrom: baselineFrom,
+          validTo: validFrom,
+        }),
+      );
     } else if (!open && history.length && change.before) {
       const last = history[history.length - 1];
       if (last.validTo && new Date(last.validTo) < validFrom) {
-        await repo.save(repo.create({
-          vendorId, kind: 'terms',
-          revenueModel: (change.before.revenueModel ?? null) as VendorTermsHistory['revenueModel'],
-          amountMonthly: Number(change.before.amountMonthly) || 0,
-          commissionPercent: Number(change.before.commissionPercent) || 0,
-          validFrom: new Date(last.validTo), validTo: validFrom,
-        }));
+        await repo.save(
+          repo.create({
+            vendorId,
+            kind: 'terms',
+            revenueModel: (change.before.revenueModel ??
+              null) as VendorTermsHistory['revenueModel'],
+            amountMonthly: Number(change.before.amountMonthly) || 0,
+            commissionPercent: Number(change.before.commissionPercent) || 0,
+            validFrom: new Date(last.validTo),
+            validTo: validFrom,
+          }),
+        );
       }
     }
     if (open) {
       open.validTo = validFrom;
       await repo.save(open);
     }
-    await repo.save(repo.create({
-      vendorId, kind: change.kind ?? 'terms',
-      revenueModel: (change.after.revenueModel ?? null) as VendorTermsHistory['revenueModel'],
-      amountMonthly: change.kind === 'trial' ? 0 : (Number(change.after.amountMonthly) || 0),
-      commissionPercent: change.kind === 'trial' ? 0 : (Number(change.after.commissionPercent) || 0),
-      validFrom, validTo: change.validTo ?? null,
-    }));
+    await repo.save(
+      repo.create({
+        vendorId,
+        kind: change.kind ?? 'terms',
+        revenueModel: (change.after.revenueModel ??
+          null) as VendorTermsHistory['revenueModel'],
+        amountMonthly:
+          change.kind === 'trial' ? 0 : Number(change.after.amountMonthly) || 0,
+        commissionPercent:
+          change.kind === 'trial'
+            ? 0
+            : Number(change.after.commissionPercent) || 0,
+        validFrom,
+        validTo: change.validTo ?? null,
+      }),
+    );
   }
 
   /** تطبيق الشروط المعلّقة فعليًا: ربط خطة الاشتراك بالمبلغ
    *  الجديد + نسبة العمولة + النموذج. (الرسوم القديمة تفضل شغالة
    *  لحد لحظة التطبيق دي — تاريخ التنفيذ أو إكمال التدفق بعده.) */
-  private async applyPendingTerms(v: Vendor, p: PendingTerms, tx?: TermsTx): Promise<void> {
+  private async applyPendingTerms(
+    v: Vendor,
+    p: PendingTerms,
+    tx?: TermsTx,
+  ): Promise<void> {
     const vendors = tx ? tx.mgr.getRepository(Vendor) : this.vendors;
     const subs = tx ? tx.mgr.getRepository(Subscription) : this.subs;
     // الشروط قبل التطبيق — تتجمّد في السجل حتى متأخرات الماضي
     // ما تتسعّرش بالجديد عند تبديل الخطة تحت (إصلاح فلوس).
-    const prevSub = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'ASC' } });
+    const prevSub = await subs.findOne({
+      where: { vendorId: v.id },
+      order: { createdAt: 'ASC' },
+    });
     const prevPlan = prevSub
       ? await (tx ? tx.mgr.getRepository(SubscriptionPlan) : this.plans)
-        .findOne({ where: { id: prevSub.planId } }).catch(() => null)
+          .findOne({ where: { id: prevSub.planId } })
+          .catch(() => null)
       : null;
     const beforeTerms = {
       revenueModel: v.revenueModel ?? 'subscription',
       amountMonthly: prevPlan ? Number(prevPlan.priceMonthly) : 0,
       commissionPercent: Number(v.commissionPercent ?? 0),
     };
-    v.revenueModel = (isRevenueModel(p.revenueModel) ? p.revenueModel : v.revenueModel);
+    v.revenueModel = isRevenueModel(p.revenueModel)
+      ? p.revenueModel
+      : v.revenueModel;
     v.commissionPercent = p.commissionPercent;
     v.commissionExplicit = true;
     await vendors.save(v);
     if (subscriptionAccrues(v.revenueModel)) {
-      const plan = await this.planForCategoryAmount(v.categoryId, p.amountMonthly, tx);
-      const existing = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      const plan = await this.planForCategoryAmount(
+        v.categoryId,
+        p.amountMonthly,
+        tx,
+      );
+      const existing = await subs.findOne({
+        where: { vendorId: v.id },
+        order: { createdAt: 'DESC' },
+      });
       if (existing) {
         existing.planId = plan.id;
         await subs.save(existing);
@@ -5668,24 +8300,33 @@ export class PeopleService {
         const now = new Date();
         // R4-D425: شهر مثبّت على آخر يوم (31 يناير -> 28 فبراير)،
         // لا setMonth الخام اللي بيعدي لـ3 مارس. (الحفظ على tx.)
-        await subs.save(subs.create({
-          vendorId: v.id, planId: plan.id,
-          startsAt: dayStr(now)!, endsAt: addCalendarMonth(now, 1), status: 'active',
-        }));
+        await subs.save(
+          subs.create({
+            vendorId: v.id,
+            planId: plan.id,
+            startsAt: dayStr(now)!,
+            endsAt: addCalendarMonth(now, 1),
+            status: 'active',
+          }),
+        );
       }
     }
     // سجل الشروط: الجديد يسري من لحظة التطبيق بس. بلا اشتراك
     // سابق ولا سجل (تفعيل أول) مفيش ماضي يتجمّد — أول تغيير
     // لاحق بيزرع الأساس وقتها.
-    await this.recordVendorTermsChange(v.id, {
-      before: prevSub ? beforeTerms : null,
-      after: {
-        revenueModel: v.revenueModel,
-        amountMonthly: p.amountMonthly,
-        commissionPercent: p.commissionPercent,
+    await this.recordVendorTermsChange(
+      v.id,
+      {
+        before: prevSub ? beforeTerms : null,
+        after: {
+          revenueModel: v.revenueModel,
+          amountMonthly: p.amountMonthly,
+          commissionPercent: p.commissionPercent,
+        },
+        baselineFrom: prevSub?.startsAt ?? v.createdAt,
       },
-      baselineFrom: prevSub?.startsAt ?? v.createdAt,
-    }, tx);
+      tx,
+    );
   }
 
   /** بداية التدفق عند اعتماد التاجر (من catalog.approveVendorJoin
@@ -5693,9 +8334,15 @@ export class PeopleService {
    *  «تجربة N يوم». صفر/صفر = تفعيل فوري + «تم الموافقة على كونك
    *  تاجر». غير كده إشعار بالتفاصيل ومفيش صلاحيات تاجر (403)
    *  لحد الموافقة/الدفع — والتجربة صلاحيات كاملة قبل الدفع. */
-  async beginVendorActivation(vendorId: string, terms: {
-    amountMonthly: number; commissionPercent: number; revenueModel: string;
-  }, opts: { mode?: string; trialDays?: number; actorId?: string } = {}) {
+  async beginVendorActivation(
+    vendorId: string,
+    terms: {
+      amountMonthly: number;
+      commissionPercent: number;
+      revenueModel: string;
+    },
+    opts: { mode?: string; trialDays?: number; actorId?: string } = {},
+  ) {
     // R4-D462: amountMonthly is stored in pendingTerms jsonb and only
     // exploded at activation — cap it BEFORE it is ever stored.
     assertMoneyCap(terms.amountMonthly, 'الاشتراك الشهري');
@@ -5706,15 +8353,21 @@ export class PeopleService {
     if (mode === 'trial') {
       const days = Number(opts.trialDays);
       if (!Number.isInteger(days) || days < 1 || days > 365) {
-        throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+        throw new BadRequestException(
+          'عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365',
+        );
       }
       const end = new Date(today + 'T12:00:00Z');
       end.setUTCDate(end.getUTCDate() + days - 1);
       const trialEndsAt = end.toISOString().slice(0, 10);
       const p: PendingTerms = {
-        kind: 'trial', amountMonthly: terms.amountMonthly,
-        commissionPercent: terms.commissionPercent, revenueModel: terms.revenueModel,
-        effectiveDate: null, agreedAt: null, paidConfirmedAt: null,
+        kind: 'trial',
+        amountMonthly: terms.amountMonthly,
+        commissionPercent: terms.commissionPercent,
+        revenueModel: terms.revenueModel,
+        effectiveDate: null,
+        agreedAt: null,
+        paidConfirmedAt: null,
       };
       v.activationState = 'trial';
       v.trialDays = days;
@@ -5726,22 +8379,55 @@ export class PeopleService {
       // عمولة ولا توقّف النشاط (إصلاح فلوس 2026-12-11) — قبل
       // كده صف الاشتراك من يوم الاعتماد كان بيحسبها دينًا.
       await this.recordVendorTermsChange(v.id, {
-        before: { revenueModel: terms.revenueModel, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent },
-        after: { revenueModel: terms.revenueModel, amountMonthly: 0, commissionPercent: 0 },
+        before: {
+          revenueModel: terms.revenueModel,
+          amountMonthly: terms.amountMonthly,
+          commissionPercent: terms.commissionPercent,
+        },
+        after: {
+          revenueModel: terms.revenueModel,
+          amountMonthly: 0,
+          commissionPercent: 0,
+        },
         kind: 'trial',
         validTo: new Date(addCalendarDays(trialEndsAt, 1) + 'T00:00:00'),
         baselineFrom: v.createdAt,
       });
-      await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
+      await this.notify(
+        v.ownerId,
+        'vendor_trial_started',
+        'بدأت فترة تجربتك كتاجر',
         `وافق المالك على كونك تاجر وادّاك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(terms)} — هنبعتلك التفاصيل وقتها وتضغط «موافق»${terms.amountMonthly > 0 ? ' وتدفع الاشتراك' : ''} عشان تكمل.`,
-        { vendorId: v.id, trialDays: days, trialEndsAt, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'vendor_trial_started', 'بدأت فترة تجربة نشاطكم',
+        {
+          vendorId: v.id,
+          trialDays: days,
+          trialEndsAt,
+          amountMonthly: terms.amountMonthly,
+          commissionPercent: terms.commissionPercent,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_trial_started',
+        'بدأت فترة تجربة نشاطكم',
         `بدأت فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة.`,
-        { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' });
-      await this.audit.save(this.audit.create({
-        actorId: opts.actorId, action: 'vendor.trial_started', resourceType: 'vendor', resourceId: v.id,
-        details: { vendorId: v.id, trialDays: days, trialEndsAt, ...terms },
-      }));
+        {
+          vendorId: v.id,
+          trialDays: days,
+          trialEndsAt,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.audit.save(
+        this.audit.create({
+          actorId: opts.actorId,
+          action: 'vendor.trial_started',
+          resourceType: 'vendor',
+          resourceId: v.id,
+          details: { vendorId: v.id, trialDays: days, trialEndsAt, ...terms },
+        }),
+      );
       return this.vendorActivationView(v.id);
     }
     const state = initialActivationState(terms);
@@ -5751,22 +8437,39 @@ export class PeopleService {
       v.trialEndsAt = null;
       v.trialDays = null;
       await this.vendors.save(v);
-      await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
+      await this.notify(
+        v.ownerId,
+        'vendor_activated',
+        'تم الموافقة على كونك تاجر',
         `تم الموافقة على كونك تاجر — نشاط «${v.nameAr}» شغال بصلاحيات التاجر كاملة، من غير اشتراك ولا عمولة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+        { vendorId: v.id, senderName: 'مالك المنصة' },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_activated',
+        'اتفعّل نشاطكم',
         `اتفعّل نشاط «${v.nameAr}» بصلاحيات كاملة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
-      await this.audit.save(this.audit.create({
-        actorId: opts.actorId, action: 'vendor.activated', resourceType: 'vendor', resourceId: v.id,
-        details: { vendorId: v.id, ...terms },
-      }));
+        { vendorId: v.id, senderName: 'مالك المنصة' },
+      );
+      await this.audit.save(
+        this.audit.create({
+          actorId: opts.actorId,
+          action: 'vendor.activated',
+          resourceType: 'vendor',
+          resourceId: v.id,
+          details: { vendorId: v.id, ...terms },
+        }),
+      );
       return this.vendorActivationView(v.id);
     }
     const p: PendingTerms = {
-      kind: 'initial', amountMonthly: terms.amountMonthly,
-      commissionPercent: terms.commissionPercent, revenueModel: terms.revenueModel,
-      effectiveDate: null, agreedAt: null, paidConfirmedAt: null,
+      kind: 'initial',
+      amountMonthly: terms.amountMonthly,
+      commissionPercent: terms.commissionPercent,
+      revenueModel: terms.revenueModel,
+      effectiveDate: null,
+      agreedAt: null,
+      paidConfirmedAt: null,
     };
     v.activationState = state;
     v.pendingTerms = p as unknown as Record<string, unknown>;
@@ -5780,22 +8483,45 @@ export class PeopleService {
     // subscription_first_payment_due عند اشتراك > 0 (عقد الواجهة/
     // الاختبارات) بنفس مضمون الشروط كاملًا؛ عمولة بس يفضل
     // vendor_terms_pending وبلا أي إشعار دفع.
-    await this.notify(v.ownerId,
-      terms.amountMonthly > 0 ? 'subscription_first_payment_due' : 'vendor_terms_pending',
+    await this.notify(
+      v.ownerId,
+      terms.amountMonthly > 0
+        ? 'subscription_first_payment_due'
+        : 'vendor_terms_pending',
       terms.amountMonthly > 0
         ? 'تمت الموافقة على نشاطك — وافق على الشروط وادفع اشتراكك الأول'
         : 'تمت الموافقة على نشاطك — راجع الشروط واضغط موافق',
       `وافق المالك على كونك تاجر لنشاط «${v.nameAr}». الشروط: ${termsDetailsAr(terms)}. اضغط «موافق»${terms.amountMonthly > 0 ? ' وهتظهرلك بيانات دفع المالك، ادفع وأرسل الإيصال (رقم أو صورة)، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل وشهرك يبتدي من وقتها' : ' وصلاحياتك تتفعّل على طول'}. قبل كده مفيش صلاحيات تاجر.`,
-      { vendorId: v.id, amountMonthly: terms.amountMonthly, amount: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
-    await this.notifyTeamPaymentsView(v,
-      terms.amountMonthly > 0 ? 'subscription_first_payment_due' : 'vendor_terms_pending',
+      {
+        vendorId: v.id,
+        amountMonthly: terms.amountMonthly,
+        amount: terms.amountMonthly,
+        commissionPercent: terms.commissionPercent,
+        senderName: 'مالك المنصة',
+      },
+    );
+    await this.notifyTeamPaymentsView(
+      v,
+      terms.amountMonthly > 0
+        ? 'subscription_first_payment_due'
+        : 'vendor_terms_pending',
       'اتعتمد نشاطكم — مستني موافقة صاحب النشاط على الشروط',
       `اتعتمد نشاط «${v.nameAr}» بالشروط: ${termsDetailsAr(terms)} — مستني موافقة صاحب النشاط${terms.amountMonthly > 0 ? ' ودفع الاشتراك' : ''}.`,
-      { vendorId: v.id, amountMonthly: terms.amountMonthly, senderName: 'مالك المنصة' });
-    await this.audit.save(this.audit.create({
-      actorId: opts.actorId, action: 'vendor.terms_pending', resourceType: 'vendor', resourceId: v.id,
-      details: { vendorId: v.id, ...terms },
-    }));
+      {
+        vendorId: v.id,
+        amountMonthly: terms.amountMonthly,
+        senderName: 'مالك المنصة',
+      },
+    );
+    await this.audit.save(
+      this.audit.create({
+        actorId: opts.actorId,
+        action: 'vendor.terms_pending',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        details: { vendorId: v.id, ...terms },
+      }),
+    );
     return this.vendorActivationView(v.id);
   }
 
@@ -5819,23 +8545,36 @@ export class PeopleService {
     vendorId: string,
     fn: (tx: TermsTx, contended: boolean) => Promise<T>,
   ): Promise<T> {
-    return runReceiptSerialized([`vendor-terms:${vendorId}`], async (contended) => {
-      const afterCommit: Array<() => Promise<void>> = [];
-      const result = await this.ds.transaction(async (mgr) => {
-        const key = `vendor-terms:${vendorId}`;
-        const rows = await mgr.query<Array<{ locked?: boolean | string }>>(
-          'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked', [key]);
-        const got = rows?.[0]?.locked === true || rows?.[0]?.locked === 't';
-        if (!got) {
-          await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+    return runReceiptSerialized(
+      [`vendor-terms:${vendorId}`],
+      async (contended) => {
+        const afterCommit: Array<() => Promise<void>> = [];
+        const result = await this.ds.transaction(async (mgr) => {
+          const key = `vendor-terms:${vendorId}`;
+          const rows = await mgr.query<Array<{ locked?: boolean | string }>>(
+            'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked',
+            [key],
+          );
+          const got = rows?.[0]?.locked === true || rows?.[0]?.locked === 't';
+          if (!got) {
+            await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              key,
+            ]);
+          }
+          return fn({ mgr, afterCommit }, contended || !got);
+        });
+        // push/مرآة بعد الالتزام وتحرير الاتصال؛ جهد إضافي لا يفشل
+        // ردًا التزم خلاص (وعند إجهاض المعاملة لا تُنفَّذ أصلًا).
+        for (const fn2 of afterCommit) {
+          try {
+            await fn2();
+          } catch {
+            /* best-effort */
+          }
         }
-        return fn({ mgr, afterCommit }, contended || !got);
-      });
-      // push/مرآة بعد الالتزام وتحرير الاتصال؛ جهد إضافي لا يفشل
-      // ردًا التزم خلاص (وعند إجهاض المعاملة لا تُنفَّذ أصلًا).
-      for (const fn2 of afterCommit) { try { await fn2(); } catch { /* best-effort */ } }
-      return result;
-    });
+        return result;
+      },
+    );
   }
 
   async agreeVendorTerms(user: AuthedUser, vendorId: string) {
@@ -5844,22 +8583,34 @@ export class PeopleService {
     // التسلسلي بعد اكتمال الموافقة idempotent بلا إشعار جديد
     // (العقد القائم). التسلسل عبر العمليات في withVendorTermsTx.
     return this.withVendorTermsTx(vendorId, (tx, contended) =>
-      this.agreeVendorTermsLocked(contended, user, vendorId, tx));
+      this.agreeVendorTermsLocked(contended, user, vendorId, tx),
+    );
   }
-  private async agreeVendorTermsLocked(contended: boolean, user: AuthedUser, vendorId: string, tx: TermsTx) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+  private async agreeVendorTermsLocked(
+    contended: boolean,
+    user: AuthedUser,
+    vendorId: string,
+    tx: TermsTx,
+  ) {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendors = tx.mgr.getRepository(Vendor);
     const audit = tx.mgr.getRepository(AuditLog);
     let v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== user.id) throw new ForbiddenException('صاحب النشاط بس هو اللي يوافق على شروطه');
+    if (v.ownerId !== user.id)
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يوافق على شروطه');
     const beforeP = normalizePendingTerms(v.pendingTerms);
     v = await this.applyDueActivationTransition(v, undefined, tx);
     const p = normalizePendingTerms(v.pendingTerms);
     // R4-D420: ضغطة «موافق» قديمة/زائدة على رسوم 0/0 لا تصنع
     // بوابة ولا إشعارًا — لو التاريخ وصل اتطبقت خلاص في الفحص
     // الكسول فوق، ولو لسه مستقبلي تسري في تاريخها مباشرة.
-    if (beforeP?.kind === 'fee_change' && termsAreZero(beforeP) && (!p || termsAreZero(p))) {
+    if (
+      beforeP?.kind === 'fee_change' &&
+      termsAreZero(beforeP) &&
+      (!p || termsAreZero(p))
+    ) {
       return this.vendorActivationView(v.id, user);
     }
     if (!p) throw new ConflictException('مفيش شروط معلّقة مستنية موافقتك');
@@ -5869,11 +8620,17 @@ export class PeopleService {
       // عربي، والتكرار التسلسلي idempotent بنفس شكل رد الفائز
       // وبلا إشعار أو تغيير إضافي.
       if (contended) {
-        throw new ConflictException('وافقت على الشروط خلاص — الموافقة بتتسجل مرة واحدة بس');
+        throw new ConflictException(
+          'وافقت على الشروط خلاص — الموافقة بتتسجل مرة واحدة بس',
+        );
       }
       const view = await this.vendorActivationView(v.id, user, tx);
       if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
-        return { ...view, ownerPaymentDetails: await this.getOwnerPaymentDetails(tx), needsPayment: true };
+        return {
+          ...view,
+          ownerPaymentDetails: await this.getOwnerPaymentDetails(tx),
+          needsPayment: true,
+        };
       }
       return view;
     }
@@ -5883,23 +8640,43 @@ export class PeopleService {
     if (v.activationState === 'trial') {
       v.pendingTerms = p as unknown as Record<string, unknown>;
       await vendors.save(v);
-      await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الشروط',
+      await this.notify(
+        v.ownerId,
+        'vendor_terms_agreed',
+        'وافقت على الشروط',
         p.amountMonthly > 0
           ? `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). تجربتك شغالة لحد ${String(v.trialEndsAt).slice(0, 10)} — ادفع الاشتراك وأرسل الإيصال قبل نهايتها عشان تكمل من غير وقف. بيانات الدفع: ${await this.ownerPaymentDetailsAr(tx)}.`
           : `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). تجربتك شغالة لحد ${String(v.trialEndsAt).slice(0, 10)} وبعدها حسابك يكمل مفعّل على طول.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
+        { vendorId: v.id, senderName: 'مالك المنصة' },
+        tx,
+      );
     } else {
       const next = stateAfterAgreement({ pendingTerms: p, today });
-      if (next === 'active' && p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate
-        && p.amountMonthly > 0 && !p.paidConfirmedAt) {
+      if (
+        next === 'active' &&
+        p.kind === 'fee_change' &&
+        p.effectiveDate &&
+        today < p.effectiveDate &&
+        p.amountMonthly > 0 &&
+        !p.paidConfirmedAt
+      ) {
         // وافق على رسوم مستقبلية ولسه هيدفع: شغال بالقديم، والدفع
         // قبل التاريخ يكمّل التدفق (بيانات الدفع تظهر دلوقتي).
         v.activationState = 'active';
         v.pendingTerms = p as unknown as Record<string, unknown>;
         await vendors.save(v);
-        await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الرسوم الجديدة',
+        await this.notify(
+          v.ownerId,
+          'vendor_terms_agreed',
+          'وافقت على الرسوم الجديدة',
           `وافقت على رسوم نشاط «${v.nameAr}» الجديدة (${termsDetailsAr(p)}) اللي هتبتدي ${p.effectiveDate}. ادفع الاشتراك وأرسل الإيصال قبل التاريخ ده عشان نشاطك ما يقفش. بيانات الدفع: ${await this.ownerPaymentDetailsAr(tx)}.`,
-          { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' }, tx);
+          {
+            vendorId: v.id,
+            effectiveDate: p.effectiveDate,
+            senderName: 'مالك المنصة',
+          },
+          tx,
+        );
       } else if (next === 'active') {
         // اكتمل التدفق: طبّق الشروط (رسوم جديدة وصل تاريخها أو
         // عمولة بس) وفعّل.
@@ -5908,30 +8685,62 @@ export class PeopleService {
         v.pendingTerms = null;
         v.trialEndsAt = null;
         await vendors.save(v);
-        await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
+        await this.notify(
+          v.ownerId,
+          'vendor_activated',
+          'تم الموافقة على كونك تاجر',
           `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}) وصلاحيات التاجر اتفعّلت كاملة${p.commissionPercent > 0 ? ' — العمولة بتتحسب وتدفع نهاية كل شهر' : ''}.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
-        await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+          { vendorId: v.id, senderName: 'مالك المنصة' },
+          tx,
+        );
+        await this.notifyTeamPaymentsView(
+          v,
+          'vendor_activated',
+          'اتفعّل نشاطكم',
           `وافق صاحب نشاط «${v.nameAr}» على الشروط والنشاط بقى شغال بصلاحيات كاملة.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
+          { vendorId: v.id, senderName: 'مالك المنصة' },
+          tx,
+        );
       } else {
         v.activationState = 'pending_payment';
         v.pendingTerms = p as unknown as Record<string, unknown>;
         await vendors.save(v);
-        await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الشروط — ادفع الاشتراك',
+        await this.notify(
+          v.ownerId,
+          'vendor_terms_agreed',
+          'وافقت على الشروط — ادفع الاشتراك',
           `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). ادفع ${p.amountMonthly} جنيه على: ${await this.ownerPaymentDetailsAr(tx)}، وأرسل الإيصال (رقم أو صورة) من تبويب «الاشتراك الشهري» — وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل وشهرك يبتدي من وقتها.`,
-          { vendorId: v.id, amountMonthly: p.amountMonthly, senderName: 'مالك المنصة' }, tx);
+          {
+            vendorId: v.id,
+            amountMonthly: p.amountMonthly,
+            senderName: 'مالك المنصة',
+          },
+          tx,
+        );
       }
     }
-    await audit.save(audit.create({
-      actorId: user.id, action: 'vendor.terms_agreed', resourceType: 'vendor', resourceId: v.id,
-      details: { vendorId: v.id, pendingTerms: p, activationState: v.activationState },
-    }));
+    await audit.save(
+      audit.create({
+        actorId: user.id,
+        action: 'vendor.terms_agreed',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        details: {
+          vendorId: v.id,
+          pendingTerms: p,
+          activationState: v.activationState,
+        },
+      }),
+    );
     const view = await this.vendorActivationView(v.id, user, tx);
     // بيانات الدفع تظهر بعد الموافقة حتى لو لسه في التجربة/قبل
     // تاريخ الرسوم — التاجر يقدر يدفع بدري ويكمّل.
     if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
-      return { ...view, ownerPaymentDetails: await this.getOwnerPaymentDetails(tx), needsPayment: true };
+      return {
+        ...view,
+        ownerPaymentDetails: await this.getOwnerPaymentDetails(tx),
+        needsPayment: true,
+      };
     }
     return view;
   }
@@ -5939,18 +8748,29 @@ export class PeopleService {
   /** المالك (أو ممنوح subscriptions.manage) يمنح/يمد فترة تجربة
    *  لتاجر معلّق أو واقف — تدخّل المالك المشروع بدل سماح النشر
    *  الملغي. الشروط المعلّقة تفضل زي ما هي لبعد التجربة. */
-  async grantVendorTrial(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
+  async grantVendorTrial(
+    admin: AuthedUser,
+    vendorId: string,
+    dto: { days?: number },
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D452: نفس قفل advisory + معاملة agree (withVendorTermsTx)
     // حتى لا يكتب منح التجربة فوق شروط ملتزمة من موافقة/تغيير
     // رسوم في عملية أخرى (آخر كاتب يفوز على صف النشاط). كل العمل
     // على mgr — بما فيه subscriptionSummary — فلا احتجاز اتصالين.
     return this.withVendorTermsTx(vendorId, (tx) =>
-      this.grantVendorTrialLocked(admin, vendorId, dto, tx));
+      this.grantVendorTrialLocked(admin, vendorId, dto, tx),
+    );
   }
-  private async grantVendorTrialLocked(admin: AuthedUser, vendorId: string, dto: { days?: number }, tx: TermsTx) {
+  private async grantVendorTrialLocked(
+    admin: AuthedUser,
+    vendorId: string,
+    dto: { days?: number },
+    tx: TermsTx,
+  ) {
     await this.assertOwnerTx(tx, admin, 'subscriptions.manage');
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendors = tx.mgr.getRepository(Vendor);
     const audit = tx.mgr.getRepository(AuditLog);
     const v = await vendors.findOne({ where: { id: vendorId } });
@@ -5963,11 +8783,15 @@ export class PeopleService {
     // نفسه، ولو اتقلب approved بعدها من مسار الحالة يكمل بصلاحيات
     // التجربة بلا موافقة شروط/دفع.
     if (v.status === 'pending' || v.status === 'rejected') {
-      throw new BadRequestException('فترة التجربة لنشاط معتمد بس — اعتمد طلب الانضمام الأول');
+      throw new BadRequestException(
+        'فترة التجربة لنشاط معتمد بس — اعتمد طلب الانضمام الأول',
+      );
     }
     const days = Number(dto?.days);
     if (!Number.isInteger(days) || days < 1 || days > 365) {
-      throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+      throw new BadRequestException(
+        'عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365',
+      );
     }
     const today = dayStr(new Date())!;
     const end = new Date(today + 'T12:00:00Z');
@@ -5981,7 +8805,9 @@ export class PeopleService {
         amountMonthly: Number(s.amountMonthly ?? 0),
         commissionPercent: Number(s.commissionPercent ?? 0),
         revenueModel: s.revenueModel ?? v.revenueModel ?? 'subscription',
-        effectiveDate: null, agreedAt: null, paidConfirmedAt: null,
+        effectiveDate: null,
+        agreedAt: null,
+        paidConfirmedAt: null,
       };
     } else if (p.kind === 'initial') {
       p = { ...p, kind: 'trial' };
@@ -5993,23 +8819,60 @@ export class PeopleService {
     await vendors.save(v);
     // صف تجربة في سجل الشروط (نفس beginVendorActivation):
     // أيام التجربة بلا رسوم، ومتأخرات ما قبلها مجمّدة بسعرها.
-    await this.recordVendorTermsChange(v.id, {
-      before: { revenueModel: p.revenueModel, amountMonthly: p.amountMonthly, commissionPercent: p.commissionPercent },
-      after: { revenueModel: p.revenueModel, amountMonthly: 0, commissionPercent: 0 },
-      kind: 'trial',
-      validTo: new Date(addCalendarDays(trialEndsAt, 1) + 'T00:00:00'),
-      baselineFrom: v.createdAt,
-    }, tx);
-    await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
+    await this.recordVendorTermsChange(
+      v.id,
+      {
+        before: {
+          revenueModel: p.revenueModel,
+          amountMonthly: p.amountMonthly,
+          commissionPercent: p.commissionPercent,
+        },
+        after: {
+          revenueModel: p.revenueModel,
+          amountMonthly: 0,
+          commissionPercent: 0,
+        },
+        kind: 'trial',
+        validTo: new Date(addCalendarDays(trialEndsAt, 1) + 'T00:00:00'),
+        baselineFrom: v.createdAt,
+      },
+      tx,
+    );
+    await this.notify(
+      v.ownerId,
+      'vendor_trial_started',
+      'بدأت فترة تجربتك كتاجر',
       `ادّاك المالك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(p)}.`,
-      { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' }, tx);
-    await this.notifyTeamPaymentsView(v, 'vendor_trial_started', 'بدأت فترة تجربة نشاطكم',
+      {
+        vendorId: v.id,
+        trialDays: days,
+        trialEndsAt,
+        senderName: 'مالك المنصة',
+      },
+      tx,
+    );
+    await this.notifyTeamPaymentsView(
+      v,
+      'vendor_trial_started',
+      'بدأت فترة تجربة نشاطكم',
       `بدأت فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة.`,
-      { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' }, tx);
-    await audit.save(audit.create({
-      actorId: admin.id, action: 'vendor.trial_granted', resourceType: 'vendor', resourceId: v.id,
-      details: { vendorId: v.id, trialDays: days, trialEndsAt },
-    }));
+      {
+        vendorId: v.id,
+        trialDays: days,
+        trialEndsAt,
+        senderName: 'مالك المنصة',
+      },
+      tx,
+    );
+    await audit.save(
+      audit.create({
+        actorId: admin.id,
+        action: 'vendor.trial_granted',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        details: { vendorId: v.id, trialDays: days, trialEndsAt },
+      }),
+    );
     return this.vendorActivationView(v.id, undefined, tx);
   }
 
@@ -6020,9 +8883,16 @@ export class PeopleService {
    *  لحد ما يكمل، والمالك يقدر يتدخل (تجربة/تفعيل يدوي).
    *  R4-D420: نتيجة 0/0 استثناء — تطبيق مباشر عند التاريخ
    *  بإشعار إعلامي واحد، بلا موافقة وبلا وقف. */
-  async changeVendorFees(admin: AuthedUser, vendorId: string, dto: {
-    amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
-  }) {
+  async changeVendorFees(
+    admin: AuthedUser,
+    vendorId: string,
+    dto: {
+      amountMonthly?: number;
+      commissionPercent?: number;
+      revenueModel?: string;
+      effectiveDate?: string;
+    },
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D452: نفس قفل advisory + معاملة agree (withVendorTermsTx)
     // حتى لا يستبدل تغيير الرسوم شروطًا وافق عليها التاجر للتو في
@@ -6030,13 +8900,28 @@ export class PeopleService {
     // subscriptionSummary والانتقال المستحق — فلا احتجاز اتصالين.
     // رفض D501 (noop/null) داخل المعاملة يتراجع بلا أي أثر.
     return this.withVendorTermsTx(vendorId, (tx) =>
-      this.changeVendorFeesLocked(admin, vendorId, dto, tx));
+      this.changeVendorFeesLocked(admin, vendorId, dto, tx),
+    );
   }
-  private async changeVendorFeesLocked(admin: AuthedUser, vendorId: string, dto: {
-    amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
-  }, tx: TermsTx) {
-    await this.assertOwnerTx(tx, admin, 'subscriptions.manage', 'vendors.manage');
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+  private async changeVendorFeesLocked(
+    admin: AuthedUser,
+    vendorId: string,
+    dto: {
+      amountMonthly?: number;
+      commissionPercent?: number;
+      revenueModel?: string;
+      effectiveDate?: string;
+    },
+    tx: TermsTx,
+  ) {
+    await this.assertOwnerTx(
+      tx,
+      admin,
+      'subscriptions.manage',
+      'vendors.manage',
+    );
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendors = tx.mgr.getRepository(Vendor);
     const audit = tx.mgr.getRepository(AuditLog);
     let v = await vendors.findOne({ where: { id: vendorId } });
@@ -6047,7 +8932,9 @@ export class PeopleService {
     // R1-T02: تغيير الرسوم لنشاط معتمد بس (نفس سبب التجربة فوق) —
     // رسوم معلّقة على pending/مرفوض كانت بتتسجل وتُشعر قبل الاعتماد.
     if (v.status === 'pending' || v.status === 'rejected') {
-      throw new BadRequestException('تغيير الرسوم لنشاط معتمد بس — اعتمد طلب الانضمام الأول');
+      throw new BadRequestException(
+        'تغيير الرسوم لنشاط معتمد بس — اعتمد طلب الانضمام الأول',
+      );
     }
     // R1-D304: التاريخ يتحقق قبل أي انتقال/تغيير — الماضي مرفوض
     // عربيًا ولا يوقف النشاط ولا يستبدل شروطًا معلقة قائمة.
@@ -6057,35 +8944,50 @@ export class PeopleService {
     v = await this.applyDueActivationTransition(v, undefined, tx);
     const revenueModel = dto.revenueModel ?? v.revenueModel ?? 'subscription';
     if (!isRevenueModel(revenueModel)) {
-      throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
+      throw new BadRequestException(
+        'نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين',
+      );
     }
     // R3-D202: مكوّن غير مرسل يفضل كما هو — الأساس الشروط
     // المعلّقة القائمة إن وجدت (آخر قصد للمالك) وإلا الحالية
     // الفعالة من ملخص الاشتراك (خطة الاشتراك + العمولة الفعالة
     // شاملة الافتراضي العام). التصفير بإرسال 0 صراحة بس.
     const pendingBase = normalizePendingTerms(v.pendingTerms);
-    const summaryBase = pendingBase ? null : await this.subscriptionSummary(v, null, null, tx);
+    const summaryBase = pendingBase
+      ? null
+      : await this.subscriptionSummary(v, null, null, tx);
     const baseTerms = pendingBase
-      ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
+      ? {
+          amountMonthly: pendingBase.amountMonthly,
+          commissionPercent: pendingBase.commissionPercent,
+        }
       : {
-        amountMonthly: Number(summaryBase?.amountMonthly ?? 0),
-        commissionPercent: Number(summaryBase?.commissionPercent ?? v.commissionPercent ?? 0),
-      };
+          amountMonthly: Number(summaryBase?.amountMonthly ?? 0),
+          commissionPercent: Number(
+            summaryBase?.commissionPercent ?? v.commissionPercent ?? 0,
+          ),
+        };
     const { amountMonthly, commissionPercent } = mergeFeeChangeTerms({
       base: baseTerms,
       dto,
       subscriptionAccrues: subscriptionAccrues(revenueModel),
       commissionAccrues: commissionAccrues(revenueModel),
     });
-    if (!Number.isFinite(amountMonthly) || amountMonthly < 0) throw new BadRequestException('قيمة الاشتراك لازم تكون رقم صفر أو أكتر');
+    if (!Number.isFinite(amountMonthly) || amountMonthly < 0)
+      throw new BadRequestException('قيمة الاشتراك لازم تكون رقم صفر أو أكتر');
     assertMoneyCap(amountMonthly, 'الاشتراك الشهري'); // R4-D462 deferred-overflow guard
-    if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
+    if (
+      !Number.isFinite(commissionPercent) ||
+      commissionPercent < 0 ||
+      commissionPercent > 100
+    ) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     }
     // R4-D501: لا مكوّن مرسل أو القيم مطابقة للمعلقة/الفعالة =
     // رفض عربي بلا أي أثر — لا pendingTerms جديدة (ولا تصفير
     // agreedAt لمعلقة قائمة) ولا إشعار ولا وقف عند التاريخ.
-    const baseRevenueModel = pendingBase?.revenueModel ?? v.revenueModel ?? 'subscription';
+    const baseRevenueModel =
+      pendingBase?.revenueModel ?? v.revenueModel ?? 'subscription';
     const noopError = feeChangeNoopError({
       base: baseTerms,
       baseSubscriptionAccrues: subscriptionAccrues(baseRevenueModel),
@@ -6094,8 +8996,10 @@ export class PeopleService {
       explicit: {
         amountMonthly: dto.amountMonthly,
         commissionPercent: dto.commissionPercent,
-        revenueModelSent: dto.revenueModel !== undefined
-          && dto.revenueModel !== null && String(dto.revenueModel).trim() !== '',
+        revenueModelSent:
+          dto.revenueModel !== undefined &&
+          dto.revenueModel !== null &&
+          String(dto.revenueModel).trim() !== '',
       },
     });
     if (noopError) throw new BadRequestException(noopError);
@@ -6107,8 +9011,13 @@ export class PeopleService {
     // فلا تصفير صامت من حقول فاضية.
     const zeroFees = termsAreZero({ amountMonthly, commissionPercent });
     const p: PendingTerms = {
-      kind: 'fee_change', amountMonthly, commissionPercent, revenueModel,
-      effectiveDate, agreedAt: null, paidConfirmedAt: null,
+      kind: 'fee_change',
+      amountMonthly,
+      commissionPercent,
+      revenueModel,
+      effectiveDate,
+      agreedAt: null,
+      paidConfirmedAt: null,
       zeroFeeNotifiedAt: zeroFees ? new Date().toISOString() : null,
     };
     v.pendingTerms = p as unknown as Record<string, unknown>;
@@ -6120,26 +9029,61 @@ export class PeopleService {
     if (zeroFees) {
       const today = dayStr(new Date())!;
       const startsToday = effectiveDate <= today;
-      await this.notify(v.ownerId, 'vendor_fee_change',
+      await this.notify(
+        v.ownerId,
+        'vendor_fee_change',
         startsToday ? 'رسوم نشاطك بقت صفر' : 'رسوم نشاطك هتبقى صفر',
         `حدّد المالك رسوم نشاط «${v.nameAr}» صفرًا — من غير اشتراك ولا عمولة — ${startsToday ? 'من النهاردة' : `وهتبتدي من ${effectiveDate}`}. مش محتاج تضغط «موافق» ولا تدفع حاجة، والرسوم دي هتسري مباشرة${v.activationState === 'active' ? ' ونشاطك مش هيقف بسببها' : ' وبوابة موافقة الشروط مش هتقف في طريق نشاطك'}.`,
-        { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' }, tx);
-      await this.notifyTeamPaymentsView(v, 'vendor_fee_change',
+        {
+          vendorId: v.id,
+          amountMonthly,
+          commissionPercent,
+          effectiveDate,
+          senderName: 'مالك المنصة',
+        },
+        tx,
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_fee_change',
         startsToday ? 'رسوم نشاطكم بقت صفر' : 'رسوم نشاطكم هتبقى صفر',
         `حدّد المالك رسوم نشاط «${v.nameAr}» صفرًا — من غير اشتراك ولا عمولة — ${startsToday ? 'من النهاردة' : `من ${effectiveDate}`}. هتسري مباشرة من غير موافقة ولا دفع.`,
-        { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' }, tx);
+        { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' },
+        tx,
+      );
     } else {
-      await this.notify(v.ownerId, 'vendor_fee_change', 'رسوم جديدة لنشاطك — راجعها واضغط موافق',
+      await this.notify(
+        v.ownerId,
+        'vendor_fee_change',
+        'رسوم جديدة لنشاطك — راجعها واضغط موافق',
         `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)}، وهتبتدي من ${effectiveDate}. اضغط «موافق»${amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : ''} عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ${effectiveDate} النشاط هيقف مؤقتًا لحد ما تكمل.`,
-        { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' }, tx);
-      await this.notifyTeamPaymentsView(v, 'vendor_fee_change', 'رسوم جديدة لنشاطكم',
+        {
+          vendorId: v.id,
+          amountMonthly,
+          commissionPercent,
+          effectiveDate,
+          senderName: 'مالك المنصة',
+        },
+        tx,
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_fee_change',
+        'رسوم جديدة لنشاطكم',
         `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)} من ${effectiveDate} — مستنية موافقة صاحب النشاط.`,
-        { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' }, tx);
+        { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' },
+        tx,
+      );
     }
-    await audit.save(audit.create({
-      actorId: admin.id, action: 'vendor.fee_change_requested', resourceType: 'vendor', resourceId: v.id,
-      details: { vendorId: v.id, ...p },
-    }));
+    await audit.save(
+      audit.create({
+        actorId: admin.id,
+        action: 'vendor.fee_change_requested',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        details: { vendorId: v.id, ...p },
+      }),
+    );
     // تاريخ تنفيذ النهاردة: الانتقال الكسول يسري فورًا — وقف لو
     // ما كملش، أو تطبيق مباشر صامت لو الرسوم 0/0 (R4-D420).
     // (اتحاد agree: القراءة والانتقال والعرض على tx نفسها.)
@@ -6152,7 +9096,10 @@ export class PeopleService {
    *  التاجر كان معلّق/واقف على دفع، يتفعّل دلوقتي (وشهره المتدحرج
    *  اتكتب في الدفتر من مسار الدفع نفسه). رسوم مستقبلية مدفوعة
    *  بدري: تتسجل مدفوعة وتتطبق في تاريخها. */
-  async onSubscriptionPaymentConfirmed(vendorId: string, actorId?: string): Promise<void> {
+  async onSubscriptionPaymentConfirmed(
+    vendorId: string,
+    actorId?: string,
+  ): Promise<void> {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) return;
     const p = normalizePendingTerms(v.pendingTerms);
@@ -6170,32 +9117,68 @@ export class PeopleService {
       v.pendingTerms = p as unknown as Record<string, unknown>;
       if (v.activationState !== 'trial') v.activationState = 'active';
       await this.vendors.save(v);
-      await this.notify(v.ownerId, 'vendor_terms_agreed', 'تم استلام دفع الرسوم الجديدة',
+      await this.notify(
+        v.ownerId,
+        'vendor_terms_agreed',
+        'تم استلام دفع الرسوم الجديدة',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» بالرسوم الجديدة (${termsDetailsAr(p)}) — هتبتدي من ${p.effectiveDate} ونشاطك شغال عادي.`,
-        { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'vendor_terms_agreed', 'تم استلام دفع الرسوم الجديدة',
+        {
+          vendorId: v.id,
+          effectiveDate: p.effectiveDate,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_terms_agreed',
+        'تم استلام دفع الرسوم الجديدة',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» بالرسوم الجديدة — هتبتدي من ${p.effectiveDate}.`,
-        { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' });
+        {
+          vendorId: v.id,
+          effectiveDate: p.effectiveDate,
+          senderName: 'مالك المنصة',
+        },
+      );
       return;
     }
     if (p.kind === 'fee_change') await this.applyPendingTerms(v, p);
-    const wasBlocked = !activationPowersOn(v.activationState, v.trialEndsAt, today);
+    const wasBlocked = !activationPowersOn(
+      v.activationState,
+      v.trialEndsAt,
+      today,
+    );
     v.activationState = 'active';
     v.pendingTerms = null;
     v.trialEndsAt = null;
     await this.vendors.save(v);
-    if (wasBlocked && activationPowersOn(v.activationState, v.trialEndsAt, today, v.status)) {
-      await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر — حسابك اتفعّل',
+    if (
+      wasBlocked &&
+      activationPowersOn(v.activationState, v.trialEndsAt, today, v.status)
+    ) {
+      await this.notify(
+        v.ownerId,
+        'vendor_activated',
+        'تم الموافقة على كونك تاجر — حسابك اتفعّل',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» وصلاحيات التاجر اتفعّلت كاملة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+        { vendorId: v.id, senderName: 'مالك المنصة' },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_activated',
+        'اتفعّل نشاطكم',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» والنشاط بقى شغال بصلاحيات كاملة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
+        { vendorId: v.id, senderName: 'مالك المنصة' },
+      );
     }
-    await this.audit.save(this.audit.create({
-      actorId, action: 'vendor.activated_by_payment', resourceType: 'vendor', resourceId: v.id,
-      details: { vendorId: v.id, pendingTerms: p },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId,
+        action: 'vendor.activated_by_payment',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        details: { vendorId: v.id, pendingTerms: p },
+      }),
+    );
   }
 
   /** سويب التفعيل اليومي: تجارب خلصت ورسوم جه تاريخها — نفس
@@ -6204,10 +9187,18 @@ export class PeopleService {
     const vendors = await this.vendors.find();
     let transitioned = 0;
     for (const v of vendors) {
-      if (v.activationState === 'active' && !normalizePendingTerms(v.pendingTerms)) continue;
+      if (
+        v.activationState === 'active' &&
+        !normalizePendingTerms(v.pendingTerms)
+      )
+        continue;
       const before = v.activationState;
       const after = await this.applyDueActivationTransition(v, todayOverride);
-      if (after.activationState !== before || (before === 'active' && !after.pendingTerms)) transitioned++;
+      if (
+        after.activationState !== before ||
+        (before === 'active' && !after.pendingTerms)
+      )
+        transitioned++;
     }
     return { transitioned };
   }
@@ -6217,30 +9208,46 @@ export class PeopleService {
    *  تُستدعى من إنشاء منتج/إعلان/مورد وطلبات العملاء وتأكيد
    *  الدفع. المالك مستثنى عند المستدعي. */
   async assertVendorActivated(vendorId: string): Promise<void> {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     let v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     v = await this.applyDueActivationTransition(v);
     const today = dayStr(new Date())!;
-    if (activationPowersOn(v.activationState, v.trialEndsAt, today, v.status, normalizePendingTerms(v.pendingTerms))) return; // R4-D424
+    if (
+      activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        today,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      )
+    )
+      return; // R4-D424
     // R3-D133: الموقوف صلاحياته مقفولة فعلًا — بنفس عقد 400
     // القائم في مسارات الطلب/المنتج (R4-D502: الرسالة عربية).
-    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    if (v.status === 'suspended')
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
     if (v.status === 'rejected') {
-      throw new ForbiddenException(`نشاط «${v.nameAr}» مرفوض — مفيش صلاحيات تاجر لنشاط مرفوض.`);
+      throw new ForbiddenException(
+        `نشاط «${v.nameAr}» مرفوض — مفيش صلاحيات تاجر لنشاط مرفوض.`,
+      );
     }
     // «pending» يعدّي هنا لعقد تجهيز الكتالوج قبل الاعتماد
     // (R21 D1) — بوابة حالة التفعيل تحت هي الحكم له.
     const p = normalizePendingTerms(v.pendingTerms);
     // R4-D420: صفر مستقبلي على نشاط واقف — لا موافقة مطلوبة،
     // التفعيل عند تاريخ السريان مباشرة (المستحق اتطبق فوق).
-    const msg = p?.kind === 'fee_change' && termsAreZero(p)
-      ? `نشاط «${v.nameAr}» واقف مؤقتًا — رسومه هتبقى صفر من ${p.effectiveDate ?? ''} وهيتفعّل وقتها مباشرة من غير موافقة ولا دفع.`
-      : v.activationState === 'pending_agreement'
-      ? `راجع شروط نشاط «${v.nameAr}» (${p ? termsDetailsAr(p) : ''}) واضغط «موافق» الأول — قبل الموافقة مفيش صلاحيات تاجر.`
-      : v.activationState === 'pending_payment'
-        ? `وافقت على الشروط — ادفع اشتراك نشاط «${v.nameAr}» (${p?.amountMonthly ?? ''} جنيه) وأرسل الإيصال، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل.`
-        : `نشاط «${v.nameAr}» واقف مؤقتًا — كمّل الموافقة على الشروط (${p ? termsDetailsAr(p) : ''})${p && p.amountMonthly > 0 ? ' وادفع الاشتراك' : ''} عشان يرجع يشتغل.`;
+    const msg =
+      p?.kind === 'fee_change' && termsAreZero(p)
+        ? `نشاط «${v.nameAr}» واقف مؤقتًا — رسومه هتبقى صفر من ${p.effectiveDate ?? ''} وهيتفعّل وقتها مباشرة من غير موافقة ولا دفع.`
+        : v.activationState === 'pending_agreement'
+          ? `راجع شروط نشاط «${v.nameAr}» (${p ? termsDetailsAr(p) : ''}) واضغط «موافق» الأول — قبل الموافقة مفيش صلاحيات تاجر.`
+          : v.activationState === 'pending_payment'
+            ? `وافقت على الشروط — ادفع اشتراك نشاط «${v.nameAr}» (${p?.amountMonthly ?? ''} جنيه) وأرسل الإيصال، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل.`
+            : `نشاط «${v.nameAr}» واقف مؤقتًا — كمّل الموافقة على الشروط (${p ? termsDetailsAr(p) : ''})${p && p.amountMonthly > 0 ? ' وادفع الاشتراك' : ''} عشان يرجع يشتغل.`;
     throw new ForbiddenException(msg);
   }
 
@@ -6257,7 +9264,8 @@ export class PeopleService {
       vendorId,
       blocked: view.blocked,
       reason: view.blocked ? view.activationState : null,
-      amountMonthly: s?.amountMonthly ?? view.pendingTerms?.amountMonthly ?? null,
+      amountMonthly:
+        s?.amountMonthly ?? view.pendingTerms?.amountMonthly ?? null,
       revenueModel: s?.revenueModel ?? 'subscription',
       firstSubscriptionPaid: !!s?.firstSubscriptionPaid,
       firstListingAllowed: false,
@@ -6266,7 +9274,6 @@ export class PeopleService {
       pendingTerms: view.pendingTerms,
     };
   }
-
 
   /** Admin marks a subscription paid in CASH — one of the four real
    *  payment methods (cash, wallet, InstaPay, bank account). Cash is a
@@ -6288,18 +9295,42 @@ export class PeopleService {
    *  caller passes `months` instead); endsAt advances to the end of
    *  the last settled month (never earlier than the end of the
    *  current calendar month, D-06/D-16). */
-  async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string } = {}) {
+  async markCashPaid(
+    id: string,
+    admin: AuthedUser,
+    opts: {
+      months?: number;
+      periods?: string[];
+      amount?: number;
+      method?: string;
+      idempotencyKey?: string;
+    } = {},
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R3 F1a — serialised with receipt confirms for the same vendor
     // (a manual cash-paid racing a receipt confirm must not buy the
     // same month twice; the already-settled logic then decides).
-    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const pre = UUID_RE.test(id)
+      ? await this.subs.findOne({ where: { id } })
+      : null;
     const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
-    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
-      pre ? `sub-pay:${pre.vendorId}` : null,
-      () => this.markCashPaidLocked(id, admin, opts)));
+    return runReceiptSerialized(keys, () =>
+      this.withVendorMoneyLock(pre ? `sub-pay:${pre.vendorId}` : null, () =>
+        this.markCashPaidLocked(id, admin, opts),
+      ),
+    );
   }
-  private async markCashPaidLocked(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string } = {}) {
+  private async markCashPaidLocked(
+    id: string,
+    admin: AuthedUser,
+    opts: {
+      months?: number;
+      periods?: string[];
+      amount?: number;
+      method?: string;
+      idempotencyKey?: string;
+    } = {},
+  ) {
     // R35 (D-65) — marking a subscription paid is a money setter:
     // only the DB-role owner (Ahmed-alone; route guard alone is not
     // the check).
@@ -6311,25 +9342,39 @@ export class PeopleService {
     // R45 (owner-options G3-1): a cancelled (terminated) subscription
     // takes no more payments — the owner creates a NEW subscription
     // instead of reviving a terminated one.
-    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
+    if (s.status === 'cancelled')
+      throw new ConflictException(
+        'الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه',
+      );
     const method = opts.method ?? 'cash';
     if (!['cash', 'wallet', 'instapay', 'bank_transfer'].includes(method)) {
-      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
+      throw new BadRequestException(
+        'طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي',
+      );
     }
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     await assertNotSelfDealing(this.ds, admin, v.ownerId);
-    const priorCash = await this.priorIdempotentAudit('subscription.cash_paid', opts.idempotencyKey, {
-      vendorId: s.vendorId, method,
-      ...(opts.periods?.length ? { periodsCount: new Set(opts.periods).size } : {}),
-      // Phase4 money2: a reused key for a DIFFERENT months/amount
-      // intent must not silently replay (OFF-13/14 scope) — the
-      // second legitimate payment was suppressed behind success.
-      ...(!opts.periods?.length && opts.months !== undefined ? { monthsCount: opts.months } : {}),
-      ...(opts.amount !== undefined ? { amount: Number(opts.amount) } : {}),
-    });
+    const priorCash = await this.priorIdempotentAudit(
+      'subscription.cash_paid',
+      opts.idempotencyKey,
+      {
+        vendorId: s.vendorId,
+        method,
+        ...(opts.periods?.length
+          ? { periodsCount: new Set(opts.periods).size }
+          : {}),
+        // Phase4 money2: a reused key for a DIFFERENT months/amount
+        // intent must not silently replay (OFF-13/14 scope) — the
+        // second legitimate payment was suppressed behind success.
+        ...(!opts.periods?.length && opts.months !== undefined
+          ? { monthsCount: opts.months }
+          : {}),
+        ...(opts.amount !== undefined ? { amount: Number(opts.amount) } : {}),
+      },
+    );
     if (priorCash && priorCash.details?.vendorId === s.vendorId) {
       return { ...s, settled: [], totalAmount: 0, idempotentReplay: true };
     }
@@ -6337,8 +9382,10 @@ export class PeopleService {
     const planPrice = Number(plan?.priceMonthly ?? 0);
     // Finance audit #22: no subscription payment for commission-only
     // / zero-price vendors (invented money).
-    if ((v).revenueModel === 'commission' || planPrice <= 0) {
-      throw new BadRequestException('النشاط ده مفيش عليه اشتراك يتدفع (عمولة بس أو رسوم صفر)');
+    if (v.revenueModel === 'commission' || planPrice <= 0) {
+      throw new BadRequestException(
+        'النشاط ده مفيش عليه اشتراك يتدفع (عمولة بس أو رسوم صفر)',
+      );
     }
     const now = new Date();
     const curMonth = monthKey(now);
@@ -6348,18 +9395,30 @@ export class PeopleService {
     const summary = await this.subscriptionSummary(v, null, null);
     const paidMonths: string[] = summary.paidMonths ?? [];
     const paidSet = new Set(paidMonths);
-    const firstMonth: string | null = summary.startsAt ? String(summary.startsAt).slice(0, 7) : (paidMonths[0] ?? null);
-    const history = plan ? await this.priceHistory.find({ where: { planId: plan.id } }) : [];
-    const historyByPlan = new Map<string, PlanPriceHistory[]>(plan ? [[plan.id, history]] : []);
+    const firstMonth: string | null = summary.startsAt
+      ? String(summary.startsAt).slice(0, 7)
+      : (paidMonths[0] ?? null);
+    const history = plan
+      ? await this.priceHistory.find({ where: { planId: plan.id } })
+      : [];
+    const historyByPlan = new Map<string, PlanPriceHistory[]>(
+      plan ? [[plan.id, history]] : [],
+    );
     // سعر الشهر الصريح من متأخرات الملخص المجمّدة أولًا (سجل
     // الشروط: تغيير رسوم لا يعيد تسعير شهر قديم، وشهر تجربة/
     // عمولة-فقط صفر) — وسعر الخطة التاريخي للشهور المستقبلية
     // المدفوعة مقدمًا بس.
     const owedByMonthMap = new Map<string, number>(
-      (summary.owedByMonth ?? []).map((r) => [r.month, Number(r.amount)] as [string, number]));
-    const priceFor = (mm: string) => owedByMonthMap.has(mm)
-      ? owedByMonthMap.get(mm)!
-      : (plan ? this.priceAtMonthFor(plan.id, mm, planPrice, historyByPlan) : 0);
+      (summary.owedByMonth ?? []).map(
+        (r) => [r.month, Number(r.amount)] as [string, number],
+      ),
+    );
+    const priceFor = (mm: string) =>
+      owedByMonthMap.has(mm)
+        ? owedByMonthMap.get(mm)!
+        : plan
+          ? this.priceAtMonthFor(plan.id, mm, planPrice, historyByPlan)
+          : 0;
     // النموذج المتدحرج (أحمد 2026-12-09): المسار الافتراضي (months=N
     // بلا periods صريحة) يشتري N نوافذ متدحرجة متتالية من الآن (أو من
     // نهاية التغطية الحالية إن كانت أبعد — الدفع المبكر يمدّد) — كل
@@ -6369,70 +9428,125 @@ export class PeopleService {
     // قديمة) بأسعارها التاريخية — مع 409 للشهر المدفوع أصلًا.
     // `settled` يبقي شكله {month, amount} للتوافق، ويضيف periodStart/
     // periodEnd (تواريخ النافذة الفعلية).
-    let settled: { month: string; amount: number; periodStart: string; periodEnd: string }[];
+    let settled: {
+      month: string;
+      amount: number;
+      periodStart: string;
+      periodEnd: string;
+    }[];
     let explicit = false;
     if (opts.periods && opts.periods.length) {
       explicit = true;
       const months = [...new Set(opts.periods.map((p) => String(p).trim()))];
       for (const mm of months) {
-        if (!/^\d{4}-\d{2}$/.test(mm)) throw new BadRequestException(`فترة غير صحيحة: ${mm} (المطلوب بصيغة YYYY-MM)`);
-        if (firstMonth && mm < firstMonth) throw new BadRequestException(`الفترة ${mm} قبل بداية الاشتراك (بيبدأ ${firstMonth})`);
-        if (mm > shiftMonthKey(curMonth, 11)) throw new BadRequestException(`الفترة ${mm} بعيدة أوي في المستقبل`);
+        if (!/^\d{4}-\d{2}$/.test(mm))
+          throw new BadRequestException(
+            `فترة غير صحيحة: ${mm} (المطلوب بصيغة YYYY-MM)`,
+          );
+        if (firstMonth && mm < firstMonth)
+          throw new BadRequestException(
+            `الفترة ${mm} قبل بداية الاشتراك (بيبدأ ${firstMonth})`,
+          );
+        if (mm > shiftMonthKey(curMonth, 11))
+          throw new BadRequestException(`الفترة ${mm} بعيدة أوي في المستقبل`);
       }
       const alreadyPaid = months.filter((mm) => paidSet.has(mm));
       if (alreadyPaid.length) {
-        throw new ConflictException(`الشهور دي مدفوعة أصلًا: ${alreadyPaid.join('، ')} — ما اتسجلش حاجة`);
+        throw new ConflictException(
+          `الشهور دي مدفوعة أصلًا: ${alreadyPaid.join('، ')} — ما اتسجلش حاجة`,
+        );
       }
       // شهر ماضٍ/حالي استحقاقه صفر (تجربة/عمولة-فقط/رسوم صفر)
       // مش دين يتسدد — تسجيل دفعة له بيخترع مالًا.
-      const zeroDue = months.filter((mm) => mm <= curMonth && !owedByMonthMap.has(mm));
+      const zeroDue = months.filter(
+        (mm) => mm <= curMonth && !owedByMonthMap.has(mm),
+      );
       if (zeroDue.length) {
-        throw new BadRequestException(`الشهور دي مفيش عليها اشتراك مستحق (تجربة أو رسوم صفر): ${zeroDue.join('، ')} — ما اتسجلش حاجة`);
+        throw new BadRequestException(
+          `الشهور دي مفيش عليها اشتراك مستحق (تجربة أو رسوم صفر): ${zeroDue.join('، ')} — ما اتسجلش حاجة`,
+        );
       }
       months.sort();
       settled = months.map((mm) => {
         const b = monthBoundsOf(mm);
-        return { month: mm, amount: priceFor(mm), periodStart: b.first, periodEnd: b.last };
+        return {
+          month: mm,
+          amount: priceFor(mm),
+          periodStart: b.first,
+          periodEnd: b.last,
+        };
       });
     } else {
       const count = opts.months ?? 1;
       if (!Number.isInteger(count) || count < 1 || count > 24) {
-        throw new BadRequestException('عدد الشهور لازم يكون عددًا صحيحًا بين 1 و24');
+        throw new BadRequestException(
+          'عدد الشهور لازم يكون عددًا صحيحًا بين 1 و24',
+        );
       }
       const existingEnd = await this.currentPaidUntil(s.vendorId, s);
       // Finance audit #22: paying during trial must not burn free
       // trial days — the paid window starts after the trial ends.
-      const trialEnd = v.activationState === 'trial' && v.trialEndsAt
-        ? addCalendarDays(String(v.trialEndsAt).slice(0, 10), 1) : null;
+      const trialEnd =
+        v.activationState === 'trial' && v.trialEndsAt
+          ? addCalendarDays(String(v.trialEndsAt).slice(0, 10), 1)
+          : null;
       const base = rollingWindowStart(
-        trialEnd && (!existingEnd || trialEnd > existingEnd) ? trialEnd : existingEnd, now);
+        trialEnd && (!existingEnd || trialEnd > existingEnd)
+          ? trialEnd
+          : existingEnd,
+        now,
+      );
       settled = [];
       for (let i = 0; i < count; i++) {
         const first = addCalendarMonth(base, i);
         const last = addCalendarMonth(base, i + 1);
-        settled.push({ month: first.slice(0, 7), amount: planPrice, periodStart: first, periodEnd: last });
+        settled.push({
+          month: first.slice(0, 7),
+          amount: planPrice,
+          periodStart: first,
+          periodEnd: last,
+        });
       }
     }
     // Prio-money: piastre-exact totals (float reduce could drift a
     // piastre over 24 windows and the 0.009 tolerance hid it).
     const totalAmount = sumMoney(settled.map((r) => r.amount));
-    if (opts.amount !== undefined && compareMoney(opts.amount, totalAmount) !== 0) {
+    if (
+      opts.amount !== undefined &&
+      compareMoney(opts.amount, totalAmount) !== 0
+    ) {
       throw new BadRequestException(
         `المبلغ ${opts.amount} مش مطابق لمجموع الشهور المسددة ${totalAmount} ` +
-        `(${settled.map((r) => `${r.month}: ${r.amount}`).join('، ')}). ابعت الشهور بدل مبلغ مخصص، أو ابعت المجموع بالضبط.`,
+          `(${settled.map((r) => `${r.month}: ${r.amount}`).join('، ')}). ابعت الشهور بدل مبلغ مخصص، أو ابعت المجموع بالضبط.`,
       );
     }
     // Race guard: a ledger row for the same window may have landed
     // after the summary was read — never record the same window twice.
     // المسار الصريح يُقاس بشهره التقويمي (كما كان)؛ والمتدحرج بتاريخ
     // بداية نافذته بالذات (نافذتان في الشهر التقويمي نفسه مختلفتان).
-    const existingRows = await this.payments.find({ where: { vendorId: s.vendorId, kind: 'subscription' } });
-    const paidStarts = new Set(existingRows.map((p) => (p.periodStart ? dayStr(p.periodStart) : null)).filter(Boolean));
-    const paidPeriodMonths = new Set(existingRows.map((p) => (p.periodStart ? dayStr(p.periodStart)?.slice(0, 7) : null)).filter(Boolean));
-    const fresh = settled.filter((r) => explicit ? !paidPeriodMonths.has(r.month) : !paidStarts.has(r.periodStart));
+    const existingRows = await this.payments.find({
+      where: { vendorId: s.vendorId, kind: 'subscription' },
+    });
+    const paidStarts = new Set(
+      existingRows
+        .map((p) => (p.periodStart ? dayStr(p.periodStart) : null))
+        .filter(Boolean),
+    );
+    const paidPeriodMonths = new Set(
+      existingRows
+        .map((p) => (p.periodStart ? dayStr(p.periodStart)?.slice(0, 7) : null))
+        .filter(Boolean),
+    );
+    const fresh = settled.filter((r) =>
+      explicit
+        ? !paidPeriodMonths.has(r.month)
+        : !paidStarts.has(r.periodStart),
+    );
     const paidAt = new Date();
     const freshTotal = sumMoney(fresh.map((r) => r.amount));
-    s.status = 'active'; s.paymentMethod = method; s.paidAt = paidAt;
+    s.status = 'active';
+    s.paymentMethod = method;
+    s.paidAt = paidAt;
     s.graceUntil = null;
     // endsAt: في المسار المتدحرج = نهاية آخر نافذة (بلا حد أدنى
     // «آخر الشهر الحالي» — ذلك كان منطقًا تقويميًا)؛ وفي المسار
@@ -6452,10 +9566,18 @@ export class PeopleService {
     // remaining windows as a second, separate payment.
     await this.moneyTx(async (em) => {
       for (const r of fresh) {
-        await this.recordPayment({
-          vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-          amount: r.amount, method, paidAt, period: { first: r.periodStart, last: r.periodEnd },
-        }, em);
+        await this.recordPayment(
+          {
+            vendorId: s.vendorId,
+            subscriptionId: s.id,
+            kind: 'subscription',
+            amount: r.amount,
+            method,
+            paidAt,
+            period: { first: r.periodStart, last: r.periodEnd },
+          },
+          em,
+        );
       }
       await this.moneyRepo(em, Subscription, this.subs).save(s);
       // Clear the vendor-side suspension too — ordering is gated on
@@ -6469,33 +9591,72 @@ export class PeopleService {
         await this.moneyRepo(em, Vendor, this.vendors).save(v);
       }
       const audit = this.moneyRepo(em, AuditLog, this.audit);
-      await audit.save(audit.create({
-        actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
-        resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), monthsCount: explicit ? fresh.length : (opts.months ?? 1), totalAmount: freshTotal, method, idempotencyKey: opts.idempotencyKey ?? null },
-      }));
+      await audit.save(
+        audit.create({
+          actorId: admin.id,
+          action: 'subscription.cash_paid',
+          resourceType: 'subscription',
+          resourceId: id,
+          details: {
+            vendorId: s.vendorId,
+            periods: fresh.map((r) => r.month),
+            monthsCount: explicit ? fresh.length : (opts.months ?? 1),
+            totalAmount: freshTotal,
+            method,
+            idempotencyKey: opts.idempotencyKey ?? null,
+          },
+        }),
+      );
     });
     // R35 (S11-D-06) — subscription payments were audit-only; the owner
     // is now notified too (standing order: owner notified of everything).
     // قاعدة «الصفر = سكوت» (أحمد 2026-12-09): دفعة بمبلغ 0 لا تُشعَر
     // بها أحدًا — إشعار «دُفع 0 جنيه» لا يُرسَل أبدًا.
     if (freshTotal > 0) {
-      await this.notifyAdmins('subscription', 'تم دفع اشتراك نقدًا',
+      await this.notifyAdmins(
+        'subscription',
+        'تم دفع اشتراك نقدًا',
         `تم دفع اشتراك نشاط «${v?.nameAr ?? s.vendorId}» نقدًا — ${freshTotal} جنيه`,
-        { subscriptionId: s.id, vendorId: s.vendorId, merchantName: v?.nameAr ?? null, amount: freshTotal });
+        {
+          subscriptionId: s.id,
+          vendorId: s.vendorId,
+          merchantName: v?.nameAr ?? null,
+          amount: freshTotal,
+        },
+      );
       // R35 (N-D3): the VENDOR OWNER is told his cash payment was
       // recorded — mirroring the commission notice in
       // markCommissionCashPaid below.
       if (v) {
         // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-        await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
+        await this.notify(
+          v.ownerId,
+          'subscription',
+          'تم تسجيل دفع الاشتراك نقدًا',
           `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${freshTotal} جنيه`,
-          { subscriptionId: s.id, vendorId: s.vendorId, amount: freshTotal, senderName: 'مالك المنصة' });
-        await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
+          {
+            subscriptionId: s.id,
+            vendorId: s.vendorId,
+            amount: freshTotal,
+            senderName: 'مالك المنصة',
+          },
+        );
+        await this.notifyTeamPaymentsView(
+          v,
+          'subscription',
+          'تم تسجيل دفع الاشتراك نقدًا',
           `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${freshTotal} جنيه`,
-          { subscriptionId: s.id, vendorId: s.vendorId, amount: freshTotal, senderName: 'مالك المنصة' });
+          {
+            subscriptionId: s.id,
+            vendorId: s.vendorId,
+            amount: freshTotal,
+            senderName: 'مالك المنصة',
+          },
+        );
       }
     }
-    if (freshTotal > 0) await this.onSubscriptionPaymentConfirmed(s.vendorId, admin.id);
+    if (freshTotal > 0)
+      await this.onSubscriptionPaymentConfirmed(s.vendorId, admin.id);
     return { ...s, settled: fresh, totalAmount: freshTotal };
   }
 
@@ -6503,15 +9664,21 @@ export class PeopleService {
    *  الحالية لتاجر — أبعد periodEnd في دفتر الاشتراك، أو endsAt
    *  الصف احتياطيًا (صفوف قديمة بلا periodEnd). null لمن لم يدفع
    *  أي اشتراك بعد. */
-  private async currentPaidUntil(vendorId: string, sub: Subscription | null): Promise<string | null> {
-    const rows = await this.payments.find({ where: { vendorId, kind: 'subscription' } });
+  private async currentPaidUntil(
+    vendorId: string,
+    sub: Subscription | null,
+  ): Promise<string | null> {
+    const rows = await this.payments.find({
+      where: { vendorId, kind: 'subscription' },
+    });
     let paidUntil: string | null = null;
     for (const p of rows) {
       const pe = p.periodEnd;
       const d = pe ? dayStr(pe) : null;
       if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
     }
-    if (!paidUntil && rows.length && sub?.endsAt) paidUntil = dayStr(sub.endsAt);
+    if (!paidUntil && rows.length && sub?.endsAt)
+      paidUntil = dayStr(sub.endsAt);
     return paidUntil;
   }
 
@@ -6527,15 +9694,24 @@ export class PeopleService {
    *  NOTE (merge): markCashPaid does NOT delegate here — it keeps the
    *  multi-month settlement (explicit periods/months, price-history
    *  pricing, race guard) that this single-month helper cannot do. */
-  private async finalizeSubscriptionPayment(s: Subscription, opts: {
-    method: string; admin: AuthedUser; auditAction: string; auditDetails?: Record<string, unknown>;
-    /** Finance audit #22: ledger amount = receipt amount when given. */
-    amount?: number;
-    // دفع المستحقات: معرّف الإيصال المؤكد (إن وُجد) حتى يحمل إشعار
-    // التاجر مرجع الإيصال نفسه.
-    receiptId?: string;
-  }) {
-    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
+  private async finalizeSubscriptionPayment(
+    s: Subscription,
+    opts: {
+      method: string;
+      admin: AuthedUser;
+      auditAction: string;
+      auditDetails?: Record<string, unknown>;
+      /** Finance audit #22: ledger amount = receipt amount when given. */
+      amount?: number;
+      // دفع المستحقات: معرّف الإيصال المؤكد (إن وُجد) حتى يحمل إشعار
+      // التاجر مرجع الإيصال نفسه.
+      receiptId?: string;
+    },
+  ) {
+    if (s.status === 'cancelled')
+      throw new ConflictException(
+        'الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه',
+      );
     const now = new Date();
     // النموذج المتدحرج (أحمد 2026-12-09): «تم الاستلام» تفعّل شهرًا
     // كاملًا من لحظة الضغطة هذه — لا من أول الشهر. الدفع المبكر
@@ -6544,23 +9720,36 @@ export class PeopleService {
     // endsAt الصف — فهي مصدر paidUntil الوحيد بعدها.
     const existingEnd = await this.currentPaidUntil(s.vendorId, s);
     const vTrial = await this.vendors.findOne({ where: { id: s.vendorId } });
-    const trialEnd = vTrial && vTrial.activationState === 'trial' && vTrial.trialEndsAt
-      ? addCalendarDays(String(vTrial.trialEndsAt).slice(0, 10), 1) : null;
+    const trialEnd =
+      vTrial && vTrial.activationState === 'trial' && vTrial.trialEndsAt
+        ? addCalendarDays(String(vTrial.trialEndsAt).slice(0, 10), 1)
+        : null;
     const startDay = rollingWindowStart(
-      trialEnd && (!existingEnd || trialEnd > existingEnd) ? trialEnd : existingEnd, now);
+      trialEnd && (!existingEnd || trialEnd > existingEnd)
+        ? trialEnd
+        : existingEnd,
+      now,
+    );
     const endDay = rollingWindowEnd(startDay);
     // R18: ledger amount = receipt amount when given, else plan price.
     const plan = await this.plans.findOne({ where: { id: s.planId } });
-    const amount = opts.amount != null ? Number(opts.amount) : Number(plan?.priceMonthly ?? 0);
+    const amount =
+      opts.amount != null
+        ? Number(opts.amount)
+        : Number(plan?.priceMonthly ?? 0);
     // Prio-money (zero = silence): a zero/negative amount must never
     // extend the subscription or notify — recordPayment would skip
     // the ledger row while the row still flipped active+extended,
     // inventing a paid month with no money behind it. Both callers
     // already guard > 0; this is the last door.
     if (!Number.isFinite(amount) || amount <= 0) {
-      throw new BadRequestException('مفيش مبلغ اشتراك يتدفع — الرسوم صفر أو المبلغ غير صحيح');
+      throw new BadRequestException(
+        'مفيش مبلغ اشتراك يتدفع — الرسوم صفر أو المبلغ غير صحيح',
+      );
     }
-    s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = now;
+    s.status = 'active';
+    s.paymentMethod = opts.method;
+    s.paidAt = now;
     s.graceUntil = null;
     s.endsAt = endDay;
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
@@ -6571,11 +9760,18 @@ export class PeopleService {
     // and the next payment extended again from the phantom end).
     await this.moneyTx(async (em) => {
       await this.moneyRepo(em, Subscription, this.subs).save(s);
-      await this.recordPayment({
-        vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-        amount, method: opts.method, paidAt: now,
-        period: { first: startDay, last: endDay },
-      }, em);
+      await this.recordPayment(
+        {
+          vendorId: s.vendorId,
+          subscriptionId: s.id,
+          kind: 'subscription',
+          amount,
+          method: opts.method,
+          paidAt: now,
+          period: { first: startDay, last: endDay },
+        },
+        em,
+      );
       // Clear the vendor-side suspension too — ordering is gated on
       // vendors.status, so leaving it 'suspended' kept the store blocked.
       // Fix round 6, I2 — EXCEPT when the owner switched the business off
@@ -6587,21 +9783,53 @@ export class PeopleService {
         await this.moneyRepo(em, Vendor, this.vendors).save(v);
       }
       const audit = this.moneyRepo(em, AuditLog, this.audit);
-      await audit.save(audit.create({
-        actorId: opts.admin.id, actorName,
-        action: opts.auditAction, resourceType: 'subscription',
-        resourceId: s.id, resourceName: v?.nameAr ?? null,
-        details: { vendorId: s.vendorId, method: opts.method, periodStart: startDay, paidUntil: endDay, ...(opts.auditDetails ?? {}) },
-      }));
+      await audit.save(
+        audit.create({
+          actorId: opts.admin.id,
+          actorName,
+          action: opts.auditAction,
+          resourceType: 'subscription',
+          resourceId: s.id,
+          resourceName: v?.nameAr ?? null,
+          details: {
+            vendorId: s.vendorId,
+            method: opts.method,
+            periodStart: startDay,
+            paidUntil: endDay,
+            ...(opts.auditDetails ?? {}),
+          },
+        }),
+      );
     });
     if (v) {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-      await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
+      await this.notify(
+        v.ownerId,
+        'subscription',
+        'تم تسجيل دفعة اشتراكك',
         `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(opts.method)}) — حسابك نشط، واشتراكك شغال لحد ${endDay}.`,
-        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', subscriptionReceiptId: opts.receiptId ?? null, paidUntil: endDay });
-      await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفعة اشتراك نشاطكم',
+        {
+          vendorId: v.id,
+          subscriptionId: s.id,
+          method: opts.method,
+          senderName: 'مالك المنصة',
+          subscriptionReceiptId: opts.receiptId ?? null,
+          paidUntil: endDay,
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'subscription',
+        'تم تسجيل دفعة اشتراك نشاطكم',
         `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(opts.method)}) — الاشتراك شغال لحد ${endDay}.`,
-        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', paidUntil: endDay });
+        {
+          vendorId: v.id,
+          subscriptionId: s.id,
+          method: opts.method,
+          senderName: 'مالك المنصة',
+          paidUntil: endDay,
+        },
+      );
     }
     // تدفق التفعيل: «تم الاستلام» دي هي اللي بتفعّل التاجر المعلّق.
     await this.onSubscriptionPaymentConfirmed(s.vendorId, opts.admin.id);
@@ -6614,15 +9842,27 @@ export class PeopleService {
    *  markCommissionCashPaid: same allow-list, same ledger + audit +
    *  vendor notification. Amount is always the plan price — never a
    *  typed amount — so the ledger can never disagree with the plan. */
-  async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+  async recordSubscriptionPayment(
+    id: string,
+    admin: AuthedUser,
+    dto: RecordSubscriptionPaymentDto,
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const pre = UUID_RE.test(id)
+      ? await this.subs.findOne({ where: { id } })
+      : null;
     const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
-    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
-      pre ? `sub-pay:${pre.vendorId}` : null,
-      () => this.recordSubscriptionPaymentLocked(id, admin, dto)));
+    return runReceiptSerialized(keys, () =>
+      this.withVendorMoneyLock(pre ? `sub-pay:${pre.vendorId}` : null, () =>
+        this.recordSubscriptionPaymentLocked(id, admin, dto),
+      ),
+    );
   }
-  private async recordSubscriptionPaymentLocked(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+  private async recordSubscriptionPaymentLocked(
+    id: string,
+    admin: AuthedUser,
+    dto: RecordSubscriptionPaymentDto,
+  ) {
     // Security finish-32 (2026-12-08) — R35 (D-65): recording a
     // subscription paid is a money setter (ledger row + status active
     // + suspension cleared): only the DB-role owner. The route guard
@@ -6633,7 +9873,9 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     const method = dto?.method ?? 'cash';
     if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method)) {
-      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
+      throw new BadRequestException(
+        'طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي',
+      );
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
@@ -6641,17 +9883,27 @@ export class PeopleService {
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
     // Ultimate-business audit: cancelled is terminal (markCashPaid /
     // extendGrace already 409) — this door revived it to active.
-    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
-    const priorRec = await this.priorIdempotentAudit('subscription.paid', dto?.idempotencyKey, {
-      vendorId: s.vendorId, method,
-    });
+    if (s.status === 'cancelled')
+      throw new ConflictException(
+        'الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه',
+      );
+    const priorRec = await this.priorIdempotentAudit(
+      'subscription.paid',
+      dto?.idempotencyKey,
+      {
+        vendorId: s.vendorId,
+        method,
+      },
+    );
     if (priorRec && priorRec.details?.vendorId === s.vendorId) return s;
     const vElig = await this.vendors.findOne({ where: { id: s.vendorId } });
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     if (vElig) await assertNotSelfDealing(this.ds, admin, vElig.ownerId);
-    if (vElig && (vElig).revenueModel === 'commission') {
-      throw new BadRequestException('النشاط ده عمولة بس — مفيش اشتراك يتسجل له دفع');
+    if (vElig && vElig.revenueModel === 'commission') {
+      throw new BadRequestException(
+        'النشاط ده عمولة بس — مفيش اشتراك يتسجل له دفع',
+      );
     }
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     const amountMonthly = Number(plan?.priceMonthly ?? 0);
@@ -6660,44 +9912,81 @@ export class PeopleService {
     }
     // A month already paid in the ledger cannot be paid twice — the
     // confirm path checks the same condition (see below).
-    const paidMonths = new Set((await this.payments.find({
-      where: { vendorId: s.vendorId },
-    })).filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
+    const paidMonths = new Set(
+      (
+        await this.payments.find({
+          where: { vendorId: s.vendorId },
+        })
+      )
+        .filter((p) => p.kind === 'subscription')
+        .map((p) => this.monthOf(new Date(p.paidAt))),
+    );
     if (paidMonths.has(this.monthOf(new Date()))) {
       throw new ConflictException('الشهر ده مدفوع للنشاط ده أصلًا');
     }
     return this.finalizeSubscriptionPayment(s, {
-      method, admin, auditAction: 'subscription.paid',
-      auditDetails: { receiptNumber: dto?.receiptNumber ?? null, idempotencyKey: dto?.idempotencyKey ?? null },
+      method,
+      admin,
+      auditAction: 'subscription.paid',
+      auditDetails: {
+        receiptNumber: dto?.receiptNumber ?? null,
+        idempotencyKey: dto?.idempotencyKey ?? null,
+      },
     });
-  }  /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
+  } /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
    *  gateway and no separate commission ledger table — the payment is
    *  recorded as an audit entry (the owner's record of receipt) plus a
    *  notification to the vendor. Method is always cash; wallet/InstaPay/
    *  bank transfers are recorded the same way by the owner with the
    *  matching method name. */
-  async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash', idempotencyKey?: string) {
+  async markCommissionCashPaid(
+    vendorId: string,
+    admin: AuthedUser,
+    amount: number,
+    method = 'cash',
+    idempotencyKey?: string,
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R3-D129 — the owed-cap check + ledger write + statement apply
     // are one serialised unit per vendor (concurrent cash-paid used
     // to pass the cap twice and double-record the payment).
-    return runReceiptSerialized([`commission-pay:${vendorId}`],
-      () => this.withVendorMoneyLock(`commission-pay:${vendorId}`,
-        () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method, idempotencyKey)));
+    return runReceiptSerialized([`commission-pay:${vendorId}`], () =>
+      this.withVendorMoneyLock(`commission-pay:${vendorId}`, () =>
+        this.markCommissionCashPaidLocked(
+          vendorId,
+          admin,
+          amount,
+          method,
+          idempotencyKey,
+        ),
+      ),
+    );
   }
-  private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, rawAmount: number, method = 'cash', idempotencyKey?: string) {
+  private async markCommissionCashPaidLocked(
+    vendorId: string,
+    admin: AuthedUser,
+    rawAmount: number,
+    method = 'cash',
+    idempotencyKey?: string,
+  ) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     // Phase4 money: piastre-exact validation BEFORE vendor lookup and
     // self-dealing guard (dd3ba84-line 35761ae) — sub-piastre is 400
     // regardless of who asks.
     const amount = Number(rawAmount);
-    if (!Number.isFinite(amount) || amount <= 0
-      || fromPiasters(toPiasters(amount)) !== amount
-      || amount > 99999999.99) {
-      throw new BadRequestException('المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)');
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      fromPiasters(toPiasters(amount)) !== amount ||
+      amount > 99999999.99
+    ) {
+      throw new BadRequestException(
+        'المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)',
+      );
     }
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -6705,23 +9994,42 @@ export class PeopleService {
     // never decide his OWN activity's money/status — owner exempt.
     await assertNotSelfDealing(this.ds, admin, v.ownerId);
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
-    if (!allowed.includes(method)) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
+    if (!allowed.includes(method))
+      throw new BadRequestException(
+        'طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي',
+      );
     // R65 — cap the recorded payment at what the vendor actually
     // owes: recording more than the accrued commission would invent
     // a negative debt (the summary floors owed at 0, so the surplus
     // would vanish from every view). A subscription-only vendor owes
     // 0 commission, so any amount 400s here. All four methods share
     // this cap — the method only names how the money arrived.
-    const priorComm = await this.priorIdempotentAudit('commission.cash_paid', idempotencyKey, {
-      vendorId, amount, method,
-    });
+    const priorComm = await this.priorIdempotentAudit(
+      'commission.cash_paid',
+      idempotencyKey,
+      {
+        vendorId,
+        amount,
+        method,
+      },
+    );
     if (priorComm && priorComm.details?.vendorId === vendorId) {
-      return { vendorId, amount: Number(priorComm.details?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v).revenueModel ?? 'subscription', idempotentReplay: true };
+      return {
+        vendorId,
+        amount: Number(priorComm.details?.amount ?? amount),
+        method,
+        paidAt: priorComm.createdAt,
+        commissionPercent: Number(v.commissionPercent),
+        revenueModel: v.revenueModel ?? 'subscription',
+        idempotentReplay: true,
+      };
     }
     const summary = await this.subscriptionSummary(v, null, null);
     const owed = round2(Number(summary.commissionOwed ?? 0));
     if (amount > owed) {
-      throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
+      throw new BadRequestException(
+        `المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`,
+      );
     }
     const paidAt = new Date();
     // Prio-money: ledger + statement apply + audit (the idempotency
@@ -6731,37 +10039,75 @@ export class PeopleService {
     await this.moneyTx(async (em) => {
       // R18: the commission payment ALSO goes to the ledger (it used
       // to exist only as an audit line).
-      await this.recordPayment({
-        vendorId, kind: 'commission', amount, method, paidAt,
-      }, em);
+      await this.recordPayment(
+        {
+          vendorId,
+          kind: 'commission',
+          amount,
+          method,
+          paidAt,
+        },
+        em,
+      );
       // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المسجلة تُخصم
       // من أقدم الكشوف المعلّقة أولًا (كما في تأكيد الإيصال أعلاه).
       await this.applyCommissionPaymentToStatements(vendorId, amount, em);
       const audit = this.moneyRepo(em, AuditLog, this.audit);
-      await audit.save(audit.create({
-        actorId: admin.id, action: 'commission.cash_paid', resourceType: 'vendor',
-        resourceId: vendorId, details: {
-          vendorId, amount, method, paidAt: paidAt.toISOString(),
-          commissionPercent: Number(v.commissionPercent), idempotencyKey: idempotencyKey ?? null,
-        },
-      }));
+      await audit.save(
+        audit.create({
+          actorId: admin.id,
+          action: 'commission.cash_paid',
+          resourceType: 'vendor',
+          resourceId: vendorId,
+          details: {
+            vendorId,
+            amount,
+            method,
+            paidAt: paidAt.toISOString(),
+            commissionPercent: Number(v.commissionPercent),
+            idempotencyKey: idempotencyKey ?? null,
+          },
+        }),
+      );
     });
     // Unfreeze reads the committed ledger (deferred from the
     // statement apply when it ran inside the money transaction).
-    try { await this.maybeUnfreezeAfterCommissionPayment(vendorId); } catch { /* الدفعة اتسجلت — الفك اليدوي موجود */ }
+    try {
+      await this.maybeUnfreezeAfterCommissionPayment(vendorId);
+    } catch {
+      /* الدفعة اتسجلت — الفك اليدوي موجود */
+    }
     // F32: via notify() — adds sender + best-effort push.
-    await this.notify(v.ownerId, 'commission', 'تم تسجيل دفعة العمولة',
+    await this.notify(
+      v.ownerId,
+      'commission',
+      'تم تسجيل دفعة العمولة',
       `سجّل المالك استلام عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
-      { vendorId, amount, method, senderName: 'مالك المنصة' });
-    await this.notifyTeamPaymentsView(v, 'commission', 'تم تسجيل دفعة العمولة',
+      { vendorId, amount, method, senderName: 'مالك المنصة' },
+    );
+    await this.notifyTeamPaymentsView(
+      v,
+      'commission',
+      'تم تسجيل دفعة العمولة',
       `سجّل المالك استلام عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
-      { vendorId, amount, method, senderName: 'مالك المنصة' });
+      { vendorId, amount, method, senderName: 'مالك المنصة' },
+    );
     // R35 (S11-D-06) — commission payments were audit + vendor-notice
     // only; the owner (who records the receipt) gets the bell record too.
-    await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
+    await this.notifyAdmins(
+      'subscription',
+      'تم دفع عمولة نقدًا',
       `تم دفع عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
-      { vendorId, merchantName: v.nameAr, amount, method });
-    return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v).revenueModel ?? 'subscription' };
+      { vendorId, merchantName: v.nameAr, amount, method },
+    );
+    return {
+      vendorId,
+      amount,
+      method,
+      paidAt,
+      commissionPercent: Number(v.commissionPercent),
+      revenueModel: v.revenueModel ?? 'subscription',
+    };
   }
 
   // ── كشف العمولة الشهري + التصعيد (أحمد 2026-12-09: توضيح ثانٍ
@@ -6781,12 +10127,17 @@ export class PeopleService {
   /** R4-D423 — علامة آخر فترة عمولة اتسوّت (AppConfig {period}):
    *  بيها أي تشغيل يومي بعد فوات يوم 1 يعوّض الفترة السابقة مرة
    *  واحدة، وبعدها يسكت — لا كشف مكرر ولا وسم فترة خاطئ. */
-  static readonly COMMISSION_SETTLEMENT_PERIOD_KEY = 'commission_settlement_last_period';
+  static readonly COMMISSION_SETTLEMENT_PERIOD_KEY =
+    'commission_settlement_last_period';
 
   /** خصم دفعة عمولة مؤكدة من كشوف التاجر المعلّقة — الأقدم أولًا.
    *  يُستدعى من كل مسار يكتب دفعة عمولة في الدفتر (تأكيد إيصال
    *  عمولة، تسجيل كاش). يرجع ما طُبّق على كل كشف. */
-  async applyCommissionPaymentToStatements(vendorId: string, amount: number, em?: EntityManager | null): Promise<{ statementId: string; applied: number; status: string }[]> {
+  async applyCommissionPaymentToStatements(
+    vendorId: string,
+    amount: number,
+    em?: EntityManager | null,
+  ): Promise<{ statementId: string; applied: number; status: string }[]> {
     // R3-D129 — read-then-save lost updates under concurrency (two
     // commission payments for one vendor both read the same
     // paidAmount; the second save overwrote the first, so a paid
@@ -6797,18 +10148,28 @@ export class PeopleService {
     // money transaction (ledger + statements + audit commit or roll
     // back together); the unfreeze check then runs after commit in
     // the caller, since it must read the committed ledger.
-    return runReceiptSerialized([`commission-apply:${vendorId}`],
-      () => this.applyCommissionPaymentToStatementsLocked(vendorId, amount, em));
+    return runReceiptSerialized([`commission-apply:${vendorId}`], () =>
+      this.applyCommissionPaymentToStatementsLocked(vendorId, amount, em),
+    );
   }
-  private async applyCommissionPaymentToStatementsLocked(vendorId: string, amount: number, em?: EntityManager | null): Promise<{ statementId: string; applied: number; status: string }[]> {
+  private async applyCommissionPaymentToStatementsLocked(
+    vendorId: string,
+    amount: number,
+    em?: EntityManager | null,
+  ): Promise<{ statementId: string; applied: number; status: string }[]> {
     if (!amount || amount <= 0) return [];
-    const statements = this.moneyRepo(em ?? null, CommissionStatement, this.commissionStatements);
+    const statements = this.moneyRepo(
+      em ?? null,
+      CommissionStatement,
+      this.commissionStatements,
+    );
     const open = await statements.find({
       where: { vendorId, status: In(['pending', 'partial']) },
       order: { createdAt: 'ASC' },
     });
     let remaining = round2(amount);
-    const applied: { statementId: string; applied: number; status: string }[] = [];
+    const applied: { statementId: string; applied: number; status: string }[] =
+      [];
     for (const initial of open) {
       if (remaining <= 0.009) break;
       let st = initial;
@@ -6817,12 +10178,22 @@ export class PeopleService {
         if (due <= 0.009) break;
         const take = Math.min(due, remaining);
         const newPaid = round2(Number(st.paidAmount) + take);
-        const newStatus = newPaid + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
+        const newStatus =
+          newPaid + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
         const claim = await statements.update(
-          { id: st.id, paidAmount: st.paidAmount, status: In(['pending', 'partial']) },
-          { paidAmount: newPaid, status: newStatus });
+          {
+            id: st.id,
+            paidAmount: st.paidAmount,
+            status: In(['pending', 'partial']),
+          },
+          { paidAmount: newPaid, status: newStatus },
+        );
         if (claim.affected) {
-          applied.push({ statementId: st.id, applied: round2(take), status: newStatus });
+          applied.push({
+            statementId: st.id,
+            applied: round2(take),
+            status: newStatus,
+          });
           remaining = round2(remaining - take);
           break;
         }
@@ -6838,7 +10209,11 @@ export class PeopleService {
     // committed, so the unfreeze read would see stale owed — the
     // caller runs it after commit instead.
     if (!em) {
-      try { await this.maybeUnfreezeAfterCommissionPayment(vendorId); } catch { /* الدفعة اتسجلت — الفك اليدوي موجود */ }
+      try {
+        await this.maybeUnfreezeAfterCommissionPayment(vendorId);
+      } catch {
+        /* الدفعة اتسجلت — الفك اليدوي موجود */
+      }
     }
     return applied;
   }
@@ -6860,16 +10235,22 @@ export class PeopleService {
     try {
       // نسخة لا تعديل الصف نفسه: لو الحفظ فشل، إعادة القراءة في
       // catch لازم تشوف القيمة القديمة لا المعدّلة في الذاكرة.
-      if (row) { await this.config.save({ ...row, value: { period } }); }
-      else {
-        await this.config.save(this.config.create({
-          key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY, value: { period },
-        }));
+      if (row) {
+        await this.config.save({ ...row, value: { period } });
+      } else {
+        await this.config.save(
+          this.config.create({
+            key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY,
+            value: { period },
+          }),
+        );
       }
     } catch (e) {
-      const fresh = await this.config.findOne({
-        where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
-      }).catch(() => null);
+      const fresh = await this.config
+        .findOne({
+          where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
+        })
+        .catch(() => null);
       const freshPeriod = (fresh?.value as { period?: unknown } | null)?.period;
       if (typeof freshPeriod === 'string' && freshPeriod >= period) return;
       throw e;
@@ -6885,7 +10266,9 @@ export class PeopleService {
    *  reconcileOpenStatements). تُستدعى: أول كل تسوية شهرية
    *  (حتى لو الفترة مسوّاة)، وعند اعتماد استرداد، وعند قراءة
    *  كشوف تاجر. بلا vendorId = كل تاجر له كشف مفتوح. */
-  async reconcileCommissionStatements(vendorId?: string): Promise<{ vendors: number; adjusted: number }> {
+  async reconcileCommissionStatements(
+    vendorId?: string,
+  ): Promise<{ vendors: number; adjusted: number }> {
     const open = await this.commissionStatements.find({
       where: vendorId
         ? { vendorId, status: In(['pending', 'partial']) }
@@ -6893,40 +10276,67 @@ export class PeopleService {
     });
     if (!open.length) return { vendors: 0, adjusted: 0 };
     const vendorIds = [...new Set(open.map((st) => st.vendorId))];
-    const vendors = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    const vendors = await this.vendors.find({
+      where: vendorIds.map((id) => ({ id })),
+    });
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
-    const owedByVendor = new Map(rows.map((r) => [r.vendorId, round2(Number(r.commissionOwed ?? 0))]));
+    const owedByVendor = new Map(
+      rows.map((r) => [r.vendorId, round2(Number(r.commissionOwed ?? 0))]),
+    );
     let adjusted = 0;
     for (const vid of vendorIds) {
       if (!owedByVendor.has(vid)) continue; // نشاط محذوف — كشفه يتيم لا يُلمس
       const mine = open.filter((st) => st.vendorId === vid);
-      const changes = reconcileOpenStatements(mine.map((st) => ({
-        id: st.id, period: st.period, amount: Number(st.amount),
-        paidAmount: Number(st.paidAmount), status: st.status,
-      })), owedByVendor.get(vid)!);
+      const changes = reconcileOpenStatements(
+        mine.map((st) => ({
+          id: st.id,
+          period: st.period,
+          amount: Number(st.amount),
+          paidAmount: Number(st.paidAmount),
+          status: st.status,
+        })),
+        owedByVendor.get(vid)!,
+      );
       for (const ch of changes) {
         // مطالبة مشروطة بالمبلغ المقروء — دفعة متزامنة غيّرت
         // الكشف تُلغي التسوية دي والتشغيل اللي بعده يعيدها.
         const before = mine.find((st) => st.id === ch.id)!;
         const claim = await this.commissionStatements.update(
           { id: ch.id, amount: before.amount, paidAmount: before.paidAmount },
-          { amount: ch.amount, status: ch.status as CommissionStatement['status'] });
+          {
+            amount: ch.amount,
+            status: ch.status as CommissionStatement['status'],
+          },
+        );
         if (claim.affected) {
           adjusted++;
-          await this.audit.save(this.audit.create({
-            action: 'commission.statement_reconciled', resourceType: 'commission_statement',
-            resourceId: ch.id,
-            details: {
-              vendorId: vid, period: before.period,
-              fromAmount: Number(before.amount), toAmount: ch.amount,
-              paidAmount: ch.paidAmount, status: ch.status,
-              reason: 'المستحق الحقيقي قلّ بعد الكشف (استرداد معتمد) — المتبقي الوهمي اتشال',
-            },
-          })).catch(() => undefined);
+          await this.audit
+            .save(
+              this.audit.create({
+                action: 'commission.statement_reconciled',
+                resourceType: 'commission_statement',
+                resourceId: ch.id,
+                details: {
+                  vendorId: vid,
+                  period: before.period,
+                  fromAmount: Number(before.amount),
+                  toAmount: ch.amount,
+                  paidAmount: ch.paidAmount,
+                  status: ch.status,
+                  reason:
+                    'المستحق الحقيقي قلّ بعد الكشف (استرداد معتمد) — المتبقي الوهمي اتشال',
+                },
+              }),
+            )
+            .catch(() => undefined);
         }
       }
       if (changes.length) {
-        try { await this.maybeUnfreezeAfterCommissionPayment(vid); } catch { /* الفك اليدوي موجود */ }
+        try {
+          await this.maybeUnfreezeAfterCommissionPayment(vid);
+        } catch {
+          /* الفك اليدوي موجود */
+        }
       }
     }
     return { vendors: vendorIds.length, adjusted };
@@ -6940,7 +10350,10 @@ export class PeopleService {
    *  بعد — تعويض فوات يوم 1 واستئناف فشل منتصف التسوية — وإلا
    *  ترجع alreadySettled بلا أي أثر) ومن زر المالك اليدوي (فترة
    *  صريحة = تشغيل مقصود دايمًا، حتى قبل تهيئة العلامة). */
-  async runMonthlyCommissionSettlement(periodYm?: string, actorId?: string | null) {
+  async runMonthlyCommissionSettlement(
+    periodYm?: string,
+    actorId?: string | null,
+  ) {
     const explicitPeriod = !!(periodYm && /^\d{4}-\d{2}$/.test(periodYm));
     const period = explicitPeriod
       ? periodYm
@@ -6957,7 +10370,8 @@ export class PeopleService {
       const markerRow = await this.config.findOne({
         where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
       });
-      const lastSettled = (markerRow?.value as { period?: unknown } | null)?.period;
+      const lastSettled = (markerRow?.value as { period?: unknown } | null)
+        ?.period;
       if (typeof lastSettled !== 'string' || !lastSettled) {
         // أول تشغيل قبل العلامة (نشر منتصف الشهر، أو علامة
         // تالفة): هيّئ العلامة = الفترة السابقة واتخطى التعويض
@@ -6970,11 +10384,31 @@ export class PeopleService {
         // المالك اليدوي بفترة صريحة موجود له. من الشهر اللي
         // بعده العلامة موجودة فالتعويض/الاستئناف يشتغل طبيعي.
         await this.markCommissionPeriodSettled(period);
-        return { period, created: 0, notified: 0, skippedZero: 0, skippedExisting: 0, statements: [] as Record<string, unknown>[], alreadySettled: true, markerInitialized: true };
+        return {
+          period,
+          created: 0,
+          notified: 0,
+          skippedZero: 0,
+          skippedExisting: 0,
+          statements: [] as Record<string, unknown>[],
+          alreadySettled: true,
+          markerInitialized: true,
+        };
       }
-      const due = commissionSettlementDuePeriod(dayStr(new Date())!, lastSettled);
+      const due = commissionSettlementDuePeriod(
+        dayStr(new Date())!,
+        lastSettled,
+      );
       if (!due) {
-        return { period, created: 0, notified: 0, skippedZero: 0, skippedExisting: 0, statements: [] as Record<string, unknown>[], alreadySettled: true };
+        return {
+          period,
+          created: 0,
+          notified: 0,
+          skippedZero: 0,
+          skippedExisting: 0,
+          statements: [] as Record<string, unknown>[],
+          alreadySettled: true,
+        };
       }
       // علامة أقدم من الفترة السابقة = تسوية مستحقة لم تكتمل
       // (فات يوم 1، أو فشل/انهيار منتصف حلقة تشغيل سابق بعد
@@ -6987,7 +10421,10 @@ export class PeopleService {
     }
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
-    let created = 0; let notified = 0; let skippedZero = 0; let skippedExisting = 0;
+    let created = 0;
+    let notified = 0;
+    let skippedZero = 0;
+    let skippedExisting = 0;
     const statements: Record<string, unknown>[] = [];
     for (let i = 0; i < vendors.length; i++) {
       const v = vendors[i];
@@ -6999,12 +10436,21 @@ export class PeopleService {
       const owedTotal = round2(Number(row.commissionOwed ?? 0));
       // المتراكم حتى نهاية فترة الكشف بس — كسب شهور بعدها
       // (الشهر الحالي عند تعويض/تشغيل متأخر) مش من الكشف ده.
-      const byMonth: Record<string, number> = row.commissionAccruedByMonth ?? {};
+      const byMonth: Record<string, number> =
+        row.commissionAccruedByMonth ?? {};
       const monthKeys = Object.keys(byMonth);
       const accruedThroughPeriod = monthKeys.length
-        ? round2(monthKeys.filter((mk) => mk <= period)
-          .reduce((sum, mk) => sum + Number(byMonth[mk] || 0), 0))
-        : round2(Number(row.commissionAccrued ?? (owedTotal + Number(row.commissionPaid ?? 0))));
+        ? round2(
+            monthKeys
+              .filter((mk) => mk <= period)
+              .reduce((sum, mk) => sum + Number(byMonth[mk] || 0), 0),
+          )
+        : round2(
+            Number(
+              row.commissionAccrued ??
+                owedTotal + Number(row.commissionPaid ?? 0),
+            ),
+          );
       const commissionPaidTotal = round2(Number(row.commissionPaid ?? 0));
       // R3-D122/D205: تشغيلان متزامنان (زر المالك + المهمة اليومية،
       // أو نقرتان) كانا يمرّان معًا من فحص «موجود؟» فيصطدم الخاسر
@@ -7017,8 +10463,10 @@ export class PeopleService {
       // المتتالية الموثقة («كشف موجود يُتخطى»): لا كشف ثانٍ، لا
       // إشعار ثانٍ، لا تدقيق ثانٍ، ولا 500 — الفائز وحده يُشعِر
       // (الإشعار بعد commit). و23505 حزام أخير يُترجم لتخطٍّ أيضًا.
-      let outcome: { kind: 'created'; st: CommissionStatement; owed: number }
-        | { kind: 'zero' } | { kind: 'existing' };
+      let outcome:
+        | { kind: 'created'; st: CommissionStatement; owed: number }
+        | { kind: 'zero' }
+        | { kind: 'existing' };
       try {
         outcome = await this.ds.transaction(async (tx) => {
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
@@ -7033,54 +10481,127 @@ export class PeopleService {
           });
           // تسوية داخل نفس القفل: متبقي الكشوف لا يتجاوز
           // المستحق الحقيقي (استرداد بعد كشف سابق).
-          const adjustments = reconcileOpenStatements(openSt.map((s2) => ({
-            id: s2.id, period: s2.period, amount: Number(s2.amount),
-            paidAmount: Number(s2.paidAmount), status: s2.status,
-          })), owedTotal);
+          const adjustments = reconcileOpenStatements(
+            openSt.map((s2) => ({
+              id: s2.id,
+              period: s2.period,
+              amount: Number(s2.amount),
+              paidAmount: Number(s2.paidAmount),
+              status: s2.status,
+            })),
+            owedTotal,
+          );
           for (const adj of adjustments) {
-            await tx.update(CommissionStatement, { id: adj.id },
-              { amount: adj.amount, status: adj.status as CommissionStatement['status'] });
+            await tx.update(
+              CommissionStatement,
+              { id: adj.id },
+              {
+                amount: adj.amount,
+                status: adj.status as CommissionStatement['status'],
+              },
+            );
             const local = openSt.find((s2) => s2.id === adj.id);
-            if (local) { local.amount = adj.amount; local.status = adj.status as CommissionStatement['status']; }
+            if (local) {
+              local.amount = adj.amount;
+              local.status = adj.status as CommissionStatement['status'];
+            }
           }
-          const alreadyStatemented = round2(openSt
-            .filter((s2) => s2.status === 'pending' || s2.status === 'partial')
-            .reduce((a, s2) => a + Math.max(0, Number(s2.amount) - Number(s2.paidAmount)), 0));
+          const alreadyStatemented = round2(
+            openSt
+              .filter(
+                (s2) => s2.status === 'pending' || s2.status === 'partial',
+              )
+              .reduce(
+                (a, s2) =>
+                  a + Math.max(0, Number(s2.amount) - Number(s2.paidAmount)),
+                0,
+              ),
+          );
           // مبلغ الكشف مربوط بفترته: متراكم حتى نهايتها ناقص
           // المدفوع ومتبقي الكشوف المفتوحة — لا كسب شهر لاحق.
           const owed = commissionStatementAmountForPeriod({
-            accruedThroughPeriod, commissionPaidTotal,
+            accruedThroughPeriod,
+            commissionPaidTotal,
             openStatementRemaining: alreadyStatemented,
           });
           // قاعدة «الصفر = سكوت»: عمولة صفر = لا كشف ولا إشعار خالص.
           if (owed <= 0) return { kind: 'zero' as const };
-          const existing = await tx.findOne(CommissionStatement, { where: { vendorId: v.id, period } });
+          const existing = await tx.findOne(CommissionStatement, {
+            where: { vendorId: v.id, period },
+          });
           if (existing) return { kind: 'existing' as const };
-          const st = await tx.save(tx.create(CommissionStatement, {
-            vendorId: v.id, period, amount: owed, paidAmount: 0, status: 'pending',
-          }));
+          const st = await tx.save(
+            tx.create(CommissionStatement, {
+              vendorId: v.id,
+              period,
+              amount: owed,
+              paidAmount: 0,
+              status: 'pending',
+            }),
+          );
           return { kind: 'created' as const, st, owed };
         });
       } catch (e) {
-        if ((e as { code?: string })?.code === '23505') { skippedExisting++; continue; }
+        if ((e as { code?: string })?.code === '23505') {
+          skippedExisting++;
+          continue;
+        }
         throw e;
       }
-      if (outcome.kind === 'zero') { skippedZero++; continue; }
-      if (outcome.kind === 'existing') { skippedExisting++; continue; }
+      if (outcome.kind === 'zero') {
+        skippedZero++;
+        continue;
+      }
+      if (outcome.kind === 'existing') {
+        skippedExisting++;
+        continue;
+      }
       const { st, owed } = outcome;
       created++;
-      statements.push({ id: st.id, vendorId: v.id, period, amount: owed, status: 'pending' });
-      await this.audit.save(this.audit.create({
-        actorId: actorId ?? undefined, action: 'commission.statement_created', resourceType: 'commission_statement',
-        resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period, amount: owed },
-      }));
+      statements.push({
+        id: st.id,
+        vendorId: v.id,
+        period,
+        amount: owed,
+        status: 'pending',
+      });
+      await this.audit.save(
+        this.audit.create({
+          actorId: actorId ?? undefined,
+          action: 'commission.statement_created',
+          resourceType: 'commission_statement',
+          resourceId: st.id,
+          resourceName: v.nameAr,
+          details: { vendorId: v.id, period, amount: owed },
+        }),
+      );
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-      await this.notify(v.ownerId, 'commission_monthly_due', `كشف عمولة شهر ${period}`,
+      await this.notify(
+        v.ownerId,
+        'commission_monthly_due',
+        `كشف عمولة شهر ${period}`,
         `عمولتك عن شهر ${period} مستحقة: ${owed} جنيه لنشاط «${v.nameAr}» — ادفعها بأي من الطرق الأربع وأرسل الإيصال (رقم أو صورة) من تبويب «العمولة»، وسيؤكد المالك الاستلام.`,
-        { vendorId: v.id, statementId: st.id, period, amount: owed, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'commission_monthly_due', `كشف عمولة شهر ${period}`,
+        {
+          vendorId: v.id,
+          statementId: st.id,
+          period,
+          amount: owed,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'commission_monthly_due',
+        `كشف عمولة شهر ${period}`,
         `عمولة شهر ${period} مستحقة: ${owed} جنيه لنشاط «${v.nameAr}».`,
-        { vendorId: v.id, statementId: st.id, period, amount: owed, senderName: 'مالك المنصة' });
+        {
+          vendorId: v.id,
+          statementId: st.id,
+          period,
+          amount: owed,
+          senderName: 'مالك المنصة',
+        },
+      );
       notified++;
     }
     // R4-D423: علّم الفترة مسوّاة بعد اكتمال الحلقة بس (حتى لو
@@ -7095,12 +10616,21 @@ export class PeopleService {
     if (period <= shiftMonthKey(monthKey(new Date()), -1)) {
       await this.markCommissionPeriodSettled(period);
     }
-    return { period, created, notified, skippedZero, skippedExisting, statements, alreadySettled: false };
+    return {
+      period,
+      created,
+      notified,
+      skippedZero,
+      skippedExisting,
+      statements,
+      alreadySettled: false,
+    };
   }
 
   /** قائمة كشوف عمولة تاجر (الأحدث أولًا) — المالك أو صاحب النشاط. */
   async listCommissionStatements(user: AuthedUser, vendorId: string) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const me = await this.users.findOne({ where: { id: user.id } });
@@ -7109,25 +10639,42 @@ export class PeopleService {
       // بتوصله أصلًا) — نفس قاعدة دفتر الاشتراك، وبوابات المدد
       // والخيارات المؤقتة سارية (منع/تعطيل يكسب). وموظف المنصة
       // الممنوح subscriptions.manage صراحةً يقرأها تفويضًا.
-      const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id } });
-      const teamOk = await teamRowGrantsWithToggles(this.ds, teamRow, 'payments.view')
-        || await teamRowGrantsWithToggles(this.ds, teamRow, 'subscriptions.view');
+      const teamRow = await this.team.findOne({
+        where: { vendorId, userId: user.id },
+      });
+      const teamOk =
+        (await teamRowGrantsWithToggles(this.ds, teamRow, 'payments.view')) ||
+        (await teamRowGrantsWithToggles(
+          this.ds,
+          teamRow,
+          'subscriptions.view',
+        ));
       if (!teamOk) {
-        await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['subscriptions.manage']);
+        await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, [
+          'subscriptions.manage',
+        ]);
       }
     }
     // تسوية قبل العرض: استرداد بعد الكشف ما يسيبش متبقيًا
     // وهميًا قدام التاجر/المالك (إصلاح فلوس 2026-12-11).
     await this.reconcileCommissionStatements(vendorId).catch(() => undefined);
-    const rows = await this.commissionStatements.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const rows = await this.commissionStatements.find({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+    });
     // مهلة كل كشف وحالة تأخره (أحمد 2026-12-11) — الواجهة تعرض
     // «المهلة لحد كذا» وزر التمديد/التجميد على أساسها.
     const today = dayStr(new Date())!;
     return rows.map((st) => ({
       ...st,
       dueOn: commissionStatementDueOn(dayStr(st.createdAt)!, st.extendedUntil),
-      late: st.status !== 'paid'
-        && isCommissionStatementLate(today, dayStr(st.createdAt)!, st.extendedUntil),
+      late:
+        st.status !== 'paid' &&
+        isCommissionStatementLate(
+          today,
+          dayStr(st.createdAt)!,
+          st.extendedUntil,
+        ),
       activityFrozen: !!v.activityFrozen,
     }));
   }
@@ -7136,31 +10683,56 @@ export class PeopleService {
    *  المالك من لوحته (إعداد صغير في AppConfig). بلا مفوَّض — أو إن
    *  كان المفوَّض محذوفًا/موقوفًا — يعود التصعيد للمالك نفسه. */
   async getCommissionEscalationDelegate() {
-    const row = await this.config.findOne({ where: { key: PeopleService.COMMISSION_DELEGATE_KEY } });
+    const row = await this.config.findOne({
+      where: { key: PeopleService.COMMISSION_DELEGATE_KEY },
+    });
     const userId = (row?.value as { userId?: unknown } | null)?.userId;
-    if (typeof userId !== 'string' || !userId) return { userId: null, user: null };
+    if (typeof userId !== 'string' || !userId)
+      return { userId: null, user: null };
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) return { userId, user: null };
-    return { userId, user: { id: u.id, fullName: u.fullName, phone: u.phone, role: u.role } };
+    return {
+      userId,
+      user: { id: u.id, fullName: u.fullName, phone: u.phone, role: u.role },
+    };
   }
-  async setCommissionEscalationDelegate(admin: AuthedUser, dto: { userId?: string | null }) {
+  async setCommissionEscalationDelegate(
+    admin: AuthedUser,
+    dto: { userId?: string | null },
+  ) {
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const userId = typeof dto?.userId === 'string' ? dto.userId.trim() : '';
     await assertNotSelfDealing(this.ds, admin, userId || null);
     if (userId) {
-      if (!UUID_RE.test(userId)) throw new BadRequestException('معرّف المستخدم غير صحيح');
+      if (!UUID_RE.test(userId))
+        throw new BadRequestException('معرّف المستخدم غير صحيح');
       const u = await this.users.findOne({ where: { id: userId } });
       if (!u) throw new BadRequestException('المستخدم غير موجود');
     }
-    const row = await this.config.findOne({ where: { key: PeopleService.COMMISSION_DELEGATE_KEY } });
+    const row = await this.config.findOne({
+      where: { key: PeopleService.COMMISSION_DELEGATE_KEY },
+    });
     const value = userId ? { userId } : {};
-    if (row) { row.value = value; await this.config.save(row); }
-    else await this.config.save(this.config.create({ key: PeopleService.COMMISSION_DELEGATE_KEY, value }));
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'commission.escalation_delegate_set', resourceType: 'app_config',
-      resourceId: PeopleService.COMMISSION_DELEGATE_KEY, details: { userId: userId || null },
-    }));
+    if (row) {
+      row.value = value;
+      await this.config.save(row);
+    } else
+      await this.config.save(
+        this.config.create({
+          key: PeopleService.COMMISSION_DELEGATE_KEY,
+          value,
+        }),
+      );
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'commission.escalation_delegate_set',
+        resourceType: 'app_config',
+        resourceId: PeopleService.COMMISSION_DELEGATE_KEY,
+        details: { userId: userId || null },
+      }),
+    );
     return this.getCommissionEscalationDelegate();
   }
   /** هدف إشعار التصعيد: المفوَّض إن وُجد وكان نشطًا، وإلا null
@@ -7179,12 +10751,17 @@ export class PeopleService {
    *  effectivePermissions: الموقوف/المنتهي صلاحياته واقفة)، زائد
    *  المفوَّض المضبوط من اللوحة. المالكون برّه القائمة (بيوصلهم
    *  إشعارهم بصفتهم أحمد)، وصاحب النشاط نفسه برّه (مايطالبش نفسه). */
-  private async commissionContactEmployeeIds(excludeUserId?: string): Promise<string[]> {
+  private async commissionContactEmployeeIds(
+    excludeUserId?: string,
+  ): Promise<string[]> {
     const ids = new Set<string>();
     const roles = await this.ds.getRepository(RoleEntity).find();
     const roleIds = roles
-      .filter((r) => Array.isArray(r.permissions)
-        && r.permissions.includes(COMMISSION_CONTACT_PERMISSION))
+      .filter(
+        (r) =>
+          Array.isArray(r.permissions) &&
+          r.permissions.includes(COMMISSION_CONTACT_PERMISSION),
+      )
       .map((r) => r.id);
     if (roleIds.length) {
       const holders = await this.users.find({
@@ -7192,7 +10769,9 @@ export class PeopleService {
       });
       for (const u of holders) {
         if (u.role === 'admin') continue;
-        const emp = await this.ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+        const emp = await this.ds
+          .getRepository(Employee)
+          .findOne({ where: { userId: u.id } });
         if (emp && emp.accountStatus !== 'active') continue;
         ids.add(u.id);
       }
@@ -7222,11 +10801,15 @@ export class PeopleService {
     // passed the check-then-notify gates and duplicated reminders /
     // escalations. One sweep at a time in-process; the per-statement
     // claims below are the multi-instance backstop.
-    return runReceiptSerialized(['commission-reminder-sweep'],
-      () => this.runCommissionReminderSweepLocked(todayStr));
+    return runReceiptSerialized(['commission-reminder-sweep'], () =>
+      this.runCommissionReminderSweepLocked(todayStr),
+    );
   }
   private async runCommissionReminderSweepLocked(todayStr?: string) {
-    const today = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : dayStr(new Date())!;
+    const today =
+      todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr)
+        ? todayStr
+        : dayStr(new Date())!;
     // تسوية قبل أي تذكير/تصعيد: رصيد وهمي بعد استرداد ما
     // يطاردش التاجر (إصلاح فلوس 2026-12-11).
     await this.reconcileCommissionStatements().catch(() => undefined);
@@ -7234,29 +10817,45 @@ export class PeopleService {
       where: { status: In(['pending', 'partial']) },
       order: { createdAt: 'ASC' },
     });
-    let reminded = 0; let escalated = 0; let skipped = 0;
+    let reminded = 0;
+    let escalated = 0;
+    let skipped = 0;
     const remindedStatements: string[] = [];
     const escalatedStatements: string[] = [];
     const startOfDay = new Date(today + 'T00:00:00');
     for (const st of open) {
       const remaining = round2(Number(st.amount) - Number(st.paidAmount));
-      if (remaining <= 0.009) { skipped++; continue; }
+      if (remaining <= 0.009) {
+        skipped++;
+        continue;
+      }
       const v = await this.vendors.findOne({ where: { id: st.vendorId } });
-      if (!v) { skipped++; continue; }
+      if (!v) {
+        skipped++;
+        continue;
+      }
       const createdDay = dayStr(st.createdAt)!;
       // مهلة الكشف: أسبوع بعد الإنشاء، أو المهلة الممدودة
       // (extendedUntil) لو أحمد/صاحب الصلاحية مدّد — التأخر يبدأ
       // من اليوم اللي بعد آخر يوم مهلة (أحمد 2026-12-11).
       const dueOn = commissionStatementDueOn(createdDay, st.extendedUntil);
-      const late = isCommissionStatementLate(today, createdDay, st.extendedUntil);
+      const late = isCommissionStatementLate(
+        today,
+        createdDay,
+        st.extendedUntil,
+      );
       if (!late) {
         // تذكير يومي واحد لكل كشف (بلا تكرار في اليوم نفسه).
-        const recent = await this.notifications.createQueryBuilder('n')
+        const recent = await this.notifications
+          .createQueryBuilder('n')
           .where('n."userId" = :userId', { userId: v.ownerId })
           .andWhere('n.type = :type', { type: 'commission_due_reminder' })
           .andWhere('n."createdAt" >= :since', { since: startOfDay })
           .getMany();
-        if (recent.some((n) => n.data?.statementId === st.id)) { skipped++; continue; }
+        if (recent.some((n) => n.data?.statementId === st.id)) {
+          skipped++;
+          continue;
+        }
         // R3-D129 — claim today's reminder slot on the statement row
         // itself (only while money is still due): one winner notifies.
         const [claimedRows]: [{ id: string }[], number] = await this.ds.query(
@@ -7264,14 +10863,40 @@ export class PeopleService {
            WHERE id = $1 AND status IN ('pending', 'partial')
              AND "paidAmount" < amount
              AND ("lastRemindedOn" IS NULL OR "lastRemindedOn" < $2)
-           RETURNING id`, [st.id, today]);
-        if (!claimedRows?.length) { skipped++; continue; }
-        await this.notify(v.ownerId, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
+           RETURNING id`,
+          [st.id, today],
+        );
+        if (!claimedRows?.length) {
+          skipped++;
+          continue;
+        }
+        await this.notify(
+          v.ownerId,
+          'commission_due_reminder',
+          `تذكير: عمولة شهر ${st.period} مستحقة`,
           `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه — ادفعها وأرسل الإيصال من تبويب «العمولة» قبل انتهاء مهلتك (${dueOn}).`,
-          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, dueOn, senderName: 'مالك المنصة' });
-        await this.notifyTeamPaymentsView(v, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
+          {
+            vendorId: v.id,
+            statementId: st.id,
+            period: st.period,
+            amount: remaining,
+            dueOn,
+            senderName: 'مالك المنصة',
+          },
+        );
+        await this.notifyTeamPaymentsView(
+          v,
+          'commission_due_reminder',
+          `تذكير: عمولة شهر ${st.period} مستحقة`,
           `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه.`,
-          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
+          {
+            vendorId: v.id,
+            statementId: st.id,
+            period: st.period,
+            amount: remaining,
+            senderName: 'مالك المنصة',
+          },
+        );
         reminded++;
         remindedStatements.push(st.id);
       } else if (!st.escalatedAt) {
@@ -7281,8 +10906,13 @@ export class PeopleService {
           `UPDATE commission_statements SET "escalatedAt" = now()
            WHERE id = $1 AND "escalatedAt" IS NULL
              AND status IN ('pending', 'partial') AND "paidAmount" < amount
-           RETURNING id`, [st.id]);
-        if (!escRows?.length) { skipped++; continue; }
+           RETURNING id`,
+          [st.id],
+        );
+        if (!escRows?.length) {
+          skipped++;
+          continue;
+        }
         st.escalatedAt = new Date();
         // تأخر العمولة (أحمد 2026-12-11): إشعار لأحمد (المالكون)
         // وللموظف صاحب صلاحية التواصل مع التاجر وفريقه معًا
@@ -7291,22 +10921,61 @@ export class PeopleService {
         const employeeIds = await this.commissionContactEmployeeIds(v.ownerId);
         const daysLate = calendarDayDiff(dueOn, today);
         const lateBody = `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} عن دفع عمولة شهر ${st.period} (${remaining} جنيه) بعد انتهاء مهلته (${dueOn}) — تواصل مع التاجر وفريقه وطالبه بالعمولة، أو مدّد مهلته، أو جمّد النشاط من زر «تجميد النشاط».`;
-        const lateData = { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, dueOn, senderName: 'مالك المنصة' };
-        await this.notifyAdmins('commission_late_escalation', `تأخير عمولة — مطالبة مطلوبة`, lateBody, lateData);
+        const lateData = {
+          vendorId: v.id,
+          statementId: st.id,
+          period: st.period,
+          amount: remaining,
+          daysLate,
+          dueOn,
+          senderName: 'مالك المنصة',
+        };
+        await this.notifyAdmins(
+          'commission_late_escalation',
+          `تأخير عمولة — مطالبة مطلوبة`,
+          lateBody,
+          lateData,
+        );
         for (const employeeId of employeeIds) {
-          await this.notify(employeeId, 'commission_late_escalation', `تأخير عمولة — طالب التاجر وفريقه`, lateBody, lateData);
+          await this.notify(
+            employeeId,
+            'commission_late_escalation',
+            `تأخير عمولة — طالب التاجر وفريقه`,
+            lateBody,
+            lateData,
+          );
         }
-        await this.audit.save(this.audit.create({
-          action: 'commission.late_escalated', resourceType: 'commission_statement',
-          resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, dueOn, escalatedTo: 'owner+commission-contact-employees', employeeIds },
-        }));
+        await this.audit.save(
+          this.audit.create({
+            action: 'commission.late_escalated',
+            resourceType: 'commission_statement',
+            resourceId: st.id,
+            resourceName: v.nameAr,
+            details: {
+              vendorId: v.id,
+              period: st.period,
+              amount: remaining,
+              daysLate,
+              dueOn,
+              escalatedTo: 'owner+commission-contact-employees',
+              employeeIds,
+            },
+          }),
+        );
         escalated++;
         escalatedStatements.push(st.id);
       } else {
         skipped++;
       }
     }
-    return { date: today, reminded, escalated, skipped, remindedStatements, escalatedStatements };
+    return {
+      date: today,
+      reminded,
+      escalated,
+      skipped,
+      remindedStatements,
+      escalatedStatements,
+    };
   }
 
   /** تمديد مهلة تاجر متأخر/مستحق العمولة (أحمد 2026-12-11): أحمد
@@ -7318,11 +10987,13 @@ export class PeopleService {
    *  الجديدة بلا دفع. التاجر وفريقه المالي يصلهم إشعار بالمهلة
    *  الجديدة. التمديد لا يفك تجميدًا قائمًا — الفك بالدفع أو يدويًا. */
   async extendCommissionDeadline(
-    actor: AuthedUser, vendorId: string,
+    actor: AuthedUser,
+    vendorId: string,
     dto: { days?: unknown; until?: unknown; statementId?: string },
   ) {
     await this.assertOwner(actor, COMMISSION_CONTACT_PERMISSION);
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
@@ -7333,21 +11004,38 @@ export class PeopleService {
       where: { vendorId, status: In(['pending', 'partial']) },
       order: { createdAt: 'ASC' },
     });
-    open = open.filter((st) => round2(Number(st.amount) - Number(st.paidAmount)) > 0.009);
+    open = open.filter(
+      (st) => round2(Number(st.amount) - Number(st.paidAmount)) > 0.009,
+    );
     if (dto?.statementId) {
-      if (!UUID_RE.test(dto.statementId)) throw new NotFoundException('كشف العمولة غير موجود');
+      if (!UUID_RE.test(dto.statementId))
+        throw new NotFoundException('كشف العمولة غير موجود');
       open = open.filter((st) => st.id === dto.statementId);
-      if (!open.length) throw new NotFoundException('كشف العمولة غير موجود أو مسدد خلاص');
+      if (!open.length)
+        throw new NotFoundException('كشف العمولة غير موجود أو مسدد خلاص');
     }
     if (!open.length) {
-      throw new BadRequestException('مفيش عمولة مفتوحة على النشاط ده عشان تتمدد مهلتها');
+      throw new BadRequestException(
+        'مفيش عمولة مفتوحة على النشاط ده عشان تتمدد مهلتها',
+      );
     }
-    const extended: { statementId: string; period: string; dueOn: string }[] = [];
+    const extended: { statementId: string; period: string; dueOn: string }[] =
+      [];
     for (const st of open) {
-      const currentDueOn = commissionStatementDueOn(dayStr(st.createdAt)!, st.extendedUntil);
-      const dueOn = extendedDueOn({ today, currentDueOn, days: dto?.days, until: dto?.until });
+      const currentDueOn = commissionStatementDueOn(
+        dayStr(st.createdAt)!,
+        st.extendedUntil,
+      );
+      const dueOn = extendedDueOn({
+        today,
+        currentDueOn,
+        days: dto?.days,
+        until: dto?.until,
+      });
       if (!dueOn) {
-        throw new BadRequestException('حدد التمديد بأيام (من 1 لـ90) أو بتاريخ مهلة جديد بعد المهلة الحالية');
+        throw new BadRequestException(
+          'حدد التمديد بأيام (من 1 لـ90) أو بتاريخ مهلة جديد بعد المهلة الحالية',
+        );
       }
       st.extendedUntil = dueOn;
       st.extendedById = actor.id;
@@ -7355,33 +11043,61 @@ export class PeopleService {
       await this.commissionStatements.save(st);
       extended.push({ statementId: st.id, period: st.period, dueOn });
     }
-    const lastDueOn = extended.map((e) => e.dueOn).sort().slice(-1)[0];
-    await this.audit.save(this.audit.create({
-      actorId: actor.id, action: 'commission.deadline_extended', resourceType: 'vendor',
-      resourceId: v.id, resourceName: v.nameAr,
-      details: { vendorId: v.id, extended, dueOn: lastDueOn },
-    }));
-    await this.notify(v.ownerId, 'commission_extension', 'اتمددت مهلة دفع العمولة',
+    const lastDueOn = extended
+      .map((e) => e.dueOn)
+      .sort()
+      .slice(-1)[0];
+    await this.audit.save(
+      this.audit.create({
+        actorId: actor.id,
+        action: 'commission.deadline_extended',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        resourceName: v.nameAr,
+        details: { vendorId: v.id, extended, dueOn: lastDueOn },
+      }),
+    );
+    await this.notify(
+      v.ownerId,
+      'commission_extension',
+      'اتمددت مهلة دفع العمولة',
       `اتمددت مهلة دفع عمولة نشاط «${v.nameAr}» لحد ${lastDueOn} — ادفع المستحقات وأرسل الإيصال من تبويب «العمولة» قبل التاريخ ده.`,
-      { vendorId: v.id, dueOn: lastDueOn, senderName: 'مالك المنصة' });
-    await this.notifyTeamPaymentsView(v, 'commission_extension', 'اتمددت مهلة دفع عمولة نشاطكم',
+      { vendorId: v.id, dueOn: lastDueOn, senderName: 'مالك المنصة' },
+    );
+    await this.notifyTeamPaymentsView(
+      v,
+      'commission_extension',
+      'اتمددت مهلة دفع عمولة نشاطكم',
       `اتمددت مهلة دفع عمولة نشاط «${v.nameAr}» لحد ${lastDueOn}.`,
-      { vendorId: v.id, dueOn: lastDueOn, senderName: 'مالك المنصة' });
+      { vendorId: v.id, dueOn: lastDueOn, senderName: 'مالك المنصة' },
+    );
     return { vendorId: v.id, dueOn: lastDueOn, extended };
   }
 
   /** إشعار التاجر وفريقه كله (مش المالي بس) بالتجميد/فكه — الفريق
    *  كله قراءة فقط وقت التجميد فلازم الكل يعرف. */
   private async notifyVendorAndTeam(
-    v: Vendor, type: string, titleAr: string, bodyAr: string,
+    v: Vendor,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
     data: Record<string, unknown>,
   ): Promise<void> {
-    await this.notify(v.ownerId, type, titleAr, bodyAr, { ...data, vendorId: v.id, senderName: 'مالك المنصة' });
-    const rows = (await this.team.find({ where: { vendorId: v.id } }))
-      .filter((r) => teamRowEffectiveActive(r));
+    await this.notify(v.ownerId, type, titleAr, bodyAr, {
+      ...data,
+      vendorId: v.id,
+      senderName: 'مالك المنصة',
+    });
+    const rows = (await this.team.find({ where: { vendorId: v.id } })).filter(
+      (r) => teamRowEffectiveActive(r),
+    );
     for (const row of rows) {
       if (row.userId === v.ownerId) continue;
-      await this.notify(row.userId, type, titleAr, bodyAr, { ...data, vendorId: v.id, senderName: 'مالك المنصة' });
+      await this.notify(row.userId, type, titleAr, bodyAr, {
+        ...data,
+        vendorId: v.id,
+        senderName: 'مالك المنصة',
+      });
     }
   }
 
@@ -7393,12 +11109,14 @@ export class PeopleService {
    *  notify كل وحدة). الفك اليدوي بنفس الزر، والتلقائي عند سداد
    *  كل الكشوف المفتوحة (maybeUnfreezeAfterCommissionPayment). */
   async setVendorActivityFrozen(
-    actor: AuthedUser, vendorId: string,
+    actor: AuthedUser,
+    vendorId: string,
     dto: { frozen?: unknown; reason?: unknown },
   ) {
     await this.assertOwner(actor, COMMISSION_CONTACT_PERMISSION);
     await assertStepUpFor(this.ds, actor.id, actor.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
@@ -7407,15 +11125,22 @@ export class PeopleService {
     if (typeof dto?.frozen !== 'boolean') {
       throw new BadRequestException('حدد: تجميد النشاط ولا فك تجميده؟');
     }
-    return this.applyActivityFrozen(v, dto.frozen, actor.id,
-      typeof dto.reason === 'string' ? dto.reason.trim().slice(0, 255) : null);
+    return this.applyActivityFrozen(
+      v,
+      dto.frozen,
+      actor.id,
+      typeof dto.reason === 'string' ? dto.reason.trim().slice(0, 255) : null,
+    );
   }
 
   /** تطبيق التجميد/الفك نفسه (يدوي من الزر أو تلقائي عند الدفع):
    *  حالة واحدة على صف التاجر + تدقيق + إشعار للتاجر وفريقه.
    *  تكرار نفس الحالة بلا أثر (idempotent) وبلا إشعار مكرر. */
   private async applyActivityFrozen(
-    v: Vendor, frozen: boolean, actorId: string | null, reason: string | null,
+    v: Vendor,
+    frozen: boolean,
+    actorId: string | null,
+    reason: string | null,
   ) {
     if (!!v.activityFrozen === frozen) {
       return { vendorId: v.id, activityFrozen: frozen, changed: false };
@@ -7425,20 +11150,36 @@ export class PeopleService {
     v.frozenById = frozen ? actorId : null;
     v.freezeReason = frozen ? reason : null;
     await this.vendors.save(v);
-    await this.audit.save(this.audit.create({
-      actorId: actorId ?? undefined,
-      action: frozen ? 'vendor.activity_frozen' : 'vendor.activity_unfrozen',
-      resourceType: 'vendor', resourceId: v.id, resourceName: v.nameAr,
-      details: { vendorId: v.id, reason: reason ?? null, automatic: actorId === null },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: actorId ?? undefined,
+        action: frozen ? 'vendor.activity_frozen' : 'vendor.activity_unfrozen',
+        resourceType: 'vendor',
+        resourceId: v.id,
+        resourceName: v.nameAr,
+        details: {
+          vendorId: v.id,
+          reason: reason ?? null,
+          automatic: actorId === null,
+        },
+      }),
+    );
     if (frozen) {
-      await this.notifyVendorAndTeam(v, 'activity_frozen', 'اتجمّد نشاطك مؤقتًا',
+      await this.notifyVendorAndTeam(
+        v,
+        'activity_frozen',
+        'اتجمّد نشاطك مؤقتًا',
         `نشاط «${v.nameAr}» اتجمّد مؤقتًا لتأخر سداد العمولة — تقدر تشوف تقاريرك ومنتجاتك وتدفع المستحقات بس، ومفيش رفع منتجات ولا تغيير أسعار ولا استقبال طلبات لحد ما تسدد. بعد السداد يرجع النشاط يشتغل على طول.`,
-        { reason: reason ?? null });
+        { reason: reason ?? null },
+      );
     } else {
-      await this.notifyVendorAndTeam(v, 'activity_unfrozen', 'اتفك تجميد نشاطك',
+      await this.notifyVendorAndTeam(
+        v,
+        'activity_unfrozen',
+        'اتفك تجميد نشاطك',
         `اتفك تجميد نشاط «${v.nameAr}» ورجع يشتغل بصلاحياته كاملة — تقدر ترفع منتجات وتغيّر أسعار وتستقبل طلبات من جديد.`,
-        {});
+        {},
+      );
     }
     return { vendorId: v.id, activityFrozen: frozen, changed: true };
   }
@@ -7446,14 +11187,19 @@ export class PeopleService {
   /** فك التجميد عند الدفع (أحمد 2026-12-11): بعد كل دفعة عمولة
    *  مؤكدة، لو النشاط مجمّد ومفيش كشف عمولة مفتوح عليه متبقي،
    *  يتفك التجميد تلقائيًا ويصل التاجر وفريقه إشعار الفك. */
-  async maybeUnfreezeAfterCommissionPayment(vendorId: string): Promise<boolean> {
+  async maybeUnfreezeAfterCommissionPayment(
+    vendorId: string,
+  ): Promise<boolean> {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || !v.activityFrozen) return false;
     const open = await this.commissionStatements.find({
       where: { vendorId, status: In(['pending', 'partial']) },
     });
     const remaining = open.reduce(
-      (a, st) => a + Math.max(0, round2(Number(st.amount) - Number(st.paidAmount))), 0);
+      (a, st) =>
+        a + Math.max(0, round2(Number(st.amount) - Number(st.paidAmount))),
+      0,
+    );
     if (remaining > 0.009) return false;
     const r = await this.applyActivityFrozen(v, false, null, null);
     return r.changed;
@@ -7473,7 +11219,8 @@ export class PeopleService {
     // دلوقتي لمن سيدفع فعلًا بس: المالك، صاحب نشاط، عضو فريق نشاط
     // بصلاحية مدفوعات/اشتراكات، أو موظف منصة بصلاحية اشتراكات.
     const { permissions } = await effectivePermissions(this.ds, user);
-    let ok = permissions.includes('*') || permissions.includes('subscriptions.manage');
+    let ok =
+      permissions.includes('*') || permissions.includes('subscriptions.manage');
     if (!ok) {
       const own = await this.vendors.findOne({ where: { ownerId: user.id } });
       ok = !!own;
@@ -7481,8 +11228,13 @@ export class PeopleService {
     if (!ok) {
       const rows = await this.team.find({ where: { userId: user.id } });
       for (const r of rows) {
-        if (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')
-          || await teamRowGrantsWithToggles(this.ds, r, 'subscriptions.view')) { ok = true; break; }
+        if (
+          (await teamRowGrantsWithToggles(this.ds, r, 'payments.view')) ||
+          (await teamRowGrantsWithToggles(this.ds, r, 'subscriptions.view'))
+        ) {
+          ok = true;
+          break;
+        }
       }
     }
     if (!ok && permissions.includes('subscriptions.view')) {
@@ -7490,13 +11242,17 @@ export class PeopleService {
       const me = await this.users.findOne({ where: { id: user.id } });
       ok = !!me && me.role !== 'customer';
     }
-    if (!ok) throw new ForbiddenException('بيانات دفع المالك تظهر لمن سيدفع اشتراكًا أو عمولة بس');
+    if (!ok)
+      throw new ForbiddenException(
+        'بيانات دفع المالك تظهر لمن سيدفع اشتراكًا أو عمولة بس',
+      );
     return this.getOwnerPaymentDetails();
   }
 
   async getOwnerPaymentDetails(tx?: TermsTx) {
-    const row = await (tx ? tx.mgr.getRepository(AppConfig) : this.appConfig)
-      .findOne({ where: { key: 'owner_payment_details' } });
+    const row = await (
+      tx ? tx.mgr.getRepository(AppConfig) : this.appConfig
+    ).findOne({ where: { key: 'owner_payment_details' } });
     const v = (recordOf(row?.value) ?? {}) as OwnerPaymentDetailsValue;
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange']) {
@@ -7509,7 +11265,11 @@ export class PeopleService {
       bankAccountName: scalarString(v.bankAccountName).trim() || null,
       instapay: scalarString(v.instapay).trim() || null,
       wallets,
-      configured: !!(scalarString(v.bankAccount).trim() || scalarString(v.instapay).trim() || Object.keys(wallets).length),
+      configured: !!(
+        scalarString(v.bankAccount).trim() ||
+        scalarString(v.instapay).trim() ||
+        Object.keys(wallets).length
+      ),
     };
   }
   /** Register / replace Ahmed's payment details. Blanks are
@@ -7523,7 +11283,10 @@ export class PeopleService {
     // permissions itself stays owner-only (2026-12-11 rule).
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    const clean = (x: unknown) => { const s = scalarString(x).trim(); return s || undefined; };
+    const clean = (x: unknown) => {
+      const s = scalarString(x).trim();
+      return s || undefined;
+    };
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
       const n = clean(dto?.wallets?.[k]);
@@ -7539,28 +11302,56 @@ export class PeopleService {
     if (bankAccountName) value.bankAccountName = bankAccountName;
     if (instapay) value.instapay = instapay;
     if (Object.keys(wallets).length) value.wallets = wallets;
-    const existing = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
+    const existing = await this.appConfig.findOne({
+      where: { key: 'owner_payment_details' },
+    });
     // Snapshot BEFORE the save mutates `existing` in place — the
     // audit row's maskedOld must be the previous details, not a
     // copy of the new ones.
-    const oldV = { ...((recordOf(existing?.value) ?? {}) as OwnerPaymentDetailsValue) };
-    if (existing) { existing.value = value; await this.appConfig.save(existing); }
-    else await this.appConfig.save(this.appConfig.create({
-      key: 'owner_payment_details', value,
-      description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
-    }));
-    const mask = (x: unknown) => { const str = scalarString(x).trim(); return str ? `***${str.slice(-4)}` : null; };
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'owner_payment_details.updated', resourceType: 'app_config',
-      resourceId: 'owner_payment_details',
-      details: {
-        configured: Object.keys(value).length > 0,
-        maskedOld: { bank: mask(oldV.bankAccount), instapay: mask(oldV.instapay),
-          vodafone: mask(oldV.wallets?.vodafone), etisalat: mask(oldV.wallets?.etisalat), orange: mask(oldV.wallets?.orange) },
-        maskedNew: { bank: mask(value.bankAccount), instapay: mask(value.instapay),
-          vodafone: mask(wallets.vodafone), etisalat: mask(wallets.etisalat), orange: mask(wallets.orange) },
-      },
-    }));
+    const oldV = {
+      ...((recordOf(existing?.value) ?? {}) as OwnerPaymentDetailsValue),
+    };
+    if (existing) {
+      existing.value = value;
+      await this.appConfig.save(existing);
+    } else
+      await this.appConfig.save(
+        this.appConfig.create({
+          key: 'owner_payment_details',
+          value,
+          description:
+            'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
+        }),
+      );
+    const mask = (x: unknown) => {
+      const str = scalarString(x).trim();
+      return str ? `***${str.slice(-4)}` : null;
+    };
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'owner_payment_details.updated',
+        resourceType: 'app_config',
+        resourceId: 'owner_payment_details',
+        details: {
+          configured: Object.keys(value).length > 0,
+          maskedOld: {
+            bank: mask(oldV.bankAccount),
+            instapay: mask(oldV.instapay),
+            vodafone: mask(oldV.wallets?.vodafone),
+            etisalat: mask(oldV.wallets?.etisalat),
+            orange: mask(oldV.wallets?.orange),
+          },
+          maskedNew: {
+            bank: mask(value.bankAccount),
+            instapay: mask(value.instapay),
+            vodafone: mask(wallets.vodafone),
+            etisalat: mask(wallets.etisalat),
+            orange: mask(wallets.orange),
+          },
+        },
+      }),
+    );
     return this.getOwnerPaymentDetails();
   }
   /** S4 — subscription/commission receipt-number uniqueness (these
@@ -7583,21 +11374,33 @@ export class PeopleService {
   ) {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
-    const rows = await this.subReceipts.find({ where: { receiptNumberNorm: norm } });
-    const clash = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status !== 'rejected'
-      && !(r.kind === kind && r.vendorId === vendorId));
+    const rows = await this.subReceipts.find({
+      where: { receiptNumberNorm: norm },
+    });
+    const clash = rows.find(
+      (r) =>
+        paymentMethodsCompatible(method, r.method) &&
+        r.status !== 'rejected' &&
+        !(r.kind === kind && r.vendorId === vendorId),
+    );
     if (clash) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+        message:
+          'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    const rejectedSameMethod = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status === 'rejected'
-      && !(r.kind === kind && r.vendorId === vendorId));
+    const rejectedSameMethod = rows.find(
+      (r) =>
+        paymentMethodsCompatible(method, r.method) &&
+        r.status === 'rejected' &&
+        !(r.kind === kind && r.vendorId === vendorId),
+    );
     if (rejectedSameMethod && rejectedSameMethod.submittedBy !== submittedBy) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+        message:
+          'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
     // R4-D409 — cross-table: the same number must not already prove
@@ -7605,7 +11408,9 @@ export class PeopleService {
     // (wallet↔cash wallets, bank↔bank_transfer) lives in
     // payment-reference.ts and is symmetric with the other surfaces.
     await assertPaymentReferenceFree(this.ds.manager, {
-      method, receiptNumber, submitterId: submittedBy,
+      method,
+      receiptNumber,
+      submitterId: submittedBy,
       tables: ['payment', 'ad'],
     });
   }
@@ -7615,52 +11420,100 @@ export class PeopleService {
    *  https? ≤ 2048 حرف، بصمة SHA-256، والصورة الحية لا تثبت دفعتين
    *  (داخل المستحقات أو عبر جدول إيصالات العملاء). إخفاق الجلب
    *  fail-open (null + audit) حتى لا يمنع دفعًا حقيقيًا. */
-  private async checkDuesReceiptPhotoHash(photoUrl: string, vendorId: string, submittedBy: string, hasValidNumber = false): Promise<string | null> {
+  private async checkDuesReceiptPhotoHash(
+    photoUrl: string,
+    vendorId: string,
+    submittedBy: string,
+    hasValidNumber = false,
+  ): Promise<string | null> {
     if (!photoUrl) return null;
     if (!/^https?:\/\/.+/i.test(photoUrl) || photoUrl.length > 2048) {
-      throw new BadRequestException('رابط صورة الإيصال لازم يكون https? وطوله 2048 حرف أو أقل');
+      throw new BadRequestException(
+        'رابط صورة الإيصال لازم يكون https? وطوله 2048 حرف أو أقل',
+      );
     }
     let bytes: Buffer | null = null;
     try {
       bytes = await fetchReceiptPhotoBytes(photoUrl);
     } catch (e) {
-      const host = (() => { try { return new URL(photoUrl).host; } catch { return null; } })();
-      console.warn('[dues-receipt-photo] could not fetch receipt photo', { host, message: redactLogString(e instanceof Error ? e.message : scalarString(recordOf(e)?.message)) });
-      await this.audit.save(this.audit.create({
-        actorId: submittedBy, action: 'receipt.photo_unfetchable', resourceType: 'subscription_payment_receipt',
-        resourceId: vendorId, details: { photoHost: host },
-      })).catch(() => undefined);
+      const host = (() => {
+        try {
+          return new URL(photoUrl).host;
+        } catch {
+          return null;
+        }
+      })();
+      console.warn('[dues-receipt-photo] could not fetch receipt photo', {
+        host,
+        message: redactLogString(
+          e instanceof Error ? e.message : scalarString(recordOf(e)?.message),
+        ),
+      });
+      await this.audit
+        .save(
+          this.audit.create({
+            actorId: submittedBy,
+            action: 'receipt.photo_unfetchable',
+            resourceType: 'subscription_payment_receipt',
+            resourceId: vendorId,
+            details: { photoHost: host },
+          }),
+        )
+        .catch(() => undefined);
       return null;
     }
     if (!bytes) {
       // Finance audit #3: this branch was silent (fetch returns null,
       // never throws). Audit it, and fail closed when the photo is
       // the ONLY evidence (no valid receipt number).
-      const host = (() => { try { return new URL(photoUrl).host; } catch { return null; } })();
-      await this.audit.save(this.audit.create({
-        actorId: submittedBy, action: 'receipt.photo_unfetchable', resourceType: 'subscription_payment_receipt',
-        resourceId: vendorId, details: { photoHost: host },
-      })).catch(() => undefined);
+      const host = (() => {
+        try {
+          return new URL(photoUrl).host;
+        } catch {
+          return null;
+        }
+      })();
+      await this.audit
+        .save(
+          this.audit.create({
+            actorId: submittedBy,
+            action: 'receipt.photo_unfetchable',
+            resourceType: 'subscription_payment_receipt',
+            resourceId: vendorId,
+            details: { photoHost: host },
+          }),
+        )
+        .catch(() => undefined);
       if (!hasValidNumber) {
-        throw new BadRequestException('صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل');
+        throw new BadRequestException(
+          'صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل',
+        );
       }
       return null;
     }
     const hash = sha256Hex(bytes);
-    const liveSame = await this.subReceipts.find({ where: { receiptPhotoHash: hash } });
+    const liveSame = await this.subReceipts.find({
+      where: { receiptPhotoHash: hash },
+    });
     if (liveSame.some((r) => r.status !== 'rejected')) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_PHOTO',
         message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
       });
     }
-    if (liveSame.some((r) => r.status === 'rejected' && r.submittedBy !== submittedBy)) {
+    if (
+      liveSame.some(
+        (r) => r.status === 'rejected' && r.submittedBy !== submittedBy,
+      )
+    ) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_PHOTO',
         message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
       });
     }
-    const customerLive = await this.paymentReceipts.find({ where: { receiptPhotoHash: hash } });
+    const customerLive = await this.paymentReceipts.find({
+      where: { receiptPhotoHash: hash },
+    });
     if (customerLive.some((r) => r.status !== 'rejected')) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_PHOTO',
@@ -7677,15 +11530,27 @@ export class PeopleService {
   private async claimSubReceipt(
     r: SubscriptionPaymentReceipt,
     status: 'confirmed' | 'rejected',
-    extra: { confirmedBy?: string; confirmedAt?: Date; rejectReason?: string | null } = {},
+    extra: {
+      confirmedBy?: string;
+      confirmedAt?: Date;
+      rejectReason?: string | null;
+    } = {},
   ): Promise<void> {
     const claim = await this.subReceipts.update(
-      { id: r.id, status: 'pending' }, { status, ...extra });
+      { id: r.id, status: 'pending' },
+      { status, ...extra },
+    );
     if (!claim.affected) {
       const fresh = await this.subReceipts.findOne({ where: { id: r.id } });
-      const statusAr = fresh?.status === 'confirmed' ? 'مؤكد'
-        : fresh?.status === 'rejected' ? 'مرفوض' : 'اتاخد فيه قرار';
-      throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(statusAr));
+      const statusAr =
+        fresh?.status === 'confirmed'
+          ? 'مؤكد'
+          : fresh?.status === 'rejected'
+            ? 'مرفوض'
+            : 'اتاخد فيه قرار';
+      throw new ConflictException(
+        RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(statusAr),
+      );
     }
     r.status = status;
     if (extra.confirmedBy !== undefined) r.confirmedBy = extra.confirmedBy;
@@ -7695,10 +11560,15 @@ export class PeopleService {
   /** Finance audit #7: if the money write after a confirm claim
    *  fails, revert the claim to pending so the owner can retry —
    *  never a confirmed receipt with no ledger row. */
-  private async revertSubReceiptClaim(r: SubscriptionPaymentReceipt): Promise<void> {
-    await this.subReceipts.update(
-      { id: r.id, status: 'confirmed' },
-      { status: 'pending', confirmedBy: null, confirmedAt: null } as never)
+  private async revertSubReceiptClaim(
+    r: SubscriptionPaymentReceipt,
+  ): Promise<void> {
+    await this.subReceipts
+      .update({ id: r.id, status: 'confirmed' }, {
+        status: 'pending',
+        confirmedBy: null,
+        confirmedAt: null,
+      } as never)
       .catch(() => undefined);
     r.status = 'pending';
   }
@@ -7706,22 +11576,29 @@ export class PeopleService {
   /** R3-D126 — the live-reference partial unique index is the DB
    *  backstop for duplicate submits; its 23505 maps to the same
    *  clear Arabic 409 as the service check, never a bare 500. */
-  private async saveSubReceiptRow(row: SubscriptionPaymentReceipt): Promise<SubscriptionPaymentReceipt> {
+  private async saveSubReceiptRow(
+    row: SubscriptionPaymentReceipt,
+  ): Promise<SubscriptionPaymentReceipt> {
     try {
       return await this.subReceipts.save(row);
     } catch (e) {
-      const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
-        ?? (e as { code?: string }).code;
+      const code =
+        (e as { code?: string; driverError?: { code?: string } }).driverError
+          ?.code ?? (e as { code?: string }).code;
       if (e instanceof QueryFailedError && code === '23505') {
         // Phase2 track C: the live photo-hash index is a second
         // 23505 source — name it honestly instead of blaming the
         // receipt number the submitter may not even have sent.
-        const constraint = (e as { driverError?: { constraint?: string } }).driverError?.constraint
-          ?? (e as { constraint?: string }).constraint ?? '';
+        const constraint =
+          (e as { driverError?: { constraint?: string } }).driverError
+            ?.constraint ??
+          (e as { constraint?: string }).constraint ??
+          '';
         if (String(constraint).includes('photo_hash')) {
           throw new ConflictException({
             error: 'DUPLICATE_RECEIPT_PHOTO',
-            message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
+            message:
+              'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
           });
         }
         throw new ConflictException({
@@ -7739,35 +11616,57 @@ export class PeopleService {
    *  (confirmSubscriptionReceipt is the only writer). Amount must equal
    *  the plan price exactly (±0.005); a non-cash method needs a receipt
    *  number; one pending receipt per vendor at a time. */
-  async submitSubscriptionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+  async submitSubscriptionReceipt(
+    user: AuthedUser,
+    vendorId: string,
+    dto: SubmitSubscriptionReceiptDto,
+  ) {
     // R3 F1a (D126) — serialised per vendor+kind and per reference.
-    const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
+    const norm = dto?.receiptNumber
+      ? normalizeReceiptRef(String(dto.receiptNumber))
+      : null;
     const keys = [`sub-submit:${vendorId}:subscription`];
     if (norm) keys.push(receiptRefLockKey(norm));
-    return runReceiptSerialized(keys,
-      () => this.submitSubscriptionReceiptLocked(user, vendorId, dto));
+    return runReceiptSerialized(keys, () =>
+      this.submitSubscriptionReceiptLocked(user, vendorId, dto),
+    );
   }
-  private async submitSubscriptionReceiptLocked(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+  private async submitSubscriptionReceiptLocked(
+    user: AuthedUser,
+    vendorId: string,
+    dto: SubmitSubscriptionReceiptDto,
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
-    if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method)
-      || (method === 'card_gateway' && !(await cardGatewayEffectivelyActive(this.config)))) {
-      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
+    if (
+      !(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method) ||
+      (method === 'card_gateway' &&
+        !(await cardGatewayEffectivelyActive(this.config)))
+    ) {
+      throw new BadRequestException(
+        'طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي',
+      );
     }
     const s = await this.vendorSubscription(vendorId);
-    if (s && s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
+    if (s && s.status === 'cancelled')
+      throw new ConflictException(
+        'الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه',
+      );
     // تدفق التفعيل/الرسوم: المبلغ المطلوب هو مبلغ الشروط المعلّقة
     // لو فيه (رسوم جديدة لسه ما اتطبقتش على الخطة)، وإلا سعر الخطة.
     const pendingTerms = normalizePendingTerms(v.pendingTerms);
     const planAmount = Number(s?.amountMonthly ?? 0);
-    const amountMonthly = pendingTerms && pendingTerms.amountMonthly > 0
-      ? pendingTerms.amountMonthly : planAmount;
+    const amountMonthly =
+      pendingTerms && pendingTerms.amountMonthly > 0
+        ? pendingTerms.amountMonthly
+        : planAmount;
     if (!s && !(pendingTerms && pendingTerms.amountMonthly > 0)) {
       throw new BadRequestException('النشاط ده ملوش اشتراك يتدفع');
     }
@@ -7776,7 +11675,9 @@ export class PeopleService {
     }
     const amount = Number(dto?.amount);
     if (!Number.isFinite(amount) || Math.abs(amount - amountMonthly) > 0.005) {
-      throw new BadRequestException(`المبلغ لازم يساوي الاشتراك الشهري (${amountMonthly} جنيه)`);
+      throw new BadRequestException(
+        `المبلغ لازم يساوي الاشتراك الشهري (${amountMonthly} جنيه)`,
+      );
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
@@ -7785,14 +11686,26 @@ export class PeopleService {
     if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
       throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
     }
-    if (method !== 'cash' && method !== 'card_gateway' && !receiptNumber && !receiptPhotoUrl) {
-      throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
+    if (
+      method !== 'cash' &&
+      method !== 'card_gateway' &&
+      !receiptNumber &&
+      !receiptPhotoUrl
+    ) {
+      throw new BadRequestException(
+        'رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي',
+      );
     }
     if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
       throw new BadRequestException(RECEIPT_REF_INVALID_AR);
     }
-    const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
-    if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptPending);
+    const pending = await this.subReceipts.findOne({
+      where: { vendorId, status: 'pending', kind: 'subscription' },
+    });
+    if (pending)
+      throw new ConflictException(
+        RECEIPT_CONFLICT_AR.subscriptionReceiptPending,
+      );
     // النموذج المتدحرج (أحمد 2026-12-09): لا حارس «الشهر الحالي
     // مدفوع أصلًا» هنا بعد اليوم — كل إيصال مؤكد يشتري شهرًا جديدًا
     // يبدأ من لحظة التأكيد (أو بعد نهاية التغطية الحالية)، فالدفع
@@ -7803,28 +11716,68 @@ export class PeopleService {
     // S4 — the number must not already evidence another payment
     // (same method, normalised; rejected frees it for the same
     // submitter only; cross-table check against customer receipts).
-    if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
-    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id, !!receiptNumber) : null;
+    if (receiptNumber)
+      await this.assertSubReceiptNumberFree(
+        'subscription',
+        vendorId,
+        receiptNumber,
+        method,
+        user.id,
+      );
+    const receiptPhotoHash = receiptPhotoUrl
+      ? await this.checkDuesReceiptPhotoHash(
+          receiptPhotoUrl,
+          vendorId,
+          user.id,
+          !!receiptNumber,
+        )
+      : null;
     const subRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
-          method, receiptNumber, ownerId: user.id, kind: 'subscription', recordId: vendorId,
+          method,
+          receiptNumber,
+          ownerId: user.id,
+          kind: 'subscription',
+          recordId: vendorId,
         })
       : null;
     let saved: SubscriptionPaymentReceipt;
     try {
-    saved = await this.saveSubReceiptRow(this.subReceipts.create({
-      vendorId, subscriptionId: s?.id ?? null, kind: 'subscription', amount: amountMonthly, method,
-      receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
-      receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
-      status: 'pending', submittedBy: user.id,
-    }));
-    } catch (e) { await subRefClaim?.release(); throw e; }
+      saved = await this.saveSubReceiptRow(
+        this.subReceipts.create({
+          vendorId,
+          subscriptionId: s?.id ?? null,
+          kind: 'subscription',
+          amount: amountMonthly,
+          method,
+          receiptNumber: receiptNumber || null,
+          receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
+          receiptPhotoUrl: receiptPhotoUrl || null,
+          receiptPhotoHash,
+          status: 'pending',
+          submittedBy: user.id,
+        }),
+      );
+    } catch (e) {
+      await subRefClaim?.release();
+      throw e;
+    }
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
-    await this.notifyAdmins('subscription', 'إيصال اشتراك جديد بانتظار تأكيدك',
+    await this.notifyAdmins(
+      'subscription',
+      'إيصال اشتراك جديد بانتظار تأكيدك',
       `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
-      { vendorId, merchantName: v.nameAr, subscriptionReceiptId: saved.id, amount: amountMonthly, method, receiptNumber: receiptNumber || null });
+      {
+        vendorId,
+        merchantName: v.nameAr,
+        subscriptionReceiptId: saved.id,
+        amount: amountMonthly,
+        method,
+        receiptNumber: receiptNumber || null,
+      },
+    );
     return { ...saved, vendorName: v.nameAr };
   }
   /** R65 — the merchant submits the evidence of a COMMISSION payment
@@ -7838,38 +11791,61 @@ export class PeopleService {
    *  PER KIND (a pending subscription receipt never blocks this, and
    *  vice versa). A subscription-only vendor has no commission to pay
    *  (400). */
-  async submitCommissionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
-    const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
+  async submitCommissionReceipt(
+    user: AuthedUser,
+    vendorId: string,
+    dto: SubmitSubscriptionReceiptDto,
+  ) {
+    const norm = dto?.receiptNumber
+      ? normalizeReceiptRef(String(dto.receiptNumber))
+      : null;
     const keys = [`sub-submit:${vendorId}:commission`];
     if (norm) keys.push(receiptRefLockKey(norm));
-    return runReceiptSerialized(keys,
-      () => this.submitCommissionReceiptLocked(user, vendorId, dto));
+    return runReceiptSerialized(keys, () =>
+      this.submitCommissionReceiptLocked(user, vendorId, dto),
+    );
   }
-  private async submitCommissionReceiptLocked(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+  private async submitCommissionReceiptLocked(
+    user: AuthedUser,
+    vendorId: string,
+    dto: SubmitSubscriptionReceiptDto,
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
-    if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method)
-      || (method === 'card_gateway' && !(await cardGatewayEffectivelyActive(this.config)))) {
-      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
+    if (
+      !(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(method) ||
+      (method === 'card_gateway' &&
+        !(await cardGatewayEffectivelyActive(this.config)))
+    ) {
+      throw new BadRequestException(
+        'طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي',
+      );
     }
     // R65 — only a vendor whose model accrues commission can owe any.
-    if (!commissionAccrues((v).revenueModel ?? 'subscription')) {
-      throw new BadRequestException('النشاط ده اشتراك بس — مفيش عمولة مستحقة تتدفع');
+    if (!commissionAccrues(v.revenueModel ?? 'subscription')) {
+      throw new BadRequestException(
+        'النشاط ده اشتراك بس — مفيش عمولة مستحقة تتدفع',
+      );
     }
-    const amount = Number.isFinite(Number(dto?.amount)) ? round2(Number(dto?.amount)) : NaN;
+    const amount = Number.isFinite(Number(dto?.amount))
+      ? round2(Number(dto?.amount))
+      : NaN;
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     }
     const summary = await this.subscriptionSummary(v, null, null);
     const owed = round2(Number(summary.commissionOwed ?? 0));
     if (amount > owed) {
-      throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
+      throw new BadRequestException(
+        `المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`,
+      );
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
@@ -7878,51 +11854,110 @@ export class PeopleService {
     if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
       throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
     }
-    if (method !== 'cash' && method !== 'card_gateway' && !receiptNumber && !receiptPhotoUrl) {
-      throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
+    if (
+      method !== 'cash' &&
+      method !== 'card_gateway' &&
+      !receiptNumber &&
+      !receiptPhotoUrl
+    ) {
+      throw new BadRequestException(
+        'رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي',
+      );
     }
     if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
       throw new BadRequestException(RECEIPT_REF_INVALID_AR);
     }
-    const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
-    if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.commissionReceiptPending);
+    const pending = await this.subReceipts.findOne({
+      where: { vendorId, status: 'pending', kind: 'commission' },
+    });
+    if (pending)
+      throw new ConflictException(RECEIPT_CONFLICT_AR.commissionReceiptPending);
     // S4 — same uniqueness rule as the subscription path.
-    if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
-    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id, !!receiptNumber) : null;
+    if (receiptNumber)
+      await this.assertSubReceiptNumberFree(
+        'commission',
+        vendorId,
+        receiptNumber,
+        method,
+        user.id,
+      );
+    const receiptPhotoHash = receiptPhotoUrl
+      ? await this.checkDuesReceiptPhotoHash(
+          receiptPhotoUrl,
+          vendorId,
+          user.id,
+          !!receiptNumber,
+        )
+      : null;
     const commRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
-          method, receiptNumber, ownerId: user.id, kind: 'commission', recordId: vendorId,
+          method,
+          receiptNumber,
+          ownerId: user.id,
+          kind: 'commission',
+          recordId: vendorId,
         })
       : null;
     let saved: SubscriptionPaymentReceipt;
     try {
-    saved = await this.saveSubReceiptRow(this.subReceipts.create({
-      vendorId, subscriptionId: null, kind: 'commission', amount, method,
-      receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
-      receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
-      status: 'pending', submittedBy: user.id,
-    }));
-    } catch (e) { await commRefClaim?.release(); throw e; }
+      saved = await this.saveSubReceiptRow(
+        this.subReceipts.create({
+          vendorId,
+          subscriptionId: null,
+          kind: 'commission',
+          amount,
+          method,
+          receiptNumber: receiptNumber || null,
+          receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
+          receiptPhotoUrl: receiptPhotoUrl || null,
+          receiptPhotoHash,
+          status: 'pending',
+          submittedBy: user.id,
+        }),
+      );
+    } catch (e) {
+      await commRefClaim?.release();
+      throw e;
+    }
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
-    await this.notifyAdmins('subscription', 'إيصال عمولة جديد بانتظار تأكيدك',
+    await this.notifyAdmins(
+      'subscription',
+      'إيصال عمولة جديد بانتظار تأكيدك',
       `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
-      { vendorId, merchantName: v.nameAr, subscriptionReceiptId: saved.id, amount, method, receiptNumber: receiptNumber || null, kind: 'commission' });
+      {
+        vendorId,
+        merchantName: v.nameAr,
+        subscriptionReceiptId: saved.id,
+        amount,
+        method,
+        receiptNumber: receiptNumber || null,
+        kind: 'commission',
+      },
+    );
     return { ...saved, vendorName: v.nameAr };
   }
   /** Owner-only: pending subscription receipts, newest first, with the
    *  vendor + owner names the owner needs to act. */
   async listPendingSubscriptionReceipts() {
-    const rows = await this.subReceipts.find({ where: { status: 'pending' }, order: { createdAt: 'DESC' } });
+    const rows = await this.subReceipts.find({
+      where: { status: 'pending' },
+      order: { createdAt: 'DESC' },
+    });
     if (!rows.length) return [];
-    const vendors = await this.vendors.find({ where: rows.map((r) => ({ id: r.vendorId })) });
+    const vendors = await this.vendors.find({
+      where: rows.map((r) => ({ id: r.vendorId })),
+    });
     const venById = new Map(vendors.map((x) => [x.id, x]));
     const users = await this.users.find();
     const userById = new Map(users.map((u) => [u.id, u]));
     // V5 receipt rows carry no category — resolve the slug here so the
     // row can carry the computed ownerTitle.
-    const _rcCats = await this.vendors.manager.getRepository(Category).find().catch(() => [] as Category[]);
+    const _rcCats = await this.vendors.manager
+      .getRepository(Category)
+      .find()
+      .catch(() => [] as Category[]);
     const _rcSlugById = new Map(_rcCats.map((c) => [c.id, c.slug]));
     return rows.map((r) => {
       const _rv = venById.get(r.vendorId);
@@ -7932,7 +11967,10 @@ export class PeopleService {
         vendorName: _rv?.nameAr ?? null,
         ownerName: _ro?.fullName ?? null,
         ownerPhone: _ro?.phone ?? null,
-        ownerTitle: vendorTitleFor(_rcSlugById.get(_rv?.categoryId ?? '') ?? null, normalizeGender(_ro?.gender)),
+        ownerTitle: vendorTitleFor(
+          _rcSlugById.get(_rv?.categoryId ?? '') ?? null,
+          normalizeGender(_ro?.gender),
+        ),
       };
     });
   }
@@ -7948,9 +11986,14 @@ export class PeopleService {
     const pendingTotal = pending.reduce((a, r) => a + Number(r.amount ?? 0), 0);
     const all = await this.payments.find();
     const curMonth = this.monthOf(new Date());
-    const sumKind = (kind: string, month?: string) => all
-      .filter((p) => p.kind === kind && (!month || this.monthOf(new Date(p.paidAt)) === month))
-      .reduce((a, p) => a + Number(p.amount ?? 0), 0);
+    const sumKind = (kind: string, month?: string) =>
+      all
+        .filter(
+          (p) =>
+            p.kind === kind &&
+            (!month || this.monthOf(new Date(p.paidAt)) === month),
+        )
+        .reduce((a, p) => a + Number(p.amount ?? 0), 0);
     return {
       pending,
       pendingTotal,
@@ -7967,87 +12010,199 @@ export class PeopleService {
   /** دفع المستحقات: إيصالات تاجر واحد (معلّق/مؤكد/مرفوض) — يراها
    *  التاجر نفسه أو المالك؛ تاجر آخر 403. */
   async vendorReceipts(user: AuthedUser, vendorId: string) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
-    const rows = await this.subReceipts.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const rows = await this.subReceipts.find({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+    });
     return rows.map((r) => ({ ...r, vendorName: v.nameAr }));
   }
   /** بوابة البطاقة (OFF افتراضيًا): webhook موقّع أكّد الدفع، فالتسوية
    *  تمر بنفس تأكيد الإيصال الأصلي (finalize/كشوف/إشعارات) بلا
    *  خطوة مالك يدوية وبلا step-up — التوقيع هو الإثبات. */
   async settleCardGatewayReceipt(receiptId: string) {
-    const pre = UUID_RE.test(receiptId) ? await this.subReceipts.findOne({ where: { id: receiptId } }) : null;
+    const pre = UUID_RE.test(receiptId)
+      ? await this.subReceipts.findOne({ where: { id: receiptId } })
+      : null;
     if (!pre) throw new NotFoundException('إيصال الاشتراك غير موجود');
     if (pre.status === 'confirmed') return { ...pre, alreadySettled: true };
     const v = await this.vendors.findOne({ where: { id: pre.vendorId } });
     const payer = { id: v?.ownerId ?? pre.submittedBy } as AuthedUser;
-    const keys = [`sub-receipt:${receiptId}`, pre.kind === 'commission' ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`];
-    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
-      pre.kind === 'commission' ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`,
-      () => this.confirmSubscriptionReceiptLocked(payer, receiptId, 'دفع بالبطاقة مؤكد من بوابة الدفع (webhook موقّع)', true)));
+    const keys = [
+      `sub-receipt:${receiptId}`,
+      pre.kind === 'commission'
+        ? `commission-pay:${pre.vendorId}`
+        : `sub-pay:${pre.vendorId}`,
+    ];
+    return runReceiptSerialized(keys, () =>
+      this.withVendorMoneyLock(
+        pre.kind === 'commission'
+          ? `commission-pay:${pre.vendorId}`
+          : `sub-pay:${pre.vendorId}`,
+        () =>
+          this.confirmSubscriptionReceiptLocked(
+            payer,
+            receiptId,
+            'دفع بالبطاقة مؤكد من بوابة الدفع (webhook موقّع)',
+            true,
+          ),
+      ),
+    );
   }
   /** عكس استرداد بطاقة لاشتراك/عمولة: قيد سالب + إعادة فتح كشوف
    *  العمولة من الأحدث، فالمستحق يرجع ظاهرًا ولا يختفي. */
   async reverseCardGatewayReceiptRefund(receiptId: string, amount: number) {
     const r = await this.subReceipts.findOne({ where: { id: receiptId } });
     if (!r || !(amount > 0)) return;
-    await this.recordPayment({ vendorId: r.vendorId, subscriptionId: r.subscriptionId ?? null,
-      kind: r.kind, amount: -amount, method: 'card_gateway_refund', paidAt: new Date() });
+    await this.recordPayment({
+      vendorId: r.vendorId,
+      subscriptionId: r.subscriptionId ?? null,
+      kind: r.kind,
+      amount: -amount,
+      method: 'card_gateway_refund',
+      paidAt: new Date(),
+    });
     if (r.kind === 'commission') {
       let left = amount;
-      const stmts = await this.commissionStatements.find({ where: { vendorId: r.vendorId }, order: { createdAt: 'DESC' } });
+      const stmts = await this.commissionStatements.find({
+        where: { vendorId: r.vendorId },
+        order: { createdAt: 'DESC' },
+      });
       for (const st of stmts) {
         if (left <= 0.009) break;
-        const paid = Number(st.paidAmount || 0); if (paid <= 0) continue;
+        const paid = Number(st.paidAmount || 0);
+        if (paid <= 0) continue;
         const take = Math.min(paid, left);
         st.paidAmount = round2(paid - take);
-        st.status = st.paidAmount <= 0.009 ? 'pending' : (st.paidAmount + 0.009 >= Number(st.amount) ? 'paid' : 'partial');
-        await this.commissionStatements.save(st); left = round2(left - take);
+        st.status =
+          st.paidAmount <= 0.009
+            ? 'pending'
+            : st.paidAmount + 0.009 >= Number(st.amount)
+              ? 'paid'
+              : 'partial';
+        await this.commissionStatements.save(st);
+        left = round2(left - take);
       }
     }
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (v) await this.notify(v.ownerId, r.kind === 'commission' ? 'commission' : 'subscription',
-      'تم استرداد دفعة بطاقة', `رجع ${amount} جنيه لبطاقتك من دفعة «${v.nameAr}» — والمستحق اتعدّل على طول.`,
-      { vendorId: v.id, amount, method: 'card_gateway_refund', senderName: 'مالك المنصة' });
+    if (v)
+      await this.notify(
+        v.ownerId,
+        r.kind === 'commission' ? 'commission' : 'subscription',
+        'تم استرداد دفعة بطاقة',
+        `رجع ${amount} جنيه لبطاقتك من دفعة «${v.nameAr}» — والمستحق اتعدّل على طول.`,
+        {
+          vendorId: v.id,
+          amount,
+          method: 'card_gateway_refund',
+          senderName: 'مالك المنصة',
+        },
+      );
   }
   /** تحقق مبلغ دفع شركة بالبطاقة قبل فتح صفحة البوابة: صاحب الشركة
    *  بس، والمبلغ لا يتجاوز المستحق الحالي (اشتراك الشهر/العمولة). */
-  async cardGatewayCompanyCheckout(companyId: string, payerId: string, kind: 'subscription' | 'commission', amountMinor?: number): Promise<number> {
-    if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
+  async cardGatewayCompanyCheckout(
+    companyId: string,
+    payerId: string,
+    kind: 'subscription' | 'commission',
+    amountMinor?: number,
+  ): Promise<number> {
+    if (!UUID_RE.test(companyId))
+      throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
-    const ownerId = c.ownerUserId ?? (c.vendorId ? (await this.vendors.findOne({ where: { id: c.vendorId } }))?.ownerId : null);
-    if (!ownerId || ownerId !== payerId) throw new NotFoundException('شركة التوصيل غير موجودة');
-    const billing = await this.getDeliveryCompanyBilling(companyId, { id: payerId } as AuthedUser, null, null);
-    if (!billing.billable) throw new BadRequestException('الشركة ملهاش نموذج فوترة — حدّد شروط الاشتراك/العمولة الأول');
-    const due = kind === 'commission' ? Math.max(0, round2(billing.commission.balance))
-      : Math.max(0, round2(billing.subscription.totalDue));
+    const ownerId =
+      c.ownerUserId ??
+      (c.vendorId
+        ? (await this.vendors.findOne({ where: { id: c.vendorId } }))?.ownerId
+        : null);
+    if (!ownerId || ownerId !== payerId)
+      throw new NotFoundException('شركة التوصيل غير موجودة');
+    const billing = await this.getDeliveryCompanyBilling(
+      companyId,
+      { id: payerId } as AuthedUser,
+      null,
+      null,
+    );
+    if (!billing.billable)
+      throw new BadRequestException(
+        'الشركة ملهاش نموذج فوترة — حدّد شروط الاشتراك/العمولة الأول',
+      );
+    const due =
+      kind === 'commission'
+        ? Math.max(0, round2(billing.commission.balance))
+        : Math.max(0, round2(billing.subscription.totalDue));
     if (due <= 0) throw new BadRequestException('مفيش مستحق على الشركة دلوقتي');
     const amount = amountMinor != null ? amountMinor / 100 : due;
-    if (!(amount > 0) || amount > due + 0.009) throw new BadRequestException(`المبلغ أكبر من المستحق على الشركة (${due})`);
+    if (!(amount > 0) || amount > due + 0.009)
+      throw new BadRequestException(
+        `المبلغ أكبر من المستحق على الشركة (${due})`,
+      );
     return Math.round(amount * 100);
   }
-  async settleCardGatewayCompanyPayment(companyId: string, kind: 'subscription' | 'commission', amount: number, payerId: string, idempotencyKey: string) {
+  async settleCardGatewayCompanyPayment(
+    companyId: string,
+    kind: 'subscription' | 'commission',
+    amount: number,
+    payerId: string,
+    idempotencyKey: string,
+  ) {
     const now = new Date();
     const periodStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-    return this.recordDeliveryCompanyPayment(companyId, { id: payerId } as AuthedUser,
-      { kind, amount, method: 'card_gateway', periodStart: kind === 'subscription' ? periodStart : undefined, idempotencyKey }, true);
+    return this.recordDeliveryCompanyPayment(
+      companyId,
+      { id: payerId } as AuthedUser,
+      {
+        kind,
+        amount,
+        method: 'card_gateway',
+        periodStart: kind === 'subscription' ? periodStart : undefined,
+        idempotencyKey,
+      },
+      true,
+    );
   }
-  async reverseCardGatewayCompanyPayment(companyId: string, kind: 'subscription' | 'commission', amount: number, payerId: string) {
+  async reverseCardGatewayCompanyPayment(
+    companyId: string,
+    kind: 'subscription' | 'commission',
+    amount: number,
+    payerId: string,
+  ) {
     if (!(amount > 0)) return;
     const now = new Date();
     const periodStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-    await this.companyPayments.save(this.companyPayments.create({
-      companyId, kind, amount: -amount, method: 'card_gateway_refund', paidAt: now,
-      periodStart: kind === 'subscription' ? periodStart : null, periodEnd: null, source: 'live',
-    }));
-    await this.audit.save(this.audit.create({ actorId: payerId, action: 'delivery_company.payment_recorded',
-      resourceType: 'delivery_company', resourceId: companyId,
-      details: { kind, amount: -amount, method: 'card_gateway_refund', companyId } }));
+    await this.companyPayments.save(
+      this.companyPayments.create({
+        companyId,
+        kind,
+        amount: -amount,
+        method: 'card_gateway_refund',
+        paidAt: now,
+        periodStart: kind === 'subscription' ? periodStart : null,
+        periodEnd: null,
+        source: 'live',
+      }),
+    );
+    await this.audit.save(
+      this.audit.create({
+        actorId: payerId,
+        action: 'delivery_company.payment_recorded',
+        resourceType: 'delivery_company',
+        resourceId: companyId,
+        details: {
+          kind,
+          amount: -amount,
+          method: 'card_gateway_refund',
+          companyId,
+        },
+      }),
+    );
   }
   /** Owner-only: confirm a pending receipt — THIS is the only step
    *  that writes money: the ledger row + paid subscription + vendor
@@ -8075,48 +12230,84 @@ export class PeopleService {
    *  the same shape: a receipt whose month was settled manually after
    *  submission confirms without re-running
    *  finalizeSubscriptionPayment. */
-  async confirmSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+  async confirmSubscriptionReceipt(
+    admin: AuthedUser,
+    id: string,
+    reason?: string,
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // Batch2 ADM-010: confirm/reject both require a reason (audit).
-    if (!String(reason ?? '').trim()) throw new BadRequestException('اكتب سبب التأكيد — السبب إلزامي ويتسجّل في سجل التدقيق');
+    if (!String(reason ?? '').trim())
+      throw new BadRequestException(
+        'اكتب سبب التأكيد — السبب إلزامي ويتسجّل في سجل التدقيق',
+      );
     // R3 F1a (D117/D204) — serialised per receipt; one winner
     // extends paidUntil by exactly one month, losers Arabic 409.
     // Also serialised per vendor against manual cash-paid /
     // commission cash-paid (same money, other door).
-    const pre = UUID_RE.test(id) ? await this.subReceipts.findOne({ where: { id } }) : null;
+    const pre = UUID_RE.test(id)
+      ? await this.subReceipts.findOne({ where: { id } })
+      : null;
     const keys = [`sub-receipt:${id}`];
     if (pre) {
-      keys.push(pre.kind === 'commission'
-        ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`);
+      keys.push(
+        pre.kind === 'commission'
+          ? `commission-pay:${pre.vendorId}`
+          : `sub-pay:${pre.vendorId}`,
+      );
     }
-    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
-      pre ? (pre.kind === 'commission'
-        ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`) : null,
-      () => this.confirmSubscriptionReceiptLocked(admin, id, String(reason).trim())));
+    return runReceiptSerialized(keys, () =>
+      this.withVendorMoneyLock(
+        pre
+          ? pre.kind === 'commission'
+            ? `commission-pay:${pre.vendorId}`
+            : `sub-pay:${pre.vendorId}`
+          : null,
+        () =>
+          this.confirmSubscriptionReceiptLocked(
+            admin,
+            id,
+            String(reason).trim(),
+          ),
+      ),
+    );
   }
-  private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string, reason?: string, viaCardGateway = false) {
+  private async confirmSubscriptionReceiptLocked(
+    admin: AuthedUser,
+    id: string,
+    reason?: string,
+    viaCardGateway = false,
+  ) {
     // Security finish-32 (2026-12-08) — R35 (D-65): confirming a
     // receipt writes money to the ledger (finalizeSubscriptionPayment)
     // and re-activates the vendor: owner-only, like markCashPaid.
     // The route guard (`subscriptions.manage`) is grantable to staff.
     if (!viaCardGateway) await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الاشتراك غير موجود');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('إيصال الاشتراك غير موجود');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('إيصال الاشتراك غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     const _rv = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (_rv && !viaCardGateway) await assertNotSelfDealing(this.ds, admin, _rv.ownerId);
+    if (_rv && !viaCardGateway)
+      await assertNotSelfDealing(this.ds, admin, _rv.ownerId);
     if (r.status !== 'pending') {
-      throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
-        r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
+      throw new ConflictException(
+        RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
+          r.status === 'confirmed' ? 'مؤكد' : 'مرفوض',
+        ),
+      );
     }
     // No self-approval (2026-12-15): a delegated holder never
     // confirms his own activity's subscription/commission receipt.
-    const receiptVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!viaCardGateway) await assertNotSelfDealing(this.ds, admin, receiptVendor?.ownerId);
-    if ((r).kind === 'commission') {
+    const receiptVendor = await this.vendors.findOne({
+      where: { id: r.vendorId },
+    });
+    if (!viaCardGateway)
+      await assertNotSelfDealing(this.ds, admin, receiptVendor?.ownerId);
+    if (r.kind === 'commission') {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
       const summary = await this.subscriptionSummary(v, null, null);
@@ -8141,61 +12332,148 @@ export class PeopleService {
         // remainder first. Note the check is money-arrived, not
         // owed-is-0: an owed of 0 caused by a model switch (or a
         // cancelled order) settles nothing and must still refuse.
-        const paidSinceSubmit = (await this.payments.find({ where: { vendorId: r.vendorId } }))
-          .filter((p) => p.kind === 'commission' && new Date(p.paidAt) >= new Date(r.createdAt))
+        const paidSinceSubmit = (
+          await this.payments.find({ where: { vendorId: r.vendorId } })
+        )
+          .filter(
+            (p) =>
+              p.kind === 'commission' &&
+              new Date(p.paidAt) >= new Date(r.createdAt),
+          )
           .reduce((a, p) => a + Number(p.amount), 0);
         if (Number(r.amount) > paidSinceSubmit + 0.009) {
-          throw new ConflictException(`مبلغ الإيصال ${Number(r.amount)} أكبر من العمولة المستحقة (${owed}) — يمكن جزء منها اتدفع أصلًا`);
+          throw new ConflictException(
+            `مبلغ الإيصال ${Number(r.amount)} أكبر من العمولة المستحقة (${owed}) — يمكن جزء منها اتدفع أصلًا`,
+          );
         }
-        await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
+        await this.claimSubReceipt(r, 'confirmed', {
+          confirmedBy: admin.id,
+          confirmedAt: new Date(),
+        });
         // Revenue-followup-2 W2 (audit guidance) — this confirm moves
         // NO money, so it must NOT write 'commission.receipt_confirmed'
         // (that action denotes the confirm that settled the money) and
         // must NOT use 'commission.receipt_rejected' (that would
         // mislabel a genuinely-paid receipt). The resolution gets its
         // own distinct action: 'commission.receipt_already_settled'.
-        await this.audit.save(this.audit.create({
-          actorId: admin.id, actorName: await this.auditActorName(admin.id),
-          action: 'commission.receipt_already_settled', resourceType: 'subscription_payment_receipt',
-          resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
-            vendorId: r.vendorId, reason: reason ?? null, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
-            settledVia: 'commission.cash_paid', paidSinceSubmit: round2(paidSinceSubmit),
-          },
-        }));
+        await this.audit.save(
+          this.audit.create({
+            actorId: admin.id,
+            actorName: await this.auditActorName(admin.id),
+            action: 'commission.receipt_already_settled',
+            resourceType: 'subscription_payment_receipt',
+            resourceId: r.id,
+            resourceName: v?.nameAr ?? null,
+            details: {
+              vendorId: r.vendorId,
+              reason: reason ?? null,
+              amount: Number(r.amount),
+              method: r.method,
+              receiptNumber: r.receiptNumber ?? null,
+              settledVia: 'commission.cash_paid',
+              paidSinceSubmit: round2(paidSinceSubmit),
+            },
+          }),
+        );
         // F32: via notify() — adds sender + best-effort push.
-        await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
+        await this.notify(
+          v.ownerId,
+          'commission',
+          'تم تأكيد إيصال عمولتك',
           `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
-          { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, alreadySettled: true, senderName: 'مالك المنصة' });
-        await this.notifyTeamPaymentsView(v, 'commission', 'تم تأكيد إيصال عمولة نشاطكم',
+          {
+            vendorId: v.id,
+            subscriptionReceiptId: r.id,
+            amount: Number(r.amount),
+            method: r.method,
+            alreadySettled: true,
+            senderName: 'مالك المنصة',
+          },
+        );
+        await this.notifyTeamPaymentsView(
+          v,
+          'commission',
+          'تم تأكيد إيصال عمولة نشاطكم',
           `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
-          { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
+          {
+            vendorId: v.id,
+            subscriptionReceiptId: r.id,
+            amount: Number(r.amount),
+            method: r.method,
+            senderName: 'مالك المنصة',
+          },
+        );
         return { ...r, alreadySettled: true };
       }
-      await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
-      try {
-      await this.recordPayment({
-        vendorId: r.vendorId, subscriptionId: null, kind: 'commission',
-        amount: Number(r.amount), method: r.method, paidAt: new Date(),
+      await this.claimSubReceipt(r, 'confirmed', {
+        confirmedBy: admin.id,
+        confirmedAt: new Date(),
       });
-      // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المؤكدة تُخصم
-      // من أقدم الكشوف المعلّقة أولًا — فالكشف يتحول «مدفوع» حين
-      // يغطيه ما سُدد. تأكيد العمولة لا يمس تفعيل الشهر إطلاقًا
-      // (التفعيل بالاشتراك بس — الحالة أ/ج من المصفوفة).
-      await this.applyCommissionPaymentToStatements(r.vendorId, Number(r.amount));
-      } catch (e) { await this.revertSubReceiptClaim(r); throw e; }
-      await this.audit.save(this.audit.create({
-        actorId: admin.id, actorName: await this.auditActorName(admin.id),
-        action: 'commission.receipt_confirmed', resourceType: 'subscription_payment_receipt',
-        resourceId: r.id, resourceName: v?.nameAr ?? null,
-        details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null, reason: reason ?? null },
-      }));
+      try {
+        await this.recordPayment({
+          vendorId: r.vendorId,
+          subscriptionId: null,
+          kind: 'commission',
+          amount: Number(r.amount),
+          method: r.method,
+          paidAt: new Date(),
+        });
+        // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المؤكدة تُخصم
+        // من أقدم الكشوف المعلّقة أولًا — فالكشف يتحول «مدفوع» حين
+        // يغطيه ما سُدد. تأكيد العمولة لا يمس تفعيل الشهر إطلاقًا
+        // (التفعيل بالاشتراك بس — الحالة أ/ج من المصفوفة).
+        await this.applyCommissionPaymentToStatements(
+          r.vendorId,
+          Number(r.amount),
+        );
+      } catch (e) {
+        await this.revertSubReceiptClaim(r);
+        throw e;
+      }
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          actorName: await this.auditActorName(admin.id),
+          action: 'commission.receipt_confirmed',
+          resourceType: 'subscription_payment_receipt',
+          resourceId: r.id,
+          resourceName: v?.nameAr ?? null,
+          details: {
+            vendorId: r.vendorId,
+            amount: Number(r.amount),
+            method: r.method,
+            receiptNumber: r.receiptNumber ?? null,
+            reason: reason ?? null,
+          },
+        }),
+      );
       // F32: via notify() — adds sender + best-effort push.
-      await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
+      await this.notify(
+        v.ownerId,
+        'commission',
+        'تم تأكيد إيصال عمولتك',
         `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
-        { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'commission', 'تم تأكيد إيصال عمولة نشاطكم',
+        {
+          vendorId: v.id,
+          subscriptionReceiptId: r.id,
+          amount: Number(r.amount),
+          method: r.method,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'commission',
+        'تم تأكيد إيصال عمولة نشاطكم',
         `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
-        { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
+        {
+          vendorId: v.id,
+          subscriptionReceiptId: r.id,
+          amount: Number(r.amount),
+          method: r.method,
+          senderName: 'مالك المنصة',
+        },
+      );
       return { ...r };
     }
     // النموذج المتدحرج (أحمد 2026-12-09) — «تسوية مسبقة» تُقاس
@@ -8212,44 +12490,82 @@ export class PeopleService {
       ? await this.subs.findOne({ where: { id: r.subscriptionId } })
       : await this.vendorSubscription(r.vendorId);
     if (_cancelCheck && _cancelCheck.status === 'cancelled') {
-      throw new ConflictException('الاشتراك ده ملغي — ارفض الإيصال واعمل اشتراك جديد بدلًا منه');
+      throw new ConflictException(
+        'الاشتراك ده ملغي — ارفض الإيصال واعمل اشتراك جديد بدلًا منه',
+      );
     }
-    const subPayments = (await this.payments.find({ where: { vendorId: r.vendorId } }))
-      .filter((p) => p.kind === 'subscription');
+    const subPayments = (
+      await this.payments.find({ where: { vendorId: r.vendorId } })
+    ).filter((p) => p.kind === 'subscription');
     const paidSinceSubmit = subPayments
       .filter((p) => new Date(p.paidAt) >= new Date(r.createdAt))
       .reduce((a, p) => a + Number(p.amount), 0);
     const receiptMonth = this.monthOf(new Date(r.createdAt));
     if (Number(r.amount) <= paidSinceSubmit + 0.009) {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-      await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
+      await this.claimSubReceipt(r, 'confirmed', {
+        confirmedBy: admin.id,
+        confirmedAt: new Date(),
+      });
       // Revenue-followup-2 W2 (audit guidance) — same as the commission
       // branch: no money moves here, so the resolution gets its own
       // distinct action, never 'subscription.receipt_confirmed' (the
       // money-settling confirm) and never 'subscription.receipt_rejected'.
-      await this.audit.save(this.audit.create({
-        actorId: admin.id, actorName: await this.auditActorName(admin.id),
-        action: 'subscription.receipt_already_settled', resourceType: 'subscription_payment_receipt',
-        resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
-          vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
-          receiptMonth, settledVia: 'manual',
-        },
-      }));
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          actorName: await this.auditActorName(admin.id),
+          action: 'subscription.receipt_already_settled',
+          resourceType: 'subscription_payment_receipt',
+          resourceId: r.id,
+          resourceName: v?.nameAr ?? null,
+          details: {
+            vendorId: r.vendorId,
+            amount: Number(r.amount),
+            method: r.method,
+            receiptNumber: r.receiptNumber ?? null,
+            receiptMonth,
+            settledVia: 'manual',
+          },
+        }),
+      );
       if (v) {
         // F32: via notify() — adds sender + best-effort push.
-        await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
+        await this.notify(
+          v.ownerId,
+          'subscription',
+          'تم تسجيل دفعة اشتراكك',
           `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(r.method)}) — حسابك نشط.`,
-          { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, subscriptionReceiptId: r.id, alreadySettled: true, senderName: 'مالك المنصة' });
-        await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفعة اشتراك نشاطكم',
+          {
+            vendorId: v.id,
+            subscriptionId: r.subscriptionId ?? null,
+            method: r.method,
+            subscriptionReceiptId: r.id,
+            alreadySettled: true,
+            senderName: 'مالك المنصة',
+          },
+        );
+        await this.notifyTeamPaymentsView(
+          v,
+          'subscription',
+          'تم تسجيل دفعة اشتراك نشاطكم',
           `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(r.method)}).`,
-          { vendorId: v.id, method: r.method, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
+          {
+            vendorId: v.id,
+            method: r.method,
+            subscriptionReceiptId: r.id,
+            senderName: 'مالك المنصة',
+          },
+        );
       }
       await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
       return { ...r, alreadySettled: true };
     }
     const s = r.subscriptionId
       ? await this.subs.findOne({ where: { id: r.subscriptionId } })
-      : await this.vendorSubscription(r.vendorId).then((x) => (x ? this.subs.findOne({ where: { id: x.id } }) : null));
+      : await this.vendorSubscription(r.vendorId).then((x) =>
+          x ? this.subs.findOne({ where: { id: x.id } }) : null,
+        );
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
     // تدفق التفعيل/الرسوم: إيصال بمبلغ الشروط المعلّقة يطبّقها قبل
     // كتابة الدفتر عشان المبلغ المسجل يكون الجديد؛ ورسوم مستقبلية
@@ -8258,54 +12574,112 @@ export class PeopleService {
       const vrow = await this.vendors.findOne({ where: { id: r.vendorId } });
       const p = vrow ? normalizePendingTerms(vrow.pendingTerms) : null;
       const today = dayStr(new Date())!;
-      if (vrow && p && p.amountMonthly > 0 && Math.abs(p.amountMonthly - Number(r.amount)) <= 0.009) {
-        if (p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate) {
-          await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
-          try {
-          await this.recordPayment({
-            vendorId: r.vendorId, subscriptionId: s.id, kind: 'subscription',
-            amount: Number(r.amount), method: r.method, paidAt: new Date(),
-            period: { first: p.effectiveDate, last: addCalendarMonth(p.effectiveDate, 1) },
+      if (
+        vrow &&
+        p &&
+        p.amountMonthly > 0 &&
+        Math.abs(p.amountMonthly - Number(r.amount)) <= 0.009
+      ) {
+        if (
+          p.kind === 'fee_change' &&
+          p.effectiveDate &&
+          today < p.effectiveDate
+        ) {
+          await this.claimSubReceipt(r, 'confirmed', {
+            confirmedBy: admin.id,
+            confirmedAt: new Date(),
           });
-          } catch (e) { await this.revertSubReceiptClaim(r); throw e; }
-          await this.audit.save(this.audit.create({
-            actorId: admin.id, actorName: await this.auditActorName(admin.id),
-            action: 'subscription.receipt_confirmed', resourceType: 'subscription_payment_receipt',
-            resourceId: r.id, resourceName: vrow.nameAr,
-            details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null, feeChangeEffectiveDate: p.effectiveDate },
-          }));
+          try {
+            await this.recordPayment({
+              vendorId: r.vendorId,
+              subscriptionId: s.id,
+              kind: 'subscription',
+              amount: Number(r.amount),
+              method: r.method,
+              paidAt: new Date(),
+              period: {
+                first: p.effectiveDate,
+                last: addCalendarMonth(p.effectiveDate, 1),
+              },
+            });
+          } catch (e) {
+            await this.revertSubReceiptClaim(r);
+            throw e;
+          }
+          await this.audit.save(
+            this.audit.create({
+              actorId: admin.id,
+              actorName: await this.auditActorName(admin.id),
+              action: 'subscription.receipt_confirmed',
+              resourceType: 'subscription_payment_receipt',
+              resourceId: r.id,
+              resourceName: vrow.nameAr,
+              details: {
+                vendorId: r.vendorId,
+                amount: Number(r.amount),
+                method: r.method,
+                receiptNumber: r.receiptNumber ?? null,
+                feeChangeEffectiveDate: p.effectiveDate,
+              },
+            }),
+          );
           await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
           return { ...r };
         }
         await this.applyPendingTerms(vrow, p);
       }
     }
-    await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
-    try {
-    await this.finalizeSubscriptionPayment(s, {
-      method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
-      amount: Number(r.amount),
-      auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null, reason: reason ?? null },
-      receiptId: r.id,
+    await this.claimSubReceipt(r, 'confirmed', {
+      confirmedBy: admin.id,
+      confirmedAt: new Date(),
     });
-    } catch (e) { await this.revertSubReceiptClaim(r); throw e; }
+    try {
+      await this.finalizeSubscriptionPayment(s, {
+        method: r.method,
+        admin,
+        auditAction: 'subscription.receipt_confirmed',
+        amount: Number(r.amount),
+        auditDetails: {
+          receiptId: r.id,
+          receiptNumber: r.receiptNumber ?? null,
+          reason: reason ?? null,
+        },
+        receiptId: r.id,
+      });
+    } catch (e) {
+      await this.revertSubReceiptClaim(r);
+      throw e;
+    }
     return { ...r };
   }
   /** Owner-only: reject a pending receipt (money never moved — no
    *  ledger write, no status change). The vendor is told why. */
-  async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+  async rejectSubscriptionReceipt(
+    admin: AuthedUser,
+    id: string,
+    reason?: string,
+  ) {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
-    if (!String(reason ?? '').trim()) throw new BadRequestException('اكتب سبب الرفض — السبب إلزامي ويتسجّل في سجل التدقيق');
-    return runReceiptSerialized([`sub-receipt:${id}`],
-      () => this.rejectSubscriptionReceiptLocked(admin, id, reason));
+    if (!String(reason ?? '').trim())
+      throw new BadRequestException(
+        'اكتب سبب الرفض — السبب إلزامي ويتسجّل في سجل التدقيق',
+      );
+    return runReceiptSerialized([`sub-receipt:${id}`], () =>
+      this.rejectSubscriptionReceiptLocked(admin, id, reason),
+    );
   }
-  private async rejectSubscriptionReceiptLocked(admin: AuthedUser, id: string, reason?: string) {
+  private async rejectSubscriptionReceiptLocked(
+    admin: AuthedUser,
+    id: string,
+    reason?: string,
+  ) {
     // Security finish-32 (2026-12-08) — R35 (D-65): same owner-only
     // rule as confirmSubscriptionReceipt above (the route guard
     // `subscriptions.manage` is grantable to staff).
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الاشتراك غير موجود');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('إيصال الاشتراك غير موجود');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('إيصال الاشتراك غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
@@ -8313,33 +12687,63 @@ export class PeopleService {
     const _rv = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (_rv) await assertNotSelfDealing(this.ds, admin, _rv.ownerId);
     if (r.status !== 'pending') {
-      throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
-        r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
+      throw new ConflictException(
+        RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
+          r.status === 'confirmed' ? 'مؤكد' : 'مرفوض',
+        ),
+      );
     }
-    const rejectVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
+    const rejectVendor = await this.vendors.findOne({
+      where: { id: r.vendorId },
+    });
     await assertNotSelfDealing(this.ds, admin, rejectVendor?.ownerId);
-    await this.claimSubReceipt(r, 'rejected', { rejectReason: String(reason ?? '').trim() || null });
+    await this.claimSubReceipt(r, 'rejected', {
+      rejectReason: String(reason ?? '').trim() || null,
+    });
     // R65 — a commission receipt is rejected with commission wording
     // and its own audit action (the money never moved either way).
-    const isCommission = (r).kind === 'commission';
+    const isCommission = r.kind === 'commission';
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v) {
       // F32: via notify() — adds sender + best-effort push.
-      await this.notify(v.ownerId, isCommission ? 'commission' : 'subscription',
+      await this.notify(
+        v.ownerId,
+        isCommission ? 'commission' : 'subscription',
         isCommission ? 'إيصال عمولتك لم يُعتمد' : 'إيصال اشتراكك لم يُعتمد',
         isCommission
           ? `لم يعتمد المالك إيصال دفع عمولة «${v.nameAr}» (${paymentMethodAr(r.method)})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`
           : `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${paymentMethodAr(r.method)})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
-        { vendorId: v.id, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, isCommission ? 'commission' : 'subscription',
-        isCommission ? 'إيصال عمولة نشاطكم لم يُعتمد' : 'إيصال اشتراك نشاطكم لم يُعتمد',
+        {
+          vendorId: v.id,
+          subscriptionReceiptId: r.id,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        isCommission ? 'commission' : 'subscription',
+        isCommission
+          ? 'إيصال عمولة نشاطكم لم يُعتمد'
+          : 'إيصال اشتراك نشاطكم لم يُعتمد',
         `لم يعتمد المالك إيصال دفع ${isCommission ? 'عمولة' : 'اشتراك'} «${v.nameAr}» (${paymentMethodAr(r.method)})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''}.`,
-        { vendorId: v.id, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
+        {
+          vendorId: v.id,
+          subscriptionReceiptId: r.id,
+          senderName: 'مالك المنصة',
+        },
+      );
     }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: isCommission ? 'commission.receipt_rejected' : 'subscription.receipt_rejected', resourceType: 'subscription_payment_receipt',
-      resourceId: r.id, details: { vendorId: r.vendorId, reason: r.rejectReason },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: isCommission
+          ? 'commission.receipt_rejected'
+          : 'subscription.receipt_rejected',
+        resourceType: 'subscription_payment_receipt',
+        resourceId: r.id,
+        details: { vendorId: r.vendorId, reason: r.rejectReason },
+      }),
+    );
     return { ...r };
   }
   /** Single owner endpoint that FULLY re-activates a vendor (D3):
@@ -8347,20 +12751,31 @@ export class PeopleService {
    *  any grace flag, so ordering works again immediately. If the
    *  subscription period already ended, it restarts from today (+1 month).
    *  Idempotent — calling it on an already-active vendor is a no-op. */
-  async reactivateVendor(vendorId: string, admin: AuthedUser, tz?: string | null) {
+  async reactivateVendor(
+    vendorId: string,
+    admin: AuthedUser,
+    tz?: string | null,
+  ) {
     // Phase4 workflow2: serialise with the sub-pay doors (same key)
     // — cancel/pay/grace/reactivate/suspend were plain saves racing
     // each other; a cancelled subscription could be resurrected.
     return runReceiptSerialized([`sub-pay:${vendorId}`], () =>
-      this.withVendorMoneyLock(`sub-pay:${vendorId}`,
-        () => this.reactivateVendorLocked(vendorId, admin, tz)));
+      this.withVendorMoneyLock(`sub-pay:${vendorId}`, () =>
+        this.reactivateVendorLocked(vendorId, admin, tz),
+      ),
+    );
   }
-  private async reactivateVendorLocked(vendorId: string, admin: AuthedUser, tz?: string | null) {
+  private async reactivateVendorLocked(
+    vendorId: string,
+    admin: AuthedUser,
+    tz?: string | null,
+  ) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
@@ -8374,12 +12789,14 @@ export class PeopleService {
       v.status = 'approved';
       await this.vendors.save(v);
     }
-    let s = await this.vendorSubscription(vendorId);
+    const s = await this.vendorSubscription(vendorId);
     // Phase4 workflow2 (HIGH, sequential): cancelled is terminal —
     // reactivate used to flip it to 'grace' (wasPaymentSuspended)
     // with a fresh graceUntil/endsAt, silently undoing termination.
     if (s && s.status === 'cancelled') {
-      throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
+      throw new ConflictException(
+        'الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه',
+      );
     }
     let reactivationGraceUntil: string | null = null;
     if (s) {
@@ -8403,9 +12820,16 @@ export class PeopleService {
       // remains the durable cure. A reactivation with no payment
       // suspension behind it (already-active subscription) changes
       // nothing about grace.
-      const wasPaymentSuspended = (v.status === 'suspended' && !manualOff)
-        || s.status === 'suspended' || s.status === 'past_due' || s.status === 'grace';
-      if (s.status === 'suspended' || s.status === 'past_due' || s.status === 'grace') {
+      const wasPaymentSuspended =
+        (v.status === 'suspended' && !manualOff) ||
+        s.status === 'suspended' ||
+        s.status === 'past_due' ||
+        s.status === 'grace';
+      if (
+        s.status === 'suspended' ||
+        s.status === 'past_due' ||
+        s.status === 'grace'
+      ) {
         s.status = 'active';
       }
       s.graceUntil = null;
@@ -8427,27 +12851,56 @@ export class PeopleService {
       await this.subs.save(s);
       reactivationGraceUntil = graceUntil;
     }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'vendor.reactivated', resourceType: 'vendor',
-      resourceId: vendorId, details: { subscriptionId: s?.id ?? null, manuallySuspended: manualOff, graceUntil: reactivationGraceUntil },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'vendor.reactivated',
+        resourceType: 'vendor',
+        resourceId: vendorId,
+        details: {
+          subscriptionId: s?.id ?? null,
+          manuallySuspended: manualOff,
+          graceUntil: reactivationGraceUntil,
+        },
+      }),
+    );
     // R4-D414: إعادة التفعيل كانت صامتة — التاجر وفريقه المالي
     // يعرفون إن النشاط رجع يشتغل ومهلة السماح لو موجودة. لو
     // الإيقاف يدوي من المالك والنشاط لسه واقف، مفيش «رجع يشتغل».
     if (!(manualOff && v.status === 'suspended')) {
-      await this.notify(v.ownerId, 'vendor_reactivated', 'رجع نشاطك يشتغل',
+      await this.notify(
+        v.ownerId,
+        'vendor_reactivated',
+        'رجع نشاطك يشتغل',
         `أعاد مالك المنصة تفعيل نشاط «${v.nameAr}»${reactivationGraceUntil ? ` — عندك مهلة سماح لحد ${reactivationGraceUntil} لسداد المستحق` : ''} — النشاط شغال من جديد.`,
-        { vendorId: v.id, graceUntil: reactivationGraceUntil, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'vendor_reactivated', 'رجع نشاطكم يشتغل',
+        {
+          vendorId: v.id,
+          graceUntil: reactivationGraceUntil,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'vendor_reactivated',
+        'رجع نشاطكم يشتغل',
         `أعاد مالك المنصة تفعيل نشاط «${v.nameAr}»${reactivationGraceUntil ? ` — مهلة سماح لحد ${reactivationGraceUntil}` : ''}.`,
-        { vendorId: v.id, graceUntil: reactivationGraceUntil, senderName: 'مالك المنصة' });
+        {
+          vendorId: v.id,
+          graceUntil: reactivationGraceUntil,
+          senderName: 'مالك المنصة',
+        },
+      );
     }
     // Fix round 6, I2 — the caller can tell the toggle is still off.
     // Fix round 8 (ratings honesty) — the raw vendor row carries
     // ratingAvg 4.x with ratingCount 0; the returned copy nulls it.
     return {
-      vendor: { ...v, ratingAvg: v.ratingCount === 0 ? null : Number(v.ratingAvg) },
-      subscription: s, manuallySuspended: manualOff,
+      vendor: {
+        ...v,
+        ratingAvg: v.ratingCount === 0 ? null : Number(v.ratingAvg),
+      },
+      subscription: s,
+      manuallySuspended: manualOff,
       vendorStillSuspended: manualOff && v.status === 'suspended',
     };
   }
@@ -8455,10 +12908,15 @@ export class PeopleService {
    *  was already suspended is re-activated by the extension — grace means
    *  the store keeps operating (D3: ordering must not stay blocked). */
   async extendGrace(id: string, admin: AuthedUser, days: number) {
-    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const pre = UUID_RE.test(id)
+      ? await this.subs.findOne({ where: { id } })
+      : null;
     const key = pre ? `sub-pay:${pre.vendorId}` : `sub-pay-sub:${id}`;
-    return runReceiptSerialized([key], () => this.withVendorMoneyLock(
-      pre ? key : null, () => this.extendGraceLocked(id, admin, days)));
+    return runReceiptSerialized([key], () =>
+      this.withVendorMoneyLock(pre ? key : null, () =>
+        this.extendGraceLocked(id, admin, days),
+      ),
+    );
   }
   private async extendGraceLocked(id: string, admin: AuthedUser, days: number) {
     // R35 (D-65) — see markCashPaid.
@@ -8472,9 +12930,14 @@ export class PeopleService {
     // never decide his OWN activity's money/status — owner exempt.
     const _gv = await this.vendors.findOne({ where: { id: s.vendorId } });
     if (_gv) await assertNotSelfDealing(this.ds, admin, _gv.ownerId);
-    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
+    if (s.status === 'cancelled')
+      throw new ConflictException(
+        'الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه',
+      );
     if (!Number.isInteger(days) || days < 1 || days > 60) {
-      throw new BadRequestException('عدد الأيام لازم يكون عددًا صحيحًا بين 1 و60');
+      throw new BadRequestException(
+        'عدد الأيام لازم يكون عددًا صحيحًا بين 1 و60',
+      );
     }
     const base = s.graceUntil ? new Date(s.graceUntil) : new Date(s.endsAt);
     base.setDate(base.getDate() + days);
@@ -8489,19 +12952,44 @@ export class PeopleService {
       v.status = 'approved';
       await this.vendors.save(v);
     }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'subscription.grace_extended', resourceType: 'subscription',
-      resourceId: id, details: { days, graceUntil: s.graceUntil },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'subscription.grace_extended',
+        resourceType: 'subscription',
+        resourceId: id,
+        details: { days, graceUntil: s.graceUntil },
+      }),
+    );
     // R35 (N-D3): the VENDOR OWNER is told his payment deadline moved.
     if (v) {
       // F32: via notify() — adds sender + best-effort push.
-      await this.notify(v.ownerId, 'subscription', 'تم تمديد مهلة السداد',
+      await this.notify(
+        v.ownerId,
+        'subscription',
+        'تم تمديد مهلة السداد',
         `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
-        { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'subscription', 'تم تمديد مهلة السداد',
+        {
+          subscriptionId: s.id,
+          vendorId: s.vendorId,
+          days,
+          graceUntil: s.graceUntil,
+          senderName: 'مالك المنصة',
+        },
+      );
+      await this.notifyTeamPaymentsView(
+        v,
+        'subscription',
+        'تم تمديد مهلة السداد',
         `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
-        { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil, senderName: 'مالك المنصة' });
+        {
+          subscriptionId: s.id,
+          vendorId: s.vendorId,
+          days,
+          graceUntil: s.graceUntil,
+          senderName: 'مالك المنصة',
+        },
+      );
     }
     return s;
   }
@@ -8516,12 +13004,13 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const _sv = await this.vendors.findOne({ where: { id: vendorId } });
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
     // never decide his OWN activity's money/status — owner exempt.
     if (_sv) await assertNotSelfDealing(this.ds, admin, _sv.ownerId);
-    if (_sv && await isManagerOf(this.ds, admin.id, _sv.ownerId)) {
+    if (_sv && (await isManagerOf(this.ds, admin.id, _sv.ownerId))) {
       throw new ForbiddenException('ممنوع توقف نشاط مديرك — حماية التسلسل');
     }
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
@@ -8537,14 +13026,20 @@ export class PeopleService {
    *  undone by a payment or a sweep. 409 when already cancelled. */
   async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
     return runReceiptSerialized([`sub-pay:${vendorId}`], () =>
-      this.withVendorMoneyLock(`sub-pay:${vendorId}`,
-        () => this.cancelVendorSubscriptionLocked(vendorId, admin)));
+      this.withVendorMoneyLock(`sub-pay:${vendorId}`, () =>
+        this.cancelVendorSubscriptionLocked(vendorId, admin),
+      ),
+    );
   }
-  private async cancelVendorSubscriptionLocked(vendorId: string, admin: AuthedUser) {
+  private async cancelVendorSubscriptionLocked(
+    vendorId: string,
+    admin: AuthedUser,
+  ) {
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // Self-dealing (roles audit 2026-12-15): a delegated holder may
@@ -8552,68 +13047,120 @@ export class PeopleService {
     await assertNotSelfDealing(this.ds, admin, v.ownerId);
     const s = await this.vendorSubscription(vendorId);
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
-    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ملغي أصلًا');
+    if (s.status === 'cancelled')
+      throw new ConflictException('الاشتراك ملغي أصلًا');
     const today = dayStr(new Date())!;
     const row = await this.subs.findOne({ where: { id: s.id } });
     if (!row) throw new NotFoundException('الاشتراك غير موجود');
-    row.status = 'cancelled'; row.endsAt = today; row.graceUntil = null;
+    row.status = 'cancelled';
+    row.endsAt = today;
+    row.graceUntil = null;
     await this.subs.save(row);
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'subscription.cancelled', resourceType: 'subscription', resourceId: row.id,
-      resourceName: v.nameAr, details: { vendorId, endsAt: today },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'subscription.cancelled',
+        resourceType: 'subscription',
+        resourceId: row.id,
+        resourceName: v.nameAr,
+        details: { vendorId, endsAt: today },
+      }),
+    );
     // F32: via notify() — adds sender + best-effort push.
-    await this.notifyTeamPaymentsView(v, 'subscription', 'تم إنهاء اشتراك نشاطكم',
+    await this.notifyTeamPaymentsView(
+      v,
+      'subscription',
+      'تم إنهاء اشتراك نشاطكم',
       `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}».`,
-      { vendorId, senderName: 'مالك المنصة' });
-    await this.notify(v.ownerId, 'subscription', 'تم إنهاء اشتراك نشاطك',
+      { vendorId, senderName: 'مالك المنصة' },
+    );
+    await this.notify(
+      v.ownerId,
+      'subscription',
+      'تم إنهاء اشتراك نشاطك',
       `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» — تواصل مع الإدارة إن أردت اشتراكًا جديدًا.`,
-      { vendorId, senderName: 'مالك المنصة' });
-    return { ...row, amountMonthly: s.amountMonthly ?? null, planName: s.planName ?? null };
+      { vendorId, senderName: 'مالك المنصة' },
+    );
+    return {
+      ...row,
+      amountMonthly: s.amountMonthly ?? null,
+      planName: s.planName ?? null,
+    };
   }
   /** R35 (P1-4) — the shared suspension writer: manual (owner button)
    *  and automatic (daily job) suspensions go through the same path
    *  so they can never diverge. `actorId` is null for the system job.
    *  The vendor AND every active admin are notified. */
-  async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {
+  async suspendVendorInternal(
+    vendorId: string,
+    reason: string,
+    actorId?: string | null,
+  ) {
     // Phase4 workflow2: same sub-pay serialisation — the daily job
     // suspending while a payment/cancel lands must not overwrite a
     // terminal 'cancelled' back to revivable 'suspended' (the old
     // status check was check-then-plain-save).
     return runReceiptSerialized([`sub-pay:${vendorId}`], () =>
-      this.withVendorMoneyLock(`sub-pay:${vendorId}`,
-        () => this.suspendVendorInternalLocked(vendorId, reason, actorId)));
+      this.withVendorMoneyLock(`sub-pay:${vendorId}`, () =>
+        this.suspendVendorInternalLocked(vendorId, reason, actorId),
+      ),
+    );
   }
-  private async suspendVendorInternalLocked(vendorId: string, reason: string, actorId?: string | null) {
+  private async suspendVendorInternalLocked(
+    vendorId: string,
+    reason: string,
+    actorId?: string | null,
+  ) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
+    v.status = 'suspended';
+    v.manuallySuspended = false;
+    await this.vendors.save(v);
     const s = await this.vendorSubscription(vendorId);
     // Ultimate-business audit: suspending must not overwrite a
     // terminal cancelled subscription back into a revivable state.
-    if (s && s.status !== 'cancelled') { s.status = 'suspended'; await this.subs.save(s); }
-    await this.audit.save(this.audit.create({
-      actorId: actorId ?? undefined, action: 'vendor.suspended', resourceType: 'vendor', resourceId: vendorId,
-      details: { reason },
-    }));
+    if (s && s.status !== 'cancelled') {
+      s.status = 'suspended';
+      await this.subs.save(s);
+    }
+    await this.audit.save(
+      this.audit.create({
+        actorId: actorId ?? undefined,
+        action: 'vendor.suspended',
+        resourceType: 'vendor',
+        resourceId: vendorId,
+        details: { reason },
+      }),
+    );
     // F32: via notify()/notifyAdmins — adds sender + best-effort push.
     // R4-D449/D445: التعليق اليدوي لا يُعلَّل بتأخر السداد، والسبب
     // للأدمن بالعربي لا manual/owed … EGP خامًا.
     const manual = reason === 'manual';
-    await this.notify(v.ownerId, 'subscription_suspended', 'تم تعليق نشاطك مؤقتًا',
+    await this.notify(
+      v.ownerId,
+      'subscription_suspended',
+      'تم تعليق نشاطك مؤقتًا',
       manual
         ? `تم تعليق نشاط «${v.nameAr}» مؤقتًا بقرار من إدارة المنصة — تواصل مع الإدارة لمعرفة التفاصيل وإعادة التفعيل.`
         : `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب ${suspensionReasonAr(reason)} — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
-      { vendorId, reason, senderName: 'مالك المنصة' });
-    await this.notifyTeamPaymentsView(v, 'subscription_suspended', 'تم تعليق نشاطكم مؤقتًا',
+      { vendorId, reason, senderName: 'مالك المنصة' },
+    );
+    await this.notifyTeamPaymentsView(
+      v,
+      'subscription_suspended',
+      'تم تعليق نشاطكم مؤقتًا',
       manual
         ? `تم تعليق نشاط «${v.nameAr}» مؤقتًا بقرار من إدارة المنصة.`
         : `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب ${suspensionReasonAr(reason)}.`,
-      { vendorId, reason, senderName: 'مالك المنصة' });
-    await this.notifyAdmins('subscription_suspended',
+      { vendorId, reason, senderName: 'مالك المنصة' },
+    );
+    await this.notifyAdmins(
+      'subscription_suspended',
       manual ? 'تم تعليق نشاط يدويًا' : 'تم تعليق نشاط بسبب تأخر السداد',
       `تم تعليق نشاط «${v.nameAr}» مؤقتًا — السبب: ${suspensionReasonAr(reason)}.`,
-      { vendorId, reason }, actorId ? [actorId] : []);
+      { vendorId, reason },
+      actorId ? [actorId] : [],
+    );
     return v;
   }
   /** R35 (P1-5) — ONE real due reminder: a Notification row to the
@@ -8625,17 +13172,25 @@ export class PeopleService {
    *  the owner panel's «إرسال تنبيه دفع» button calls the same
    *  method with force=true. The old frontend sendReminder() only
    *  bumped a local counter and never reached the vendor. */
-  async sendDueReminder(vendorId: string, opts: { force?: boolean; actorId?: string | null } = {}) {
+  async sendDueReminder(
+    vendorId: string,
+    opts: { force?: boolean; actorId?: string | null } = {},
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    const sub = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const sub = await this.subs.findOne({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+    });
     if (!sub) return { sent: false, reason: 'no_subscription', vendorId };
     // R65 — a commission-only vendor gets no subscription reminders
     // (no dues exist to remind about). A legacy subscription row does
     // not change that — the model, not the row, decides.
-    if ((v).revenueModel === 'commission') return { sent: false, reason: 'commission_only', vendorId };
+    if (v.revenueModel === 'commission')
+      return { sent: false, reason: 'commission_only', vendorId };
     const summary = await this.subscriptionSummary(v, null, null);
     const today = dayStr(new Date())!;
     const endsAt = summary.endsAt;
@@ -8645,7 +13200,13 @@ export class PeopleService {
     // يُذكَّر به أبدًا — إشعار «عليك صفر» لا يُرسَل، لا هنا ولا في
     // السويب ولا في المهمة اليومية (كلها تمر من هنا).
     if (amountMonthly <= 0) {
-      return { sent: false, reason: 'zero_amount', vendorId, owedMonths: 0, owedAmount: 0 };
+      return {
+        sent: false,
+        reason: 'zero_amount',
+        vendorId,
+        owedMonths: 0,
+        owedAmount: 0,
+      };
     }
     const dueWithin7 = !!endsAt && endsAt <= addCalendarDays(today, 7); // R4-D426
     const owedMonths = Number(summary.owedMonths ?? 0);
@@ -8654,17 +13215,31 @@ export class PeopleService {
     // (حتى لو قال التقويم «لا شيء مستحق» — وهو لا يقوله عمليًا).
     const rollingExpired = !!paidUntil && today >= paidUntil;
     if (!opts.force && owedMonths <= 0 && !dueWithin7 && !rollingExpired) {
-      return { sent: false, reason: 'not_due', vendorId, owedMonths, owedAmount };
+      return {
+        sent: false,
+        reason: 'not_due',
+        vendorId,
+        owedMonths,
+        owedAmount,
+      };
     }
     if (!opts.force) {
-      const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
-      const recent = await this.notifications.createQueryBuilder('n')
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const recent = await this.notifications
+        .createQueryBuilder('n')
         .where('n."userId" = :userId', { userId: v.ownerId })
         .andWhere('n.type = :type', { type: 'subscription_due_reminder' })
         .andWhere('n."createdAt" >= :since', { since: startOfDay })
         .getMany();
       if (recent.some((n) => n.data?.vendorId === vendorId)) {
-        return { sent: false, reason: 'already_sent_today', vendorId, owedMonths, owedAmount };
+        return {
+          sent: false,
+          reason: 'already_sent_today',
+          vendorId,
+          owedMonths,
+          owedAmount,
+        };
       }
     }
     const graceUntil = sub.graceUntil ?? null;
@@ -8682,12 +13257,36 @@ export class PeopleService {
           ? `اشتراك نشاط «${v.nameAr}» مستحق: ${owedAmount} جنيه عن ${owedMonths} شهر${graceUntil ? ` — فترة السماح تنتهي ${graceUntil}` : ''} — سدّد (نقدي أو محفظة أو إنستاباي أو حساب بنكي) قبل التعليق المؤقت.`
           : `اشتراك نشاط «${v.nameAr}» ينتهي ${endsAt} — ${amountMonthly} جنيه شهريًا — جدّد قبل انتهاء الفترة.`;
     // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-    await this.notify(v.ownerId, 'subscription_due_reminder', 'تذكير بدفع الاشتراك الشهري',
+    await this.notify(
+      v.ownerId,
+      'subscription_due_reminder',
+      'تذكير بدفع الاشتراك الشهري',
       body,
-      { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt, paidUntil, senderName: 'مالك المنصة' });
-    await this.notifyTeamPaymentsView(v, 'subscription_due_reminder', 'تذكير بدفع الاشتراك الشهري',
+      {
+        vendorId,
+        subscriptionId: sub.id,
+        owedMonths,
+        owedAmount,
+        endsAt,
+        paidUntil,
+        senderName: 'مالك المنصة',
+      },
+    );
+    await this.notifyTeamPaymentsView(
+      v,
+      'subscription_due_reminder',
+      'تذكير بدفع الاشتراك الشهري',
       body,
-      { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt, paidUntil, senderName: 'مالك المنصة' });
+      {
+        vendorId,
+        subscriptionId: sub.id,
+        owedMonths,
+        owedAmount,
+        endsAt,
+        paidUntil,
+        senderName: 'مالك المنصة',
+      },
+    );
     // R36 (D-2) — keep Subscription.lastReminderAt truthful: it is
     // the last time ANY due reminder went out for this vendor (daily
     // job or sweep — both go through here now). It is a record, not
@@ -8695,10 +13294,21 @@ export class PeopleService {
     // the only dedup.
     sub.lastReminderAt = new Date();
     await this.subs.save(sub);
-    await this.audit.save(this.audit.create({
-      actorId: opts.actorId ?? undefined, action: 'subscription.reminder_sent', resourceType: 'subscription',
-      resourceId: sub.id, details: { vendorId, owedMonths, owedAmount, paidUntil, via: opts.actorId ? 'manual' : 'daily_job' },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: opts.actorId ?? undefined,
+        action: 'subscription.reminder_sent',
+        resourceType: 'subscription',
+        resourceId: sub.id,
+        details: {
+          vendorId,
+          owedMonths,
+          owedAmount,
+          paidUntil,
+          via: opts.actorId ? 'manual' : 'daily_job',
+        },
+      }),
+    );
     return { sent: true, vendorId, owedMonths, owedAmount, endsAt, paidUntil };
   }
   /** R35 (S-D7) — expire one grace row whose graceUntil has passed:
@@ -8708,14 +13318,24 @@ export class PeopleService {
    *  write side the daily job runs. */
   async expireGrace(subscriptionId: string, today: string): Promise<boolean> {
     const s = await this.subs.findOne({ where: { id: subscriptionId } });
-    if (!s || s.status !== 'grace' || !s.graceUntil || String(s.graceUntil) >= today) return false;
+    if (
+      !s ||
+      s.status !== 'grace' ||
+      !s.graceUntil ||
+      String(s.graceUntil) >= today
+    )
+      return false;
     s.status = 'active';
     s.graceUntil = null;
     await this.subs.save(s);
-    await this.audit.save(this.audit.create({
-      action: 'subscription.grace_expired', resourceType: 'subscription',
-      resourceId: subscriptionId, details: { vendorId: s.vendorId },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        action: 'subscription.grace_expired',
+        resourceType: 'subscription',
+        resourceId: subscriptionId,
+        details: { vendorId: s.vendorId },
+      }),
+    );
     return true;
   }
   /** R35 (P1-4/P1-5/S-D7) — one snapshot for the daily job: every
@@ -8728,7 +13348,9 @@ export class PeopleService {
     const latestSub = new Map<string, Subscription>();
     for (const s of subs) latestSub.set(s.vendorId, s);
     return vendors.map((v, i) => ({
-      vendor: v, summary: rows[i], subscription: latestSub.get(v.id) ?? null,
+      vendor: v,
+      summary: rows[i],
+      subscription: latestSub.get(v.id) ?? null,
     }));
   }
 
@@ -8791,7 +13413,9 @@ export class PeopleService {
    *  and never suspends. A vendor with no subscription row is
    *  untouched. `vendorId` limits the sweep to one vendor (the
    *  vendor panel's manual «أرسل تنبيه» button). */
-  async runDueSubscriptionSweep(opts: { vendorId?: string; force?: boolean; actor?: AuthedUser } = {}) {
+  async runDueSubscriptionSweep(
+    opts: { vendorId?: string; force?: boolean; actor?: AuthedUser } = {},
+  ) {
     // Security finish-32 (2026-12-08) — the HTTP trigger is owner-only:
     // a staff member holding `subscriptions.manage` must not
     // force-suspend vendors (force=true bypasses the hourly throttle).
@@ -8801,26 +13425,54 @@ export class PeopleService {
     const nowMs = Date.now();
     const single = !!opts.vendorId;
     if (!opts.force && !single && nowMs - this.lastDueSweepAt < 3600_000) {
-      return { skipped: true, reason: 'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)', reminded: 0, suspended: 0, alreadySuspended: [], alreadySuspendedVendors: [], suspendedTotal: 0 };
+      return {
+        skipped: true,
+        reason:
+          'throttled (full sweep runs at most once per hour; use force=true or a single vendorId)',
+        reminded: 0,
+        suspended: 0,
+        alreadySuspended: [],
+        alreadySuspendedVendors: [],
+        suspendedTotal: 0,
+      };
     }
     this.lastDueSweepAt = nowMs;
     const today = dayStr(new Date())!;
     // النموذج المتدحرج: فترة السماح (يحددها المالك، افتراضي 7 أيام)
     // تُقرأ مرة واحدة للسويب كله — كما في المهمة اليومية.
     let graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
-    try { graceDays = await this.subscriptionGraceDays(); } catch { graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
+    try {
+      graceDays = await this.subscriptionGraceDays();
+    } catch {
+      graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
+    }
     const vendors = single
       ? await this.vendors.find({ where: { id: opts.vendorId } })
       : await this.vendors.find();
-    if (!vendors.length) return { skipped: false, reminded: 0, suspended: 0, remindedVendors: [], suspendedVendors: [], alreadySuspended: [], alreadySuspendedVendors: [], suspendedTotal: 0 };
+    if (!vendors.length)
+      return {
+        skipped: false,
+        reminded: 0,
+        suspended: 0,
+        remindedVendors: [],
+        suspendedVendors: [],
+        alreadySuspended: [],
+        alreadySuspendedVendors: [],
+        suspendedTotal: 0,
+      };
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     const summaryById = new Map(rows.map((r) => [r.vendorId, r]));
-    const subs = await this.subs.find({ where: vendors.map((v) => ({ vendorId: v.id })), order: { createdAt: 'ASC' } });
+    const subs = await this.subs.find({
+      where: vendors.map((v) => ({ vendorId: v.id })),
+      order: { createdAt: 'ASC' },
+    });
     const latestSub = new Map<string, Subscription>();
     for (const s of subs) latestSub.set(s.vendorId, s);
     const ownerAdmin = await this.users.findOne({ where: { role: 'admin' } });
-    let reminded = 0; let suspended = 0;
-    const remindedVendors: string[] = []; const suspendedVendors: string[] = [];
+    let reminded = 0;
+    let suspended = 0;
+    const remindedVendors: string[] = [];
+    const suspendedVendors: string[] = [];
     // R45 (follow-up 4) — same under-report as the daily-job response:
     // `suspended` counts only what THIS sweep suspended, so a sweep
     // after an earlier one read «suspended: 0» while vendors stood
@@ -8847,11 +13499,14 @@ export class PeopleService {
       const sub = latestSub.get(v.id);
       // R65 — commission-only vendors are skipped ENTIRELY: no dues,
       // no reminders, no subscription suspension.
-      if ((v).revenueModel === 'commission') continue;
+      if (v.revenueModel === 'commission') continue;
       // فترة تجربة سارية: لا تذكير ولا إيقاف اشتراك أثناءها
       // (إصلاح فلوس 2026-12-11 — نفس حارس المهمة اليومية).
-      if ((v).activationState === 'trial'
-        && (!(v).trialEndsAt || String((v).trialEndsAt).slice(0, 10) >= today)) continue;
+      if (
+        v.activationState === 'trial' &&
+        (!v.trialEndsAt || String(v.trialEndsAt).slice(0, 10) >= today)
+      )
+        continue;
       if (!s || !sub) continue;
       // R45 (owner-options G3-1): a cancelled subscription is terminal
       // — the sweep never reminds or re-suspends it.
@@ -8860,7 +13515,7 @@ export class PeopleService {
       if (owedAmount <= 0) continue;
       // أقدم شهر مستحق فعلًا من الملخص (شهور التجربة/العمولة-فقط
       // صفرية برّه)؛ الحساب القديم احتياطي لملخص بلا الحقل.
-      const paid = new Set<string>((s.paidMonths ?? []));
+      const paid = new Set<string>(s.paidMonths ?? []);
       const firstMonth = (s.startsAt ?? '').slice(0, 7) || null;
       let oldestUnpaid: string | null = s.oldestOwedMonth ?? null;
       if (firstMonth) {
@@ -8868,8 +13523,15 @@ export class PeopleService {
         const [cy, cm] = today.slice(0, 7).split('-').map(Number);
         while (!oldestUnpaid && (y < cy || (y === cy && m <= cm))) {
           const mm = y + '-' + String(m).padStart(2, '0');
-          if (!paid.has(mm)) { oldestUnpaid = mm; break; }
-          m++; if (m > 12) { m = 1; y++; }
+          if (!paid.has(mm)) {
+            oldestUnpaid = mm;
+            break;
+          }
+          m++;
+          if (m > 12) {
+            m = 1;
+            y++;
+          }
         }
       }
       // --- REMIND (at most once per day) ---
@@ -8886,10 +13548,14 @@ export class PeopleService {
       // per-vendor «إرسال تنبيه» button calls sendDueReminder with
       // force=true directly instead).
       const r = await this.sendDueReminder(v.id);
-      if (r.sent) { reminded++; remindedVendors.push(v.id); }
+      if (r.sent) {
+        reminded++;
+        remindedVendors.push(v.id);
+      }
       // --- SUSPEND (oldest unpaid month ended > 7 days ago) ---
       const graceRunning = !!(sub.graceUntil && sub.graceUntil >= today);
-      const pastGraceWeek = !!oldestUnpaid && addDays(lastDayOfMonth(oldestUnpaid), 7) < today;
+      const pastGraceWeek =
+        !!oldestUnpaid && addDays(lastDayOfMonth(oldestUnpaid), 7) < today;
       // R35 — a payment in the last 7 days buys a fresh week: the
       // ledger attributes every payment to its CURRENT month (paidAt),
       // so a vendor behind on OLD months can never clear them by
@@ -8908,25 +13574,66 @@ export class PeopleService {
       // اليومية (shouldSuspendVendorRolling).
       const paidUntil = s.subscriptionPaidUntil;
       const suspendNow = paidUntil
-        ? shouldSuspendVendorRolling({ paidUntil, today, graceActive: graceRunning, lastPaidDay, graceDays, owedAmount })
-        : (pastGraceWeek && !graceRunning && !paidRecently);
-      if (suspendNow && v.status !== 'suspended' && sub.status !== 'suspended') {
-        v.status = 'suspended'; v.manuallySuspended = false;
+        ? shouldSuspendVendorRolling({
+            paidUntil,
+            today,
+            graceActive: graceRunning,
+            lastPaidDay,
+            graceDays,
+            owedAmount,
+          })
+        : pastGraceWeek && !graceRunning && !paidRecently;
+      if (
+        suspendNow &&
+        v.status !== 'suspended' &&
+        sub.status !== 'suspended'
+      ) {
+        v.status = 'suspended';
+        v.manuallySuspended = false;
         await this.vendors.save(v);
         sub.status = 'suspended';
         await this.subs.save(sub);
-        await this.audit.save(this.audit.create({
-          actorId: ownerAdmin?.id ?? v.ownerId, action: 'vendor.suspended', resourceType: 'vendor',
-          resourceId: v.id, details: { vendorId: v.id, source: 'due-sweep', oldestUnpaidMonth: oldestUnpaid, owedAmount },
-        }));
+        await this.audit.save(
+          this.audit.create({
+            actorId: ownerAdmin?.id ?? v.ownerId,
+            action: 'vendor.suspended',
+            resourceType: 'vendor',
+            resourceId: v.id,
+            details: {
+              vendorId: v.id,
+              source: 'due-sweep',
+              oldestUnpaidMonth: oldestUnpaid,
+              owedAmount,
+            },
+          }),
+        );
         // F32: via notify() — adds sender + best-effort push.
-        await this.notify(v.ownerId, 'subscription', 'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
+        await this.notify(
+          v.ownerId,
+          'subscription',
+          'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
           `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع ليُعاد تفعيل حسابك فورًا.`,
-          { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid, senderName: 'مالك المنصة' });
-        await this.notifyTeamPaymentsView(v, 'subscription', 'تم تعطيل نشاطكم مؤقتًا لعدم دفع الاشتراك',
+          {
+            vendorId: v.id,
+            owedAmount,
+            oldestUnpaidMonth: oldestUnpaid,
+            senderName: 'مالك المنصة',
+          },
+        );
+        await this.notifyTeamPaymentsView(
+          v,
+          'subscription',
+          'تم تعطيل نشاطكم مؤقتًا لعدم دفع الاشتراك',
           `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه.`,
-          { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid, senderName: 'مالك المنصة' });
-        suspended++; suspendedVendors.push(v.id);
+          {
+            vendorId: v.id,
+            owedAmount,
+            oldestUnpaidMonth: oldestUnpaid,
+            senderName: 'مالك المنصة',
+          },
+        );
+        suspended++;
+        suspendedVendors.push(v.id);
       }
     }
     // دفع المستحقات (أحمد 2026-12-08 22:26): الاستحقاق المتأخر
@@ -8939,12 +13646,27 @@ export class PeopleService {
         const vn = vendors.find((x) => x.id === id);
         return `«${vn?.nameAr ?? id}» — ${Number(s?.owedAmount ?? 0)} جنيه`;
       });
-      const commissionTotal = rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0);
-      await this.notifyAdmins('subscription_overdue_digest', 'مستحقات متأخرة بانتظار التحصيل',
+      const commissionTotal = rows.reduce(
+        (a, r) => a + Number(r.commissionOwed ?? 0),
+        0,
+      );
+      await this.notifyAdmins(
+        'subscription_overdue_digest',
+        'مستحقات متأخرة بانتظار التحصيل',
         `${remindedVendors.length} ${remindedVendors.length === 1 ? 'تاجر' : 'تجار'} عليهم مستحقات متأخرة: ${names.join('، ')}. إجمالي العمولة المستحقة على المنصة: ${commissionTotal} جنيه.`,
-        { vendorIds: remindedVendors, commissionOwedTotal: commissionTotal });
+        { vendorIds: remindedVendors, commissionOwedTotal: commissionTotal },
+      );
     }
-    return { skipped: false, reminded, suspended, remindedVendors, suspendedVendors, alreadySuspended, alreadySuspendedVendors, suspendedTotal: suspended + alreadySuspendedVendors.length };
+    return {
+      skipped: false,
+      reminded,
+      suspended,
+      remindedVendors,
+      suspendedVendors,
+      alreadySuspended,
+      alreadySuspendedVendors,
+      suspendedTotal: suspended + alreadySuspendedVendors.length,
+    };
   }
 
   // ---- notifications ----
@@ -8964,7 +13686,14 @@ export class PeopleService {
    *  the recipient's own records, not on owner powers. */
   /** R35 (S11-D-06) — owner notifications for subscription money
    *  events. Same notify/notifyAdmins pattern as commerce/ops. */
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, tx?: TermsTx) {
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+    tx?: TermsTx,
+  ) {
     // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
     // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل،
     // وإشعاراته كعميل عادي توصل عادي.
@@ -8972,7 +13701,15 @@ export class PeopleService {
     // على this.ds كان بيطلب اتصال pool ثانيًا والمعاملة محتفظة
     // باتصالها، فدفعة 12 موافقة تجمد ذاتيًا (pool max 10) واللي
     // في الطابور يرجع 500 بعد connectionTimeout.
-    if (await shouldSuppressFrozenNotification(tx ? tx.mgr : this.ds, userId, type, data)) return;
+    if (
+      await shouldSuppressFrozenNotification(
+        tx ? tx.mgr : this.ds,
+        userId,
+        type,
+        data,
+      )
+    )
+      return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -8980,15 +13717,25 @@ export class PeopleService {
     // An explicit data.senderName always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && scalarString(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (
+        d.customerId != null &&
+        scalarString(d.customerId) === String(userId) &&
+        d.merchantName
+      )
+        d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
-    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    titleAr = _prep.titleAr;
+    bodyAr = _prep.bodyAr;
     // R4-D454 + notification-copy: stamp event identity on prepared data.
     await stampNotificationEventKey(this.ds, type, _prep.data);
-    const notifications = tx ? tx.mgr.getRepository(Notification) : this.notifications;
-    await notifications.save(notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
+    const notifications = tx
+      ? tx.mgr.getRepository(Notification)
+      : this.notifications;
+    await notifications.save(
+      notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }),
+    );
     // R4-D440: الـpush (شبكة) ونسخ المرآة (قراءة صفوف ملتزمة) لا
     // يصلحان داخل معاملة الموافقة — كانا سيحتجزون اتصالها ويرون
     // جرسًا غير ملتزم بعد. مع tx يُرحَّلان لما بعد الالتزام؛ بلا tx
@@ -9001,7 +13748,12 @@ export class PeopleService {
       const bid = data.bookingId != null ? scalarString(data.bookingId) : '';
       const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
       try {
-        await this.push?.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
+        await this.push?.sendToUser(userId, {
+          title: titleAr,
+          body: bodyAr,
+          url: _prep.url,
+          tag,
+        });
       } catch {
         // Best-effort only: the bell row above is the durable record.
       }
@@ -9012,10 +13764,19 @@ export class PeopleService {
         // R4-D454: الحساب والكتم مركزيان في company-notify (دور
         // المستلم + نطاق النشاط + هوية الحدث لا العنوان) — يحل محل
         // المرآة الداخلية القديمة بمفتاح العنوان.
-        await dispatchWorkMirror(this.ds, this.notifications,
+        await dispatchWorkMirror(
+          this.ds,
+          this.notifications,
           (uid, t, title, body, data) => this.notify(uid, t, title, body, data),
-          userId, type, titleAr, bodyAr, _prep.data);
-      } catch { /* best-effort — الأصلي وصل خلاص */ }
+          userId,
+          type,
+          titleAr,
+          bodyAr,
+          _prep.data,
+        );
+      } catch {
+        /* best-effort — الأصلي وصل خلاص */
+      }
     };
     if (tx) tx.afterCommit.push(sideEffects);
     else await sideEffects();
@@ -9023,18 +13784,39 @@ export class PeopleService {
   /** فكرة 1 — تسويات/عمولة: نسخة إشعار التاجر لموظفينه النشطين
    *  اللي معاهم payments.view صراحةً (إشعار مزدوج موظف+تاجر). */
   private async notifyTeamPaymentsView(
-    vendor: Vendor, type: string, titleAr: string, bodyAr: string,
-    data: Record<string, unknown>, tx?: TermsTx,
+    vendor: Vendor,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown>,
+    tx?: TermsTx,
   ): Promise<void> {
     const run = async (t?: TermsTx) => {
       const team = t ? t.mgr.getRepository(VendorTeamMember) : this.team;
       const rows = await team.find({ where: { vendorId: vendor.id } });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
-        if (!await teamRowGrantsWithToggles(
-          t ? t.mgr : this.ds, row, 'payments.view')) continue;
-        await this.notify(row.userId, type, titleAr, bodyAr,
-          { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId }, t);
+        if (
+          !(await teamRowGrantsWithToggles(
+            t ? t.mgr : this.ds,
+            row,
+            'payments.view',
+          ))
+        )
+          continue;
+        await this.notify(
+          row.userId,
+          type,
+          titleAr,
+          bodyAr,
+          {
+            ...data,
+            vendorId: vendor.id,
+            merchantName: vendor.nameAr,
+            actorId: vendor.ownerId,
+          },
+          t,
+        );
       }
     };
     try {
@@ -9042,10 +13824,20 @@ export class PeopleService {
       // فشل نسخة الموظف (جهد إضافي) الانتقال نفسه.
       if (tx) await this.termsSavepoint(tx, run);
       else await run();
-    } catch { /* نسخة الموظف جهد إضافي */ }
+    } catch {
+      /* نسخة الموظف جهد إضافي */
+    }
   }
-  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+  private async notifyAdmins(
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+    skip: string[] = [],
+  ) {
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
     for (const a of admins) {
       if (skip.includes(a.id)) continue;
       await this.notify(a.id, type, titleAr, bodyAr, data);
@@ -9061,8 +13853,13 @@ export class PeopleService {
   async cleanupOrphanNotifications(admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     const all = await this.notifications.find();
-    const refsOf = (key: string): string[] =>
-      [...new Set(all.map((n) => n.data?.[key]).filter((x): x is string => typeof x === 'string' && !!x))];
+    const refsOf = (key: string): string[] => [
+      ...new Set(
+        all
+          .map((n) => n.data?.[key])
+          .filter((x): x is string => typeof x === 'string' && !!x),
+      ),
+    ];
     const orphanBy = (key: string, live: Set<string>) =>
       all.filter((n) => {
         const ref = n.data?.[key];
@@ -9070,8 +13867,12 @@ export class PeopleService {
       });
     const vendorRefs = refsOf('vendorId');
     const ticketRefs = refsOf('ticketId');
-    const liveVendors = vendorRefs.length ? await this.vendors.findBy({ id: In(vendorRefs) }) : [];
-    const liveTickets = ticketRefs.length ? await this.tickets.findBy({ id: In(ticketRefs) }) : [];
+    const liveVendors = vendorRefs.length
+      ? await this.vendors.findBy({ id: In(vendorRefs) })
+      : [];
+    const liveTickets = ticketRefs.length
+      ? await this.tickets.findBy({ id: In(ticketRefs) })
+      : [];
     const liveV = new Set(liveVendors.map((v) => v.id));
     const liveT = new Set(liveTickets.map((t) => t.id));
     const orphanV = orphanBy('vendorId', liveV);
@@ -9081,18 +13882,40 @@ export class PeopleService {
     // إشعاره يفتح صفحة فارغة.
     const orderRefs = refsOf('orderId');
     const bookingRefs = refsOf('bookingId');
-    const liveOrders = orderRefs.length ? await this.ds.getRepository(Order).findBy({ id: In(orderRefs) }) : [];
-    const liveBookings = bookingRefs.length ? await this.ds.getRepository(Booking).findBy({ id: In(bookingRefs) }) : [];
+    const liveOrders = orderRefs.length
+      ? await this.ds.getRepository(Order).findBy({ id: In(orderRefs) })
+      : [];
+    const liveBookings = bookingRefs.length
+      ? await this.ds.getRepository(Booking).findBy({ id: In(bookingRefs) })
+      : [];
     const liveO = new Set(liveOrders.map((o) => o.id));
     const liveB = new Set(liveBookings.map((b) => b.id));
     const orphanO = orphanBy('orderId', liveO);
     const orphanB = orphanBy('bookingId', liveB);
-    const ids = [...new Set([...orphanV, ...orphanT, ...orphanO, ...orphanB].map((n) => n.id))];
+    const ids = [
+      ...new Set(
+        [...orphanV, ...orphanT, ...orphanO, ...orphanB].map((n) => n.id),
+      ),
+    ];
     if (ids.length) await this.notifications.delete({ id: In(ids) });
-    return { deleted: ids.length, deletedVendors: orphanV.length, deletedTickets: orphanT.length, deletedOrders: orphanO.length, deletedBookings: orphanB.length };
+    return {
+      deleted: ids.length,
+      deletedVendors: orphanV.length,
+      deletedTickets: orphanT.length,
+      deletedOrders: orphanO.length,
+      deletedBookings: orphanB.length,
+    };
   }
 
-  async listNotifications(user: AuthedUser, q: { limit?: string; before?: string; beforeId?: string; qtext?: string } = {}) {
+  async listNotifications(
+    user: AuthedUser,
+    q: {
+      limit?: string;
+      before?: string;
+      beforeId?: string;
+      qtext?: string;
+    } = {},
+  ) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     const isOwner = dbUser?.role === 'admin';
     // Fix round 14, B6 (note 39) — the owner's bell never self-cleaned:
@@ -9100,7 +13923,11 @@ export class PeopleService {
     // listed and opened empty pages. Sweep orphans before returning the
     // list so the bell only ever shows resolvable notifications.
     if (isOwner) {
-      try { await this.cleanupOrphanNotifications(user); } catch { /* best effort — never block the bell */ }
+      try {
+        await this.cleanupOrphanNotifications(user);
+      } catch {
+        /* best effort — never block the bell */
+      }
     }
     // Fix round 18 (B-04) — pagination: `limit` (default 50, clamped
     // [1, 100]) and `before` (ISO-8601; rows with createdAt < before,
@@ -9119,32 +13946,45 @@ export class PeopleService {
     let before: Date | null = null;
     if (q.before !== undefined && q.before !== '') {
       const d = new Date(q.before);
-      if (Number.isNaN(d.getTime())) throw new BadRequestException('وقت «قبل» لازم يكون بصيغة ISO-8601');
+      if (Number.isNaN(d.getTime()))
+        throw new BadRequestException('وقت «قبل» لازم يكون بصيغة ISO-8601');
       before = d;
     }
     const term = (q.qtext ?? '').trim();
-    const qb = this.notifications.createQueryBuilder('n')
+    const qb = this.notifications
+      .createQueryBuilder('n')
       .where('n.userId = :uid', { uid: user.id });
     if (term) {
       const like = `%${escapeLikePattern(term.slice(0, 200))}%`;
       const norm = (col: string) => `translate(${col},'أإآةى','ااهي')`;
       const normLike = `translate(:nq,'أإآةى','ااهي')`;
-      qb.andWhere(new Brackets((b) => {
-        b.where(`${norm('n.titleAr')} ILIKE ${normLike}`, { nq: like })
-          .orWhere(`${norm('n.bodyAr')} ILIKE ${normLike}`, { nq: like });
-      }));
+      qb.andWhere(
+        new Brackets((b) => {
+          b.where(`${norm('n.titleAr')} ILIKE ${normLike}`, {
+            nq: like,
+          }).orWhere(`${norm('n.bodyAr')} ILIKE ${normLike}`, { nq: like });
+        }),
+      );
     }
     if (before) {
       if (q.beforeId && UUID_RE.test(q.beforeId)) {
-        qb.andWhere(new Brackets((b) => {
-          b.where('n.createdAt < :before', { before })
-            .orWhere('(n.createdAt = :before AND n.id < :beforeId)', { before, beforeId: q.beforeId });
-        }));
+        qb.andWhere(
+          new Brackets((b) => {
+            b.where('n.createdAt < :before', { before }).orWhere(
+              '(n.createdAt = :before AND n.id < :beforeId)',
+              { before, beforeId: q.beforeId },
+            );
+          }),
+        );
       } else {
         qb.andWhere('n.createdAt < :before', { before });
       }
     }
-    const rows = await qb.orderBy('n.createdAt', 'DESC').addOrderBy('n.id', 'DESC').take(limit).getMany();
+    const rows = await qb
+      .orderBy('n.createdAt', 'DESC')
+      .addOrderBy('n.id', 'DESC')
+      .take(limit)
+      .getMany();
     if (isOwner) return rows;
     // R35 (item 29): the recipient's OWN actions survive the strip —
     // viewing, receipts, orders, bookings and deliveries are the
@@ -9152,35 +13992,50 @@ export class PeopleService {
     // viewings and opens his orders; the bell button acts on his own
     // data). Owner-only powers (vendor/courier approvals, refunds,
     // tickets, ads) are still stripped for non-owners.
-    const OWN_ACTION_KINDS = ['viewing_review', 'receipt_review', 'order_review', 'booking_review', 'delivery_review',
+    const OWN_ACTION_KINDS = [
+      'viewing_review',
+      'receipt_review',
+      'order_review',
+      'booking_review',
+      'delivery_review',
       // R4-D446: زر «فتح» لوجهة الإشعار يخص سجل المستلم نفسه.
       'open_destination',
       // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): التذكير يخص
       // طلب المستلم نفسه، مثل order_review — يبقى actionKind في
       // الجرس عشان زر «فتح الطلب» يظهر للعميل والتاجر والموظف.
-      'stale_order_reminder'];
+      'stale_order_reminder',
+    ];
     return rows.map((n) => {
-      const d = (n.data ?? {});
+      const d = n.data ?? {};
       if (OWN_ACTION_KINDS.includes(d.actionKind as string)) return n;
       const { actionKind: _ak, actions: _ac, ...rest } = d;
-      void _ak; void _ac; // omission: own-action fields stripped
+      void _ak;
+      void _ac; // omission: own-action fields stripped
       return { ...n, data: rest };
     });
   }
   async unreadCount(userId: string) {
-    return { unread: await this.notifications.count({ where: { userId, isRead: false } }) };
+    return {
+      unread: await this.notifications.count({
+        where: { userId, isRead: false },
+      }),
+    };
   }
   async markRead(userId: string, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإشعار غير موجود');
     const n = await this.notifications.findOne({ where: { id, userId } });
     if (!n) throw new NotFoundException('الإشعار غير موجود');
-    n.isRead = true; return this.notifications.save(n);
+    n.isRead = true;
+    return this.notifications.save(n);
   }
   /** R35 (S11-D-09) — the bell's "mark all as read" button called POST
    *  /notifications/read-all, which did not exist (404). It does now. */
   async markAllRead(userId: string) {
-    const r = await this.notifications.update({ userId, isRead: false }, { isRead: true });
+    const r = await this.notifications.update(
+      { userId, isRead: false },
+      { isRead: true },
+    );
     return { updated: r.affected ?? 0 };
   }
   /** R45 (owner-options G6-1) — delete ONE notification of the
@@ -9206,11 +14061,21 @@ export class PeopleService {
 @RequirePermissions('addresses.manage')
 export class AddressesController {
   constructor(private svc: PeopleService) {}
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listAddresses(u.id); }
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: AddressDto) {
+  @Get() list(@CurrentUser() u: AuthedUser) {
+    return this.svc.listAddresses(u.id);
+  }
+  @Post() create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: AddressDto,
+  ) {
     return this.svc.createAddress(u.id, dto);
   }
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true, transform: true })) dto: UpdateAddressDto) {
+  @Patch(':id') update(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: UpdateAddressDto,
+  ) {
     return this.svc.updateAddress(u.id, id, dto);
   }
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
@@ -9222,7 +14087,10 @@ export class AddressesController {
 @UseGuards(JwtAuthGuard)
 export class CouriersController {
   constructor(private svc: PeopleService) {}
-  @Post('register') register(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierRegisterDto) {
+  @Post('register') register(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CourierRegisterDto,
+  ) {
     return this.svc.registerCourier(u.id, dto);
   }
   /** G7 — the join page's courier form posts here (the old form was
@@ -9230,85 +14098,136 @@ export class CouriersController {
    *  the same pending_approval record + owner notification as a full
    *  registration, so the request appears in GET /couriers and
    *  GET /join-requests and can be approved from the delivery section. */
-  @Post('join-request') joinRequest(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierJoinRequestDto) {
+  @Post('join-request') joinRequest(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CourierJoinRequestDto,
+  ) {
     return this.svc.joinRequestCourier(u.id, dto);
   }
-  @Get('me') me(@CurrentUser() u: AuthedUser) { return this.svc.myCourier(u.id); }
+  @Get('me') me(@CurrentUser() u: AuthedUser) {
+    return this.svc.myCourier(u.id);
+  }
   /** فكرة 2 (أحمد 2026-12-10): كشف المندوب المنفصل وذمته المالية —
    *  الحر كشفه لوحده، ومندوب الشركة كشفه الشخصي بانتمائه ظاهر. */
-  @Get('me/statement') myStatement(@CurrentUser() u: AuthedUser,
-    @Query('from') from?: string, @Query('to') to?: string) {
+  @Get('me/statement') myStatement(
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     return this.svc.myCourierStatement(u.id, from ?? null, to ?? null);
   }
-  @Get(':id/statement') statement(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Query('from') from?: string, @Query('to') to?: string) {
+  @Get(':id/statement') statement(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     return this.svc.courierStatement(id, u, from ?? null, to ?? null);
   }
   /** Fix round 15 (R-38): GET /couriers/me/location — read the
    *  courier's last reported position (empty state when never
    *  reported). Static route BEFORE ':id' so 'me' is never read as
    *  a courier id. */
-  @Get('me/location') myLocation(@CurrentUser() u: AuthedUser) { return this.svc.myLocation(u.id); }
+  @Get('me/location') myLocation(@CurrentUser() u: AuthedUser) {
+    return this.svc.myLocation(u.id);
+  }
   /** Fix round 14 (note 10): the vehicle list the courier form offers —
    *  motorcycle / bicycle / car / on foot / tuk-tuk (توكتوك). */
   @Get('vehicle-types') vehicleTypes() {
-    return COURIER_VEHICLE_TYPES.map((value) => ({ value, labelAr: COURIER_VEHICLE_LABELS_AR[value] }));
+    return COURIER_VEHICLE_TYPES.map((value) => ({
+      value,
+      labelAr: COURIER_VEHICLE_LABELS_AR[value],
+    }));
   }
   /** Fix round 14 (note 10): the courier updates his OWN profile
    *  (vehicle, coverage areas, company). Static route BEFORE ':id' so
    *  'me' is never read as a courier id. */
-  @Patch('me') updateMe(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierSelfUpdateDto) {
+  @Patch('me') updateMe(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CourierSelfUpdateDto,
+  ) {
     return this.svc.updateMyCourier(u.id, dto);
   }
-  @Patch('me/availability') availability(@CurrentUser() u: AuthedUser, @Body('availability') a: 'available' | 'busy') {
+  @Patch('me/availability') availability(
+    @CurrentUser() u: AuthedUser,
+    @Body('availability') a: 'available' | 'busy',
+  ) {
     return this.svc.setAvailability(u.id, a);
   }
   /** D7 — live position from the courier's own device (free browser
    *  geolocation API). Body: { lat, lng }. */
-  @Post('me/location') location(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CourierLocationDto) {
+  @Post('me/location') location(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CourierLocationDto,
+  ) {
     return this.svc.updateLocation(u.id, dto.lat, dto.lng);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
-  @Get() list(@Query('status') status?: string) { return this.svc.listCouriersEnriched(status); }
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
-  @Patch(':id/approve') approve(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.manage')
+  @Get()
+  list(@Query('status') status?: string) {
+    return this.svc.listCouriersEnriched(status);
+  }
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.approve')
+  @Patch(':id/approve')
+  approve(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.setCourierStatus(id, 'approved', u.id, u.sid ?? null);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
-  @Patch(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.approve')
+  @Patch(':id/reject')
+  reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.setCourierStatus(id, 'rejected', u.id, u.sid ?? null);
   }
   /** Fix round 18 (B-03, D-ROL-8) — suspend / resume a courier. Same
    *  guard as approve/reject (couriers.approve); no request body. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
-  @Patch(':id/suspend') suspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.approve')
+  @Patch(':id/suspend')
+  suspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.suspendCourier(id, u.id, u.sid ?? null);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
-  @Patch(':id/unsuspend') unsuspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.approve')
+  @Patch(':id/unsuspend')
+  unsuspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.unsuspendCourier(id, u.id, u.sid ?? null);
   }
   /** Fix round 18 (B-07, A-05) — the OWNER sets a courier's
    *  availability by courier id. Body: { availability: 'available' |
    *  'busy' }. Static 'me/availability' above stays the courier's own
    *  path and is matched first. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
-  @Patch(':id/availability') setAvailabilityById(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body('availability') a: 'available' | 'busy') {
-    if (a !== 'available' && a !== 'busy') throw new BadRequestException('حالة التوفر لازم تكون متاح أو مشغول');
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.manage')
+  @Patch(':id/availability')
+  setAvailabilityById(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('availability') a: 'available' | 'busy',
+  ) {
+    if (a !== 'available' && a !== 'busy')
+      throw new BadRequestException('حالة التوفر لازم تكون متاح أو مشغول');
     return this.svc.setAvailabilityByCourierId(id, a, u.id);
   }
   /** F16 — owner sets/changes the courier's company (affiliation).
    *  Body: { company?: string | null } — empty/null clears it (freelance). */
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: CourierUpdateDto) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.manage')
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CourierUpdateDto,
+  ) {
     return this.svc.updateCourier(id, u, dto);
   }
   /** Owner-only hard delete: the courier record is removed and his past
    *  deliveries lose the courier link (history kept). The user account stays. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('couriers.manage')
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteCourier(id, u);
   }
 }
@@ -9324,19 +14243,32 @@ export class CouriersController {
 @UseGuards(JwtAuthGuard)
 export class VendorTeamInvitationsController {
   constructor(private svc: PeopleService) {}
-  @Get('search') search(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
-    @Query('name') name?: string, @Query('phone') phone?: string) {
+  @Get('search') search(
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+    @Query('name') name?: string,
+    @Query('phone') phone?: string,
+  ) {
     return this.svc.searchTeamCandidate(vendorId, u, name, phone);
   }
-  @Get() list(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
+  @Get() list(
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.listVendorInvitations(vendorId, u);
   }
-  @Post() invite(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: TeamInvitationDto) {
+  @Post() invite(
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: TeamInvitationDto,
+  ) {
     return this.svc.inviteTeamMember(vendorId, u, dto);
   }
-  @Delete(':invitationId') cancel(@Param('vendorId') vendorId: string,
-    @Param('invitationId') invitationId: string, @CurrentUser() u: AuthedUser) {
+  @Delete(':invitationId') cancel(
+    @Param('vendorId') vendorId: string,
+    @Param('invitationId') invitationId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.cancelInvitation(vendorId, u, invitationId);
   }
 }
@@ -9346,11 +14278,19 @@ export class VendorTeamInvitationsController {
 @UseGuards(JwtAuthGuard)
 export class MyTeamInvitationsController {
   constructor(private svc: PeopleService) {}
-  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.myInvitations(u.id); }
-  @Post(':id/accept') accept(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Get('mine') mine(@CurrentUser() u: AuthedUser) {
+    return this.svc.myInvitations(u.id);
+  }
+  @Post(':id/accept') accept(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.respondInvitation(id, u, true);
   }
-  @Post(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Post(':id/reject') reject(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.respondInvitation(id, u, false);
   }
 }
@@ -9359,26 +14299,54 @@ export class MyTeamInvitationsController {
 @UseGuards(JwtAuthGuard)
 export class VendorDeliveryCompanyController {
   constructor(private svc: PeopleService) {}
-  @Get() get(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
+  @Get() get(
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.getVendorDeliveryCompany(vendorId, u);
   }
   /** بحث آمن بالاسم الكامل + الموبايل معًا بالظبط — النتيجة الاسم بس. */
-  @Get('search') search(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
-    @Query('name') name?: string, @Query('phone') phone?: string) {
+  @Get('search') search(
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+    @Query('name') name?: string,
+    @Query('phone') phone?: string,
+  ) {
     return this.svc.searchTeamCandidate(vendorId, u, name, phone);
   }
   /** دعوة مندوب (معلّقة لحد قبوله — مفيش إضافة مباشرة). */
-  @Post('couriers') add(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: CompanyAddCourierDto) {
+  @Post('couriers') add(
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CompanyAddCourierDto,
+  ) {
     return this.svc.inviteCompanyCourier(vendorId, u, dto);
   }
-  @Patch('couriers/:courierId/permissions') permissions(@Param('vendorId') vendorId: string,
-    @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { permissions?: string[]; permissionWindows?: unknown; expiresAt?: string | null }) {
-    return this.svc.setCompanyCourierPermissions(vendorId, u, courierId, b?.permissions, b?.permissionWindows, b?.expiresAt);
+  @Patch('couriers/:courierId/permissions') permissions(
+    @Param('vendorId') vendorId: string,
+    @Param('courierId') courierId: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    b: {
+      permissions?: string[];
+      permissionWindows?: unknown;
+      expiresAt?: string | null;
+    },
+  ) {
+    return this.svc.setCompanyCourierPermissions(
+      vendorId,
+      u,
+      courierId,
+      b?.permissions,
+      b?.permissionWindows,
+      b?.expiresAt,
+    );
   }
-  @Delete('couriers/:courierId') remove(@Param('vendorId') vendorId: string,
-    @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser) {
+  @Delete('couriers/:courierId') remove(
+    @Param('vendorId') vendorId: string,
+    @Param('courierId') courierId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.removeCompanyCourier(vendorId, u, courierId);
   }
 }
@@ -9389,7 +14357,9 @@ export class VendorDeliveryCompanyController {
 @UseGuards(JwtAuthGuard)
 export class DeliveryCompaniesController {
   constructor(private svc: PeopleService) {}
-  @Get() list() { return this.svc.listDeliveryCompanies(); }
+  @Get() list() {
+    return this.svc.listDeliveryCompanies();
+  }
 }
 
 /** Owner-only delivery-company management + billing (assertOwner in
@@ -9398,23 +14368,41 @@ export class DeliveryCompaniesController {
 @UseGuards(JwtAuthGuard)
 export class DeliveryCompanyAdminController {
   constructor(private svc: PeopleService) {}
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listDeliveryCompaniesAdmin(u); }
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryCompanyCreateDto) {
+  @Get() list(@CurrentUser() u: AuthedUser) {
+    return this.svc.listDeliveryCompaniesAdmin(u);
+  }
+  @Post() create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: DeliveryCompanyCreateDto,
+  ) {
     return this.svc.createDeliveryCompany(u, dto);
   }
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryCompanyUpdateDto) {
+  @Patch(':id') update(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: DeliveryCompanyUpdateDto,
+  ) {
     return this.svc.updateDeliveryCompany(id, u, dto);
   }
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteDeliveryCompany(id, u);
   }
-  @Get(':id/billing') billing(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Query('from') from?: string, @Query('to') to?: string) {
+  @Get(':id/billing') billing(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     return this.svc.getDeliveryCompanyBilling(id, u, from ?? null, to ?? null);
   }
-  @Post(':id/payments') recordPayment(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: DeliveryCompanyPaymentDto) {
+  @Post(':id/payments') recordPayment(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: DeliveryCompanyPaymentDto,
+  ) {
     return this.svc.recordDeliveryCompanyPayment(id, u, dto);
   }
 }
@@ -9422,29 +14410,49 @@ export class DeliveryCompanyAdminController {
 @Controller('subscriptions')
 @UseGuards(JwtAuthGuard)
 export class SubscriptionsController {
-  constructor(private svc: PeopleService, private scheduler: SubscriptionSchedulerService) {}
-  @Get('plans') plans() { return this.svc.listPlans(); }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('plans') createPlan(@Body(new ValidationPipe({ whitelist: true })) dto: PlanDto, @CurrentUser() u: AuthedUser) {
+  constructor(
+    private svc: PeopleService,
+    private scheduler: SubscriptionSchedulerService,
+  ) {}
+  @Get('plans') plans() {
+    return this.svc.listPlans();
+  }
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('plans')
+  createPlan(
+    @Body(new ValidationPipe({ whitelist: true })) dto: PlanDto,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.createPlan(dto, u);
   }
   /** Fix round 14, B6 (note 40) — edit a subscription package's values. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch('plans/:id') updatePlan(@Param('id') id: string, @Body() dto: UpdatePlanDto, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Patch('plans/:id')
+  updatePlan(
+    @Param('id') id: string,
+    @Body() dto: UpdatePlanDto,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.updatePlan(id, dto, u);
   }
   /** Fix round 17 — owner hard-delete of a subscription plan (§13.44).
    *  Same guard as the sibling plan routes + the service's DB-role
    *  assertOwner; 409 while any subscription references the plan. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Delete('plans/:id') deletePlan(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Delete('plans/:id')
+  deletePlan(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deletePlan(id, u);
   }
   /** R64 (D1-2) — owner hard-delete of ONE subscription (a billing
    *  record): its payments + payment receipts go with it, the vendor
    *  row survives. Same owner-only guard shape as the plan routes. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.delete')
-  @Delete(':id') deleteSubscription(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.delete')
+  @Delete(':id')
+  deleteSubscription(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteSubscription(id, u);
   }
   /** R35 (P1-6, D-06) — the tier table: monthly amount per category
@@ -9452,100 +14460,166 @@ export class SubscriptionsController {
    *  GET returns [{category, size, amount}]; PATCH replaces the whole
    *  table (validated in the service: known slugs, non-negative
    *  amounts, deduped by category+size). */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('tiers') tiers() { return this.svc.getCategoryTiers(); }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch('tiers') updateTiers(@Body() b: { tiers?: { category: string; size?: string; amount: number }[] }, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('tiers')
+  tiers() {
+    return this.svc.getCategoryTiers();
+  }
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Patch('tiers')
+  updateTiers(
+    @Body()
+    b: { tiers?: { category: string; size?: string; amount: number }[] },
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.setCategoryTiers(b?.tiers ?? [], u);
   }
   /** R35 (P1-4/P1-5) — run the daily subscription job on demand
    *  (owner panel button + verifiers): grace expiry, past-due
    *  suspension, due reminders, registered daily tasks. Returns the
    *  run report. The job also runs on a 24h timer from boot. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('admin/run-daily-job') runDailyJob(@Body() b?: { date?: string }) {
-    const d = b?.date && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? new Date(b.date + 'T12:00:00') : undefined;
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('admin/run-daily-job')
+  runDailyJob(@Body() b?: { date?: string }) {
+    const d =
+      b?.date && /^\d{4}-\d{2}-\d{2}$/.test(b.date)
+        ? new Date(b.date + 'T12:00:00')
+        : undefined;
     return this.scheduler.runDailyJob(d);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('admin/daily-job') dailyJob() { return { lastRun: this.scheduler.getLastRun() }; }
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('admin/daily-job')
+  dailyJob() {
+    return { lastRun: this.scheduler.getLastRun() };
+  }
   /** R35 (P1-5) — send one due reminder to a vendor NOW (owner
    *  panel button; same method the daily job calls, forced). */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/send-reminder') sendReminder(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/send-reminder')
+  sendReminder(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.sendDueReminder(id, { force: true, actorId: u.id });
   }
   /** تدفق التفعيل (أحمد 2026-12-10): حالة تفعيل تاجر (لصاحبه/
    *  المالك/موظف payments.view)، ضغطة «موافق» من التاجر، منح
    *  فترة تجربة من المالك، وتغيير الرسوم بتاريخ تنفيذ. زر «سماح
    *  بالنشر الأول» ومساره اتشالوا — التفعيل هو البوابة. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('vendor/:vendorId/activation') activation(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.view')
+  @Get('vendor/:vendorId/activation')
+  activation(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.vendorActivationView(id, u);
   }
-  @Post('vendor/:vendorId/agree-terms') agreeTerms(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @Post('vendor/:vendorId/agree-terms') agreeTerms(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.agreeVendorTerms(u, id);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/grant-trial') grantTrial(
-    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: { days?: number }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/grant-trial')
+  grantTrial(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() dto: { days?: number },
+  ) {
     return this.svc.grantVendorTrial(u, id, dto ?? {});
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/change-fees') changeFees(
-    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: { amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/change-fees')
+  changeFees(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    dto: {
+      amountMonthly?: number;
+      commissionPercent?: number;
+      revenueModel?: string;
+      effectiveDate?: string;
+    },
+  ) {
     return this.svc.changeVendorFees(u, id, dto ?? {});
   }
   /** كشف العمولة الشهري (أحمد 2026-12-09): تسوية عمولة شهر — كشف
    *  + إشعار لكل تاجر عليه عمولة > 0. {period: 'YYYY-MM'} اختياري
    *  (افتراضيًا الشهر المنتهي). إعادة التشغيل آمنة (كشف موجود
    *  يُتخطى). المهمة اليومية تشغّلها في أول كل شهر تلقائيًا. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('admin/run-commission-settlement') runCommissionSettlement(
-    @CurrentUser() u: AuthedUser, @Body() b: { period?: string }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('admin/run-commission-settlement')
+  runCommissionSettlement(
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { period?: string },
+  ) {
     return this.svc.runMonthlyCommissionSettlement(b?.period, u.id);
   }
   /** سويب تذكيرات/تصعيد تأخير العمولة (الحالة ج): {date} اختياري
    *  (افتراضيًا اليوم) — للتذكير اليومي والتصعيد بعد أسبوع. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('admin/run-commission-reminders') runCommissionReminders(
-    @CurrentUser() u: AuthedUser, @Body() b: { date?: string }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('admin/run-commission-reminders')
+  runCommissionReminders(
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { date?: string },
+  ) {
     return this.svc.runCommissionReminderSweep(b?.date);
   }
   /** كشوف عمولة تاجر (الأحدث أولًا) — المالك أو صاحب النشاط. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('vendor/:vendorId/commission-statements') commissionStatements(
-    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.view')
+  @Get('vendor/:vendorId/commission-statements')
+  commissionStatements(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.listCommissionStatements(u, id);
   }
   /** المفوَّض لقرارات مدفوعات التجار (تصعيد تأخير العمولة): قراءة
    *  وضبط من المالك. {userId: null} يلغي التفويض (يعود للمالك). */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('admin/commission-escalation-delegate') commissionDelegate() {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('admin/commission-escalation-delegate')
+  commissionDelegate() {
     return this.svc.getCommissionEscalationDelegate();
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch('admin/commission-escalation-delegate') setCommissionDelegate(
-    @CurrentUser() u: AuthedUser, @Body() b: { userId?: string | null }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Patch('admin/commission-escalation-delegate')
+  setCommissionDelegate(
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { userId?: string | null },
+  ) {
     return this.svc.setCommissionEscalationDelegate(u, b ?? {});
   }
   /** تمديد مهلة عمولة تاجر (أحمد 2026-12-11): أحمد أو صاحب
    *  صلاحية التواصل مع التاجر وفريقه (subscriptions.manage).
    *  {days} أو {until}، وstatementId اختياري لكشف بعينه. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/commission-extend') commissionExtend(
-    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { days?: unknown; until?: unknown; statementId?: string }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/commission-extend')
+  commissionExtend(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { days?: unknown; until?: unknown; statementId?: string },
+  ) {
     return this.svc.extendCommissionDeadline(u, id, b ?? {});
   }
   /** زر «تجميد النشاط» / فكه (أحمد 2026-12-11): {frozen: boolean,
    *  reason?} — أحمد أو صاحب صلاحية subscriptions.manage. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/freeze') vendorFreeze(
-    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { frozen?: unknown; reason?: unknown }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/freeze')
+  vendorFreeze(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { frozen?: unknown; reason?: unknown },
+  ) {
     return this.svc.setVendorActivityFrozen(u, id, b ?? {});
   }
   /** Fix round 10 (board D-01) — ONE call for the whole owner panel
@@ -9553,16 +14627,23 @@ export class SubscriptionsController {
    *  vendorSubscriptionViews): GET /subscriptions/batch?vendorIds=id1,id2,...
    *  Returns the same per-vendor view objects as
    *  GET /subscriptions/vendor/:vendorId, in the order found. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('batch') batch(@Query('vendorIds') vendorIds?: string, @CurrentUser() u?: AuthedUser) {
-    const ids = (vendorIds ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.view')
+  @Get('batch')
+  batch(@Query('vendorIds') vendorIds?: string, @CurrentUser() u?: AuthedUser) {
+    const ids = (vendorIds ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     return this.svc.vendorSubscriptionViews(ids, u);
   }
   // Fix round 10 — this route used to carry NO PermissionsGuard, so
   // ANY signed-in user could read ANY vendor's subscription standing
   // (the @RequirePermissions metadata was inert without the guard).
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('vendor/:vendorId') vendorSub(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.view')
+  @Get('vendor/:vendorId')
+  vendorSub(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.vendorSubscriptionView(id, u);
   }
   /** R35 (settings C-D1) — accrued commission owed for ONE vendor
@@ -9572,8 +14653,10 @@ export class SubscriptionsController {
    *  figures already ride on every buildSubscriptionSummary row
    *  (subscribers list, dues summary); this is the single-vendor
    *  call F-Subs' views use. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('vendor/:vendorId/commission-owed') commissionOwed(@Param('vendorId') id: string) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('vendor/:vendorId/commission-owed')
+  commissionOwed(@Param('vendorId') id: string) {
     return this.svc.commissionOwedFor(id);
   }
   /** R65 — accrued commission owed for ONE vendor WITH the per-order
@@ -9584,16 +14667,31 @@ export class SubscriptionsController {
    *  that way). Response: { vendorId, businessName, revenueModel,
    *  commissionPercent, accrued, paid, owed, orders: [{ orderId,
    *  orderNumber, total, commission }] }. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('vendor/:vendorId/commission') commissionDetail(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.view')
+  @Get('vendor/:vendorId/commission')
+  commissionDetail(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.commissionDetailFor(id, u);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId') createSub(@Param('vendorId') id: string, @Body('planId') planId: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId')
+  createSub(
+    @Param('vendorId') id: string,
+    @Body('planId') planId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.createSubscription(id, planId, u);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('due/list') due() { return this.svc.listDue(7); }
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('due/list')
+  due() {
+    return this.svc.listDue(7);
+  }
   /** R18 «المشتركين»: per-subscriber subscription view + totals.
    *  Query: ?from=YYYY-MM-DD&to=YYYY-MM-DD&q=text. Owner-only in
    *  practice (subscriptions.manage); the frontend tab is owner-only.
@@ -9604,25 +14702,40 @@ export class SubscriptionsController {
    *  subscriber list to every vendor. The accountant reads the dues
    *  summary via GET /admin/reports/dues instead, gated on
    *  admin.reports, which vendors do not hold.) */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('admin/subscribers') subscribers(
-    @Query('from') from?: string, @Query('to') to?: string, @Query('q') q?: string,
-    @Query('limit') limit?: string, @Query('offset') offset?: string,
-  ) { return this.svc.listSubscribers({ from, to, q, limit, offset }); }
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('admin/subscribers')
+  subscribers(
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('q') q?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.svc.listSubscribers({ from, to, q, limit, offset });
+  }
   /** Revenue-followup-1 W2 (D3) — owner-only subscription/commission
    *  ledger for the finance tab's «سجل العمليات المالية» (see
    *  listLedgerPayments). Same guard as the subscribers list: vendors
    *  hold subscriptions.view for their own vendor/:id view, so .view
    *  here would leak the whole platform's payment ledger. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('admin/payments') async ledgerPayments(
-    @Query('limit') limit?: string, @Query('offset') offset?: string,
-    @Query('meta') meta?: string, @Res({ passthrough: true }) res?: { setHeader?: (name: string, value: string) => unknown },
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('admin/payments')
+  async ledgerPayments(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('meta') meta?: string,
+    @Res({ passthrough: true })
+    res?: { setHeader?: (name: string, value: string) => unknown },
   ) {
     // Page metadata ALWAYS in headers (array body unchanged for
     // existing consumers); ?meta=1 returns {items,page} in body.
     // The 1000-row cap is therefore never a silent truncation.
-    const { items, page } = await this.svc.listLedgerPaymentsPage({ limit, offset });
+    const { items, page } = await this.svc.listLedgerPaymentsPage({
+      limit,
+      offset,
+    });
     res?.setHeader?.('X-Total-Count', String(page.totalRows));
     res?.setHeader?.('X-Ledger-Limit', String(page.limit));
     res?.setHeader?.('X-Ledger-Offset', String(page.offset));
@@ -9637,11 +14750,27 @@ export class SubscriptionsController {
    *  allSettled). The frontend alert must read this, not local data.
    *  Owner-only (subscriptions.manage); the accountant's dashboard
    *  cards read the same summary via GET /admin/reports/dues. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('admin/dues') dues() { return this.svc.duesSummary(); }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post(':id/mark-cash-paid') cashPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('admin/dues')
+  dues() {
+    return this.svc.duesSummary();
+  }
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post(':id/mark-cash-paid')
+  cashPaid(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    b: {
+      months?: number;
+      periods?: string[];
+      amount?: number;
+      method?: string;
+      idempotencyKey?: string;
+    },
+  ) {
     return this.svc.markCashPaid(id, u, {
       months: b?.months !== undefined ? Number(b.months) : undefined,
       periods: b?.periods,
@@ -9654,10 +14783,14 @@ export class SubscriptionsController {
    *  the four methods (cash / wallet / InstaPay / bank transfer).
    *  Body: { method?, receiptNumber? } — amount is always the plan
    *  price. Mirrors the commission endpoint below. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post(':id/record-payment') recordPayment(
-    @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: RecordSubscriptionPaymentDto,
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post(':id/record-payment')
+  recordPayment(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: RecordSubscriptionPaymentDto,
   ) {
     return this.svc.recordSubscriptionPayment(id, u, dto ?? {});
   }
@@ -9668,11 +14801,15 @@ export class SubscriptionsController {
    *  masked audit row in the service). */
   // بلا RequirePermissions هنا عمدًا: البوابة OR (subscriptions.view
   // أو ads.create) والحارس يفرض AND — الفحص في الخدمة.
-  @Get('owner-payment-details') ownerPaymentDetails(@CurrentUser() u: AuthedUser) {
+  @Get('owner-payment-details') ownerPaymentDetails(
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.getOwnerPaymentDetailsFor(u);
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch('owner-payment-details') setOwnerPaymentDetails(
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Patch('owner-payment-details')
+  setOwnerPaymentDetails(
     @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: OwnerPaymentDetailsDto,
   ) {
@@ -9682,13 +14819,16 @@ export class SubscriptionsController {
    *  (method + amount + receipt number). Creates a PENDING row only —
    *  no ledger write until the owner confirms it. */
   @Post('vendor/:vendorId/submit-receipt') submitReceipt(
-    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: SubmitSubscriptionReceiptDto,
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: SubmitSubscriptionReceiptDto,
   ) {
     // R65 reconciliation: kind 'commission' is the frontend's alias for
     // the dedicated commission-receipt endpoint — same guards, same
     // owed cap, same one-pending-per-kind rule.
-    if (dto.kind === 'commission') return this.svc.submitCommissionReceipt(u, vendorId, dto);
+    if (dto.kind === 'commission')
+      return this.svc.submitCommissionReceipt(u, vendorId, dto);
     return this.svc.submitSubscriptionReceipt(u, vendorId, dto);
   }
   /** R65 — the merchant submits his COMMISSION-payment receipt
@@ -9696,38 +14836,55 @@ export class SubscriptionsController {
    *  no ledger write until the owner confirms it (the confirm/reject
    *  routes below branch on the receipt kind). */
   @Post('vendor/:vendorId/submit-commission-receipt') submitCommissionReceipt(
-    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: SubmitSubscriptionReceiptDto,
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: SubmitSubscriptionReceiptDto,
   ) {
     return this.svc.submitCommissionReceipt(u, vendorId, dto);
   }
   /** R35 (D-1) — owner-only queue of pending subscription receipts. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('receipts/pending') pendingReceipts() {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('receipts/pending')
+  pendingReceipts() {
     return this.svc.listPendingSubscriptionReceipts();
   }
   /** دفع المستحقات (أحمد 2026-12-08 22:24): محفظة المالك — الإيصالات
    *  المعلقة بانتظار التأكيد + ما حُصّل فعلًا. المالك فقط. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('owner-wallet') ownerWallet(@CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Get('owner-wallet')
+  ownerWallet(@CurrentUser() u: AuthedUser) {
     return this.svc.ownerWallet(u);
   }
   /** دفع المستحقات: إيصالات تاجر واحد — التاجر نفسه أو المالك. */
   @Get('vendor/:vendorId/receipts') vendorReceipts(
-    @Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Param('vendorId') vendorId: string,
+    @CurrentUser() u: AuthedUser,
   ) {
     return this.svc.vendorReceipts(u, vendorId);
   }
   /** R35 (D-1) — owner confirms a pending receipt: the ledger row +
    *  paid subscription + reactivation happen here, and only here. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('receipts/:id/confirm') confirmReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('reason') reason?: string) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('receipts/:id/confirm')
+  confirmReceipt(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('reason') reason?: string,
+  ) {
     return this.svc.confirmSubscriptionReceipt(u, id, reason);
   }
   /** R35 (D-1) — owner rejects a pending receipt (no money moves). */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('receipts/:id/reject') rejectReceipt(
-    @Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('reason') reason?: string,
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('receipts/:id/reject')
+  rejectReceipt(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('reason') reason?: string,
   ) {
     return this.svc.rejectSubscriptionReceipt(u, id, reason);
   }
@@ -9735,33 +14892,56 @@ export class SubscriptionsController {
    *  auto-suspension). Body: { vendorId? (one vendor only), force?
    *  (bypass the once-per-hour throttle) }. The sweep also runs on
    *  every owner dues/subscribers/due-list read. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('admin/due-sweep') dueSweep(
-    @CurrentUser() u: AuthedUser, @Body() b: { vendorId?: string; force?: boolean },
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('admin/due-sweep')
+  dueSweep(
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { vendorId?: string; force?: boolean },
   ) {
-    return this.svc.runDueSubscriptionSweep({ vendorId: b?.vendorId, force: !!b?.force, actor: u });
+    return this.svc.runDueSubscriptionSweep({
+      vendorId: b?.vendorId,
+      force: !!b?.force,
+      actor: u,
+    });
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post(':id/extend-grace') extend(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('days') days: number) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post(':id/extend-grace')
+  extend(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('days') days: number,
+  ) {
     // R4-D463: omitted days keep the 7-day default; a PROVIDED
     // invalid value reaches the service and is rejected, never
     // silently converted to 7.
-    return this.svc.extendGrace(id, u, days === undefined || days === null ? 7 : Number(days));
+    return this.svc.extendGrace(
+      id,
+      u,
+      days === undefined || days === null ? 7 : Number(days),
+    );
   }
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/suspend') suspend(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/suspend')
+  suspend(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.suspendVendor(id, u);
   }
   /** R45 (owner-options G3-1) — terminate a subscription (distinct
    *  from suspend): POST /subscriptions/vendor/:vendorId/cancel. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/cancel') cancel(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/cancel')
+  cancel(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.cancelVendorSubscription(id, u);
   }
   /** Fix round 15 (R-31b) — rebind wrongly-bound subscriptions to
    *  their vendor's own section plan (see `healPlanBindings`). */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('admin/heal-plan-bindings') healPlanBindings(@CurrentUser() u: AuthedUser) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('admin/heal-plan-bindings')
+  healPlanBindings(@CurrentUser() u: AuthedUser) {
     return this.svc.healPlanBindings(u);
   }
   /** D3 — single owner endpoint that FULLY re-activates a vendor:
@@ -9770,17 +14950,33 @@ export class SubscriptionsController {
    *  body { tz }: the caller's IANA zone, so the granted grace counts
    *  «today+7» in the grantor's calendar (Asia/Kuwait for the owner);
    *  omitted/invalid keeps the app TZ (Cairo), as before. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/reactivate') reactivate(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body() body?: { tz?: string }) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/reactivate')
+  reactivate(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() body?: { tz?: string },
+  ) {
     return this.svc.reactivateVendor(id, u, body?.tz ?? null);
   }
   /** D8c — merchant -> Ahmed commission paid (cash / wallet / InstaPay /
    *  bank). Body: { amount, method? } — method defaults to 'cash'. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('vendor/:vendorId/commission-cash-paid') commissionCashPaid(
-    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { amount?: number; method?: string; idempotencyKey?: string }) {
-    return this.svc.markCommissionCashPaid(id, u, Number(b?.amount), b?.method ?? 'cash', b?.idempotencyKey);
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/commission-cash-paid')
+  commissionCashPaid(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { amount?: number; method?: string; idempotencyKey?: string },
+  ) {
+    return this.svc.markCommissionCashPaid(
+      id,
+      u,
+      Number(b?.amount),
+      b?.method ?? 'cash',
+      b?.idempotencyKey,
+    );
   }
 }
 
@@ -9791,7 +14987,9 @@ export class SubscriptionsController {
 @RequirePermissions('vendors.approve')
 export class JoinRequestsController {
   constructor(private svc: PeopleService) {}
-  @Get() list() { return this.svc.listJoinRequests(); }
+  @Get() list() {
+    return this.svc.listJoinRequests();
+  }
 }
 
 @Controller('notifications')
@@ -9804,10 +15002,18 @@ export class NotificationsController {
    *  F32 (search-export): ?beforeId= completes the (createdAt, id)
    *  keyset so equal-timestamp rows are never skipped between pages;
    *  ?q= searches title/body server-side. */
-  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('before') before?: string, @Query('beforeId') beforeId?: string, @Query('q') q?: string) {
+  @Get() list(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('before') before?: string,
+    @Query('beforeId') beforeId?: string,
+    @Query('q') q?: string,
+  ) {
     return this.svc.listNotifications(u, { limit, before, beforeId, qtext: q });
   }
-  @Get('unread-count') unread(@CurrentUser() u: AuthedUser) { return this.svc.unreadCount(u.id); }
+  @Get('unread-count') unread(@CurrentUser() u: AuthedUser) {
+    return this.svc.unreadCount(u.id);
+  }
   /** R35 (S11-D-09) — POST /notifications/read-all (registered before
    *  ':id/read' so the literal route can never be read as an id). */
   @Post('read-all') readAll(@CurrentUser() u: AuthedUser) {
@@ -9816,8 +15022,13 @@ export class NotificationsController {
   /** Fix round 14, B6 (note 39) — manual trigger for the orphan sweep
    *  (the owner's bell also sweeps lazily on every list). Owner-only
    *  inside the service; the controller guard is notifications.view. */
-  @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) { return this.svc.cleanupOrphanNotifications(u); }
-  @Post(':id/read') read(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Post('cleanup-orphans') cleanup(@CurrentUser() u: AuthedUser) {
+    return this.svc.cleanupOrphanNotifications(u);
+  }
+  @Post(':id/read') read(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.markRead(u.id, id);
   }
   /** R45 (owner-options G6-1) — delete one notification / clear all.
@@ -9831,15 +15042,52 @@ export class NotificationsController {
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([
-    Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory, VendorTermsHistory,
-    SubscriptionPaymentReceipt, AppConfig,
-    Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
-    DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment, CommissionStatement, VendorTeamMember, VendorTeamInvitation,
-    RoleEntity, Employee,
-  ])],
+  imports: [
+    PushModule,
+    TypeOrmModule.forFeature([
+      Address,
+      Courier,
+      Subscription,
+      SubscriptionPlan,
+      SubscriptionPayment,
+      PlanPriceHistory,
+      VendorTermsHistory,
+      SubscriptionPaymentReceipt,
+      AppConfig,
+      Notification,
+      Vendor,
+      AuditLog,
+      User,
+      Category,
+      Delivery,
+      RefundRequest,
+      WalletLedgerEntry,
+      SupportTicket,
+      PaymentReceipt,
+      DeliveryFee,
+      DeliveryCompany,
+      DeliveryCompanyRateHistory,
+      DeliveryCompanyPayment,
+      CommissionStatement,
+      VendorTeamMember,
+      VendorTeamInvitation,
+      RoleEntity,
+      Employee,
+    ]),
+  ],
   providers: [PeopleService, SubscriptionSchedulerService],
-  controllers: [AddressesController, CouriersController, VendorTeamInvitationsController, MyTeamInvitationsController, VendorDeliveryCompanyController, DeliveryCompaniesController, DeliveryCompanyAdminController, SubscriptionsController, JoinRequestsController, NotificationsController],
+  controllers: [
+    AddressesController,
+    CouriersController,
+    VendorTeamInvitationsController,
+    MyTeamInvitationsController,
+    VendorDeliveryCompanyController,
+    DeliveryCompaniesController,
+    DeliveryCompanyAdminController,
+    SubscriptionsController,
+    JoinRequestsController,
+    NotificationsController,
+  ],
   exports: [PeopleService, SubscriptionSchedulerService],
 })
 export class PeopleModule {}
