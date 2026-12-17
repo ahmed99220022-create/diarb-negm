@@ -10,13 +10,16 @@
 // وهل التعديل يدوي من صاحب المحتوى المخول (يراجع ويعدل دايمًا
 // من مسارات تعديل المحتوى القائمة، وتعديله لا يُمسح تلقائيًا).
 //
-// سياسة العرض عند غياب/قدم الترجمة قرار الباشمهندس أحمد ولسه
-// مجاش — فهي قابلة للضبط (TRANSLATION_DISPLAY_POLICY) والافتراضي
-// 'current' يطابق سلوك اليوم حرفيًا لحد ما يقرر. لا مزود مدفوع:
-// المترجم هو قاموس content-i18n المحلي.
+// سياسة العرض قرار الباشمهندس أحمد 2026-12-17: «اعرض الأصل مع
+// توضيح لغته» — الافتراضي 'original': عند pending/failed/stale
+// أو غياب الترجمة يُعرض النص الأصلي مع لافتة واضحة بلغته.
+// ومع توجيهه «مش عاوزين فشل ف الترجمة» فعرض الأصل شبكة أمان
+// أخيرة بس: سلسلة الترجمة المحلية (قاموس + نقل حرفي + إعادة
+// محاولة) بتطلع ترجمة لأي نص، وfailed عمليًا صفر. لا مزود
+// مدفوع: المترجم هو قاموس content-i18n المحلي.
 import { createHash } from 'crypto';
 import {
-  CONTENT_I18N_PAIRS, detectContentLang,
+  CONTENT_I18N_PAIRS, detectContentLang, ensureLocalTranslation,
   translateArToEn, translateEnToAr,
 } from './content-i18n';
 
@@ -126,12 +129,18 @@ export function attemptLocalTranslation(
   p: Parameters<typeof base>[0], at = new Date(),
 ): TranslationRecord {
   const rec = beginTranslation(p);
+  // إعادة محاولة تلقائية بسلسلة ensureLocalTranslation: قاموس،
+  // نقل حرفي/إبقاء أصل، أصل حرفيًا أخيرًا — أي نص غير فاضي
+  // يطلع له ترجمة، وfailed للمستحيل بس (مصدر فاضي).
   try {
-    const out = p.targetLang === 'en'
-      ? translateArToEn(p.sourceText) : translateEnToAr(p.sourceText);
+    const out = ensureLocalTranslation(p.sourceText, p.targetLang);
     return completeTranslation(rec, out, at);
   } catch (e) {
-    return failTranslation(rec, e instanceof Error ? e.message : 'translation_failed', at);
+    try {
+      return completeTranslation(rec, p.sourceText, at);
+    } catch {
+      return failTranslation(rec, e instanceof Error ? e.message : 'translation_failed', at);
+    }
   }
 }
 
@@ -141,29 +150,49 @@ export function resolveDisplayPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): TranslationDisplayPolicy {
   const v = String(env.TRANSLATION_DISPLAY_POLICY ?? '').trim().toLowerCase();
-  return v === 'original' || v === 'hide' ? v : 'current';
+  // افتراضي الباشمهندس أحمد: الأصل مع توضيح لغته. ضبط صريح بس
+  // يقدر يغيره، وأي قيمة غلط ترجع للافتراضي مش لسلوك قديم.
+  return v === 'current' || v === 'hide' ? v : 'original';
 }
 
 /**
- * ما يُعرض للمشاهد حسب السياسة المضبوطة. الافتراضي 'current' =
- * سلوك اليوم: الترجمة المخزنة تُعرض إن وجدت وإلا الأصل، مع
- * إرجاع الحالة الحقيقية دايمًا (pending/failed/stale لا تتنكر
- * في صورة completed). تغيير السياسة قرار الباشمهندس أحمد.
+ * ما يُعرض للمشاهد حسب السياسة المضبوطة. الافتراضي 'original'
+ * (قرار الباشمهندس أحمد): pending/failed/stale/غايبة => النص
+ * الأصلي مع لافتة واضحة بلغته بلغة المشاهد (label)، والحالة
+ * الحقيقية راجعة دايمًا — لا تتنكر في صورة completed.
  */
+export function originalLanguageLabel(
+  sourceLang: TranslationLang, viewerLang: TranslationLang,
+): string {
+  if (sourceLang === 'ar') {
+    return viewerLang === 'en' ? '(Original in Arabic)' : '(الأصل بالعربية)';
+  }
+  return viewerLang === 'en' ? '(Original in English)' : '(الأصل بالإنجليزية)';
+}
+
 export function resolveTranslationDisplay(
   rec: TranslationRecord,
   policy: TranslationDisplayPolicy = resolveDisplayPolicy(),
-): { text: string; status: TranslationStatus; shownAs: 'translation' | 'original' | 'hidden' } {
+): {
+  text: string; status: TranslationStatus;
+  shownAs: 'translation' | 'original' | 'hidden';
+  label: string | null; sourceLang: TranslationLang;
+  targetLang: TranslationLang;
+} {
+  const base = { status: rec.status, sourceLang: rec.sourceLang, targetLang: rec.targetLang };
   if (rec.status === 'completed' && rec.translatedText) {
-    return { text: rec.translatedText, status: rec.status, shownAs: 'translation' };
+    return { ...base, text: rec.translatedText, shownAs: 'translation', label: null };
   }
   if (policy === 'hide' && rec.status !== 'stale') {
-    return { text: '', status: rec.status, shownAs: 'hidden' };
+    return { ...base, text: '', shownAs: 'hidden', label: null };
   }
   if (policy === 'current' && rec.translatedText) {
-    return { text: rec.translatedText, status: rec.status, shownAs: 'translation' };
+    return { ...base, text: rec.translatedText, shownAs: 'translation', label: null };
   }
-  return { text: rec.sourceText, status: rec.status, shownAs: 'original' };
+  return {
+    ...base, text: rec.sourceText, shownAs: 'original',
+    label: originalLanguageLabel(rec.sourceLang, rec.targetLang),
+  };
 }
 
 /**

@@ -91,6 +91,16 @@ const PHRASES: Array<[string, string]> = [
   ['قصة عصرية', 'modern cut'], ['جبن عكاوي', 'Akkawi cheese'],
   ['قطر خفيف', 'light syrup'], ['زيت نقي', 'Pure oil'],
   ['مواد غذائية', 'Groceries'], ['أبو أحمد', 'Abu Ahmed'],
+  ['زيت زيتون بكر', 'Extra Virgin Olive Oil'],
+  ['صلاحية طويلة', 'long shelf life'], ['وصلاحية طويلة', 'and long shelf life'], ['مدة الصلاحية', 'shelf life'],
+  ['نفس اليوم', 'the same day'], ['كل يوم', 'every day'],
+  ['توصيل مجاني', 'Free Delivery'], ['شحن مجاني', 'Free Shipping'],
+  ['الدفع عند الاستلام', 'Cash on Delivery'],
+  ['اطلب الآن', 'Order Now'], ['احجز الآن', 'Book Now'],
+  ['لفترة محدودة', 'for a limited time'],
+  ['صناعة مصرية', 'Egyptian Made'], ['غرفة نوم', 'Bedroom'],
+  ['متر مربع', 'Square Meters'], ['قريب من الخدمات', 'close to services'],
+  ['بضمان سنة', 'with one-year warranty'],
 ];
 
 /** قاموس كلمات مفردة عربي -> إنجليزي (منتجات/خدمات/محتوى عام). */
@@ -236,6 +246,29 @@ const WORDS: Record<string, string> = {
   انتهى: 'Ended', بدأ: 'Started', جاري: 'In progress',
   قيد: 'Under', مراجعة: 'Review', تنفيذ: 'Execution',
   تسليم: 'Delivery', استلام: 'Pickup',
+  // تغطية أوسع (أحمد 2026-12-17: مش عاوزين فشل في الترجمة)
+  داخل: 'Inside', قرى: 'Villages', بكر: 'Virgin', إنتاج: 'Production',
+  طويلة: 'Long', تدوم: 'Lasts', سباكة: 'Plumbing',
+  كهرباء: 'Electricity', نفس: 'Same', ضمان: 'Warranty', هيل: 'Cardamom',
+  اسم: 'Name', غريب: 'Unusual', جدا: 'Very', سنتين: 'Two Years',
+  اليوم: 'Today', بالقرب: 'Near', بجوار: 'Next to', أمام: 'In front of',
+  خلف: 'Behind', متوفر: 'Available', مستورد: 'Imported', أصلي: 'Original',
+  مضمون: 'Guaranteed', سهل: 'Easy', آمن: 'Safe', صحي: 'Healthy',
+  لذيذ: 'Delicious', شهي: 'Delicious', مغذي: 'Nutritious', ثقيل: 'Heavy',
+  واسع: 'Spacious', واسعة: 'Spacious', مشمس: 'Sunny', مشمسة: 'Sunny',
+  هادئ: 'Quiet', هادئة: 'Quiet', مفروش: 'Furnished', مفروشة: 'Furnished',
+  شمال: 'North', جنوب: 'South', شرق: 'East', غرب: 'West',
+  واحد: 'One', اثنين: 'Two', ثلاثة: 'Three', أربعة: 'Four', خمسة: 'Five',
+  ستة: 'Six', سبعة: 'Seven', ثمانية: 'Eight', تسعة: 'Nine', عشرة: 'Ten',
+  مائة: 'Hundred', ألف: 'Thousand', مليون: 'Million',
+  اطلب: 'Order', احجز: 'Book', محدودة: 'Limited',
+  مصرية: 'Egyptian', مصري: 'Egyptian', تجربة: 'Experience',
+  نظيف: 'Clean', نظيفة: 'Clean', مرتب: 'Tidy', جميل: 'Beautiful',
+  جميلة: 'Beautiful', مريح: 'Comfortable', مريحة: 'Comfortable',
+  قوي: 'Strong', قوية: 'Strong', خفيفة_وزن: 'Lightweight',
+  ضد: 'Against', مقاوم: 'Resistant', قابل: 'Suitable',
+  شحن_مجاني: 'Free Shipping', استبدال: 'Exchange', إرجاع: 'Return',
+  مقاسات_متعددة: 'Multiple Sizes',
 };
 
 function normKey(s: string): string {
@@ -304,8 +337,15 @@ export function translateArToEn(text?: string | null): string {
   const src = String(text ?? '').trim();
   if (!src) return '';
   if (!/[؀-ۿ]/.test(src)) return src;
+  // حماية الماركات/الكلمات اللاتينية بحروفها الأصلية (iPhone لا
+  // تبقى iphone) قبل التطبيع اللي بيصغّر الحروف.
+  const latinSlots: string[] = [];
+  const protectedSrc = src.replace(/[A-Za-z][A-Za-z0-9+.-]*/g, (m) => {
+    const idx = latinSlots.length; latinSlots.push(m);
+    return `\u0003${idx}\u0004`;
+  });
   // عبارات أولًا على النص المطبع، مع الحفاظ على الفواصل والأرقام.
-  let work = ` ${normKey(src)} `;
+  let work = ` ${normKey(protectedSrc)} `;
   const slots: string[] = [];
   for (const [ar, en] of PHRASES_NORM) {
     const needle = ` ${ar} `;
@@ -324,6 +364,7 @@ export function translateArToEn(text?: string | null): string {
     const lead = pm?.[1] ?? ''; const core = pm?.[2] ?? tok;
     const trail = (pm?.[3] ?? '').replace(/،/g, ',').replace(/؟/g, '?');
     if (!core) return lead + trail;
+    if (core.includes('\u0003')) return lead + core + trail;
     if (!/[؀-ۿ]/.test(core)) return lead + westernDigits(core) + trail;
     // R3: number glued to a unit («120م», «5كجم») keeps its value.
     const glued = core.match(/^([\d٠-٩]+)(م²|م٢|كجم|جم|مل|سم|م|لتر|كيلو)$/);
@@ -361,14 +402,21 @@ export function translateArToEn(text?: string | null): string {
     }
     return lead + transliterateArWord(core) + trail;
   }).join(' ');
-  return westernDigits(out).replace(/\s+/g, ' ').trim();
+  return westernDigits(out).replace(/\s+/g, ' ').trim()
+    .replace(/\u0003(\d+)\u0004/g, (_m, i) => latinSlots[Number(i)] ?? '');
 }
 
 export function translateEnToAr(text?: string | null): string {
   const src = String(text ?? '').trim();
   if (!src) return '';
   if (!/[A-Za-z]/.test(src)) return src;
-  let work = ` ${src.toLowerCase()} `;
+  // نص مخلوط: الكلمات العربية تفضل كما هي لا تُعاد ترجمتها/تتكسر.
+  const arabicSlots: string[] = [];
+  const protectedSrc = src.replace(/[\u0600-\u06FF]+/g, (m) => {
+    const idx = arabicSlots.length; arabicSlots.push(m);
+    return `\u0003${idx}\u0004`;
+  });
+  let work = ` ${protectedSrc.toLowerCase()} `;
   const slots: string[] = [];
   for (const [en, ar] of EN_PHRASES) {
     const needle = ` ${en} `;
@@ -384,6 +432,7 @@ export function translateEnToAr(text?: string | null): string {
     const pm = tok.match(/^([("]*)(.*?)([)".,:;!?\-/]*)$/);
     const lead = pm?.[1] ?? ''; const core = pm?.[2] ?? tok; const trail = pm?.[3] ?? '';
     if (!core) return lead + trail;
+    if (core.includes('\u0003')) return lead + core + trail;
     const hit = EN_TO_AR.get(core.toLowerCase());
     // مجهول = ماركة/اسم علم: يفضل كما كتبه صاحبه بحروفه الأصلية.
     if (!hit) {
@@ -394,14 +443,48 @@ export function translateEnToAr(text?: string | null): string {
     }
     return lead + hit + trail;
   }).join(' ');
-  return out.replace(/\s+/g, ' ').trim();
+  return out.replace(/\s+/g, ' ').trim()
+    .replace(/\u0003(\d+)\u0004/g, (_m, i) => arabicSlots[Number(i)] ?? '');
+}
+
+/**
+ * سلسلة ترجمة محلية لا تفشل عمليًا (أحمد 2026-12-17 «مش عاوزين
+ * فشل في الترجمة»): 1) قاموس/عبارات، 2) إعادة محاولة بنقل حرفي
+ * للأسماء (عربي->إنجليزي) أو إبقاء الأصل (إنجليزي->عربي ماركات)،
+ * 3) الأصل حرفيًا كشبكة أمان أخيرة (علامات/تشكيل بس). أي نص
+ * غير فاضي يطلع له ناتج غير فاضي — حالة failed تفضل صدقًا
+ * تقنيًا في دورة الحياة لو حصل المستحيل، بس عمليًا صفر.
+ */
+export function ensureLocalTranslation(
+  text: string | null | undefined, targetLang: 'ar' | 'en',
+): string {
+  const src = String(text ?? '').trim();
+  if (!src) return '';
+  const attempts: Array<() => string> = targetLang === 'en'
+    ? [
+      () => translateArToEn(src),
+      () => src.split(/\s+/).map((tok) =>
+        /[\u0600-\u06FF]/.test(tok) ? transliterateArWord(tok) : tok).join(' '),
+      () => src,
+    ]
+    : [
+      () => translateEnToAr(src),
+      () => src,
+    ];
+  for (const attempt of attempts) {
+    try {
+      const out = String(attempt() ?? '').trim();
+      if (out) return out;
+    } catch { /* إعادة المحاولة بالخطوة اللي بعدها */ }
+  }
+  return src;
 }
 
 /** النسخة الإنجليزية من نص أصلي: عربي يُترجم، وإنجليزي/أرقام
  *  يفضل حرفيًا كما كتبه صاحبه (هو نفسه النسخة الإنجليزية). */
 function englishVersionOf(primary: string): string {
   return detectContentLang(primary) === 'ar'
-    ? translateArToEn(primary)
+    ? ensureLocalTranslation(primary, 'en')
     : primary;
 }
 
@@ -411,7 +494,7 @@ function englishVersionOf(primary: string): string {
  *  إنجليزي — دلوقتي الترجمة العربية مخزنة دايمًا في حقلها. */
 function arabicVersionOf(primary: string): string {
   return detectContentLang(primary) === 'en'
-    ? translateEnToAr(primary)
+    ? ensureLocalTranslation(primary, 'ar')
     : primary;
 }
 

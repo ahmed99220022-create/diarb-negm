@@ -3922,8 +3922,21 @@ function dnPick(ar, en){
   if(ar && en) window.__dnPickPairs[String(ar).trim()] = String(en).trim();
   return dnLang()==='en' ? (en || ar || '') : (ar || en || '');
 }
-function dnContentSpan(ar, en){ ar = ar || ''; en = en || ar;
-  return '<span data-no-i18n data-dn-ar="'+esc(ar)+'" data-dn-en="'+esc(en)+'">'+esc(dnPick(ar,en))+'</span>'; }
+/* سياسة الباشمهندس أحمد 2026-12-17: الترجمة غايبة/قديمة =>
+   الأصل يتعرض مع توضيح لغته بوضوح، شبكة أمان أخيرة بس لأن
+   سلسلة الترجمة المحلية بتطلع ترجمة لأي نص. اللافتة بلغة
+   المشاهد وبتبدل في نفس الشاشة عبر data-dn-ar/en (فاضية في
+   لغة الأصل نفسها). */
+function dnContentSpan(ar, en){ ar = ar || ''; en = en || '';
+  var arArabic = /[\u0600-\u06FF]/.test(ar);
+  var enLatin = /[A-Za-z]/.test(en);
+  var missingEn = arArabic && (!en || en === ar);
+  var missingAr = enLatin && !arArabic && !ar;
+  var shownAr = ar || en, shownEn = en || ar;
+  var html = '<span data-no-i18n data-dn-ar="'+esc(shownAr)+'" data-dn-en="'+esc(shownEn)+'">'+esc(dnPick(shownAr,shownEn))+'</span>';
+  if(missingEn) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="" data-dn-en="(Original in Arabic)">'+(dnLang()==='en' ? '(Original in Arabic)' : '')+'</span>';
+  else if(missingAr) html += ' <span class="dn-original-lang small muted" data-no-i18n data-dn-ar="(الأصل بالإنجليزية)" data-dn-en="">'+(dnLang()==='en' ? '' : '(الأصل بالإنجليزية)')+'</span>';
+  return html; }
 
 /* ===== Team C 2026-12-17: CUS-090/098/101 =====
    CUS-090 cancel: every customer cancel opens a SEPARATE confirm that
@@ -3990,8 +4003,8 @@ function dnCancelConfirmHTML(o){
     + '<button class="btn btn-ghost" onclick="closeModal()">' + dnT('تراجع — ما تلغيش', 'Go back — do not cancel') + '</button></div>';
 }
 function dnSwapContent(lang){ document.querySelectorAll('[data-dn-ar]').forEach(function(el){
-  el.textContent = lang==='en' ? (el.getAttribute('data-dn-en') || el.getAttribute('data-dn-ar') || '')
-                               : (el.getAttribute('data-dn-ar') || ''); }); }
+  var v = el.getAttribute(lang==='en' ? 'data-dn-en' : 'data-dn-ar');
+  el.textContent = v == null ? '' : v; }); }
 /* Ultimate-security: esc() does NOT make a value safe inside a
    single-quoted JS string in an inline handler
    (onclick="fn('"+escJs(x)+"')"): a stored value containing '

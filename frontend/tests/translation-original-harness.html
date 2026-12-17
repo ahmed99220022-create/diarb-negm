@@ -1,0 +1,47 @@
+<!doctype html><meta charset="utf-8"><title>Translation original-label harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="1280" height="800"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  var host=d.createElement('div'); host.id='tr-original-host';
+  host.style.cssText='position:fixed;inset:0;background:#fff;z-index:99999;padding:16px;overflow:auto';
+  d.body.appendChild(host);
+  var sizes=[['web',1280,800],['mobile',390,844]];
+  for(var si=0;si<sizes.length;si++){
+    var Z=sizes[si]; f.width=Z[1]; f.height=Z[2];
+    /* EN viewer, Arabic original, translation missing */
+    w.dnI18n.setLang('en'); await sleep(250);
+    host.innerHTML='<div id="c1">'+w.dnContentSpan('كفتة مشوية على الفحم','')+'</div>'
+      +'<div id="c2">'+w.dnContentSpan('كفتة مشوية','Grilled Kofta')+'</div>';
+    await sleep(150);
+    log(Z[0]+'-en-original-label', host.querySelector('#c1 .dn-original-lang')!==null
+      && host.querySelector('#c1').innerText.indexOf('(Original in Arabic)')>-1
+      && host.querySelector('#c1').innerText.indexOf('كفتة مشوية')>-1);
+    log(Z[0]+'-en-translated-no-label', host.querySelector('#c2 .dn-original-lang')===null
+      && host.querySelector('#c2').innerText.indexOf('Grilled Kofta')>-1);
+    /* in-place switch to Arabic: label disappears, original stays */
+    w.dnI18n.setLang('ar'); await sleep(300);
+    log(Z[0]+'-ar-inplace-no-label', host.querySelector('#c1').innerText.indexOf('(Original in Arabic)')===-1
+      && host.querySelector('#c1').innerText.indexOf('كفتة مشوية')>-1);
+    /* AR viewer, English original, translation missing */
+    host.innerHTML='<div id="c3">'+w.dnContentSpan('','Grilled Chicken')+'</div>';
+    await sleep(150);
+    log(Z[0]+'-ar-original-label', host.querySelector('#c3 .dn-original-lang')!==null
+      && host.querySelector('#c3').innerText.indexOf('(الأصل بالإنجليزية)')>-1);
+    w.dnI18n.setLang('en'); await sleep(300);
+    log(Z[0]+'-en-inplace-no-ar-label', host.querySelector('#c3').innerText.indexOf('(الأصل بالإنجليزية)')===-1
+      && host.querySelector('#c3').innerText.indexOf('Grilled Chicken')>-1);
+    log(Z[0]+'-no-overflow', host.scrollWidth<=Z[1]+1, host.scrollWidth+'<='+Z[1]);
+  }
+ }catch(e){ log('exception',false,String(e&&e.message||e)); }
+ log('DONE', out.every(function(l){return l.indexOf('FAIL')!==0;}));
+})();
+</script>
