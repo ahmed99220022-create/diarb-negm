@@ -3,7 +3,7 @@
 // names the finding it pins.
 import * as http from 'http';
 import { createHmac } from 'crypto';
-import { deflateRawSync } from 'zlib';
+import { deflateRawSync, crc32 } from 'zlib';
 import { of } from 'rxjs';
 import {
   PrivatePhotoInterceptor, UploadsService, rewriteSensitivePhotoUrls,
@@ -151,6 +151,7 @@ function zipEntries(
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
     local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc32(e.data), 14);
     local.writeUInt32LE(comp.length, 18); local.writeUInt32LE(declared, 22);
     local.writeUInt16LE(name.length, 26);
     locals.push(local, name, comp);
@@ -158,6 +159,7 @@ function zipEntries(
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
     central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc32(e.data), 16);
     central.writeUInt32LE(comp.length, 20); central.writeUInt32LE(declared, 24);
     central.writeUInt16LE(name.length, 28);
     central.writeUInt32LE(offset, 42);

@@ -113,7 +113,13 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // no naive timestamp among them (naive/wrongAudit above).
     // + 2 gap ops F (2026-12-17): escalationNotifiedAt on
     // SubscriptionPaymentReceipt + AdCampaign = 239.
-    expect(timestamptz).toBe(239);
+    // + 7 gap-ops escalation stamps (2026-12-17), all explicit
+    // timestamptz: Vendor.pendingEscalatedAt, Booking.
+    // pastDueRemindedAt/pastDueEscalatedAt, SupportTicket.
+    // pendingEscalatedAt, VendorTeamInvitation.pendingEscalatedAt,
+    // CompanyTask.pendingEscalatedAt, AdCampaign.
+    // pendingEscalatedAt = 246 (naive/wrongAudit above stay empty).
+    expect(timestamptz).toBe(246);
     await ds.destroy().catch(() => undefined);
   });
 });

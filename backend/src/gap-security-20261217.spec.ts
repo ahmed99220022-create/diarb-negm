@@ -224,8 +224,24 @@ describe('gap-security 8) CSRF gate on cookie-authenticated calls', () => {
 
 describe('gap-security 9) no secrets committed; dependabot watches deps', () => {
   it('no tracked .env (non-example), key or token-shaped secret', () => {
-    const files = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
-      .split('\n').filter(Boolean);
+    // Gate snapshots may carry no .git (29172eff final gate): the
+    // scan must still run there, so fall back to a tree walk that
+    // skips VCS/deps/build output instead of crashing.
+    let files: string[];
+    try {
+      files = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
+        .split('\n').filter(Boolean);
+    } catch {
+      const skip = new Set(['.git', 'node_modules', 'dist', 'coverage']);
+      const walk = (d: string, rel: string): string[] =>
+        fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
+          if (skip.has(e.name)) return [];
+          const r = rel ? `${rel}/${e.name}` : e.name;
+          return e.isDirectory() ? walk(path.join(d, e.name), r) : [r];
+        });
+      files = walk(ROOT, '');
+    }
+    expect(files.length).toBeGreaterThan(100);
     const badNames = files.filter((f) =>
       (/(^|\/)\.env($|\.)/.test(f) && !/\.(example|sample|template)$/.test(f))
       || /\.(pem|key|p12|pfx)$/.test(f));

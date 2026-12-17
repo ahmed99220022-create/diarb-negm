@@ -43,7 +43,7 @@ describe('ads: free listing cannot invent paid revenue', () => {
 describe('ads: bump + review gates', () => {
   it('bump rejects a pending ad and atomically increments an approved one', async () => {
     const svc: any = mk(OpsService);
-    let row: any = { id: UUID, status: 'pending', impressions: 5, clicks: 0, startsAt: null, endsAt: null };
+    let row: any = { id: UUID, status: 'pending', impressions: 5, clicks: 0, price: 0, startsAt: new Date(Date.now() - 86400000), endsAt: new Date(Date.now() + 86400000) };
     svc.ads = {
       findOne: async () => row,
       increment: async (_w: any, field: string, n: number) => { row[field] += n; },

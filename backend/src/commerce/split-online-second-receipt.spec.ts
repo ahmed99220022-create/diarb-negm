@@ -106,7 +106,11 @@ describe('split-online order second receipt', () => {
   it('frontend wires balance pay + vendor confirm; migration chained', () => {
     const root = path.join(__dirname, '..', '..', '..');
     const fe = fs.readFileSync(path.join(root, 'frontend/index.html'), 'utf8');
-    expect(fe).toContain("ent.paymentStatus==='partially_paid' && ent.balanceMethod==='online'");
+    // Balance-pay wiring (display-truth refactor): partially_paid +
+    // non-cash balance (dnBalanceIsCash false for balanceMethod
+    // 'online') shows the balance-receipt action in dnMinePayBtnHTML.
+    expect(fe).toContain("if(ent.paymentStatus==='partially_paid'){\n    if(dnBalanceIsCash(ent)) return '';");
+    expect(fe).toContain('أدخل رقم إيصال الباقي');
     expect(fe).toContain('تم استلام باقي المبلغ');
     const runAll = fs.readFileSync(path.join(root, 'backend/migrations/run-all.sh'), 'utf8');
     expect(runAll).toContain('split-online-order-balance-paid.sql');
