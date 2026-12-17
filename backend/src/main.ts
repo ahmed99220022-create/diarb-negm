@@ -959,7 +959,7 @@ async function bootstrap() {
     // نظام جدولة جديد، والفحص نفسه idempotent (آخر تذكير لكل طلب).
     // EXCLUSIVE (default): sweepStaleOrders notifies before stamping
     // staleRemindedAt, so concurrent runs would duplicate reminders.
-    sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000);
+    sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000, { timeoutMs: 60 * 60 * 1000 });
     // Gap-ops E: past-confirmed bookings — remind vendor 2h after
     // the appointment, escalate to owner at 72h, auto-complete at
     // 7d (CAS from 'confirmed' only; no-show is vendor-marked,
@@ -996,7 +996,9 @@ async function bootstrap() {
     // one-running/nightly-date unique indexes + lease, the tick also
     // reaps, alerts and applies retention — one runner only, and a
     // lock outage (i.e. DB trouble) must not start a backup unlocked.
-    sched.registerIntervalTask('platform-backup-nightly', () => backupSvc.nightlyTick(), 60 * 1000);
+    // Gap-ops H: a real backup is legitimately long — 2h per-task
+    // timeout instead of the 30m global default.
+    sched.registerIntervalTask('platform-backup-nightly', () => backupSvc.nightlyTick(), 60 * 1000, { timeoutMs: 2 * 60 * 60 * 1000 });
     // Audit-arch2: otp_codes retention — expired codes (>7d) are
     // deleted every 6h on the same timer; no new scheduler.
     const authSvc = app.get(AuthService);
