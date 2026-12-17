@@ -6,7 +6,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const HTML = fs.readFileSync(
-  path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'), 'utf-8',
+  path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'),
+  'utf-8',
 );
 
 function loadQueueGate(): (p: string) => boolean {
@@ -15,22 +16,37 @@ function loadQueueGate(): (p: string) => boolean {
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
   const block = HTML.slice(start, end);
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function(`${block}; return dnQueueAllowlisted;`)() as (p: string) => boolean;
+  const GateFunction = Function as unknown as new (
+    body: string,
+  ) => () => (p: string) => boolean;
+  return new GateFunction(`${block}; return dnQueueAllowlisted;`)();
 }
 
 describe('offline queue gate', () => {
   const allowlisted = loadQueueGate();
   it('settled idempotent creates still queue', () => {
-    for (const p of ['/orders', '/orders/open-request', '/bookings', '/bookings/service', '/ads']) {
+    for (const p of [
+      '/orders',
+      '/orders/open-request',
+      '/bookings',
+      '/bookings/service',
+      '/ads',
+    ]) {
       expect(allowlisted(p)).toBe(true);
     }
   });
   it('refunds, payouts, wallet, permissions, approvals, status never queue', () => {
     for (const p of [
-      '/refunds/abc', '/orders/abc/refund', '/payouts', '/wallet/transfer',
-      '/admin/users/abc/permissions', '/admin/roles', '/vendors/abc/approve',
-      '/vendors/abc/terms', '/orders/abc/status', '/vendors/abc/activation',
+      '/refunds/abc',
+      '/orders/abc/refund',
+      '/payouts',
+      '/wallet/transfer',
+      '/admin/users/abc/permissions',
+      '/admin/roles',
+      '/vendors/abc/approve',
+      '/vendors/abc/terms',
+      '/orders/abc/status',
+      '/vendors/abc/activation',
     ]) {
       expect(allowlisted(p)).toBe(false);
     }

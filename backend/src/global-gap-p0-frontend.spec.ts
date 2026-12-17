@@ -28,7 +28,8 @@ describe('global-gap P0 frontend', () => {
     // (strictly stronger than this slice's refIds[0]); keep the stronger.
     expect(html).not.toContain('refIds[i]');
     expect(fnBody('openPayment')).toContain(
-      'ctx.refIds.some(function(rid){ return awaitingPaymentFor(rid); })');
+      'ctx.refIds.some(function(rid){ return awaitingPaymentFor(rid); })',
+    );
   });
 
   it('dead payment-simulation code is deleted, live receipt flow remains', () => {
@@ -60,9 +61,10 @@ describe('global-gap P0 frontend', () => {
 
   it('escU wraps user content in data-no-i18n and escapes it', () => {
     const src = fnBody('esc') + '\n' + fnBody('escU');
-    const sandbox: any = {};
+    const sandbox: { escU?: (s: string | null) => string } = {};
     vm.createContext(sandbox);
     vm.runInContext(src + '\nthis.escU = escU;', sandbox);
+    if (!sandbox.escU) throw new Error('escU was not defined');
     expect(sandbox.escU('منتجات طازة')).toBe(
       '<span data-no-i18n>منتجات طازة</span>',
     );
@@ -75,7 +77,9 @@ describe('global-gap P0 frontend', () => {
   it('customer-facing renderers protect user names/descriptions', () => {
     expect(fnBody('bizCard')).toContain('escU(b.name)');
     expect(fnBody('bizCard')).toContain('escU(b.desc)');
-    expect(fnBody('prodCard')).toContain('dnContentSpan(p.nameAr || p.name, p.nameEn)');
+    expect(fnBody('prodCard')).toContain(
+      'dnContentSpan(p.nameAr || p.name, p.nameEn)',
+    );
     expect(fnBody('prodCard')).toContain('dnContentSpan(p.descAr');
     expect(fnBody('adCardHTML')).toContain('escU(a.title)');
     expect(fnBody('adCardHTML')).toContain('escU(a.text');
@@ -94,14 +98,43 @@ describe('global-gap P0 frontend', () => {
       html.indexOf('</script>', start),
     );
     const store: Record<string, string> = {};
-    const sandbox: any = {
+    type I18nSandbox = {
+      console: Console;
+      setTimeout: typeof setTimeout;
+      WeakMap: typeof WeakMap;
+      NodeFilter: { SHOW_TEXT: number };
+      localStorage: {
+        getItem: (k: string) => string | null;
+        setItem: (k: string, v: string) => void;
+      };
+      location: { hash: string };
+      document: {
+        documentElement: { lang: string; dir: string };
+        readyState: string;
+        body: null;
+        getElementById: () => null;
+        addEventListener: () => undefined;
+        querySelectorAll: () => never[];
+        createTreeWalker: () => { nextNode: () => null };
+      };
+      window?: I18nSandbox & {
+        scrollY: number;
+        scrollTo: () => undefined;
+      };
+      addEventListener?: () => undefined;
+      navigator?: { onLine: boolean };
+      dnTranslateString?: (s: string) => string;
+    };
+    const sandbox: I18nSandbox = {
       console,
       setTimeout,
       WeakMap,
       NodeFilter: { SHOW_TEXT: 4 },
       localStorage: {
         getItem: (k: string) => store[k] ?? null,
-        setItem: (k: string, v: string) => { store[k] = v; },
+        setItem: (k: string, v: string) => {
+          store[k] = v;
+        },
       },
       location: { hash: '' },
       document: {
@@ -114,13 +147,17 @@ describe('global-gap P0 frontend', () => {
         createTreeWalker: () => ({ nextNode: () => null }),
       },
     };
-    sandbox.window = sandbox;
+    sandbox.window = Object.assign(sandbox, {
+      scrollY: 0,
+      scrollTo: () => undefined,
+    });
     sandbox.addEventListener = () => undefined;
     sandbox.navigator = { onLine: true };
-    sandbox.window.scrollY = 0;
-    sandbox.window.scrollTo = () => undefined;
     vm.createContext(sandbox);
     vm.runInContext(moduleSrc, sandbox);
+    if (!sandbox.dnTranslateString) {
+      throw new Error('dnTranslateString was not defined');
+    }
     const t = sandbox.dnTranslateString;
     expect(t('أضف للسلة')).toBe('Add to cart');
     expect(t('كوبون خصم (تديره الإدارة)')).toBe(

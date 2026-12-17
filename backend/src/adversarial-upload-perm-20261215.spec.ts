@@ -10,12 +10,40 @@ describe('adversarial upload/perm 2026-12-15', () => {
     const url = `https://x.supabase.co/storage/v1/object/public/photos/product/${U}/${F}.jpg`;
     expect(extractStoragePath(url, [U])).toBe(`product/${U}/${F}.jpg`);
     expect(extractStoragePath(url, [V])).toBeNull();
-    expect(extractStoragePath(`https://evil.example/storage/v1/object/public/photos/product/%2e%2e%2f${F}.jpg`)).toBeNull();
-    expect(extractStoragePath(`https://x/storage/v1/object/public/photos/product/${U}/..%2f${F}.jpg`)).toBeNull();
-    expect(extractStoragePath(`https://x/storage/v1/object/public/photos/product/${U}/${F}.svg`)).toBeNull();
+    expect(
+      extractStoragePath(
+        `https://evil.example/storage/v1/object/public/photos/product/%2e%2e%2f${F}.jpg`,
+      ),
+    ).toBeNull();
+    expect(
+      extractStoragePath(
+        `https://x/storage/v1/object/public/photos/product/${U}/..%2f${F}.jpg`,
+      ),
+    ).toBeNull();
+    expect(
+      extractStoragePath(
+        `https://x/storage/v1/object/public/photos/product/${U}/${F}.svg`,
+      ),
+    ).toBeNull();
   });
   it('corrupt expiry: disable veto survives, enable does not', () => {
-    expect(effectiveToggleValue({ enabled: false, expiresAt: 'garbage' } as any)).toBe(false);
-    expect(effectiveToggleValue({ enabled: true, expiresAt: 'garbage' } as any)).toBeNull();
+    expect(
+      effectiveToggleValue({
+        optionKey: 'x',
+        scope: 'global',
+        scopeId: '',
+        enabled: false,
+        expiresAt: 'garbage',
+      }),
+    ).toBe(false);
+    expect(
+      effectiveToggleValue({
+        optionKey: 'x',
+        scope: 'global',
+        scopeId: '',
+        enabled: true,
+        expiresAt: 'garbage',
+      }),
+    ).toBeNull();
   });
 });

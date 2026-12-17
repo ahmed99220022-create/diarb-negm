@@ -2,7 +2,9 @@
 // تشابه بعد تطبيع عربي، والموبايل 100٪ (يُفرض في الخدمة ويُغطى
 // e2e). هنا حدود النسبة نفسها بالأرقام.
 import {
-  normalizeArabicName, teamNameSimilarity, teamNameMatches,
+  normalizeArabicName,
+  teamNameSimilarity,
+  teamNameMatches,
   TEAM_NAME_SIMILARITY_THRESHOLD,
 } from './team-candidate-match';
 
@@ -15,9 +17,13 @@ describe('teamNameSimilarity — عتبة 70٪', () => {
   });
 
   it('اختلافات الهمزة/الألف/التاء المربوطة/المسافات تتطبّع لـ 100٪', () => {
-    expect(normalizeArabicName('  فاطمة   إبراهيم آدم  ')).toBe('فاطمه ابراهيم ادم');
+    expect(normalizeArabicName('  فاطمة   إبراهيم آدم  ')).toBe(
+      'فاطمه ابراهيم ادم',
+    );
     expect(teamNameSimilarity('محمد احمد علي حسن', registered)).toBe(1);
-    expect(teamNameMatches('فاطمه الزهراء محمد علي', 'فاطمة الزهراء محمد على')).toBe(true);
+    expect(
+      teamNameMatches('فاطمه الزهراء محمد علي', 'فاطمة الزهراء محمد على'),
+    ).toBe(true);
   });
 
   it('اسم قريب مش بالظبط وفوق 70٪ يعدّي', () => {

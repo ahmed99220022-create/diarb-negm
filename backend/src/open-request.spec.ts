@@ -1,8 +1,12 @@
 // «اطلب أي حاجة» — اختبارات وحدة للمنطق النقي (open-request.ts):
 // الكاش عند التسليم، الإلغاء قبل الشراء بس، وتسجيل مبلغ الشراء.
 import {
-  isValidOpenRequestText, isValidOpenRequestShop, isValidPurchaseAmount,
-  cashTotalDue, canCancelOpenRequest, canRecordPurchase,
+  isValidOpenRequestText,
+  isValidOpenRequestShop,
+  isValidPurchaseAmount,
+  cashTotalDue,
+  canCancelOpenRequest,
+  canRecordPurchase,
 } from './open-request';
 
 describe('«اطلب أي حاجة» — منطق نقي', () => {

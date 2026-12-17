@@ -5,32 +5,117 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
-jest.mock('./rbac', () => ({ BASE_ROLE_PERMISSIONS: {}, ADMIN_PERMISSIONS: [] }));
-jest.mock('./role-permissions', () => ({ STAFF_ROLE_DEFS: [], VENDOR_RECEPTIONIST_PERMISSIONS: [] }));
+jest.mock('./rbac', () => ({
+  BASE_ROLE_PERMISSIONS: {},
+  ADMIN_PERMISSIONS: [],
+}));
+jest.mock('./role-permissions', () => ({
+  STAFF_ROLE_DEFS: [],
+  VENDOR_RECEPTIONIST_PERMISSIONS: [],
+}));
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from './seed';
-import { Category, Vendor, User, Subscription, SubscriptionPayment } from './entities';
+import {
+  Category,
+  Vendor,
+  User,
+  Subscription,
+  SubscriptionPayment,
+} from './entities';
 import { isUndeliverableEmailDomain } from './email-domain';
+import type { DataSource, EntityManager } from 'typeorm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+type VendorRow = {
+  id: string;
+  nameAr: string;
+  categoryId: string;
+  commissionPercent: number;
+  commissionExplicit: boolean;
+  revenueModel: string;
+  pendingTerms: { amountMonthly: number } | null;
+};
+type WhereQuery = { where?: { nameAr?: unknown } };
+type MockRepo =
+  | { findOne: () => Promise<{ id: string; slug: string }> }
+  | {
+      find: (q: WhereQuery) => Promise<VendorRow[]>;
+      findOne: () => Promise<VendorRow | null>;
+      create: (x: VendorRow) => VendorRow;
+      save: (x: VendorRow) => Promise<VendorRow>;
+    }
+  | { findOne: () => Promise<{ id: string; role: string }> }
+  | {
+      find: () => Promise<{ id: string; vendorId: string; paidAt: null }[]>;
+      delete: (w: { id: string }) => Promise<undefined>;
+    }
+  | { delete: (w: { id: string }) => Promise<undefined> }
+  | {
+      find: () => Promise<never[]>;
+      delete: () => Promise<undefined>;
+    };
 
-function catalogSandbox(opts: any) {
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
+
+type CatalogOpts = {
+  screen: { role: string; page: string; adminTab?: string };
+  vendors: () => Promise<unknown>;
+  products: () => Promise<unknown>;
+  news?: () => Promise<unknown>;
+};
+type CatalogSandbox = {
+  console: Console;
+  setTimeout: typeof setTimeout;
+  Promise: PromiseConstructor;
+  Date: DateConstructor;
+  Array: ArrayConstructor;
+  window: { __dnEntered: boolean };
+  S: { cart: never[]; newsItems: never[] };
+  dnPollScreen: () => CatalogOpts['screen'];
+  refreshServerVendors: () => Promise<unknown>;
+  refreshServerProducts: () => Promise<unknown>;
+  dnGetDeduped: () => Promise<unknown>;
+  render: () => void;
+  __renders?: number;
+  __dnCatalogLoaded?: boolean;
+  dnLoadCatalog?: () => Promise<boolean>;
+  dnCatalogNeeded?: () => boolean;
+};
+
+function catalogSandbox(opts: CatalogOpts): CatalogSandbox & {
+  dnLoadCatalog: () => Promise<boolean>;
+  dnCatalogNeeded: () => boolean;
+} {
   const start = HTML.indexOf('var __dnCatalogPromise');
   const end = HTML.indexOf('function dnEnsureCatalog()', start);
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
-  const sb: any = {
-    console, setTimeout, Promise, Date, Array,
+  const sb: CatalogSandbox = {
+    console,
+    setTimeout,
+    Promise,
+    Date,
+    Array,
     window: { __dnEntered: true },
     S: { cart: [], newsItems: [] },
     dnPollScreen: () => opts.screen,
     refreshServerVendors: opts.vendors,
     refreshServerProducts: opts.products,
     dnGetDeduped: opts.news || (() => Promise.resolve([])),
-    render: () => { sb.__renders = (sb.__renders || 0) + 1; },
+    render: () => {
+      sb.__renders = (sb.__renders || 0) + 1;
+    },
   };
   vm.createContext(sb);
   vm.runInContext(HTML.slice(start, end), sb);
-  return sb;
+  if (!sb.dnLoadCatalog || !sb.dnCatalogNeeded) {
+    throw new Error('catalog loader was not defined');
+  }
+  return sb as CatalogSandbox & {
+    dnLoadCatalog: () => Promise<boolean>;
+    dnCatalogNeeded: () => boolean;
+  };
 }
 const tick = () => new Promise((r) => setImmediate(r));
 
@@ -47,7 +132,7 @@ describe('post-wipe catalog counts', () => {
     expect(sb.__renders).toBeGreaterThan(0);
   });
 
-  it('catalog needed on home regardless of leftover role (owner session -> guest home)', async () => {
+  it('catalog needed on home regardless of leftover role (owner session -> guest home)', () => {
     const sb = catalogSandbox({
       screen: { role: 'admin', page: 'home', adminTab: 'dash' },
       vendors: () => Promise.resolve([]),
@@ -68,32 +153,82 @@ describe('post-wipe catalog counts', () => {
   });
 });
 
-function fakeDs(target: any) {
-  const deleted: any[] = [];
-  const saved: any[] = [];
-  const repos = new Map<any, any>([
-    [Category, { findOne: async () => ({ id: 'cat-cls', slug: 'classifieds' }) }],
-    [Vendor, {
-      find: async (q: any) => (typeof q?.where?.nameAr === 'string' && target ? [target] : []),
-      findOne: async () => target,
-      create: (x: any) => ({ ...x }),
-      save: async (x: any) => { saved.push(x); return { id: 'v-cls', ...x }; },
-    }],
-    [User, { findOne: async () => ({ id: 'u-owner', role: 'admin' }) }],
-    [Subscription, {
-      find: async () => [{ id: 'sub-1', vendorId: 'v-cls', paidAt: null }],
-      delete: async (w: any) => { deleted.push(['Subscription', w]); },
-    }],
-    [SubscriptionPayment, { delete: async (w: any) => { deleted.push(['SubscriptionPayment', w]); } }],
+function fakeDs(target: VendorRow | null): {
+  ds: DataSource;
+  deleted: [string, { id: string }][];
+  saved: VendorRow[];
+} {
+  const deleted: [string, { id: string }][] = [];
+  const saved: VendorRow[] = [];
+  const repos = new Map<unknown, MockRepo>([
+    [
+      Category,
+      {
+        findOne: (): Promise<{ id: string; slug: string }> =>
+          Promise.resolve({ id: 'cat-cls', slug: 'classifieds' }),
+      },
+    ],
+    [
+      Vendor,
+      {
+        find: (q: WhereQuery): Promise<VendorRow[]> =>
+          Promise.resolve(
+            typeof q.where?.nameAr === 'string' && target ? [target] : [],
+          ),
+        findOne: (): Promise<VendorRow | null> => Promise.resolve(target),
+        create: (x: VendorRow): VendorRow => ({ ...x }),
+        save: (x: VendorRow): Promise<VendorRow> => {
+          saved.push(x);
+          return Promise.resolve({ ...x, id: 'v-cls' });
+        },
+      },
+    ],
+    [
+      User,
+      {
+        findOne: (): Promise<{ id: string; role: string }> =>
+          Promise.resolve({ id: 'u-owner', role: 'admin' }),
+      },
+    ],
+    [
+      Subscription,
+      {
+        find: (): Promise<{ id: string; vendorId: string; paidAt: null }[]> =>
+          Promise.resolve([{ id: 'sub-1', vendorId: 'v-cls', paidAt: null }]),
+        delete: (w: { id: string }): Promise<undefined> => {
+          deleted.push(['Subscription', w]);
+          return Promise.resolve(undefined);
+        },
+      },
+    ],
+    [
+      SubscriptionPayment,
+      {
+        delete: (w: { id: string }): Promise<undefined> => {
+          deleted.push(['SubscriptionPayment', w]);
+          return Promise.resolve(undefined);
+        },
+      },
+    ],
   ]);
-  return { ds: { getRepository: (e: any) => repos.get(e) } as any, deleted, saved };
+  return {
+    ds: {
+      getRepository: (e: unknown): MockRepo | undefined => repos.get(e),
+    } as unknown as DataSource,
+    deleted,
+    saved,
+  };
 }
 
 describe('post-wipe merged classifieds dues', () => {
   it('existing activity: terms zeroed and subscription rows deleted', async () => {
     const target = {
-      id: 'v-cls', nameAr: MERGED_ADS_ACTIVITY_NAME, categoryId: 'cat-cls',
-      commissionPercent: 0, commissionExplicit: false, revenueModel: 'subscription',
+      id: 'v-cls',
+      nameAr: MERGED_ADS_ACTIVITY_NAME,
+      categoryId: 'cat-cls',
+      commissionPercent: 0,
+      commissionExplicit: false,
+      revenueModel: 'subscription',
       pendingTerms: { amountMonthly: 100 },
     };
     const { ds, deleted, saved } = fakeDs(target);
@@ -110,39 +245,86 @@ describe('post-wipe merged classifieds dues', () => {
     const { ds, saved } = fakeDs(null);
     await healMergedAdsActivity(ds);
     expect(saved[0]).toMatchObject({
-      nameAr: MERGED_ADS_ACTIVITY_NAME, commissionPercent: 0,
-      commissionExplicit: true, revenueModel: 'commission', pendingTerms: null,
+      nameAr: MERGED_ADS_ACTIVITY_NAME,
+      commissionPercent: 0,
+      commissionExplicit: true,
+      revenueModel: 'commission',
+      pendingTerms: null,
     });
   });
 });
 
-
 describe('post-wipe duplicate merged classifieds activities', () => {
   it('same-name duplicates converge to the earliest row', async () => {
-    const keep = { id: 'v-1', nameAr: MERGED_ADS_ACTIVITY_NAME, categoryId: 'cat-cls', commissionPercent: 0, commissionExplicit: true, revenueModel: 'commission', pendingTerms: null };
-    const dup = { ...keep, id: 'v-2' };
-    const deleted: any[] = [];
-    const repos = new Map<any, any>([
-      [Category, { findOne: async () => ({ id: 'cat-cls', slug: 'classifieds' }) }],
-      [Vendor, {
-        find: async (q: any) => (typeof q?.where?.nameAr === 'string' ? [keep, dup] : []),
-        findOne: async () => keep,
-        create: (x: any) => ({ ...x }),
-        save: async (x: any) => x,
-      }],
-      [User, { findOne: async () => ({ id: 'u-owner', role: 'admin' }) }],
-      [Subscription, { find: async () => [], delete: async () => undefined }],
-      [SubscriptionPayment, { delete: async () => undefined }],
-    ]);
-    const ds: any = {
-      getRepository: (e: any) => repos.get(e),
-      transaction: async (fn: any) => fn({
-        update: async () => undefined,
-        delete: async (e: any, w: any) => { deleted.push([e?.name, w]); },
-        query: async () => undefined,
-      }),
+    const keep = {
+      id: 'v-1',
+      nameAr: MERGED_ADS_ACTIVITY_NAME,
+      categoryId: 'cat-cls',
+      commissionPercent: 0,
+      commissionExplicit: true,
+      revenueModel: 'commission',
+      pendingTerms: null,
     };
-    const r: any = await healMergedAdsActivity(ds);
+    const dup = { ...keep, id: 'v-2' };
+    const deleted: [string | undefined, { id: string }][] = [];
+    const repos = new Map<unknown, MockRepo>([
+      [
+        Category,
+        {
+          findOne: (): Promise<{ id: string; slug: string }> =>
+            Promise.resolve({ id: 'cat-cls', slug: 'classifieds' }),
+        },
+      ],
+      [
+        Vendor,
+        {
+          find: (q: WhereQuery): Promise<VendorRow[]> =>
+            Promise.resolve(
+              typeof q.where?.nameAr === 'string' ? [keep, dup] : [],
+            ),
+          findOne: (): Promise<VendorRow> => Promise.resolve(keep),
+          create: (x: VendorRow): VendorRow => ({ ...x }),
+          save: (x: VendorRow): Promise<VendorRow> => Promise.resolve(x),
+        },
+      ],
+      [
+        User,
+        {
+          findOne: (): Promise<{ id: string; role: string }> =>
+            Promise.resolve({ id: 'u-owner', role: 'admin' }),
+        },
+      ],
+      [
+        Subscription,
+        {
+          find: (): Promise<never[]> => Promise.resolve([]),
+          delete: (): Promise<undefined> => Promise.resolve(undefined),
+        },
+      ],
+      [
+        SubscriptionPayment,
+        { delete: (): Promise<undefined> => Promise.resolve(undefined) },
+      ],
+    ]);
+    const ds = {
+      getRepository: (e: unknown): MockRepo | undefined => repos.get(e),
+      transaction: <T>(fn: (m: EntityManager) => Promise<T>): Promise<T> =>
+        fn({
+          update: (): Promise<undefined> => Promise.resolve(undefined),
+          delete: (
+            e: { name?: string },
+            w: { id: string },
+          ): Promise<undefined> => {
+            deleted.push([e.name, w]);
+            return Promise.resolve(undefined);
+          },
+          query: (): Promise<undefined> => Promise.resolve(undefined),
+        } as unknown as EntityManager),
+    } as unknown as DataSource;
+    const r = (await healMergedAdsActivity(ds)) as {
+      keptId: string;
+      removed: number;
+    };
     expect(r.keptId).toBe('v-1');
     expect(r.removed).toBe(1);
     expect(deleted).toContainEqual(['Vendor', { id: 'v-2' }]);
@@ -154,6 +336,8 @@ describe('undeliverable email domains', () => {
     expect(isUndeliverableEmailDomain('r6live@example.com')).toBe(true);
     expect(isUndeliverableEmailDomain('a@x.test')).toBe(true);
     expect(isUndeliverableEmailDomain('a@localhost')).toBe(true);
-    expect(isUndeliverableEmailDomain('ahmed99220022+r6@gmail.com')).toBe(false);
+    expect(isUndeliverableEmailDomain('ahmed99220022+r6@gmail.com')).toBe(
+      false,
+    );
   });
 });

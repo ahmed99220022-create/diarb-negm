@@ -42,8 +42,12 @@ describe('Phase-A product/ad UX (frontend)', () => {
   it('مسودات نموذج المنتج تُمسح بعد نجاح الإضافة والتعديل', () => {
     // Unified: PF_DRAFT_FIELDS (incl. pf-quantity-type) cleared via
     // pfDraftClear() on both add + edit success paths.
-    expect(HTML).toContain("var PF_DRAFT_FIELDS = ['pf-name','pf-price','pf-old','pf-quantity-type','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes'];");
-    expect(count("if(typeof pfDraftClear === 'function') pfDraftClear();")).toBe(2);
+    expect(HTML).toContain(
+      "var PF_DRAFT_FIELDS = ['pf-name','pf-price','pf-old','pf-quantity-type','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes'];",
+    );
+    expect(
+      count("if(typeof pfDraftClear === 'function') pfDraftClear();"),
+    ).toBe(2);
   });
 
   it('تحقق المنتج: رسالة لكل حقل والسعر قبل الخصم لا يُسقَط بصمت', () => {
@@ -56,8 +60,12 @@ describe('Phase-A product/ad UX (frontend)', () => {
     expect(HTML).toContain("description: textEl ? textEl.value.trim() : ''");
     expect(HTML).toContain("imgUploadHTML('ar-ad', '')");
     expect(HTML).toContain("imgUploadHTML('ca-ad', '')");
-    expect(HTML).toContain("resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ar-ad', '') : '', 'ad')");
-    expect(HTML).toContain("resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ca-ad', '') : '', 'ad')");
+    expect(HTML).toContain(
+      "resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ar-ad', '') : '', 'ad')",
+    );
+    expect(HTML).toContain(
+      "resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ca-ad', '') : '', 'ad')",
+    );
     expect(HTML).not.toContain('اسم صورة الإعلان');
     expect(HTML).not.toContain('ad-banner-1.jpg');
     // تسميتا المنطقة المكررتان اتفرّقتا
@@ -72,7 +80,11 @@ describe('Phase-A product/ad UX (frontend)', () => {
   });
 
   it('مقاسات الإعداد الأولي للأزياء بس واختيارية هناك (Ahmed ease)', () => {
-    expect(HTML).toContain("OB.d.cat==='fashion') ? '<div class=\"field\" style=\"margin-top:12px\"><label for=\"obp-sizes\">المقاسات المتاحة (اختياري)</label>");
-    expect(HTML).not.toContain("OB.d.cat==='fashion' && !parseSizesList(v('obp-sizes')).length");
+    expect(HTML).toContain(
+      'OB.d.cat===\'fashion\') ? \'<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة (اختياري)</label>',
+    );
+    expect(HTML).not.toContain(
+      "OB.d.cat==='fashion' && !parseSizesList(v('obp-sizes')).length",
+    );
   });
 });

@@ -7,6 +7,7 @@
 // and product names (data) must stay Arabic.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import * as vm from 'vm';
 
 const html = readFileSync(
   join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -16,10 +17,16 @@ const seg = html.slice(
   html.indexOf('var DICT = {'),
   html.indexOf("var lang = 'ar';"),
 );
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const { translateString } = new Function(
-  seg + '; return { translateString: translateString };',
-)() as { translateString: (s: string) => string };
+interface I18nSandbox extends vm.Context {
+  translateString?: (s: string) => string;
+}
+const sandbox: I18nSandbox = {};
+vm.createContext(sandbox);
+vm.runInContext(seg, sandbox);
+if (!sandbox.translateString) {
+  throw new Error('frontend translateString not found');
+}
+const translateString: (s: string) => string = sandbox.translateString;
 
 const AR = /[\u0600-\u06FF]/;
 
@@ -87,7 +94,9 @@ describe('EN worst residue — assistant as owner', () => {
   it('no-result, greeting and owner answers have EN branches', () => {
     expect(html).toContain('<b>No matching result</b> for your question.');
     expect(html).toContain('Hello, and welcome to the Diarb Negm platform.');
-    expect(html).toContain('The platform owner is <b>Eng. Ahmed Nagah Farag</b>');
+    expect(html).toContain(
+      'The platform owner is <b>Eng. Ahmed Nagah Farag</b>',
+    );
     expect(html).toContain('Here are some registered platform businesses');
   });
 });

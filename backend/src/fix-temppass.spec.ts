@@ -53,7 +53,8 @@ describe('D10 temp password shape + bcrypt round-trip', () => {
       // A temp with one punctuation character swapped must NOT verify —
       // the comparison is exact, so a misread `-`/`_` fails loudly.
       const swapped = temp.replace('-', '_');
-      if (swapped !== temp) expect(await bcrypt.compare(swapped, hash)).toBe(false);
+      if (swapped !== temp)
+        expect(await bcrypt.compare(swapped, hash)).toBe(false);
     }
   });
 });
@@ -67,18 +68,26 @@ function stubDs(empRow: { accountStatus: string } | null) {
 
 describe('D1 hasActiveEmployeeRecord gate helper', () => {
   it('active employee record -> true', async () => {
-    await expect(hasActiveEmployeeRecord(stubDs({ accountStatus: 'active' }), 'u1')).resolves.toBe(true);
+    await expect(
+      hasActiveEmployeeRecord(stubDs({ accountStatus: 'active' }), 'u1'),
+    ).resolves.toBe(true);
   });
 
   it('suspended employee record -> false (suspension must close the read-all gate)', async () => {
-    await expect(hasActiveEmployeeRecord(stubDs({ accountStatus: 'suspended' }), 'u1')).resolves.toBe(false);
+    await expect(
+      hasActiveEmployeeRecord(stubDs({ accountStatus: 'suspended' }), 'u1'),
+    ).resolves.toBe(false);
   });
 
   it('terminated employee record -> false', async () => {
-    await expect(hasActiveEmployeeRecord(stubDs({ accountStatus: 'terminated' }), 'u1')).resolves.toBe(false);
+    await expect(
+      hasActiveEmployeeRecord(stubDs({ accountStatus: 'terminated' }), 'u1'),
+    ).resolves.toBe(false);
   });
 
   it('no employee record (plain customer) -> false', async () => {
-    await expect(hasActiveEmployeeRecord(stubDs(null), 'u1')).resolves.toBe(false);
+    await expect(hasActiveEmployeeRecord(stubDs(null), 'u1')).resolves.toBe(
+      false,
+    );
   });
 });

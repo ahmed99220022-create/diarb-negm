@@ -9,8 +9,13 @@ import { execFileSync } from 'child_process';
 
 const ROOT = path.join(__dirname, '..', '..');
 const MINIFIER = path.join(ROOT, 'tools', 'minify-frontend.mjs');
-const STAMP = fs.readFileSync(path.join(ROOT, 'tools', 'stamp-version.sh'), 'utf-8');
-const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'backend', 'package.json'), 'utf-8'));
+const STAMP = fs.readFileSync(
+  path.join(ROOT, 'tools', 'stamp-version.sh'),
+  'utf-8',
+);
+const PKG = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'backend', 'package.json'), 'utf-8'),
+) as { devDependencies: Record<string, string> };
 
 const FIXTURE = `<!doctype html>
 <html lang="ar" dir="rtl">

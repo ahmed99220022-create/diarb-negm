@@ -9,24 +9,42 @@ import { WORK_NOTIFICATION_TYPES, mirrorEventKey } from './company-notify';
 
 describe('validateTeamPermissions', () => {
   it('صلاحيات جانب التاجر والمندوب قابلة للمنح', () => {
-    expect(validateTeamPermissions(['orders.view', 'deliveries.accept', 'vendor_team.manage']))
-      .toEqual(['orders.view', 'deliveries.accept', 'vendor_team.manage']);
+    expect(
+      validateTeamPermissions([
+        'orders.view',
+        'deliveries.accept',
+        'vendor_team.manage',
+      ]),
+    ).toEqual(['orders.view', 'deliveries.accept', 'vendor_team.manage']);
   });
   it('صلاحيات النشاط نفسه قابلة للمنح (2026-12-15): كوبونات/استرداد/إعلانات/حذف', () => {
     const own = [
-      'coupons.manage', 'refunds.execute',
-      'ads.view', 'ads.create', 'ads.manage', 'ads.delete',
-      'orders.delete', 'bookings.delete', 'deliveries.delete',
-      'service_requests.delete', 'reviews.delete',
+      'coupons.manage',
+      'refunds.execute',
+      'ads.view',
+      'ads.create',
+      'ads.manage',
+      'ads.delete',
+      'orders.delete',
+      'bookings.delete',
+      'deliveries.delete',
+      'service_requests.delete',
+      'reviews.delete',
     ];
     expect(validateTeamPermissions(own)).toEqual(own);
     for (const p of own) expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(true);
   });
   it('صلاحيات المنصة مرفوضة', () => {
     for (const p of [
-      'admin.reports', 'admin.config', 'admin.roles',
-      'subscriptions.manage', 'vendors.manage', 'vendors.approve',
-      'couriers.approve', 'couriers.manage', '*',
+      'admin.reports',
+      'admin.config',
+      'admin.roles',
+      'subscriptions.manage',
+      'vendors.manage',
+      'vendors.approve',
+      'couriers.approve',
+      'couriers.manage',
+      '*',
     ]) {
       expect(() => validateTeamPermissions([p])).toThrow();
       expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(false);
@@ -34,7 +52,9 @@ describe('validateTeamPermissions', () => {
   });
   it('المجهولة مرفوضة والتكرار يتشال والفاضي = بلا صلاحيات', () => {
     expect(() => validateTeamPermissions(['orders.fly'])).toThrow();
-    expect(validateTeamPermissions(['orders.view', 'orders.view'])).toEqual(['orders.view']);
+    expect(validateTeamPermissions(['orders.view', 'orders.view'])).toEqual([
+      'orders.view',
+    ]);
     expect(validateTeamPermissions(undefined)).toEqual([]);
     expect(validateTeamPermissions([])).toEqual([]);
   });
@@ -42,7 +62,13 @@ describe('validateTeamPermissions', () => {
 
 describe('إشعارات الشغل المزدوجة', () => {
   it('أنواع الشغل تتمسّخ للشركة والشخصية لا', () => {
-    for (const t of ['delivery', 'courier', 'courier_company', 'team', 'order']) {
+    for (const t of [
+      'delivery',
+      'courier',
+      'courier_company',
+      'team',
+      'order',
+    ]) {
       expect(WORK_NOTIFICATION_TYPES.has(t)).toBe(true);
     }
     for (const t of ['wallet', 'refund', 'account', 'subscription']) {
@@ -51,8 +77,16 @@ describe('إشعارات الشغل المزدوجة', () => {
   });
   it('مفتاح الحدث هوية كيان+مرحلة لا عنوان: نفس المرحلة يطابق ولو اختلف العنوان/النوع', () => {
     // R4-D454: «طلب جديد» للصاحب و«تم استلام طلبك» للعميل حدث واحد.
-    const a = mirrorEventKey('order', { orderId: 'o1' }, 'awaiting_payment_confirmation/pending_cod');
-    const b = mirrorEventKey('order', { orderId: 'o1' }, 'awaiting_payment_confirmation/pending_cod');
+    const a = mirrorEventKey(
+      'order',
+      { orderId: 'o1' },
+      'awaiting_payment_confirmation/pending_cod',
+    );
+    const b = mirrorEventKey(
+      'order',
+      { orderId: 'o1' },
+      'awaiting_payment_confirmation/pending_cod',
+    );
     const c = mirrorEventKey('delivery', { deliveryId: 'd1' }, 'pending');
     const d = mirrorEventKey('delivery', { deliveryId: 'd1' }, 'accepted');
     expect(a).toBe(b);

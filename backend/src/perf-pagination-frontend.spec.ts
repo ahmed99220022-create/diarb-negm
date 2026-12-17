@@ -11,6 +11,24 @@ const HTML = fs.readFileSync(
   'utf-8',
 );
 
+type PagedGetSandbox = {
+  console: Console;
+  apiGet: (url: string) => Promise<number[]>;
+  dnPagedGet?: (
+    path: string,
+    onPage?: (page: unknown[]) => void,
+  ) => Promise<unknown[]>;
+};
+
+function requireDnPagedGet(
+  sandbox: PagedGetSandbox,
+): NonNullable<PagedGetSandbox['dnPagedGet']> {
+  if (!sandbox.dnPagedGet) {
+    throw new Error('dnPagedGet was not defined by the frontend module');
+  }
+  return sandbox.dnPagedGet;
+}
+
 function slice(startMarker: string, endMarker: string): string {
   const start = HTML.indexOf(startMarker);
   const end = HTML.indexOf(endMarker, start);
@@ -22,7 +40,7 @@ function slice(startMarker: string, endMarker: string): string {
 describe('dnPagedGet — صفحات الكتالوج', () => {
   it('يجلب 100 ثم 100 ثم الباقي ويقف، وonPage مع كل صفحة', async () => {
     const calls: string[] = [];
-    const sandbox: any = {
+    const sandbox: PagedGetSandbox = {
       console,
       apiGet: (url: string) => {
         calls.push(url);
@@ -32,9 +50,15 @@ describe('dnPagedGet — صفحات الكتالوج', () => {
       },
     };
     vm.createContext(sandbox);
-    vm.runInContext(slice('function dnPagedGet(', 'function refreshServerVendors()'), sandbox);
+    vm.runInContext(
+      slice('function dnPagedGet(', 'function refreshServerVendors()'),
+      sandbox,
+    );
     const pages: number[] = [];
-    const all = await sandbox.dnPagedGet('/vendors?withSubs=1', (p: unknown[]) => pages.push(p.length));
+    const all = await requireDnPagedGet(sandbox)(
+      '/vendors?withSubs=1',
+      (p: unknown[]) => pages.push(p.length),
+    );
     expect(all).toHaveLength(237);
     expect(pages).toEqual([100, 100, 37]);
     expect(calls).toEqual([
@@ -46,13 +70,21 @@ describe('dnPagedGet — صفحات الكتالوج', () => {
 
   it('صفحة واحدة قصيرة = طلب واحد (حجم البذرة الحالي)', async () => {
     const calls: string[] = [];
-    const sandbox: any = {
+    const sandbox: PagedGetSandbox = {
       console,
-      apiGet: (url: string) => { calls.push(url); return Promise.resolve([1, 2, 3]); },
+      apiGet: (url: string) => {
+        calls.push(url);
+        return Promise.resolve([1, 2, 3]);
+      },
     };
     vm.createContext(sandbox);
-    vm.runInContext(slice('function dnPagedGet(', 'function refreshServerVendors()'), sandbox);
-    await expect(sandbox.dnPagedGet('/products')).resolves.toEqual([1, 2, 3]);
+    vm.runInContext(
+      slice('function dnPagedGet(', 'function refreshServerVendors()'),
+      sandbox,
+    );
+    await expect(requireDnPagedGet(sandbox)('/products')).resolves.toEqual([
+      1, 2, 3,
+    ]);
     expect(calls).toEqual(['/products?limit=100&offset=0']);
   });
 });
@@ -65,11 +97,15 @@ describe('ربط الواجهة بالـDTO النحيف', () => {
   it('الروشتة والإيصال والسيرة تُجلب مفردة عند الفتح', () => {
     expect(HTML).toContain("'/private-image?kind=rx'");
     expect(HTML).toContain("'/private-image?kind=receipt'");
-    expect(HTML).toContain("'/jobs/applications/' + encodeURIComponent(id) + '/cv'");
+    expect(HTML).toContain(
+      "'/jobs/applications/' + encodeURIComponent(id) + '/cv'",
+    );
     expect(HTML).toContain('hasRxImage');
     expect(HTML).toContain('hasReceiptPhoto');
   });
   it('w3HasReceipt يعترف بعلم الصورة بلا الصورة نفسها', () => {
-    expect(HTML).toContain('ent.receiptNumber || ent.receiptPhotoUrl || ent.hasReceiptPhoto');
+    expect(HTML).toContain(
+      'ent.receiptNumber || ent.receiptPhotoUrl || ent.hasReceiptPhoto',
+    );
   });
 });

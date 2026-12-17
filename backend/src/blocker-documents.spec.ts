@@ -10,6 +10,7 @@ import { getMetadataArgsStorage } from 'typeorm';
 import { OpsService } from './ops/ops.module';
 import { VerificationDocument } from './entities';
 import { isSafeProductImageUrl } from './product-contract';
+import type { AuthedUser } from './common';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
 const OWNER = '11111111-1111-4111-8111-111111111111';
@@ -18,21 +19,56 @@ const FILE = '33333333-3333-4333-8333-333333333333';
 const docRef = (uid: string) =>
   `${SUPABASE_URL}/storage/v1/object/photos-private/document/${uid}/${FILE}.jpg`;
 
-function makeSvc() {
-  const saved: any[] = [];
-  const svc: any = Object.create(OpsService.prototype);
-  svc.vendorOrAdmin = async () => ({ id: 'vendor-1', ownerId: OWNER, activityFrozen: false });
-  svc.team = { findOne: async () => null };
-  svc.docs = {
-    create: (x: any) => x,
-    save: async (x: any) => { saved.push(x); return { id: 'doc-1', ...x }; },
+interface SavedDoc {
+  id?: string;
+  vendorId?: string;
+  docType?: string;
+  fileUrl?: string;
+  status?: string;
+}
+
+interface MockOpsService {
+  vendorOrAdmin: () => Promise<{
+    id: string;
+    ownerId: string;
+    activityFrozen: boolean;
+  }>;
+  team: { findOne: () => Promise<null> };
+  docs: {
+    create: (x: SavedDoc) => SavedDoc;
+    save: (x: SavedDoc) => Promise<SavedDoc>;
   };
-  svc.verificationFor = async () => ({ status: 'docs_pending' });
-  svc.verifs = { save: async (x: any) => x };
+  verificationFor: () => Promise<{ status: string }>;
+  verifs: {
+    save: (x: { status: string }) => Promise<{ status: string }>;
+  };
+  users: { find: () => Promise<unknown[]> };
+  submitDocument: OpsService['submitDocument'];
+}
+
+function makeSvc(): { svc: MockOpsService; saved: SavedDoc[] } {
+  const saved: SavedDoc[] = [];
+  const svc = Object.create(OpsService.prototype) as unknown as MockOpsService;
+  svc.vendorOrAdmin = () =>
+    Promise.resolve({
+      id: 'vendor-1',
+      ownerId: OWNER,
+      activityFrozen: false,
+    });
+  svc.team = { findOne: () => Promise.resolve(null) };
+  svc.docs = {
+    create: (x: SavedDoc) => x,
+    save: (x: SavedDoc) => {
+      saved.push(x);
+      return Promise.resolve({ id: 'doc-1', ...x });
+    },
+  };
+  svc.verificationFor = () => Promise.resolve({ status: 'docs_pending' });
+  svc.verifs = { save: (x: { status: string }) => Promise.resolve(x) };
   // Sections audit: submitDocument now notifies admins (notifyAdmins
   // reads this.users) — empty admin list keeps the gate isolated.
-  svc.users = { find: async () => [] };
-  return { svc: svc as OpsService, saved };
+  svc.users = { find: () => Promise.resolve([]) };
+  return { svc, saved };
 }
 
 describe('Blocker-documents — submitDocument fileUrl gate', () => {
@@ -41,47 +77,83 @@ describe('Blocker-documents — submitDocument fileUrl gate', () => {
     process.env.SUPABASE_URL = SUPABASE_URL;
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
   });
-  afterEach(() => { process.env = { ...OLD }; });
+  afterEach(() => {
+    process.env = { ...OLD };
+  });
 
-  const owner = { id: OWNER, role: 'customer' } as any;
-  const admin = { id: ADMIN, role: 'admin' } as any;
+  const owner: AuthedUser = {
+    id: OWNER,
+    sub: OWNER,
+    phone: null,
+    role: 'customer',
+  };
+  const admin: AuthedUser = {
+    id: ADMIN,
+    sub: ADMIN,
+    phone: null,
+    role: 'admin',
+  };
 
-  it('accepts the owner\'s own private document ref', async () => {
+  it("accepts the owner's own private document ref", async () => {
     const { svc, saved } = makeSvc();
-    const d: any = await svc.submitDocument('vendor-1', owner, { docType: 'national_id', fileUrl: docRef(OWNER) });
+    const d = await svc.submitDocument('vendor-1', owner, {
+      docType: 'national_id',
+      fileUrl: docRef(OWNER),
+    });
     expect(d.fileUrl).toBe(docRef(OWNER));
     expect(saved).toHaveLength(1);
   });
 
-  it('accepts an admin submitting the vendor owner\'s ref (or his own upload)', async () => {
+  it("accepts an admin submitting the vendor owner's ref (or his own upload)", async () => {
     const { svc } = makeSvc();
-    await expect(svc.submitDocument('vendor-1', admin, { docType: 'trade_license', fileUrl: docRef(OWNER) }))
-      .resolves.toMatchObject({ fileUrl: docRef(OWNER) });
-    await expect(svc.submitDocument('vendor-1', admin, { docType: 'trade_license', fileUrl: docRef(ADMIN) }))
-      .resolves.toMatchObject({ fileUrl: docRef(ADMIN) });
+    await expect(
+      svc.submitDocument('vendor-1', admin, {
+        docType: 'trade_license',
+        fileUrl: docRef(OWNER),
+      }),
+    ).resolves.toMatchObject({ fileUrl: docRef(OWNER) });
+    await expect(
+      svc.submitDocument('vendor-1', admin, {
+        docType: 'trade_license',
+        fileUrl: docRef(ADMIN),
+      }),
+    ).resolves.toMatchObject({ fileUrl: docRef(ADMIN) });
   });
 
   it('rejects arbitrary external URLs with 400 and stores nothing', async () => {
     const { svc, saved } = makeSvc();
     for (const bad of [
       'https://example.com/doc.pdf',
-      'https://evil.example.com/storage/v1/object/photos-private/document/' + OWNER + '/' + FILE + '.jpg',
+      'https://evil.example.com/storage/v1/object/photos-private/document/' +
+        OWNER +
+        '/' +
+        FILE +
+        '.jpg',
       `${SUPABASE_URL}/storage/v1/object/public/photos/document/${OWNER}/${FILE}.jpg`,
       docRef('99999999-9999-4999-8999-999999999999'), // someone else's document
       'javascript:alert(1)',
     ]) {
-      await expect(svc.submitDocument('vendor-1', owner, { docType: 'national_id', fileUrl: bad }))
-        .rejects.toMatchObject({ status: 400 });
+      await expect(
+        svc.submitDocument('vendor-1', owner, {
+          docType: 'national_id',
+          fileUrl: bad,
+        }),
+      ).rejects.toMatchObject({ status: 400 });
     }
     expect(saved).toHaveLength(0);
   });
 
   it('omitted/empty fileUrl keeps the previous docType-only behaviour', async () => {
     const { svc, saved } = makeSvc();
-    await expect(svc.submitDocument('vendor-1', owner, { docType: 'shop_photo' }))
-      .resolves.toMatchObject({ docType: 'shop_photo', status: 'pending' });
-    await expect(svc.submitDocument('vendor-1', owner, { docType: 'shop_photo', fileUrl: '  ' }))
-      .resolves.toMatchObject({ docType: 'shop_photo' });
+    await expect(
+      svc.submitDocument('vendor-1', owner, { docType: 'shop_photo' }),
+    ).resolves.toMatchObject({ docType: 'shop_photo', status: 'pending' });
+    await expect(
+      svc.submitDocument('vendor-1', owner, {
+        docType: 'shop_photo',
+        fileUrl: '  ',
+      }),
+    ).resolves.toMatchObject({ docType: 'shop_photo' });
     expect(saved.every((x) => x.fileUrl === undefined)).toBe(true);
   });
 
@@ -95,6 +167,10 @@ describe('Blocker-documents — submitDocument fileUrl gate', () => {
 
   it('a public product image may not point at a document object', () => {
     expect(isSafeProductImageUrl(docRef(OWNER))).toBe(false);
-    expect(isSafeProductImageUrl(`${SUPABASE_URL}/storage/v1/object/public/photos/product/${OWNER}/${FILE}.jpg`)).toBe(true);
+    expect(
+      isSafeProductImageUrl(
+        `${SUPABASE_URL}/storage/v1/object/public/photos/product/${OWNER}/${FILE}.jpg`,
+      ),
+    ).toBe(true);
   });
 });

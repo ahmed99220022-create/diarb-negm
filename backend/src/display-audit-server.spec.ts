@@ -4,17 +4,54 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { bookingConfirmedPaidAmount } from './commerce/commerce.module';
 
-const commerce = fs.readFileSync(path.join(__dirname, 'commerce', 'commerce.module.ts'), 'utf-8');
-const ops = fs.readFileSync(path.join(__dirname, 'ops', 'ops.module.ts'), 'utf-8');
-const html = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const commerce = fs.readFileSync(
+  path.join(__dirname, 'commerce', 'commerce.module.ts'),
+  'utf-8',
+);
+const ops = fs.readFileSync(
+  path.join(__dirname, 'ops', 'ops.module.ts'),
+  'utf-8',
+);
+const html = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 describe('display-audit server truth', () => {
   it('legacy paid + rejected receipt is zero confirmed money', () => {
-    expect(bookingConfirmedPaidAmount({ paidAmount: 0, totalPrice: 500, paymentStatus: 'paid', receiptStatus: 'rejected' })).toBe(0);
-    expect(bookingConfirmedPaidAmount({ paidAmount: 0, totalPrice: 500, paymentStatus: 'paid', receiptStatus: 'pending' })).toBe(0);
-    expect(bookingConfirmedPaidAmount({ paidAmount: 0, totalPrice: 500, paymentStatus: 'paid', receiptStatus: 'confirmed' })).toBe(500);
+    expect(
+      bookingConfirmedPaidAmount({
+        paidAmount: 0,
+        totalPrice: 500,
+        paymentStatus: 'paid',
+        receiptStatus: 'rejected',
+      }),
+    ).toBe(0);
+    expect(
+      bookingConfirmedPaidAmount({
+        paidAmount: 0,
+        totalPrice: 500,
+        paymentStatus: 'paid',
+        receiptStatus: 'pending',
+      }),
+    ).toBe(0);
+    expect(
+      bookingConfirmedPaidAmount({
+        paidAmount: 0,
+        totalPrice: 500,
+        paymentStatus: 'paid',
+        receiptStatus: 'confirmed',
+      }),
+    ).toBe(500);
     // confirmed deposit stays confirmed even if balance receipt rejected
-    expect(bookingConfirmedPaidAmount({ paidAmount: 100, totalPrice: 500, paymentStatus: 'partially_paid', receiptStatus: 'rejected' })).toBe(100);
+    expect(
+      bookingConfirmedPaidAmount({
+        paidAmount: 100,
+        totalPrice: 500,
+        paymentStatus: 'partially_paid',
+        receiptStatus: 'rejected',
+      }),
+    ).toBe(100);
   });
 
   it('my-orders sends split fields for orders and bookings', () => {
@@ -33,9 +70,11 @@ describe('display-audit server truth', () => {
 
   it('payment lists include partial confirmed and exclude unconfirmed legacy', () => {
     expect(commerce).toContain("paymentStatus: 'partially_paid'");
-    expect(commerce).toContain("o.receiptStatus === 'pending' || o.receiptStatus === 'rejected')) continue");
-    expect(commerce).toContain("amount: o.paymentStatus === 'partially_paid'");
-    expect(commerce).toContain("amount: b.paymentStatus === 'partially_paid'");
+    expect(commerce).toMatch(
+      /\(o\.receiptStatus === 'pending' \|\| o\.receiptStatus === 'rejected'\)\s*\)\s*continue/,
+    );
+    expect(commerce).toMatch(/amount:\s*o\.paymentStatus === 'partially_paid'/);
+    expect(commerce).toMatch(/amount:\s*b\.paymentStatus === 'partially_paid'/);
   });
 
   it('ads revenue comes from ledger, not package price fallback', () => {
@@ -45,7 +84,9 @@ describe('display-audit server truth', () => {
 
   it('owner finance cards separate unconfirmed hold from held funds', () => {
     expect(html).toContain('معلّق غير مؤكد');
-    expect(html).not.toContain('Number(_finT.paid || 0) + Number(_finT.hold || 0) - Number(_finT.refunded');
+    expect(html).not.toContain(
+      'Number(_finT.paid || 0) + Number(_finT.hold || 0) - Number(_finT.refunded',
+    );
     expect(html).toContain('Number(r.commission || 0)');
   });
 });

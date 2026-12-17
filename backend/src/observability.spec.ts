@@ -1,17 +1,35 @@
 import { EventEmitter } from 'events';
 import {
-  saneRequestId, observabilityMiddleware, observabilitySnapshot,
+  saneRequestId,
+  observabilityMiddleware,
+  observabilitySnapshot,
   resetObservabilityForTest,
 } from './observability';
 
-function run(headers: Record<string, string>, status: number, url = '/vendors?token=secret') {
-  const req: any = { headers, method: 'GET', url, path: url.split('?')[0] };
-  const res: any = new EventEmitter();
-  res.statusCode = status;
-  res.headers = {} as Record<string, string>;
-  res.setHeader = (k: string, v: string) => { res.headers[k] = v; };
+function run(
+  headers: Record<string, string>,
+  status: number,
+  url = '/vendors?token=secret',
+) {
+  const req: {
+    headers: Record<string, string>;
+    method: string;
+    url: string;
+    path: string;
+    requestId?: string;
+  } = { headers, method: 'GET', url, path: url.split('?')[0] };
+  const resHeaders: Record<string, string> = {};
+  const res = Object.assign(new EventEmitter(), {
+    statusCode: status,
+    headers: resHeaders,
+    setHeader(k: string, v: string) {
+      resHeaders[k] = v;
+    },
+  });
   let nexted = false;
-  observabilityMiddleware()(req, res, () => { nexted = true; });
+  observabilityMiddleware()(req, res, () => {
+    nexted = true;
+  });
   res.emit('finish');
   res.emit('close'); // must not double-count
   return { req, res, nexted };

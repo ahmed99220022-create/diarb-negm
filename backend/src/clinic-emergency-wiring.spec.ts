@@ -8,10 +8,15 @@ describe('clinic emergency scheduling wiring', () => {
   const commerce = read('commerce/commerce.module.ts');
   const ops = read('ops/ops.module.ts');
   const people = read('people/people.module.ts');
-  const frontend = readFileSync(join(__dirname, '../../frontend/index.html'), 'utf8');
+  const frontend = readFileSync(
+    join(__dirname, '../../frontend/index.html'),
+    'utf8',
+  );
   const finance = read('finance/finance.module.ts');
   const migration = readFileSync(
-    join(__dirname, '../migrations/clinic-emergency-scheduling.sql'), 'utf8');
+    join(__dirname, '../migrations/clinic-emergency-scheduling.sql'),
+    'utf8',
+  );
 
   it('absence is per-resource, blocks only that resource, proposes moves', () => {
     expect(commerce).toContain("@Post(':id/emergency-absence')");
@@ -32,25 +37,35 @@ describe('clinic emergency scheduling wiring', () => {
   it('schedule-only team update; price/assignment stay owner-only', () => {
     expect(commerce).toContain('scheduleKeys');
     expect(commerce).toContain('ربط المورد بموظف لصاحب النشاط بس');
-    expect(commerce).toContain('delete (base as unknown as Record<string, unknown>).assignedUserId');
+    expect(commerce).toContain(
+      'delete (base as unknown as Record<string, unknown>).assignedUserId',
+    );
   });
 
   it('batch rejects duplicates and out-of-scope bookings', () => {
     expect(commerce).toContain('في حجز مكرر في دفعة إعادة الجدولة');
-    expect(commerce).toContain('assertRescheduleScope(user, vendorId, b.resourceId)');
+    expect(commerce).toContain(
+      'assertRescheduleScope(user, vendorId, b.resourceId)',
+    );
   });
 
   it('frontend: absence card, scope select, multi-doctor id fix', () => {
     expect(frontend).toContain('غياب طارئ لطبيب أو مورد واحد');
     expect(frontend).toContain('setTeamResourceScope');
     expect(frontend).not.toContain('confirmResourceAbsenceMoves'); // consent: customer chooses, no batch move
-    expect(frontend).not.toContain("if(r.vendorId===d.biz && r.type==='doctor') resId = r.id;");
-    expect(frontend).toContain("if(r.id===docId && r.type==='doctor') resId = r.id;");
+    expect(frontend).not.toContain(
+      "if(r.vendorId===d.biz && r.type==='doctor') resId = r.id;",
+    );
+    expect(frontend).toContain(
+      "if(r.id===docId && r.type==='doctor') resId = r.id;",
+    );
   });
 
   it('money reads are resource-scope narrowed; finance fails closed', () => {
     expect(commerce).toContain('teamScopeNarrows');
-    expect(commerce).toContain("'bookings.confirm_payment', b?.resourceId ?? null");
+    expect(commerce).toContain(
+      "await this.assertTeamResourceScope(\n      user,\n      v,\n      'bookings.confirm_payment',\n      b.resourceId,\n    );",
+    );
     expect(commerce).toContain("teamScopeNarrows(user, v, 'payments.view')");
     expect(commerce).toContain('narrowRefundsByScope');
     expect(commerce).toContain('طلب الاسترداد ده خارج نطاق الأطباء');
@@ -70,10 +85,13 @@ describe('clinic emergency scheduling wiring', () => {
       ['رقم العضو', 'كود الصلاحية', 'الإجراء', 'نطاق الموارد'],
       ['m1', 'bookings.reschedule', 'منح', 'doc-a'],
     ];
-    expect(planPermissionsImport(grid, ctx).rows[0].resourceScope)
-      .toEqual(['doc-a']);
-    const foreign = [grid[0],
-      ['m1', 'bookings.reschedule', 'منح', 'doc-other-clinic']];
+    expect(planPermissionsImport(grid, ctx).rows[0].resourceScope).toEqual([
+      'doc-a',
+    ]);
+    const foreign = [
+      grid[0],
+      ['m1', 'bookings.reschedule', 'منح', 'doc-other-clinic'],
+    ];
     expect(() => planPermissionsImport(foreign, ctx)).toThrow();
     expect(ops).toContain('resourceIds: new Set(vendorResources.map');
     expect(ops).toContain('[r.code]: r.resourceScope');

@@ -36,7 +36,9 @@ function chainFiles(): string[] {
   const src = readFileSync(join(MIGRATIONS, 'run-all.sh'), 'utf8');
   const files: string[] = [];
   for (const block of src.matchAll(/(?:FILES|CONVERGENT)=\(([^)]*)\)/g)) {
-    files.push(...[...block[1].matchAll(/([A-Za-z0-9_.-]+\.sql)/g)].map((m) => m[1]));
+    files.push(
+      ...[...block[1].matchAll(/([A-Za-z0-9_.-]+\.sql)/g)].map((m) => m[1]),
+    );
   }
   return files;
 }
@@ -46,7 +48,10 @@ describe('migration RLS in own file (AGENTS.md rule)', () => {
     const violations: string[] = [];
     let creates = 0;
     for (const file of chainFiles()) {
-      const sql = readFileSync(join(MIGRATIONS, file), 'utf8').replace(/--.*$/gm, '');
+      const sql = readFileSync(join(MIGRATIONS, file), 'utf8').replace(
+        /--.*$/gm,
+        '',
+      );
       for (const m of sql.matchAll(
         /CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?"?([A-Za-z0-9_]+)"?/gi,
       )) {
@@ -59,7 +64,11 @@ describe('migration RLS in own file (AGENTS.md rule)', () => {
         const dynamicSweep =
           /ENABLE ROW LEVEL SECURITY/i.test(sql) &&
           new RegExp(`['"]${table}['"]`).test(sql);
-        if (!explicit && !dynamicSweep && !LEGACY_ALLOWLIST.has(`${file}:${table}`)) {
+        if (
+          !explicit &&
+          !dynamicSweep &&
+          !LEGACY_ALLOWLIST.has(`${file}:${table}`)
+        ) {
           violations.push(`${file}:${table}`);
         }
       }
@@ -70,7 +79,10 @@ describe('migration RLS in own file (AGENTS.md rule)', () => {
 
   it('legacy allowlist tables are covered by taskd-legacy-tables-rls.sql in the chain', () => {
     expect(chainFiles()).toContain('taskd-legacy-tables-rls.sql');
-    const fix = readFileSync(join(MIGRATIONS, 'taskd-legacy-tables-rls.sql'), 'utf8');
+    const fix = readFileSync(
+      join(MIGRATIONS, 'taskd-legacy-tables-rls.sql'),
+      'utf8',
+    );
     expect(fix).toMatch(/ENABLE ROW LEVEL SECURITY/);
     for (const table of LEGACY_ALLOWLIST.values()) {
       expect(fix).toContain(`'${table}'`);

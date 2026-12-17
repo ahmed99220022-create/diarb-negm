@@ -5,12 +5,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const HTML = fs.readFileSync(
-  path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'), 'utf-8');
+  path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 describe('platform backup — frontend pins', () => {
   it('تبويب النسخ الاحتياطي في لوحة المالك بشرط الصلاحية ويبين حالة عدم التفعيل', () => {
     expect(HTML).toContain("['backup','النسخ الاحتياطي']");
-    expect(HTML).toContain("if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */");
+    expect(HTML).toContain(
+      "if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView(); /* ADM-043: status view shows OFF state too */",
+    );
     expect(HTML).toContain("adminTab==='backup'");
     expect(HTML).toContain('function adminBackup()');
     expect(HTML).toContain("if(!wBackupCanView()) return '';");
@@ -22,7 +26,9 @@ describe('platform backup — frontend pins', () => {
     // عيب حي 2026-12-11: confirm() المتصفح اتلغى بصمت فبان الزر
     // ميت — التأكيد داخل التطبيق بزر صريح ورسالة فورية.
     expect(HTML).toContain('onclick="wBackupCreateAsk()"');
-    expect(HTML).toContain('onclick="wBackupCreate()">أيوه، اعمل النسخة</button>');
+    expect(HTML).toContain(
+      'onclick="wBackupCreate()">أيوه، اعمل النسخة</button>',
+    );
     expect(HTML).toContain('onclick="wBackupCreateCancel()"');
     expect(HTML).toContain("toast('جاري إنشاء النسخة الاحتياطية الكاملة…')");
     expect(HTML).not.toContain("if(!confirm('النسخة الاحتياطية الكاملة");
@@ -42,15 +48,21 @@ describe('platform backup — frontend pins', () => {
   });
 
   it('صلاحية admin.backup قابلة للمنح من محرر الأدوار بتحذير صريح', () => {
-    expect(HTML).toContain("['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)']");
+    expect(HTML).toContain(
+      "['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)']",
+    );
   });
 
   it('D-BK1: محرر الأدوار يرفض admin.backup على دور أساسي', () => {
-    expect(HTML).toContain("domain === 'admin.backup' && on && ['admin','customer','vendor','courier'].indexOf(_bkRoleName) > -1");
+    expect(HTML).toContain(
+      "domain === 'admin.backup' && on && ['admin','customer','vendor','courier'].indexOf(_bkRoleName) > -1",
+    );
     expect(HTML).toContain('صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي');
   });
 
   it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
-    expect(HTML).toContain("apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})");
+    expect(HTML).toContain(
+      "apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})",
+    );
   });
 });
