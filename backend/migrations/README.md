@@ -87,9 +87,9 @@ later file before an earlier one.
 | 58C | `card-gateway-off.sql` | **Card gateway foundation OFF/hidden (Ahmed 2026-12-16):** `card_gateway_checkout_sessions` + `card_gateway_webhook_events`, hosted checkout only, no card number/CVV stored, unique user idempotency + provider event dedupe, RLS enabled in this same file, empty-DB safe, idempotent, deletes nothing; method hidden until owner activation after a real gateway and all-transaction integration | Card gateway (2026-12-16) |
 | 58D | `card-gateway-transactions.sql` | Card gateway all-transaction wiring (still OFF/hidden until owner activation): refund + dispute tables, session refunded/disputed/settlement columns, RLS in same file, idempotent, deletes nothing | Card gateway (2026-12-16) |
 | 58E | `emergency-recovery.sql` | **Emergency recovery (Ahmed 2026-12-16):** additive `bookings.emergencyRecovery` jsonb (customer-consent options: substitute/earliest/extra/waitlist/full refund) + `bookable_resources.emergencyExtraSlots` jsonb (voluntary extra/insert-between slots); no new table, RLS re-asserted on touched tables, empty-DB safe, idempotent, deletes nothing | Emergency recovery (2026-12-16) |
+| 58F | `translation-lifecycle.sql` | Content translation lifecycle (Hassan+Sayed 2026-12-17): `content_translations` with explicit pending/completed/failed/stale state, verbatim source, source/target language, source-version fingerprint, attempt time/failure reason, manual-edit flag; RLS in same file, inserted BEFORE the deny-all sweep (59) so the sweep REVOKE + deny policy covers `content_translations` and default-privileges (60) stays last; idempotent, deletes nothing. Display policy when missing/stale is Ahmed's pending decision (configurable, default current) | Translation lifecycle (2026-12-17) |
 | 59 | `rls-deny-all-tables.sql` | **Penultimate chain file — RLS deny-all sweep:** discovers EVERY public table from `pg_tables` (entity, sensitive `coupons`/platform-backup/`auth_sessions`/`auth_refresh_tokens`, non-entity backup/archive, `schema_migrations`, future tables) and applies one posture to all — ENABLE RLS (no FORCE) + REVOKE from PUBLIC/anon/authenticated + `deny_anon_authenticated` policy. Fixes the hardcoded-list drift that omitted the auth tables from REVOKE+deny; boot `src/rls.ts` runs the same discovery sweep every boot. Empty-DB safe, idempotent, deletes nothing | Gate A RLS fix (2026-12-14) |
 | 60 | `rls-default-privileges.sql` | **Last chain file — default-privileges revoke (D-4 future-table window):** file 59 revokes grants on tables that exist at sweep time, but Supabase default privileges would hand PUBLIC/anon/authenticated privileges on every public table created afterwards until the next sweep. This file revokes the defaults themselves — `ALTER DEFAULT PRIVILEGES … [IN SCHEMA public] REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS FROM PUBLIC[, anon][, authenticated]` (both global and schema-public scopes — schema-only cannot suppress built-in PUBLIC EXECUTE on future functions, PG-verified) — for the chain-running role plus `postgres`/`supabase_admin` when they exist (absent roles skipped, unalterable creators NOTICE-named, owner/backend + `service_role` preserved); boot `src/rls.ts` re-asserts it every boot and the production gate refuses if the backend creator's defaults could not be revoked. Does not replace RLS-in-the-creating-migration (AGENTS.md). Empty-DB safe, idempotent, deletes nothing | Phase4 D-4 (2026-12-14) |
-| 61 | `translation-lifecycle.sql` | Content translation lifecycle (Hassan+Sayed 2026-12-17): `content_translations` with explicit pending/completed/failed/stale state, verbatim source, source/target language, source-version fingerprint, attempt time/failure reason, manual-edit flag; RLS in same file, idempotent, deletes nothing. Display policy when missing/stale is Ahmed's pending decision (configurable, default current) | Translation lifecycle (2026-12-17) |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 25 FKs for uuid-typed relationship columns (17 original + 6 auth/session-registry FKs + 2 option_toggles vendorId/userId FKs 2026-12-15) + 121 domain CHECKs (Phase2 track C money/percent + commission-statement paid≤amount; Task E added the remaining count/duration/size/version columns, leaving only the two signed-by-design numeric columns unchecked), all `NOT VALID` | DB hardening (2026-12-12); Task E (2026-12-14) |
 | C2 | `audit-append-only.sql` | **Convergent** (re-runs every time): append-only audit triggers re-asserted so a dropped trigger does not stay dropped | Audit append-only |
 
@@ -353,17 +353,17 @@ live data):
    `DB_SYNCHRONIZE=true` + `DB_ALLOW_PROD_SYNCHRONIZE=true` (temporary
    only — it drops FK/CHECK hardening on boot).
 
-`fk-classification.json` classifies all 180 relationship columns
-(5 existing FK / 23 uuid-ready — all 23 now have `FK_dbh_*`
-constraints in the convergent hardening file / 101
-varchar-convert-first / 14 non-FK polymorphic-or-enum / 37
+`fk-classification.json` classifies all 203 relationship columns
+(5 existing FK / 31 uuid-ready — all 31 now have `FK_dbh_*`
+constraints in the convergent hardening file / 103
+varchar-convert-first / 22 non-FK polymorphic-or-enum / 42
 actor-history) with a delete policy each;
 `src/fk-classification.spec.ts` fails if a new relationship
 column is not classified, and
 `src/db-constraints-coverage.spec.ts` fails if a class-B column
 has no FK, a scannable column is missing from
 `validation/orphan-scan.sql`, or a numeric column has no CHECK
-and is not signed-by-design. The 101 class-C and 37 class-E
+and is not signed-by-design. The 103 class-C and 42 class-E
 columns still have **no FK** (varchar type / history semantics):
 deleting a parent leaves dangling varchar references there by
 design until the type conversion; `orphan-scan.sql` is the

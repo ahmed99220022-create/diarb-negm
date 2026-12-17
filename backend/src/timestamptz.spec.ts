@@ -106,7 +106,12 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // VendorTeamMember.expiresAt + VendorTeamInvitation.expiresAt = 215.
     // + 5 (2026-12-15): Order.balancePaidAt + PointsLedgerEntry.createdAt
     // + AiProductImageVariant.decidedAt/createdAt/updatedAt = 220.
-    expect(timestamptz).toBe(233); // +card gateway instants (13)
+    // + 13 card gateway instants = 233, + 4 for content
+    // translation lifecycle (2026-12-17): ContentTranslation.
+    // attemptAt/reviewedAt/createdAt/updatedAt — all explicit
+    // timestamptz in entities.ts and translation-lifecycle.sql,
+    // no naive timestamp among them (naive/wrongAudit above).
+    expect(timestamptz).toBe(237);
     await ds.destroy().catch(() => undefined);
   });
 });

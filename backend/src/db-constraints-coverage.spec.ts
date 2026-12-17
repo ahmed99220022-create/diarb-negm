@@ -73,12 +73,12 @@ describe('db constraints coverage', () => {
       ),
     );
     // All A/B/C/E rows, plus users.customRoleId (the one D row with
-    // a parent table). The other 15 D rows are polymorphic /
+    // a parent table). The other 21 D rows are polymorphic /
     // grouping / zone-enum with no parent to scan against.
     const expected = manifest.columns
       .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
       .map((c) => `${c.table}.${c.column}`);
-    expect(expected.length).toBe(181); // +card gateway scannable (5); provider/reference ids are D, unscanned
+    expect(expected.length).toBe(182); // +content_translations.reviewedBy (E-actor); entityId is D polymorphic, unscanned
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 

@@ -276,10 +276,23 @@ describe('migration chain deny-all sweep', () => {
     const files = [...chain.matchAll(/^\s+([\w.-]+\.sql)\s*$/gm)].map((m) => m[1]);
     expect(files[files.length - 2]).toBe('rls-deny-all-tables.sql');
     expect(files[files.length - 1]).toBe('rls-default-privileges.sql');
+    // Every table-creating file must precede the sweep so the
+    // REVOKE + deny policy actually covers its table in the
+    // chain-only path (translation-lifecycle shipped after the
+    // sweep once: content_translations had same-file RLS but no
+    // sweep posture until the next boot).
+    expect(files.indexOf('translation-lifecycle.sql'))
+      .toBeLessThan(files.indexOf('rls-deny-all-tables.sql'));
     expect(verify).toContain('rls-deny-all-tables.sql');
     expect(verify).toContain('rls-default-privileges.sql');
+    expect(verify.indexOf('translation-lifecycle.sql'))
+      .toBeLessThan(verify.indexOf('rls-deny-all-tables.sql'));
+    expect(verify.indexOf('rls-deny-all-tables.sql'))
+      .toBeLessThan(verify.indexOf('rls-default-privileges.sql'));
     expect(readme).toContain('rls-deny-all-tables.sql');
     expect(readme).toContain('rls-default-privileges.sql');
+    expect(readme.indexOf('translation-lifecycle.sql'))
+      .toBeLessThan(readme.indexOf('rls-deny-all-tables.sql'));
   });
 });
 
