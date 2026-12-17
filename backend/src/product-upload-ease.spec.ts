@@ -6,10 +6,15 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { CatalogService } from './catalog/catalog.module';
-import { productContractError, isDefaultProductImage } from './product-contract';
 import {
-  PRODUCT_IMPORT_HEADERS, buildProductTemplateXlsx,
-  parseProductImportFile, validateProductImport,
+  productContractError,
+  isDefaultProductImage,
+} from './product-contract';
+import {
+  PRODUCT_IMPORT_HEADERS,
+  buildProductTemplateXlsx,
+  parseProductImportFile,
+  validateProductImport,
 } from './catalog/product-excel';
 import { User, Vendor, VendorTeamMember } from './entities';
 
@@ -19,73 +24,182 @@ const PRODUCT_ID = '22222222-2222-4222-8222-222222222222';
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
 
 function makeService(opts: { teamPerms?: string[] | null } = {}) {
-  const saved: any[] = [];
+  const saved: Array<Record<string, unknown>> = [];
   const vendor = {
-    id: VENDOR_ID, ownerId: 'owner-1', categoryId: 'cat-1', status: 'approved',
+    id: VENDOR_ID,
+    ownerId: 'owner-1',
+    categoryId: 'cat-1',
+    status: 'approved',
   };
-  const cat = { id: 'cat-1', slug: 'restaurants', nameAr: 'المطاعم والكافيهات' };
+  const cat = {
+    id: 'cat-1',
+    slug: 'restaurants',
+    nameAr: 'المطاعم والكافيهات',
+  };
   const product = {
-    id: PRODUCT_ID, vendorId: VENDOR_ID, categoryId: 'cat-1',
-    nameAr: 'كفتة مشوية', description: '', price: 320, oldPrice: null,
-    imageUrl: 'https://example.com/k.jpg', stock: 10,
-    quantityType: 'limited', kind: 'product', isAvailable: true, sizes: null,
+    id: PRODUCT_ID,
+    vendorId: VENDOR_ID,
+    categoryId: 'cat-1',
+    nameAr: 'كفتة مشوية',
+    description: '',
+    price: 320,
+    oldPrice: null,
+    imageUrl: 'https://example.com/k.jpg',
+    stock: 10,
+    quantityType: 'limited',
+    kind: 'product',
+    isAvailable: true,
+    sizes: null,
   };
-  const usersById: Record<string, any> = {
-    'emp-1': { id: 'emp-1', role: 'customer', status: 'active', customRoleId: null, scopeVendorId: null },
-    'cust-1': { id: 'cust-1', role: 'customer', status: 'active', customRoleId: null, scopeVendorId: null },
-    'owner-1': { id: 'owner-1', role: 'vendor', status: 'active', customRoleId: null, scopeVendorId: null },
+  type UserRow = {
+    id: string;
+    role: string;
+    status: string;
+    customRoleId: null;
+    scopeVendorId: null;
   };
-  const ds: any = {
-    getRepository: (entity: any) => {
-      if (entity === VendorTeamMember) return {
-        findOne: async ({ where }: any) => (opts.teamPerms
-          && where.userId === 'emp-1' && where.vendorId === VENDOR_ID
-          ? { userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }
-          : null),
-        find: async () => (opts.teamPerms
-          ? [{ userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }]
-          : []),
-        count: async () => (opts.teamPerms ? 1 : 0),
-      };
-      if (entity === User) return {
-        findOne: async ({ where }: any) => usersById[where.id] ?? null,
-        find: async () => Object.values(usersById),
-        count: async () => Object.keys(usersById).length,
-      };
-      if (entity === Vendor) return {
-        findOne: async ({ where }: any) => (where.id === vendor.id ? vendor : null),
-        find: async () => [vendor],
-        count: async () => 1,
-      };
-      return { findOne: async () => null, find: async () => [], count: async () => 0 };
+  const usersById: Record<string, UserRow> = {
+    'emp-1': {
+      id: 'emp-1',
+      role: 'customer',
+      status: 'active',
+      customRoleId: null,
+      scopeVendorId: null,
     },
-    transaction: async (cb: any) => cb({
-      getRepository: () => ({
-        create: (x: any) => x,
-        save: async (rows: any[]) => {
-          const withIds = rows.map((r, i) => ({ ...r, id: `imp-${saved.length + i}` }));
-          saved.push(...withIds);
-          return withIds;
-        },
-      }),
-    }),
+    'cust-1': {
+      id: 'cust-1',
+      role: 'customer',
+      status: 'active',
+      customRoleId: null,
+      scopeVendorId: null,
+    },
+    'owner-1': {
+      id: 'owner-1',
+      role: 'vendor',
+      status: 'active',
+      customRoleId: null,
+      scopeVendorId: null,
+    },
+  };
+  const ds = {
+    getRepository: (entity: unknown) => {
+      if (entity === VendorTeamMember)
+        return {
+          findOne: ({
+            where,
+          }: {
+            where: { id?: string; userId?: string; vendorId?: string };
+          }) =>
+            Promise.resolve(
+              opts.teamPerms &&
+                where.userId === 'emp-1' &&
+                where.vendorId === VENDOR_ID
+                ? {
+                    userId: 'emp-1',
+                    vendorId: VENDOR_ID,
+                    status: 'active',
+                    permissions: opts.teamPerms,
+                  }
+                : null,
+            ),
+          find: () =>
+            Promise.resolve(
+              opts.teamPerms
+                ? [
+                    {
+                      userId: 'emp-1',
+                      vendorId: VENDOR_ID,
+                      status: 'active',
+                      permissions: opts.teamPerms,
+                    },
+                  ]
+                : [],
+            ),
+          count: () => Promise.resolve(opts.teamPerms ? 1 : 0),
+        };
+      if (entity === User)
+        return {
+          findOne: ({
+            where,
+          }: {
+            where: { id?: string; userId?: string; vendorId?: string };
+          }) => Promise.resolve(usersById[where.id ?? ''] ?? null),
+          find: () => Promise.resolve(Object.values(usersById)),
+          count: () => Promise.resolve(Object.keys(usersById).length),
+        };
+      if (entity === Vendor)
+        return {
+          findOne: ({
+            where,
+          }: {
+            where: { id?: string; userId?: string; vendorId?: string };
+          }) => Promise.resolve(where.id === vendor.id ? vendor : null),
+          find: () => Promise.resolve([vendor]),
+          count: () => Promise.resolve(1),
+        };
+      return {
+        findOne: () => Promise.resolve(null),
+        find: () => Promise.resolve([]),
+        count: () => Promise.resolve(0),
+      };
+    },
+    transaction: (cb: (mgr: unknown) => Promise<unknown>) =>
+      Promise.resolve(
+        cb({
+          getRepository: () => ({
+            create: (x: Record<string, unknown>) => x,
+            save: (rows: Array<Record<string, unknown>>) => {
+              const withIds = rows.map((r, i) => ({
+                ...r,
+                id: `imp-${saved.length + i}`,
+              }));
+              saved.push(...withIds);
+              return Promise.resolve(withIds);
+            },
+          }),
+        }),
+      ),
   };
   const svc = new CatalogService(
-    {} as any,
-    { findOne: async () => cat, find: async () => [cat] } as any,
-    { findOne: async ({ where }: any) => (where.id === VENDOR_ID ? vendor : null) } as any,
+    {} as never,
     {
-      findOne: async ({ where }: any) => (where.id === PRODUCT_ID ? product : null),
-      find: async () => [product],
-      create: (x: any) => x,
-      save: async (x: any) => { saved.push(x); return { id: 'new-1', ...x }; },
-    } as any,
-    { findOne: async (o: any) => usersById[o?.where?.id] ?? null } as any,
-    {} as any, {} as any, {} as any, {} as any, {} as any,
-    ds,
-    { assertFirstSubscriptionPaid: async () => undefined } as any,
-    {} as any, {} as any,
-    { noteStockChange: async () => undefined } as any,
+      findOne: () => Promise.resolve(cat),
+      find: () => Promise.resolve([cat]),
+    } as never,
+    {
+      findOne: ({
+        where,
+      }: {
+        where: { id?: string; userId?: string; vendorId?: string };
+      }) => Promise.resolve(where.id === VENDOR_ID ? vendor : null),
+    } as never,
+    {
+      findOne: ({
+        where,
+      }: {
+        where: { id?: string; userId?: string; vendorId?: string };
+      }) => Promise.resolve(where.id === PRODUCT_ID ? product : null),
+      find: () => Promise.resolve([product]),
+      create: (x: Record<string, unknown>) => x,
+      save: (x: Record<string, unknown>) => {
+        saved.push(x);
+        return Promise.resolve({ id: 'new-1', ...x });
+      },
+    } as never,
+    {
+      findOne: (o: { where?: { id?: string } }) =>
+        Promise.resolve(usersById[o?.where?.id ?? ''] ?? null),
+    } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    ds as never,
+    { assertFirstSubscriptionPaid: () => Promise.resolve(undefined) } as never,
+    {} as never,
+    {} as never,
+    { noteStockChange: () => Promise.resolve(undefined) } as never,
   );
   return { svc, saved };
 }
@@ -93,34 +207,46 @@ function makeService(opts: { teamPerms?: string[] | null } = {}) {
 describe('إضافة سريعة — اسم+سعر بس إجباريان', () => {
   it('العقد: بلا وصف/صورة سليم؛ بلا اسم أو سعر>0 مرفوض عربي', () => {
     expect(productContractError({ nameAr: 'شاي', price: 20 })).toBeNull();
-    expect(productContractError({ nameAr: '', price: 20 })).toMatch(/اسم المنتج إجباري/);
-    expect(productContractError({ nameAr: 'شاي', price: 0 })).toMatch(/أكبر من صفر/);
+    expect(productContractError({ nameAr: '', price: 20 })).toMatch(
+      /اسم المنتج إجباري/,
+    );
+    expect(productContractError({ nameAr: 'شاي', price: 0 })).toMatch(
+      /أكبر من صفر/,
+    );
   });
   it('إنشاء بلا وصف ولا صورة ولا مقاسات ينجح ويأخذ صورة افتراضية', async () => {
     const { svc } = makeService();
-    const out: any = await svc.createProduct(VENDOR_ID, 'owner-1', {
-      nameAr: 'شاي ساخن', price: 20, categoryId: 'cat-1',
-    } as any);
+    const out = await svc.createProduct(VENDOR_ID, 'owner-1', {
+      nameAr: 'شاي ساخن',
+      price: 20,
+      categoryId: 'cat-1',
+    });
     expect(out.description).toBe('');
     expect(isDefaultProductImage(out.imageUrl)).toBe(true);
   });
   it('موظف products.create في نشاطه يضيف سريعًا؛ عميل عادي 403', async () => {
     const emp = makeService({ teamPerms: ['products.create'] });
-    const out: any = await emp.svc.createProduct(VENDOR_ID, 'emp-1', {
-      nameAr: 'عصير', price: 50, categoryId: 'cat-1',
-    } as any);
+    const out = await emp.svc.createProduct(VENDOR_ID, 'emp-1', {
+      nameAr: 'عصير',
+      price: 50,
+      categoryId: 'cat-1',
+    });
     expect(out.nameAr).toBe('عصير');
     const cust = makeService();
-    await expect(cust.svc.createProduct(VENDOR_ID, 'cust-1', {
-      nameAr: 'عصير', price: 50, categoryId: 'cat-1',
-    } as any)).rejects.toMatchObject({ status: 403 });
+    await expect(
+      cust.svc.createProduct(VENDOR_ID, 'cust-1', {
+        nameAr: 'عصير',
+        price: 50,
+        categoryId: 'cat-1',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });
 
 describe('نسخ منتج — نفس النشاط بس وبنفس بوابات الإنشاء', () => {
   it('صاحب النشاط ينسخ: اسم + (نسخة) ونفس السعر والصورة', async () => {
     const { svc, saved } = makeService();
-    const out: any = await svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'owner-1');
+    const out = await svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'owner-1');
     expect(out.nameAr).toBe('كفتة مشوية (نسخة)');
     expect(Number(out.price)).toBe(320);
     expect(out.imageUrl).toBe('https://example.com/k.jpg');
@@ -128,18 +254,22 @@ describe('نسخ منتج — نفس النشاط بس وبنفس بوابات �
   });
   it('موظف products.create ينسخ في نشاطه؛ بلا الصلاحية 403', async () => {
     const yes = makeService({ teamPerms: ['products.create'] });
-    await expect(yes.svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'emp-1'))
-      .resolves.toMatchObject({ nameAr: 'كفتة مشوية (نسخة)' });
+    await expect(
+      yes.svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'emp-1'),
+    ).resolves.toMatchObject({ nameAr: 'كفتة مشوية (نسخة)' });
     const no = makeService({ teamPerms: ['orders.view'] });
-    await expect(no.svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'emp-1'))
-      .rejects.toMatchObject({ status: 403 });
+    await expect(
+      no.svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'emp-1'),
+    ).rejects.toMatchObject({ status: 403 });
   });
   it('عميل عادي لا ينسخ (403) ونسخ منتج نشاط تاني 404 بلا تسريب', async () => {
     const { svc, saved } = makeService();
-    await expect(svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'cust-1'))
-      .rejects.toMatchObject({ status: 403 });
-    await expect(svc.copyProduct(OTHER_VENDOR_ID, PRODUCT_ID, 'owner-1'))
-      .rejects.toMatchObject({ status: 404 });
+    await expect(
+      svc.copyProduct(VENDOR_ID, PRODUCT_ID, 'cust-1'),
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      svc.copyProduct(OTHER_VENDOR_ID, PRODUCT_ID, 'owner-1'),
+    ).rejects.toMatchObject({ status: 404 });
     expect(saved).toEqual([]);
   });
 });
@@ -154,7 +284,8 @@ describe('Excel — قالب + تقرير لكل صف بلا إفشال الدف
     expect(PRODUCT_IMPORT_HEADERS[1]).toContain('*');
   });
   it('صفوف سليمة (منها بلا وصف) تدخل وفاسدة ترجع بأخطاء عربية لكل صف', () => {
-    const csv = [HEADER,
+    const csv = [
+      HEADER,
       'شاي,20,,,محدودة,5,,,,,',
       ',30,,بلا اسم,محدودة,5,,,,,',
       'قهوة,مش رقم,,وصف,محدودة,5,,,,,',
@@ -162,7 +293,8 @@ describe('Excel — قالب + تقرير لكل صف بلا إفشال الدف
     ].join('\n');
     const o = validateProductImport(
       parseProductImportFile(Buffer.from(csv), 'p.csv'),
-      { categoryName: 'المطاعم والكافيهات', categorySlug: 'restaurants' });
+      { categoryName: 'المطاعم والكافيهات', categorySlug: 'restaurants' },
+    );
     expect(o.valid.map((v) => v.data.nameAr)).toEqual(['شاي', 'عصير']);
     expect(o.errors.map((e) => e.row)).toEqual([3, 4]);
     for (const e of o.errors) expect(e.errors.join(' ')).toMatch(/[؀-ۿ]/);
@@ -171,7 +303,9 @@ describe('Excel — قالب + تقرير لكل صف بلا إفشال الدف
 
 describe('واجهة — خطوات سريعة/مسودة/صورة/نسخ/توجيه (فحص ثابت)', () => {
   const html = fs.readFileSync(
-    path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+    path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+    'utf-8',
+  );
   it('3 خطوات ظاهرة والباقي في «تفاصيل أكتر» مخفي افتراضيًا', () => {
     expect(html).toContain('إضافة سريعة في 3 خطوات');
     expect(html).toContain('1) اسم المنتج / الخدمة *');
@@ -202,7 +336,9 @@ describe('واجهة — خطوات سريعة/مسودة/صورة/نسخ/توج
   it('زر نسخ المنتج بصلاحية الإضافة ويمر على الخادم', () => {
     expect(html).toContain('نسخ المنتج');
     expect(html).toContain("'/products/' + pid + '/copy'");
-    expect(html).toContain("if(!teamCan('createProducts')){ teamDeny('نسخ المنتجات'); return; }");
+    expect(html).toContain(
+      "if(!teamCan('createProducts')){ teamDeny('نسخ المنتجات'); return; }",
+    );
   });
   it('توجيه البيع: عميل للمبوبة وتاجر/موظف لمنتجات نشاطه', () => {
     expect(html).toContain('function goSell()');
@@ -214,6 +350,8 @@ describe('واجهة — خطوات سريعة/مسودة/صورة/نسخ/توج
   it('i18n: مفاتيح إنجليزية للسلاسل الجديدة (تبديل في نفس الشاشة)', () => {
     expect(html).toContain("'نسخ المنتج':'Copy product'");
     expect(html).toContain("'أضف منتج لنشاطي':'Add a product to my business'");
-    expect(html).toContain("'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)':'More details (optional — finish later)'");
+    expect(html).toContain(
+      "'تفاصيل أكتر (اختياري — تقدر تكمّلها بعدين)':'More details (optional — finish later)'",
+    );
   });
 });

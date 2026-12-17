@@ -12,26 +12,62 @@ import { RedisEventBus } from './scale/pubsub';
 import { PushService } from './push/push.module';
 import * as webpush from 'web-push';
 
+type OffsiteTool = {
+  parseOffsiteConfig: (env: Record<string, string>) => {
+    enabled: boolean;
+    required: boolean;
+  };
+  LocalDirOffsiteStore: new (dest: string) => {
+    putObject: (key: string, body: Buffer) => Promise<unknown>;
+  };
+};
+type RestoreTool = {
+  manifestProblems: (input: {
+    manifest: {
+      tables: Array<{
+        name: string;
+        row_count: number;
+        content_sha256: string;
+      }>;
+      tables_count: number;
+      rows_total: number;
+    };
+    tables: Record<string, unknown[]>;
+  }) => string[];
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const offsite = require('../tools/lib/offsite-media');
+const offsite = require('../tools/lib/offsite-media') as OffsiteTool;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const restoreTool = require('../tools/restore-backup');
+const restoreTool = require('../tools/restore-backup') as RestoreTool;
 
 describe('scale flags stay OFF by default (candidate behaviour)', () => {
   it('empty env: every SCALE_* off, backup/offsite names unset in code defaults', () => {
     const cfg = resolveScaleConfig({});
-    expect([cfg.redisEnabled, cfg.cacheEnabled, cfg.rateLimitRedis,
-      cfg.sseRedis, cfg.queueEnabled, cfg.cdnEnabled]).toEqual(
-      [false, false, false, false, false, false]);
-    expect(offsite.parseOffsiteConfig({})).toEqual({ enabled: false, required: false });
+    expect([
+      cfg.redisEnabled,
+      cfg.cacheEnabled,
+      cfg.rateLimitRedis,
+      cfg.sseRedis,
+      cfg.queueEnabled,
+      cfg.cdnEnabled,
+    ]).toEqual([false, false, false, false, false, false]);
+    expect(offsite.parseOffsiteConfig({})).toEqual({
+      enabled: false,
+      required: false,
+    });
   });
   it('DB_STATEMENT_TIMEOUT_MS=0 really disables (old-PgBouncer escape hatch)', () => {
     const pool = resolveDbPoolConfig({ DB_STATEMENT_TIMEOUT_MS: '0' });
     expect(pool.extra.statement_timeout).toBeUndefined();
     expect(resolveDbPoolConfig({}).extra.statement_timeout).toBe(30000);
     expect(resolveDbPoolConfig({ DB_POOL_MAX: '0' }).extra.max).toBe(10);
-    expect(resolveDbPoolConfig({ DB_POOL_IDLE_TIMEOUT_MS: '0' }).extra.idleTimeoutMillis).toBe(0);
-    expect(resolveScaleConfig({ SCALE_CDN_S_MAXAGE_SEC: '0' }).cdnSMaxAgeSec).toBe(0);
+    expect(
+      resolveDbPoolConfig({ DB_POOL_IDLE_TIMEOUT_MS: '0' }).extra
+        .idleTimeoutMillis,
+    ).toBe(0);
+    expect(
+      resolveScaleConfig({ SCALE_CDN_S_MAXAGE_SEC: '0' }).cdnSMaxAgeSec,
+    ).toBe(0);
   });
 });
 
@@ -39,8 +75,12 @@ describe('InProcessQueue P0s', () => {
   it('queue-full rejection does not consume the dedupe key (retry stays possible)', async () => {
     const q = new InProcessQueue(0, 1, 60000, 1); // concurrency 0: pending stays
     await q.enqueue('a', {});
-    await expect(q.enqueue('b', {}, { idempotencyKey: 'k' })).rejects.toThrow(/queue full/);
-    await expect(q.enqueue('b', {}, { idempotencyKey: 'k' })).rejects.toThrow(/queue full/);
+    await expect(q.enqueue('b', {}, { idempotencyKey: 'k' })).rejects.toThrow(
+      /queue full/,
+    );
+    await expect(q.enqueue('b', {}, { idempotencyKey: 'k' })).rejects.toThrow(
+      /queue full/,
+    );
   });
   it('no-handler dead letters are capped at 1000', async () => {
     const q = new InProcessQueue(50, 100000, 60000, 1);
@@ -73,7 +113,10 @@ function fakeRedis(handler: (cmd: string[], socket: net.Socket) => void) {
   });
   return new Promise<{ server: net.Server; url: string }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
-      resolve({ server, url: `redis://127.0.0.1:${(server.address() as net.AddressInfo).port}` });
+      resolve({
+        server,
+        url: `redis://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+      });
     });
   });
 }
@@ -93,24 +136,55 @@ describe('RedisQueue P0s (fake RESP)', () => {
     });
     const q = new RedisQueue(url, 'dn:test:jobs', 1);
     try {
-      await expect(q.enqueue('push.send', { x: 1 }, { idempotencyKey: 'k1' }))
-        .rejects.toThrow(/boom/);
+      await expect(
+        q.enqueue('push.send', { x: 1 }, { idempotencyKey: 'k1' }),
+      ).rejects.toThrow(/boom/);
       failEval = false;
-      const retry = await q.enqueue('push.send', { x: 1 }, { idempotencyKey: 'k1' });
+      const retry = await q.enqueue(
+        'push.send',
+        { x: 1 },
+        { idempotencyKey: 'k1' },
+      );
       expect(retry.deduped).toBe(false);
       expect(cmds.filter((c) => c === 'EVAL').length).toBe(2);
-    } finally { q.close(); server.close(); }
+    } finally {
+      q.close();
+      server.close();
+    }
   });
 
   it('job with no handler DLQs after MAX_ATTEMPTS instead of requeueing forever', async () => {
     const q = new RedisQueue('redis://127.0.0.1:1', 'dn:test:jobs', 1);
     const pushed: string[] = [];
-    (q as any).producer = {
-      command: async (cmd: string, key: string) => { pushed.push(`${cmd} ${key}`); return 1; },
+    (
+      q as unknown as {
+        producer: {
+          command: (cmd: string, key: string) => Promise<number>;
+          close: () => void;
+        };
+      }
+    ).producer = {
+      command: (cmd: string, key: string) => {
+        pushed.push(`${cmd} ${key}`);
+        return Promise.resolve(1);
+      },
       close: () => undefined,
     };
-    const job: any = { id: 'j1', type: 'unknown.type', payload: {}, attempts: 2, enqueuedAt: Date.now() };
-    await (q as any).run(job);
+    const job = {
+      id: 'j1',
+      type: 'unknown.type',
+      payload: {},
+      attempts: 2,
+      enqueuedAt: Date.now(),
+    };
+    type Job = {
+      id: string;
+      type: string;
+      payload: Record<string, unknown>;
+      attempts: number;
+      enqueuedAt: number;
+    };
+    await (q as unknown as { run: (j: Job) => Promise<unknown> }).run(job);
     expect(job.attempts).toBe(3);
     expect(q.deadLetters().length).toBe(1);
     expect(pushed).toContain('LPUSH dn:test:jobs:dlq');
@@ -126,7 +200,9 @@ describe('SSE Redis bus resubscribes after a socket drop', () => {
       if (!sockets.includes(socket)) sockets.push(socket);
       if (cmd[0] === 'SUBSCRIBE') {
         subscribes++;
-        socket.write(`*3\r\n$9\r\nsubscribe\r\n$${cmd[1].length}\r\n${cmd[1]}\r\n:1\r\n`);
+        socket.write(
+          `*3\r\n$9\r\nsubscribe\r\n$${cmd[1].length}\r\n${cmd[1]}\r\n:1\r\n`,
+        );
       } else socket.write('+OK\r\n');
     });
     const bus = new RedisEventBus(url, 'inst-test', 'dn:sse:events', 20);
@@ -137,7 +213,10 @@ describe('SSE Redis bus resubscribes after a socket drop', () => {
       sockets[0].destroy(); // Redis restart simulation
       await new Promise((r) => setTimeout(r, 300));
       expect(subscribes).toBeGreaterThanOrEqual(2);
-    } finally { bus.close(); server.close(); }
+    } finally {
+      bus.close();
+      server.close();
+    }
   });
 });
 
@@ -150,23 +229,45 @@ describe('push queue failure degrades to direct send', () => {
     process.env.VAPID_SUBJECT = 'mailto:test@example.com';
     try {
       const sent: string[] = [];
-      const subs: any = {
-        find: async () => [{
-          id: 's1', userId: 'u1',
-          endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
-          p256dh: 'k', auth: 'a',
-        }],
-        delete: async () => undefined,
+      const subs = {
+        find: () =>
+          Promise.resolve([
+            {
+              id: 's1',
+              userId: 'u1',
+              endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+              p256dh: 'k',
+              auth: 'a',
+            },
+          ]),
+        delete: () => Promise.resolve(undefined),
       };
-      const svc = new PushService(subs, async (sub: any) => {
-        sent.push(sub.endpoint);
-        return { statusCode: 201 } as any;
-      }, undefined);
-      (svc as any).queue = {
-        enqueue: async () => { throw new Error('redis down'); },
+      const svc = new PushService(
+        subs as never,
+        (sub: { endpoint: string }) => {
+          sent.push(sub.endpoint);
+          return Promise.resolve({ statusCode: 201 } as never);
+        },
+        undefined,
+      );
+      (
+        svc as unknown as {
+          queue: {
+            enqueue: () => Promise<never>;
+            register: () => void;
+          };
+        }
+      ).queue = {
+        enqueue: () => {
+          return Promise.reject(new Error('redis down'));
+        },
         register: () => undefined,
       };
-      const res = await svc.sendToUser('u1', { title: 't', body: 'b', tag: 'order-1' });
+      const res = await svc.sendToUser('u1', {
+        title: 't',
+        body: 'b',
+        tag: 'order-1',
+      });
       expect(sent.length).toBe(1);
       expect(res.sent).toBe(1);
       expect(res.queued).toBeUndefined();
@@ -186,7 +287,8 @@ describe('backup/restore local safety', () => {
           { name: 'a', row_count: 0, content_sha256: '0'.repeat(64) },
           { name: 'a', row_count: 0, content_sha256: '0'.repeat(64) },
         ],
-        tables_count: 2, rows_total: 0,
+        tables_count: 2,
+        rows_total: 0,
       },
       tables: { a: [], stray: [] },
     });
@@ -202,13 +304,20 @@ describe('backup/restore local safety', () => {
       fs.mkdirSync(path.join(dest, 'prefix'), { recursive: true });
       fs.symlinkSync(outside, path.join(dest, 'prefix', 'media'));
       const store = new offsite.LocalDirOffsiteStore(dest);
-      await expect(store.putObject('prefix/media/photos/x.jpg', Buffer.from('x')))
-        .rejects.toThrow(/symlink/);
+      await expect(
+        store.putObject('prefix/media/photos/x.jpg', Buffer.from('x')),
+      ).rejects.toThrow(/symlink/);
       expect(fs.existsSync(path.join(outside, 'photos', 'x.jpg'))).toBe(false);
       // Normal write still works and is atomic (no .tmp leftovers).
       await store.putObject('prefix/ok.txt', Buffer.from('ok'));
-      expect(fs.readFileSync(path.join(dest, 'prefix', 'ok.txt'), 'utf8')).toBe('ok');
-      expect(fs.readdirSync(path.join(dest, 'prefix')).filter((f) => f.includes('.tmp-'))).toEqual([]);
+      expect(fs.readFileSync(path.join(dest, 'prefix', 'ok.txt'), 'utf8')).toBe(
+        'ok',
+      );
+      expect(
+        fs
+          .readdirSync(path.join(dest, 'prefix'))
+          .filter((f) => f.includes('.tmp-')),
+      ).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(outside, { recursive: true, force: true });

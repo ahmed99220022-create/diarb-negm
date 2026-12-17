@@ -4,6 +4,7 @@
 // and extracts the checklist helper to run it as-is.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 
 const html = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -18,7 +19,10 @@ function sliceBetween(start: string, end: string): string {
 }
 
 describe('F1 — no test-coupon hint in customer cart/banner', () => {
-  const cart = sliceBetween('function openCart(){', 'function defaultDeliveryFee()');
+  const cart = sliceBetween(
+    'function openCart(){',
+    'function defaultDeliveryFee()',
+  );
   it('cart has no DIARB10 / «تديره الإدارة» hint', () => {
     expect(cart).not.toContain('DIARB10');
     expect(cart).not.toContain('تديره الإدارة');
@@ -34,8 +38,14 @@ describe('F1 — no test-coupon hint in customer cart/banner', () => {
 });
 
 describe('F2 — cart «هتدفع كام وامتى؟» summary', () => {
-  const cart = sliceBetween('function openCart(){', 'function defaultDeliveryFee()');
-  const payWhen = sliceBetween('function dnCartPayWhenHTML(){', 'function w3RenderFeeLines(){');
+  const cart = sliceBetween(
+    'function openCart(){',
+    'function defaultDeliveryFee()',
+  );
+  const payWhen = sliceBetween(
+    'function dnCartPayWhenHTML(){',
+    'function w3RenderFeeLines(){',
+  );
   it('summary heading appears before the totals', () => {
     const head = cart.indexOf('هتدفع كام وامتى؟');
     expect(head).toBeGreaterThan(-1);
@@ -64,11 +74,15 @@ describe('F3 — multi-vendor pay checklist (display only)', () => {
   if (!m) throw new Error('dnPayChecklistHTML not found');
   const egp = (n: number) => `${n} ج.م`;
   const esc = (s: string) => String(s);
-  const dnPayChecklistHTML: (list: any[]) => string = new Function(
+  type PayItem = { name: string; total: number; state: string };
+  const factory = vm.compileFunction(`${m[0]}; return dnPayChecklistHTML;`, [
     'egp',
     'esc',
-    `${m[0]}; return dnPayChecklistHTML;`,
-  )(egp, esc);
+  ]) as unknown as (
+    egpFn: (n: number) => string,
+    escFn: (s: string) => string,
+  ) => (list: PayItem[]) => string;
+  const dnPayChecklistHTML = factory(egp, esc);
 
   it('counts done and remaining amount from existing paid state', () => {
     const out = dnPayChecklistHTML([
@@ -94,17 +108,23 @@ describe('F3 — multi-vendor pay checklist (display only)', () => {
     expect(out).toContain('مفيش باقي أونلاين');
   });
   it('single vendor renders nothing (no noise)', () => {
-    expect(dnPayChecklistHTML([{ name: 'أ', total: 10, state: 'unpaid' }])).toBe('');
+    expect(
+      dnPayChecklistHTML([{ name: 'أ', total: 10, state: 'unpaid' }]),
+    ).toBe('');
     expect(dnPayChecklistHTML([])).toBe('');
   });
   it('wired into legacy multi modal, server done modal, and «طلباتي»', () => {
-    expect(html.split('dnPayChecklistHTML(').length - 1).toBeGreaterThanOrEqual(4);
+    expect(html.split('dnPayChecklistHTML(').length - 1).toBeGreaterThanOrEqual(
+      4,
+    );
     // Display audit 2026-12-17: checklist state derives from
     // paymentStatus/receiptStatus via dnChecklistItem — awaiting
     // alone (written at creation) is unpaid, never awaiting/done.
     expect(html).toContain('dnChecklistItem(o,');
     expect(html).toContain('dnChecklistItem(m,');
-    expect(html).not.toContain("m.paymentStatus==='awaiting_payment_confirmation' ? 'awaiting' : 'unpaid'");
+    expect(html).not.toContain(
+      "m.paymentStatus==='awaiting_payment_confirmation' ? 'awaiting' : 'unpaid'",
+    );
   });
 });
 
@@ -114,8 +134,12 @@ describe('F4 — «تم الاستلام» disambiguated for customers', () => {
     expect(html).toContain("picked_up:'المندوب استلم طلبك'");
   });
   it('refund confirm button reads «استلمت الفلوس», handler unchanged', () => {
-    expect(html).toContain("w8ConfirmRefundReceived(\\''+r.id+'\\')\">استلمت الفلوس</button>");
-    expect(html).not.toContain("w8ConfirmRefundReceived(\\''+r.id+'\\')\">تم الاستلام</button>");
+    expect(html).toContain(
+      "w8ConfirmRefundReceived(\\''+r.id+'\\')\">استلمت الفلوس</button>",
+    );
+    expect(html).not.toContain(
+      "w8ConfirmRefundReceived(\\''+r.id+'\\')\">تم الاستلام</button>",
+    );
   });
   it('order-received keeps «تم الاستلام»', () => {
     expect(html).toContain("received:'تم الاستلام'");
@@ -155,7 +179,8 @@ describe('F5 — customer-journey dialect (scoped set, admin untouched)', () => 
 describe('F6 — selects labelled; required fields carry aria-required', () => {
   it('every <select> has aria-label, <label for>, or a wrapping <label>', () => {
     const labelFor = new Set<string>();
-    for (const mm of html.matchAll(/<label[^>]*\bfor="([^"]+)"/g)) labelFor.add(mm[1]);
+    for (const mm of html.matchAll(/<label[^>]*\bfor="([^"]+)"/g))
+      labelFor.add(mm[1]);
     const unlabelled: string[] = [];
     for (const mm of html.matchAll(/<select\b[^>]*>/g)) {
       const tag = mm[0];
@@ -163,7 +188,12 @@ describe('F6 — selects labelled; required fields carry aria-required', () => {
       // Skip mentions inside comments (no quote before the tag on its line
       // and the surrounding text is a /* ... */ block).
       const before = html.slice(Math.max(0, idx - 400), idx);
-      if (before.lastIndexOf('/*') > before.lastIndexOf('*/') && !tag.includes('id=') && !tag.includes('onchange')) continue;
+      if (
+        before.lastIndexOf('/*') > before.lastIndexOf('*/') &&
+        !tag.includes('id=') &&
+        !tag.includes('onchange')
+      )
+        continue;
       if (tag.includes('aria-label')) continue;
       const idm = tag.match(/\bid="([^"]+)"/);
       if (idm && labelFor.has(idm[1])) continue;
@@ -191,7 +221,9 @@ describe('F6 — selects labelled; required fields carry aria-required', () => {
 
   it('visual-* required fields mirror aria-required (conditional sizes excluded)', () => {
     const requiredIds = new Set<string>();
-    for (const mm of html.matchAll(/<label[^>]*\bfor="([^"]+)"[^>]*>([^<]*\*)/g)) {
+    for (const mm of html.matchAll(
+      /<label[^>]*\bfor="([^"]+)"[^>]*>([^<]*\*)/g,
+    )) {
       requiredIds.add(mm[1]);
     }
     const missing: string[] = [];
@@ -205,16 +237,24 @@ describe('F6 — selects labelled; required fields carry aria-required', () => {
       if (!re.test(html)) missing.push(id);
     }
     expect(missing).toEqual([]);
-    expect(html.split('aria-required="true"').length - 1).toBeGreaterThanOrEqual(120);
+    expect(
+      html.split('aria-required="true"').length - 1,
+    ).toBeGreaterThanOrEqual(120);
   });
 });
 
 describe('F8 — money/policy text at readable size (spot instances)', () => {
   it('cart/checkout/refund money notes are not small-muted', () => {
-    expect(html).not.toContain('class="small muted" style="margin:4px 0 0">حاسب مسؤول التوصيل');
-    expect(html).not.toContain('class="small muted" style="margin:6px 0 0">تدفع أونلاين');
+    expect(html).not.toContain(
+      'class="small muted" style="margin:4px 0 0">حاسب مسؤول التوصيل',
+    );
+    expect(html).not.toContain(
+      'class="small muted" style="margin:6px 0 0">تدفع أونلاين',
+    );
     expect(html).toContain('الاسترداد حسب السياسة: ');
     expect(html).not.toContain('class="small muted">الاسترداد وفق السياسة');
-    expect(html).not.toContain('class="small muted" style="margin:8px 0 0">يظهر هذا الحجز');
+    expect(html).not.toContain(
+      'class="small muted" style="margin:8px 0 0">يظهر هذا الحجز',
+    );
   });
 });
