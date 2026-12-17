@@ -144,6 +144,32 @@ q "DO \$\$ BEGIN IF to_regprocedure('uuid_generate_v4()') IS NULL THEN CREATE FU
 # not an entity table, so rls.ts at boot never covers it.
 q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text; ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;" || exit 1
 
+# INVALID-index repair (R4 partial-failure, 2026-12-17): a failed
+# CREATE INDEX CONCURRENTLY (8 chain files use it) leaves an INVALID
+# index behind. The file fails and is NOT recorded — but on re-run,
+# CREATE INDEX CONCURRENTLY IF NOT EXISTS sees the name, skips it,
+# and the runner would record a false success with a dead index
+# (planner ignores it; performance only, no data loss). So before
+# applying anything, REINDEX CONCURRENTLY every invalid public
+# index; if any is still invalid afterwards (e.g. a unique index
+# whose duplicates still exist), fail explicitly instead of
+# recording success. REINDEX CONCURRENTLY cannot run in a
+# transaction block — q() sends one statement per call, fine.
+repair_invalid_indexes() {
+  local idx
+  for idx in $(q "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT i.indisvalid AND n.nspname = 'public';"); do
+    echo "REINDEX $idx (invalid index left by a failed CREATE INDEX CONCURRENTLY)"
+    q "REINDEX INDEX CONCURRENTLY $idx;" || { echo "FAILED reindex $idx — fix the cause (e.g. duplicate rows for a unique index) and re-run run-all.sh" >&2; return 1; }
+  done
+  local remaining
+  remaining="$(q "SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE NOT i.indisvalid AND n.nspname = 'public';")"
+  if [ "$remaining" != "0" ]; then
+    echo "FAILED $remaining invalid index(es) remain after reindex — refusing to record migration success" >&2
+    return 1
+  fi
+}
+repair_invalid_indexes || exit 1
+
 for f in "${FILES[@]}"; do
   sum="$(checksum "$DIR/$f")"
   recorded="$(q "SELECT COALESCE(checksum, '') FROM schema_migrations WHERE name = '$f';")"
@@ -190,4 +216,6 @@ elif [ -n "$gated_recorded" ] && [ "$gated_recorded" != "$(checksum "$DIR/manual
 else
   echo "GATED $gated already applied in a previous era (checksum verified); nothing to do."
 fi
+# Belt-and-braces: nothing this run created may be left invalid.
+repair_invalid_indexes || exit 1
 echo "MIGRATIONS DONE: ${#FILES[@]} files in chain + ${#CONVERGENT[@]} convergent, all applied or already applied."
