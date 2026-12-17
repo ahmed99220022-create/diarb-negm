@@ -1,29 +1,55 @@
 import {
-  aiImageTransition, aiImagePublishable, aiImageConfigFromEnv,
-  buildAiImagePrompt, disabledAiImageProvider, AiImageDailyQuota,
+  aiImageTransition,
+  aiImagePublishable,
+  aiImageConfigFromEnv,
+  buildAiImagePrompt,
+  disabledAiImageProvider,
+  AiImageDailyQuota,
   AI_IMAGE_STATE_AR,
 } from './ai-product-image';
 
 describe('ai-product-image foundation (OFF by default)', () => {
   it('config is disabled unless explicitly enabled with a known provider', () => {
     expect(aiImageConfigFromEnv({}).enabled).toBe(false);
-    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_ENABLED: 'true' }).enabled).toBe(false);
-    expect(aiImageConfigFromEnv({
-      AI_PRODUCT_IMAGE_ENABLED: 'true', AI_PRODUCT_IMAGE_PROVIDER: 'paid-thing',
-    }).enabled).toBe(false);
-    expect(aiImageConfigFromEnv({
-      AI_PRODUCT_IMAGE_ENABLED: '1', AI_PRODUCT_IMAGE_PROVIDER: 'pollinations',
-    }).enabled).toBe(false);
+    expect(
+      aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_ENABLED: 'true' }).enabled,
+    ).toBe(false);
+    expect(
+      aiImageConfigFromEnv({
+        AI_PRODUCT_IMAGE_ENABLED: 'true',
+        AI_PRODUCT_IMAGE_PROVIDER: 'paid-thing',
+      }).enabled,
+    ).toBe(false);
+    expect(
+      aiImageConfigFromEnv({
+        AI_PRODUCT_IMAGE_ENABLED: '1',
+        AI_PRODUCT_IMAGE_PROVIDER: 'pollinations',
+      }).enabled,
+    ).toBe(false);
     const on = aiImageConfigFromEnv({
-      AI_PRODUCT_IMAGE_ENABLED: 'true', AI_PRODUCT_IMAGE_PROVIDER: 'cloudflare',
+      AI_PRODUCT_IMAGE_ENABLED: 'true',
+      AI_PRODUCT_IMAGE_PROVIDER: 'cloudflare',
     });
-    expect(on).toEqual({ enabled: true, provider: 'cloudflare', dailyLimitPerActivity: 3 });
+    expect(on).toEqual({
+      enabled: true,
+      provider: 'cloudflare',
+      dailyLimitPerActivity: 3,
+    });
   });
 
   it('daily limit is bounded and defaults safely', () => {
-    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '0' }).dailyLimitPerActivity).toBe(3);
-    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '9999' }).dailyLimitPerActivity).toBe(3);
-    expect(aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '25' }).dailyLimitPerActivity).toBe(25);
+    expect(
+      aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '0' })
+        .dailyLimitPerActivity,
+    ).toBe(3);
+    expect(
+      aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '9999' })
+        .dailyLimitPerActivity,
+    ).toBe(3);
+    expect(
+      aiImageConfigFromEnv({ AI_PRODUCT_IMAGE_DAILY_LIMIT: '25' })
+        .dailyLimitPerActivity,
+    ).toBe(25);
   });
 
   it('never auto-publishes: only explicit approve from preview is publishable', () => {
@@ -53,7 +79,10 @@ describe('ai-product-image foundation (OFF by default)', () => {
   });
 
   it('prompt is product-only, no people/text/logo, empty name refused', () => {
-    const p = buildAiImagePrompt({ nameAr: 'عطر مسك', categoryName: 'عناية وتجميل' });
+    const p = buildAiImagePrompt({
+      nameAr: 'عطر مسك',
+      categoryName: 'عناية وتجميل',
+    });
     expect(p).toContain('عطر مسك');
     expect(p).toContain('No people');
     expect(p).toContain('no text');

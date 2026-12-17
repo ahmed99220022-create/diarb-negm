@@ -48,7 +48,14 @@ describe('order chat — pure rules', () => {
   });
 
   it('الطلب نشط لكل الحالات إلا التسليم والإلغاء', () => {
-    for (const s of ['awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way']) {
+    for (const s of [
+      'awaiting_payment_confirmation',
+      'new',
+      'confirmed',
+      'preparing',
+      'with_courier',
+      'on_way',
+    ]) {
       expect(isOrderChatActive(s)).toBe(true);
     }
     expect(isOrderChatActive('delivered')).toBe(false);
@@ -57,25 +64,33 @@ describe('order chat — pure rules', () => {
 
   it('الصلاحية: عميل الطلب والمندوب المكلَّف والمالك فقط', () => {
     const base = { orderUserId: 'cust-1', assignedCourierUserId: 'cour-1' };
-    expect(resolveChatAccess({ ...base, userId: 'cust-1', userRole: 'customer' }))
-      .toEqual({ allowed: true, role: 'customer' });
-    expect(resolveChatAccess({ ...base, userId: 'cour-1', userRole: 'courier' }))
-      .toEqual({ allowed: true, role: 'courier' });
-    expect(resolveChatAccess({ ...base, userId: 'admin-1', userRole: 'admin' }))
-      .toEqual({ allowed: true, role: 'owner' });
+    expect(
+      resolveChatAccess({ ...base, userId: 'cust-1', userRole: 'customer' }),
+    ).toEqual({ allowed: true, role: 'customer' });
+    expect(
+      resolveChatAccess({ ...base, userId: 'cour-1', userRole: 'courier' }),
+    ).toEqual({ allowed: true, role: 'courier' });
+    expect(
+      resolveChatAccess({ ...base, userId: 'admin-1', userRole: 'admin' }),
+    ).toEqual({ allowed: true, role: 'owner' });
     // عميل آخر، مندوب آخر، تاجر الطلب نفسه — كلهم ممنوعون.
-    expect(resolveChatAccess({ ...base, userId: 'cust-2', userRole: 'customer' }))
-      .toEqual({ allowed: false });
-    expect(resolveChatAccess({ ...base, userId: 'cour-2', userRole: 'courier' }))
-      .toEqual({ allowed: false });
-    expect(resolveChatAccess({ ...base, userId: 'vendor-1', userRole: 'vendor' }))
-      .toEqual({ allowed: false });
+    expect(
+      resolveChatAccess({ ...base, userId: 'cust-2', userRole: 'customer' }),
+    ).toEqual({ allowed: false });
+    expect(
+      resolveChatAccess({ ...base, userId: 'cour-2', userRole: 'courier' }),
+    ).toEqual({ allowed: false });
+    expect(
+      resolveChatAccess({ ...base, userId: 'vendor-1', userRole: 'vendor' }),
+    ).toEqual({ allowed: false });
   });
 
   it('بلا مندوب مكلَّف: لا يمرّ أحد بدور مندوب', () => {
     const r = resolveChatAccess({
-      orderUserId: 'cust-1', assignedCourierUserId: null,
-      userId: 'cour-1', userRole: 'courier',
+      orderUserId: 'cust-1',
+      assignedCourierUserId: null,
+      userId: 'cour-1',
+      userRole: 'courier',
     });
     expect(r).toEqual({ allowed: false });
   });

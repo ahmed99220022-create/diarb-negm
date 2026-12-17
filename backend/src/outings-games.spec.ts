@@ -1,7 +1,9 @@
 // Unit tests for the Outings & Games section (2026-12-09).
 // Pure functions + seed constants — no Nest, no DB, no HTTP.
 import {
-  normalizeOutingsSubtype, outingsSubtypeLabelAr, OUTINGS_SUBTYPE_MAX_LEN,
+  normalizeOutingsSubtype,
+  outingsSubtypeLabelAr,
+  OUTINGS_SUBTYPE_MAX_LEN,
 } from './entities';
 import { vendorTitleFor } from './vendor-titles';
 import { REFUND_POLICY, REFUND_RULE_LABELS } from './refund-rules';
@@ -69,7 +71,11 @@ describe('outings refund policy is published', () => {
 describe('outings seed constants', () => {
   it('CATEGORIES_19 ends with outings (19 sections, old order untouched)', () => {
     expect(CATEGORIES_19).toHaveLength(19);
-    expect(CATEGORIES_19[18]).toEqual(['outings', 'الخروجات والألعاب', 'Outings & Games']);
+    expect(CATEGORIES_19[18]).toEqual([
+      'outings',
+      'الخروجات والألعاب',
+      'Outings & Games',
+    ]);
     expect(CATEGORIES_19[0][0]).toBe('sports');
   });
   it('outings subscription tier is 500 EGP', () => {

@@ -15,31 +15,76 @@ const html = fs.readFileSync(
 );
 const marker = 'GLOBAL-UI (2026-12-15) — Arabic/English in-place';
 const start = html.indexOf(marker);
-const moduleSrc = html.slice(html.lastIndexOf('<script>', start) + 8, html.indexOf('</script>', start));
+const moduleSrc = html.slice(
+  html.lastIndexOf('<script>', start) + 8,
+  html.indexOf('</script>', start),
+);
 
-function loadT() {
-  const sandbox: any = {
-    console, setTimeout, WeakMap,
+type I18nSandbox = {
+  console: Console;
+  setTimeout: typeof setTimeout;
+  WeakMap: typeof WeakMap;
+  NodeFilter: { SHOW_TEXT: number };
+  localStorage: { getItem: () => string | null; setItem: () => undefined };
+  location: { hash: string };
+  navigator: { onLine: boolean };
+  addEventListener: () => undefined;
+  MutationObserver: new () => { observe: () => void; disconnect: () => void };
+  document: {
+    title: string;
+    documentElement: { setAttribute: () => void };
+    readyState: string;
+    body: null;
+    getElementById: () => null;
+    addEventListener: () => undefined;
+    querySelectorAll: () => unknown[];
+    createTreeWalker: () => { nextNode: () => null };
+  };
+  window?: I18nWindow;
+  dnTranslateString?: (s: string) => string;
+};
+
+type I18nWindow = I18nSandbox & {
+  scrollY: number;
+  scrollTo: () => undefined;
+};
+
+function loadT(): (s: string) => string {
+  const sandbox: I18nSandbox = {
+    console,
+    setTimeout,
+    WeakMap,
     NodeFilter: { SHOW_TEXT: 4 },
     localStorage: { getItem: () => null, setItem: () => undefined },
     location: { hash: '#cat/food' },
     navigator: { onLine: true },
     addEventListener: () => undefined,
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
     document: {
       title: 'المنصة الخدمية',
       documentElement: { setAttribute() {} },
-      readyState: 'complete', body: null,
-      getElementById: () => null, addEventListener: () => undefined,
-      querySelectorAll: () => [], createTreeWalker: () => ({ nextNode: () => null }),
+      readyState: 'complete',
+      body: null,
+      getElementById: () => null,
+      addEventListener: () => undefined,
+      querySelectorAll: () => [],
+      createTreeWalker: () => ({ nextNode: () => null }),
     },
   };
-  sandbox.window = sandbox;
-  sandbox.window.scrollY = 0;
-  sandbox.window.scrollTo = () => undefined;
+  const win: I18nWindow = Object.assign(sandbox, {
+    scrollY: 0,
+    scrollTo: () => undefined,
+  });
+  win.window = win;
   vm.createContext(sandbox);
   vm.runInContext(moduleSrc, sandbox);
-  return sandbox.dnTranslateString as (s: string) => string;
+  if (!sandbox.dnTranslateString) {
+    throw new Error('dnTranslateString was not defined by the i18n module');
+  }
+  return sandbox.dnTranslateString;
 }
 
 describe('i18n gap audit fixes', () => {
@@ -68,18 +113,34 @@ describe('i18n gap audit fixes', () => {
 
   it('frequent whole-UI labels no longer stay Arabic in EN', () => {
     const t = loadT();
-    for (const s of ['العضو', 'معطّلة', 'مفعّلة', 'جاري البحث…', 'طلب استرداد',
-      'مسح البيانات', 'عرض خاص', 'الأدوار والصلاحيات', 'خطأ في الاتصال',
-      'اختار طريقة الدفع الأول.', 'أيام العمل', 'حفظ بيانات الدفع']) {
+    for (const s of [
+      'العضو',
+      'معطّلة',
+      'مفعّلة',
+      'جاري البحث…',
+      'طلب استرداد',
+      'مسح البيانات',
+      'عرض خاص',
+      'الأدوار والصلاحيات',
+      'خطأ في الاتصال',
+      'اختار طريقة الدفع الأول.',
+      'أيام العمل',
+      'حفظ بيانات الدفع',
+    ]) {
       expect(t(s)).not.toMatch(/[\u0600-\u06FF]/);
     }
   });
 
   it('user names protected: escU modal + img alt data-no-i18n', () => {
     expect(html).toMatch(/escU\(p\.name\)/);
-    const altImgs = html.match(/<img[^>]*data-no-i18n alt="'\+esc\((?:b|p|m|l)\.(?:name|title)\)/g) || [];
+    const altImgs =
+      html.match(
+        /<img[^>]*data-no-i18n alt="'\+esc\((?:b|p|m|l)\.(?:name|title)\)/g,
+      ) || [];
     expect(altImgs.length).toBeGreaterThanOrEqual(8);
     // no unprotected img alt with a user name/title remains
-    expect(html).not.toMatch(/<img(?![^>]*data-no-i18n)[^>]*alt="'\+esc\((?:b|p|m|l)\.(?:name|title)\)/);
+    expect(html).not.toMatch(
+      /<img(?![^>]*data-no-i18n)[^>]*alt="'\+esc\((?:b|p|m|l)\.(?:name|title)\)/,
+    );
   });
 });
