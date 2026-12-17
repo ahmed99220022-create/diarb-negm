@@ -6869,6 +6869,84 @@ export class CommerceService {
     };
   }
 
+
+  /** Gap-ops B (2026-12-17) — re-validate an AWAITING booking's slot
+   *  before a receipt confirmation flips it to confirmed. The 24h
+   *  hold used to free the slot even with a pending receipt
+   *  (isStaleAwaitingBooking ignored receiptStatus), so a second
+   *  booking could take it and the late confirmation double-booked
+   *  the resource; a confirmation after the appointment time had
+   *  passed was likewise accepted. The stale rule now keeps a
+   *  pending-receipt hold, and this recheck is the second line:
+   *  past appointment or a slot that no longer fits the resource
+   *  capacity (field overlap / hall period / rental day / capacity
+   *  windows / lesson capacity — the same rules createBooking
+   *  applies) is a 409 and the receipt stays pending for the vendor
+   *  to reject/refund. Already-confirmed bookings (staged balance)
+   *  skip it: their slot is already theirs. */
+  private async assertAwaitingBookingSlotStillFree(b: Booking, vendor: Vendor | null) {
+    if (b.status !== 'awaiting_payment_confirmation') return;
+    const date = String(b.date).slice(0, 10);
+    if (bookingPastError(date, b.startTime, cairoTodayStr(), cairoNowMinutes())) {
+      throw new ConflictException('موعد الحجز ده فات خلاص — مينفعش تأكيد الإيصال، ارفضه وسوِّ المبلغ مع العميل');
+    }
+    // Doctor emergency regroup/insert deliberately exceeds the
+    // hour capacity at the doctor's discretion (Ahmed 2026-12-16) —
+    // such a booking's receipt must still confirm; only the past
+    // check above applies to it.
+    if ((b as Booking).emergencyRecovery) return;
+    const clash = 'الفترة دي اتحجزت خلاص لحجز تاني — مينفعش تأكيد الإيصال، ارفضه وسوِّ المبلغ مع العميل';
+    const { startMin, endMin } = bookingInterval(b, 0);
+    if (!b.resourceId) {
+      // Service booking: only lessons carry a capacity rule.
+      if (!vendor || !(await this.isLessonBooking(vendor))) return;
+      const lessonRes = await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } });
+      const cap = lessonRes ? resourceCapacity(lessonRes) : { half: 1, hour: 1 };
+      const live: Array<Booking & { startMin: number; endMin: number }> = [];
+      for (const off of [-1, 0, 1]) {
+        const rows = await this.bookings.find({
+          where: { vendorId: vendor.id, date: shiftDateStr(date, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+        });
+        live.push(...rows.filter((x) => x.id !== b.id).map((x) => ({ ...x, ...bookingInterval(x, off) })));
+      }
+      if (!capacityAllows(live, startMin, endMin, cap.half, cap.hour)) {
+        throw new ConflictException(clash);
+      }
+      return;
+    }
+    const r = await this.resources.findOne({ where: { id: b.resourceId } });
+    if (!r) return;
+    const live = (await this.bookings.find({
+      where: { resourceId: r.id, date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
+    })).filter((x) => x.id !== b.id);
+    if (r.type === 'hall' && hallPeriodClash(live, b.startTime, r.nightFromHour, b.id)) {
+      throw new ConflictException(clash);
+    }
+    if (r.type === 'rental') {
+      if (live.some((x) => !isStaleAwaitingBooking(x))) throw new ConflictException(clash);
+      return;
+    }
+    const liveShifted = [...live.map((x) => ({ ...x, ...bookingInterval(x, 0) }))];
+    for (const off of [-1, 1]) {
+      const rows = await this.bookings.find({
+        where: { resourceId: r.id, date: shiftDateStr(date, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+      });
+      liveShifted.push(...rows.filter((x) => x.id !== b.id)
+        .map((x) => ({ ...x, ...bookingInterval(x, off) })));
+    }
+    if (r.type === 'field') {
+      for (const ex of liveShifted) {
+        if (isStaleAwaitingBooking(ex)) continue;
+        if (startMin < ex.endMin && ex.startMin < endMin) throw new ConflictException(clash);
+      }
+      return;
+    }
+    const cap = resourceCapacity(r);
+    if (!capacityAllows(liveShifted, startMin, endMin, cap.half, cap.hour)) {
+      throw new ConflictException(clash);
+    }
+  }
+
   /** Vendor confirms he RECEIVED the payment for a submitted booking
    *  receipt — the booking becomes confirmed (preparation / the
    *  appointment starts). Idempotent replay returns as-is. */
@@ -6947,11 +7025,12 @@ export class CommerceService {
     const crResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const crVendorId = await this.vendorIdForBooking(b);
     const crVendor = crVendorId ? await this.vendors.findOne({ where: { id: crVendorId } }) : null;
+    await this.assertAwaitingBookingSlotStillFree(b, crVendor);
     this.stageConfirmedReceipt(b, crResource, crVendor);
     // R3 F1a — conditional claim on the pending receipt: the staged
     // money moves exactly once even across processes.
     const claim = await this.bookings.update(
-      { id: b.id, receiptStatus: 'pending' },
+      { id: b.id, receiptStatus: 'pending', status: In(['awaiting_payment_confirmation', 'confirmed']) },
       { status: b.status, paymentStatus: b.paymentStatus, receiptStatus: b.receiptStatus,
         receiptConfirmedAt: b.receiptConfirmedAt ?? undefined, paidAt: b.paidAt ?? undefined,
         paidAmount: b.paidAmount, paidOnlineAmount: b.paidOnlineAmount, depositPaid: b.depositPaid,
@@ -7030,7 +7109,7 @@ export class CommerceService {
     b.paymentStatus = Number(b.paidAmount ?? 0) > 0
       ? 'partially_paid' : 'awaiting_payment_confirmation';
     const claim = await this.bookings.update(
-      { id: b.id, receiptStatus: 'pending' },
+      { id: b.id, receiptStatus: 'pending', status: In(['awaiting_payment_confirmation', 'confirmed', 'cancelled']) },
       { receiptStatus: 'rejected', paymentStatus: b.paymentStatus });
     if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     await this.receipts.update(
@@ -7390,9 +7469,25 @@ export class CommerceService {
         await this.notifyAdmins('order', 'طلب متأخر بدون دفع — تذكير',
           `طلب متأخر بدون دفع: ${o.orderNumber} — العميل «${customer ?? ''}» — النشاط «${merchant ?? ''}» — اتعمل يوم ${due} ولسه بدون دفع ولا إلغاء — ده التذكير رقم ${count}.`,
           data, [...notified]);
+        // Gap-ops B (2026-12-17): conditional stamp, never a
+        // full-entity save of the row read before the notifications
+        // — a confirm/cancel/receipt landing while we notified was
+        // overwritten back to awaiting by save(o). The CAS re-checks
+        // the stale shape (status + paymentStatus + no pending
+        // receipt + the reminder count we read); losing it means
+        // the order was resolved meanwhile: skip the audit/count.
+        const stamp = await this.orders.createQueryBuilder()
+          .update(Order)
+          .set({ staleRemindedAt: now, staleReminderCount: count })
+          .where('id = :id', { id: o.id })
+          .andWhere(`status = 'awaiting_payment_confirmation'`)
+          .andWhere(`"paymentStatus" = 'awaiting_payment_confirmation'`)
+          .andWhere(`("receiptStatus" IS NULL OR "receiptStatus" <> 'pending')`)
+          .andWhere(`"staleReminderCount" = :prevCount`, { prevCount: Number(o.staleReminderCount ?? 0) })
+          .execute();
+        if (!stamp.affected) { out.skipped++; continue; }
         o.staleRemindedAt = now;
         o.staleReminderCount = count;
-        await this.orders.save(o);
         await this.audit.save(this.audit.create({
           action: 'order.stale_reminder', resourceType: 'order', resourceId: o.id,
           details: { orderNumber: o.orderNumber, vendorId: o.vendorId, customerId: o.userId, reminderCount: count, dueAt: due, actor: 'system' },
@@ -7632,6 +7727,7 @@ export class CommerceService {
             const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
             const rVendorId = await this.vendorIdForBooking(b);
             const rVendor = rVendorId ? await this.vendors.findOne({ where: { id: rVendorId } }) : null;
+            await this.assertAwaitingBookingSlotStillFree(b, rVendor);
             this.stageConfirmedReceipt(b, r, rVendor);
             await this.bookings.save(b);
             await this.receipts.update({ id: receipt.id }, { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() });
@@ -13060,6 +13156,12 @@ export class CommerceService {
       if (!['open', 'accepted', 'assigned'].includes(quoteRequest.status)) {
         throw new BadRequestException(`ماينفعش تختار عرض سعر وطلبك حالته «${quoteRequest.status}»`);
       }
+      // Gap-ops B (2026-12-17): once a vendor accepted/assigned the
+      // broadcast request it is PINNED to his activity — choosing
+      // another vendor's quote would double-assign the job.
+      if (quoteRequest.vendorId && quoteRequest.vendorId !== quote.vendorId) {
+        throw new BadRequestException('الطلب ده اتقبل خلاص من نشاط تاني — عروض الأسعار اتقفلت');
+      }
       quotedPrice = Number(quote.price);
     }
     await assertCreationMethod(this.config, dto.paymentMethod);
@@ -13227,11 +13329,21 @@ export class CommerceService {
               throw new ConflictException('عرض السعر ده اتختار أو اتقفل خلاص — حدّث الصفحة وحاول مرة أخرى');
             }
             const rClaim = await tx.update(ServiceRequest,
-              { id: quoteRequest.id, status: In(['open', 'accepted', 'assigned']) },
+              [
+                { id: quoteRequest.id, status: 'open' as const },
+                { id: quoteRequest.id, status: In(['accepted', 'assigned']), vendorId: quote.vendorId },
+                { id: quoteRequest.id, status: In(['accepted', 'assigned']), vendorId: IsNull() },
+              ],
               { status: 'confirmed' });
             if (!rClaim.affected) {
               throw new ConflictException('طلب الخدمة ده اتحسم خلاص — حدّث الصفحة وحاول مرة أخرى');
             }
+          }
+          if (quote && quoteRequest) {
+            // The competition is over: no other quote stays open on
+            // a confirmed request.
+            await tx.update(ServiceRequestQuote,
+              { requestId: quoteRequest.id, status: 'open' }, { status: 'withdrawn' });
           }
           const b = tx.create(Booking, isLesson ? { ...row, resourceType: 'lesson' } : row);
           await tx.save(b);
@@ -14213,6 +14325,7 @@ export class CommerceService {
     // table is updated unconditionally below (the gate above proved
     // a pending receipt existed).
     const cbResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    await this.assertAwaitingBookingSlotStillFree(b, v);
     this.stageConfirmedReceipt(b, cbResource, v);
     // Fix round 14 — a direct confirm also confirms a pending receipt
     // (same rule as confirmPayment: the receipt path is canonical,
@@ -14220,7 +14333,7 @@ export class CommerceService {
     // fix round 15, R-30).
     // R3 F1a — conditional claim before any side effect.
     const claim = await this.bookings.update(
-      { id: b.id, receiptStatus: 'pending' },
+      { id: b.id, receiptStatus: 'pending', status: In(['awaiting_payment_confirmation', 'confirmed']) },
       { status: b.status, paymentStatus: b.paymentStatus, receiptStatus: b.receiptStatus,
         receiptConfirmedAt: b.receiptConfirmedAt ?? undefined, paidAt: b.paidAt ?? undefined,
         paidAmount: b.paidAmount, paidOnlineAmount: b.paidOnlineAmount, depositPaid: b.depositPaid,
@@ -14294,6 +14407,17 @@ export class CommerceService {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyConfirmed);
       throw new BadRequestException('الحجز ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.');
     }
+    // Gap-ops B (2026-12-17): cash confirmation is for a CONFIRMED
+    // booking collecting at attendance (cash_full pending_cod, or
+    // split_cash balance after the deposit). It used to accept
+    // awaiting / no_show / completed rows too — a completed booking
+    // could be flipped to paid by a full-entity save, overwriting
+    // its terminal state (and any concurrent cancel/complete).
+    if (b.status !== 'confirmed') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
+      throw new BadRequestException('تأكيد استلام الكاش لحجز مؤكد بس — راجع حالة الحجز.');
+    }
+    const paymentStatusBefore = b.paymentStatus;
     const mode = this.bookingPaymentMode(b, v);
     const total = Number(b.totalPrice);
     const paidSoFar = Number(b.paidAmount ?? 0);
@@ -14318,7 +14442,16 @@ export class CommerceService {
       throw new BadRequestException('الحجز ده مش كاش — الباقي الأونلاين بيتأكد بالإيصال (confirm-receipt)');
     }
     if (!b.paidAt) b.paidAt = new Date();
-    await this.bookings.save(b);
+    // Conditional claim (never a full-entity save): a cancel/complete
+    // landing between the read and here wins; this confirm 409s
+    // instead of overwriting the terminal row.
+    const cashClaim = await this.bookings.update(
+      { id: b.id, status: 'confirmed', paymentStatus: paymentStatusBefore },
+      { paymentStatus: b.paymentStatus, paidAmount: b.paidAmount,
+        paidCashAmount: b.paidCashAmount, paidAt: b.paidAt,
+        ...(b.balancePaidMethod ? { balancePaidMethod: b.balancePaidMethod } : {}),
+        ...(b.balancePaidAt ? { balancePaidAt: b.balancePaidAt } : {}) });
+    if (!cashClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'booking.cash_confirmed', resourceType: 'booking',
@@ -14585,7 +14718,7 @@ export class CommerceService {
    *  POST /bookings/expire-stale below is the owner-only manual
    *  trigger (same rule, same method) for tests and the owner panel.
    */
-  async expireStaleAwaitingBookings(): Promise<{ expired: number; bookingIds: string[]; expiredAt: string }> {
+  async expireStaleAwaitingBookings(): Promise<{ expired: number; bookingIds: string[]; expiredAt: string; errors: number }> {
     const cutoff = new Date(Date.now() - BOOKING_HOLD_MS);
     // TypeORM quirk: ds.query() for UPDATE/DELETE returns
     // [rows, affectedCount], NOT the rows array — destructuring [0]
@@ -14604,7 +14737,13 @@ export class CommerceService {
         [cutoff],
       );
     const claimed = claimedRows ?? [];
+    let errors = 0;
     for (const row of claimed) {
+      // Gap-ops B (2026-12-17): per-row isolation — one row's audit/
+      // notify failure used to abort the loop and silence every
+      // remaining expiry notice (the UPDATE already committed, so
+      // those customers/vendors/owner were never told).
+      try {
       await this.audit.save(this.audit.create({
         // No actorId: this is a SYSTEM action (the daily expiry), not
         // a user action — the column stays NULL; 'system' in details
@@ -14630,8 +14769,12 @@ export class CommerceService {
           `انتهت مهلة الدفع للحجز ${row.bookingNumber} دون تأكيد، فأُلغي الحجز وتحرّرت فترته في نشاط «${_exV.nameAr}»`,
           { ..._exData, customerId: row.userId });
       }
+      } catch (e) {
+        errors++;
+        console.error(`[expire-stale-bookings] ${row.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
+      }
     }
-    return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString() };
+    return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString(), errors };
   }
 
   /** Owner-only manual trigger for the expiry rule above (tests +

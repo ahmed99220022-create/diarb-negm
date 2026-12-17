@@ -30,7 +30,7 @@ import {
 import { prepareNotification, statusAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError } from 'typeorm';
+import { Repository, DataSource, QueryFailedError, In, IsNull } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, Max, MaxLength } from 'class-validator';
 import {
   ServiceRequest, SERVICE_REQUEST_TYPES, TRANSPORT_REQUEST_TYPES,
@@ -44,6 +44,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGrantedForVendor, effectivePermissions, staffMayReadAll } from '../rbac';
 import { assertMoneyCap, assertRealDateStr } from '../input-limits';
+import { cairoDayStr } from '../calendar';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -75,6 +76,11 @@ export class CreateServiceRequestDto {
 export class UpdateServiceRequestDto {
   @IsString() @IsIn(['open', 'accepted', 'assigned', 'confirmed', 'done', 'cancelled']) status!: ServiceRequestStatus;
   @IsOptional() @IsString() @MaxLength(128) bookingId?: string;
+  /** Gap-ops B (2026-12-17): the activity accepting/assigning a
+   *  broadcast request — pinned onto the row so no other activity
+   *  can finish it. Required only when the caller owns more than
+   *  one matching activity (the vendor inbox sends its business). */
+  @IsOptional() @IsString() @MaxLength(128) vendorId?: string;
 }
 /** R35 (D-46): a vendor's price quote on one request — one of his own
  *  kind='service' products + his price for THIS job + an optional
@@ -311,6 +317,21 @@ export class ServiceRequestsService {
     if (!Number.isInteger(dto.timeHour) || dto.timeHour < 0 || dto.timeHour > 23) {
       throw new BadRequestException('الساعة لازم تكون عددًا صحيحًا من 0 لـ23');
     }
+    // Gap-ops B (2026-12-17): a request for a past Cairo day (or an
+    // hour already gone today) could be created and broadcast —
+    // vendors were notified about a job whose time had passed.
+    const cairoToday = cairoDayStr(new Date())!;
+    if (dto.date < cairoToday) {
+      throw new BadRequestException('تاريخ الطلب فات — اختر تاريخ النهاردة أو بعده');
+    }
+    if (dto.date === cairoToday) {
+      const cairoHour = Number(new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Cairo', hour: '2-digit', hourCycle: 'h23',
+      }).format(new Date())) % 24;
+      if (dto.timeHour <= cairoHour) {
+        throw new BadRequestException('الساعة دي فاتت النهاردة — اختر ساعة لسه جاية أو يوم تاني');
+      }
+    }
     // Targeted request (R35 D-22): the vendor must exist, be approved,
     // and belong to a service-request category (home-services or
     // transport) — a request addressed to a restaurant or a pending
@@ -456,10 +477,16 @@ export class ServiceRequestsService {
       for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
     }
     const open = await this.requests.find({
-      where: { status: 'open' },      order: { createdAt: 'DESC' },
+      where: [{ status: 'open' }, { status: In(['accepted', 'assigned', 'confirmed']) }],
+      order: { createdAt: 'DESC' },
     });
     const rows = open.filter(
-      (r) => (r.vendorId && myIds.has(r.vendorId)) || (!r.vendorId && types.has(r.type)),
+      (r) => (r.status === 'open'
+        && ((r.vendorId && myIds.has(r.vendorId)) || (!r.vendorId && types.has(r.type))))
+        // Gap-ops B: a request pinned to one of my activities stays
+        // in my inbox until done/cancelled so I can finish it —
+        // and only mine: another activity's pinned job never shows.
+        || (r.status !== 'open' && !!r.vendorId && myIds.has(r.vendorId)),
     );
     return this.presentMany(rows);
   }
@@ -475,7 +502,13 @@ export class ServiceRequestsService {
     if (!UUID_RE.test(requestId)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id: requestId } });
     if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
-    if (!['open', 'accepted', 'assigned'].includes(r.status)) {
+    // Gap-ops B (2026-12-17): quotes compete only while the request
+    // is open. Once a vendor accepted/assigned it, the job is pinned
+    // to his activity and quoting closes (open quotes are withdrawn
+    // at acceptance). An accepted/assigned row with NO pinned vendor
+    // (owner-moved / legacy) stays quotable — nobody holds the job.
+    if (!(r.status === 'open'
+      || ((r.status === 'accepted' || r.status === 'assigned') && !r.vendorId))) {
       throw new BadRequestException(`ماينفعش تقدّم عرض سعر وطلبك حالته «${r.status}»`);
     }
     const db = await this.users.findOne({ where: { id: user.id } });
@@ -499,6 +532,10 @@ export class ServiceRequestsService {
     const product = await this.products.findOne({ where: { id: dto.productId } });
     if (!product || product.kind !== 'service') {
       throw new BadRequestException('منتج عرض السعر لازم يكون من منتجات خدماتك');
+    }
+    // A targeted/pinned request takes quotes only from its activity.
+    if (r.vendorId && product.vendorId !== r.vendorId) {
+      throw new ForbiddenException('الطلب ده موجّه لنشاط تاني');
     }
     if (db.role !== 'admin') {
       const mine = await this.myServiceVendors(user.id);
@@ -531,7 +568,9 @@ export class ServiceRequestsService {
       const fresh = await tx.findOne(ServiceRequest, {
         where: { id: requestId }, lock: { mode: 'pessimistic_write' },
       });
-      if (!fresh || !['open', 'accepted', 'assigned'].includes(fresh.status)) {
+      if (!fresh || !(fresh.status === 'open'
+        || ((fresh.status === 'accepted' || fresh.status === 'assigned') && !fresh.vendorId))
+        || (fresh.vendorId && fresh.vendorId !== product.vendorId)) {
         throw new BadRequestException(`ماينفعش تقدّم عرض سعر وطلبك حالته «${fresh?.status ?? r.status}»`);
       }
       const existing = await tx.findOne(ServiceRequestQuote, {
@@ -596,6 +635,33 @@ export class ServiceRequestsService {
     // one vendor cancelling it would close the job for every other
     // matching vendor, so a vendor who will not take a broadcast job
     // simply does not accept it.
+    // Gap-ops B (2026-12-17): accepting/assigning a broadcast
+    // request PINS it to the accepting activity (vendorId). Before,
+    // acceptance wrote no vendorId, so any other matching vendor
+    // could assign/finish a job someone else had accepted.
+    let pinVendorId: string | null = null;
+    if (isOwner && dto.vendorId && !isMine
+      && ['accepted', 'assigned'].includes(dto.status)) {
+      if (r.vendorId && r.vendorId !== dto.vendorId) {
+        throw new BadRequestException('الطلب ده مثبّت على نشاط تاني خلاص');
+      }
+      if (!r.vendorId) {
+        if (!UUID_RE.test(dto.vendorId)) throw new BadRequestException('النشاط لازم يكون معتمدًا');
+        const target = await this.vendors.findOne({ where: { id: dto.vendorId } });
+        if (!target || target.status !== 'approved') {
+          throw new BadRequestException('النشاط لازم يكون معتمدًا');
+        }
+        const cats = await this.categories.find({
+          where: this.categorySlugsForType(r.type).map((slug) => ({ slug })),
+        });
+        const serviceProducts = await this.products.find({ where: { kind: 'service' } });
+        if (!cats.some((c) => c.id === target.categoryId)
+          || !this.vendorServiceTypes(target, serviceProducts).includes(r.type)) {
+          throw new BadRequestException('النشاط ده مش بيقدم نوع الخدمة المطلوب');
+        }
+        pinVendorId = target.id;
+      }
+    }
     if (!isOwner) {
       if (!isMine) {
         // تجميد النشاط: تحريك التاجر لطلب خدمة كتابة نشاط؛ العميل
@@ -631,13 +697,29 @@ export class ServiceRequestsService {
             throw new ForbiddenException('قبول طلب الخدمة لنشاط مطابق لنوع الخدمة بس');
           }
           const serviceProducts = await this.products.find({ where: { kind: 'service' } });
-          const types = new Set<string>();
-          for (const v of mine) {
-            for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
-          }
-          if (!types.has(r.type)) {
+          const candidates = mine.filter(
+            (v) => this.vendorServiceTypes(v, serviceProducts).includes(r.type));
+          if (!candidates.length) {
             throw new ForbiddenException('الطلب ده مش لنوع خدمة من خدماتك');
-          }        }
+          }
+          if (['accepted', 'assigned', 'done'].includes(dto.status)) {
+            if (dto.vendorId) {
+              const chosen = candidates.find((v) => v.id === dto.vendorId);
+              if (!chosen) {
+                throw new ForbiddenException('النشاط المحدد مش من أنشطتك المطابقة لنوع الخدمة');
+              }
+              assertActivityNotFrozen(chosen);
+              pinVendorId = chosen.id;
+            } else if (candidates.length === 1) {
+              pinVendorId = candidates[0].id;
+            } else if (dto.status !== 'done') {
+              // Several of his activities match: pinning the wrong
+              // one would hand the job (and its reports) to the
+              // wrong activity — the inbox sends its business id.
+              throw new BadRequestException('عندك أكتر من نشاط مطابق لنوع الخدمة — حدد النشاط اللي هيستلم الطلب');
+            }
+          }
+        }
       }
     }
     // Workflows rerun (2026-12-14): dto.bookingId was attached
@@ -663,15 +745,32 @@ export class ServiceRequestsService {
     // and sends no notifications.
     const statusBefore = r.status;
     const claim = await this.requests.update(
-      { id: r.id, status: statusBefore },
-      { status: dto.status, ...(dto.bookingId !== undefined ? { bookingId: dto.bookingId || null } : {}) });
+      // Pinning claims the still-unpinned row too: two vendors
+      // racing to accept/assign an owner-moved (accepted, unpinned)
+      // request — exactly one pins it, the loser 409s.
+      pinVendorId
+        ? { id: r.id, status: statusBefore, vendorId: IsNull() }
+        : { id: r.id, status: statusBefore },
+      { status: dto.status,
+        ...(pinVendorId ? { vendorId: pinVendorId } : {}),
+        ...(dto.bookingId !== undefined ? { bookingId: dto.bookingId || null } : {}) });
     if (!claim.affected) {
       const fresh = await this.requests.findOne({ where: { id: r.id } });
       throw new ConflictException(
         `تغيّرت حالة الطلب — حالته دلوقتي «${fresh?.status ?? statusBefore}»، حدّث الصفحة وحاول مرة أخرى`);
     }
     r.status = dto.status;
+    if (pinVendorId) r.vendorId = pinVendorId;
     if (dto.bookingId !== undefined) r.bookingId = dto.bookingId || null;
+    // Gap-ops B: quote competition ends when the job is pinned to
+    // an activity or reaches confirmed/done/cancelled — no quote
+    // stays 'open' on a taken/closed request. (Submit/choose also
+    // re-check the pinned/closed shape, so a race cannot land a
+    // quote or a choose in the window before this update.)
+    if (pinVendorId || ['confirmed', 'done', 'cancelled'].includes(dto.status)) {
+      await this.quotes.update(
+        { requestId: r.id, status: 'open' }, { status: 'withdrawn' });
+    }
     const saved = r;
     // F32 (notifs-matrix): a status change created NO notification at
     // all — a vendor accepting / finishing a job told the customer

@@ -19168,8 +19168,8 @@ function w3FetchVendorSvcReqs(force){
     });
   });
 }
-function w8VendorSvcReqSetStatus(id, st){
-  apiPatch('/service-requests/'+id, {status:st}).then(function(){ return w3FetchVendorSvcReqs(true); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'قبلت طلب الخدمة — هيتبلّغ العميل.' : (st==='assigned' ? 'تم تعيين الطلب إليك.' : 'تم رفض الطلب وإبلاغ صاحبه.')); }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحدّث الطلب.', true); });
+function w8VendorSvcReqSetStatus(id, st, vendorId){
+  apiPatch('/service-requests/'+id, {status:st, vendorId:vendorId||undefined}).then(function(){ return w3FetchVendorSvcReqs(true); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'قبلت طلب الخدمة — هيتبلّغ العميل.' : (st==='assigned' ? 'تم تعيين الطلب إليك.' : 'تم رفض الطلب وإبلاغ صاحبه.')); }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحدّث الطلب.', true); });
 }
 /* R35 (D-46): the vendor submits his price quote on a request — one
    of his own kind='service' products + his price for this job. */
@@ -19208,13 +19208,13 @@ function vendorSvcReqTab(b){
     if(_myQuotes.length){
       _qHtml += '<div class="small" style="margin-top:8px">عروضك على هذا الطلب: ' + _myQuotes.map(function(q){ return esc(q.productName||'')+' — '+egp(q.price)+' ('+(q.status==='chosen'?'مُختار':(q.status==='open'?'مفتوح':'مسحوب'))+')'; }).join('؛ ') + '</div>';
     }
-    if(_mySvc.length && teamCan('manageServiceRequests')){
+    if(r.status==='open' && _mySvc.length && teamCan('manageServiceRequests')){
       _qHtml += '<div class="form-grid" style="margin-top:10px;grid-template-columns:1fr 120px">'
         + '<div class="field"><label for="qprod-'+r.id+'">خدمتك لهذا الطلب</label><select id="qprod-'+r.id+'">'+_mySvc.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+egp(p.price)+'</option>'; }).join('')+'</select></div>'
         + '<div class="field"><label for="qprice-'+r.id+'">سعرك لهذا الطلب (جنيه)</label><input id="qprice-'+r.id+'" type="number" min="1" placeholder="مثال: 250" /></div></div>'
         + '<div class="field" style="margin-top:8px"><label for="qnote-'+r.id+'">ملاحظة للعميل (اختياري)</label><input id="qnote-'+r.id+'" placeholder="مثال: يشمل قطع الغيار والتركيب" /></div>'
         + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-gold btn-sm" onclick="w8SubmitSvcQuote(\''+r.id+'\')">إرسال عرض السعر</button></div>';
-    }else if(teamCan('manageServiceRequests')){
+    }else if(r.status==='open' && teamCan('manageServiceRequests')){
       _qHtml += '<div class="small muted" style="margin-top:8px">لإرسال عرض سعر أضف الأول خدمة قابلة للحجز من «منتجاتي» (نوعها: خدمة قابلة للحجز).</div>';
     }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.type)+'</b> <b>'+esc(r.no||r.requestNumber||'')+'</b> '
@@ -19224,8 +19224,9 @@ function vendorSvcReqTab(b){
       + '<span>'+esc(r.description||'')+'</span>'
       + (myOffer ? '<br /><span class="small">عرضك: <b>'+esc(myOffer.name)+'</b> — '+egp(myOffer.price)+'</span>' : '')
       + '</div><div class="row-actions">'
-      + (r.status==='open' ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'accepted\')">قبول الطلب</button>' : '')
-      + (r.status==='open' ? '<button class="btn btn-gold btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'assigned\')">تعيينه لي</button>' : '')
+      + (r.status==='open' ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'accepted\',\''+(b.uuid||b.id)+'\')">قبول الطلب</button>' : '')
+      + (r.status==='open' ? '<button class="btn btn-gold btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'assigned\',\''+(b.uuid||b.id)+'\')">تعيينه لي</button>' : '')
+      + (((r.status==='accepted'||r.status==='assigned'||r.status==='confirmed') && targeted) ? '<button class="btn btn-green btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'done\')">تم التنفيذ</button>' : '')
       + ((r.status==='open' && targeted) ? '<button class="btn btn-danger btn-sm" onclick="w8VendorSvcReqSetStatus(\''+r.id+'\',\'cancelled\')">رفض الطلب</button>' : '')
       + '</div>' + _qHtml + '</div>';
   });
