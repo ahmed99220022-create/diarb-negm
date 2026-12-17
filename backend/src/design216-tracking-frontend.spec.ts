@@ -92,7 +92,11 @@ describe('design216 unified tracking timeline', () => {
     const cod = T.dnTrackMoneyHTML({ total: 100, fee: 15, payMethod: 'cod' }, null, false);
     expect(cod).toContain('115.00');
     expect(cod).toContain('مش محتاج تدفع حاجة دلوقتي');
-    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, status: 'awaiting_payment_confirmation' }, null, false)).toContain('بانتظار تأكيد النشاط');
+    // Display audit 2026-12-17: awaiting_payment_confirmation alone
+    // (written at creation, no receipt yet) is NOT transferred —
+    // only a sent receipt (pending) awaits the business confirmation.
+    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, status: 'awaiting_payment_confirmation' }, null, false)).toContain('لسه ما اتدفعتش');
+    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', receiptStatus: 'pending' }, null, false)).toContain('بانتظار تأكيد النشاط');
     expect(T.dnTrackMoneyHTML({ total: 100, fee: 15 }, null, false)).toContain('لسه ما اتدفعتش');
     expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, payMethod: 'cod' }, null, true)).not.toContain('رسوم توصيل 15');
   });

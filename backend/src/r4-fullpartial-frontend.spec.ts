@@ -26,7 +26,10 @@ function ctxFor(lang: 'ar' | 'en') {
     dnPick: (ar: string, en: string) => (lang === 'en' ? en || ar : ar || en),
   });
   vm.runInContext(
-    slice('function dnPayPlanLineHTML(e)', '/* سطر الدفع المناسب') +
+    // Display audit 2026-12-17: dnPayPlanLineHTML reads the shared
+    // dn* payment-truth helpers defined earlier in the page.
+    slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') +
+      slice('function dnPayPlanLineHTML(e)', '/* سطر الدفع المناسب') +
       slice('function dnPayPlanCardHTML(', 'function dnPayWhenLabel'),
     ctx,
   );
@@ -75,7 +78,8 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
         vendorDepositAmount: 50, balanceDue: 150, balanceMethod: 'cash_on_delivery',
         paymentStatus: 'partially_paid' },
     });
-    expect(h).toContain('العربون اتدفع — الباقي');
+    expect(h).toContain('العربون مؤكد');
+    expect(h).toContain('الباقي المستحق');
     expect(h).toContain('كاش عند الحضور');
     expect(h).not.toContain('data-pay-action');
   });
@@ -155,7 +159,8 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
     const ctx: any = vm.createContext({ console, egp, esc, methodLabel: (m: string) => m,
       paidBadge: () => '', refundBtnHTML: () => '' });
     vm.runInContext(
-      slice('function payLineOrder(o)', 'function payLineTable'), ctx);
+      slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') +
+        slice('function payLineOrder(o)', 'function payLineTable'), ctx);
     const split = ctx.payLineOrder({ id: 'o1', total: 200, fee: 0, payMethod: 'instapay',
       status: 'pending_payment', paymentModeSnapshot: 'split_cash', amountDueNow: 50 });
     expect(split).toContain('ادفع العربون الآن');
