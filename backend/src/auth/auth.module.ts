@@ -2457,7 +2457,7 @@ export class AuthController {
     const mobile = sessionClient ? sessionClient === 'mobile'
       : isMobileClient(this.ctx(req));
     if (mobile) return payload;
-    const { refreshToken: _stripped, ...rest } = payload;
+    const { refreshToken: _stripped, ...rest } = payload; void _stripped;
     try {
       const exp = payload?.refreshExpiresAt as Date | string | undefined;
       const maxAgeMs = exp ? Math.max(0, new Date(exp).getTime() - Date.now()) : undefined;

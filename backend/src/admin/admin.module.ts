@@ -277,14 +277,14 @@ export class AdminService {
     if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (typeof d.customerId === 'string' && d.customerId === userId && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
     titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
     await this.ds.getRepository(Notification).save(this.ds.getRepository(Notification).create({ userId, type, titleAr, bodyAr, data: _prep.data }));
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = typeof data.orderId === 'string' ? data.orderId : '';
+    const bid = typeof data.bookingId === 'string' ? data.bookingId : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
       await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
@@ -931,10 +931,10 @@ export class AdminService {
     // holding 'admin.users' must not browse the full member list.
     await this.assertOwner(admin, 'admin.users');
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
-    const withStatus = list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => ({
+    const withStatus = list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => { void _h; void _lo; return ({
       ...rest,
       activationStatus: userActivationStatus(rest),
-    }));
+    }); });
     let out = withStatus;
     if (opts.status) out = out.filter((u) => u.status === opts.status);
     if (opts.pending === 'true') out = out.filter((u) => u.activationStatus === 'pending');
@@ -998,7 +998,7 @@ export class AdminService {
     const list = await qb.orderBy('u.createdAt', 'DESC').limit(limit).offset(offset).getMany();
     const roles = await this.roles.find();
     const rById = new Map(roles.map((r) => [r.id, r.name]));
-    return list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => ({
+    return list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => { void _h; void _lo; return ({
       ...rest,
       // R44: search rows are rendered by the same directory rows as
       // listUsers (w4DirRowHTML), so they carry the same activationStatus
@@ -1006,7 +1006,7 @@ export class AdminService {
       // no activation info at all.
       activationStatus: userActivationStatus(rest),
       customRoleName: rest.customRoleId ? (rById.get(rest.customRoleId) ?? null) : null,
-    }));
+    }); });
   }
 
   /** Full person details for the owner directory (Ahmed 2026-11-27): profile
@@ -1021,7 +1021,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    const { passwordHash: _h, logoutNonceHash: _lo, ...user } = u;
+    const { passwordHash: _h, logoutNonceHash: _lo, ...user } = u; void _h; void _lo;
     // R44: the detail view renders a «التفعيل» line from this field — the
     // same derivation listUsers returns, so the profile no longer shows
     // only the account status ('active' by default) for a pending account.
@@ -2458,7 +2458,7 @@ export class AdminService {
         if (typeof pkg.id !== 'string' || !pkg.id.trim() || typeof pkg.name !== 'string' || !pkg.name.trim()) bad('كل باقة محتاجة معرّف واسم غير فاضيين');
         if (!Number.isInteger(pkg.days) || (pkg.days as number) < 1) bad('أيام كل باقة لازم تكون يومًا واحدًا على الأقل');
         if (!numIn(pkg.price, 0, 1e9)) bad('سعر كل باقة لازم يكون صفر أو أكتر');
-        if (ids.has(pkg.id as string)) bad('معرّف باقة مكرر: ' + String(pkg.id));
+        if (ids.has(pkg.id as string)) bad('معرّف باقة مكرر');
         ids.add(pkg.id as string);
       }
     } else if (key === 'loyalty') {
@@ -2480,7 +2480,7 @@ export class AdminService {
       const o = asObj(value, 'قيمة المدينة لازم تكون نصًا');
       const v = o[field];
       if (typeof v !== 'string' || !v.trim() || v.trim().length > 120
-        || /[<>&"'`\\]/.test(v) || /[\u0000-\u001f\u007f]/.test(v)) {
+        || /[<>&"'`\\]/.test(v) || /\p{Cc}/u.test(v)) {
         bad('قيمة المدينة لازم تكون نصًا عاديًا قصيرًا بلا رموز HTML');
       }
     } else if (key === 'city.mapCenter') {
@@ -3902,7 +3902,7 @@ export class AdminService {
   async bookingsCountsCsv(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<string> {
     const rows = await this.bookingsCountsRows(opts, caller);
     const cell = (val: unknown): string => {
-      let s = val == null ? '' : String(val);
+      let s = typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' ? String(val) : '';
       if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
         && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -3936,7 +3936,7 @@ export class AdminService {
  *  bookings-counts export. */
 export function reportRowsToCsv(rows: unknown[][]): string {
   const cell = (val: unknown): string => {
-    let s = val == null ? '' : String(val);
+    let s = typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean' ? String(val) : '';
     if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
       && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -4145,7 +4145,7 @@ export class AdminController {
    *  أصلًا). */
   @RequirePermissions('admin.storage') @Delete('storage/*path')
   deleteStorageObject(@Param('path') path: unknown, @CurrentUser() u: AuthedUser) {
-    const raw = Array.isArray(path) ? path.join('/') : String(path ?? '').split(',').join('/');
+    const raw = Array.isArray(path) ? path.join('/') : typeof path === 'string' ? path.split(',').join('/') : '';
     return this.resetSvc.deleteStorageObject(raw, u);
   }
   /** حذف مهمة شركة (D21-B7، D1 #9 — مالك فقط). */
