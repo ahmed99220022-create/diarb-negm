@@ -53,6 +53,20 @@ implied-eval typing, unused-var omissions.
 - Tests: session-revocation-fix-d + realtime-backpressure 24/24,
   logout 13/13, tsc build clean. Zero fail.
 
+## Batch 3 (continuation)
+- Production unsafe (auth.module.ts): typed minimal `AuthReq`/`AuthRes`
+  (headers/ip + Set-Cookie) replacing `req: any`/`res: any`, and
+  `LimiterQuery` annotation on the bound DB limiter query.
+  Unsafe findings 28 -> 0; remaining 504 are prettier-only in that
+  2,700-line file (formatting later per directory, not wholesale).
+  Scanned cors/prod-env/email-domain/input-limits/audit-format:
+  zero unsafe, prettier-only.
+- Formatting small batch: session-policy.ts, cors.ts, email-domain.ts,
+  input-limits.ts, audit-format.ts prettier -> lint-clean.
+- Tests: logout + continuous-session + session-proof + input-limits +
+  audit-format 64/64 PASS (--experimental-vm-modules, single worker);
+  tsc full --noEmit exit 0. Zero fail.
+
 ## Remaining phased plan
 1. unsafe-* in production by module (admin/auth first), typed guards,
    no `any` widening; spec unsafe later with typed mock helpers.
