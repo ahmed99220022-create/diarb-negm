@@ -241,7 +241,7 @@ describe('Phase1A.2 — settlements/coupons lists filter to scope', () => {
           { id: 's2', vendorId: OTHER, period: '2026-12', sales: 2, refundsAmt: 0, net: 2, status: 'review' },
         ],
       } as any,
-      {} as any, {} as any, {} as any, mockDs(),
+      {} as any, {} as any, {} as any, mockDs(), {} as any, {} as any,
     );
     const rows = await svc.list({ id: 'u-staff' } as any);
     expect(rows.map((r: any) => r.id)).toEqual(['s1']);

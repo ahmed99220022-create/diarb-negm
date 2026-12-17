@@ -3136,50 +3136,19 @@ export class OpsService {
    *  The backfill only touches campaigns that still exist, so it can
    *  never resurrect a reversed row (the campaign row is gone). */
   async adReport() {
-    // Fix round 9, N7 — one-time ledger heal, also lazy here (same
-    // pattern as cleanupOrphanSubscriptions on the subscribers reads):
-    // orphan ledger rows whose campaign is gone are swept, keeping only
-    // the earliest one. Idempotent; a no-op once the ledger is clean.
-    await this.healAdLedger();
+    // A2 reverify (Hassan, 2026-12-17): a READ must never create or
+    // delete a ledger entry. The lazy heal + backfill that used to
+    // run here turned a mere report read (even repeated/concurrent
+    // reads) into a ledger write; revenue is now summed from the
+    // EXISTING ledger only. Entries are created exactly once at
+    // approval (reviewAd, unique adId) and reversed on reject/ban/
+    // delete; orphan sweeping stays a boot-time heal (main.ts).
     const all = await this.ads.find();
-    const paid = (a: AdCampaign) =>
-      a.paidAmount != null ? Number(a.paidAmount) : Number(a.price);
     const live = all.filter((a) => a.status === 'approved' || a.status === 'stopped');
     const approved = all.filter((a) => a.status === 'approved');
-    // Fix round 7, N7 — backfill the ledger from campaigns that were
-    // created before it existed (idempotent: one row per adId).
     const existingLedger = await this.adPayments.find();
-    const ledgerAdIds = new Set(existingLedger.map((p) => p.adId).filter(Boolean));
-    let backfilled = false;
-    for (const a of all) {
-      // Finance audit #4: backfill only campaigns that actually went
-      // live with a receipt — pending/rejected paidAmount invented
-      // revenue from an unverified claim.
-      // A2-05: backfill only CONFIRMED payment — a receipt_submitted
-      // row's unverified claim used to become ledger revenue on a
-      // mere report read.
-      if ((a.status === 'approved' || a.status === 'stopped')
-        && a.receiptNumber && (a.paymentStatus === 'verified' || a.paymentStatus === 'paid')
-        && a.paidAmount != null && Number(a.paidAmount) > 0 && !ledgerAdIds.has(a.id)) {
-        try {
-          await this.adPayments.save(this.adPayments.create({
-            adId: a.id, vendorId: a.vendorId,
-            amount: Number(a.paidAmount), paidAt: a.paidAt ?? a.createdAt, source: 'backfill',
-          }));
-        } catch (e) {
-          // Phase2 track C: UQ_ad_payments_ad_id — reviewAd (or a
-          // concurrent report) recorded it first; backfill is done.
-          const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
-            ?? (e as { code?: string }).code;
-          if (!(e instanceof QueryFailedError && code === '23505')) throw e;
-        }
-        ledgerAdIds.add(a.id);
-        backfilled = true;
-      }
-    }
-    const ledgerAll = backfilled ? await this.adPayments.find() : existingLedger;
     const liveIds = new Set(live.map((a) => a.id));
-    const ledger = ledgerAll.filter((p) => p.adId && liveIds.has(p.adId));
+    const ledger = existingLedger.filter((p) => p.adId && liveIds.has(p.adId));
     const revenuePaidTotal = ledger.reduce((s, p) => s + Number(p.amount), 0);
     return {
       total: all.length,
@@ -3188,12 +3157,8 @@ export class OpsService {
       totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
       totalClicks: all.reduce((s, a) => s + a.clicks, 0),
       revenueAds: revenuePaidTotal,
-      // LEDGER (reversed on campaign delete) — money actually received
-      // for campaigns that still exist.
       revenuePaidTotal,
       paidCampaignsEver: ledger.length,
-      // LIVE (0 when there are 0 campaigns) — the "sum of approved
-      // campaigns" card must read THESE, not the ledger totals.
       approvedCampaignsRevenue: ledger.filter((p) => { const a = all.find((x) => x.id === p.adId); return a?.status === 'approved' && !(a.endsAt && new Date(a.endsAt).getTime() < Date.now()); }).reduce((s, p) => s + Number(p.amount), 0),
       livePaidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
       revenuePending: all.filter((a) => a.status === 'pending').reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),

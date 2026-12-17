@@ -330,7 +330,7 @@ describe('suspended reconnect: refresh refusal must not burn the token or centra
     const dev2 = await w.login(w.A, w.mobile);
     await w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie'); // rotate: dev1 token now used
     const used = w.refreshTokens.rows.find((r: any) => r.sessionId === dev1.sessionId && r.usedAt);
-    used.usedAt = new Date(Date.now() - 60_000); // past reuse leeway
+    used!.usedAt = new Date(Date.now() - 60_000); // past reuse leeway
     w.user.status = 'suspended';
     await expect(w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie')).rejects.toThrow('انتهت جلستك');
     for (const s of w.sessions.rows) expect(s.revokedAt).toBeFalsy();
