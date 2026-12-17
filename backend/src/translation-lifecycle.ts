@@ -202,10 +202,19 @@ export function describeContentTranslations(
       if (s.source && detectContentLang(s.source) === s.targetLang
         && s.translated === s.source) continue;
       if (!s.source) continue;
-      const manual = !!s.translated && !!old
-        && s.translated === s.oldTranslated
-        && s.translated !== (s.targetLang === 'en'
-          ? translateArToEn(s.oldSource) : translateEnToAr(s.oldSource));
+      // يدوية = الترجمة الموجودة مش ناتج المولد للأصل الحالي:
+      // صاحب المحتوى كتبها/عدلها بنفسه (عند الإنشاء أو في حفظ
+      // التعديل نفسه أو ثابتة من قبل). قبل إصلاح 2026-12-17 كان
+      // كشف اليدوي يشترط ثباتها من الصف القديم، فحفظ تعديل
+      // المالك نفسه كان يُسجل manual=false (ثبت باختبار تكامل
+      // على PG حقيقية: translation-lifecycle-integration).
+      const generatedNow = s.targetLang === 'en'
+        ? translateArToEn(s.source) : translateEnToAr(s.source);
+      const generatedOld = s.targetLang === 'en'
+        ? translateArToEn(s.oldSource) : translateEnToAr(s.oldSource);
+      const manual = !!s.translated && s.translated !== generatedNow
+        && (!old || s.translated !== s.oldTranslated
+          || s.translated !== generatedOld);
       let rec = base({
         entityTable, entityId, field: s.field, sourceText: s.source,
         sourceLang: s.sourceLang, targetLang: s.targetLang,

@@ -62,8 +62,26 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
            DO UPDATE SET "sourceText"=EXCLUDED."sourceText",
              "sourceLang"=EXCLUDED."sourceLang",
              "translatedText"=EXCLUDED."translatedText",
-             "sourceVersion"=EXCLUDED."sourceVersion",
-             status=EXCLUDED.status, manual=EXCLUDED.manual,
+             -- ترجمة يدوية stale ثابتة النص: حفظ لاحق لا علاقة له
+             -- (سعر مثلًا) لا يعيد إكمالها لنسخة الأصل الجديدة،
+             -- وتغيير أصل ثانٍ لا يقرّب بصمتها. تخرج من stale فقط
+             -- بتعديل نص الترجمة نفسه (إصلاح 2026-12-17، ثبت
+             -- باختبار تكامل على PG حقيقية).
+             "sourceVersion"=CASE
+               WHEN content_translations.status='stale'
+                 AND content_translations.manual AND EXCLUDED.manual
+                 AND content_translations."translatedText"
+                     IS NOT DISTINCT FROM EXCLUDED."translatedText"
+               THEN content_translations."sourceVersion"
+               ELSE EXCLUDED."sourceVersion" END,
+             status=CASE
+               WHEN content_translations.status='stale'
+                 AND content_translations.manual AND EXCLUDED.manual
+                 AND content_translations."translatedText"
+                     IS NOT DISTINCT FROM EXCLUDED."translatedText"
+                 AND EXCLUDED.status IN ('completed','stale')
+               THEN 'stale' ELSE EXCLUDED.status END,
+             manual=EXCLUDED.manual,
              "attemptAt"=EXCLUDED."attemptAt",
              "failureReason"=EXCLUDED."failureReason",
              "updatedAt"=now()`,
