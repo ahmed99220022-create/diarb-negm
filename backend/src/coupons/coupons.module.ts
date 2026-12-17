@@ -27,6 +27,7 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGrantedForVendor, effectivePermissions } from '../rbac';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
+import { fillContentI18nOnRead } from '../content-i18n';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -91,6 +92,9 @@ export class UpdateCouponDto {
 
 // شكل الكوبون كما يُرسل للواجهة (بلا حقول داخلية).
 function presentCoupon(c: Coupon) {
+  // R3 EN residue: legacy coupons without descriptionEn are filled
+  // on read so the EN offers screen never shows raw Arabic.
+  c = fillContentI18nOnRead(c as unknown as Record<string, unknown>) as unknown as Coupon;
   return {
     id: c.id, code: c.code, type: c.type, value: Number(c.value),
     description: c.description ?? null, desc: c.description ?? null,

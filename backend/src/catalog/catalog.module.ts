@@ -63,7 +63,7 @@ import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state
 import { parsePagination, paginateArray, slimProductForList } from '../pagination';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
-import { bilingualPair } from '../content-i18n';
+import { bilingualPair, fillContentI18nOnRead } from '../content-i18n';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
@@ -1061,7 +1061,10 @@ export class CatalogService {
   // toggles disabled sections; FE filters by isActive for display).
   async listCategories(requester?: AuthedUser) {
     const rows = await this.cats.find({ order: { sortOrder: 'ASC' } });
-    return requester ? rows : rows.filter((c) => c.isActive !== false);
+    // R3 EN residue: legacy category rows without nameEn get their
+    // translation filled on read (stored row untouched).
+    const filled = rows.map((c) => fillContentI18nOnRead(c as unknown as Record<string, unknown>));
+    return requester ? filled : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);
   }
   /** OWNER-24 (2026-12-08): the panel's add-category form already
    *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
@@ -1681,7 +1684,8 @@ export class CatalogService {
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
     const rows = await enrichVendors(this.subs, this.plans, out, summariesWithCtx.summaries, this.users, fullIds, undefined, privateIds, !!requester, summariesWithCtx.ctx);
     return rows.map((r: any) => ({
-      ...r,
+      // R3 EN residue: fill missing nameEn/descriptionEn/areaEn on read.
+      ...fillContentI18nOnRead(r as Record<string, unknown>),
       isFavorite: requester ? favVendorIds.has(r.id) : false,
       distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
       inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
@@ -1733,7 +1737,7 @@ export class CatalogService {
     const row = await this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester });
     // F32 DISCOVERY — star state for the vendor page.
     return {
-      ...row,
+      ...fillContentI18nOnRead(row as unknown as Record<string, unknown>),
       isFavorite: requester ? await this.favorites.isFavorite(requester.id, 'vendor', v.id) : false,
     };
   }

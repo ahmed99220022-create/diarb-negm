@@ -26,6 +26,7 @@ import { XLSX_CONTENT_TYPE } from '../xlsx';
 import { redactLogString } from '../observability';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { prepareNotification, roleAr } from '../notification-copy';
+import { fillContentI18nOnRead } from '../content-i18n';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -143,7 +144,9 @@ function publicAd(a: AdCampaign, contactVisible = false): Record<string, unknown
   // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
   // في الإعلان لا يظهر للضيف أبدًا — null + contactVisible: false؛
   // أي مسجَّل يشوفه زي قبل كده.
-  return { ...rest, contactPhone: contactVisible ? a.contactPhone : null, contactVisible };
+  // R3 EN residue: fill titleEn/descriptionEn/featuresEn/typeEn on
+  // read for legacy listings (stored row + original untouched).
+  return { ...fillContentI18nOnRead(rest as Record<string, unknown>), contactPhone: contactVisible ? a.contactPhone : null, contactVisible };
 }
 /** Fix round 6, I3 — same end-time math as CommerceService
  *  (presentBooking): duration + healed endTime for the unified
