@@ -81,12 +81,16 @@ describe('F3 — multi-vendor pay checklist (display only)', () => {
     expect(out).toContain('✓ اتدفع');
     expect(out).toContain('باقي — لسه ما اتدفعش');
   });
-  it('awaiting-confirmation and COD are not counted as remaining', () => {
+  it('awaiting-confirmation is pending (not done, not remaining); COD is done', () => {
+    // Display audit 2026-12-17: a sent receipt awaiting vendor
+    // confirmation is NOT «خلّصت» — it is pending, and no online
+    // amount remains to pay for it.
     const out = dnPayChecklistHTML([
       { name: 'أ', total: 100, state: 'awaiting' },
       { name: 'ب', total: 40, state: 'cod' },
     ]);
-    expect(out).toContain('خلّصت 2 من 2');
+    expect(out).toContain('خلّصت 1 من 2');
+    expect(out).toContain('معلّق تأكيد صاحب النشاط: 1');
     expect(out).toContain('مفيش باقي أونلاين');
   });
   it('single vendor renders nothing (no noise)', () => {
@@ -95,8 +99,12 @@ describe('F3 — multi-vendor pay checklist (display only)', () => {
   });
   it('wired into legacy multi modal, server done modal, and «طلباتي»', () => {
     expect(html.split('dnPayChecklistHTML(').length - 1).toBeGreaterThanOrEqual(4);
-    expect(html).toContain("state:(o.paid?'paid':'unpaid')");
-    expect(html).toContain("m.paymentStatus==='awaiting_payment_confirmation' ? 'awaiting' : 'unpaid'");
+    // Display audit 2026-12-17: checklist state derives from
+    // paymentStatus/receiptStatus via dnChecklistItem — awaiting
+    // alone (written at creation) is unpaid, never awaiting/done.
+    expect(html).toContain('dnChecklistItem(o,');
+    expect(html).toContain('dnChecklistItem(m,');
+    expect(html).not.toContain("m.paymentStatus==='awaiting_payment_confirmation' ? 'awaiting' : 'unpaid'");
   });
 });
 
