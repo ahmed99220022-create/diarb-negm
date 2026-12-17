@@ -166,7 +166,7 @@ describe('gap-security 6) notification IDOR by direct id', () => {
   const svc = () => {
     const s = Object.create(PeopleService.prototype) as PeopleService & Record<string, any>;
     const mine = { id: SID, userId: USER_ID, isRead: false };
-    s.notifications = {
+    (s as Record<string, unknown>).notifications = {
       findOne: async ({ where }: { where: { id: string; userId: string } }) =>
         (where.id === mine.id && where.userId === mine.userId ? mine : null),
       save: async (n: unknown) => n,
