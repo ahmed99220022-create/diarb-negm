@@ -44,6 +44,12 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
     log(Z[0]+'-ar-back-inplace', has('ابعت الاستفسار للمعلن') && has('استفسار عن عقار'));
     w.dnI18n.setLang('en'); await sleep(300);
     log(Z[0]+'-en-again-inplace', has('Send inquiry to the advertiser') && !has('ابعت الاستفسار للمعلن'));
+    /* re-render while English, then toggle back: fresh English nodes
+       have no captured Arabic original and must still restore */
+    w.goEstateInquiry('ad-r6'); await sleep(450);
+    log(Z[0]+'-en-rerender', has('Send inquiry to the advertiser'));
+    w.dnI18n.setLang('ar'); await sleep(350);
+    log(Z[0]+'-ar-after-en-rerender', has('ابعت الاستفسار للمعلن') && has('استفسار عن عقار') && !has('Send inquiry to the advertiser'));
   }
 
   /* same dnPick pattern on other screens: offers + guest gate */

@@ -64869,6 +64869,47 @@ function restoreAll(){
     if(x.nodeType === 3){ if(origText.has(x)) x.nodeValue = origText.get(x); }
     else { var m = origAttr.get(x); if(m) for(var a in m) x.setAttribute(a, m[a]); }
   }
+  /* R6 symmetric case: a re-render while English is active creates
+     fresh English UI nodes (dnPick/DICT) with no captured Arabic
+     original, so restoreAll above cannot bring them back and the
+     screen stayed English after toggling back to Arabic in place.
+     Reverse-map whole-node UI strings only (data-no-i18n skipped,
+     user content untouched). */
+  mergePickPairs();
+  var rev = {};
+  for(var k in DICT){ if(DICT[k] && !(DICT[k] in rev)) rev[DICT[k]] = k; }
+  var reg = window.__dnPickPairs || {};
+  for(var rk in reg){ rev[reg[rk]] = rk; }
+  if(!document.body) return;
+  var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  var n;
+  while((n = walker.nextNode())){
+    if(skippedText(n.parentElement)) continue;
+    var core = n.nodeValue.trim();
+    if(core && rev[core]) n.nodeValue = n.nodeValue.replace(core, rev[core]);
+    else if(core && /\s\*$/.test(core) && rev[core.replace(/\s\*$/, '')])
+      n.nodeValue = n.nodeValue.replace(core, rev[core.replace(/\s\*$/, '')] + ' *');
+    else if(core && /[A-Za-z]/.test(core)){
+      /* composite UI lines rendered in English («Area: 120 m² •
+         Advertiser: …»): reverse phrase-length UI strings only */
+      var val = n.nodeValue;
+      for(var pk in reg){
+        var en = reg[pk];
+        if(en.length >= 4 && (/\s/.test(en) || /[:：]/.test(en)) && val.indexOf(en) !== -1)
+          val = val.split(en).join(pk);
+      }
+      if(val !== n.nodeValue) n.nodeValue = val;
+    }
+  }
+  var els = document.body.querySelectorAll ? document.body.querySelectorAll('*') : [];
+  for(var ei=0;ei<els.length;ei++){
+    var el = els[ei];
+    if(skipped(el)) continue;
+    for(var aj=0;aj<ATTRS.length;aj++){
+      var at = ATTRS[aj], v = el.getAttribute && el.getAttribute(at);
+      if(v && rev[v.trim()]) el.setAttribute(at, rev[v.trim()]);
+    }
+  }
 }
 var observer = null, applying = false;
 function startObserver(){
