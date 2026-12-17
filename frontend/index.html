@@ -16645,7 +16645,7 @@ function dnOutingsTxHeroHTML(){
     + '<div class="field"><label for="out-tx-hours">'+dnPick('عدد الساعات','Hours')+'</label><select id="out-tx-hours" onchange="DN_OUT_TX.hours=parseInt(this.value,10)||1">'
     + [1,2,3].map(function(n){ return '<option value="'+n+'"'+(DN_OUT_TX.hours===n?' selected':'')+'>'+n+' '+dnPick(n===1?'ساعة':'ساعات', n===1?'hour':'hours')+'</option>'; }).join('') + '</select></div></div>'
     + (o ? '<div class="kv" style="margin-top:8px"><span>'+dnPick('سعر الساعة','Hourly price')+'</span><b class="price">'+((o.dayPrice!=null && Number(o.dayPrice)>0) ? egp(o.dayPrice) : '…')+' '+dnPick('نهاري','daytime')+' / '+((o.nightPrice!=null && Number(o.nightPrice)>0) ? egp(o.nightPrice) : '…')+' '+dnPick('ليلي','night')+'</b></div>' : '')
-    + '<p class="small muted" style="margin:6px 0 0">'+dnPick('الخطوة الجاية: اختر فترة متاحة في صفحة المكان، وسيظهر الإجمالي وخطة الدفع (كامل/جزئي حسب سياسة صاحب المكان) قبل التأكيد.','Next: pick an available slot on the venue page; the total and payment plan (full/partial per the venue policy) appear before you confirm.')+'</p>'
+    + '<p class="small muted" style="margin:6px 0 0">'+dnPick('الخطوة الجاية: اختار فترة متاحة في صفحة المكان، وهيظهر الإجمالي وخطة الدفع (كامل/جزئي حسب سياسة صاحب المكان) قبل التأكيد.','Next: pick an available slot on the venue page; the total and payment plan (full/partial per the venue policy) appear before you confirm.')+'</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="dnOutTxGo()">'+dnPick('اختر الفترة وأكّد الحجز','Pick a slot and confirm the booking')+'</button></div>';
   return dnTxHeroHTML('outings', dnPick('احجز مكان ألعاب — ابدأ الحجز','Book a games venue — start your booking'),
     [dnPick('المكان واليوم','Venue & day'), dnPick('الفترة والسعر','Slot & price'), dnPick('الدفع والتأكيد','Payment & confirmation')], 0, body);
@@ -17827,7 +17827,7 @@ function bizExtraHTML(b, part){
       });
       h += '<p class="small muted" style="margin:6px 0 0">'+dnPick('بيع/صيانة السيارات تواصل مباشر بلا دفع جوه التطبيق — اتفق مع المعرض على المعاينة والسعر النهائي. اشتراك التاجر على المنصة لا يضيف أي مبلغ عليك.','Car sale/maintenance is direct contact with no in-app payment — agree inspection and final price with the showroom. The dealer platform subscription adds nothing to your price.')+'</p>';
     } else {
-      h += '<p class="small muted" style="margin:0 0 8px">'+dnPick('لا عربيات معروضة دلوقتي من هذا النشاط — تواصل معاه مباشرة.','No cars listed by this business right now — contact it directly.')+'</p>'
+      h += '<p class="small muted" style="margin:0 0 8px">'+dnPick('لا عربيات معروضة دلوقتي من هذا النشاط — تواصل معاه على طول.','No cars listed by this business right now — contact it directly.')+'</p>'
         + '<div class="form-actions"><button class="btn btn-green" onclick="trackContact(\'biz\',\''+b.id+'\')">'+dnPick('إظهار رقم التواصل','Show contact number')+'</button></div>';
     }
     h += '</section>';
@@ -53976,40 +53976,40 @@ var DICT = {
 'إنستاباي للطلبات والحجوزات الجديدة بس.':'InstaPay for new orders and bookings only.',
 'إنشاء حسابات عملاء جديدة (تسجيل الدخول للحسابات الحالية شغال دايمًا).':'Creating new customer accounts (sign-in for existing accounts always works).',
 'إيقافه يمنع إنشاء طلبات شراء جديدة من كل الأنشطة (الطلبات الحالية تكمل عادي).':'Switching it off prevents new purchase orders from all businesses (existing orders continue normally).',
-'استقبال الطلبات الجديدة موقوف مؤقتًا من إدارة المنصة — جرّب بعد شوية':'Receiving new orders is temporarily paused by the platform management — try again shortly',
+'استقبال الطلبات الجديدة واقف دلوقتي من إدارة المنصة — جرّب بعد شوية':'Receiving new orders is temporarily paused by the platform management — try again shortly',
 'استقبال طلبات جديدة':'Receiving new orders',
 'التحويل البنكي للطلبات والحجوزات الجديدة بس.':'Bank transfer for new orders and bookings only.',
-'التقييمات موقوفة مؤقتًا من إدارة المنصة':'Ratings are temporarily paused by the platform management',
-'الحجوزات الجديدة موقوفة مؤقتًا من إدارة المنصة — جرّب بعد شوية':'New bookings are temporarily paused by the platform management — try again shortly',
+'التقييمات واقفة دلوقتي من إدارة المنصة':'Ratings are temporarily paused by the platform management',
+'الحجوزات الجديدة واقفة دلوقتي من إدارة المنصة — جرّب بعد شوية':'New bookings are temporarily paused by the platform management — try again shortly',
 'الحسابات':'Accounts',
 'الدفع إنستاباي (طلبات وحجوزات جديدة)':'Paying by InstaPay (new orders and bookings)',
-'الدفع إنستاباي موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'InstaPay payment is temporarily paused by the platform management — choose another payment method',
+'الدفع إنستاباي واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية':'InstaPay payment is temporarily paused by the platform management — choose another payment method',
 'الدفع بالحساب البنكي (طلبات وحجوزات جديدة)':'Paying by bank account (new orders and bookings)',
-'الدفع بالحساب البنكي موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'Bank account payment is temporarily paused by the platform management — choose another payment method',
+'الدفع بالحساب البنكي واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية':'Bank account payment is temporarily paused by the platform management — choose another payment method',
 'الدفع بالمحفظة (طلبات وحجوزات جديدة)':'Paying by wallet (new orders and bookings)',
-'الدفع بالمحفظة موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'Wallet payment is temporarily paused by the platform management — choose another payment method',
+'الدفع بالمحفظة واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية':'Wallet payment is temporarily paused by the platform management — choose another payment method',
 'الدفع كاش (طلبات وحجوزات جديدة)':'Paying cash (new orders and bookings)',
-'الدفع كاش موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'Cash payment is temporarily paused by the platform management — choose another payment method',
+'الدفع كاش واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية':'Cash payment is temporarily paused by the platform management — choose another payment method',
 'الطلبات المفتوحة اللي بيبعتها العميل لأي محل.':'Open requests a customer sends to any shop.',
 'الكاش عند الاستلام/في المكان للطلبات والحجوزات الجديدة بس — لا يمس أي فلوس أو استرداد قائم.':'Cash on delivery / on site for new orders and bookings only — it never touches existing money or refunds.',
 'المحتوى والمجتمع':'Content and community',
 'المدة أقصاها سنة':'The duration is at most one year',
 'المدة لازم تكون من دقيقة لحد سنة':'The duration must be between one minute and one year',
 'تسجيل حسابات جديدة':'Registering new accounts',
-'تسجيل حسابات جديدة موقوف مؤقتًا من إدارة المنصة — جرّب بعد شوية':'Registering new accounts is temporarily paused by the platform management — try again shortly',
+'تسجيل حسابات جديدة واقف دلوقتي من إدارة المنصة — جرّب بعد شوية':'Registering new accounts is temporarily paused by the platform management — try again shortly',
 'تقييمات جديدة':'New ratings',
 'حجز الملاعب والدكاترة والقاعات والطاولات.':'Booking pitches, doctors, halls and tables.',
 'حجوزات جديدة':'New bookings',
 'حدّد الحالة: تشغيل أو إيقاف':'Choose the state: on or off',
 'حدّد مدة أو وقت نهاية':'Choose a duration or an end time',
-'خدمة «اطلب أي حاجة» موقوفة مؤقتًا من إدارة المنصة':'The “order anything” service is temporarily paused by the platform management',
+'خدمة «اطلب أي حاجة» واقفة دلوقتي من إدارة المنصة':'The “order anything” service is temporarily paused by the platform management',
 'خيار غير معروف':'Unknown option',
 'طرق الدفع للطلبات الجديدة':'Payment methods for new orders',
 'ظهور قسم الأخبار للزوار (نفس مفتاح ظهور الأخبار القديم — ده مكانه الموحّد).':'Showing the news section to visitors (the same old news-visibility switch — this is its unified place).',
 'فودافون/اتصالات/أورنج كاش للطلبات والحجوزات الجديدة بس.':'Vodafone / Etisalat / Orange Cash for new orders and bookings only.',
 'قسم الأخبار':'News section',
-'قسم الأخبار غير متاح حاليًا':'The news section is not available right now',
-'نشر إعلانات جديدة موقوف مؤقتًا من إدارة المنصة':'Publishing new ads is temporarily paused by the platform management',
+'قسم الأخبار مش متاح دلوقتي':'The news section is not available right now',
+'نشر إعلانات جديدة واقف دلوقتي من إدارة المنصة':'Publishing new ads is temporarily paused by the platform management',
 'نشر إعلانات/إعلانات مبوبة جديدة (الحالية تفضل ظاهرة).':'Publishing new ads / classifieds (existing ones stay visible).',
 'نوع التعديل غير معروف':'Unknown change type',
 'وقت البداية أقصاه سنة من دلوقتي':'The start time is at most one year from now',
@@ -54036,15 +54036,15 @@ var DICT = {
 'قوالب المعاملات':'Transaction templates',
 'متربط — التوكن ورقم الهاتف معرّفان':'Connected — the token and phone number are set',
 'مش متربط بعد — افتح صفحة التفعيل وأكّد الربط مرة واحدة':'Not connected yet — open the activation page and confirm the connection once',
-'أُلغيت عملية الربط في Meta':'The connection process was cancelled in Meta',
-'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل مباشرة.':'The Meta connection is not done yet — open the activation page and confirm the connection once, then the Activate button enables it directly.',
+'عملية الربط اتلغت في Meta':'The connection process was cancelled in Meta',
+'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل على طول.':'The Meta connection is not done yet — open the activation page and confirm the connection once, then the Activate button enables it directly.',
 'تم استلام رمز التفعيل من Meta':'The activation code was received from Meta',
 'رابط العودة غير صحيح. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد.':'The return link is invalid. Go back to the owner panel on the platform and press Activate again.',
 'رابط غير صالح':'Invalid link',
 'رقم المُرسل لازم يكون موبايل مصري 11 رقم يبدأ بـ01':'The sender number must be an 11-digit Egyptian mobile starting with 01',
-'لم يكتمل الربط لأن العملية أُلغيت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.':'The connection did not complete because the process was cancelled in Meta. Go back to the owner panel on the platform and press Activate again to retry.',
-'ناقص سر التطبيق WHATSAPP_APP_SECRET في متغيرات البيئة — من غيره الـ webhook يرفض إشعارات Meta. ضيفه وبعدها زر «تفعيل» يفعّل مباشرة.':'The WHATSAPP_APP_SECRET app secret is missing from the environment variables — without it the webhook rejects Meta notifications. Add it, then the Activate button enables it directly.',
-'وصلنا رد Meta بنجاح. لإكمال الربط: (1) من WhatsApp Manager انسخ رقم الهاتف (phone_number_id) وتوكن الوصول (access token)، (2) ضعهما في متغيرات بيئة Railway (WHATSAPP_ACCESS_TOKEN وWHATSAPP_PHONE_NUMBER_ID)، (3) ارجع إلى لوحة المالك واضغط «تحقق من الربط» ثم «تفعيل». وأخيرًا وافق على قالب «diarbnegm_update» في WhatsApp Manager حتى تصل رسايل المعاملات.':'Meta responded successfully. To finish connecting: (1) in WhatsApp Manager copy the phone number (phone_number_id) and access token, (2) put them in the Railway environment variables (WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID), (3) return to the owner panel and press Check connection, then Activate. Finally, approve the diarbnegm_update template in WhatsApp Manager so transaction messages arrive.',
+'لم يكتمل الربط عشان العملية اتلغت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.':'The connection did not complete because the process was cancelled in Meta. Go back to the owner panel on the platform and press Activate again to retry.',
+'ناقص سر التطبيق WHATSAPP_APP_SECRET في متغيرات البيئة — من غيره الـ webhook يرفض إشعارات Meta. ضيفه وبعدها زر «تفعيل» يفعّل على طول.':'The WHATSAPP_APP_SECRET app secret is missing from the environment variables — without it the webhook rejects Meta notifications. Add it, then the Activate button enables it directly.',
+'وصلنا رد Meta بنجاح. لإكمال الربط: (1) من WhatsApp Manager انسخ رقم الهاتف (phone_number_id) وتوكن الوصول (access token)، (2) ضعهما في متغيرات بيئة Railway (WHATSAPP_ACCESS_TOKEN وWHATSAPP_PHONE_NUMBER_ID)، (3) ارجع إلى لوحة المالك واضغط «تحقق من الربط» وبعدها «تفعيل». وأخيرًا وافق على قالب «diarbnegm_update» في WhatsApp Manager حتى تصل رسايل المعاملات.':'Meta responded successfully. To finish connecting: (1) in WhatsApp Manager copy the phone number (phone_number_id) and access token, (2) put them in the Railway environment variables (WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID), (3) return to the owner panel and press Check connection, then Activate. Finally, approve the diarbnegm_update template in WhatsApp Manager so transaction messages arrive.',
 'غير معروف':'Unknown',
 'بدون موعد':'No appointment',
 'إسناد مهام التوصيل':'Assign delivery tasks',
@@ -64646,7 +64646,7 @@ var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
    so re-merge whenever its size changes and drop the translate cache. */
 var pickMergedCount = -1, pickPhraseRes = [];
 function mergePickPairs(){
-  var reg = window.__dnPickPairs || {};
+  var reg = (typeof window !== 'undefined' && window.__dnPickPairs) || {};
   var ks = Object.keys(reg);
   if(ks.length === pickMergedCount) return;
   pickMergedCount = ks.length;
@@ -64878,7 +64878,7 @@ function restoreAll(){
   mergePickPairs();
   var rev = {};
   for(var k in DICT){ if(DICT[k] && !(DICT[k] in rev)) rev[DICT[k]] = k; }
-  var reg = window.__dnPickPairs || {};
+  var reg = (typeof window !== 'undefined' && window.__dnPickPairs) || {};
   for(var rk in reg){ rev[reg[rk]] = rk; }
   if(!document.body) return;
   var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);

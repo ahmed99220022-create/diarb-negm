@@ -171,8 +171,8 @@ export class WhatsappService {
         enabled: false, ...pkg,
         needsConnection: true,
         messageAr: !pkg.connected
-          ? 'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل مباشرة.'
-          : 'ناقص سر التطبيق WHATSAPP_APP_SECRET في متغيرات البيئة — من غيره الـ webhook يرفض إشعارات Meta. ضيفه وبعدها زر «تفعيل» يفعّل مباشرة.',
+          ? 'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل على طول.'
+          : 'ناقص سر التطبيق WHATSAPP_APP_SECRET في متغيرات البيئة — من غيره الـ webhook يرفض إشعارات Meta. ضيفه وبعدها زر «تفعيل» يفعّل على طول.',
       };
     }
     if (!s.enabled) {
@@ -258,7 +258,7 @@ export class WhatsappService {
       '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + title + '</title></head>'
       + '<body style="font-family:sans-serif;max-width:640px;margin:40px auto;padding:0 16px;line-height:1.8"><h1>' + title + '</h1><p>' + body + '</p></body></html>';
     if (q.error) {
-      return { status: 200, html: wrap('أُلغيت عملية الربط في Meta', 'لم يكتمل الربط لأن العملية أُلغيت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.') };
+      return { status: 200, html: wrap('عملية الربط اتلغت في Meta', 'لم يكتمل الربط عشان العملية اتلغت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.') };
     }
     if (q.state !== 'whatsapp-activation' || !q.code) {
       return { status: 403, html: wrap('رابط غير صالح', 'رابط العودة غير صحيح. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد.') };
@@ -267,7 +267,7 @@ export class WhatsappService {
       status: 200,
       html: wrap(
         'تم استلام رمز التفعيل من Meta',
-        'وصلنا رد Meta بنجاح. لإكمال الربط: (1) من WhatsApp Manager انسخ رقم الهاتف (phone_number_id) وتوكن الوصول (access token)، (2) ضعهما في متغيرات بيئة Railway (WHATSAPP_ACCESS_TOKEN وWHATSAPP_PHONE_NUMBER_ID)، (3) ارجع إلى لوحة المالك واضغط «تحقق من الربط» ثم «تفعيل». وأخيرًا وافق على قالب «diarbnegm_update» في WhatsApp Manager حتى تصل رسايل المعاملات.',
+        'وصلنا رد Meta بنجاح. لإكمال الربط: (1) من WhatsApp Manager انسخ رقم الهاتف (phone_number_id) وتوكن الوصول (access token)، (2) ضعهما في متغيرات بيئة Railway (WHATSAPP_ACCESS_TOKEN وWHATSAPP_PHONE_NUMBER_ID)، (3) ارجع إلى لوحة المالك واضغط «تحقق من الربط» وبعدها «تفعيل». وأخيرًا وافق على قالب «diarbnegm_update» في WhatsApp Manager حتى تصل رسايل المعاملات.',
       ),
     };
   }

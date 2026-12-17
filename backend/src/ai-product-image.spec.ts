@@ -63,7 +63,7 @@ describe('ai-product-image foundation (OFF by default)', () => {
   it('disabled provider refuses honestly in Arabic, no fake promise', async () => {
     await expect(
       disabledAiImageProvider.generate('x', new AbortController().signal),
-    ).rejects.toThrow('غير مفعّل');
+    ).rejects.toThrow('مش مفعّل');
   });
 
   it('daily quota per activity is enforced and isolated', () => {

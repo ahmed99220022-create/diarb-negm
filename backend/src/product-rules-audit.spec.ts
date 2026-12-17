@@ -20,7 +20,10 @@ describe('product rules audit 2026-12-15', () => {
     expect(CATEGORIES_19).toHaveLength(19);
     expect(new Set(CATEGORIES_19.map((c) => c[0])).size).toBe(19);
     const catalog = src('catalog/catalog.module.ts');
-    expect(catalog).toContain('return requester ? rows : rows.filter((c) => c.isActive !== false)');
+    // R3 EN residue: rows pass through fillContentI18nOnRead (shallow
+    // copy, isActive preserved) before the same guest filter.
+    expect(catalog).toContain('const filled = rows.map((c) => fillContentI18nOnRead(c as unknown as Record<string, unknown>));');
+    expect(catalog).toContain('return requester ? filled : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);');
     expect(catalog).toContain('@UseGuards(OptionalJwtGuard)\n  @Get() list(@CurrentUser() u?: AuthedUser)');
     expect(FE).toContain('newsVisible: false');
   });
