@@ -1728,9 +1728,13 @@ export class OpsService {
     // OTHER members' scheduling codes/scopes inside his scope —
     // re-checked inside the transaction below. Everyone else keeps
     // the owner-only rule; a plain employee editing his own (or any)
-    // permissions is 403 here even by direct API call.
+    // permissions is 403 here even by direct API call. The platform
+    // owner is NOT exempt: granting/revoking an activity's team
+    // permissions (incl. the delegation itself) is the activity
+    // owner's alone (Ahmed 2026-12-11) — admin has no team row, so
+    // no delegation, and falls into the same 403.
     let delegate: { row: VendorTeamMember; delegation: EmergencyDelegation } | null = null;
-    if (teamVendor.ownerId !== user.id && user.role !== 'admin') {
+    if (teamVendor.ownerId !== user.id) {
       delegate = await this.activeEmergencyDelegate(vendorId, user);
       if (!delegate) assertActivityOwnerOnly(teamVendor, user);
     }
