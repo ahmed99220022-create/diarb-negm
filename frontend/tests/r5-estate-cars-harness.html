@@ -1,0 +1,117 @@
+<!doctype html><meta charset="utf-8"><title>R5 estate+cars first-viewport harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="390" height="844"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ function setSize(wd,ht){f.width=wd;f.height=ht;}
+ /* element fully inside first viewport, no scroll */
+ function inView(el){
+   if(!el) return false;
+   w.scrollTo(0,0);
+   var r=el.getBoundingClientRect();
+   return r.top>=0 && r.bottom<=w.innerHeight && r.left>=0 && r.right<=w.innerWidth+1 && r.height>0;
+ }
+ function rectInfo(el){
+   if(!el) return 'missing';
+   w.scrollTo(0,0);
+   var r=el.getBoundingClientRect();
+   return 'top='+Math.round(r.top)+' bottom='+Math.round(r.bottom)+' vh='+w.innerHeight+' vw='+w.innerWidth;
+ }
+ function btnByText(root,txt){
+   var els=root.querySelectorAll('button,a');
+   for(var i=0;i<els.length;i++){ if((els[i].textContent||'').indexOf(txt)>-1) return els[i]; }
+   return null;
+ }
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true;
+  [['cars','السيارات والمركبات'],['estate','العقارات']].forEach(function(c){
+    if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
+  });
+  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01012345678',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
+  biz('b-r5-sale','cars','معرض سيارات تجريبي',{carsKind:'used'});
+  biz('b-r5-rent','cars','مكتب تأجير تجريبي',{carsKind:'rental'});
+  w.S.products.push({id:'p-r5-car',biz:'b-r5-sale',name:'عربية مستعملة تجريبية موديل 2020',price:450000,stock:1,desc:'عربية بحالة ممتازة'});
+  w.S.products.push({id:'p-r5-rent',biz:'b-r5-rent',name:'عربية للإيجار تجريبية',price:800,stock:1,desc:'إيجار باليوم'});
+  w.W3.resources=(w.W3.resources||[]).concat([{id:'res-r5-car',type:'rental',vendorId:'b-r5-rent',nameAr:'عربية إيجار تجريبية',pricePerUnit:800}]);
+  w.S.listings=(w.S.listings||[]).filter(function(l){return l.serverAdId!=='ad-r5';});
+  w.S.adCampaigns=(w.S.adCampaigns||[]).concat([{id:'ad-r5',biz:'',cat:'estate',kind:'listing',status:'active',title:'شقة تجريبية 120م في وسط البلد',type:'شقة للبيع',itemPrice:900000,sizeSqm:120,zone:'وسط البلد',description:'وصف الشقة التجريبية',features:'تشطيب سوبر لوكس',contactPhone:'01012345678',ownerName:'معلن تجريبي'}]);
+  w.guardCustomerAction=function(){return false;};
+  w.w3RefreshSoon=function(){}; w.w3SyncOutingsPrices=function(){}; w.w3SyncFieldPrices=function(){};
+  function appText(){return d.getElementById('app').textContent;}
+
+  var sizes=[['mobile',390,844],['web',1280,800]];
+  var langs=[['ar','ابعت الاستفسار للمعلن','إظهار رقم التواصل','احجز العربية باليوم'],
+             ['en','Send inquiry to the advertiser','Show contact number','Book the car by the day']];
+
+  /* ---------- signed-in ---------- */
+  w.S.account={customerId:'cu-r5',name:'عميل تجريبي',status:'active'};
+  for(var li=0;li<langs.length;li++){
+    var L=langs[li];
+    w.dnI18n.setLang(L[0]); await sleep(300);
+    for(var si=0;si<sizes.length;si++){
+      var Z=sizes[si]; setSize(Z[1],Z[2]); await sleep(250);
+      /* cus-043 estate inquiry: form + send in first viewport */
+      w.goEstateInquiry('ad-r5'); await sleep(450);
+      var ta=d.getElementById('estate-inquiry-msg');
+      var send=btnByText(d.getElementById('app'),L[1]);
+      log(L[0]+'-'+Z[0]+'-cus043-textarea-inview', inView(ta), rectInfo(ta));
+      log(L[0]+'-'+Z[0]+'-cus043-send-inview', inView(send), rectInfo(send));
+      /* cus-046 cars sale: contact button in first viewport */
+      w.goProduct('p-r5-car'); await sleep(450);
+      var hero=d.querySelector('[data-tx-hero="cars-product"]');
+      var cBtn=hero?btnByText(hero,L[2]):null;
+      log(L[0]+'-'+Z[0]+'-cus046-contact-inview', inView(cBtn), rectInfo(cBtn)+' hero='+(hero?'yes':'NO'));
+      /* cus-046 cars rental: booking button in first viewport */
+      w.goProduct('p-r5-rent'); await sleep(450);
+      var rHero=d.querySelector('[data-tx-hero="cars-product"]');
+      var rBtn=rHero?btnByText(rHero,L[3]):null;
+      log(L[0]+'-'+Z[0]+'-cus046-rental-inview', inView(rBtn), rectInfo(rBtn)+' hero='+(rHero?'yes':'NO'));
+    }
+  }
+  /* signed-in contact actually reveals the number */
+  w.dnI18n.setLang('ar'); setSize(390,844); await sleep(250);
+  w.goProduct('p-r5-car'); await sleep(450);
+  var hero2=d.querySelector('[data-tx-hero="cars-product"]');
+  var c2=hero2?btnByText(hero2,'إظهار رقم التواصل'):null;
+  if(c2){c2.click(); await sleep(400);}
+  log('signed-contact-reveals-number', d.body.textContent.indexOf('01012345678')>-1);
+  w.closeModal(); await sleep(200);
+
+  /* ---------- guest: button visible, number never shown ---------- */
+  w.S.account=null; w.S.currentCustomerId=null;
+  if(typeof w.render==='function') w.render();
+  await sleep(300);
+  for(var gj=0;gj<langs.length;gj++){
+    var G=langs[gj];
+    w.dnI18n.setLang(G[0]); await sleep(300);
+    setSize(390,844); await sleep(200);
+    w.goProduct('p-r5-car'); await sleep(450);
+    var gHero=d.querySelector('[data-tx-hero="cars-product"]');
+    var gBtn=gHero?btnByText(gHero,G[2]):null;
+    log('guest-'+G[0]+'-mobile-cus046-contact-inview', inView(gBtn), rectInfo(gBtn));
+    log('guest-'+G[0]+'-no-number-in-dom', d.body.textContent.indexOf('01012345678')===-1);
+    if(gBtn){gBtn.click(); await sleep(500);}
+    log('guest-'+G[0]+'-contact-opens-register-no-number',
+        d.body.textContent.indexOf('01012345678')===-1 &&
+        (d.body.textContent.indexOf('إنشاء حساب')>-1||d.body.textContent.indexOf('Create')>-1||d.body.textContent.indexOf('سجّل')>-1||d.body.textContent.indexOf('register')>-1||d.body.textContent.indexOf('Register')>-1));
+    w.closeModal(); await sleep(200);
+    /* guest estate: form + sign-in action in first viewport */
+    w.goEstateInquiry('ad-r5'); await sleep(450);
+    var gTa=d.getElementById('estate-inquiry-msg');
+    var gSend=btnByText(d.getElementById('app'), G[0]==='ar'?'تسجيل الدخول':'Sign in');
+    log('guest-'+G[0]+'-mobile-cus043-textarea-inview', inView(gTa), rectInfo(gTa));
+    log('guest-'+G[0]+'-mobile-cus043-action-inview', inView(gSend), rectInfo(gSend));
+  }
+  w.dnI18n.setLang('ar'); await sleep(200);
+ }catch(e){ log('exception',false,String(e&&e.stack||e)); }
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>
