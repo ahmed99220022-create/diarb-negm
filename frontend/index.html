@@ -115,7 +115,11 @@
       html[dir="ltr"] .crumb{direction:ltr}
       html[dir="ltr"] .switch input:checked + .tr::after{transform:translateX(20px)}
       #langBtn{min-height:2.75rem;font-weight:800}
-      :focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+      /* BATCH4-OUTLINE-20261217: مؤشر التركيز للعناصر التفاعلية بس —
+         العنوان h1 و#app بيتركّزوا برمجيًا بـtabindex="-1" عند التنقّل
+         (dnRestoreRenderFocus/skip-link)، والقاعدة العامة كانت بترسم
+         حولهم outline بنفسجي في كل شاشة (CUS-023/026/029). */
+      a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 
       /* ---------- Splash ---------- */
       #splash{position:fixed;inset:0;z-index:400;background:radial-gradient(120% 120% at 50% 0%,var(--green-800),var(--green-950) 70%);display:flex;align-items:center;justify-content:center;padding:24px;transition:opacity .5s ease,visibility .5s}
@@ -589,7 +593,12 @@
       .skip-link{position:fixed;top:-60px;inset-inline-start:12px;z-index:100001;background:var(--green-800);color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:800;transition:top .15s}
       .skip-link:focus{top:calc(10px + env(safe-area-inset-top,0px))}
       /* ULTIMATE-UI: مؤشر تركيز واضح لكل عنصر تفاعلي (لوحة مفاتيح) */
-      button:focus-visible,a:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
+      button:focus-visible,a:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
+      /* BATCH4-OUTLINE-20261217: هدف تركيز برمجي غير تفاعلي (عنوان القسم
+         h1، #app) بـtabindex="-1" لا outline له أبدًا — ولا حتى الافتراضي
+         بتاع المتصفح. العنصر التفاعلي بـtabindex="-1" (زر/رابط/حقل…)
+         مستثنى وبيفضل مؤشره واضح فوق. */
+      [tabindex="-1"]:not(a):not(button):not(input):not(select):not(textarea):not(summary):not([role="button"]):focus{outline:none}
       /* ULTIMATE-UI: وضع الألوان القسرية (Windows HC) — الحالة لا تعتمد على اللون وحده */
       @media (forced-colors: active){
         .tab-btn.active,.slot.sel,.role-btn.active,.ob-step.on,.pstep.on,.track-step.on{outline:2px solid Highlight;outline-offset:-2px}

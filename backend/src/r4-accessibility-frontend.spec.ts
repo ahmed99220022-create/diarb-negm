@@ -564,3 +564,67 @@ describe('R4 folds — D435 ad pill contrast, D437 rg-code', () => {
     expect(html).toContain("dnFieldError('rg-code', 'أدخل كود التفعيل.');");
   });
 });
+
+// ---------- BATCH4-OUTLINE-20261217: لا outline حول عنوان مركّز برمجيًا ----------
+// CUS-023/026/029 (وكل الشاشات عمليًا): dnRestoreRenderFocus بيركّز h1
+// بـtabindex="-1" عند كل تنقّل، والقاعدتان العامتان
+// (:focus-visible و[tabindex]:focus-visible) كانتا بترسما حوله outline
+// بنفسجي (--green-600). الإصلاح: مؤشر التركيز للعناصر التفاعلية بس،
+// وهدف التركيز البرمجي غير التفاعلي بلا outline إطلاقًا.
+describe('BATCH4-OUTLINE — programmatic heading focus paints no outline', () => {
+  const GOLD_RULE =
+    'a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--gold);outline-offset:2px}';
+  const GREEN_RULE =
+    'button:focus-visible,a:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:not([tabindex="-1"]):focus-visible{outline:3px solid var(--green-600);outline-offset:2px}';
+  const SUPPRESS_RULE =
+    '[tabindex="-1"]:not(a):not(button):not(input):not(select):not(textarea):not(summary):not([role="button"]):focus{outline:none}';
+
+  it('no bare :focus-visible or unqualified [tabindex]:focus-visible rule remains', () => {
+    // القاعدة العامة القديمة (كانت تلتقط h1/#app المركّزين برمجيًا)
+    expect(html).not.toMatch(/(^|\n)\s*:focus-visible\{outline/);
+    expect(html).not.toContain('[tabindex]:focus-visible');
+  });
+
+  it('interactive elements keep a clear focus-visible ring', () => {
+    expect(html).toContain(GOLD_RULE);
+    expect(html).toContain(GREEN_RULE);
+    // كل عنصر تفاعلي مذكور صراحة في قاعدة التركيز
+    for (const sel of [
+      'a:focus-visible',
+      'button:focus-visible',
+      'input:focus-visible',
+      'select:focus-visible',
+      'textarea:focus-visible',
+      '[tabindex]:not([tabindex="-1"]):focus-visible',
+    ]) {
+      expect(GOLD_RULE).toContain(sel);
+    }
+    // حقول .field تحتفظ بحلقتها الخاصة فوق ذلك
+    expect(html).toContain(
+      '.field input:focus-visible,.field select:focus-visible,.field textarea:focus-visible{box-shadow:0 0 0 3px var(--green-600)}',
+    );
+  });
+
+  it('non-interactive tabindex="-1" targets get outline:none, interactive ones excluded', () => {
+    expect(html).toContain(SUPPRESS_RULE);
+    for (const tag of ['a', 'button', 'input', 'select', 'textarea', 'summary']) {
+      expect(SUPPRESS_RULE).toContain(`:not(${tag})`);
+    }
+    expect(SUPPRESS_RULE).toContain(':not([role="button"])');
+    // قاعدة الإلغاء بعد قاعدتي الحلقة حتى تتغلّب على أي outline افتراضي
+    expect(html.indexOf(SUPPRESS_RULE)).toBeGreaterThan(html.indexOf(GREEN_RULE));
+    expect(html.indexOf(SUPPRESS_RULE)).toBeGreaterThan(html.indexOf(GOLD_RULE));
+  });
+
+  it('the programmatic focus sites the rule protects still exist (h1 + #app)', () => {
+    // تنقّل كبير -> تركيز عنوان القسم h1 بـtabindex="-1"
+    expect(html).toContain("hd.setAttribute('tabindex','-1'); hd.focus({preventScroll:true});");
+    // skip-link / ما بعد الافتتاح -> تركيز #app بـtabindex="-1"
+    expect(html).toContain('<main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>');
+    // لا قاعدة أخرى ترسم outline على h1 أو #app نفسه (داخل <style> بس،
+    // بلا التعليقات — نصوص JS فيها h1/outline لأغراض أخرى)
+    const css = extract(/<style>[\s\S]*?<\/style>/).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css).not.toMatch(/h1[^{]*\{[^}]*outline\s*:\s*(?!none)/);
+    expect(css).not.toMatch(/#app:focus[^{]*\{[^}]*outline\s*:\s*(?!none)/);
+  });
+});
