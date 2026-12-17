@@ -59,6 +59,33 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     return r.rows as CtRow[];
   };
 
+  const rowsFor = async (id: string, field?: string): Promise<CtRow[]> => {
+    const r = field
+      ? await client.query(
+        `SELECT * FROM public.content_translations
+          WHERE "entityTable"='products' AND "entityId"=$1 AND field=$2
+          ORDER BY "targetLang"`, [id, field])
+      : await client.query(
+        `SELECT * FROM public.content_translations
+          WHERE "entityTable"='products' AND "entityId"=$1
+          ORDER BY field, "targetLang"`, [id]);
+    return r.rows as CtRow[];
+  };
+
+  // Fresh product under the vendor/category the suite already made.
+  const makeProduct = async (fields: Partial<Product>): Promise<Product> => {
+    const anchor = await ds.getRepository(Product)
+      .findOneByOrFail({ id: productId });
+    return ds.getRepository(Product).save(
+      ds.getRepository(Product).create({
+        vendorId: anchor.vendorId, categoryId: anchor.categoryId,
+        price: 50, ...fields,
+      } as Partial<Product>),
+    );
+  };
+
+  const norm = (rows: CtRow[]) => JSON.parse(JSON.stringify(rows));
+
   beforeAll(async () => {
     const url = new URL(DB_URL as string);
     if (!['127.0.0.1', 'localhost'].includes(url.hostname)
@@ -270,5 +297,248 @@ itDescribe('translation lifecycle — migration + subscriber on real PG', () => 
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('stale');
     expect(rows[0].sourceVersion).toBe(sha('كفتة على الفحم'));
+  });
+
+  // ---- R2 extra (2026-12-17): race / ordering / failure / restart /
+  // ---- manual-price / fingerprint coverage, same real PG.
+
+  it('(5) rapid double edit: no translation built on the intermediate version is completed for the current one', async () => {
+    const repo = ds.getRepository(Product);
+    const p = await makeProduct({ nameAr: 'كباب مشوي' });
+    // Two edits back-to-back, no delay between them.
+    let cur = await repo.findOneByOrFail({ id: p.id });
+    cur.nameAr = 'كباب على الفحم';
+    await repo.save(cur);
+    cur = await repo.findOneByOrFail({ id: p.id });
+    cur.nameAr = 'كباب مشوي على الفحم';
+    const saved = await repo.save(cur);
+
+    let rows = await rowsFor(p.id, 'nameEn');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('completed');
+    expect(rows[0].sourceText).toBe('كباب مشوي على الفحم');
+    expect(rows[0].sourceVersion).toBe(sha('كباب مشوي على الفحم'));
+    expect(rows[0].sourceVersion).not.toBe(sha('كباب على الفحم'));
+    expect(rows[0].translatedText).toBe(saved.nameEn);
+
+    // Concurrent saves from two stale copies: whichever commits last,
+    // the lifecycle row must describe the product as it now stands in
+    // the DB — never the losing/intermediate version as completed.
+    const a = await repo.findOneByOrFail({ id: p.id });
+    const b = await repo.findOneByOrFail({ id: p.id });
+    a.nameAr = 'شاورما فراخ';
+    b.nameAr = 'شاورما لحم';
+    await Promise.all([repo.save(a), repo.save(b)]);
+    const final = await repo.findOneByOrFail({ id: p.id });
+    rows = await rowsFor(p.id, 'nameEn');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].sourceText).toBe(final.nameAr);
+    expect(rows[0].sourceVersion).toBe(sha(final.nameAr));
+    expect(rows[0].translatedText).toBe(final.nameEn);
+    expect(rows[0].status).toBe('completed');
+  });
+
+  it('(6) out-of-order events: the older event arriving after the newer must not overwrite it', async () => {
+    const p = await makeProduct({ nameAr: 'برجر فراخ' });
+    const sub = new ContentI18nSubscriber();
+    const tOld = new Date(Date.now() + 60_000);
+    const tNew = new Date(Date.now() + 120_000);
+    const event = (nameAr: string, nameEn: string, updatedAt: Date) => ({
+      entity: { id: p.id, nameAr, nameEn, updatedAt },
+      databaseEntity: { id: p.id, nameAr: 'برجر فراخ', nameEn: p.nameEn },
+      metadata: { tableName: 'products' },
+      manager: ds.manager,
+    }) as never;
+    // Newer save's event is delivered FIRST, older save's event after
+    // it (retry/queue reorder). Only the newest may stand.
+    await sub.afterUpdate(event('سلطة خضراء', 'Green Salad', tNew));
+    await sub.afterUpdate(event('شوربة عدس', 'Lentil Soup', tOld));
+
+    const rows = await rowsFor(p.id, 'nameEn');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].sourceText).toBe('سلطة خضراء');
+    expect(rows[0].sourceVersion).toBe(sha('سلطة خضراء'));
+    expect(rows[0].translatedText).toBe('Green Salad');
+    expect(rows[0].status).toBe('completed');
+  });
+
+  it('(7) DB write failure for the lifecycle row: no false completed, failure is loud, then recovery', async () => {
+    const repo = ds.getRepository(Product);
+    const p = await makeProduct({ nameAr: 'عصير برتقال' });
+    const before = (await rowsFor(p.id, 'nameEn'))[0];
+    expect(before.status).toBe('completed');
+    expect(before.sourceVersion).toBe(sha('عصير برتقال'));
+
+    // Real DB failure: every lifecycle write raises inside Postgres.
+    await client.query(`
+      CREATE OR REPLACE FUNCTION public.tl_fail_write() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN
+        RAISE EXCEPTION 'tl simulated lifecycle write failure';
+      END $$`);
+    await client.query(`
+      CREATE TRIGGER tl_fail_write_trg
+      BEFORE INSERT OR UPDATE ON public.content_translations
+      FOR EACH ROW EXECUTE FUNCTION public.tl_fail_write()`);
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const cur = await repo.findOneByOrFail({ id: p.id });
+      cur.nameAr = 'عصير مانجو';
+      await repo.save(cur); // content save itself must not break
+      const inDb = await repo.findOneByOrFail({ id: p.id });
+      expect(inDb.nameAr).toBe('عصير مانجو');
+
+      const rows = await rowsFor(p.id, 'nameEn');
+      expect(rows).toHaveLength(1);
+      // Not completed for the current source: the row still describes
+      // the OLD version, so nothing claims the new text is translated.
+      expect(rows[0].sourceVersion).toBe(sha('عصير برتقال'));
+      expect(rows[0].sourceVersion).not.toBe(sha(inDb.nameAr));
+      expect(rows[0].translatedText).toBe(before.translatedText);
+      // And the failure was not hidden.
+      expect(errSpy.mock.calls.flat().join(' '))
+        .toContain('[translation-lifecycle] persist failed');
+    } finally {
+      errSpy.mockRestore();
+      await client.query(
+        'DROP TRIGGER IF EXISTS tl_fail_write_trg ON public.content_translations');
+      await client.query('DROP FUNCTION IF EXISTS public.tl_fail_write()');
+    }
+
+    // Recovery: the next save re-persists the true state.
+    const cur = await repo.findOneByOrFail({ id: p.id });
+    cur.price = 55;
+    const saved = await repo.save(cur);
+    const rows = await rowsFor(p.id, 'nameEn');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('completed');
+    expect(rows[0].sourceText).toBe('عصير مانجو');
+    expect(rows[0].sourceVersion).toBe(sha('عصير مانجو'));
+    expect(rows[0].translatedText).toBe(saved.nameEn);
+  });
+
+  it('(8) price save after a manual translation: status and content byte-identical', async () => {
+    const repo = ds.getRepository(Product);
+    const p = await makeProduct({ nameAr: 'كنافة نابلسية' });
+    let cur = await repo.findOneByOrFail({ id: p.id });
+    cur.nameEn = 'My Own Kunafa Name';
+    await repo.save(cur);
+    const before = norm(await rowsFor(p.id));
+    const nameRow = before.find((r: CtRow) => r.field === 'nameEn');
+    expect(nameRow.status).toBe('completed');
+    expect(nameRow.manual).toBe(true);
+    expect(nameRow.translatedText).toBe('My Own Kunafa Name');
+
+    cur = await repo.findOneByOrFail({ id: p.id });
+    cur.price = 999;
+    const saved = await repo.save(cur);
+    expect(saved.nameEn).toBe('My Own Kunafa Name');
+    // Whole lifecycle state for the product unchanged — including
+    // attempt/updated timestamps (a price save is not a translation
+    // attempt and must not rewrite the row).
+    expect(norm(await rowsFor(p.id))).toEqual(before);
+  });
+
+  it('(9) source fingerprint covers every translated field; non-translated fields do not break it', async () => {
+    const repo = ds.getRepository(Product);
+    const p = await makeProduct({
+      nameAr: 'برجر لحم',
+      description: 'برجر لحم طازج',
+      descriptionAr: 'برجر لحم طازج',
+    } as Partial<Product>);
+    const nameRow = async () => (await rowsFor(p.id, 'nameEn'))[0];
+    const descRow = async () => (await rowsFor(p.id, 'descriptionEn'))[0];
+
+    expect((await nameRow()).sourceVersion).toBe(sha('برجر لحم'));
+    expect((await descRow()).sourceVersion).toBe(sha('برجر لحم طازج'));
+    expect((await descRow()).status).toBe('completed');
+
+    // Changing the name source moves ONLY the name fingerprint.
+    let cur = await repo.findOneByOrFail({ id: p.id });
+    cur.nameAr = 'برجر فراخ';
+    await repo.save(cur);
+    expect((await nameRow()).sourceVersion).toBe(sha('برجر فراخ'));
+    expect((await descRow()).sourceVersion).toBe(sha('برجر لحم طازج'));
+
+    // Changing the description source moves ONLY the description one.
+    cur = await repo.findOneByOrFail({ id: p.id });
+    cur.description = 'برجر فراخ طازج';
+    cur.descriptionAr = 'برجر فراخ طازج';
+    await repo.save(cur);
+    expect((await descRow()).sourceVersion).toBe(sha('برجر فراخ طازج'));
+    expect((await nameRow()).sourceVersion).toBe(sha('برجر فراخ'));
+
+    // Even a punctuation-only source change is a new version.
+    cur = await repo.findOneByOrFail({ id: p.id });
+    cur.nameAr = 'برجر فراخ!';
+    await repo.save(cur);
+    expect((await nameRow()).sourceVersion).toBe(sha('برجر فراخ!'));
+    expect((await nameRow()).status).toBe('completed');
+
+    // Non-translated fields (price/stock/image/unit) break nothing:
+    // both rows stay exactly as they were.
+    const before = norm(await rowsFor(p.id));
+    cur = await repo.findOneByOrFail({ id: p.id });
+    cur.price = 123;
+    cur.stock = 7;
+    cur.imageUrl = 'https://example.invalid/x.png';
+    cur.unit = 'box';
+    await repo.save(cur);
+    expect(norm(await rowsFor(p.id))).toEqual(before);
+
+    // Manual translation + source change: fingerprint stays pinned to
+    // the version the manual text was built on, status goes stale.
+    cur = await repo.findOneByOrFail({ id: p.id });
+    cur.nameEn = 'Hand Written Burger';
+    await repo.save(cur);
+    expect((await nameRow()).sourceVersion).toBe(sha('برجر فراخ!'));
+    cur = await repo.findOneByOrFail({ id: p.id });
+    cur.nameAr = 'ساندويتش فراخ';
+    await repo.save(cur);
+    const stale = await nameRow();
+    expect(stale.status).toBe('stale');
+    expect(stale.manual).toBe(true);
+    expect(stale.translatedText).toBe('Hand Written Burger');
+    expect(stale.sourceVersion).toBe(sha('برجر فراخ!'));
+    expect(stale.sourceVersion).not.toBe(sha('ساندويتش فراخ'));
+  });
+
+  it('(10) subscriber restart after disconnect: resumes with no duplicate rows or lost state', async () => {
+    const before = norm(await rowsFor(productId));
+    expect(before.length).toBeGreaterThan(0);
+    const beforeIds = before.map((r: CtRow) => r.id).sort();
+
+    // Full disconnect + fresh DataSource/subscriber instance, as after
+    // a process restart. Migration re-run must also stay idempotent.
+    await ds.destroy();
+    const sql = fs.readFileSync(
+      path.join(__dirname, '..', 'migrations', 'translation-lifecycle.sql'),
+      'utf8',
+    );
+    await client.query(sql);
+    ds = new DataSource({
+      type: 'postgres',
+      url: DB_URL,
+      entities: ALL_ENTITIES,
+      subscribers: [ContentI18nSubscriber],
+      synchronize: true,
+      logging: false,
+    });
+    await ds.initialize();
+
+    // First save after restart (unrelated price change on the product
+    // whose manual translation is stale): no new rows, same row ids,
+    // stale manual state preserved exactly.
+    const repo = ds.getRepository(Product);
+    const cur = await repo.findOneByOrFail({ id: productId });
+    cur.price = 140;
+    await repo.save(cur);
+    const after = norm(await rowsFor(productId));
+    expect(after).toHaveLength(before.length);
+    expect(after.map((r: CtRow) => r.id).sort()).toEqual(beforeIds);
+    const nameRow = after.find((r: CtRow) => r.field === 'nameEn');
+    expect(nameRow.status).toBe('stale');
+    expect(nameRow.manual).toBe(true);
+    expect(nameRow.translatedText).toBe('My Special Kofta');
+    expect(nameRow.sourceVersion).toBe(sha('كفتة على الفحم'));
   });
 });

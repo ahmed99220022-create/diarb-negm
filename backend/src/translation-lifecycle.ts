@@ -27,6 +27,8 @@ export interface TranslationRecord {
   entityTable: string;
   entityId: string | null;
   field: string;
+  /** خاصية المصدر على الكيان (للمطابقة مع الصف الحالي في DB). */
+  sourceField?: string;
   sourceText: string;
   sourceLang: TranslationLang;
   targetLang: TranslationLang;
@@ -189,12 +191,13 @@ export function describeContentTranslations(
     const oldAr = old ? String(old[arKey] ?? old[primaryKey] ?? '').trim() : '';
     const oldEn = old ? String(old[enKey] ?? '').trim() : '';
     const sides: Array<{
-      field: string; source: string; sourceLang: TranslationLang;
+      field: string; sourceField: string; source: string;
+      sourceLang: TranslationLang;
       targetLang: TranslationLang; translated: string;
       oldSource: string; oldTranslated: string;
     }> = [
-      { field: enKey, source: ar, sourceLang: 'ar', targetLang: 'en', translated: en, oldSource: oldAr, oldTranslated: oldEn },
-      { field: arKey, source: en, sourceLang: 'en', targetLang: 'ar', translated: ar, oldSource: oldEn, oldTranslated: oldAr },
+      { field: enKey, sourceField: entity[arKey] != null ? arKey : primaryKey, source: ar, sourceLang: 'ar', targetLang: 'en', translated: en, oldSource: oldAr, oldTranslated: oldEn },
+      { field: arKey, sourceField: enKey, source: en, sourceLang: 'en', targetLang: 'ar', translated: ar, oldSource: oldEn, oldTranslated: oldAr },
     ];
     for (const s of sides) {
       if (!s.source && !s.translated) continue;
@@ -216,7 +219,8 @@ export function describeContentTranslations(
         && (!old || s.translated !== s.oldTranslated
           || s.translated !== generatedOld);
       let rec = base({
-        entityTable, entityId, field: s.field, sourceText: s.source,
+        entityTable, entityId, field: s.field, sourceField: s.sourceField,
+        sourceText: s.source,
         sourceLang: s.sourceLang, targetLang: s.targetLang,
         translatedText: s.translated || null, manual, attemptAt: at,
       });
