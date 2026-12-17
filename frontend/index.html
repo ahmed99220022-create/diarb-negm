@@ -786,6 +786,29 @@
         html{scroll-behavior:auto}
         #card-gateway-owner-card{scroll-margin-top:var(--dn-header-clearance)}
       }
+      /* R4-MOBILEID REVISE 2026-12-17 (sheet-02-products +
+         sheet-cus-067-government-tx, mobile ar/en): the first mobile
+         screen was identity/info, not the task. Vendor products:
+         intro + quick buttons + business switcher + one-account
+         notice + the tall verification card filled the screen and
+         pushed the tabs/product management below the fold.
+         Government business page: the identity card (photo band,
+         description, directions/pin) pushed the guidance-request
+         form below the fold. On mobile only, flex-order puts the
+         task first — vendor: panel head, tabs, product content,
+         then everything else (verification included, still on the
+         same screen below); government: breadcrumb, request form,
+         then the authority identity/info. Desktop order unchanged. */
+      @media (max-width:640px){
+        .dn-vendor-panel:has(>.dn-vp-content),.dn-biz-panel{display:flex;flex-direction:column}
+        .dn-vendor-panel:has(>.dn-vp-content)>*{order:4}
+        .dn-vendor-panel:has(>.dn-vp-content)>.dn-vp-head{order:1}
+        .dn-vendor-panel:has(>.dn-vp-content)>.dn-vp-tabs{order:2}
+        .dn-vendor-panel:has(>.dn-vp-content)>.dn-vp-content{order:3}
+        .dn-biz-panel>*{order:3}
+        .dn-biz-panel>.crumb{order:1}
+        .dn-biz-panel>[data-tx-hero="government"]{order:2}
+      }
     </style>
   </head>
   <body>
@@ -7868,7 +7891,7 @@ function renderVendor(){
   if(vendorTab === 'payments' && _empReceiptsOnly) _vtTitle = 'إيصالات بانتظار تأكيدي';
   var _vtTitleEn = {products:'Products',orders:'Orders',bookings:'Bookings',payments:'Payments & settlements',doctor:'My appointments & patients',reports:'My reports',hours:'Working hours & holidays',sub:'Monthly subscription',team:'My team',customers:'My customers & reviews',offers:'Offers & coupons',paydetails:'Payment details',ads:'Paid ads'}[vendorTab] || '';
   if(vendorTab === 'payments' && _empReceiptsOnly) _vtTitleEn = 'Receipts awaiting my confirmation';
-  var h = '<div class="panel-head"><h1>' + dnT(_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي', _isEmpPanel ? 'My tasks at the business' : 'Manage my business') + (_vtTitle ? ' — ' + dnT(_vtTitle, _vtTitleEn) : '') + '</h1></div>'
+  var h = '<div class="panel-head dn-vp-head"><h1>' + dnT(_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي', _isEmpPanel ? 'My tasks at the business' : 'Manage my business') + (_vtTitle ? ' — ' + dnT(_vtTitle, _vtTitleEn) : '') + '</h1></div>'
     + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status"><b>' + dnT('محتاج إجراء دلوقتي:', 'Needs action now:') + '</b> ' + ((typeof teamCan === 'function' && teamCan('viewOrders')) ? dnDashMirror(newCount) + dnT(' طلب جديد', ' new orders') : dnT('مهامك اللي ليك صلاحية فيها بس', 'only the tasks you have permission for')) + ((typeof teamCan === 'function' && teamCan('viewBookings')) ? dnT(' — والحجوزات في تبويبها', ' — and bookings are in their tab') : '') + dnT('. اللي مالكش صلاحية فيه مش ظاهر أصلًا.', '. Anything you have no permission for is not shown at all.') + '</section>' : '')
     + '<p class="muted" style="margin-top:0">'+(w4VendorTitleFor(b) ? esc(w4VendorTitleFor(b))+' '+esc((S.account&&S.account.name)||'')+' — ' : '')+dnT('نشاطك:', 'Your business:')+' <b>'+dnContentSpan(b.nameAr || b.name, b.nameEn)+'</b> — '+dnContentSpan(catOf(b.cat).nameAr || catOf(b.cat).name, catOf(b.cat).nameEn)+' — '+dnContentSpan(b.areaAr || b.area, b.areaEn)+dnT('. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.', '. Every change you make here shows immediately in the browsing interface and is saved on the platform.')+'</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'
@@ -7911,7 +7934,7 @@ function renderVendor(){
      للتاجر الجديد اللي لسه مدفعش أول اشتراك — النشر مقفول (منتجات/
      إعلانات/موارد) لحد ما يتأكد الدفع أو يمنح المالك سماحًا. */
   if(!_isEmpPanel) h += dnActivationCardHTML(b);
-  h += '<div class="tabs">'
+  h += '<div class="tabs dn-vp-tabs">'
     + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'"'+(vendorTab==='products'?' aria-current="true"':'')+' data-focus-key="vendor-products" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'"'+(vendorTab==='orders'?' aria-current="true"':'')+' data-focus-key="vendor-orders" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
     + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'"'+(vendorTab==='bookings'?' aria-current="true"':'')+' data-focus-key="vendor-bookings" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings||isRentalCat)?(isRentalCat?'حجوزات التأجير':(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب')):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'"'+(vendorTab==='payments'?' aria-current="true"':'')+' data-focus-key="vendor-payments" onclick="vendorTab=\'payments\';render()">' + (_empReceiptsOnly ? 'إيصالات بانتظار تأكيدي' : 'مدفوعات نشاطي والتسويات') + '</button>' : '')
@@ -7983,7 +8006,7 @@ function renderVendor(){
   if(_vtForbidden) h += '<div class="empty" role="status"><b>ماعندكش صلاحية «' + esc(_vtTitle || _vtForbidden) + '» في هذا النشاط.</b><br />الشاشة دي مش من صلاحياتك، عشان كده محتواها مش ظاهر — اطلب من صاحب النشاط منحها لك من تبويب «فريقي». التبويبات الظاهرة فوق هي اللي ليك صلاحية فيها بس.</div>';
   else if(vendorTab==='reports') h += wfinMyReportHTML('vendor', 'تقاريري — مبيعات نشاطي وحجوزاته: المباعة والمؤكدة، والبانتظار، والمستردة');
   else if(vendorTab==='hours') h += vendorHoursTab(b);
-  else if(vendorTab==='products') h += vendorProducts(b);
+  else if(vendorTab==='products') h += '<div class="dn-vp-content">' + vendorProducts(b) + '</div>';
   else if(vendorTab==='orders') h += vendorOrders(myOrders);
   else if(vendorTab==='payments') h += vendorPaymentsTab(b);
   else if(vendorTab==='bookings') h += vendorBookings(b, isField || isOutings || isRentalCat);
@@ -8046,7 +8069,7 @@ function renderVendor(){
       if(!teamCan('deleteProducts')) _stripBtn(['deleteProduct', 'askDeleteProduct']);
     }
   }catch(e){}
-  return h;
+  return '<div class="dn-vendor-panel">' + h + '</div>';
 }
 /* «فاتح دلوقتي» — مواعيد العمل والإجازات. صاحب النشاط يحدد أيام
    وساعات عمله، ويقدر يقفل المحل لفترة (إجازة) بتاريخ بداية ونهاية
@@ -17509,7 +17532,7 @@ function dnGovTxHeroHTML(presetEntity){
     + '</div></div>'
     + '<p class="small muted" style="margin:6px 0 0">'+dnPick('مفيش دفع حكومي جوه التطبيق — طلبك بيتبعت لإدارة المنصة كتذكرة إرشاد وتأكيد أوراق، والخدمة نفسها تتم في الجهة الرسمية. دليل الجهات تحت.','There is no government payment inside the app — your request goes to platform management as a guidance/documents ticket, and the service itself is done at the official authority. The authority directory is below.')+'</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="dnGovTxSubmit(this)">'+dnPick('تأكيد وإرسال طلب الخدمة','Confirm & send the service request')+'</button></div>';
-  return dnTxHeroHTML('government', dnPick('اطلب خدمة حكومية — ابدأ الطلب','Request a government service — start the request'),
+  return dnTxHeroHTML('government', dnPick('اطلب خدمة حكومية — ابدأ الطلب','Request a government service — start the request') + (presetEntity ? ' — ' + presetEntity : ''),
     [dnPick('الجهة والخدمة','Authority & service'), dnPick('الأوراق واليوم','Documents & day'), dnPick('الإرسال والمتابعة','Send & track')], 0, body);
 }
 function govExtraHTML(){
@@ -26306,7 +26329,7 @@ function renderBizPage(){
   h += tryAlsoRowHTML(b.id);
   if(b.cat==='grocery' || b.cat==='transport' || b.cat==='mobiles'){ w8EnsureFees(); h += w3DeliveryFeesTableHTML(); }
   h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b, 'reviews') : '');
-  return h;
+  return (b.cat==='gov' ? '<div class="dn-biz-panel">' + h + '</div>' : h);
 }
 /* ---------- F32 DISCOVERY: «الأقرب ليك الأول» (nearest-first) ----
    NEAR_SORT is session-only (like mapZoneFilter): the customer opts
