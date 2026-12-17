@@ -30,6 +30,8 @@ export interface TranslationRecord {
   entityTable: string;
   entityId: string | null;
   field: string;
+  /** خاصية المصدر على الكيان (للمطابقة مع الصف الحالي في DB). */
+  sourceField?: string;
   sourceText: string;
   sourceLang: TranslationLang;
   targetLang: TranslationLang;
@@ -218,12 +220,13 @@ export function describeContentTranslations(
     const oldAr = old ? String(old[arKey] ?? old[primaryKey] ?? '').trim() : '';
     const oldEn = old ? String(old[enKey] ?? '').trim() : '';
     const sides: Array<{
-      field: string; source: string; sourceLang: TranslationLang;
+      field: string; sourceField: string; source: string;
+      sourceLang: TranslationLang;
       targetLang: TranslationLang; translated: string;
       oldSource: string; oldTranslated: string;
     }> = [
-      { field: enKey, source: ar, sourceLang: 'ar', targetLang: 'en', translated: en, oldSource: oldAr, oldTranslated: oldEn },
-      { field: arKey, source: en, sourceLang: 'en', targetLang: 'ar', translated: ar, oldSource: oldEn, oldTranslated: oldAr },
+      { field: enKey, sourceField: entity[arKey] != null ? arKey : primaryKey, source: ar, sourceLang: 'ar', targetLang: 'en', translated: en, oldSource: oldAr, oldTranslated: oldEn },
+      { field: arKey, sourceField: enKey, source: en, sourceLang: 'en', targetLang: 'ar', translated: ar, oldSource: oldEn, oldTranslated: oldAr },
     ];
     for (const s of sides) {
       if (!s.source && !s.translated) continue;
@@ -231,12 +234,22 @@ export function describeContentTranslations(
       if (s.source && detectContentLang(s.source) === s.targetLang
         && s.translated === s.source) continue;
       if (!s.source) continue;
-      const manual = !!s.translated && !!old
-        && s.translated === s.oldTranslated
-        && s.translated !== (s.targetLang === 'en'
-          ? translateArToEn(s.oldSource) : translateEnToAr(s.oldSource));
+      // يدوية = الترجمة الموجودة مش ناتج المولد للأصل الحالي:
+      // صاحب المحتوى كتبها/عدلها بنفسه (عند الإنشاء أو في حفظ
+      // التعديل نفسه أو ثابتة من قبل). قبل إصلاح 2026-12-17 كان
+      // كشف اليدوي يشترط ثباتها من الصف القديم، فحفظ تعديل
+      // المالك نفسه كان يُسجل manual=false (ثبت باختبار تكامل
+      // على PG حقيقية: translation-lifecycle-integration).
+      const generatedNow = s.targetLang === 'en'
+        ? translateArToEn(s.source) : translateEnToAr(s.source);
+      const generatedOld = s.targetLang === 'en'
+        ? translateArToEn(s.oldSource) : translateEnToAr(s.oldSource);
+      const manual = !!s.translated && s.translated !== generatedNow
+        && (!old || s.translated !== s.oldTranslated
+          || s.translated !== generatedOld);
       let rec = base({
-        entityTable, entityId, field: s.field, sourceText: s.source,
+        entityTable, entityId, field: s.field, sourceField: s.sourceField,
+        sourceText: s.source,
         sourceLang: s.sourceLang, targetLang: s.targetLang,
         translatedText: s.translated || null, manual, attemptAt: at,
       });

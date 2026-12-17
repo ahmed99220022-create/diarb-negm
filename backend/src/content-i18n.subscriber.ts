@@ -49,8 +49,56 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
     if (!entity || typeof entity.id !== 'string') return;
     const table = event.metadata?.tableName;
     if (!table || table === 'content_translations') return;
-    const records = describeContentTranslations(table, entity, old);
+    // ترتيب الأحداث (R2 2026-12-17): attemptAt هو وقت حفظ الكيان
+    // (updatedAt) لا وقت وصول الحدث — حدث قديم يوصل بعد الأحدث
+    // (إعادة محاولة/إعادة ترتيب) لا يكتب فوقه، والحارس في WHERE
+    // تحت. كيان بلا updatedAt صالح يرجع لوقت الوصول (حد صريح:
+    // حماية الترتيب له أضعف). تساوي الطابعين مسموح به للأحدث
+    // لأن حفظين متتاليين بسرعة قد يقعا في نفس المللي ثانية.
+    const rawUpdatedAt = entity.updatedAt;
+    const entityAt = rawUpdatedAt instanceof Date
+      ? rawUpdatedAt
+      : typeof rawUpdatedAt === 'string' || typeof rawUpdatedAt === 'number'
+        ? new Date(rawUpdatedAt) : null;
+    const at = entityAt && !Number.isNaN(entityAt.getTime())
+      ? entityAt : new Date();
+    const records = describeContentTranslations(table, entity, old, at);
+    // أعمدة الكيان الحقيقية من metadata (أسماء داخلية ثابتة، لا
+    // مدخلات مستخدم) لبناء شرط مطابقة الصف الحالي تحت.
+    const colByProp = new Map<string, string>(
+      ((event.metadata as { columns?: Array<{
+        propertyName: string; databaseName: string;
+      }> } | undefined)?.columns ?? [])
+        .map((c) => [c.propertyName, c.databaseName]),
+    );
+    const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
     for (const r of records) {
+      // استثناء حارس الترتيب (R2): حفظان متزامنان من نسختين
+      // قديمتين — آخر مُسلِّم قد يكون بدأ أبكر (توكنه أقدم) لكنه
+      // صاحب صف الكيان الحالي فعليًا داخل معاملته. لو نصا الأصل
+      // والترجمة المقترحان يطابقان صف الكيان الحالي في DB فالكتابة
+      // هي الحقيقة الحالية لا حدث قديم مُعاد. الشرط داخل SQL
+      // فيُعاد تقييمه بعد انتظار قفل الصف (READ COMMITTED).
+      const srcCol = r.sourceField ? colByProp.get(r.sourceField) : undefined;
+      const tgtCol = colByProp.get(r.field);
+      const matchesCurrent = srcCol && tgtCol
+        ? `OR EXISTS (SELECT 1 FROM public.${q(table)} e
+             WHERE e.id = EXCLUDED."entityId"
+               AND trim(coalesce(e.${q(srcCol)}::text, ''))
+                   = EXCLUDED."sourceText"
+               AND trim(coalesce(e.${q(tgtCol)}::text, ''))
+                   = coalesce(EXCLUDED."translatedText", ''))`
+        : '';
+      // SAVEPOINT (R2 2026-12-17): كتابة الحالة داخل نفس معاملة
+      // حفظ المحتوى؛ فشلها بدون savepoint يُجهض المعاملة كلها
+      // فيتراجع حفظ المحتوى نفسه رغم ابتلاع الخطأ في JS (ثبت
+      // باختبار trigger على PG حقيقية). خارج معاملة يفشل
+      // SAVEPOINT نفسه فنتابع بدونه — لا إجهاض هناك أصلًا.
+      let savepoint = false;
+      try {
+        await event.manager.query('SAVEPOINT tl_lifecycle');
+        savepoint = true;
+      } catch { /* not in a transaction */ }
       try {
         await event.manager.query(
           `INSERT INTO public.content_translations
@@ -62,16 +110,93 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
            DO UPDATE SET "sourceText"=EXCLUDED."sourceText",
              "sourceLang"=EXCLUDED."sourceLang",
              "translatedText"=EXCLUDED."translatedText",
-             "sourceVersion"=EXCLUDED."sourceVersion",
-             status=EXCLUDED.status, manual=EXCLUDED.manual,
+             -- ترجمة يدوية stale ثابتة النص: حفظ لاحق لا علاقة له
+             -- (سعر مثلًا) لا يعيد إكمالها لنسخة الأصل الجديدة،
+             -- وتغيير أصل ثانٍ لا يقرّب بصمتها. تخرج من stale فقط
+             -- بتعديل نص الترجمة نفسه (إصلاح 2026-12-17، ثبت
+             -- باختبار تكامل على PG حقيقية).
+             "sourceVersion"=CASE
+               WHEN content_translations.status='stale'
+                 AND (content_translations.manual OR EXCLUDED.manual)
+                 AND content_translations."translatedText"
+                     IS NOT DISTINCT FROM EXCLUDED."translatedText"
+               THEN content_translations."sourceVersion"
+               ELSE EXCLUDED."sourceVersion" END,
+             status=CASE
+               WHEN content_translations.status='stale'
+                 AND (content_translations.manual OR EXCLUDED.manual)
+                 AND content_translations."translatedText"
+                     IS NOT DISTINCT FROM EXCLUDED."translatedText"
+                 AND EXCLUDED.status IN ('completed','stale')
+               THEN 'stale' ELSE EXCLUDED.status END,
+             -- علم اليدوي لا يُعاد تصنيفه بحفظ لا يمس النصين:
+             -- كشف اليدوي الاستدلالي قد يتقلب في الجهة العكسية
+             -- (قاموس يرجع نفس النص) فيقلب العلم بحفظ سعر (R2).
+             manual=CASE
+               WHEN content_translations."sourceText"
+                     IS NOT DISTINCT FROM EXCLUDED."sourceText"
+                 AND content_translations."translatedText"
+                     IS NOT DISTINCT FROM EXCLUDED."translatedText"
+               THEN content_translations.manual
+               ELSE EXCLUDED.manual END,
              "attemptAt"=EXCLUDED."attemptAt",
              "failureReason"=EXCLUDED."failureReason",
-             "updatedAt"=now()`,
+             "updatedAt"=now()
+           -- حارسا R2 (2026-12-17):
+           -- (أ) الترتيب: حدث أقدم (attemptAt أصغر) لا يكتب فوق
+           --     حالة أحدث منه مهما وصل متأخرًا.
+           -- (ب) لا إعادة كتابة بلا تغيير فعلي: حفظ سعر مثلًا بعد
+           --     ترجمة يدوية يترك الصف حرفيًا كما هو (حالة ومحتوى
+           --     وattemptAt/updatedAt) — المقارنة بالحالة الفعالة
+           --     بعد قاعدة stale اليدوية فوق، لا بالمقترحة خامًا.
+           WHERE (content_translations."attemptAt" <= EXCLUDED."attemptAt"
+             ${matchesCurrent})
+             AND (
+               content_translations."sourceText"
+                 IS DISTINCT FROM EXCLUDED."sourceText"
+               OR content_translations."sourceLang"
+                 IS DISTINCT FROM EXCLUDED."sourceLang"
+               OR content_translations."translatedText"
+                 IS DISTINCT FROM EXCLUDED."translatedText"
+               OR content_translations.manual IS DISTINCT FROM (CASE
+                 WHEN content_translations."sourceText"
+                       IS NOT DISTINCT FROM EXCLUDED."sourceText"
+                   AND content_translations."translatedText"
+                       IS NOT DISTINCT FROM EXCLUDED."translatedText"
+                 THEN content_translations.manual
+                 ELSE EXCLUDED.manual END)
+               OR content_translations."failureReason"
+                 IS DISTINCT FROM EXCLUDED."failureReason"
+               OR content_translations.status IS DISTINCT FROM (CASE
+                 WHEN content_translations.status='stale'
+                   AND (content_translations.manual OR EXCLUDED.manual)
+                   AND content_translations."translatedText"
+                       IS NOT DISTINCT FROM EXCLUDED."translatedText"
+                   AND EXCLUDED.status IN ('completed','stale')
+                 THEN 'stale' ELSE EXCLUDED.status END)
+               OR content_translations."sourceVersion" IS DISTINCT FROM (CASE
+                 WHEN content_translations.status='stale'
+                   AND (content_translations.manual OR EXCLUDED.manual)
+                   AND content_translations."translatedText"
+                       IS NOT DISTINCT FROM EXCLUDED."translatedText"
+                 THEN content_translations."sourceVersion"
+                 ELSE EXCLUDED."sourceVersion" END)
+             )`,
           [r.entityTable, r.entityId, r.field, r.sourceText, r.sourceLang,
             r.targetLang, r.translatedText, r.sourceVersion, r.status,
             r.manual, r.attemptAt, r.failureReason, r.reviewedBy, r.reviewedAt],
         );
+        if (savepoint) {
+          await event.manager.query('RELEASE SAVEPOINT tl_lifecycle')
+            .catch(() => undefined);
+        }
       } catch (e) {
+        if (savepoint) {
+          await event.manager.query('ROLLBACK TO SAVEPOINT tl_lifecycle')
+            .catch(() => undefined);
+          await event.manager.query('RELEASE SAVEPOINT tl_lifecycle')
+            .catch(() => undefined);
+        }
         // لا إخفاء: يُسجل الفشل صراحة، وحفظ المحتوى لا ينكسر.
         // رسالة الخطأ منقحة: تفاصيل DB قد تحمل نص المحتوى نفسه.
         console.error(
