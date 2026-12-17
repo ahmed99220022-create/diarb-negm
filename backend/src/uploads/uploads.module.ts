@@ -39,6 +39,7 @@ import {
   CallHandler, CanActivate,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
+import type { Response as ExpressResponse } from 'express';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Observable, map } from 'rxjs';
 import { createHmac, timingSafeEqual } from 'crypto';
@@ -81,6 +82,20 @@ export const PRIVATE_PHOTO_BUCKET = 'photos-private';
 // and served only via the signed proxy — never raw. Removing rx here
 // would re-publicise legacy prescription objects.
 export const SENSITIVE_PHOTO_KINDS = ['rx', 'receipt', 'document'] as const;
+/** Scalar text: strings pass, numbers/booleans stringify, objects
+ *  never become '[object Object]'. */
+function scalarText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint' || typeof x === 'boolean'
+      ? String(x)
+      : '';
+}
+/** Unknown JSON value as a record, or null for non-objects. */
+function asRecord(x: unknown): Record<string, unknown> | null {
+  return x && typeof x === 'object' ? x as Record<string, unknown> : null;
+}
+
 export function isSensitivePhotoKind(kind: string): boolean {
   return (SENSITIVE_PHOTO_KINDS as readonly string[]).includes(kind);
 }
@@ -252,7 +267,7 @@ export function rewriteSensitivePhotoUrls(
   if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
     if (seen.has(value)) return value;
     seen.add(value);
-    const proto = Object.getPrototypeOf(value);
+    const proto: unknown = Object.getPrototypeOf(value);
     if (proto !== Object.prototype && proto !== null) {
       // Entity/class instances (e.g. Notification rows returned as-is):
       // rewrite own enumerable fields in place — skipping them leaked
@@ -278,7 +293,13 @@ export function rewriteSensitivePhotoUrls(
  *  PUBLIC_API_URL env wins, then the platform-injected
  *  RAILWAY_PUBLIC_DOMAIN, then a strictly validated Host header
  *  (hostname[:port] only, proto http/https only) for local dev. */
-export function signedPhotoBaseUrl(req: any, env: NodeJS.ProcessEnv = process.env): string {
+export interface SignedPhotoRequest {
+  headers?: Record<string, string | string[] | undefined>;
+  protocol?: string;
+}
+export function signedPhotoBaseUrl(
+  req: SignedPhotoRequest | null | undefined, env: NodeJS.ProcessEnv = process.env,
+): string {
   const configured = (env.PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
   if (configured) {
     try {
@@ -288,9 +309,11 @@ export function signedPhotoBaseUrl(req: any, env: NodeJS.ProcessEnv = process.en
   }
   const railwayDomain = (env.RAILWAY_PUBLIC_DOMAIN ?? '').trim();
   if (/^[a-z0-9.-]+$/i.test(railwayDomain)) return `https://${railwayDomain}`;
-  const proto = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https')
+  const headerText = (v: string | string[] | undefined): string =>
+    (Array.isArray(v) ? v.join(',') : v ?? '');
+  const proto = headerText(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https')
     .split(',')[0].trim().toLowerCase();
-  const host = String(req?.headers?.host ?? '').trim().toLowerCase();
+  const host = headerText(req?.headers?.host).trim().toLowerCase();
   if ((proto !== 'https' && proto !== 'http')
     || !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host)) return '';
   return `${proto}://${host}`;
@@ -302,10 +325,14 @@ export function signedPhotoBaseUrl(req: any, env: NodeJS.ProcessEnv = process.en
  *  بصورتها المخزنة لا برابط موقّع هيموت بعد ساعة. */
 @Injectable()
 export class PrivatePhotoInterceptor implements NestInterceptor {
-  intercept(ctx: ExecutionContext, next: CallHandler): Observable<unknown> {
-    const req = ctx.switchToHttp().getRequest();
-    const path = String(req?.path ?? req?.url ?? '').split('?')[0];
-    if (String(req?.method ?? '').toUpperCase() === 'POST' && path.endsWith('/uploads/photo')) {
+  intercept(ctx: ExecutionContext, next: CallHandler<unknown>): Observable<unknown> {
+    const req = ctx.switchToHttp().getRequest<{
+      path?: string; url?: string; method?: string;
+      headers?: Record<string, string | string[] | undefined>; protocol?: string;
+      user?: { id?: unknown }; __dnStrictAuth?: unknown;
+    }>();
+    const path = (req?.path ?? req?.url ?? '').split('?')[0];
+    if ((req?.method ?? '').toUpperCase() === 'POST' && path.endsWith('/uploads/photo')) {
       return next.handle();
     }
     const baseUrl = signedPhotoBaseUrl(req);
@@ -444,17 +471,17 @@ export function parseVerificationDocumentRef(
  *  bucket is missing and must be created; anything else (e.g. "Invalid
  *  JWT") is a real failure. */
 export function isBucketNotFoundBody(bodyText: string): boolean {
-  let parsed: any = null;
+  let parsed: Record<string, unknown> | null = null;
   try {
-    parsed = JSON.parse(bodyText);
+    parsed = asRecord(JSON.parse(bodyText) as unknown);
   } catch {
     return false;
   }
-  if (!parsed || typeof parsed !== 'object') return false;
+  if (!parsed) return false;
   // `code` is the stable identifier Supabase docs tell you to branch on.
   if (parsed.code === 'NoSuchBucket') return true;
-  const text = `${parsed.error ?? ''} ${parsed.message ?? ''}`;
-  return String(parsed.statusCode) === '404' && /bucket not found/i.test(text);
+  const text = `${scalarText(parsed.error)} ${scalarText(parsed.message)}`;
+  return scalarText(parsed.statusCode) === '404' && /bucket not found/i.test(text);
 }
 
 /** Same 400-on-the-wire renderer: creating a bucket that already exists
@@ -462,22 +489,22 @@ export function isBucketNotFoundBody(bodyText: string): boolean {
  *  "BucketAlreadyExists",...}, not HTTP 409 — a boot race that created
  *  the bucket a millisecond earlier must not 502. */
 export function isBucketAlreadyExistsBody(bodyText: string): boolean {
-  let parsed: any = null;
+  let parsed: Record<string, unknown> | null = null;
   try {
-    parsed = JSON.parse(bodyText);
+    parsed = asRecord(JSON.parse(bodyText) as unknown);
   } catch {
     return false;
   }
-  if (!parsed || typeof parsed !== 'object') return false;
+  if (!parsed) return false;
   if (parsed.code === 'BucketAlreadyExists') return true;
-  const text = `${parsed.error ?? ''} ${parsed.message ?? ''}`;
-  return String(parsed.statusCode) === '409' && /already exists/i.test(text);
+  const text = `${scalarText(parsed.error)} ${scalarText(parsed.message)}`;
+  return scalarText(parsed.statusCode) === '409' && /already exists/i.test(text);
 }
 @Catch()
 export class MulterErrorFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
-    const res = ctx.getResponse();
+    const res = ctx.getResponse<ExpressResponse>();
     const code = (exception as { code?: string })?.code;
     if (code === 'LIMIT_FILE_SIZE' || code === 'LIMIT_FILE_COUNT'
       || code === 'LIMIT_FIELD_COUNT' || code === 'LIMIT_PART_COUNT') {
@@ -571,8 +598,15 @@ export class UploadsService {
    *  (isBucketNotFoundBody) and the server-side log must share one read. */
   private async readBodyText(res: Response): Promise<string> {
     try {
-      if (typeof (res as any).text === 'function') return String(await (res as any).text());
-      return JSON.stringify(await (res as any).json?.().catch(() => ({})));
+      // Same object, narrower view: method calls keep `res` as this.
+      const partial = res as {
+        text?: () => Promise<string>;
+        json?: () => Promise<unknown>;
+      };
+      if (typeof partial.text === 'function') return String(await partial.text());
+      if (typeof partial.json !== 'function') return JSON.stringify(undefined);
+      const parsedBody = await partial.json().catch((): unknown => ({}));
+      return JSON.stringify(parsedBody);
     } catch {
       return '';
     }
@@ -622,12 +656,13 @@ export class UploadsService {
    *  PUT and re-verify; fail CLOSED (502, no upload) when the
    *  config cannot be confirmed — above all a private bucket
    *  that reports public. */
-  private bucketConfigOk(body: any, isPublic: boolean): boolean {
-    if (!body || typeof body !== 'object') return false;
-    if (typeof body.public !== 'boolean' || body.public !== isPublic) return false;
-    const limit = body.file_size_limit;
+  private bucketConfigOk(body: unknown, isPublic: boolean): boolean {
+    const rec = asRecord(body);
+    if (!rec) return false;
+    if (typeof rec.public !== 'boolean' || rec.public !== isPublic) return false;
+    const limit = rec.file_size_limit;
     if (limit != null && (typeof limit !== 'number' || limit > MAX_PHOTO_BYTES)) return false;
-    const mimes = body.allowed_mime_types;
+    const mimes = rec.allowed_mime_types;
     if (mimes != null) {
       if (!Array.isArray(mimes)) return false;
       const allowed = new Set(Object.keys(MIME_TO_EXT));
@@ -639,8 +674,8 @@ export class UploadsService {
   private async verifyOrRepairBucket(
     cfg: { url: string; key: string }, bucket: string, isPublic: boolean, bodyText: string,
   ): Promise<void> {
-    let body: any = null;
-    try { body = JSON.parse(bodyText); } catch { /* handled below */ }
+    let body: unknown = null;
+    try { body = JSON.parse(bodyText) as unknown; } catch { /* handled below */ }
     if (this.bucketConfigOk(body, isPublic)) return;
     const put = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
       method: 'PUT',
@@ -656,8 +691,10 @@ export class UploadsService {
         headers: this.storageHeaders(cfg),
       });
       if (recheck.ok) {
-        let reBody: any = null;
-        try { reBody = JSON.parse(await this.readBodyText(recheck)); } catch { /* below */ }
+        let reBody: unknown = null;
+        try {
+          reBody = JSON.parse(await this.readBodyText(recheck)) as unknown;
+        } catch { /* below */ }
         if (this.bucketConfigOk(reBody, isPublic)) return;
       }
     } else {
@@ -849,7 +886,11 @@ export class UploadsService {
       if (res.status !== 404) {
         const t = await this.readBodyText(res);
         let missing = false;
-        try { const j = JSON.parse(t); missing = j?.code === 'NoSuchObject' || j?.code === 'NotFound' || String(j?.statusCode) === '404'; } catch { /* */ }
+        try {
+          const j = asRecord(JSON.parse(t) as unknown);
+          missing = j?.code === 'NoSuchObject' || j?.code === 'NotFound'
+            || scalarText(j?.statusCode) === '404';
+        } catch { /* */ }
         if (!missing) break;
       }
     }
@@ -859,8 +900,9 @@ export class UploadsService {
     // R56-F2b: نفس العارض (400 على السلك + الحالة الحقيقية في
     // الجسم) — «غير موجود» قد يصل 400 + NoSuchObject.
     try {
-      const parsed = JSON.parse(bodyText);
-      if (parsed?.code === 'NoSuchObject' || parsed?.code === 'NotFound' || String(parsed?.statusCode) === '404') {
+      const parsed = asRecord(JSON.parse(bodyText) as unknown);
+      if (parsed?.code === 'NoSuchObject' || parsed?.code === 'NotFound'
+        || scalarText(parsed?.statusCode) === '404') {
         return { deleted: true, path };
       }
     } catch { /* ليس JSON — يسقط على خطأ التخزين أدناه */ }
@@ -1006,7 +1048,7 @@ export class UploadsService {
 export class UploadRateGuard implements CanActivate {
   constructor(private uploads: UploadsService) {}
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest();
+    const req = ctx.switchToHttp().getRequest<{ user?: { id?: string } }>();
     if (req?.user?.id) await this.uploads.assertUploadRate(req.user.id);
     return true;
   }
@@ -1047,7 +1089,7 @@ export class UploadsController {
     @Param('kind') kind: string, @Param('userId') userId: string,
     @Param('file') file: string,
     @Query('b') bucket: string, @Query('exp') exp: string, @Query('sig') sig: string,
-    @Res() res: any,
+    @Res() res: ExpressResponse,
   ) {
     const path = `${kind}/${userId}/${file}`;
     if (!verifyPrivatePhoto(bucket ?? '', path, Number(exp), sig ?? '')) {
