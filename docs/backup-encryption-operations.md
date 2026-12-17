@@ -73,6 +73,63 @@ Rotate immediately (and treat old backups as exposed) if the key may
 have leaked: shared host compromise, key pasted anywhere, custodian
 change. Rotation does not protect already-copied ciphertext.
 
+## RPO / RTO — UNSET (owner approval pending)
+
+**RPO target: UNSET. RTO target: UNSET.** No RPO/RTO objective has
+been approved by the owner yet, so none is promised anywhere: until
+the owner sets and approves both numbers, the only honest statement
+is the measured-synthetic section below plus "production RPO is
+unbounded while nothing is activated". When the owner approves
+targets, record them here with the approval date, then re-measure
+at production-shaped size and schedule a drill against them before
+claiming either is met.
+
+## Local drill evidence — 2026-12-17 (P3, synthetic only, main 4085475)
+
+Isolated local Postgres 16.4, synthetic schema (6 tables, 3,562
+rows: users/businesses/orders/wallet_txns/app_config/audit_log,
+RLS + deny-all policy on every table, enum/FK/identity/jsonb/
+bytea/text[]/date/timestamptz). No production data, no production
+activation, throwaway local key (0600 file) only.
+
+- Encrypted create via the real `BackupService`
+  (`PLATFORM_BACKUP_ENABLED` + `BACKUP_ENCRYPTION_REQUIRED` locally):
+  `ready`, `.json.gz.enc`, 142,726 bytes, stored sha256 = file
+  sha256, plaintext sample absent from ciphertext.
+- Restore via `tools/restore-backup.js` into an empty isolated DB
+  with `--sha256`: `RESTORE OK`, every table count + content
+  sha256 matched the manifest; independent check: counts and money
+  sums identical (orders total, wallet balances, wallet txns), FK
+  orphans 0, RLS 6/6, sample rows identical (incl. the jsonb
+  `__bytea_b64` look-alike staying JSON), identity sequence resumed
+  at 2001. `audit_log` restored 50 vs 51 in source — the
+  `backup.created` audit row is written after the snapshot, as the
+  manifest coverage limits already state.
+- Refusals, all exit 1 with zero tables written and never reported
+  as success: wrong key, missing key, 1-byte tamper, truncated
+  file, `--sha256` mismatch, plaintext file (default and in
+  required mode even with `--allow-plaintext`), non-empty target.
+- Corrupted manifest content hash (valid encryption): restore
+  verification failed, whole transaction rolled back, target left
+  empty; retry on the same DB with the good file succeeded.
+- Interrupted creation: forced timeout mid-build left a `failed`
+  row, zero chunks, honest error; a stale `running` row with a
+  chunk was reaped to `failed` (chunk deleted) and the next create
+  succeeded; required-encryption with no key, and a 0644 key file,
+  both refused before any backup row was created.
+- Unit suites: 7 backup suites / 100 tests PASS
+  (`--maxWorkers=1`).
+- Synthetic timings under shared-VM load (not an RTO): create
+  ~6.6 s, restore ~3.5 s wall for this 142 KB file.
+
+Still missing before any production activation: owner-approved
+RPO/RTO (UNSET above), real key custody (password manager +
+platform secret store, second custodian), offsite destination,
+nightly schedule enablement, media (Storage) backup cadence,
+production-shaped restore timing, and the owner's separate
+explicit activation approval. Nothing in this drill activated
+anything.
+
 ## RPO / RTO — measured synthetic, production unproven
 
 Synthetic scale only (13,501 rows / 7 tables / ~134 KB encrypted DB
