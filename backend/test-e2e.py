@@ -44,7 +44,92 @@ REF = f"ref-{int(time.time())}"
 BASE = os.environ.get("E2E_BASE", "http://localhost:3000")
 results = []
 
-def call(method, path, token=None, body=None, timeout=10):
+# Harness robustness (Python FULL local 2026-12-17): access tokens live
+# 10 minutes (ACCESS_TOKEN_TTL_SECONDS) and the real client refreshes
+# silently, but this suite holds login tokens in variables for its
+# whole run — on a slow local stack that exceeds 10 min, admin calls
+# then 401 «جلستك انتهت» mid-suite (R17, ~check 1566) and the next
+# ["id"] deref crashes the run. call() therefore does what the client
+# does: capture the dn_refresh cookie issued alongside each access
+# token, and on that exact 401 refresh ONCE and retry (the guard
+# rejected the first attempt before any handler ran, so the retry
+# cannot double-apply a mutation); later calls passing the old
+# variable resolve through the alias map. A revoked/deleted/suspended
+# session fails the refresh too, so expected-401 checks keep their
+# teeth, and tokens issued without a refresh cookie (impersonation)
+# are never retried. Same class as the auth-429 retry below: the
+# product guard is untouched. Transport timeout is 180 s for the
+# same reason: under local load a verify-email took >10 s and the
+# uncaught TimeoutError killed the run at check ~557 (2026-12-17);
+# timing checks measure elapsed themselves, so this weakens none.
+# (180 s since 2026-12-17 run 7: one PATCH took 94 s server-side
+# under load average ~18 and the 60 s cap killed the run at 1568.)
+_REFRESH_CREDS = {}   # access token -> ("cookie"|"body", refresh value)
+_TOKEN_ALIAS = {}     # superseded access token -> newest access token
+_REFRESH_LOCK = _r61_threading.Lock()
+# Step-up freshness is 15 min (STEP_UP_FRESH_MS): on a slow stack
+# sensitive admin actions then 403 STEP_UP_REQUIRED even with a
+# refreshed access token (refresh does not move authTimeAt). The
+# real client re-enters the password; call() does the same for
+# tokens whose login password the harness itself supplied.
+_STEPUP_PASSWORDS = {}  # access token -> login password
+
+def _resolve_access(token):
+    seen = set()
+    while token in _TOKEN_ALIAS and token not in seen:
+        seen.add(token)
+        token = _TOKEN_ALIAS[token]
+    return token
+
+def _capture_refresh(body, headers):
+    if not isinstance(body, dict) or not body.get("token"):
+        return
+    m = re.search(r"dn_refresh=([^;]+)", headers.get("Set-Cookie") or "")
+    if m:
+        _REFRESH_CREDS[body["token"]] = ("cookie", m.group(1))
+    elif body.get("refreshToken"):
+        _REFRESH_CREDS[body["token"]] = ("body", body["refreshToken"])
+
+def _refresh_access(old):
+    """Exchange the stored refresh credential for a fresh access
+    token; returns it, or None when the session is really dead."""
+    with _REFRESH_LOCK:
+        newest = _resolve_access(old)
+        if newest != old:
+            return newest  # another thread already refreshed it
+        cred = _REFRESH_CREDS.get(old)
+        if not cred:
+            return None
+        kind, value = cred
+        req = urllib.request.Request(BASE + "/auth/refresh", method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("x-dn-client", "web")
+        if kind == "cookie":
+            req.add_header("Cookie", "dn_refresh=" + value)
+            data = b"{}"
+        else:
+            data = json.dumps({"refreshToken": value}).encode()
+        try:
+            with urllib.request.urlopen(req, data=data, timeout=60) as r:
+                status, headers = r.status, dict(r.headers)
+                body = json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            status, headers, body = e.code, dict(e.headers), {}
+        if status in (200, 201) and isinstance(body, dict) and body.get("token"):
+            _TOKEN_ALIAS[old] = body["token"]
+            _capture_refresh(body, headers)
+            if old in _STEPUP_PASSWORDS:
+                _STEPUP_PASSWORDS[body["token"]] = _STEPUP_PASSWORDS[old]
+            print("NOTE harness: access token refreshed after 401 (10-min TTL, slow local stack)")
+            return body["token"]
+        _REFRESH_CREDS.pop(old, None)
+        return None
+
+def _session_expired(status, body):
+    return (status == 401 and isinstance(body, dict)
+            and "جلستك انتهت" in str(body.get("message", "")))
+
+def _call_once(method, path, token, body, timeout):
     # Round 8: Arabic query values (e.g. ?specialization=محاسبة) must be
     # percent-encoded — urllib sends the raw path as ASCII otherwise.
     path = urllib.parse.quote(path, safe="/:?&=%")
@@ -55,12 +140,58 @@ def call(method, path, token=None, body=None, timeout=10):
     data = json.dumps(body).encode() if body is not None else None
     try:
         with urllib.request.urlopen(req, data=data, timeout=timeout) as r:
-            return r.status, json.loads(r.read() or b"{}")
+            return r.status, json.loads(r.read() or b"{}"), dict(r.headers)
     except urllib.error.HTTPError as e:
         try:
-            return e.code, json.loads(e.read() or b"{}")
+            return e.code, json.loads(e.read() or b"{}"), dict(e.headers)
         except Exception:
-            return e.code, {}
+            return e.code, {}, dict(e.headers)
+
+def _step_up_access(tok):
+    """Re-prove the login password (POST /auth/step-up) and return the
+    stepped-up access token, or None when the password is unknown to
+    the harness or the step-up itself is refused."""
+    pw = _STEPUP_PASSWORDS.get(tok)
+    if not pw:
+        return None
+    with _REFRESH_LOCK:
+        newest = _resolve_access(tok)
+        if newest != tok and _STEPUP_PASSWORDS.get(newest):
+            tok = newest
+            pw = _STEPUP_PASSWORDS[tok]
+        status, resp, headers = _call_once(
+            "POST", "/auth/step-up", tok, {"password": pw}, 60)
+        if status in (200, 201) and isinstance(resp, dict) and resp.get("token"):
+            _TOKEN_ALIAS[tok] = resp["token"]
+            _STEPUP_PASSWORDS[resp["token"]] = pw
+            if tok in _REFRESH_CREDS:
+                _REFRESH_CREDS[resp["token"]] = _REFRESH_CREDS[tok]
+            print("NOTE harness: step-up re-proved after STEP_UP_REQUIRED (15-min freshness, slow local stack)")
+            return resp["token"]
+        return None
+
+def call(method, path, token=None, body=None, timeout=180):
+    if token:
+        token = _resolve_access(token)
+    status, resp, headers = _call_once(method, path, token, body, timeout)
+    _capture_refresh(resp, headers)
+    if (path in ("/auth/login", "/auth/login-email") and isinstance(body, dict)
+            and body.get("password") and isinstance(resp, dict) and resp.get("token")):
+        _STEPUP_PASSWORDS[resp["token"]] = body["password"]
+    if token and _session_expired(status, resp) and not path.startswith("/auth/refresh"):
+        fresh = _refresh_access(token)
+        if fresh and fresh != token:
+            token = fresh
+            status, resp, headers = _call_once(method, path, token, body, timeout)
+            _capture_refresh(resp, headers)
+    if (token and status == 403 and isinstance(resp, dict)
+            and "STEP_UP_REQUIRED" in str(resp.get("message", ""))
+            and not path.startswith("/auth/step-up")):
+        fresh = _step_up_access(token)
+        if fresh and fresh != token:
+            status, resp, headers = _call_once(method, path, fresh, body, timeout)
+            _capture_refresh(resp, headers)
+    return status, resp
 
 def get_code(email):
     """R36: activation code via the test-only endpoint (file outbox).
@@ -73,18 +204,29 @@ def get_code(email):
     return b["code"]
 
 
-def call_raw(method, path, token=None):
-    """Like call() but returns (status, headers, decoded text) — for the
-    R15 CSV export, which is text/csv, not JSON (json.loads would crash)."""
+def _call_raw_once(method, path, token):
     path = urllib.parse.quote(path, safe="/:?&=%")
     req = urllib.request.Request(BASE + path, method=method)
     if token:
         req.add_header("Authorization", "Bearer " + token)
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=180) as r:
             return r.status, dict(r.headers), r.read().decode("utf-8-sig")
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read().decode("utf-8-sig", "ignore")
+
+def call_raw(method, path, token=None):
+    """Like call() but returns (status, headers, decoded text) — for the
+    R15 CSV export, which is text/csv, not JSON (json.loads would crash).
+    Same transparent refresh-on-401 as call()."""
+    if token:
+        token = _resolve_access(token)
+    status, headers, text = _call_raw_once(method, path, token)
+    if token and status == 401 and "جلستك انتهت" in text:
+        fresh = _refresh_access(token)
+        if fresh and fresh != token:
+            status, headers, text = _call_raw_once(method, path, fresh)
+    return status, headers, text
 
 def check(name, cond, detail=""):
     results.append((name, bool(cond), detail))
@@ -1228,33 +1370,55 @@ s, jvp = call("POST", f"/vendors/{jv_id}/products", customer, {"description": "�
 check("D8c test product on vendor", s in (200, 201) and jvp.get("id"), jvp)
 s, jv_both = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"revenueModel": "both"})
 check("D8c vendor flipped to both so commission accrues (R65)", s == 200 and (jv_both.get("vendor") or {}).get("revenueModel") == "both", jv_both)
-s, cash_order = call("POST", "/orders", customer, {
-    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+# CUS-101 (2026-12-17): the jv vendor's owner IS the `customer` account
+# (join request above), and the server now refuses an owner ordering
+# from his own business (403 «ده نشاطك») — that guard is intended and
+# must not be weakened. The buyer here (and in D3/F6/F12 below, same
+# vendor) is therefore a SEPARATE registered+verified customer, same
+# register-email + verify-email pattern as the mail/R48/F6 users;
+# `customer` stays on the vendor side (confirm/deliver). A failed
+# order creation must FAIL these checks, never crash the suite with
+# KeyError on cash_order["id"] (Python FULL 2026-12-17 stopped there).
+_D8C_BUYER_MAIL = f"d8c-buyer{int(time.time())}@example.com"
+s, _d8c_reg = call("POST", "/auth/register-email", body={"fullName": "عميل نقدي اختبار عام", "email": _D8C_BUYER_MAIL, "password": "secret123", "phone": _r61_phone()})
+check("D8c separate buyer registered (not the vendor owner)", s in (200, 201) and _d8c_reg.get("sent") is True, _d8c_reg)
+s, _d8c_ver = call("POST", "/auth/verify-email", body={"email": _D8C_BUYER_MAIL, "code": get_code(_D8C_BUYER_MAIL)}) if _d8c_reg.get("sent") is True else (0, {})
+check("D8c separate buyer verified/activated", s in (200, 201) and _d8c_ver.get("token"), f"got {s}")
+d8c_buyer = _d8c_ver.get("token")
+_jvp_id = jvp.get("id")
+s, cash_order = call("POST", "/orders", d8c_buyer, {
+    "vendorId": jv_id, "items": [{"productId": _jvp_id, "quantity": 1}],
     "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
 })
-check("D8c customer->merchant cash order created (COD)", s in (200, 201) and cash_order.get("paymentStatus") == "pending_cod", cash_order.get("paymentStatus"))
-s, b = call("PATCH", f"/orders/{cash_order['id']}/status", customer, {"status": "confirmed"})
-check("D8c vendor confirms cash order -> delivery task created", s == 200 and b.get("status") == "confirmed", b.get("status"))
-# audit-decisions-6: COD commission accrues only at delivery (collected),
-# so deliver the cash order before asserting commission owed.
-s, b = call("PATCH", f"/orders/{cash_order['id']}/status", customer, {"status": "delivered"})
-check("D8c vendor marks cash order delivered (COD collected)", s == 200 and b.get("status") == "delivered", b.get("status"))
+_cash_ok = s in (200, 201) and cash_order.get("paymentStatus") == "pending_cod" and bool(cash_order.get("id"))
+check("D8c customer->merchant cash order created (COD)", _cash_ok, cash_order.get("paymentStatus") if _cash_ok else (s, cash_order))
+cash_oid = cash_order.get("id") if _cash_ok else None
+if cash_oid:
+    s, b = call("PATCH", f"/orders/{cash_oid}/status", customer, {"status": "confirmed"})
+    check("D8c vendor confirms cash order -> delivery task created", s == 200 and b.get("status") == "confirmed", b.get("status"))
+    # audit-decisions-6: COD commission accrues only at delivery (collected),
+    # so deliver the cash order before asserting commission owed.
+    s, b = call("PATCH", f"/orders/{cash_oid}/status", customer, {"status": "delivered"})
+    check("D8c vendor marks cash order delivered (COD collected)", s == 200 and b.get("status") == "delivered", b.get("status"))
+else:
+    check("D8c vendor confirms cash order -> delivery task created", False, f"no cash order id: {cash_order}")
+    check("D8c vendor marks cash order delivered (COD collected)", False, f"no cash order id: {cash_order}")
 s, comm = call("POST", f"/subscriptions/vendor/{jv_id}/commission-cash-paid", admin, {"amount": 50, "method": "cash"})
-check("D8c merchant->owner commission cash recorded", s in (200, 201) and float(comm.get("amount")) == 50 and comm.get("method") == "cash", comm)
+check("D8c merchant->owner commission cash recorded", s in (200, 201) and comm.get("amount") is not None and float(comm.get("amount")) == 50 and comm.get("method") == "cash", comm)
 
 # D3 — suspend is fully reversible for ordering (test vendor jv)
 s, b = call("POST", f"/subscriptions/vendor/{jv_id}/suspend", admin)
 check("D3 owner suspends vendor", s in (200, 201) and b.get("status") == "suspended", b.get("status"))
-s, blocked = call("POST", "/orders", customer, {
-    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+s, blocked = call("POST", "/orders", d8c_buyer, {
+    "vendorId": jv_id, "items": [{"productId": _jvp_id, "quantity": 1}],
     "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
 })
 check("D3 ordering blocked while suspended", s == 400, blocked)
 s, vs2 = call("GET", f"/subscriptions/vendor/{jv_id}", admin)
-s, b = call("POST", f"/subscriptions/{vs2['id']}/mark-cash-paid", admin)
+s, b = call("POST", f"/subscriptions/{vs2.get('id')}/mark-cash-paid", admin)
 check("D3 mark-cash-paid on suspended subscription", s in (200, 201) and b.get("status") == "active", b.get("status"))
-s, ok_order = call("POST", "/orders", customer, {
-    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+s, ok_order = call("POST", "/orders", d8c_buyer, {
+    "vendorId": jv_id, "items": [{"productId": _jvp_id, "quantity": 1}],
     "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
 })
 check("D3 ordering works again after cash-paid (vendor re-activated)", s in (200, 201) and ok_order.get("status") == "new", ok_order.get("status"))
@@ -1262,8 +1426,8 @@ s, b = call("POST", f"/subscriptions/vendor/{jv_id}/suspend", admin)
 check("D3 suspend again for reactivate-path check", s in (200, 201) and b.get("status") == "suspended", b.get("status"))
 s, b = call("POST", f"/subscriptions/vendor/{jv_id}/reactivate", admin)
 check("D3 reactivate endpoint clears suspension", s in (200, 201) and b.get("vendor", {}).get("status") == "approved", b)
-s, ok2 = call("POST", "/orders", customer, {
-    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+s, ok2 = call("POST", "/orders", d8c_buyer, {
+    "vendorId": jv_id, "items": [{"productId": _jvp_id, "quantity": 1}],
     "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
 })
 check("D3 ordering works again after reactivate", s in (200, 201), ok2.get("status"))
@@ -1559,21 +1723,27 @@ check("F3 vendor's own approval notification has no approve/reject actions", s =
 check("F3 (R35 item-29) vendor's own order notification carries the view-only order_review deep-link", s == 200 and any((n.get("data") or {}).get("actionKind") == "order_review" for n in own_approval), own_approval[:1])
 
 # F6 — owner hard-deletes: order, booking, user
-s, jvp_now = call("GET", f"/products/{jvp['id']}")
-stock_before = float(jvp_now.get("stock")) if s == 200 else None
-s, del_ord = call("POST", "/orders", customer, {
-    "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
+s, jvp_now = call("GET", f"/products/{_jvp_id}")
+stock_before = float(jvp_now.get("stock")) if s == 200 and jvp_now.get("stock") is not None else None
+# CUS-101: scratch order on jv by the separate D8c buyer, not its owner.
+s, del_ord = call("POST", "/orders", d8c_buyer, {
+    "vendorId": jv_id, "items": [{"productId": _jvp_id, "quantity": 1}],
     "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
 })
 check("F6 scratch order created for delete test", s in (200, 201) and del_ord.get("id"), del_ord)
-del_oid = del_ord["id"]
-expect403("F6 customer cannot delete an order", "DELETE", f"/orders/{del_oid}", mail_token)
-s, b = call("DELETE", f"/orders/{del_oid}", admin)
-check("F6 owner hard-deletes the order", s == 200 and b.get("deleted") is True, b)
-s, b = call("GET", f"/orders/{del_oid}", admin)
-check("F6 deleted order is gone", s == 404, b)
-s, jvp_after = call("GET", f"/products/{jvp['id']}")
-check("F6 deleted order returns its stock", s == 200 and stock_before is not None and float(jvp_after.get("stock")) == stock_before, (stock_before, jvp_after.get("stock")))
+del_oid = del_ord.get("id")
+if del_oid:
+    expect403("F6 customer cannot delete an order", "DELETE", f"/orders/{del_oid}", mail_token)
+    s, b = call("DELETE", f"/orders/{del_oid}", admin)
+    check("F6 owner hard-deletes the order", s == 200 and b.get("deleted") is True, b)
+    s, b = call("GET", f"/orders/{del_oid}", admin)
+    check("F6 deleted order is gone", s == 404, b)
+else:
+    check("F6 customer cannot delete an order", False, f"no scratch order id: {del_ord}")
+    check("F6 owner hard-deletes the order", False, f"no scratch order id: {del_ord}")
+    check("F6 deleted order is gone", False, f"no scratch order id: {del_ord}")
+s, jvp_after = call("GET", f"/products/{_jvp_id}")
+check("F6 deleted order returns its stock", s == 200 and stock_before is not None and jvp_after.get("stock") is not None and float(jvp_after.get("stock")) == stock_before, (stock_before, jvp_after.get("stock")))
 s, del_bk = call("POST", "/bookings", customer, {
     "resourceId": field_res["id"], "date": FIELD_DATE2, "startTime": "16:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
@@ -1629,10 +1799,17 @@ check("F7 booking cancel is fast server-side (<5s)", s in (200, 201) and f7_cx.g
 # F12 — tickets carry the real sender name + booking code
 s, me_cust = call("GET", "/auth/me", customer)
 cust_name = me_cust.get("fullName") if s == 200 else None
-s, tk12 = call("POST", "/tickets", customer, {"type": "order_issue", "orderId": cash_order["id"], "subject": "تذكرة اختبار F12 — طلب"})
+# CUS-101: the cash order's buyer is the separate D8c customer, so the
+# «own order» ticket is his, and senderName must be HIS name.
+s, me_buyer = call("GET", "/auth/me", d8c_buyer)
+buyer_name = me_buyer.get("fullName") if s == 200 else None
+s, tk12 = call("POST", "/tickets", d8c_buyer, {"type": "order_issue", "orderId": cash_order.get("id"), "subject": "تذكرة اختبار F12 — طلب"})
 check("F12 ticket on own order created", s in (200, 201) and tk12.get("id"), tk12)
-s, tk12d = call("GET", f"/tickets/{tk12['id']}", admin)
-check("F12 ticket detail shows real senderName + orderNumber", s == 200 and tk12d.get("senderName") == cust_name and tk12d.get("orderNumber") == cash_order["orderNumber"], (tk12d.get("senderName"), tk12d.get("orderNumber")))
+if tk12.get("id"):
+    s, tk12d = call("GET", f"/tickets/{tk12['id']}", admin)
+    check("F12 ticket detail shows real senderName + orderNumber", s == 200 and buyer_name is not None and tk12d.get("senderName") == buyer_name and tk12d.get("orderNumber") == cash_order.get("orderNumber"), (tk12d.get("senderName"), tk12d.get("orderNumber")))
+else:
+    check("F12 ticket detail shows real senderName + orderNumber", False, f"no ticket id: {tk12}")
 s, tk12b = call("POST", "/tickets", customer, {"type": "booking_issue", "bookingId": day_bk["id"], "subject": "تذكرة اختبار F12 — حجز"})
 check("F12 ticket on own booking created", s in (200, 201) and tk12b.get("id"), tk12b)
 s, tk12bd = call("GET", f"/tickets/{tk12b['id']}", admin)
@@ -1807,6 +1984,8 @@ def w2_call_long(method, path, token=None, body=None, timeout=60):
     """Like call() but with a caller-chosen timeout — the heavy first
     delete runs for seconds, and call()'s 10 s timeout would abort the
     client mid-cascade (which is exactly the bug this round fixes)."""
+    if token:
+        token = _resolve_access(token)
     path = urllib.parse.quote(path, safe="/:?&=%")
     req = _w2_urllib_request.Request(BASE + path, method=method)
     req.add_header("Content-Type", "application/json")
@@ -1968,13 +2147,20 @@ psql(f"""INSERT INTO notifications (id, "userId", type, "titleAr", "bodyAr", dat
         jsonb_build_object('vendorId', '{_w2_heavy_vid}', 'orderId', uuid_generate_v4()::text), false, now()
         FROM generate_series(1, {_w2_nn}) g;""")
 _w2_heavy_result = {}
+_w2_first_started = _w2_threading.Event()
 def _w2_first_delete():
     _t = time.time()
+    _w2_first_started.set()
     _s, _b = w2_call_long("DELETE", f"/admin/users/{_w2_heavy_uid}", admin, timeout=120)
     _w2_heavy_result.update(status=_s, body=_b, elapsed=time.time() - _t)
 _w2_thread = _w2_threading.Thread(target=_w2_first_delete, daemon=True)
 _w2_thread.start()
-time.sleep(0.05)  # land the second attempt while the first is still cascading
+# Land the second attempt while the first is still cascading. Wait for
+# the thread to actually be running first: a blind 50 ms sleep lost
+# the race on a loaded local stack (2026-12-17) — the "second" delete
+# reached the server first and cascaded, and the thread got the 409.
+_w2_first_started.wait(timeout=10)
+time.sleep(0.05)
 _w2_t0 = time.time()
 s, _w2_second = call("DELETE", f"/admin/users/{_w2_heavy_uid}", admin)
 _w2_second_elapsed = time.time() - _w2_t0
@@ -8998,10 +9184,22 @@ check("R26 W3-B merchant user deleted in cleanup",
       s == 200 and _w3b_udel.get("deleted") is True, (_w3b_udel, s))
 
 # --- W3: the owner's OWN orders never block ---
+# CUS-101 (2026-12-17): the owner can no longer place that order via
+# the API at all (403 «ده نشاطك» — pin it), so the live own-order
+# fixture is a legacy row inserted directly (psql fixture pattern,
+# like the W2 bulk orders). The delete guard must still treat it as
+# the owner's own data, never as another customer's live order.
 _w3c_mtok, _w3c_muid, _w3c_vid, _w3c_pid, _w3c_name = _r26_merchant("w3c")
-_w3c_o = _r26_unpaid_order(_w3c_vid, _w3c_pid, tok=_w3c_mtok)
-check("R26 W3-C fixture: the merchant placed an order on his own business",
-      _w3c_o.get("userId") == _w3c_muid and _w3c_o.get("status") == "awaiting_payment_confirmation", _w3c_o)
+s, _w3c_self = call("POST", "/orders", _w3c_mtok, {"vendorId": _w3c_vid, "items": [{"productId": _w3c_pid, "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
+check("R26 W3-C owner self-order refused 403 (CUS-101 guard)",
+      s == 403 and "ده نشاطك" in str(_w3c_self.get("message", "")), (_w3c_self, s))
+_w3c_onum = f"R26W3C-{int(time.time())}"
+psql(f"""INSERT INTO orders (id, "orderNumber", "userId", "vendorId", status, "paymentStatus",
+        subtotal, "deliveryFee", total, "deliveryType", "paymentMethod", place, "createdAt", "updatedAt")
+        VALUES (uuid_generate_v4(), '{_w3c_onum}', '{_w3c_muid}', '{_w3c_vid}',
+        'awaiting_payment_confirmation', 'awaiting_payment_confirmation', 60, 0, 60, 'pickup', 'vodafone_cash', 'ديرب نجم', now(), now());""")
+check("R26 W3-C fixture: legacy own live order exists on his business (SQL fixture)",
+      psql(f"SELECT COUNT(*) FROM orders WHERE \"orderNumber\"='{_w3c_onum}' AND \"userId\"='{_w3c_muid}' AND \"vendorId\"='{_w3c_vid}' AND status='awaiting_payment_confirmation'").strip() == "1")
 s, _w3c_del = call("DELETE", f"/vendors/{_w3c_vid}", admin)
 check("R26 W3 business delete with only the owner's own live order succeeds (own orders never block)",
       s == 200 and _w3c_del.get("deleted") is True, (_w3c_del, s))
