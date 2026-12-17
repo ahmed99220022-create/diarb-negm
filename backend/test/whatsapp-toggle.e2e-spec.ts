@@ -163,6 +163,6 @@ describe('WhatsApp toggle (owner panel)', () => {
     expect(bad.status).toBe(403);
     const err = await fetch(BASE + '/whatsapp/embedded-signup-return?error=access_denied&state=whatsapp-activation');
     expect(err.status).toBe(200);
-    expect(await err.text()).toContain('أُلغيت');
+    expect(await err.text()).toContain('عملية الربط اتلغت في Meta');
   });
 });
