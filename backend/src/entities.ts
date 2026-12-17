@@ -847,6 +847,13 @@ export class Vendor {
    *  من المورد نفسه (BookableResource.depositAmount)، والطاولة
    *  إجماليها هو العربون نفسه — فالمبلغ ده مبيسريش عليهم. */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) depositAmount?: number | null;
+  /** Gap ops G (2026-12-17): pending-join escalation stamp — set by
+   *  the CAS claim in OpsService.escalatePendingOps when a vendor
+   *  sat 'pending' past the threshold and the owner was reminded.
+   *  NULL = never escalated; the claim (pending + stamp IS NULL) is
+   *  what makes the reminder exactly-once. Migration:
+   *  gap-ops-g-pending-escalation.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) pendingEscalatedAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @Column({ default: 0 }) ratingCount!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -2252,6 +2259,7 @@ export class VendorViolation {
  *  table (TicketInternalNote) and are never returned to customers. */
 @Entity('support_tickets')
 @Index(['ticketNumber'], { unique: true })
+@Index('IDX_tickets_creator_idempotency', ['createdById', 'idempotencyKey'], { unique: true })
 @Index(['createdById'])
 @Index('IDX_arch_tickets_status_created', ['status', 'createdAt'])
 @Index('IDX_arch_tickets_assignee_status', ['assigneeId', 'status'])
@@ -2274,6 +2282,17 @@ export class SupportTicket {
   @Column({ type: 'varchar', default: 'medium' }) priority!: TicketPriority;
   @Column({ type: 'varchar', default: 'new' }) status!: TicketStatus;
   @Column({ nullable: true }) assigneeId?: string;
+  /** Gap ops G (2026-12-17): client idempotency key for POST
+   *  /tickets (same contract as orders): same creator + same key
+   *  replays the original ticket instead of a duplicate complaint
+   *  + duplicate owner bell. Unique (createdById, idempotencyKey);
+   *  NULLs never collide. Migration:
+   *  gap-ops-g-pending-escalation.sql. */
+  @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
+  /** Gap ops G: stale-ticket escalation stamp (see Vendor.
+   *  pendingEscalatedAt). Cleared on reopen so a reopened ticket
+   *  can escalate again in its new episode. */
+  @Column({ type: 'timestamptz', nullable: true }) pendingEscalatedAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) firstResponseAt?: Date;
   @Column({ type: 'timestamptz', nullable: true }) resolvedAt?: Date;
   @Column({ type: 'timestamptz', nullable: true }) closedAt?: Date;
@@ -2385,6 +2404,9 @@ export class VendorTeamInvitation {
    *  القبول. NULL = عضوية دائمة. Migration:
    *  prio-roles-grant-duration.sql. */
   @Column({ type: 'timestamptz', nullable: true }) expiresAt?: Date | null;
+  /** Gap ops G (2026-12-17): pending-invitation reminder stamp
+   *  (see Vendor.pendingEscalatedAt). */
+  @Column({ type: 'timestamptz', nullable: true }) pendingEscalatedAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) respondedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
@@ -2414,6 +2436,10 @@ export class CompanyTask {
    *  instead of dangling at a deleted user id. The explicit type is
    *  required: `string | null` reflects as Object without it. */
   @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  /** Gap ops G (2026-12-17): overdue-task escalation stamp (see
+   *  Vendor.pendingEscalatedAt). Cleared when dueDate/status moves
+   *  in updateTask so a re-dated task can escalate again. */
+  @Column({ type: 'timestamptz', nullable: true }) pendingEscalatedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -2557,6 +2583,10 @@ export class AdCampaign {
   @Column({ default: 0 }) clicks!: number;
   @Column({ nullable: true }) reviewedBy?: string;
   @Column({ nullable: true }) reviewNote?: string;
+  /** Gap ops G (2026-12-17): pending free-ad escalation stamp (see
+   *  Vendor.pendingEscalatedAt). Paid ads escalate through the
+   *  receipt sweep; free listings had no path at all. */
+  @Column({ type: 'timestamptz', nullable: true }) pendingEscalatedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

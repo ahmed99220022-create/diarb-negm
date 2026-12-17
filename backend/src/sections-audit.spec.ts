@@ -55,10 +55,15 @@ describe('sections audit — badge workflow notifies', () => {
   it('document review approved/rejected reaches the vendor owner', async () => {
     const svc = opsSvc();
     const doc: any = { id: '44444444-4444-4444-8444-444444444444', vendorId: VID, docType: 'سجل تجاري', status: 'pending' };
-    svc.docs = { findOne: async () => doc, find: async () => [doc], save: async (x: any) => x };
+    svc.docs = {
+      findOne: async () => doc, find: async () => [doc], save: async (x: any) => x,
+      // Gap ops G: review claims via conditional update.
+      update: async (_w: any, patch: any) => { Object.assign(doc, patch); return { affected: 1 }; },
+    };
     svc.verifs = {
       findOne: async () => ({ vendorId: VID, status: 'docs_pending', documentsComplete: false }),
       save: async (x: any) => x, create: (x: any) => x,
+      update: async () => ({ affected: 1 }),
     };
     await svc.reviewDocument(VID, doc.id, ADMIN, 'rejected', 'الصورة مش واضحة');
     expect(svc.notify).toHaveBeenCalledWith(OWNER, 'vendor',
@@ -72,7 +77,13 @@ describe('sections audit — badge workflow notifies', () => {
       vendorId: VID, status: 'unverified', documentsComplete: true, phoneVerified: true,
       violationsCount: 0, openComplaints: 0, completedOrders: 20, avgRating: 5,
     };
-    svc.verifs = { findOne: async () => verif, save: async (x: any) => x, create: (x: any) => x };
+    svc.verifs = {
+      findOne: async () => verif, save: async (x: any) => x, create: (x: any) => x,
+      // Gap ops G: grant/revoke claim via conditional update;
+      // violation count is an atomic increment.
+      update: async (_w: any, patch: any) => { Object.assign(verif, patch); return { affected: 1 }; },
+      increment: async () => ({ affected: 1 }),
+    };
     svc.orders = { count: async () => 20, find: async () => [] };
     svc.tickets = { count: async () => 0 };
     svc.violations = { create: (x: any) => x, save: async (x: any) => x };

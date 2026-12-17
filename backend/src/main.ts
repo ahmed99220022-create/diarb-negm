@@ -960,6 +960,15 @@ async function bootstrap() {
     // EXCLUSIVE (default): sweepStaleOrders notifies before stamping
     // staleRemindedAt, so concurrent runs would duplicate reminders.
     sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000);
+    // Gap ops G (2026-12-17): pending items with no escalation —
+    // vendor join / free ad / ticket / team invitation / overdue
+    // task — remind the actor who can move them, exactly once per
+    // pending episode. Every 6h on the same timer; thresholds are
+    // 24-72h so 6h cadence lands well inside them.
+    // Concurrent-safe: CAS claim (still-pending +
+    // pendingEscalatedAt IS NULL) before any notify, per row.
+    const opsSvc = app.get(OpsService);
+    sched.registerIntervalTask('escalate-pending-ops', () => opsSvc.escalatePendingOps(), 6 * 60 * 60 * 1000, { exclusive: false });
     // الطلب الدوري المتكرر (شريحة 6 — feat-bf-recurring-order): توليد
     // مسودات «بانتظار التأكيد» + إنهاء المنتهية (12 ساعة) يركب على
     // المؤقّت نفسه كمهمة فاصلة كل 15 دقيقة — لا نظام جدولة جديد، ولا

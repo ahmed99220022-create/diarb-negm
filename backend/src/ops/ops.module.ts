@@ -30,7 +30,7 @@ import { fillContentI18nOnRead } from '../content-i18n';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
+import { Repository, DataSource, QueryFailedError, In, Between, IsNull, LessThan } from 'typeorm';
 import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, IsBoolean, Min, Max, ArrayMaxSize, MaxLength } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
@@ -38,7 +38,7 @@ import {
   Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
   Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, DeliveryCompany, CompanyTask, AdCampaign, Department, Employee,
+  VendorTeamMember, VendorTeamInvitation, DeliveryCompany, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
   ESTATE_AD_TYPES, CARS_SALE_AD_TYPES, NewsItem,
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
@@ -220,6 +220,10 @@ export class CreateTicketDto {
   @IsOptional() @IsString() @MaxLength(5000) message?: string;
   @IsOptional() @IsString() @MaxLength(5000) details?: string;
   @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
+  /** Gap ops G (2026-12-17): one key per complaint intent, re-sent
+   *  verbatim on double-click/retry (orders contract) — same
+   *  creator + same key replays the original ticket. */
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 export class TicketReplyDto {
   @IsString() @MaxLength(10000) body!: string;
@@ -656,18 +660,45 @@ export class OpsService {
     return d;
   }
   async reviewDocument(vendorId: string, docId: string, user: AuthedUser, status: 'approved' | 'rejected', note?: string) {
+    // Gap ops G (2026-12-17): the route body is an inline type (no
+    // DTO pipe), so an arbitrary status string was stored verbatim.
+    if (!['approved', 'rejected'].includes(status)) {
+      throw new BadRequestException('قرار مراجعة المستند لازم يكون موافقة أو رفض');
+    }
+    if (note !== undefined && note !== null && typeof note !== 'string') {
+      throw new BadRequestException('ملاحظة المراجعة لازم تكون نصًا');
+    }
     // R55: a non-UUID docId (or vendorId) must 404, never reach Postgres
     // as a uuid cast and 500 (both columns are uuid).
     if (!UUID_RE.test(docId)) throw new NotFoundException('المستند غير موجود');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('المستند غير موجود');
     const d = await this.docs.findOne({ where: { id: docId, vendorId } });
     if (!d) throw new NotFoundException('المستند غير موجود');
-    d.status = status; d.reviewedBy = user.id; d.reviewedAt = new Date(); d.reviewNote = note ?? undefined;
-    await this.docs.save(d);
+    // Gap ops G: re-decision guard. A decided document never flips:
+    // repeating the SAME decision is an idempotent no-op (no bell,
+    // no audit), the opposite decision 409s — the vendor re-uploads
+    // a fresh document instead. The claim is CAS on 'pending', so
+    // concurrent approve+reject has exactly one winner.
+    if (d.status !== 'pending') {
+      if (d.status === status) return d;
+      throw new ConflictException('المستند ده اتراجع خلاص — القرار ما بيتغيّرش، والتاجر يرفع مستند جديد لو محتاج');
+    }
+    const reviewedAt = new Date();
+    const claim = await this.docs.update(
+      { id: docId, vendorId, status: 'pending' },
+      { status, reviewedBy: user.id, reviewedAt, reviewNote: note ?? undefined });
+    if (!claim.affected) {
+      const now = await this.docs.findOne({ where: { id: docId, vendorId } });
+      if (now && now.status === status) return now;
+      throw new ConflictException('المستند ده اتراجع خلاص — القرار ما بيتغيّرش، والتاجر يرفع مستند جديد لو محتاج');
+    }
+    d.status = status; d.reviewedBy = user.id; d.reviewedAt = reviewedAt; d.reviewNote = note ?? undefined;
     const v = await this.verificationFor(vendorId);
     const all = await this.docs.find({ where: { vendorId } });
     v.documentsComplete = all.length > 0 && all.every((x) => x.status === 'approved');
-    await this.verifs.save(v);
+    // Targeted write: a full-row save here stomped a concurrent
+    // grant/revoke decided from the same stale verification row.
+    await this.verifs.update({ vendorId }, { documentsComplete: v.documentsComplete });
     await this.log(user.id, `verification_document.${status}`, 'verification_document', docId, { vendorId });
     // Sections audit: the vendor never learned his document was
     // approved/rejected. 'vendor' type = standing notice (reaches a
@@ -685,8 +716,14 @@ export class OpsService {
   }
   async verifyPhone(vendorId: string, user: AuthedUser) {
     const v = await this.verificationFor(vendorId);
+    // Gap ops G: already verified = idempotent no-op (no repeat
+    // bell/audit); the claim is CAS so concurrent verifies notify
+    // exactly once and never stomp a concurrent grant/revoke.
+    if (v.phoneVerified) return v;
+    const claim = await this.verifs.update(
+      { vendorId, phoneVerified: false }, { phoneVerified: true });
+    if (!claim.affected) return this.verificationFor(vendorId);
     v.phoneVerified = true;
-    await this.verifs.save(v);
     await this.log(user.id, 'vendor.phone_verified', 'vendor', vendorId);
     const _pv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_pv && _pv.ownerId !== user.id) {
@@ -722,9 +759,29 @@ export class OpsService {
     if (missing.length) {
       throw new BadRequestException(`شروط الشارة لسه مش مكتملة: ${missing.join('، ')}`);
     }
-    v.status = dto.status; v.grantedBy = user.id; v.grantedAt = new Date();
+    // Gap ops G: re-granting the SAME badge is an idempotent no-op;
+    // a level change claims CAS on the status read above, so a
+    // concurrent revoke/grant has one winner and the loser 409s
+    // instead of resurrecting its decision with a full-row save.
+    if (v.status === dto.status) return v;
+    const prevStatus = v.status;
+    const grantedAt = new Date();
+    const claim = await this.verifs.update(
+      { vendorId, status: prevStatus },
+      {
+        status: dto.status, grantedBy: user.id, grantedAt,
+        revokedAt: null, revokeReason: null,
+        documentsComplete: v.documentsComplete, phoneVerified: v.phoneVerified,
+        completedOrders: v.completedOrders, avgRating: v.avgRating ?? null,
+        openComplaints: v.openComplaints,
+      } as any);
+    if (!claim.affected) {
+      const now = await this.verificationFor(vendorId);
+      if (now.status === dto.status) return now;
+      throw new ConflictException('حالة الشارة اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر');
+    }
+    v.status = dto.status; v.grantedBy = user.id; v.grantedAt = grantedAt;
     v.revokedAt = undefined; v.revokeReason = undefined;
-    await this.verifs.save(v);
     await this.log(user.id, 'badge.granted', 'vendor', vendorId, { badge: dto.status });
     const _gv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_gv && _gv.ownerId !== user.id) {
@@ -736,8 +793,20 @@ export class OpsService {
   }
   async revokeBadge(vendorId: string, user: AuthedUser, reason?: string) {
     const v = await this.verificationFor(vendorId);
-    v.status = 'unverified'; v.revokedAt = new Date(); v.revokeReason = reason ?? undefined;
-    await this.verifs.save(v);
+    // Gap ops G: no badge to revoke (unverified/docs_pending) =
+    // idempotent no-op, never a repeat «اتشالت» bell. A real revoke
+    // claims CAS on the badge status read, racing grant safely.
+    if (!['verified', 'trusted', 'premium_partner'].includes(v.status)) return v;
+    const revokedAt = new Date();
+    const claim = await this.verifs.update(
+      { vendorId, status: v.status },
+      { status: 'unverified', revokedAt, revokeReason: reason ?? null } as any);
+    if (!claim.affected) {
+      const now = await this.verificationFor(vendorId);
+      if (!['verified', 'trusted', 'premium_partner'].includes(now.status)) return now;
+      throw new ConflictException('حالة الشارة اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر');
+    }
+    v.status = 'unverified'; v.revokedAt = revokedAt; v.revokeReason = reason ?? undefined;
     await this.log(user.id, 'badge.revoked', 'vendor', vendorId, { reason: reason ?? null });
     const _rv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_rv && _rv.ownerId !== user.id) {
@@ -753,12 +822,24 @@ export class OpsService {
       reportedBy: user.id, ticketId: dto.ticketId,
     }));
     const v = await this.verificationFor(vendorId);
+    // Gap ops G: atomic increment (concurrent violations lost counts
+    // in the read-modify-save) + CAS auto-revoke on a live badge
+    // only (never stomps a concurrent grant decision either way).
+    await this.verifs.increment({ vendorId }, 'violationsCount', 1);
     v.violationsCount += 1;
-    if ((dto.severity === 'major' || dto.severity === 'critical') && v.status !== 'unverified') {
-      v.status = 'unverified'; v.revokedAt = new Date();
-      v.revokeReason = `Auto-revoked: ${dto.severity} violation`;
+    let autoRevoked = false;
+    if ((dto.severity === 'major' || dto.severity === 'critical')
+      && ['verified', 'trusted', 'premium_partner'].includes(v.status)) {
+      const revokedAt = new Date();
+      const claim = await this.verifs.update(
+        { vendorId, status: v.status },
+        { status: 'unverified', revokedAt, revokeReason: `Auto-revoked: ${dto.severity} violation` });
+      if (claim.affected) {
+        autoRevoked = true;
+        v.status = 'unverified'; v.revokedAt = revokedAt;
+        v.revokeReason = `Auto-revoked: ${dto.severity} violation`;
+      }
     }
-    await this.verifs.save(v);
     await this.log(user.id, 'vendor.violation', 'vendor', vendorId, { severity: dto.severity ?? 'minor', reason: dto.reason });
     // Sections audit: a recorded violation (which can auto-revoke
     // the badge) was silent — the vendor only found out by opening
@@ -766,7 +847,7 @@ export class OpsService {
     const _vv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_vv && _vv.ownerId !== user.id) {
       await this.notify(_vv.ownerId, 'vendor', 'اتسجلت مخالفة على نشاطك',
-        `اتسجلت مخالفة على نشاط «${_vv.nameAr}»: ${dto.reason}${v.revokedAt && (dto.severity === 'major' || dto.severity === 'critical') ? ' — وشارة الثقة اتشالت بسببها' : ''}`,
+        `اتسجلت مخالفة على نشاط «${_vv.nameAr}»: ${dto.reason}${autoRevoked ? ' — وشارة الثقة اتشالت بسببها' : ''}`,
         { vendorId, merchantName: _vv.nameAr, senderName: 'مالك المنصة' });
     }
     return viol;
@@ -802,6 +883,17 @@ export class OpsService {
       return b.id;
     }
     throw new BadRequestException('معرّف الحجز لازم يكون معرّفًا صحيحًا أو رقم حجز يبدأ بـBK-');
+  }
+  /** Gap ops G: same key shape rule as orders (commerce
+   *  normalizeIdempotencyKey) — blank/absent = no key, malformed =
+   *  explicit Arabic 400 instead of storing an untrustworthy key. */
+  private normalizeTicketIdempotencyKey(raw: unknown): string | null {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const key = String(raw).trim();
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
+      throw new BadRequestException('مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق');
+    }
+    return key;
   }
   private async ownsVendor(userId: string, vendorId: string): Promise<boolean> {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -860,11 +952,44 @@ export class OpsService {
       }
       if (!mine) throw new ForbiddenException('الحجز ده مش بتاعك');
     }
-    const t = await this.tickets.save(this.tickets.create({
-      ticketNumber: ref('TK'), createdById: user.id, type, category,
-      orderId, bookingId, subject,
-      description, priority: dto.priority ?? 'medium', status: 'new',
-    }));
+    // Gap ops G (2026-12-17): create idempotency (orders contract).
+    // Same creator + same key replays the original complaint — no
+    // duplicate ticket, no duplicate owner bell. Same key with
+    // different content is a 409, never a silent replay of the
+    // wrong complaint. The unique (createdById, idempotencyKey)
+    // index is the concurrent-submit backstop.
+    const idempotencyKey = this.normalizeTicketIdempotencyKey(dto.idempotencyKey);
+    const priorTicket = async () => idempotencyKey
+      ? this.tickets.findOne({ where: { createdById: user.id, idempotencyKey } })
+      : null;
+    const replayOrConflict = (prior: SupportTicket) => {
+      if (prior.subject !== subject
+        || (prior.description ?? undefined) !== (description ?? undefined)
+        || (prior.orderId ?? undefined) !== (orderId ?? undefined)
+        || (prior.bookingId ?? undefined) !== (bookingId ?? undefined)) {
+        throw new ConflictException('نفس مفتاح عدم التكرار بمحتوى شكوى مختلف — أعد المحاولة من التطبيق');
+      }
+      return prior;
+    };
+    const prior = await priorTicket();
+    if (prior) return replayOrConflict(prior);
+    let t: SupportTicket;
+    try {
+      t = await this.tickets.save(this.tickets.create({
+        ticketNumber: ref('TK'), createdById: user.id, type, category,
+        orderId, bookingId, subject,
+        description, priority: dto.priority ?? 'medium', status: 'new',
+        idempotencyKey,
+      }));
+    } catch (e) {
+      const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
+        ?? (e as { code?: string }).code;
+      if (idempotencyKey && e instanceof QueryFailedError && code === '23505') {
+        const raced = await priorTicket();
+        if (raced) return replayOrConflict(raced);
+      }
+      throw e;
+    }
     // Owner must act: a new ticket lands in his bell with an action.
     // Fix round 14, B6 (note 39) — the notification carries the SENDER's
     // name + the subject (in the body AND in data), so the owner sees
@@ -941,21 +1066,42 @@ export class OpsService {
     return this.notes.save(this.notes.create({ ticketId: id, authorId: user.id, body }));
   }
   async addReply(id: string, user: AuthedUser, dto: TicketReplyDto) {
-    const t = await this.ticketOr404(id);
+    const pre = await this.ticketOr404(id);
     const staff = await this.hasPerm(user, 'tickets.manage');
-    if (t.createdById !== user.id && t.assigneeId !== user.id && !staff) {
+    if (pre.createdById !== user.id && pre.assigneeId !== user.id && !staff) {
       throw new ForbiddenException('التذكرة دي مش بتاعتك');
     }
-    if (t.status === 'closed') throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
-    const r = await this.replies.save(this.replies.create({
-      ticketId: id, authorId: user.id, body: dto.body,
-      visibleToCustomer: dto.visibleToCustomer ?? true,
-    }));
-    if (staff && !t.firstResponseAt) {
-      t.firstResponseAt = new Date();
-      if (t.status === 'new') t.status = 'under_review';
-      await this.tickets.save(t);
-    }
+    if (pre.status === 'closed') throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
+    // Gap ops G (2026-12-17): reply under the ticket row lock.
+    // Before, the closed-check was check-then-insert (a reply could
+    // land after a concurrent close) and the staff first-response
+    // stamp was a full-row save from the stale read (stomping a
+    // concurrent assign/status change, regressing status). Now the
+    // row is locked, state re-checked inside, the reply inserted,
+    // and firstResponse/status written targeted — a concurrent
+    // setTicketStatus CAS waits on the lock, then sees the truth.
+    const { t, r } = await this.ds.transaction(async (tx) => {
+      const locked = await tx.findOne(SupportTicket, {
+        where: { id }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked) throw new NotFoundException('تذكرة الدعم غير موجودة');
+      if (locked.createdById !== user.id && locked.assigneeId !== user.id && !staff) {
+        throw new ForbiddenException('التذكرة دي مش بتاعتك');
+      }
+      if (locked.status === 'closed') throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
+      const reply = await tx.save(tx.create(TicketReply, {
+        ticketId: id, authorId: user.id, body: dto.body,
+        visibleToCustomer: dto.visibleToCustomer ?? true,
+      }));
+      if (staff && !locked.firstResponseAt) {
+        const firstResponseAt = new Date();
+        const status = locked.status === 'new' ? 'under_review' : locked.status;
+        await tx.update(SupportTicket, { id }, { firstResponseAt, status });
+        locked.firstResponseAt = firstResponseAt;
+        locked.status = status;
+      }
+      return { t: locked, r: reply };
+    });
     // FINISH-LINE (notifications-audit): a reply told the other side
     // nothing — the customer never learned support answered, and the
     // assignee never learned the customer wrote back. Staff replies
@@ -987,9 +1133,26 @@ export class OpsService {
     // Gap ops C: re-assigning the SAME person is a no-op — no save,
     // no audit row, and above all no duplicate «أُسندت إليك» bell.
     if (t.assigneeId === assigneeId) return t;
+    // Gap ops G (2026-12-17): CAS claim on (status, assignee) as
+    // read — the old full-row save stomped a concurrent
+    // close/reassign/first-response and notified anyway. One
+    // winner assigns + bells; the loser re-reads: same assignee =
+    // idempotent return, anything else = honest 409.
+    const status = t.status === 'new' ? 'under_review' : t.status;
+    const claim = await this.tickets.update(
+      {
+        id, status: t.status,
+        assigneeId: t.assigneeId ?? IsNull(),
+      } as any,
+      { assigneeId, status });
+    if (!claim.affected) {
+      const now = await this.ticketOr404(id);
+      if (now.assigneeId === assigneeId
+        && now.status !== 'closed' && now.status !== 'resolved') return now;
+      throw new ConflictException('حالة التذكرة أو المُسند إليه اتغير في نفس اللحظة — حدّث الصفحة وراجع قبل ما تسند');
+    }
     t.assigneeId = assigneeId;
-    if (t.status === 'new') t.status = 'under_review';
-    await this.tickets.save(t);
+    t.status = status;
     await this.log(user.id, 'ticket.assigned', 'support_ticket', id, { assigneeId });
     // FINISH-LINE (notifications-audit): assigning a ticket was
     // audit-log-only — the assignee never learned he owns it now.
@@ -1051,12 +1214,14 @@ export class OpsService {
     // resolvedAt/closedAt (F32-SUP: save(undefined) is skipped).
     const claim = await this.tickets.update(
       { id: t.id, status: t.status },
-      { status: 'in_progress', resolvedAt: null, closedAt: null } as any);
+      // Gap ops G: clear the escalation stamp too — a reopened
+      // ticket is a new pending episode and may escalate again.
+      { status: 'in_progress', resolvedAt: null, closedAt: null, pendingEscalatedAt: null } as any);
     if (!claim.affected) {
       throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
     }
     t.status = 'in_progress';
-    (t as any).resolvedAt = null; (t as any).closedAt = null;
+    (t as any).resolvedAt = null; (t as any).closedAt = null; t.pendingEscalatedAt = null;
     // Sections audit: reopening told the other side nothing — the
     // assignee/admins never saw the ticket come back, and a staff
     // reopen never reached the creator.
@@ -1780,6 +1945,13 @@ export class OpsService {
       }
     }
     const oldAssignee = t.assigneeId;
+    // Gap ops G: a moved due date / reopened task is a new overdue
+    // episode — clear the escalation stamp so it can escalate again
+    // (and a task pushed into the future never carries a stale one).
+    if ((dto.dueDate !== undefined && dto.dueDate !== t.dueDate)
+      || (dto.status && dto.status !== t.status)) {
+      t.pendingEscalatedAt = null;
+    }
     if (dto.status) t.status = dto.status;
     if (dto.priority) t.priority = dto.priority;
     if (dto.dueDate !== undefined) t.dueDate = dto.dueDate;
@@ -1800,6 +1972,183 @@ export class OpsService {
       }
     }
     return saved;
+  }
+
+  // ---------------- PENDING ESCALATION (gap ops G, 2026-12-17) ----------------
+  /** Pending items used to sit forever with only their creation
+   *  bell: a vendor join, a free ad, a ticket, a team invitation
+   *  and an overdue task had no escalation/reminder at all. This
+   *  sweep (interval task in main.ts, 6h; manual POST
+   *  /ops/escalate-pending) reminds the actor who can move each
+   *  stale pending row, exactly once per pending episode:
+   *   - vendor join 'pending' ≥24h            -> admins
+   *   - free ad 'pending' ≥24h (paid ads already escalate via the
+   *     receipt sweep)                        -> admins
+   *   - ticket 'new' ≥24h, or any open ticket untouched ≥48h
+   *                                           -> assignee, else admins
+   *   - team invitation 'pending' ≥72h        -> invitee
+   *   - task dueDate before today, still open -> assignee, else admins
+   *  Exactly-once = the receipt-escalation pattern: CAS claim
+   *  (still-pending + pendingEscalatedAt IS NULL) BEFORE any bell,
+   *  stamp released on notify failure so the next run retries, one
+   *  poison row never silences the rest, bounded oldest-first
+   *  batches. Concurrent runs (timer + manual + replicas) claim
+   *  disjoint rows. Re-entry into pending clears the stamp at the
+   *  transition (ticket reopen, task re-date/reopen). */
+  async escalatePendingOps(now: Date = new Date()): Promise<{
+    escalated: number; errors: number;
+    byKind: Record<string, number>;
+  }> {
+    const H = 3600_000;
+    const cutoff24 = new Date(now.getTime() - 24 * H);
+    const cutoff48 = new Date(now.getTime() - 48 * H);
+    const cutoff72 = new Date(now.getTime() - 72 * H);
+    const today = dayStr(now)!;
+    let escalated = 0;
+    let errors = 0;
+    const byKind: Record<string, number> = {};
+    const claimAndNotify = async (
+      kind: string,
+      repo: Repository<any>,
+      row: any,
+      criteria: Record<string, unknown>,
+      notify: () => Promise<void>,
+      auditDetails: Record<string, unknown> = {},
+    ) => {
+      const claimAt = new Date();
+      const claim = await repo.update(
+        { id: row.id, ...criteria, pendingEscalatedAt: IsNull() },
+        { pendingEscalatedAt: claimAt });
+      if (!claim.affected) return;
+      try {
+        await notify();
+        // System action: no actorId (same rule as receipt.escalated).
+        await this.audit.save(this.audit.create({
+          action: 'pending.escalated', resourceType: kind,
+          resourceId: row.id, details: auditDetails,
+        }));
+        escalated++;
+        byKind[kind] = (byKind[kind] ?? 0) + 1;
+      } catch (e) {
+        errors++;
+        console.error(`[pending-escalation] ${kind} ${row.id} failed:`,
+          redactLogString(e instanceof Error ? e.message : String(e)));
+        await repo.update(
+          { id: row.id, pendingEscalatedAt: claimAt },
+          { pendingEscalatedAt: null }).catch(() => undefined);
+      }
+    };
+    const section = async (fn: () => Promise<void>) => {
+      try { await fn(); } catch (e) {
+        errors++;
+        console.error('[pending-escalation] section failed:',
+          redactLogString(e instanceof Error ? e.message : String(e)));
+      }
+    };
+
+    // 1) Vendor join requests waiting on the owner.
+    await section(async () => {
+      const rows = await this.vendors.find({
+        where: { status: 'pending', pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff24) },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      for (const v of rows) {
+        await claimAndNotify('vendor_join', this.vendors, v, { status: 'pending' },
+          () => this.notifyAdmins('vendor', 'طلب انضمام نشاط متأخر — تصعيد',
+            `طلب انضمام نشاط «${v.nameAr}» بقاله أكتر من يوم بانتظار الاعتماد — راجعه ووافق عليه أو ارفضه`,
+            { vendorId: v.id, merchantName: v.nameAr, actionKind: 'vendor_approval' }),
+          { vendorId: v.id, nameAr: v.nameAr });
+      }
+    });
+
+    // 2) Free ads waiting on review (price 0: estate/cars listings;
+    //    paid ads carry a receipt and escalate through that sweep).
+    await section(async () => {
+      const rows = await this.ads.find({
+        where: { status: 'pending', pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff24) },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      for (const a of rows.filter((x) => Number(x.price) === 0)) {
+        await claimAndNotify('free_ad', this.ads, a, { status: 'pending' },
+          () => this.notifyAdmins('ad', 'إعلان مجاني متأخر — تصعيد',
+            `الإعلان المجاني «${a.titleAr}» بقاله أكتر من يوم بانتظار الموافقة — راجعه ووافق عليه أو ارفضه`,
+            { adId: a.id, vendorId: a.vendorId, actionKind: 'ad_review' }),
+          { adId: a.id, vendorId: a.vendorId, titleAr: a.titleAr });
+      }
+    });
+
+    // 3) Tickets: unanswered 'new' ≥24h, or open + untouched ≥48h.
+    await section(async () => {
+      const rows = await this.tickets.find({
+        where: {
+          status: In(['new', 'under_review', 'in_progress', 'waiting_customer']),
+          pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff24),
+        },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      for (const t of rows) {
+        const stale = t.status === 'new'
+          || new Date(t.updatedAt ?? t.createdAt) < cutoff48;
+        if (!stale) continue;
+        await claimAndNotify('ticket', this.tickets, t, { status: t.status },
+          async () => {
+            const body = `التذكرة ${t.ticketNumber} «${t.subject}» معلّقة من غير حركة — راجعها ورد عليها`;
+            if (t.assigneeId) {
+              await this.notify(t.assigneeId, 'ticket', 'تذكرة معلّقة — تذكير', body,
+                { ticketId: t.id, ticketNumber: t.ticketNumber, actionKind: 'ticket_review' });
+            } else {
+              await this.notifyAdmins('ticket', 'تذكرة معلّقة — تصعيد', body,
+                { ticketId: t.id, ticketNumber: t.ticketNumber, actionKind: 'ticket_review' });
+            }
+          },
+          { ticketId: t.id, ticketNumber: t.ticketNumber, status: t.status, assigneeId: t.assigneeId ?? null });
+      }
+    });
+
+    // 4) Team invitations waiting on the invitee.
+    await section(async () => {
+      const invitations = this.ds.getRepository(VendorTeamInvitation);
+      const rows = await invitations.find({
+        where: { status: 'pending', pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff72) },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      for (const inv of rows) {
+        const vendor = await this.vendors.findOne({ where: { id: inv.vendorId } });
+        await claimAndNotify('team_invitation', invitations, inv, { status: 'pending' },
+          () => this.notify(inv.inviteeUserId, 'team_invitation', 'دعوة انضمام لسه معلّقة — تذكير',
+            `دعوة نشاط «${vendor?.nameAr ?? 'نشاط'}» للانضمام لفريقه لسه مستنية ردك — اقبلها أو ارفضها من حسابك`,
+            { invitationId: inv.id, vendorId: inv.vendorId, merchantName: vendor?.nameAr ?? null, senderName: vendor?.nameAr ?? null }),
+          { invitationId: inv.id, vendorId: inv.vendorId, inviteeUserId: inv.inviteeUserId });
+      }
+    });
+
+    // 5) Overdue internal tasks.
+    await section(async () => {
+      const rows = await this.tasks.find({
+        where: {
+          status: In(['open', 'in_progress', 'blocked']),
+          pendingEscalatedAt: IsNull(), dueDate: LessThan(today),
+        },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      for (const task of rows) {
+        await claimAndNotify('company_task', this.tasks, task,
+          { status: task.status, dueDate: task.dueDate },
+          async () => {
+            const body = `المهمة «${task.titleAr}» كان موعدها ${task.dueDate} ولسه ما خلصتش — كمّلها أو حدّث حالتها`;
+            if (task.assigneeId) {
+              await this.notify(task.assigneeId, 'task', 'مهمة فات موعدها — تذكير', body,
+                { taskId: task.id });
+            } else {
+              await this.notifyAdmins('task', 'مهمة فات موعدها من غير مُسند — تصعيد', body,
+                { taskId: task.id });
+            }
+          },
+          { taskId: task.id, titleAr: task.titleAr, dueDate: task.dueDate, assigneeId: task.assigneeId ?? null });
+      }
+    });
+
+    return { escalated, errors, byKind };
   }
 
   // ---------------- OPERATIONS CENTER (§27.11) ----------------
@@ -4462,6 +4811,13 @@ export class OpsCenterController {
   constructor(private svc: OpsService) {}
   @RequirePermissions('ops.view')
   @Get('center') center() { return this.svc.opsCenter(); }
+  /** Gap ops G: manual trigger for the pending-escalation sweep
+   *  (the 6h interval task in main.ts is the normal path; this is
+   *  the owner/staff force-run, same pattern as
+   *  POST /payments/admin/escalate-stale-receipts). Idempotent:
+   *  already-escalated rows claim nothing. */
+  @RequirePermissions('tasks.manage')
+  @Post('escalate-pending') escalatePending() { return this.svc.escalatePendingOps(); }
 }
 
 // ---------------- Public settings ----------------
