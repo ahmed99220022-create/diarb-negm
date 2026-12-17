@@ -99,9 +99,10 @@ export function toPiasters(input: MoneyInput): bigint {
   if (!p || p.digits === 0n) return 0n;
   // القروش = القيمة × 100 = digits × 10^(2 - scale)
   const shift = EGP_DECIMAL_SCALE - p.scale;
-  const cents = shift >= 0
-    ? p.digits * 10n ** BigInt(shift)
-    : divRoundHalfUp(p.digits, 10n ** BigInt(-shift));
+  const cents =
+    shift >= 0
+      ? p.digits * 10n ** BigInt(shift)
+      : divRoundHalfUp(p.digits, 10n ** BigInt(-shift));
   return BigInt(p.sign) * cents;
 }
 
@@ -174,9 +175,10 @@ export function mulMoney(amount: MoneyInput, factor: MoneyInput): number {
   if (cents === 0n) return 0;
   // الناتج بالقروش = cents × digits × 10^-scale
   const num = cents * BigInt(f.sign) * f.digits;
-  const result = f.scale <= 0
-    ? num * 10n ** BigInt(-f.scale)
-    : divRoundHalfUp(num, 10n ** BigInt(f.scale));
+  const result =
+    f.scale <= 0
+      ? num * 10n ** BigInt(-f.scale)
+      : divRoundHalfUp(num, 10n ** BigInt(f.scale));
   return fromPiasters(result);
 }
 
@@ -191,32 +193,40 @@ export function percentOf(amount: MoneyInput, ratePercent: MoneyInput): number {
   // الناتج بالقروش = cents × rate / 100
   //               = cents × digits / (100 × 10^scale)
   const num = cents * BigInt(r.sign) * r.digits;
-  const result = r.scale >= 0
-    ? divRoundHalfUp(num, 100n * 10n ** BigInt(r.scale))
-    : divRoundHalfUp(num * 10n ** BigInt(-r.scale), 100n);
+  const result =
+    r.scale >= 0
+      ? divRoundHalfUp(num, 100n * 10n ** BigInt(r.scale))
+      : divRoundHalfUp(num * 10n ** BigInt(-r.scale), 100n);
   return fromPiasters(result);
 }
 
 /** نسبة مئوية من مبلغ مقرَّبة لجنيه كامل exact — سياسة خصم
  *  الكوبون النسبي القائمة (whole EGP)، بلا انزلاق float عند
  *  حد النصف: percentOfWholeEgp(36.8, 93.75) = 35 لا 34. */
-export function percentOfWholeEgp(amount: MoneyInput, ratePercent: MoneyInput): number {
+export function percentOfWholeEgp(
+  amount: MoneyInput,
+  ratePercent: MoneyInput,
+): number {
   const r = decimalParts(ratePercent);
   if (!r || r.digits === 0n) return 0;
   const cents = toPiasters(amount);
   if (cents === 0n) return 0;
   // الناتج بالجنيه = cents/100 × rate/100 = cents × digits / (10000 × 10^scale)
   const num = cents * BigInt(r.sign) * r.digits;
-  const pounds = r.scale >= 0
-    ? divRoundHalfUp(num, 10_000n * 10n ** BigInt(r.scale))
-    : divRoundHalfUp(num * 10n ** BigInt(-r.scale), 10_000n);
+  const pounds =
+    r.scale >= 0
+      ? divRoundHalfUp(num, 10_000n * 10n ** BigInt(r.scale))
+      : divRoundHalfUp(num * 10n ** BigInt(-r.scale), 10_000n);
   return Number(pounds);
 }
 
 /** مبلغ + نسبة زيادة٪، مقرَّبًا لجنيه كامل exact — سياسة سعر
  *  قاعة الخميس القائمة: markupWholeEgp(50, 15) = 58 (exact
  *  57.5) لا 57 كما كان Math.round(50 * 1.15) في float. */
-export function markupWholeEgp(amount: MoneyInput, premiumPercent: MoneyInput): number {
+export function markupWholeEgp(
+  amount: MoneyInput,
+  premiumPercent: MoneyInput,
+): number {
   const r = decimalParts(premiumPercent);
   const cents = toPiasters(amount);
   if (cents === 0n) return 0;
@@ -224,9 +234,10 @@ export function markupWholeEgp(amount: MoneyInput, premiumPercent: MoneyInput): 
   // الناتج بالجنيه = cents/100 × (100 + rate)/100
   // rate = sign×digits×10^-scale → (100 + rate) بسطًا على 10^scale
   const scalePow = 10n ** BigInt(Math.max(0, r.scale));
-  const rateNumerator = r.scale >= 0
-    ? BigInt(r.sign) * r.digits
-    : BigInt(r.sign) * r.digits * 10n ** BigInt(-r.scale);
+  const rateNumerator =
+    r.scale >= 0
+      ? BigInt(r.sign) * r.digits
+      : BigInt(r.sign) * r.digits * 10n ** BigInt(-r.scale);
   const factorNumerator = 100n * scalePow + rateNumerator;
   const pounds = divRoundHalfUp(cents * factorNumerator, 10_000n * scalePow);
   return Number(pounds);
@@ -236,6 +247,9 @@ export function markupWholeEgp(amount: MoneyInput, premiumPercent: MoneyInput): 
  *  الصيغة الوحيدة للعمولة في كل سطح (نفس ROUND في SQL).
  *  الضرب عشري exact بأرقام صحيحة: لا float في الطريق أصلًا،
  *  فـ 10.05 × 10% = 1.01 كما في PostgreSQL. */
-export function commissionOf(collected: MoneyInput, ratePercent: MoneyInput): number {
+export function commissionOf(
+  collected: MoneyInput,
+  ratePercent: MoneyInput,
+): number {
   return percentOf(collected, ratePercent);
 }

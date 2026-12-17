@@ -35,10 +35,16 @@ export function validateChatBody(
   const text = body.trim();
   if (!text) return { ok: false, error: 'نص الرسالة فارغ' };
   if (text.length > ORDER_CHAT_MAX_BODY_LEN) {
-    return { ok: false, error: `الرسالة طويلة — الحد الأقصى ${ORDER_CHAT_MAX_BODY_LEN} حرف` };
+    return {
+      ok: false,
+      error: `الرسالة طويلة — الحد الأقصى ${ORDER_CHAT_MAX_BODY_LEN} حرف`,
+    };
   }
   if (containsPhoneNumber(text)) {
-    return { ok: false, error: 'لا تُرسل أرقام تليفونات في الشات — استخدم المحادثة هنا للتواصل' };
+    return {
+      ok: false,
+      error: 'لا تُرسل أرقام تليفونات في الشات — استخدم المحادثة هنا للتواصل',
+    };
   }
   return { ok: true, text };
 }
@@ -55,15 +61,18 @@ export interface ChatAccessInput {
 }
 
 export type ChatAccess =
-  | { allowed: true; role: OrderChatRole }
-  | { allowed: false };
+  { allowed: true; role: OrderChatRole } | { allowed: false };
 
 /** من يحق له فتح محادثة هذا الطلب؟ عميل الطلب، والمندوب المكلَّف به،
  *  والمالك (قراءة للمتابعة/الدعم). التاجر — حتى صاحب نشاط الطلب —
  *  ممنوع: الشات بين العميل والمندوب فقط، والتاجر ليس طرفًا فيه. */
 export function resolveChatAccess(input: ChatAccessInput): ChatAccess {
-  if (input.userId === input.orderUserId) return { allowed: true, role: 'customer' };
-  if (input.assignedCourierUserId && input.userId === input.assignedCourierUserId) {
+  if (input.userId === input.orderUserId)
+    return { allowed: true, role: 'customer' };
+  if (
+    input.assignedCourierUserId &&
+    input.userId === input.assignedCourierUserId
+  ) {
     return { allowed: true, role: 'courier' };
   }
   if (input.userRole === 'admin') return { allowed: true, role: 'owner' };

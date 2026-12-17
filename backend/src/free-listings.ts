@@ -22,8 +22,14 @@ export const FREE_LISTINGS_LIMIT = 2;
 /** أنواع العقارات في نطاق القاعدة (نموذج العقارات + أنواع المبوبة
  *  العقارية). */
 export const FREE_ESTATE_AD_TYPES: string[] = [
-  'شقة للبيع', 'شقة للإيجار', 'أرض للبيع', 'محل للإيجار', 'مكتب إداري',
-  'عقارات', 'أراضي', 'محلات',
+  'شقة للبيع',
+  'شقة للإيجار',
+  'أرض للبيع',
+  'محل للإيجار',
+  'مكتب إداري',
+  'عقارات',
+  'أراضي',
+  'محلات',
 ];
 
 /** نوع السيارة المستعملة بس — «سيارات جديدة» خارج النطاق. */
@@ -50,7 +56,12 @@ export function isFreeTwoScope(
   if (ad.adType === USED_CAR_AD_TYPE) return true;
   // قسم السيارات بلا نوع صريح «جديدة» = إعلان بيع مستعملة (نموذج
   // السيارات دايمًا بيبعت النوع؛ غيابه ما يفتحش باب تجاوز بالحذف).
-  if (carsCatId && ad.targetSectionId === carsCatId && ad.adType !== NEW_CAR_AD_TYPE) return true;
+  if (
+    carsCatId &&
+    ad.targetSectionId === carsCatId &&
+    ad.adType !== NEW_CAR_AD_TYPE
+  )
+    return true;
   return false;
 }
 
@@ -61,9 +72,11 @@ export function countFreeListingsUsed(
   estateCatId?: string | null,
   carsCatId?: string | null,
 ): number {
-  return ads.filter((a) =>
-    isFreeTwoScope(a, estateCatId, carsCatId)
-    && a.status !== 'rejected' && a.status !== 'banned',
+  return ads.filter(
+    (a) =>
+      isFreeTwoScope(a, estateCatId, carsCatId) &&
+      a.status !== 'rejected' &&
+      a.status !== 'banned',
   ).length;
 }
 
@@ -78,6 +91,6 @@ export const FREE_LISTINGS_LIMIT_STEPS_AR: string[] = [
 ];
 
 export const FREE_LISTINGS_LIMIT_MESSAGE_AR =
-  'خلصت مرتين النشر المجاني من غير تفعيل صلاحيات التاجر (إعلانات الشقق والأراضي والعقارات والسيارات المستعملة). '
-  + 'عشان تكمل نشر، ابعت طلب إنك تكون تاجر لتفعيل صلاحيات التاجر. الخطوات: '
-  + FREE_LISTINGS_LIMIT_STEPS_AR.map((s, i) => `${i + 1}) ${s}`).join(' ');
+  'خلصت مرتين النشر المجاني من غير تفعيل صلاحيات التاجر (إعلانات الشقق والأراضي والعقارات والسيارات المستعملة). ' +
+  'عشان تكمل نشر، ابعت طلب إنك تكون تاجر لتفعيل صلاحيات التاجر. الخطوات: ' +
+  FREE_LISTINGS_LIMIT_STEPS_AR.map((s, i) => `${i + 1}) ${s}`).join(' ');

@@ -14,7 +14,11 @@
 //
 // The catalogue below is the single source of truth; the frontend
 // FOOD_EXTRAS list mirrors it (code + name + price) for display only.
-export interface OrderExtraDef { code: string; nameAr: string; price: number }
+export interface OrderExtraDef {
+  code: string;
+  nameAr: string;
+  price: number;
+}
 export const ORDER_EXTRAS_CATALOG: readonly OrderExtraDef[] = [
   { code: 'extra_cheese', nameAr: 'جبنة إضافية', price: 15 },
   { code: 'extra_sauce', nameAr: 'صوص إضافي', price: 10 },
@@ -41,8 +45,14 @@ export function priceOrderExtras(
   claimedTotal?: unknown,
 ): PricedOrderExtras {
   if (codes === undefined || codes === null) {
-    if (claimedTotal !== undefined && claimedTotal !== null && Number(claimedTotal) !== 0) {
-      throw new Error('قيمة الإضافات مش مطابقة لأسعار المنصة — حدّث السلة وحاول تاني');
+    if (
+      claimedTotal !== undefined &&
+      claimedTotal !== null &&
+      Number(claimedTotal) !== 0
+    ) {
+      throw new Error(
+        'قيمة الإضافات مش مطابقة لأسعار المنصة — حدّث السلة وحاول تاني',
+      );
     }
     return { extras: [], extrasTotal: 0 };
   }
@@ -52,7 +62,10 @@ export function priceOrderExtras(
   for (const raw of codes) {
     const code = typeof raw === 'string' ? raw.trim() : '';
     const def = ORDER_EXTRAS_CATALOG.find((x) => x.code === code);
-    if (!def) throw new Error(`إضافة غير معروفة: ${String(raw)} — حدّث السلة وحاول تاني`);
+    if (!def)
+      throw new Error(
+        `إضافة غير معروفة: ${String(raw)} — حدّث السلة وحاول تاني`,
+      );
     if (seen.has(code)) throw new Error(`الإضافة مكررة: ${def.nameAr}`);
     seen.add(code);
     extras.push({ ...def });
@@ -60,8 +73,13 @@ export function priceOrderExtras(
   const extrasTotal = round2(extras.reduce((a, x) => a + x.price, 0));
   if (claimedTotal !== undefined && claimedTotal !== null) {
     const claimed = Number(claimedTotal);
-    if (!Number.isFinite(claimed) || Math.abs(round2(claimed) - extrasTotal) > 0.005) {
-      throw new Error('قيمة الإضافات مش مطابقة لأسعار المنصة — حدّث السلة وحاول تاني');
+    if (
+      !Number.isFinite(claimed) ||
+      Math.abs(round2(claimed) - extrasTotal) > 0.005
+    ) {
+      throw new Error(
+        'قيمة الإضافات مش مطابقة لأسعار المنصة — حدّث السلة وحاول تاني',
+      );
     }
   }
   return { extras, extrasTotal };

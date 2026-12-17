@@ -7,9 +7,13 @@
 // looser per-replica during an outage, never absent, and the
 // precise per-surface auth limiters still apply on top.
 import {
-  FixedWindowLimiter, normalizePathForRateLimit, sanitizeGlobalLimit,
-  GLOBAL_RATE_LIMIT_IP_DEFAULT, GLOBAL_RATE_LIMIT_USER_DEFAULT,
-  GLOBAL_RATE_LIMIT_IP_MAX, GLOBAL_RATE_LIMIT_USER_MAX,
+  FixedWindowLimiter,
+  normalizePathForRateLimit,
+  sanitizeGlobalLimit,
+  GLOBAL_RATE_LIMIT_IP_DEFAULT,
+  GLOBAL_RATE_LIMIT_USER_DEFAULT,
+  GLOBAL_RATE_LIMIT_IP_MAX,
+  GLOBAL_RATE_LIMIT_USER_MAX,
 } from '../rate-limit-window';
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
@@ -18,8 +22,11 @@ import { resolveScaleConfig } from './scale-config';
 // synchronously (atomicity preserved), a throw becomes a rejected
 // promise instead of a sync throw a caller's .catch would miss.
 function settled<T>(fn: () => T): Promise<T> {
-  try { return Promise.resolve(fn()); }
-  catch (e) { return Promise.reject(e as Error); }
+  try {
+    return Promise.resolve(fn());
+  } catch (e) {
+    return Promise.reject(e as Error);
+  }
 }
 
 export interface RateLimitStore {
@@ -46,11 +53,19 @@ return c`;
 
 export class RedisRateLimitStore implements RateLimitStore {
   private fallback = new InProcessRateLimitStore();
-  constructor(private redis: RedisRespClient, private prefix = 'dn:rl:') {}
+  constructor(
+    private redis: RedisRespClient,
+    private prefix = 'dn:rl:',
+  ) {}
   async hit(key: string, limit: number, windowMs: number): Promise<boolean> {
     try {
       const count = await this.redis.command(
-        'EVAL', FIXED_WINDOW_LUA, 1, this.prefix + key, windowMs);
+        'EVAL',
+        FIXED_WINDOW_LUA,
+        1,
+        this.prefix + key,
+        windowMs,
+      );
       return typeof count === 'number' && count <= limit;
     } catch {
       return this.fallback.hit(key, limit, windowMs);
@@ -59,13 +74,18 @@ export class RedisRateLimitStore implements RateLimitStore {
 }
 
 function unverifiedJwtSubject(authHeader: unknown): string | null {
-  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return null;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer '))
+    return null;
   const parts = authHeader.slice(7).split('.');
   if (parts.length !== 3) return null;
   try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: unknown } | null;
+    const payload = JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8'),
+    ) as { sub?: unknown } | null;
     return typeof payload?.sub === 'string' && payload.sub ? payload.sub : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 interface RateLimitReq {
@@ -93,11 +113,21 @@ export function distributedGlobalRateLimitMiddleware(
   // negative falls back to the default — never unlimited, whichever
   // limiter main.ts selects.
   const ipLimit = sanitizeGlobalLimit(
-    opts.ipLimit, GLOBAL_RATE_LIMIT_IP_DEFAULT, GLOBAL_RATE_LIMIT_IP_MAX);
+    opts.ipLimit,
+    GLOBAL_RATE_LIMIT_IP_DEFAULT,
+    GLOBAL_RATE_LIMIT_IP_MAX,
+  );
   const userLimit = sanitizeGlobalLimit(
-    opts.userLimit, GLOBAL_RATE_LIMIT_USER_DEFAULT, GLOBAL_RATE_LIMIT_USER_MAX);
+    opts.userLimit,
+    GLOBAL_RATE_LIMIT_USER_DEFAULT,
+    GLOBAL_RATE_LIMIT_USER_MAX,
+  );
   const windowMs = opts.windowMs ?? 60_000;
-  return function distributedGlobalRateLimit(req: RateLimitReq, res: RateLimitRes, next: () => void): void {
+  return function distributedGlobalRateLimit(
+    req: RateLimitReq,
+    res: RateLimitRes,
+    next: () => void,
+  ): void {
     const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
     if (path === '/health') return next();
     if (String(req?.method ?? '').toUpperCase() === 'OPTIONS') return next();
@@ -105,7 +135,8 @@ export function distributedGlobalRateLimitMiddleware(
     const sub = unverifiedJwtSubject(req?.headers?.authorization);
     void (async () => {
       const ipOk = await store.hit(`ip:${ip}`, ipLimit, windowMs);
-      const userOk = !sub || (await store.hit(`u:${ip}:${sub}`, userLimit, windowMs));
+      const userOk =
+        !sub || (await store.hit(`u:${ip}:${sub}`, userLimit, windowMs));
       if (!ipOk || !userOk) {
         res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
         res.status(429).json({

@@ -11,8 +11,11 @@
 // owner-approved operational step; see docs/backup-automation.md and
 // docs/backup-encryption-operations.md (key custody).
 import {
-  NIGHTLY_ALERT_HOUR_CAIRO, NIGHTLY_HOUR_CAIRO, NIGHTLY_KEEP,
-  nightlyDateKey, nightlyDecision,
+  NIGHTLY_ALERT_HOUR_CAIRO,
+  NIGHTLY_HOUR_CAIRO,
+  NIGHTLY_KEEP,
+  nightlyDateKey,
+  nightlyDecision,
 } from './backup-math';
 import type { NightlyDecision, NightlyState } from './backup-math';
 
@@ -52,8 +55,10 @@ export interface BackupAutomationConfig {
 }
 
 const OFFSITE_REQUIRED_VARS = [
-  'BACKUP_OFFSITE_ENDPOINT', 'BACKUP_OFFSITE_BUCKET',
-  'BACKUP_OFFSITE_REGION', 'BACKUP_OFFSITE_ACCESS_KEY_ID',
+  'BACKUP_OFFSITE_ENDPOINT',
+  'BACKUP_OFFSITE_BUCKET',
+  'BACKUP_OFFSITE_REGION',
+  'BACKUP_OFFSITE_ACCESS_KEY_ID',
   'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
 ] as const;
 
@@ -64,14 +69,24 @@ function present(env: NodeJS.ProcessEnv, name: string): boolean {
   return (env[name] ?? '').trim().length > 0;
 }
 function intEnv(
-  env: NodeJS.ProcessEnv, name: string, fallback: number,
-  min: number, max: number, errors: string[],
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+  errors: string[],
 ): number {
   const raw = (env[name] ?? '').trim();
   if (!raw) return fallback;
-  if (!/^-?\d+$/.test(raw)) { errors.push(`invalid-${name.toLowerCase()}`); return fallback; }
+  if (!/^-?\d+$/.test(raw)) {
+    errors.push(`invalid-${name.toLowerCase()}`);
+    return fallback;
+  }
   const n = Number(raw);
-  if (n < min || n > max) { errors.push(`out-of-range-${name.toLowerCase()}`); return fallback; }
+  if (n < min || n > max) {
+    errors.push(`out-of-range-${name.toLowerCase()}`);
+    return fallback;
+  }
   return n;
 }
 
@@ -85,26 +100,64 @@ export function parseBackupAutomationConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): BackupAutomationConfig {
   const errors: string[] = [];
-  const hourCairo = intEnv(env, 'BACKUP_NIGHTLY_HOUR_CAIRO',
-    NIGHTLY_HOUR_CAIRO, 0, 23, errors);
-  const alertHourCairo = intEnv(env, 'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
+  const hourCairo = intEnv(
+    env,
+    'BACKUP_NIGHTLY_HOUR_CAIRO',
+    NIGHTLY_HOUR_CAIRO,
+    0,
+    23,
+    errors,
+  );
+  const alertHourCairo = intEnv(
+    env,
+    'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
     Math.min(23, hourCairo + 1) === hourCairo + 1
-      ? hourCairo + 1 : NIGHTLY_ALERT_HOUR_CAIRO, 0, 23, errors);
-  if (alertHourCairo <= hourCairo) errors.push('alert-hour-not-after-schedule-hour');
+      ? hourCairo + 1
+      : NIGHTLY_ALERT_HOUR_CAIRO,
+    0,
+    23,
+    errors,
+  );
+  if (alertHourCairo <= hourCairo)
+    errors.push('alert-hour-not-after-schedule-hour');
 
-  const dailyKeep = intEnv(env, 'BACKUP_RETENTION_DAILY_KEEP', NIGHTLY_KEEP, 1, 31, errors);
-  const weeklyKeep = intEnv(env, 'BACKUP_RETENTION_WEEKLY_KEEP', 4, 0, 12, errors);
-  const monthlyKeep = intEnv(env, 'BACKUP_RETENTION_MONTHLY_KEEP', 3, 0, 24, errors);
+  const dailyKeep = intEnv(
+    env,
+    'BACKUP_RETENTION_DAILY_KEEP',
+    NIGHTLY_KEEP,
+    1,
+    31,
+    errors,
+  );
+  const weeklyKeep = intEnv(
+    env,
+    'BACKUP_RETENTION_WEEKLY_KEEP',
+    4,
+    0,
+    12,
+    errors,
+  );
+  const monthlyKeep = intEnv(
+    env,
+    'BACKUP_RETENTION_MONTHLY_KEEP',
+    3,
+    0,
+    24,
+    errors,
+  );
 
   const encryptionRequired = boolEnv(env, 'BACKUP_ENCRYPTION_REQUIRED');
   const offsiteEnabled = boolEnv(env, 'BACKUP_OFFSITE_ENABLED');
   const offsiteRequired = boolEnv(env, 'BACKUP_OFFSITE_REQUIRED');
   const offsiteConfigured = OFFSITE_REQUIRED_VARS.every((n) => present(env, n));
-  if (offsiteRequired && !offsiteEnabled) errors.push('offsite-required-but-not-enabled');
-  if (offsiteEnabled && !offsiteConfigured) errors.push('offsite-enabled-but-incomplete-config');
+  if (offsiteRequired && !offsiteEnabled)
+    errors.push('offsite-required-but-not-enabled');
+  if (offsiteEnabled && !offsiteConfigured)
+    errors.push('offsite-enabled-but-incomplete-config');
   // A plaintext full-DB copy must never leave the platform: offsite
   // export is only meaningful on top of required encryption.
-  if (offsiteEnabled && !encryptionRequired) errors.push('offsite-requires-encryption-required');
+  if (offsiteEnabled && !encryptionRequired)
+    errors.push('offsite-requires-encryption-required');
 
   const webhookEnabled = boolEnv(env, 'BACKUP_ALERT_WEBHOOK_ENABLED');
   let webhookConfigured = false;
@@ -112,21 +165,30 @@ export function parseBackupAutomationConfig(
     try {
       const u = new URL((env.BACKUP_ALERT_WEBHOOK_URL ?? '').trim());
       webhookConfigured = u.protocol === 'https:' && !u.username && !u.password;
-    } catch { webhookConfigured = false; }
+    } catch {
+      webhookConfigured = false;
+    }
   }
-  if (webhookEnabled && !webhookConfigured) errors.push('alert-webhook-enabled-but-not-https-configured');
+  if (webhookEnabled && !webhookConfigured)
+    errors.push('alert-webhook-enabled-but-not-https-configured');
 
-  const keyConfigured = present(env, 'BACKUP_ENCRYPTION_KEY')
-    || present(env, 'BACKUP_ENCRYPTION_KEY_FILE');
-  const bothKeyVarsSet = present(env, 'BACKUP_ENCRYPTION_KEY')
-    && present(env, 'BACKUP_ENCRYPTION_KEY_FILE');
+  const keyConfigured =
+    present(env, 'BACKUP_ENCRYPTION_KEY') ||
+    present(env, 'BACKUP_ENCRYPTION_KEY_FILE');
+  const bothKeyVarsSet =
+    present(env, 'BACKUP_ENCRYPTION_KEY') &&
+    present(env, 'BACKUP_ENCRYPTION_KEY_FILE');
   if (bothKeyVarsSet) errors.push('both-backup-key-vars-set');
-  if (encryptionRequired && !keyConfigured) errors.push('encryption-required-but-no-key-configured');
+  if (encryptionRequired && !keyConfigured)
+    errors.push('encryption-required-but-no-key-configured');
 
-  const prefixRaw = (env.BACKUP_OFFSITE_PREFIX ?? 'diarb-negm').trim()
+  const prefixRaw = (env.BACKUP_OFFSITE_PREFIX ?? 'diarb-negm')
+    .trim()
     .replace(/^\/+|\/+$/g, '');
-  const prefix = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(prefixRaw)
-    && !prefixRaw.includes('..') ? prefixRaw : 'diarb-negm';
+  const prefix =
+    /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(prefixRaw) && !prefixRaw.includes('..')
+      ? prefixRaw
+      : 'diarb-negm';
   if (prefix !== prefixRaw) errors.push('invalid-backup-offsite-prefix');
 
   return {
@@ -134,12 +196,16 @@ export function parseBackupAutomationConfig(
     schedule: { hourCairo, alertHourCairo },
     retention: {
       tiersEnabled: boolEnv(env, 'BACKUP_RETENTION_TIERS_ENABLED'),
-      dailyKeep, weeklyKeep, monthlyKeep,
+      dailyKeep,
+      weeklyKeep,
+      monthlyKeep,
     },
     encryptionRequired,
     offsite: {
-      enabled: offsiteEnabled, required: offsiteRequired,
-      configured: offsiteConfigured, prefix,
+      enabled: offsiteEnabled,
+      required: offsiteRequired,
+      configured: offsiteConfigured,
+      prefix,
     },
     alerts: { webhookEnabled, webhookConfigured },
     keyCustody: { keyConfigured, bothKeyVarsSet },
@@ -174,7 +240,9 @@ export function backupAutomationStatus(env: NodeJS.ProcessEnv = process.env) {
 
 /** Nightly decision honouring the configured Cairo hours. */
 export function scheduledNightlyDecision(
-  now: Date, state: NightlyState, config: BackupAutomationConfig,
+  now: Date,
+  state: NightlyState,
+  config: BackupAutomationConfig,
 ): NightlyDecision {
   return nightlyDecision(now, state, {
     hourCairo: config.schedule.hourCairo,
@@ -208,7 +276,8 @@ export function isoWeekKey(dateKey: string): string | null {
   const firstThu = new Date(Date.UTC(isoYear, 0, 4));
   const fDay = (firstThu.getUTCDay() + 6) % 7;
   firstThu.setUTCDate(firstThu.getUTCDate() - fDay + 3);
-  const week = 1 + Math.round((d.getTime() - firstThu.getTime()) / (7 * 86_400_000));
+  const week =
+    1 + Math.round((d.getTime() - firstThu.getTime()) / (7 * 86_400_000));
   return `${isoYear}-W${String(week).padStart(2, '0')}`;
 }
 
@@ -230,17 +299,23 @@ export function tieredRetentionPlan(
     (kept[id] ??= []).push(reason);
   };
   const nightlies = rowsNewestFirst.filter(
-    (r) => r.kind === 'nightly' && r.status === 'ready');
+    (r) => r.kind === 'nightly' && r.status === 'ready',
+  );
   for (const r of rowsNewestFirst) {
-    if (!(r.kind === 'nightly' && r.status === 'ready')) keep(r.id, 'protected');
+    if (!(r.kind === 'nightly' && r.status === 'ready'))
+      keep(r.id, 'protected');
   }
-  nightlies.slice(0, Math.max(1, policy.dailyKeep))
+  nightlies
+    .slice(0, Math.max(1, policy.dailyKeep))
     .forEach((r) => keep(r.id, 'daily'));
   const seenWeeks = new Set<string>();
   const seenMonths = new Set<string>();
   for (const r of nightlies) {
     const dateKey = nightlyDateKey(r.nightlyDateCairo);
-    if (!dateKey) { keep(r.id, 'protected'); continue; }
+    if (!dateKey) {
+      keep(r.id, 'protected');
+      continue;
+    }
     const week = isoWeekKey(dateKey);
     if (week && !seenWeeks.has(week)) {
       seenWeeks.add(week);
@@ -269,8 +344,12 @@ export type OffsiteExportPlan =
   | { action: 'skip-disabled' }
   | { action: 'refuse'; reason: string }
   | {
-      action: 'export'; objectKey: string; sha256SidecarKey: string;
-      manifestKey: string; verifyAfterPut: true; deleteLocalAfterExport: false;
+      action: 'export';
+      objectKey: string;
+      sha256SidecarKey: string;
+      manifestKey: string;
+      verifyAfterPut: true;
+      deleteLocalAfterExport: false;
     };
 
 /** Plan (never perform) the offsite export of one ready DB backup.
@@ -280,21 +359,27 @@ export type OffsiteExportPlan =
  *  'planned' vs 'refused' so enabling the flag can never silently
  *  look like a completed offsite copy. Plaintext is always refused. */
 export function offsiteExportPlan(
-  input: OffsiteExportInput, config: BackupAutomationConfig,
+  input: OffsiteExportInput,
+  config: BackupAutomationConfig,
 ): OffsiteExportPlan {
   if (!config.offsite.enabled) return { action: 'skip-disabled' };
-  if (config.errors.length) return { action: 'refuse', reason: 'config-invalid' };
+  if (config.errors.length)
+    return { action: 'refuse', reason: 'config-invalid' };
   if (!input.encrypted) return { action: 'refuse', reason: 'plaintext-backup' };
   if (!input.sha256 || !/^[0-9a-f]{64}$/i.test(input.sha256)) {
     return { action: 'refuse', reason: 'missing-sha256' };
   }
-  if (!(input.sizeBytes > 0)) return { action: 'refuse', reason: 'empty-backup' };
+  if (!(input.sizeBytes > 0))
+    return { action: 'refuse', reason: 'empty-backup' };
   // Refuse (never silently basename-sanitize) any path-bearing name:
   // a traversal-shaped fileName means the caller is not the backup
   // service's own generated name.
   const safeName = input.fileName;
-  if (/[\\/]/.test(safeName) || safeName.includes('..')
-    || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.enc$/.test(safeName)) {
+  if (
+    /[\\/]/.test(safeName) ||
+    safeName.includes('..') ||
+    !/^[A-Za-z0-9][A-Za-z0-9._-]*\.enc$/.test(safeName)
+  ) {
     return { action: 'refuse', reason: 'unsafe-file-name' };
   }
   const objectKey = `${config.offsite.prefix}/database/${safeName}`;
@@ -310,8 +395,11 @@ export function offsiteExportPlan(
 
 // ---------- Alerting hooks (owner notify + optional webhook OFF) ----------
 export type BackupAlertType =
-  | 'backup_nightly_missing' | 'backup_quota' | 'backup_config_invalid'
-  | 'backup_offsite_refused' | 'backup_failed';
+  | 'backup_nightly_missing'
+  | 'backup_quota'
+  | 'backup_config_invalid'
+  | 'backup_offsite_refused'
+  | 'backup_failed';
 export interface BackupAlertEvent {
   type: BackupAlertType;
   /** Dedupe key (per Cairo day / per backup) — sinks must honour it. */
@@ -344,9 +432,18 @@ export async function dispatchBackupAlert(
   sinks: BackupAlertSinks,
 ): Promise<BackupAlertResult> {
   let ownerNotified = false;
-  try { await sinks.ownerNotify(event); ownerNotified = true; } catch { /* logged by sink */ }
-  if (!config.alerts.webhookEnabled || !config.alerts.webhookConfigured
-    || !sinks.webhookUrl || config.errors.length) {
+  try {
+    await sinks.ownerNotify(event);
+    ownerNotified = true;
+  } catch {
+    /* logged by sink */
+  }
+  if (
+    !config.alerts.webhookEnabled ||
+    !config.alerts.webhookConfigured ||
+    !sinks.webhookUrl ||
+    config.errors.length
+  ) {
     return { ownerNotified, webhook: 'disabled' };
   }
   const fetchFn = sinks.fetchFn ?? fetch;

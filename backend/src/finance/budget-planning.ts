@@ -70,8 +70,11 @@ export function budgetComparisonRow(r: BudgetRowLike): BudgetComparisonRow {
   return {
     categoryId: r.categoryId ?? null,
     categoryName: (r.categoryName || '').trim() || UNCATEGORIZED_EXPENSE_NAME,
-    planned, actual, remaining,
-    usedPercent: planned > 0 ? round2((actual / planned) * 100) : (actual > 0 ? null : 0),
+    planned,
+    actual,
+    remaining,
+    usedPercent:
+      planned > 0 ? round2((actual / planned) * 100) : actual > 0 ? null : 0,
     overBudget: actual > planned,
   };
 }
@@ -79,18 +82,26 @@ export function budgetComparisonRow(r: BudgetRowLike): BudgetComparisonRow {
 // المقارنة الكاملة: صف لكل فئة + الإجمالي العام.
 // الترتيب: الفعلي الأكبر أولًا (ثم الاسم للثبات).
 export function budgetComparison(rows: BudgetRowLike[]): {
-  rows: BudgetComparisonRow[]; totals: BudgetComparisonTotals;
+  rows: BudgetComparisonRow[];
+  totals: BudgetComparisonTotals;
 } {
-  const out = rows.map(budgetComparisonRow)
-    .sort((a, b) => b.actual - a.actual || a.categoryName.localeCompare(b.categoryName, 'ar'));
+  const out = rows
+    .map(budgetComparisonRow)
+    .sort(
+      (a, b) =>
+        b.actual - a.actual ||
+        a.categoryName.localeCompare(b.categoryName, 'ar'),
+    );
   const planned = round2(out.reduce((s, r) => s + r.planned, 0));
   const actual = round2(out.reduce((s, r) => s + r.actual, 0));
   return {
     rows: out,
     totals: {
-      planned, actual,
+      planned,
+      actual,
       remaining: round2(planned - actual),
-      usedPercent: planned > 0 ? round2((actual / planned) * 100) : (actual > 0 ? null : 0),
+      usedPercent:
+        planned > 0 ? round2((actual / planned) * 100) : actual > 0 ? null : 0,
       overBudgetCount: out.filter((r) => r.overBudget).length,
       categoriesCount: out.length,
     },

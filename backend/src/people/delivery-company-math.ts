@@ -58,7 +58,8 @@ export function companyBillable(
   commissionPercent: number,
 ): boolean {
   if (!model) return false;
-  if (subscriptionAccrues(model) && Number(subscriptionAmountMonthly) > 0) return true;
+  if (subscriptionAccrues(model) && Number(subscriptionAmountMonthly) > 0)
+    return true;
   if (commissionAccrues(model) && Number(commissionPercent) > 0) return true;
   return false;
 }
@@ -81,7 +82,8 @@ export function rateRowCoveringMonth(
   for (const h of history) {
     const fromTs = new Date(h.validFrom).getTime();
     if (isNaN(fromTs)) continue;
-    if (!earliest || fromTs < new Date(earliest.validFrom).getTime()) earliest = h;
+    if (!earliest || fromTs < new Date(earliest.validFrom).getTime())
+      earliest = h;
     const toTs = h.validTo ? new Date(h.validTo).getTime() : Infinity;
     if (fromTs <= lastTs && toTs > firstTs) {
       if (!best || fromTs >= new Date(best.validFrom).getTime()) best = h;
@@ -106,7 +108,8 @@ export function rateRowAtDate(
   for (const h of history) {
     const fromTs = new Date(h.validFrom).getTime();
     if (isNaN(fromTs)) continue;
-    if (!earliest || fromTs < new Date(earliest.validFrom).getTime()) earliest = h;
+    if (!earliest || fromTs < new Date(earliest.validFrom).getTime())
+      earliest = h;
     const toTs = h.validTo ? new Date(h.validTo).getTime() : Infinity;
     if (fromTs <= ts && toTs > ts) {
       if (!best || fromTs >= new Date(best.validFrom).getTime()) best = h;
@@ -126,8 +129,11 @@ export function subscriptionAmountAtMonth(
   yyyyMm: string,
 ): number {
   const row = rateRowCoveringMonth(history, yyyyMm);
-  if (!row) return subscriptionAccrues(currentModel) ? Number(currentAmount) || 0 : 0;
-  return subscriptionAccrues(row.revenueModel) ? Number(row.subscriptionAmountMonthly) || 0 : 0;
+  if (!row)
+    return subscriptionAccrues(currentModel) ? Number(currentAmount) || 0 : 0;
+  return subscriptionAccrues(row.revenueModel)
+    ? Number(row.subscriptionAmountMonthly) || 0
+    : 0;
 }
 
 /** نسبة العمولة السارية في لحظة: من صف الشروط الساري فيها، صفر إن
@@ -140,8 +146,11 @@ export function commissionPercentAtDate(
   at: Date | string,
 ): number {
   const row = rateRowAtDate(history, at);
-  if (!row) return commissionAccrues(currentModel) ? Number(currentPercent) || 0 : 0;
-  return commissionAccrues(row.revenueModel) ? Number(row.commissionPercent) || 0 : 0;
+  if (!row)
+    return commissionAccrues(currentModel) ? Number(currentPercent) || 0 : 0;
+  return commissionAccrues(row.revenueModel)
+    ? Number(row.commissionPercent) || 0
+    : 0;
 }
 
 export interface CompanyBillingMonth {
@@ -206,7 +215,8 @@ export function computeCompanyBilling(args: {
   const firstMonth = monthKey(new Date(args.createdAt));
   const fromMonth = args.from ? args.from.slice(0, 7) : null;
   const toMonth = args.to ? args.to.slice(0, 7) : null;
-  const startMonth = fromMonth && fromMonth > firstMonth ? fromMonth : firstMonth;
+  const startMonth =
+    fromMonth && fromMonth > firstMonth ? fromMonth : firstMonth;
   const endMonth = toMonth && toMonth < curMonth ? toMonth : curMonth;
   const inDayRange = (d: Date | string): boolean => {
     // التاريخ المحلي (الخادم مثبّت على Africa/Cairo في main.ts) —
@@ -219,8 +229,12 @@ export function computeCompanyBilling(args: {
     return true;
   };
 
-  const subPayments = args.payments.filter((p) => p.kind === 'subscription' && inDayRange(p.paidAt));
-  const commPayments = args.payments.filter((p) => p.kind === 'commission' && inDayRange(p.paidAt));
+  const subPayments = args.payments.filter(
+    (p) => p.kind === 'subscription' && inDayRange(p.paidAt),
+  );
+  const commPayments = args.payments.filter(
+    (p) => p.kind === 'commission' && inDayRange(p.paidAt),
+  );
   const paidMonthKeys = new Set(
     subPayments.map((p) => {
       const ps = p.periodStart ? String(p.periodStart).slice(0, 7) : null;
@@ -230,9 +244,12 @@ export function computeCompanyBilling(args: {
   const paidMonthAmount = new Map<string, number>();
   const paidMonthAt = new Map<string, string>();
   for (const p of subPayments) {
-    const key = p.periodStart ? String(p.periodStart).slice(0, 7) : monthKey(new Date(p.paidAt));
+    const key = p.periodStart
+      ? String(p.periodStart).slice(0, 7)
+      : monthKey(new Date(p.paidAt));
     paidMonthAmount.set(key, addMoney(paidMonthAmount.get(key) ?? 0, p.amount));
-    if (!paidMonthAt.has(key)) paidMonthAt.set(key, new Date(p.paidAt).toISOString());
+    if (!paidMonthAt.has(key))
+      paidMonthAt.set(key, new Date(p.paidAt).toISOString());
   }
 
   const months: CompanyBillingMonth[] = [];
@@ -242,13 +259,22 @@ export function computeCompanyBilling(args: {
   let guard = 0;
   while (cur <= endMonth && guard++ < 1200) {
     const amount = subscriptionAmountAtMonth(
-      args.history, args.revenueModel, args.subscriptionAmountMonthly, cur,
+      args.history,
+      args.revenueModel,
+      args.subscriptionAmountMonthly,
+      cur,
     );
     const paid = paidMonthKeys.has(cur) ? (paidMonthAmount.get(cur) ?? 0) : 0;
     // دفعة جزئية لا تصفّر الشهر: المستحق = المبلغ − المدفوع له
     // (أرضية صفر — زيادة مدفوعة قديمة لا تصنع رصيدًا سالبًا).
     const due = Math.max(0, subMoney(amount, paid));
-    months.push({ month: cur, amount: round2(amount), paid: round2(paid), due, paidAt: paidMonthAt.get(cur) ?? null });
+    months.push({
+      month: cur,
+      amount: round2(amount),
+      paid: round2(paid),
+      due,
+      paidAt: paidMonthAt.get(cur) ?? null,
+    });
     subDue = addMoney(subDue, due);
     subPaid = addMoney(subPaid, paid);
     cur = shiftMonthKey(cur, 1);
@@ -259,13 +285,21 @@ export function computeCompanyBilling(args: {
   for (const d of args.deliveries) {
     if (!inDayRange(d.deliveredAt)) continue;
     const rate = commissionPercentAtDate(
-      args.history, args.revenueModel, args.commissionPercent, d.deliveredAt,
+      args.history,
+      args.revenueModel,
+      args.commissionPercent,
+      d.deliveredAt,
     );
     const commission = commissionOf(Number(d.fee), rate);
     orders.push({
-      deliveryId: d.id, orderId: d.orderId, orderNumber: d.orderNumber ?? null,
-      courierId: d.courierId, courierName: d.courierName ?? null,
-      fee: round2(Number(d.fee)), rate, commission,
+      deliveryId: d.id,
+      orderId: d.orderId,
+      orderNumber: d.orderNumber ?? null,
+      courierId: d.courierId,
+      courierName: d.courierName ?? null,
+      fee: round2(Number(d.fee)),
+      rate,
+      commission,
       deliveredAt: new Date(d.deliveredAt).toISOString(),
     });
     commAccrued = addMoney(commAccrued, commission);
@@ -274,7 +308,9 @@ export function computeCompanyBilling(args: {
   const commPaid = sumMoney(commPayments.map((p) => p.amount));
 
   const billable = companyBillable(
-    args.revenueModel, args.subscriptionAmountMonthly, args.commissionPercent,
+    args.revenueModel,
+    args.subscriptionAmountMonthly,
+    args.commissionPercent,
   );
   const totals = {
     due: addMoney(subDue, subMoney(commAccrued, commPaid)),
@@ -285,9 +321,16 @@ export function computeCompanyBilling(args: {
     companyId: args.companyId,
     billable,
     revenueModel: args.revenueModel,
-    subscription: { months, totalDue: subDue, totalPaid: subPaid, balance: subDue },
+    subscription: {
+      months,
+      totalDue: subDue,
+      totalPaid: subPaid,
+      balance: subDue,
+    },
     commission: {
-      orders, totalAccrued: commAccrued, totalPaid: commPaid,
+      orders,
+      totalAccrued: commAccrued,
+      totalPaid: commPaid,
       balance: subMoney(commAccrued, commPaid),
     },
     totals,

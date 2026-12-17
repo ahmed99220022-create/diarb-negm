@@ -15,8 +15,11 @@ import { resolveScaleConfig } from './scale-config';
 // synchronously (atomicity preserved), a throw becomes a rejected
 // promise instead of a sync throw a caller's .catch would miss.
 function settled<T>(fn: () => T): Promise<T> {
-  try { return Promise.resolve(fn()); }
-  catch (e) { return Promise.reject(e as Error); }
+  try {
+    return Promise.resolve(fn());
+  } catch (e) {
+    return Promise.reject(e as Error);
+  }
 }
 
 export interface BusEvent {
@@ -44,9 +47,13 @@ export class InProcessEventBus implements EventBus {
     });
   }
   subscribe(handler: (event: BusEvent) => void): Promise<void> {
-    return settled(() => { this.handlers.push(handler); });
+    return settled(() => {
+      this.handlers.push(handler);
+    });
   }
-  close(): void { this.handlers = []; }
+  close(): void {
+    this.handlers = [];
+  }
 }
 
 export const SSE_CHANNEL = 'dn:sse:events';
@@ -67,9 +74,14 @@ export class RedisEventBus implements EventBus {
   }
   async publish(event: Omit<BusEvent, 'origin'>): Promise<void> {
     try {
-      await this.pub.command('PUBLISH', this.channel,
-        JSON.stringify({ ...event, origin: this.instanceId }));
-    } catch { /* local delivery already happened; bus is best-effort */ }
+      await this.pub.command(
+        'PUBLISH',
+        this.channel,
+        JSON.stringify({ ...event, origin: this.instanceId }),
+      );
+    } catch {
+      /* local delivery already happened; bus is best-effort */
+    }
   }
   async subscribe(handler: (event: BusEvent) => void): Promise<void> {
     this.handler = handler;
@@ -80,7 +92,8 @@ export class RedisEventBus implements EventBus {
     if (!handler || this.closedBus) return;
     this.sub?.close();
     this.sub = new RedisRespClient({
-      url: this.redisUrl, commandTimeoutMs: 0,
+      url: this.redisUrl,
+      commandTimeoutMs: 0,
       // Redis restart / socket drop: resubscribe with backoff.
       // Without this, cross-replica SSE died silently until the
       // process restarted (local delivery kept working, masking it).
@@ -94,13 +107,30 @@ export class RedisEventBus implements EventBus {
           // Bounded shape: anyone able to PUBLISH to the channel
           // (shared Redis, other app) must not inject unbounded
           // strings into SSE frames / stream-close reasons.
-          if (typeof event.userId !== 'string' || !event.userId || event.userId.length > 128) return;
-          if (typeof event.kind !== 'string' || !event.kind || event.kind.length > 64) return;
-          if (event.tag !== undefined && event.tag !== null
-            && (typeof event.tag !== 'string' || event.tag.length > 256)) return;
-          if (typeof event.at !== 'number' || !Number.isFinite(event.at)) return;
+          if (
+            typeof event.userId !== 'string' ||
+            !event.userId ||
+            event.userId.length > 128
+          )
+            return;
+          if (
+            typeof event.kind !== 'string' ||
+            !event.kind ||
+            event.kind.length > 64
+          )
+            return;
+          if (
+            event.tag !== undefined &&
+            event.tag !== null &&
+            (typeof event.tag !== 'string' || event.tag.length > 256)
+          )
+            return;
+          if (typeof event.at !== 'number' || !Number.isFinite(event.at))
+            return;
           handler(event);
-        } catch { /* malformed frame: drop */ }
+        } catch {
+          /* malformed frame: drop */
+        }
       });
     } catch {
       this.scheduleResubscribe();
@@ -153,6 +183,7 @@ export function sharedEventBus(): EventBus | null {
 export function publishInvalidation(tag: string): void {
   const bus = sharedEventBus();
   if (!bus) return;
-  void bus.publish({ userId: '__system', kind: INVALIDATE_KIND, tag, at: Date.now() })
+  void bus
+    .publish({ userId: '__system', kind: INVALIDATE_KIND, tag, at: Date.now() })
     .catch(() => undefined);
 }

@@ -133,7 +133,11 @@ function firstNumber(text: string): string | null {
   return m ? m[1] : null;
 }
 
-function translateOne(property: string, constraint: string, rawMsg: string): string {
+function translateOne(
+  property: string,
+  constraint: string,
+  rawMsg: string,
+): string {
   if (AR.test(rawMsg)) return rawMsg;
   const L = labelOf(property);
   const n = firstNumber(rawMsg);
@@ -177,7 +181,9 @@ function translateOne(property: string, constraint: string, rawMsg: string): str
     case 'arrayMinSize':
       return `«${L}» يجب أن يحتوي على عنصر واحد على الأقل`;
     case 'arrayMaxSize':
-      return n ? `«${L}» فيه عناصر أكثر من المسموح — الحد الأقصى ${n} عنصر` : `«${L}» فيه عناصر أكثر من المسموح`;
+      return n
+        ? `«${L}» فيه عناصر أكثر من المسموح — الحد الأقصى ${n} عنصر`
+        : `«${L}» فيه عناصر أكثر من المسموح`;
     case 'matches':
       return `صيغة «${L}» غير صحيحة`;
     case 'isPositive':
@@ -189,7 +195,11 @@ function translateOne(property: string, constraint: string, rawMsg: string): str
   }
 }
 
-function flatten(errors: ValidationError[], prefix: string, out: string[]): void {
+function flatten(
+  errors: ValidationError[],
+  prefix: string,
+  out: string[],
+): void {
   for (const e of errors) {
     const prop = prefix ? `${prefix}.${e.property}` : e.property;
     if (e.constraints) {
@@ -204,18 +214,30 @@ function flatten(errors: ValidationError[], prefix: string, out: string[]): void
       // (even undefined); synthetic ones without it keep old behaviour.
       if ('value' in e && (e.value === undefined || e.value === null)) {
         const custom = entries.find(([, m]) => AR.test(m));
-        const required = entries.find(([c]) => c === 'isNotEmpty' || c === 'isDefined');
+        const required = entries.find(
+          ([c]) => c === 'isNotEmpty' || c === 'isDefined',
+        );
         if (custom) out.push(custom[1]);
-        else if (required) out.push(translateOne(prop, required[0], required[1]));
+        else if (required)
+          out.push(translateOne(prop, required[0], required[1]));
         else out.push(`«${labelOf(prop)}» مطلوب`);
       } else {
-        const wrongNumber = 'value' in e && typeof e.value !== 'number'
-          && entries.some(([c]) => c === 'isNumber' || c === 'isInt');
-        const wrongString = 'value' in e && typeof e.value !== 'string'
-          && entries.some(([c]) => c === 'isString');
+        const wrongNumber =
+          'value' in e &&
+          typeof e.value !== 'number' &&
+          entries.some(([c]) => c === 'isNumber' || c === 'isInt');
+        const wrongString =
+          'value' in e &&
+          typeof e.value !== 'string' &&
+          entries.some(([c]) => c === 'isString');
         for (const [constraint, rawMsg] of entries) {
-          if (wrongNumber && (constraint === 'min' || constraint === 'max')) continue;
-          if (wrongString && (constraint === 'minLength' || constraint === 'maxLength')) continue;
+          if (wrongNumber && (constraint === 'min' || constraint === 'max'))
+            continue;
+          if (
+            wrongString &&
+            (constraint === 'minLength' || constraint === 'maxLength')
+          )
+            continue;
           out.push(translateOne(prop, constraint, rawMsg));
         }
       }

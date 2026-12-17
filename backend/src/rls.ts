@@ -83,8 +83,11 @@ import { isProductionLike, type ProdEnv } from './prod-env';
  *  instead of the sweep silently covering whatever happens to
  *  exist. */
 export const RLS_DENY_POLICY_TABLES = [
-  'coupons', 'platform_backups', 'platform_backup_chunks',
-  'auth_sessions', 'auth_refresh_tokens',
+  'coupons',
+  'platform_backups',
+  'platform_backup_chunks',
+  'auth_sessions',
+  'auth_refresh_tokens',
 ] as const;
 
 /** Phase2 track C (data audit): tables that exist in the database
@@ -193,11 +196,13 @@ export function buildRlsDefaultPrivilegesSql(
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${quote(creatorRole)}`,
     `ALTER DEFAULT PRIVILEGES FOR ROLE ${quote(creatorRole)} IN SCHEMA public`,
   ];
-  return scopes.flatMap((forRole) => [
-    `${forRole} REVOKE ALL ON TABLES FROM ${grantees}`,
-    `${forRole} REVOKE ALL ON SEQUENCES FROM ${grantees}`,
-    `${forRole} REVOKE ALL ON FUNCTIONS FROM ${grantees}`,
-  ]).join(';\n');
+  return scopes
+    .flatMap((forRole) => [
+      `${forRole} REVOKE ALL ON TABLES FROM ${grantees}`,
+      `${forRole} REVOKE ALL ON SEQUENCES FROM ${grantees}`,
+      `${forRole} REVOKE ALL ON FUNCTIONS FROM ${grantees}`,
+    ])
+    .join(';\n');
 }
 
 /** Boot gate over an enforcement result. Production-like envs fail
@@ -227,11 +232,12 @@ export function assertRlsEnforcedForBoot(
   if (result.defaultPrivilegesRevokedFor.length === 0) {
     problems.push(
       'default privileges not revoked for any creator role ' +
-      '(future tables would inherit anon/authenticated grants)',
+        '(future tables would inherit anon/authenticated grants)',
     );
   }
-  const missingDeny = RLS_DENY_POLICY_TABLES
-    .filter((t) => !result.denyPolicies.includes(t));
+  const missingDeny = RLS_DENY_POLICY_TABLES.filter(
+    (t) => !result.denyPolicies.includes(t),
+  );
   if (missingDeny.length) {
     problems.push(`deny policy not enforced for: ${missingDeny.join(', ')}`);
   }
@@ -263,26 +269,34 @@ export async function enforceRlsOnAllTables(
     // the cast, role discovery silently sees NO API roles and the
     // revoke degrades to PUBLIC-only (caught by the D-4 real-PG
     // boot proof). The string form is still parsed defensively.
-    const rows: Array<{ currentUser: string; roles: string[] | string | null }> =
-      await ds.query(
-        `SELECT current_user AS "currentUser",
+    const rows: Array<{
+      currentUser: string;
+      roles: string[] | string | null;
+    }> = await ds.query(
+      `SELECT current_user AS "currentUser",
                 ARRAY(SELECT rolname::text FROM pg_roles
                        WHERE rolname IN ('anon', 'authenticated', 'postgres', 'supabase_admin')) AS roles`,
-      );
+    );
     const currentUser = rows[0]?.currentUser;
     if (!currentUser) throw new Error('current_user not returned');
     const rawRoles = rows[0].roles ?? [];
     const roleList = Array.isArray(rawRoles)
       ? rawRoles
-      : rawRoles.replace(/^[{}]|[{}]$/g, '').split(',').filter(Boolean);
+      : rawRoles
+          .replace(/^[{}]|[{}]$/g, '')
+          .split(',')
+          .filter(Boolean);
     const existing = new Set(roleList);
-    const apiRoles = ['anon', 'authenticated']
-      .filter((r) => existing.has(r) && r !== currentUser);
+    const apiRoles = ['anon', 'authenticated'].filter(
+      (r) => existing.has(r) && r !== currentUser,
+    );
     defaultPrivilegeApiRoles = apiRoles;
-    const creators = [...new Set([
-      currentUser,
-      ...['postgres', 'supabase_admin'].filter((r) => existing.has(r)),
-    ])];
+    const creators = [
+      ...new Set([
+        currentUser,
+        ...['postgres', 'supabase_admin'].filter((r) => existing.has(r)),
+      ]),
+    ];
     for (const creator of creators) {
       try {
         await ds.query(buildRlsDefaultPrivilegesSql(creator, apiRoles));
@@ -291,7 +305,9 @@ export async function enforceRlsOnAllTables(
         if (creator === currentUser) {
           // The backend's own future tables would still inherit
           // API grants — a real boot failure, gate trips in prod.
-          failed.push(`default-privileges: ${creator}: ${(e as Error).message}`);
+          failed.push(
+            `default-privileges: ${creator}: ${(e as Error).message}`,
+          );
         } else {
           // Not a member of that creator role: cannot alter its
           // defaults from here. Named in the result/log, and the
@@ -321,7 +337,9 @@ export async function enforceRlsOnAllTables(
         alreadyEnabled++;
         continue;
       }
-      await ds.query(`ALTER TABLE "${table.replace(/"/g, '""')}" ENABLE ROW LEVEL SECURITY`);
+      await ds.query(
+        `ALTER TABLE "${table.replace(/"/g, '""')}" ENABLE ROW LEVEL SECURITY`,
+      );
       enabled++;
     } catch (e) {
       failed.push(`${table}: ${(e as Error).message}`);
@@ -353,15 +371,22 @@ export async function enforceRlsOnAllTables(
       failed.push(`deny-policies: ${(e as Error).message}`);
     }
   }
-  const denyPolicies = RLS_DENY_POLICY_TABLES
-    .filter((t) => protectedTables.includes(t));
-  const nonEntityProtected = RLS_NON_ENTITY_TABLES
-    .filter((t) => protectedTables.includes(t))
-    .sort();
+  const denyPolicies = RLS_DENY_POLICY_TABLES.filter((t) =>
+    protectedTables.includes(t),
+  );
+  const nonEntityProtected = RLS_NON_ENTITY_TABLES.filter((t) =>
+    protectedTables.includes(t),
+  ).sort();
   return {
-    tables: names.length, alreadyEnabled, enabled,
-    denyPolicies, nonEntityProtected, protectedTables,
-    defaultPrivilegesRevokedFor, defaultPrivilegesSkipped,
-    defaultPrivilegeApiRoles, failed,
+    tables: names.length,
+    alreadyEnabled,
+    enabled,
+    denyPolicies,
+    nonEntityProtected,
+    protectedTables,
+    defaultPrivilegesRevokedFor,
+    defaultPrivilegesSkipped,
+    defaultPrivilegeApiRoles,
+    failed,
   };
 }

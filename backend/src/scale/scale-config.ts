@@ -8,14 +8,20 @@
 // docs/global-scale-activation-checklist.md. No secret is ever read
 // into a log line here; REDIS_URL / lock URLs are only checked for
 // presence and scheme.
-export interface ScaleEnv { [key: string]: string | undefined }
+export interface ScaleEnv {
+  [key: string]: string | undefined;
+}
 
 function flag(env: ScaleEnv, name: string): boolean {
   const v = (env[name] ?? '').trim().toLowerCase();
   return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
 function intIn(
-  env: ScaleEnv, name: string, dflt: number, min: number, max: number,
+  env: ScaleEnv,
+  name: string,
+  dflt: number,
+  min: number,
+  max: number,
   warnings?: string[],
 ): number {
   const raw = (env[name] ?? '').trim();
@@ -31,14 +37,16 @@ function intIn(
   // not. Values are unchanged; every such rewrite now warns at boot.
   if (!Number.isFinite(n) || n < 0 || (n === 0 && min > 0)) {
     warnings?.push(
-      `${name}=${JSON.stringify(raw)} is not a usable value (min ${min}) — using default ${dflt}`);
+      `${name}=${JSON.stringify(raw)} is not a usable value (min ${min}) — using default ${dflt}`,
+    );
     return dflt;
   }
   const floored = Math.floor(n);
   const clamped = Math.min(max, Math.max(min, floored));
   if (clamped !== n) {
     warnings?.push(
-      `${name}=${JSON.stringify(raw)} adjusted to ${clamped} (allowed ${min}-${max}, integer)`);
+      `${name}=${JSON.stringify(raw)} adjusted to ${clamped} (allowed ${min}-${max}, integer)`,
+    );
   }
   return clamped;
 }
@@ -67,16 +75,22 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
   const warnings: string[] = [];
   const redisUrl = (env.REDIS_URL ?? '').trim() || null;
   if (redisUrl && !/^rediss?:\/\//i.test(redisUrl)) {
-    warnings.push('REDIS_URL scheme is not redis:// or rediss:// — Redis features stay off');
+    warnings.push(
+      'REDIS_URL scheme is not redis:// or rediss:// — Redis features stay off',
+    );
   }
-  const usableRedis = redisUrl && /^rediss?:\/\//i.test(redisUrl) ? redisUrl : null;
+  const usableRedis =
+    redisUrl && /^rediss?:\/\//i.test(redisUrl) ? redisUrl : null;
   const redisEnabled = flag(env, 'SCALE_REDIS_ENABLED') && !!usableRedis;
   if (flag(env, 'SCALE_REDIS_ENABLED') && !usableRedis) {
-    warnings.push('SCALE_REDIS_ENABLED=true but REDIS_URL missing/invalid — in-process fallback');
+    warnings.push(
+      'SCALE_REDIS_ENABLED=true but REDIS_URL missing/invalid — in-process fallback',
+    );
   }
   const sub = (name: string): boolean => {
     const on = flag(env, name);
-    if (on && !redisEnabled) warnings.push(`${name}=true but Redis is off — in-process fallback`);
+    if (on && !redisEnabled)
+      warnings.push(`${name}=true but Redis is off — in-process fallback`);
     return on && redisEnabled;
   };
   const cacheEnabled = sub('SCALE_CACHE_ENABLED');
@@ -86,7 +100,9 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     // http-cache.ts is per-process, bounded 30-60s staleness).
     // Enabling the flag must not let an operator believe reads are
     // Redis-cached when nothing changed.
-    warnings.push('SCALE_CACHE_ENABLED=true but the Redis cache seam has no production caller yet — no behaviour change (see docs/global-scale-ready.md)');
+    warnings.push(
+      'SCALE_CACHE_ENABLED=true but the Redis cache seam has no production caller yet — no behaviour change (see docs/global-scale-ready.md)',
+    );
   }
   const queueEnabled = flag(env, 'SCALE_QUEUE_ENABLED');
   if (queueEnabled && !redisEnabled) {
@@ -95,7 +111,9 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     // jobs are lost on restart/crash, nothing is shared. An operator
     // flipping it for multi-instance durability must not believe
     // otherwise. Behaviour unchanged.
-    warnings.push('SCALE_QUEUE_ENABLED=true but Redis is off — in-process queue only: per-replica, jobs lost on restart, not shared/durable (set SCALE_REDIS_ENABLED + REDIS_URL for the shared queue)');
+    warnings.push(
+      'SCALE_QUEUE_ENABLED=true but Redis is off — in-process queue only: per-replica, jobs lost on restart, not shared/durable (set SCALE_REDIS_ENABLED + REDIS_URL for the shared queue)',
+    );
   }
   return {
     redisEnabled,
@@ -106,17 +124,39 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     // Queue also runs in-process (bounded concurrency + retry) with
     // no Redis at all; Redis only makes it shared/durable-ish.
     queueEnabled,
-    queueConcurrency: intIn(env, 'SCALE_QUEUE_CONCURRENCY', 8, 1, 128, warnings),
-    queueMaxPending: intIn(env, 'SCALE_QUEUE_MAX_PENDING', 10000, 1, 1000000, warnings),
+    queueConcurrency: intIn(
+      env,
+      'SCALE_QUEUE_CONCURRENCY',
+      8,
+      1,
+      128,
+      warnings,
+    ),
+    queueMaxPending: intIn(
+      env,
+      'SCALE_QUEUE_MAX_PENDING',
+      10000,
+      1,
+      1000000,
+      warnings,
+    ),
     cdnEnabled: flag(env, 'SCALE_CDN_ENABLED'),
     cdnSMaxAgeSec: intIn(env, 'SCALE_CDN_S_MAXAGE_SEC', 60, 0, 86400, warnings),
-    cdnStaleWhileRevalidateSec: intIn(env, 'SCALE_CDN_SWR_SEC', 300, 0, 86400, warnings),
+    cdnStaleWhileRevalidateSec: intIn(
+      env,
+      'SCALE_CDN_SWR_SEC',
+      300,
+      0,
+      86400,
+      warnings,
+    ),
     // Always suffix pid+random: SSE origin-echo suppression drops
     // events whose origin equals ours, so two replicas sharing an
     // operator-set INSTANCE_ID would silently drop each other's
     // events. The env value stays as a human-readable prefix only.
-    instanceId: `${(env.INSTANCE_ID ?? env.RAILWAY_REPLICA_ID ?? '').trim() || 'inst'}`
-      + `-${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
+    instanceId:
+      `${(env.INSTANCE_ID ?? env.RAILWAY_REPLICA_ID ?? '').trim() || 'inst'}` +
+      `-${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
     warnings,
   };
 }
@@ -202,8 +242,11 @@ function isSupabaseSessionPoolerUrl(raw: string | undefined): boolean {
     const u = new URL(v);
     const host = u.hostname.toLowerCase();
     const port = u.port === '' ? '5432' : u.port;
-    return (host === 'pooler.supabase.com' || host.endsWith('.pooler.supabase.com'))
-      && port === '5432';
+    return (
+      (host === 'pooler.supabase.com' ||
+        host.endsWith('.pooler.supabase.com')) &&
+      port === '5432'
+    );
   } catch {
     return false;
   }
@@ -214,21 +257,49 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
   const modeRaw = (env.DB_POOL_MODE ?? 'session').trim().toLowerCase();
   const mode = modeRaw === 'transaction' ? 'transaction' : 'session';
   if (modeRaw !== 'session' && modeRaw !== 'transaction') {
-    warnings.push(`DB_POOL_MODE=${JSON.stringify(modeRaw)} unrecognised — using session`);
+    warnings.push(
+      `DB_POOL_MODE=${JSON.stringify(modeRaw)} unrecognised — using session`,
+    );
   }
   // An invalid DB_POOL_MAX (0/non-numeric, warned by intIn below and
   // replaced by the default) is not operator intent worth keeping
   // over the budget — only a usable explicit value blocks auto-size.
   const maxRaw = Number((env.DB_POOL_MAX ?? '').trim());
-  const maxExplicit = (env.DB_POOL_MAX ?? '').trim() !== ''
-    && Number.isFinite(maxRaw) && maxRaw >= 1;
+  const maxExplicit =
+    (env.DB_POOL_MAX ?? '').trim() !== '' &&
+    Number.isFinite(maxRaw) &&
+    maxRaw >= 1;
   let max = intIn(env, 'DB_POOL_MAX', 10, 1, 50, warnings);
-  const statementTimeout = intIn(env, 'DB_STATEMENT_TIMEOUT_MS', 30000, 0, 600000, warnings);
+  const statementTimeout = intIn(
+    env,
+    'DB_STATEMENT_TIMEOUT_MS',
+    30000,
+    0,
+    600000,
+    warnings,
+  );
   const extra: Record<string, unknown> = {
     max,
-    connectionTimeoutMillis: intIn(env, 'DB_POOL_CONNECT_TIMEOUT_MS', 5000, 100, 60000, warnings),
-    idleTimeoutMillis: intIn(env, 'DB_POOL_IDLE_TIMEOUT_MS', 30000, 0, 600000, warnings),
-    application_name: (env.DB_APPLICATION_NAME ?? 'diarb-negm-api').slice(0, 63),
+    connectionTimeoutMillis: intIn(
+      env,
+      'DB_POOL_CONNECT_TIMEOUT_MS',
+      5000,
+      100,
+      60000,
+      warnings,
+    ),
+    idleTimeoutMillis: intIn(
+      env,
+      'DB_POOL_IDLE_TIMEOUT_MS',
+      30000,
+      0,
+      600000,
+      warnings,
+    ),
+    application_name: (env.DB_APPLICATION_NAME ?? 'diarb-negm-api').slice(
+      0,
+      63,
+    ),
   };
   if (statementTimeout > 0) extra.statement_timeout = statementTimeout;
   // Recycle connections so a pooled server connection never lives
@@ -239,8 +310,9 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
   if (mode === 'transaction' && !lockUrlSet) {
     warnings.push(
       'DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL: ' +
-      'session advisory locks are unsafe through a transaction pooler — ' +
-      'scheduler leader election needs a direct/session connection');
+        'session advisory locks are unsafe through a transaction pooler — ' +
+        'scheduler leader election needs a direct/session connection',
+    );
   }
   if (max === 1 && !lockUrlSet) {
     // The pooled scheduler lock holds the pool's only connection
@@ -248,33 +320,42 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
     // it until the 5s checkout timeout and the exclusive task
     // fails every tick. Dedicated lock URL or max>=2 avoids it.
     warnings.push(
-      'DB_POOL_MAX=1 without SCHEDULER_LOCK_DATABASE_URL: the pooled scheduler '
-      + 'advisory lock holds the only pool connection, starving the task\'s own '
-      + 'queries (checkout timeout) — set DB_POOL_MAX>=2 or a dedicated lock URL');
+      'DB_POOL_MAX=1 without SCHEDULER_LOCK_DATABASE_URL: the pooled scheduler ' +
+        "advisory lock holds the only pool connection, starving the task's own " +
+        'queries (checkout timeout) — set DB_POOL_MAX>=2 or a dedicated lock URL',
+    );
   }
   // --- D1 pool budget (see block comment above) ---
   const replicasRaw = Number((env.DB_REPLICAS ?? '').trim());
-  const replicasAssumed = (env.DB_REPLICAS ?? '').trim() === ''
-    || !Number.isFinite(replicasRaw) || replicasRaw < 1;
+  const replicasAssumed =
+    (env.DB_REPLICAS ?? '').trim() === '' ||
+    !Number.isFinite(replicasRaw) ||
+    replicasRaw < 1;
   const replicas = intIn(env, 'DB_REPLICAS', 1, 1, 10000, warnings);
-  const inferredCeiling = mode === 'session' && isSupabaseSessionPoolerUrl(env.DATABASE_URL)
-    ? SUPABASE_SESSION_POOLER_CEILING : 0;
+  const inferredCeiling =
+    mode === 'session' && isSupabaseSessionPoolerUrl(env.DATABASE_URL)
+      ? SUPABASE_SESSION_POOLER_CEILING
+      : 0;
   // Invalid ceiling (negative/non-numeric) falls back to the
   // inferred one below; only a usable explicit value (incl. the
   // deliberate 0 opt-out) counts as explicit.
   const ceilingRaw = Number((env.DB_POOL_CEILING ?? '').trim());
-  const ceilingExplicit = (env.DB_POOL_CEILING ?? '').trim() !== ''
-    && Number.isFinite(ceilingRaw) && ceilingRaw >= 0;
+  const ceilingExplicit =
+    (env.DB_POOL_CEILING ?? '').trim() !== '' &&
+    Number.isFinite(ceilingRaw) &&
+    ceilingRaw >= 0;
   let ceiling = intIn(env, 'DB_POOL_CEILING', 0, 0, 100000, warnings);
-  let ceilingSource: DbPoolBudget['ceilingSource'] = ceiling > 0 ? 'env' : 'none';
+  let ceilingSource: DbPoolBudget['ceilingSource'] =
+    ceiling > 0 ? 'env' : 'none';
   if (!ceilingExplicit && inferredCeiling > 0) {
     ceiling = inferredCeiling;
     ceilingSource = 'supabase-session-pooler';
   } else if (ceilingExplicit && ceiling === 0 && inferredCeiling > 0) {
     warnings.push(
       'DB_POOL_CEILING=0 disables the pool budget check, but DATABASE_URL is the ' +
-      `Supabase session pooler (ceiling ${inferredCeiling}) — replicas x DB_POOL_MAX ` +
-      'plus boot/scheduler reserves can exceed it unchecked');
+        `Supabase session pooler (ceiling ${inferredCeiling}) — replicas x DB_POOL_MAX ` +
+        'plus boot/scheduler reserves can exceed it unchecked',
+    );
   }
   const schedulerLockReserve = lockUrlSet ? 1 : 0;
   const reserved = DB_BOOT_RESERVE + schedulerLockReserve;
@@ -287,9 +368,10 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
       if (fitted < max) {
         warnings.push(
           `pool budget: DB_REPLICAS(${replicas}) x default DB_POOL_MAX(${max}) + ` +
-          `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved} > ` +
-          `ceiling(${ceiling}, ${ceilingSource}) — auto-sizing DB_POOL_MAX to ${fitted}; ` +
-          'set DB_POOL_MAX explicitly to override');
+            `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved} > ` +
+            `ceiling(${ceiling}, ${ceilingSource}) — auto-sizing DB_POOL_MAX to ${fitted}; ` +
+            'set DB_POOL_MAX explicitly to override',
+        );
         max = fitted;
         extra.max = max;
       }
@@ -297,16 +379,18 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
     if (replicas * max + reserved > ceiling) {
       warnings.push(
         `pool budget exceeded: DB_REPLICAS(${replicas}) x DB_POOL_MAX(${max}) + ` +
-        `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved} > ` +
-        `ceiling(${ceiling}, ${ceilingSource}) — excess connections will be refused ` +
-        'by the pooler; lower DB_POOL_MAX/DB_REPLICAS or raise the pooler ceiling');
+          `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved} > ` +
+          `ceiling(${ceiling}, ${ceilingSource}) — excess connections will be refused ` +
+          'by the pooler; lower DB_POOL_MAX/DB_REPLICAS or raise the pooler ceiling',
+      );
     }
   } else if (ceiling === 0 && replicas > 1) {
     warnings.push(
       `pool budget unverifiable: DB_REPLICAS(${replicas}) x DB_POOL_MAX(${max}) + ` +
-      `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved}, but no ` +
-      'DB_POOL_CEILING is set and none could be inferred — set DB_POOL_CEILING to ' +
-      'the pooler/server connection ceiling so boot can check it');
+        `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved}, but no ` +
+        'DB_POOL_CEILING is set and none could be inferred — set DB_POOL_CEILING to ' +
+        'the pooler/server connection ceiling so boot can check it',
+    );
   }
   const total = replicas * max + reserved;
   const budget: DbPoolBudget = {

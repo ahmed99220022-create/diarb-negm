@@ -250,3 +250,37 @@ implied-eval typing, unused-var omissions.
   --noEmit exit 0. Zero fail.
 - Remaining: prettier in large modules; full lint + gate on final
   merged SHA.
+
+## Batch 12 (continuation)
+- Prettier phased formatting, small/medium production files:
+  measured 451 src files differing from prettier (125 non-spec);
+  formatted all 85 non-spec files <=400 lines (34 <=150 +
+  51 151-400). Prettier --check on the 85: clean. No rule
+  relaxed, no wholesale reformat of the large modules.
+- The 85 then measured 73 non-prettier findings in 12 files
+  (newer files the unsafe batches had not reached) -> 0:
+  scalarText/scalarDateText guards (clinic-scheduling,
+  vendor-activation, translation-lifecycle, notification-copy,
+  reports, hosting-metrics; objects never '[object Object]',
+  Dates ISO in vendor-activation), typed structural req/res +
+  unknown body in http-exception-filter, locale-config guards
+  boolean instead of `code is string` (negative branch was
+  narrowed to never), JSON.parse cast in hosting.module,
+  redundant union constituent in vendor-terms-math, useless
+  escape in xlsx sheet-name regex, disabled ai-image provider
+  returns Promise.reject instead of async-without-await.
+  ESLint on all 85 files (4 chunks): exit 0, zero findings.
+- Tests: notification-copy + translation-lifecycle +
+  vendor-activation + vendor-terms-math + clinic-scheduling +
+  locale-config + hosting-metrics 112/112; product-excel +
+  ai-image-cloudflare + en-residue-notif-error +
+  r4fix-arabic-rejections + report-filters +
+  priorities-reports-money + company-notify 102/102; money +
+  commission-eligibility + delivery-math + employee-commission
+  + free-listings + grant-duration + order-idempotency +
+  points-ledger 123/123 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: prettier in 40 large production modules (>400
+  lines, up to commerce 17k) + spec files; full lint + gate
+  on final merged SHA.

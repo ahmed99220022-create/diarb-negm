@@ -26,9 +26,16 @@ export const SPARED_VENDOR_NAMES = [
  *  التاجر، الموظف، العميل، مسؤول التوصيل، الطبيب، صاحب الملعب) +
  *  01000000010–01000000012 (ملاك تجريبيون). */
 export const SEED_USER_PHONES = [
-  '01000000000', '01000000001', '01000000002', '01000000003',
-  '01000000004', '01000000005', '01000000006',
-  '01000000010', '01000000011', '01000000012',
+  '01000000000',
+  '01000000001',
+  '01000000002',
+  '01000000003',
+  '01000000004',
+  '01000000005',
+  '01000000006',
+  '01000000010',
+  '01000000011',
+  '01000000012',
 ] as const;
 /** حسابات أحمد المحمية (D0): مسؤول التوصيل الخاص به، والبريد
  *  aaa@aaa.com — 01000000004 ضمن البذرة أصلًا ويُذكر هنا صراحة
@@ -62,7 +69,9 @@ export const RESET_SPARE = {
 
 /** كل الهواتف المستثناة (بذرة + محمية + موظفة) بصيغة موحدة. */
 export const SPARED_PHONES = new Set(
-  [...SEED_USER_PHONES, ...PROTECTED_PHONES, EMPLOYEE_PHONE].map((p) => normalizeEgyptianPhone(p)),
+  [...SEED_USER_PHONES, ...PROTECTED_PHONES, EMPLOYEE_PHONE].map((p) =>
+    normalizeEgyptianPhone(p),
+  ),
 );
 /** كل البريدات المستثناة (محمية + اختبار) بصيغة موحدة. */
 export const SPARED_EMAILS = new Set(
@@ -71,9 +80,14 @@ export const SPARED_EMAILS = new Set(
 
 /** هل صف المستخدم هذا مستثنًى من إعادة التعيين؟ (الدور admin، أو
  *  هاتف/بريد مستثنًى.) خالصة (pure) لاختبار الوحدة. */
-export function isSparedUserRow(u: { phone?: string | null; email?: string | null; role?: string | null }): boolean {
+export function isSparedUserRow(u: {
+  phone?: string | null;
+  email?: string | null;
+  role?: string | null;
+}): boolean {
   if (u.role === 'admin') return true;
-  if (u.phone && SPARED_PHONES.has(normalizeEgyptianPhone(u.phone))) return true;
+  if (u.phone && SPARED_PHONES.has(normalizeEgyptianPhone(u.phone)))
+    return true;
   if (u.email && SPARED_EMAILS.has(u.email.trim().toLowerCase())) return true;
   return false;
 }

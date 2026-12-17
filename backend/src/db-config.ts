@@ -70,7 +70,11 @@ export function resolveDbSsl(
   let host = '';
   const url = (urlOverride ?? env.DATABASE_URL ?? '').trim();
   if (url) {
-    try { host = new URL(url).hostname.toLowerCase(); } catch { host = ''; }
+    try {
+      host = new URL(url).hostname.toLowerCase();
+    } catch {
+      host = '';
+    }
   } else if (!urlOverride) {
     host = (env.DB_HOST ?? '').trim().toLowerCase();
   }
@@ -85,7 +89,10 @@ export function resolveSynchronize(env: SynchronizeEnv = process.env): boolean {
   const raw = env.DB_SYNCHRONIZE?.trim().toLowerCase();
   if (raw === 'false') return false;
   if (raw === 'true') {
-    if (isProductionLike(env) && env.DB_ALLOW_PROD_SYNCHRONIZE?.trim().toLowerCase() !== 'true') {
+    if (
+      isProductionLike(env) &&
+      env.DB_ALLOW_PROD_SYNCHRONIZE?.trim().toLowerCase() !== 'true'
+    ) {
       throw new Error(
         'DB_SYNCHRONIZE=true in production requires DB_ALLOW_PROD_SYNCHRONIZE=true ' +
           '(deliberate temporary escape hatch). Production schema changes go through ' +

@@ -14,30 +14,47 @@
 // وحدة نقية بلا Nest/DB حتى تغطيها اختبارات وحدة مباشرة.
 
 export type AiImageState =
-  | 'disabled'        // القدرة مقفولة (الافتراضي)
-  | 'idle'            // جاهزة للبدء
-  | 'generating'      // جارٍ التوليد — انتظار قابل للإلغاء
-  | 'preview'         // معاينة بانتظار موافقة/رفض صاحبها
-  | 'approved'        // وافق صاحبها صراحة — وحدها القابلة للنشر
-  | 'rejected'        // رفضها صاحبها — لا تُنشر أبدًا
-  | 'failed'          // فشل التوليد — إعادة محاولة أو بديل
+  | 'disabled' // القدرة مقفولة (الافتراضي)
+  | 'idle' // جاهزة للبدء
+  | 'generating' // جارٍ التوليد — انتظار قابل للإلغاء
+  | 'preview' // معاينة بانتظار موافقة/رفض صاحبها
+  | 'approved' // وافق صاحبها صراحة — وحدها القابلة للنشر
+  | 'rejected' // رفضها صاحبها — لا تُنشر أبدًا
+  | 'failed' // فشل التوليد — إعادة محاولة أو بديل
   | 'quota_exhausted' // خلصت الحصة المجانية — بديل بلا وعد كاذب
-  | 'cancelled';      // ألغاها صاحبها أثناء الانتظار
+  | 'cancelled'; // ألغاها صاحبها أثناء الانتظار
 
 export type AiImageEvent =
-  | 'enable' | 'disable' | 'start' | 'succeed' | 'fail'
-  | 'quota' | 'cancel' | 'approve' | 'reject' | 'regenerate' | 'reset';
+  | 'enable'
+  | 'disable'
+  | 'start'
+  | 'succeed'
+  | 'fail'
+  | 'quota'
+  | 'cancel'
+  | 'approve'
+  | 'reject'
+  | 'regenerate'
+  | 'reset';
 
-const TRANSITIONS: Record<AiImageState, Partial<Record<AiImageEvent, AiImageState>>> = {
+const TRANSITIONS: Record<
+  AiImageState,
+  Partial<Record<AiImageEvent, AiImageState>>
+> = {
   disabled: { enable: 'idle' },
   idle: { start: 'generating', disable: 'disabled' },
   generating: {
-    succeed: 'preview', fail: 'failed', quota: 'quota_exhausted',
-    cancel: 'cancelled', disable: 'disabled',
+    succeed: 'preview',
+    fail: 'failed',
+    quota: 'quota_exhausted',
+    cancel: 'cancelled',
+    disable: 'disabled',
   },
   preview: {
-    approve: 'approved', reject: 'rejected',
-    regenerate: 'generating', disable: 'disabled',
+    approve: 'approved',
+    reject: 'rejected',
+    regenerate: 'generating',
+    disable: 'disabled',
   },
   approved: { reset: 'idle', disable: 'disabled' },
   rejected: { regenerate: 'generating', reset: 'idle', disable: 'disabled' },
@@ -48,7 +65,8 @@ const TRANSITIONS: Record<AiImageState, Partial<Record<AiImageEvent, AiImageStat
 
 /** انتقال واحد؛ غير المسموح يرجع null ولا يغيّر شيئًا (fail-closed). */
 export function aiImageTransition(
-  state: AiImageState, event: AiImageEvent,
+  state: AiImageState,
+  event: AiImageEvent,
 ): AiImageState | null {
   return TRANSITIONS[state]?.[event] ?? null;
 }
@@ -79,14 +97,24 @@ const PROVIDERS = ['cloudflare', 'pollinations', 'selfhosted'] as const;
 export function aiImageConfigFromEnv(
   env: Record<string, string | undefined>,
 ): AiImageConfig {
-  const rawProvider = (env.AI_PRODUCT_IMAGE_PROVIDER ?? '').trim().toLowerCase();
+  const rawProvider = (env.AI_PRODUCT_IMAGE_PROVIDER ?? '')
+    .trim()
+    .toLowerCase();
   const provider = (PROVIDERS as readonly string[]).includes(rawProvider)
-    ? (rawProvider as AiImageConfig['provider']) : 'none';
-  const enabled = env.AI_PRODUCT_IMAGE_ENABLED === 'true' && provider !== 'none';
+    ? (rawProvider as AiImageConfig['provider'])
+    : 'none';
+  const enabled =
+    env.AI_PRODUCT_IMAGE_ENABLED === 'true' && provider !== 'none';
   const rawLimit = Number(env.AI_PRODUCT_IMAGE_DAILY_LIMIT);
-  const dailyLimitPerActivity = Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100
-    ? rawLimit : 3; // الحصة المجانية كلها عشرات الصور يوميًا
-  return { enabled, provider: enabled ? provider : 'none', dailyLimitPerActivity };
+  const dailyLimitPerActivity =
+    Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100
+      ? rawLimit
+      : 3; // الحصة المجانية كلها عشرات الصور يوميًا
+  return {
+    enabled,
+    provider: enabled ? provider : 'none',
+    dailyLimitPerActivity,
+  };
 }
 
 export interface AiImagePromptInput {
@@ -112,7 +140,9 @@ export function buildAiImagePrompt(input: AiImagePromptInput): string | null {
     cat ? `Category: ${cat}.` : '',
     'Single product centered on a clean light background, soft studio light,',
     'realistic, high detail. No people, no hands, no text, no watermark, no logo.',
-  ].filter(Boolean).join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** واجهة المزوّد — التركيب الحقيقي لاحقًا؛ هنا لا تنفيذ شبكي. */
@@ -124,8 +154,12 @@ export interface AiImageProvider {
 /** المزوّد الافتراضي: يرفض دائمًا برسالة عربية صادقة، بلا وعد كاذب. */
 export const disabledAiImageProvider: AiImageProvider = {
   name: 'none',
-  async generate(): Promise<{ imageUrl: string }> {
-    throw new Error('توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.');
+  generate(): Promise<{ imageUrl: string }> {
+    return Promise.reject(
+      new Error(
+        'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
+      ),
+    );
   },
 };
 
@@ -142,19 +176,26 @@ export class AiImageDailyQuota {
     return true;
   }
   remaining(activityId: string, dayKey: string): number {
-    return Math.max(0, this.limit - (this.counts.get(`${activityId}|${dayKey}`) ?? 0));
+    return Math.max(
+      0,
+      this.limit - (this.counts.get(`${activityId}|${dayKey}`) ?? 0),
+    );
   }
 }
 
 /** رسائل عربية لكل حالة — الواجهة تعرضها كما هي بلا اجتهاد. */
 export const AI_IMAGE_STATE_AR: Record<AiImageState, string> = {
-  disabled: 'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
+  disabled:
+    'توليد الصور بالذكاء الاصطناعي مش مفعّل دلوقتي — ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة.',
   idle: 'ممكن نولّد لك صورة للمنتج بالذكاء الاصطناعي، وانت توافق عليها قبل ما تتنشر.',
   generating: 'بنولّد الصورة دلوقتي… استنى شوية، وتقدر تلغي في أي وقت.',
-  preview: 'دي الصورة المولّدة — وافق عليها لو عجبتك، أو ارفضها وولّد غيرها. مش هتتنشر من غير موافقتك.',
+  preview:
+    'دي الصورة المولّدة — وافق عليها لو عجبتك، أو ارفضها وولّد غيرها. مش هتتنشر من غير موافقتك.',
   approved: 'تم اعتماد الصورة، وهتظهر مع المنتج.',
   rejected: 'رفضت الصورة، ومش هتتنشر. ممكن تولّد غيرها أو ترفع صورة بنفسك.',
-  failed: 'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.',
-  quota_exhausted: 'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.',
+  failed:
+    'التوليد ما كملش. جرّب تاني، أو ارفع صورة، أو سيبها وهنحط صورة افتراضية مناسبة.',
+  quota_exhausted:
+    'خلصت حصة التوليد المجانية النهاردة. ارفع صورة أو سيبها وهنحط صورة افتراضية مناسبة، وجرّب بكرة.',
   cancelled: 'لغيت التوليد. ممكن تبدأ من جديد وقت ما تحب.',
 };

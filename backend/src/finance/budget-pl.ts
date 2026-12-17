@@ -45,9 +45,20 @@ export interface BudgetPLTotalsInput {
 export interface BudgetPL {
   /** عمولة التجار سطر إيراد إخباري (جزء من المدفوع) — لا تُضاف
    *  إلى الإجمالي حتى لا تُحسب مرتين. */
-  revenue: { paid: number; subscription: number; adRevenue: number; vendorCommission: number; total: number };
+  revenue: {
+    paid: number;
+    subscription: number;
+    adRevenue: number;
+    vendorCommission: number;
+    total: number;
+  };
   /** عمولة الموظفين هي المصروف الوحيد من نوع العمولة. */
-  expenses: { employeeCommission: number; refunded: number; costs: number; total: number };
+  expenses: {
+    employeeCommission: number;
+    refunded: number;
+    costs: number;
+    total: number;
+  };
   /** الصافي المحسوب من السطور — يجب أن يساوي totals.profit. */
   net: number;
   /** ربح الخادم كما وصل (undefined إن لم يُرسل). */
@@ -74,11 +85,18 @@ export function computeBudgetPL(t: BudgetPLTotalsInput): BudgetPL {
   const net = round2(revenueTotal - expensesTotal);
   const serverProfit = t.profit == null ? null : round2(t.profit);
   return {
-    revenue: { paid, subscription, adRevenue, vendorCommission, total: revenueTotal },
+    revenue: {
+      paid,
+      subscription,
+      adRevenue,
+      vendorCommission,
+      total: revenueTotal,
+    },
     expenses: { employeeCommission, refunded, costs, total: expensesTotal },
     net,
     serverProfit,
-    matchesServerProfit: serverProfit == null ? true : Math.abs(net - serverProfit) <= 0.01,
+    matchesServerProfit:
+      serverProfit == null ? true : Math.abs(net - serverProfit) <= 0.01,
     isProfit: net >= 0,
     formula: PROFIT_FORMULA,
   };
@@ -89,7 +107,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** الفترة الافتراضية لقائمة الدخل: الشهر الحالي (من أول الشهر إلى
  *  اليوم) بتوقيت القاهرة — التاريخ يُمرَّر YYYY-MM-DD (cairoToday). */
 export function currentMonthRange(today: string): { from: string; to: string } {
-  if (!DATE_RE.test(today)) throw new Error('تاريخ النهاردة لازم يكون بصيغة YYYY-MM-DD');
+  if (!DATE_RE.test(today))
+    throw new Error('تاريخ النهاردة لازم يكون بصيغة YYYY-MM-DD');
   return { from: `${today.slice(0, 8)}01`, to: today };
 }
 
@@ -97,7 +116,9 @@ export function currentMonthRange(today: string): { from: string; to: string } {
  *  على العميل حسب الفترة المختارة — أما totals.costs في التقرير
  *  فمجموع الخادم للفترة نفسها وهو المرجع. */
 export function filterCostsToRange<T extends { date: string }>(
-  costs: T[], from: string | null, to: string | null,
+  costs: T[],
+  from: string | null,
+  to: string | null,
 ): T[] {
   return (costs || []).filter((c) => {
     if (from && c.date < from) return false;

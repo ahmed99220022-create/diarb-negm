@@ -30,11 +30,24 @@
 //     else is refused forever, exactly like the rejected-row rule.
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
-import { AdCampaign, PaymentReceipt, PaymentReferenceClaim, SubscriptionPaymentReceipt } from './entities';
-import { isValidReceiptRef, normalizeReceiptRef, RECEIPT_REF_INVALID_AR } from './receipt-antifraud';
+import {
+  AdCampaign,
+  PaymentReceipt,
+  PaymentReferenceClaim,
+  SubscriptionPaymentReceipt,
+} from './entities';
+import {
+  isValidReceiptRef,
+  normalizeReceiptRef,
+  RECEIPT_REF_INVALID_AR,
+} from './receipt-antifraud';
 import { RECEIPT_CONFLICT_AR } from './receipt-atomicity';
 
-export const WALLET_METHODS = ['vodafone_cash', 'etisalat_cash', 'orange_cash'] as const;
+export const WALLET_METHODS = [
+  'vodafone_cash',
+  'etisalat_cash',
+  'orange_cash',
+] as const;
 
 /** Canonical claim methods for a surface method code. */
 export function canonicalClaimMethods(method: string): string[] {
@@ -75,7 +88,10 @@ export interface PaymentReferenceCheckOpts {
    *  keeps its existing check + idempotency exclusions). */
   tables: PaymentReferenceTable[];
   excludePaymentRecord?: { kind: 'order' | 'booking' | 'ad'; id: string };
-  excludeSubscription?: { vendorId: string; kind: 'subscription' | 'commission' };
+  excludeSubscription?: {
+    vendorId: string;
+    kind: 'subscription' | 'commission';
+  };
   excludeAdId?: string;
 }
 
@@ -91,34 +107,48 @@ export async function assertPaymentReferenceFree(
   manager: EntityManager,
   opts: PaymentReferenceCheckOpts,
 ): Promise<{ crossMethod: boolean }> {
-  if (!isValidReceiptRef(opts.receiptNumber)) throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+  if (!isValidReceiptRef(opts.receiptNumber))
+    throw new BadRequestException(RECEIPT_REF_INVALID_AR);
   const norm = normalizeReceiptRef(opts.receiptNumber)!;
   let crossMethod = false;
 
   if (opts.tables.includes('payment')) {
-    const rows = await manager.getRepository(PaymentReceipt)
+    const rows = await manager
+      .getRepository(PaymentReceipt)
       .find({ where: { receiptNumberNorm: norm } });
     for (const r of rows) {
       const ex = opts.excludePaymentRecord;
-      if (ex && r.kind === ex.kind
-        && ((ex.kind === 'order' && r.orderId === ex.id)
-          || (ex.kind === 'booking' && r.bookingId === ex.id)
-          || (ex.kind === 'ad' && r.adId === ex.id))) continue;
-      if (!paymentMethodsCompatible(opts.method, r.method)) { crossMethod = true; continue; }
+      if (
+        ex &&
+        r.kind === ex.kind &&
+        ((ex.kind === 'order' && r.orderId === ex.id) ||
+          (ex.kind === 'booking' && r.bookingId === ex.id) ||
+          (ex.kind === 'ad' && r.adId === ex.id))
+      )
+        continue;
+      if (!paymentMethodsCompatible(opts.method, r.method)) {
+        crossMethod = true;
+        continue;
+      }
       if (r.status !== 'rejected') throw duplicateReferenceConflict();
       if (r.userId !== opts.submitterId) throw duplicateReferenceConflict();
     }
   }
 
   if (opts.tables.includes('subscription')) {
-    const rows = await manager.getRepository(SubscriptionPaymentReceipt)
+    const rows = await manager
+      .getRepository(SubscriptionPaymentReceipt)
       .find({ where: { receiptNumberNorm: norm } });
     for (const r of rows) {
       const ex = opts.excludeSubscription;
       if (ex && r.vendorId === ex.vendorId && r.kind === ex.kind) continue;
-      if (!paymentMethodsCompatible(opts.method, r.method)) { crossMethod = true; continue; }
+      if (!paymentMethodsCompatible(opts.method, r.method)) {
+        crossMethod = true;
+        continue;
+      }
       if (r.status !== 'rejected') throw duplicateReferenceConflict();
-      if (r.submittedBy !== opts.submitterId) throw duplicateReferenceConflict();
+      if (r.submittedBy !== opts.submitterId)
+        throw duplicateReferenceConflict();
     }
   }
 
@@ -126,17 +156,28 @@ export async function assertPaymentReferenceFree(
     // Campaign receipts live on the ad row with no normalised column:
     // same scan assertAdCampaignReceiptFree has always done.
     const rows = await manager.getRepository(AdCampaign).find({
-      select: { id: true, receiptNumber: true, paymentMethod: true, status: true, createdById: true },
+      select: {
+        id: true,
+        receiptNumber: true,
+        paymentMethod: true,
+        status: true,
+        createdById: true,
+      },
     });
     for (const a of rows) {
-      if (!a.receiptNumber || normalizeReceiptRef(a.receiptNumber) !== norm) continue;
+      if (!a.receiptNumber || normalizeReceiptRef(a.receiptNumber) !== norm)
+        continue;
       if (opts.excludeAdId && a.id === opts.excludeAdId) continue;
-      if (!a.paymentMethod || !paymentMethodsCompatible(opts.method, a.paymentMethod)) {
+      if (
+        !a.paymentMethod ||
+        !paymentMethodsCompatible(opts.method, a.paymentMethod)
+      ) {
         crossMethod = true;
         continue;
       }
       if (a.status !== 'rejected') throw duplicateReferenceConflict();
-      if (a.createdById !== opts.submitterId) throw duplicateReferenceConflict();
+      if (a.createdById !== opts.submitterId)
+        throw duplicateReferenceConflict();
     }
   }
 
@@ -160,15 +201,24 @@ export interface PaymentReferenceClaimHandle {
  */
 export async function claimPaymentReference(
   manager: EntityManager,
-  opts: { method: string; receiptNumber: string; ownerId: string; kind: string; recordId?: string | null },
+  opts: {
+    method: string;
+    receiptNumber: string;
+    ownerId: string;
+    kind: string;
+    recordId?: string | null;
+  },
 ): Promise<PaymentReferenceClaimHandle> {
-  if (!isValidReceiptRef(opts.receiptNumber)) throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+  if (!isValidReceiptRef(opts.receiptNumber))
+    throw new BadRequestException(RECEIPT_REF_INVALID_AR);
   const norm = normalizeReceiptRef(opts.receiptNumber)!;
   const insertedIds: string[] = [];
   const release = async () => {
     if (!insertedIds.length) return;
-    await manager.getRepository(PaymentReferenceClaim)
-      .delete(insertedIds).catch(() => undefined);
+    await manager
+      .getRepository(PaymentReferenceClaim)
+      .delete(insertedIds)
+      .catch(() => undefined);
     insertedIds.length = 0;
   };
   const repo = manager.getRepository(PaymentReferenceClaim);
@@ -181,21 +231,33 @@ export async function claimPaymentReference(
     for (const method of canonicalClaimMethods(opts.method)) {
       if (inTx) await manager.query('SAVEPOINT payment_ref_claim');
       try {
-        const saved = await repo.save(repo.create({
-          method, receiptNumberNorm: norm, ownerId: opts.ownerId,
-          kind: opts.kind, recordId: opts.recordId ?? null,
-        }));
+        const saved = await repo.save(
+          repo.create({
+            method,
+            receiptNumberNorm: norm,
+            ownerId: opts.ownerId,
+            kind: opts.kind,
+            recordId: opts.recordId ?? null,
+          }),
+        );
         insertedIds.push(saved.id);
         if (inTx) await manager.query('RELEASE SAVEPOINT payment_ref_claim');
       } catch (e) {
         if (inTx) {
-          await manager.query('ROLLBACK TO SAVEPOINT payment_ref_claim').catch(() => undefined);
-          await manager.query('RELEASE SAVEPOINT payment_ref_claim').catch(() => undefined);
+          await manager
+            .query('ROLLBACK TO SAVEPOINT payment_ref_claim')
+            .catch(() => undefined);
+          await manager
+            .query('RELEASE SAVEPOINT payment_ref_claim')
+            .catch(() => undefined);
         }
-        const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
-          ?? (e as { code?: string }).code;
+        const code =
+          (e as { code?: string; driverError?: { code?: string } }).driverError
+            ?.code ?? (e as { code?: string }).code;
         if (code !== '23505') throw e;
-        const existing = await repo.findOne({ where: { method, receiptNumberNorm: norm } });
+        const existing = await repo.findOne({
+          where: { method, receiptNumberNorm: norm },
+        });
         // Own claim (rejected-then-resubmit, or an idempotent retry):
         // already held, nothing to insert for this method.
         if (existing && existing.ownerId === opts.ownerId) continue;

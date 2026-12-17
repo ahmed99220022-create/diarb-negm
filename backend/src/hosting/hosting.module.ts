@@ -18,12 +18,26 @@
 //  - القراءة الحيّة من Railway best-effort: أي فشل (توكن غلط، مخطط
 //    مختلف، rate limit) يرجع للتقدير — ولا يفشل الطلب أبدًا بسببها.
 import {
-  Module, Injectable, Controller, Get, Post, Body, UseGuards,
-  NestInterceptor, ExecutionContext, CallHandler,
-  ForbiddenException, BadRequestException, ValidationPipe,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Body,
+  UseGuards,
+  NestInterceptor,
+  ExecutionContext,
+  CallHandler,
+  ForbiddenException,
+  BadRequestException,
+  ValidationPipe,
 } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
-import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import {
+  TypeOrmModule,
+  InjectRepository,
+  InjectDataSource,
+} from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { IsString, IsIn, MaxLength } from 'class-validator';
 import { Observable } from 'rxjs';
@@ -34,9 +48,15 @@ import { assertStepUpFor } from '../auth/session-revoke';
 import { PermissionsGuard } from '../rbac';
 import { effectivePermissions } from '../rbac';
 import {
-  HOSTING_CREDIT_LIMIT_USD, HOSTING_PROVIDERS, RAILWAY_BILLING_URL,
-  bumpHostingRequests, hostingMetricsSnapshot, estimateHostingUsage,
-  railwayUsageToUsd, normalizeBackendBaseUrl, healthCheckUrl,
+  HOSTING_CREDIT_LIMIT_USD,
+  HOSTING_PROVIDERS,
+  RAILWAY_BILLING_URL,
+  bumpHostingRequests,
+  hostingMetricsSnapshot,
+  estimateHostingUsage,
+  railwayUsageToUsd,
+  normalizeBackendBaseUrl,
+  healthCheckUrl,
   isKnownHostingProvider,
 } from './hosting-metrics';
 import { fetchPinnedPublicUrl } from '../ssrf-guard';
@@ -99,8 +119,10 @@ export class HostingService {
   }
   /** المتابعة: hosting.view أو hosting.pay (الثانية تضم الأولى). */
   private async canView(user: AuthedUser): Promise<boolean> {
-    return (await this.hasPerm(user, 'hosting.view'))
-      || (await this.hasPerm(user, 'hosting.pay'));
+    return (
+      (await this.hasPerm(user, 'hosting.view')) ||
+      (await this.hasPerm(user, 'hosting.pay'))
+    );
   }
   /** التنفيذ: hosting.pay فقط (المالك يمر عبر '*'). */
   private async canPay(user: AuthedUser): Promise<boolean> {
@@ -108,24 +130,46 @@ export class HostingService {
   }
   private async assertCanView(user: AuthedUser): Promise<void> {
     if (!(await this.canView(user))) {
-      throw new ForbiddenException('ماعندكش صلاحية عرض الاستضافة (الصلاحية المطلوبة: hosting.view) — دورك: ' + user.role + ')');
+      throw new ForbiddenException(
+        'ماعندكش صلاحية عرض الاستضافة (الصلاحية المطلوبة: hosting.view) — دورك: ' +
+          user.role +
+          ')',
+      );
     }
   }
   private async assertCanPay(user: AuthedUser): Promise<void> {
     if (!(await this.canPay(user))) {
-      throw new ForbiddenException('ماعندكش صلاحية دفع الاستضافة (الصلاحية المطلوبة: hosting.pay) — دورك: ' + user.role + ')');
+      throw new ForbiddenException(
+        'ماعندكش صلاحية دفع الاستضافة (الصلاحية المطلوبة: hosting.pay) — دورك: ' +
+          user.role +
+          ')',
+      );
     }
   }
-  private async log(actorId: string, action: string, resourceId: string, details: Record<string, unknown> = {}) {
-    const actor = actorId ? await this.users.findOne({ where: { id: actorId } }) : null;
-    await this.audit.save(this.audit.create({
-      actorId, actorName: actor?.fullName ?? null,
-      action, resourceType: 'hosting', resourceId, details,
-    }));
+  private async log(
+    actorId: string,
+    action: string,
+    resourceId: string,
+    details: Record<string, unknown> = {},
+  ) {
+    const actor = actorId
+      ? await this.users.findOne({ where: { id: actorId } })
+      : null;
+    await this.audit.save(
+      this.audit.create({
+        actorId,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType: 'hosting',
+        resourceId,
+        details,
+      }),
+    );
   }
   private async readConfig<T>(key: string): Promise<T | null> {
     const row = await this.config.findOne({ where: { key } });
-    if (!row || typeof row.value !== 'object' || row.value === null) return null;
+    if (!row || typeof row.value !== 'object' || row.value === null)
+      return null;
     return row.value as T;
   }
   private async writeConfig(key: string, value: unknown): Promise<void> {
@@ -157,9 +201,15 @@ export class HostingService {
           body: JSON.stringify({
             query: RAILWAY_USAGE_QUERY,
             variables: {
-              measurements: ['CPU_USAGE', 'MEMORY_USAGE_GB', 'NETWORK_TX_GB', 'DISK_USAGE_GB'],
+              measurements: [
+                'CPU_USAGE',
+                'MEMORY_USAGE_GB',
+                'NETWORK_TX_GB',
+                'DISK_USAGE_GB',
+              ],
               ...(process.env.RAILWAY_PROJECT_ID
-                ? { projectId: process.env.RAILWAY_PROJECT_ID } : {}),
+                ? { projectId: process.env.RAILWAY_PROJECT_ID }
+                : {}),
             },
           }),
           signal: ctrl.signal,
@@ -168,9 +218,12 @@ export class HostingService {
         clearTimeout(timer);
       }
       if (!res.ok) return null;
-      const body = await res.json().catch(() => null) as
-        { data?: { usage?: unknown }; errors?: unknown } | null;
-      if (!body || (Array.isArray(body.errors) && body.errors.length > 0)) return null;
+      const body = (await res.json().catch(() => null)) as {
+        data?: { usage?: unknown };
+        errors?: unknown;
+      } | null;
+      if (!body || (Array.isArray(body.errors) && body.errors.length > 0))
+        return null;
       const parsed = railwayUsageToUsd(body.data?.usage);
       if (!parsed) return null;
       this.railwayCache = { at: now, usedUsd: parsed.usedUsd };
@@ -189,16 +242,37 @@ export class HostingService {
     const liveUsed = tokenConnected ? await this.fetchRailwayUsedUsd() : null;
     const estimate = estimateHostingUsage(now, requestCount);
     const usedUsd = liveUsed ?? estimate.usedUsd;
-    const remainingUsd = Math.max(0, Math.round((HOSTING_CREDIT_LIMIT_USD - usedUsd) * 100) / 100);
-    const percentUsed = Math.min(100, Math.round((usedUsd / HOSTING_CREDIT_LIMIT_USD) * 1000) / 10);
-    const dailyBurnUsd = liveUsed === null
-      ? estimate.dailyBurnUsd
-      : Math.round((usedUsd / Math.max((now.getTime() - new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).getTime()) / 86400000, 1)) * 100) / 100;
-    const projectedExhaustionDate = (liveUsed === null
-      ? estimate.projectedExhaustionDate
-      : dailyBurnUsd > 0 && remainingUsd > 0
-        ? new Date(now.getTime() + (remainingUsd / dailyBurnUsd) * 86400000).toISOString().slice(0, 10)
-        : null);
+    const remainingUsd = Math.max(
+      0,
+      Math.round((HOSTING_CREDIT_LIMIT_USD - usedUsd) * 100) / 100,
+    );
+    const percentUsed = Math.min(
+      100,
+      Math.round((usedUsd / HOSTING_CREDIT_LIMIT_USD) * 1000) / 10,
+    );
+    const dailyBurnUsd =
+      liveUsed === null
+        ? estimate.dailyBurnUsd
+        : Math.round(
+            (usedUsd /
+              Math.max(
+                (now.getTime() -
+                  new Date(
+                    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+                  ).getTime()) /
+                  86400000,
+                1,
+              )) *
+              100,
+          ) / 100;
+    const projectedExhaustionDate =
+      liveUsed === null
+        ? estimate.projectedExhaustionDate
+        : dailyBurnUsd > 0 && remainingUsd > 0
+          ? new Date(now.getTime() + (remainingUsd / dailyBurnUsd) * 86400000)
+              .toISOString()
+              .slice(0, 10)
+          : null;
     return {
       provider: 'railway',
       providerName: 'Railway',
@@ -211,9 +285,10 @@ export class HostingService {
       // المصدر صريح في الواجهة: 'railway' قراءة حيّة، و'estimate'
       // تقدير من عدّادات الباكند — مش رقم Railway الرسمي.
       source: liveUsed === null ? 'estimate' : 'railway',
-      sourceNoteAr: liveUsed === null
-        ? 'تقدير من عدّادات الباكند نفسه (طلبات + وقت تشغيل) — مش رقم Railway الرسمي. وصّل توكن Railway لعرض الرقم الحيّ.'
-        : 'رقم حيّ من Railway API.',
+      sourceNoteAr:
+        liveUsed === null
+          ? 'تقدير من عدّادات الباكند نفسه (طلبات + وقت تشغيل) — مش رقم Railway الرسمي. وصّل توكن Railway لعرض الرقم الحيّ.'
+          : 'رقم حيّ من Railway API.',
       tokenConnected,
       backendHealth: {
         status: 'ok',
@@ -225,7 +300,11 @@ export class HostingService {
         // readable by the owner instead of dead state.
         observability: observabilitySnapshot(),
       },
-      periodStart: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10),
+      periodStart: new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+      )
+        .toISOString()
+        .slice(0, 10),
       checkedAt: now.toISOString(),
     };
   }
@@ -235,7 +314,10 @@ export class HostingService {
     await this.assertCanView(user);
     return {
       currentProvider: 'railway',
-      providers: HOSTING_PROVIDERS.map((p) => ({ ...p, current: p.id === 'railway' })),
+      providers: HOSTING_PROVIDERS.map((p) => ({
+        ...p,
+        current: p.id === 'railway',
+      })),
     };
   }
 
@@ -255,10 +337,14 @@ export class HostingService {
       status: 'recorded',
     };
     const prev = await this.readConfig<unknown[]>(HOSTING_PAYMENT_REQUESTS_KEY);
-    const list = (Array.isArray(prev) ? prev : []).slice(0, PAYMENT_REQUESTS_CAP - 1);
+    const list = (Array.isArray(prev) ? prev : []).slice(
+      0,
+      PAYMENT_REQUESTS_CAP - 1,
+    );
     await this.writeConfig(HOSTING_PAYMENT_REQUESTS_KEY, [entry, ...list]);
     await this.log(user.id, 'hosting.payment_requested', entry.id, {
-      plan: 'hobby', planPriceUsd: 5,
+      plan: 'hobby',
+      planPriceUsd: 5,
     });
     return {
       ...entry,
@@ -267,7 +353,8 @@ export class HostingService {
       // وغير مسموح حاليًا — لا يُدفع أي مبلغ من هنا.
       cardRequired: true,
       allowedNow: false,
-      messageAr: 'سُجّل طلب الترقية إلى خطة Hobby (5 دولار/شهر) — ولم يُدفع أي مبلغ. الدفع نفسه يتم على صفحة فوترة Railway ويحتاج بطاقة، والبطاقات غير مسموحة حاليًا بقرار المالك.',
+      messageAr:
+        'سُجّل طلب الترقية إلى خطة Hobby (5 دولار/شهر) — ولم يُدفع أي مبلغ. الدفع نفسه يتم على صفحة فوترة Railway ويحتاج بطاقة، والبطاقات غير مسموحة حاليًا بقرار المالك.',
     };
   }
 
@@ -278,11 +365,15 @@ export class HostingService {
     await this.assertCanPay(user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     if (!isKnownHostingProvider(dto.provider)) {
-      throw new BadRequestException('مزوّد الاستضافة لازم يكون واحدًا من المزوّدين المعروفين');
+      throw new BadRequestException(
+        'مزوّد الاستضافة لازم يكون واحدًا من المزوّدين المعروفين',
+      );
     }
     const baseUrl = normalizeBackendBaseUrl(dto.newBaseUrl);
     if (!baseUrl) {
-      throw new BadRequestException('رابط الخادم الجديد لازم يكون رابطًا عامًا من غير مسار أو بيانات دخول');
+      throw new BadRequestException(
+        'رابط الخادم الجديد لازم يكون رابطًا عامًا من غير مسار أو بيانات دخول',
+      );
     }
     // فحص الصحة قبل أي تسجيل: الرابط الجديد لازم يرد /health سليمًا.
     const health = await this.checkHealth(baseUrl);
@@ -303,11 +394,13 @@ export class HostingService {
       requestedBy: user.id,
       requestedAt,
       status: 'pending',
-      noteAr: 'طلب معلّق — التفعيل الفعلي (تغيير API_BASE وإعادة نشر الفرونت) يتم في جولة النشر الجاية، مش من اللوحة نفسها.',
+      noteAr:
+        'طلب معلّق — التفعيل الفعلي (تغيير API_BASE وإعادة نشر الفرونت) يتم في جولة النشر الجاية، مش من اللوحة نفسها.',
     };
     await this.writeConfig(HOSTING_SWITCH_REQUEST_KEY, request);
     await this.log(user.id, 'hosting.switch_requested', request.id, {
-      provider: dto.provider, newBaseUrl: baseUrl,
+      provider: dto.provider,
+      newBaseUrl: baseUrl,
     });
     return request;
   }
@@ -315,7 +408,9 @@ export class HostingService {
   /** GET /admin/hosting/switch/status — حالة الطلب المعلّق (أو لا شيء). */
   async getSwitchStatus(user: AuthedUser) {
     await this.assertCanView(user);
-    const pending = await this.readConfig<Record<string, unknown>>(HOSTING_SWITCH_REQUEST_KEY);
+    const pending = await this.readConfig<Record<string, unknown>>(
+      HOSTING_SWITCH_REQUEST_KEY,
+    );
     return { pending: pending && typeof pending === 'object' ? pending : null };
   }
 
@@ -326,7 +421,9 @@ export class HostingService {
    *  hosting.pay employee could read internal /health-shaped
    *  endpoints. Now pinned: resolve once, every answer must be
    *  public, connect to that exact IP, no redirects, 64 KB cap. */
-  private async checkHealth(baseUrl: string): Promise<{ ok: boolean; reason: string; body?: unknown }> {
+  private async checkHealth(
+    baseUrl: string,
+  ): Promise<{ ok: boolean; reason: string; body?: unknown }> {
     try {
       const res = await fetchPinnedPublicUrl(healthCheckUrl(baseUrl), {
         timeoutMs: HEALTH_CHECK_TIMEOUT_MS,
@@ -335,14 +432,23 @@ export class HostingService {
       });
       if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
       let body: { status?: unknown } | null = null;
-      try { body = JSON.parse(res.body.toString('utf8')); } catch { body = null; }
+      try {
+        body = JSON.parse(res.body.toString('utf8')) as {
+          status?: unknown;
+        } | null;
+      } catch {
+        body = null;
+      }
       if (!body || body.status !== 'ok') {
         return { ok: false, reason: 'health body has no status ok' };
       }
       return { ok: true, reason: 'ok', body };
     } catch (e) {
       const msg = (e as Error)?.message ?? '';
-      return { ok: false, reason: msg.includes('timeout') ? 'timeout' : 'unreachable' };
+      return {
+        ok: false,
+        reason: msg.includes('timeout') ? 'timeout' : 'unreachable',
+      };
     }
   }
 }
@@ -354,18 +460,28 @@ export class HostingController {
 
   // القراءة: hosting.view أو hosting.pay (الفحص OR داخل الخدمة، لأن
   // حارس @RequirePermissions يطابق AND فقط).
-  @Get('status') status(@CurrentUser() u: AuthedUser) { return this.svc.getStatus(u); }
-  @Get('providers') providers(@CurrentUser() u: AuthedUser) { return this.svc.listProviders(u); }
-  @Get('switch/status') switchStatus(@CurrentUser() u: AuthedUser) { return this.svc.getSwitchStatus(u); }
+  @Get('status') status(@CurrentUser() u: AuthedUser) {
+    return this.svc.getStatus(u);
+  }
+  @Get('providers') providers(@CurrentUser() u: AuthedUser) {
+    return this.svc.listProviders(u);
+  }
+  @Get('switch/status') switchStatus(@CurrentUser() u: AuthedUser) {
+    return this.svc.getSwitchStatus(u);
+  }
 
   // التنفيذ: hosting.pay فقط (يفحصه الخدمة؛ المالك يمر عبر '*').
   @Post('payment/initiate')
-  initiatePayment(@CurrentUser() u: AuthedUser) { return this.svc.initiatePayment(u); }
+  initiatePayment(@CurrentUser() u: AuthedUser) {
+    return this.svc.initiatePayment(u);
+  }
   @Post('switch/request')
   requestSwitch(
     @Body(new ValidationPipe({ whitelist: true })) dto: SwitchRequestDto,
     @CurrentUser() u: AuthedUser,
-  ) { return this.svc.requestSwitch(u, dto); }
+  ) {
+    return this.svc.requestSwitch(u, dto);
+  }
 }
 
 @Module({

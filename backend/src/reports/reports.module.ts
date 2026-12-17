@@ -14,21 +14,56 @@
 // 'dismiss' only closes the report. Every action is audit-logged
 // and the owner is notified when a report is filed.
 import {
-  Module, Injectable, Controller, Get, Post, Param, Body, Query,
-  UseGuards, NotFoundException, BadRequestException, ConflictException, ForbiddenException,
-  ValidationPipe, HttpException,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Param,
+  Body,
+  Query,
+  UseGuards,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  ValidationPipe,
+  HttpException,
 } from '@nestjs/common';
 import { prepareNotification, reportActionAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsIn, IsOptional, IsBoolean, MaxLength } from 'class-validator';
-import { Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription } from '../entities';
+import {
+  IsString,
+  IsIn,
+  IsOptional,
+  IsBoolean,
+  MaxLength,
+} from 'class-validator';
+import {
+  Report,
+  AdCampaign,
+  Vendor,
+  User,
+  Notification,
+  AuditLog,
+  Subscription,
+} from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
+import {
+  dispatchWorkMirror,
+  notifyVendorTeamWithPermShared,
+  stampNotificationEventKey,
+} from '../company-notify';
 import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, isManagerOf, assertNotSelfDealing } from '../rbac';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  isManagerOf,
+  assertNotSelfDealing,
+} from '../rbac';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 
@@ -36,7 +71,19 @@ import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Scalar text: strings/numbers/booleans stringify, objects never
+ *  become '[object Object]' (quality batch 12). */
+function scalarText(v: unknown): string {
+  return typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'boolean' ||
+    typeof v === 'bigint'
+    ? String(v)
+    : '';
+}
 
 export class CreateReportDto {
   @IsIn(['ad', 'content']) kind!: 'ad' | 'content';
@@ -53,14 +100,23 @@ export class ActionReportDto {
 
 function presentReport(r: Report) {
   return {
-    id: r.id, no: r.no, kind: r.kind, targetId: r.targetId,
-    targetLabel: r.targetLabel ?? null, reason: r.reason,
-    reporterId: r.reporterId, reporterName: r.reporterName,
-    by: r.reporterName, status: r.status, actionTaken: r.actionTaken ?? null,
-    actionBy: r.actionBy ?? null, actionNote: r.actionNote ?? null,
+    id: r.id,
+    no: r.no,
+    kind: r.kind,
+    targetId: r.targetId,
+    targetLabel: r.targetLabel ?? null,
+    reason: r.reason,
+    reporterId: r.reporterId,
+    reporterName: r.reporterName,
+    by: r.reporterName,
+    status: r.status,
+    actionTaken: r.actionTaken ?? null,
+    actionBy: r.actionBy ?? null,
+    actionNote: r.actionNote ?? null,
     // R4-D426: تاريخ عرض البلاغ بيوم القاهرة لا UTC.
     time: r.createdAt ? cairoDayStr(new Date(r.createdAt)) : null,
-    createdAt: r.createdAt, updatedAt: r.updatedAt,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
   };
 }
 
@@ -72,14 +128,22 @@ export class ReportsService {
     @InjectRepository(AdCampaign) private ads: Repository<AdCampaign>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectDataSource() private ds: DataSource,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
   ) {}
 
-  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+  private async notifyAdmins(
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
     for (const a of admins) {
       await this.notify(a.id, type, titleAr, bodyAr, data);
     }
@@ -89,39 +153,72 @@ export class ReportsService {
    *  sender derivation + best-effort push as the other modules'
    *  notify(). Reports had only notifyAdmins, so the reporter could
    *  never be told the outcome of his own report. */
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
     // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
     // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
-    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data))
+      return;
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (
+        d.customerId != null &&
+        scalarText(d.customerId) === userId &&
+        d.merchantName
+      )
+        d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
-    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    titleAr = _prep.titleAr;
+    bodyAr = _prep.bodyAr;
     // R4-D454 (train 22): stamp event identity on the prepared data so
     // an explicit row from this module also suppresses the work mirror.
     await stampNotificationEventKey(this.ds, type, _prep.data);
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
+    await this.notifications.save(
+      this.notifications.create({
+        userId,
+        type,
+        titleAr,
+        bodyAr,
+        data: _prep.data,
+      }),
+    );
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row). Failure isolation is MANDATORY: a push failure —
     // including unconfigured VAPID (sendToUser throws 503) — must NEVER
     // fail the transition that called notify. Swallow everything.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = scalarText(data.orderId);
+    const bid = scalarText(data.bookingId);
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
+      await this.push.sendToUser(userId, {
+        title: titleAr,
+        body: bodyAr,
+        url: _prep.url,
+        tag,
+      });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
     // R4-D417: مرآة الشغل — الوحدة كانت بلا مرآة فإشعارات الموظف/
     // المندوب لا تصل تاجره/شركته.
-    await dispatchWorkMirror(this.ds, this.notifications,
+    await dispatchWorkMirror(
+      this.ds,
+      this.notifications,
       (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-      userId, type, titleAr, bodyAr, _prep.data);
+      userId,
+      type,
+      titleAr,
+      bodyAr,
+      _prep.data,
+    );
   }
 
   private limiter?: SharedLimiter;
@@ -129,8 +226,13 @@ export class ReportsService {
     // Team Q: per-user report cap (owner-notification spam guard).
     // Phase6: shared across replicas when SCALE_RATE_LIMIT_REDIS on.
     this.limiter ??= sharedLimiter();
-    if (!(await this.limiter.reserve(`report:${user.id}`, 10, 60 * 60 * 1000))) {
-      throw new HttpException('بلاغات كتير في وقت قصير — حاول مرة أخرى بعد ساعة', 429);
+    if (
+      !(await this.limiter.reserve(`report:${user.id}`, 10, 60 * 60 * 1000))
+    ) {
+      throw new HttpException(
+        'بلاغات كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
+        429,
+      );
     }
     const reason = (dto.reason ?? '').trim();
     if (!reason) throw new BadRequestException('السبب إجباري');
@@ -138,7 +240,11 @@ export class ReportsService {
     if (!targetId) throw new BadRequestException('حدّد الهدف الأول');
     let label = (dto.targetLabel ?? '').trim() || null;
     if (dto.kind === 'ad') {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetId)) {
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          targetId,
+        )
+      ) {
         throw new BadRequestException('معرّف الإعلان غير صحيح');
       }
       const ad = await this.ads.findOne({ where: { id: targetId } });
@@ -146,28 +252,51 @@ export class ReportsService {
       if (!label) label = ad.titleAr;
     } else {
       // R55: a non-UUID targetId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(targetId)) throw new NotFoundException('النشاط غير موجود');
+      if (!UUID_RE.test(targetId))
+        throw new NotFoundException('النشاط غير موجود');
       const v = await this.vendors.findOne({ where: { id: targetId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
       if (!label) label = v.nameAr;
     }
     const reporter = await this.users.findOne({ where: { id: user.id } });
     const n = await this.reports.count();
-    const r = await this.reports.save(this.reports.create({
-      no: 'RP-' + (101 + n), kind: dto.kind, targetId, targetLabel: label,
-      reason, reporterId: user.id, reporterName: reporter?.fullName ?? 'مستخدم',
-      status: 'new',
-    }));
-    await this.notifyAdmins('report',
+    const r = await this.reports.save(
+      this.reports.create({
+        no: 'RP-' + (101 + n),
+        kind: dto.kind,
+        targetId,
+        targetLabel: label,
+        reason,
+        reporterId: user.id,
+        reporterName: reporter?.fullName ?? 'مستخدم',
+        status: 'new',
+      }),
+    );
+    await this.notifyAdmins(
+      'report',
       'بلاغ جديد بانتظار مراجعتك',
       `بلاغ عن «${label}» — ${reason}`,
-      { reportId: r.id, kind: r.kind, targetId, no: r.no, customerId: user.id, customerName: reporter?.fullName ?? null });
+      {
+        reportId: r.id,
+        kind: r.kind,
+        targetId,
+        no: r.no,
+        customerId: user.id,
+        customerName: reporter?.fullName ?? null,
+      },
+    );
     return presentReport(r);
   }
 
   async listReports(status?: string) {
-    const where = status && ['new', 'actioned', 'dismissed'].includes(status) ? { status: status as Report['status'] } : {};
-    const rows = await this.reports.find({ where, order: { createdAt: 'DESC' } });
+    const where =
+      status && ['new', 'actioned', 'dismissed'].includes(status)
+        ? { status: status as Report['status'] }
+        : {};
+    const rows = await this.reports.find({
+      where,
+      order: { createdAt: 'DESC' },
+    });
     return rows.map(presentReport);
   }
 
@@ -187,95 +316,184 @@ export class ReportsService {
     // every action, and the reporter may not decide his own report.
     await assertNotSelfDealing(this.ds, user, r.reporterId);
     {
-      const targetVendorId = r.kind === 'content'
-        ? r.targetId
-        : (await this.ads.findOne({ where: { id: r.targetId } }))?.vendorId;
+      const targetVendorId =
+        r.kind === 'content'
+          ? r.targetId
+          : (await this.ads.findOne({ where: { id: r.targetId } }))?.vendorId;
       const targetVendor = targetVendorId
-        ? await this.vendors.findOne({ where: { id: targetVendorId } }) : null;
+        ? await this.vendors.findOne({ where: { id: targetVendorId } })
+        : null;
       if (targetVendor && targetVendor.ownerId === user.id) {
         throw new ForbiddenException('ماينفعش تحسم بلاغًا على نشاطك أنت');
       }
-      if (targetVendor && await isManagerOf(this.ds, user.id, targetVendor.ownerId)) {
-        throw new ForbiddenException('ممنوع تحسم بلاغًا على نشاط مديرك — حماية التسلسل');
+      if (
+        targetVendor &&
+        (await isManagerOf(this.ds, user.id, targetVendor.ownerId))
+      ) {
+        throw new ForbiddenException(
+          'ممنوع تحسم بلاغًا على نشاط مديرك — حماية التسلسل',
+        );
       }
     }
     if (dto.action === 'dismiss') {
-      r.status = 'dismissed'; r.actionTaken = 'dismiss';
+      r.status = 'dismissed';
+      r.actionTaken = 'dismiss';
     } else if (dto.action === 'ban') {
-      if (r.kind !== 'ad') throw new BadRequestException('الحظر لبلاغات الإعلانات بس');
+      if (r.kind !== 'ad')
+        throw new BadRequestException('الحظر لبلاغات الإعلانات بس');
       const ad = await this.ads.findOne({ where: { id: r.targetId } });
       if (!ad) throw new NotFoundException('الإعلان غير موجود');
-      ad.status = 'banned'; ad.reviewedBy = user.id; ad.reviewNote = note ?? 'banned after a user report';
+      ad.status = 'banned';
+      ad.reviewedBy = user.id;
+      ad.reviewNote = note ?? 'banned after a user report';
       await this.ads.save(ad);
       const bannedIds = [ad.id];
       if (dto.banOwner) {
         const sibs = await this.ads.find({ where: {} });
         for (const sib of sibs) {
-          if (sib.id === ad.id || sib.status === 'banned' || sib.status === 'rejected') continue;
-          const sameOwner = (ad.createdById && sib.createdById === ad.createdById) || (!ad.createdById && sib.vendorId === ad.vendorId);
+          if (
+            sib.id === ad.id ||
+            sib.status === 'banned' ||
+            sib.status === 'rejected'
+          )
+            continue;
+          const sameOwner =
+            (ad.createdById && sib.createdById === ad.createdById) ||
+            (!ad.createdById && sib.vendorId === ad.vendorId);
           if (!sameOwner) continue;
-          sib.status = 'banned'; sib.reviewedBy = user.id; sib.reviewNote = note ?? 'banned with the advertiser';
+          sib.status = 'banned';
+          sib.reviewedBy = user.id;
+          sib.reviewNote = note ?? 'banned with the advertiser';
           await this.ads.save(sib);
           bannedIds.push(sib.id);
         }
       }
       affected = { bannedAdIds: bannedIds };
-      r.status = 'actioned'; r.actionTaken = 'ban';
+      r.status = 'actioned';
+      r.actionTaken = 'ban';
       const v = await this.vendors.findOne({ where: { id: ad.vendorId } });
       if (v) {
         // F32: via notify() — adds sender + best-effort push.
-        await this.notify(v.ownerId, 'ad', 'تم حظر إعلانك',
+        await this.notify(
+          v.ownerId,
+          'ad',
+          'تم حظر إعلانك',
           `إعلان «${ad.titleAr}» حُظر بعد مراجعة بلاغ — ${note ?? 'راجعه المالك'}`,
-          { adId: ad.id, merchantName: v.nameAr, vendorId: ad.vendorId, senderName: 'مالك المنصة', actorId: user.id });
-        await notifyVendorTeamWithPermShared(this.ds,
+          {
+            adId: ad.id,
+            merchantName: v.nameAr,
+            vendorId: ad.vendorId,
+            senderName: 'مالك المنصة',
+            actorId: user.id,
+          },
+        );
+        await notifyVendorTeamWithPermShared(
+          this.ds,
           (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-          v, ['ads.view'], 'ad', 'اتحظر إعلان لنشاطكم',
+          v,
+          ['ads.view'],
+          'ad',
+          'اتحظر إعلان لنشاطكم',
           `إعلان «${ad.titleAr}» حُظر بعد مراجعة بلاغ`,
-          { adId: ad.id, merchantName: v.nameAr, vendorId: ad.vendorId, senderName: 'مالك المنصة' }, user.id);
+          {
+            adId: ad.id,
+            merchantName: v.nameAr,
+            vendorId: ad.vendorId,
+            senderName: 'مالك المنصة',
+          },
+          user.id,
+        );
       }
     } else {
       // 'disable'
-      if (r.kind !== 'content') throw new BadRequestException('التعطيل لبلاغات المحتوى بس');
+      if (r.kind !== 'content')
+        throw new BadRequestException('التعطيل لبلاغات المحتوى بس');
       const v = await this.vendors.findOne({ where: { id: r.targetId } });
       if (!v) throw new NotFoundException('النشاط غير موجود');
       // Same as PATCH /vendors/:id/active {active:false}: suspend the
       // vendor + its active/grace subscription, owner toggle stays set.
-      v.status = 'suspended'; v.manuallySuspended = true;
+      v.status = 'suspended';
+      v.manuallySuspended = true;
       await this.vendors.save(v);
-      const sub = await this.subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      const sub = await this.subs.findOne({
+        where: { vendorId: v.id },
+        order: { createdAt: 'DESC' },
+      });
       if (sub && ['active', 'grace'].includes(sub.status)) {
         sub.status = 'suspended';
         await this.subs.save(sub);
       }
       affected = { disabledVendorId: v.id };
-      r.status = 'actioned'; r.actionTaken = 'disable';
+      r.status = 'actioned';
+      r.actionTaken = 'disable';
       // Sections audit: 'ban' notified the vendor, 'disable' (the
       // heavier action — whole activity suspended) told him nothing.
-      await this.notify(v.ownerId, 'vendor', 'تم تعطيل نشاطك',
+      await this.notify(
+        v.ownerId,
+        'vendor',
+        'تم تعطيل نشاطك',
         `نشاط «${v.nameAr}» اتعطّل بعد مراجعة بلاغ${note ? ` — ${note}` : ''} — تواصل مع مالك المنصة`,
-        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة', actorId: user.id });
-      await notifyVendorTeamWithPermShared(this.ds,
+        {
+          vendorId: v.id,
+          merchantName: v.nameAr,
+          senderName: 'مالك المنصة',
+          actorId: user.id,
+        },
+      );
+      await notifyVendorTeamWithPermShared(
+        this.ds,
         (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-        v, ['vendors.update_own'], 'vendor', 'تم تعطيل نشاطكم',
+        v,
+        ['vendors.update_own'],
+        'vendor',
+        'تم تعطيل نشاطكم',
         `نشاط «${v.nameAr}» اتعطّل بعد مراجعة بلاغ`,
-        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' }, user.id);
+        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' },
+        user.id,
+      );
     }
-    r.actionBy = user.id; r.actionNote = note ?? null;
+    r.actionBy = user.id;
+    r.actionNote = note ?? null;
     await this.reports.save(r);
-    await this.audit.save(this.audit.create({
-      actorId: user.id, action: `report.${dto.action}`, resourceType: 'report', resourceId: id,
-      resourceName: r.targetLabel ?? r.no, details: { kind: r.kind, targetId: r.targetId, banOwner: !!dto.banOwner, ...affected },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        action: `report.${dto.action}`,
+        resourceType: 'report',
+        resourceId: id,
+        resourceName: r.targetLabel ?? r.no,
+        details: {
+          kind: r.kind,
+          targetId: r.targetId,
+          banOwner: !!dto.banOwner,
+          ...affected,
+        },
+      }),
+    );
     // F32 (notifs-matrix): deciding a report told NOBODY — the
     // reporter who filed it never learned the outcome (dismissed, ad
     // banned, vendor disabled). Tell him, FROM the platform.
     if (r.reporterId) {
-      const _f32decided = dto.action === 'dismiss' ? 'تمت مراجعة بلاغك' : 'تم اتخاذ إجراء بشأن بلاغك';
-      await this.notify(r.reporterId, 'report', _f32decided,
+      const _f32decided =
+        dto.action === 'dismiss'
+          ? 'تمت مراجعة بلاغك'
+          : 'تم اتخاذ إجراء بشأن بلاغك';
+      await this.notify(
+        r.reporterId,
+        'report',
+        _f32decided,
         dto.action === 'dismiss'
           ? `راجع مالك المنصة بلاغك ${r.no} عن «${r.targetLabel ?? ''}» ولم يتخذ إجراءً بشأنه${note ? ` — ${note}` : ''}`
           : `اتخذ مالك المنصة إجراءً بشأن بلاغك ${r.no} عن «${r.targetLabel ?? ''}» (${reportActionAr(r.actionTaken ?? dto.action)})${note ? ` — ${note}` : ''}`,
-        { reportId: r.id, kind: r.kind, targetId: r.targetId, no: r.no, actionTaken: r.actionTaken ?? dto.action, senderName: 'مالك المنصة' });
+        {
+          reportId: r.id,
+          kind: r.kind,
+          targetId: r.targetId,
+          no: r.no,
+          actionTaken: r.actionTaken ?? dto.action,
+          senderName: 'مالك المنصة',
+        },
+      );
     }
     return { ...presentReport(r), ...affected };
   }
@@ -285,21 +503,44 @@ export class ReportsService {
 export class ReportsController {
   constructor(private svc: ReportsService) {}
   @UseGuards(JwtAuthGuard)
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateReportDto) {
+  @Post()
+  create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateReportDto,
+  ) {
     return this.svc.createReport(u, dto);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('user_reports.view')
-  @Get() list(@Query('status') status?: string) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('user_reports.view')
+  @Get()
+  list(@Query('status') status?: string) {
     return this.svc.listReports(status);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('user_reports.manage')
-  @Post(':id/action') action(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ActionReportDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('user_reports.manage')
+  @Post(':id/action')
+  action(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ActionReportDto,
+  ) {
     return this.svc.actionReport(id, u, dto);
   }
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription])],
+  imports: [
+    PushModule,
+    TypeOrmModule.forFeature([
+      Report,
+      AdCampaign,
+      Vendor,
+      User,
+      Notification,
+      AuditLog,
+      Subscription,
+    ]),
+  ],
   providers: [ReportsService],
   controllers: [ReportsController],
   exports: [ReportsService],
