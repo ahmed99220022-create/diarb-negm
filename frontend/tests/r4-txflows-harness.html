@@ -1,0 +1,97 @@
+<!doctype html><meta charset="utf-8"><title>R4 txflows harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="390" height="844"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true;
+  w.S.account={customerId:'cu-r4',name:'عميل تجريبي',status:'active'};
+  [['cars','السيارات والمركبات'],['edu','التعليم'],['outings','الخروجات والألعاب'],['estate','العقارات']].forEach(function(c){
+    if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
+  });
+  function biz(id,cat,name,extra){var b={id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0};Object.assign(b,extra||{});w.S.businesses.push(b);return b;}
+  biz('b-r4-work','cars','مركز صيانة تجريبي',{carsKind:'workshop'});
+  biz('b-r4-rent','cars','مكتب تأجير تجريبي',{carsKind:'rental'});
+  biz('b-r4-edu','edu','مركز تعليم تجريبي');
+  biz('b-r4-out','outings','ملاهي تجريبية');
+  w.S.products.push({id:'p-r4-batt',biz:'b-r4-work',name:'بطارية تجريبية',price:3200,stock:8,desc:'بطارية بضمان'});
+  w.S.products.push({id:'p-r4-rent',biz:'b-r4-rent',name:'عربية للإيجار تجريبية',price:800,stock:1,desc:'إيجار باليوم'});
+  w.S.products.push({id:'p-r4-edu',biz:'b-r4-edu',name:'رياضيات تجريبية',price:100,stock:99,desc:'حصة رياضيات'});
+  w.S.products.push({id:'p-r4-out',biz:'b-r4-out',name:'حجز ملاهي تجريبي — ساعة',price:120,stock:10,desc:'حجز ساعة'});
+  w.S.outings=w.S.outings||{};
+  w.S.outings['b-r4-out']={subtype:'kids_play',dayPrice:120,nightPrice:180,nightFrom:18,openHour:10,closeHour:23,disabledSlots:[]};
+  w.W3.resources=(w.W3.resources||[]).concat([{id:'res-r4-car',type:'rental',vendorId:'b-r4-rent',nameAr:'عربية إيجار تجريبية',pricePerUnit:800}]);
+  /* cus-043 deep link: live server listing, category page never rendered */
+  w.S.listings=(w.S.listings||[]).filter(function(l){return l.serverAdId!=='ad-r4';});
+  w.S.adCampaigns=(w.S.adCampaigns||[]).concat([{id:'ad-r4',biz:'',cat:'estate',kind:'listing',status:'active',title:'شقة تجريبية 120م',type:'شقة للبيع',itemPrice:900000,sizeSqm:120,zone:'وسط البلد',description:'وصف الشقة التجريبية',features:'تشطيب سوبر لوكس',contactPhone:'01000000000',ownerName:'معلن تجريبي'}]);
+  w.guardCustomerAction=function(){return false;};
+  /* no backend in harness: stop refresh replacing synthetic state */
+  w.w3RefreshSoon=function(){}; w.w3SyncOutingsPrices=function(){}; w.w3SyncFieldPrices=function(){};
+  function appText(){return d.getElementById('app').textContent;}
+  function hero(key){return d.querySelector('[data-tx-hero="'+key+'"]');}
+  function before(a,b){var x=appText().indexOf(a),y=appText().indexOf(b);return x>-1&&y>-1&&x<y;}
+
+  /* cus-043: inquiry form first on deep link, no unavailable state */
+  w.goEstateInquiry('ad-r4'); await sleep(500);
+  log('cus043-form-visible', !!d.getElementById('estate-inquiry-msg')&&appText().indexOf('مش متاح')===-1);
+  log('cus043-form-before-details', before('ابعت استفسارك للمعلن','تفاصيل العقار وشروط التعامل'));
+  log('cus043-no-add-listing-fields', !d.getElementById('lst-title-estate'));
+
+  /* cus-046 workshop product: contact CTA first, no cart, no payment */
+  w.goProduct('p-r4-batt'); await sleep(500);
+  log('cus046-contact-hero-first', !!hero('cars-product')&&before('تواصل مع النشاط','تفاصيل المنتج'));
+  log('cus046-no-cart-button', appText().indexOf('فتح السلة')===-1);
+  var cBtn=hero('cars-product')&&hero('cars-product').querySelector('.btn-green');
+  if(cBtn){cBtn.click(); await sleep(400);}
+  log('cus046-contact-executable', appText().indexOf('رقم التواصل')>-1||d.body.textContent.indexOf('رقم التواصل')>-1);
+  w.closeModal();
+
+  /* cus-046 rental product: day/time + booking reaches resource flow */
+  var carCap=null; w.w3BookResource=function(b,type,date,time,hours,kind,x,extra){carCap={biz:b.id,type:type,extra:extra};};
+  w.goProduct('p-r4-rent'); await sleep(500);
+  log('cus046-rental-fields', !!d.getElementById('prod-rent-date')&&!!d.getElementById('prod-rent-time'));
+  var rBtn=hero('cars-product')&&hero('cars-product').querySelector('.btn-green');
+  if(rBtn){rBtn.click(); await sleep(300);}
+  log('cus046-rental-executable', !!carCap&&carCap.type==='rental'&&carCap.extra.resourceId==='res-r4-car', JSON.stringify(carCap));
+
+  /* cus-052 edu product: day/time + enrol reaches service booking */
+  var eduCap=null; w.w8OpenServiceBooking=function(o){eduCap=o;};
+  w.goProduct('p-r4-edu'); await sleep(500);
+  log('cus052-enrol-hero-first', !!hero('education-product')&&!!d.getElementById('prod-edu-date')&&before('سجّل في الحصة','تفاصيل المنتج'));
+  var eBtn=hero('education-product')&&hero('education-product').querySelector('.btn-green');
+  if(eBtn){eBtn.click(); await sleep(300);}
+  log('cus052-enrol-executable', !!eduCap&&eduCap.productId==='p-r4-edu'&&eduCap.price===100, JSON.stringify(eduCap));
+
+  /* cus-076 outings product: slot grid inline */
+  w.goProduct('p-r4-out'); await sleep(700);
+  log('cus076-slot-grid-inline', !!d.getElementById('bkZone')&&!!d.getElementById('bk-date')&&appText().indexOf('الفترات المتاحة')>-1);
+  log('cus076-grid-before-details', before('حجز مكان الألعاب','تفاصيل المنتج'));
+  var slot=d.querySelector('#bkZone .slot.avail');
+  log('cus076-slot-available', !!slot);
+  if(slot){slot.click(); await sleep(500);}
+  /* confirm enables once server availability price arrives (by design);
+     harness has no backend, so selected summary + total + loading state */
+  log('cus076-confirm-visible', appText().indexOf('الحجز المختار')>-1&&appText().indexOf('السعر الإجمالي')>-1&&(appText().indexOf('مراجعة الدفع وتأكيد الحجز')>-1||appText().indexOf('جاري تحميل السعر')>-1),
+      'BK='+JSON.stringify(w.BK)+' tail='+(d.getElementById('bkZone')?d.getElementById('bkZone').textContent.slice(-220):'no bkZone'));
+
+  /* EN variants */
+  w.dnI18n.setLang('en'); await sleep(400);
+  w.goProduct('p-r4-batt'); await sleep(500);
+  log('en-cus046-contact', !!hero('cars-product')&&hero('cars-product').textContent.indexOf('Show contact number')>-1);
+  w.goProduct('p-r4-edu'); await sleep(500);
+  log('en-cus052-enrol', !!hero('education-product')&&hero('education-product').textContent.indexOf('Enrol & book')>-1);
+  w.goEstateInquiry('ad-r4'); await sleep(500);
+  log('en-cus043-form', !!d.getElementById('estate-inquiry-msg')&&appText().indexOf('Send your inquiry')>-1);
+  w.dnI18n.setLang('ar'); await sleep(300);
+ }catch(e){ log('exception',false,String(e&&e.stack||e)); }
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>
