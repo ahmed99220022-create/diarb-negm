@@ -45,7 +45,10 @@ describe('mine screens: intended content first, overview only on orders', () => 
     expect(head).toContain("if(mineTab==='orders') h += '<div class=\"notice notice-gold\"");
     expect(head).toContain("if(mineTab==='orders' && notifs.length)");
     expect(head).toContain("if(mineTab==='orders' && cu)");
-    expect(head).toContain("mineTab==='orders' && typeof sellRouteHTML");
+    // T3 REVISE (15): sell/account extras moved after orders content
+    // (mineHeadExtras, orders-gated) so screen identity comes first.
+    expect(head).toContain("if(mineTab!=='orders') return '';");
+    expect(head).toContain("typeof sellRouteHTML === 'function' ? sellRouteHTML()");
   });
   it('dedicated tabs exist: ads, tickets, newticket, refunds, wallettx', () => {
     expect(HTML).toContain("['orders','favorites','reports','payments','refunds','tracking','wallet','wallettx'");
