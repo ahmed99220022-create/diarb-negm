@@ -12867,13 +12867,19 @@ function payLineOrder(o){
   if(o.payMethod==='cod' || o.payMethod==='cash_site') return '<br /><span class="pill pill-conf">الدفع عند الاستلام</span> <span class="small muted">هيتحصّل المبلغ كاش عند التسليم — مش محتاج تدفع دلوقتي.</span>';
   if(o.status==='awaiting_payment_confirmation') return '<br /><span class="pill pill-conf">بانتظار تأكيد صاحب النشاط لاستلام الدفع</span> <span class="small muted">حوّلتَ المبلغ على طول إلى صاحب النشاط — سيُؤكد الطلب فور تأكيد صاحب النشاط لاستلام الدفع.</span>';
   if(o.status==='rejected' || o.status==='cancelled') return '';
-  return '<br /><button class="btn btn-gold btn-sm" onclick="payOrderNow(\''+o.id+'\')">ادفع الآن — '+egp(o.total)+'</button>'+(o.fee? ' <span class="small muted">+ توصيل '+egp(o.fee)+' كاش عند الاستلام</span>':'')+' <span class="small muted">لم يتم الدفع بعد</span>';
+  /* R4 CUS-085: split order — the pay-now amount is the deposit due
+     now, never the full total (the plan card above states both). */
+  var _split = (o.paymentModeSnapshot==='split_cash' || o.paymentModeSnapshot==='split_online');
+  var _due = _split && o.amountDueNow!=null ? Number(o.amountDueNow) : o.total;
+  return '<br /><button class="btn btn-gold btn-sm" onclick="payOrderNow(\''+o.id+'\')">'+(_split ? 'ادفع العربون الآن' : 'ادفع الآن')+' — '+egp(_due)+'</button>'+(o.fee? ' <span class="small muted">+ توصيل '+egp(o.fee)+' كاش عند الاستلام</span>':'')+' <span class="small muted">لم يتم الدفع بعد</span>';
 }
 function payLineBooking(bk){
   if(bk.status==='cancelled') return refundBtnHTML('booking', bk);
   if(bk.paid) return paidBadge(bk, 'الحجز');
   if(bk.status==='awaiting_payment_confirmation') return '<br /><span class="pill pill-conf">بانتظار تأكيد صاحب النشاط لاستلام الدفع</span> <span class="small muted">حوّلتَ المبلغ على طول إلى صاحب الملعب — سيُؤكد الحجز فور تأكيد استلام الدفع، والفترة غير محجوبة حتى التأكيد.</span>';
-  return '<br /><button class="btn btn-gold btn-sm" onclick="payBookingNow(\''+bk.id+'\')">ادفع الآن — '+egp(bk.total)+'</button> <span class="small muted">لم يتم الدفع بعد — الحجز بانتظار الدفع المسبق ولا يحجب الفترة حتى إتمام الدفع</span>';
+  var _bsplit = (bk.paymentMode==='split_cash' || bk.paymentMode==='split_online');
+  var _bdue = _bsplit && bk.vendorDepositAmount!=null ? Number(bk.vendorDepositAmount) : bk.total;
+  return '<br /><button class="btn btn-gold btn-sm" onclick="payBookingNow(\''+bk.id+'\')">'+(_bsplit ? 'ادفع العربون الآن' : 'ادفع الآن')+' — '+egp(_bdue)+'</button> <span class="small muted">لم يتم الدفع بعد — الحجز بانتظار الدفع المسبق ولا يحجب الفترة حتى إتمام الدفع</span>';
 }
 function payLineTable(tb){
   if(tb.status==='cancelled') return refundBtnHTML('table', tb);

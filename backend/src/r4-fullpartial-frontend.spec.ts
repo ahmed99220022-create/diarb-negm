@@ -150,6 +150,26 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
     expect(h).toContain('50.00');
     expect(h).toContain('150.00');
   });
+
+  it('pay-now line never contradicts the plan: split shows deposit, full shows total', () => {
+    const ctx: any = vm.createContext({ console, egp, esc, methodLabel: (m: string) => m,
+      paidBadge: () => '', refundBtnHTML: () => '' });
+    vm.runInContext(
+      slice('function payLineOrder(o)', 'function payLineTable'), ctx);
+    const split = ctx.payLineOrder({ id: 'o1', total: 200, fee: 0, payMethod: 'instapay',
+      status: 'pending_payment', paymentModeSnapshot: 'split_cash', amountDueNow: 50 });
+    expect(split).toContain('ادفع العربون الآن');
+    expect(split).toContain('50.00');
+    expect(split).not.toContain('200.00');
+    const full = ctx.payLineOrder({ id: 'o2', total: 200, fee: 0, payMethod: 'instapay',
+      status: 'pending_payment', paymentModeSnapshot: 'online_full', amountDueNow: 200 });
+    expect(full).toContain('ادفع الآن');
+    expect(full).toContain('200.00');
+    const bk = ctx.payLineBooking({ id: 'b1', total: 200, status: 'pending_payment',
+      paymentMode: 'split_online', vendorDepositAmount: 50 });
+    expect(bk).toContain('ادفع العربون الآن');
+    expect(bk).toContain('50.00');
+  });
   it('mine row renders the plan card inside the transaction card', () => {
     const row = slice('function mineUnifiedHTML()', '</script>');
     expect(row).toContain('dnPayPlanLineHTML(e)');
