@@ -50,6 +50,18 @@ import {
 import type { RequestContext } from './session-policy';
 import { allowedCorsOrigins } from '../cors';
 import { makeLogoutNonce, hashLogoutNonce } from './logout-nonce';
+import type { LimiterQuery } from '../scale/shared-limiter';
+
+/** Minimal typed shapes for the Express req/res this controller
+ *  actually touches (headers/ip + Set-Cookie) — replaces `any` so
+ *  header access is checked instead of unsafe. */
+interface AuthReq {
+  headers?: Record<string, string | undefined>;
+  ip?: string;
+}
+interface AuthRes {
+  setHeader?: (name: string, value: string) => void;
+}
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -1106,7 +1118,7 @@ export class AuthService {
       manager?: Record<string, unknown>;
     })?.manager;
     if (mgr && typeof mgr.query === 'function' && (mgr.dataSource || mgr.connection)) {
-      const query = (mgr.query as (sql: string, p?: unknown[]) => Promise<unknown>).bind(mgr);
+      const query: LimiterQuery = (mgr.query as LimiterQuery).bind(mgr) as LimiterQuery;
       return new DbSharedLimiter(query);
     }
     return sharedLimiter();
@@ -2430,7 +2442,7 @@ export class AuthController {
    *  inputs + client kind. Mobile declares x-dn-client: mobile and
    *  stores the refresh token in Keychain/Keystore; web never sees it
    *  in JS (HttpOnly cookie). */
-  private ctx(req: any): RequestContext {
+  private ctx(req: AuthReq): RequestContext {
     const h = req?.headers ?? {};
     return {
       ip: req?.ip ?? null,
@@ -2450,7 +2462,7 @@ export class AuthController {
    *  token in the JS-readable body, defeating HttpOnly. The header
    *  only declares the kind at sign-in (password present), where it
    *  becomes the session's immutable client. */
-  private deliver<T extends Record<string, unknown>>(payload: T, req: any, res: any): T {
+  private deliver<T extends Record<string, unknown>>(payload: T, req: AuthReq, res: AuthRes): T {
     const refreshToken = payload?.refreshToken as string | undefined;
     if (!refreshToken) return payload;
     const sessionClient = payload?.sessionClient as string | undefined;
@@ -2468,22 +2480,22 @@ export class AuthController {
   /** CSRF gate for cookie-authenticated calls: a cross-site form
    *  cannot set x-dn-client, and Origin (when present) must be on
    *  the CORS allowlist. Bearer/mobile-body calls skip this. */
-  private assertCookieRequest(req: any) {
+  private assertCookieRequest(req: AuthReq) {
     const h = req?.headers ?? {};
     if (!h['x-dn-client']) throw new ForbiddenException('طلب غير صالح');
-    const origin = h['origin'] as string | undefined;
+    const origin = h['origin'];
     if (origin && !allowedCorsOrigins().includes(origin.replace(/\/$/, ''))) {
       throw new ForbiddenException('طلب غير صالح');
     }
   }
 
   @Post('login')
-  async login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+  async login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
     return this.deliver(await this.svc.login(dto, this.ctx(req)), req, res);
   }
 
   @Post('verify-phone')
-  async verifyPhone(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+  async verifyPhone(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
     return this.deliver(await this.svc.verifyPhoneOtp(dto.phone, dto.code, dto.password, this.ctx(req)), req, res);
   }
 
@@ -2501,7 +2513,7 @@ export class AuthController {
   }
 
   @Post('verify-email')
-  async verifyEmail(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+  async verifyEmail(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
     return this.deliver(await this.svc.verifyEmail(dto.email, dto.code, dto.password, this.ctx(req)), req, res);
   }
 
@@ -2525,7 +2537,7 @@ export class AuthController {
   }
 
   @Post('login-email')
-  async loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+  async loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
     return this.deliver(await this.svc.loginEmail(dto, this.ctx(req)), req, res);
   }
 
@@ -2533,7 +2545,7 @@ export class AuthController {
    *  mints a fresh 10-minute access token. No password, ever, while
    *  the device session lives. */
   @Post('refresh')
-  async refresh(@Body(new ValidationPipe({ whitelist: true })) dto: RefreshDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+  async refresh(@Body(new ValidationPipe({ whitelist: true })) dto: RefreshDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
     const cookieToken = readRefreshCookie(req?.headers?.cookie);
     const presented = dto?.refreshToken ?? cookieToken;
     if (!dto?.refreshToken && cookieToken) this.assertCookieRequest(req);
@@ -2573,7 +2585,7 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Post('change-password')
-  async changePassword(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+  async changePassword(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
     return this.deliver(await this.svc.changePassword(u.id, dto, u.sid ?? null, this.ctx(req)), req, res);
   }
 
@@ -2581,7 +2593,7 @@ export class AuthController {
    *  the refresh cookie either way. */
   @UseGuards(JwtAuthGuard)
   @Post('logout')
-  async logout(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: LogoutDto, @Res({ passthrough: true }) res: any) {
+  async logout(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: LogoutDto, @Res({ passthrough: true }) res: AuthRes) {
     const r = await this.svc.logout(u.id, u.sid ?? null, !!dto?.all);
     try { res?.setHeader?.('Set-Cookie', clearRefreshCookie()); } catch { /* ignore */ }
     return r;
@@ -2594,7 +2606,7 @@ export class AuthController {
    *  unless the pending logout was superseded by a newer sign-in
    *  (whose cookie this now is). */
   @Post('logout-device')
-  async logoutDevice(@Body(new ValidationPipe({ whitelist: true })) dto: LogoutDeviceDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+  async logoutDevice(@Body(new ValidationPipe({ whitelist: true })) dto: LogoutDeviceDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
     const cookieToken = readRefreshCookie(req?.headers?.cookie);
     const presented = dto?.refreshToken ?? cookieToken;
     if (!dto?.refreshToken && cookieToken) this.assertCookieRequest(req);
