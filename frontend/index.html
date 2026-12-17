@@ -22754,22 +22754,47 @@ function setSvcStatus(id, st){
   if(!sv){ toast('ماقدرناش نلاقي هذا الحجز.', true); return; }
   if(st==='cancelled'){
     if(sv.status==='cancelled'){ toast('هذا الحجز ملغي بالفعل.', true); return; }
+    if(sv.status==='done' || sv.status==='completed'){ toast('الحجز اكتمل خلاص — حالته نهائية وماينفعش يتلغي.', true); return; }
+    if(sv._cancelling){ toast('إلغاء هذا الحجز جارٍ بالفعل — استنى لحظة.', true); return; }
+    /* إلغاء حجز الخدمة من النشاط (قواعد الاسترداد المعتمدة: التاجر/
+       المالك/الموظف المخوّل يلغي بسبب، والاسترداد من المبلغ المؤكد
+       فعليًا بس): أي حجز مسجّل على الخادم يتلغي على الخادم مهما كانت
+       حالة دفعه — مدفوع مؤكد، أو إيصال معلّق لسه مش مؤكد (paid+pending
+       / receipt_submitted: المؤكد صفر فالاسترداد صفر، وتأكيد الإيصال
+       بعد الإلغاء ينشئ الاسترداد التكميلي على الخادم)، أو مدفوع
+       جزئيًا، أو غير مدفوع أصلًا. قبل كده كان شرط sv.paid بيمنع وصول
+       الإلغاء للخادم في كل الحالات دي إلا المدفوع كاملًا، فالحجز
+       يفضل حيًا على الخادم وفترته محجوزة ويرجع يظهر بعد التحديث،
+       واسترداد الجزئي المؤكد يضيع. المحلي ما يتعلّمش ملغي إلا بعد
+       ما الخادم يؤكد — زي مسار «تم التنفيذ» تحت وزي إلغاء العميل. */
+    if(sv.serverId){
+      sv._cancelling = true;
+      apiPost('/bookings/'+sv.serverId+'/cancel', {reason:'ألغى صاحب النشاط حجز الخدمة'}).then(function(res){
+        sv._cancelling = false;
+        var mirror = (typeof w3MirrorBooking==='function') ? w3MirrorBooking(res) : null;
+        if(!mirror){ sv.status = 'cancelled'; pushHistory(sv, 'cancelled', 'ألغى النشاط الحجز'); }
+        if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
+        var msg = (typeof w3CancelRefundMsg==='function') ? w3CancelRefundMsg(res, 'اتلغى حجز الخدمة '+sv.no, false) : ('اتلغى حجز الخدمة '+sv.no);
+        notify('customer', 'ألغى صاحب النشاط حجز الخدمة '+sv.no+' ('+sv.title+')');
+        saveState(); render();
+        toast(msg);
+        if(typeof w8ReloadWalletRefunds==='function') w8ReloadWalletRefunds();
+      }).catch(function(e){
+        sv._cancelling = false;
+        toast((e&&e.message)||'ماقدرناش نلغي حجز الخدمة.', true);
+      });
+      return;
+    }
+    /* حجز محلي بس (مش مسجّل على المنصة): إلغاء محلي، وبلا ادعاء
+       طلب استرداد من المنصة — المدفوع منه تراجعه الإدارة يدويًا. */
     sv.status = 'cancelled';
     pushHistory(sv, 'cancelled', 'ألغى النشاط الحجز');
-    /* R15: حجز الخدمة حجز خادم — إلغاؤه من الخادم ينشئ طلب الاسترداد هناك. */
-    if(sv.paid && sv.serverId){
-      apiPost('/bookings/'+sv.serverId+'/cancel', {reason:'ألغى صاحب النشاط حجز الخدمة'}).then(function(res){
-        var mirror = (typeof w3MirrorBooking==='function') ? w3MirrorBooking(res) : null;
-        if(mirror && res && res.refund){ mirror._refundSrv = res.refund; mirror.refund = Number(res.refund.amount||0); }
-        if(res && res.refund) toast(w3CancelRefundMsg(res, 'اتلغى حجز الخدمة '+sv.no, false));
-        w8ReloadWalletRefunds();
-      }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نلغي حجز الخدمة.', true); });
-    } else if(sv.paid && !sv.serverId){
+    if(sv.paid){
       addLog('اتلغى حجز خدمة محلي غير مسجّل على المنصة '+sv.no+' — لا طلب استرداد من المنصة له؛ راجع الإدارة.');
     }
-    notify('customer', 'ألغى صاحب النشاط حجز الخدمة '+sv.no+' ('+sv.title+')'+(sv.paid?' — اتعمل طلب استرداد تلقائي بانتظار اعتماد الإدارة.':''));
+    notify('customer', 'ألغى صاحب النشاط حجز الخدمة '+sv.no+' ('+sv.title+')');
     saveState(); render();
-    toast('اتلغى حجز الخدمة '+sv.no+(sv.paid?' — اتعمل طلب استرداد تلقائي بانتظار اعتماد الإدارة.':' — أُشعر المستخدم.'));
+    toast('اتلغى حجز الخدمة '+sv.no+(sv.paid?' — حجز محلي غير مسجّل على المنصة، فلا طلب استرداد تلقائي له؛ راجع الإدارة.':' — أُشعر المستخدم.'));
     return;
   }
   if(st==='done'){
