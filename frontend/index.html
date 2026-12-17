@@ -4930,6 +4930,7 @@ function navHash(){
     }
     if(typeof window!=='undefined' && window.__dnCartOpen) return '#cart';
     if(!view) return '#home';
+    if(view.page==='cat' && view.cat==='doctors' && view.doctor) return '#doctor/' + encodeURIComponent(view.doctor);
     if(view.page==='cat' && view.cat) return '#cat/' + encodeURIComponent(view.cat);
     if(view.page==='biz' && view.biz) return '#biz/' + encodeURIComponent(view.biz);
     if(view.page==='product' && view.prod) return '#product/' + encodeURIComponent(view.prod);
@@ -4980,9 +4981,17 @@ function parseNavHash(h){
     }
     m = h.match(/^vendor(?:\/([a-z]+)(?:\/(.+))?)?$/);
     if(m){
-      if(m[1] && dnScreenTabs('vendor').indexOf(m[1]) < 0) return null;
-      return {page:'panel', panel:'vendor', tab:(m[1] || 'products'), biz:(m[2] ? decodeURIComponent(m[2]) : '')};
+      /* b19: «receipts» اسم شاشة الإيصالات عند الموظف — تبويبها الفعلي
+         payments (إيصالات معلّقة + تسويات بصلاحياتها)، لا منتجات. */
+      var _vtab = (m[1] === 'receipts') ? 'payments' : m[1];
+      if(_vtab && dnScreenTabs('vendor').indexOf(_vtab) < 0) return null;
+      return {page:'panel', panel:'vendor', tab:(_vtab || 'products'), biz:(m[2] ? decodeURIComponent(m[2]) : '')};
     }
+    /* b15: شاشة الطبيب للعميل (حجز موعد) — معرّفها doctor/<id> ويقبل
+       معرّف الطبيب أو معرّف نشاطه، وهي غير لوحة مقدم الخدمة
+       #vendor/doctor (مواعيدي وحجوزات المرضى) تمامًا. */
+    m = h.match(/^doctor\/(.+)$/);
+    if(m) return {page:'cat', cat:'doctors', biz:null, q:'', doctor:decodeURIComponent(m[1]), focus:'doctor-card'};
     m = h.match(/^admin(?:\/([a-z][a-z0-9-]*))?$/);
     if(m){
       var _at = m[1] || 'dash';
@@ -5066,7 +5075,8 @@ function applyNavHash(replace, hashOverride){
       if(typeof window !== 'undefined' && window.__sessionRestoreDone === false) return false;
       if(typeof w15OpenPanel !== 'function') return false;
       if(v.panel === 'vendor' && v.biz){ try{ window.__w15VendorBiz = v.biz; }catch(e){} }
-      w15OpenPanel(v.panel, (v.panel === 'admin') ? v.tab : undefined);
+      if(v.panel === 'vendor'){ try{ window.__dnExplicitVendorTab = v.tab; }catch(e){} }
+      w15OpenPanel(v.panel, v.tab);
       var nowRole = (typeof role !== 'undefined') ? role : 'customer';
       if(nowRole !== v.panel){
         /* غير مصرح لهذا الحساب: رجوع آمن للرئيسية، والهاش يتصحح
@@ -5101,11 +5111,19 @@ function applyNavHash(replace, hashOverride){
     /* صفحة عميل: الدور عميل (التصفح من حساب تاجر/مندوب يعيده
        dnRestoreScreen من الشاشة المحفوظة إن كان هو الوضع قبل الريفريش) */
     try{ role = 'customer'; }catch(e){}
+    /* b15 ID linkage: #book/<biz> لنشاط أطباء = شاشة حجز العميل عند
+       طبيب هذا النشاط، لا صفحة نشاط عامة ولا لوحة مقدم الخدمة. */
+    if(v.focus === 'book-service' && v.biz && typeof bizOf === 'function'){
+      var _bbk = bizOf(v.biz);
+      if(_bbk && _bbk.cat === 'doctors'){ v = {page:'cat', cat:'doctors', biz:null, q:'', doctor:v.biz, focus:'doctor-card'}; }
+    }
     view = {page:v.page, cat:(v.cat || null), biz:(v.biz || null), q:(v.q || '')}; if(v.prod) view.prod = v.prod;
     if(v.state) view.state = v.state;
+    if(v.doctor) view.doctor = v.doctor;
     if(v.page === 'mine' && v.tab){ try{ mineTab = v.tab; }catch(e){} }
     render();
-    if(v.focus){ try{ var _fe = document.getElementById(v.focus); if(_fe) _fe.scrollIntoView({block:'start'}); }catch(e){} }
+    if(v.doctor){ try{ var _dc = document.getElementById('doctor-card-' + v.doctor) || document.querySelector('[data-doctor-biz="' + v.doctor + '"]'); if(_dc) _dc.scrollIntoView({block:'start'}); }catch(e){} }
+    else if(v.focus){ try{ var _fe = document.getElementById(v.focus); if(_fe) _fe.scrollIntoView({block:'start'}); }catch(e){} }
     if(v.notifKind && typeof openNotifDestination === 'function'){
       try{ openNotifDestination(v.notifKind, v.notifId, null); }catch(e){}
     }
@@ -7249,6 +7267,11 @@ function renderVendor(){
                           : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
                           : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
   var _vtTitle = {products:'المنتجات',orders:'الطلبات',bookings:'الحجوزات',payments:'المدفوعات والتسويات',doctor:'مواعيدي وحجوزات المرضى',reports:'تقاريري',hours:'مواعيد العمل والإجازات',sub:'الاشتراك الشهري',team:'فريقي',customers:'عملائي وتقييماتي',offers:'العروض والكوبونات',paydetails:'بيانات الدفع',ads:'الإعلانات المدفوعة'}[vendorTab] || '';
+  /* b19: موظف الإيصالات بس (تأكيد بلا عرض مدفوعات) شاشته اسمها
+     الإيصالات ومحتواها الإيصالات المعلّقة — لا «مدفوعات وتسويات». */
+  var _empReceiptsOnly = false;
+  try{ _empReceiptsOnly = _isEmpPanel && typeof teamCan === 'function' && teamCan('confirmReceipts') && !teamCan('viewPayments'); }catch(e){}
+  if(vendorTab === 'payments' && _empReceiptsOnly) _vtTitle = 'إيصالات بانتظار تأكيدي';
   var h = '<div class="panel-head"><h1>' + (_isEmpPanel ? 'مهامي في النشاط' : 'إدارة نشاطي') + (_vtTitle ? ' — ' + _vtTitle : '') + '</h1></div>'
     + (_isEmpPanel ? '<section class="card" style="margin-bottom:14px;padding:14px" role="status"><b>محتاج إجراء دلوقتي:</b> ' + ((typeof teamCan === 'function' && teamCan('viewOrders')) ? dnDashMirror(newCount) + ' طلب جديد' : 'مهامك اللي ليك صلاحية فيها بس') + ((typeof teamCan === 'function' && teamCan('viewBookings')) ? ' — والحجوزات في تبويبها' : '') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</section>' : '')
     + '<p class="muted" style="margin-top:0">'+(w4VendorTitleFor(b) ? esc(w4VendorTitleFor(b))+' '+esc((S.account&&S.account.name)||'')+' — ' : '')+'نشاطك: <b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+esc(b.area)+'. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.</p>'
@@ -7295,7 +7318,7 @@ function renderVendor(){
   h += '<div class="tabs">'
     + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'"'+(vendorTab==='products'?' aria-current="true"':'')+' data-focus-key="vendor-products" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'"'+(vendorTab==='orders'?' aria-current="true"':'')+' data-focus-key="vendor-orders" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
-    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'"'+(vendorTab==='bookings'?' aria-current="true"':'')+' data-focus-key="vendor-bookings" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings||isRentalCat)?(isRentalCat?'حجوزات التأجير':(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب')):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'"'+(vendorTab==='payments'?' aria-current="true"':'')+' data-focus-key="vendor-payments" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
+    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'"'+(vendorTab==='bookings'?' aria-current="true"':'')+' data-focus-key="vendor-bookings" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings||isRentalCat)?(isRentalCat?'حجوزات التأجير':(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب')):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'"'+(vendorTab==='payments'?' aria-current="true"':'')+' data-focus-key="vendor-payments" onclick="vendorTab=\'payments\';render()">' + (_empReceiptsOnly ? 'إيصالات بانتظار تأكيدي' : 'مدفوعات نشاطي والتسويات') + '</button>' : '')
     + (((isField || isOutings || isOutingsCat || isRentalCat) && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'"'+(vendorTab==='field'?' aria-current="true"':'')+' data-focus-key="vendor-field" onclick="vendorTab=\'field\';render()">'+(isRentalCat ? 'سياراتي للتأجير وأسعارها' : ((isOutings||isOutingsCat)?'أسعار ومواعيد مكان الألعاب':'أسعار ومواعيد الملعب'))+'</button>' : '')
     + (((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'"'+(vendorTab==='hall'?' aria-current="true"':'')+' data-focus-key="vendor-hall" onclick="vendorTab=\'hall\';render()">'+(b.cat==='estate' ? 'ساعات المعاينة' : 'أسعار القاعة وساعات المعاينة')+'</button>' : '')
     + ((b.cat==='doctors' && vendorVis('doctor')) ? '<button class="tab-btn'+(vendorTab==='doctor'?' active':'')+'"'+(vendorTab==='doctor'?' aria-current="true"':'')+' data-focus-key="vendor-doctor" onclick="vendorTab=\'doctor\';render()">مواعيدي وحجوزات المرضى</button>' : '')
@@ -7352,8 +7375,17 @@ function renderVendor(){
       });
     }
   }catch(e){}
-  if(_vtAllowed.indexOf(vendorTab)<0) vendorTab = _vtAllowed.length ? _vtAllowed[0] : '';
-  if(vendorTab==='reports') h += wfinMyReportHTML('vendor', 'تقاريري — مبيعات نشاطي وحجوزاته: المباعة والمؤكدة، والبانتظار، والمستردة');
+  var _vtForbidden = '';
+  if(_vtAllowed.indexOf(vendorTab)<0){
+    /* b18-b20: تبويب مقصود صراحةً (رابط/مساعد/زر) خارج صلاحية
+       الموظف لا يتحوّل بصمت لإدارة المنتجات — شاشة «لا صلاحية»
+       باسم التبويب نفسه. الهبوط الافتراضي بس (products بلا قصد)
+       يروح لأول تبويب مسموح. */
+    if(typeof window !== 'undefined' && window.__dnExplicitVendorTab && window.__dnExplicitVendorTab === vendorTab && vendorTab !== 'products') _vtForbidden = vendorTab;
+    else vendorTab = _vtAllowed.length ? _vtAllowed[0] : '';
+  }
+  if(_vtForbidden) h += '<div class="empty" role="status"><b>ماعندكش صلاحية «' + esc(_vtTitle || _vtForbidden) + '» في هذا النشاط.</b><br />الشاشة دي مش من صلاحياتك، عشان كده محتواها مش ظاهر — اطلب من صاحب النشاط منحها لك من تبويب «فريقي». التبويبات الظاهرة فوق هي اللي ليك صلاحية فيها بس.</div>';
+  else if(vendorTab==='reports') h += wfinMyReportHTML('vendor', 'تقاريري — مبيعات نشاطي وحجوزاته: المباعة والمؤكدة، والبانتظار، والمستردة');
   else if(vendorTab==='hours') h += vendorHoursTab(b);
   else if(vendorTab==='products') h += vendorProducts(b);
   else if(vendorTab==='orders') h += vendorOrders(myOrders);
@@ -15875,7 +15907,7 @@ function doctorsExtraHTML(){
   h += '<div class="grid" style="gap:12px">';
   S.doctors.forEach(function(d){
     var b = bizOf(d.biz);
-    h += '<section class="card" style="padding:16px 18px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.15rem">'+esc(d.name)+'</b><span class="pill pill-new">'+esc(d.spec)+'</span><span style="flex:1"></span>'+(b?w8RatingStarsHTML(b):'')+'</div>'
+    h += '<section class="card" id="doctor-card-'+esc(d.id)+'" data-doctor-biz="'+esc(d.biz||'')+'" style="padding:16px 18px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.15rem">'+esc(d.name)+'</b><span class="pill pill-new">'+esc(d.spec)+'</span><span style="flex:1"></span>'+(b?w8RatingStarsHTML(b):'')+'</div>'
       + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b && b.phone) ? '<span>'+icon('tel')+ltr(b.phone)+'</span>' : ''; })()+'</div>'
       + (d.quals ? '<p class="small" style="margin:6px 0 0;color:var(--ink-2)"><b>المؤهلات:</b> '+esc(d.quals)+'</p>' : '')
       + '<div class="kv"><span>ساعات العمل</span><b>'+(d.workFrom!=null && d.workTo!=null ? ('من '+fmtHour(d.workFrom)+' إلى '+fmtHour(d.workTo)) : '…')+'</b></div>'
@@ -19826,7 +19858,7 @@ function asstVendorBtn(tab, label){
     }catch(e){}
     if(!ok) return '<br /><span class="muted">' + (asstEn() ? 'This section is outside your permissions, so it stays hidden. Ask the business owner to enable it for you from My team.' : 'الجزء ده مش من صلاحياتك، عشان كده مش ظاهر لك. اطلب من صاحب النشاط يفعّله لك من «فريقي».') + '</span>';
   }
-  return asstBtn(label, 'vendorTab=\'' + tab + '\';if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\');render()');
+  return asstBtn(label, 'if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\',\'' + tab + '\');render()');
 }
 
 function asstGuideAnswerEn(Q){
@@ -19856,7 +19888,7 @@ function asstGuideAnswerEn(Q){
     if(has('booking','reschedule','working hours','holidays'))return asstSteps('Bookings and hours:',['Bookings are in the Bookings tab.','Working hours and holidays have their own tab.','For an emergency, record it there and affected customers choose an alternative.'],asstVendorBtn('bookings','Open bookings'));
     if(has('employee','permission','hidden')){
       if(r==='employee')return 'The business owner sets your permissions from My team. Anything you cannot access stays hidden; ask the owner to enable what you need.';
-      return asstSteps('Add an employee and permissions:',['Open My team.','Search by name and mobile number together.','Enable only the permissions needed in your business.'],asstBtn('Open my team',"vendorTab='team';if(typeof w15OpenPanel==='function')w15OpenPanel('vendor');render()"));
+      return asstSteps('Add an employee and permissions:',['Open My team.','Search by name and mobile number together.','Enable only the permissions needed in your business.'],asstBtn('Open my team',"if(typeof w15OpenPanel==='function')w15OpenPanel('vendor','team');render()"));
     }
     if(has('reports','sales'))return asstSteps('Your reports:',['Open My reports.','Filter by date, customer, or status.','The headline total equals the detail rows below.'],asstVendorBtn('reports','Open my reports'));
   }
@@ -19898,7 +19930,7 @@ function asstGuideAnswer(Q){
     if(has('حجز','موعد','اجازه','مواعيد العمل','booking','hours')) return asstSteps('الحجوزات والمواعيد:', ['الحجوزات في تبويب «الحجوزات».','مواعيد العمل والإجازات من تبويب «مواعيد العمل والإجازات».','لو حصل طارئ، سجّله من نفس المكان والعملاء المتأثرين بيختاروا البديل المناسب.'], asstVendorBtn('bookings','افتح الحجوزات'));
     if(has('موظف','صلاحيات','فريقي','team','permission')){
       if(r === 'employee') return 'صلاحياتك بيحددها صاحب النشاط من تبويب «فريقي». اللي مالكش صلاحية فيه مش بيظهر لك أصلًا، ولو محتاج صلاحية زيادة اطلبها منه وهو يفعّلها لك.';
-      return asstSteps('تضيف موظف وتديله صلاحيات:', ['افتح تبويب «فريقي».','ابحث عن الموظف باسمه ورقم موبايله مع بعض.','فعّل له الصلاحيات اللي محتاجها بس في نشاطك.'], asstBtn('افتح فريقي','vendorTab=\'team\';if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\');render()'));
+      return asstSteps('تضيف موظف وتديله صلاحيات:', ['افتح تبويب «فريقي».','ابحث عن الموظف باسمه ورقم موبايله مع بعض.','فعّل له الصلاحيات اللي محتاجها بس في نشاطك.'], asstBtn('افتح فريقي','if(typeof w15OpenPanel===\'function\')w15OpenPanel(\'vendor\',\'team\');render()'));
     }
     if(has('مش ظاهر','ليه مش شايف','مش باين')) return 'اللي مش ظاهر لك مش من صلاحياتك في النشاط ده، وده مقصود عشان كل واحد يشوف اللي يخصه بس. اطلب من صاحب النشاط يفعّل لك الصلاحية من تبويب «فريقي».';
     if(has('تقارير','مبيعاتي','report')) return asstSteps('تقاريرك:', ['افتح تبويب «تقاريري».','فلتر بالتاريخ أو العميل أو الحالة.','الإجمالي اللي فوق هو نفسه مجموع التفاصيل اللي تحت.'], asstVendorBtn('reports','افتح تقاريري'));
@@ -36323,7 +36355,7 @@ function w4BellOpenOrder(orderId, notifId){
   try{
     if(typeof w4IsOwner === 'function' && w4IsOwner()){ w4OpsShowOrder(orderId); return; }
   }catch(e){}
-  try{ w15OpenPanel('vendor'); vendorTab='orders'; render(); }catch(e){ render(); }
+  try{ w15OpenPanel('vendor','orders'); render(); }catch(e){ render(); }
 }
 function w4BellOpenBooking(bookingId, notifId){
   if(notifId) w4MarkNotifRead(notifId);
@@ -36331,7 +36363,7 @@ function w4BellOpenBooking(bookingId, notifId){
   try{
     if(typeof w4IsOwner === 'function' && w4IsOwner()){ w4OpsShowBooking(bookingId); return; }
   }catch(e){}
-  try{ w15OpenPanel('vendor'); vendorTab='bookings'; render(); }catch(e){ render(); }
+  try{ w15OpenPanel('vendor','bookings'); render(); }catch(e){ render(); }
 }
 /* R4-D446 + دلتا: توجيه وجهة الإشعار بحسب دور/صلاحية المستلم الحالي.
    المالك/موظف المنصة صاحب الصلاحية لتبويب الإدارة المعني، صاحب النشاط
@@ -36371,7 +36403,7 @@ function openNotifDestination(kind, id, notifId){
     try{ if(typeof openNotifications === 'function') openNotifications(); }catch(e){}
   }
   function adminTabGo(tab){ routed(); w15OpenPanel('admin', tab); }
-  function vendorTabGo(tab){ routed(); w15OpenPanel('vendor'); vendorTab = tab; render(); }
+  function vendorTabGo(tab){ routed(); w15OpenPanel('vendor', tab); render(); }
   function staffCanAdminTab(tab){
     if(isOwner) return true;
     if(!isStaff) return false;
@@ -36495,7 +36527,7 @@ function w4BellOpenDelivery(deliveryId, notifId, orderId){
     if(typeof w4IsOwner === 'function' && w4IsOwner()){ w15OpenPanel('admin', 'delivery'); return; }
   }catch(e){}
   if(orderId){ w4BellOpenOrder(orderId, null); return; }
-  try{ w15OpenPanel('vendor'); vendorTab='orders'; render(); }catch(e){ render(); }
+  try{ w15OpenPanel('vendor','orders'); render(); }catch(e){ render(); }
 }
 </script>
 <script>
@@ -41855,7 +41887,12 @@ function mineUnifiedHTML(){
         try{
           ownsBiz = !!(typeof S !== 'undefined' && S && S.currentCustomerId && (S.businesses || []).some(function(bx){ return bx.ownerId === S.currentCustomerId; }));
         }catch(e){}
-        ok = authed && (meRole === 'vendor' || (cu && (cu.onboardedBiz || cu.sellerGrant)) || ownsBiz);
+        /* b18-b20: موظف الفريق/النطاق يدخل لوحة نشاطه زي صاحبها —
+           الحارس هنا كان يرفضه (لا نشاط مملوك) فيبقى على الرئيسية
+           مهما كان التبويب المقصود، عكس حارس w15OpenPanel نفسه. */
+        var isTeam = false;
+        try{ isTeam = !!(typeof S !== 'undefined' && S && ((S.meTeamMemberships && S.meTeamMemberships.length) || S.scopeVendorId)); }catch(e){}
+        ok = authed && (meRole === 'vendor' || (cu && (cu.onboardedBiz || cu.sellerGrant)) || ownsBiz || isTeam);
       }else if(r === 'courier'){
         ok = authed && (meRole === 'courier' || (cu && (cu.courierId || cu.courierGrant)));
       }else{
@@ -48328,7 +48365,17 @@ function w15OpenPanel(panel, tab){
   try{ setRole(r); }catch(e){ try{ role = r; }catch(e2){} }
   try{ view = {page:'', cat:null, biz:null, q:''}; }catch(e){}
   if(r === 'admin' && tab){ try{ adminTab = tab; }catch(e){} }
-  if(r === 'vendor'){ try{ vendorTab = 'products'; }catch(e){} }
+  if(r === 'vendor'){
+    /* b18-b20 root cause: فتح اللوحة كان يمسح أي تبويب مقصود
+       (طلبات/إيصالات/حجوزات) ويرجع لإدارة المنتجات دايمًا.
+       التبويب الممرَّر صراحةً هو الشاشة المقصودة؛ وبلا تبويب
+       الهبوط الافتراضي منتجات (والموظف يعيد توجيهه لمهامه). */
+    try{
+      var _vt = (tab === 'receipts') ? 'payments' : tab;
+      if(_vt && typeof dnScreenTabs === 'function' && dnScreenTabs('vendor').indexOf(_vt) > -1){ vendorTab = _vt; window.__dnExplicitVendorTab = _vt; }
+      else { vendorTab = 'products'; window.__dnExplicitVendorTab = ''; }
+    }catch(e){ try{ vendorTab = 'products'; }catch(e2){} }
+  }
   try{ render(); window.scrollTo(0,0); }catch(e){}
 }
 /* P13-2: تبديل النشاط المعروض — داخل أنشطة الحساب نفسه بس */
@@ -60535,6 +60582,10 @@ var DICT = {
 'تبويب «فريقي» وإعدادات الاشتراك والدفع مخفية عنك تمامًا.':'The “My team” tab and subscription/payment settings are completely hidden from you.',
 'خروج والعودة لحساب المالك':'Sign out and return to the owner account','أنت داخل كعضو فريق:':'You are in as a team member:',
 /* orders / receipts / bookings (vendor+employee) */
+'إيصالات بانتظار تأكيدي':'Receipts awaiting my confirmation',
+'ماعندكش صلاحية':'You do not have permission for',
+'في هذا النشاط.':'in this business.',
+'الشاشة دي مش من صلاحياتك، عشان كده محتواها مش ظاهر — اطلب من صاحب النشاط منحها لك من تبويب «فريقي». التبويبات الظاهرة فوق هي اللي ليك صلاحية فيها بس.':'This screen is outside your permissions, so its content stays hidden — ask the business owner to grant it from the “My team” tab. The tabs shown above are only the ones you are permitted to use.',
 'إيصال صاحب الطلب رقم':'Customer receipt number','— عبر':'— via',
 'طابق هذا الرقم مع تحويلك قبل التأكيد.':'Match this number against your transfer before confirming.',
 'أرسل صاحب الطلب صورة الإيصال':'The customer sent a receipt photo',
