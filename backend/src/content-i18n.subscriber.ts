@@ -52,17 +52,24 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
     // ترتيب الأحداث (R2 2026-12-17): attemptAt هو وقت حفظ الكيان
     // (updatedAt) لا وقت وصول الحدث — حدث قديم يوصل بعد الأحدث
     // (إعادة محاولة/إعادة ترتيب) لا يكتب فوقه، والحارس في WHERE
-    // تحت. كيان بلا updatedAt صالح يرجع لوقت الوصول (حد صريح:
-    // حماية الترتيب له أضعف). تساوي الطابعين مسموح به للأحدث
-    // لأن حفظين متتاليين بسرعة قد يقعا في نفس المللي ثانية.
+    // تحت.
+    // كيانات قابلة للترجمة بلا updatedAt أصلًا (subscription_plans
+    // وnotifications وexpense_categories — createdAt فقط): وقت
+    // الوصول ليس ترتيبًا موثوقًا (رسالة قديمة مُعادة بعد الاسترداد
+    // توصل «أحدث» من الجديدة فتكتب فوقها). البديل الموثوق لها هو
+    // حارس البصمة/الصف الحالي: لا تُعتمد ترجمة — إدخالًا أو
+    // تحديثًا — إلا لو نص الأصل المقترح (وبصمته sourceVersion
+    // مشتقة منه حرفيًا) ونص الترجمة يطابقان صف الكيان كما هو
+    // الآن في DB. رسالة قديمة بعد تعديل الأصل تُرفض صراحة،
+    // وإعادة إرسال نفس الرسالة الحالية idempotent بلا صف مكرر.
+    // تساوي طابعي updatedAt (حفظان في نفس المللي ثانية) لا يكفي
+    // وحده أيضًا: يلزم معه مطابقة الصف الحالي.
     const rawUpdatedAt = entity.updatedAt;
     const entityAt = rawUpdatedAt instanceof Date
       ? rawUpdatedAt
       : typeof rawUpdatedAt === 'string' || typeof rawUpdatedAt === 'number'
         ? new Date(rawUpdatedAt) : null;
-    const at = entityAt && !Number.isNaN(entityAt.getTime())
-      ? entityAt : new Date();
-    const records = describeContentTranslations(table, entity, old, at);
+    const entityAtValid = !!entityAt && !Number.isNaN(entityAt.getTime());
     // أعمدة الكيان الحقيقية من metadata (أسماء داخلية ثابتة، لا
     // مدخلات مستخدم) لبناء شرط مطابقة الصف الحالي تحت.
     const colByProp = new Map<string, string>(
@@ -71,24 +78,46 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
       }> } | undefined)?.columns ?? [])
         .map((c) => [c.propertyName, c.databaseName]),
     );
+    // موثوق = عمود updatedAt موجود فعلًا على الكيان وقيمته صالحة.
+    // metadata بلا أعمدة (حدث محاكى) ترجع لوجود قيمة صالحة فقط.
+    const reliableOrder = entityAtValid
+      && (colByProp.size === 0 || colByProp.has('updatedAt'));
+    const at = reliableOrder && entityAt ? entityAt : new Date();
+    const records = describeContentTranslations(table, entity, old, at);
     const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
     for (const r of records) {
-      // استثناء حارس الترتيب (R2): حفظان متزامنان من نسختين
+      // مطابقة الصف الحالي (R2): حفظان متزامنان من نسختين
       // قديمتين — آخر مُسلِّم قد يكون بدأ أبكر (توكنه أقدم) لكنه
       // صاحب صف الكيان الحالي فعليًا داخل معاملته. لو نصا الأصل
       // والترجمة المقترحان يطابقان صف الكيان الحالي في DB فالكتابة
       // هي الحقيقة الحالية لا حدث قديم مُعاد. الشرط داخل SQL
-      // فيُعاد تقييمه بعد انتظار قفل الصف (READ COMMITTED).
+      // فيُعاد تقييمه بعد انتظار قفل الصف (READ COMMITTED)،
+      // ويعمل في الإدخال الأول كما في التحديث (رسالة قديمة تصل
+      // قبل أي صف حالة لا تزرع completed لنسخة أصل ماضية).
       const srcCol = r.sourceField ? colByProp.get(r.sourceField) : undefined;
       const tgtCol = colByProp.get(r.field);
-      const matchesCurrent = srcCol && tgtCol
-        ? `OR EXISTS (SELECT 1 FROM public.${q(table)} e
-             WHERE e.id = EXCLUDED."entityId"
-               AND trim(coalesce(e.${q(srcCol)}::text, ''))
-                   = EXCLUDED."sourceText"
-               AND trim(coalesce(e.${q(tgtCol)}::text, ''))
-                   = coalesce(EXCLUDED."translatedText", ''))`
-        : '';
+      const canVerifyCurrent = !!(srcCol && tgtCol);
+      if (!reliableOrder && !canVerifyCurrent) {
+        // بلا updatedAt وبلا عمودي أصل/ترجمة حقيقيين للتحقق من
+        // الصف الحالي: رفض آمن صريح — لا اعتماد بلا حارس ترتيب.
+        // (يشمل حقولًا بلا توأم مخزن أصلًا مثل notifications.type
+        // وsubscription_plans.features: ليست ترجمات مخزنة.)
+        continue;
+      }
+      const matchesCurrent = canVerifyCurrent
+        ? `EXISTS (SELECT 1 FROM public.${q(table)} e
+             WHERE e.id = $2::uuid
+               AND trim(coalesce(e.${q(srcCol as string)}::text, ''))
+                   = $4::text
+               AND trim(coalesce(e.${q(tgtCol as string)}::text, ''))
+                   = coalesce($7::text, ''))`
+        : 'FALSE';
+      const insertGuard = canVerifyCurrent
+        ? `WHERE ${matchesCurrent}` : '';
+      const updateOrderGuard = reliableOrder
+        ? `(content_translations."attemptAt" < EXCLUDED."attemptAt"
+             OR ${matchesCurrent})`
+        : matchesCurrent;
       // SAVEPOINT (R2 2026-12-17): كتابة الحالة داخل نفس معاملة
       // حفظ المحتوى؛ فشلها بدون savepoint يُجهض المعاملة كلها
       // فيتراجع حفظ المحتوى نفسه رغم ابتلاع الخطأ في JS (ثبت
@@ -105,7 +134,10 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
              ("entityTable","entityId",field,"sourceText","sourceLang",
               "targetLang","translatedText","sourceVersion",status,manual,
               "attemptAt","failureReason","reviewedBy","reviewedAt")
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+           SELECT $1::varchar,$2::uuid,$3::varchar,$4::text,$5::varchar,
+             $6::varchar,$7::text,$8::varchar,$9::varchar,$10::boolean,
+             $11::timestamptz,$12::varchar,$13::uuid,$14::timestamptz
+           ${insertGuard}
            ON CONFLICT ("entityTable","entityId",field,"targetLang")
            DO UPDATE SET "sourceText"=EXCLUDED."sourceText",
              "sourceLang"=EXCLUDED."sourceLang",
@@ -144,13 +176,14 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
              "updatedAt"=now()
            -- حارسا R2 (2026-12-17):
            -- (أ) الترتيب: حدث أقدم (attemptAt أصغر) لا يكتب فوق
-           --     حالة أحدث منه مهما وصل متأخرًا.
+           --     حالة أحدث منه مهما وصل متأخرًا؛ التساوي أو غياب
+           --     updatedAt الموثوق يلزمه مطابقة الصف الحالي
+           --     (updateOrderGuard فوق).
            -- (ب) لا إعادة كتابة بلا تغيير فعلي: حفظ سعر مثلًا بعد
            --     ترجمة يدوية يترك الصف حرفيًا كما هو (حالة ومحتوى
            --     وattemptAt/updatedAt) — المقارنة بالحالة الفعالة
            --     بعد قاعدة stale اليدوية فوق، لا بالمقترحة خامًا.
-           WHERE (content_translations."attemptAt" <= EXCLUDED."attemptAt"
-             ${matchesCurrent})
+           WHERE ${updateOrderGuard}
              AND (
                content_translations."sourceText"
                  IS DISTINCT FROM EXCLUDED."sourceText"

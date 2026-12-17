@@ -225,8 +225,12 @@ export function describeContentTranslations(
         translatedText: s.translated || null, manual, attemptAt: at,
       });
       if (!s.translated) {
+        // sourceField يفضل محفوظًا حتى في failed: حارس مطابقة
+        // الصف الحالي في المشترك يحتاجه، وبدونه كانت حالة الفشل
+        // لكيان بلا updatedAt تُرفض بصمت بدل ما تُسجل بسببها.
         const attempt = attemptLocalTranslation({
-          entityTable, entityId, field: s.field, sourceText: s.source,
+          entityTable, entityId, field: s.field, sourceField: s.sourceField,
+          sourceText: s.source,
           sourceLang: s.sourceLang, targetLang: s.targetLang,
         }, at);
         rec = attempt.status === 'failed'
