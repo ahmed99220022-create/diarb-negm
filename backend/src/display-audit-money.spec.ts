@@ -25,11 +25,11 @@ const egp = (n: any) => `${Number(n) || 0} ج.م`;
 describe('refund status display (refundBtnHTML / mineRefundLine)', () => {
   function btn(status: string, extra: any = {}): string {
     const factory = new Function(
-      'w8RefundForServerId', 'S', 'esc', 'egp', 'refundAmountFor',
+      'w8RefundForServerId', 'S', 'esc', 'egp', 'refundAmountFor', 'dnEnrichFromMirror', 'dnHasConfirmedMoney', 'dnConfirmedPaidAmount',
       `${extractFn('refundBtnHTML')}; return refundBtnHTML;`);
     const fn = factory(
       () => ({ requestNumber: 'RF-1', status, amount: 100, rejectReason: 'سبب', ...extra }),
-      { refunds: [] }, esc, egp, () => 0);
+      { refunds: [] }, esc, egp, () => 0, (e: any) => e, () => true, () => 100);
     return fn('order', { id: 'o1', serverId: 'srv1', paid: true });
   }
   it('settled/cash-pending states are not «رُفض»', () => {

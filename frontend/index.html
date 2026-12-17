@@ -4173,7 +4173,7 @@ function orderPill(st){
   if(st==='new') return '<span class="pill pill-new">جديد</span>';
   if(st==='received') return '<span class="pill pill-new">جديد</span>';
   if(st==='confirmed') return '<span class="pill pill-conf">مؤكد</span>';
-  if(st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار الدفع أو تأكيد الإيصال</span>';
+  if(st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار الدفع وتأكيده</span>';
   if(st==='preparing') return '<span class="pill pill-prep">قيد التحضير</span>';
   if(st==='with_courier') return '<span class="pill pill-conf">مع مسؤول التوصيل</span>';
   if(st==='rejected' || st==='cancelled') return '<span class="pill pill-late">'+orderStatusLabel(st)+'</span>';
@@ -13877,8 +13877,8 @@ function adminFinance(){
   var _finT = _finData ? (_finData.totals || null) : null;
   /* أموال المستخدمين المحتجزة = ما دفعه المستخدمون (مدفوع مؤكد +
      معلّق بانتظار التأكيد) ناقص ما استُرد لهم. */
-  var custHeld = _finT ? Math.round((Number(_finT.paid || 0) + Number(_finT.hold || 0) - Number(_finT.refunded || 0)) * 100) / 100 : null;
-  var custGrossFin = _finT ? Math.round((Number(_finT.paid || 0) + Number(_finT.hold || 0)) * 100) / 100 : null;
+  var custHeld = _finT ? Math.round((Number(_finT.paid || 0) - Number(_finT.refunded || 0)) * 100) / 100 : null; var custHoldFin = _finT ? Number(_finT.hold || 0) : null;
+  var custGrossFin = _finT ? Number(_finT.paid || 0) : null;
   var custRefundedFin = _finT ? Number(_finT.refunded || 0) : null;
   /* مستحقات الأنشطة = مجموع (مدفوع − مسترد − تسويات مدفوعة) لكل
      نشاط، بحد أدنى صفر للنشاط الواحد — التسويات من القائمة الخادمية
@@ -13888,7 +13888,7 @@ function adminFinance(){
     totalDue = 0;
     _finData.byVendor.forEach(function(r){
       if(!r.id) return;
-      totalDue = Math.round((totalDue + Math.max(0, Number(r.paid || 0) - Number(r.refunded || 0) - (typeof settledBiz === 'function' ? settledBiz(r.id) : 0))) * 100) / 100;
+      totalDue = Math.round((totalDue + Math.max(0, Number(r.paid || 0) - Number(r.refunded || 0) - Number(r.commission || 0) - (typeof settledBiz === 'function' ? settledBiz(r.id) : 0))) * 100) / 100;
     });
   }
   var commAccrued = _finT ? Number(_finT.commission || 0) : null;
@@ -13909,8 +13909,8 @@ function adminFinance(){
   var h = '';
   if(_canReport){ h += '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>فصل محاسبي كامل:</b> أموال المستخدمين منفصلة عن مستحقات أصحاب الأنشطة، وعمولات المنصة <b>محسوبة فعلًا</b> من الطلبات الأونلاين بنسبة كل نشاط (10% افتراضيًا) — تُدفع للمالك وتُسجَّل من لوحة المشتركين. كل الأرقام أدناه من تقرير «التقارير المالية» نفسه (GET /finance/report) — لا مصدر ثانٍ.</span></div>'
     + '<div class="grid bucket-grid">'
-    + '<div class="card bucket"><h4>أموال المستخدمين (محتجزة بالمنصة)</h4><span class="amt">'+(custHeld===null?'…':egp(custHeld))+'</span><div class="small muted">إجمالي ما دفعه المستخدمين: '+(custGrossFin===null?'…':egp(custGrossFin))+'<br />منها مُسترد للمستخدمين: '+(custRefundedFin===null?'…':egp(custRefundedFin))+'</div></div>'
-    + '<div class="card bucket"><h4>مستحقات أصحاب الأنشطة (صافي غير مُسوّى)</h4><span class="amt">'+(totalDue===null?'…':egp(totalDue))+'</span><div class="small muted">مبيعات أصحاب الأنشطة − الاستردادات المعتمدة − التسويات المدفوعة</div></div>'
+    + '<div class="card bucket"><h4>أموال المستخدمين (محتجزة بالمنصة)</h4><span class="amt">'+(custHeld===null?'…':egp(custHeld))+'</span><div class="small muted">إجمالي المؤكد دفعه من المستخدمين: '+(custGrossFin===null?'…':egp(custGrossFin))+'<br />معلّق غير مؤكد (إيصال/كاش لم يُسلَّم/باقي جزئي) لا يدخل المحتجَز: '+(custHoldFin===null?'…':egp(custHoldFin))+'<br />منها مُسترد للمستخدمين: '+(custRefundedFin===null?'…':egp(custRefundedFin))+'</div></div>'
+    + '<div class="card bucket"><h4>مستحقات أصحاب الأنشطة (صافي غير مُسوّى)</h4><span class="amt">'+(totalDue===null?'…':egp(totalDue))+'</span><div class="small muted">مبيعات مؤكدة − الاستردادات − عمولة المنصة المستحقة − التسويات المدفوعة (التحويل المباشر والكاش بيد النشاط/المندوب ليس محتجَزًا بالمنصة)</div></div>'
     + '<div class="card bucket"><h4>عمولات المنصة</h4><span class="amt">'+(commAccrued===null?'…':egp(commAccrued))+'</span><div class="small muted">'+(commAccrued===null?'جاري تحميل تقرير «التقارير المالية»…':'متراكمة من الطلبات الأونلاين المباعة بنسبة كل نشاط — من نفس مصدر صفحة «التقارير المالية».')+'</div></div>'
     + '<div class="card bucket"><h4>إيرادات اشتراكات المنصة</h4><span class="amt">'+(subIncome===null?'…':egp(subIncome))+'</span><div class="small muted">اشتراكات شهرية مدفوعة فعلًا من أصحاب الأنشطة (عمليات «اشتراك» ناجحة)</div></div>'
     + '</div>';
@@ -17624,7 +17624,7 @@ function listingStatusPill(l){
   if(l.status==='approved' || l.status==='active') return '<span class="pill pill-paid">منشور</span>';
   if(l.status==='pending') return '<span class="pill pill-conf">قيد المراجعة</span>';
   if(l.status==='rejected') return '<span class="pill pill-late">مرفوض</span>';
-  return '<span class="pill pill-off">'+esc(l.status||'حالة غير معروفة')+'</span>';
+  return '<span class="pill">—</span>';
 }
 /* أحمد 2026-12-09 (أرقام للمسجلين بس): النسخة الأولى من listingCard
    اتمسحت — كانت بتطبع رقم التواصل على طول (l.contact) من غير أي
@@ -32498,7 +32498,7 @@ function deliveryFeeLabel(d){ if(!d) return ''; if(d.isPickup) return 'استل�
 /* Finish-line DATA (35-vs-50) — the delivery row's all-in order value:
    enrichDelivery.payableTotal (items after discount + cash fee), with a
    total+fee fallback for rows that predate the field. */
-function deliveryPayable(d){ if(!d) return 0; if(d.payableTotal!=null) return Number(d.payableTotal)||0; return (Number(d.total)||0)+(Number(d.fee)||0); }
+function deliveryPayable(d){ if(!d) return 0; if(d.cashToCollect!=null) return Number(d.cashToCollect)||0; if(d.payableTotal!=null) return Number(d.payableTotal)||0; return (Number(d.total)||0)+(Number(d.fee)||0); }
 function w3MirrorOrder(o){
   if(o && w9IsDeleted('order', o.id)) return null;
   var local = {
@@ -35533,7 +35533,7 @@ renderCourier = function(){
       /* R35 (D-56/D3): delivery contact phone — the courier can reach
          the customer at delivery (address phone, else account phone). */
       + ((d.deliveryPhone || d.customerPhone) ? '<span>هاتف التواصل عند التوصيل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b></span><br />' : '')
-      + '<span class="muted small">الطلب: </span><b>'+esc(d.orderNumber||'')+'</b><span class="muted small"> — قيمة الطلب: </span><b class="price">'+egp(deliveryPayable(d))+'</b><span class="muted small"> — أجر التوصيل (كاش عند التسليم): </span><b>'+egp(Number(d.fee||0))+'</b>'
+      + '<span class="muted small">الطلب: </span><b>'+esc(d.orderNumber||'')+'</b><span class="muted small"> — الكاش الواجب تحصيله من العميل: </span><b class="price">'+egp(deliveryPayable(d))+'</b><span class="muted small"> — أجر التوصيل (كاش عند التسليم): </span><b>'+egp(Number(d.fee||0))+'</b>'
       /* شات الطلب (فكرة 2 — القسم (ب)): جوه مهمتي النشطة المسندة
          إليّ بس — لا شات في مهام المجمّع غير المسندة. */
       + (mineTask && ['accepted','picked_up','on_way'].indexOf(d.status)>-1 && d.orderId ? orderChatHTML(d.orderId, 'العميل') : '')
@@ -35547,7 +35547,7 @@ renderCourier = function(){
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-courier-hist-q">بحث داخل سجل التوصيلات</label><input id="w45-courier-hist-q" placeholder="ابحث برقم الطلب أو اسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w3-history-grid\')" /></div></section>';
   h += '<div class="grid" id="w3-history-grid" style="gap:10px">';
   done.forEach(function(d){
-    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(deliveryPayable(d))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span>'
+    h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — الكاش الواجب تحصيله '+egp(deliveryPayable(d))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span>'
       /* شات الطلب: التوصيلة المنتهية تبقى محادثتها للقراءة بس
          (بلا رسائل يُخفى الصندوق). */
       + (d.orderId ? orderChatHTML(d.orderId, 'العميل') : '')
@@ -41362,17 +41362,17 @@ mineUnifiedList = function(){
     if(!mirror){ [S.rxOrders, S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){ (l||[]).forEach(function(m){ if(m.serverId===it.id) mirror=m; }); }); }
     var ent = {
       id: it.id, no: it.number || '', status: mappedStatus, payMethod: payLocal, paid: paid, paymentStatus: it.paymentStatus || null,
-      paidAmount: (mirror && mirror.paidAmount!=null ? mirror.paidAmount : null),
-      balanceDue: (mirror && mirror.balanceDue!=null ? mirror.balanceDue : null),
+      paidAmount: (it.paidAmount!=null ? it.paidAmount : (mirror && mirror.paidAmount!=null ? mirror.paidAmount : null)),
+      balanceDue: (it.balanceDue!=null ? it.balanceDue : (mirror && mirror.balanceDue!=null ? mirror.balanceDue : null)),
       amountDueOnline: (mirror && mirror.amountDueOnline!=null ? mirror.amountDueOnline : null),
-      amountDueNow: (mirror && mirror.amountDueNow!=null ? mirror.amountDueNow : null),
-      paymentMode: (mirror ? (mirror.paymentMode||null) : null),
-      paymentModeSnapshot: (mirror ? (mirror.paymentModeSnapshot||null) : null),
-      balanceMethod: (mirror ? (mirror.balanceMethod||null) : null),
-      vendorDepositAmount: (mirror && mirror.vendorDepositAmount!=null ? mirror.vendorDepositAmount : null),
+      amountDueNow: (it.amountDueNow!=null ? it.amountDueNow : (mirror && mirror.amountDueNow!=null ? mirror.amountDueNow : null)),
+      paymentMode: (it.paymentMode || (mirror ? (mirror.paymentMode||null) : null)),
+      paymentModeSnapshot: (it.paymentModeSnapshot || (mirror ? (mirror.paymentModeSnapshot||null) : null)),
+      balanceMethod: (it.balanceMethod || (mirror ? (mirror.balanceMethod||null) : null)),
+      vendorDepositAmount: (it.vendorDepositAmount!=null ? it.vendorDepositAmount : (mirror && mirror.vendorDepositAmount!=null ? mirror.vendorDepositAmount : null)),
       paidOnlineAmount: (mirror && mirror.paidOnlineAmount!=null ? mirror.paidOnlineAmount : null),
       paidCashAmount: (mirror && mirror.paidCashAmount!=null ? mirror.paidCashAmount : null),
-      depositPaid: (mirror && mirror.depositPaid!=null ? mirror.depositPaid : null),
+      depositPaid: (it.depositPaid!=null ? it.depositPaid : (mirror && mirror.depositPaid!=null ? mirror.depositPaid : null)),
       vendorPaymentDetail: (mirror ? (mirror.vendorPaymentDetail||null) : null),
       refund: (it.refund && it.refund.amount != null) ? Number(it.refund.amount) : (mirror && mirror.refund ? Number(mirror.refund) : 0),
       receiptNumber: (it.receiptNumber || null), receiptPhotoUrl: (it.receiptPhotoUrl || null), receiptStatus: (it.receiptStatus || null),
@@ -53543,7 +53543,7 @@ function wfinCourierTasksHTML(){
     h += '<div class="card row-card"><div class="grow"><b class="t">توصيلة طلب — ' + esc(w4DeliveryCustomerName(d)) + '</b> ' + w3DeliveryPill(d.status) + '<br />'
       + '<span>استلام من: ' + esc(d.vendorName || d.pickupAddress || '') + '</span><br />'
       + '<span>' + icon('pin') + ' التسليم إلى: ' + esc(d.deliveryAddress || '—') + '</span><br />'
-      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — قيمة الطلب: </span><b class="price">' + egp(deliveryPayable(d)) + '</b><span class="muted small"> — ' + (d.isPickup ? 'استلام من المتجر — بلا أجر توصيل' : (d.status==='delivered' ? 'أجرك: ' : ((d.status==='cancelled' || d.status==='rejected') ? 'أجرة المهمة الملغاة (لا أجر مستحق): ' : 'الأجر المتوقع عند التسليم: '))) + '</span>' + (d.isPickup ? '' : '<b>' + egp(Number(d.fee || 0)) + '</b>') + '</span>'
+      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — الكاش الواجب تحصيله: </span><b class="price">' + egp(deliveryPayable(d)) + '</b><span class="muted small"> — ' + (d.isPickup ? 'استلام من المتجر — بلا أجر توصيل' : (d.status==='delivered' ? 'أجرك: ' : ((d.status==='cancelled' || d.status==='rejected') ? 'أجرة المهمة الملغاة (لا أجر مستحق): ' : 'الأجر المتوقع عند التسليم: '))) + '</span>' + (d.isPickup ? '' : '<b>' + egp(Number(d.fee || 0)) + '</b>') + '</span>'
       + '</div><div class="row-actions">' + w3CourierTaskActions(d, true) + '</div></div>';
   });
   return h + '</div>';

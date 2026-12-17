@@ -28,6 +28,10 @@ function ctxWith(src: string, stubs: Record<string, any> = {}): any {
     teamCan: () => true,
     w3HasReceipt: () => true,
     w3OnlineTotalOf: (o: any) => o.total || 0,
+    dnReceiptPending: (e: any) => e?.receiptStatus === 'pending',
+    dnReceiptRejected: (e: any) => e?.receiptStatus === 'rejected',
+    dnIsFullyPaid: (e: any) => e?.paymentStatus === 'paid' && e?.receiptStatus !== 'pending' && e?.receiptStatus !== 'rejected',
+    dnHasConfirmedMoney: () => false,
     ...stubs,
   });
   vm.runInContext(src, ctx);
