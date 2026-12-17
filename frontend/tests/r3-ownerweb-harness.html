@@ -1,0 +1,127 @@
+<!doctype html><meta charset="utf-8"><title>r3 owner web harness</title>
+<body style="margin:0"><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" style="border:0;display:block"></iframe>
+<script>
+/* R3 owner-web harness: renders one owner tab with synthetic state only,
+   measures content width, and (for settings/en) lists residual Arabic.
+   Query: ?tab=dash&lang=ar&w=1440&h=1000&shot=1  (shot hides the <pre>) */
+var q = new URLSearchParams(location.search);
+var TAB = q.get('tab') || 'dash', LANG = q.get('lang') || 'ar';
+var W = +(q.get('w') || 1440), H = +(q.get('h') || 1000);
+var f = document.getElementById('f');
+f.width = W; f.height = H;
+if (q.get('shot')) document.getElementById('out').style.display = 'none';
+function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+(async function(){
+  var out = [];
+  await new Promise(function(r){ f.onload = r; });
+  await sleep(3000);
+  var w = f.contentWindow, d = f.contentDocument;
+  try {
+    try { d.getElementById('splash').classList.add('hide'); } catch(e){}
+    /* synthetic owner session — no real data */
+    w.S.isOwner = true; w.actingAs = null; w.role = 'admin';
+    if (w.S.serverPerms === null) w.S.serverPerms = ['*'];
+    /* synthetic settings data (real catalog strings, fake values) so the
+       EN residual audit covers expansion/WhatsApp/card/options/mail */
+    if (TAB === 'settings') {
+      w.W4.configLoaded = true;
+      w.W4.waStatus = { enabled:false, connected:false, senderNumber:'01000000000',
+        webhookUrl:'https://example.test/wa', verifyToken:'test-token',
+        checklist:[{ready:true,labelAr:'رقم الإرسال',noteAr:'01000000000'},
+          {ready:true,labelAr:'قوالب المعاملات',noteAr:'9 قالب Utility بالعربية، بلا تسويق'},
+          {ready:false,labelAr:'سر الـ webhook',noteAr:'WHATSAPP_APP_SECRET مش معرّف — التفعيل ممنوع من غيره (الـ webhook يرفض Meta)'},
+          {ready:false,labelAr:'الربط مع Meta',noteAr:'مش متربط بعد — افتح صفحة التفعيل وأكّد الربط مرة واحدة'}] };
+      w.W4.cardGatewayStatus = { enabled:false, provider:'kashier', mode:'test', credentialsSaved:false,
+        checklist:[{ready:true,labelAr:'اختيار بوابة الدفع'},
+          {ready:false,labelAr:'لصق بيانات البوابة في الخانات وحفظها مشفّرة'},
+          {ready:false,labelAr:'الوضع الحقيقي (Live) بمفاتيح حقيقية — التجريبي للاختبار بس ومش بيفتح التفعيل'}] };
+      w.W4.expansionCenter = { services:[
+        { id:'domain', titleAr:'الدومين الأساسي', purposeAr:'العنوان اللي الناس تفتح منه التطبيق',
+          currentProvider:'GitHub Pages — لسه من غير دومين خاص', currentLink:'https://example.test/',
+          status:'active', statusAr:'شغال', freezeAllowed:false, canActivate:false, previous:null,
+          activationNoteAr:'التفعيل يثبت الدومين الجديد كعنوان أساسي بعد ما يرد بنجاح؛ ربط DNS وشهادة الأمان عند مزود الدومين لازم يكونوا جاهزين قبلها.',
+          lastTest:{ ok:false, messageAr:'الرابط الجديد ما ردش بنجاح — الشغال الحالي ما اتغيرش.' },
+          fields:[{key:'provider',labelAr:'اسم المزود الجديد — مطلوب',helpAr:'اكتب اسم شركة الدومين أو الاستضافة، مثال Cloudflare أو Namecheap.',type:'text'},
+                  {key:'link',labelAr:'الدومين أو الرابط الجديد — مطلوب',helpAr:'الصق الدومين الجديد كاملًا ويبدأ بـ https، مثال https://example.com',type:'url'}] },
+        { id:'database_fallback', titleAr:'قاعدة البيانات البديلة', purposeAr:'بديل جاهز لو الأساسية وقفت أو امتلأت',
+          currentProvider:'Aiven PostgreSQL — جاهزة وغير مفعلة', currentLink:null,
+          status:'standby', statusAr:'جاهز وغير مفعّل', freezeAllowed:true, canActivate:false, previous:null,
+          activationNoteAr:'التفعيل يثبت البديلة الجاهزة؛ نقل البيانات الفعلي يتم بخطة نقل ونسخة احتياطية قبل أي تبديل.',
+          fields:[{key:'secret',labelAr:'رابط الاتصال السري بالقاعدة البديلة — مطلوب',helpAr:'انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.',type:'password',secret:true}] } ] };
+      w.W4.deliveryFees = [{ id:'fee-1', placeName:'Test Village', placeType:'village', fee:25, etaMin:45, isActive:true }];
+      w.W4.mailDiag = { transport:'gmail-api', configured:true, reachable:true, stage:'ok' };
+      w.W4.mailDiagAt = Date.now();
+      if (w.__ooState) { w.__ooState.loaded = true; w.__ooState.options = [
+        { key:'orders', groupAr:'الطلبات والحجوزات', labelAr:'استقبال طلبات جديدة',
+          descriptionAr:'إيقافه يمنع إنشاء طلبات شراء جديدة من كل الأنشطة (الطلبات الحالية تكمل عادي).',
+          enabled:true, baseEnabled:true, override:null, blockedBy:[] },
+        { key:'pay_cash', groupAr:'طرق الدفع للطلبات الجديدة', labelAr:'الدفع كاش (طلبات وحجوزات جديدة)',
+          descriptionAr:'الكاش عند الاستلام/في المكان للطلبات والحجوزات الجديدة بس — لا يمس أي فلوس أو استرداد قائم.',
+          enabled:false, baseEnabled:true, override:null, blockedBy:[] } ]; }
+      if (w.__otState) { w.__otState.loaded = true; w.__otState.rows = []; }
+    }
+    w.adminTab = TAB;
+    var app = d.getElementById('app');
+    app.innerHTML = w.renderAdmin();
+    await sleep(400);
+    if (w.dnI18n) { w.dnI18n.setLang(LANG); await sleep(1200); }
+    try { var sp = d.getElementById('splash'); sp.classList.add('hide'); sp.style.display = 'none'; } catch(e){}
+    try { d.getElementById('dnInlineBannerZone').style.display = 'none'; } catch(e){}
+    var SCROLL = q.get('scroll');
+    if (SCROLL) { for (var si = 0; si < 3; si++) { var el = d.getElementById(SCROLL); if (el) el.scrollIntoView({block:'start'}); await sleep(500); } }
+    var cs = w.getComputedStyle(app);
+    var rect = app.getBoundingClientRect();
+    var contentW = Math.round(rect.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+    var cards = app.querySelectorAll('.card');
+    var widest = 0, widestCls = '';
+    cards.forEach(function(c){ var r = c.getBoundingClientRect(); if (r.width > widest){ widest = Math.round(r.width); widestCls = c.className + (c.id ? '#'+c.id : ''); } });
+    var picker = app.querySelector('.admin-picker');
+    var stat = app.querySelector('.stat-grid');
+    var btn = app.querySelector('.btn');
+    out.push('tab=' + TAB + ' lang=' + LANG + ' viewport=' + W + 'x' + H);
+    out.push('appWidth=' + Math.round(rect.width) + ' contentWidth=' + contentW +
+             ' contentPctOfViewport=' + Math.round(contentW / W * 100) + '%');
+    out.push('widestCard=' + widest + ' (' + widestCls + ') cards=' + cards.length);
+    var widths = [];
+    cards.forEach(function(c){ widths.push(Math.round(c.getBoundingClientRect().width)); });
+    out.push('cardWidths=' + widths.join(','));
+    out.push('narrowCards(<70% content)=' + widths.filter(function(x){ return x < contentW * 0.7; }).length);
+    out.push('pickerWidth=' + (picker ? Math.round(picker.getBoundingClientRect().width) : 'none'));
+    out.push('statGridCols=' + (stat ? w.getComputedStyle(stat).gridTemplateColumns.split(' ').length : 'none'));
+    out.push('appFontSize=' + cs.fontSize + ' btnFont=' + (btn ? w.getComputedStyle(btn).fontSize : 'none') +
+             ' btnMinH=' + (btn ? Math.round(btn.getBoundingClientRect().height) : 'none'));
+    out.push('horizontalOverflow=' + (d.documentElement.scrollWidth > W + 1) +
+             ' scrollW=' + d.documentElement.scrollWidth);
+    if (LANG === 'en') {
+      /* residual Arabic text nodes inside the owner panel (settings audit) */
+      var seen = {}, list = [];
+      var walker = d.createTreeWalker(app, NodeFilter.SHOW_TEXT);
+      var node;
+      var taCount = 0;
+      while ((node = walker.nextNode())) {
+        var t = (node.textContent || '').trim();
+        if (!/[؀-ۿ]/.test(t)) continue;
+        /* textarea content = editable canonical Arabic, by design */
+        if (node.parentElement && node.parentElement.closest('textarea')) { taCount++; continue; }
+        if (!seen[t]) { seen[t] = 1; list.push(t); }
+      }
+      out.push('arabicInTextareaContent(byDesign)=' + taCount);
+      out.push('residualArabicCount=' + list.length);
+      list.forEach(function(t){ out.push('AR> ' + t); });
+      var attrs = [];
+      app.querySelectorAll('[placeholder],[title],[aria-label]').forEach(function(el){
+        ['placeholder','title','aria-label'].forEach(function(a){
+          var v = el.getAttribute(a);
+          if (v && /[؀-ۿ]/.test(v) && attrs.indexOf(a + '=' + v) === -1) attrs.push(a + '=' + v);
+        });
+      });
+      out.push('residualArabicAttrs=' + attrs.length);
+      attrs.forEach(function(t){ out.push('ARATTR> ' + t); });
+    }
+  } catch(e) { out.push('EXCEPTION ' + (e && e.stack || e)); }
+  out.push('DONE');
+  document.getElementById('out').textContent = out.join('\n');
+  document.title = 'HARNESS-DONE';
+})();
+</script></body>
