@@ -51,7 +51,83 @@ export type DailyTask = () => Promise<unknown>;
  *  conditional UPDATE/DELETE (documented at registration in
  *  main.ts), so on lock-infra failure they may run unlocked rather
  *  than stall. Default for any new task: exclusive (fail closed). */
-export type SchedulerTaskOptions = { exclusive?: boolean };
+export type SchedulerTaskOptions = {
+  exclusive?: boolean;
+  /** Gap-ops H — per-task timeout override (ms). Legitimately long
+   *  tasks (nightly backup) register a larger limit here instead of
+   *  raising the global default for every sweep. Invalid values
+   *  fall back to the env/default limit, never to "no timeout". */
+  timeoutMs?: number;
+};
+/** Gap-ops H — a hung task used to freeze the scheduler forever:
+ *  the interval in-flight guard skipped every later tick, a hung
+ *  daily task blocked the rest of the run (and `currentRun`, so
+ *  every later caller shared the frozen run), the advisory lock
+ *  stayed held, and nobody was told. Every scheduled task now runs
+ *  under a timeout: on overrun the scheduler stops WAITING (JS
+ *  cannot cancel the promise — the zombie may still settle later,
+ *  which is logged and swallowed, never an unhandled rejection),
+ *  logs + owner-notifies, releases the guard/lock, and the next
+ *  tick / next task proceeds. Tasks are idempotent or atomic-claim
+ *  by construction, so a zombie settling late cannot double-apply;
+ *  the generous default keeps that window theoretical. Bounded
+ *  parse mirrors parseSlowRequestMs (observability.ts): anything
+ *  outside 100ms..12h (incl. 0 = "disable") is a typo and falls
+ *  back to the 30-minute default. */
+export const SCHEDULER_TASK_TIMEOUT_DEFAULT_MS = 30 * 60 * 1000;
+export function parseSchedulerTaskTimeoutMs(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return SCHEDULER_TASK_TIMEOUT_DEFAULT_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 100 || n > 12 * 60 * 60 * 1000) return SCHEDULER_TASK_TIMEOUT_DEFAULT_MS;
+  return Math.floor(n);
+}
+/** Per-task override wins over SCHEDULER_TASK_TIMEOUT_MS, which
+ *  wins over the default. Read at run time so tests/ops tooling
+ *  can set the env without re-importing the module. */
+export function resolveSchedulerTaskTimeoutMs(perTaskMs?: number): number {
+  if (perTaskMs !== undefined && Number.isFinite(perTaskMs) && perTaskMs > 0) {
+    // Cap below setTimeout's 2^31-1 overflow (which wraps to ~1ms).
+    return Math.min(Math.floor(perTaskMs), 24 * 60 * 60 * 1000);
+  }
+  return parseSchedulerTaskTimeoutMs(process.env.SCHEDULER_TASK_TIMEOUT_MS);
+}
+export class SchedulerTaskTimeoutError extends Error {
+  constructor(public readonly taskName: string, public readonly timeoutMs: number) {
+    super(`scheduler task "${taskName}" timed out after ${timeoutMs}ms`);
+    this.name = 'SchedulerTaskTimeoutError';
+  }
+}
+/** Race `fn` against its timeout. On overrun: log loudly, throw
+ *  SchedulerTaskTimeoutError to the caller (which records/notifies
+ *  through the existing failure paths), and keep a settle handler
+ *  on the zombie so a late rejection is logged, never unhandled. */
+export async function runWithSchedulerTaskTimeout<T>(
+  name: string, fn: () => Promise<T>, perTaskMs?: number,
+): Promise<T> {
+  const timeoutMs = resolveSchedulerTaskTimeoutMs(perTaskMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = Promise.resolve().then(fn);
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new SchedulerTaskTimeoutError(name, timeoutMs)), timeoutMs);
+        if (typeof (timer as any)?.unref === 'function') (timer as any).unref();
+      }),
+    ]);
+  } catch (e) {
+    if (e instanceof SchedulerTaskTimeoutError) {
+      console.error(`[scheduler-task ${name}] timeout after ${timeoutMs}ms — scheduler stops waiting, next tick/task proceeds (zombie may still settle late)`);
+      work.then(
+        () => console.error(`[scheduler-task ${name}] zombie settled OK after its timeout`),
+        (late: unknown) => console.error(`[scheduler-task ${name}] zombie failed after its timeout:`, redactLogString(late instanceof Error ? late.message : String(late))),
+      );
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 export type DistributedLockResult<T> = {
   acquired: boolean; result?: T;
   reason?: 'lock-held' | 'lock-error' | 'lock-unavailable' | 'unlocked-concurrent-safe' | 'unlocked-non-production';
@@ -119,7 +195,7 @@ export type DailyJobReport = {
   /** Final-security: why a run was skipped without executing
    *  ('lock-held' | 'lock-error' | 'lock-unavailable'). */
   skippedReason?: string;
-  tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
+  tasks: Record<string, { ok: boolean; result?: unknown; error?: string; timedOut?: boolean }>;
   errors: string[];
 };
 
@@ -127,14 +203,14 @@ export type DailyJobReport = {
 export class SubscriptionSchedulerService implements OnModuleDestroy {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private currentRun: Promise<DailyJobReport> | null = null;
-  private tasks = new Map<string, DailyTask>();
+  private tasks = new Map<string, { fn: DailyTask; timeoutMs?: number }>();
   /** G2 (fix-s4-n1) — short-cadence tasks: the 1-hour receipt
    *  escalation cannot ride the 24h daily timer (its owner
    *  notification would land up to ~24h late). Interval tasks run
    *  on their own timers, immediately at start() and then every
    *  intervalMs; each is idempotent by construction (the escalation
    *  sweep has its escalationNotifiedAt guard). */
-  private intervalTasks = new Map<string, { fn: DailyTask; ms: number; exclusive: boolean }>();
+  private intervalTasks = new Map<string, { fn: DailyTask; ms: number; exclusive: boolean; timeoutMs?: number }>();
   private intervalTimers = new Map<string, ReturnType<typeof setInterval>>();
   /** Audit-arch: per-task in-flight guard — a sweep slower than its
    *  interval must never overlap itself (duplicate notifications /
@@ -284,8 +360,8 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
   // سجّل مهمة يومية أخرى في المؤقّت الوحيد للتطبيق (بدل مؤقّت لكل وحدة).
   /** D-19 hook: another module registers its daily work (e.g. the
    *  24h unpaid-booking expiry) so it rides this job's timer. */
-  registerDailyTask(name: string, fn: DailyTask) {
-    this.tasks.set(name, fn);
+  registerDailyTask(name: string, fn: DailyTask, opts: SchedulerTaskOptions = {}) {
+    this.tasks.set(name, { fn, timeoutMs: opts.timeoutMs });
   }
   // ألغِ تسجيل مهمة يومية.
   unregisterDailyTask(name: string) {
@@ -298,29 +374,35 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  other timers. */
   registerIntervalTask(name: string, fn: DailyTask, intervalMs: number, opts: SchedulerTaskOptions = {}) {
     const exclusive = opts.exclusive !== false;
-    this.intervalTasks.set(name, { fn, ms: intervalMs, exclusive });
+    this.intervalTasks.set(name, { fn, ms: intervalMs, exclusive, timeoutMs: opts.timeoutMs });
     // Audit-arch: registering after start() used to be a silent
     // no-op (timers were only created inside start()). Start it now.
     if (this.started && !this.intervalTimers.has(name)) {
-      this.startIntervalTask(name, fn, intervalMs, exclusive);
+      this.startIntervalTask(name, fn, intervalMs, exclusive, opts.timeoutMs);
     }
   }
-  private startIntervalTask(name: string, fn: DailyTask, ms: number, exclusive = true) {
+  private startIntervalTask(name: string, fn: DailyTask, ms: number, exclusive = true, timeoutMs?: number) {
     const runOnce = () => {
       if (this.intervalRunning.has(name)) {
         console.error(`[interval-task ${name}] previous run still in flight — tick skipped`);
         return;
       }
       this.intervalRunning.add(name);
-      this.withDistributedLock(name, fn, { exclusive })
+      // Gap-ops H: timeout INSIDE the lock callback, so an overrun
+      // releases the advisory lock and the in-flight guard instead
+      // of freezing every later tick behind a hung task.
+      this.withDistributedLock(name, () => runWithSchedulerTaskTimeout(name, fn, timeoutMs), { exclusive })
         .then(({ acquired, reason }) => {
           if (!acquired) console.error(`[interval-task ${name}] tick skipped (${reason ?? 'lock-held'}) — exclusive task fails closed`);
         })
         .catch((e: unknown) => {
-          console.error(`[interval-task ${name}] run failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
+          const timedOut = e instanceof SchedulerTaskTimeoutError;
+          console.error(`[interval-task ${name}] run ${timedOut ? 'timed out' : 'failed'}:`, redactLogString(e instanceof Error ? e.message : String(e)));
           void this.notifyOwnersFailure(
             `interval-${name}-${dayStr(new Date())}`,
-            'مهمة دورية فشلت أثناء التشغيل — راجع سجلات الخادم أو شغّل المهمة اليومية يدويًا من لوحتك.');
+            timedOut
+              ? 'مهمة دورية علّقت وعدّت حد الوقت المسموح — المجدول كمّل التيك اللي بعده، بس راجع سجلات الخادم.'
+              : 'مهمة دورية فشلت أثناء التشغيل — راجع سجلات الخادم أو شغّل المهمة اليومية يدويًا من لوحتك.');
         })
         .finally(() => { this.intervalRunning.delete(name); });
     };
@@ -364,9 +446,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     // G2 — interval tasks: one immediate run at boot, then their own
     // cadence. A failed run is logged, never fatal, and never stops
     // the timer (the next tick retries).
-    for (const [name, { fn, ms, exclusive }] of this.intervalTasks) {
+    for (const [name, { fn, ms, exclusive, timeoutMs }] of this.intervalTasks) {
       if (this.intervalTimers.has(name)) continue;
-      this.startIntervalTask(name, fn, ms, exclusive);
+      this.startIntervalTask(name, fn, ms, exclusive, timeoutMs);
     }
   }
   private scheduleNextDaily(bootCatchUp: boolean) {
@@ -453,8 +535,8 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         // degrades to the 7-day default — the job never dies over a
         // settings read.
         let graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
-        try { graceDays = await this.people.subscriptionGraceDays(); } catch { graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
-        const snapshot = await this.people.schedulerSnapshot();
+        try { graceDays = await runWithSchedulerTaskTimeout('daily-grace-days', () => this.people.subscriptionGraceDays()); } catch { graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
+        const snapshot = await runWithSchedulerTaskTimeout('daily-snapshot', () => this.people.schedulerSnapshot());
         const suspendedNow = new Set<string>();
         // R45 (follow-up 4) — vendors already payment-suspended when
         // the run started: the snapshot is taken before the loop, so
@@ -493,7 +575,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
               && !!subscription.graceUntil
               && String(subscription.graceUntil) >= today;
             if (subscription.status === 'grace' && !graceActive) {
-              const expired = await this.people.expireGrace(subscription.id, today);
+              // Gap-ops H: per-vendor steps are single DB ops — cap
+              // each at min(global limit, 5m) so one hung vendor
+              // cannot stall the whole run for the full task limit.
+              const expired = await runWithSchedulerTaskTimeout(`daily-expire-grace:${vendor.id}`, () => this.people.expireGrace(subscription.id, today), Math.min(resolveSchedulerTaskTimeoutMs(), 5 * 60 * 1000));
               if (expired) {
                 graceActive = false;
                 report.graceExpired.push({ vendorId: vendor.id, businessName: vendor.nameAr });
@@ -528,9 +613,16 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
                 // Boot run: record what would have happened, do not act.
                 report.suspensionSkipped.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
               } else {
-                await this.people.suspendVendorInternal(vendor.id, reason, null);
-                suspendedNow.add(vendor.id);
-                report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+                // Gap ops F+H: snapshot decision re-verified against
+                // fresh dues inside the sub-pay lock (paid during the
+                // run => skipped), wrapped in the per-vendor timeout.
+                const out: any = await runWithSchedulerTaskTimeout(`daily-suspend:${vendor.id}`, () => this.people.suspendVendorInternal(
+                  vendor.id, reason, null,
+                  { recheck: { mode: 'daily', today, graceDays } }), Math.min(resolveSchedulerTaskTimeoutMs(), 5 * 60 * 1000));
+                if (!out?.skipped) {
+                  suspendedNow.add(vendor.id);
+                  report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+                }
               }
             }
             // (3) Remind vendors who owe or whose period ends within
@@ -540,7 +632,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
               const endsAt = (summary?.endsAt as string | null) ?? null;
               const dueSoon = !!endsAt && endsAt <= dueSoonUntil;
               if (owedMonths > 0 || dueSoon) {
-                const r = await this.people.sendDueReminder(vendor.id);
+                const r = await runWithSchedulerTaskTimeout(`daily-reminder:${vendor.id}`, () => this.people.sendDueReminder(vendor.id), Math.min(resolveSchedulerTaskTimeoutMs(), 5 * 60 * 1000));
                 if (r.sent) report.remindersSent++;
                 else report.remindersSkipped++;
               }
@@ -565,34 +657,41 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         // فوات يوم 1). البوابة (علامة آخر فترة + فحص
         // (vendorId, period) الفريد) جوه الخدمة، فالتشغيل
         // اليومي المتكرر بعد التسوية لا يكرر كشفًا ولا إشعارًا.
-        const s = await this.people.runMonthlyCommissionSettlement();
+        const s = await runWithSchedulerTaskTimeout('daily-commission-settlement', () => this.people.runMonthlyCommissionSettlement());
         report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting, alreadySettled: (s as any).alreadySettled ?? false, markerInitialized: (s as any).markerInitialized ?? false };
       } catch (e: unknown) {
         console.error('[daily-job] commission-settlement failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));
       }
       try {
-        const r = await this.people.runCommissionReminderSweep(today);
+        const r = await runWithSchedulerTaskTimeout('daily-commission-reminders', () => this.people.runCommissionReminderSweep(today));
         report.commissionReminders = { date: r.date, reminded: r.reminded, escalated: r.escalated, skipped: r.skipped };
       } catch (e: unknown) {
         console.error('[daily-job] commission-reminders failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('تذكيرات العمولة'));
       }
       try {
-        const a = await this.people.runActivationSweep(today);
+        const a = await runWithSchedulerTaskTimeout('daily-activation-sweep', () => this.people.runActivationSweep(today));
         report.activationTransitions = a.transitioned;
       } catch (e: unknown) {
         console.error('[daily-job] activation-sweep failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('فحص تفعيل الأنشطة'));
       }
       // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
-      for (const [name, fn] of this.tasks) {
+      // Gap-ops H: each under its timeout — a hung task is recorded
+      // (timedOut + errors[] → owner notification below) and the
+      // following tasks still run.
+      for (const [name, { fn, timeoutMs }] of this.tasks) {
         try {
-          const result = await fn();
+          const result = await runWithSchedulerTaskTimeout(name, fn, timeoutMs);
           report.tasks[name] = { ok: true, result: result ?? null };
         } catch (e: unknown) {
           console.error(`[daily-job] task ${name} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
-          report.tasks[name] = { ok: false, error: arabicDiagnosticError(`مهمة ${name}`) };
+          report.tasks[name] = {
+            ok: false,
+            error: arabicDiagnosticError(`مهمة ${name}`),
+            ...(e instanceof SchedulerTaskTimeoutError ? { timedOut: true } : {}),
+          };
           report.errors.push(arabicDiagnosticError(`مهمة ${name}`));
         }
       }

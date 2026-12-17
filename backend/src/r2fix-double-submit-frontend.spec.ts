@@ -46,6 +46,6 @@ describe('R2-OBS-DOUBLE-SUBMIT — frontend idempotency pins', () => {
     expect(posts.length).toBe(3);
     const keyed = HTML.match(/idempotencyKey: dnIdemKey\(/g) ?? [];
     // checkout + Rx + medicine + open request + 5 owner-payment intents (finance audit #21)
-    expect(keyed.length).toBe(10); // +1 booking create (sections audit offline idempotency)
+    expect(keyed.length).toBe(11); // +1 booking create (sections audit offline idempotency) +1 ticket create (gap ops G complaint idempotency)
   });
 });

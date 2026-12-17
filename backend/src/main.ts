@@ -959,7 +959,25 @@ async function bootstrap() {
     // نظام جدولة جديد، والفحص نفسه idempotent (آخر تذكير لكل طلب).
     // EXCLUSIVE (default): sweepStaleOrders notifies before stamping
     // staleRemindedAt, so concurrent runs would duplicate reminders.
-    sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000);
+    sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000, { timeoutMs: 60 * 60 * 1000 });
+    // Gap-ops E: past-confirmed bookings — remind vendor 2h after
+    // the appointment, escalate to owner at 72h, auto-complete at
+    // 7d (CAS from 'confirmed' only; no-show is vendor-marked,
+    // never auto). Concurrent-safe: stamp/status CAS claims.
+    sched.registerIntervalTask('sweep-past-confirmed-bookings', () => commerce.sweepPastConfirmedBookings(), 60 * 60 * 1000, { exclusive: false });
+    // Gap-ops E: expired waitlist priority offers escalate to the
+    // next waitlisted patient (2h offer window, 15-min sweep).
+    // Concurrent-safe: per-booking locked claim.
+    sched.registerIntervalTask('escalate-waitlist-offers', () => commerce.escalateExpiredWaitlistOffers(), 15 * 60 * 1000, { exclusive: false });
+    // Gap ops G (2026-12-17): pending items with no escalation —
+    // vendor join / free ad / ticket / team invitation / overdue
+    // task — remind the actor who can move them, exactly once per
+    // pending episode. Every 6h on the same timer; thresholds are
+    // 24-72h so 6h cadence lands well inside them.
+    // Concurrent-safe: CAS claim (still-pending +
+    // pendingEscalatedAt IS NULL) before any notify, per row.
+    const opsSvc = app.get(OpsService);
+    sched.registerIntervalTask('escalate-pending-ops', () => opsSvc.escalatePendingOps(), 6 * 60 * 60 * 1000, { exclusive: false });
     // الطلب الدوري المتكرر (شريحة 6 — feat-bf-recurring-order): توليد
     // مسودات «بانتظار التأكيد» + إنهاء المنتهية (12 ساعة) يركب على
     // المؤقّت نفسه كمهمة فاصلة كل 15 دقيقة — لا نظام جدولة جديد، ولا
@@ -978,7 +996,9 @@ async function bootstrap() {
     // one-running/nightly-date unique indexes + lease, the tick also
     // reaps, alerts and applies retention — one runner only, and a
     // lock outage (i.e. DB trouble) must not start a backup unlocked.
-    sched.registerIntervalTask('platform-backup-nightly', () => backupSvc.nightlyTick(), 60 * 1000);
+    // Gap-ops H: a real backup is legitimately long — 2h per-task
+    // timeout instead of the 30m global default.
+    sched.registerIntervalTask('platform-backup-nightly', () => backupSvc.nightlyTick(), 60 * 1000, { timeoutMs: 2 * 60 * 60 * 1000 });
     // Audit-arch2: otp_codes retention — expired codes (>7d) are
     // deleted every 6h on the same timer; no new scheduler.
     const authSvc = app.get(AuthService);

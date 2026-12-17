@@ -111,7 +111,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // attemptAt/reviewedAt/createdAt/updatedAt — all explicit
     // timestamptz in entities.ts and translation-lifecycle.sql,
     // no naive timestamp among them (naive/wrongAudit above).
-    expect(timestamptz).toBe(237);
+    // + 2 gap ops F (2026-12-17): escalationNotifiedAt on
+    // SubscriptionPaymentReceipt + AdCampaign = 239.
+    expect(timestamptz).toBe(239);
     await ds.destroy().catch(() => undefined);
   });
 });
