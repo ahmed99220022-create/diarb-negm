@@ -14,39 +14,72 @@
 //  - التوليد يركب على مؤقّت المهمة اليومية الموجود (R45): مهمة فاصلة
 //    كل 15 دقيقة في SubscriptionSchedulerService — لا نظام جدولة جديد.
 import {
-  Injectable, NotFoundException, ForbiddenException, BadRequestException,
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
   ConflictException,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { prepareNotification } from '../notification-copy';
 import { RealtimeService } from '../push/push.module';
 import { Optional } from '@nestjs/common';
-import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, isActivityFrozen } from '../commission-freeze';
+import {
+  ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
+  isActivityFrozen,
+} from '../commission-freeze';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { assertOwnerOrGranted } from '../rbac';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { Repository, Not, IsNull, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsInt, IsArray, IsIn, Min, Max, MaxLength, ValidateNested, ArrayMaxSize } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsInt,
+  IsArray,
+  IsIn,
+  Min,
+  Max,
+  MaxLength,
+  ValidateNested,
+  ArrayMaxSize,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import {
-  RecurringOrder, RecurringOrderDraft, Vendor, Product, Address,
-  Notification, User, PaymentMethod,
+  RecurringOrder,
+  RecurringOrderDraft,
+  Vendor,
+  Product,
+  Address,
+  Notification,
+  User,
+  PaymentMethod,
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { CommerceService } from '../commerce/commerce.module';
 import {
-  checkRecurringInput, nextWeeklyRun, draftExpiresAt, isDraftExpired,
-  RECURRING_DRAFT_CONFIRM_HOURS, WEEKDAY_AR,
+  checkRecurringInput,
+  nextWeeklyRun,
+  draftExpiresAt,
+  isDraftExpired,
+  RECURRING_DRAFT_CONFIRM_HOURS,
+  WEEKDAY_AR,
 } from './recurring-schedule';
 
 /** R55 — نفس قاعدة باقي الوحدات: معرّف غير UUID يأخذ إجابة «غير
  *  موجود» الصادقة (404)، ولا يصل إلى Postgres فينفجر 500. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** طرق الدفع المدعومة (نفس اتحاد PaymentMethod في entities.ts). */
 const PAYMENT_METHODS: PaymentMethod[] = [
-  'vodafone_cash', 'etisalat_cash', 'orange_cash',
-  'instapay', 'bank_transfer', 'cash_on_delivery', 'cash_on_site',
+  'vodafone_cash',
+  'etisalat_cash',
+  'orange_cash',
+  'instapay',
+  'bank_transfer',
+  'cash_on_delivery',
+  'cash_on_site',
 ];
 
 export class RecurringItemDto {
@@ -57,7 +90,11 @@ export class RecurringItemDto {
 export class CreateRecurringOrderDto {
   @IsString() @MaxLength(60) name!: string;
   @IsString() @MaxLength(128) vendorId!: string;
-  @IsArray() @ValidateNested({ each: true }) @Type(() => RecurringItemDto) @ArrayMaxSize(200) items!: RecurringItemDto[];
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RecurringItemDto)
+  @ArrayMaxSize(200)
+  items!: RecurringItemDto[];
   @IsInt() @Min(0) @Max(6) dayOfWeek!: number;
   @IsString() @MaxLength(16) timeOfDay!: string;
   @IsOptional() @IsString() @MaxLength(128) addressId?: string;
@@ -79,25 +116,44 @@ type SweepReport = {
 };
 
 function presentSubscription(
-  s: RecurringOrder, vendorName: string | null, pendingDrafts: number,
+  s: RecurringOrder,
+  vendorName: string | null,
+  pendingDrafts: number,
 ) {
   return {
-    id: s.id, name: s.name, vendorId: s.vendorId, vendorName,
-    items: s.items, dayOfWeek: s.dayOfWeek,
-    dayNameAr: WEEKDAY_AR[s.dayOfWeek] ?? null, timeOfDay: s.timeOfDay,
-    addressId: s.addressId ?? null, deliveryType: s.deliveryType,
-    paymentMethod: s.paymentMethod ?? null, status: s.status,
-    nextRunAt: s.nextRunAt, lastDraftAt: s.lastDraftAt ?? null,
-    pendingDrafts, createdAt: s.createdAt,
+    id: s.id,
+    name: s.name,
+    vendorId: s.vendorId,
+    vendorName,
+    items: s.items,
+    dayOfWeek: s.dayOfWeek,
+    dayNameAr: WEEKDAY_AR[s.dayOfWeek] ?? null,
+    timeOfDay: s.timeOfDay,
+    addressId: s.addressId ?? null,
+    deliveryType: s.deliveryType,
+    paymentMethod: s.paymentMethod ?? null,
+    status: s.status,
+    nextRunAt: s.nextRunAt,
+    lastDraftAt: s.lastDraftAt ?? null,
+    pendingDrafts,
+    createdAt: s.createdAt,
   };
 }
 function presentDraft(d: RecurringOrderDraft, vendorName: string | null) {
   return {
-    id: d.id, recurringOrderId: d.recurringOrderId, vendorId: d.vendorId,
-    vendorName, items: d.items, subtotal: Number(d.subtotal),
-    deliveryFee: Number(d.deliveryFee), total: Number(d.total),
-    status: d.status, scheduledFor: d.scheduledFor, expiresAt: d.expiresAt,
-    confirmedOrderId: d.confirmedOrderId ?? null, createdAt: d.createdAt,
+    id: d.id,
+    recurringOrderId: d.recurringOrderId,
+    vendorId: d.vendorId,
+    vendorName,
+    items: d.items,
+    subtotal: Number(d.subtotal),
+    deliveryFee: Number(d.deliveryFee),
+    total: Number(d.total),
+    status: d.status,
+    scheduledFor: d.scheduledFor,
+    expiresAt: d.expiresAt,
+    confirmedOrderId: d.confirmedOrderId ?? null,
+    createdAt: d.createdAt,
   };
 }
 
@@ -105,11 +161,13 @@ function presentDraft(d: RecurringOrderDraft, vendorName: string | null) {
 export class RecurringService {
   constructor(
     @InjectRepository(RecurringOrder) private subs: Repository<RecurringOrder>,
-    @InjectRepository(RecurringOrderDraft) private drafts: Repository<RecurringOrderDraft>,
+    @InjectRepository(RecurringOrderDraft)
+    private drafts: Repository<RecurringOrderDraft>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Product) private products: Repository<Product>,
     @InjectRepository(Address) private addresses: Repository<Address>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(User) private users: Repository<User>,
     private commerce: CommerceService,
     @Optional() private realtime?: RealtimeService,
@@ -117,28 +175,60 @@ export class RecurringService {
   ) {}
 
   // إشعار جرس للعميل (نفس نمط commerce/jobs: صف Notification — بلا دفع وبلا طلب).
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
     // R4-D448/D446: نص نظيف + مرسل + وجهة في data — القناة كما هي
     // (جرس فقط؛ إضافة push قرار منتج لا يُنفَّذ صامتًا).
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, data);
-    await this.notifications.save(this.notifications.create({
-      userId, type, titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
-    }));
-    try { this.realtime?.emit(userId, { kind: 'notification', tag: type, at: Date.now() }); } catch { /* */ }
+    await this.notifications.save(
+      this.notifications.create({
+        userId,
+        type,
+        titleAr: _prep.titleAr,
+        bodyAr: _prep.bodyAr,
+        data: _prep.data,
+      }),
+    );
+    try {
+      this.realtime?.emit(userId, {
+        kind: 'notification',
+        tag: type,
+        at: Date.now(),
+      });
+    } catch {
+      /* */
+    }
   }
 
   /** تحقق من بنود سلة ضد تاجر: المنتج موجود، لنفس التاجر، ومتاح. */
-  private async validateItems(vendorId: string, items: { productId: string; quantity: number; size?: string | null }[]) {
+  private async validateItems(
+    vendorId: string,
+    items: { productId: string; quantity: number; size?: string | null }[],
+  ) {
     for (const it of items) {
-      if (!UUID_RE.test(it.productId)) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
-      const p = await this.products.findOne({ where: { id: it.productId, vendorId } });
+      if (!UUID_RE.test(it.productId))
+        throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
+      const p = await this.products.findOne({
+        where: { id: it.productId, vendorId },
+      });
       if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
-      if (!p.isAvailable) throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
+      if (!p.isAvailable)
+        throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
       const size = typeof it.size === 'string' ? it.size.trim() : '';
-      if (size && Array.isArray((p as Product & { sizes?: string[] }).sizes)
-        && (p as Product & { sizes?: string[] }).sizes!.length
-        && !(p as Product & { sizes?: string[] }).sizes!.includes(size)) {
-        throw new BadRequestException(`المقاس ${size} غير متوفر في «${p.nameAr}»`);
+      if (
+        size &&
+        Array.isArray((p as Product & { sizes?: string[] }).sizes) &&
+        (p as Product & { sizes?: string[] }).sizes!.length &&
+        !(p as Product & { sizes?: string[] }).sizes!.includes(size)
+      ) {
+        throw new BadRequestException(
+          `المقاس ${size} غير متوفر في «${p.nameAr}»`,
+        );
       }
     }
   }
@@ -148,63 +238,107 @@ export class RecurringService {
     const checked = checkRecurringInput(dto);
     if (!checked.ok) throw new BadRequestException(checked.message);
     const v = checked.value;
-    if (v.paymentMethod && !(PAYMENT_METHODS as string[]).includes(v.paymentMethod)) {
+    if (
+      v.paymentMethod &&
+      !(PAYMENT_METHODS as string[]).includes(v.paymentMethod)
+    ) {
       throw new BadRequestException('طريقة الدفع غير مدعومة');
     }
-    if (!UUID_RE.test(v.vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(v.vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: v.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
-    if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    if (vendor.status === 'suspended')
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
     // تجميد النشاط (أحمد 2026-12-11): لا طلبات دورية جديدة لنشاط مجمّد.
-    if (isActivityFrozen(vendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
-    if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
+    if (isActivityFrozen(vendor))
+      throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+    if (vendor.status !== 'approved')
+      throw new BadRequestException('النشاط لسه مش معتمد');
     if (v.addressId) {
-      if (!UUID_RE.test(v.addressId)) throw new NotFoundException('العنوان غير موجود');
-      const addr = await this.addresses.findOne({ where: { id: v.addressId, userId: user.id } });
+      if (!UUID_RE.test(v.addressId))
+        throw new NotFoundException('العنوان غير موجود');
+      const addr = await this.addresses.findOne({
+        where: { id: v.addressId, userId: user.id },
+      });
       if (!addr) throw new NotFoundException('العنوان غير موجود');
     }
     await this.validateItems(v.vendorId, v.items);
-    const saved = await this.subs.save(this.subs.create({
-      userId: user.id, vendorId: v.vendorId, name: v.name, items: v.items,
-      dayOfWeek: v.dayOfWeek, timeOfDay: v.timeOfDay,
-      addressId: v.addressId, deliveryType: v.deliveryType,
-      paymentMethod: (v.paymentMethod as PaymentMethod | null) ?? null,
-      status: 'active', nextRunAt: nextWeeklyRun(v.dayOfWeek, v.timeOfDay),
-    }));
+    const saved = await this.subs.save(
+      this.subs.create({
+        userId: user.id,
+        vendorId: v.vendorId,
+        name: v.name,
+        items: v.items,
+        dayOfWeek: v.dayOfWeek,
+        timeOfDay: v.timeOfDay,
+        addressId: v.addressId,
+        deliveryType: v.deliveryType,
+        paymentMethod: (v.paymentMethod as PaymentMethod | null) ?? null,
+        status: 'active',
+        nextRunAt: nextWeeklyRun(v.dayOfWeek, v.timeOfDay),
+      }),
+    );
     return presentSubscription(saved, vendor.nameAr, 0);
   }
 
   // اشتراكات العميل الدورية (مع اسم التاجر وعدد مسوداته المعلقة).
   async listMine(user: AuthedUser) {
-    const list = await this.subs.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    const list = await this.subs.find({
+      where: { userId: user.id },
+      order: { createdAt: 'DESC' },
+    });
     if (!list.length) return [];
-    const vendors = await this.vendors.find({ where: [...new Set(list.map((s) => s.vendorId))].map((id) => ({ id })) });
+    const vendors = await this.vendors.find({
+      where: [...new Set(list.map((s) => s.vendorId))].map((id) => ({ id })),
+    });
     const byId = new Map(vendors.map((v) => [v.id, v.nameAr]));
     const pending = await this.drafts.find({
-      where: list.map((s) => ({ recurringOrderId: s.id, status: 'pending' as const })),
+      where: list.map((s) => ({
+        recurringOrderId: s.id,
+        status: 'pending' as const,
+      })),
     });
     const counts = new Map<string, number>();
-    for (const d of pending) counts.set(d.recurringOrderId, (counts.get(d.recurringOrderId) ?? 0) + 1);
-    return list.map((s) => presentSubscription(s, byId.get(s.vendorId) ?? null, counts.get(s.id) ?? 0));
+    for (const d of pending)
+      counts.set(d.recurringOrderId, (counts.get(d.recurringOrderId) ?? 0) + 1);
+    return list.map((s) =>
+      presentSubscription(
+        s,
+        byId.get(s.vendorId) ?? null,
+        counts.get(s.id) ?? 0,
+      ),
+    );
   }
 
   // اشتراك واحد (صاحبه أو المالك فقط).
   async getOne(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('الطلب المتكرر غير موجود');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('الطلب المتكرر غير موجود');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الطلب المتكرر غير موجود');
-    if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('الطلب المتكرر ده مش بتاعك');
+    if (user.role !== 'admin' && s.userId !== user.id)
+      throw new ForbiddenException('الطلب المتكرر ده مش بتاعك');
     const vendor = await this.vendors.findOne({ where: { id: s.vendorId } });
-    const pending = await this.drafts.count({ where: { recurringOrderId: s.id, status: 'pending' } });
+    const pending = await this.drafts.count({
+      where: { recurringOrderId: s.id, status: 'pending' },
+    });
     return presentSubscription(s, vendor?.nameAr ?? null, pending);
   }
 
   // مسودات العميل بانتظار التأكيد (المعلقة التي لم تنتهِ مهلتها بعد).
   async listMyDrafts(user: AuthedUser) {
-    const list = await this.drafts.find({ where: { userId: user.id, status: 'pending' }, order: { expiresAt: 'ASC' } });
+    const list = await this.drafts.find({
+      where: { userId: user.id, status: 'pending' },
+      order: { expiresAt: 'ASC' },
+    });
     const live = list.filter((d) => !isDraftExpired(d.expiresAt));
     if (!live.length) return [];
-    const vendors = await this.vendors.find({ where: [...new Set(live.map((d) => d.vendorId))].map((id) => ({ id })) });
+    const vendors = await this.vendors.find({
+      where: [...new Set(live.map((d) => d.vendorId))].map((id) => ({ id })),
+    });
     const byId = new Map(vendors.map((v) => [v.id, v.nameAr]));
     return live.map((d) => presentDraft(d, byId.get(d.vendorId) ?? null));
   }
@@ -213,24 +347,33 @@ export class RecurringService {
    *  فورًا — والمسودات المعلقة تُلغى معه، فلا تأكيد متأخر ينفذ طلبًا
    *  من اشتراك ملغى. */
   async cancel(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('الطلب المتكرر غير موجود');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('الطلب المتكرر غير موجود');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الطلب المتكرر غير موجود');
-    if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('الطلب المتكرر ده مش بتاعك');
+    if (user.role !== 'admin' && s.userId !== user.id)
+      throw new ForbiddenException('الطلب المتكرر ده مش بتاعك');
     if (s.status === 'cancelled') return presentSubscription(s, null, 0);
     // Phase4 workflow2: conditional claim — a plain save raced a
     // concurrent confirmDraft (its save resurrected the cancelled
     // draft to 'confirmed' after an order was created from a
     // cancelled subscription) and a double-cancel re-notified.
     const claimed = await this.subs.update(
-      { id: s.id, status: Not('cancelled' as const) }, { status: 'cancelled' });
+      { id: s.id, status: Not('cancelled' as const) },
+      { status: 'cancelled' },
+    );
     if (!claimed.affected) return presentSubscription(s, null, 0);
     s.status = 'cancelled';
-    const pending = await this.drafts.find({ where: { recurringOrderId: s.id, status: 'pending' } });
+    const pending = await this.drafts.find({
+      where: { recurringOrderId: s.id, status: 'pending' },
+    });
     for (const d of pending) {
       // Only a still-pending draft cancels; one claimed by a
       // concurrent confirm (status 'confirmed') is that confirm's.
-      await this.drafts.update({ id: d.id, status: 'pending' }, { status: 'cancelled' });
+      await this.drafts.update(
+        { id: d.id, status: 'pending' },
+        { status: 'cancelled' },
+      );
     }
     const vendor = await this.vendors.findOne({ where: { id: s.vendorId } });
     return presentSubscription(s, vendor?.nameAr ?? null, 0);
@@ -241,18 +384,28 @@ export class RecurringService {
    *  تأكيد الدفع بالإيصال كأي طلب، ولا يُخصم أي مبلغ هنا. مسودة
    *  منتهية المهلة أو ملغاة لا تؤكد أبدًا. */
   async confirmDraft(user: AuthedUser, draftId: string, dto: ConfirmDraftDto) {
-    if (!UUID_RE.test(draftId)) throw new NotFoundException('المسودة غير موجودة');
+    if (!UUID_RE.test(draftId))
+      throw new NotFoundException('المسودة غير موجودة');
     const d = await this.drafts.findOne({ where: { id: draftId } });
     if (!d) throw new NotFoundException('المسودة غير موجودة');
-    if (user.role !== 'admin' && d.userId !== user.id) throw new ForbiddenException('المسودة دي مش بتاعتك');
-    if (d.status === 'confirmed') throw new BadRequestException('المسودة مؤكدة بالفعل');
-    if (d.status === 'cancelled') throw new BadRequestException('المسودة ملغاة — الاشتراك الدوري أُلغي');
+    if (user.role !== 'admin' && d.userId !== user.id)
+      throw new ForbiddenException('المسودة دي مش بتاعتك');
+    if (d.status === 'confirmed')
+      throw new BadRequestException('المسودة مؤكدة بالفعل');
+    if (d.status === 'cancelled')
+      throw new BadRequestException('المسودة ملغاة — الاشتراك الدوري أُلغي');
     if (d.status === 'expired' || isDraftExpired(d.expiresAt)) {
-      if (d.status === 'pending') { d.status = 'expired'; await this.drafts.save(d); }
-      throw new BadRequestException('انتهت مهلة تأكيد المسودة (12 ساعة) — ستتجهز مسودة جديدة في الموعد الجاي');
+      if (d.status === 'pending') {
+        d.status = 'expired';
+        await this.drafts.save(d);
+      }
+      throw new BadRequestException(
+        'انتهت مهلة تأكيد المسودة (12 ساعة) — ستتجهز مسودة جديدة في الموعد الجاي',
+      );
     }
     const sub = await this.subs.findOne({ where: { id: d.recurringOrderId } });
-    if (!sub || sub.status !== 'active') throw new BadRequestException('الاشتراك الدوري غير نشط');
+    if (!sub || sub.status !== 'active')
+      throw new BadRequestException('الاشتراك الدوري غير نشط');
     const method = dto.paymentMethod?.trim() || sub.paymentMethod || null;
     if (!method) throw new BadRequestException('اختر طريقة الدفع لتأكيد الطلب');
     if (!(PAYMENT_METHODS as string[]).includes(method)) {
@@ -268,7 +421,9 @@ export class RecurringService {
     // claim reverts (only while still unlinked) so the draft stays
     // confirmable until expiry, as before.
     const claim = await this.drafts.update(
-      { id: d.id, status: 'pending' }, { status: 'confirmed' });
+      { id: d.id, status: 'pending' },
+      { status: 'confirmed' },
+    );
     if (!claim.affected) {
       throw new ConflictException('المسودة اتحسمت أصلًا — أكّدت أو أُلغيت');
     }
@@ -278,22 +433,31 @@ export class RecurringService {
       // الأسعار، المقاس) ويعيد التسعير — لقطة المسودة للعرض فقط.
       order = await this.commerce.createOrder(user, {
         vendorId: d.vendorId,
-        items: d.items.map((it) => ({ productId: it.productId, quantity: it.quantity, size: it.size ?? undefined })),
+        items: d.items.map((it) => ({
+          productId: it.productId,
+          quantity: it.quantity,
+          size: it.size ?? undefined,
+        })),
         addressId: sub.addressId ?? undefined,
         deliveryType: sub.deliveryType,
         paymentMethod: method as PaymentMethod,
         idempotencyKey: `recurring-draft:${d.id}`,
       });
     } catch (e) {
-      await this.drafts.update(
-        { id: d.id, status: 'confirmed', confirmedOrderId: IsNull() },
-        { status: 'pending' }).catch(() => undefined);
+      await this.drafts
+        .update(
+          { id: d.id, status: 'confirmed', confirmedOrderId: IsNull() },
+          { status: 'pending' },
+        )
+        .catch(() => undefined);
       throw e;
     }
     d.status = 'confirmed';
     d.confirmedOrderId = order.id;
     await this.drafts.update(
-      { id: d.id, status: 'confirmed' }, { confirmedOrderId: order.id });
+      { id: d.id, status: 'confirmed' },
+      { confirmedOrderId: order.id },
+    );
     const vendor = await this.vendors.findOne({ where: { id: d.vendorId } });
     return { draft: presentDraft(d, vendor?.nameAr ?? null), order };
   }
@@ -306,12 +470,16 @@ export class RecurringService {
       try {
         await assertOwnerOrGranted(this.ds, user, ['ops.view']);
       } catch {
-        throw new ForbiddenException('تشغيل توليد الطلبات المتكررة لمالك المنصة بس');
+        throw new ForbiddenException(
+          'تشغيل توليد الطلبات المتكررة لمالك المنصة بس',
+        );
       }
     } else if (user.role !== 'admin') {
       // No DataSource only in direct unit construction; Nest always
       // injects it, so production never takes this branch.
-      throw new ForbiddenException('تشغيل توليد الطلبات المتكررة لمالك المنصة بس');
+      throw new ForbiddenException(
+        'تشغيل توليد الطلبات المتكررة لمالك المنصة بس',
+      );
     }
     return this.sweep(now);
   }
@@ -322,7 +490,11 @@ export class RecurringService {
    *  طلبًا ولا تخصم شيئًا — المسودة + إشعار فقط. */
   async sweep(now: Date = new Date()): Promise<SweepReport> {
     const report: SweepReport = {
-      date: now.toISOString(), generated: [], expired: [], skipped: [], errors: [],
+      date: now.toISOString(),
+      generated: [],
+      expired: [],
+      skipped: [],
+      errors: [],
     };
     try {
       // (1) إنهاء المسودات المعلقة التي انتهت مهلتها (12 ساعة).
@@ -331,7 +503,10 @@ export class RecurringService {
         if (isDraftExpired(d.expiresAt, now)) {
           d.status = 'expired';
           await this.drafts.save(d);
-          report.expired.push({ draftId: d.id, subscriptionId: d.recurringOrderId });
+          report.expired.push({
+            draftId: d.id,
+            subscriptionId: d.recurringOrderId,
+          });
         }
       }
       // (2) توليد مسودات الاشتراكات النشطة التي حان موعدها.
@@ -345,12 +520,18 @@ export class RecurringService {
         try {
           await this.generateOne(sub, now, report);
         } catch (e: unknown) {
-          console.error(`[recurring-sweep] subscription ${sub.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
+          console.error(
+            `[recurring-sweep] subscription ${sub.id} failed:`,
+            redactLogString(e instanceof Error ? e.message : String(e)),
+          );
           report.errors.push(arabicDiagnosticError(`اشتراك متكرر ${sub.id}`));
         }
       }
     } catch (e: unknown) {
-      console.error('[recurring-sweep] sweep failed:', redactLogString(e instanceof Error ? e.message : String(e)));
+      console.error(
+        '[recurring-sweep] sweep failed:',
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
       report.errors.push(arabicDiagnosticError('جولة الطلبات المتكررة'));
     }
     return report;
@@ -359,54 +540,91 @@ export class RecurringService {
   /** جهّز مسودة واحدة (أو تخطَّ هذا الأسبوع مع تقديم الموعد). تقديم
    *  nextRunAt يحدث في كل مسار — حتى التخطي — حتى لا تعيد الجولة
    *  المحاولة كل 15 دقيقة لنفس الأسبوع. */
-  private async generateOne(sub: RecurringOrder, now: Date, report: SweepReport) {
+  private async generateOne(
+    sub: RecurringOrder,
+    now: Date,
+    report: SweepReport,
+  ) {
     const advance = async () => {
       sub.nextRunAt = nextWeeklyRun(sub.dayOfWeek, sub.timeOfDay, now);
       await this.subs.save(sub);
     };
     // مسودة معلقة موجودة بالفعل: لا مسودة ثانية لنفس الأسبوع.
-    const existing = await this.drafts.findOne({ where: { recurringOrderId: sub.id, status: 'pending' } });
+    const existing = await this.drafts.findOne({
+      where: { recurringOrderId: sub.id, status: 'pending' },
+    });
     if (existing && !isDraftExpired(existing.expiresAt, now)) {
       await advance();
       return;
     }
-    if (existing) { existing.status = 'expired'; await this.drafts.save(existing); }
+    if (existing) {
+      existing.status = 'expired';
+      await this.drafts.save(existing);
+    }
     const vendor = await this.vendors.findOne({ where: { id: sub.vendorId } });
     if (!vendor || vendor.status !== 'approved') {
       await advance();
-      report.skipped.push({ subscriptionId: sub.id, reason: 'vendor-not-approved' });
+      report.skipped.push({
+        subscriptionId: sub.id,
+        reason: 'vendor-not-approved',
+      });
       return;
     }
     if (sub.addressId) {
-      const addr = await this.addresses.findOne({ where: { id: sub.addressId } });
+      const addr = await this.addresses.findOne({
+        where: { id: sub.addressId },
+      });
       if (!addr) {
         await advance();
-        report.skipped.push({ subscriptionId: sub.id, reason: 'address-missing' });
-        await this.notify(sub.userId, 'recurring-order', 'تعذّر تجهيز طلبك الأسبوعي',
+        report.skipped.push({
+          subscriptionId: sub.id,
+          reason: 'address-missing',
+        });
+        await this.notify(
+          sub.userId,
+          'recurring-order',
+          'تعذّر تجهيز طلبك الأسبوعي',
           `تعذّر تجهيز طلبك الأسبوعي «${sub.name}» لأن عنوان التوصيل المحفوظ لم يعد موجودًا — حدّث عنوان الاشتراك من «سلاتي المحفوظة».`,
-          { subscriptionId: sub.id, vendorId: sub.vendorId });
+          { subscriptionId: sub.id, vendorId: sub.vendorId },
+        );
         return;
       }
     }
     const products = await this.products.find({
-      where: sub.items.map((it) => ({ id: it.productId, vendorId: sub.vendorId })),
+      where: sub.items.map((it) => ({
+        id: it.productId,
+        vendorId: sub.vendorId,
+      })),
     });
     const byId = new Map(products.map((p) => [p.id, p]));
-    const missing = sub.items.find((it) => !byId.get(it.productId) || !byId.get(it.productId)!.isAvailable);
+    const missing = sub.items.find(
+      (it) => !byId.get(it.productId) || !byId.get(it.productId)!.isAvailable,
+    );
     if (missing) {
       await advance();
-      report.skipped.push({ subscriptionId: sub.id, reason: 'items-unavailable' });
-      await this.notify(sub.userId, 'recurring-order', 'تعذّر تجهيز طلبك الأسبوعي',
+      report.skipped.push({
+        subscriptionId: sub.id,
+        reason: 'items-unavailable',
+      });
+      await this.notify(
+        sub.userId,
+        'recurring-order',
+        'تعذّر تجهيز طلبك الأسبوعي',
         `تعذّر تجهيز طلبك الأسبوعي «${sub.name}» من «${vendor.nameAr}» لأن صنفًا فيه غير متوفر حاليًا — سيُعاد تجهيزه في الموعد الجاي.`,
-        { subscriptionId: sub.id, vendorId: sub.vendorId });
+        { subscriptionId: sub.id, vendorId: sub.vendorId },
+      );
       return;
     }
     const items = sub.items.map((it) => {
       const p = byId.get(it.productId)!;
       const price = Number(p.price);
       return {
-        productId: p.id, nameSnapshot: p.nameAr, priceSnapshot: price,
-        quantity: it.quantity, size: it.size ?? null, total: price * it.quantity,
+        productId: p.id,
+        nameSnapshot: p.nameAr,
+        priceSnapshot: price,
+        quantity: it.quantity,
+        size: it.size ?? null,
+        total: price * it.quantity,
       };
     });
     const subtotal = items.reduce((s, it) => s + it.total, 0);
@@ -422,17 +640,38 @@ export class RecurringService {
         deliveryFee = 0; // لقطة عرض فقط — createOrder يعيد الحساب عند التأكيد.
       }
     }
-    const draft = await this.drafts.save(this.drafts.create({
-      recurringOrderId: sub.id, userId: sub.userId, vendorId: sub.vendorId,
-      items, subtotal, deliveryFee, total: subtotal, status: 'pending',
-      scheduledFor: sub.nextRunAt, expiresAt: draftExpiresAt(now),
-    }));
+    const draft = await this.drafts.save(
+      this.drafts.create({
+        recurringOrderId: sub.id,
+        userId: sub.userId,
+        vendorId: sub.vendorId,
+        items,
+        subtotal,
+        deliveryFee,
+        total: subtotal,
+        status: 'pending',
+        scheduledFor: sub.nextRunAt,
+        expiresAt: draftExpiresAt(now),
+      }),
+    );
     sub.lastDraftAt = now;
     await advance();
-    report.generated.push({ draftId: draft.id, subscriptionId: sub.id, userId: sub.userId });
-    await this.notify(sub.userId, 'recurring-order', 'طلبك الأسبوعي جاهز للتأكيد',
+    report.generated.push({
+      draftId: draft.id,
+      subscriptionId: sub.id,
+      userId: sub.userId,
+    });
+    await this.notify(
+      sub.userId,
+      'recurring-order',
+      'طلبك الأسبوعي جاهز للتأكيد',
       `طلبك الأسبوعي «${sub.name}» من «${vendor.nameAr}» جاهز — أكّده خلال ${RECURRING_DRAFT_CONFIRM_HOURS} ساعة ليتنفذ، وإلا تنتهي المسودة تلقائيًا من غير أي خصم.`,
-      { draftId: draft.id, subscriptionId: sub.id, vendorId: sub.vendorId, merchantName: vendor.nameAr });
+      {
+        draftId: draft.id,
+        subscriptionId: sub.id,
+        vendorId: sub.vendorId,
+        merchantName: vendor.nameAr,
+      },
+    );
   }
 }
-
