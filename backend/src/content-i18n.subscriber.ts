@@ -12,6 +12,7 @@ import {
   InsertEvent, UpdateEvent,
 } from 'typeorm';
 import { applyContentI18n } from './content-i18n';
+import { redactLogString } from './observability';
 import { describeContentTranslations } from './translation-lifecycle';
 
 @EventSubscriber()
@@ -72,9 +73,11 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
         );
       } catch (e) {
         // لا إخفاء: يُسجل الفشل صراحة، وحفظ المحتوى لا ينكسر.
+        // رسالة الخطأ منقحة: تفاصيل DB قد تحمل نص المحتوى نفسه.
         console.error(
           `[translation-lifecycle] persist failed ${table}.${r.field} `
-          + `status=${r.status}: ${e instanceof Error ? e.message : String(e)}`,
+          + `status=${r.status}:`,
+          redactLogString(e instanceof Error ? e.message : String(e)),
         );
       }
     }

@@ -125,9 +125,9 @@ FILES=(
   card-gateway-off.sql
   card-gateway-transactions.sql
   emergency-recovery.sql
+  translation-lifecycle.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
-  translation-lifecycle.sql
   ultimate-db-hardening.sql
   audit-append-only.sql
 )

@@ -1,8 +1,8 @@
 -- validation/orphan-scan.sql — READ-ONLY. Counts, per classified
 -- relationship column that has a single parent table
--- (fk-classification.json: all A/B/C/E rows = 174 columns;
+-- (fk-classification.json: all A/B/C/E rows = 181 columns;
 -- users.customRoleId is included deliberately so legacy role-NAME
--- values show up. The 15 D-non-fk columns with no parent table
+-- values show up, 182 scanned in all. The 21 D-non-fk columns with no parent table
 -- (polymorphic/grouping/zone-enum) cannot be orphan-scanned and
 -- stay app-enforced):
 --   orphans     = non-null values with no parent row
@@ -199,5 +199,6 @@ INSERT INTO dbh_orphan_scan SELECT 'card_gateway_refunds','checkoutSessionId','c
 INSERT INTO dbh_orphan_scan SELECT 'card_gateway_refunds','requestedBy','users','E-actor', (SELECT count(*) FROM "card_gateway_refunds" x WHERE x."requestedBy" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."requestedBy")), (0) WHERE to_regclass('public.card_gateway_refunds') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
 INSERT INTO dbh_orphan_scan SELECT 'card_gateway_disputes','checkoutSessionId','card_gateway_checkout_sessions','B-uuid-ready', (SELECT count(*) FROM "card_gateway_disputes" x WHERE x."checkoutSessionId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "card_gateway_checkout_sessions" p WHERE p.id = x."checkoutSessionId")), (0) WHERE to_regclass('public.card_gateway_disputes') IS NOT NULL AND to_regclass('public.card_gateway_checkout_sessions') IS NOT NULL;
 INSERT INTO dbh_orphan_scan SELECT 'card_gateway_webhook_events','checkoutSessionId','card_gateway_checkout_sessions','B-uuid-ready', (SELECT count(*) FROM "card_gateway_webhook_events" x WHERE x."checkoutSessionId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "card_gateway_checkout_sessions" p WHERE p.id = x."checkoutSessionId")), (0) WHERE to_regclass('public.card_gateway_webhook_events') IS NOT NULL AND to_regclass('public.card_gateway_checkout_sessions') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'content_translations','reviewedBy','users','E-actor', (SELECT count(*) FROM "content_translations" x WHERE x."reviewedBy" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."reviewedBy")), (0) WHERE to_regclass('public.content_translations') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
 SELECT * FROM dbh_orphan_scan WHERE orphans > 0 OR non_uuid > 0 ORDER BY class, tbl, col;
 SELECT count(*) AS columns_scanned, sum(orphans) AS total_orphans, sum(non_uuid) AS total_non_uuid FROM dbh_orphan_scan;

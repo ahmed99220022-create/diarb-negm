@@ -1,7 +1,7 @@
 // DB hardening — every relationship column must be classified in
 // backend/migrations/fk-classification.json (target table, FK class,
-// delete policy) before it ships. The app has 190 relationship
-// columns, 5 entity FKs + 27 hardening FKs (class B); the classification is the plan that
+// delete policy) before it ships. The app has 203 relationship
+// columns, 5 entity FKs + 31 hardening FKs (class B); the classification is the plan that
 // stops the next column from becoming another unexamined dangling
 // reference. Metadata-only, no DB connection.
 import { readFileSync } from 'fs';
@@ -40,7 +40,7 @@ describe('fk-classification manifest', () => {
     const unclassified = [...live].filter((k) => !classified.has(k)).sort();
     const stale = [...classified.keys()].filter((k) => !live.has(k)).sort();
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] });
-    expect(live.size).toBe(201); // +card gateway OFF foundation (10)
+    expect(live.size).toBe(203); // +content_translations entityId/reviewedBy (2026-12-17)
 
     // Every row carries a decision, and only D-non-fk may lack a target.
     for (const r of manifest.columns) {
@@ -50,8 +50,8 @@ describe('fk-classification manifest', () => {
     const byClass = (c: string) => manifest.columns.filter((r) => r.class === c).length;
     expect(byClass('A-existing-fk')).toBe(5);
     expect(byClass('B-uuid-ready')).toBe(31); // +card gateway userId/session refs (4)
-    expect(byClass('D-non-fk')).toBe(21); // +card provider/reference ids (5)
+    expect(byClass('D-non-fk')).toBe(22); // +content_translations.entityId (polymorphic, entityTable)
     expect(byClass('C-varchar-convert-first')).toBe(103); // +points_ledger_entries.userId varchar
-    expect(byClass('E-actor')).toBe(41); // +card refund requestedBy
+    expect(byClass('E-actor')).toBe(42); // +content_translations.reviewedBy
   });
 });
