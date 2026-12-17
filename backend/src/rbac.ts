@@ -16,7 +16,11 @@
 //   actions: view, create, update, approve, delete, manage
 // Wildcard "*" = everything (super_admin only).
 import {
-  Injectable, CanActivate, ExecutionContext, SetMetadata, ForbiddenException,
+  Injectable,
+  CanActivate,
+  ExecutionContext,
+  SetMetadata,
+  ForbiddenException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -27,16 +31,46 @@ import {
   type EntityTarget,
   type FindOptionsSelect,
 } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, type TeamPermissionWindow } from './entities';
+import {
+  RoleEntity,
+  User,
+  Vendor,
+  Courier,
+  Employee,
+  VendorTeamMember,
+  OptionToggle,
+  Order,
+  Booking,
+  BookableResource,
+  Product,
+  RefundRequest,
+  Delivery,
+  Subscription,
+  SubscriptionPaymentReceipt,
+  PaymentReceipt,
+  AdCampaign,
+  Job,
+  JobApplication,
+  ViewingRequest,
+  ServiceRequest,
+  Settlement,
+  Coupon,
+  Review,
+  CommissionStatement,
+  type TeamPermissionWindow,
+} from './entities';
 import type { AuthedUser } from './common';
 import { isGrantExpired, effectiveAccountStatus } from './grant-duration';
 import { SENSITIVE_TEAM_PERMISSIONS } from './role-permissions';
 import {
-  resolveOptionToggle, toggleScopeId,
-  type OptionToggleRow, type OptionToggleScope,
+  resolveOptionToggle,
+  toggleScopeId,
+  type OptionToggleRow,
+  type OptionToggleScope,
 } from './option-toggles';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Express request shape PermissionsGuard reads/writes (no `any`). */
 interface PermissionsRequest {
@@ -76,7 +110,12 @@ interface ScopeTargetRow {
 }
 
 /** Base role rows (mirrors backup-math BASE_ROLE_NAMES). */
-export const BASE_ROLE_NAMES: readonly string[] = ['admin', 'customer', 'vendor', 'courier'];
+export const BASE_ROLE_NAMES: readonly string[] = [
+  'admin',
+  'customer',
+  'vendor',
+  'courier',
+];
 export function isBaseRoleName(name: string | null | undefined): boolean {
   return !!name && BASE_ROLE_NAMES.includes(name.trim().toLowerCase());
 }
@@ -91,14 +130,23 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
   admin: ['*'],
   customer: [
     'vendors.create',
-    'orders.create', 'orders.view', 'orders.cancel',
-    'bookings.create', 'bookings.view', 'bookings.cancel',
-    'products.view', 'vendors.view', 'categories.view',
-    'addresses.manage', 'notifications.view',
+    'orders.create',
+    'orders.view',
+    'orders.cancel',
+    'bookings.create',
+    'bookings.view',
+    'bookings.cancel',
+    'products.view',
+    'vendors.view',
+    'categories.view',
+    'addresses.manage',
+    'notifications.view',
     'deliveries.view',
     'badges.view',
-    'tickets.create', 'tickets.view',
-    'ads.view', 'myorders.view',
+    'tickets.create',
+    'tickets.view',
+    'ads.view',
+    'myorders.view',
     // R35 F-Ads (D6): ordinary residents may post classifieds
     // (kind 'listing') — the owner-approval gate still applies, and
     // a sponsored campaign still requires owning the vendor (checked
@@ -106,93 +154,157 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
     'ads.create',
     // Fix round 14 (B4): hall pricing quote + viewing requests —
     // any signed-in user may ask a hall's price and request a viewing.
-    'hall-pricing.view', 'viewing.create', 'viewing.view',
+    'hall-pricing.view',
+    'viewing.create',
+    'viewing.view',
     // Fix round 8 — jobs board: any signed-in user may apply to a job
     // and publish a seeker profile.
-    'jobs.apply', 'seekers.create',
+    'jobs.apply',
+    'seekers.create',
     // Fix round 14 — refunds-only wallet: the customer reads his
     // wallet + refund requests and files refund requests. There is
     // no top-up permission because no top-up exists anywhere.
-    'refunds.create', 'refunds.view', 'wallet.view',
+    'refunds.create',
+    'refunds.view',
+    'wallet.view',
     // Fix round 15 follow-up (BD-NEW-1): home-service requests —
     // the customer files a request and reads his own; a vendor
     // reads/accepts the requests matching his service types.
-    'service_requests.create', 'service_requests.view',
+    'service_requests.create',
+    'service_requests.view',
   ],
   vendor: [
-    'vendors.create', 'resources.create',
-    'orders.create', 'orders.view', 'orders.confirm_payment', 'orders.update_status', 'orders.cancel',
-    'bookings.create', 'bookings.view', 'bookings.confirm_payment', 'bookings.cancel', 'bookings.reschedule',
+    'vendors.create',
+    'resources.create',
+    'orders.create',
+    'orders.view',
+    'orders.confirm_payment',
+    'orders.update_status',
+    'orders.cancel',
+    'bookings.create',
+    'bookings.view',
+    'bookings.confirm_payment',
+    'bookings.cancel',
+    'bookings.reschedule',
     // فكرة 1 (موظفين التاجر): عرض مدفوعات النشاط صلاحية جانب تاجر
     // قابلة للمنح للموظف صراحةً — بلا منحها تبويب المدفوعات مخفي
     // عنه والـ API يرفضه (listVendorPayments/listPendingReceipts).
     'payments.view',
-    'products.view', 'products.create', 'products.update', 'products.delete',
-    'vendors.view', 'vendors.update_own', 'categories.view',
-    'addresses.manage', 'notifications.view',
-    'deliveries.view', 'deliveries.assign',
+    'products.view',
+    'products.create',
+    'products.update',
+    'products.delete',
+    'vendors.view',
+    'vendors.update_own',
+    'categories.view',
+    'addresses.manage',
+    'notifications.view',
+    'deliveries.view',
+    'deliveries.assign',
     'subscriptions.view',
     'badges.view',
-    'tickets.create', 'tickets.view',
+    'tickets.create',
+    'tickets.view',
     'vendor_team.manage',
-    'ads.create', 'ads.view', 'myorders.view',
+    'ads.create',
+    'ads.view',
+    'myorders.view',
     // Fix round 15 follow-up (BD-NEW-1): the vendor files requests
     // like any customer, and manages (accepts/assigns) the requests
     // matching his own service types.
-    'service_requests.create', 'service_requests.view', 'service_requests.manage',
+    'service_requests.create',
+    'service_requests.view',
+    'service_requests.manage',
     // Fix round 14 (B4): the activity OWNER sets his own hall prices
     // and viewing hours (never the admin) and manages viewing requests.
     // Any signed-in user may request a viewing (like bookings.create).
-    'hall-pricing.view', 'hall-pricing.manage', 'viewing.create', 'viewing.view', 'viewing.manage',
+    'hall-pricing.view',
+    'hall-pricing.manage',
+    'viewing.create',
+    'viewing.view',
+    'viewing.manage',
     // Fix round 8 — jobs board: a vendor posts jobs for his own business.
-    'jobs.create', 'jobs.apply', 'seekers.create',
+    'jobs.create',
+    'jobs.apply',
+    'seekers.create',
     // Fix round 14 — refunds-only wallet: the business reads his own
     // refund requests + settlement and submits cash-payout proof.
-    'refunds.view', 'refunds.cash_proof', 'wallet.view',
+    'refunds.view',
+    'refunds.cash_proof',
+    'wallet.view',
   ],
   courier: [
     'vendors.create',
-    'orders.create', 'orders.view',
-    'bookings.create', 'bookings.view',
-    'products.view', 'vendors.view', 'categories.view',
-    'addresses.manage', 'notifications.view',
-    'deliveries.view', 'deliveries.accept', 'deliveries.update_status',
+    'orders.create',
+    'orders.view',
+    'bookings.create',
+    'bookings.view',
+    'products.view',
+    'vendors.view',
+    'categories.view',
+    'addresses.manage',
+    'notifications.view',
+    'deliveries.view',
+    'deliveries.accept',
+    'deliveries.update_status',
     'badges.view',
-    'tickets.create', 'tickets.view',
-    'ads.view', 'myorders.view',
+    'tickets.create',
+    'tickets.view',
+    'ads.view',
+    'myorders.view',
     // Fix round 14 (B4): any signed-in user may request a viewing.
-    'hall-pricing.view', 'viewing.create', 'viewing.view',
+    'hall-pricing.view',
+    'viewing.create',
+    'viewing.view',
     // Fix round 8 — jobs board.
-    'jobs.apply', 'seekers.create',
+    'jobs.apply',
+    'seekers.create',
     // Fix round 14 — refunds-only wallet: read-only for couriers too.
     'wallet.view',
     // Fix round 15 follow-up (BD-NEW-1): a courier files home-service
     // requests like any other customer.
-    'service_requests.create', 'service_requests.view',
+    'service_requests.create',
+    'service_requests.view',
   ],
 };
 
 export const ADMIN_PERMISSIONS = [
-  'vendors.approve', 'vendors.manage',
+  'vendors.approve',
+  'vendors.manage',
   'categories.manage',
-  'couriers.approve', 'couriers.manage',
+  'couriers.approve',
+  'couriers.manage',
   'subscriptions.manage',
-  'admin.users', 'admin.reports', 'admin.config', 'admin.roles',
-  'admin.audit', 'admin.delivery_fees',
+  'admin.users',
+  'admin.reports',
+  'admin.config',
+  'admin.roles',
+  'admin.audit',
+  'admin.delivery_fees',
   // Friend-prompt expansion (2026-11-25): admin-only management perms.
-  'badges.manage', 'tickets.manage', 'tickets.assign',
-  'tasks.manage', 'ops.view', 'ads.manage', 'coupons.manage',
-  'employees.manage', 'departments.manage', 'refunds.execute',
+  'badges.manage',
+  'tickets.manage',
+  'tickets.assign',
+  'tasks.manage',
+  'ops.view',
+  'ads.manage',
+  'coupons.manage',
+  'employees.manage',
+  'departments.manage',
+  'refunds.execute',
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01):
   // view = قراءة تقرير العمولات (المالك الكل، والموظف بتاعه بس —
   // النطاق يُفرض في الخدمة)؛ manage = تحديد النسبة وتعليم السداد
   // وتغيير الجالب — الخدمة تعيد التحقق من دور المالك (assertOwner)
   // فالكود وحده لا يمنح موظفًا هذه الأفعال (نفس نمط عائلة F6).
-  'employee_commissions.view', 'employee_commissions.manage',
+  'employee_commissions.view',
+  'employee_commissions.manage',
   // Fix round 14 — refund review (approve/reject/cash) + wallet read.
-  'refunds.view', 'refunds.create',
+  'refunds.view',
+  'refunds.create',
   // مصروفات الشركة (Ahmed 2026-12-08 20:34): قراءة فقط وإدارة.
-  'expenses.view', 'expenses.manage',
+  'expenses.view',
+  'expenses.manage',
   // الميزانية التخطيطية (منسق ميزانية الشركة — شريحة 6، 2026-12-08):
   // قراءة المقارنة فقط، وتحديد/تعديل/مسح الميزانيات ونسخ الشهور.
   // مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08):
@@ -201,9 +313,11 @@ export const ADMIN_PERMISSIONS = [
   // manage أيضًا بمعنى مختلف (تسجيل التكاليف / تحديد الميزانيات) —
   // عند الدمج يُوحَّد المعنى: budget.manage = كل إدارة الميزانية
   // (قواعد متكررة + ميزانيات + تسجيل تكاليف)، لا ثلاثة معانٍ.
-  'budget.view', 'budget.manage',
+  'budget.view',
+  'budget.manage',
   // Fix round 3 (F6): owner-only hard deletes — admin role only.
-  'orders.delete', 'bookings.delete',
+  'orders.delete',
+  'bookings.delete',
   // Fix round 4 (G2): owner-only support-ticket delete.
   'tickets.delete',
   // R64 (D1): owner-only hard deletes for the kinds that had no
@@ -212,24 +326,33 @@ export const ADMIN_PERMISSIONS = [
   // delivery companies). Admin role only — like the F6 family, the
   // service also re-checks the DB role (assertOwner), so a custom
   // role granted one of these codes still cannot delete.
-  'reviews.delete', 'subscriptions.delete', 'deliveries.delete',
-  'refunds.delete', 'receipts.delete', 'service_requests.delete',
-  'settlements.delete', 'couriers.delete',
+  'reviews.delete',
+  'subscriptions.delete',
+  'deliveries.delete',
+  'refunds.delete',
+  'receipts.delete',
+  'service_requests.delete',
+  'settlements.delete',
+  'couriers.delete',
   // R64 Path A (D17/D21/D19): the owner-only platform reset + demo
   // seed, the single-object storage delete, and the two B7 per-entity
   // deletes (company tasks, user reports). Same owner-only rule as
   // the F6 family: the service re-checks the DB role (assertOwner).
-  'admin.reset', 'admin.seed_demo', 'admin.storage',
+  'admin.reset',
+  'admin.seed_demo',
+  'admin.storage',
   // النسخة الاحتياطية الكاملة (أحمد 2026-12-11): صلاحية واحدة ممنوحة
   // صراحةً تشمل الإنشاء/القائمة/التنزيل/الحذف — الممنوح ينزّل قاعدة
   // كاملة ويحذف نسخ المالك (الافتراضي الموثق حتى يقرر أحمد فصل الحذف
   // أو منع المنح). admin.* فلا تصلها فرق التجار أبدًا.
   'admin.backup',
-  'company_tasks.delete', 'user_reports.delete',
+  'company_tasks.delete',
+  'user_reports.delete',
   // بلاغات المستخدمين (تدقيق صلاحيات 2026-12-14): عرض/حسم البلاغات
   // صلاحية مستقلة عن admin.reports المالية — المحاسب لا يحظر إعلانًا
   // ولا يعطّل نشاطًا لمجرد أنه يقرأ التقارير المالية.
-  'user_reports.view', 'user_reports.manage',
+  'user_reports.view',
+  'user_reports.manage',
 ];
 
 /** D1 (fix-temppass, 2026-12-08) — is this user an ACTIVE employee?
@@ -243,7 +366,10 @@ export const ADMIN_PERMISSIONS = [
  *  only = empty list while the dashboard shows platform counts).
  *  Suspended/terminated records never count: the gate must close the
  *  moment the record stops being active. */
-export async function hasActiveEmployeeRecord(ds: DataSource, userId: string): Promise<boolean> {
+export async function hasActiveEmployeeRecord(
+  ds: DataSource,
+  userId: string,
+): Promise<boolean> {
   const emp = await ds.getRepository(Employee).findOne({ where: { userId } });
   return !!emp && emp.accountStatus === 'active';
 }
@@ -273,8 +399,10 @@ export async function hasActiveEmployeeRecord(ds: DataSource, userId: string): P
  *  The `role` column stays as the display/primary role only; it no
  *  longer gates capabilities. */
 export type EffectivePermissions = {
-  permissions: string[]; scopeVendorId: string | null;
-  customRoleId: string | null; customRolePermissions: string[];
+  permissions: string[];
+  scopeVendorId: string | null;
+  customRoleId: string | null;
+  customRolePermissions: string[];
 };
 
 /** ONE timed-toggle registry (unification decision 2026-12-15):
@@ -290,7 +418,8 @@ export type EffectivePermissions = {
  *  only granting surface is the team context, teamOptionEnabled).
  *  Owner identity ('*') is never vetoed — lockout protection. */
 export async function effectivePermissions(
-  ds: DataSource | EntityManager, user: AuthedUser,
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
   preloadedDbUser?: User | null,
 ): Promise<EffectivePermissions> {
   const base = await effectivePermissionsInner(ds, user, preloadedDbUser);
@@ -301,11 +430,18 @@ export async function effectivePermissions(
     { scope: 'user', scopeId: user.id },
   ];
   if (base.scopeVendorId) {
-    clauses.push({ scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId: base.scopeVendorId }) });
+    clauses.push({
+      scope: 'vendor',
+      scopeId: toggleScopeId('vendor', { vendorId: base.scopeVendorId }),
+    });
   }
   let rows: OptionToggleRow[] = [];
   try {
-    rows = await optionToggleRows(ds, [...new Set([...base.permissions, ...base.customRolePermissions])], clauses);
+    rows = await optionToggleRows(
+      ds,
+      [...new Set([...base.permissions, ...base.customRolePermissions])],
+      clauses,
+    );
   } catch {
     // Fake DataSource in unit specs / pre-migration table: no vetoes,
     // never a crash and never an invented grant. (optionToggleRows
@@ -313,8 +449,11 @@ export async function effectivePermissions(
     return base;
   }
   if (!rows.length) return base;
-  const vetoed = (perm: string) => resolveOptionToggle(
-    rows.filter((r) => r.optionKey === perm), true).vetoed;
+  const vetoed = (perm: string) =>
+    resolveOptionToggle(
+      rows.filter((r) => r.optionKey === perm),
+      true,
+    ).vetoed;
   return {
     ...base,
     permissions: base.permissions.filter((p) => !vetoed(p)),
@@ -325,7 +464,8 @@ export async function effectivePermissions(
 async function effectivePermissionsInner(
   // R4-D440: EntityManager مقبول — كل الاستعلامات getRepository،
   // فيعمل الفحص على اتصال معاملة قائمة بدل احتجاز اتصال ثانٍ.
-  ds: DataSource | EntityManager, user: AuthedUser,
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
   // BLOCKER-PERF: caller already loaded the DB user row this request
   // (listVendors) — reuse it instead of an identical re-load. Still
   // the DB row, never JWT claims.
@@ -336,38 +476,63 @@ async function effectivePermissionsInner(
   // approved a merchant (role customer) would otherwise keep resolving to
   // customer permissions forever, and the merchant could never add products
   // until he logged in again (found by E2E 2026-11-27).
-  const dbUser = preloadedDbUser !== undefined
-    ? preloadedDbUser
-    : await ds.getRepository(User).findOne({ where: { id: user.id } });
-  if (!dbUser) return { permissions: [], scopeVendorId: null, customRoleId: null, customRolePermissions: [] };
+  const dbUser =
+    preloadedDbUser !== undefined
+      ? preloadedDbUser
+      : await ds.getRepository(User).findOne({ where: { id: user.id } });
+  if (!dbUser)
+    return {
+      permissions: [],
+      scopeVendorId: null,
+      customRoleId: null,
+      customRolePermissions: [],
+    };
   // R35 (D-68): a suspended (or otherwise non-active) account holds NO
   // permissions — the guard already rejects the request, but the
   // permission list itself must never grant anything to a suspended
   // user either (defence in depth; the frontend hides on this list).
   // إيقاف لمدة خلصت مدته = الحساب نشط تاني (grant-duration)؛
   // الحظر والإيقاف الدائم زي ما هما بالظبط.
-  if (effectiveAccountStatus(dbUser.status, dbUser.statusExpiresAt) !== 'active') return { permissions: [], scopeVendorId: null, customRoleId: null, customRolePermissions: [] };
-  if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null, customRoleId: null, customRolePermissions: ['*'] };
+  if (
+    effectiveAccountStatus(dbUser.status, dbUser.statusExpiresAt) !== 'active'
+  )
+    return {
+      permissions: [],
+      scopeVendorId: null,
+      customRoleId: null,
+      customRolePermissions: [],
+    };
+  if (dbUser.role === 'admin')
+    return {
+      permissions: ['*'],
+      scopeVendorId: null,
+      customRoleId: null,
+      customRolePermissions: ['*'],
+    };
   // جولة إصلاح تدقيق الأدوار (فجوة الإيقاف المؤقت): موظف موقوف أو
   // منتهٍ يحتفظ بـ customRoleId في صف المستخدم، لكن صلاحيات الدور
   // يجب ألا تسري وهو غير نشط. الإيقاف مؤقت بطبيعته فلا يُمسح الدور
   // (ليعود تلقائيًا عند إعادة التفعيل) — بل يُتجاهل هنا فقط مع
   // نطاقه؛ أما الإنهاء فيمسحه updateEmployee نفسه. قدرات
   // التاجر/الكوريير المكتسبة لا تتأثر (تُحسب من السجلات لا من الدور).
-  const empRow = await ds.getRepository(Employee).findOne({ where: { userId: user.id } });
+  const empRow = await ds
+    .getRepository(Employee)
+    .findOne({ where: { userId: user.id } });
   // مدة منح الدور خلصت = الدور ونطاقه يتجاهلوا زي الموظف الموقوف
   // بالظبط (العمود يفضل لحد ما المالك يجدد/يسحب، والقدرات
   // المكتسبة تاجر/مندوب/عميل ترجع تشتغل عادي).
   const roleGrantExpired = isGrantExpired(dbUser.customRoleExpiresAt);
-  const staffInactive = (!!empRow && empRow.accountStatus !== 'active') || roleGrantExpired;
-  const customRoleId = staffInactive ? null : dbUser.customRoleId ?? null;
+  const staffInactive =
+    (!!empRow && empRow.accountStatus !== 'active') || roleGrantExpired;
+  const customRoleId = staffInactive ? null : (dbUser.customRoleId ?? null);
   // Team L (staff provenance): scopeVendorId is meaningful ONLY as the
   // scope of an explicit custom-role grant. A stale scope on a plain
   // customer (role revoked / never assigned) must grant nothing — the
   // customer base itself carries orders.view, so scope alone used to
   // open that vendor's orders/PII. Refined below once the role row is
   // resolved (a base-role row is not a custom grant either).
-  let scopeVendorId = (!staffInactive && customRoleId) ? dbUser.scopeVendorId ?? null : null;
+  const scopeVendorId =
+    !staffInactive && customRoleId ? (dbUser.scopeVendorId ?? null) : null;
   // Held capacities, from the records themselves — never from the role column
   // alone. An APPROVED record always counts (that is the D1 fix: a
   // courier-role user who owns an approved business keeps the vendor
@@ -383,24 +548,48 @@ async function effectivePermissionsInner(
   // BLOCKER-PERF: the four capacity counts in ONE round trip (same
   // predicates). Fake-DataSource unit specs without .query keep the
   // repository-count path.
-  const [approvedVendorCount, suspendedVendorCount, approvedCourierCount, suspendedCourierCount] =
+  const [
+    approvedVendorCount,
+    suspendedVendorCount,
+    approvedCourierCount,
+    suspendedCourierCount,
+  ] =
     typeof ds.query === 'function'
-      ? await ds.query<CapacityCountRow[]>(
-        `SELECT
+      ? await ds
+          .query<CapacityCountRow[]>(
+            `SELECT
            (SELECT count(*) FROM vendors WHERE "ownerId" = $1::uuid AND status = 'approved') AS av,
            (SELECT count(*) FROM vendors WHERE "ownerId" = $1::uuid AND status = 'suspended') AS sv,
            (SELECT count(*) FROM couriers WHERE "userId" = $1::text AND status = 'approved') AS ac,
            (SELECT count(*) FROM couriers WHERE "userId" = $1::text AND status = 'suspended') AS sc`,
-        [user.id],
-      ).then((r): [number, number, number, number] => [Number(r[0].av), Number(r[0].sv), Number(r[0].ac), Number(r[0].sc)])
+            [user.id],
+          )
+          .then((r): [number, number, number, number] => [
+            Number(r[0].av),
+            Number(r[0].sv),
+            Number(r[0].ac),
+            Number(r[0].sc),
+          ])
       : await Promise.all([
-        ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'approved' } }),
-        ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'suspended' } }),
-        ds.getRepository(Courier).count({ where: { userId: user.id, status: 'approved' } }),
-        ds.getRepository(Courier).count({ where: { userId: user.id, status: 'suspended' } }),
-      ]);
-  const hasVendorCapacity = approvedVendorCount > 0 || (dbUser.role === 'vendor' && suspendedVendorCount > 0);
-  const hasCourierCapacity = approvedCourierCount > 0 || (dbUser.role === 'courier' && suspendedCourierCount > 0);
+          ds
+            .getRepository(Vendor)
+            .count({ where: { ownerId: user.id, status: 'approved' } }),
+          ds
+            .getRepository(Vendor)
+            .count({ where: { ownerId: user.id, status: 'suspended' } }),
+          ds
+            .getRepository(Courier)
+            .count({ where: { userId: user.id, status: 'approved' } }),
+          ds
+            .getRepository(Courier)
+            .count({ where: { userId: user.id, status: 'suspended' } }),
+        ]);
+  const hasVendorCapacity =
+    approvedVendorCount > 0 ||
+    (dbUser.role === 'vendor' && suspendedVendorCount > 0);
+  const hasCourierCapacity =
+    approvedCourierCount > 0 ||
+    (dbUser.role === 'courier' && suspendedCourierCount > 0);
   // R35 correction (found by test-e2e.py R15 R-10 / F15 B15-6): a CUSTOM
   // role REPLACES the customer base — a staff holder's effective set is
   // the role's permissions, not role + everything a customer can do
@@ -410,7 +599,7 @@ async function effectivePermissionsInner(
   // capacities still union in both cases: a receptionist who also owns
   // an approved business keeps the vendor base, and one who is also an
   // approved courier keeps the courier base (delivery D1).
-  const heldRoles = customRoleId ? [] as string[] : ['customer'];
+  const heldRoles = customRoleId ? ([] as string[]) : ['customer'];
   if (hasVendorCapacity) heldRoles.push('vendor');
   if (hasCourierCapacity) heldRoles.push('courier');
   const perms = new Set<string>();
@@ -433,17 +622,23 @@ async function effectivePermissionsInner(
   // on the customer/vendor/courier row would reach everyone. Such
   // codes are stripped at read time (and refused at write time in
   // AdminService); they are grantable only via an explicit custom role.
-  for (const r of roleRows) for (const p of r.permissions ?? []) {
-    if (p === '*' || p.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(p)) continue;
-    perms.add(p);
-  }
+  for (const r of roleRows)
+    for (const p of r.permissions ?? []) {
+      if (p === '*' || p.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(p))
+        continue;
+      perms.add(p);
+    }
   if (customRoleId) {
-    let r = await ds.getRepository(RoleEntity).findOne({ where: { id: customRoleId } });
+    let r = await ds
+      .getRepository(RoleEntity)
+      .findOne({ where: { id: customRoleId } });
     if (!r) {
       // Fix round 15 (R-10) — defensive: a legacy row could carry a
       // role NAME instead of a UUID (the pre-fix assign path stored
       // whatever the caller sent). Resolve by name before giving up.
-      r = await ds.getRepository(RoleEntity).findOne({ where: { name: customRoleId } });
+      r = await ds
+        .getRepository(RoleEntity)
+        .findOne({ where: { name: customRoleId } });
     }
     // Team L (staff provenance): a customRoleId resolving to a BASE
     // role row (admin/customer/vendor/courier) is not a staff grant —
@@ -460,7 +655,9 @@ async function effectivePermissionsInner(
         customRolePermissions: [],
       };
     }
-    const customRolePermissions = [...new Set((r.permissions ?? []).filter((p) => p !== '*'))].sort();
+    const customRolePermissions = [
+      ...new Set((r.permissions ?? []).filter((p) => p !== '*')),
+    ].sort();
     for (const p of customRolePermissions) perms.add(p);
     // F32: the returned customRoleId is the ACTIVE one (null while the
     // employee record is suspended/terminated) — the single source of
@@ -493,7 +690,8 @@ async function effectivePermissionsInner(
  *  stuffing a string into a team row. */
 const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
   ADMIN_PERMISSIONS.filter(
-    (p) => !Object.values(BASE_ROLE_PERMISSIONS).some((base) => base.includes(p)),
+    (p) =>
+      !Object.values(BASE_ROLE_PERMISSIONS).some((base) => base.includes(p)),
   ),
 );
 
@@ -510,7 +708,11 @@ const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
  *  orders.view/bookings.view for OWN rows; treating role-less staff
  *  as platform readers exposed every order + customer PII). */
 export function staffMayReadAll(
-  eff: { scopeVendorId: string | null; customRoleId: string | null; customRolePermissions?: string[] },
+  eff: {
+    scopeVendorId: string | null;
+    customRoleId: string | null;
+    customRolePermissions?: string[];
+  },
   viewPerm: string,
 ): boolean {
   if (eff.scopeVendorId || !eff.customRoleId) return false;
@@ -522,8 +724,13 @@ export function staffMayReadAll(
  *  union) and the scope must match; unscoped custom-role holders of
  *  the code may act platform-wide (explicit grant). */
 export function staffMayAccessVendor(
-  eff: { scopeVendorId: string | null; customRoleId: string | null; customRolePermissions?: string[] },
-  vendorId: string | null, perm: string,
+  eff: {
+    scopeVendorId: string | null;
+    customRoleId: string | null;
+    customRolePermissions?: string[];
+  },
+  vendorId: string | null,
+  perm: string,
 ): boolean {
   if (!vendorId || !eff.customRoleId) return false;
   if (!(eff.customRolePermissions ?? []).includes(perm)) return false;
@@ -533,7 +740,11 @@ export function staffMayAccessVendor(
 /** Codes that must never sit on a base role row (least privilege):
  *  wildcard, admin.*, and every admin-only code. */
 export function isAdminOnlyPermission(code: string): boolean {
-  return code === '*' || code.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(code);
+  return (
+    code === '*' ||
+    code.startsWith('admin.') ||
+    ADMIN_ONLY_PERMISSIONS.has(code)
+  );
 }
 
 /** Phase1A.3 (ads confinement) — platform-management codes a scoped
@@ -551,20 +762,41 @@ export function isAdminOnlyPermission(code: string): boolean {
  *  truth shared by PermissionsGuard and assertOwnerOrGranted so the
  *  service-layer re-check cannot re-open what the guard closed. */
 export const PLATFORM_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
-  'categories.manage', 'budget.view', 'budget.manage',
-  'employees.manage', 'departments.manage', 'expenses.view',
-  'expenses.manage', 'badges.manage', 'couriers.approve',
-  'couriers.manage', 'couriers.delete', 'tickets.manage',
-  'tickets.assign', 'tickets.delete', 'tasks.manage',
-  'company_tasks.delete', 'user_reports.delete', 'user_reports.view',
-  'user_reports.manage', 'employee_commissions.manage',
-  'hosting.view', 'hosting.pay', 'ops.view',
-  'things.view', 'stale_orders.cancel', 'vendors.approve',
-  'vendors.create', 'ads.manage', 'ads.delete',
+  'categories.manage',
+  'budget.view',
+  'budget.manage',
+  'employees.manage',
+  'departments.manage',
+  'expenses.view',
+  'expenses.manage',
+  'badges.manage',
+  'couriers.approve',
+  'couriers.manage',
+  'couriers.delete',
+  'tickets.manage',
+  'tickets.assign',
+  'tickets.delete',
+  'tasks.manage',
+  'company_tasks.delete',
+  'user_reports.delete',
+  'user_reports.view',
+  'user_reports.manage',
+  'employee_commissions.manage',
+  'hosting.view',
+  'hosting.pay',
+  'ops.view',
+  'things.view',
+  'stale_orders.cancel',
+  'vendors.approve',
+  'vendors.create',
+  'ads.manage',
+  'ads.delete',
 ]);
 export function isPlatformOnlyPermission(code: string): boolean {
-  return (code.startsWith('admin.') && code !== 'admin.reports')
-    || PLATFORM_ONLY_PERMISSIONS.has(code);
+  return (
+    (code.startsWith('admin.') && code !== 'admin.reports') ||
+    PLATFORM_ONLY_PERMISSIONS.has(code)
+  );
 }
 
 /** أكواد يجوز للموظف المقيّد بنطاق نشاط استعمالها على نشاطه وحده،
@@ -574,13 +806,22 @@ export function isPlatformOnlyPermission(code: string): boolean {
  *  لا يجد vendorId فيعود بالسماح — فموظف مقيّد يحمل
  *  subscriptions.manage كان يقرأ دفتر المنصة كله. القاعدة: كود
  *  من هذه بلا هدف نشاط = 403 للمقيّد؛ والهدف داخل نطاقه يمرّ. */
-export const SCOPED_NO_TARGET_PLATFORM_PERMISSIONS: ReadonlySet<string> = new Set([
-  'subscriptions.manage', 'subscriptions.delete', 'vendors.manage',
-  'refunds.execute', 'refunds.delete', 'orders.delete',
-  'bookings.delete', 'receipts.delete', 'reviews.delete',
-  'settlements.delete', 'deliveries.delete', 'service_requests.delete',
-  'viewing.delete',
-]);
+export const SCOPED_NO_TARGET_PLATFORM_PERMISSIONS: ReadonlySet<string> =
+  new Set([
+    'subscriptions.manage',
+    'subscriptions.delete',
+    'vendors.manage',
+    'refunds.execute',
+    'refunds.delete',
+    'orders.delete',
+    'bookings.delete',
+    'receipts.delete',
+    'reviews.delete',
+    'settlements.delete',
+    'deliveries.delete',
+    'service_requests.delete',
+    'viewing.delete',
+  ]);
 
 /** Own-activity codes a vendor may explicitly grant his OWN employees
  *  (Ahmed 2026-12-15: «كل تاجر يقدر يدي أي صلاحيات لأي موظف عنده»,
@@ -601,14 +842,26 @@ export const SCOPED_NO_TARGET_PLATFORM_PERMISSIONS: ReadonlySet<string> = new Se
  *  row itself: a grant at activity A says nothing about activity B,
  *  even for the same owner/employee. */
 export const TEAM_OWN_ACTIVITY_PERMISSIONS: ReadonlySet<string> = new Set([
-  'coupons.manage', 'orders.delete', 'bookings.delete',
-  'deliveries.delete', 'service_requests.delete', 'reviews.delete',
-  'ads.manage', 'ads.delete', 'refunds.execute', 'viewing.delete',
+  'coupons.manage',
+  'orders.delete',
+  'bookings.delete',
+  'deliveries.delete',
+  'service_requests.delete',
+  'reviews.delete',
+  'ads.manage',
+  'ads.delete',
+  'refunds.execute',
+  'viewing.delete',
 ]);
 
 export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set([
-  ...[...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
-    .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),
+  ...[
+    ...(BASE_ROLE_PERMISSIONS.vendor ?? []),
+    ...(BASE_ROLE_PERMISSIONS.courier ?? []),
+  ].filter(
+    (p) =>
+      p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p),
+  ),
   ...TEAM_OWN_ACTIVITY_PERMISSIONS,
 ]);
 
@@ -646,8 +899,10 @@ interface ParsedTeamPermissionWindow {
   wellFormed: boolean;
 }
 
-function parseTeamPermissionWindows(row: TeamRowLike | null | undefined): ParsedTeamPermissionWindow[] {
-  const list = (row)?.permissionWindows;
+function parseTeamPermissionWindows(
+  row: TeamRowLike | null | undefined,
+): ParsedTeamPermissionWindow[] {
+  const list = row?.permissionWindows;
   if (!Array.isArray(list)) return [];
   const out: ParsedTeamPermissionWindow[] = [];
   for (const item of list) {
@@ -657,19 +912,32 @@ function parseTeamPermissionWindows(row: TeamRowLike | null | undefined): Parsed
     if (w.code !== null && typeof w.code !== 'string') continue;
     const code = w.code;
     // سماح بكود مش قابل للمنح (admin-only/مخترع) ما يمنحش أبدًا.
-    if (w.effect === 'allow' && code !== null && !TEAM_GRANTABLE_PERMISSIONS.has(code)) continue;
+    if (
+      w.effect === 'allow' &&
+      code !== null &&
+      !TEAM_GRANTABLE_PERMISSIONS.has(code)
+    )
+      continue;
     const endsMs = typeof w.endsAt === 'string' ? Date.parse(w.endsAt) : NaN;
     if (!Number.isFinite(endsMs)) continue;
     // DENY with no startsAt applies from beginning of time (fail-safe,
     // dd3ba84-line 35761ae); ALLOW requires explicit finite startsAt.
-    const startsMs = typeof w.startsAt === 'string' ? Date.parse(w.startsAt)
-      : (w.effect === 'deny' && (w.startsAt === null || w.startsAt === undefined)
-        ? Number.NEGATIVE_INFINITY : NaN);
+    const startsMs =
+      typeof w.startsAt === 'string'
+        ? Date.parse(w.startsAt)
+        : w.effect === 'deny' &&
+            (w.startsAt === null || w.startsAt === undefined)
+          ? Number.NEGATIVE_INFINITY
+          : NaN;
     if (startsMs >= endsMs) continue;
     if (w.effect === 'allow' && !Number.isFinite(startsMs)) continue;
-    const wellFormed = typeof w.id === 'string' && w.id.length > 0
-      && typeof w.createdBy === 'string' && w.createdBy.length > 0
-      && typeof w.createdAt === 'string' && Number.isFinite(Date.parse(w.createdAt));
+    const wellFormed =
+      typeof w.id === 'string' &&
+      w.id.length > 0 &&
+      typeof w.createdBy === 'string' &&
+      w.createdBy.length > 0 &&
+      typeof w.createdAt === 'string' &&
+      Number.isFinite(Date.parse(w.createdAt));
     // السماح الناقص الهوية يُتجاهل (لا منح من بيانات مشوّهة)؛
     // المنع يسري بتواريخه وكوده — تجاهله كان هيمنح الأساسي.
     if (w.effect === 'allow' && !wellFormed) continue;
@@ -690,16 +958,23 @@ function nowMsOf(now?: Date | number): number {
 
 /** هل عضوية الموظف فعّالة دلوقتي (حالة أساسية/سماح مؤقت، بلا منع)؟ */
 export function teamRowEffectiveActive(
-  row: TeamRowLike | null | undefined, now?: Date | number,
+  row: TeamRowLike | null | undefined,
+  now?: Date | number,
 ): boolean {
   if (!row) return false;
   const nowMs = nowMsOf(now);
   const windows = parseTeamPermissionWindows(row);
-  if (windows.some((w) => w.code === null && w.effect === 'deny' && windowActiveAt(w, nowMs))) {
+  if (
+    windows.some(
+      (w) => w.code === null && w.effect === 'deny' && windowActiveAt(w, nowMs),
+    )
+  ) {
     return false;
   }
   if (row.status === 'active') return true;
-  return windows.some((w) => w.code === null && w.effect === 'allow' && windowActiveAt(w, nowMs));
+  return windows.some(
+    (w) => w.code === null && w.effect === 'allow' && windowActiveAt(w, nowMs),
+  );
 }
 
 /** Unified membership truth: grant not expired AND windows-effective
@@ -717,18 +992,22 @@ export function teamMembershipActive(
 
 /** هل في منع شغّال دلوقتي على كود (أو على العضوية كلها بـnull)؟ */
 export function teamRowDenies(
-  row: TeamRowLike | null | undefined, code: string | null, now?: Date | number,
+  row: TeamRowLike | null | undefined,
+  code: string | null,
+  now?: Date | number,
 ): boolean {
   if (!row) return false;
   const nowMs = nowMsOf(now);
   return parseTeamPermissionWindows(row).some(
-    (w) => w.code === code && w.effect === 'deny' && windowActiveAt(w, nowMs));
+    (w) => w.code === code && w.effect === 'deny' && windowActiveAt(w, nowMs),
+  );
 }
 
 /** الصلاحيات الفعّالة لصف فريق دلوقتي — قابلة للمنح بس (كود
  *  admin-only محشو في الصف ما يظهرش ولا يسري)، والمنع يشيل. */
 export function effectiveTeamPermissions(
-  row: TeamRowLike | null | undefined, now?: Date | number,
+  row: TeamRowLike | null | undefined,
+  now?: Date | number,
 ): string[] {
   // Expired grant = no permissions at all (an allow window cannot
   // revive it; renewal is the activity owner's explicit act).
@@ -739,14 +1018,17 @@ export function effectiveTeamPermissions(
   const out = new Set<string>();
   if (Array.isArray(row.permissions)) {
     for (const p of row.permissions) {
-      if (typeof p === 'string' && TEAM_GRANTABLE_PERMISSIONS.has(p)) out.add(p);
+      if (typeof p === 'string' && TEAM_GRANTABLE_PERMISSIONS.has(p))
+        out.add(p);
     }
   }
   for (const w of windows) {
-    if (w.code !== null && w.effect === 'allow' && windowActiveAt(w, nowMs)) out.add(w.code);
+    if (w.code !== null && w.effect === 'allow' && windowActiveAt(w, nowMs))
+      out.add(w.code);
   }
   for (const w of windows) {
-    if (w.code !== null && w.effect === 'deny' && windowActiveAt(w, nowMs)) out.delete(w.code);
+    if (w.code !== null && w.effect === 'deny' && windowActiveAt(w, nowMs))
+      out.delete(w.code);
   }
   return [...out].sort();
 }
@@ -757,22 +1039,28 @@ export function effectiveTeamPermissions(
  *  يقفل البديل، ومنع subscriptions.view يقفل الكود نفسه حتى لو
  *  payments.view شغّالة. */
 export function teamRowGrants(
-  row: TeamRowLike | null | undefined, code: string, now?: Date | number,
+  row: TeamRowLike | null | undefined,
+  code: string,
+  now?: Date | number,
 ): boolean {
   if (!row || !TEAM_GRANTABLE_PERMISSIONS.has(code)) return false;
   if (isGrantExpired(row.expiresAt, nowMsOf(now))) return false;
   const eff = effectiveTeamPermissions(row, now);
   if (eff.includes(code)) return true;
-  if (code === 'subscriptions.view'
-    && eff.includes('payments.view')
-    && !teamRowDenies(row, 'subscriptions.view', now)) return true;
+  if (
+    code === 'subscriptions.view' &&
+    eff.includes('payments.view') &&
+    !teamRowDenies(row, 'subscriptions.view', now)
+  )
+    return true;
   return false;
 }
 
 /** النوافذ السليمة غير المنتهية (شغّالة + مستقبلية) للعرض على
  *  صاحب النشاط/الموظف — المشوّهة والمنتهية ما تتعرضش. */
 export function visibleTeamWindows(
-  row: TeamRowLike | null | undefined, now?: Date | number,
+  row: TeamRowLike | null | undefined,
+  now?: Date | number,
 ): TeamPermissionWindow[] {
   const nowMs = nowMsOf(now);
   return parseTeamPermissionWindows(row)
@@ -800,12 +1088,19 @@ export function invitationPermissionWindowsView(
   now?: Date | number,
 ): TeamPermissionWindow[] {
   const nowMs = nowMsOf(now);
-  const createdMs = row?.createdAt instanceof Date
-    ? row.createdAt.getTime()
-    : typeof row?.createdAt === 'string' ? Date.parse(row.createdAt) : NaN;
+  const createdMs =
+    row?.createdAt instanceof Date
+      ? row.createdAt.getTime()
+      : typeof row?.createdAt === 'string'
+        ? Date.parse(row.createdAt)
+        : NaN;
   return parseTeamPermissionWindows(row)
-    .filter((w) => w.wellFormed && (w.endsMs > nowMs
-      || (Number.isFinite(createdMs) && w.startsMs <= createdMs + 60_000)))
+    .filter(
+      (w) =>
+        w.wellFormed &&
+        (w.endsMs > nowMs ||
+          (Number.isFinite(createdMs) && w.startsMs <= createdMs + 60_000)),
+    )
     .sort((a, b) => a.startsMs - b.startsMs)
     .map((w) => ({
       id: String(w.raw.id),
@@ -828,14 +1123,17 @@ export function materializeInvitationPermissionWindows(
   now?: Date | number,
 ): TeamPermissionWindow[] {
   const nowMs = nowMsOf(now);
-  const createdMs = row?.createdAt instanceof Date
-    ? row.createdAt.getTime()
-    : typeof row?.createdAt === 'string' ? Date.parse(row.createdAt) : NaN;
+  const createdMs =
+    row?.createdAt instanceof Date
+      ? row.createdAt.getTime()
+      : typeof row?.createdAt === 'string'
+        ? Date.parse(row.createdAt)
+        : NaN;
   const out: TeamPermissionWindow[] = [];
   for (const w of parseTeamPermissionWindows(row)) {
     if (!w.wellFormed) continue;
-    const durationWindow = Number.isFinite(createdMs)
-      && w.startsMs <= createdMs + 60_000;
+    const durationWindow =
+      Number.isFinite(createdMs) && w.startsMs <= createdMs + 60_000;
     let startsMs = w.startsMs;
     let endsMs = w.endsMs;
     if (durationWindow) {
@@ -863,14 +1161,27 @@ export const TEAM_WINDOW_MAX_NON_EXPIRED = 50;
 const TEAM_WINDOW_ISO_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
-function parseTeamPermissionWindowDate(value: unknown, fieldAr: string): number {
-  const m = typeof value === 'string' ? TEAM_WINDOW_ISO_RE.exec(value.trim()) : null;
+function parseTeamPermissionWindowDate(
+  value: unknown,
+  fieldAr: string,
+): number {
+  const m =
+    typeof value === 'string' ? TEAM_WINDOW_ISO_RE.exec(value.trim()) : null;
   if (!m) {
-    throw new Error(`${fieldAr} لازم يكون تاريخًا ووقتًا كاملين بتوقيت واضح (ISO)`);
+    throw new Error(
+      `${fieldAr} لازم يكون تاريخًا ووقتًا كاملين بتوقيت واضح (ISO)`,
+    );
   }
   const [, , mo, d, h, mi, sec] = m;
-  if (Number(mo) < 1 || Number(mo) > 12 || Number(d) < 1 || Number(d) > 31
-    || Number(h) > 23 || Number(mi) > 59 || Number(sec ?? 0) > 59) {
+  if (
+    Number(mo) < 1 ||
+    Number(mo) > 12 ||
+    Number(d) < 1 ||
+    Number(d) > 31 ||
+    Number(h) > 23 ||
+    Number(mi) > 59 ||
+    Number(sec ?? 0) > 59
+  ) {
     throw new Error(`${fieldAr} مش تاريخ صحيح`);
   }
   const ms = Date.parse((value as string).trim());
@@ -886,25 +1197,35 @@ export function buildTeamPermissionWindow(
   opts: { createdBy: string; id: string; now?: Date | number },
 ): TeamPermissionWindow {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('النافذة المؤقتة لازم تكون بيانات فيها الصلاحية ونوعها ونهايتها');
+    throw new Error(
+      'النافذة المؤقتة لازم تكون بيانات فيها الصلاحية ونوعها ونهايتها',
+    );
   }
   const dto = input as Record<string, unknown>;
   for (const key of Object.keys(dto)) {
     if (!['code', 'effect', 'startsAt', 'endsAt'].includes(key)) {
-      throw new Error(`الحقل «${key}» مش مسموح في النافذة المؤقتة — المعرّف والمنشئ بيتحطوا من الخادم`);
+      throw new Error(
+        `الحقل «${key}» مش مسموح في النافذة المؤقتة — المعرّف والمنشئ بيتحطوا من الخادم`,
+      );
     }
   }
   const code = dto.code === undefined ? null : dto.code;
-  if (code !== null && (typeof code !== 'string' || !TEAM_GRANTABLE_PERMISSIONS.has(code))) {
-    throw new Error('الصلاحية لازم تكون من صلاحيات جانب التاجر القابلة للمنح للموظفين، أو فاضية للعضوية كلها');
+  if (
+    code !== null &&
+    (typeof code !== 'string' || !TEAM_GRANTABLE_PERMISSIONS.has(code))
+  ) {
+    throw new Error(
+      'الصلاحية لازم تكون من صلاحيات جانب التاجر القابلة للمنح للموظفين، أو فاضية للعضوية كلها',
+    );
   }
   if (dto.effect !== 'allow' && dto.effect !== 'deny') {
     throw new Error('نوع النافذة لازم يكون سماحًا مؤقتًا أو منعًا مؤقتًا');
   }
   const nowMs = nowMsOf(opts.now);
-  const startsMs = dto.startsAt === undefined || dto.startsAt === null
-    ? nowMs
-    : parseTeamPermissionWindowDate(dto.startsAt, 'بداية النافذة');
+  const startsMs =
+    dto.startsAt === undefined || dto.startsAt === null
+      ? nowMs
+      : parseTeamPermissionWindowDate(dto.startsAt, 'بداية النافذة');
   if (dto.endsAt === undefined || dto.endsAt === null) {
     throw new Error('نهاية النافذة إجبارية — الخيار المؤقت لازم له مدة تنتهي');
   }
@@ -913,7 +1234,9 @@ export function buildTeamPermissionWindow(
     throw new Error('بداية النافذة لازم تكون قبل نهايتها');
   }
   if (endsMs - startsMs > TEAM_WINDOW_MAX_DURATION_MS) {
-    throw new Error('مدة النافذة المؤقتة أقصاها سنة (٣٦٦ يوم) — جدّدها بعد كده لو لزم');
+    throw new Error(
+      'مدة النافذة المؤقتة أقصاها سنة (٣٦٦ يوم) — جدّدها بعد كده لو لزم',
+    );
   }
   return {
     id: opts.id,
@@ -927,16 +1250,21 @@ export function buildTeamPermissionWindow(
 }
 
 function assertNoWindowOverlap(
-  existing: ParsedTeamPermissionWindow[], candidate: TeamPermissionWindow,
+  existing: ParsedTeamPermissionWindow[],
+  candidate: TeamPermissionWindow,
 ): void {
   const startsMs = Date.parse(candidate.startsAt);
   const endsMs = Date.parse(candidate.endsAt);
-  const clash = existing.some((w) => w.code === candidate.code
-    && w.startsMs < endsMs && startsMs < w.endsMs);
+  const clash = existing.some(
+    (w) =>
+      w.code === candidate.code && w.startsMs < endsMs && startsMs < w.endsMs,
+  );
   if (clash) {
-    throw new Error(candidate.code === null
-      ? 'في نافذة مؤقتة للعضوية كلها بتتقاطع مع المدة دي — عدّل المدة أو احذف النافذة القديمة الأول'
-      : 'في نافذة مؤقتة لنفس الصلاحية بتتقاطع مع المدة دي — عدّل المدة أو احذف النافذة القديمة الأول');
+    throw new Error(
+      candidate.code === null
+        ? 'في نافذة مؤقتة للعضوية كلها بتتقاطع مع المدة دي — عدّل المدة أو احذف النافذة القديمة الأول'
+        : 'في نافذة مؤقتة لنفس الصلاحية بتتقاطع مع المدة دي — عدّل المدة أو احذف النافذة القديمة الأول',
+    );
   }
 }
 
@@ -945,20 +1273,33 @@ function assertNoWindowOverlap(
  *  والسقف ٥٠ نافذة غير منتهية للعضو. المشوّه المخزن يفضل زي ما
  *  هو (لا حذف صامت) بس ما يمنحش. يرمي Error عربي. */
 export function mergeTeamPermissionWindow(
-  row: TeamRowLike | null | undefined, candidate: TeamPermissionWindow, now?: Date | number,
+  row: TeamRowLike | null | undefined,
+  candidate: TeamPermissionWindow,
+  now?: Date | number,
 ): TeamPermissionWindow[] {
   const nowMs = nowMsOf(now);
-  const stored = Array.isArray(row?.permissionWindows) ? row.permissionWindows : [];
+  const stored = Array.isArray(row?.permissionWindows)
+    ? row.permissionWindows
+    : [];
   const parsed = parseTeamPermissionWindows(row);
   const keptParsed = parsed.filter((w) => w.endsMs > nowMs);
   assertNoWindowOverlap(keptParsed, candidate);
   if (keptParsed.length + 1 > TEAM_WINDOW_MAX_NON_EXPIRED) {
-    throw new Error(`أقصى عدد نوافذ مؤقتة غير منتهية للموظف ${TEAM_WINDOW_MAX_NON_EXPIRED} — احذف نافذة قديمة الأول`);
+    throw new Error(
+      `أقصى عدد نوافذ مؤقتة غير منتهية للموظف ${TEAM_WINDOW_MAX_NON_EXPIRED} — احذف نافذة قديمة الأول`,
+    );
   }
   const expiredRaw = new Set(
-    parsed.filter((w) => w.endsMs <= nowMs).map((w) => w.raw));
+    parsed.filter((w) => w.endsMs <= nowMs).map((w) => w.raw),
+  );
   const kept = stored.filter(
-    (item) => !(item && typeof item === 'object' && expiredRaw.has(item as Record<string, unknown>)));
+    (item) =>
+      !(
+        item &&
+        typeof item === 'object' &&
+        expiredRaw.has(item as Record<string, unknown>)
+      ),
+  );
   return [...(kept as TeamPermissionWindow[]), candidate];
 }
 
@@ -979,7 +1320,9 @@ export function buildTeamPermissionWindows(
     let w: TeamPermissionWindow;
     try {
       w = buildTeamPermissionWindow(item, {
-        createdBy: opts.createdBy, id: opts.newId(), now: nowMs,
+        createdBy: opts.createdBy,
+        id: opts.newId(),
+        now: nowMs,
       });
     } catch (e) {
       // An already-expired window with no explicit startsAt is dropped,
@@ -987,17 +1330,27 @@ export function buildTeamPermissionWindows(
       // startsAt to now, which is after a past endsAt. It grants
       // nothing; explicit startsAt >= endsAt stays a hard error.
       const dto = (item ?? {}) as Record<string, unknown>;
-      const endsMs = typeof dto.endsAt === 'string' ? Date.parse(dto.endsAt) : NaN;
-      if ((dto.startsAt === undefined || dto.startsAt === null)
-        && Number.isFinite(endsMs) && endsMs <= nowMs) continue;
+      const endsMs =
+        typeof dto.endsAt === 'string' ? Date.parse(dto.endsAt) : NaN;
+      if (
+        (dto.startsAt === undefined || dto.startsAt === null) &&
+        Number.isFinite(endsMs) &&
+        endsMs <= nowMs
+      )
+        continue;
       throw e;
     }
     if (Date.parse(w.endsAt) <= nowMs) continue; // منتهية: تنظيف
-    assertNoWindowOverlap(parseTeamPermissionWindows({ permissionWindows: built }), w);
+    assertNoWindowOverlap(
+      parseTeamPermissionWindows({ permissionWindows: built }),
+      w,
+    );
     built.push(w);
   }
   if (built.length > TEAM_WINDOW_MAX_NON_EXPIRED) {
-    throw new Error(`أقصى عدد نوافذ مؤقتة غير منتهية للموظف ${TEAM_WINDOW_MAX_NON_EXPIRED}`);
+    throw new Error(
+      `أقصى عدد نوافذ مؤقتة غير منتهية للموظف ${TEAM_WINDOW_MAX_NON_EXPIRED}`,
+    );
   }
   return built;
 }
@@ -1022,8 +1375,16 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'notifications.view': ['عرض إشعارات النشاط', 'النشاط', false],
   'badges.view': ['عرض شارات النشاط', 'النشاط', false],
   'tickets.view': ['عرض تذاكر الدعم', 'الدعم', false],
-  'vendor_team.manage': ['عرض فريق النشاط (المنح لصاحب النشاط بس)', 'الفريق', false],
-  'payments.view': ['عرض مدفوعات وتقارير النشاط المالية', 'الفلوس والتقارير', true],
+  'vendor_team.manage': [
+    'عرض فريق النشاط (المنح لصاحب النشاط بس)',
+    'الفريق',
+    false,
+  ],
+  'payments.view': [
+    'عرض مدفوعات وتقارير النشاط المالية',
+    'الفلوس والتقارير',
+    true,
+  ],
   'subscriptions.view': ['عرض اشتراك وعمولة النشاط', 'الفلوس والتقارير', true],
   'wallet.view': ['عرض محفظة الاستردادات', 'الفلوس والتقارير', true],
   'refunds.view': ['عرض طلبات الاسترداد', 'الاستردادات', true],
@@ -1034,12 +1395,20 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'orders.confirm_payment': ['تأكيد/رفض إيصالات دفع الطلبات', 'الطلبات', true],
   'orders.cancel': ['إلغاء طلبات النشاط', 'الطلبات', true],
   'bookings.view': ['عرض حجوزات النشاط', 'الحجوزات', false],
-  'bookings.confirm_payment': ['تأكيد/رفض إيصالات دفع الحجوزات', 'الحجوزات', true],
+  'bookings.confirm_payment': [
+    'تأكيد/رفض إيصالات دفع الحجوزات',
+    'الحجوزات',
+    true,
+  ],
   'bookings.cancel': ['إلغاء حجوزات النشاط', 'الحجوزات', true],
   'bookings.reschedule': ['إعادة جدولة الحجوزات', 'الحجوزات', false],
   'products.view': ['عرض منتجات/خدمات النشاط', 'المنتجات والخدمات', false],
   'products.create': ['إضافة منتجات/خدمات', 'المنتجات والخدمات', false],
-  'products.update': ['تعديل المنتجات/الخدمات والأسعار', 'المنتجات والخدمات', false],
+  'products.update': [
+    'تعديل المنتجات/الخدمات والأسعار',
+    'المنتجات والخدمات',
+    false,
+  ],
   'products.delete': ['حذف منتجات/خدمات', 'المنتجات والخدمات', true],
   'resources.create': ['إضافة موارد قابلة للحجز', 'الحجوزات', true],
   'deliveries.view': ['عرض مهام التوصيل', 'التوصيل', false],
@@ -1047,26 +1416,58 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'deliveries.accept': ['قبول مهام توصيل (مندوب)', 'التوصيل', false],
   'deliveries.update_status': ['تحديث حالة التوصيل (مندوب)', 'التوصيل', false],
   'service_requests.view': ['عرض طلبات الخدمة', 'طلبات الخدمة', false],
-  'service_requests.manage': ['إدارة طلبات الخدمة وعروضها', 'طلبات الخدمة', false],
+  'service_requests.manage': [
+    'إدارة طلبات الخدمة وعروضها',
+    'طلبات الخدمة',
+    false,
+  ],
   'hall-pricing.view': ['عرض أسعار القاعات', 'القاعات والمعاينات', false],
   'hall-pricing.manage': ['ضبط أسعار القاعات', 'القاعات والمعاينات', true],
   'viewing.view': ['عرض طلبات المعاينة', 'القاعات والمعاينات', false],
-  'viewing.manage': ['إدارة طلبات المعاينة ومواعيدها', 'القاعات والمعاينات', false],
+  'viewing.manage': [
+    'إدارة طلبات المعاينة ومواعيدها',
+    'القاعات والمعاينات',
+    false,
+  ],
   'ads.view': ['عرض إعلانات النشاط', 'الإعلانات والوظائف', false],
   'ads.create': ['نشر إعلانات باسم النشاط', 'الإعلانات والوظائف', false],
   'jobs.create': ['نشر وظائف باسم النشاط', 'الإعلانات والوظائف', false],
   // Own-activity delegation (Ahmed 2026-12-15) — every one sensitive
   // (explicit grant only), scoped to this activity's rows only.
-  'coupons.manage': ['إدارة كوبونات النشاط (إنشاء/تعديل/حذف كوبونات نشاطك بس)', 'الكوبونات', true],
+  'coupons.manage': [
+    'إدارة كوبونات النشاط (إنشاء/تعديل/حذف كوبونات نشاطك بس)',
+    'الكوبونات',
+    true,
+  ],
   'orders.delete': ['حذف طلبات النشاط نهائيًا', 'الطلبات', true],
   'bookings.delete': ['حذف حجوزات النشاط نهائيًا', 'الحجوزات', true],
-  'deliveries.delete': ['حذف مهام توصيل طلبات النشاط وفك كود التسليم', 'التوصيل', true],
-  'service_requests.delete': ['حذف طلبات خدمة النشاط نهائيًا', 'طلبات الخدمة', true],
+  'deliveries.delete': [
+    'حذف مهام توصيل طلبات النشاط وفك كود التسليم',
+    'التوصيل',
+    true,
+  ],
+  'service_requests.delete': [
+    'حذف طلبات خدمة النشاط نهائيًا',
+    'طلبات الخدمة',
+    true,
+  ],
   'reviews.delete': ['حذف تقييمات النشاط', 'التقييمات', true],
-  'ads.manage': ['إدارة إعلانات النشاط (مراجعة/تعديل إعلانات نشاطك بس)', 'الإعلانات والوظائف', true],
+  'ads.manage': [
+    'إدارة إعلانات النشاط (مراجعة/تعديل إعلانات نشاطك بس)',
+    'الإعلانات والوظائف',
+    true,
+  ],
   'ads.delete': ['حذف إعلانات النشاط نهائيًا', 'الإعلانات والوظائف', true],
-  'refunds.execute': ['تنفيذ استردادات طلبات/حجوزات النشاط واعتمادها', 'الاستردادات', true],
-  'viewing.delete': ['حذف طلبات معاينة النشاط نهائيًا', 'القاعات والمعاينات', true],
+  'refunds.execute': [
+    'تنفيذ استردادات طلبات/حجوزات النشاط واعتمادها',
+    'الاستردادات',
+    true,
+  ],
+  'viewing.delete': [
+    'حذف طلبات معاينة النشاط نهائيًا',
+    'القاعات والمعاينات',
+    true,
+  ],
 };
 
 /** Money-sensitive team codes: default OFF for every employee —
@@ -1085,54 +1486,125 @@ export function isTeamSensitivePermission(code: string): boolean {
 }
 
 const TEAM_OPTION_COMMON = [
-  'vendors.view', 'vendors.update_own', 'categories.view',
-  'notifications.view', 'badges.view', 'tickets.view',
-  'vendor_team.manage', 'payments.view', 'subscriptions.view',
-  'ads.view', 'ads.create', 'jobs.create',
+  'vendors.view',
+  'vendors.update_own',
+  'categories.view',
+  'notifications.view',
+  'badges.view',
+  'tickets.view',
+  'vendor_team.manage',
+  'payments.view',
+  'subscriptions.view',
+  'ads.view',
+  'ads.create',
+  'jobs.create',
   // Own-activity sensitive codes every activity can delegate.
-  'coupons.manage', 'reviews.delete', 'ads.manage', 'ads.delete',
+  'coupons.manage',
+  'reviews.delete',
+  'ads.manage',
+  'ads.delete',
 ];
 // refunds.create صلاحية عميل (هو اللي يطلب الاسترداد) مش جانب
 // تاجر قابل للمنح — برّه كتالوج الموظفين عمدًا، لا وعد كاذب.
 const TEAM_OPTION_ORDERS = [
-  'orders.view', 'orders.update_status', 'orders.confirm_payment',
-  'orders.cancel', 'orders.delete', 'refunds.view',
-  'refunds.cash_proof', 'refunds.execute', 'wallet.view',
+  'orders.view',
+  'orders.update_status',
+  'orders.confirm_payment',
+  'orders.cancel',
+  'orders.delete',
+  'refunds.view',
+  'refunds.cash_proof',
+  'refunds.execute',
+  'wallet.view',
 ];
 const TEAM_OPTION_BOOKINGS = [
-  'bookings.view', 'bookings.confirm_payment', 'bookings.cancel',
-  'bookings.delete', 'bookings.reschedule', 'resources.create',
-  'refunds.view', 'refunds.cash_proof', 'refunds.execute', 'wallet.view',
+  'bookings.view',
+  'bookings.confirm_payment',
+  'bookings.cancel',
+  'bookings.delete',
+  'bookings.reschedule',
+  'resources.create',
+  'refunds.view',
+  'refunds.cash_proof',
+  'refunds.execute',
+  'wallet.view',
 ];
 const TEAM_OPTION_PRODUCTS = [
-  'products.view', 'products.create', 'products.update', 'products.delete',
+  'products.view',
+  'products.create',
+  'products.update',
+  'products.delete',
 ];
-const TEAM_OPTION_DELIVERY = ['deliveries.view', 'deliveries.assign', 'deliveries.delete'];
+const TEAM_OPTION_DELIVERY = [
+  'deliveries.view',
+  'deliveries.assign',
+  'deliveries.delete',
+];
 const TEAM_OPTION_HALL = [
-  'hall-pricing.view', 'hall-pricing.manage', 'viewing.view', 'viewing.manage',
+  'hall-pricing.view',
+  'hall-pricing.manage',
+  'viewing.view',
+  'viewing.manage',
   'viewing.delete',
 ];
 
 const TEAM_OPTION_BY_SLUG: Record<string, string[]> = {
-  restaurants: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
-  pharmacies: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
-  supermarkets: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
-  fashion: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
-  mobiles: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
-  shops: [...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_DELIVERY],
-  sports: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL],
+  restaurants: [
+    ...TEAM_OPTION_ORDERS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_DELIVERY,
+  ],
+  pharmacies: [
+    ...TEAM_OPTION_ORDERS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_DELIVERY,
+  ],
+  supermarkets: [
+    ...TEAM_OPTION_ORDERS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_DELIVERY,
+  ],
+  fashion: [
+    ...TEAM_OPTION_ORDERS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_DELIVERY,
+  ],
+  mobiles: [
+    ...TEAM_OPTION_ORDERS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_DELIVERY,
+  ],
+  shops: [
+    ...TEAM_OPTION_ORDERS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_DELIVERY,
+  ],
+  sports: [
+    ...TEAM_OPTION_BOOKINGS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_HALL,
+  ],
   doctors: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS],
   education: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS],
-  events: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL],
+  events: [
+    ...TEAM_OPTION_BOOKINGS,
+    ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_HALL,
+  ],
   outings: [...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS],
   'home-services': [
-    'service_requests.view', 'service_requests.manage',
+    'service_requests.view',
+    'service_requests.manage',
     'service_requests.delete',
-    ...TEAM_OPTION_ORDERS, ...TEAM_OPTION_PRODUCTS,
+    ...TEAM_OPTION_ORDERS,
+    ...TEAM_OPTION_PRODUCTS,
   ],
   transport: [
-    ...TEAM_OPTION_DELIVERY, 'deliveries.accept', 'deliveries.update_status',
-    'orders.view', 'wallet.view',
+    ...TEAM_OPTION_DELIVERY,
+    'deliveries.accept',
+    'deliveries.update_status',
+    'orders.view',
+    'wallet.view',
   ],
   'real-estate': [...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL],
   jobs: [...TEAM_OPTION_PRODUCTS],
@@ -1149,9 +1621,15 @@ export function teamPermissionOptionsForActivity(
   if (categorySlug === 'cars') {
     // تأجير السيارات قسم مدفوع بالحجز؛ المستعملة/الجديدة/الورشة
     // بلا دفع داخل التطبيق (منتجات وإعلانات ومعاينة بس).
-    codes = carsKind === 'rental'
-      ? [...TEAM_OPTION_COMMON, ...TEAM_OPTION_BOOKINGS, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL]
-      : [...TEAM_OPTION_COMMON, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL];
+    codes =
+      carsKind === 'rental'
+        ? [
+            ...TEAM_OPTION_COMMON,
+            ...TEAM_OPTION_BOOKINGS,
+            ...TEAM_OPTION_PRODUCTS,
+            ...TEAM_OPTION_HALL,
+          ]
+        : [...TEAM_OPTION_COMMON, ...TEAM_OPTION_PRODUCTS, ...TEAM_OPTION_HALL];
   } else if (categorySlug && categorySlug in TEAM_OPTION_BY_SLUG) {
     codes = [...TEAM_OPTION_COMMON, ...TEAM_OPTION_BY_SLUG[categorySlug]];
   } else {
@@ -1163,14 +1641,17 @@ export function teamPermissionOptionsForActivity(
   for (const code of codes) {
     if (seen.has(code) || !TEAM_GRANTABLE_PERMISSIONS.has(code)) continue;
     seen.add(code);
-    const [labelAr, groupAr, labelledSensitive] = TEAM_OPTION_LABELS[code]
-      ?? [code, 'خيارات إضافية', false];
+    const [labelAr, groupAr, labelledSensitive] = TEAM_OPTION_LABELS[code] ?? [
+      code,
+      'خيارات إضافية',
+      false,
+    ];
     // Sensitive-off-by-default (OPEN POLICY): the catalogue flag the
     // UI presets strip on is the canonical sensitive set, so a code
     // sensitive in the frontend (products.delete/resources.create)
     // can never arrive here labelled safe.
-    const moneySensitive = labelledSensitive
-      || SENSITIVE_TEAM_PERMISSIONS.has(code);
+    const moneySensitive =
+      labelledSensitive || SENSITIVE_TEAM_PERMISSIONS.has(code);
     out.push({ code, labelAr, groupAr, moneySensitive });
   }
   return out;
@@ -1189,13 +1670,17 @@ export function teamPermissionLabelAr(code: string | null | undefined): string {
  *  accept isGrantablePermission codes from role-permissions.ts, so
  *  custom-role-only codes are switchable too; '*' never is.)
  *  Vendor/employee scope stays TEAM_GRANTABLE only. */
-export const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set([
-  ...Object.values(BASE_ROLE_PERMISSIONS).flat(),
-  ...ADMIN_PERMISSIONS,
-  // Route/service codes in neither list — still real, delegable
-  // options the owner must be able to switch for a duration.
-  'stale_orders.cancel', 'stale_orders.manage', 'viewing.delete',
-].filter((p) => p !== '*'));
+export const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set(
+  [
+    ...Object.values(BASE_ROLE_PERMISSIONS).flat(),
+    ...ADMIN_PERMISSIONS,
+    // Route/service codes in neither list — still real, delegable
+    // options the owner must be able to switch for a duration.
+    'stale_orders.cancel',
+    'stale_orders.manage',
+    'viewing.delete',
+  ].filter((p) => p !== '*'),
+);
 
 /** Load toggle rows for the given keys/scopes in ONE indexed query.
  *  A missing table (code deployed before its migration ran) reads
@@ -1213,7 +1698,9 @@ export async function optionToggleRows(
     if (!repo || typeof repo.find !== 'function') return [];
     return await repo.find({
       where: clauses.map((c) => ({
-        optionKey: In(optionKeys), scope: c.scope, scopeId: c.scopeId,
+        optionKey: In(optionKeys),
+        scope: c.scope,
+        scopeId: c.scopeId,
       })),
     });
   } catch (e) {
@@ -1227,7 +1714,9 @@ export async function optionToggleRows(
  *  for this user, or null. Enable at these scopes never grants —
  *  it only lifts a veto — so only `vetoed` matters here. */
 export async function platformOptionVeto(
-  ds: DataSource | EntityManager, userId: string, perms: string[],
+  ds: DataSource | EntityManager,
+  userId: string,
+  perms: string[],
   now: Date = new Date(),
 ): Promise<{ perm: string; source: OptionToggleScope } | null> {
   const rows = await optionToggleRows(ds, perms, [
@@ -1236,7 +1725,10 @@ export async function platformOptionVeto(
   ]);
   for (const perm of perms) {
     const r = resolveOptionToggle(
-      rows.filter((x) => x.optionKey === perm), true, now);
+      rows.filter((x) => x.optionKey === perm),
+      true,
+      now,
+    );
     if (r.vetoed) return { perm, source: r.source as OptionToggleScope };
   }
   return null;
@@ -1250,17 +1742,26 @@ export async function platformOptionVeto(
  *  explicit disable at any scope vetoes. */
 export async function teamOptionEnabled(
   ds: DataSource | EntityManager,
-  vendorId: string, userId: string, perm: string,
+  vendorId: string,
+  userId: string,
+  perm: string,
   teamRowGrants: boolean,
   now: Date = new Date(),
 ): Promise<boolean> {
   if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)) return false;
-  const rows = await optionToggleRows(ds, [perm], [
-    { scope: 'global', scopeId: '' },
-    { scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId }) },
-    { scope: 'employee', scopeId: toggleScopeId('employee', { vendorId, userId }) },
-    { scope: 'user', scopeId: userId },
-  ]);
+  const rows = await optionToggleRows(
+    ds,
+    [perm],
+    [
+      { scope: 'global', scopeId: '' },
+      { scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId }) },
+      {
+        scope: 'employee',
+        scopeId: toggleScopeId('employee', { vendorId, userId }),
+      },
+      { scope: 'user', scopeId: userId },
+    ],
+  );
   const r = resolveOptionToggle(rows, teamRowGrants, now);
   if (r.vetoed) return false;
   if (teamRowGrants) return true;
@@ -1280,8 +1781,13 @@ export async function teamRowGrantsWithToggles(
 ): Promise<boolean> {
   if (!row || !teamMembershipActive(row)) return false;
   if (teamRowDenies(row, perm) || teamRowDenies(row, null)) return false;
-  return teamOptionEnabled(ds, row.vendorId, row.userId, perm,
-    teamRowGrants(row, perm));
+  return teamOptionEnabled(
+    ds,
+    row.vendorId,
+    row.userId,
+    perm,
+    teamRowGrants(row, perm),
+  );
 }
 
 /** Effective team permissions incl. toggles, in ONE toggle query:
@@ -1297,12 +1803,25 @@ export async function effectiveTeamPermissionsWithToggles(
   const base = new Set(effectiveTeamPermissions(row));
   let rows: OptionToggleRow[] = [];
   try {
-    rows = await optionToggleRows(ds, [...TEAM_GRANTABLE_PERMISSIONS], [
-      { scope: 'global', scopeId: '' },
-      { scope: 'vendor', scopeId: toggleScopeId('vendor', { vendorId: row.vendorId }) },
-      { scope: 'employee', scopeId: toggleScopeId('employee', { vendorId: row.vendorId, userId: row.userId }) },
-      { scope: 'user', scopeId: row.userId },
-    ]);
+    rows = await optionToggleRows(
+      ds,
+      [...TEAM_GRANTABLE_PERMISSIONS],
+      [
+        { scope: 'global', scopeId: '' },
+        {
+          scope: 'vendor',
+          scopeId: toggleScopeId('vendor', { vendorId: row.vendorId }),
+        },
+        {
+          scope: 'employee',
+          scopeId: toggleScopeId('employee', {
+            vendorId: row.vendorId,
+            userId: row.userId,
+          }),
+        },
+        { scope: 'user', scopeId: row.userId },
+      ],
+    );
   } catch {
     return [...base].sort();
   }
@@ -1310,9 +1829,14 @@ export async function effectiveTeamPermissionsWithToggles(
   for (const perm of TEAM_GRANTABLE_PERMISSIONS) {
     if (teamRowDenies(row, perm) || teamRowDenies(row, null)) continue;
     const r = resolveOptionToggle(
-      rows.filter((x) => x.optionKey === perm), base.has(perm));
+      rows.filter((x) => x.optionKey === perm),
+      base.has(perm),
+    );
     if (r.vetoed) continue;
-    if (base.has(perm) || (r.enabled && (r.source === 'vendor' || r.source === 'employee'))) {
+    if (
+      base.has(perm) ||
+      (r.enabled && (r.source === 'vendor' || r.source === 'employee'))
+    ) {
       out.add(perm);
     }
   }
@@ -1345,7 +1869,8 @@ export const PERM_GRANT_ACTIVITY_OWNER_ONLY =
 /** منح صلاحيات موظفي المنصة: مالك المنصة (دور admin في قاعدة
  *  البيانات) بس — أي موظف منصة، مهما كانت صلاحياته الممنوحة، 403. */
 export async function assertPlatformOwnerOnly(
-  ds: DataSource | EntityManager, user: AuthedUser,
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
 ): Promise<void> {
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (db?.role === 'admin') return;
@@ -1356,7 +1881,8 @@ export async function assertPlatformOwnerOnly(
  *  بس — موظف النشاط/الشركة وموظف المنصة ومالك المنصة بره نطاقه،
  *  أي حد غير صاحب النشاط 403. */
 export function assertActivityOwnerOnly(
-  vendor: { ownerId: string }, user: AuthedUser,
+  vendor: { ownerId: string },
+  user: AuthedUser,
 ): void {
   if (vendor.ownerId === user.id) return;
   throw new ForbiddenException(PERM_GRANT_ACTIVITY_OWNER_ONLY);
@@ -1373,7 +1899,8 @@ export function assertActivityOwnerOnly(
  *  is exempt — he is the principal, not a delegate. Delegation to
  *  OTHER people is untouched. */
 export async function assertNotSelfDealing(
-  ds: DataSource | EntityManager, user: AuthedUser,
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
   targetUserId: string | null | undefined,
 ): Promise<void> {
   if (!targetUserId || targetUserId !== user.id) return;
@@ -1384,11 +1911,14 @@ export async function assertNotSelfDealing(
     : null;
   if (db?.role === 'admin') return;
   throw new ForbiddenException(
-    'ماينفعش تقرّر في فلوسك أو حالتك أنت بصلاحية مفوَّضة — ده لمالك المنصة أو موظف تاني');
+    'ماينفعش تقرّر في فلوسك أو حالتك أنت بصلاحية مفوَّضة — ده لمالك المنصة أو موظف تاني',
+  );
 }
 
 export async function assertOwnerOrGranted(
-  ds: DataSource | EntityManager, user: AuthedUser, grantedPermissions: string[] = [],
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
+  grantedPermissions: string[] = [],
 ): Promise<void> {
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (db?.role === 'admin') return;
@@ -1416,8 +1946,10 @@ export async function assertOwnerOrGranted(
  *  any other vendor (direct ID) is 403. Unscoped platform staff keep
  *  the platform-wide grant; the platform owner always passes. */
 export async function assertOwnerOrGrantedForVendor(
-  ds: DataSource | EntityManager, user: AuthedUser,
-  vendorId: string | null | undefined, grantedPermissions: string[] = [],
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
+  vendorId: string | null | undefined,
+  grantedPermissions: string[] = [],
 ): Promise<void> {
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (db?.role === 'admin') return;
@@ -1428,27 +1960,46 @@ export async function assertOwnerOrGrantedForVendor(
     if (granted && !eff.scopeVendorId) return;
     // Phase1A.3: platform-only codes never become scoped-vendor
     // powers, not even on the scoped vendor itself.
-    if (vendorId && eff.scopeVendorId === vendorId
-      && grantedPermissions.some((p) => !isPlatformOnlyPermission(p)
-        && (eff.customRolePermissions ?? []).includes(p))) return;
+    if (
+      vendorId &&
+      eff.scopeVendorId === vendorId &&
+      grantedPermissions.some(
+        (p) =>
+          !isPlatformOnlyPermission(p) &&
+          (eff.customRolePermissions ?? []).includes(p),
+      )
+    )
+      return;
     // Own-activity delegation: an explicit team grant on THIS vendor
     // (incl. TEAM_OWN_ACTIVITY_PERMISSIONS) satisfies the re-check
     // for this vendor only — multi-activity isolation is the row.
     // Platform codes are not team-grantable, so they never pass here.
     if (vendorId) {
-      const team = await ds.getRepository(VendorTeamMember)
-        .findOne({ where: { userId: user.id, vendorId } }).catch(() => null);
+      const team = await ds
+        .getRepository(VendorTeamMember)
+        .findOne({ where: { userId: user.id, vendorId } })
+        .catch(() => null);
       if (team && teamMembershipActive(team)) {
         for (const perm of grantedPermissions) {
           if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)) continue;
           if (teamRowDenies(team, perm) || teamRowDenies(team, null)) continue;
-          if (await teamOptionEnabled(ds, vendorId, user.id, perm,
-            teamRowGrants(team, perm))) return;
+          if (
+            await teamOptionEnabled(
+              ds,
+              vendorId,
+              user.id,
+              perm,
+              teamRowGrants(team, perm),
+            )
+          )
+            return;
         }
       }
     }
   }
-  throw new ForbiddenException('الإجراء ده لمالك المنصة بس — وموظف النشاط في نطاق نشاطه بس');
+  throw new ForbiddenException(
+    'الإجراء ده لمالك المنصة بس — وموظف النشاط في نطاق نشاطه بس',
+  );
 }
 
 /** Phase1A.2 — scoped-staff check usable by services that only hold a
@@ -1456,8 +2007,10 @@ export async function assertOwnerOrGrantedForVendor(
  *  his scope is exactly this vendor (staffMayAccessVendor on the
  *  DB-resolved effective set). */
 export async function scopedStaffMayAccessVendor(
-  ds: DataSource | EntityManager, user: AuthedUser,
-  vendorId: string | null | undefined, perm: string,
+  ds: DataSource | EntityManager,
+  user: AuthedUser,
+  vendorId: string | null | undefined,
+  perm: string,
 ): Promise<boolean> {
   if (!vendorId) return false;
   const eff = await effectivePermissions(ds, user);
@@ -1469,16 +2022,26 @@ export async function scopedStaffMayAccessVendor(
  *  - موظف منصة: مديره في سلسلة Employee.managerId (لحد آخرها)
  *    مديره، ومالك المنصة مدير الكل.
  *  المالك نفسه ما لوش مدير (وحمايته الذاتية في isProtectedUser). */
-export async function isManagerOf(ds: DataSource | EntityManager, actorId: string, targetUserId: string): Promise<boolean> {
+export async function isManagerOf(
+  ds: DataSource | EntityManager,
+  actorId: string,
+  targetUserId: string,
+): Promise<boolean> {
   if (!actorId || !targetUserId || actorId === targetUserId) return false;
-  const actor = await ds.getRepository(User).findOne({ where: { id: actorId } });
+  const actor = await ds
+    .getRepository(User)
+    .findOne({ where: { id: actorId } });
   if (!actor || actor.role === 'admin') return false;
-  const target = await ds.getRepository(User).findOne({ where: { id: targetUserId } });
+  const target = await ds
+    .getRepository(User)
+    .findOne({ where: { id: targetUserId } });
   if (target?.role === 'admin') return true;
   // موظف تاجر -> صاحب النشاط مديره.
-  const teamRows = (await ds.getRepository(VendorTeamMember).find({
-    where: { userId: actorId },
-  })).filter((r) => teamMembershipActive(r));
+  const teamRows = (
+    await ds.getRepository(VendorTeamMember).find({
+      where: { userId: actorId },
+    })
+  ).filter((r) => teamMembershipActive(r));
   if (teamRows.length) {
     const vendors = await ds.getRepository(Vendor).find({
       where: teamRows.map((r) => ({ id: r.vendorId })),
@@ -1486,11 +2049,15 @@ export async function isManagerOf(ds: DataSource | EntityManager, actorId: strin
     if (vendors.some((v) => v.ownerId === targetUserId)) return true;
   }
   // موظف منصة -> سلسلة المديرين.
-  let emp = await ds.getRepository(Employee).findOne({ where: { userId: actorId } });
+  let emp = await ds
+    .getRepository(Employee)
+    .findOne({ where: { userId: actorId } });
   const seen = new Set<string>();
   while (emp?.managerId && !seen.has(emp.managerId)) {
     seen.add(emp.managerId);
-    const mgr = await ds.getRepository(Employee).findOne({ where: { id: emp.managerId } });
+    const mgr = await ds
+      .getRepository(Employee)
+      .findOne({ where: { id: emp.managerId } });
     if (!mgr) break;
     if (mgr.userId === targetUserId) return true;
     emp = mgr;
@@ -1524,36 +2091,60 @@ function privilegedPermissions(permissions: string[]): string[] {
   // موجودة في قائمة الأدمن وفي دور العميل الأساسي معًا — كل عميل
   // عنده، فمش امتياز. نفس تمييز teamGrantsAll فوق.
   return permissions.filter(
-    (p) => p === '*' || ADMIN_ONLY_PERMISSIONS.has(p) || !BASE_PERMISSION_SET.has(p),
+    (p) =>
+      p === '*' || ADMIN_ONLY_PERMISSIONS.has(p) || !BASE_PERMISSION_SET.has(p),
   );
 }
 export async function assertCanActOnUser(
-  ds: DataSource | EntityManager, actor: AuthedUser, targetUserId: string,
+  ds: DataSource | EntityManager,
+  actor: AuthedUser,
+  targetUserId: string,
 ): Promise<void> {
   if (!actor?.id || !targetUserId || actor.id === targetUserId) return;
-  const actorDb = await ds.getRepository(User).findOne({ where: { id: actor.id } });
+  const actorDb = await ds
+    .getRepository(User)
+    .findOne({ where: { id: actor.id } });
   if (actorDb?.role === 'admin') return;
-  const targetDb = await ds.getRepository(User).findOne({ where: { id: targetUserId } });
+  const targetDb = await ds
+    .getRepository(User)
+    .findOne({ where: { id: targetUserId } });
   if (!targetDb) return; // caller 404s on the missing row itself
   if (targetDb.role === 'admin') {
-    throw new ForbiddenException('ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل');
+    throw new ForbiddenException(
+      'ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل',
+    );
   }
   if (await isManagerOf(ds, actor.id, targetUserId)) {
     throw new ForbiddenException('ممنوع تتصرف في حساب مديرك — حماية التسلسل');
   }
-  const targetEffective = await effectivePermissions(ds, { ...actor, id: targetUserId });
-  const targetPrivileged = new Set(privilegedPermissions(targetEffective.permissions));
+  const targetEffective = await effectivePermissions(ds, {
+    ...actor,
+    id: targetUserId,
+  });
+  const targetPrivileged = new Set(
+    privilegedPermissions(targetEffective.permissions),
+  );
   if (targetDb.customRoleId) {
-    const role = await ds.getRepository(RoleEntity).findOne({ where: { id: targetDb.customRoleId } })
-      ?? await ds.getRepository(RoleEntity).findOne({ where: { name: targetDb.customRoleId } });
-    for (const p of privilegedPermissions(role?.permissions ?? [])) targetPrivileged.add(p);
+    const role =
+      (await ds
+        .getRepository(RoleEntity)
+        .findOne({ where: { id: targetDb.customRoleId } })) ??
+      (await ds
+        .getRepository(RoleEntity)
+        .findOne({ where: { name: targetDb.customRoleId } }));
+    for (const p of privilegedPermissions(role?.permissions ?? []))
+      targetPrivileged.add(p);
   }
   if (!targetPrivileged.size) return;
   const actorEffective = await effectivePermissions(ds, actor);
-  const actorPrivileged = new Set(privilegedPermissions(actorEffective.permissions));
+  const actorPrivileged = new Set(
+    privilegedPermissions(actorEffective.permissions),
+  );
   const missing = [...targetPrivileged].filter((p) => !actorPrivileged.has(p));
   if (missing.length) {
-    throw new ForbiddenException('ممنوع تتصرف في حساب صلاحياته أعلى من صلاحياتك — حماية التسلسل');
+    throw new ForbiddenException(
+      'ممنوع تتصرف في حساب صلاحياته أعلى من صلاحياتك — حماية التسلسل',
+    );
   }
 }
 
@@ -1564,7 +2155,9 @@ export function validateTeamPermissions(permissions: unknown): string[] {
   for (const p of permissions) {
     const code = String(p);
     if (!TEAM_GRANTABLE_PERMISSIONS.has(code)) {
-      throw new Error(`الصلاحية «${code}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`);
+      throw new Error(
+        `الصلاحية «${code}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`,
+      );
     }
     if (!out.includes(code)) out.push(code);
   }
@@ -1573,17 +2166,22 @@ export function validateTeamPermissions(permissions: unknown): string[] {
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
-  constructor(private reflector: Reflector, @InjectDataSource() private ds: DataSource) {}
+  constructor(
+    private reflector: Reflector,
+    @InjectDataSource() private ds: DataSource,
+  ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const required = this.reflector.getAllAndOverride<string[]>(PERMISSIONS_KEY, [
-      ctx.getHandler(), ctx.getClass(),
-    ]);
+    const required = this.reflector.getAllAndOverride<string[]>(
+      PERMISSIONS_KEY,
+      [ctx.getHandler(), ctx.getClass()],
+    );
     if (!required?.length) return true; // no permission metadata -> auth only
     const req = ctx.switchToHttp().getRequest<PermissionsRequest>();
     const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
-    const { permissions, scopeVendorId, customRolePermissions } = await effectivePermissions(this.ds, user);
+    const { permissions, scopeVendorId, customRolePermissions } =
+      await effectivePermissions(this.ds, user);
     req.effectivePermissions = permissions;
     req.scopeVendorId = scopeVendorId;
     // Timed option toggles (Ahmed 2026-12-15): a global/user disable
@@ -1599,7 +2197,9 @@ export class PermissionsGuard implements CanActivate {
         );
       }
     }
-    const ok = permissions.includes('*') || required.every((p) => permissions.includes(p));
+    const ok =
+      permissions.includes('*') ||
+      required.every((p) => permissions.includes(p));
     if (!ok) {
       // Round-2 audit B-1 — vendor team fallback: the route guard is
       // coarse (it only sees platform-wide effective permissions), while
@@ -1624,7 +2224,10 @@ export class PermissionsGuard implements CanActivate {
     // a team row at that vendor, his own customer row
     // (order/booking/refund/viewing/service-request/job application),
     // and his own courier task are never confined by the scope.
-    if (scopeVendorId && required.some((p) => (customRolePermissions ?? []).includes(p))) {
+    if (
+      scopeVendorId &&
+      required.some((p) => (customRolePermissions ?? []).includes(p))
+    ) {
       // Platform-management codes never ride along with a merchant
       // scope (PLATFORM_ONLY_PERMISSIONS — incl. ads.manage since
       // Phase1A.3: banners / ads report / packages / review have no
@@ -1636,26 +2239,41 @@ export class PermissionsGuard implements CanActivate {
         // activity's ad) is the vendor's own delegation, scoped by
         // teamGrantsAll to that row. No team grant = platform 403.
         if (await this.teamGrantsAll(req, user.id, required)) return true;
-        throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — الإجراء ده شغل إدارة منصة');
+        throw new ForbiddenException(
+          'صلاحياتك مقصورة على نشاطك المسند إليك — الإجراء ده شغل إدارة منصة',
+        );
       }
       await this.assertScopeConfines(req, user.id, scopeVendorId, required);
     }
     return true;
   }
 
-  private async assertScopeConfines(req: PermissionsRequest, userId: string, scopeVendorId: string, required: string[] = []): Promise<void> {
-    const strictNoTarget = required.some((p) => SCOPED_NO_TARGET_PLATFORM_PERMISSIONS.has(p));
+  private async assertScopeConfines(
+    req: PermissionsRequest,
+    userId: string,
+    scopeVendorId: string,
+    required: string[] = [],
+  ): Promise<void> {
+    const strictNoTarget = required.some((p) =>
+      SCOPED_NO_TARGET_PLATFORM_PERMISSIONS.has(p),
+    );
     const params = req?.params ?? {};
     const query = req?.query ?? {};
     const deny = () => {
-      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك');
+      throw new ForbiddenException(
+        'صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك',
+      );
     };
     let vendorId: string | null = null;
     let selfRow = false;
-    const vendorIdParam = typeof params.vendorId === 'string' && UUID_RE.test(params.vendorId)
-      ? params.vendorId : null;
-    const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
-      ? query.vendorId : null;
+    const vendorIdParam =
+      typeof params.vendorId === 'string' && UUID_RE.test(params.vendorId)
+        ? params.vendorId
+        : null;
+    const vendorIdQuery =
+      typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
+        ? query.vendorId
+        : null;
     const rawBodyVendorId = req?.body?.vendorId;
     const bodyVendorId =
       typeof rawBodyVendorId === 'string' && UUID_RE.test(rawBodyVendorId)
@@ -1671,37 +2289,79 @@ export class PermissionsGuard implements CanActivate {
     // only name the target when no :id row resolves one
     // (payments/vendor?vendorId=, POST /settlements {vendorId}).
     vendorId = vendorIdParam;
-    const id = typeof params.id === 'string' && UUID_RE.test(params.id) ? params.id : null;
+    const id =
+      typeof params.id === 'string' && UUID_RE.test(params.id)
+        ? params.id
+        : null;
     if (!vendorId && id) {
       const find = async (
         e: EntityTarget<ScopeTargetRow>,
         select: FindOptionsSelect<ScopeTargetRow>,
       ): Promise<ScopeTargetRow | null> =>
-        this.ds.getRepository(e).findOne({ where: { id }, select }).catch(() => null);
+        this.ds
+          .getRepository(e)
+          .findOne({ where: { id }, select })
+          .catch(() => null);
       const vendor = await find(Vendor, { id: true, ownerId: true });
-      if (vendor) { vendorId = vendor.id ?? null; selfRow = vendor.ownerId === userId; }
-      if (!vendorId) {
-        const order = await find(Order, { vendorId: true, userId: true });
-        if (order) { vendorId = order.vendorId ?? null; selfRow = order.userId === userId; if (!vendorId) { if (strictNoTarget) deny(); return; } }
+      if (vendor) {
+        vendorId = vendor.id ?? null;
+        selfRow = vendor.ownerId === userId;
       }
       if (!vendorId) {
-        const booking = await find(Booking, { vendorId: true, resourceId: true, userId: true });
+        const order = await find(Order, { vendorId: true, userId: true });
+        if (order) {
+          vendorId = order.vendorId ?? null;
+          selfRow = order.userId === userId;
+          if (!vendorId) {
+            if (strictNoTarget) deny();
+            return;
+          }
+        }
+      }
+      if (!vendorId) {
+        const booking = await find(Booking, {
+          vendorId: true,
+          resourceId: true,
+          userId: true,
+        });
         if (booking) {
           selfRow = booking.userId === userId;
           vendorId = booking.vendorId ?? null;
           if (!vendorId && booking.resourceId) {
-            const res = await this.ds.getRepository(BookableResource)
-              .findOne({ where: { id: booking.resourceId }, select: { vendorId: true } }).catch(() => null);
+            const res = await this.ds
+              .getRepository(BookableResource)
+              .findOne({
+                where: { id: booking.resourceId },
+                select: { vendorId: true },
+              })
+              .catch(() => null);
             vendorId = res?.vendorId ?? null;
           }
-          if (!vendorId) { if (strictNoTarget) deny(); return; }
+          if (!vendorId) {
+            if (strictNoTarget) deny();
+            return;
+          }
         }
       }
       if (!vendorId) {
-        for (const e of [Product, BookableResource, Subscription,
-          SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job,
-          ViewingRequest, Settlement, CommissionStatement]) {
-          const row = await find(e, { vendorId: true, ...(e === ViewingRequest || e === PaymentReceipt ? { userId: true } : {}) });
+        for (const e of [
+          Product,
+          BookableResource,
+          Subscription,
+          SubscriptionPaymentReceipt,
+          PaymentReceipt,
+          AdCampaign,
+          Job,
+          ViewingRequest,
+          Settlement,
+          CommissionStatement,
+        ]) {
+          const row = await find(e, {
+            vendorId: true,
+            ...(e === ViewingRequest || e === PaymentReceipt
+              ? { userId: true }
+              : {}),
+          });
           if (row) {
             vendorId = row.vendorId ?? null;
             if (row.userId === userId) selfRow = true;
@@ -1710,16 +2370,26 @@ export class PermissionsGuard implements CanActivate {
         }
       }
       if (!vendorId) {
-        const refund = await find(RefundRequest, { vendorId: true, userId: true });
-        if (refund) { vendorId = refund.vendorId ?? null; selfRow = refund.userId === userId; }
+        const refund = await find(RefundRequest, {
+          vendorId: true,
+          userId: true,
+        });
+        if (refund) {
+          vendorId = refund.vendorId ?? null;
+          selfRow = refund.userId === userId;
+        }
       }
       if (!vendorId) {
         const sr = await find(ServiceRequest, { vendorId: true, userId: true });
         if (sr) {
           // Broadcast request (no vendor yet): quoting it FOR the
           // scoped vendor is the service's call — never confined here.
-          if (!sr.vendorId) { if (strictNoTarget) deny(); return; }
-          vendorId = sr.vendorId; selfRow = sr.userId === userId;
+          if (!sr.vendorId) {
+            if (strictNoTarget) deny();
+            return;
+          }
+          vendorId = sr.vendorId;
+          selfRow = sr.userId === userId;
         }
       }
       if (!vendorId) {
@@ -1727,21 +2397,44 @@ export class PermissionsGuard implements CanActivate {
         if (app) {
           selfRow = app.userId === userId;
           const job = app.jobId
-            ? await this.ds.getRepository(Job).findOne({ where: { id: app.jobId }, select: { vendorId: true } }).catch(() => null)
+            ? await this.ds
+                .getRepository(Job)
+                .findOne({
+                  where: { id: app.jobId },
+                  select: { vendorId: true },
+                })
+                .catch(() => null)
             : null;
           vendorId = job?.vendorId ?? null;
         }
       }
       if (!vendorId) {
-        const delivery = await find(Delivery, { orderId: true, courierId: true });
+        const delivery = await find(Delivery, {
+          orderId: true,
+          courierId: true,
+        });
         if (delivery) {
           if (delivery.courierId) {
-            const cour = await this.ds.getRepository(Courier)
-              .findOne({ where: { id: delivery.courierId }, select: { userId: true } }).catch(() => null);
-            if (cour?.userId === userId) { if (strictNoTarget) deny(); return; } // his own courier task
+            const cour = await this.ds
+              .getRepository(Courier)
+              .findOne({
+                where: { id: delivery.courierId },
+                select: { userId: true },
+              })
+              .catch(() => null);
+            if (cour?.userId === userId) {
+              if (strictNoTarget) deny();
+              return;
+            } // his own courier task
           }
           const anchor = delivery.orderId
-            ? await this.ds.getRepository(Order).findOne({ where: { id: delivery.orderId }, select: { vendorId: true } }).catch(() => null)
+            ? await this.ds
+                .getRepository(Order)
+                .findOne({
+                  where: { id: delivery.orderId },
+                  select: { vendorId: true },
+                })
+                .catch(() => null)
             : null;
           vendorId = anchor?.vendorId ?? null;
         }
@@ -1750,12 +2443,18 @@ export class PermissionsGuard implements CanActivate {
         // Platform-wide rows a scoped employee must never manage:
         // a vendor-less coupon / review is not his activity.
         const coupon = await find(Coupon, { vendorId: true });
-        if (coupon) { if (!coupon.vendorId) deny(); vendorId = coupon.vendorId ?? null; }
+        if (coupon) {
+          if (!coupon.vendorId) deny();
+          vendorId = coupon.vendorId ?? null;
+        }
       }
       if (!vendorId) {
         const review = await find(Review, { vendorId: true, userId: true });
         if (review) {
-          if (review.userId === userId) { if (strictNoTarget) deny(); return; }
+          if (review.userId === userId) {
+            if (strictNoTarget) deny();
+            return;
+          }
           if (!review.vendorId) deny();
           vendorId = review.vendorId ?? null;
         }
@@ -1776,10 +2475,12 @@ export class PermissionsGuard implements CanActivate {
     if (vendorId === scopeVendorId) {
       if (strictNoTarget && callerSuppliedTarget) {
         const reqPath = String(req?.path ?? req?.url ?? req?.originalUrl ?? '')
-          .split('?')[0].replace(/\/+$/, '');
+          .split('?')[0]
+          .replace(/\/+$/, '');
         const method = String(req?.method ?? 'GET').toUpperCase();
-        const settlementsOwnScope = (reqPath === '/settlements' || reqPath.endsWith('/settlements'))
-          && (method === 'GET' || method === 'POST');
+        const settlementsOwnScope =
+          (reqPath === '/settlements' || reqPath.endsWith('/settlements')) &&
+          (method === 'GET' || method === 'POST');
         if (!settlementsOwnScope) deny();
       }
       return;
@@ -1793,9 +2494,14 @@ export class PermissionsGuard implements CanActivate {
       // payments / dues) is platform-wide in its service and stays
       // denied here.
       const reqPath = String(req?.path ?? req?.url ?? req?.originalUrl ?? '')
-        .split('?')[0].replace(/\/+$/, '');
-      if (strictNoTarget && String(req?.method ?? 'GET').toUpperCase() === 'GET'
-        && (reqPath === '/settlements' || reqPath.endsWith('/settlements'))) return;
+        .split('?')[0]
+        .replace(/\/+$/, '');
+      if (
+        strictNoTarget &&
+        String(req?.method ?? 'GET').toUpperCase() === 'GET' &&
+        (reqPath === '/settlements' || reqPath.endsWith('/settlements'))
+      )
+        return;
       // كود منصة بلا هدف نشاط قابل للحلّ = سطح منصة كامل.
       if (strictNoTarget) deny();
       return;
@@ -1803,11 +2509,15 @@ export class PermissionsGuard implements CanActivate {
     // قدرات مكتسبة لا يحبسها النطاق: نشاطه هو أو عضوية فريق نشطة
     // عند الهدف. صف العميل نفسه لا يكفي لكود صارم (حذف طلبك أنت
     // بـ orders.delete شغل مالك لا موظف مقيّد).
-    const target = await this.ds.getRepository(Vendor)
-      .findOne({ where: { id: vendorId }, select: { id: true, ownerId: true } }).catch(() => null);
+    const target = await this.ds
+      .getRepository(Vendor)
+      .findOne({ where: { id: vendorId }, select: { id: true, ownerId: true } })
+      .catch(() => null);
     if (target?.ownerId === userId) return;
-    const team = await this.ds.getRepository(VendorTeamMember)
-      .findOne({ where: { userId, vendorId } }).catch(() => null);
+    const team = await this.ds
+      .getRepository(VendorTeamMember)
+      .findOne({ where: { userId, vendorId } })
+      .catch(() => null);
     // Mere team membership at the target vendor is NOT a bypass: the
     // target activity's own team row must grant EVERY required code
     // (explicit grant, unexpired, no deny window, option toggles
@@ -1817,10 +2527,21 @@ export class PermissionsGuard implements CanActivate {
     if (team && teamMembershipActive(team) && required.length) {
       let teamGrants = true;
       for (const perm of required) {
-        if (!TEAM_GRANTABLE_PERMISSIONS.has(perm)
-          || teamRowDenies(team, perm) || teamRowDenies(team, null)
-          || !await teamOptionEnabled(this.ds, vendorId, userId, perm,
-            teamRowGrants(team, perm))) { teamGrants = false; break; }
+        if (
+          !TEAM_GRANTABLE_PERMISSIONS.has(perm) ||
+          teamRowDenies(team, perm) ||
+          teamRowDenies(team, null) ||
+          !(await teamOptionEnabled(
+            this.ds,
+            vendorId,
+            userId,
+            perm,
+            teamRowGrants(team, perm),
+          ))
+        ) {
+          teamGrants = false;
+          break;
+        }
       }
       if (teamGrants) return;
     }
@@ -1846,21 +2567,33 @@ export class PermissionsGuard implements CanActivate {
    *  (admin.*, subscriptions.manage, vendors.manage/approve,
    *  couriers.approve/manage, budget/expenses…) still fails here
    *  however it was stuffed into a team row. */
-  private async teamGrantsAll(req: PermissionsRequest, userId: string, required: string[]): Promise<boolean> {
-    if (!required.length
-      || required.some((p) => !TEAM_GRANTABLE_PERMISSIONS.has(p))) return false;
-    const ownActivity = required.some((p) => TEAM_OWN_ACTIVITY_PERMISSIONS.has(p));
+  private async teamGrantsAll(
+    req: PermissionsRequest,
+    userId: string,
+    required: string[],
+  ): Promise<boolean> {
+    if (
+      !required.length ||
+      required.some((p) => !TEAM_GRANTABLE_PERMISSIONS.has(p))
+    )
+      return false;
+    const ownActivity = required.some((p) =>
+      TEAM_OWN_ACTIVITY_PERMISSIONS.has(p),
+    );
     const params = req?.params ?? {};
     const id = typeof params.id === 'string' ? params.id : null;
-    const vendorIdParam = typeof params.vendorId === 'string' ? params.vendorId : null;
+    const vendorIdParam =
+      typeof params.vendorId === 'string' ? params.vendorId : null;
     // فريق ٤ جولة ١ (2026-12-12): مسارات التوصيل تحمل النشاط في
     // الاستعلام (?vendorId= لقائمة المناديب المتاحين) لا في المسار —
     // من غيره صلاحية deliveries.assign الممنوحة لموظف الفريق كانت
     // ميتة: الحارس يرفض قبل ما الخدمة (اللي بتنطّق الصفوف بنشاط
     // الموظف) تشتغل أصلًا.
     const query = req?.query ?? {};
-    const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
-      ? query.vendorId : null;
+    const vendorIdQuery =
+      typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
+        ? query.vendorId
+        : null;
     // Phase4 permsec2: target precedence is the :id ROW's vendor >
     // :vendorId param > ?vendorId= query. The query used to win over
     // the row, so a team member of vendor A passed the guard on
@@ -1870,39 +2603,58 @@ export class PermissionsGuard implements CanActivate {
     let vendorId: string | null = null;
     let broadcastRow = false;
     if (id && UUID_RE.test(id)) {
-      const order = await this.ds.getRepository(Order).findOne({ where: { id }, select: { vendorId: true } });
+      const order = await this.ds
+        .getRepository(Order)
+        .findOne({ where: { id }, select: { vendorId: true } });
       if (order?.vendorId) vendorId = order.vendorId;
       if (!vendorId) {
-        const booking = await this.ds.getRepository(Booking).findOne({ where: { id }, select: { vendorId: true, resourceId: true } });
+        const booking = await this.ds.getRepository(Booking).findOne({
+          where: { id },
+          select: { vendorId: true, resourceId: true },
+        });
         if (booking?.vendorId) vendorId = booking.vendorId;
         else if (booking?.resourceId) {
-          const res = await this.ds.getRepository(BookableResource).findOne({ where: { id: booking.resourceId }, select: { vendorId: true } });
+          const res = await this.ds.getRepository(BookableResource).findOne({
+            where: { id: booking.resourceId },
+            select: { vendorId: true },
+          });
           if (res?.vendorId) vendorId = res.vendorId;
         }
       }
       if (!vendorId) {
-        const resource = await this.ds.getRepository(BookableResource).findOne({ where: { id }, select: { vendorId: true } });
+        const resource = await this.ds
+          .getRepository(BookableResource)
+          .findOne({ where: { id }, select: { vendorId: true } });
         if (resource?.vendorId) vendorId = resource.vendorId;
       }
       if (!vendorId) {
         // فكرة 1: PATCH/DELETE /products/:id — نشاط المنتج هو النطاق.
-        const product = await this.ds.getRepository(Product).findOne({ where: { id }, select: { vendorId: true } });
+        const product = await this.ds
+          .getRepository(Product)
+          .findOne({ where: { id }, select: { vendorId: true } });
         if (product?.vendorId) vendorId = product.vendorId;
       }
       if (!vendorId) {
         // فكرة 1 (تحقق مالي 2026-12-10): مسارات تسوية الاسترداد
         // (/refunds/:id/cash-hold|payout-proof) — نشاط طلب الاسترداد
         // هو النطاق، وصلاحية refunds.cash_proof في صف الفريق تفتحها.
-        const refund = await this.ds.getRepository(RefundRequest).findOne({ where: { id }, select: { vendorId: true } });
+        const refund = await this.ds
+          .getRepository(RefundRequest)
+          .findOne({ where: { id }, select: { vendorId: true } });
         if (refund?.vendorId) vendorId = refund.vendorId;
       }
       if (!vendorId) {
         // فريق ٤ جولة ١: POST /deliveries/:id/assign — :id مهمة
         // توصيل، ونشاطها نشاط طلبها الأساسي (المهمة المجمّعة تخص
         // كل تجارها والخدمة تعيد فحص عضوية أيٍّ منهم).
-        const delivery = await this.ds.getRepository(Delivery).findOne({ where: { id }, select: { orderId: true } });
+        const delivery = await this.ds
+          .getRepository(Delivery)
+          .findOne({ where: { id }, select: { orderId: true } });
         if (delivery?.orderId) {
-          const anchor = await this.ds.getRepository(Order).findOne({ where: { id: delivery.orderId }, select: { vendorId: true } });
+          const anchor = await this.ds.getRepository(Order).findOne({
+            where: { id: delivery.orderId },
+            select: { vendorId: true },
+          });
           if (anchor?.vendorId) vendorId = anchor.vendorId;
         }
       }
@@ -1911,13 +2663,21 @@ export class PermissionsGuard implements CanActivate {
         // request's / job's vendor is the scope (previously only a
         // spoofable ?vendorId= could open these for team members).
         for (const e of [ViewingRequest, Job]) {
-          const row = await this.ds.getRepository(e).findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
-          if (row?.vendorId) { vendorId = row.vendorId; break; }
+          const row = await this.ds
+            .getRepository(e)
+            .findOne({ where: { id }, select: { vendorId: true } })
+            .catch(() => null);
+          if (row?.vendorId) {
+            vendorId = row.vendorId;
+            break;
+          }
         }
       }
       if (!vendorId) {
-        const sr = await this.ds.getRepository(ServiceRequest)
-          .findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
+        const sr = await this.ds
+          .getRepository(ServiceRequest)
+          .findOne({ where: { id }, select: { vendorId: true } })
+          .catch(() => null);
         if (sr) {
           if (sr.vendorId) vendorId = sr.vendorId;
           // Quoting a broadcast request FOR a team vendor is the
@@ -1934,8 +2694,10 @@ export class PermissionsGuard implements CanActivate {
         // own row — a team grant never reaches it, and the caller
         // cannot re-scope it with ?vendorId= either.
         for (const e of [Coupon, Review, AdCampaign]) {
-          const row = await this.ds.getRepository(e)
-            .findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
+          const row = await this.ds
+            .getRepository(e)
+            .findOne({ where: { id }, select: { vendorId: true } })
+            .catch(() => null);
           if (row) {
             if (!row.vendorId) return false;
             vendorId = row.vendorId;
@@ -1944,7 +2706,9 @@ export class PermissionsGuard implements CanActivate {
         }
       }
       if (!vendorId) {
-        const vendor = await this.ds.getRepository(Vendor).findOne({ where: { id }, select: { id: true } });
+        const vendor = await this.ds
+          .getRepository(Vendor)
+          .findOne({ where: { id }, select: { id: true } });
         if (vendor) vendorId = vendor.id;
       }
       // An :id that resolves to no vendor-owned row never falls
@@ -1959,12 +2723,19 @@ export class PermissionsGuard implements CanActivate {
       // query never establishes the target: appending it to the ads
       // report / packages / banners / coupon-admin list must not
       // turn a platform surface into "his activity".
-      if (vendorIdParam && UUID_RE.test(vendorIdParam)) vendorId = vendorIdParam;
-      else if (required.includes('coupons.manage')
-        && String(req?.method ?? '').toUpperCase() === 'POST'
-        && /(^|\/)coupons$/.test(String(req?.path ?? req?.url ?? '').split('?')[0].replace(/\/+$/, ''))
-        && typeof req?.body?.vendorId === 'string'
-        && UUID_RE.test(req.body.vendorId)) {
+      if (vendorIdParam && UUID_RE.test(vendorIdParam))
+        vendorId = vendorIdParam;
+      else if (
+        required.includes('coupons.manage') &&
+        String(req?.method ?? '').toUpperCase() === 'POST' &&
+        /(^|\/)coupons$/.test(
+          String(req?.path ?? req?.url ?? '')
+            .split('?')[0]
+            .replace(/\/+$/, ''),
+        ) &&
+        typeof req?.body?.vendorId === 'string' &&
+        UUID_RE.test(req.body.vendorId)
+      ) {
         vendorId = req.body.vendorId;
       }
     }
@@ -1980,8 +2751,19 @@ export class PermissionsGuard implements CanActivate {
           where: { userId },
         });
         for (const r of rows) {
-          if (teamMembershipActive(r) && !teamRowDenies(r, 'deliveries.assign') && !teamRowDenies(r, null)
-            && await teamOptionEnabled(this.ds, r.vendorId, userId, 'deliveries.assign', teamRowGrants(r, 'deliveries.assign'))) return true;
+          if (
+            teamMembershipActive(r) &&
+            !teamRowDenies(r, 'deliveries.assign') &&
+            !teamRowDenies(r, null) &&
+            (await teamOptionEnabled(
+              this.ds,
+              r.vendorId,
+              userId,
+              'deliveries.assign',
+              teamRowGrants(r, 'deliveries.assign'),
+            ))
+          )
+            return true;
         }
         return false;
       }
@@ -1998,9 +2780,11 @@ export class PermissionsGuard implements CanActivate {
     if (!row || !teamMembershipActive(row)) return false;
     for (const p of required) {
       if (teamRowDenies(row, p) || teamRowDenies(row, null)) return false;
-      const rowGrants = teamRowGrants(row, p)
-        || (p === 'subscriptions.view' && teamRowGrants(row, 'payments.view'));
-      if (!await teamOptionEnabled(this.ds, vendorId, userId, p, rowGrants)) return false;
+      const rowGrants =
+        teamRowGrants(row, p) ||
+        (p === 'subscriptions.view' && teamRowGrants(row, 'payments.view'));
+      if (!(await teamOptionEnabled(this.ds, vendorId, userId, p, rowGrants)))
+        return false;
     }
     return true;
   }
