@@ -27,7 +27,12 @@ describe('budget-cashflow — السلسلة اليومية من الدفتر', 
     expect(daily).toHaveLength(3);
     expect(daily[0]).toEqual({ date: '2026-12-03', in: 100, out: 40, net: 60 });
     expect(daily[1]).toEqual({ date: '2026-12-04', in: 0, out: 0, net: 0 });
-    expect(daily[2]).toEqual({ date: '2026-12-05', in: 250.5, out: 0, net: 250.5 });
+    expect(daily[2]).toEqual({
+      date: '2026-12-05',
+      in: 250.5,
+      out: 0,
+      net: 250.5,
+    });
   });
   it('الإجماليات = مجموع السلسلة، والصافي = داخل − خارج', () => {
     const daily = cashflowDailySeries(rows, '2026-12-03', '2026-12-05');
@@ -42,7 +47,10 @@ describe('budget-cashflow — السلسلة اليومية من الدفتر', 
     expect(cashflowTotals(daily)).toEqual({ in: 0, out: 0, net: 0 });
   });
   it('الفترة الافتراضية: الشهر الحالي من أوله إلى اليوم', () => {
-    expect(currentMonthRange('2026-12-08')).toEqual({ from: '2026-12-01', to: '2026-12-08' });
+    expect(currentMonthRange('2026-12-08')).toEqual({
+      from: '2026-12-01',
+      to: '2026-12-08',
+    });
   });
 });
 
@@ -68,18 +76,66 @@ describe('budget-cashflow — السلسلة الأسبوعية', () => {
 
 describe('budget-cashflow — المتوقع من الاشتراكات', () => {
   const subs = [
-    { vendorId: 'v1', vendorName: 'أ', endsAt: '2026-12-05', status: 'active', priceMonthly: 100 },
-    { vendorId: 'v2', vendorName: 'ب', endsAt: '2026-12-31', status: 'active', priceMonthly: 200 },
-    { vendorId: 'v3', vendorName: 'ج', endsAt: '2027-02-01', status: 'active', priceMonthly: 300 },
-    { vendorId: 'v4', vendorName: 'د', endsAt: '2026-12-20', status: 'cancelled', priceMonthly: 400 },
-    { vendorId: 'v5', vendorName: 'هـ', endsAt: '2026-12-20', status: 'suspended', priceMonthly: 500 },
-    { vendorId: 'v6', vendorName: 'و', endsAt: '2026-12-20', status: 'active', priceMonthly: null },
+    {
+      vendorId: 'v1',
+      vendorName: 'أ',
+      endsAt: '2026-12-05',
+      status: 'active',
+      priceMonthly: 100,
+    },
+    {
+      vendorId: 'v2',
+      vendorName: 'ب',
+      endsAt: '2026-12-31',
+      status: 'active',
+      priceMonthly: 200,
+    },
+    {
+      vendorId: 'v3',
+      vendorName: 'ج',
+      endsAt: '2027-02-01',
+      status: 'active',
+      priceMonthly: 300,
+    },
+    {
+      vendorId: 'v4',
+      vendorName: 'د',
+      endsAt: '2026-12-20',
+      status: 'cancelled',
+      priceMonthly: 400,
+    },
+    {
+      vendorId: 'v5',
+      vendorName: 'هـ',
+      endsAt: '2026-12-20',
+      status: 'suspended',
+      priceMonthly: 500,
+    },
+    {
+      vendorId: 'v6',
+      vendorName: 'و',
+      endsAt: '2026-12-20',
+      status: 'active',
+      priceMonthly: null,
+    },
   ];
   it('مستحق قبل اليوم + قرب استحقاقه خلال 30 يومًا فقط، مرتبًا بالتاريخ', () => {
     const due = dueSubscriptions(subs, '2026-12-08');
     expect(due).toEqual([
-      { vendorId: 'v1', vendorName: 'أ', dueDate: '2026-12-05', amount: 100, status: 'overdue' },
-      { vendorId: 'v2', vendorName: 'ب', dueDate: '2026-12-31', amount: 200, status: 'dueSoon' },
+      {
+        vendorId: 'v1',
+        vendorName: 'أ',
+        dueDate: '2026-12-05',
+        amount: 100,
+        status: 'overdue',
+      },
+      {
+        vendorId: 'v2',
+        vendorName: 'ب',
+        dueDate: '2026-12-31',
+        amount: 200,
+        status: 'dueSoon',
+      },
     ]);
   });
   it('الملغي والموقوف وبلا سعر باقة مستبعدون — لا مبلغ مخترع', () => {

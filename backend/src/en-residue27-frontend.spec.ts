@@ -5,13 +5,28 @@
 // cannot see (split text nodes, count suffixes, dynamic % suffix).
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import * as vm from 'vm';
 
-const html = readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
-const seg = html.slice(html.indexOf('var DICT = {'), html.indexOf("var lang = 'ar';"));
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const { DICT, translateString } = new Function(
-  seg + '; return { DICT: DICT, translateString: translateString };',
-)() as { DICT: Record<string, string>; translateString: (s: string) => string };
+const html = readFileSync(
+  join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf8',
+);
+const seg = html.slice(
+  html.indexOf('var DICT = {'),
+  html.indexOf("var lang = 'ar';"),
+);
+interface I18nSandbox extends vm.Context {
+  DICT?: Record<string, string>;
+  translateString?: (s: string) => string;
+}
+const sandbox: I18nSandbox = {};
+vm.createContext(sandbox);
+vm.runInContext(seg, sandbox);
+if (!sandbox.DICT || !sandbox.translateString) {
+  throw new Error('frontend DICT/translateString not found');
+}
+const DICT: Record<string, string> = sandbox.DICT;
+const translateString: (s: string) => string = sandbox.translateString;
 
 const AR = /[\u0600-\u06FF]/;
 
@@ -37,13 +52,22 @@ describe('EN residue 27 — real UI strings fully translate', () => {
       'اكتب اسم المنتج الأول عشان نولّد له صورة.',
       'Enter the product name first so we can generate an image for it.',
     ],
-    ['التوليد ما كملش — حاول مرة أخرى.', 'Generation did not finish — try again.'],
+    [
+      'التوليد ما كملش — حاول مرة أخرى.',
+      'Generation did not finish — try again.',
+    ],
     [
       'تم اعتماد الصورة المولّدة — هتظهر مع المنتج.',
       'Generated image approved — it will appear with the product.',
     ],
-    ['ماقدرناش نعتمد الصورة — حاول مرة أخرى.', 'We could not approve the image — try again.'],
-    ['ماقدرناش نرفض الصورة — حاول مرة أخرى.', 'We could not reject the image — try again.'],
+    [
+      'ماقدرناش نعتمد الصورة — حاول مرة أخرى.',
+      'We could not approve the image — try again.',
+    ],
+    [
+      'ماقدرناش نرفض الصورة — حاول مرة أخرى.',
+      'We could not reject the image — try again.',
+    ],
     [
       'ماقدرناش نجيب رصيدك دلوقتي — ده مش صفر',
       'We could not fetch your balance right now — this is not zero',
