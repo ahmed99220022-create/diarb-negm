@@ -518,7 +518,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             // السماح — فلا يُوقف أبدًا وشهره المدفوع لسه مخلصش، حتى
             // لو قال التقويم «عليه الشهر الحالي». بلا paidUntil (لم
             // يدفع أي اشتراك بعد) تبقى القاعدة التقويمية كما كانت.
-            const paidUntil = (summary as any)?.subscriptionPaidUntil as string | null;
+            const paidUntil = summary?.subscriptionPaidUntil ?? null;
             const pastDue = paidUntil
               ? shouldSuspendVendorRolling({ paidUntil, today, graceActive, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) })
               : shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0), startsAt: (summary?.startsAt as string | null) ?? null });

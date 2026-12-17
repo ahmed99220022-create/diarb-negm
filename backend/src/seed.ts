@@ -321,7 +321,7 @@ const healMergedAdsStates = new WeakMap<object, HealMergedAdsState>();
 export async function healMergedAdsActivity(
   ds: DataSource,
   opts?: { force?: boolean },
-): Promise<any> {
+): Promise<unknown> {
   let st = healMergedAdsStates.get(ds);
   if (!st) {
     st = { inFlight: null, lastOkAt: 0, lastResult: undefined };

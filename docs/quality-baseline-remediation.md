@@ -199,3 +199,25 @@ implied-eval typing, unused-var omissions.
   scale + shared-limiter + audit-api-edge + phase3-team-b-security
   98/98 PASS (single worker, --experimental-vm-modules); tsc full
   --noEmit exit 0. Zero fail.
+
+## Batch 10 (continuation)
+- Production unsafe/base-to-string in the large remaining modules
+  -> 0, three parallel sub-branches merged: people.module.ts
+  690 -> 0 (c3f3cdab), card-gateway/* 348 -> 0 (1153712d),
+  commerce/ops/uploads 259 -> 0 (0a31d037). Typed entities/
+  generics + unknown guards; malformed JSON shapes fail safe
+  instead of producing "[object Object]".
+- Small-module singles typed: entities legacy nested bankAccount,
+  finance delivery sections + resolved-vendor map, main req/res/
+  pool, push manager, company-notify stage/customer rows,
+  owner-options repo, expansion health body, scheduler timers/
+  trial/settlement, seed heal Promise<unknown>. No production
+  `any` remains outside comments (grep-verified).
+- Formatting small batch: company-notify.ts + owner-options.ts
+  prettier.
+- Tests: children people 251, card 16/16, commerce/ops/uploads
+  201 (one pre-existing split-online failure identical at base,
+  untouched frontend text); merged tree company-notify +
+  owner-options + scheduler-lock 55/55; tsc full --noEmit exit 0.
+- Remaining: prettier in large modules + unnecessary-assertion/
+  unused-vars phases; full lint + gate on final merged SHA.

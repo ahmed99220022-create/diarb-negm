@@ -1,5 +1,6 @@
 import { NestFactory } from '@nestjs/core';
 import { json } from 'express';
+import type { IncomingMessage } from 'node:http';
 import { ValidationPipe, BadRequestException } from '@nestjs/common';
 import { arabicValidationMessage } from './validation-ar';
 import { AppModule } from './app.module';
@@ -388,7 +389,7 @@ async function bootstrap() {
     limit: '2mb',
     // Audit-api-edge (LOW): retain the raw body so the WhatsApp
     // webhook can verify Meta's X-Hub-Signature-256 HMAC.
-    verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => { req.rawBody = buf; },
+    verify: (req: IncomingMessage & { rawBody?: Buffer }, _res: unknown, buf: Buffer) => { req.rawBody = buf; },
   }));
   // AUDIT-PERF: لا تركّب middleware ضغط تاني هنا. كان فيه httpCompression
   // (Team16) بعد httpPerf: بيضغط gzipSync وبيحط private,no-cache +

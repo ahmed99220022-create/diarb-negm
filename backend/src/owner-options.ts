@@ -40,20 +40,132 @@ export interface OwnerOptionDef {
 }
 
 export const OWNER_OPTION_DEFS: OwnerOptionDef[] = [
-  { key: 'orders_new', labelAr: 'استقبال طلبات جديدة', descriptionAr: 'إيقافه يمنع إنشاء طلبات شراء جديدة من كل الأنشطة (الطلبات الحالية تكمل عادي).', groupAr: 'الطلبات والحجوزات', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'استقبال الطلبات الجديدة واقف دلوقتي من إدارة المنصة — جرّب بعد شوية' },
-  { key: 'open_requests', labelAr: '«اطلب أي حاجة»', descriptionAr: 'الطلبات المفتوحة اللي بيبعتها العميل لأي محل.', groupAr: 'الطلبات والحجوزات', defaultEnabled: true, dependsOn: ['orders_new'], public: true, disabledMessageAr: 'خدمة «اطلب أي حاجة» واقفة دلوقتي من إدارة المنصة' },
-  { key: 'bookings_new', labelAr: 'حجوزات جديدة', descriptionAr: 'حجز الملاعب والدكاترة والقاعات والطاولات.', groupAr: 'الطلبات والحجوزات', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'الحجوزات الجديدة واقفة دلوقتي من إدارة المنصة — جرّب بعد شوية' },
-  { key: 'pay_cash', labelAr: 'الدفع كاش (طلبات وحجوزات جديدة)', descriptionAr: 'الكاش عند الاستلام/في المكان للطلبات والحجوزات الجديدة بس — لا يمس أي فلوس أو استرداد قائم.', groupAr: 'طرق الدفع للطلبات الجديدة', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'الدفع كاش واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية' },
-  { key: 'pay_wallet', labelAr: 'الدفع بالمحفظة (طلبات وحجوزات جديدة)', descriptionAr: 'فودافون/اتصالات/أورنج كاش للطلبات والحجوزات الجديدة بس.', groupAr: 'طرق الدفع للطلبات الجديدة', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'الدفع بالمحفظة واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية' },
-  { key: 'pay_instapay', labelAr: 'الدفع إنستاباي (طلبات وحجوزات جديدة)', descriptionAr: 'إنستاباي للطلبات والحجوزات الجديدة بس.', groupAr: 'طرق الدفع للطلبات الجديدة', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'الدفع إنستاباي واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية' },
-  { key: 'pay_bank', labelAr: 'الدفع بالحساب البنكي (طلبات وحجوزات جديدة)', descriptionAr: 'التحويل البنكي للطلبات والحجوزات الجديدة بس.', groupAr: 'طرق الدفع للطلبات الجديدة', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'الدفع بالحساب البنكي واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية' },
-  { key: 'ads_new', labelAr: 'إعلانات جديدة', descriptionAr: 'نشر إعلانات/إعلانات مبوبة جديدة (الحالية تفضل ظاهرة).', groupAr: 'المحتوى والمجتمع', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'نشر إعلانات جديدة واقف دلوقتي من إدارة المنصة' },
-  { key: 'reviews_new', labelAr: 'تقييمات جديدة', descriptionAr: 'إرسال تقييمات جديدة للأنشطة والمناديب.', groupAr: 'المحتوى والمجتمع', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'التقييمات واقفة دلوقتي من إدارة المنصة' },
-  { key: 'news_section', labelAr: 'قسم الأخبار', descriptionAr: 'ظهور قسم الأخبار للزوار (نفس مفتاح ظهور الأخبار القديم — ده مكانه الموحّد).', groupAr: 'المحتوى والمجتمع', defaultEnabled: false, dependsOn: [], public: true, disabledMessageAr: 'قسم الأخبار مش متاح دلوقتي' },
-  { key: 'registration_new', labelAr: 'تسجيل حسابات جديدة', descriptionAr: 'إنشاء حسابات عملاء جديدة (تسجيل الدخول للحسابات الحالية شغال دايمًا).', groupAr: 'الحسابات', defaultEnabled: true, dependsOn: [], public: true, disabledMessageAr: 'تسجيل حسابات جديدة واقف دلوقتي من إدارة المنصة — جرّب بعد شوية' },
+  {
+    key: 'orders_new',
+    labelAr: 'استقبال طلبات جديدة',
+    descriptionAr:
+      'إيقافه يمنع إنشاء طلبات شراء جديدة من كل الأنشطة (الطلبات الحالية تكمل عادي).',
+    groupAr: 'الطلبات والحجوزات',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr:
+      'استقبال الطلبات الجديدة واقف دلوقتي من إدارة المنصة — جرّب بعد شوية',
+  },
+  {
+    key: 'open_requests',
+    labelAr: '«اطلب أي حاجة»',
+    descriptionAr: 'الطلبات المفتوحة اللي بيبعتها العميل لأي محل.',
+    groupAr: 'الطلبات والحجوزات',
+    defaultEnabled: true,
+    dependsOn: ['orders_new'],
+    public: true,
+    disabledMessageAr: 'خدمة «اطلب أي حاجة» واقفة دلوقتي من إدارة المنصة',
+  },
+  {
+    key: 'bookings_new',
+    labelAr: 'حجوزات جديدة',
+    descriptionAr: 'حجز الملاعب والدكاترة والقاعات والطاولات.',
+    groupAr: 'الطلبات والحجوزات',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr:
+      'الحجوزات الجديدة واقفة دلوقتي من إدارة المنصة — جرّب بعد شوية',
+  },
+  {
+    key: 'pay_cash',
+    labelAr: 'الدفع كاش (طلبات وحجوزات جديدة)',
+    descriptionAr:
+      'الكاش عند الاستلام/في المكان للطلبات والحجوزات الجديدة بس — لا يمس أي فلوس أو استرداد قائم.',
+    groupAr: 'طرق الدفع للطلبات الجديدة',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr:
+      'الدفع كاش واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية',
+  },
+  {
+    key: 'pay_wallet',
+    labelAr: 'الدفع بالمحفظة (طلبات وحجوزات جديدة)',
+    descriptionAr: 'فودافون/اتصالات/أورنج كاش للطلبات والحجوزات الجديدة بس.',
+    groupAr: 'طرق الدفع للطلبات الجديدة',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr:
+      'الدفع بالمحفظة واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية',
+  },
+  {
+    key: 'pay_instapay',
+    labelAr: 'الدفع إنستاباي (طلبات وحجوزات جديدة)',
+    descriptionAr: 'إنستاباي للطلبات والحجوزات الجديدة بس.',
+    groupAr: 'طرق الدفع للطلبات الجديدة',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr:
+      'الدفع إنستاباي واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية',
+  },
+  {
+    key: 'pay_bank',
+    labelAr: 'الدفع بالحساب البنكي (طلبات وحجوزات جديدة)',
+    descriptionAr: 'التحويل البنكي للطلبات والحجوزات الجديدة بس.',
+    groupAr: 'طرق الدفع للطلبات الجديدة',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr:
+      'الدفع بالحساب البنكي واقف دلوقتي من إدارة المنصة — اختر طريقة دفع تانية',
+  },
+  {
+    key: 'ads_new',
+    labelAr: 'إعلانات جديدة',
+    descriptionAr: 'نشر إعلانات/إعلانات مبوبة جديدة (الحالية تفضل ظاهرة).',
+    groupAr: 'المحتوى والمجتمع',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr: 'نشر إعلانات جديدة واقف دلوقتي من إدارة المنصة',
+  },
+  {
+    key: 'reviews_new',
+    labelAr: 'تقييمات جديدة',
+    descriptionAr: 'إرسال تقييمات جديدة للأنشطة والمناديب.',
+    groupAr: 'المحتوى والمجتمع',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr: 'التقييمات واقفة دلوقتي من إدارة المنصة',
+  },
+  {
+    key: 'news_section',
+    labelAr: 'قسم الأخبار',
+    descriptionAr:
+      'ظهور قسم الأخبار للزوار (نفس مفتاح ظهور الأخبار القديم — ده مكانه الموحّد).',
+    groupAr: 'المحتوى والمجتمع',
+    defaultEnabled: false,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr: 'قسم الأخبار مش متاح دلوقتي',
+  },
+  {
+    key: 'registration_new',
+    labelAr: 'تسجيل حسابات جديدة',
+    descriptionAr:
+      'إنشاء حسابات عملاء جديدة (تسجيل الدخول للحسابات الحالية شغال دايمًا).',
+    groupAr: 'الحسابات',
+    defaultEnabled: true,
+    dependsOn: [],
+    public: true,
+    disabledMessageAr:
+      'تسجيل حسابات جديدة واقف دلوقتي من إدارة المنصة — جرّب بعد شوية',
+  },
 ];
 
-export const OWNER_OPTION_BY_KEY = new Map(OWNER_OPTION_DEFS.map((d) => [d.key, d]));
+export const OWNER_OPTION_BY_KEY = new Map(
+  OWNER_OPTION_DEFS.map((d) => [d.key, d]),
+);
 
 /** Payment-method string (orders/bookings) -> governing option key. */
 export const PAYMENT_METHOD_OPTION: Record<string, string> = {
@@ -66,7 +178,11 @@ export const PAYMENT_METHOD_OPTION: Record<string, string> = {
   bank_transfer: 'pay_bank',
 };
 
-export interface OwnerOptionOverride { enabled: boolean; startsAt: string; endsAt: string }
+export interface OwnerOptionOverride {
+  enabled: boolean;
+  startsAt: string;
+  endsAt: string;
+}
 export interface OwnerOptionState {
   baseEnabled: boolean;
   override: OwnerOptionOverride | null;
@@ -90,11 +206,21 @@ export function parseOwnerOptionsStore(value: unknown): OwnerOptionsStore {
     if (typeof r.baseEnabled !== 'boolean') continue;
     let override: OwnerOptionOverride | null = null;
     const ov = r.override as Record<string, unknown> | null | undefined;
-    if (ov && typeof ov === 'object' && typeof ov.enabled === 'boolean'
-      && typeof ov.startsAt === 'string' && typeof ov.endsAt === 'string'
-      && Number.isFinite(Date.parse(ov.startsAt)) && Number.isFinite(Date.parse(ov.endsAt))
-      && Date.parse(ov.endsAt) > Date.parse(ov.startsAt)) {
-      override = { enabled: ov.enabled, startsAt: ov.startsAt, endsAt: ov.endsAt };
+    if (
+      ov &&
+      typeof ov === 'object' &&
+      typeof ov.enabled === 'boolean' &&
+      typeof ov.startsAt === 'string' &&
+      typeof ov.endsAt === 'string' &&
+      Number.isFinite(Date.parse(ov.startsAt)) &&
+      Number.isFinite(Date.parse(ov.endsAt)) &&
+      Date.parse(ov.endsAt) > Date.parse(ov.startsAt)
+    ) {
+      override = {
+        enabled: ov.enabled,
+        startsAt: ov.startsAt,
+        endsAt: ov.endsAt,
+      };
     }
     out[key] = {
       baseEnabled: r.baseEnabled,
@@ -119,7 +245,9 @@ export interface EffectiveOption {
 }
 
 export function effectiveOption(
-  key: string, store: OwnerOptionsStore, now: Date = new Date(),
+  key: string,
+  store: OwnerOptionsStore,
+  now: Date = new Date(),
   seen: Set<string> = new Set(),
 ): EffectiveOption {
   const def = OWNER_OPTION_BY_KEY.get(key);
@@ -134,7 +262,10 @@ export function effectiveOption(
     source = 'base';
     if (st.override) {
       const t = now.getTime();
-      if (t >= Date.parse(st.override.startsAt) && t < Date.parse(st.override.endsAt)) {
+      if (
+        t >= Date.parse(st.override.startsAt) &&
+        t < Date.parse(st.override.endsAt)
+      ) {
         own = st.override.enabled;
         source = 'override';
         overrideActive = true;
@@ -153,14 +284,24 @@ export function effectiveOption(
   }
   const enabled = own && blockedBy.length === 0;
   if (own && !enabled) source = 'dependency';
-  return { key, ownEnabled: own, enabled, source, blockedBy, overrideActive, overrideUpcoming };
+  return {
+    key,
+    ownEnabled: own,
+    enabled,
+    source,
+    blockedBy,
+    overrideActive,
+    overrideUpcoming,
+  };
 }
 
 export function effectiveOwnerOptions(
-  store: OwnerOptionsStore, now: Date = new Date(),
+  store: OwnerOptionsStore,
+  now: Date = new Date(),
 ): Record<string, EffectiveOption> {
   const out: Record<string, EffectiveOption> = {};
-  for (const def of OWNER_OPTION_DEFS) out[def.key] = effectiveOption(def.key, store, now);
+  for (const def of OWNER_OPTION_DEFS)
+    out[def.key] = effectiveOption(def.key, store, now);
   return out;
 }
 
@@ -186,14 +327,18 @@ export async function loadOwnerOptionsStore(
 }
 
 export async function isOwnerOptionEnabled(
-  repo: OwnerOptionsConfigRepo | null | undefined, key: string, now: Date = new Date(),
+  repo: OwnerOptionsConfigRepo | null | undefined,
+  key: string,
+  now: Date = new Date(),
 ): Promise<boolean> {
   return effectiveOption(key, await loadOwnerOptionsStore(repo), now).enabled;
 }
 
 /** Server-side gate: 403 Arabic while the option is effectively off. */
 export async function assertOwnerOptionEnabled(
-  repo: OwnerOptionsConfigRepo | null | undefined, key: string, now: Date = new Date(),
+  repo: OwnerOptionsConfigRepo | null | undefined,
+  key: string,
+  now: Date = new Date(),
 ): Promise<void> {
   const eff = effectiveOption(key, await loadOwnerOptionsStore(repo), now);
   if (!eff.enabled) {
@@ -210,7 +355,8 @@ export async function assertOwnerOptionEnabled(
  *  are left to the existing supported-method validation. */
 export async function assertPaymentMethodOptionEnabled(
   repo: OwnerOptionsConfigRepo | null | undefined,
-  paymentMethod: string | null | undefined, now: Date = new Date(),
+  paymentMethod: string | null | undefined,
+  now: Date = new Date(),
 ): Promise<void> {
   if (!paymentMethod) return;
   const key = PAYMENT_METHOD_OPTION[paymentMethod];
@@ -232,9 +378,16 @@ export const MAX_OVERRIDE_MINUTES = 366 * 24 * 60; // ~1 year sanity cap
 /** Validate + apply one update to a store copy. Throws Error with an
  *  Arabic message on bad input (service maps it to 400). */
 export function applyOwnerOptionUpdate(
-  store: OwnerOptionsStore, key: string, input: OwnerOptionUpdateInput,
-  actorId: string, now: Date = new Date(),
-): { store: OwnerOptionsStore; before: OwnerOptionState | null; after: OwnerOptionState } {
+  store: OwnerOptionsStore,
+  key: string,
+  input: OwnerOptionUpdateInput,
+  actorId: string,
+  now: Date = new Date(),
+): {
+  store: OwnerOptionsStore;
+  before: OwnerOptionState | null;
+  after: OwnerOptionState;
+} {
   const def = OWNER_OPTION_BY_KEY.get(key);
   if (!def) throw new Error('خيار غير معروف');
   if (typeof input?.enabled !== 'boolean' && input?.mode !== 'clear_override') {
@@ -251,21 +404,30 @@ export function applyOwnerOptionUpdate(
     after = { baseEnabled: current.baseEnabled, override: null };
   } else if (input.mode === 'timed') {
     const startsAt = input.startsAt ? new Date(input.startsAt) : now;
-    if (!Number.isFinite(startsAt.getTime())) throw new Error('وقت البداية غير صحيح');
+    if (!Number.isFinite(startsAt.getTime()))
+      throw new Error('وقت البداية غير صحيح');
     let endsAt: Date;
     if (input.endsAt) {
       endsAt = new Date(input.endsAt);
-      if (!Number.isFinite(endsAt.getTime())) throw new Error('وقت النهاية غير صحيح');
-    } else if (typeof input.durationMinutes === 'number' && Number.isFinite(input.durationMinutes)) {
-      if (!Number.isInteger(input.durationMinutes) || input.durationMinutes < 1
-        || input.durationMinutes > MAX_OVERRIDE_MINUTES) {
+      if (!Number.isFinite(endsAt.getTime()))
+        throw new Error('وقت النهاية غير صحيح');
+    } else if (
+      typeof input.durationMinutes === 'number' &&
+      Number.isFinite(input.durationMinutes)
+    ) {
+      if (
+        !Number.isInteger(input.durationMinutes) ||
+        input.durationMinutes < 1 ||
+        input.durationMinutes > MAX_OVERRIDE_MINUTES
+      ) {
         throw new Error('المدة لازم تكون من دقيقة لحد سنة');
       }
       endsAt = new Date(startsAt.getTime() + input.durationMinutes * 60000);
     } else {
       throw new Error('حدّد مدة أو وقت نهاية');
     }
-    if (endsAt.getTime() <= startsAt.getTime()) throw new Error('وقت النهاية لازم يكون بعد وقت البداية');
+    if (endsAt.getTime() <= startsAt.getTime())
+      throw new Error('وقت النهاية لازم يكون بعد وقت البداية');
     if (endsAt.getTime() - startsAt.getTime() > MAX_OVERRIDE_MINUTES * 60000) {
       throw new Error('المدة أقصاها سنة');
     }
@@ -274,14 +436,20 @@ export function applyOwnerOptionUpdate(
     // he had paused/enabled something that never took effect. And a
     // start years ahead dodged the ~1-year cap in spirit. Reject
     // both; 5 minutes of clock-skew tolerance on the start.
-    if (endsAt.getTime() <= now.getTime()) throw new Error('وقت النهاية عدّى خلاص — اختر مدة لسه جاية');
-    if (startsAt.getTime() < now.getTime() - 5 * 60000) throw new Error('وقت البداية في الماضي — اختر وقت لسه جاي');
+    if (endsAt.getTime() <= now.getTime())
+      throw new Error('وقت النهاية عدّى خلاص — اختر مدة لسه جاية');
+    if (startsAt.getTime() < now.getTime() - 5 * 60000)
+      throw new Error('وقت البداية في الماضي — اختر وقت لسه جاي');
     if (startsAt.getTime() > now.getTime() + MAX_OVERRIDE_MINUTES * 60000) {
       throw new Error('وقت البداية أقصاه سنة من دلوقتي');
     }
     after = {
       baseEnabled: current.baseEnabled,
-      override: { enabled: input.enabled, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() },
+      override: {
+        enabled: input.enabled,
+        startsAt: startsAt.toISOString(),
+        endsAt: endsAt.toISOString(),
+      },
     };
   } else {
     throw new Error('نوع التعديل غير معروف');
@@ -303,18 +471,31 @@ export async function syncNewsSectionBase(
       save(entity: typeof AuditLog, row: Partial<AuditLog>): Promise<AuditLog>;
     };
   },
-  visible: boolean, actorId: string | null,
+  visible: boolean,
+  actorId: string | null,
 ): Promise<void> {
   const row = await repo.findOne({ where: { key: OWNER_OPTIONS_KEY } });
   const store = parseOwnerOptionsStore(row?.value);
   const before = store.news_section ? { ...store.news_section } : null;
   store.news_section = {
-    baseEnabled: visible, override: null,
-    updatedBy: actorId, updatedAt: new Date().toISOString(),
+    baseEnabled: visible,
+    override: null,
+    updatedBy: actorId,
+    updatedAt: new Date().toISOString(),
   };
   const value = { options: store };
-  if (row) { row.value = value; await repo.save(row); }
-  else await repo.save(repo.create({ key: OWNER_OPTIONS_KEY, value, description: 'Owner feature options registry (on/off + timed overrides)' }));
+  if (row) {
+    row.value = value;
+    await repo.save(row);
+  } else
+    await repo.save(
+      repo.create({
+        key: OWNER_OPTIONS_KEY,
+        value,
+        description:
+          'Owner feature options registry (on/off + timed overrides)',
+      }),
+    );
   // Verify 2026-12-15 (audit completeness): the legacy news paths
   // also write the registry (and clear any timed override) — that
   // write must leave the same owner_option.updated trail as the
@@ -328,8 +509,11 @@ export async function syncNewsSectionBase(
       resourceId: 'news_section',
       resourceName: OWNER_OPTION_BY_KEY.get('news_section')!.labelAr,
       details: {
-        mode: 'permanent', source: 'legacy_news_toggle',
-        before, after: store.news_section, effectiveAfter: visible,
+        mode: 'permanent',
+        source: 'legacy_news_toggle',
+        before,
+        after: store.news_section,
+        effectiveAfter: visible,
       },
     });
   }
