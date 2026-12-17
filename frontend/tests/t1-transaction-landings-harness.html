@@ -1,0 +1,81 @@
+<!doctype html><meta charset="utf-8"><title>T1 transaction/landings harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="390" height="844"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true;
+  [['homesvc','الخدمات المنزلية'],['transport','النقل والتوصيل'],['gov','الخدمات الحكومية والمجتمعية'],['jobs','الوظائف والتوظيف'],['events','المناسبات والقاعات']].forEach(function(c){
+    if(!w.S.cats.some(function(x){return x.id===c[0];})) w.S.cats.push({id:c[0],name:c[1],icon:'grid',color:'#4b3ca3',enabled:true});
+  });
+  function biz(id,cat,name){w.S.businesses.push({id:id,cat:cat,name:name,active:true,area:'ديرب نجم',hours:'9-5',desc:'وصف تجريبي',phone:'01000000000',rating:0,ratingCount:0});}
+  biz('b-t1-hs','homesvc','شركة خدمات تجريبية');
+  biz('b-t1-tr','transport','شركة نقل تجريبية');
+  biz('b-t1-gov','gov','جهة حكومية تجريبية');
+  biz('b-t1-jobs','jobs','شركة توظيف تجريبية');
+  biz('b-t1-ev','events','قاعة تجريبية');
+  w.S.products.push({id:'p-t1-ev',biz:'b-t1-ev',name:'خدمة مناسبة تجريبية',price:500,stock:3,desc:'وصف'});
+  w.S.jobsList=w.S.jobsList||[];
+  w.S.jobsList.push({id:'j-t1-1',biz:'b-t1-jobs',title:'وظيفة تجريبية',employer:'شركة توظيف تجريبية',spec:'مبيعات',area:'ديرب نجم',desc:'وصف الوظيفة',salaryText:'5000 ج.م'});
+  function appText(){return d.getElementById('app').textContent;}
+  function pos(t){return appText().indexOf(t);}
+  /* Pattern 6: discovery (search + biz card) before request form */
+  var cases=[['homesvc','اطلب خدمة منزلية واستقبل عروض الأسعار','شركة خدمات تجريبية'],
+             ['transport','اطلب توصيلًا أو احجز مندوب نقل','شركة نقل تجريبية'],
+             ['gov','طلب خدمة حكومية — الخطوات','جهة حكومية تجريبية']];
+  for(var i=0;i<cases.length;i++){
+    w.W8_HS_VENDOR=''; w.W8_TRN_VENDOR='';
+    w.goCat(cases[i][0]); await sleep(400);
+    var search=pos('بحث داخل القسم'), card=pos(cases[i][2]), form=pos(cases[i][1]);
+    log('landing-discovery-first-'+cases[i][0], search>-1&&card>-1&&form>-1&&search<form&&card<form,
+        'search='+search+' card='+card+' form='+form);
+  }
+  /* Directed request from a business page lands on the form first */
+  w.W8_HS_VENDOR='b-t1-hs'; w.goCat('homesvc'); await sleep(400);
+  log('directed-homesvc-form-first', pos('اطلب خدمة منزلية واستقبل عروض الأسعار')>-1
+      && pos('اطلب خدمة منزلية واستقبل عروض الأسعار')<pos('بحث داخل القسم'));
+  w.W8_HS_VENDOR='';
+  w.W8_TRN_VENDOR='b-t1-tr'; w.goCat('transport'); await sleep(400);
+  log('directed-transport-form-first', pos('اطلب توصيلًا أو احجز مندوب نقل')>-1
+      && pos('اطلب توصيلًا أو احجز مندوب نقل')<pos('بحث داخل القسم'));
+  w.W8_TRN_VENDOR='';
+  /* Pattern 5: biz page transaction before product listing + reviews */
+  w.goBiz('b-t1-jobs'); await sleep(400);
+  log('biz-jobs-apply-first', pos('الوظائف المتاحة والتقديم')>-1&&pos('وظيفة تجريبية')>-1
+      &&pos('قدّم الآن')>-1&&pos('الوظائف المتاحة والتقديم')<pos('المنتجات والخدمات')
+      &&pos('الوظائف المتاحة والتقديم')<pos('تقييمات المستخدمين'));
+  w.goBiz('b-t1-gov'); await sleep(400);
+  log('biz-gov-steps-first', pos('طلب خدمة حكومية من هذه الجهة')>-1
+      &&pos('طلب خدمة حكومية من هذه الجهة')<pos('بيانات الجهة وطلب الخدمة')
+      &&pos('بلّغ عن بيانات جهة')>-1);
+  w.goBiz('b-t1-hs'); await sleep(400);
+  log('biz-homesvc-cta-first', pos('اطلب خدمة منزلية من هذا المقدّم')>-1
+      &&pos('اطلب خدمة منزلية من هذا المقدّم')<pos('المنتجات والخدمات'));
+  w.goBiz('b-t1-ev'); await sleep(400);
+  var evTx=Math.max(pos('احجز مناسبتك'),pos('خدمات المناسبات'),pos('طلب موعد معاينة'));
+  log('biz-events-tx-before-products', evTx>-1&&evTx<pos('المنتجات والخدمات')
+      &&pos('تقييمات المستخدمين')>pos('المنتجات والخدمات'),
+      'tx='+evTx+' products='+pos('المنتجات والخدمات')+' reviews='+pos('تقييمات المستخدمين'));
+  /* EN: new headings translated, LTR */
+  w.dnI18n.setLang('en'); await sleep(400);
+  w.goBiz('b-t1-jobs'); await sleep(400);
+  log('en-jobs-heading', pos('Available jobs & applying')>-1&&pos('Apply now')>-1&&d.documentElement.dir==='ltr',
+      appText().replace(/\s+/g,' ').slice(0,200));
+  w.goBiz('b-t1-gov'); await sleep(400);
+  log('en-gov-heading', pos('Government service request at this entity')>-1&&pos('Report entity details')>-1);
+  w.goCat('transport'); await sleep(400);
+  log('en-landing-discovery-first', pos('Search in this section')>-1
+      &&pos('Search in this section')<pos('Request delivery or book a transport courier'));
+ }catch(e){ log('exception',false,e&&e.message); }
+ log('DONE', out.every(function(l){return l.indexOf('FAIL')!==0;}));
+})();
+</script>
+</body>
+</html>
