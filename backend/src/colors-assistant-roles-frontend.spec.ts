@@ -33,7 +33,8 @@ describe('shared calm components: neutral surface, accent chip only', () => {
     const colors = [...cats.matchAll(/color:'(#[0-9a-f]{6})'/g)].map((m) => m[1]);
     expect(colors.length).toBeGreaterThanOrEqual(18);
     const allowed = new Set(['#0f766e', '#c65d4e', '#7c6aae', '#4f46e5', '#8a6d3b',
-      '#5b5ea6', '#475569', '#4338ca', '#6d5ba8', '#b56576', '#38618c']);
+      '#5b5ea6', '#475569', '#4338ca', '#6d5ba8', '#b56576', '#38618c',
+      '#4a5a6a', '#4b3ca3', '#5f7290', '#6b639e']);
     for (const c of colors) expect(allowed.has(c)).toBe(true);
     // classified must not use semantic alert red as identity
     expect(cats).not.toContain("color:'#a44a4a'");
