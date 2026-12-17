@@ -40,6 +40,8 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
   w.S.products.push({id:'p-r5-meal',biz:'b-r5-split',name:'وجبة تجريبية',price:100,stock:9,desc:'وجبة'});
   w.guardCustomerAction=function(){return false;};
   w.w3RefreshSoon=function(){}; w.w3SyncOutingsPrices=function(){}; w.w3SyncFieldPrices=function(){};
+  w.addEventListener('error',function(e){log('window-error',false,String(e.message||e.error||e));});
+  w.addEventListener('unhandledrejection',function(e){out.push('INFO offline-rejection (no backend in harness) :: '+String(e.reason&&e.reason.message||e.reason));});
   log('viewport', w.innerWidth===W && w.innerHeight===H, w.innerWidth+'x'+w.innerHeight);
 
   for(var li=0; li<2; li++){
@@ -60,6 +62,9 @@ function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
       var bk=d.getElementById('bkZone'); var bp=[];
       if(bk) bk.childNodes.forEach(function(el){if(el.nodeType===1){var r=el.getBoundingClientRect();bp.push(el.tagName+'.'+(el.className||'')+' top='+Math.round(r.top)+' h='+Math.round(r.height)+' txt='+(el.textContent||'').replace(/\s+/g,' ').slice(0,50));}});
       log('debug-bkzone',true,bp.join(' | '));
+      var fg=d.querySelector('#bkZone .form-grid');var fp=[];
+      if(fg)fg.querySelectorAll('*').forEach(function(el){var r=el.getBoundingClientRect();fp.push(el.tagName+'.'+(el.className||'')+' top='+Math.round(r.top)+' h='+Math.round(r.height)+' w='+Math.round(r.width));});
+      log('debug-formgrid',true,fp.join(' | '));
     }
     log(lang+'-cus076-date-first-screen', startsInFirst(dateEl), JSON.stringify(rect(dateEl))+' H='+H+' scrollY='+w.scrollY);
     log(lang+'-cus076-slot-first-screen', startsInFirst(slot), JSON.stringify(rect(slot))+' grid='+JSON.stringify(rect(grid)));
