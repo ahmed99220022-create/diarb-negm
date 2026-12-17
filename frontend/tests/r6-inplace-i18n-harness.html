@@ -1,0 +1,67 @@
+<!doctype html><meta charset="utf-8"><title>R6 in-place language switch harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="1280" height="800"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ function appText(){var a=d.getElementById('app');return (a&&a.innerText)||'';}
+ function has(s){return appText().indexOf(s)>-1;}
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true; w.__w5BannerShown=true; w.__dnStaleMutedUntil=Date.now()+3600000;
+  var bz=d.getElementById('dnInlineBannerZone'); if(bz)bz.innerHTML='';
+  if(!w.S.cats.some(function(x){return x.id==='estate';})) w.S.cats.push({id:'estate',name:'العقارات',icon:'grid',color:'#4b3ca3',enabled:true});
+  w.S.listings=(w.S.listings||[]).filter(function(l){return l.serverAdId!=='ad-r6';});
+  w.S.adCampaigns=(w.S.adCampaigns||[]).concat([{id:'ad-r6',biz:'',cat:'estate',kind:'listing',status:'active',title:'شقة تجريبية 120م في وسط البلد',type:'شقة للبيع',itemPrice:900000,sizeSqm:120,zone:'وسط البلد',description:'وصف الشقة التجريبية',features:'تشطيب سوبر لوكس',contactPhone:'01055501987',ownerName:'معلن تجريبي'}]);
+  w.guardCustomerAction=function(){return false;};
+  w.S.account={customerId:'cu-r6',name:'عميل تجريبي',status:'active'};
+
+  var sizes=[['web',1280,800],['mobile',390,844]];
+  for(var si=0;si<sizes.length;si++){
+    var Z=sizes[si]; f.width=Z[1]; f.height=Z[2];
+    /* render in Arabic, then toggle IN PLACE (no navigation/re-render) */
+    w.dnI18n.setLang('ar'); await sleep(250);
+    w.goEstateInquiry('ad-r6'); await sleep(450);
+    log(Z[0]+'-ar-form', has('ابعت استفسارك للمعلن') && has('ابعت الاستفسار للمعلن'));
+    var ta=d.getElementById('estate-inquiry-msg');
+    if(ta){ ta.value='نص مسودة تجريبي'; ta.dispatchEvent(new w.Event('input',{bubbles:true})); }
+    w.dnI18n.setLang('en'); await sleep(350);
+    var ta2=d.getElementById('estate-inquiry-msg');
+    log(Z[0]+'-en-inplace-heading', has('Property inquiry') && has('Send your inquiry to the advertiser'));
+    log(Z[0]+'-en-inplace-send', has('Send inquiry to the advertiser') && !has('ابعت الاستفسار للمعلن'));
+    log(Z[0]+'-en-inplace-labels', has('Your inquiry') && has('How should they reply?') && has('Reply inside the platform') && has('Phone call'));
+    log(Z[0]+'-en-inplace-placeholder', !!ta2 && (ta2.getAttribute('placeholder')||'').indexOf('Example: Is the property still available?')===0, ta2&&ta2.getAttribute('placeholder'));
+    log(Z[0]+'-en-inplace-details', has('Property details & deal terms') && has('This is an inquiry screen only'));
+    log(Z[0]+'-en-inplace-draft-kept', !!ta2 && ta2.value==='نص مسودة تجريبي');
+    log(Z[0]+'-en-inplace-dir', d.documentElement.getAttribute('dir')==='ltr');
+    /* toggle back to Arabic in place, then English again */
+    w.dnI18n.setLang('ar'); await sleep(300);
+    log(Z[0]+'-ar-back-inplace', has('ابعت الاستفسار للمعلن') && has('استفسار عن عقار'));
+    w.dnI18n.setLang('en'); await sleep(300);
+    log(Z[0]+'-en-again-inplace', has('Send inquiry to the advertiser') && !has('ابعت الاستفسار للمعلن'));
+  }
+
+  /* same dnPick pattern on other screens: offers + guest gate */
+  f.width=1280; f.height=800;
+  w.dnI18n.setLang('ar'); await sleep(250);
+  w.goOffers(); await sleep(450);
+  log('offers-ar', has('العروض والخصومات الحقيقية'));
+  w.dnI18n.setLang('en'); await sleep(350);
+  log('offers-en-inplace', has('Real offers & discounts') && !has('العروض والخصومات الحقيقية'));
+  w.dnI18n.setLang('ar'); await sleep(250);
+  w.S.account=null; w.S.currentCustomerId=null;
+  w.goGuestGate('طلب تجريبي'); await sleep(450);
+  log('guestgate-ar', has('التصفح مفتوح للكل'));
+  w.dnI18n.setLang('en'); await sleep(350);
+  log('guestgate-en-inplace', has('Browsing is open to everyone') && !has('التصفح مفتوح للكل'));
+  w.dnI18n.setLang('ar'); await sleep(200);
+ }catch(e){ log('exception',false,String(e&&e.stack||e)); }
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>

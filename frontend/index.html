@@ -3909,7 +3909,19 @@ function escU(s){ return '<span data-no-i18n>'+esc(s)+'</span>'; }
 /* محتوى مترجم (أحمد 2026-12-15): الاسم/الوصف بلغة الشاشة، والتبديل
    في نفس المكان عبر data-dn-ar/en — الأصل محفوظ والترجمة من الخادم. */
 function dnLang(){ try{ return (document.documentElement.getAttribute('lang')==='en' || localStorage.getItem('dn-lang')==='en') ? 'en' : 'ar'; }catch(e){ return 'ar'; } }
-function dnPick(ar, en){ return dnLang()==='en' ? (en || ar || '') : (ar || en || ''); }
+/* R6 (cus-043 EN-web REVISE): dnPick pairs must also translate on
+   IN-PLACE language switch. setLang never re-renders (drafts/scroll
+   preserved by design); it dictionary-translates the live DOM, and
+   dnPick strings were missing from DICT, so e.g. the estate inquiry
+   form stayed Arabic after toggling to English on the same screen
+   (a fresh EN load rendered English via dnPick). Register every
+   pair here; the i18n engine merges the registry into DICT before
+   translating, so every dnPick screen switches in place. */
+window.__dnPickPairs = window.__dnPickPairs || {};
+function dnPick(ar, en){
+  if(ar && en) window.__dnPickPairs[String(ar).trim()] = String(en).trim();
+  return dnLang()==='en' ? (en || ar || '') : (ar || en || '');
+}
 function dnContentSpan(ar, en){ ar = ar || ''; en = en || ar;
   return '<span data-no-i18n data-dn-ar="'+esc(ar)+'" data-dn-en="'+esc(en)+'">'+esc(dnPick(ar,en))+'</span>'; }
 
@@ -64629,6 +64641,25 @@ var DICT = {
 'منها':'of which',
 };
 var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
+/* R6: merge dnPick-registered pairs (see dnPick) into DICT so the
+   in-place switch translates them; registry grows as screens render,
+   so re-merge whenever its size changes and drop the translate cache. */
+var pickMergedCount = -1, pickPhraseRes = [];
+function mergePickPairs(){
+  var reg = window.__dnPickPairs || {};
+  var ks = Object.keys(reg);
+  if(ks.length === pickMergedCount) return;
+  pickMergedCount = ks.length;
+  for(var i=0;i<ks.length;i++){ if(!Object.prototype.hasOwnProperty.call(DICT, ks[i])) DICT[ks[i]] = reg[ks[i]]; }
+  pickPhraseRes = ks.filter(function(k){return k.length>=4 && (/\s/.test(k) || /[:：«»()\/]/.test(k));})
+    .sort(function(a,b){return b.length-a.length;})
+    .map(function(k){
+      var pre = new RegExp('^'+AR_LETTER).test(k) ? '(?<!'+AR_LETTER+')' : '';
+      var post = new RegExp(AR_LETTER+'$').test(k) ? '(?!'+AR_LETTER+')' : '';
+      return {k:k, re:new RegExp(pre+escRe(k)+post,'g')};
+    });
+  if(typeof translateCache !== 'undefined' && translateCache) translateCache.clear();
+}
 var AR = /[\u0600-\u06FF]/;
 function escRe(s){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
 /* All-screens EN residue (2026-12-16): boundary = Arabic LETTER only.
@@ -64649,6 +64680,7 @@ function digits(s){return s.replace(/[\u0660-\u0669]/g,function(c){return String
 var translateCache = (typeof Map !== 'undefined') ? new Map() : null;
 function translateString(s){
   if(!s || !AR.test(s)) return s;
+  mergePickPairs();
   if(translateCache && translateCache.has(s)) return translateCache.get(s);
   var result = translateStringUncached(s);
   if(translateCache){ if(translateCache.size > 5000) translateCache.clear(); translateCache.set(s, result); }
@@ -64754,6 +64786,9 @@ function translateStringUncached(s){
     return 'of which ' + n + ' ' + en; });
   out = out.replace(/^(\d+) نشط دلوقتي$/, '$1 active now');
   out = out.replace(/^(\d+) نشطة دلوقتي$/, '$1 active now');
+  for(var pi=0;pi<pickPhraseRes.length;pi++){
+    if(out.indexOf(pickPhraseRes[pi].k) !== -1) out = out.replace(pickPhraseRes[pi].re, DICT[pickPhraseRes[pi].k]);
+  }
   for(var i=0;i<PHRASE_RES.length;i++){
     if(out.indexOf(PHRASE_RES[i].k) !== -1) out = out.replace(PHRASE_RES[i].re, DICT[PHRASE_RES[i].k]);
   }
