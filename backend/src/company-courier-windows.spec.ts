@@ -25,64 +25,142 @@ function world(opts: { fresh?: boolean; existingWindows?: unknown[] } = {}) {
   const notifies: unknown[][] = [];
   const closeUser = jest.fn();
   const teamRow: Record<string, unknown> = {
-    id: 'team-1', vendorId: 'v-1', userId: COURIER_USER, role: 'courier',
-    permissions: ['orders.view'], permissionWindows: opts.existingWindows ?? [],
-    status: 'active', expiresAt: null,
+    id: 'team-1',
+    vendorId: 'v-1',
+    userId: COURIER_USER,
+    role: 'courier',
+    permissions: ['orders.view'],
+    permissionWindows: opts.existingWindows ?? [],
+    status: 'active',
+    expiresAt: null,
   };
   const courier: Record<string, unknown> = {
-    id: COURIER_ID, userId: COURIER_USER, companyId: 'co-1',
-    company: 'شركة', affiliationSource: 'company', status: 'approved',
+    id: COURIER_ID,
+    userId: COURIER_USER,
+    companyId: 'co-1',
+    company: 'شركة',
+    affiliationSource: 'company',
+    status: 'approved',
   };
   const deleted: unknown[] = [];
-  const proto = PeopleService.prototype as never as Record<string, unknown>;
+  type PermOut = {
+    permissionWindows: Array<Record<string, unknown>>;
+    permissions: string[];
+    effectivePermissions: string[];
+    effectiveStatus: string;
+    removed?: boolean;
+  };
+  type Proto = {
+    cleanTeamPermissions: unknown;
+    cleanTeamWindows: unknown;
+    setCompanyCourierPermissions: (
+      this: Record<string, unknown>,
+      vendorId: string,
+      user: unknown,
+      courierId: string,
+      permissions: unknown,
+      windows?: unknown,
+      expiresAt?: unknown,
+    ) => Promise<PermOut>;
+    removeCompanyCourier: (
+      this: Record<string, unknown>,
+      vendorId: string,
+      user: unknown,
+      courierId: string,
+    ) => Promise<PermOut>;
+  };
+  const proto = PeopleService.prototype as never as Proto;
   const fakeThis: Record<string, unknown> = {
-    vendorCompanyOrThrow: async () => ({
-      vendor: { id: 'v-1', ownerId: OWNER, activityFrozen: false, nameAr: 'شركة النقل' },
-      company: { id: 'co-1', name: 'شركة', ownerUserId: OWNER },
-    }),
+    vendorCompanyOrThrow: () =>
+      Promise.resolve({
+        vendor: {
+          id: 'v-1',
+          ownerId: OWNER,
+          activityFrozen: false,
+          nameAr: 'شركة النقل',
+        },
+        company: { id: 'co-1', name: 'شركة', ownerUserId: OWNER },
+      }),
     couriers: {
-      findOne: async () => courier,
-      save: async (c: unknown) => c,
+      findOne: () => Promise.resolve(courier),
+      save: (c: unknown) => Promise.resolve(c),
     },
     team: {
-      findOne: async () => teamRow,
-      delete: async (w: unknown) => { deleted.push(w); return { affected: 1 }; },
+      findOne: () => Promise.resolve(teamRow),
+      delete: (w: unknown) => {
+        deleted.push(w);
+        return Promise.resolve({ affected: 1 });
+      },
     },
     cleanTeamPermissions: proto.cleanTeamPermissions,
     cleanTeamWindows: proto.cleanTeamWindows,
     ds: {
-      query: async () => [{
-        authTimeAt: new Date(Date.now() - (fresh ? 0 : 2 * H)),
-        stepUpRequired: false, revokedAt: null,
-        expiresAt: new Date(Date.now() + 24 * H),
-        createdAt: new Date(), lastUsedAt: new Date(), userRole: 'vendor',
-      }],
-      transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
-        query: async () => [],
-        findOne: async () => teamRow,
-        create: (_e: unknown, dto: Record<string, unknown>) => ({ ...dto }),
-        save: async (r: Record<string, unknown>) => {
-          if (r.action) audits.push(r);
-          return r;
-        },
-      }),
+      query: () =>
+        Promise.resolve([
+          {
+            authTimeAt: new Date(Date.now() - (fresh ? 0 : 2 * H)),
+            stepUpRequired: false,
+            revokedAt: null,
+            expiresAt: new Date(Date.now() + 24 * H),
+            createdAt: new Date(),
+            lastUsedAt: new Date(),
+            userRole: 'vendor',
+          },
+        ]),
+      transaction: (fn: (tx: unknown) => Promise<unknown>) =>
+        Promise.resolve(
+          fn({
+            query: () => Promise.resolve([]),
+            findOne: () => Promise.resolve(teamRow),
+            create: (_e: unknown, dto: Record<string, unknown>) => ({ ...dto }),
+            save: (r: Record<string, unknown>) => {
+              if (r.action) audits.push(r);
+              return Promise.resolve(r);
+            },
+          }),
+        ),
     },
-    notify: async (...args: unknown[]) => { notifies.push(args); },
+    notify: (...args: unknown[]) => {
+      notifies.push(args);
+      return Promise.resolve();
+    },
     audit: {
       create: (x: Record<string, unknown>) => x,
-      save: async (x: Record<string, unknown>) => { audits.push(x); return x; },
+      save: (x: Record<string, unknown>) => {
+        audits.push(x);
+        return Promise.resolve(x);
+      },
     },
-    auditActorName: async () => 'صاحب الشركة',
+    auditActorName: () => Promise.resolve('صاحب الشركة'),
     courierView: (c: unknown) => c,
     realtime: { closeUser },
   };
-  const setPerms = (user: unknown, permissions: unknown, windows?: unknown, expiresAt?: unknown) =>
-    (proto.setCompanyCourierPermissions as Function)
-      .call(fakeThis, 'v-1', user, COURIER_ID, permissions, windows, expiresAt);
-  const remove = (user: unknown) =>
-    (proto.removeCompanyCourier as Function).call(fakeThis, 'v-1', user, COURIER_ID);
+  const setPerms = (
+    user: unknown,
+    permissions: unknown,
+    windows?: unknown,
+    expiresAt?: unknown,
+  ): Promise<PermOut> =>
+    Reflect.apply<Record<string, unknown>, unknown[], Promise<PermOut>>(
+      proto.setCompanyCourierPermissions,
+      fakeThis,
+      ['v-1', user, COURIER_ID, permissions, windows, expiresAt],
+    );
+  const remove = (user: unknown): Promise<PermOut> =>
+    Reflect.apply<Record<string, unknown>, unknown[], Promise<PermOut>>(
+      proto.removeCompanyCourier,
+      fakeThis,
+      ['v-1', user, COURIER_ID],
+    );
   return {
-    setPerms, remove, teamRow, courier, audits, notifies, closeUser, deleted,
+    setPerms,
+    remove,
+    teamRow,
+    courier,
+    audits,
+    notifies,
+    closeUser,
+    deleted,
     owner: { id: OWNER, role: 'vendor', sid: SID },
   };
 }
@@ -91,54 +169,92 @@ describe('company-courier windows: timed allow/deny via the rbac engine', () => 
   it('deny window removes a base permission now and auto-reverts at endsAt', async () => {
     const w = world();
     const endsAt = iso(Date.now() + 2 * H);
-    const out = await w.setPerms(w.owner,
+    const out = await w.setPerms(
+      w.owner,
       ['orders.view', 'deliveries.view'],
-      [{ code: 'deliveries.view', effect: 'deny', endsAt }]);
+      [{ code: 'deliveries.view', effect: 'deny', endsAt }],
+    );
     expect(out.permissionWindows).toHaveLength(1);
     expect(out.permissionWindows[0]).toMatchObject({
-      code: 'deliveries.view', effect: 'deny', endsAt, createdBy: OWNER,
+      code: 'deliveries.view',
+      effect: 'deny',
+      endsAt,
+      createdBy: OWNER,
     });
     expect(out.effectivePermissions).toEqual(['orders.view']);
     expect(out.effectiveStatus).toBe('active');
     // Auto-revert is read-time: after endsAt the base grant is back.
     const rowLike = {
-      status: 'active', permissions: out.permissions,
+      status: 'active',
+      permissions: out.permissions,
       permissionWindows: out.permissionWindows,
     };
-    expect(teamRowGrants(rowLike, 'deliveries.view', new Date(Date.now() + 3 * H))).toBe(true);
-    expect(effectiveTeamPermissions(rowLike, new Date(Date.now() + 3 * H)))
-      .toEqual(['deliveries.view', 'orders.view']);
+    expect(
+      teamRowGrants(rowLike, 'deliveries.view', new Date(Date.now() + 3 * H)),
+    ).toBe(true);
+    expect(
+      effectiveTeamPermissions(rowLike, new Date(Date.now() + 3 * H)),
+    ).toEqual(['deliveries.view', 'orders.view']);
     // Audit carries before/after windows; courier notified; stream resynced.
     expect(w.audits).toHaveLength(1);
-    const details = w.audits[0].details as Record<string, any>;
+    const details = w.audits[0].details as {
+      before: { permissionWindows: unknown[] };
+      after: {
+        permissionWindows: unknown[];
+        effectivePermissions: string[];
+      };
+    };
     expect(w.audits[0].action).toBe('delivery_company.courier_permissions_set');
     expect(details.before.permissionWindows).toEqual([]);
     expect(details.after.permissionWindows).toHaveLength(1);
     expect(details.after.effectivePermissions).toEqual(['orders.view']);
     expect(String(w.notifies[0][3])).toContain('تعطيل مؤقت');
-    expect(w.closeUser.mock.calls).toEqual([[COURIER_USER, 'permissions-changed']]);
+    expect(w.closeUser.mock.calls).toEqual([
+      [COURIER_USER, 'permissions-changed'],
+    ]);
   });
 
   it('allow window grants temporarily; whole-member deny beats it', async () => {
     const w = world();
-    const out = await w.setPerms(w.owner, ['orders.view'], [
-      { code: 'deliveries.assign', effect: 'allow', endsAt: iso(Date.now() + H) },
-      { code: null, effect: 'deny', endsAt: iso(Date.now() + H) },
-    ]);
+    const out = await w.setPerms(
+      w.owner,
+      ['orders.view'],
+      [
+        {
+          code: 'deliveries.assign',
+          effect: 'allow',
+          endsAt: iso(Date.now() + H),
+        },
+        { code: null, effect: 'deny', endsAt: iso(Date.now() + H) },
+      ],
+    );
     expect(out.effectiveStatus).toBe('inactive');
     expect(out.effectivePermissions).toEqual([]);
     const later = new Date(Date.now() + 2 * H);
-    expect(effectiveTeamPermissions(
-      { status: 'active', permissions: out.permissions, permissionWindows: out.permissionWindows },
-      later)).toEqual(['orders.view']);
+    expect(
+      effectiveTeamPermissions(
+        {
+          status: 'active',
+          permissions: out.permissions,
+          permissionWindows: out.permissionWindows,
+        },
+        later,
+      ),
+    ).toEqual(['orders.view']);
   });
 
   it('undefined windows preserve an existing deny; explicit [] clears it', async () => {
-    const existing = [{
-      id: 'w-old', code: 'orders.view', effect: 'deny',
-      startsAt: iso(Date.now() - H), endsAt: iso(Date.now() + H),
-      createdBy: OWNER, createdAt: iso(Date.now() - H),
-    }];
+    const existing = [
+      {
+        id: 'w-old',
+        code: 'orders.view',
+        effect: 'deny',
+        startsAt: iso(Date.now() - H),
+        endsAt: iso(Date.now() + H),
+        createdBy: OWNER,
+        createdAt: iso(Date.now() - H),
+      },
+    ];
     const w = world({ existingWindows: existing });
     // Company-card PATCH shape: permissions only.
     const kept = await w.setPerms(w.owner, ['orders.view']);
@@ -152,15 +268,36 @@ describe('company-courier windows: timed allow/deny via the rbac engine', () => 
 
   it('invalid windows are 400 and mutate nothing', async () => {
     const w = world();
-    await expect(w.setPerms(w.owner, ['orders.view'],
-      [{ code: 'admin.config', effect: 'allow', endsAt: iso(Date.now() + H) }]))
-      .rejects.toThrow();
-    await expect(w.setPerms(w.owner, ['orders.view'],
-      [{ code: 'orders.view', effect: 'deny' }])).rejects.toThrow();
-    await expect(w.setPerms(w.owner, ['orders.view'], [
-      { code: 'orders.view', effect: 'allow', endsAt: iso(Date.now() + H) },
-      { code: 'orders.view', effect: 'deny', endsAt: iso(Date.now() + H) },
-    ])).rejects.toThrow();
+    await expect(
+      w.setPerms(
+        w.owner,
+        ['orders.view'],
+        [
+          {
+            code: 'admin.config',
+            effect: 'allow',
+            endsAt: iso(Date.now() + H),
+          },
+        ],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      w.setPerms(
+        w.owner,
+        ['orders.view'],
+        [{ code: 'orders.view', effect: 'deny' }],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      w.setPerms(
+        w.owner,
+        ['orders.view'],
+        [
+          { code: 'orders.view', effect: 'allow', endsAt: iso(Date.now() + H) },
+          { code: 'orders.view', effect: 'deny', endsAt: iso(Date.now() + H) },
+        ],
+      ),
+    ).rejects.toThrow();
     expect(w.teamRow.permissions).toEqual(['orders.view']);
     expect(w.teamRow.permissionWindows).toEqual([]);
     expect(w.audits).toEqual([]);
@@ -170,28 +307,39 @@ describe('company-courier windows: timed allow/deny via the rbac engine', () => 
 describe('company-courier step-up + activity-owner only', () => {
   it('stale or sid-less owner session cannot set permissions/windows', async () => {
     const stale = world({ fresh: false });
-    await expect(stale.setPerms(stale.owner, ['orders.view'],
-      [{ code: null, effect: 'deny', endsAt: iso(Date.now() + H) }]))
-      .rejects.toThrow('STEP_UP_REQUIRED');
+    await expect(
+      stale.setPerms(
+        stale.owner,
+        ['orders.view'],
+        [{ code: null, effect: 'deny', endsAt: iso(Date.now() + H) }],
+      ),
+    ).rejects.toThrow('STEP_UP_REQUIRED');
     expect(stale.teamRow.permissionWindows).toEqual([]);
     expect(stale.audits).toEqual([]);
 
     const noSid = world();
-    await expect(noSid.setPerms({ id: OWNER, role: 'vendor' }, ['orders.view']))
-      .rejects.toThrow('STEP_UP_REQUIRED');
+    await expect(
+      noSid.setPerms({ id: OWNER, role: 'vendor' }, ['orders.view']),
+    ).rejects.toThrow('STEP_UP_REQUIRED');
     expect(noSid.audits).toEqual([]);
   });
 
   it('employee / platform admin (not the activity owner) is refused even fresh', async () => {
     const w = world();
-    await expect(w.setPerms(
-      { id: COURIER_USER, role: 'courier', sid: SID }, ['orders.view']))
-      .rejects.toThrow();
-    await expect(w.setPerms(
-      { id: '99999999-9999-4999-8999-999999999999', role: 'admin', sid: SID },
-      ['orders.view'])).rejects.toThrow();
-    await expect(w.remove({ id: COURIER_USER, role: 'courier', sid: SID }))
-      .rejects.toThrow();
+    await expect(
+      w.setPerms({ id: COURIER_USER, role: 'courier', sid: SID }, [
+        'orders.view',
+      ]),
+    ).rejects.toThrow();
+    await expect(
+      w.setPerms(
+        { id: '99999999-9999-4999-8999-999999999999', role: 'admin', sid: SID },
+        ['orders.view'],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      w.remove({ id: COURIER_USER, role: 'courier', sid: SID }),
+    ).rejects.toThrow();
     expect(w.audits).toEqual([]);
     expect(w.deleted).toEqual([]);
   });
@@ -202,22 +350,35 @@ describe('company-courier step-up + activity-owner only', () => {
     expect(stale.courier.companyId).toBe('co-1');
     expect(stale.deleted).toEqual([]);
 
-    const existing = [{
-      id: 'w-old', code: 'orders.view', effect: 'deny',
-      startsAt: iso(Date.now() - H), endsAt: iso(Date.now() + H),
-      createdBy: OWNER, createdAt: iso(Date.now() - H),
-    }];
+    const existing = [
+      {
+        id: 'w-old',
+        code: 'orders.view',
+        effect: 'deny',
+        startsAt: iso(Date.now() - H),
+        endsAt: iso(Date.now() + H),
+        createdBy: OWNER,
+        createdAt: iso(Date.now() - H),
+      },
+    ];
     const w = world({ existingWindows: existing });
     const out = await w.remove(w.owner);
     expect(out.removed).toBe(true);
     expect(w.courier.companyId).toBeNull();
     expect(w.deleted).toHaveLength(1);
-    const audit = w.audits.find((a) => a.action === 'delivery_company.courier_removed');
+    const audit = w.audits.find(
+      (a) => a.action === 'delivery_company.courier_removed',
+    );
     expect(audit).toBeTruthy();
-    const details = audit!.details as Record<string, any>;
+    const details = audit!.details as {
+      before: { permissions: string[]; permissionWindows: unknown[] };
+      after: unknown;
+    };
     expect(details.before.permissions).toEqual(['orders.view']);
     expect(details.before.permissionWindows).toHaveLength(1);
     expect(details.after).toBeNull();
-    expect(w.closeUser.mock.calls).toEqual([[COURIER_USER, 'permissions-changed']]);
+    expect(w.closeUser.mock.calls).toEqual([
+      [COURIER_USER, 'permissions-changed'],
+    ]);
   });
 });

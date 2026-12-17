@@ -20,9 +20,13 @@ import * as path from 'path';
 import * as vm from 'vm';
 
 const HTML = fs.readFileSync(
-  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 const COMMERCE = fs.readFileSync(
-  path.join(__dirname, 'commerce', 'commerce.module.ts'), 'utf-8');
+  path.join(__dirname, 'commerce', 'commerce.module.ts'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -33,38 +37,69 @@ function slice(from: string, to: string): string {
 }
 
 const SRC =
-  slice('function canViewingDelete(bizId){', 'function vendorViewingListHTML(b){') +
-  slice('function w45AskDeleteViewing(id){', 'function w45EditDoctor(id){');
+  slice(
+    'function canViewingDelete(bizId){',
+    'function vendorViewingListHTML(b){',
+  ) + slice('function w45AskDeleteViewing(id){', 'function w45EditDoctor(id){');
 
 const BIZ = 'biz-1';
 const OTHER = 'biz-2';
 const VID = '11111111-1111-4111-8111-111111111111';
 
+type ViewingRow = {
+  serverId: string | null;
+  biz?: string;
+  customer?: string;
+  no?: string;
+  date?: string;
+  startTime?: string;
+  status?: string;
+  time?: string;
+  legacy?: boolean;
+};
+type OpsRow = { id: string; number?: string };
+type ConfirmSpec = { run: () => void };
+type Calls = {
+  deny: string[];
+  confirm: { title: string; spec: ConfirmSpec } | null;
+  deleted: string[];
+  toasts: string[];
+};
+type ViewingCtx = {
+  canViewingDelete: (bizId: string) => boolean;
+  vendorViewingCardsHTML: (rows: ViewingRow[]) => string;
+  w45AskDeleteViewing: (id: string) => void;
+};
 function makeCtx(opts: {
   codes?: string[];
   scopeVendorId?: string | null;
   memberships?: Record<string, { codes: string[]; status?: string }>;
-  mirror?: any[];
-  ops?: any[];
-  apiDeleteImpl?: () => Promise<any>;
+  mirror?: ViewingRow[];
+  ops?: OpsRow[];
+  apiDeleteImpl?: () => Promise<unknown>;
 }) {
-  const calls: any = { deny: [], confirm: null, deleted: [], toasts: [] };
-  const sandbox: Record<string, unknown> = {
+  const calls: Calls = { deny: [], confirm: null, deleted: [], toasts: [] };
+  type Sandbox = {
+    [key: string]: unknown;
+    S: { scopeVendorId: string | null; viewingRequests: ViewingRow[] };
+    window: { __w45: { viewing: OpsRow[] } };
+  };
+  const sandbox: Sandbox = {
     console,
     S: {
       scopeVendorId: opts.scopeVendorId ?? null,
       viewingRequests: opts.mirror ?? [],
     },
     window: { __w45: { viewing: opts.ops ?? [] } },
-    esc: (s: unknown) => String(s ?? ''),
+    esc: (s: string | number | null | undefined) => String(s ?? ''),
     bizOf: (id: string) => ({ id, name: 'قاعة الاختبار' }),
     hasCode: (c: string) => (opts.codes ?? []).includes(c),
     teamMembershipFor: (bizId: string) =>
       (opts.memberships ?? {})[bizId]
-        ? { vendorId: bizId, ...(opts.memberships as any)[bizId] }
+        ? { vendorId: bizId, ...(opts.memberships ?? {})[bizId] }
         : null,
-    teamEffectiveStatus: (m: any) => m.status ?? 'active',
-    teamEffectiveCodes: (m: any) => m.codes ?? [],
+    teamEffectiveStatus: (m: { status?: string }) => m.status ?? 'active',
+    teamEffectiveCodes: (m: { codes?: string[] }) => m.codes ?? [],
     denyPerm: (label: string) => calls.deny.push(label),
     toast: (m: string) => calls.toasts.push(m),
     toastSticky: (m: string) => calls.toasts.push(m),
@@ -74,36 +109,54 @@ function makeCtx(opts: {
     w9Untombstone: () => undefined,
     w9DeleteRefusalMsg: () => 'refused',
     w6ResolveDelRecord: (_kind: string, id: string) => {
-      const ops = (sandbox.window as any).__w45.viewing;
-      const vw = ops.find((x: any) => x.id === id);
+      const ops = sandbox.window.__w45.viewing;
+      const vw = ops.find((x) => x.id === id);
       if (vw) return { name: String(vw.number || vw.id) };
-      const vm2 = (sandbox.S as any).viewingRequests.find(
-        (x: any) => x.serverId === id);
+      const vm2 = sandbox.S.viewingRequests.find((x) => x.serverId === id);
       return vm2 ? { name: String(vm2.no || vm2.serverId) } : null;
     },
-    w6ConfirmDo: (title: string, _html: string, _btn: string, spec: any) => {
+    w6ConfirmDo: (
+      title: string,
+      _html: string,
+      _btn: string,
+      spec: ConfirmSpec,
+    ) => {
       calls.confirm = { title, spec };
     },
     apiDelete: (url: string) => {
       calls.deleted.push(url);
-      return (opts.apiDeleteImpl ?? (() => Promise.resolve({ deleted: true })))();
+      return (
+        opts.apiDeleteImpl ?? (() => Promise.resolve({ deleted: true }))
+      )();
     },
   };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(SRC, ctx);
-  return { ctx: ctx as any, calls, sandbox };
+  return { ctx: ctx as unknown as ViewingCtx, calls, sandbox };
 }
 
-const card = (over: any = {}) => ({
-  serverId: VID, biz: BIZ, customer: 'عميل', no: 'VW-1',
-  date: '2026-12-20', startTime: '10:00', status: 'confirmed',
-  time: '2026-12-15', ...over,
+const card = (over: Partial<ViewingRow> = {}): ViewingRow => ({
+  serverId: VID,
+  biz: BIZ,
+  customer: 'عميل',
+  no: 'VW-1',
+  date: '2026-12-20',
+  startTime: '10:00',
+  status: 'confirmed',
+  time: '2026-12-15',
+  ...over,
 });
 
 describe('canViewingDelete mirrors viewing.delete backend', () => {
   it('platform holder passes; viewing.manage alone does not', () => {
-    expect(makeCtx({ codes: ['viewing.delete'] }).ctx.canViewingDelete(BIZ)).toBe(true);
-    expect(makeCtx({ codes: ['viewing.manage', 'viewing.view'] }).ctx.canViewingDelete(BIZ)).toBe(false);
+    expect(
+      makeCtx({ codes: ['viewing.delete'] }).ctx.canViewingDelete(BIZ),
+    ).toBe(true);
+    expect(
+      makeCtx({
+        codes: ['viewing.manage', 'viewing.view'],
+      }).ctx.canViewingDelete(BIZ),
+    ).toBe(false);
     expect(makeCtx({ codes: [] }).ctx.canViewingDelete(BIZ)).toBe(false);
   });
   it('scoped holder only on his own vendor', () => {
@@ -115,7 +168,11 @@ describe('canViewingDelete mirrors viewing.delete backend', () => {
     const grant = { memberships: { [BIZ]: { codes: ['viewing.delete'] } } };
     expect(makeCtx(grant).ctx.canViewingDelete(BIZ)).toBe(true);
     expect(makeCtx(grant).ctx.canViewingDelete(OTHER)).toBe(false);
-    const inactive = { memberships: { [BIZ]: { codes: ['viewing.delete'], status: 'suspended' } } };
+    const inactive = {
+      memberships: {
+        [BIZ]: { codes: ['viewing.delete'], status: 'suspended' },
+      },
+    };
     expect(makeCtx(inactive).ctx.canViewingDelete(BIZ)).toBe(false);
     const noGrant = { memberships: { [BIZ]: { codes: ['viewing.view'] } } };
     expect(makeCtx(noGrant).ctx.canViewingDelete(BIZ)).toBe(false);
@@ -124,27 +181,40 @@ describe('canViewingDelete mirrors viewing.delete backend', () => {
 
 describe('vendor viewing cards: button hidden, not disabled', () => {
   it('shown with the code, absent without it, never disabled', () => {
-    const withCode = makeCtx({ codes: ['viewing.delete'] }).ctx
-      .vendorViewingCardsHTML([card()]);
+    const withCode = makeCtx({
+      codes: ['viewing.delete'],
+    }).ctx.vendorViewingCardsHTML([card()]);
     expect(withCode).toContain(`w45AskDeleteViewing('${VID}')`);
-    expect(withCode).not.toMatch(/w45AskDeleteViewing\('[^']*'\)"[^>]*disabled/);
-    const without = makeCtx({ codes: ['viewing.manage'] }).ctx
-      .vendorViewingCardsHTML([card()]);
+    expect(withCode).not.toMatch(
+      /w45AskDeleteViewing\('[^']*'\)"[^>]*disabled/,
+    );
+    const without = makeCtx({
+      codes: ['viewing.manage'],
+    }).ctx.vendorViewingCardsHTML([card()]);
     expect(without).not.toContain('w45AskDeleteViewing');
   });
   it('team grant shows it; legacy / serverless rows never do', () => {
-    const team = makeCtx({ memberships: { [BIZ]: { codes: ['viewing.delete'] } } }).ctx;
-    expect(team.vendorViewingCardsHTML([card()])).toContain('w45AskDeleteViewing');
+    const team = makeCtx({
+      memberships: { [BIZ]: { codes: ['viewing.delete'] } },
+    }).ctx;
+    expect(team.vendorViewingCardsHTML([card()])).toContain(
+      'w45AskDeleteViewing',
+    );
     const owner = makeCtx({ codes: ['viewing.delete'] }).ctx;
-    expect(owner.vendorViewingCardsHTML([card({ legacy: true })]))
-      .not.toContain('w45AskDeleteViewing');
-    expect(owner.vendorViewingCardsHTML([card({ serverId: null })]))
-      .not.toContain('w45AskDeleteViewing');
+    expect(
+      owner.vendorViewingCardsHTML([card({ legacy: true })]),
+    ).not.toContain('w45AskDeleteViewing');
+    expect(
+      owner.vendorViewingCardsHTML([card({ serverId: null })]),
+    ).not.toContain('w45AskDeleteViewing');
   });
   it('owner-ops row button is gated by the same predicate (source pin)', () => {
     expect(HTML).toContain(
-      "canViewingDelete(v.vendorId || v.biz) ? '<button class=\"btn btn-danger btn-sm\" onclick=\"w45AskDeleteViewing(");
-    expect(HTML).not.toContain("guardCode('viewing.manage','مسح طلبات المعاينة')");
+      'canViewingDelete(v.vendorId || v.biz) ? \'<button class="btn btn-danger btn-sm" onclick="w45AskDeleteViewing(',
+    );
+    expect(HTML).not.toContain(
+      "guardCode('viewing.manage','مسح طلبات المعاينة')",
+    );
   });
 });
 
@@ -162,14 +232,22 @@ describe('w45AskDeleteViewing: guard + confirm + delete', () => {
   it('team-granted member: confirm first, then DELETE + mirror removal', async () => {
     const { ctx, calls, sandbox } = makeCtx({
       memberships: { [BIZ]: { codes: ['viewing.delete'] } },
-      mirror: [{ serverId: VID, biz: BIZ, no: 'VW-1', status: 'pending', customer: 'عميل' }],
+      mirror: [
+        {
+          serverId: VID,
+          biz: BIZ,
+          no: 'VW-1',
+          status: 'pending',
+          customer: 'عميل',
+        },
+      ],
     });
     ctx.w45AskDeleteViewing(VID);
-    expect(calls.confirm.title).toBe('مسح طلب المعاينة نهائي');
+    expect(calls.confirm?.title).toBe('مسح طلب المعاينة نهائي');
     expect(calls.deleted).toEqual([]); // nothing before confirm
-    calls.confirm.spec.run();
+    calls.confirm?.spec.run();
     expect(calls.deleted).toEqual([`/viewing-requests/${VID}`]);
-    expect((sandbox.S as any).viewingRequests).toEqual([]);
+    expect(sandbox.S.viewingRequests).toEqual([]);
     await Promise.resolve();
   });
   it('server refusal restores the mirror row', async () => {
@@ -179,22 +257,30 @@ describe('w45AskDeleteViewing: guard + confirm + delete', () => {
       apiDeleteImpl: () => Promise.reject(new Error('403')),
     });
     ctx.w45AskDeleteViewing(VID);
-    calls.confirm.spec.run();
+    calls.confirm?.spec.run();
     await new Promise((r) => setTimeout(r, 0));
-    expect((sandbox.S as any).viewingRequests).toHaveLength(1);
+    expect(sandbox.S.viewingRequests).toHaveLength(1);
   });
 });
 
 describe('backend audit exists (verify, not rebuild)', () => {
   it('route + service require viewing.delete, audit + notify on delete', () => {
     expect(COMMERCE).toContain("@RequirePermissions('viewing.delete')");
-    expect(COMMERCE).toContain(
-      "assertOwnerOrGrantedForVendor(this.ds, user, vr?.vendorId ?? null, ['viewing.delete'])");
+    // Whitespace-insensitive pins (prior formatting reflowed the sites);
+    // the pinned fields are unchanged.
+    const squash = (x: string) => x.replace(/\s+/g, '');
+    expect(squash(COMMERCE)).toContain(
+      squash(
+        "assertOwnerOrGrantedForVendor(this.ds, user, vr?.vendorId ?? null, ['viewing.delete'",
+      ),
+    );
     const svc = COMMERCE.slice(COMMERCE.indexOf('async deleteViewingRequest'));
     const body = svc.slice(0, svc.indexOf('async deleteResource'));
     expect(body).toContain("action: 'viewing_request.deleted'");
-    expect(body).toContain('this.audit.save(this.audit.create({');
-    expect(body).toContain('await this.notify(vr.userId');
+    expect(squash(body)).toContain(
+      squash('this.audit.save(this.audit.create({'),
+    );
+    expect(squash(body)).toContain(squash('await this.notify(vr.userId'));
     expect(body).toContain('await this.viewingRequests.remove(vr)');
   });
 });
