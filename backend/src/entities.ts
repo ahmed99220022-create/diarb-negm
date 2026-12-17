@@ -2338,6 +2338,14 @@ export class VendorTeamMember {
    *  2026-12-16): {code: ['*'] | [resourceId...] | []}. Absent code =
    *  legacy activity-wide; secretary may hold named doctors or '*'. */
   @Column({ type: 'jsonb', default: {} }) resourceScopes!: Record<string, string[]>;
+  /** Emergency delegation (R6 2026-12-17): owner-granted, resource-
+   *  scoped, max-72h authority to manage OTHER members' scheduling
+   *  permissions inside the named resources (see
+   *  src/emergency-delegation.ts). NULL = no delegation. Written by
+   *  the activity owner only; read fresh on every request so revoke/
+   *  expiry bite immediately on the same token. Migration:
+   *  emergency-delegation.sql. */
+  @Column({ type: 'jsonb', nullable: true }) emergencyDelegation?: Record<string, unknown> | null;
   @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
   /** مدة منح عضوية الفريق (أحمد 2026-12-15): تاريخ انتهاء
    *  الصلاحيات عند النشاط — بعده الصف ما يمنحش حاجة في أي نقطة

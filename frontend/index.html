@@ -8383,7 +8383,7 @@ function renderVendor(){
     + '<button class="tab-btn'+(vendorTab==='hours'?' active':'')+'"'+(vendorTab==='hours'?' aria-current="true"':'')+' data-focus-key="vendor-hours" onclick="vendorTab=\'hours\';render()">مواعيد العمل والإجازات</button>'
     + (vendorVis('paydetails') ? '<button class="tab-btn'+(vendorTab==='paydetails'?' active':'')+'"'+(vendorTab==='paydetails'?' aria-current="true"':'')+' data-focus-key="vendor-paydetails" onclick="vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
     + (vendorVis('ads') ? '<button class="tab-btn'+(vendorTab==='ads'?' active':'')+'"'+(vendorTab==='ads'?' aria-current="true"':'')+' data-focus-key="vendor-ads" onclick="vendorTab=\'ads\';render()">الإعلانات المدفوعة ('+((S.adCampaignsAdmin||[]).filter(function(a){return a.biz===VENDOR_BIZ;}).length)+')</button>' : '')
-    + ((vendorVis('team') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='team'?' active':'')+'"'+(vendorTab==='team'?' aria-current="true"':'')+' data-focus-key="vendor-team" onclick="vendorTab=\'team\';render()">فريقي ('+teamOf(VENDOR_BIZ).length+')</button>' : '')
+    + (((vendorVis('team') && !vendorStaff) || (typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(VENDOR_BIZ))) ? '<button class="tab-btn'+(vendorTab==='team'?' active':'')+'"'+(vendorTab==='team'?' aria-current="true"':'')+' data-focus-key="vendor-team" onclick="vendorTab=\'team\';render()">'+((typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(VENDOR_BIZ) && !(b.ownerId && S.currentCustomerId && b.ownerId === S.currentCustomerId)) ? 'تفويض الطوارئ' : ('فريقي ('+teamOf(VENDOR_BIZ).length+')'))+'</button>' : '')
     + ((vendorVis('customers') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='customers'?' active':'')+'"'+(vendorTab==='customers'?' aria-current="true"':'')+' data-focus-key="vendor-customers" onclick="vendorTab=\'customers\';render()">'+msT('عملائي وتقييماتي','My customers & reviews')+'</button>' : '')
     + ((vendorVis('offers') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='offers'?' active':'')+'"'+(vendorTab==='offers'?' aria-current="true"':'')+' data-focus-key="vendor-offers" onclick="vendorTab=\'offers\';render()">'+msT('العروض والكوبونات','Offers & coupons')+'</button>' : '')
     + '</div>';
@@ -8404,7 +8404,7 @@ function renderVendor(){
   if((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) _vtAllowed.push('svcreq');
   if(vendorVis('paydetails')) _vtAllowed.push('paydetails');
   if(vendorVis('ads')) _vtAllowed.push('ads');
-  if(vendorVis('team') && !vendorStaff) _vtAllowed.push('team');
+  if((vendorVis('team') && !vendorStaff) || (typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(VENDOR_BIZ))) _vtAllowed.push('team');
   if(vendorVis('customers') && !vendorStaff) _vtAllowed.push('customers');
   if(vendorVis('offers') && !vendorStaff) _vtAllowed.push('offers');
   /* R2L-D2: «تقاريري» زرّه بلا قيد (يُرسَم دائمًا أعلاه) فتبويبه بلا
@@ -8422,8 +8422,9 @@ function renderVendor(){
       _vtAllowed = _vtAllowed.filter(function(t){
         if(t === 'payments') return teamCan('viewPayments') || teamCan('confirmReceipts') || teamCan('viewRefunds') || teamCan('cashProofRefunds');
         if(t === 'products') return teamCanAnyProduct() || (typeof isScopedEmployeeOf === 'function' && isScopedEmployeeOf(VENDOR_BIZ) && typeof hasCode === 'function' && hasCode('products.view'));
+        if(t === 'team') return (typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(VENDOR_BIZ));
         if(_empTabPerm[t]) return teamCan(_empTabPerm[t]);
-        return false; /* sub/paydetails/ads/team/jobs/field/hall/hours للمالك بس */
+        return false; /* sub/paydetails/ads/jobs/field/hall/hours للمالك بس */
       });
     }
   }catch(e){}
@@ -8468,7 +8469,8 @@ function renderVendor(){
         reports:'viewPayments'};
       /* hours مش هنا: السكرتير بصلاحية إعادة جدولة/إدارة موارد
          يفتح المواعيد والغياب الطارئ، وبتتفلتر بالصلاحية تحت */
-      var _ownerOnlyTabs = ['sub','paydetails','ads','team','jobs','field','hall','customers','offers'];
+      var _ownerOnlyTabs = ['sub','paydetails','ads','jobs','field','hall','customers','offers'];
+      if(!(typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(VENDOR_BIZ))) _ownerOnlyTabs.push('team');
       _ownerOnlyTabs.forEach(function(t){
         h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
       });
@@ -9291,6 +9293,28 @@ function teamMembershipFor(bizId){
   var found = null;
   list.forEach(function(m){ if(m && m.vendorId === bizId) found = m; });
   return found;
+}
+
+/* ===== تفويض إدارة جدولة الطوارئ (R6) =====
+   المفوَّض: عضو فريق منحه صاحب النشاط تفويضًا ساريًا (موارد
+   مسمّاة، أقصاه 72 ساعة) + vendor_team.manage. يشوف ويدير نطاقه
+   بس: صلاحيات جدولة غيره على موارده المسمّاة. الخادم هو الحكم —
+   إخفاء الواجهة مش حماية، والطلب المباشر بره النطاق بيترفض 403. */
+function dnEmergencyDelegationOf(mem){
+  var d = mem && mem.emergencyDelegation;
+  if(!d || typeof d !== 'object' || d.revokedAt) return null;
+  var exp = Date.parse(d.expiresAt || '');
+  if(!isFinite(exp) || exp <= Date.now()) return null;
+  if(!Array.isArray(d.resourceIds) || !d.resourceIds.length) return null;
+  return d;
+}
+function dnIsEmergencyDelegate(bizId){
+  try{
+    var mem = (typeof teamMembershipFor === 'function') ? teamMembershipFor(bizId) : null;
+    if(!mem || !dnEmergencyDelegationOf(mem)) return false;
+    var codes = mem.effectivePermissions || mem.permissions || [];
+    return codes.indexOf('vendor_team.manage') > -1;
+  }catch(e){ return false; }
 }
 function isTeamEmployeeOf(bizId){
   if(!bizId || typeof S === 'undefined') return false;
@@ -41736,7 +41760,181 @@ function teamFetchPermissionOptions(bizId){
     if(options.length){ TEAM_UI.optionsCatalogue[bizId] = options; render(); }
   }).catch(function(){ /* اختياري — غيابه مش خطأ، والمحاولة الجاية بعد ٣٠ ثانية */ });
 }
+/* ===== شاشة المفوَّض (R6): نطاقه بس ===== */
+var __dnDelegateState = {};
+function dnDelegateLoad(bizId){
+  var st = __dnDelegateState[bizId];
+  if(st && (st.loading || st.loaded)) return;
+  __dnDelegateState[bizId] = { loading:true, loaded:false, error:'', team:[], resources:[] };
+  Promise.all([
+    apiGet('/vendors/' + bizId + '/team'),
+    apiGet('/vendors/' + bizId + '/team/permission-options')
+  ]).then(function(rs){
+    __dnDelegateState[bizId] = {
+      loading:false, loaded:true, error:'',
+      team: Array.isArray(rs[0]) ? rs[0] : [],
+      resources: (rs[1] && Array.isArray(rs[1].resources)) ? rs[1].resources : []
+    };
+    try{ render(); }catch(e){}
+  }).catch(function(e){
+    __dnDelegateState[bizId] = { loading:false, loaded:true,
+      error: (e && e.message) ? e.message : 'ماقدرناش نحمّل نطاق التفويض.', team:[], resources:[] };
+    try{ render(); }catch(_){}
+  });
+}
+var DN_DELEGATE_CODES = [
+  ['bookings.view','عرض الحجوزات'],
+  ['bookings.reschedule','إعادة جدولة الحجوزات'],
+  ['bookings.cancel','إلغاء الحجوزات']
+];
+function dnDelegatePanelHTML(b){
+  var bizId = b.id;
+  var mem = teamMembershipFor(bizId);
+  var d = dnEmergencyDelegationOf(mem);
+  if(!d) return '<div class="empty" role="status">تفويض إدارة جدولة الطوارئ مش ساري دلوقتي — انتهى أو اتلغى. صاحب النشاط يقدر يجدّده من شاشة «فريقي» عنده.</div>';
+  dnDelegateLoad(bizId);
+  var st = __dnDelegateState[bizId] || { team:[], resources:[] };
+  var hoursLeft = Math.max(0, Math.round((Date.parse(d.expiresAt) - Date.now()) / 3600000));
+  var resName = {};
+  (st.resources || []).forEach(function(r){ resName[r.id] = r.nameAr || r.id; });
+  var scopeNames = d.resourceIds.map(function(id){ return resName[id] || id; }).join('، ');
+  var h = '<section class="card form-card" style="margin-bottom:16px">'
+    + '<h3 style="margin:0 0 4px">تفويض إدارة جدولة الطوارئ <span class="demo-badge">نطاقك بس</span></h3>'
+    + '<p class="small muted" style="margin:0 0 12px">انت مفوَّض من صاحب النشاط لإدارة <b>صلاحيات جدولة</b> أعضاء الفريق على: <b>' + esc(scopeNames) + '</b> بس، لحد <b>' + esc(teamFmtCairo(d.expiresAt)) + ' بتوقيت القاهرة</b> (باقي حوالي ' + hoursLeft + ' ساعة). ماينفعش تعدّل صلاحياتك أنت، ولا تمنح صلاحية مش معاك أو مورد بره نطاقك، ولا صلاحيات مالية/إدارية — والخادم بيرفض أي طلب بره النطاق حتى لو اتبعت مباشرة. الحجوزات نفسها ما بتتنقلش إلا بموافقة العميل على المقترح.</p>';
+  if(st.error) return h + '<div class="empty" role="alert">' + esc(st.error) + '</div></section>';
+  if(!st.loaded) return h + '<div class="empty" role="status">جاري تحميل فريق النشاط ضمن نطاقك…</div></section>';
+  if(!st.team.length) return h + '<div class="empty">لا يوجد أعضاء فريق لعرضهم.</div></section>';
+  st.team.forEach(function(m){
+    var isSelf = S.currentCustomerId && m.userId === S.currentCustomerId;
+    h += '<div class="card row-card" style="align-items:flex-start;margin-bottom:10px"><div class="grow">'
+      + '<b class="t" data-no-i18n>' + esc(m.name || m.fullName || 'عضو فريق') + '</b>'
+      + (isSelf ? ' <span class="pill pill-paid">انت — صلاحياتك للعرض بس</span>' : '')
+      + ' <span class="small muted">— الدور: ' + esc(roleLabelAr(m.role || 'staff')) + '</span>';
+    DN_DELEGATE_CODES.forEach(function(pair){
+      var code = pair[0];
+      var on = (m.permissions || []).indexOf(code) > -1;
+      var cur = (m.resourceScopes || {})[code] || [];
+      h += '<div style="display:flex;gap:10px;align-items:center;min-height:48px;padding:4px 0;border-bottom:1px solid var(--line,#e5e0d5)">'
+        + '<label class="switch" style="min-height:44px"><input type="checkbox" role="switch"'
+        + ' id="dn-del-' + esc(m.id) + '-' + esc(code) + '"'
+        + ' data-focus-key="delegate-perm-' + esc(m.id) + '-' + esc(code) + '"'
+        + ' aria-label="صلاحية ' + esc(pair[1]) + ' للموظف ' + esc(m.name || '') + '"'
+        + (on ? ' checked' : '') + (isSelf ? ' disabled' : '') + ' /><span class="tr"></span></label>'
+        + '<label style="flex:1;font-weight:700">' + esc(pair[1]) + '</label>'
+        + '<select id="dn-del-scope-' + esc(m.id) + '-' + esc(code) + '"'
+        + ' aria-label="نطاق موارد ' + esc(pair[1]) + ' للموظف ' + esc(m.name || '') + '"'
+        + (isSelf ? ' disabled' : '') + '>'
+        + d.resourceIds.map(function(rid){
+            return '<option value="' + esc(rid) + '"' + (cur.indexOf(rid) > -1 ? ' selected' : '') + '>' + esc(resName[rid] || rid) + ' بس</option>';
+          }).join('')
+        + '<option value="__all_scope"' + (cur.length > 1 ? ' selected' : '') + '>كل موارد نطاق التفويض</option>'
+        + '</select></div>';
+    });
+    if(!isSelf){
+      h += '<div style="margin-top:8px"><button type="button" class="btn btn-green btn-sm" style="min-height:44px"'
+        + ' data-focus-key="delegate-save-' + esc(m.id) + '"'
+        + ' onclick="dnDelegateSave(\'' + escJs(bizId) + '\',\'' + escJs(m.id) + '\')">حفظ صلاحيات الجدولة</button></div>';
+    }
+    h += '</div></div>';
+  });
+  return h + '</section>';
+}
+function dnDelegateSave(bizId, memberId){
+  var mem = teamMembershipFor(bizId);
+  var d = dnEmergencyDelegationOf(mem);
+  if(!d){ toast('التفويض مش ساري دلوقتي.', true); return; }
+  var perms = [], scopes = {};
+  DN_DELEGATE_CODES.forEach(function(pair){
+    var code = pair[0];
+    var box = document.getElementById('dn-del-' + memberId + '-' + code);
+    var sel = document.getElementById('dn-del-scope-' + memberId + '-' + code);
+    if(box && box.checked){
+      perms.push(code);
+      scopes[code] = (sel && sel.value === '__all_scope') ? d.resourceIds.slice() : [sel ? sel.value : d.resourceIds[0]];
+    }
+  });
+  apiPatch('/vendors/' + bizId + '/team/' + memberId, { permissions: perms, resourceScopes: scopes })
+    .then(function(){
+      toast('اتحفظت صلاحيات الجدولة ضمن نطاق تفويضك.');
+      delete __dnDelegateState[bizId]; dnDelegateLoad(bizId);
+    })
+    .catch(function(e){ toast((e && e.message) ? e.message : 'ماقدرناش نحفظ — الطلب اترفض.', true); });
+}
+/* ===== أدوات صاحب النشاط: منح/إلغاء التفويض ===== */
+function dnOwnerDelegationHTML(b, m, busy){
+  var d = (m.server && m.server.emergencyDelegation) || null;
+  var active = d && !d.revokedAt && Date.parse(d.expiresAt || '') > Date.now();
+  var resources = [];
+  try{ resources = (W3.resources || []).filter(function(r){ return r.vendorId === b.id; }); }catch(e){}
+  var h = '<fieldset style="border:1px dashed var(--line,#e5e0d5);border-radius:12px;padding:8px 12px;margin:10px 0">'
+    + '<legend style="font-weight:800;padding:0 6px">تفويض إدارة جدولة الطوارئ</legend>';
+  if(active){
+    var names = (d.resourceIds || []).map(function(id){
+      var r = resources.filter(function(x){ return x.id === id; })[0];
+      return r ? (r.nameAr || id) : id;
+    }).join('، ');
+    h += '<p class="small" style="margin:0 0 8px">تفويض ساري على: <b>' + esc(names) + '</b> لحد <b>' + esc(teamFmtCairo(d.expiresAt)) + ' بتوقيت القاهرة</b>. المفوَّض يدير صلاحيات جدولة غيره ضمن النطاق ده بس، والإلغاء يسري فورًا على نفس جلسته.</p>'
+      + '<button type="button" class="btn btn-danger btn-sm" style="min-height:44px" data-focus-key="delegate-revoke-' + esc(m.id) + '"'
+      + (busy ? ' disabled' : '') + ' onclick="dnOwnerRevokeDelegation(\'' + escJs(b.id) + '\',\'' + escJs(m.id) + '\')">إلغاء التفويض فورًا</button>';
+  } else {
+    if(d && d.revokedAt) h += '<p class="small muted" style="margin:0 0 8px">آخر تفويض اتلغى ' + esc(teamFmtCairo(d.revokedAt)) + ' بتوقيت القاهرة.</p>';
+    else if(d) h += '<p class="small muted" style="margin:0 0 8px">آخر تفويض انتهى ' + esc(teamFmtCairo(d.expiresAt)) + ' بتوقيت القاهرة.</p>';
+    if(!resources.length){
+      h += '<p class="small muted" style="margin:0">مفيش موارد قابلة للحجز في نشاطك لسه — التفويض نطاقه موارد مسمّاة (طبيب/مورد).</p>';
+    } else {
+      h += '<p class="small muted" style="margin:0 0 8px">فوّض العضو ده يدير صلاحيات جدولة غيره على مورد مسمّى، لمدة أقصاها 72 ساعة. مايقدرش يعدّل صلاحياته هو ولا يمنح أكتر من اللي معاه أو بره المورد ده.</p>'
+        + '<div class="form-grid">'
+        + '<div class="field"><label for="dn-grant-res-' + esc(m.id) + '">المورد (طبيب/مورد قابل للحجز)</label>'
+        + '<select id="dn-grant-res-' + esc(m.id) + '">'
+        + resources.map(function(r){ return '<option value="' + esc(r.id) + '">' + esc(r.nameAr || r.id) + '</option>'; }).join('')
+        + '</select></div>'
+        + '<div class="field"><label for="dn-grant-hours-' + esc(m.id) + '">المدة بالساعات (أقصاها 72)</label>'
+        + '<input id="dn-grant-hours-' + esc(m.id) + '" type="number" min="1" max="72" value="72" /></div>'
+        + '</div>'
+        + '<button type="button" class="btn btn-green btn-sm" style="min-height:44px" data-focus-key="delegate-grant-' + esc(m.id) + '"'
+        + (busy ? ' disabled' : '') + ' onclick="dnOwnerGrantDelegation(\'' + escJs(b.id) + '\',\'' + escJs(m.id) + '\')">منح التفويض</button>';
+    }
+  }
+  return h + '</fieldset>';
+}
+function dnOwnerGrantDelegation(bizId, memberId){
+  if(guardVendorOwner('منح تفويض الطوارئ')) return;
+  var sel = document.getElementById('dn-grant-res-' + memberId);
+  var hrs = document.getElementById('dn-grant-hours-' + memberId);
+  var resourceId = sel ? sel.value : '';
+  var hours = hrs ? parseInt(hrs.value, 10) : 72;
+  if(!resourceId){ toast('اختر المورد الأول.', true); return; }
+  if(!hours || hours < 1 || hours > 72){ toast('المدة من ساعة لحد 72 ساعة.', true); return; }
+  if(!confirm('تمنح العضو ده تفويض إدارة جدولة الطوارئ على المورد المختار لمدة ' + hours + ' ساعة؟')) return;
+  apiPatch('/vendors/' + bizId + '/team/' + memberId, {
+    emergencyDelegation: { resourceIds: [resourceId], durationHours: hours }
+  }).then(function(){
+    toast('اتمنح تفويض إدارة جدولة الطوارئ.');
+    TEAM_UI.teamAttempt[bizId] = 0;
+    if(typeof W4 !== 'undefined' && W4.teamLoaded) W4.teamLoaded[bizId] = 0;
+    w4SyncTeam(bizId).then(function(){ render(); });
+  }).catch(function(e){ toast((e && e.message) ? e.message : 'ماقدرناش نمنح التفويض.', true); });
+}
+function dnOwnerRevokeDelegation(bizId, memberId){
+  if(guardVendorOwner('إلغاء تفويض الطوارئ')) return;
+  if(!confirm('تلغي التفويض فورًا؟ هيسري على نفس جلسة المفوَّض من غير ما يستنى تسجيل دخول جديد.')) return;
+  apiPatch('/vendors/' + bizId + '/team/' + memberId, { emergencyDelegation: null })
+    .then(function(){
+      toast('اتلغى التفويض وساري فورًا.');
+      TEAM_UI.teamAttempt[bizId] = 0;
+      if(typeof W4 !== 'undefined' && W4.teamLoaded) W4.teamLoaded[bizId] = 0;
+      w4SyncTeam(bizId).then(function(){ render(); });
+    })
+    .catch(function(e){ toast((e && e.message) ? e.message : 'ماقدرناش نلغي التفويض.', true); });
+}
 vendorTeamTab = function(b){
+  /* المفوَّض الساري يشوف شاشة نطاقه بس (R6) — مش شاشة منح المالك. */
+  try{
+    if(typeof dnIsEmergencyDelegate === 'function' && dnIsEmergencyDelegate(b.id)
+      && !(b.ownerId && S.currentCustomerId && b.ownerId === S.currentCustomerId)){
+      return dnDelegatePanelHTML(b);
+    }
+  }catch(e){}
   /* الموظف لا يرى شاشة منح الصلاحيات أصلًا (أحمد 2026-12-11). */
   try{ if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(b.id)) return ''; }catch(e){}
   /* وغير صاحب النشاط نفسه (موظف منصة/مالكها) لا يرى أزرار المنح. */
@@ -41833,6 +42031,7 @@ vendorTeamTab = function(b){
         }).join('')
       + '</div>'
       + teamGroupedPermsHTML(b, m, busy)
+      + dnOwnerDelegationHTML(b, m, busy)
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
       + '<button type="button" class="btn btn-soft btn-sm" style="min-height:44px" data-focus-key="team-window-whole-' + esc(m.id) + '" aria-label="تفعيل أو تعطيل الموظف ' + esc(m.name) + ' كله لمدة مؤقتة"' + (busy ? ' disabled' : '') + ' onclick="openTeamWindowModal(\'' + escJs(m.id) + '\',\'\')">العضو كله لمدة…</button>'
       + '<button type="button" class="btn btn-soft btn-sm" style="min-height:44px" data-focus-key="team-pass-' + esc(m.id) + '" onclick="resetTeamPass(\'' + escJs(m.id) + '\')">إعادة تعيين كلمة المرور</button>'

@@ -164,7 +164,7 @@ import {
   resourceScopeAllows, validateAbsenceWindow,
 } from '../clinic-scheduling';
 import {
-  buildRecoveryState, isRecoveryOpen, offeredSlotFor, substituteOptions,
+  buildRecoveryState, isRecoveryOpen, isRecoveryProposalExpired, offeredSlotFor, substituteOptions,
   waitlistOrder, insertImpact, regroupPlan, type EmergencyRecoveryState,
 } from '../emergency-recovery';
 
@@ -11994,6 +11994,25 @@ export class CommerceService {
       throw new BadRequestException('مفيش ظرف طارئ مفتوح على الحجز ده');
     }
     const choice = typeof body?.choice === 'string' ? body.choice : '';
+    // Proposal expiry (R6, 72h): stale slot offers are rejected and
+    // audited; waitlist + full-refund cancel never expire against
+    // the customer, and the original booking stays exactly as it
+    // was until the customer himself accepts a live proposal.
+    if (['substitute', 'earliest', 'extra'].includes(choice)
+      && isRecoveryProposalExpired(state)) {
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'booking.emergency_proposal_expired',
+        resourceType: 'booking', resourceId: b0.id,
+        details: {
+          bookingNumber: b0.bookingNumber, vendorId: state.vendorId,
+          resourceId: state.resourceId, choice,
+          proposalExpiresAt: state.expiresAt ?? null,
+          originalDate: state.originalDate,
+          originalStartTime: state.originalStartTime,
+        },
+      }));
+      throw new ConflictException('اقتراحات المواعيد دي انتهت صلاحيتها بعد 72 ساعة — اختر أولوية الانتظار أو الإلغاء باسترداد كامل، أو تواصل مع النشاط لموعد جديد');
+    }
     const vendor = await this.vendors.findOne({ where: { id: state.vendorId } });
     if (choice === 'waitlist') {
       state.status = 'waitlisted';
@@ -12024,6 +12043,17 @@ export class CommerceService {
         { emergencyRecovery: state });
       const cancelled = await this.cancelBooking(
         b0.id, user, 'ظرف طارئ عند مقدم الخدمة — إلغاء واسترداد كامل باختيار العميل');
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'booking.emergency_rejected',
+        resourceType: 'booking', resourceId: b0.id,
+        details: {
+          bookingNumber: b0.bookingNumber, vendorId: state.vendorId,
+          resourceId: state.resourceId, choice: 'cancel_refund',
+          refundAmount: state.refundAmount,
+          originalDate: state.originalDate,
+          originalStartTime: state.originalStartTime,
+        },
+      }));
       return { booking: cancelled, emergencyRecovery: state };
     }
     const pick = {

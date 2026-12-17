@@ -44,6 +44,25 @@ export interface EmergencyRecoveryState {
   refundAmount: number;
   choice: string | null;
   resolvedAt: string | null;
+  /** Slot-proposal expiry (R6 rebuild 2026-12-17: 72h). After it,
+   *  substitute/earliest/extra choices are stale and rejected;
+   *  waitlist and the full-refund cancel stay open — expiry never
+   *  traps the customer's money, and the original booking stays put
+   *  until the customer himself accepts a proposal. Absent on
+   *  states written before this field = no expiry. */
+  expiresAt?: string | null;
+}
+
+export const RECOVERY_PROPOSAL_TTL_MS = 72 * 3600000;
+
+export function isRecoveryProposalExpired(
+  r: unknown, now: Date | number = Date.now(),
+): boolean {
+  if (!r || typeof r !== 'object') return false;
+  const exp = (r as EmergencyRecoveryState).expiresAt;
+  if (!exp) return false;
+  const t = Date.parse(exp);
+  return Number.isFinite(t) && t <= (now instanceof Date ? now.getTime() : now);
 }
 
 export function isRecoveryOpen(r: unknown): r is EmergencyRecoveryState {
@@ -276,5 +295,7 @@ export function buildRecoveryState(args: {
     extraSlots: args.extraSlots, waitlistOffer: null,
     refundAmount: Math.max(0, Math.round(args.refundAmount * 100) / 100),
     choice: null, resolvedAt: null,
+    expiresAt: new Date((args.now ?? new Date()).getTime()
+      + RECOVERY_PROPOSAL_TTL_MS).toISOString(),
   };
 }
