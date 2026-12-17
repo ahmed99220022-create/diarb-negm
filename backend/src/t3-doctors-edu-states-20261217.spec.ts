@@ -124,7 +124,7 @@ describe('15 states identity + no duplicate notices', () => {
 describe('16 CUS-085 full vs partial + CUS-086 receipt identity', () => {
   const SRC = slice('function dnPayPlanLineHTML(e)', '/* سطر الدفع المناسب');
   function plan(e: any) {
-    const ctx: any = vm.createContext({ console, egp });
+    const ctx: any = vm.createContext({ console, egp, esc, dnPick: (ar: string) => ar });
     vm.runInContext(SRC, ctx);
     return ctx.dnPayPlanLineHTML(e);
   }

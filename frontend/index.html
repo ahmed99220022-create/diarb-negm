@@ -7411,20 +7411,83 @@ function mineFilteredList(){
     return true;
   });
 }
-/* T3 REVISE (16) CUS-085: خطة الدفع بهوية صريحة في بطاقة الطلب/الحجز —
-   دفع كامل مرة واحدة، ولا عربون دلوقتي وباقي بعدين (وبكام كل جزء). */
+/* T3 REVISE (16) CUS-085 + R4 full/partial: خطة الدفع صريحة في
+   بطاقة المعاملة نفسها (#mine/orders) — الاختيارين كامل/جزئي
+   بالمبالغ، المختار حسب سياسة التاجر (✓) والتاني غير متاح وسببُه،
+   والباقي وميعاده لو جزئي، وزر الإجراء التالي. عرض بس: السياسة
+   واحدة من التاجر (online_full/cash_full/split_cash/split_online
+   أو قديم بلا سياسة) ومفيش قاعدة دفع بتتغير هنا. */
 function dnPayPlanLineHTML(e){
   var ent = (e && e.ent) || e || {};
+  var kind = (e && e.kind) || '';
+  if(['field','table','med','svc','order'].indexOf(kind) < 0) return '';
   var total = Number(ent.total != null ? ent.total : (e && e.amount)) || 0;
-  var dep = Number(ent.deposit) || 0;
-  var bal = (ent.balanceDue != null) ? Number(ent.balanceDue) : Math.max(0, total - (Number(ent.paidAmount) || dep));
-  if(dep > 0 && total > dep){
-    return '<br /><span class="small"><b>خطة الدفع: دفع جزئي</b> — عربون '+egp(dep)+' دلوقتي + باقي '+egp(bal)+(ent.balanceMethod==='cash_on_delivery' ? ' كاش عند الحضور' : ' بعدين')+' — الإجمالي '+egp(total)+'</span>';
+  if(!(total > 0)) return '';
+  var mode = ent.paymentModeSnapshot || ent.paymentMode || null;
+  var dep = null;
+  if(ent.amountDueNow != null && (mode==='split_cash' || mode==='split_online')) dep = Number(ent.amountDueNow);
+  else if(ent.vendorDepositAmount != null) dep = Number(ent.vendorDepositAmount);
+  else if(kind !== 'table' && ent.deposit != null) dep = Number(ent.deposit);
+  if(dep != null) dep = Math.min(Math.max(0, dep), total);
+  var bal = (ent.balanceDue != null) ? Number(ent.balanceDue)
+    : (dep != null ? Math.max(0, total - dep) : 0);
+  var isSplit = (mode==='split_cash' || mode==='split_online')
+    || (!mode && dep != null && dep > 0 && dep < total && bal > 0);
+  if(isSplit && (dep == null || !(dep > 0))) dep = Math.max(0, total - bal);
+  var when = kind==='order' ? dnPick('التسليم/الاستلام','delivery/pickup') : dnPick('الحضور','arrival');
+  var amt = function(n){ return dnPick(egp(n), Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' EGP'); };
+  var restCash = ent.balanceMethod==='cash_on_delivery' || mode==='split_cash';
+  var row = function(on, title, detail){
+    return '<div class="kv" data-pay-option="'+(on?'chosen':'unavailable')+'" style="align-items:flex-start;'+(on?'':'opacity:.65')+'"><span>'+(on?'✓ ':'')+'<b>'+title+'</b><br /><span class="small muted">'+detail+'</span></span></div>';
+  };
+  var h = '<section data-pay-plan="mine" style="border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0">'
+    + '<h4 style="margin:0 0 6px">'+dnPick('خطة الدفع — كامل ولا جزئي؟','Payment plan — full or partial?')+'</h4>';
+  if(isSplit){
+    h += row(true, dnPick('دفع جزئي — دي خطة النشاط','Partial payment — this is the business plan'),
+        dnPick('عربون ','Deposit ') + amt(dep) + dnPick(' أونلاين دلوقتي + باقي ',' online now + balance ') + amt(bal)
+        + (restCash ? dnPick(' كاش عند ',' cash on ') : dnPick(' أونلاين عند ',' online on ')) + when
+        + dnPick(' — الإجمالي ',' — total ') + amt(total))
+      + row(false, dnPick('دفع كامل','Full payment'),
+        amt(total) + dnPick(' مرة واحدة — غير متاح هنا لأن النشاط حدد الدفع الجزئي.',' in one go — unavailable here because the business set partial payment.'));
+  } else if(mode==='cash_full'){
+    h += row(true, dnPick('دفع كامل كاش عند ','Full cash payment on ') + when,
+        amt(total) + dnPick(' كاش لصاحب النشاط — مفيش تحويل مسبق، والباقي بعدها ',' cash to the business — no advance transfer, balance after that ') + amt(0) + '.')
+      + row(false, dnPick('دفع جزئي بعربون أونلاين','Partial payment with an online deposit'),
+        dnPick('غير متاح هنا لأن النشاط حدد الكاش الكامل عند ','Unavailable here because the business set full cash on ') + when + '.');
+  } else {
+    h += row(true, dnPick('دفع كامل','Full payment'),
+        amt(total) + dnPick(' مرة واحدة — والباقي بعدها ',' in one payment — balance after that ') + amt(0) + '.')
+      + row(false, dnPick('دفع جزئي بعربون','Partial payment with a deposit'),
+        dnPick('غير متاح من النشاط ده — الدفع كامل زي ما هو فوق.','Unavailable from this business — payment is in full as above.'));
   }
-  if(total > 0 && (e && ['field','table','med','svc','order'].indexOf(e.kind) > -1)){
-    return '<br /><span class="small"><b>خطة الدفع: دفع كامل</b> — '+egp(total)+' مرة واحدة</span>';
+  /* زر/نص الإجراء التالي حسب الحالة الحالية — نفس معالج الإيصال
+     الموجود (w3ShowPayDetailForMine)، بلا أي تغيير في قواعد الدفع. */
+  var ps = ent.paymentStatus || (e && e.paymentStatus) || '';
+  var st = (e && e.status) || ent.status || '';
+  var sid = ent.serverId || '';
+  var btn = function(label){
+    return (sid && kind!=='rx' && kind!=='svcreq')
+      ? '<div class="form-actions" style="margin-top:8px"><button class="btn btn-gold btn-sm" data-pay-action="1" onclick="w3ShowPayDetailForMine(\''+esc(sid)+'\',\''+esc(kind)+'\')">'+label+'</button></div>'
+      : '<p class="small" style="margin:8px 0 0"><b>'+label+'</b></p>';
+  };
+  if(st==='cancelled' || st==='rejected'){
+    h += '<p class="small muted" style="margin:8px 0 0">'+dnPick('المعاملة ملغية — مفيش دفع مطلوب.','This transaction is cancelled — no payment is due.')+'</p>';
+  } else if(ent.paid || ps==='paid'){
+    h += '<p class="small" style="margin:8px 0 0">✓ <b>'+dnPick('الدفع مكتمل','Payment complete')+'</b> — '+amt(total)+'</p>';
+  } else if(ps==='awaiting_payment_confirmation' || ps==='receipt_submitted' || ent.receiptStatus==='pending'){
+    h += '<p class="small muted" style="margin:8px 0 0">'+dnPick('الإيصال اتبعت وبانتظار تأكيد صاحب النشاط.','Receipt sent — awaiting the business confirmation.')+'</p>'
+      + btn(dnPick('عرض الإيصال المُرسل','View sent receipt'));
+  } else if(isSplit && ps==='partially_paid'){
+    h += restCash
+      ? '<p class="small" style="margin:8px 0 0"><b>'+dnPick('العربون اتدفع — الباقي ','Deposit paid — balance ')+amt(bal)+dnPick(' كاش عند ',' cash on ')+when+'.</b></p>'
+      : btn(dnPick('ادفع الباقي دلوقتي ','Pay the balance now ') + amt(bal) + dnPick(' — أدخل رقم الإيصال',' — enter the receipt number'));
+  } else if(mode==='cash_full' || ps==='pending_cod'){
+    h += '<p class="small" style="margin:8px 0 0"><b>'+dnPick('الإجراء: ادفع ','Action: pay ')+amt(total)+dnPick(' كاش عند ',' cash on ')+when+'.</b></p>';
+  } else {
+    var dueNow = isSplit ? dep : total;
+    h += btn(dnPick('ادفع دلوقتي ','Pay now ') + amt(dueNow) + dnPick(' — أدخل رقم الإيصال',' — enter the receipt number'));
   }
-  return '';
+  return h + '</section>';
 }
 /* سطر الدفع المناسب لنوع العنصر — يعيد استخدام دوال payLine* الموجودة. */
 function minePayLine(e){
@@ -31291,9 +31354,9 @@ function dnPayPlanCardHTML(biz, total, whenAr, depOverride, forceMode){
   var tot = (total==null) ? null : Math.max(0, Number(total)||0);
   var mode = forceMode || (biz && biz.paymentMode) || null;
   var when = whenAr || dnPick('التسليم/الاستلام','delivery/pickup');
-  var amt = function(n){ return (n==null) ? '…' : egp(n); };
+  var amt = function(n){ return (n==null) ? '…' : dnPick(egp(n), Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}) + ' EGP'); };
   var row = function(on, title, detail){
-    return '<div class="kv" style="align-items:flex-start;'+(on?'':'opacity:.65')+'"><span>'+(on?'✓ ':'')+'<b>'+title+'</b><br /><span class="small muted">'+detail+'</span></span></div>';
+    return '<div class="kv" data-pay-option="'+(on?'chosen':'unavailable')+'" style="align-items:flex-start;'+(on?'':'opacity:.65')+'"><span>'+(on?'✓ ':'')+'<b>'+title+'</b><br /><span class="small muted">'+detail+'</span></span></div>';
   };
   var h = '<section class="card" data-pay-plan="1" style="padding:12px 14px;margin:10px 0"><h4 style="margin:0 0 6px">'+dnPick('خطة الدفع — كامل ولا جزئي؟','Payment plan — full or partial?')+'</h4>';
   if(mode==='split_cash' || mode==='split_online'){
