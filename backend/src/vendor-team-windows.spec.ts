@@ -618,7 +618,10 @@ describe('architecture: no direct team-row decisions outside rbac helpers', () =
       if (f === 'rbac.ts') continue;
       const text = readFileSync(join(srcDir, f), 'utf8');
       expect(text).toMatch(
-        /teamRowGrants|teamRowEffectiveActive|effectiveTeamPermissions/,
+        // teamMembershipActive هو helper rbac نفسه (يفوّض
+        // teamRowEffectiveActive + انتهاء المنح) — commission-freeze
+        // يقرر به عضوية الفريق وقت التجميد
+        /teamRowGrants|teamRowEffectiveActive|effectiveTeamPermissions|teamMembershipActive/,
       );
     }
   });

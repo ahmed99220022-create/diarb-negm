@@ -433,14 +433,30 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
     const rawPushObject = /\.push\(\s*\{[^}]*\.message\b/;
     const offenders: string[] = [];
     for (const f of files) {
+      // استدعاء console متعدد الأسطر (بعد تنسيق الإنتاج) أسطره
+      // الداخلية أسطر سجل أيضًا — نتتبع عمق أقواس الاستدعاء
+      // (السلاسل النصية محذوفة قبل العد حتى لا تخدعنا أقواسها)
+      let consoleDepth = 0;
       readFileSync(f, 'utf8')
         .split('\n')
         .forEach((line, i) => {
-          if (/console\.|logger\.|Logger/.test(line)) return;
-          if (rawField.test(line) || rawPushObject.test(line)) {
+          const stripped = line.replace(
+            /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g,
+            "''",
+          );
+          const opensConsole =
+            /console\.(?:error|warn|log|info|debug)\s*\(/.test(stripped);
+          const inLog =
+            consoleDepth > 0 || opensConsole || /logger\.|Logger/.test(line);
+          if (!inLog && (rawField.test(line) || rawPushObject.test(line))) {
             offenders.push(
               `${f.split('/').slice(-2).join('/')}:${i + 1}: ${line.trim()}`,
             );
+          }
+          if (consoleDepth > 0 || opensConsole) {
+            const opens = (stripped.match(/\(/g) ?? []).length;
+            const closes = (stripped.match(/\)/g) ?? []).length;
+            consoleDepth = Math.max(0, consoleDepth + opens - closes);
           }
         });
     }
