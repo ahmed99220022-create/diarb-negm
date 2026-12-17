@@ -11,31 +11,76 @@ const html = fs.readFileSync(
 );
 const marker = 'GLOBAL-UI (2026-12-15) — Arabic/English in-place';
 const start = html.indexOf(marker);
-const moduleSrc = html.slice(html.lastIndexOf('<script>', start) + 8, html.indexOf('</script>', start));
+const moduleSrc = html.slice(
+  html.lastIndexOf('<script>', start) + 8,
+  html.indexOf('</script>', start),
+);
 
-function loadT() {
-  const sandbox: any = {
-    console, setTimeout, WeakMap,
+type TranslateString = (s: string) => string;
+
+type I18nSandbox = {
+  console: Console;
+  setTimeout: typeof setTimeout;
+  WeakMap: typeof WeakMap;
+  NodeFilter: { SHOW_TEXT: number };
+  localStorage: {
+    getItem: (key: string) => string | null;
+    setItem: (key: string, value: string) => void;
+  };
+  location: { hash: string };
+  navigator: { onLine: boolean };
+  addEventListener: () => void;
+  MutationObserver: new () => {
+    observe: () => void;
+    disconnect: () => void;
+  };
+  document: {
+    title: string;
+    documentElement: { setAttribute: () => void };
+    readyState: string;
+    body: null;
+    getElementById: () => null;
+    addEventListener: () => void;
+    querySelectorAll: () => never[];
+    createTreeWalker: () => { nextNode: () => null };
+  };
+  window?: I18nSandbox;
+  scrollY?: number;
+  scrollTo?: () => void;
+  dnTranslateString?: TranslateString;
+};
+
+function loadT(): TranslateString {
+  const sandbox: I18nSandbox = {
+    console,
+    setTimeout,
+    WeakMap,
     NodeFilter: { SHOW_TEXT: 4 },
     localStorage: { getItem: () => null, setItem: () => undefined },
     location: { hash: '#cat/food' },
     navigator: { onLine: true },
     addEventListener: () => undefined,
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
     document: {
       title: 'المنصة الخدمية',
       documentElement: { setAttribute() {} },
-      readyState: 'complete', body: null,
-      getElementById: () => null, addEventListener: () => undefined,
-      querySelectorAll: () => [], createTreeWalker: () => ({ nextNode: () => null }),
+      readyState: 'complete',
+      body: null,
+      getElementById: () => null,
+      addEventListener: () => undefined,
+      querySelectorAll: () => [],
+      createTreeWalker: () => ({ nextNode: () => null }),
     },
   };
   sandbox.window = sandbox;
-  sandbox.window.scrollY = 0;
-  sandbox.window.scrollTo = () => undefined;
+  sandbox.scrollY = 0;
+  sandbox.scrollTo = () => undefined;
   vm.createContext(sandbox);
   vm.runInContext(moduleSrc, sandbox);
-  return sandbox.dnTranslateString as (s: string) => string;
+  return sandbox.dnTranslateString as TranslateString;
 }
 
 const AR = /[\u0600-\u06FF]/;
@@ -44,13 +89,27 @@ describe('EN residue help slice', () => {
   it('admin/vendor/notification exact strings fully translate', () => {
     const t = loadT();
     for (const s of [
-      'المحل مقفول دلوقتي', 'طلبات المعاينة', 'تعديل شرائح الاشتراكات',
-      'ماقدرناش نلاقي الإعلان.', 'مسح شركات التوصيل', 'حالة الحجز',
-      'سياسة الدفع للحجوزات', 'سجل التوصيلات', 'حفظ الشرائح',
-      'كل مهام التوصيل', 'حفظ الإسناد', 'انشر إعلانك', 'سياسة الاسترجاع',
-      'كل الحملات الإعلانية', 'إنشاء المهمة', 'الطلبات المتأخرة',
-      'لا توجد طلبات متأخرة دلوقتي.', 'الوظائف', 'المستخدمون',
-    ]) expect(t(s)).not.toMatch(AR);
+      'المحل مقفول دلوقتي',
+      'طلبات المعاينة',
+      'تعديل شرائح الاشتراكات',
+      'ماقدرناش نلاقي الإعلان.',
+      'مسح شركات التوصيل',
+      'حالة الحجز',
+      'سياسة الدفع للحجوزات',
+      'سجل التوصيلات',
+      'حفظ الشرائح',
+      'كل مهام التوصيل',
+      'حفظ الإسناد',
+      'انشر إعلانك',
+      'سياسة الاسترجاع',
+      'كل الحملات الإعلانية',
+      'إنشاء المهمة',
+      'الطلبات المتأخرة',
+      'لا توجد طلبات متأخرة دلوقتي.',
+      'الوظائف',
+      'المستخدمون',
+    ])
+      expect(t(s)).not.toMatch(AR);
   });
 
   it('composable phrases translate inside composite toasts', () => {

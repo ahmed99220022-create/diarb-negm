@@ -5,7 +5,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 describe('try-also — frontend pins (صفحة التاجر بس)', () => {
   it('الصف يتركب جوه renderBizPage بس (بعد شبكة المنتجات)', () => {
@@ -34,7 +37,7 @@ describe('try-also — frontend pins (صفحة التاجر بس)', () => {
   });
 
   it('يجلب من GET /try-also مع vendorId ومنتجات السلة للاستبعاد', () => {
-    expect(HTML).toContain("apiGet(q).then(function(d){");
+    expect(HTML).toContain('apiGet(q).then(function(d){');
     expect(HTML).toContain("'/try-also?vendorId='+encodeURIComponent(bizId)");
     expect(HTML).toContain("'&cart='+encodeURIComponent(cart.join(','))");
   });
@@ -42,7 +45,9 @@ describe('try-also — frontend pins (صفحة التاجر بس)', () => {
   it('الضيف (من غير توكن) مفيش صف — وبلا بيانات يتخفي خالص', () => {
     const fn = HTML.indexOf('function tryAlsoRowHTML(bizId){');
     const slice = HTML.slice(fn, fn + 3000);
-    expect(slice).toContain("if(!(typeof getToken==='function' && getToken())) return '';");
+    expect(slice).toContain(
+      "if(!(typeof getToken==='function' && getToken())) return '';",
+    );
     expect(slice).toContain("if(!prev.length && !tog.length) return '';");
   });
 
@@ -56,13 +61,17 @@ describe('try-also — frontend pins (صفحة التاجر بس)', () => {
 
   it('المنتج المقترح يشتغل زر «أضف للسلة» عليه (يثبّت في S.products)', () => {
     expect(HTML).toContain('function tryAlsoLocalProduct(s, bizId){');
-    expect(HTML).toContain('if(s && s.id && !prodOf(s.id)) S.products.push(tryAlsoLocalProduct(s, bizId));');
+    expect(HTML).toContain(
+      'if(s && s.id && !prodOf(s.id)) S.products.push(tryAlsoLocalProduct(s, bizId));',
+    );
     expect(HTML).toContain('prodCard(tryAlsoLocalProduct(s, bizId), false)');
   });
 
   it('فلترة لحظية: اللي دخل السلة بعد الجلب يتشال من الصف', () => {
     const fn = HTML.indexOf('function tryAlsoRowHTML(bizId){');
     const slice = HTML.slice(fn, fn + 3000);
-    expect(slice).toContain('filter(function(s){ return s && !inCart[s.id]; })');
+    expect(slice).toContain(
+      'filter(function(s){ return s && !inCart[s.id]; })',
+    );
   });
 });

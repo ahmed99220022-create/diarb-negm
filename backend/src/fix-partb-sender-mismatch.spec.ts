@@ -10,14 +10,26 @@
 // the OCR RECIPIENT against the VENDOR's registered holder name.
 // This is a second, separate check — OCR SENDER against the
 // CUSTOMER's account name — built the same way.
-import { extractReceiptSender, checkReceiptSenderName, namesMatch } from './receipt-antifraud';
+import {
+  extractReceiptSender,
+  checkReceiptSenderName,
+  namesMatch,
+} from './receipt-antifraud';
 
 describe('Part-B item 3 — sender extraction', () => {
   it('extracts the sender after من / المرسل / from / sender labels', () => {
-    expect(extractReceiptSender('From: Ahmed Ali\nTo: Stadium Owner')).toEqual({ name: 'Ahmed Ali' });
-    expect(extractReceiptSender('المرسل: خالد سعيد\nالمستلم: ملعب النجوم')).toEqual({ name: 'خالد سعيد' });
-    expect(extractReceiptSender('من: محمد أحمد\nإلى: 01012345678')).toEqual({ name: 'محمد أحمد' });
-    expect(extractReceiptSender('Sender: Khaled Saeed\nAmount: 100')).toEqual({ name: 'Khaled Saeed' });
+    expect(extractReceiptSender('From: Ahmed Ali\nTo: Stadium Owner')).toEqual({
+      name: 'Ahmed Ali',
+    });
+    expect(
+      extractReceiptSender('المرسل: خالد سعيد\nالمستلم: ملعب النجوم'),
+    ).toEqual({ name: 'خالد سعيد' });
+    expect(extractReceiptSender('من: محمد أحمد\nإلى: 01012345678')).toEqual({
+      name: 'محمد أحمد',
+    });
+    expect(extractReceiptSender('Sender: Khaled Saeed\nAmount: 100')).toEqual({
+      name: 'Khaled Saeed',
+    });
   });
 
   it('returns null when no sender label is present', () => {
@@ -36,27 +48,47 @@ describe('Part-B item 3 — sender-vs-customer check', () => {
     // bug in this check: a genuinely different name must differ in
     // tokens AND initials (see the «خالد سعيد» case below).
     expect(namesMatch('عميل اختبار ديرب نجم', 'Ahmed Ali')).toBe(true);
-    const r = checkReceiptSenderName('عميل اختبار ديرب نجم', 'From: Ahmed Ali\nTo: Someone');
+    const r = checkReceiptSenderName(
+      'عميل اختبار ديرب نجم',
+      'From: Ahmed Ali\nTo: Someone',
+    );
     expect(r.senderName).toBe('Ahmed Ali');
     expect(r.mismatch).toBe(false);
   });
 
   it('a clearly different sender mismatches', () => {
-    const r = checkReceiptSenderName('عميل اختبار ديرب نجم', 'المرسل: خالد سعيد');
+    const r = checkReceiptSenderName(
+      'عميل اختبار ديرب نجم',
+      'المرسل: خالد سعيد',
+    );
     expect(r.mismatch).toBe(true);
     expect(r.senderName).toBe('خالد سعيد');
   });
 
   it('the same name (Arabic or Latin initials) matches — no warning', () => {
-    expect(checkReceiptSenderName('محمد أحمد علي حسن', 'From: M A A H').mismatch).toBe(false);
-    expect(checkReceiptSenderName('محمد أحمد علي حسن', 'المرسل: محمد أحمد').mismatch).toBe(false);
-    expect(checkReceiptSenderName('عميل اختبار ديرب نجم', 'من: عميل اختبار').mismatch).toBe(false);
+    expect(
+      checkReceiptSenderName('محمد أحمد علي حسن', 'From: M A A H').mismatch,
+    ).toBe(false);
+    expect(
+      checkReceiptSenderName('محمد أحمد علي حسن', 'المرسل: محمد أحمد').mismatch,
+    ).toBe(false);
+    expect(
+      checkReceiptSenderName('عميل اختبار ديرب نجم', 'من: عميل اختبار')
+        .mismatch,
+    ).toBe(false);
   });
 
   it('no sender in the OCR text, or no customer name → no warning', () => {
-    expect(checkReceiptSenderName('عميل اختبار ديرب نجم', 'رقم العملية: 1234567890').mismatch).toBe(false);
-    expect(checkReceiptSenderName('عميل اختبار ديرب نجم', null).mismatch).toBe(false);
+    expect(
+      checkReceiptSenderName('عميل اختبار ديرب نجم', 'رقم العملية: 1234567890')
+        .mismatch,
+    ).toBe(false);
+    expect(checkReceiptSenderName('عميل اختبار ديرب نجم', null).mismatch).toBe(
+      false,
+    );
     expect(checkReceiptSenderName('', 'From: Ahmed Ali').mismatch).toBe(false);
-    expect(checkReceiptSenderName(null, 'From: Ahmed Ali').mismatch).toBe(false);
+    expect(checkReceiptSenderName(null, 'From: Ahmed Ali').mismatch).toBe(
+      false,
+    );
   });
 });
