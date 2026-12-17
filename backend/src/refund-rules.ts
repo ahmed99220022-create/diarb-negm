@@ -88,20 +88,29 @@ export const REFUND_RULE_LABELS: Record<RefundRuleKey, string> = {
   field_none_24h: 'إلغاء الملعب قبل 24 ساعة أو أقل — لا يوجد استرداد',
   // أماكن الألعاب (2026-12-09): نفس نطاقات الملعب 48/24 — حجز بالساعة
   // يُلغى قبل الموعد بفترة كافية يرجع كاملًا، وقبلها بيوم يرجع نصه.
-  outings_full_48h: 'إلغاء مكان الألعاب قبل أكثر من 48 ساعة — استرداد كامل (100%)',
-  outings_half_48_24h: 'إلغاء مكان الألعاب قبل 48 ساعة وأكثر من 24 ساعة — استرداد 50%',
+  outings_full_48h:
+    'إلغاء مكان الألعاب قبل أكثر من 48 ساعة — استرداد كامل (100%)',
+  outings_half_48_24h:
+    'إلغاء مكان الألعاب قبل 48 ساعة وأكثر من 24 ساعة — استرداد 50%',
   outings_none_24h: 'إلغاء مكان الألعاب قبل 24 ساعة أو أقل — لا يوجد استرداد',
   // R35-HALLS (D-18): hall deposit bands — the DEPOSIT follows the
   // hall's displayed depositRefundPolicy (7d full / 3d 50% / after 0);
   // any BALANCE paid follows the general 24h rule. The four keys cover
   // every band combination of the two portions.
-  hall_full_7d: 'إلغاء القاعة قبل أكثر من 7 أيام — استرداد كامل للعربون وأي مبلغ مدفوع',
-  hall_deposit_half_3d: 'إلغاء القاعة قبل أكثر من 3 أيام — استرداد 50% من العربون + باقي المبلغ المدفوع كاملًا',
-  hall_balance_only: 'إلغاء القاعة قبل أكثر من 24 ساعة — لا يُسترد العربون، ويُسترد باقي المبلغ المدفوع كاملًا',
+  hall_full_7d:
+    'إلغاء القاعة قبل أكثر من 7 أيام — استرداد كامل للعربون وأي مبلغ مدفوع',
+  hall_deposit_half_3d:
+    'إلغاء القاعة قبل أكثر من 3 أيام — استرداد 50% من العربون + باقي المبلغ المدفوع كاملًا',
+  hall_balance_only:
+    'إلغاء القاعة قبل أكثر من 24 ساعة — لا يُسترد العربون، ويُسترد باقي المبلغ المدفوع كاملًا',
   hall_none: 'إلغاء القاعة قبل 24 ساعة أو أقل — لا يوجد استرداد',
-  order_preparing_full: 'الطلب ما زال قيد التجهيز (قبل الشحن) — استرداد كامل، شامل رسوم التوصيل إن كانت مدفوعة أونلاين فقط',  order_dispatched_none: 'الطلب بعد الشحن/التوصيل — لا يوجد استرداد إلا للمنتج المعيوب (استبدال)',
+  order_preparing_full:
+    'الطلب ما زال قيد التجهيز (قبل الشحن) — استرداد كامل، شامل رسوم التوصيل إن كانت مدفوعة أونلاين فقط',
+  order_dispatched_none:
+    'الطلب بعد الشحن/التوصيل — لا يوجد استرداد إلا للمنتج المعيوب (استبدال)',
   defective_replacement: 'منتج معيوب بعد الاستلام — استبدال بدون استرداد نقدي',
-  vendor_refused_full: 'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد',
+  vendor_refused_full:
+    'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط، وذلك بعد مراجعة الإدارة واعتماد طلب الاسترداد',
   partial_items_unavailable: 'أصناف غير متوفرة — استرداد جزئي لقيمتها',
   not_paid: 'لم يتم دفع أي مبلغ — لا يوجد ما يُسترد',
   admin_direct: 'استرداد مباشر معتمد من الإدارة',
@@ -115,44 +124,52 @@ export const REFUND_POLICY = [
   {
     scope: 'bookings_general',
     titleAr: 'الحجوزات (دكتور، طاولة، قاعة، خدمة)',
-    ruleAr: 'الإلغاء قبل أكثر من 24 ساعة من الموعد = استرداد كامل؛ الإلغاء قبل 24 ساعة أو أقل = لا يوجد استرداد.',
+    ruleAr:
+      'الإلغاء قبل أكثر من 24 ساعة من الموعد = استرداد كامل؛ الإلغاء قبل 24 ساعة أو أقل = لا يوجد استرداد.',
   },
   {
     scope: 'bookings_field',
     titleAr: 'حجوزات الملاعب',
-    ruleAr: 'الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
+    ruleAr:
+      'الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
   },
   {
     scope: 'bookings_outings',
     titleAr: 'حجوزات أماكن الألعاب',
-    ruleAr: 'الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
+    ruleAr:
+      'الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
   },
   {
     // R35-HALLS (D-18): the hall deposit bands, worded to match the
     // seeded depositRefundPolicy text shown before payment.
     scope: 'bookings_hall',
     titleAr: 'حجوزات القاعات — العربون',
-    ruleAr: 'عربون حجز القاعة يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك؛ وأي مبلغ آخر مدفوع من إجمالي الحجز يتبع قاعدة الـ24 ساعة (استرداد كامل قبل أكثر من 24 ساعة، ولا استرداد بعد ذلك).',
+    ruleAr:
+      'عربون حجز القاعة يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك؛ وأي مبلغ آخر مدفوع من إجمالي الحجز يتبع قاعدة الـ24 ساعة (استرداد كامل قبل أكثر من 24 ساعة، ولا استرداد بعد ذلك).',
   },
   {
     scope: 'orders_preparing',
     titleAr: 'طلبات المنتجات — قبل الشحن',
-    ruleAr: 'استرداد كامل طالما الطلب ما زال قيد التجهيز (قبل الشحن) — شامل رسوم التوصيل إن كانت مدفوعة أونلاين فقط؛ رسوم التوصيل تُدفع كاش عند الاستلام ولا تُسترد.',
+    ruleAr:
+      'استرداد كامل طالما الطلب ما زال قيد التجهيز (قبل الشحن) — شامل رسوم التوصيل إن كانت مدفوعة أونلاين فقط؛ رسوم التوصيل تُدفع كاش عند الاستلام ولا تُسترد.',
   },
   {
     scope: 'orders_dispatched',
     titleAr: 'طلبات المنتجات — بعد الشحن/الاستلام',
-    ruleAr: 'لا يوجد استرداد بعد الشحن أو الاستلام، إلا لو المنتج معيوب (استبدال).',
+    ruleAr:
+      'لا يوجد استرداد بعد الشحن أو الاستلام، إلا لو المنتج معيوب (استبدال).',
   },
   {
     scope: 'orders_vendor_refused',
     titleAr: 'رفض صاحب النشاط للطلب',
-    ruleAr: 'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط؛ المبلغ ينزل فورًا في محفظة العميل (دين على صاحب النشاط)، ويدفعها صاحب النشاط للعميل بنفس وسيلة الدفع الأصلية ويُرفق رقم الإيصال أو صورته، ويؤكد العميل الاستلام فيصفر الرصيد.',
+    ruleAr:
+      'الطلب الذي يرفضه صاحب النشاط بعد دفع ثمنه يُسترد كامل مبلغه، شاملًا رسوم التوصيل إن كانت مدفوعة أونلاين فقط؛ المبلغ ينزل فورًا في محفظة العميل (دين على صاحب النشاط)، ويدفعها صاحب النشاط للعميل بنفس وسيلة الدفع الأصلية ويُرفق رقم الإيصال أو صورته، ويؤكد العميل الاستلام فيصفر الرصيد.',
   },
   {
     scope: 'cash_payout',
     titleAr: 'الاسترداد النقدي',
-    ruleAr: 'صاحب النشاط يسلّم المبلغ نقدًا للعميل ويرفق صورة (العميل وهو يستلم الفلوس أو إيصال الدفع)، ولا يكتمل الاسترداد إلا بعد موافقة الإدارة على الإثبات.',
+    ruleAr:
+      'صاحب النشاط يسلّم المبلغ نقدًا للعميل ويرفق صورة (العميل وهو يستلم الفلوس أو إيصال الدفع)، ولا يكتمل الاسترداد إلا بعد موافقة الإدارة على الإثبات.',
   },
 ];
 
@@ -165,9 +182,15 @@ import { round2, commissionOf, percentOf } from './money';
 /** Hours from `now` until the appointment. Null when the appointment
  *  cannot be parsed (caller treats it as 0 — no refund — never as full). */
 // كم ساعة حتى موعد ما (سالب إن فات الموعد)؛ null بلا موعد.
-export function hoursUntil(appointmentAt: string | Date | null | undefined, now: Date = new Date()): number | null {
+export function hoursUntil(
+  appointmentAt: string | Date | null | undefined,
+  now: Date = new Date(),
+): number | null {
   if (!appointmentAt) return null;
-  const t = appointmentAt instanceof Date ? appointmentAt.getTime() : Date.parse(String(appointmentAt));
+  const t =
+    appointmentAt instanceof Date
+      ? appointmentAt.getTime()
+      : Date.parse(String(appointmentAt));
   if (Number.isNaN(t)) return null;
   return (t - now.getTime()) / 3600000;
 }
@@ -185,22 +208,36 @@ export function hoursUntil(appointmentAt: string | Date | null | undefined, now:
  *  priced by TRUE time-to-booking. Callers must pass its result —
  *  never the naive ISO string — into hoursUntil/computeBookingRefund. */
 const CAIRO_FMT = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'Africa/Cairo', hour12: false,
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit',
+  timeZone: 'Africa/Cairo',
+  hour12: false,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
 });
 function cairoOffsetMs(t: number): number {
   const parts = CAIRO_FMT.formatToParts(new Date(t));
-  const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const get = (type: string): number =>
+    Number(parts.find((p) => p.type === type)?.value ?? 0);
   let hour = get('hour');
   if (hour === 24) hour = 0; // Intl midnight quirk with hour12:false
-  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second'));
+  const asUtc = Date.UTC(
+    get('year'),
+    get('month') - 1,
+    get('day'),
+    hour,
+    get('minute'),
+    get('second'),
+  );
   return asUtc - t;
 }
 export function cairoAppointmentInstant(date: string, startTime: string): Date {
   const [y, m, d] = String(date).split('-').map(Number);
   const [hh, mm] = String(startTime).split(':').map(Number);
-  if (!y || !m || !d || Number.isNaN(hh) || Number.isNaN(mm)) return new Date(NaN);
+  if (!y || !m || !d || Number.isNaN(hh) || Number.isNaN(mm))
+    return new Date(NaN);
   const wallAsUtc = Date.UTC(y, m - 1, d, hh || 0, mm || 0);
   // Offset at the wall time, then re-check at the resolved instant
   // (DST transitions move the offset; two passes converge).
@@ -263,7 +300,10 @@ export const DEFAULT_REFUND_BANDS: RefundBands = {
  *  below the full one) falls back to the seed's 7d/3d bands — the
  *  bands the hall page has always displayed. */
 // اقرأ نطاقي عربون القاعة من سياستها: استرداد كامل قبل X ساعة، ونصف قبل Y ساعة.
-export function parseHallDepositBands(policy?: string | null): { fullBeforeHours: number; halfBeforeHours: number } {
+export function parseHallDepositBands(policy?: string | null): {
+  fullBeforeHours: number;
+  halfBeforeHours: number;
+} {
   const fallback = { fullBeforeHours: 7 * 24, halfBeforeHours: 3 * 24 };
   if (!policy) return fallback;
   const days: number[] = [];
@@ -278,7 +318,10 @@ export function parseHallDepositBands(policy?: string | null): { fullBeforeHours
 }
 
 // احسب استرداد حجز (ملعب/قاعة/طبيب...): كامل أو نصف أو صفر حسب المدة المتبقية وسياسة العربون.
-export function computeBookingRefund(input: ComputeBookingRefundInput, bands: RefundBands = DEFAULT_REFUND_BANDS): RefundComputation {
+export function computeBookingRefund(
+  input: ComputeBookingRefundInput,
+  bands: RefundBands = DEFAULT_REFUND_BANDS,
+): RefundComputation {
   // Refunds only of amounts actually paid (priorities audit
   // 2026-12-15): a negative/NaN paid amount can never price a
   // negative refund (wallet debit by the back door), and the hall
@@ -296,14 +339,35 @@ export function computeBookingRefund(input: ComputeBookingRefundInput, bands: Re
     const halfRule = `${prefix}_half_48_24h` as RefundRuleKey;
     const noneRule = `${prefix}_none_24h` as RefundRuleKey;
     if (h > bands.fieldFullHours) {
-      return { amount: paid, rule: fullRule, ruleLabelAr: REFUND_RULE_LABELS[fullRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+      return {
+        amount: paid,
+        rule: fullRule,
+        ruleLabelAr: REFUND_RULE_LABELS[fullRule],
+        deliveryFeeIncluded: false,
+        hoursUntilAppointment: hours,
+      };
     }
     if (h > bands.fieldHalfHours) {
-      return { amount: commissionOf(paid, bands.fieldHalfPercent), rule: halfRule, ruleLabelAr: REFUND_RULE_LABELS[halfRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+      return {
+        amount: commissionOf(paid, bands.fieldHalfPercent),
+        rule: halfRule,
+        ruleLabelAr: REFUND_RULE_LABELS[halfRule],
+        deliveryFeeIncluded: false,
+        hoursUntilAppointment: hours,
+      };
     }
-    return { amount: 0, rule: noneRule, ruleLabelAr: REFUND_RULE_LABELS[noneRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+    return {
+      amount: 0,
+      rule: noneRule,
+      ruleLabelAr: REFUND_RULE_LABELS[noneRule],
+      deliveryFeeIncluded: false,
+      hoursUntilAppointment: hours,
+    };
   }
-  if (input.resourceType === 'hall' && (input.hallDeposit || (input.depositAmount ?? 0) > 0)) {
+  if (
+    input.resourceType === 'hall' &&
+    (input.hallDeposit || (input.depositAmount ?? 0) > 0)
+  ) {
     // R35-HALLS + R35-Booking (D-18): deposit portion on the hall's
     // displayed bands (from parseHallDepositBands when the caller
     // passes depositBands, else the seed 7d/3d defaults) and the
@@ -311,20 +375,61 @@ export function computeBookingRefund(input: ComputeBookingRefundInput, bands: Re
     // owner-editable via the refund policy). Boundaries are strict on
     // the upper side, like the field bands: exactly 7d is NOT "more
     // than 7 days", so it falls in the 50% band; exactly 3d is 0.
-    const dep = Math.min(paid, Math.max(0, round2(
-      input.hallDeposit ? input.hallDeposit.depositPaid : Math.min(input.depositAmount ?? 0, paid))));
-    const bal = Math.min(round2(paid - dep), Math.max(0, round2(
-      input.hallDeposit ? input.hallDeposit.balancePaid : paid - dep)));
+    const dep = Math.min(
+      paid,
+      Math.max(
+        0,
+        round2(
+          input.hallDeposit
+            ? input.hallDeposit.depositPaid
+            : Math.min(input.depositAmount ?? 0, paid),
+        ),
+      ),
+    );
+    const bal = Math.min(
+      round2(paid - dep),
+      Math.max(
+        0,
+        round2(input.hallDeposit ? input.hallDeposit.balancePaid : paid - dep),
+      ),
+    );
     const fullH = input.depositBands?.fullBeforeHours ?? 7 * 24;
     const halfH = input.depositBands?.halfBeforeHours ?? 3 * 24;
     const depRefund = h > fullH ? dep : h > halfH ? percentOf(dep, 50) : 0;
     const balRefund = h > bands.generalFullHours ? bal : 0;
     const amount = round2(depRefund + balRefund);
-    const rule: RefundRuleKey = h > fullH ? 'hall_full_7d' : h > halfH ? 'hall_deposit_half_3d' : h > bands.generalFullHours ? 'hall_balance_only' : 'hall_none';
-    return { amount, rule, ruleLabelAr: REFUND_RULE_LABELS[rule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+    const rule: RefundRuleKey =
+      h > fullH
+        ? 'hall_full_7d'
+        : h > halfH
+          ? 'hall_deposit_half_3d'
+          : h > bands.generalFullHours
+            ? 'hall_balance_only'
+            : 'hall_none';
+    return {
+      amount,
+      rule,
+      ruleLabelAr: REFUND_RULE_LABELS[rule],
+      deliveryFeeIncluded: false,
+      hoursUntilAppointment: hours,
+    };
   }
-  if (h > bands.generalFullHours) {    return { amount: paid, rule: 'booking_full_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };  }
-  return { amount: 0, rule: 'booking_none_24h', ruleLabelAr: REFUND_RULE_LABELS.booking_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+  if (h > bands.generalFullHours) {
+    return {
+      amount: paid,
+      rule: 'booking_full_24h',
+      ruleLabelAr: REFUND_RULE_LABELS.booking_full_24h,
+      deliveryFeeIncluded: false,
+      hoursUntilAppointment: hours,
+    };
+  }
+  return {
+    amount: 0,
+    rule: 'booking_none_24h',
+    ruleLabelAr: REFUND_RULE_LABELS.booking_none_24h,
+    deliveryFeeIncluded: false,
+    hoursUntilAppointment: hours,
+  };
 }
 
 export interface ComputeOrderRefundInput {
@@ -353,9 +458,17 @@ export interface ComputeOrderRefundInput {
 const DISPATCHED_STATUSES = new Set(['on_way', 'delivered']);
 
 // احسب استرداد طلب منتجات: قيمة المنتجات + رسوم التوصيل إن شملتها القاعدة؛ صفر لطلب لم يُدفع.
-export function computeOrderRefund(input: ComputeOrderRefundInput): RefundComputation {
+export function computeOrderRefund(
+  input: ComputeOrderRefundInput,
+): RefundComputation {
   if (!input.paid) {
-    return { amount: 0, rule: 'not_paid', ruleLabelAr: REFUND_RULE_LABELS.not_paid, deliveryFeeIncluded: false, hoursUntilAppointment: null };
+    return {
+      amount: 0,
+      rule: 'not_paid',
+      ruleLabelAr: REFUND_RULE_LABELS.not_paid,
+      deliveryFeeIncluded: false,
+      hoursUntilAppointment: null,
+    };
   }
   const paid = Math.max(0, round2(input.paidAmount));
   const feeOnline = Math.max(0, round2(input.deliveryFeePaidOnline ?? 0));
@@ -363,19 +476,44 @@ export function computeOrderRefund(input: ComputeOrderRefundInput): RefundComput
   const full = round2(paid + feeOnline);
   const feeIncluded = feeOnline > 0;
   if (input.vendorRefused) {
-    return { amount: full, rule: 'vendor_refused_full', ruleLabelAr: REFUND_RULE_LABELS.vendor_refused_full, deliveryFeeIncluded: feeIncluded, hoursUntilAppointment: null };
+    return {
+      amount: full,
+      rule: 'vendor_refused_full',
+      ruleLabelAr: REFUND_RULE_LABELS.vendor_refused_full,
+      deliveryFeeIncluded: feeIncluded,
+      hoursUntilAppointment: null,
+    };
   }
-  const dispatched = !!input.dispatched
-    || (input.orderStatus ? DISPATCHED_STATUSES.has(input.orderStatus) : false);
+  const dispatched =
+    !!input.dispatched ||
+    (input.orderStatus ? DISPATCHED_STATUSES.has(input.orderStatus) : false);
   if (dispatched) {
     if (input.defective) {
-      return { amount: 0, rule: 'defective_replacement', ruleLabelAr: REFUND_RULE_LABELS.defective_replacement, deliveryFeeIncluded: false, hoursUntilAppointment: null };
+      return {
+        amount: 0,
+        rule: 'defective_replacement',
+        ruleLabelAr: REFUND_RULE_LABELS.defective_replacement,
+        deliveryFeeIncluded: false,
+        hoursUntilAppointment: null,
+      };
     }
-    return { amount: 0, rule: 'order_dispatched_none', ruleLabelAr: REFUND_RULE_LABELS.order_dispatched_none, deliveryFeeIncluded: false, hoursUntilAppointment: null };
+    return {
+      amount: 0,
+      rule: 'order_dispatched_none',
+      ruleLabelAr: REFUND_RULE_LABELS.order_dispatched_none,
+      deliveryFeeIncluded: false,
+      hoursUntilAppointment: null,
+    };
   }
   // Not dispatched (preparing, confirmed, new, awaiting) — or an
   // already-cancelled order whose history shows no dispatch: full.
-  return { amount: full, rule: 'order_preparing_full', ruleLabelAr: REFUND_RULE_LABELS.order_preparing_full, deliveryFeeIncluded: feeIncluded, hoursUntilAppointment: null };
+  return {
+    amount: full,
+    rule: 'order_preparing_full',
+    ruleLabelAr: REFUND_RULE_LABELS.order_preparing_full,
+    deliveryFeeIncluded: feeIncluded,
+    hoursUntilAppointment: null,
+  };
 }
 
 /** R3-D203 — هل مال الطلب محصّل فعلًا وقابل للاسترداد؟ المدفوع
@@ -385,10 +523,12 @@ export function computeOrderRefund(input: ComputeOrderRefundInput): RefundComput
  *  عمولة على الصافي) يسري عليه كالأونلاين. COD غير مسلَّم لم
  *  يُحصَّل منه شيء: لا استرداد ولا عمولة قبل التحصيل. */
 export function orderMoneyCollected(o: {
-  status?: string | null; paymentStatus?: string | null;
+  status?: string | null;
+  paymentStatus?: string | null;
 }): boolean {
   // Split deposit confirmed = 'partially_paid': money IS collected.
-  if (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid') return true;
+  if (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid')
+    return true;
   return o.paymentStatus === 'pending_cod' && o.status === 'delivered';
 }
 
@@ -402,21 +542,30 @@ export function orderMoneyCollected(o: {
  *  يسترد 200 في محفظة العميل — 150 لم تُدفع أصلًا. الطلبات القديمة
  *  بلا لقطة سياسة والكامل أونلاين وCOD المسلَّم: الإجمالي كما كان. */
 export function orderCollectedAmount(o: {
-  status?: string | null; paymentStatus?: string | null;
+  status?: string | null;
+  paymentStatus?: string | null;
   paymentModeSnapshot?: string | null;
   amountDueNow?: number | string | null;
   balanceDue?: number | string | null;
   total?: number | string | null;
 }): number {
   const total = Math.max(0, round2(Number(o.total ?? 0)));
-  if (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded') {
+  if (
+    o.paymentStatus === 'paid' ||
+    o.paymentStatus === 'partially_paid' ||
+    o.paymentStatus === 'refunded'
+  ) {
     if (o.status === 'delivered') {
       // المسلَّم: العربون + الباقي المحصّل عند التسليم (balanceDue
       // بعد خصم القبول الجزئي) — قد يزيد عن الإجمالي الحالي
       // المخفَّض جزئيًا، ولا يقل عنه.
-      return Math.max(total, round2(
-        Math.max(0, round2(Number(o.amountDueNow ?? 0)))
-        + Math.max(0, round2(Number(o.balanceDue ?? 0)))));
+      return Math.max(
+        total,
+        round2(
+          Math.max(0, round2(Number(o.amountDueNow ?? 0))) +
+            Math.max(0, round2(Number(o.balanceDue ?? 0))),
+        ),
+      );
     }
     if (o.paymentModeSnapshot === 'cash_full') return 0;
     // amountDueNow لقطة المستحق أونلاين وقت الإنشاء: عربون الجزئي،
@@ -430,6 +579,7 @@ export function orderCollectedAmount(o: {
     if (dueNow > 0) return dueNow;
     return total;
   }
-  if (o.paymentStatus === 'pending_cod' && o.status === 'delivered') return total;
+  if (o.paymentStatus === 'pending_cod' && o.status === 'delivered')
+    return total;
   return 0;
 }

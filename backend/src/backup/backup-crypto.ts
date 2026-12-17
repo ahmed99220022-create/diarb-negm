@@ -221,7 +221,9 @@ export function decryptBackupBuffer(
   // match the envelope key_id up front (wrong-key custody mixups
   // fail with the same closed error, before any decrypt attempt).
   if (header.key_id !== undefined && header.key_id !== keyFingerprint(key)) {
-    throw new Error('backup-decryption-failed: wrong key or corrupted/tampered backup');
+    throw new Error(
+      'backup-decryption-failed: wrong key or corrupted/tampered backup',
+    );
   }
   const nonce = Buffer.from(header.nonce as string, 'base64');
   if (nonce.length !== NONCE_BYTES) {

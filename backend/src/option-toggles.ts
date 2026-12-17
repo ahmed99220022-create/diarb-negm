@@ -63,12 +63,18 @@
 export type OptionToggleScope = 'global' | 'vendor' | 'user' | 'employee';
 
 export const OPTION_TOGGLE_SCOPES: readonly OptionToggleScope[] = [
-  'global', 'vendor', 'user', 'employee',
+  'global',
+  'vendor',
+  'user',
+  'employee',
 ];
 
 /** Highest scope first — the veto-reporting order. */
 export const OPTION_SCOPE_PRECEDENCE: readonly OptionToggleScope[] = [
-  'global', 'vendor', 'employee', 'user',
+  'global',
+  'vendor',
+  'employee',
+  'user',
 ];
 
 export interface OptionToggleRow {
@@ -101,10 +107,14 @@ export function toggleScopeId(
   ids: { vendorId?: string | null; userId?: string | null } = {},
 ): string {
   switch (scope) {
-    case 'global': return '';
-    case 'vendor': return ids.vendorId ?? '';
-    case 'user': return ids.userId ?? '';
-    case 'employee': return `${ids.vendorId ?? ''}:${ids.userId ?? ''}`;
+    case 'global':
+      return '';
+    case 'vendor':
+      return ids.vendorId ?? '';
+    case 'user':
+      return ids.userId ?? '';
+    case 'employee':
+      return `${ids.vendorId ?? ''}:${ids.userId ?? ''}`;
   }
 }
 
@@ -191,24 +201,37 @@ export function planToggleWrite(
   if (typeof input?.enabled !== 'boolean') {
     throw new Error('حالة الخيار لازم تكون مفعّل أو معطّل (نعم أو لا)');
   }
-  const hasDuration = input.durationMinutes !== undefined && input.durationMinutes !== null;
-  const hasExpiry = input.expiresAt !== undefined && input.expiresAt !== null && input.expiresAt !== '';
+  const hasDuration =
+    input.durationMinutes !== undefined && input.durationMinutes !== null;
+  const hasExpiry =
+    input.expiresAt !== undefined &&
+    input.expiresAt !== null &&
+    input.expiresAt !== '';
   if (hasDuration && hasExpiry) {
     throw new Error('حدّد مدة أو وقت انتهاء واحد بس — مش الاتنين');
   }
   let expiresAt: Date | null = null;
   if (hasDuration) {
     const m = input.durationMinutes;
-    if (!Number.isInteger(m) || (m as number) < 1 || (m as number) > MAX_TOGGLE_DURATION_MINUTES) {
-      throw new Error(`المدة لازم تكون عدد دقائق صحيح من 1 لـ${MAX_TOGGLE_DURATION_MINUTES} (سنة)`);
+    if (
+      !Number.isInteger(m) ||
+      (m as number) < 1 ||
+      (m as number) > MAX_TOGGLE_DURATION_MINUTES
+    ) {
+      throw new Error(
+        `المدة لازم تكون عدد دقائق صحيح من 1 لـ${MAX_TOGGLE_DURATION_MINUTES} (سنة)`,
+      );
     }
     expiresAt = new Date(now.getTime() + (m as number) * 60_000);
   } else if (hasExpiry) {
     const t = new Date(String(input.expiresAt)).getTime();
     if (!Number.isFinite(t)) throw new Error('وقت الانتهاء مش تاريخ صحيح');
-    if (t <= now.getTime()) throw new Error('وقت الانتهاء لازم يكون في المستقبل');
+    if (t <= now.getTime())
+      throw new Error('وقت الانتهاء لازم يكون في المستقبل');
     if (t - now.getTime() > MAX_TOGGLE_DURATION_MINUTES * 60_000) {
-      throw new Error('المدة القصوى للخيار المؤقت سنة واحدة — الأطول يتعمل دائم من غير مدة');
+      throw new Error(
+        'المدة القصوى للخيار المؤقت سنة واحدة — الأطول يتعمل دائم من غير مدة',
+      );
     }
     expiresAt = new Date(t);
   }

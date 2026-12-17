@@ -76,7 +76,8 @@ export function computeCourierStatement(
   const to = range.to ?? null;
   const rows: CourierStatementRow[] = [];
   for (const d of deliveries) {
-    const at = d.deliveredAt instanceof Date ? d.deliveredAt : new Date(d.deliveredAt);
+    const at =
+      d.deliveredAt instanceof Date ? d.deliveredAt : new Date(d.deliveredAt);
     if (isNaN(at.getTime())) continue;
     // R4-D426: يوم القاهرة لا UTC — توصيلة 00:30 قاهرة تنتمي
     // ليومها القاهري في فلترة from/to، لا لليوم السابق.

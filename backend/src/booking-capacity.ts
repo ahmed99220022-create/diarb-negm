@@ -30,8 +30,10 @@ export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
  *  محددش: كله أونلاين. stagedReceiptExpectation وstageConfirmedReceipt
  *  بيقروا الوضع من التاجر (أو من لقطة الحجز)، مش من نوع المورد. */
 export function isStaleAwaitingBooking(b: {
-  status: string; createdAt?: Date | string | null;
-  receiptStatus?: string | null; paymentStatus?: string | null;
+  status: string;
+  createdAt?: Date | string | null;
+  receiptStatus?: string | null;
+  paymentStatus?: string | null;
 }): boolean {
   if (b.status !== 'awaiting_payment_confirmation') return false;
   // Gap-ops B (2026-12-17): a PENDING receipt means the customer HAS
@@ -41,9 +43,13 @@ export function isStaleAwaitingBooking(b: {
   // booking take the slot, then the late receipt confirmation
   // double-booked it). The hold ends when the vendor confirms or
   // rejects the receipt, not on the 24h clock.
-  if (b.receiptStatus === 'pending' || b.paymentStatus === 'receipt_submitted') return false;
+  if (b.receiptStatus === 'pending' || b.paymentStatus === 'receipt_submitted')
+    return false;
   if (!b.createdAt) return false;
-  const t = b.createdAt instanceof Date ? b.createdAt.getTime() : Date.parse(String(b.createdAt));
+  const t =
+    b.createdAt instanceof Date
+      ? b.createdAt.getTime()
+      : Date.parse(String(b.createdAt));
   if (Number.isNaN(t)) return false;
   return Date.now() - t > BOOKING_HOLD_MS;
 }
@@ -52,7 +58,10 @@ export function isStaleAwaitingBooking(b: {
 // اللي ممنوع حجز مزدوج لنفس الوقت» — باقي الموارد سعتها من إعداد
 // صاحب النشاط: أقصى عدد حجوزات متزامنة في كل نص ساعة / كل ساعة.
 // الملاعب دايمًا 1 (الحظر)؛ غيرها null = 1.
-export function resourceCapacity(r: BookableResource): { half: number; hour: number } {
+export function resourceCapacity(r: BookableResource): {
+  half: number;
+  hour: number;
+} {
   // الملعب: المنع الصلب (1 حجز بس في نفس الوقت — أحمد 2026-12-09
   // «الملاعب فقط هي اللي ممنوع حجز مزدوج لنفس الوقت»). التأجير:
   // عربية واحدة في اليوم (1/1) — الحجز بيوم كامل مش بالساعة.
@@ -90,16 +99,30 @@ export function shiftDateStr(date: string, days: number): string {
 }
 
 export function capacityAllows(
-  live: Array<{ startTime: string; endTime?: string | null; hoursCount?: number | null; createdAt?: Date | string | null; status: string; receiptStatus?: string | null; paymentStatus?: string | null; startMin?: number; endMin?: number }>,
-  startMin: number, endMin: number, capHalf: number, capHour: number,
+  live: Array<{
+    startTime: string;
+    endTime?: string | null;
+    hoursCount?: number | null;
+    createdAt?: Date | string | null;
+    status: string;
+    receiptStatus?: string | null;
+    paymentStatus?: string | null;
+    startMin?: number;
+    endMin?: number;
+  }>,
+  startMin: number,
+  endMin: number,
+  capHalf: number,
+  capHour: number,
 ): boolean {
   const countIn = (wStart: number, wEnd: number): number => {
     let n = 0;
     for (const ex of live) {
       if (isStaleAwaitingBooking(ex)) continue;
-      const iv = ex.startMin != null && ex.endMin != null
-        ? { startMin: ex.startMin, endMin: ex.endMin }
-        : bookingInterval(ex);
+      const iv =
+        ex.startMin != null && ex.endMin != null
+          ? { startMin: ex.startMin, endMin: ex.endMin }
+          : bookingInterval(ex);
       if (iv.startMin < wEnd && wStart < iv.endMin) n++;
     }
     return n;
@@ -121,7 +144,14 @@ export function capacityAllows(
  *  الإنشاء وإعادة الجدولة، وإلا حجزين متزامنين في نفس الفترة
  *  بأوقات مختلفة يعدّوا مع بعض (فحص السعة بالساعة لا يراهما). */
 export function hallPeriodClash(
-  live: Array<{ id?: string; startTime: string; status: string; createdAt?: Date | string | null; receiptStatus?: string | null; paymentStatus?: string | null }>,
+  live: Array<{
+    id?: string;
+    startTime: string;
+    status: string;
+    createdAt?: Date | string | null;
+    receiptStatus?: string | null;
+    paymentStatus?: string | null;
+  }>,
   startTime: string,
   nightFromHour?: number | null,
   excludeId?: string,
@@ -129,18 +159,32 @@ export function hallPeriodClash(
   const periodOf = (t: string) =>
     Number(String(t).split(':')[0]) >= (nightFromHour ?? 18) ? 'night' : 'day';
   const period = periodOf(startTime);
-  return live.some((b) =>
-    b.id !== excludeId && !isStaleAwaitingBooking(b) && periodOf(b.startTime) === period);
+  return live.some(
+    (b) =>
+      b.id !== excludeId &&
+      !isStaleAwaitingBooking(b) &&
+      periodOf(b.startTime) === period,
+  );
 }
 
 /** تحقق سعة مورد (أحمد 2026-12-09): عدد صحيح 1–50؛ null يمسح
  *  للإفتراضي (1). الملاعب مبتقبلش غير 1 — أي قيمة تانية للملعب
  *  400. */
-export function coerceBookingCapacity(v: unknown, fieldName: string): number | null {
+export function coerceBookingCapacity(
+  v: unknown,
+  fieldName: string,
+): number | null {
   if (v === null || v === undefined) return null;
-  const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v.trim()) : NaN);
+  const n =
+    typeof v === 'number'
+      ? v
+      : typeof v === 'string' && v.trim() !== ''
+        ? Number(v.trim())
+        : NaN;
   if (!Number.isInteger(n) || n < 1 || n > 50) {
-    throw new BadRequestException(`قيمة «${fieldName}» لازم تكون عددًا صحيحًا من 1 لـ50`);
+    throw new BadRequestException(
+      `قيمة «${fieldName}» لازم تكون عددًا صحيحًا من 1 لـ50`,
+    );
   }
   return n;
 }

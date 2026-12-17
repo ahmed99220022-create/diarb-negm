@@ -28,7 +28,9 @@ export type AddressTextParts = {
  *  which is the ONE rendering every vendor/courier view uses
  *  (R36 Decision 9). Moved here verbatim from commerce.module.ts so
  *  the booking presenter + its unit test share one renderer. */
-export function formatAddressAr(a: AddressTextParts | null | undefined): string | null {
+export function formatAddressAr(
+  a: AddressTextParts | null | undefined,
+): string | null {
   if (!a) return null;
   const parts: string[] = [];
   if (a.street?.trim()) parts.push(a.street.trim());

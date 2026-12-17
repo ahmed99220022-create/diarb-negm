@@ -21,11 +21,31 @@
 // (bankAccountName) DOES reach the live customer with the bank name +
 // account number — he writes the first two names when transferring.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, Res, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe, CanActivate, ExecutionContext,
-  InternalServerErrorException, UseInterceptors, UseFilters, UploadedFile,
-  Catch, HttpException,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  Query,
+  UseGuards,
+  Res,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  ValidationPipe,
+  CanActivate,
+  ExecutionContext,
+  InternalServerErrorException,
+  UseInterceptors,
+  UseFilters,
+  UploadedFile,
+  Catch,
+  HttpException,
 } from '@nestjs/common';
 import { prepareNotification, statusAr } from '../notification-copy';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
@@ -34,77 +54,255 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches, IsNotEmpty, Min, Max, IsInt, MaxLength, ArrayMaxSize } from 'class-validator';
 import {
-  AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
-  Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
-  paymentDetailForMethod, validateVendorPaymentSave, validateVendorPaymentPolicy,
-  BookableResource, Order, Booking, RefundRequest, Employee, VendorTeamMember,
-  DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
+  IsString,
+  IsOptional,
+  IsNumber,
+  IsObject,
+  IsBoolean,
+  IsIn,
+  IsArray,
+  Matches,
+  IsNotEmpty,
+  Min,
+  Max,
+  IsInt,
+  MaxLength,
+  ArrayMaxSize,
+} from 'class-validator';
+import {
+  AppConfig,
+  Category,
+  Vendor,
+  Product,
+  User,
+  Notification,
+  AuditLog,
+  Subscription,
+  SubscriptionPlan,
+  availablePaymentMethods,
+  paymentDetailForMethod,
+  validateVendorPaymentSave,
+  validateVendorPaymentPolicy,
+  BookableResource,
+  Order,
+  Booking,
+  RefundRequest,
+  Employee,
+  VendorTeamMember,
+  DOCTOR_FOLLOW_UP_DEFAULT_COUNT,
+  DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
-import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, cairoDayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
+import {
+  dispatchWorkMirror,
+  notifyVendorTeamWithPermShared,
+  stampNotificationEventKey,
+} from '../company-notify';
+import type {
+  PaymentDetails,
+  PaymentMethod,
+  VendorPaymentMode,
+} from '../entities';
+import {
+  JwtAuthGuard,
+  OptionalJwtGuard,
+  CurrentUser,
+  dayStr,
+  cairoDayStr,
+  addCalendarMonth,
+  isNamedProtectedIdentity,
+  PROTECTED_ACCOUNT_MESSAGE,
+  escapeLikePattern,
+} from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import type { Response } from 'express';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf, assertNotSelfDealing, teamRowGrants, teamRowDenies, teamOptionEnabled, platformOptionVeto, teamMembershipActive, } from '../rbac';
-import { activationPowersOn, normalizePendingTerms, termsDetailsAr } from '../vendor-activation';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  effectivePermissions,
+  assertOwnerOrGranted,
+  assertOwnerOrGrantedForVendor,
+  scopedStaffMayAccessVendor,
+  isManagerOf,
+  assertNotSelfDealing,
+  teamRowGrants,
+  teamRowDenies,
+  teamOptionEnabled,
+  platformOptionVeto,
+  teamMembershipActive,
+} from '../rbac';
+import {
+  activationPowersOn,
+  normalizePendingTerms,
+  termsDetailsAr,
+} from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
-import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCustomerName } from '../vendor-titles';
+import {
+  vendorTitleFor,
+  normalizeGender,
+  titledCustomerNameStandalone,
+  titledCustomerName,
+} from '../vendor-titles';
 // «فاتح دلوقتي» (better-features فكرة 5) — حالة الفتح/الإغلاق
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
-import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
+import {
+  vendorClosedStatus,
+  validateVendorClosedInput,
+  assertWholeVacationRange,
+} from '../open-now';
 import { assertMoneyCap } from '../input-limits';
 import { syncNewsSectionBase } from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
-import { parsePagination, paginateArray, slimProductForList } from '../pagination';
+import {
+  parsePagination,
+  paginateArray,
+  slimProductForList,
+} from '../pagination';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
 import { bilingualPair, fillContentI18nOnRead } from '../content-i18n';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
-import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
-import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
-import { ACTIVITY_FROZEN_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
-import { isCategoryActive, categorySlugChangeAllowed, CATEGORY_DISABLED_MESSAGE_AR, PROTECTED_CATEGORY_SLUG_MESSAGE_AR } from '../category-gates';
+import {
+  UploadsModule,
+  UploadsService,
+  extractStoragePath,
+} from '../uploads/uploads.module';
+import {
+  isNoPaymentCategorySlug,
+  isNoProductPublishCategorySlug,
+  isRevenueModel,
+  REVENUE_MODELS,
+  isCarsKind,
+  isRentalCarsKind,
+  commissionCanAccrueForSection,
+} from '../commission';
+import {
+  ACTIVITY_FROZEN_MESSAGE_AR,
+  assertActivityNotFrozen,
+  isActivityFrozen,
+  shouldSuppressFrozenNotification,
+} from '../commission-freeze';
+import {
+  isCategoryActive,
+  categorySlugChangeAllowed,
+  CATEGORY_DISABLED_MESSAGE_AR,
+  PROTECTED_CATEGORY_SLUG_MESSAGE_AR,
+} from '../category-gates';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
-import { FavoritesService, FavoritesModule } from '../favorites/favorites.module';
-import { QUANTITY_TYPES, normalizeQuantityType, isOpenQuantity, PRODUCT_NAME_MAX, PRODUCT_DESCRIPTION_MAX, MAX_QUANTITY } from '../product-quantity';
+import {
+  FavoritesService,
+  FavoritesModule,
+} from '../favorites/favorites.module';
+import {
+  QUANTITY_TYPES,
+  normalizeQuantityType,
+  isOpenQuantity,
+  PRODUCT_NAME_MAX,
+  PRODUCT_DESCRIPTION_MAX,
+  MAX_QUANTITY,
+} from '../product-quantity';
 import type { QuantityType } from '../product-quantity';
-import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
+import {
+  StockWatchService,
+  StockWatchModule,
+} from '../stock-watch/stock-watch.module';
 // Phase A-1 — استيراد منتجات التاجر من Excel/CSV (وحدة نقية + قالب).
 import {
-  buildProductTemplateXlsx, parseProductImportFile, validateProductImport,
-  ProductImportFileError, PRODUCT_IMPORT_MAX_FILE_BYTES,
-  PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR, normalizeAr,
+  buildProductTemplateXlsx,
+  parseProductImportFile,
+  validateProductImport,
+  ProductImportFileError,
+  PRODUCT_IMPORT_MAX_FILE_BYTES,
+  PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
+  normalizeAr,
   type ProductImportField,
 } from './product-excel';
 // عقد المنتج (جولة ١ F1): سعر>0 + وصف إجباري + oldPrice>السعر +
 // صورة https آمنة أو افتراضي داخلي — انظر product-contract.ts.
 import {
-  productContractError, resolveProductImageForWrite, presentProductImage,
-  roundPrice, isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR, isDefaultProductImage,
+  productContractError,
+  resolveProductImageForWrite,
+  presentProductImage,
+  roundPrice,
+  isSafePublicImageUrl,
+  PUBLIC_IMAGE_URL_ERROR_AR,
+  isDefaultProductImage,
 } from '../product-contract';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 // صورة المنتج بالذكاء الاصطناعي: بوابة مقفولة افتراضيًا، معاينة
 // معلّقة محفوظة، والنشر بموافقة صريحة بس (أحمد 2026-12-15).
 import { AI_IMAGE_STATE_AR, buildAiImagePrompt } from '../ai-product-image';
 import {
-  AI_IMAGE_LABEL_AR, AI_IMAGE_LABEL_EN, AiImageQuotaError,
+  AI_IMAGE_LABEL_AR,
+  AI_IMAGE_LABEL_EN,
+  AiImageQuotaError,
   resolveAiImageProvider,
 } from '../ai-image-cloudflare';
 import { computeOnboardingReadiness } from '../workflow/onboarding-readiness';
-import { VendorTeamInvitation, VendorVerification, VerificationDocument, AiProductImageVariant } from '../entities';
+import {
+  VendorTeamInvitation,
+  VendorVerification,
+  VerificationDocument,
+  AiProductImageVariant,
+} from '../entities';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Quality batch 6 — typed view of the ledger summary enrichVendor
+ *  consumes (PeopleService.buildSubscriptionSummary row, delivered
+ *  through subscriptionSummariesFor's Record<string, any>). Only the
+ *  fields this module reads; money fields stay private-gated below. */
+interface VendorSubscriptionSummary {
+  status?: string | null;
+  startsAt?: string | null;
+  pattern?: string | null;
+  firstSubscriptionPaid?: boolean;
+  firstListingBlocked?: boolean;
+  firstListingAllowed?: boolean;
+  subscriptionPaidUntil?: string | null;
+  totalPaidLifetime?: number;
+  paidThisMonth?: number;
+  owedMonths?: number;
+  owedAmount?: number;
+  amountMonthly?: number;
+  commissionPercent?: number;
+  revenueModel?: string;
+}
+
+/** Legacy nested bank-account shape (Audit R1-A): bankAccount held an
+ *  object instead of the flat number string. Unknown-guarded read —
+ *  a flat string (canonical) or anything else yields null. */
+interface LegacyNestedBankAccount {
+  accountNumber?: unknown;
+  bankName?: unknown;
+  accountHolderName?: unknown;
+}
+function nestedBankAccount(
+  d?: PaymentDetails | null,
+): LegacyNestedBankAccount | null {
+  const raw: unknown = d?.bankAccount;
+  return raw !== null && typeof raw === 'object' ? raw : null;
+}
+
+/** Scalar id text: strings pass, numbers stringify, objects never
+ *  become '[object Object]' in a comparison or a push tag. */
+function scalarIdText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
+}
 
 export class CategoryDto {
   @IsString() @MaxLength(255) nameAr!: string;
@@ -153,24 +351,36 @@ export class VendorDto {
   // موقع النشاط إجباري عند التسجيل (دبوس GPS + منطقة) — بلا موقع يرفض الطلب برسالة واضحة.
   @IsString({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
   @IsNotEmpty({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
-  @MaxLength(255) area!: string;
+  @MaxLength(255)
+  area!: string;
   /** قسم السيارات — النوع الفرعي (أحمد 2026-12-09): used (مستعملة)
    *  / new (جديدة) / rental (تأجير) / workshop (ورش صيانة). للسيارات
    *  بس؛ قيمة في قسم تاني مرفوضة، وسيارات بلا قيمة = 'used'. */
   @IsOptional() @IsString() @MaxLength(255) carsKind?: string;
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
-  @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)' }) phone?: string;
+  @IsOptional()
+  @IsString()
+  @Matches(/^01[0-9]{9}$/, {
+    message: 'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)',
+  })
+  phone?: string;
   /** R56 (F8, D-V1b-1): business photo — public URL returned by
    *  POST /uploads/photo (kind 'vendor'), set by the onboarding wizard.
    *  The Vendor entity column already existed (seed heal only); the DTO
    *  never exposed it, so ValidationPipe (whitelist) stripped it and
    *  every picked vendor photo was silently lost. */
   @IsOptional() @IsString() @MaxLength(2048) imageUrl?: string;
-  @IsNumber({}, { message: 'حدّد موقع النشاط على الخريطة — خط العرض (lat) مطلوب' })
+  @IsNumber(
+    {},
+    { message: 'حدّد موقع النشاط على الخريطة — خط العرض (lat) مطلوب' },
+  )
   @Min(-90, { message: 'خط العرض (lat) يجب أن يكون بين -90 و 90' })
   @Max(90, { message: 'خط العرض (lat) يجب أن يكون بين -90 و 90' })
   lat!: number;
-  @IsNumber({}, { message: 'حدّد موقع النشاط على الخريطة — خط الطول (lng) مطلوب' })
+  @IsNumber(
+    {},
+    { message: 'حدّد موقع النشاط على الخريطة — خط الطول (lng) مطلوب' },
+  )
   @Min(-180, { message: 'خط الطول (lng) يجب أن يكون بين -180 و 180' })
   @Max(180, { message: 'خط الطول (lng) يجب أن يكون بين -180 و 180' })
   lng!: number;
@@ -195,7 +405,11 @@ export class VendorDto {
  *  «مدفوع» with no server row. */
 export class OwnerVendorDto extends VendorDto {
   @IsString() @MaxLength(128) ownerId!: string;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  amountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   /** R65 — the per-vendor revenue model (see VendorTermsDto). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
@@ -222,7 +436,11 @@ export class OwnerVendorDto extends VendorDto {
 export class VendorTermsDto {
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(128) planId?: string;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  amountMonthly?: number;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   /** R65 — the per-vendor revenue model (Ahmed 2026-12-06): the
    *  owner chooses per vendor 'subscription' | 'commission' | 'both'.
@@ -253,7 +471,11 @@ export class VendorTermsDto {
  *  planId the frontend sends is only the category-tier default). */
 export class VendorApproveDto {
   @IsOptional() @IsString() @MaxLength(128) ownerId?: string;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  amountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(128) planId?: string;
   /** Fix round 15 (R-31a): the owner's publishing-section choice at
@@ -301,37 +523,65 @@ export class PaymentDetailsDto {
    *  the new explicit list (validated server-side: known enableable
    *  codes only, ≥1 method, every enabled non-cash method needs a
    *  number — see validateVendorPaymentSave). */
-  @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(32, { each: true }) @ArrayMaxSize(20) enabledPaymentMethods?: PaymentMethod[] | null;
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @MaxLength(32, { each: true })
+  @ArrayMaxSize(20)
+  enabledPaymentMethods?: PaymentMethod[] | null;
   /** سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو
    *  اللي يختار من الأربع أوضاع — online_full / cash_full /
    *  split_cash / split_online. اختياري: غيابه = السياسة الحالية
    *  زي ما هي. المالك (admin) مبيغيرهاش — قراءة بس (403 لو بعتها).
    *  العربون إجباري مع التقسيم (10–100000 جنيه). */
   @IsOptional() @IsString() @MaxLength(255) paymentMode?: string | null;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) depositAmount?: number | null;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Max(99999999.99)
+  depositAmount?: number | null;
 }
 export class ProductDto {
   /** حد الاسم = حد عموده (255) — نفس حد استيراد Excel. */
   @IsString({ message: 'اسم المنتج إجباري — اكتب اسم المنتج قبل الحفظ.' })
   @IsNotEmpty({ message: 'اسم المنتج إجباري — اكتب اسم المنتج قبل الحفظ.' })
-  @MaxLength(PRODUCT_NAME_MAX) nameAr!: string;
+  @MaxLength(PRODUCT_NAME_MAX)
+  nameAr!: string;
   /** وصف المنتج المعروض للعميل — اختياري (Ahmed 2026-12-15 إضافة سريعة: اسم+سعر بس إجباريان).
    *  حده 2000 = حد عموده بعد التوسيع — نفس حد استيراد Excel.
    *  الخدمة هي الحكم النهائي (تعديل/مسارات بلا ValidationPipe). */
-  @IsOptional() @IsString({ message: 'وصف المنتج لازم يكون نصًا — اكتبه أو سيبه فاضي وكمّله بعدين.' })
-  @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string | null;
+  @IsOptional()
+  @IsString({
+    message: 'وصف المنتج لازم يكون نصًا — اكتبه أو سيبه فاضي وكمّله بعدين.',
+  })
+  @MaxLength(PRODUCT_DESCRIPTION_MAX)
+  description?: string | null;
   /** ترجمة إنجليزية اختيارية — فاضية تتولد تلقائيًا (أحمد 2026-12-15). */
   @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameEn?: string | null;
-  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) descriptionEn?: string | null;
+  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) descriptionEn?:
+    string | null;
   @IsString() @MaxLength(128) categoryId!: string;
   /** السعر إجباري وأكبر من صفر (الخدمة تفرضه؛ R1-D001). */
-  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'سعر المنتج لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى) — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
-  @Max(99999999.99) price!: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) oldPrice?: number | null;
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    {
+      message:
+        'سعر المنتج لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى) — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.',
+    },
+  )
+  @Max(99999999.99)
+  price!: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) oldPrice?:
+    number | null;
   @IsOptional() @IsString() @MaxLength(32) unit?: string;
   /** مخزون الكمية المحدودة: عدد صحيح >= 0. عند quantityType='open'
    *  يُحفظ لكنه لا ينقص ولا يحجب الطلب. */
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_QUANTITY, { message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.' }) stock?: number;
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(MAX_QUANTITY, {
+    message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.',
+  })
+  stock?: number;
   /** نوع الكمية: 'limited' (مخزون ينقص ويقف عند الصفر) أو 'open'
    *  (بلا حد — مطعم). غيابه عند الإنشاء = 'limited' (الافتراضي
    *  الآمن المتوافق مع البيانات القديمة)؛ الخدمات تُخزَّن 'open'. */
@@ -360,16 +610,36 @@ export class ProductDto {
  *  remain the service contract's job on the merged state. */
 export class UpdateProductDto {
   @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameAr?: string;
-  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(PRODUCT_DESCRIPTION_MAX)
+  description?: string;
   @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameEn?: string | null;
-  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) descriptionEn?: string | null;
+  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) descriptionEn?:
+    string | null;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   // R4-D462 (train 19): same money caps as ProductDto (silent trap);
   // the > 0 / oldPrice > price service contract stays as it was.
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' }) @Max(99999999.99) price?: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) oldPrice?: number | null;
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    {
+      message:
+        'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.',
+    },
+  )
+  @Max(99999999.99)
+  price?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) oldPrice?:
+    number | null;
   @IsOptional() @IsString() @MaxLength(32) unit?: string;
-  @IsOptional() @IsInt() @Min(0) @Max(MAX_QUANTITY, { message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.' }) stock?: number;
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(MAX_QUANTITY, {
+    message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.',
+  })
+  stock?: number;
   @IsOptional() @IsIn(QUANTITY_TYPES) quantityType?: QuantityType;
   @IsOptional() @IsString() @MaxLength(2048) imageUrl?: string | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
@@ -381,11 +651,18 @@ export class UpdateProductDto {
  *  product write (array or comma text) into the stored string array. */
 export function normalizeSizes(input: unknown): string[] | null {
   if (input == null) return null;
+  // Non-scalar entries never stringify to '[object Object]' sizes.
+  const scalar = (x: unknown): string =>
+    typeof x === 'string'
+      ? x
+      : typeof x === 'number' || typeof x === 'boolean'
+        ? String(x)
+        : '';
   const raw: string[] = Array.isArray(input)
-    ? input.map((s) => String(s))
-    // Split on the ASCII comma AND the Arabic comma (،) — a vendor
-    // typing sizes in Arabic writes «XL، XXL», not «XL, XXL».
-    : String(input).split(/[,،]/);
+    ? input.map(scalar)
+    : // Split on the ASCII comma AND the Arabic comma (،) — a vendor
+      // typing sizes in Arabic writes «XL، XXL», not «XL, XXL».
+      scalar(input).split(/[,،]/);
   const out: string[] = [];
   for (const s of raw) {
     const t = s.trim();
@@ -399,7 +676,11 @@ export function normalizeSizes(input: unknown): string[] | null {
  *  header): `paymentDetails` is always `{}` here and `paymentMethods`
  *  carries the available method names. Callers that may see full
  *  values pass `full: true` to enrichVendor instead. */
-export function publicVendor(v: Vendor, phoneVisible = false, cardGatewayActive = false) {
+export function publicVendor(
+  v: Vendor,
+  phoneVisible = false,
+  cardGatewayActive = false,
+) {
   // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
   // with it — strip it explicitly: it is subscription money, full-read
   // only (enrichVendor adds it back when `full` is true). Same for
@@ -416,21 +697,54 @@ export function publicVendor(v: Vendor, phoneVisible = false, cardGatewayActive 
   // المعلقة بمبالغها، وقت الموافقة على الشروط، الموظف الجالب
   // (عمولته)، وعلم أول نشر القديم. دي شؤون مالك/تاجر بس.
   const {
-    commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs,
-    phone: _ph, frozenAt: _fa, frozenById: _fb, freezeReason: _fr,
-    pendingTerms: _pt, termsAgreedAt: _ta, recruitedByEmployeeId: _rb,
-    firstListingAllowed: _fl, ...rest
+    commissionPercent: _cp,
+    enabledPaymentMethods: _epm,
+    wrongfulRejectStrikes: _wrs,
+    phone: _ph,
+    frozenAt: _fa,
+    frozenById: _fb,
+    freezeReason: _fr,
+    pendingTerms: _pt,
+    termsAgreedAt: _ta,
+    recruitedByEmployeeId: _rb,
+    firstListingAllowed: _fl,
+    ...rest
   } = v as Vendor & Record<string, unknown>;
-  void _cp; void _epm; void _wrs; void _ph; void _fa; void _fb; void _fr;
-  void _pt; void _ta; void _rb; void _fl;
-  return { ...rest, phone: phoneVisible ? v.phone : null, phoneVisible, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods, cardGatewayActive) };
+  void _cp;
+  void _epm;
+  void _wrs;
+  void _ph;
+  void _fa;
+  void _fb;
+  void _fr;
+  void _pt;
+  void _ta;
+  void _rb;
+  void _fl;
+  return {
+    ...rest,
+    phone: phoneVisible ? v.phone : null,
+    phoneVisible,
+    paymentDetails: {},
+    paymentMethods: availablePaymentMethods(
+      v.paymentDetails,
+      v.enabledPaymentMethods,
+      cardGatewayActive,
+    ),
+  };
 }
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
  *  detail? An empty {} (the join/owner-create default) counts as none,
  *  so the phone-derived Vodafone Cash default applies instead. */
 function hasPaymentDetail(d?: PaymentDetails | null): boolean {
-  return !!d && (!!d.bankAccount || !!d.instapay
-    || !!d.wallets?.vodafone || !!d.wallets?.etisalat || !!d.wallets?.orange);
+  return (
+    !!d &&
+    (!!d.bankAccount ||
+      !!d.instapay ||
+      !!d.wallets?.vodafone ||
+      !!d.wallets?.etisalat ||
+      !!d.wallets?.orange)
+  );
 }
 
 /** Audit R1-A (F-A2) — legacy NESTED bank-account shape:
@@ -445,15 +759,19 @@ function hasPaymentDetail(d?: PaymentDetails | null): boolean {
  *  nested object whole as the account value. Normalize nested ->
  *  flat FIRST, on every write path
  *  (sanitize + vendor creation), and strip defensively on read. */
-export function normalizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
+export function normalizePaymentDetails(
+  d?: PaymentDetails | null,
+): PaymentDetails {
   if (!d) return {};
-  const out: PaymentDetails = { ...(d as PaymentDetails) };
-  const nested: any = (d as any).bankAccount;
-  if (nested && typeof nested === 'object') {
-    if (typeof nested.accountNumber === 'string') out.bankAccount = nested.accountNumber;
-    else delete (out as any).bankAccount;
-    if (typeof nested.bankName === 'string' && !(out as any).bankName) out.bankName = nested.bankName;
-    if (typeof nested.accountHolderName === 'string' && !(out as any).bankAccountName) {
+  const out: PaymentDetails = { ...d };
+  const nested = nestedBankAccount(d);
+  if (nested) {
+    if (typeof nested.accountNumber === 'string')
+      out.bankAccount = nested.accountNumber;
+    else delete out.bankAccount;
+    if (typeof nested.bankName === 'string' && !out.bankName)
+      out.bankName = nested.bankName;
+    if (typeof nested.accountHolderName === 'string' && !out.bankAccountName) {
       out.bankAccountName = nested.accountHolderName;
     }
   }
@@ -475,9 +793,12 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   // trim/drop-blank rule); dropping them here would silently erase the
   // names the OCR payee check compares against.
   const walletNames: NonNullable<PaymentDetails['walletNames']> = {};
-  if (trim(n?.walletNames?.vodafone)) walletNames.vodafone = trim(n?.walletNames?.vodafone);
-  if (trim(n?.walletNames?.etisalat)) walletNames.etisalat = trim(n?.walletNames?.etisalat);
-  if (trim(n?.walletNames?.orange)) walletNames.orange = trim(n?.walletNames?.orange);
+  if (trim(n?.walletNames?.vodafone))
+    walletNames.vodafone = trim(n?.walletNames?.vodafone);
+  if (trim(n?.walletNames?.etisalat))
+    walletNames.etisalat = trim(n?.walletNames?.etisalat);
+  if (trim(n?.walletNames?.orange))
+    walletNames.orange = trim(n?.walletNames?.orange);
   const out: PaymentDetails = {};
   if (Object.keys(wallets).length) out.wallets = wallets;
   if (Object.keys(walletNames).length) out.walletNames = walletNames;
@@ -499,7 +820,9 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
  *  with the bank name + account number. Wallet/InstaPay holder
  *  names (walletNames / instapayName) are still stripped. Returns a
  *  NEW object; the input is never mutated. */
-export function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetails {
+export function stripPaymentDetailNames(
+  d?: PaymentDetails | null,
+): PaymentDetails {
   if (!d) return {};
   const out: PaymentDetails = {};
   if (d.wallets) out.wallets = d.wallets;
@@ -508,13 +831,16 @@ export function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetai
   // pass through whole as the value. Emit the account-number string
   // + bank name + holder name as flat fields (فكرة 3).
   if (typeof d.bankAccount === 'string') out.bankAccount = d.bankAccount;
-  else if (d.bankAccount && typeof (d.bankAccount as any).accountNumber === 'string') {
-    out.bankAccount = (d.bankAccount as any).accountNumber;
-    if (typeof (d.bankAccount as any).bankName === 'string' && !d.bankName) {
-      out.bankName = (d.bankAccount as any).bankName;
-    }
-    if (typeof (d.bankAccount as any).accountHolderName === 'string' && !d.bankAccountName) {
-      out.bankAccountName = (d.bankAccount as any).accountHolderName;
+  else {
+    const nested = nestedBankAccount(d);
+    if (nested && typeof nested.accountNumber === 'string') {
+      out.bankAccount = nested.accountNumber;
+      if (typeof nested.bankName === 'string' && !d.bankName) {
+        out.bankName = nested.bankName;
+      }
+      if (typeof nested.accountHolderName === 'string' && !d.bankAccountName) {
+        out.bankAccountName = nested.accountHolderName;
+      }
     }
   }
   // اسم البنك + اسم صاحب الحساب يفضلوا مع الرقم (أحمد 2026-12-08
@@ -549,18 +875,25 @@ export function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetai
  *  summary (10 queries for 41 vendors after the round-6 I8 batching),
  *  so there is no summary-less fallback left anywhere. */
 async function enrichVendor(
-  subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>,
-  v: Vendor, full = false,
+  subs: Repository<Subscription>,
+  plans: Repository<SubscriptionPlan>,
+  v: Vendor,
+  full = false,
   /** Ledger-derived summary from PeopleService.subscriptionSummary (the
    *  ONE truth — attached on owner/single reads so business management
    *  agrees with the subscribers tab; the public list stays light
    *  unless ?withSubs=1 is passed). */
-  summary?: any,
+  summary?: VendorSubscriptionSummary,
   users?: Repository<User>,
   /** Fix round 6, I8 — preloaded row/plan/owner for list enrichment
    *  (enrichVendors loads all three once for the whole list instead of
    *  3 queries per vendor). Single reads omit it and load as before. */
-  preload?: { sub?: Subscription | null; plan?: SubscriptionPlan | null; owner?: User | null; categorySlug?: string | null },
+  preload?: {
+    sub?: Subscription | null;
+    plan?: SubscriptionPlan | null;
+    owner?: User | null;
+    categorySlug?: string | null;
+  },
   /** S4b (N1/N5, fix-s4-n1) — visibility of the PRIVATE parts of a
    *  full read: the wallet/InstaPay holder names and the
    *  subscription money. Defaults to true (every pre-existing caller
@@ -569,7 +902,12 @@ async function enrichVendor(
    *  holder name, فكرة 3 أحمد 2026-12-10) only.
    *  أحمد 2026-12-09 (أرقام للمسجلين بس): `phoneVisible` — true
    *  يعني القارئ مسجَّل فيشوف رقم التواصل؛ الضيف ياخد null. */
-  visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean; cardGatewayActive?: boolean },
+  visibility?: {
+    namesVisible?: boolean;
+    moneyVisible?: boolean;
+    phoneVisible?: boolean;
+    cardGatewayActive?: boolean;
+  },
 ) {
   // R35 — `full` is the ONLY path to payment values and subscription
   // money: the vendor's owner, the platform owner, or a customer with
@@ -583,25 +921,45 @@ async function enrichVendor(
   // never the wallet/InstaPay names and never the subscription money.
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
-  const base = full ? { ...v } : publicVendor(v, visibility?.phoneVisible === true, visibility?.cardGatewayActive === true);
-  if (full) (base as any).paymentMethods = availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods, visibility?.cardGatewayActive === true);
+  const base = full
+    ? { ...v }
+    : publicVendor(
+        v,
+        visibility?.phoneVisible === true,
+        visibility?.cardGatewayActive === true,
+      );
+  // Dynamic keys (paymentMethods / phoneVisible) and private-field
+  // deletions ride on a Record view of the same object.
+  const baseRec = base as unknown as Record<string, unknown>;
+  if (full)
+    baseRec.paymentMethods = availablePaymentMethods(
+      v.paymentDetails,
+      v.enabledPaymentMethods,
+      visibility?.cardGatewayActive === true,
+    );
   // القراءة الكاملة دايمًا لقارئ مسجَّل (مالك النشاط/المالك/عميل
   // حي) — رقم التواصل ظاهر له، فالعلامة true موحَّدة مع publicVendor.
-  if (full) (base as any).phoneVisible = true;
-  if (full && !namesVisible && (base as Vendor).paymentDetails) {
-    (base as Vendor).paymentDetails = stripPaymentDetailNames((base as Vendor).paymentDetails);
+  if (full) baseRec.phoneVisible = true;
+  if (full && !namesVisible && baseRec.paymentDetails) {
+    baseRec.paymentDetails = stripPaymentDetailNames(baseRec.paymentDetails);
   }
   // Final-merge follow-up — wrongfulRejectStrikes is an internal trust
   // signal (S4b symmetric flagging): like the registered names above,
   // a live customer must never see it; only the vendor himself and the
   // platform owner do (their reads keep the column via the spread).
   if (full && !namesVisible) {
-    delete (base as any).wrongfulRejectStrikes;
+    delete baseRec.wrongfulRejectStrikes;
     // نفس الحقول الداخلية بتاعة publicVendor: العميل الحي يشوف
     // أرقام الدفع اللي هيحوّل عليها بس، لا شؤون التاجر مع المنصة.
-    for (const k of ['frozenAt', 'frozenById', 'freezeReason', 'termsAgreedAt',
-      'recruitedByEmployeeId', 'firstListingAllowed']) {
-      delete (base as any)[k];
+    for (const k of [
+      'frozenAt',
+      'frozenById',
+      'freezeReason',
+      'termsAgreedAt',
+      'recruitedByEmployeeId',
+      'firstListingAllowed',
+    ]) {
+      delete baseRec[k];
     }
   }
   // S4b (N5) — commissionPercent is a real COLUMN, so the `{ ...v }`
@@ -610,11 +968,15 @@ async function enrichVendor(
   // readers). subscriptionAmount is computed, not a column, so the
   // block gate alone covers it.
   if (full && !moneyVisible) {
-    delete (base as any).commissionPercent;
+    delete baseRec.commissionPercent;
   }
-  const sub = preload?.sub !== undefined
-    ? preload.sub
-    : await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+  const sub =
+    preload?.sub !== undefined
+      ? preload.sub
+      : await subs.findOne({
+          where: { vendorId: v.id },
+          order: { createdAt: 'DESC' },
+        });
   // Fix round 34 (R34) — the plan needs sub.planId, so it cannot run
   // before the sub read; plan + owner are independent of each other,
   // so they run together instead of as two sequential round trips.
@@ -622,10 +984,14 @@ async function enrichVendor(
   // enrich (the approve path alone enriches three times).
   const [plan, owner] = await Promise.all([
     sub
-      ? (preload?.plan !== undefined ? preload.plan : plans.findOne({ where: { id: sub.planId } }))
+      ? preload?.plan !== undefined
+        ? preload.plan
+        : plans.findOne({ where: { id: sub.planId } })
       : null,
     users
-      ? (preload?.owner !== undefined ? preload.owner : users.findOne({ where: { id: v.ownerId } }))
+      ? preload?.owner !== undefined
+        ? preload.owner
+        : users.findOne({ where: { id: v.ownerId } })
       : null,
   ]);
   return {
@@ -643,7 +1009,10 @@ async function enrichVendor(
     // has no personal title (government/news/home-services): the
     // frontend then renders the neutral «صاحب النشاط». The raw gender
     // is deliberately NOT exposed on this public shape.
-    ownerTitle: vendorTitleFor(preload?.categorySlug ?? null, normalizeGender(owner?.gender)),
+    ownerTitle: vendorTitleFor(
+      preload?.categorySlug ?? null,
+      normalizeGender(owner?.gender),
+    ),
     // «فاتح دلوقتي» — حالة الفتح/الإغلاق لحظة القراءة:
     // {closed, reason, reopensAt, messageAr}. بيانات واجهة محل (زي
     // `active`) فبتركب على كل قراءة تاجر — بطاقة التاجر بترسم شارة
@@ -654,11 +1023,20 @@ async function enrichVendor(
     // R4-D424: pendingTerms تمر هنا عشان رسوم سارية غير مكتملة
     // تخفي النشاط من الجمهور عند منتصف ليل تاريخ التنفيذ، من
     // غير انتظار سويب المهمة اليومية أو انتقال كسول في الكتالوج.
-    active: v.status === 'approved' && activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(new Date())!, v.status, normalizePendingTerms((v as Vendor).pendingTerms)),
-    activationState: (v as Vendor).activationState ?? 'active',
-    trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
-    trialDays: (v as Vendor).trialDays ?? null,
-    pendingTerms: full && moneyVisible ? normalizePendingTerms((v as Vendor).pendingTerms) : undefined,
+    active:
+      v.status === 'approved' &&
+      activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        dayStr(new Date())!,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      ),
+    activationState: v.activationState ?? 'active',
+    trialEndsAt: v.trialEndsAt ? String(v.trialEndsAt).slice(0, 10) : null,
+    trialDays: v.trialDays ?? null,
+    pendingTerms:
+      full && moneyVisible ? normalizePendingTerms(v.pendingTerms) : undefined,
     // Zone-to-zone (2026-12-08) — location completeness + directions:
     // the vendor's registered place (GPS pin + area) is the delivery-
     // fee origin and the customer's directions target. `false` for
@@ -671,42 +1049,46 @@ async function enrichVendor(
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
     // panel can show WHY a business is off (owner-switched-off vs
     // suspended for non-payment).
-    manuallySuspended: (v as Vendor).manuallySuspended ?? false,
+    manuallySuspended: v.manuallySuspended ?? false,
     // تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): علم حالة زي
     // manuallySuspended — الواجهة تعرض شارة «مجمّد» وزر التجميد/الفك.
-    activityFrozen: !!(v as Vendor).activityFrozen,
+    activityFrozen: !!v.activityFrozen,
     // R35 (S12-D-03): whether the owner explicitly set this vendor's
     // commission (any value incl. 0%) — the frontend's effective-rate
     // fallback needs it to tell an approved 0% from "never set". A
     // boolean flag, not money, so it rides on every read.
-    commissionExplicit: !!(v as Vendor).commissionExplicit,
+    commissionExplicit: !!v.commissionExplicit,
     // R65 — the per-vendor revenue model ('subscription' | 'commission'
     // | 'both'). A model flag, not money, so it rides on every read
     // like commissionExplicit above — the frontend needs it to show
     // the right terms and to know which money accrues. Legacy rows
     // read 'subscription' (the column default).
-    revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+    revenueModel: v.revenueModel ?? 'subscription',
     // R35 — money fields only on a full read (see above).
     // S4b (N5) — the money half is private: only the vendor himself
     // and the platform owner see it; a live customer sees the payment
     // numbers only. `enabledPaymentMethods` is NOT money (the pay
     // flow needs the explicit list), so it stays on every full read.
-    ...(full ? {
-      ...(moneyVisible ? {
-        commissionPercent: Number(v.commissionPercent),
-        subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
-        // علم صريح يفرّق «لا صف اشتراك أصلًا» (أنشطة الدليل الحكومي/
-        // الأخبار) عن «المبلغ لسه بيتحمّل»: بلا العلم كانت الواجهة
-        // تعرض «اشتراك …/شهر» وحقلًا فاضيًا للأبد لنشاط بلا اشتراك.
-        hasSubscription: !!sub,
-      } : {}),
-      // R63 — the vendor's own full read carries the explicit
-      // enabled list (null = legacy derive mode) so the vendor tab /
-      // owner modal can prefill its checkboxes. The `{ ...v }`
-      // spread above already carries the column; this makes the
-      // contract explicit and normalises undefined to null.
-      enabledPaymentMethods: v.enabledPaymentMethods ?? null,
-    } : {}),    // Fix round 7, N1 — when no summary was loaded (no caller does
+    ...(full
+      ? {
+          ...(moneyVisible
+            ? {
+                commissionPercent: Number(v.commissionPercent),
+                subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
+                // علم صريح يفرّق «لا صف اشتراك أصلًا» (أنشطة الدليل الحكومي/
+                // الأخبار) عن «المبلغ لسه بيتحمّل»: بلا العلم كانت الواجهة
+                // تعرض «اشتراك …/شهر» وحقلًا فاضيًا للأبد لنشاط بلا اشتراك.
+                hasSubscription: !!sub,
+              }
+            : {}),
+          // R63 — the vendor's own full read carries the explicit
+          // enabled list (null = legacy derive mode) so the vendor tab /
+          // owner modal can prefill its checkboxes. The `{ ...v }`
+          // spread above already carries the column; this makes the
+          // contract explicit and normalises undefined to null.
+          enabledPaymentMethods: v.enabledPaymentMethods ?? null,
+        }
+      : {}), // Fix round 7, N1 — when no summary was loaded (no caller does
     // that any more — listVendors always loads it), the standing is
     // null ("unknown"), NEVER the raw subscription-row status: the old
     // fallback (`sub?.status`, e.g. 'active') is what the frontend
@@ -718,33 +1100,40 @@ async function enrichVendor(
     // G1 — ledger-derived standing etc. (only when a summary was loaded).
     // R35 — the money half of the summary (totals / owed) is full-read
     // only; the standing words stay public.
-    ...(summary ? {
-      subscriptionStanding: summary.status ?? null,
-      subscriptionStartsAt: summary.startsAt ?? null,
-      subscriptionPattern: summary.pattern ?? null,
-      // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): كلمات
-      // حالة عامة (مثل subscriptionStanding) — تقود تنبيه لوحة
-      // التاجر وقفل أزرار النشر. أول-اشتراك مدفوع؟ البوابة مقفولة؟
-      firstSubscriptionPaid: !!(summary as any).firstSubscriptionPaid,
-      firstListingBlocked: !!(summary as any).firstListingBlocked,
-      firstListingAllowed: !!(summary as any).firstListingAllowed,
-      // النموذج المتدحرج: «شغال لحد» — كانت غايبة من كائن النشاط فلوحة
-      // المالك مبتعرضهاش (صف المشتركين وتبويب التاجر بس اللي شايفينها).
-      subscriptionPaidUntil: (summary as any).subscriptionPaidUntil ?? null,
-      // S4b (N5) — the money half of the summary is private too (see
-      // above); the standing words stay public.
-      ...(full && moneyVisible ? {
-        subscriptionTotalPaid: summary.totalPaidLifetime ?? 0,
-        subscriptionPaidThisMonth: summary.paidThisMonth ?? 0,
-        subscriptionOwedMonths: summary.owedMonths ?? 0,
-        subscriptionOwedAmount: summary.owedAmount ?? 0,
-      } : {}),
-    } : {}),
+    ...(summary
+      ? {
+          subscriptionStanding: summary.status ?? null,
+          subscriptionStartsAt: summary.startsAt ?? null,
+          subscriptionPattern: summary.pattern ?? null,
+          // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): كلمات
+          // حالة عامة (مثل subscriptionStanding) — تقود تنبيه لوحة
+          // التاجر وقفل أزرار النشر. أول-اشتراك مدفوع؟ البوابة مقفولة؟
+          firstSubscriptionPaid: !!summary.firstSubscriptionPaid,
+          firstListingBlocked: !!summary.firstListingBlocked,
+          firstListingAllowed: !!summary.firstListingAllowed,
+          // النموذج المتدحرج: «شغال لحد» — كانت غايبة من كائن النشاط فلوحة
+          // المالك مبتعرضهاش (صف المشتركين وتبويب التاجر بس اللي شايفينها).
+          subscriptionPaidUntil: summary.subscriptionPaidUntil ?? null,
+          // S4b (N5) — the money half of the summary is private too (see
+          // above); the standing words stay public.
+          ...(full && moneyVisible
+            ? {
+                subscriptionTotalPaid: summary.totalPaidLifetime ?? 0,
+                subscriptionPaidThisMonth: summary.paidThisMonth ?? 0,
+                subscriptionOwedMonths: summary.owedMonths ?? 0,
+                subscriptionOwedAmount: summary.owedAmount ?? 0,
+              }
+            : {}),
+        }
+      : {}),
   };
 }
 async function enrichVendors(
-  subs: Repository<Subscription>, plans: Repository<SubscriptionPlan>, list: Vendor[],
-  summaries?: Record<string, any>, users?: Repository<User>,
+  subs: Repository<Subscription>,
+  plans: Repository<SubscriptionPlan>,
+  list: Vendor[],
+  summaries?: Record<string, VendorSubscriptionSummary | undefined>,
+  users?: Repository<User>,
   /** R35 — per-row full-read set: null = every row full (owner),
    *  undefined/empty = no row full (guest). */
   fullIds?: Set<string> | null,
@@ -793,7 +1182,10 @@ async function enrichVendors(
     const ownerIdsEarly = [...new Set(list.map((v) => v.ownerId))];
     // AUDIT-PERF: الاشتراكات والملّاك مستقلين — بالتوازي.
     const [allSubs, allUsersEarly] = await Promise.all([
-      subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
+      subs.find({
+        where: ids.map((id) => ({ vendorId: id })),
+        order: { createdAt: 'ASC' },
+      }),
       users && ownerIdsEarly.length
         ? users.find({ where: ownerIdsEarly.map((id) => ({ id })) })
         : Promise.resolve([] as User[]),
@@ -801,23 +1193,47 @@ async function enrichVendors(
     latestByVendor = new Map<string, Subscription>();
     for (const s of allSubs) latestByVendor.set(s.vendorId, s);
     const planIds = [...new Set(allSubs.map((s) => s.planId))];
-    const allPlans = planIds.length ? await plans.find({ where: planIds.map((id) => ({ id })) }) : [];
-    planById = new Map<string, SubscriptionPlan>(allPlans.map((p) => [p.id, p]));
+    const allPlans = planIds.length
+      ? await plans.find({ where: planIds.map((id) => ({ id })) })
+      : [];
+    planById = new Map<string, SubscriptionPlan>(
+      allPlans.map((p) => [p.id, p]),
+    );
     userById = new Map<string, User>(allUsersEarly.map((u) => [u.id, u]));
   }
-  return Promise.all(list.map((v) => {
-    const sub = latestByVendor.get(v.id) ?? null;
-    const full = fullIds === null ? true : !!fullIds?.has(v.id);
-    // S4b (N1/N5) — a live customer is full but NOT private: numbers
-    // (+ bank holder name, فكرة 3) yes, wallet/InstaPay names and
-    // subscription money no.
-    const priv = privateIds === undefined ? true : privateIds === null ? true : privateIds.has(v.id);
-    return enrichVendor(subs, plans, v, full, summaries?.[v.id], users, {
-      sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
-      owner: userById.get(v.ownerId) ?? null,
-      categorySlug: slugByCategoryId?.get(v.categoryId) ?? preloadedCtx?.catSlugs.get(v.categoryId) ?? null,
-    }, { namesVisible: priv, moneyVisible: priv, phoneVisible });
-  }));
+  return Promise.all(
+    list.map((v) => {
+      const sub = latestByVendor.get(v.id) ?? null;
+      const full = fullIds === null ? true : !!fullIds?.has(v.id);
+      // S4b (N1/N5) — a live customer is full but NOT private: numbers
+      // (+ bank holder name, فكرة 3) yes, wallet/InstaPay names and
+      // subscription money no.
+      const priv =
+        privateIds === undefined
+          ? true
+          : privateIds === null
+            ? true
+            : privateIds.has(v.id);
+      return enrichVendor(
+        subs,
+        plans,
+        v,
+        full,
+        summaries?.[v.id],
+        users,
+        {
+          sub,
+          plan: sub ? (planById.get(sub.planId) ?? null) : null,
+          owner: userById.get(v.ownerId) ?? null,
+          categorySlug:
+            slugByCategoryId?.get(v.categoryId) ??
+            preloadedCtx?.catSlugs.get(v.categoryId) ??
+            null,
+        },
+        { namesVisible: priv, moneyVisible: priv, phoneVisible },
+      );
+    }),
+  );
 }
 
 @Injectable()
@@ -828,11 +1244,14 @@ export class CatalogService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Product) private products: Repository<Product>,
     @InjectRepository(User) private users: Repository<User>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
-    @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
-    @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
+    @InjectRepository(SubscriptionPlan)
+    private plans: Repository<SubscriptionPlan>,
+    @InjectRepository(BookableResource)
+    private resources: Repository<BookableResource>,
     @InjectDataSource() private ds: DataSource,
     private people: PeopleService,
     // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
@@ -845,12 +1264,20 @@ export class CatalogService {
   /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
    *  يتحقق من الموظف الجالب: موجود وسجله نشط، وإلا 400/404. غياب
    *  القيمة = «مباشر / مفيش موظف» (null). */
-  private async resolveRecruiterOrThrow(recruitedByEmployeeId?: string): Promise<Employee | null> {
+  private async resolveRecruiterOrThrow(
+    recruitedByEmployeeId?: string,
+  ): Promise<Employee | null> {
     if (!recruitedByEmployeeId) return null;
-    if (!UUID_RE.test(recruitedByEmployeeId)) throw new BadRequestException('معرّف الموظف الجالب غير صحيح');
-    const emp = await this.ds.getRepository(Employee).findOne({ where: { id: recruitedByEmployeeId } });
+    if (!UUID_RE.test(recruitedByEmployeeId))
+      throw new BadRequestException('معرّف الموظف الجالب غير صحيح');
+    const emp = await this.ds
+      .getRepository(Employee)
+      .findOne({ where: { id: recruitedByEmployeeId } });
     if (!emp) throw new NotFoundException('الموظف غير موجود');
-    if (emp.accountStatus !== 'active') throw new BadRequestException('الموظف النشط بس هو اللي يقدر يكون جالب نشاط');
+    if (emp.accountStatus !== 'active')
+      throw new BadRequestException(
+        'الموظف النشط بس هو اللي يقدر يكون جالب نشاط',
+      );
     return emp;
   }
 
@@ -876,25 +1303,51 @@ export class CatalogService {
   /** بوابات الأقسام: قسم معطّل = لا انضمام/اعتماد/نقل نشاط إليه،
    *  ولا ظهور عام لأنشطته (البحث/الرابط المباشر/المنتجات). المالك
    *  وصاحب النشاط بس يشوفوا النشاط في قسم معطّل (لوحاتهم). */
-  private async assertCategoryActiveById(categoryId: string): Promise<Category> {
+  private async assertCategoryActiveById(
+    categoryId: string,
+  ): Promise<Category> {
     const cat = await this.cats.findOne({ where: { id: categoryId } });
     if (!cat) throw new NotFoundException('القسم غير موجود');
-    if (!isCategoryActive(cat)) throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
+    if (!isCategoryActive(cat))
+      throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
     return cat;
   }
   private async inactiveCategoryIds(ids: string[]): Promise<Set<string>> {
     const uniq = [...new Set(ids.filter(Boolean))];
     if (!uniq.length) return new Set();
     const cats = await this.cats.find({ where: uniq.map((id) => ({ id })) });
-    const active = new Set(cats.filter((c) => isCategoryActive(c)).map((c) => c.id));
+    const active = new Set(
+      cats.filter((c) => isCategoryActive(c)).map((c) => c.id),
+    );
     return new Set(uniq.filter((id) => !active.has(id)));
   }
-  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean; cardGatewayActive?: boolean }) {
+  private async enrichVendorRow(
+    v: Vendor,
+    full: boolean,
+    summary?: VendorSubscriptionSummary,
+    visibility?: {
+      namesVisible?: boolean;
+      moneyVisible?: boolean;
+      phoneVisible?: boolean;
+      cardGatewayActive?: boolean;
+    },
+  ) {
     const slugs = await this.categorySlugMap([v.categoryId]);
-    const cardGatewayActive = visibility?.cardGatewayActive ?? await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig));
-    return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
-      categorySlug: slugs.get(v.categoryId) ?? null,
-    }, { ...visibility, cardGatewayActive });
+    const cardGatewayActive =
+      visibility?.cardGatewayActive ??
+      (await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig)));
+    return enrichVendor(
+      this.subs,
+      this.plans,
+      v,
+      full,
+      summary ?? (await this.summaryFor(v.id)),
+      this.users,
+      {
+        categorySlug: slugs.get(v.categoryId) ?? null,
+      },
+      { ...visibility, cardGatewayActive },
+    );
   }
 
   /** R35 — the vendors this requester may read IN FULL (payment values
@@ -904,15 +1357,24 @@ export class CatalogService {
    *  guest. A scoped employee is deliberately NOT included: his
    *  payment details come from the scoped order/booking reads, which
    *  already carry the chosen method's detail. */
-  private async fullVendorIdsFor(requester?: AuthedUser, mePreloaded?: User | null): Promise<Set<string> | null> {
+  private async fullVendorIdsFor(
+    requester?: AuthedUser,
+    mePreloaded?: User | null,
+  ): Promise<Set<string> | null> {
     if (!requester) return new Set();
     // BLOCKER-PERF: listVendors loads the requester row once and
     // shares it with maySeeNonApproved (was 2-3 identical loads).
-    const me = mePreloaded !== undefined ? mePreloaded : await this.users.findOne({ where: { id: requester.id } });
+    const me =
+      mePreloaded !== undefined
+        ? mePreloaded
+        : await this.users.findOne({ where: { id: requester.id } });
     if (!me) return new Set();
     if (me.role === 'admin') return null;
     const ids = new Set<string>();
-    const mine = await this.vendors.find({ where: { ownerId: requester.id }, select: { id: true } });
+    const mine = await this.vendors.find({
+      where: { ownerId: requester.id },
+      select: { id: true },
+    });
     for (const v of mine) ids.add(v.id);
     for (const id of await this.liveVendorIdsFor(requester.id)) ids.add(id);
     return ids;
@@ -928,20 +1390,49 @@ export class CatalogService {
     // Empty-string vendorId is falsy in the old code, hence NULLIF.
     if (typeof this.ds.query !== 'function') {
       const out = new Set<string>();
-      const orders = await this.ds.getRepository(Order).find({ where: { userId } });
-      const LIVE_ORDER = ['awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way'];
-      for (const o of orders) if (o.vendorId && (LIVE_ORDER.includes(o.status) || (o as any).receiptStatus === 'pending')) out.add(o.vendorId);
-      const bookings = await this.ds.getRepository(Booking).find({ where: { userId } });
-      const resIds = [...new Set(bookings.filter((b) => !b.vendorId && b.resourceId).map((b) => b.resourceId!))];
+      const orders = await this.ds
+        .getRepository(Order)
+        .find({ where: { userId } });
+      const LIVE_ORDER = [
+        'awaiting_payment_confirmation',
+        'new',
+        'confirmed',
+        'preparing',
+        'with_courier',
+        'on_way',
+      ];
+      for (const o of orders)
+        if (
+          o.vendorId &&
+          (LIVE_ORDER.includes(o.status) || o.receiptStatus === 'pending')
+        )
+          out.add(o.vendorId);
+      const bookings = await this.ds
+        .getRepository(Booking)
+        .find({ where: { userId } });
+      const resIds = [
+        ...new Set(
+          bookings
+            .filter((b) => !b.vendorId && b.resourceId)
+            .map((b) => b.resourceId!),
+        ),
+      ];
       const resById = new Map<string, string>();
       if (resIds.length) {
-        const rows = await this.ds.getRepository(BookableResource).find({ where: resIds.map((id) => ({ id })) });
+        const rows = await this.ds
+          .getRepository(BookableResource)
+          .find({ where: resIds.map((id) => ({ id })) });
         for (const r of rows) resById.set(r.id, r.vendorId);
       }
       for (const b of bookings) {
-        if (!['awaiting_payment_confirmation', 'confirmed'].includes(b.status) && (b as any).receiptStatus !== 'pending') continue;
+        if (
+          !['awaiting_payment_confirmation', 'confirmed'].includes(b.status) &&
+          b.receiptStatus !== 'pending'
+        )
+          continue;
         if (b.vendorId) out.add(b.vendorId);
-        else if (b.resourceId && resById.get(b.resourceId)) out.add(resById.get(b.resourceId)!);
+        else if (b.resourceId && resById.get(b.resourceId))
+          out.add(resById.get(b.resourceId)!);
       }
       return out;
     }
@@ -964,10 +1455,15 @@ export class CatalogService {
    *  platform owner, or a live order/booking with the vendor.
    *  `fullIds` is the precomputed fullVendorIdsFor result (N4: the
    *  payment-methods path used to compute it twice per call). */
-  private async canSeeVendorFull(v: Vendor, requester?: AuthedUser, fullIds?: Set<string> | null): Promise<boolean> {
+  private async canSeeVendorFull(
+    v: Vendor,
+    requester?: AuthedUser,
+    fullIds?: Set<string> | null,
+  ): Promise<boolean> {
     if (!requester) return false;
     if (requester.id === v.ownerId) return true;
-    const full = fullIds !== undefined ? fullIds : await this.fullVendorIdsFor(requester);
+    const full =
+      fullIds !== undefined ? fullIds : await this.fullVendorIdsFor(requester);
     return full === null || full.has(v.id);
   }
   /** S4b (N1/N5, fix-s4-n1) — may this requester see this vendor's
@@ -976,10 +1472,15 @@ export class CatalogService {
    *  owner (fullVendorIdsFor === null). A live customer is full but
    *  NOT private: he sees the payment NUMBERS (he pays to them) but
    *  never the names and never the money. */
-  private async seesVendorPrivate(v: Vendor, requester?: AuthedUser, fullIds?: Set<string> | null): Promise<boolean> {
+  private async seesVendorPrivate(
+    v: Vendor,
+    requester?: AuthedUser,
+    fullIds?: Set<string> | null,
+  ): Promise<boolean> {
     if (!requester) return false;
     if (requester.id === v.ownerId) return true;
-    const full = fullIds !== undefined ? fullIds : await this.fullVendorIdsFor(requester);
+    const full =
+      fullIds !== undefined ? fullIds : await this.fullVendorIdsFor(requester);
     return full === null;
   }
 
@@ -991,7 +1492,11 @@ export class CatalogService {
    *  longer gates the standing, because a summary-less vendor object
    *  fell back to the raw row status as `subscriptionStatus` and the
    *  business list flapped «مدفوع»/«متأخر» between renders. */
-  private async summariesFor(ids: string[], withSubs: boolean, preloaded?: Vendor[]) {
+  private async summariesFor(
+    ids: string[],
+    withSubs: boolean,
+    preloaded?: Vendor[],
+  ) {
     if (!ids.length) return { summaries: undefined, ctx: null };
     // Fix round 7, N1 — always load: the batched summary is ~6 extra
     // queries for the whole list (round 6, I8), and it is the only way
@@ -1001,16 +1506,37 @@ export class CatalogService {
     void withSubs;
     // PHASE4-PERF: the list shape never carries commission accrual
     // (see loadSubscriptionContext) — skip its 4 historical-row loads.
-    return this.people.subscriptionSummariesWithContextFor(ids, preloaded, { commission: false });
+    const res = await this.people.subscriptionSummariesWithContextFor(
+      ids,
+      preloaded,
+      { commission: false },
+    );
+    return {
+      summaries: res.summaries as Record<
+        string,
+        VendorSubscriptionSummary | undefined
+      >,
+      ctx: res.ctx,
+    };
   }
-  private async summaryFor(id: string) {
-    return (await this.people.subscriptionSummariesFor([id]))[id];
+  private async summaryFor(
+    id: string,
+  ): Promise<VendorSubscriptionSummary | undefined> {
+    const all = await this.people.subscriptionSummariesFor([id]);
+    return all[id] as VendorSubscriptionSummary | undefined;
   }
 
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
     // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
     // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
-    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data))
+      return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -1018,15 +1544,30 @@ export class CatalogService {
     // An explicit data.senderName always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (
+        d.customerId != null &&
+        scalarIdText(d.customerId) !== '' &&
+        scalarIdText(d.customerId) === String(userId) &&
+        d.merchantName
+      )
+        d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
-    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    titleAr = _prep.titleAr;
+    bodyAr = _prep.bodyAr;
     // R4-D454 (train 22): stamp event identity on the prepared data so
     // an explicit row from this module also suppresses the work mirror.
     await stampNotificationEventKey(this.ds, type, _prep.data);
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
+    await this.notifications.save(
+      this.notifications.create({
+        userId,
+        type,
+        titleAr,
+        bodyAr,
+        data: _prep.data,
+      }),
+    );
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row, so ticket replies, vendor approvals, job and
@@ -1034,23 +1575,43 @@ export class CatalogService {
     // MANDATORY: a push failure — including unconfigured VAPID
     // (sendToUser throws 503 push-not-configured) — must NEVER fail
     // the transition that called notify. Swallow everything.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = scalarIdText(data.orderId);
+    const bid = scalarIdText(data.bookingId);
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
+      await this.push.sendToUser(userId, {
+        title: titleAr,
+        body: bodyAr,
+        url: _prep.url,
+        tag,
+      });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
     // R4-D417: مرآة الشغل (موظف→تاجر/مندوب→شركة) — كانت الوحدة بلا مرآة.
-    await dispatchWorkMirror(this.ds, this.notifications,
+    await dispatchWorkMirror(
+      this.ds,
+      this.notifications,
       (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-      userId, type, titleAr, bodyAr, _prep.data);
+      userId,
+      type,
+      titleAr,
+      bodyAr,
+      _prep.data,
+    );
   }
   /** The owner's bell: every admin user is notified of join requests. */
-  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
-    for (const a of admins) await this.notify(a.id, type, titleAr, bodyAr, data);
+  private async notifyAdmins(
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
+    for (const a of admins)
+      await this.notify(a.id, type, titleAr, bodyAr, data);
   }
 
   // categories
@@ -1063,8 +1624,12 @@ export class CatalogService {
     const rows = await this.cats.find({ order: { sortOrder: 'ASC' } });
     // R3 EN residue: legacy category rows without nameEn get their
     // translation filled on read (stored row untouched).
-    const filled = rows.map((c) => fillContentI18nOnRead(c as unknown as Record<string, unknown>));
-    return requester ? filled : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);
+    const filled = rows.map((c) =>
+      fillContentI18nOnRead(c as unknown as Record<string, unknown>),
+    );
+    return requester
+      ? filled
+      : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);
   }
   /** OWNER-24 (2026-12-08): the panel's add-category form already
    *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
@@ -1075,27 +1640,49 @@ export class CatalogService {
    *  duplicate name (trimmed, case-insensitive) or a duplicate slug
    *  is a 409, never a second row and never a 500 from the slug's
    *  unique index. */
-  private async categoryNameTaken(name: string, excludeId?: string): Promise<boolean> {
-    const qb = this.cats.createQueryBuilder('c')
+  private async categoryNameTaken(
+    name: string,
+    excludeId?: string,
+  ): Promise<boolean> {
+    const qb = this.cats
+      .createQueryBuilder('c')
       .where('LOWER(TRIM(c."nameAr")) = LOWER(:n)', { n: name.trim() });
     if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
     return (await qb.getCount()) > 0;
   }
-  private async categorySlugTaken(slug: string, excludeId?: string): Promise<boolean> {
-    const qb = this.cats.createQueryBuilder('c').where('c.slug = :s', { s: slug });
+  private async categorySlugTaken(
+    slug: string,
+    excludeId?: string,
+  ): Promise<boolean> {
+    const qb = this.cats
+      .createQueryBuilder('c')
+      .where('c.slug = :s', { s: slug });
     if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
     return (await qb.getCount()) > 0;
   }
   async createCategory(dto: CategoryDto) {
     const nameAr = (dto.nameAr ?? '').trim();
     if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
-    if (await this.categoryNameTaken(nameAr)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
-    if (await this.categorySlugTaken(dto.slug)) throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+    if (await this.categoryNameTaken(nameAr))
+      throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+    if (await this.categorySlugTaken(dto.slug))
+      throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
     return this.cats.save(this.cats.create({ ...dto, nameAr }));
   }
-  async updateCategory(id: string, rawDto: UpdateCategoryDto, actorId?: string | null) {
+  async updateCategory(
+    id: string,
+    rawDto: UpdateCategoryDto,
+    actorId?: string | null,
+  ) {
     // R4-D460: whitelist before Object.assign below.
-    let dto = pickAllowed(rawDto, ['nameAr', 'nameEn', 'slug', 'icon', 'sortOrder', 'isActive']);
+    let dto = pickAllowed(rawDto, [
+      'nameAr',
+      'nameEn',
+      'slug',
+      'icon',
+      'sortOrder',
+      'isActive',
+    ]);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
     const c = await this.cats.findOne({ where: { id } });
@@ -1105,7 +1692,8 @@ export class CatalogService {
     if (dto.nameAr !== undefined) {
       const nameAr = dto.nameAr.trim();
       if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
-      if (await this.categoryNameTaken(nameAr, id)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+      if (await this.categoryNameTaken(nameAr, id))
+        throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
       dto = { ...dto, nameAr };
     }
     // بوابات الأقسام: slug قسم «بلا دفع» ثابت في الاتجاهين — تغييره
@@ -1113,7 +1701,11 @@ export class CatalogService {
     if (!categorySlugChangeAllowed(c.slug, dto.slug)) {
       throw new BadRequestException(PROTECTED_CATEGORY_SLUG_MESSAGE_AR);
     }
-    if (dto.slug !== undefined && dto.slug !== c.slug && await this.categorySlugTaken(dto.slug, id)) {
+    if (
+      dto.slug !== undefined &&
+      dto.slug !== c.slug &&
+      (await this.categorySlugTaken(dto.slug, id))
+    ) {
       throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
     }
     Object.assign(c, dto);
@@ -1123,12 +1715,22 @@ export class CatalogService {
     // move the config too, server-side, so they can never diverge
     // whichever client path writes. (The reverse direction lives in
     // AdminService.setConfig.)
-    if (c.slug === 'news' && typeof (dto as any).isActive === 'boolean') {
+    if (c.slug === 'news' && typeof dto.isActive === 'boolean') {
       const cfg = this.ds.getRepository(AppConfig);
       const row = await cfg.findOne({ where: { key: 'news_visible' } });
-      const value = { visible: !!(dto as any).isActive };
-      if (row) { row.value = value; await cfg.save(row); }
-      else await cfg.save(cfg.create({ key: 'news_visible', value, description: 'News section visibility (mirrors the news category isActive).' }));
+      const value = { visible: !!dto.isActive };
+      if (row) {
+        row.value = value;
+        await cfg.save(row);
+      } else
+        await cfg.save(
+          cfg.create({
+            key: 'news_visible',
+            value,
+            description:
+              'News section visibility (mirrors the news category isActive).',
+          }),
+        );
       await syncNewsSectionBase(cfg, value.visible, actorId ?? null);
     }
     return saved;
@@ -1145,15 +1747,24 @@ export class CatalogService {
     // in use, but the server must not trust that — deleting a category
     // vendors point at would orphan them. Same guard, server-side.
     const used = await this.vendors.count({ where: { categoryId: id } });
-    if (used > 0) throw new ConflictException(`القسم ده مستخدم في ${used} نشاط — ماينفعش يتمسح`);
+    if (used > 0)
+      throw new ConflictException(
+        `القسم ده مستخدم في ${used} نشاط — ماينفعش يتمسح`,
+      );
     await this.cats.remove(c);
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action: 'category.deleted', resourceType: 'category', resourceId: id,
-      resourceName: c.nameAr, details: { nameAr: c.nameAr },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: actor?.fullName ?? null,
+        action: 'category.deleted',
+        resourceType: 'category',
+        resourceId: id,
+        resourceName: c.nameAr,
+        details: { nameAr: c.nameAr },
+      }),
+    );
     return { deleted: true };
   }
 
@@ -1178,11 +1789,19 @@ export class CatalogService {
    *  distinguishable — and the approve flow deliberately mints one row
    *  per extra section with the same name). No DB unique index, same
    *  reason as the R22 note: live DBs already hold duplicates. */
-  private async assertNoApprovedNameTwin(categoryId: string, nameAr: string, excludeId?: string): Promise<void> {
+  private async assertNoApprovedNameTwin(
+    categoryId: string,
+    nameAr: string,
+    excludeId?: string,
+  ): Promise<void> {
     const name = (nameAr ?? '').trim();
     if (!name) return;
-    const approved = await this.vendors.find({ where: { categoryId, status: 'approved' } });
-    const twin = approved.find((v) => v.id !== excludeId && (v.nameAr ?? '').trim() === name);
+    const approved = await this.vendors.find({
+      where: { categoryId, status: 'approved' },
+    });
+    const twin = approved.find(
+      (v) => v.id !== excludeId && (v.nameAr ?? '').trim() === name,
+    );
     if (twin) {
       throw new ConflictException(
         `يوجد نشاط آخر معتمد بالاسم نفسه «${name}» في هذا القسم — اختر اسمًا مختلفًا يميّز نشاطك.`,
@@ -1197,7 +1816,11 @@ export class CatalogService {
    *  القديمة المعتمدة أصلًا لا تُحذف ولا تُدمج صامتًا (بياناتها
    *  وإعلاناتها واشتراكاتها سليمة) — الحارس يمنع الجديد وإعادة
    *  تفعيل الموقوف منها فقط، ودمج القديم قرار مالك موثق. */
-  private async assertClassifiedsSingleActivity(categoryId: string, nameAr: string, excludeVendorId?: string): Promise<void> {
+  private async assertClassifiedsSingleActivity(
+    categoryId: string,
+    nameAr: string,
+    excludeVendorId?: string,
+  ): Promise<void> {
     const cat = await this.cats.findOne({ where: { id: categoryId } });
     if (cat?.slug !== 'classifieds') return;
     // Product-rules audit 2026-12-15: naming a NEW activity exactly
@@ -1206,7 +1829,9 @@ export class CatalogService {
     // merged name is allowed only for the merged row itself
     // (excludeVendorId) or when no merged row exists yet (recreate).
     if ((nameAr ?? '').trim() === MERGED_ADS_ACTIVITY_NAME) {
-      const twins = await this.vendors.find({ where: { categoryId, nameAr: MERGED_ADS_ACTIVITY_NAME } });
+      const twins = await this.vendors.find({
+        where: { categoryId, nameAr: MERGED_ADS_ACTIVITY_NAME },
+      });
       if (!twins.some((t) => t.id !== excludeVendorId)) return;
     }
     throw new ConflictException(
@@ -1228,22 +1853,32 @@ export class CatalogService {
     // cast and 500 — the crash is downstream in the subscription-summary
     // enrichment (loadSubscriptionContext reads the stored categoryId
     // back as a Category uuid), so it must be rejected before the save.
-    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
+    if (!UUID_RE.test(dto.categoryId))
+      throw new NotFoundException('القسم غير موجود');
     // بوابات الأقسام: لا انضمام تاجر لقسم معطّل (قبل الـdedup —
     // طلب قديم في قسم اتعطّل لا يُعاد تقديمه كأنه جديد).
     const joinCat = await this.assertCategoryActiveById(dto.categoryId);
     // «فاتح دلوقتي» — مواعيد العمل/الإجازة في طلب الانضمام نفسه
     // بتتحقق هنا برضه (الـ DTO بيبيّضها بس): قيمة غلط متتخزنش.
-    if (dto.workingDays !== undefined || dto.workingHours !== undefined
-      || dto.closedFrom !== undefined || dto.closedUntil !== undefined
-      || dto.closedReason !== undefined) {
+    if (
+      dto.workingDays !== undefined ||
+      dto.workingHours !== undefined ||
+      dto.closedFrom !== undefined ||
+      dto.closedUntil !== undefined ||
+      dto.closedReason !== undefined
+    ) {
       try {
         const clean = validateVendorClosedInput({
-          workingDays: dto.workingDays, workingHours: dto.workingHours,
-          closedFrom: dto.closedFrom, closedUntil: dto.closedUntil,
+          workingDays: dto.workingDays,
+          workingHours: dto.workingHours,
+          closedFrom: dto.closedFrom,
+          closedUntil: dto.closedUntil,
           closedReason: dto.closedReason,
         });
-        assertWholeVacationRange(clean.closedFrom ?? null, clean.closedUntil ?? null);
+        assertWholeVacationRange(
+          clean.closedFrom ?? null,
+          clean.closedUntil ?? null,
+        );
         Object.assign(dto, clean);
       } catch (e) {
         throw new BadRequestException((e as Error).message);
@@ -1257,8 +1892,10 @@ export class CatalogService {
     // Audit R1-A (F-A2): normalize the legacy nested bankAccount
     // shape FIRST — storing it raw left legacy rows the read/write
     // paths could not handle (name leak + PATCH wipe).
-    const paymentDetails = hasPaymentDetail(normalizePaymentDetails(dto.paymentDetails))
-      ? sanitizePaymentDetails(dto.paymentDetails)!
+    const paymentDetails = hasPaymentDetail(
+      normalizePaymentDetails(dto.paymentDetails),
+    )
+      ? sanitizePaymentDetails(dto.paymentDetails)
       : {};
     // Fix round 22 (W1 / B1): one vendor per merchant per category per NAME.
     // finishOnboarding's else branch used to POST /vendors on every
@@ -1286,7 +1923,13 @@ export class CatalogService {
       order: { createdAt: 'ASC' },
     });
     if (existing) {
-      const out: any = await this.enrichVendorRow(existing, true, await this.summaryFor(existing.id));
+      const out: Awaited<ReturnType<typeof enrichVendor>> & {
+        __deduped?: boolean;
+      } = await this.enrichVendorRow(
+        existing,
+        true,
+        await this.summaryFor(existing.id),
+      );
       out.__deduped = true;
       return out;
     }
@@ -1306,7 +1949,10 @@ export class CatalogService {
     let carsKind: string | null = null;
     if (cat.slug === 'cars') {
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
-        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
+        if (!isCarsKind(dto.carsKind))
+          throw new BadRequestException(
+            'نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة',
+          );
         carsKind = dto.carsKind;
       } else {
         carsKind = 'used';
@@ -1314,7 +1960,12 @@ export class CatalogService {
     } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
       throw new BadRequestException('نوع السيارات لقسم السيارات بس');
     }
-    const v = this.vendors.create({ ...dto, ownerId, paymentDetails, carsKind });
+    const v = this.vendors.create({
+      ...dto,
+      ownerId,
+      paymentDetails,
+      carsKind,
+    });
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
     // Fix round 18 (B-01, R-33 pattern): the notification carries the
@@ -1324,8 +1975,23 @@ export class CatalogService {
     // duplicates userId so both frontend lookup paths resolve.
     const _r18applicant = await this.users.findOne({ where: { id: ownerId } });
     const _r18applicantName = _r18applicant?.fullName?.trim() || null;
-    const _r18applicantTitle = titledCustomerName(normalizeGender(_r18applicant?.gender), _r18applicantName);
-    await this.notifyAdmins('vendor', 'طلب انضمام نشاط جديد', `طلب انضمام جديد من «${titledCustomerNameStandalone(normalizeGender(_r18applicant?.gender), _r18applicantName)}» — نشاط «${saved.nameAr}» بانتظار الاعتماد`, { vendorId: saved.id, actionKind: 'vendor_approval', customerName: _r18applicantName, customerTitle: _r18applicantTitle || null, userId: ownerId, ownerId });
+    const _r18applicantTitle = titledCustomerName(
+      normalizeGender(_r18applicant?.gender),
+      _r18applicantName,
+    );
+    await this.notifyAdmins(
+      'vendor',
+      'طلب انضمام نشاط جديد',
+      `طلب انضمام جديد من «${titledCustomerNameStandalone(normalizeGender(_r18applicant?.gender), _r18applicantName)}» — نشاط «${saved.nameAr}» بانتظار الاعتماد`,
+      {
+        vendorId: saved.id,
+        actionKind: 'vendor_approval',
+        customerName: _r18applicantName,
+        customerTitle: _r18applicantTitle || null,
+        userId: ownerId,
+        ownerId,
+      },
+    );
     return this.enrichVendorRow(saved, true, await this.summaryFor(saved.id));
   }
   /** Fix round 6, I1(a) — OWNER creates a business FOR a merchant
@@ -1353,11 +2019,16 @@ export class CatalogService {
     await assertNotSelfDealing(this.ds, admin, dto.ownerId);
     // عمولة الموظف على التجار اللي جابهم — الجالب الممرر مع الإنشاء
     // يُتحقق منه هنا (موظف نشط موجود)؛ غيابه = «مباشر».
-    const _recruiter = await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
-    if (_recruiter) await assertNotSelfDealing(this.ds, admin, _recruiter.userId);
+    const _recruiter = await this.resolveRecruiterOrThrow(
+      dto.recruitedByEmployeeId,
+    );
+    if (_recruiter)
+      await assertNotSelfDealing(this.ds, admin, _recruiter.userId);
     // R55: non-UUID owner/category ids must 404, never reach Postgres as uuid casts and 500.
-    if (!UUID_RE.test(dto.ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
-    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
+    if (!UUID_RE.test(dto.ownerId))
+      throw new NotFoundException('حساب صاحب النشاط غير موجود');
+    if (!UUID_RE.test(dto.categoryId))
+      throw new NotFoundException('القسم غير موجود');
     const owner = await this.users.findOne({ where: { id: dto.ownerId } });
     if (!owner) throw new NotFoundException('حساب صاحب النشاط غير موجود');
     // بوابات الأقسام: حتى إنشاء المالك المباشر لا يدخل قسمًا معطّلًا
@@ -1369,7 +2040,10 @@ export class CatalogService {
     let carsKind: string | null = null;
     if (cat.slug === 'cars') {
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
-        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
+        if (!isCarsKind(dto.carsKind))
+          throw new BadRequestException(
+            'نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة',
+          );
         carsKind = dto.carsKind;
       } else {
         carsKind = 'used';
@@ -1380,52 +2054,92 @@ export class CatalogService {
     // R1-T02: نفس تحقق الاعتماد قبل إنشاء الصف — مبلغ سالب كان
     // بيخلق نشاطًا معتمدًا مفعّلًا ثم يرجع خطأ.
     await this.assertValidTermsInput(dto);
-    const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, activationMode, trialDays, recruitedByEmployeeId: _rec, ...business } = dto as OwnerVendorDto & { ownerId: string };
+    const {
+      ownerId: _oid,
+      amountMonthly,
+      commissionPercent,
+      revenueModel,
+      activationMode,
+      trialDays,
+      recruitedByEmployeeId: _rec,
+      ...business
+    } = dto as OwnerVendorDto & { ownerId: string };
+    void _oid;
+    void _rec; // omission: owner/recruiter never mass-assigned
     await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
-    const saved = await this.vendors.save(this.vendors.create({
-      ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
-      carsKind,
-      // R65 — the model rides on the created row (default
-      // 'subscription' when omitted); a commission-only row gets NO
-      // subscription terms below (ensureTermsForVendor skips it).
-      revenueModel: (revenueModel ?? 'subscription') as Vendor['revenueModel'],
-      // R35 (sections item 8 / D-48): no details passed -> {} — offer
-      // ONLY explicitly registered details (see createVendor above).
-      // Audit R1-A (F-A2): normalize the legacy nested bankAccount
-      // shape FIRST — see normalizePaymentDetails.
-      paymentDetails: hasPaymentDetail(normalizePaymentDetails(dto.paymentDetails))
-        ? sanitizePaymentDetails(dto.paymentDetails)!
-        : {},
-    }));
+    const saved = await this.vendors.save(
+      this.vendors.create({
+        ...business,
+        ownerId: dto.ownerId,
+        status: 'approved' as Vendor['status'],
+        carsKind,
+        // R65 — the model rides on the created row (default
+        // 'subscription' when omitted); a commission-only row gets NO
+        // subscription terms below (ensureTermsForVendor skips it).
+        revenueModel: (revenueModel ??
+          'subscription') as Vendor['revenueModel'],
+        // R35 (sections item 8 / D-48): no details passed -> {} — offer
+        // ONLY explicitly registered details (see createVendor above).
+        // Audit R1-A (F-A2): normalize the legacy nested bankAccount
+        // shape FIRST — see normalizePaymentDetails.
+        paymentDetails: hasPaymentDetail(
+          normalizePaymentDetails(dto.paymentDetails),
+        )
+          ? sanitizePaymentDetails(dto.paymentDetails)
+          : {},
+      }),
+    );
     if (owner.role === 'customer' && !owner.customRoleId) {
       owner.role = 'vendor';
       await this.users.save(owner);
     }
-    if (amountMonthly !== undefined || commissionPercent !== undefined || revenueModel !== undefined) {
-      await this.setVendorTerms(saved.id, { amountMonthly, commissionPercent, revenueModel }, admin,
-        { suppressTermsNotification: !!activationMode });
+    if (
+      amountMonthly !== undefined ||
+      commissionPercent !== undefined ||
+      revenueModel !== undefined
+    ) {
+      await this.setVendorTerms(
+        saved.id,
+        { amountMonthly, commissionPercent, revenueModel },
+        admin,
+        { suppressTermsNotification: !!activationMode },
+      );
     } else {
       await this.people.ensureTermsForVendor(saved.id);
       // R35 (Ordering D5) — owner-created with no terms typed: same
       // server-side commission default as the approve path.
       await this.applyCommissionDefault(saved);
     }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'vendor.owner_created', resourceType: 'vendor',
-      resourceId: saved.id, details: { nameAr: saved.nameAr, ownerId: dto.ownerId, amountMonthly: amountMonthly ?? null, revenueModel: revenueModel ?? 'subscription' },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'vendor.owner_created',
+        resourceType: 'vendor',
+        resourceId: saved.id,
+        details: {
+          nameAr: saved.nameAr,
+          ownerId: dto.ownerId,
+          amountMonthly: amountMonthly ?? null,
+          revenueModel: revenueModel ?? 'subscription',
+        },
+      }),
+    );
     // تدفق التفعيل: إنشاء المالك المباشر مفعّل افتراضيًا (المالك
     // نفسه أنشأه)؛ لو اختار صراحةً شروط/تجربة يمشي التدفق العادي.
     if (activationMode) {
-      const sum: any = await this.summaryFor(saved.id);
-      await this.people.beginVendorActivation(saved.id, {
-        amountMonthly: Number(sum?.amountMonthly ?? 0),
-        commissionPercent: Number(sum?.commissionPercent ?? 0),
-        revenueModel: sum?.revenueModel ?? revenueModel ?? 'subscription',
-      }, { mode: activationMode, trialDays, actorId: admin.id });
+      const sum = await this.summaryFor(saved.id);
+      await this.people.beginVendorActivation(
+        saved.id,
+        {
+          amountMonthly: Number(sum?.amountMonthly ?? 0),
+          commissionPercent: Number(sum?.commissionPercent ?? 0),
+          revenueModel: sum?.revenueModel ?? revenueModel ?? 'subscription',
+        },
+        { mode: activationMode, trialDays, actorId: admin.id },
+      );
     }
     const fresh = (await this.vendors.findOne({ where: { id: saved.id } }))!;
     return this.enrichVendorRow(fresh, true, await this.summaryFor(saved.id));
@@ -1442,24 +2156,31 @@ export class CatalogService {
    *  panel). Everyone else — guests, customers, other vendors,
    *  couriers — sees approved businesses only. */
   private async maySeeNonApproved(
-    requester?: AuthedUser, mePreloaded?: User | null,
+    requester?: AuthedUser,
+    mePreloaded?: User | null,
     // PHASE3-PERF: caller already resolved effectivePermissions this
     // request (listVendors needs it again for the scoped-employee
     // append) — reuse instead of re-running employee+counts+roles.
     effPreloaded?: Awaited<ReturnType<typeof effectivePermissions>>,
   ): Promise<boolean> {
     if (!requester) return false;
-    const me = mePreloaded !== undefined ? mePreloaded : await this.users.findOne({ where: { id: requester.id } });
+    const me =
+      mePreloaded !== undefined
+        ? mePreloaded
+        : await this.users.findOne({ where: { id: requester.id } });
     if (!me) return false;
     if (me.role === 'admin') return true;
-    const eff = effPreloaded ?? await effectivePermissions(this.ds, requester, me);
+    const eff =
+      effPreloaded ?? (await effectivePermissions(this.ds, requester, me));
     // Phase1A.2: a scoped merchant employee holding vendors.approve/
     // manage sees non-approved rows ONLY for his scoped vendor —
     // never the whole approval queue (direct-ID/list leak).
     if (eff.scopeVendorId) return false;
-    return eff.permissions.includes('*')
-      || eff.permissions.includes('vendors.approve')
-      || eff.permissions.includes('vendors.manage');
+    return (
+      eff.permissions.includes('*') ||
+      eff.permissions.includes('vendors.approve') ||
+      eff.permissions.includes('vendors.manage')
+    );
   }
 
   /** F32 DISCOVERY — nearest-first + favorites-first (opt-in query
@@ -1480,18 +2201,46 @@ export class CatalogService {
    *  Every row also carries isFavorite for the signed-in caller
    *  (false for guests) so the frontend renders the star state
    *  without a second call. */
-  async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser, openNow = false, opts?: {
-    sort?: string; lat?: string; lng?: string; area?: string; favoritesFirst?: boolean;
-    limit?: unknown; offset?: unknown; page?: unknown;
-  }) {
+  async listVendors(
+    categoryId?: string,
+    status?: string,
+    ownerId?: string,
+    withSubs = false,
+    q?: string,
+    from?: string,
+    to?: string,
+    requester?: AuthedUser,
+    openNow = false,
+    opts?: {
+      sort?: string;
+      lat?: string;
+      lng?: string;
+      area?: string;
+      favoritesFirst?: boolean;
+      limit?: unknown;
+      offset?: unknown;
+      page?: unknown;
+    },
+  ) {
     // Validate the GPS point BEFORE any DB work (fail fast, honest 400).
     let gps: { lat: number; lng: number } | null = null;
-    if (opts?.sort === 'nearest' && (opts.lat !== undefined || opts.lng !== undefined)) {
+    if (
+      opts?.sort === 'nearest' &&
+      (opts.lat !== undefined || opts.lng !== undefined)
+    ) {
       const lat = Number(opts.lat);
       const lng = Number(opts.lng);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)
-        || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        throw new BadRequestException('حدّد موقع النشاط على الخريطة بأرقام صحيحة');
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        throw new BadRequestException(
+          'حدّد موقع النشاط على الخريطة بأرقام صحيحة',
+        );
       }
       gps = { lat, lng };
     }
@@ -1516,13 +2265,22 @@ export class CatalogService {
     // and effectivePermissions resolved ONCE: maySeeNonApproved and
     // the scoped-employee append below each used to run it (employee
     // + capacity counts + role rows, twice per authenticated list).
-    const meRow = requester ? await this.users.findOne({
-      where: { id: requester.id },
-      select: { id: true, role: true, status: true, customRoleId: true, scopeVendorId: true },
-    }) : null;
-    const effOnce = requester && meRow && meRow.role !== 'admin'
-      ? await effectivePermissions(this.ds, requester, meRow)
-      : undefined;
+    const meRow = requester
+      ? await this.users.findOne({
+          where: { id: requester.id },
+          select: {
+            id: true,
+            role: true,
+            status: true,
+            customRoleId: true,
+            scopeVendorId: true,
+          },
+        })
+      : null;
+    const effOnce =
+      requester && meRow && meRow.role !== 'admin'
+        ? await effectivePermissions(this.ds, requester, meRow)
+        : undefined;
     const privileged = await this.maySeeNonApproved(requester, meRow, effOnce);
     const ownScope = !!requester && !!ownerId && ownerId === requester.id;
     const publicOnly = !privileged && !ownScope;
@@ -1538,8 +2296,12 @@ export class CatalogService {
     // EXISTS gate is inactiveCategoryIds in SQL (missing category =
     // inactive; isActive NULL counts active, as isCategoryActive).
     const pg = parsePagination(opts);
-    const dbPage = !from && !to && !openNow && opts?.sort !== 'nearest'
-      && !(opts?.favoritesFirst && requester);
+    const dbPage =
+      !from &&
+      !to &&
+      !openNow &&
+      opts?.sort !== 'nearest' &&
+      !(opts?.favoritesFirst && requester);
     const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
       WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`;
     let out: Vendor[];
@@ -1553,23 +2315,31 @@ export class CatalogService {
       // Arabic search normalization: users type «اعلانات» for
       // «الإعلانات» — fold hamza/alef/ة/ى variants on BOTH sides
       // (SQL translate mirrors the JS fold below).
-      const foldAr = (t: string) => t.replace(/[إأآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي');
+      const foldAr = (t: string) =>
+        t
+          .replace(/[إأآٱ]/g, 'ا')
+          .replace(/ة/g, 'ه')
+          .replace(/ى/g, 'ي')
+          .replace(/ؤ/g, 'و')
+          .replace(/ئ/g, 'ي');
       const needle = foldAr(q.trim().slice(0, 200).toLowerCase()); // R4-D463 search ceiling
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const nameArFold = `translate(v."nameAr", 'إأآٱةىؤئ', 'ااااهيوي')`;
       const ownerNameFold = `translate(u."fullName", 'إأآٱةىؤئ', 'ااااهيوي')`;
       const qb = this.vendors.createQueryBuilder('v');
       if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
-      if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
+      if (effectiveStatus)
+        qb.andWhere('v.status = :st', { st: effectiveStatus });
       if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
       // أحمد 2026-12-09 (أرقام للمسجلين بس): بحث الضيف مبيطابقش
       // أرقام موبايل أبدًا — لا رقم التاجر ولا رقم صاحب النشاط —
       // عشان ميبقاش oracle يتأكد بيه من وجود رقم. المسجَّل بس
       // يبحث بالرقم زي قبل كده.
       // بحث باللغتين (أحمد 2026-12-15): الاسم/الوصف عربي وإنجليزي.
-      const i18nLike = ` OR COALESCE(v."nameEn",'') ILIKE :like`
-        + ` OR COALESCE(v.description,'') ILIKE :like`
-        + ` OR COALESCE(v."descriptionEn",'') ILIKE :like`;
+      const i18nLike =
+        ` OR COALESCE(v."nameEn",'') ILIKE :like` +
+        ` OR COALESCE(v.description,'') ILIKE :like` +
+        ` OR COALESCE(v."descriptionEn",'') ILIKE :like`;
       qb.andWhere(
         requester
           ? `(${nameArFold} ILIKE :like${i18nLike} OR v.phone LIKE :like OR EXISTS (
@@ -1591,16 +2361,23 @@ export class CatalogService {
     } else if (dbPage) {
       const qb = this.vendors.createQueryBuilder('v');
       if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
-      if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
+      if (effectiveStatus)
+        qb.andWhere('v.status = :st', { st: effectiveStatus });
       if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
       if (publicOnly) qb.andWhere(activeCategoryGate);
-      out = await qb.orderBy('v."createdAt"', 'DESC').addOrderBy('v.id', 'DESC')
-        .limit(pg.take).offset(pg.skip).getMany();
+      out = await qb
+        .orderBy('v."createdAt"', 'DESC')
+        .addOrderBy('v.id', 'DESC')
+        .limit(pg.take)
+        .offset(pg.skip)
+        .getMany();
     } else {
       out = await this.vendors.find({
         where: {
           ...(categoryId ? { categoryId } : {}),
-          ...(effectiveStatus ? { status: effectiveStatus as Vendor['status'] } : {}),
+          ...(effectiveStatus
+            ? { status: effectiveStatus as Vendor['status'] }
+            : {}),
           ...(ownerId ? { ownerId } : {}),
         },
         order: { createdAt: 'DESC', id: 'DESC' },
@@ -1611,7 +2388,9 @@ export class CatalogService {
     // النشاط (ownScope) يشوفوا زي قبل كده.
     // (ULTIMATE-PERF: على مسار dbPage البوابة اتطبقت في SQL خلاص.)
     if (!dbPage && publicOnly && out.length) {
-      const inactive = await this.inactiveCategoryIds(out.map((v) => v.categoryId));
+      const inactive = await this.inactiveCategoryIds(
+        out.map((v) => v.categoryId),
+      );
       if (inactive.size) out = out.filter((v) => !inactive.has(v.categoryId));
     }
     if (from || to) {
@@ -1642,9 +2421,17 @@ export class CatalogService {
     if (opts?.sort === 'nearest') {
       const area = opts.area?.trim() ? opts.area.trim() : null;
       const byId = new Map(out.map((v) => [v.id, v]));
-      const sorted = sortVendorsNearest(out, gps ? { lat: gps.lat, lng: gps.lng } : area ? { area } : {});
+      const sorted = sortVendorsNearest(
+        out,
+        gps ? { lat: gps.lat, lng: gps.lng } : area ? { area } : {},
+      );
       out = sorted.map((r) => byId.get(r.id)!);
-      distanceById = new Map(sorted.map((r) => [r.id, r.distanceKm === null ? null : Math.round(r.distanceKm * 100) / 100]));
+      distanceById = new Map(
+        sorted.map((r) => [
+          r.id,
+          r.distanceKm === null ? null : Math.round(r.distanceKm * 100) / 100,
+        ]),
+      );
       inZoneById = new Map(sorted.map((r) => [r.id, r.inMyZone]));
     }
     if (opts?.favoritesFirst && requester) {
@@ -1667,11 +2454,18 @@ export class CatalogService {
     // it from here) — appended for him alone, never other vendors.
     if (requester && publicOnly && !categoryId && !ownerId && !q?.trim()) {
       // PHASE3-PERF: same resolution maySeeNonApproved already used.
-      const effScope = effOnce ?? await effectivePermissions(this.ds, requester, meRow);
-      if (effScope.scopeVendorId && (effScope.customRolePermissions ?? []).includes('vendors.view')
-        && !out.some((v) => v.id === effScope.scopeVendorId)) {
-        const scopeRow = await this.vendors.findOne({ where: { id: effScope.scopeVendorId } });
-        if (scopeRow && (!status || scopeRow.status === status)) out = [scopeRow, ...out];
+      const effScope =
+        effOnce ?? (await effectivePermissions(this.ds, requester, meRow));
+      if (
+        effScope.scopeVendorId &&
+        (effScope.customRolePermissions ?? []).includes('vendors.view') &&
+        !out.some((v) => v.id === effScope.scopeVendorId)
+      ) {
+        const scopeRow = await this.vendors.findOne({
+          where: { id: effScope.scopeVendorId },
+        });
+        if (scopeRow && (!status || scopeRow.status === status))
+          out = [scopeRow, ...out];
       }
     }
     // AUDIT-PERF: التلاتة مستقلين وكانوا تسلسليين (كل واحد round-trips
@@ -1679,13 +2473,35 @@ export class CatalogService {
     // الملخصات متعيدش تحميلها من القاعدة.
     const [fullIds, summariesWithCtx] = await Promise.all([
       this.fullVendorIdsFor(requester, meRow),
-      this.summariesFor(out.map((v) => v.id), withSubs, out),
+      this.summariesFor(
+        out.map((v) => v.id),
+        withSubs,
+        out,
+      ),
     ]);
-    const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
-    const rows = await enrichVendors(this.subs, this.plans, out, summariesWithCtx.summaries, this.users, fullIds, undefined, privateIds, !!requester, summariesWithCtx.ctx);
-    return rows.map((r: any) => ({
+    const privateIds =
+      fullIds === null
+        ? null
+        : new Set(
+            out
+              .filter((v) => requester && v.ownerId === requester.id)
+              .map((v) => v.id),
+          );
+    const rows = await enrichVendors(
+      this.subs,
+      this.plans,
+      out,
+      summariesWithCtx.summaries,
+      this.users,
+      fullIds,
+      undefined,
+      privateIds,
+      !!requester,
+      summariesWithCtx.ctx,
+    );
+    return rows.map((r) => ({
       // R3 EN residue: fill missing nameEn/descriptionEn/areaEn on read.
-      ...fillContentI18nOnRead(r as Record<string, unknown>),
+      ...fillContentI18nOnRead(r as unknown as Record<string, unknown>),
       isFavorite: requester ? favVendorIds.has(r.id) : false,
       distanceKm: distanceById.has(r.id) ? distanceById.get(r.id) : null,
       inMyZone: inZoneById.has(r.id) ? inZoneById.get(r.id) : null,
@@ -1700,26 +2516,61 @@ export class CatalogService {
     // maySeeNonApproved resolved at most once — the two gates below
     // plus fullVendorIdsFor each used to reload the user, and each
     // maySee call re-ran effectivePermissions.
-    const meRow = requester ? await this.users.findOne({
-      where: { id: requester.id },
-      select: { id: true, role: true, status: true, customRoleId: true, scopeVendorId: true },
-    }) : null;
+    const meRow = requester
+      ? await this.users.findOne({
+          where: { id: requester.id },
+          select: {
+            id: true,
+            role: true,
+            status: true,
+            customRoleId: true,
+            scopeVendorId: true,
+          },
+        })
+      : null;
     let maySeeCache: Promise<boolean> | null = null;
-    const maySee = () => (maySeeCache ??= this.maySeeNonApproved(requester, meRow));
+    const maySee = () =>
+      (maySeeCache ??= this.maySeeNonApproved(requester, meRow));
     // F32 api-contract (F5): a not-yet-approved business is not public —
     // guests and other users get the same 404 as for a missing vendor.
     // The owner, vendor-managing staff, and the vendor's own owner
     // still read it (maySeeNonApproved covers the first two).
-    if (v.status !== 'approved' && !(await maySee()) && requester?.id !== v.ownerId
-      && !(requester && await scopedStaffMayAccessVendor(this.ds, requester, v.id, 'vendors.view'))) {
+    if (
+      v.status !== 'approved' &&
+      !(await maySee()) &&
+      requester?.id !== v.ownerId &&
+      !(
+        requester &&
+        (await scopedStaffMayAccessVendor(
+          this.ds,
+          requester,
+          v.id,
+          'vendors.view',
+        ))
+      )
+    ) {
       throw new NotFoundException('النشاط غير موجود');
     }
     // بوابات الأقسام: الرابط المباشر لنشاط في قسم معطّل = 404 للعامة
     // (نفس معاملة غير المعتمد) — المالك/المخول وصاحب النشاط بس.
     {
-      const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
-      if (!isCategoryActive(cat) && !(await maySee()) && requester?.id !== v.ownerId
-        && !(requester && await scopedStaffMayAccessVendor(this.ds, requester, v.id, 'vendors.view'))) {
+      const cat = v.categoryId
+        ? await this.cats.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (
+        !isCategoryActive(cat) &&
+        !(await maySee()) &&
+        requester?.id !== v.ownerId &&
+        !(
+          requester &&
+          (await scopedStaffMayAccessVendor(
+            this.ds,
+            requester,
+            v.id,
+            'vendors.view',
+          ))
+        )
+      ) {
         throw new NotFoundException('النشاط غير موجود');
       }
     }
@@ -1734,11 +2585,18 @@ export class CatalogService {
     const fullIds = await this.fullVendorIdsFor(requester, meRow);
     const full = await this.canSeeVendorFull(v, requester, fullIds);
     const priv = await this.seesVendorPrivate(v, requester, fullIds);
-    const row = await this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester });
+    const row = await this.enrichVendorRow(
+      v,
+      full,
+      await this.summaryFor(v.id),
+      { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester },
+    );
     // F32 DISCOVERY — star state for the vendor page.
     return {
       ...fillContentI18nOnRead(row as unknown as Record<string, unknown>),
-      isFavorite: requester ? await this.favorites.isFavorite(requester.id, 'vendor', v.id) : false,
+      isFavorite: requester
+        ? await this.favorites.isFavorite(requester.id, 'vendor', v.id)
+        : false,
     };
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
@@ -1756,39 +2614,82 @@ export class CatalogService {
   async vendorReadiness(id: string, requester: AuthedUser) {
     const v = await this.getVendorRaw(id);
     if (!(await this.seesVendorPrivate(v, requester))) {
-      throw new ForbiddenException('قائمة الجاهزية لصاحب النشاط أو مالك المنصة بس');
+      throw new ForbiddenException(
+        'قائمة الجاهزية لصاحب النشاط أو مالك المنصة بس',
+      );
     }
-    const [owner, cat, productCount, resourceCount, teamCount, inviteCount, verification, docsPending] =
-      await Promise.all([
-        this.users.findOne({ where: { id: v.ownerId }, select: { id: true, phoneVerified: true, emailVerified: true } }),
-        v.categoryId ? this.cats.findOne({ where: { id: v.categoryId }, select: { id: true, slug: true } }) : null,
-        this.products.count({ where: { vendorId: v.id } }),
-        this.resources.count({ where: { vendorId: v.id } }),
-        this.ds.getRepository(VendorTeamMember).count({ where: { vendorId: v.id, status: 'active' } }),
-        this.ds.getRepository(VendorTeamInvitation).count({ where: { vendorId: v.id, status: 'pending' } }),
-        this.ds.getRepository(VendorVerification).findOne({ where: { vendorId: v.id }, select: { id: true, status: true } }),
-        this.ds.getRepository(VerificationDocument).count({ where: { vendorId: v.id, status: 'pending' } }),
-      ]);
+    const [
+      owner,
+      cat,
+      productCount,
+      resourceCount,
+      teamCount,
+      inviteCount,
+      verification,
+      docsPending,
+    ] = await Promise.all([
+      this.users.findOne({
+        where: { id: v.ownerId },
+        select: { id: true, phoneVerified: true, emailVerified: true },
+      }),
+      v.categoryId
+        ? this.cats.findOne({
+            where: { id: v.categoryId },
+            select: { id: true, slug: true },
+          })
+        : null,
+      this.products.count({ where: { vendorId: v.id } }),
+      this.resources.count({ where: { vendorId: v.id } }),
+      this.ds
+        .getRepository(VendorTeamMember)
+        .count({ where: { vendorId: v.id, status: 'active' } }),
+      this.ds
+        .getRepository(VendorTeamInvitation)
+        .count({ where: { vendorId: v.id, status: 'pending' } }),
+      this.ds.getRepository(VendorVerification).findOne({
+        where: { vendorId: v.id },
+        select: { id: true, status: true },
+      }),
+      this.ds
+        .getRepository(VerificationDocument)
+        .count({ where: { vendorId: v.id, status: 'pending' } }),
+    ]);
     const readiness = computeOnboardingReadiness({
       hasOwnerAccount: !!owner,
       ownerPhoneVerified: !!owner?.phoneVerified,
       ownerEmailVerified: !!owner?.emailVerified,
       hasCategory: !!v.categoryId,
-      nameAr: v.nameAr, description: v.description, imageUrl: v.imageUrl,
-      phone: v.phone, city: v.city, area: v.area,
+      nameAr: v.nameAr,
+      description: v.description,
+      imageUrl: v.imageUrl,
+      phone: v.phone,
+      city: v.city,
+      area: v.area,
       lat: v.lat != null ? Number(v.lat) : null,
       lng: v.lng != null ? Number(v.lng) : null,
-      enabledPaymentMethods: availablePaymentMethods(v.paymentDetails ?? {}, v.enabledPaymentMethods),
+      enabledPaymentMethods: availablePaymentMethods(
+        v.paymentDetails ?? {},
+        v.enabledPaymentMethods,
+      ),
       noPaymentSection: isNoPaymentCategorySlug(cat?.slug),
       paymentMode: v.paymentMode,
       verificationStatus: verification?.status ?? null,
       verificationDocsPending: docsPending,
       offeringCount: productCount + resourceCount,
       noProductSection: isNoProductPublishCategorySlug(cat?.slug),
-      workingDays: v.workingDays, workingHours: v.workingHours, hoursText: v.hours,
-      teamMemberCount: teamCount, pendingInvitationCount: inviteCount,
+      workingDays: v.workingDays,
+      workingHours: v.workingHours,
+      hoursText: v.hours,
+      teamMemberCount: teamCount,
+      pendingInvitationCount: inviteCount,
       vendorStatus: v.status,
-      powersOn: activationPowersOn(v.activationState, v.trialEndsAt, dayStr(new Date())!, v.status, normalizePendingTerms(v.pendingTerms)),
+      powersOn: activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        dayStr(new Date())!,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      ),
     });
     return { vendorId: v.id, vendorStatus: v.status, ...readiness };
   }
@@ -1809,14 +2710,20 @@ export class CatalogService {
    *  with method NAMES + has-number booleans only — never the
    *  numbers/values themselves (D8: values would leak via the audit
    *  list). Returns the same enriched shape GET /vendors/:id returns. */
-  async updatePaymentDetails(vendorId: string, u: AuthedUser, dto: PaymentDetailsDto) {
+  async updatePaymentDetails(
+    vendorId: string,
+    u: AuthedUser,
+    dto: PaymentDetailsDto,
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
-    if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('النشاط ده مش بتاعك');
+    if (v.ownerId !== u.id && !isAdmin)
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     // تجميد النشاط: بيانات/سياسة دفع النشاط كتابة جانب تاجر — قراءة
     await assertStepUpFor(this.ds, u.id, u.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // فقط وقت التجميد؛ المالك مستثنى (ودفع المستحقات نفسه شغال).
@@ -1830,25 +2737,41 @@ export class CatalogService {
     // حجز بسياسة دفع التاجر، فبيسجّل بيانات دفع وسياسة عادي.
     if (v.categoryId) {
       const _cat = await this.cats.findOne({ where: { id: v.categoryId } });
-      if (isNoPaymentCategorySlug(_cat?.slug) && !(_cat?.slug === 'cars' && isRentalCarsKind(v.carsKind))) {
-        throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+      if (
+        isNoPaymentCategorySlug(_cat?.slug) &&
+        !(_cat?.slug === 'cars' && isRentalCarsKind(v.carsKind))
+      ) {
+        throw new BadRequestException(
+          'هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط',
+        );
       }
     }
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24): القرار للتاجر —
     // المالك يشوفها بس، مبيغيرهاش. لو المالك بعت حقول السياسة
     // بنفسه يترفض بوضوح بدل ما تتسجّل من وراه.
-    if (isAdmin && (dto.paymentMode !== undefined || dto.depositAmount !== undefined)) {
-      throw new ForbiddenException('سياسة الدفع قرار التاجر — المالك يشوفها بس ومبيغيرهاش');
+    if (
+      isAdmin &&
+      (dto.paymentMode !== undefined || dto.depositAmount !== undefined)
+    ) {
+      throw new ForbiddenException(
+        'سياسة الدفع قرار التاجر — المالك يشوفها بس ومبيغيرهاش',
+      );
     }
     // Fix round 14 — normalize on write (trim + drop blanks), so no
     // blank string ever counts as a registered method.
     const details = sanitizePaymentDetails(dto.paymentDetails);
-    const enabled = dto.enabledPaymentMethods === undefined
-      ? (v.enabledPaymentMethods ?? null)
-      : dto.enabledPaymentMethods;
-    const cardGatewayActive = await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig));
-    if (!cardGatewayActive && enabled?.includes('card_gateway')
-      && !v.enabledPaymentMethods?.includes('card_gateway')) {
+    const enabled =
+      dto.enabledPaymentMethods === undefined
+        ? (v.enabledPaymentMethods ?? null)
+        : dto.enabledPaymentMethods;
+    const cardGatewayActive = await cardGatewayEffectivelyActive(
+      this.ds.getRepository(AppConfig),
+    );
+    if (
+      !cardGatewayActive &&
+      enabled?.includes('card_gateway') &&
+      !v.enabledPaymentMethods?.includes('card_gateway')
+    ) {
       throw new BadRequestException('طريقة دفع غير متاحة حاليًا');
     }
     const problem = validateVendorPaymentSave(details, enabled);
@@ -1856,15 +2779,25 @@ export class CatalogService {
     // سياسة الدفع: تُدمج مع الحالية (غياب الحقل = زي ما هي) وتتحقق
     // على النتيجة المدموجة — العربون إجباري 10–100000 مع التقسيم،
     // وطريقة التحصيل لازم تكون متاحة (العربون دايمًا أونلاين).
-    const mergedMode = dto.paymentMode === undefined ? (v.paymentMode ?? null) : dto.paymentMode;
-    const mergedDeposit = dto.depositAmount === undefined ? (v.depositAmount ?? null) : dto.depositAmount;
+    const mergedMode =
+      dto.paymentMode === undefined ? (v.paymentMode ?? null) : dto.paymentMode;
+    const mergedDeposit =
+      dto.depositAmount === undefined
+        ? (v.depositAmount ?? null)
+        : dto.depositAmount;
     try {
-      validateVendorPaymentPolicy(mergedMode, mergedDeposit, details, enabled, cardGatewayActive);
+      validateVendorPaymentPolicy(
+        mergedMode,
+        mergedDeposit,
+        details,
+        enabled,
+        cardGatewayActive,
+      );
     } catch (e) {
       throw new BadRequestException((e as Error).message);
     }
     const maskDetail = (x: unknown) => {
-      const str = String(x ?? '').trim();
+      const str = scalarIdText(x).trim();
       return str ? `***${str.slice(-4)}` : null;
     };
     const oldDetails = v.paymentDetails ?? {};
@@ -1876,49 +2809,72 @@ export class CatalogService {
       v.paymentMode = dto.paymentMode as VendorPaymentMode | null;
     }
     if (dto.depositAmount !== undefined) {
-      v.depositAmount = dto.depositAmount == null ? null : Number(dto.depositAmount);
+      v.depositAmount =
+        dto.depositAmount == null ? null : Number(dto.depositAmount);
     }
     const saved = await this.vendors.save(v);
-    const offered = availablePaymentMethods(saved.paymentDetails, saved.enabledPaymentMethods, cardGatewayActive);
+    const offered = availablePaymentMethods(
+      saved.paymentDetails,
+      saved.enabledPaymentMethods,
+      cardGatewayActive,
+    );
     const hasNumber: Record<string, boolean> = {};
     for (const m of offered) {
       // Cash needs no number, so it is always ready; every direct
       // method in the offered list has a number by construction.
-      hasNumber[m] = m === 'cash_on_delivery' || m === 'card_gateway' ? true : !!paymentDetailForMethod(m, saved.paymentDetails);
+      hasNumber[m] =
+        m === 'cash_on_delivery' || m === 'card_gateway'
+          ? true
+          : !!paymentDetailForMethod(m, saved.paymentDetails);
     }
-    await this.audit.save(this.audit.create({
-      actorId: u.id, action: 'vendor.payment_methods_updated', resourceType: 'vendor',
-      resourceId: vendorId,
-      details: {
-        enabled: offered,
-        hasNumber,
-        // Finance audit #9: masked old->new so a number swap is
-        // visible in audit without leaking full values.
-        maskedOld: {
-          bank: maskDetail((oldDetails as any).bankAccount?.accountNumber ?? oldDetails.bankAccount),
-          instapay: maskDetail(oldDetails.instapay),
-          vodafone: maskDetail(oldDetails.wallets?.vodafone),
-          etisalat: maskDetail(oldDetails.wallets?.etisalat),
-          orange: maskDetail(oldDetails.wallets?.orange),
+    await this.audit.save(
+      this.audit.create({
+        actorId: u.id,
+        action: 'vendor.payment_methods_updated',
+        resourceType: 'vendor',
+        resourceId: vendorId,
+        details: {
+          enabled: offered,
+          hasNumber,
+          // Finance audit #9: masked old->new so a number swap is
+          // visible in audit without leaking full values.
+          maskedOld: {
+            bank: maskDetail(
+              nestedBankAccount(oldDetails)?.accountNumber ??
+                oldDetails.bankAccount,
+            ),
+            instapay: maskDetail(oldDetails.instapay),
+            vodafone: maskDetail(oldDetails.wallets?.vodafone),
+            etisalat: maskDetail(oldDetails.wallets?.etisalat),
+            orange: maskDetail(oldDetails.wallets?.orange),
+          },
+          maskedNew: {
+            bank: maskDetail(
+              nestedBankAccount(details)?.accountNumber ?? details.bankAccount,
+            ),
+            instapay: maskDetail(details?.instapay),
+            vodafone: maskDetail(details?.wallets?.vodafone),
+            etisalat: maskDetail(details?.wallets?.etisalat),
+            orange: maskDetail(details?.wallets?.orange),
+          },
+          editedBy: isAdmin ? 'owner' : 'vendor',
+          paymentMode: saved.paymentMode ?? null,
+          depositAmount:
+            saved.depositAmount != null ? Number(saved.depositAmount) : null,
         },
-        maskedNew: {
-          bank: maskDetail((details as any)?.bankAccount?.accountNumber ?? details?.bankAccount),
-          instapay: maskDetail(details?.instapay),
-          vodafone: maskDetail(details?.wallets?.vodafone),
-          etisalat: maskDetail(details?.wallets?.etisalat),
-          orange: maskDetail(details?.wallets?.orange),
-        },
-        editedBy: isAdmin ? 'owner' : 'vendor',
-        paymentMode: saved.paymentMode ?? null,
-        depositAmount: saved.depositAmount != null ? Number(saved.depositAmount) : null,
-      },
-    }));
+      }),
+    );
     // FINISH-LINE (notifications-audit): a vendor changing his own
     // payment details was audit-log-only — the owner (who pays out
     // against those details) never learned they changed. Owner edits
     // need no notice: the owner is the actor.
     if (!isAdmin) {
-      await this.notifyAdmins('vendor', 'تحديث بيانات الدفع لنشاط', `حدّث صاحب نشاط «${v.nameAr}» بيانات الدفع الخاصة به — راجعها قبل أي تحويل`, { vendorId, merchantName: v.nameAr });
+      await this.notifyAdmins(
+        'vendor',
+        'تحديث بيانات الدفع لنشاط',
+        `حدّث صاحب نشاط «${v.nameAr}» بيانات الدفع الخاصة به — راجعها قبل أي تحويل`,
+        { vendorId, merchantName: v.nameAr },
+      );
     }
     return this.enrichVendorRow(saved, true, await this.summaryFor(vendorId));
   }
@@ -1943,14 +2899,28 @@ export class CatalogService {
    *  Auth mirrors updatePaymentDetails (vendors.update_own) plus the
    *  platform owner: the vendor's owner, or a DB-role 'admin'.
    *  Returns the same enriched shape GET /vendors/:id returns. */
-  async updateVendorProfile(id: string, u: AuthedUser, b: {
-    nameAr?: unknown; description?: unknown; hours?: unknown;
-    area?: unknown; city?: unknown; phone?: unknown;
-    lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
-    workingDays?: unknown; workingHours?: unknown;
-    closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
-    carsKind?: unknown;
-  }) {
+  async updateVendorProfile(
+    id: string,
+    u: AuthedUser,
+    b: {
+      nameAr?: unknown;
+      description?: unknown;
+      hours?: unknown;
+      area?: unknown;
+      city?: unknown;
+      phone?: unknown;
+      lat?: unknown;
+      lng?: unknown;
+      categoryId?: unknown;
+      imageUrl?: unknown;
+      workingDays?: unknown;
+      workingHours?: unknown;
+      closedFrom?: unknown;
+      closedUntil?: unknown;
+      closedReason?: unknown;
+      carsKind?: unknown;
+    },
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -1959,16 +2929,22 @@ export class CatalogService {
     // المالك أو ممنوحه (بلا نطاق، أو مقيّد بهذا النشاط) يدخل من
     // هنا؛ التاجر وفريقه يدخلون بصلاحياتهم المعتادة لكن فحص
     // القسم/النوع تحت يرفضهم بلا vendors.manage.
-    const wantsSectionOrKind = b.categoryId !== undefined
-      || (b as { carsKind?: unknown }).carsKind !== undefined;
+    const wantsSectionOrKind =
+      b.categoryId !== undefined ||
+      (b as { carsKind?: unknown }).carsKind !== undefined;
     let platformDelegate = false;
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if ((!me || me.role !== 'admin')
-        && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
-        if (!wantsSectionOrKind) throw new ForbiddenException('النشاط ده مش بتاعك');
+      if (
+        (!me || me.role !== 'admin') &&
+        !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))
+      ) {
+        if (!wantsSectionOrKind)
+          throw new ForbiddenException('النشاط ده مش بتاعك');
         try {
-          await assertOwnerOrGrantedForVendor(this.ds, u, v.id, ['vendors.manage']);
+          await assertOwnerOrGrantedForVendor(this.ds, u, v.id, [
+            'vendors.manage',
+          ]);
           platformDelegate = true;
         } catch {
           throw new ForbiddenException('النشاط ده مش بتاعك');
@@ -1983,12 +2959,14 @@ export class CatalogService {
     }
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
-      if (typeof val !== 'string') throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
+      if (typeof val !== 'string')
+        throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
       return val.trim();
     };
     if (b.nameAr !== undefined) {
       const name = asText('nameAr', b.nameAr);
-      if (!name) throw new BadRequestException('الاسم بالعربية ماينفعش يكون فاضي');
+      if (!name)
+        throw new BadRequestException('الاسم بالعربية ماينفعش يكون فاضي');
       // R43 — renaming an APPROVED row onto another approved row's name
       // in the same category mints the same invisible-orders twin as a
       // duplicate approval. (A pending row renamed this way is caught
@@ -1997,9 +2975,13 @@ export class CatalogService {
         // R1-D202: إعادة تسمية النشاط المدمج بعيدًا عن اسمه تكسر
         // مسار إعلانات الأهالي (يُبحث عنه بالاسم) — ممنوعة.
         if ((v.nameAr ?? '').trim() === MERGED_ADS_ACTIVITY_NAME) {
-          const curCat = await this.cats.findOne({ where: { id: v.categoryId } });
+          const curCat = await this.cats.findOne({
+            where: { id: v.categoryId },
+          });
           if (curCat?.slug === 'classifieds') {
-            throw new ConflictException('اسم النشاط المدمج «الإعلانات المبوبة» ثابت — إعلانات الأهالي تُنشر تحته بهذا الاسم.');
+            throw new ConflictException(
+              'اسم النشاط المدمج «الإعلانات المبوبة» ثابت — إعلانات الأهالي تُنشر تحته بهذا الاسم.',
+            );
           }
         }
         await this.assertNoApprovedNameTwin(v.categoryId, name, id);
@@ -2007,7 +2989,8 @@ export class CatalogService {
       v.nameAr = name;
     }
     for (const key of ['description', 'hours', 'area', 'city'] as const) {
-      if (b[key] !== undefined) (v as unknown as Record<string, unknown>)[key] = asText(key, b[key]);
+      if (b[key] !== undefined)
+        (v as unknown as Record<string, unknown>)[key] = asText(key, b[key]);
     }
     if (b.imageUrl !== undefined) {
       const img = asText('imageUrl', b.imageUrl);
@@ -2020,7 +3003,9 @@ export class CatalogService {
     if (b.phone !== undefined) {
       const phone = asText('phone', b.phone);
       if (phone && !/^01[0-9]{9}$/.test(phone)) {
-        throw new BadRequestException('رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)');
+        throw new BadRequestException(
+          'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)',
+        );
       }
       v.phone = phone;
     }
@@ -2031,19 +3016,29 @@ export class CatalogService {
      *  الدمج مع المخزّن لازم يبقى كامل (الطرفين أو ولا طرف) — مفتاح
      *  واحد لوحده بيحتفظ بالطرف التاني المخزّن. رسالة التحقق عربية
      *  فبترجع زي ما هي (400). */
-    if (b.workingDays !== undefined || b.workingHours !== undefined
-      || b.closedFrom !== undefined || b.closedUntil !== undefined
-      || b.closedReason !== undefined) {
-      let clean;
+    if (
+      b.workingDays !== undefined ||
+      b.workingHours !== undefined ||
+      b.closedFrom !== undefined ||
+      b.closedUntil !== undefined ||
+      b.closedReason !== undefined
+    ) {
+      let clean: ReturnType<typeof validateVendorClosedInput>;
       try {
         clean = validateVendorClosedInput({
-          workingDays: b.workingDays, workingHours: b.workingHours,
-          closedFrom: b.closedFrom, closedUntil: b.closedUntil,
+          workingDays: b.workingDays,
+          workingHours: b.workingHours,
+          closedFrom: b.closedFrom,
+          closedUntil: b.closedUntil,
           closedReason: b.closedReason,
         });
         assertWholeVacationRange(
-          clean.closedFrom !== undefined ? clean.closedFrom : (v.closedFrom ?? null),
-          clean.closedUntil !== undefined ? clean.closedUntil : (v.closedUntil ?? null),
+          clean.closedFrom !== undefined
+            ? clean.closedFrom
+            : (v.closedFrom ?? null),
+          clean.closedUntil !== undefined
+            ? clean.closedUntil
+            : (v.closedUntil ?? null),
         );
       } catch (e) {
         throw new BadRequestException((e as Error).message);
@@ -2080,7 +3075,8 @@ export class CatalogService {
       if (lng !== null && (lng < -180 || lng > 180)) {
         throw new BadRequestException('خط الطول لازم يكون بين -180 و180');
       }
-      v.lat = lat; v.lng = lng;
+      v.lat = lat;
+      v.lng = lng;
     }
     /* R45 (owner-options F1): the grants-tab category toggle was
      * local-only because no endpoint moved a vendor between sections.
@@ -2090,7 +3086,9 @@ export class CatalogService {
      * keeps the no-approved-name-twin rule in the new section. */
     if (b.categoryId !== undefined) {
       try {
-        await assertOwnerOrGrantedForVendor(this.ds, u, v.id, ['vendors.manage']);
+        await assertOwnerOrGrantedForVendor(this.ds, u, v.id, [
+          'vendors.manage',
+        ]);
       } catch {
         throw new ForbiddenException('تغيير قسم النشاط لمالك المنصة بس');
       }
@@ -2098,11 +3096,15 @@ export class CatalogService {
       if (!catId) throw new BadRequestException('اختر القسم الأول');
       if (catId !== v.categoryId) {
         // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
-        if (!UUID_RE.test(catId)) throw new NotFoundException('القسم غير موجود');
-        const cat = await this.ds.getRepository(Category).findOne({ where: { id: catId } });
+        if (!UUID_RE.test(catId))
+          throw new NotFoundException('القسم غير موجود');
+        const cat = await this.ds
+          .getRepository(Category)
+          .findOne({ where: { id: catId } });
         if (!cat) throw new NotFoundException('القسم غير موجود');
         // بوابات الأقسام: نقل نشاط لقسم معطّل مرفوض (يفعّله الأول).
-        if (!isCategoryActive(cat)) throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
+        if (!isCategoryActive(cat))
+          throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
         if (v.status === 'approved') {
           await this.assertClassifiedsSingleActivity(catId, v.nameAr, id);
           await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
@@ -2117,31 +3119,44 @@ export class CatalogService {
      * بيمسح النوع (null). */
     if ((b as { carsKind?: unknown }).carsKind !== undefined) {
       try {
-        await assertOwnerOrGrantedForVendor(this.ds, u, v.id, ['vendors.manage']);
+        await assertOwnerOrGrantedForVendor(this.ds, u, v.id, [
+          'vendors.manage',
+        ]);
       } catch {
         throw new ForbiddenException('تغيير نوع نشاط السيارات لمالك المنصة بس');
       }
       const kind = asText('carsKind', (b as { carsKind?: unknown }).carsKind);
-      const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
+      const cat = await this.ds
+        .getRepository(Category)
+        .findOne({ where: { id: v.categoryId } });
       if (kind === null) {
         v.carsKind = null;
       } else if (!isCarsKind(kind)) {
-        throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
+        throw new BadRequestException(
+          'نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة',
+        );
       } else if (cat?.slug !== 'cars') {
         throw new BadRequestException('نوع السيارات لقسم السيارات بس');
       } else {
         v.carsKind = kind;
       }
     } else if (b.categoryId !== undefined) {
-      const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
+      const cat = await this.ds
+        .getRepository(Category)
+        .findOne({ where: { id: v.categoryId } });
       if (cat?.slug === 'cars' && !v.carsKind) v.carsKind = 'used';
       if (cat?.slug !== 'cars') v.carsKind = null;
     }
     const saved = await this.vendors.save(v);
-    await this.audit.save(this.audit.create({
-      actorId: u.id, action: 'vendor.profile_updated', resourceType: 'vendor',
-      resourceId: id, details: { nameAr: saved.nameAr },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: u.id,
+        action: 'vendor.profile_updated',
+        resourceType: 'vendor',
+        resourceId: id,
+        details: { nameAr: saved.nameAr },
+      }),
+    );
     return this.getVendor(id, u);
   }
 
@@ -2154,14 +3169,20 @@ export class CatalogService {
    *  الواجهة. الإغلاق نفسه بيمنع الحجز/الطلب الجديد على الخادم
    *  (createBooking / createServiceBooking / createOrder) من لحظة
    *  حفظه. المسح: التلاتة null مع بعض. */
-  async setEmergencyClosure(id: string, u: AuthedUser, b: { closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown }) {
+  async setEmergencyClosure(
+    id: string,
+    u: AuthedUser,
+    b: { closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown },
+  ) {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if ((!me || me.role !== 'admin')
-        && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
+      if (
+        (!me || me.role !== 'admin') &&
+        !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))
+      ) {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
@@ -2171,20 +3192,32 @@ export class CatalogService {
       const actor = await this.users.findOne({ where: { id: u.id } });
       assertActivityNotFrozen(v, actor?.role === 'admin');
     }
-    let clean;
+    let clean: ReturnType<typeof validateVendorClosedInput>;
     try {
       clean = validateVendorClosedInput({
-        closedFrom: b.closedFrom, closedUntil: b.closedUntil, closedReason: b.closedReason,
+        closedFrom: b.closedFrom,
+        closedUntil: b.closedUntil,
+        closedReason: b.closedReason,
       });
       assertWholeVacationRange(
-        clean.closedFrom !== undefined ? clean.closedFrom : (v.closedFrom ?? null),
-        clean.closedUntil !== undefined ? clean.closedUntil : (v.closedUntil ?? null),
+        clean.closedFrom !== undefined
+          ? clean.closedFrom
+          : (v.closedFrom ?? null),
+        clean.closedUntil !== undefined
+          ? clean.closedUntil
+          : (v.closedUntil ?? null),
       );
     } catch (e) {
       throw new BadRequestException((e as Error).message);
     }
-    if (clean.closedFrom === undefined && clean.closedUntil === undefined && clean.closedReason === undefined) {
-      throw new BadRequestException('مفيش حاجة تتعدّل — ابعت تاريخ بداية الإجازة ونهايتها وسببها (أو فاضي للإلغاء)');
+    if (
+      clean.closedFrom === undefined &&
+      clean.closedUntil === undefined &&
+      clean.closedReason === undefined
+    ) {
+      throw new BadRequestException(
+        'مفيش حاجة تتعدّل — ابعت تاريخ بداية الإجازة ونهايتها وسببها (أو فاضي للإلغاء)',
+      );
     }
     const hadClosure = !!(v.closedFrom && v.closedUntil);
     if (clean.closedFrom !== undefined) v.closedFrom = clean.closedFrom;
@@ -2192,11 +3225,22 @@ export class CatalogService {
     if (clean.closedReason !== undefined) v.closedReason = clean.closedReason;
     const saved = await this.vendors.save(v);
     const cleared = !(saved.closedFrom && saved.closedUntil);
-    await this.audit.save(this.audit.create({
-      actorId: u.id, action: cleared ? 'vendor.emergency_closure_cleared' : 'vendor.emergency_closure_set',
-      resourceType: 'vendor', resourceId: id,
-      details: { closedFrom: saved.closedFrom, closedUntil: saved.closedUntil, closedReason: saved.closedReason, hadClosure },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: u.id,
+        action: cleared
+          ? 'vendor.emergency_closure_cleared'
+          : 'vendor.emergency_closure_set',
+        resourceType: 'vendor',
+        resourceId: id,
+        details: {
+          closedFrom: saved.closedFrom,
+          closedUntil: saved.closedUntil,
+          closedReason: saved.closedReason,
+          hadClosure,
+        },
+      }),
+    );
     return this.getVendor(id, u);
   }
 
@@ -2207,14 +3251,20 @@ export class CatalogService {
    *  المالك؛ قيمة غير صالحة = 400. الطلبات القائمة لا تتأثر (لقطة
    *  الجاهزية تُؤخذ عند إنشاء المهمة)، والمهام المقبولة لا تتغير
    *  جاهزيتها. */
-  async setVendorPrep(id: string, u: AuthedUser, b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown }) {
+  async setVendorPrep(
+    id: string,
+    u: AuthedUser,
+    b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown },
+  ) {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if ((!me || me.role !== 'admin')
-        && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
+      if (
+        (!me || me.role !== 'admin') &&
+        !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))
+      ) {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
@@ -2224,23 +3274,44 @@ export class CatalogService {
       const actor = await this.users.findOne({ where: { id: u.id } });
       assertActivityNotFrozen(v, actor?.role === 'admin');
     }
-    const asInt = (key: string, val: unknown, min: number, max: number): number | null => {
+    const asInt = (
+      key: string,
+      val: unknown,
+      min: number,
+      max: number,
+    ): number | null => {
       if (val === undefined) return null;
-      if (typeof val !== 'number' || !Number.isInteger(val) || val < min || val > max) {
-        throw new BadRequestException(`قيمة «${key}» لازم تكون عددًا صحيحًا بين ${min} و${max}`);
+      if (
+        typeof val !== 'number' ||
+        !Number.isInteger(val) ||
+        val < min ||
+        val > max
+      ) {
+        throw new BadRequestException(
+          `قيمة «${key}» لازم تكون عددًا صحيحًا بين ${min} و${max}`,
+        );
       }
       return val;
     };
     const pm = asInt('prepMinutes', b?.prepMinutes, 0, 480);
     const pw = asInt('pickupWindowMinutes', b?.pickupWindowMinutes, 5, 240);
-    if (pm === null && pw === null) throw new BadRequestException('مفيش حاجة تتعدّل');
+    if (pm === null && pw === null)
+      throw new BadRequestException('مفيش حاجة تتعدّل');
     if (pm !== null) v.prepMinutes = pm;
     if (pw !== null) v.pickupWindowMinutes = pw;
     const saved = await this.vendors.save(v);
-    await this.audit.save(this.audit.create({
-      actorId: u.id, action: 'vendor.prep_updated', resourceType: 'vendor',
-      resourceId: id, details: { prepMinutes: saved.prepMinutes, pickupWindowMinutes: saved.pickupWindowMinutes },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: u.id,
+        action: 'vendor.prep_updated',
+        resourceType: 'vendor',
+        resourceId: id,
+        details: {
+          prepMinutes: saved.prepMinutes,
+          pickupWindowMinutes: saved.pickupWindowMinutes,
+        },
+      }),
+    );
     return this.getVendor(id, u);
   }
   /** Fix round 14 (notes 1 + 21) — the vendor's FULL payment details
@@ -2264,8 +3335,14 @@ export class CatalogService {
     // list (NULL = legacy derive); values stay behind canSeeVendorFull.
     // N4 (fix-s4-n1) — fullVendorIdsFor is computed ONCE and shared by
     // both checks below (it used to run twice per call).
-    const cardGatewayActive = await cardGatewayEffectivelyActive(this.ds.getRepository(AppConfig));
-    const methods = availablePaymentMethods(d, v.enabledPaymentMethods, cardGatewayActive);
+    const cardGatewayActive = await cardGatewayEffectivelyActive(
+      this.ds.getRepository(AppConfig),
+    );
+    const methods = availablePaymentMethods(
+      d,
+      v.enabledPaymentMethods,
+      cardGatewayActive,
+    );
     const fullIds = await this.fullVendorIdsFor(requester);
     if (!(await this.canSeeVendorFull(v, requester, fullIds))) {
       return {
@@ -2290,11 +3367,21 @@ export class CatalogService {
       // leave in the raw paymentDetails object either.
       const en = new Set(v.enabledPaymentMethods);
       visible = {
-        ...(en.has('bank_transfer') ? { bankAccount: visible.bankAccount, bankName: visible.bankName, bankAccountName: visible.bankAccountName } : {}),
+        ...(en.has('bank_transfer')
+          ? {
+              bankAccount: visible.bankAccount,
+              bankName: visible.bankName,
+              bankAccountName: visible.bankAccountName,
+            }
+          : {}),
         ...(en.has('instapay') ? { instapay: visible.instapay } : {}),
         wallets: {
-          ...(en.has('vodafone_cash') ? { vodafone: visible.wallets?.vodafone } : {}),
-          ...(en.has('etisalat_cash') ? { etisalat: visible.wallets?.etisalat } : {}),
+          ...(en.has('vodafone_cash')
+            ? { vodafone: visible.wallets?.vodafone }
+            : {}),
+          ...(en.has('etisalat_cash')
+            ? { etisalat: visible.wallets?.etisalat }
+            : {}),
           ...(en.has('orange_cash') ? { orange: visible.wallets?.orange } : {}),
         },
       };
@@ -2332,7 +3419,12 @@ export class CatalogService {
    *  ⇔ active: true on every vendor object); the activation toggle
    *  persists through PATCH /vendors/:id/active (see setVendorActive).
    *  Returns the enriched vendor (ownerId + ownerName + active). */
-  async setVendorStatus(id: string, status: Vendor['status'], adminId?: string, ownerId?: string, categoryId?: string,
+  async setVendorStatus(
+    id: string,
+    status: Vendor['status'],
+    adminId?: string,
+    ownerId?: string,
+    categoryId?: string,
     // Fix round 34 (R34) — approve-path only, both default off:
     // skipEnrich: skip the final summaryFor + enrichVendor (the caller
     // re-reads the vendor itself after the terms land — see
@@ -2341,7 +3433,13 @@ export class CatalogService {
     // about to set explicit terms, which create the subscription row
     // directly. Standalone callers (status toggle, reactivate, bulk
     // approve) pass neither, so their behaviour is unchanged.
-    opts?: { skipEnrich?: boolean; skipEnsureTerms?: boolean; suppressApprovalNotification?: boolean; sid?: string | null }) {
+    opts?: {
+      skipEnrich?: boolean;
+      skipEnsureTerms?: boolean;
+      suppressApprovalNotification?: boolean;
+      sid?: string | null;
+    },
+  ) {
     // R35 (S7-D4) — approving/suspending a vendor is Ahmed-alone: the
     // DB role must be admin (route guard alone is not the check). Every
     // caller passes the owner's id (controller, approveVendorJoin,
@@ -2359,27 +3457,47 @@ export class CatalogService {
     // never decide his OWN activity's money/status — owner exempt.
     // (approve/suspend/reject own activity, or repoint it to himself).
     if (adminId) {
-      await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, v.ownerId);
-      if (ownerId) await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, ownerId);
+      await assertNotSelfDealing(
+        this.ds,
+        { id: adminId } as AuthedUser,
+        v.ownerId,
+      );
+      if (ownerId)
+        await assertNotSelfDealing(
+          this.ds,
+          { id: adminId } as AuthedUser,
+          ownerId,
+        );
     }
     // حماية التسلسل: موظف ممنوح vendors.approve/manage لا يوقف
     // ولا يرفض نشاط مديره (الحذف كان محميًا والحالة لا).
-    if (adminId && status !== 'approved'
-      && await isManagerOf(this.ds, adminId, v.ownerId)) {
-      throw new ForbiddenException('ممنوع توقف أو ترفض نشاط مديرك — حماية التسلسل');
+    if (
+      adminId &&
+      status !== 'approved' &&
+      (await isManagerOf(this.ds, adminId, v.ownerId))
+    ) {
+      throw new ForbiddenException(
+        'ممنوع توقف أو ترفض نشاط مديرك — حماية التسلسل',
+      );
     }
     const prevStatus = v.status;
     // R1-D202: اعتماد جديد/إعادة تفعيل لنشاط مبوبة غير المدمج
     // مرفوض قبل أي نقل قسم/مالك — المعلّق يفضل معلّقًا بلا تغيير.
     // المعتمد أصلًا (قديم) لا يُكسر بإعادة اعتماد صورية.
     if (status === 'approved' && prevStatus !== 'approved') {
-      await this.assertClassifiedsSingleActivity(categoryId ?? v.categoryId, v.nameAr, id);
+      await this.assertClassifiedsSingleActivity(
+        categoryId ?? v.categoryId,
+        v.nameAr,
+        id,
+      );
     }
     // بوابات الأقسام: اعتماد جديد (أو نقل لقسم جديد مع الاعتماد) في
     // قسم معطّل مرفوض قبل أي نقل/حفظ — إعادة اعتماد صورية لمعتمد
     // أصلًا لا تُكسر (بوابة البيع/الحجز تقفل قسمه المعطّل أصلًا).
-    if (status === 'approved'
-      && (prevStatus !== 'approved' || (categoryId && categoryId !== v.categoryId))) {
+    if (
+      status === 'approved' &&
+      (prevStatus !== 'approved' || (categoryId && categoryId !== v.categoryId))
+    ) {
       await this.assertCategoryActiveById(categoryId ?? v.categoryId);
     }
     // Fix round 15 (R-31a): the owner's publishing-section choice may
@@ -2389,38 +3507,60 @@ export class CatalogService {
     // Unknown category: 404, never a silent keep of the old section.
     if (categoryId && categoryId !== v.categoryId) {
       // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(categoryId)) throw new NotFoundException('القسم غير موجود');
+      if (!UUID_RE.test(categoryId))
+        throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
       const prevCategoryId = v.categoryId;
       v.categoryId = categoryId;
-      await this.audit.save(this.audit.create({
-        actorId: adminId ?? undefined, action: 'vendor.category_changed', resourceType: 'vendor',
-        resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: categoryId },
-      }));
+      await this.audit.save(
+        this.audit.create({
+          actorId: adminId ?? undefined,
+          action: 'vendor.category_changed',
+          resourceType: 'vendor',
+          resourceId: id,
+          details: {
+            nameAr: v.nameAr,
+            fromCategoryId: prevCategoryId,
+            toCategoryId: categoryId,
+          },
+        }),
+      );
     }
     if (status === 'approved' && ownerId && ownerId !== v.ownerId) {
       // R55: a non-UUID ownerId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
+      if (!UUID_RE.test(ownerId))
+        throw new NotFoundException('حساب صاحب النشاط غير موجود');
       const requester = await this.users.findOne({ where: { id: ownerId } });
       if (!requester) throw new NotFoundException('حساب صاحب النشاط غير موجود');
       const previousOwnerId = v.ownerId;
       v.ownerId = ownerId;
-      await this.audit.save(this.audit.create({
-        actorId: adminId ?? undefined, action: 'vendor.owner_repointed', resourceType: 'vendor',
-        resourceId: id, details: { nameAr: v.nameAr, fromOwnerId: previousOwnerId, toOwnerId: ownerId },
-      }));
+      await this.audit.save(
+        this.audit.create({
+          actorId: adminId ?? undefined,
+          action: 'vendor.owner_repointed',
+          resourceType: 'vendor',
+          resourceId: id,
+          details: {
+            nameAr: v.nameAr,
+            fromOwnerId: previousOwnerId,
+            toOwnerId: ownerId,
+          },
+        }),
+      );
       // The previous owner was promoted by this business alone — undo
       // it once the row is saved (the count below must see the new
       // ownerId on this vendor, or it would count this row itself).
-      (v as Vendor & { __prevOwnerId?: string }).__prevOwnerId = previousOwnerId;
+      (v as Vendor & { __prevOwnerId?: string }).__prevOwnerId =
+        previousOwnerId;
     }
     // R43 — the approval flip is the gate where a pending twin becomes
     // a harmful APPROVED twin (approve flow, activation toggle, generic
     // status endpoint, extra-section re-approval). The category/owner
     // re-points above already landed on `v`, so the check reads the
     // row's final identity. First approved wins; the second 409s.
-    if (status === 'approved') await this.assertNoApprovedNameTwin(v.categoryId, v.nameAr, id);
+    if (status === 'approved')
+      await this.assertNoApprovedNameTwin(v.categoryId, v.nameAr, id);
     // Fix round 6, I2 — the toggle intent lives on the row: an explicit
     // owner suspension (toggle OFF, or the status endpoint) marks it, so
     // payment-driven reactivation (mark-cash-paid / grace / reactivate)
@@ -2429,10 +3569,13 @@ export class CatalogService {
     v.status = status;
     const saved = await this.vendors.save(v);
     if ((v as Vendor & { __prevOwnerId?: string }).__prevOwnerId) {
-      const previousOwnerId = (v as Vendor & { __prevOwnerId?: string }).__prevOwnerId!;
+      const previousOwnerId = (v as Vendor & { __prevOwnerId?: string })
+        .__prevOwnerId!;
       const prev = await this.users.findOne({ where: { id: previousOwnerId } });
       if (prev && prev.role === 'vendor' && !prev.customRoleId) {
-        const remaining = await this.vendors.count({ where: { ownerId: previousOwnerId } });
+        const remaining = await this.vendors.count({
+          where: { ownerId: previousOwnerId },
+        });
         if (remaining === 0) {
           prev.role = 'customer';
           await this.users.save(prev);
@@ -2444,7 +3587,10 @@ export class CatalogService {
     // stale subscription flag (the dedicated endpoint is
     // POST /subscriptions/vendor/:id/reactivate).
     if (status === 'approved') {
-      const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
+      const sub = await this.subs.findOne({
+        where: { vendorId: id },
+        order: { createdAt: 'DESC' },
+      });
       if (sub && ['suspended', 'past_due', 'grace'].includes(sub.status)) {
         sub.status = 'active';
         sub.graceUntil = null;
@@ -2472,35 +3618,51 @@ export class CatalogService {
       if (owner && owner.role === 'customer' && !owner.customRoleId) {
         owner.role = 'vendor';
         await this.users.save(owner);
-        await this.audit.save(this.audit.create({
-          actorId: adminId ?? undefined, action: 'user.promoted_to_vendor',
-          resourceType: 'user', resourceId: owner.id,
-          details: { vendorId: id, nameAr: v.nameAr },
-        }));
+        await this.audit.save(
+          this.audit.create({
+            actorId: adminId ?? undefined,
+            action: 'user.promoted_to_vendor',
+            resourceType: 'user',
+            resourceId: owner.id,
+            details: { vendorId: id, nameAr: v.nameAr },
+          }),
+        );
       }
     }
-    await this.audit.save(this.audit.create({
-      actorId: adminId ?? undefined, action: `vendor.${status}`, resourceType: 'vendor',
-      resourceId: id, details: { nameAr: v.nameAr },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: adminId ?? undefined,
+        action: `vendor.${status}`,
+        resourceType: 'vendor',
+        resourceId: id,
+        details: { nameAr: v.nameAr },
+      }),
+    );
     // R4-D408 — اعتماد 0/0 إشعار واحد بس («تم الموافقة على كونك
     // تاجر» من beginVendorActivation): نسخة قبول الانضمام هنا
     // ونسخة الشروط في setVendorTerms متداخلتان معه فتُكتم في
     // مسار الاعتماد صفر/صفر، وصفر رسوم = صفر إشعار دفع أصلًا.
     // R4-D416: الاعتماد المستقل بيتبعه beginVendorActivation
     // بإشعاره — قبول الانضمام متداخل فوقه في كل الحالات.
-    const suppressApprovalNotification = !!opts?.suppressApprovalNotification
-      || (prevStatus === 'pending' && status === 'approved' && !opts?.skipEnrich);
-    if (!suppressApprovalNotification) await this.notify(v.ownerId, 'vendor',
-      status === 'approved' ? 'تم قبول طلب انضمام نشاطك' : 'تحديث على طلب انضمام نشاطك',
-      status === 'approved'
-        ? `تمت الموافقة على نشاط «${v.nameAr}» — حدّد المالك شروط الاشتراك والعمولة`
-        : `حالة طلب انضمام نشاط «${v.nameAr}» أصبحت: ${statusAr(status)}`,
-      // F3 — a vendor's OWN approval notification carries NO action
-      // metadata (no actionKind): the approve/reject actions belong to
-      // the owner's bell only. The read path also strips them for
-      // non-owners; this keeps them out of the stored row too.
-      { vendorId: id, senderName: 'مالك المنصة' });
+    const suppressApprovalNotification =
+      !!opts?.suppressApprovalNotification ||
+      (prevStatus === 'pending' && status === 'approved' && !opts?.skipEnrich);
+    if (!suppressApprovalNotification)
+      await this.notify(
+        v.ownerId,
+        'vendor',
+        status === 'approved'
+          ? 'تم قبول طلب انضمام نشاطك'
+          : 'تحديث على طلب انضمام نشاطك',
+        status === 'approved'
+          ? `تمت الموافقة على نشاط «${v.nameAr}» — حدّد المالك شروط الاشتراك والعمولة`
+          : `حالة طلب انضمام نشاط «${v.nameAr}» أصبحت: ${statusAr(status)}`,
+        // F3 — a vendor's OWN approval notification carries NO action
+        // metadata (no actionKind): the approve/reject actions belong to
+        // the owner's bell only. The read path also strips them for
+        // non-owners; this keeps them out of the stored row too.
+        { vendorId: id, senderName: 'مالك المنصة' },
+      );
     // Fix round 34 (R34) — skipEnrich: the approve path re-reads the
     // vendor after the terms land (R30/N5), so this intermediate
     // summary + enrich is pure waste there. Return the saved row —
@@ -2509,14 +3671,22 @@ export class CatalogService {
     // اعتماد مستقل (PATCH status من pending): نفس تدفق التفعيل —
     // الشروط من الملخص بعد ensureTerms، وبلا صلاحيات قبل الإكمال.
     if (prevStatus === 'pending' && status === 'approved') {
-      const sum: any = await this.summaryFor(id);
-      await this.people.beginVendorActivation(id, {
-        amountMonthly: Number(sum?.amountMonthly ?? 0),
-        commissionPercent: Number(sum?.commissionPercent ?? 0),
-        revenueModel: sum?.revenueModel ?? 'subscription',
-      }, { actorId: adminId });
+      const sum = await this.summaryFor(id);
+      await this.people.beginVendorActivation(
+        id,
+        {
+          amountMonthly: Number(sum?.amountMonthly ?? 0),
+          commissionPercent: Number(sum?.commissionPercent ?? 0),
+          revenueModel: sum?.revenueModel ?? 'subscription',
+        },
+        { actorId: adminId },
+      );
       const fresh = await this.vendors.findOne({ where: { id } });
-      return this.enrichVendorRow(fresh ?? saved, true, await this.summaryFor(id));
+      return this.enrichVendorRow(
+        fresh ?? saved,
+        true,
+        await this.summaryFor(id),
+      );
     }
     return this.enrichVendorRow(saved, true, await this.summaryFor(id));
   }
@@ -2530,34 +3700,63 @@ export class CatalogService {
    *  مبلغ/عمولة في النطاق، باقة موجودة، نموذج/تجربة صالحان،
    *  و«عمولة بس» بلا شروط اشتراك. */
   private async assertValidTermsInput(dto: {
-    amountMonthly?: number; commissionPercent?: number; planId?: string;
-    revenueModel?: string; activationMode?: string; trialDays?: number;
+    amountMonthly?: number;
+    commissionPercent?: number;
+    planId?: string;
+    revenueModel?: string;
+    activationMode?: string;
+    trialDays?: number;
   }): Promise<void> {
     if (dto.amountMonthly !== undefined) {
       if (!Number.isFinite(dto.amountMonthly) || dto.amountMonthly < 0) {
-        throw new BadRequestException('قيمة الاشتراك الشهري لازم تكون رقم صفر أو أكتر');
+        throw new BadRequestException(
+          'قيمة الاشتراك الشهري لازم تكون رقم صفر أو أكتر',
+        );
       }
       assertMoneyCap(dto.amountMonthly, 'الاشتراك الشهري');
     }
-    if (dto.commissionPercent !== undefined
-      && (!Number.isFinite(dto.commissionPercent) || dto.commissionPercent < 0 || dto.commissionPercent > 100)) {
+    if (
+      dto.commissionPercent !== undefined &&
+      (!Number.isFinite(dto.commissionPercent) ||
+        dto.commissionPercent < 0 ||
+        dto.commissionPercent > 100)
+    ) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     }
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
-      throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
+      throw new BadRequestException(
+        'نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين',
+      );
     }
-    if (dto.activationMode !== undefined && !['terms', 'trial'].includes(dto.activationMode)) {
-      throw new BadRequestException('طريقة التفعيل لازم تكون بالشروط أو فترة تجربة');
+    if (
+      dto.activationMode !== undefined &&
+      !['terms', 'trial'].includes(dto.activationMode)
+    ) {
+      throw new BadRequestException(
+        'طريقة التفعيل لازم تكون بالشروط أو فترة تجربة',
+      );
     }
-    if (dto.activationMode === 'trial'
-      && (!Number.isInteger(Number(dto.trialDays)) || Number(dto.trialDays) < 1 || Number(dto.trialDays) > 365)) {
-      throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+    if (
+      dto.activationMode === 'trial' &&
+      (!Number.isInteger(Number(dto.trialDays)) ||
+        Number(dto.trialDays) < 1 ||
+        Number(dto.trialDays) > 365)
+    ) {
+      throw new BadRequestException(
+        'عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365',
+      );
     }
-    if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
-      throw new BadRequestException('نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى');
+    if (
+      dto.revenueModel === 'commission' &&
+      (dto.amountMonthly !== undefined || dto.planId)
+    ) {
+      throw new BadRequestException(
+        'نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى',
+      );
     }
     if (dto.planId) {
-      if (!UUID_RE.test(dto.planId)) throw new NotFoundException('الباقة غير موجودة');
+      if (!UUID_RE.test(dto.planId))
+        throw new NotFoundException('الباقة غير موجودة');
       const plan = await this.plans.findOne({ where: { id: dto.planId } });
       if (!plan) throw new NotFoundException('الباقة غير موجودة');
     }
@@ -2583,10 +3782,17 @@ export class CatalogService {
    *  fullName, email, phone, role}, subscription, plan, approved: true }.
    *  404 when the vendor (or a passed ownerId) does not exist; 409
    *  when the vendor is not pending (already decided). */
-  async approveVendorJoin(id: string, dto: VendorApproveDto, admin: AuthedUser) {
+  async approveVendorJoin(
+    id: string,
+    dto: VendorApproveDto,
+    admin: AuthedUser,
+  ) {
     // R35 (S7-D4) — see setVendorStatus. Phase1A.2: scoped holder
     // only on his scoped vendor.
-    await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.approve', 'vendors.manage']);
+    await assertOwnerOrGrantedForVendor(this.ds, admin, id, [
+      'vendors.approve',
+      'vendors.manage',
+    ]);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
@@ -2599,38 +3805,59 @@ export class CatalogService {
     await assertNotSelfDealing(this.ds, admin, v.ownerId);
     if (dto.ownerId) await assertNotSelfDealing(this.ds, admin, dto.ownerId);
     if (v.status !== 'pending') {
-      throw new ConflictException(`طلب انضمام النشاط حالته دلوقتي «${v.status}» أصلًا`);
+      throw new ConflictException(
+        `طلب انضمام النشاط حالته دلوقتي «${v.status}» أصلًا`,
+      );
     }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): لا اعتماد متعدد الأقسام
     // — التاجر قسم واحد بس، وصفوف الإخوة (siblings) من N46 اتلغت.
     // أي categoryIds غير فاضٍ يترفض 400 صراحةً (مش يُمسح في صمت).
     if (dto.categoryIds && dto.categoryIds.length) {
-      throw new BadRequestException('التاجر قسم واحد بس — اختر قسم نشر واحد عند القبول');
+      throw new BadRequestException(
+        'التاجر قسم واحد بس — اختر قسم نشر واحد عند القبول',
+      );
     }
     // R1-T02: كل الشروط تتحقق قبل أي كتابة (جالب/قسم/حالة) —
     // رفض الاعتماد لازم يسيب الطلب pending كما هو.
     await this.assertValidTermsInput(dto);
-    if (dto.categoryId && !UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
-    if (dto.ownerId && !UUID_RE.test(dto.ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
+    if (dto.categoryId && !UUID_RE.test(dto.categoryId))
+      throw new NotFoundException('القسم غير موجود');
+    if (dto.ownerId && !UUID_RE.test(dto.ownerId))
+      throw new NotFoundException('حساب صاحب النشاط غير موجود');
     // R1-D202: قبل أي تعديل (جالب/قسم) — اعتماد مبوبة غير المدمج مرفوض.
-    await this.assertClassifiedsSingleActivity(dto.categoryId ?? v.categoryId, v.nameAr, id);
+    await this.assertClassifiedsSingleActivity(
+      dto.categoryId ?? v.categoryId,
+      v.nameAr,
+      id,
+    );
     // بوابات الأقسام: لا اعتماد انضمام في قسم معطّل (القسم النهائي
     // بعد اختيار المالك) — قبل أي نقل قسم أو قلب حالة.
     await this.assertCategoryActiveById(dto.categoryId ?? v.categoryId);
     // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
     // الموظف المختار عند الاعتماد يُسجَّل على التاجر قبل قلب الحالة،
     // فيبقى مع الصف مهما حصل بعدها. غيابه = «مباشر» (NULL).
-    const recruiter = await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
+    const recruiter = await this.resolveRecruiterOrThrow(
+      dto.recruitedByEmployeeId,
+    );
     // Self-dealing: never assign YOURSELF as the recruiter (commission).
     if (recruiter) await assertNotSelfDealing(this.ds, admin, recruiter.userId);
     if (recruiter || dto.recruitedByEmployeeId === null) {
       const prevRecruiterId = v.recruitedByEmployeeId ?? null;
       v.recruitedByEmployeeId = recruiter ? recruiter.id : null;
       await this.vendors.save(v);
-      await this.audit.save(this.audit.create({
-        actorId: admin.id, action: 'vendor.recruiter_set', resourceType: 'vendor',
-        resourceId: id, details: { nameAr: v.nameAr, fromEmployeeId: prevRecruiterId, toEmployeeId: v.recruitedByEmployeeId },
-      }));
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          action: 'vendor.recruiter_set',
+          resourceType: 'vendor',
+          resourceId: id,
+          details: {
+            nameAr: v.nameAr,
+            fromEmployeeId: prevRecruiterId,
+            toEmployeeId: v.recruitedByEmployeeId,
+          },
+        }),
+      );
     }
     // Fix round 15 (R-31a) — the owner's publishing-section choice is
     // applied BEFORE the status flip: setVendorStatus builds the G1
@@ -2647,10 +3874,19 @@ export class CatalogService {
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
       await this.vendors.save(v);
-      await this.audit.save(this.audit.create({
-        actorId: admin.id, action: 'vendor.category_changed', resourceType: 'vendor',
-        resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
-      }));
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          action: 'vendor.category_changed',
+          resourceType: 'vendor',
+          resourceId: id,
+          details: {
+            nameAr: v.nameAr,
+            fromCategoryId: prevCategoryId,
+            toCategoryId: dto.categoryId,
+          },
+        }),
+      );
     }
     // قسم السيارات — النوع الفرعي عند الاعتماد (أحمد 2026-12-09):
     // قيمة غلط مرفوضة؛ في قسم غير السيارات مرفوضة؛ سيارات بلا
@@ -2658,11 +3894,16 @@ export class CatalogService {
     // نموذج الإيراد تحت (تأجير السيارات بس بيقبل عمولة).
     {
       const finalCatId = dto.categoryId ?? v.categoryId;
-      const finalCat = changedCat ?? await this.cats.findOne({ where: { id: finalCatId } });
-      const finalSlug = (finalCat as any)?.slug as string | undefined;
+      const finalCat =
+        changedCat ?? (await this.cats.findOne({ where: { id: finalCatId } }));
+      const finalSlug = finalCat?.slug;
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
-        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
-        if (finalSlug !== 'cars') throw new BadRequestException('نوع السيارات لقسم السيارات بس');
+        if (!isCarsKind(dto.carsKind))
+          throw new BadRequestException(
+            'نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة',
+          );
+        if (finalSlug !== 'cars')
+          throw new BadRequestException('نوع السيارات لقسم السيارات بس');
         v.carsKind = dto.carsKind;
         await this.vendors.save(v);
       } else if (finalSlug === 'cars' && !v.carsKind) {
@@ -2678,16 +3919,35 @@ export class CatalogService {
     // model itself is the owner's free choice for EVERY section —
     // the old booking-section gate is gone.
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
-      throw new BadRequestException(`نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`);
+      throw new BadRequestException(
+        `نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`,
+      );
     }
-    if (dto.activationMode !== undefined && !['terms', 'trial'].includes(dto.activationMode)) {
-      throw new BadRequestException('طريقة التفعيل لازم تكون بالشروط أو فترة تجربة');
+    if (
+      dto.activationMode !== undefined &&
+      !['terms', 'trial'].includes(dto.activationMode)
+    ) {
+      throw new BadRequestException(
+        'طريقة التفعيل لازم تكون بالشروط أو فترة تجربة',
+      );
     }
-    if (dto.activationMode === 'trial' && (!Number.isInteger(Number(dto.trialDays)) || Number(dto.trialDays) < 1 || Number(dto.trialDays) > 365)) {
-      throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+    if (
+      dto.activationMode === 'trial' &&
+      (!Number.isInteger(Number(dto.trialDays)) ||
+        Number(dto.trialDays) < 1 ||
+        Number(dto.trialDays) > 365)
+    ) {
+      throw new BadRequestException(
+        'عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365',
+      );
     }
-    if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
-      throw new BadRequestException('نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى');
+    if (
+      dto.revenueModel === 'commission' &&
+      (dto.amountMonthly !== undefined || dto.planId)
+    ) {
+      throw new BadRequestException(
+        'نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى',
+      );
     }
     // Fix round 34 (R34) — this path was the live 15–20 s spinner:
     // the ledger summary + vendor enrich were computed THREE times
@@ -2702,7 +3962,9 @@ export class CatalogService {
     // only set when the terms call will actually create a row
     // (amountMonthly or planId): a commission-only approve creates no
     // row, so G1 must still run there.
-    const willCreateSub = (dto.amountMonthly !== undefined || !!dto.planId) && dto.revenueModel !== 'commission';
+    const willCreateSub =
+      (dto.amountMonthly !== undefined || !!dto.planId) &&
+      dto.revenueModel !== 'commission';
     // R65 — a commission-only approve creates NO subscription row at
     // all, so G1 must be skipped there too: setVendorStatus runs
     // BEFORE setVendorTerms writes the model onto the row, so the
@@ -2712,11 +3974,29 @@ export class CatalogService {
     // للتنفيذ دايمًا — قبول الانضمام وتحديد الشروط نسختان متداخلتان
     // فوقه (أربع نسخ للمدفوع) فبيتكتموا دايمًا مش صفر/صفر بس.
     const zeroZeroTerms = true;
-    const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId, undefined,
-      { skipEnrich: true, skipEnsureTerms: willCreateSub || dto.revenueModel === 'commission',
-        suppressApprovalNotification: zeroZeroTerms, sid: admin.sid ?? null });
-    let terms: { subscription: Subscription | null; plan: SubscriptionPlan | null } = { subscription: null, plan: null };
-    if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId || dto.revenueModel !== undefined) {
+    const vendor = await this.setVendorStatus(
+      id,
+      'approved',
+      admin.id,
+      dto.ownerId,
+      undefined,
+      {
+        skipEnrich: true,
+        skipEnsureTerms: willCreateSub || dto.revenueModel === 'commission',
+        suppressApprovalNotification: zeroZeroTerms,
+        sid: admin.sid ?? null,
+      },
+    );
+    let terms: {
+      subscription: Subscription | null;
+      plan: SubscriptionPlan | null;
+    } = { subscription: null, plan: null };
+    if (
+      dto.amountMonthly !== undefined ||
+      dto.commissionPercent !== undefined ||
+      dto.planId ||
+      dto.revenueModel !== undefined
+    ) {
       // Fix round 34 (R34) — G1 only materialises a row for a tier>0
       // category (government/news are tier 0: G1 creates nothing and
       // setVendorTerms dates the new row from today). The G1-dates flag
@@ -2725,17 +4005,29 @@ export class CatalogService {
       // (reused when the section just changed above).
       let g1WouldCreate = false;
       if (willCreateSub) {
-        const cat = changedCat ?? await this.cats.findOne({ where: { id: v.categoryId } });
-        const slug = (cat as any)?.slug as string | undefined;
-        g1WouldCreate = slug ? (await this.people.getTierAmount(slug)) > 0 : false;
+        const cat =
+          changedCat ??
+          (await this.cats.findOne({ where: { id: v.categoryId } }));
+        const slug = cat?.slug;
+        g1WouldCreate = slug
+          ? (await this.people.getTierAmount(slug)) > 0
+          : false;
       }
-      const t = await this.setVendorTerms(id, {
-        commissionPercent: dto.commissionPercent,
-        amountMonthly: dto.amountMonthly,
-        planId: dto.planId,
-        revenueModel: dto.revenueModel,
-      }, admin, { skipEnrich: true, useVendorCreatedAtForNewSub: g1WouldCreate,
-        suppressTermsNotification: zeroZeroTerms });
+      const t = await this.setVendorTerms(
+        id,
+        {
+          commissionPercent: dto.commissionPercent,
+          amountMonthly: dto.amountMonthly,
+          planId: dto.planId,
+          revenueModel: dto.revenueModel,
+        },
+        admin,
+        {
+          skipEnrich: true,
+          useVendorCreatedAtForNewSub: g1WouldCreate,
+          suppressTermsNotification: zeroZeroTerms,
+        },
+      );
       terms = { subscription: t.subscription, plan: t.plan };
     } else {
       await this.people.ensureTermsForVendor(id);
@@ -2744,10 +4036,15 @@ export class CatalogService {
       // commission needs its server-side default too (same rule as
       // setVendorTerms' first-assignment branch).
       await this.applyCommissionDefault(v);
-      const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
+      const sub = await this.subs.findOne({
+        where: { vendorId: id },
+        order: { createdAt: 'DESC' },
+      });
       terms = {
         subscription: sub ?? null,
-        plan: sub ? await this.plans.findOne({ where: { id: sub.planId } }) : null,
+        plan: sub
+          ? await this.plans.findOne({ where: { id: sub.planId } })
+          : null,
       };
     }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): لا أقسام إضافية — بلوك
@@ -2769,14 +4066,22 @@ export class CatalogService {
     // تجربة» بعدد أيام. صفر/صفر تفعيل فوري؛ عمولة بس موافقة
     // التاجر تفعّل؛ اشتراك > 0 موافقة ثم دفع ثم «تم الاستلام».
     // قبل إكمال التدفق مفيش صلاحيات تاجر (403) — ومفيش سماح نشر.
-    const activation = await this.people.beginVendorActivation(id, {
-      amountMonthly: Number((summaryRow as any)?.amountMonthly ?? 0),
-      commissionPercent: Number((summaryRow as any)?.commissionPercent ?? 0),
-      revenueModel: (summaryRow as any)?.revenueModel ?? 'subscription',
-    }, { mode: dto.activationMode, trialDays: dto.trialDays, actorId: admin.id });
+    const activation = await this.people.beginVendorActivation(
+      id,
+      {
+        amountMonthly: Number(summaryRow?.amountMonthly ?? 0),
+        commissionPercent: Number(summaryRow?.commissionPercent ?? 0),
+        revenueModel: summaryRow?.revenueModel ?? 'subscription',
+      },
+      { mode: dto.activationMode, trialDays: dto.trialDays, actorId: admin.id },
+    );
     const activatedRow = await this.vendors.findOne({ where: { id } });
     const activatedVendor = activatedRow
-      ? await this.enrichVendorRow(activatedRow, true, await this.summaryFor(id))
+      ? await this.enrichVendorRow(
+          activatedRow,
+          true,
+          await this.summaryFor(id),
+        )
       : freshVendor;
     // فكرة 2 (أحمد 2026-12-10): الشركة تسجّل كعميل وتطلب تكون تاجر —
     // اعتماد نشاط «النقل والتوصيل» ينشئ/يربط صف شركة التوصيل
@@ -2785,15 +4090,26 @@ export class CatalogService {
     // مفيش فوترة شركة منفصلة فوقها.
     let deliveryCompany: unknown = null;
     {
-      const finalCat = changedCat ?? await this.cats.findOne({ where: { id: v.categoryId } });
-      if ((finalCat as any)?.slug === 'transport' && freshRow) {
-        deliveryCompany = await this.people.ensureDeliveryCompanyForVendor(freshRow);
+      const finalCat =
+        changedCat ??
+        (await this.cats.findOne({ where: { id: v.categoryId } }));
+      if (finalCat?.slug === 'transport' && freshRow) {
+        deliveryCompany =
+          await this.people.ensureDeliveryCompanyForVendor(freshRow);
       }
     }
     return {
       vendor: activatedVendor,
       activation,
-      owner: owner ? { id: owner.id, fullName: owner.fullName, email: owner.email, phone: owner.phone, role: owner.role } : null,
+      owner: owner
+        ? {
+            id: owner.id,
+            fullName: owner.fullName,
+            email: owner.email,
+            phone: owner.phone,
+            role: owner.role,
+          }
+        : null,
       subscription: terms.subscription,
       plan: terms.plan,
       approved: true,
@@ -2827,20 +4143,43 @@ export class CatalogService {
     // just the same. Both directions 409; approval goes through
     // approveVendorJoin / the status endpoint.
     if (v.status === 'pending' || v.status === 'rejected') {
-      throw new ConflictException(v.status === 'pending'
-        ? 'النشاط ده لسه قيد مراجعة طلب الانضمام — اعتمده من تدفق الموافقة (موافق + الشروط أو التجربة)، مش من زرار التفعيل'
-        : 'النشاط ده مرفوض — إعادة قبوله من تدفق موافقة الانضمام، مش من زرار التفعيل');
+      throw new ConflictException(
+        v.status === 'pending'
+          ? 'النشاط ده لسه قيد مراجعة طلب الانضمام — اعتمده من تدفق الموافقة (موافق + الشروط أو التجربة)، مش من زرار التفعيل'
+          : 'النشاط ده مرفوض — إعادة قبوله من تدفق موافقة الانضمام، مش من زرار التفعيل',
+      );
     }
     if (active) {
-      return this.setVendorStatus(id, 'approved', admin.id, undefined, undefined, { sid: admin.sid ?? null });
+      return this.setVendorStatus(
+        id,
+        'approved',
+        admin.id,
+        undefined,
+        undefined,
+        { sid: admin.sid ?? null },
+      );
     }
-    await this.setVendorStatus(id, 'suspended', admin.id, undefined, undefined, { sid: admin.sid ?? null });
-    const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
+    await this.setVendorStatus(
+      id,
+      'suspended',
+      admin.id,
+      undefined,
+      undefined,
+      { sid: admin.sid ?? null },
+    );
+    const sub = await this.subs.findOne({
+      where: { vendorId: id },
+      order: { createdAt: 'DESC' },
+    });
     if (sub && ['active', 'grace'].includes(sub.status)) {
       sub.status = 'suspended';
       await this.subs.save(sub);
     }
-    return this.enrichVendorRow((await this.vendors.findOne({ where: { id } }))!, true, await this.summaryFor(id));
+    return this.enrichVendorRow(
+      (await this.vendors.findOne({ where: { id } }))!,
+      true,
+      await this.summaryFor(id),
+    );
   }
 
   /** R35 (Ordering D5 / settings C-D2 / sections 21) — the server-side
@@ -2862,7 +4201,7 @@ export class CatalogService {
     const cat = await this.cats.findOne({ where: { id: v.categoryId } });
     // قسم السيارات — التأجير بس بياخد النسبة العامة (حجوزات بتجمع
     // فلوس)؛ مستعملة/جديدة/ورشة = 0 صريح.
-    const percent = commissionCanAccrueForSection((cat as any)?.slug, v.carsKind)
+    const percent = commissionCanAccrueForSection(cat?.slug, v.carsKind)
       ? await this.people.globalCommissionRate()
       : 0;
     // R35 fix — partial update ONLY, never a full-entity save: callers
@@ -2887,7 +4226,10 @@ export class CatalogService {
    *  owner typed 500 for a sports vendor and the approval applied the
    *  600 tier plan. amountMonthly must be a finite number >= 0 (0 is a
    *  legitimate owner decision — "صفر مسموح"; negatives/NaN are 400). */
-  async setVendorTerms(id: string, dto: VendorTermsDto, admin: AuthedUser,
+  async setVendorTerms(
+    id: string,
+    dto: VendorTermsDto,
+    admin: AuthedUser,
     // Fix round 34 (R34) — approve-path only, both default off:
     // skipEnrich: skip the trailing summaryFor + enrichVendor (the
     // approve caller re-reads the vendor itself after the terms
@@ -2900,10 +4242,18 @@ export class CatalogService {
     // would move firstMonth from the creation month to the approval
     // month and silently shrink the owed-months/dues count.
     // Standalone calls keep today's dates (unchanged).
-    opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean; suppressTermsNotification?: boolean }) {
+    opts?: {
+      skipEnrich?: boolean;
+      useVendorCreatedAtForNewSub?: boolean;
+      suppressTermsNotification?: boolean;
+    },
+  ) {
     // R35 (S7-D4) — setting subscription/commission terms is
     // Ahmed-alone (route guard alone is not the check).
-    await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage', 'subscriptions.manage']);
+    await assertOwnerOrGrantedForVendor(this.ds, admin, id, [
+      'vendors.manage',
+      'subscriptions.manage',
+    ]);
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
@@ -2912,7 +4262,7 @@ export class CatalogService {
     await assertNotSelfDealing(this.ds, admin, v.ownerId);
     // تغيير رسوم بتاريخ تنفيذ: تدفق الرسوم الجديدة، مش تطبيق فوري.
     if (dto.effectiveDate) {
-      const sum: any = await this.summaryFor(id);
+      const sum = await this.summaryFor(id);
       // R3-D202: الغياب يمر كما هو — changeVendorFees يحفظ
       // المكوّن غير المرسل من الشروط القائمة؛ التعويض هنا من
       // ملخص قديم كان يصفّر/يرجّع مكوّنًا لم يقصده المالك.
@@ -2922,23 +4272,33 @@ export class CatalogService {
         revenueModel: dto.revenueModel,
         effectiveDate: dto.effectiveDate,
       });
-      return { vendor: await this.enrichVendorRow(v, true, sum), subscription: null, plan: null, activation };
+      return {
+        vendor: await this.enrichVendorRow(v, true, sum),
+        subscription: null,
+        plan: null,
+        activation,
+      };
     }
     // R35 (Ordering D5) — first-assignment marker for the commission
     // default below: a vendor WITH a subscription row is getting a
     // terms EDIT (an omitted % must leave his stored % alone); a
     // vendor WITHOUT one is getting his FIRST terms (an omitted %
     // means "apply the server-side default").
-    const prevSubRow = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'ASC' } });
+    const prevSubRow = await this.subs.findOne({
+      where: { vendorId: id },
+      order: { createdAt: 'ASC' },
+    });
     const hadSubscription = !!prevSubRow;
     // الشروط قبل التعديل — تتجمّد في سجل شروط التاجر عند أي
     // تغيير فعلي (إصلاح فلوس 2026-12-11: تغيير الرسوم/تبديل
     // النموذج كان بيسري على المتأخرات والعمولة الماضية).
     const prevPlanRow = prevSubRow
-      ? await this.plans.findOne({ where: { id: prevSubRow.planId } }).catch(() => null)
+      ? await this.plans
+          .findOne({ where: { id: prevSubRow.planId } })
+          .catch(() => null)
       : null;
     const beforeTerms = {
-      revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+      revenueModel: v.revenueModel ?? 'subscription',
       amountMonthly: prevPlanRow ? Number(prevPlanRow.priceMonthly) : 0,
       commissionPercent: Number(v.commissionPercent ?? 0),
     };
@@ -2949,17 +4309,32 @@ export class CatalogService {
     let categoryChanged = false;
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
+      if (!UUID_RE.test(dto.categoryId))
+        throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
-      if (v.status === 'approved') await this.assertClassifiedsSingleActivity(dto.categoryId, v.nameAr, id);
+      if (v.status === 'approved')
+        await this.assertClassifiedsSingleActivity(
+          dto.categoryId,
+          v.nameAr,
+          id,
+        );
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
       categoryChanged = true;
-      await this.audit.save(this.audit.create({
-        actorId: admin.id, action: 'vendor.category_changed', resourceType: 'vendor',
-        resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
-      }));
+      await this.audit.save(
+        this.audit.create({
+          actorId: admin.id,
+          action: 'vendor.category_changed',
+          resourceType: 'vendor',
+          resourceId: id,
+          details: {
+            nameAr: v.nameAr,
+            fromCategoryId: prevCategoryId,
+            toCategoryId: dto.categoryId,
+          },
+        }),
+      );
     }
     // R65 — per-vendor revenue model (Ahmed 2026-12-06). The service
     // re-validates here (not just the DTO): setVendorTerms is also
@@ -2980,15 +4355,23 @@ export class CatalogService {
     //   effective % is 0 via the model gate (reports / owed), so
     //   switching back to 'both' later restores the owner's last %.
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
-      throw new BadRequestException(`نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`);
+      throw new BadRequestException(
+        `نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`,
+      );
     }
-    const effectiveModel = dto.revenueModel ?? (v as Vendor).revenueModel ?? 'subscription';
-    const modelIncludesCommission = effectiveModel === 'commission' || effectiveModel === 'both';
-    if (effectiveModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
-      throw new BadRequestException('نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى');
+    const effectiveModel = dto.revenueModel ?? v.revenueModel ?? 'subscription';
+    const modelIncludesCommission =
+      effectiveModel === 'commission' || effectiveModel === 'both';
+    if (
+      effectiveModel === 'commission' &&
+      (dto.amountMonthly !== undefined || dto.planId)
+    ) {
+      throw new BadRequestException(
+        'نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى',
+      );
     }
     if (dto.revenueModel !== undefined) {
-      v.revenueModel = dto.revenueModel as Vendor['revenueModel'];
+      v.revenueModel = dto.revenueModel;
     }
     if (dto.commissionPercent !== undefined) {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
@@ -3008,7 +4391,12 @@ export class CatalogService {
       // this flag a 0% approval would be indistinguishable from "never
       // set" (the column default is 0) and the global rate would apply.
       v.commissionExplicit = true;
-    } else if ((!hadSubscription && !v.commissionExplicit) || (modelIncludesCommission && !v.commissionExplicit && Number(v.commissionPercent) === 0)) {
+    } else if (
+      (!hadSubscription && !v.commissionExplicit) ||
+      (modelIncludesCommission &&
+        !v.commissionExplicit &&
+        Number(v.commissionPercent) === 0)
+    ) {
       // R35 (Ordering D5 / C-D2 / sections 21) — FIRST terms assignment
       // with no % typed: apply the server-side default instead of
       // leaving the column default (0). A buy-online vendor gets the
@@ -3038,7 +4426,9 @@ export class CatalogService {
     if (dto.amountMonthly !== undefined) {
       // Fix round 7, N5 — explicit amount wins over planId (see header).
       if (!Number.isFinite(dto.amountMonthly) || dto.amountMonthly < 0) {
-        throw new BadRequestException('قيمة الاشتراك الشهري لازم تكون رقم صفر أو أكتر');
+        throw new BadRequestException(
+          'قيمة الاشتراك الشهري لازم تكون رقم صفر أو أكتر',
+        );
       }
       // R4-D462: above decimal(10,2) this exploded later (plan
       // creation / activation) far from its cause — reject here.
@@ -3046,7 +4436,10 @@ export class CatalogService {
       // Fix round 15 (R-31b): the plan is resolved for THIS vendor's
       // section at this amount — never any same-price plan of another
       // section (see PeopleService.planForCategoryAmount).
-      plan = await this.people.planForCategoryAmount(v.categoryId, dto.amountMonthly);
+      plan = await this.people.planForCategoryAmount(
+        v.categoryId,
+        dto.amountMonthly,
+      );
     } else if (dto.planId) {
       plan = await this.plans.findOne({ where: { id: dto.planId } });
       if (!plan) throw new NotFoundException('الباقة غير موجودة');
@@ -3064,7 +4457,10 @@ export class CatalogService {
       // subscribers view could pick different rows, hence the live
       // «350 مدفوع vs 500 لم يدفع بعد». startsAt (first subscription
       // date) is preserved on the existing row.
-      const existing = await this.subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      const existing = await this.subs.findOne({
+        where: { vendorId: v.id },
+        order: { createdAt: 'DESC' },
+      });
       if (existing) {
         existing.planId = plan.id;
         existing.status = 'active';
@@ -3086,8 +4482,10 @@ export class CatalogService {
           // the approve path dates his first terms from creation:
           // clamp his startsAt to 2026-12-01. A self-registered
           // vendor (real owner phone) keeps his real creation date.
-          const owner = await this.users.findOne({ where: { id: v.ownerId } }).catch(() => null);
-          startsAt = seedTermsStartsAt(v.createdAt, (owner as any)?.phone ?? null);
+          const owner = await this.users
+            .findOne({ where: { id: v.ownerId } })
+            .catch(() => null);
+          startsAt = seedTermsStartsAt(v.createdAt, owner?.phone ?? null);
           // The period rolls forward from the EFFECTIVE startsAt (so
           // a clamped seed vendor's endsAt rolls from 2026-12-01,
           // not from the November creation date).
@@ -3098,15 +4496,19 @@ export class CatalogService {
           let guard = 0;
           // (<= تحفظ حد الكود القديم: rolled عند منتصف ليل اليوم
           // كان < الآن فيتدوّر شهرًا كمان.)
-          while (rolled <= todayStr && guard++ < 120) rolled = addCalendarMonth(rolled, 1);
+          while (rolled <= todayStr && guard++ < 120)
+            rolled = addCalendarMonth(rolled, 1);
           endsAt = rolled;
         }
-        sub = await this.subs.save(this.subs.create({
-          vendorId: v.id, planId: plan.id,
-          startsAt,
-          endsAt,
-          status: 'active',
-        }));
+        sub = await this.subs.save(
+          this.subs.create({
+            vendorId: v.id,
+            planId: plan.id,
+            startsAt,
+            endsAt,
+            status: 'active',
+          }),
+        );
       }
     }
     // Fix round 15 (R-31a): the section moved but no new terms were
@@ -3116,11 +4518,19 @@ export class CatalogService {
     // old section's plan. No same-price plan and no rebind needed
     // when the vendor has no subscription yet.
     if (categoryChanged && !plan) {
-      const existing = await this.subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      const existing = await this.subs.findOne({
+        where: { vendorId: v.id },
+        order: { createdAt: 'DESC' },
+      });
       if (existing) {
-        const oldPlan = await this.plans.findOne({ where: { id: existing.planId } });
+        const oldPlan = await this.plans.findOne({
+          where: { id: existing.planId },
+        });
         if (oldPlan) {
-          const right = await this.people.planForCategoryAmount(v.categoryId, Number(oldPlan.priceMonthly));
+          const right = await this.people.planForCategoryAmount(
+            v.categoryId,
+            Number(oldPlan.priceMonthly),
+          );
           if (right.id !== oldPlan.id) {
             existing.planId = right.id;
             sub = await this.subs.save(existing);
@@ -3137,7 +4547,9 @@ export class CatalogService {
         before: beforeTerms,
         after: {
           revenueModel: effectiveModel,
-          amountMonthly: plan ? Number(plan.priceMonthly) : beforeTerms.amountMonthly,
+          amountMonthly: plan
+            ? Number(plan.priceMonthly)
+            : beforeTerms.amountMonthly,
           commissionPercent: Number(v.commissionPercent ?? 0),
         },
         baselineFrom: prevSubRow?.startsAt ?? v.createdAt,
@@ -3147,41 +4559,65 @@ export class CatalogService {
     // الفوري لازم يزامن الشروط المعلّقة، وإلا الموافقة/الدفع
     // بيطبّقوا نسخة الاعتماد القديمة فوق تعديل المالك (عمولة 10
     // اتكتبت ثم رجعت 0 عند التفعيل).
-    const pending = (v as Vendor).pendingTerms as Record<string, unknown> | null;
+    const pending = v.pendingTerms as Record<string, unknown> | null;
     if (pending && (pending.kind === 'initial' || pending.kind === 'trial')) {
-      (v as Vendor).pendingTerms = {
+      v.pendingTerms = {
         ...pending,
-        amountMonthly: plan ? Number(plan.priceMonthly) : Number(pending.amountMonthly ?? 0),
+        amountMonthly: plan
+          ? Number(plan.priceMonthly)
+          : Number(pending.amountMonthly ?? 0),
         commissionPercent: Number(v.commissionPercent ?? 0),
         revenueModel: effectiveModel,
       };
       await this.vendors.save(v);
     }
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
-      resourceId: id, details: {
-        commissionPercent: Number(v.commissionPercent),
-        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
-        planId: plan?.id ?? null, amountMonthly: plan ? Number(plan.priceMonthly) : null,
-        categoryId: v.categoryId, categoryChanged,
-      },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'vendor.terms_set',
+        resourceType: 'vendor',
+        resourceId: id,
+        details: {
+          commissionPercent: Number(v.commissionPercent),
+          revenueModel: v.revenueModel ?? 'subscription',
+          planId: plan?.id ?? null,
+          amountMonthly: plan ? Number(plan.priceMonthly) : null,
+          categoryId: v.categoryId,
+          categoryChanged,
+        },
+      }),
+    );
     if (!opts?.suppressTermsNotification) {
-      await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
+      await this.notify(
+        v.ownerId,
+        'vendor',
+        'تم تحديد شروط نشاطك',
         `حدّد المالك شروط نشاط «${v.nameAr}»: ${termsDetailsAr({ amountMonthly: plan ? Number(plan.priceMonthly) : 0, commissionPercent: Number(v.commissionPercent) })}`,
         // F3 — the vendor's own notification carries NO action metadata.
-        { vendorId: id, senderName: 'مالك المنصة' });
-      await notifyVendorTeamWithPermShared(this.ds,
+        { vendorId: id, senderName: 'مالك المنصة' },
+      );
+      await notifyVendorTeamWithPermShared(
+        this.ds,
         (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-        v, ['payments.view'], 'vendor', 'اتحددت شروط نشاطكم',
+        v,
+        ['payments.view'],
+        'vendor',
+        'اتحددت شروط نشاطكم',
         `حدّد المالك شروط نشاط «${v.nameAr}»: ${termsDetailsAr({ amountMonthly: plan ? Number(plan.priceMonthly) : 0, commissionPercent: Number(v.commissionPercent) })}`,
-        { vendorId: id, senderName: 'مالك المنصة' });
+        { vendorId: id, senderName: 'مالك المنصة' },
+      );
     }
     // Fix round 34 (R34) — skipEnrich: the approve caller re-reads
     // the vendor after the terms land, so this intermediate summary +
     // enrich is pure waste there. Return the saved row (approve
     // discards it — it only needs subscription + plan from here).
-    return { vendor: opts?.skipEnrich ? v : await this.enrichVendorRow(v, true, await this.summaryFor(id)), subscription: sub, plan };
+    return {
+      vendor: opts?.skipEnrich
+        ? v
+        : await this.enrichVendorRow(v, true, await this.summaryFor(id)),
+      subscription: sub,
+      plan,
+    };
   }
 
   /** Owner hard-delete of a business (Ahmed 2026-11-28: the owner can
@@ -3205,7 +4641,9 @@ export class CatalogService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // حماية التسلسل (2026-12-10): موظف ما يمسحش نشاط مديره.
     if (await isManagerOf(this.ds, admin.id, v.ownerId)) {
-      throw new ForbiddenException('ممنوع تمسح حساب/نشاط مديرك — حماية التسلسل');
+      throw new ForbiddenException(
+        'ممنوع تمسح حساب/نشاط مديرك — حماية التسلسل',
+      );
     }
     const nameAr = v.nameAr;
     const ownerId = v.ownerId;
@@ -3224,7 +4662,9 @@ export class CatalogService {
     // بالحذف الفردي. النشاط المملوك للمالك والمحمي بنيويًا
     // («الإعلانات المبوبة») يحميه شفاء الإقلاع/القائمة الكسول
     // الذي يعيد إنشاءه، لا هذا الحارس.
-    const ownerUser = ownerId ? await this.users.findOne({ where: { id: ownerId } }) : null;
+    const ownerUser = ownerId
+      ? await this.users.findOne({ where: { id: ownerId } })
+      : null;
     if (ownerUser && isNamedProtectedIdentity(ownerUser)) {
       throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     }
@@ -3249,7 +4689,11 @@ export class CatalogService {
       // queue only re-opens the confirm after a delete succeeds, so
       // a 409 alone can never delete the account.)
       const liveOther = await tx.getRepository(Order).count({
-        where: { vendorId: id, userId: Not(ownerId), status: Not(In(['cancelled', 'delivered'])) },
+        where: {
+          vendorId: id,
+          userId: Not(ownerId),
+          status: Not(In(['cancelled', 'delivered'])),
+        },
       });
       if (liveOther > 0) {
         throw new ConflictException(
@@ -3257,7 +4701,11 @@ export class CatalogService {
         );
       }
       const unsettledOther = await tx.getRepository(RefundRequest).count({
-        where: { vendorId: id, userId: Not(ownerId), status: In(['pending', 'cash_pending_admin']) },
+        where: {
+          vendorId: id,
+          userId: Not(ownerId),
+          status: In(['pending', 'cash_pending_admin']),
+        },
       });
       if (unsettledOther > 0) {
         throw new ConflictException(
@@ -3268,16 +4716,29 @@ export class CatalogService {
       // حجز مؤكد أو بانتظار تأكيد الدفع لعميل آخر على هذا النشاط يمنع
       // الحذف؛ حجوزات صاحب النشاط نفسه لا تمنع. حجز المورد يصل عبر
       // vendorId مباشرة (حجز خدمة) أو عبر resourceId (حجز مورد).
-      const resIds = (await tx.getRepository(BookableResource).find({
-        where: { vendorId: id }, select: { id: true },
-      })).map((r) => r.id);
+      const resIds = (
+        await tx.getRepository(BookableResource).find({
+          where: { vendorId: id },
+          select: { id: true },
+        })
+      ).map((r) => r.id);
       const liveBookingWhere: FindOptionsWhere<Booking>[] = [
-        { vendorId: id, userId: Not(ownerId), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+        {
+          vendorId: id,
+          userId: Not(ownerId),
+          status: In(['confirmed', 'awaiting_payment_confirmation']),
+        },
       ];
       if (resIds.length) {
-        liveBookingWhere.push({ resourceId: In(resIds), userId: Not(ownerId), status: In(['confirmed', 'awaiting_payment_confirmation']) });
+        liveBookingWhere.push({
+          resourceId: In(resIds),
+          userId: Not(ownerId),
+          status: In(['confirmed', 'awaiting_payment_confirmation']),
+        });
       }
-      const liveBookingOther = await tx.getRepository(Booking).count({ where: liveBookingWhere });
+      const liveBookingOther = await tx
+        .getRepository(Booking)
+        .count({ where: liveBookingWhere });
       if (liveBookingOther > 0) {
         throw new ConflictException(
           `ماينفعش تمسح النشاط «${nameAr}»: عنده ${liveBookingOther} حجز مؤكد من عملاء تانيين — ألغِ الحجوزات دي أو كمّلها الأول`,
@@ -3304,7 +4765,11 @@ export class CatalogService {
       // table (a uuid column), asserted to UUID shape first, and bound
       // as a parameter per statement below.
       const vid = v.id;
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vid)) {
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          vid,
+        )
+      ) {
         throw new InternalServerErrorException('معرّف النشاط غير صحيح');
       }
       // Gap-security 2026-12-17: one parameterised statement per
@@ -3333,13 +4798,20 @@ export class CatalogService {
         'DELETE FROM vendor_violations WHERE "vendorId" = $1',
         'DELETE FROM vendors WHERE id = $1',
         'UPDATE users SET "scopeVendorId" = NULL WHERE "scopeVendorId" = $1',
-        'DELETE FROM notifications WHERE data ->> \'vendorId\' = $1',
-      ]) await tx.query(sql, [vid]);
+        "DELETE FROM notifications WHERE data ->> 'vendorId' = $1",
+      ])
+        await tx.query(sql, [vid]);
     });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, action: 'vendor.deleted', resourceType: 'vendor',
-      resourceId: id, resourceName: nameAr, details: { nameAr },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        action: 'vendor.deleted',
+        resourceType: 'vendor',
+        resourceId: id,
+        resourceName: nameAr,
+        details: { nameAr },
+      }),
+    );
     const owner = await this.users.findOne({ where: { id: ownerId } });
     if (owner && owner.role === 'vendor' && !owner.customRoleId) {
       const remaining = await this.vendors.count({ where: { ownerId } });
@@ -3352,43 +4824,87 @@ export class CatalogService {
     // must NOT carry data.vendorId: the vendor row no longer exists,
     // so that id would be an orphan link (the bell would open an empty
     // page). The message text already names the business.
-    await this.notify(ownerId, 'vendor', 'تم حذف نشاطك من المنصة',
-      `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`, { vendorName: nameAr, senderName: 'مالك المنصة' });
+    await this.notify(
+      ownerId,
+      'vendor',
+      'تم حذف نشاطك من المنصة',
+      `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`,
+      { vendorName: nameAr, senderName: 'مالك المنصة' },
+    );
     return { deleted: true, vendorId: id, nameAr };
   }
 
   // products
   /** فكرة 1: موظف فريق بصلاحية منتجات صريحة عند النشاط ده. */
-  private async teamHasProductPerm(userId: string, vendorId: string, perm: string): Promise<boolean> {
+  private async teamHasProductPerm(
+    userId: string,
+    vendorId: string,
+    perm: string,
+  ): Promise<boolean> {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId },
     });
-    if (!!row && teamMembershipActive(row) && !teamRowDenies(row, perm) && !teamRowDenies(row, null)
-      && await teamOptionEnabled(this.ds, vendorId, userId, perm, teamRowGrants(row, perm))) return true;
+    if (
+      !!row &&
+      teamMembershipActive(row) &&
+      !teamRowDenies(row, perm) &&
+      !teamRowDenies(row, null) &&
+      (await teamOptionEnabled(
+        this.ds,
+        vendorId,
+        userId,
+        perm,
+        teamRowGrants(row, perm),
+      ))
+    )
+      return true;
     // Phase1A.2: scoped merchant employee — same perm, ONLY his
     // scoped vendor (products create/update/delete/import, profile,
     // prep, emergency closure). Other vendor: false -> 403.
-    return scopedStaffMayAccessVendor(this.ds, { id: userId } as AuthedUser, vendorId, perm);
+    return scopedStaffMayAccessVendor(
+      this.ds,
+      { id: userId } as AuthedUser,
+      vendorId,
+      perm,
+    );
   }
   /** حدود طول الاسم/الوصف برسالة عربية بدل خطأ DB — نفس حدود
    *  استيراد Excel والعمودين. تُستدعى في الإنشاء والتعديل (مسار
    *  التعديل بلا ValidationPipe فالفحص هنا هو الضمان). */
   private assertProductTextLengths(dto: Partial<ProductDto>) {
-    if (typeof dto.nameAr === 'string' && dto.nameAr.trim().length > PRODUCT_NAME_MAX) {
-      throw new BadRequestException(`اسم المنتج طويل أوي (أكتر من ${PRODUCT_NAME_MAX} حرف) — اختصره.`);
+    if (
+      typeof dto.nameAr === 'string' &&
+      dto.nameAr.trim().length > PRODUCT_NAME_MAX
+    ) {
+      throw new BadRequestException(
+        `اسم المنتج طويل أوي (أكتر من ${PRODUCT_NAME_MAX} حرف) — اختصره.`,
+      );
     }
-    if (typeof dto.description === 'string' && dto.description.trim().length > PRODUCT_DESCRIPTION_MAX) {
-      throw new BadRequestException(`الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`);
+    if (
+      typeof dto.description === 'string' &&
+      dto.description.trim().length > PRODUCT_DESCRIPTION_MAX
+    ) {
+      throw new BadRequestException(
+        `الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`,
+      );
     }
     // R1 team7: نفس حدود Excel في اليدوي/التعديل — المقاسات كانت
     // بلا حد يدويًا (200 مقاس دخلت) ووحدة البيع أي نص («parsec»).
-    const sizes = normalizeSizes((dto as { sizes?: string[] | string | null }).sizes);
+    const sizes = normalizeSizes(
+      (dto as { sizes?: string[] | string | null }).sizes,
+    );
     if (sizes && sizes.join('،').length > 255) {
       throw new BadRequestException('المقاسات طويلة أوي — قلّلها.');
     }
-    if (dto.unit !== undefined && dto.unit !== null && String(dto.unit).trim() !== ''
-      && !['piece', 'kilo', 'liter', 'pack'].includes(String(dto.unit).trim())) {
-      throw new BadRequestException('وحدة البيع مش معروفة — اختر: قطعة أو كيلو أو لتر أو عبوة.');
+    if (
+      dto.unit !== undefined &&
+      dto.unit !== null &&
+      String(dto.unit).trim() !== '' &&
+      !['piece', 'kilo', 'liter', 'pack'].includes(String(dto.unit).trim())
+    ) {
+      throw new BadRequestException(
+        'وحدة البيع مش معروفة — اختر: قطعة أو كيلو أو لتر أو عبوة.',
+      );
     }
   }
 
@@ -3397,133 +4913,277 @@ export class CatalogService {
   // ولا صفوف. التوليد يحفظ معاينة معلّقة (preview) في
   // ai_product_image_variants ولا يكتب على المنتج أبدًا؛ الموافقة
   // الصريحة وحدها ترفعها لتخزين الصور وتنشر رابطها على المنتج.
-  private aiImageRepo() { return this.ds.getRepository(AiProductImageVariant); }
-  private async assertAiImageVendor(vendorId: string, userId: string, isAdmin: boolean, perm: string) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+  private aiImageRepo() {
+    return this.ds.getRepository(AiProductImageVariant);
+  }
+  private async assertAiImageVendor(
+    vendorId: string,
+    userId: string,
+    isAdmin: boolean,
+    perm: string,
+  ) {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== userId && !isAdmin
-      && !(await this.teamHasProductPerm(userId, vendorId, perm))) {
+    if (
+      v.ownerId !== userId &&
+      !isAdmin &&
+      !(await this.teamHasProductPerm(userId, vendorId, perm))
+    ) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     if (!isAdmin && v.status === 'suspended') {
-      throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
     }
-    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    if (!isAdmin && isActivityFrozen(v))
+      throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     return v;
   }
   private aiImagePresent(row: AiProductImageVariant, quotaRemaining: number) {
     return {
-      variantId: row.id, state: row.state, publishable: row.state === 'approved',
-      labelAr: AI_IMAGE_LABEL_AR, labelEn: AI_IMAGE_LABEL_EN,
-      messageAr: AI_IMAGE_STATE_AR[row.state === 'preview' ? 'preview' : row.state],
+      variantId: row.id,
+      state: row.state,
+      publishable: row.state === 'approved',
+      labelAr: AI_IMAGE_LABEL_AR,
+      labelEn: AI_IMAGE_LABEL_EN,
+      messageAr:
+        AI_IMAGE_STATE_AR[row.state === 'preview' ? 'preview' : row.state],
       imageUrl: row.state === 'approved' ? row.publishedUrl : row.imageData,
-      productId: row.productId ?? null, quotaRemaining,
+      productId: row.productId ?? null,
+      quotaRemaining,
     };
   }
   async aiImageStatus(vendorId: string, userId: string, isAdmin = false) {
-    await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.create');
-    const { config } = resolveAiImageProvider(process.env, fetch as never);
+    await this.assertAiImageVendor(
+      vendorId,
+      userId,
+      isAdmin,
+      'products.create',
+    );
+    const { config } = resolveAiImageProvider(process.env, fetch);
     const dayKey = cairoDayStr(new Date())!;
-    const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
+    const used = await this.aiImageRepo().count({
+      where: { vendorId, dayKey },
+    });
     const pending = await this.aiImageRepo().find({
-      where: { vendorId, state: 'preview' }, order: { createdAt: 'DESC' }, take: 5,
+      where: { vendorId, state: 'preview' },
+      order: { createdAt: 'DESC' },
+      take: 5,
     });
     const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
     return {
-      state: config.enabled ? 'idle' : 'disabled', enabled: config.enabled,
+      state: config.enabled ? 'idle' : 'disabled',
+      enabled: config.enabled,
       messageAr: AI_IMAGE_STATE_AR[config.enabled ? 'idle' : 'disabled'],
-      labelAr: AI_IMAGE_LABEL_AR, labelEn: AI_IMAGE_LABEL_EN,
-      dailyLimit: config.dailyLimitPerActivity, quotaRemaining,
+      labelAr: AI_IMAGE_LABEL_AR,
+      labelEn: AI_IMAGE_LABEL_EN,
+      dailyLimit: config.dailyLimitPerActivity,
+      quotaRemaining,
       pending: pending.map((r) => this.aiImagePresent(r, quotaRemaining)),
     };
   }
-  async generateAiProductImage(vendorId: string, userId: string,
-    body: { nameAr?: unknown; description?: unknown; productId?: unknown }, isAdmin = false) {
-    const v = await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.create');
-    const { config, provider } = resolveAiImageProvider(process.env, fetch as never);
+  async generateAiProductImage(
+    vendorId: string,
+    userId: string,
+    body: { nameAr?: unknown; description?: unknown; productId?: unknown },
+    isAdmin = false,
+  ) {
+    const v = await this.assertAiImageVendor(
+      vendorId,
+      userId,
+      isAdmin,
+      'products.create',
+    );
+    const { config, provider } = resolveAiImageProvider(process.env, fetch);
     const dayKey = cairoDayStr(new Date())!;
-    const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
+    const used = await this.aiImageRepo().count({
+      where: { vendorId, dayKey },
+    });
     const quotaRemaining = Math.max(0, config.dailyLimitPerActivity - used);
     const base = {
-      publishable: false, labelAr: AI_IMAGE_LABEL_AR, labelEn: AI_IMAGE_LABEL_EN,
-      imageUrl: null as string | null, variantId: null as string | null, quotaRemaining,
+      publishable: false,
+      labelAr: AI_IMAGE_LABEL_AR,
+      labelEn: AI_IMAGE_LABEL_EN,
+      imageUrl: null as string | null,
+      variantId: null as string | null,
+      quotaRemaining,
     };
     if (!config.enabled || provider.name === 'none') {
-      return { ...base, state: 'disabled', messageAr: AI_IMAGE_STATE_AR.disabled };
+      return {
+        ...base,
+        state: 'disabled',
+        messageAr: AI_IMAGE_STATE_AR.disabled,
+      };
     }
     const nameAr = typeof body?.nameAr === 'string' ? body.nameAr.trim() : '';
-    const description = typeof body?.description === 'string' ? body.description : null;
+    const description =
+      typeof body?.description === 'string' ? body.description : null;
     let productId: string | null = null;
     if (typeof body?.productId === 'string' && body.productId) {
-      if (!UUID_RE.test(body.productId)) throw new NotFoundException('المنتج غير موجود');
+      if (!UUID_RE.test(body.productId))
+        throw new NotFoundException('المنتج غير موجود');
       const p = await this.products.findOne({ where: { id: body.productId } });
-      if (!p || p.vendorId !== vendorId) throw new NotFoundException('المنتج غير موجود');
+      if (!p || p.vendorId !== vendorId)
+        throw new NotFoundException('المنتج غير موجود');
       productId = p.id;
     }
-    const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
-    const prompt = buildAiImagePrompt({ nameAr, description, categoryName: cat?.nameAr ?? null });
-    if (!prompt) throw new BadRequestException('اكتب اسم المنتج الأول عشان نولّد له صورة.');
+    const cat = v.categoryId
+      ? await this.cats.findOne({ where: { id: v.categoryId } })
+      : null;
+    const prompt = buildAiImagePrompt({
+      nameAr,
+      description,
+      categoryName: cat?.nameAr ?? null,
+    });
+    if (!prompt)
+      throw new BadRequestException('اكتب اسم المنتج الأول عشان نولّد له صورة.');
     if (quotaRemaining <= 0) {
-      return { ...base, state: 'quota_exhausted', quotaRemaining: 0, messageAr: AI_IMAGE_STATE_AR.quota_exhausted };
+      return {
+        ...base,
+        state: 'quota_exhausted',
+        quotaRemaining: 0,
+        messageAr: AI_IMAGE_STATE_AR.quota_exhausted,
+      };
     }
     let imageUrl: string;
     try {
-      ({ imageUrl } = await provider.generate(prompt, AbortSignal.timeout(60_000)));
+      ({ imageUrl } = await provider.generate(
+        prompt,
+        AbortSignal.timeout(60_000),
+      ));
     } catch (e) {
-      const state = e instanceof AiImageQuotaError ? 'quota_exhausted' : 'failed';
+      const state =
+        e instanceof AiImageQuotaError ? 'quota_exhausted' : 'failed';
       return { ...base, state, messageAr: AI_IMAGE_STATE_AR[state] };
     }
-    const row = await this.aiImageRepo().save(this.aiImageRepo().create({
-      vendorId, productId, requestedBy: userId, state: 'preview',
-      provider: provider.name, prompt, imageData: imageUrl, dayKey,
-    }));
+    const row = await this.aiImageRepo().save(
+      this.aiImageRepo().create({
+        vendorId,
+        productId,
+        requestedBy: userId,
+        state: 'preview',
+        provider: provider.name,
+        prompt,
+        imageData: imageUrl,
+        dayKey,
+      }),
+    );
     return this.aiImagePresent(row, quotaRemaining - 1);
   }
-  private async aiImageVariantForDecision(vendorId: string, variantId: string,
-    userId: string, isAdmin: boolean) {
-    await this.assertAiImageVendor(vendorId, userId, isAdmin, 'products.update');
-    if (!UUID_RE.test(variantId)) throw new NotFoundException('الصورة المعلّقة غير موجودة');
+  private async aiImageVariantForDecision(
+    vendorId: string,
+    variantId: string,
+    userId: string,
+    isAdmin: boolean,
+  ) {
+    await this.assertAiImageVendor(
+      vendorId,
+      userId,
+      isAdmin,
+      'products.update',
+    );
+    if (!UUID_RE.test(variantId))
+      throw new NotFoundException('الصورة المعلّقة غير موجودة');
     const row = await this.aiImageRepo().findOne({ where: { id: variantId } });
-    if (!row || row.vendorId !== vendorId) throw new NotFoundException('الصورة المعلّقة غير موجودة');
+    if (!row || row.vendorId !== vendorId)
+      throw new NotFoundException('الصورة المعلّقة غير موجودة');
     if (row.state !== 'preview') {
-      throw new BadRequestException('الصورة دي اتاخد قرار فيها قبل كده — ولّد غيرها لو عاوز صورة جديدة.');
+      throw new BadRequestException(
+        'الصورة دي اتاخد قرار فيها قبل كده — ولّد غيرها لو عاوز صورة جديدة.',
+      );
     }
     return row;
   }
   /** الموافقة الصريحة وحدها تنشر: رفع لتخزين الصور ثم كتابة الرابط
    *  على المنتج (إن وُجد). فشل التخزين = تفضل معلّقة بلا نشر كاذب. */
-  async approveAiProductImage(vendorId: string, variantId: string, userId: string, isAdmin = false) {
-    const row = await this.aiImageVariantForDecision(vendorId, variantId, userId, isAdmin);
-    const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(row.imageData);
-    if (!m) throw new BadRequestException('الصورة المعلّقة مش صالحة للنشر — ولّد غيرها.');
+  async approveAiProductImage(
+    vendorId: string,
+    variantId: string,
+    userId: string,
+    isAdmin = false,
+  ) {
+    const row = await this.aiImageVariantForDecision(
+      vendorId,
+      variantId,
+      userId,
+      isAdmin,
+    );
+    const m = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(
+      row.imageData,
+    );
+    if (!m)
+      throw new BadRequestException(
+        'الصورة المعلّقة مش صالحة للنشر — ولّد غيرها.',
+      );
     const buffer = Buffer.from(m[2], 'base64');
-    const up = await this.uploads.uploadPhoto(userId, {
-      buffer, mimetype: m[1], size: buffer.length, originalname: 'ai-product-image',
-    } as never, 'product');
-    row.state = 'approved'; row.publishedUrl = up.url;
-    row.decidedBy = userId; row.decidedAt = new Date();
+    const up = await this.uploads.uploadPhoto(
+      userId,
+      {
+        buffer,
+        mimetype: m[1],
+        size: buffer.length,
+        originalname: 'ai-product-image',
+      },
+      'product',
+    );
+    row.state = 'approved';
+    row.publishedUrl = up.url;
+    row.decidedBy = userId;
+    row.decidedAt = new Date();
     await this.aiImageRepo().save(row);
     if (row.productId) {
       const p = await this.products.findOne({ where: { id: row.productId } });
-      if (p && p.vendorId === vendorId) { p.imageUrl = up.url; await this.products.save(p); }
+      if (p && p.vendorId === vendorId) {
+        p.imageUrl = up.url;
+        await this.products.save(p);
+      }
     }
     const dayKey = cairoDayStr(new Date())!;
-    const used = await this.aiImageRepo().count({ where: { vendorId, dayKey } });
-    const { config } = resolveAiImageProvider(process.env, fetch as never);
-    return this.aiImagePresent(row, Math.max(0, config.dailyLimitPerActivity - used));
+    const used = await this.aiImageRepo().count({
+      where: { vendorId, dayKey },
+    });
+    const { config } = resolveAiImageProvider(process.env, fetch);
+    return this.aiImagePresent(
+      row,
+      Math.max(0, config.dailyLimitPerActivity - used),
+    );
   }
-  async rejectAiProductImage(vendorId: string, variantId: string, userId: string, isAdmin = false) {
-    const row = await this.aiImageVariantForDecision(vendorId, variantId, userId, isAdmin);
-    row.state = 'rejected'; row.decidedBy = userId; row.decidedAt = new Date();
+  async rejectAiProductImage(
+    vendorId: string,
+    variantId: string,
+    userId: string,
+    isAdmin = false,
+  ) {
+    const row = await this.aiImageVariantForDecision(
+      vendorId,
+      variantId,
+      userId,
+      isAdmin,
+    );
+    row.state = 'rejected';
+    row.decidedBy = userId;
+    row.decidedAt = new Date();
     await this.aiImageRepo().save(row);
-    return { ...this.aiImagePresent(row, 0), imageUrl: null, messageAr: AI_IMAGE_STATE_AR.rejected };
+    return {
+      ...this.aiImagePresent(row, 0),
+      imageUrl: null,
+      messageAr: AI_IMAGE_STATE_AR.rejected,
+    };
   }
 
-  async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
+  async createProduct(
+    vendorId: string,
+    ownerId: string,
+    dto: ProductDto,
+    isAdmin = false,
+  ) {
     this.assertProductTextLengths(dto);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // F32 api-contract (F7): the platform owner may stock any vendor's
@@ -3531,8 +5191,11 @@ export class CatalogService {
     // '*'), so the service refusing them with 'النشاط ده مش بتاعك' was a
     // guard/service contradiction. The vendor himself still may only
     // stock his own business.
-    if (v.ownerId !== ownerId && !isAdmin
-      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
+    if (
+      v.ownerId !== ownerId &&
+      !isAdmin &&
+      !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))
+    ) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
@@ -3540,13 +5203,19 @@ export class CatalogService {
     // تدفق التفعيل (2026-12-10): قبل الموافقة/الدفع مفيش صلاحيات
     // تاجر (403) — البوابة قبل فحص الإيقاف عشان الرسالة تبقى واضحة.
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
-    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    if (v.status === 'suspended')
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
     // تجميد النشاط (أحمد 2026-12-11): قراءة فقط — لا رفع منتجات
     // (إنشاء/استيراد) للتاجر وفريقه؛ المالك مستثنى.
-    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    if (!isAdmin && isActivityFrozen(v))
+      throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
     if (dto.categoryId !== v.categoryId) {
-      throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
+      throw new BadRequestException(
+        'المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس',
+      );
     }
     // D-16-01 (audit-decisions-6): نشر المنتجات محظور في قسمي
     // الحكومي والأخبار بس — دليل/قراءة، مفيش منتجات تُنشر فيهم.
@@ -3554,32 +5223,44 @@ export class CatalogService {
     // والوظائف والمبوبة والسيارات بلا دفع لكن النشر فيها مسموح
     // (العقارات بالذات — three-changes T5 بيتعمد 201 لمنتج عقاري).
     const cat = v.categoryId
-      ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+      ? await this.cats.findOne({ where: { id: v.categoryId } })
+      : null;
     if (isNoProductPublishCategorySlug(cat?.slug)) {
-      throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+      throw new BadRequestException(
+        'لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط',
+      );
     }
     // عقد المنتج (F1): سعر>0 + وصف اختياري + oldPrice>السعر + صورة
     // آمنة — على التاجر والموظف المخول والمالك والإعداد الأولي كلهم
     // (كلهم يمرون من هنا)، فلا صفر/سالب يصل DB أو التقارير.
     const contractErr = productContractError(dto);
     if (contractErr) throw new BadRequestException(contractErr);
-    const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
-    const description = typeof rest.description === 'string' ? rest.description.trim() : '';
-    return this.products.save(this.products.create({
-      ...rest, vendorId, sizes: normalizeSizes(sizes),
-      nameAr: rest.nameAr.trim(),
-      description,
-      price: roundPrice(rest.price),
-      oldPrice: rest.oldPrice != null ? roundPrice(rest.oldPrice) : null,
-      // بلا صورة يُقبل ويُعيَّن افتراضي مناسب للوصف/القسم/النوع؛
-      // صاحب الصورة يحتفظ بها كما هي.
-      imageUrl: resolveProductImageForWrite(rest.imageUrl, {
-        nameAr: rest.nameAr, description,
-        categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
-        kind: rest.kind ?? 'product',
+    const { sizes, ...rest } = dto as ProductDto & {
+      sizes?: string[] | string | null;
+    };
+    const description =
+      typeof rest.description === 'string' ? rest.description.trim() : '';
+    return this.products.save(
+      this.products.create({
+        ...rest,
+        vendorId,
+        sizes: normalizeSizes(sizes),
+        nameAr: rest.nameAr.trim(),
+        description,
+        price: roundPrice(rest.price),
+        oldPrice: rest.oldPrice != null ? roundPrice(rest.oldPrice) : null,
+        // بلا صورة يُقبل ويُعيَّن افتراضي مناسب للوصف/القسم/النوع؛
+        // صاحب الصورة يحتفظ بها كما هي.
+        imageUrl: resolveProductImageForWrite(rest.imageUrl, {
+          nameAr: rest.nameAr,
+          description,
+          categorySlug: cat?.slug ?? null,
+          categoryName: cat?.nameAr ?? null,
+          kind: rest.kind ?? 'product',
+        }),
+        quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
       }),
-      quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
-    }));
+    );
   }
 
   /** Ahmed 2026-12-15 — نسخ منتج: نسخة جديدة في نفس النشاط بنفس
@@ -3589,52 +5270,79 @@ export class CatalogService {
    *  موظف نشاط تاني أو عميل لا ينسخ منتج مش بتاعه (403)، والمنتج
    *  الأصلي لازم يكون في نفس النشاط المطلوب النسخ إليه وإلا 404
    *  (لا تسريب لوجود منتجات أنشطة تانية). */
-  async copyProduct(vendorId: string, productId: string, ownerId: string, isAdmin = false) {
+  async copyProduct(
+    vendorId: string,
+    productId: string,
+    ownerId: string,
+    isAdmin = false,
+  ) {
     if (!UUID_RE.test(vendorId) || !UUID_RE.test(productId)) {
       throw new NotFoundException('المنتج غير موجود');
     }
     const src = await this.products.findOne({ where: { id: productId } });
-    if (!src || src.vendorId !== vendorId) throw new NotFoundException('المنتج غير موجود');
+    if (!src || src.vendorId !== vendorId)
+      throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const suffix = ' (نسخة)';
-    const nameAr = (src.nameAr.endsWith(suffix) ? src.nameAr : src.nameAr + suffix)
-      .slice(0, PRODUCT_NAME_MAX);
-    return this.createProduct(vendorId, ownerId, {
-      nameAr,
-      nameEn: src.nameEn ? `${src.nameEn} (Copy)`.slice(0, PRODUCT_NAME_MAX) : null,
-      description: src.description ?? '',
-      descriptionEn: src.descriptionEn ?? null,
-      categoryId: v.categoryId,
-      price: Number(src.price),
-      oldPrice: src.oldPrice != null ? Number(src.oldPrice) : null,
-      unit: src.unit,
-      stock: src.stock,
-      quantityType: src.quantityType,
-      // الصورة الافتراضية الداخلية لا تُنسخ كنص — createProduct
-      // يعيد توليدها؛ صورة حقيقية https تُنسخ كما هي.
-      imageUrl: src.imageUrl && !isDefaultProductImage(src.imageUrl) ? src.imageUrl : '',
-      isAvailable: src.isAvailable,
-      kind: src.kind ?? 'product',
-      sizes: src.sizes ?? null,
-    } as ProductDto, isAdmin);
+    const nameAr = (
+      src.nameAr.endsWith(suffix) ? src.nameAr : src.nameAr + suffix
+    ).slice(0, PRODUCT_NAME_MAX);
+    return this.createProduct(
+      vendorId,
+      ownerId,
+      {
+        nameAr,
+        nameEn: src.nameEn
+          ? `${src.nameEn} (Copy)`.slice(0, PRODUCT_NAME_MAX)
+          : null,
+        description: src.description ?? '',
+        descriptionEn: src.descriptionEn ?? null,
+        categoryId: v.categoryId,
+        price: Number(src.price),
+        oldPrice: src.oldPrice != null ? Number(src.oldPrice) : null,
+        unit: src.unit,
+        stock: src.stock,
+        quantityType: src.quantityType,
+        // الصورة الافتراضية الداخلية لا تُنسخ كنص — createProduct
+        // يعيد توليدها؛ صورة حقيقية https تُنسخ كما هي.
+        imageUrl:
+          src.imageUrl && !isDefaultProductImage(src.imageUrl)
+            ? src.imageUrl
+            : '',
+        isAvailable: src.isAvailable,
+        kind: src.kind ?? 'product',
+        sizes: src.sizes ?? null,
+      },
+      isAdmin,
+    );
   }
 
   /** Phase A-1 — قالب Excel جاهز للتنزيل. ملف فاضي لا ينشر شيئًا،
    *  فبوابة التفعيل/الاشتراك لا تنطبق (التاجر يجهّز ملفه وهو
    *  مستني)، لكن الملكية/صلاحية الفريق وقسم منع النشر تنطبق. */
-  async productImportTemplate(vendorId: string, ownerId: string, isAdmin = false): Promise<Buffer> {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+  async productImportTemplate(
+    vendorId: string,
+    ownerId: string,
+    isAdmin = false,
+  ): Promise<Buffer> {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== ownerId && !isAdmin
-      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
+    if (
+      v.ownerId !== ownerId &&
+      !isAdmin &&
+      !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))
+    ) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     if (v.categoryId) {
       const cat = await this.cats.findOne({ where: { id: v.categoryId } });
       if (isNoProductPublishCategorySlug(cat?.slug)) {
-        throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+        throw new BadRequestException(
+          'لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط',
+        );
       }
     }
     return buildProductTemplateXlsx();
@@ -3656,26 +5364,46 @@ export class CatalogService {
   private limiter?: SharedLimiter;
   private async assertImportRate(ownerId: string) {
     this.limiter ??= sharedLimiter();
-    if (!(await this.limiter.reserve(`import:${ownerId}`, 20, 60 * 60 * 1000))) {
-      throw new BadRequestException('استوردت ملفات كتير في وقت قصير — استنى شوية وحاول تاني');
+    if (
+      !(await this.limiter.reserve(`import:${ownerId}`, 20, 60 * 60 * 1000))
+    ) {
+      throw new BadRequestException(
+        'استوردت ملفات كتير في وقت قصير — استنى شوية وحاول تاني',
+      );
     }
   }
 
   /** بوابات الاستيراد المشتركة (معاينة وتأكيد بنفس الحكم). */
-  private async assertImportGates(vendorId: string, ownerId: string, isAdmin: boolean) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+  private async assertImportGates(
+    vendorId: string,
+    ownerId: string,
+    isAdmin: boolean,
+  ) {
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== ownerId && !isAdmin
-      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
+    if (
+      v.ownerId !== ownerId &&
+      !isAdmin &&
+      !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))
+    ) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
-    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
-    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
-    const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+    if (v.status === 'suspended')
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
+    if (!isAdmin && isActivityFrozen(v))
+      throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    const cat = v.categoryId
+      ? await this.cats.findOne({ where: { id: v.categoryId } })
+      : null;
     if (isNoProductPublishCategorySlug(cat?.slug)) {
-      throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+      throw new BadRequestException(
+        'لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط',
+      );
     }
     return { v, cat };
   }
@@ -3686,7 +5414,9 @@ export class CatalogService {
     mapping?: Partial<Record<ProductImportField, number>>,
   ) {
     if (!file || !file.buffer?.length) {
-      throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.');
+      throw new BadRequestException(
+        'اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.',
+      );
     }
     if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
       throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
@@ -3694,10 +5424,13 @@ export class CatalogService {
     try {
       const grid = parseProductImportFile(file.buffer, file.originalname || '');
       return validateProductImport(grid, {
-        categoryName: cat?.nameAr ?? null, categorySlug: cat?.slug ?? null, mapping,
+        categoryName: cat?.nameAr ?? null,
+        categorySlug: cat?.slug ?? null,
+        mapping,
       });
     } catch (e) {
-      if (e instanceof ProductImportFileError) throw new BadRequestException(e.message);
+      if (e instanceof ProductImportFileError)
+        throw new BadRequestException(e.message);
       throw e;
     }
   }
@@ -3706,7 +5439,8 @@ export class CatalogService {
    *  قاعدة أحمد: التكرار عبر الدفعات مسموح ما لم يختر التاجر التخطي). */
   private async existingProductNames(vendorId: string): Promise<Set<string>> {
     const rows = await this.products.find({
-      where: { vendorId }, select: { nameAr: true },
+      where: { vendorId },
+      select: { nameAr: true },
     });
     return new Set(rows.map((r) => normalizeAr(r.nameAr)));
   }
@@ -3714,9 +5448,11 @@ export class CatalogService {
   /** خطوة المعاينة (٥): تحقق كامل بلا أي كتابة — مطابقة أعمدة،
    *  صفوف سليمة/فاشلة، تكرار داخل الملف ومقابل الموجود. */
   async previewImportProducts(
-    vendorId: string, ownerId: string,
+    vendorId: string,
+    ownerId: string,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    mapping?: Partial<Record<ProductImportField, number>>, isAdmin = false,
+    mapping?: Partial<Record<ProductImportField, number>>,
+    isAdmin = false,
   ) {
     const { cat } = await this.assertImportGates(vendorId, ownerId, isAdmin);
     await this.assertImportRate(ownerId);
@@ -3732,14 +5468,22 @@ export class CatalogService {
       unmappedHeaders: result.unmappedHeaders,
       rows: [
         ...result.valid.map(({ row, data }) => ({
-          row, status: 'valid' as const, name: data.nameAr, price: data.price,
+          row,
+          status: 'valid' as const,
+          name: data.nameAr,
+          price: data.price,
           existingDuplicate: existing.has(normalizeAr(data.nameAr)),
-          warnings: warnByRow.get(row) ?? [], errors: [] as string[],
+          warnings: warnByRow.get(row) ?? [],
+          errors: [] as string[],
         })),
         ...result.errors.map((e) => ({
-          row: e.row, status: 'error' as const, name: e.name, price: null,
+          row: e.row,
+          status: 'error' as const,
+          name: e.name,
+          price: null,
           existingDuplicate: !!e.name && existing.has(normalizeAr(e.name)),
-          warnings: [] as string[], errors: e.errors,
+          warnings: [] as string[],
+          errors: e.errors,
         })),
       ].sort((a, b) => a.row - b.row),
       errors: result.errors,
@@ -3748,9 +5492,11 @@ export class CatalogService {
   }
 
   async importProducts(
-    vendorId: string, ownerId: string,
+    vendorId: string,
+    ownerId: string,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    _allowDuplicates: boolean, isAdmin = false,
+    _allowDuplicates: boolean,
+    isAdmin = false,
     options?: {
       mapping?: Partial<Record<ProductImportField, number>>;
       duplicateStrategy?: 'allow' | 'skip_existing';
@@ -3770,7 +5516,11 @@ export class CatalogService {
       const existing = await this.existingProductNames(vendorId);
       valid = valid.filter(({ row, data }) => {
         if (existing.has(normalizeAr(data.nameAr))) {
-          skipped.push({ row, name: data.nameAr, reason: 'الاسم موجود عندك من قبل — اتخطى حسب اختيارك.' });
+          skipped.push({
+            row,
+            name: data.nameAr,
+            reason: 'الاسم موجود عندك من قبل — اتخطى حسب اختيارك.',
+          });
           return false;
         }
         return true;
@@ -3780,25 +5530,38 @@ export class CatalogService {
     if (valid.length) {
       const saved = await this.ds.transaction(async (manager) => {
         const repo = manager.getRepository(Product);
-        return repo.save(valid.map(({ data }) => repo.create({
-          ...data, vendorId, categoryId: v.categoryId,
-          imageUrl: resolveProductImageForWrite(data.imageUrl, {
-            nameAr: data.nameAr, description: data.description,
-            categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
-            kind: data.kind,
-          }),
-        })));
+        return repo.save(
+          valid.map(({ data }) =>
+            repo.create({
+              ...data,
+              vendorId,
+              categoryId: v.categoryId,
+              imageUrl: resolveProductImageForWrite(data.imageUrl, {
+                nameAr: data.nameAr,
+                description: data.description,
+                categorySlug: cat?.slug ?? null,
+                categoryName: cat?.nameAr ?? null,
+                kind: data.kind,
+              }),
+            }),
+          ),
+        );
       });
-      saved.forEach((prod, i) => created.push({
-        row: valid[i].row, id: prod.id, name: prod.nameAr,
-      }));
+      saved.forEach((prod, i) =>
+        created.push({
+          row: valid[i].row,
+          id: prod.id,
+          name: prod.nameAr,
+        }),
+      );
     }
     return {
       totalRows: result.totalRows,
       createdCount: created.length,
       failedCount: result.errors.length,
       skippedCount: skipped.length,
-      created, skipped,
+      created,
+      skipped,
       errors: result.errors,
       warnings: result.warnings,
       mapping: result.mapping,
@@ -3810,27 +5573,46 @@ export class CatalogService {
    *  بمعرّفاتها الراجعة من التأكيد، داخل نفس النشاط وبصلاحية حذف.
    *  منتج اتطلب/اتحجز لا يُحذف — يرجع في skipped بسببه. */
   async undoImportProducts(
-    vendorId: string, ownerId: string, productIds: unknown, isAdmin = false,
+    vendorId: string,
+    ownerId: string,
+    productIds: unknown,
+    isAdmin = false,
   ) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (v.ownerId !== ownerId && !isAdmin
-      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.delete'))) {
+    if (
+      v.ownerId !== ownerId &&
+      !isAdmin &&
+      !(await this.teamHasProductPerm(ownerId, vendorId, 'products.delete'))
+    ) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
-    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    if (!isAdmin && isActivityFrozen(v))
+      throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     const ids = Array.isArray(productIds)
-      ? [...new Set(productIds.filter((x): x is string =>
-          typeof x === 'string' && UUID_RE.test(x)))].slice(0, 500)
+      ? [
+          ...new Set(
+            productIds.filter(
+              (x): x is string => typeof x === 'string' && UUID_RE.test(x),
+            ),
+          ),
+        ].slice(0, 500)
       : [];
-    if (!ids.length) throw new BadRequestException('مفيش منتجات من الدفعة دي للتراجع عنها.');
-    const rows = await this.products.find({ where: ids.map((id) => ({ id, vendorId })) });
+    if (!ids.length)
+      throw new BadRequestException('مفيش منتجات من الدفعة دي للتراجع عنها.');
+    const rows = await this.products.find({
+      where: ids.map((id) => ({ id, vendorId })),
+    });
     const found = new Set(rows.map((r) => r.id));
     const deleted: string[] = [];
     const skipped: Array<{ id: string; reason: string }> = ids
       .filter((id) => !found.has(id))
-      .map((id) => ({ id, reason: 'المنتج مش موجود في نشاطك (اتحذف قبل كده أو مش من الدفعة).' }));
+      .map((id) => ({
+        id,
+        reason: 'المنتج مش موجود في نشاطك (اتحذف قبل كده أو مش من الدفعة).',
+      }));
     for (const prod of rows) {
       // P4 (2026-12-17): capture the id BEFORE remove() — TypeORM
       // clears the primary key on the removed entity, so the undo
@@ -3841,7 +5623,11 @@ export class CatalogService {
         await this.products.remove(prod);
         deleted.push(prodId);
       } catch {
-        skipped.push({ id: prodId, reason: 'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.' });
+        skipped.push({
+          id: prodId,
+          reason:
+            'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.',
+        });
       }
     }
     return { deletedCount: deleted.length, deleted, skipped };
@@ -3853,10 +5639,14 @@ export class CatalogService {
   /** عرض المنتجات (F1): منتج قديم بلا صورة (أو بصورة غير آمنة
    *  مخزنة قبل R1-D402) يظهر بصورة افتراضية مناسبة عند القراءة —
    *  بلا حذف ولا إيقاف ولا تعديل للصف؛ صاحب الصورة يحتفظ بها. */
-  private async presentProductRows<T extends Product>(rows: T[]): Promise<Array<T & { imageIsDefault: boolean }>> {
+  private async presentProductRows<T extends Product>(
+    rows: T[],
+  ): Promise<Array<T & { imageIsDefault: boolean }>> {
     if (!rows.length) return rows as Array<T & { imageIsDefault: boolean }>;
     // DTO نحيف: أعمدة الأقسام اللازمة للصورة الافتراضية بس.
-    const cats = await this.cats.find({ select: { id: true, slug: true, nameAr: true } });
+    const cats = await this.cats.find({
+      select: { id: true, slug: true, nameAr: true },
+    });
     const byId = new Map(cats.map((c) => [c.id, c]));
     return rows.map((p) => {
       const cat = byId.get(p.categoryId);
@@ -3872,21 +5662,35 @@ export class CatalogService {
       return slimProductForList({
         ...p,
         nameAr: nm.ar || p.nameAr,
-        nameEn: p.nameEn?.trim() ? p.nameEn : (nm.en || null),
+        nameEn: p.nameEn?.trim() ? p.nameEn : nm.en || null,
         description: p.description?.trim()
-          ? p.description : (ds.ar || p.description || null),
-        descriptionAr: p.descriptionAr?.trim() ? p.descriptionAr : (ds.ar || null),
+          ? p.description
+          : ds.ar || p.description || null,
+        descriptionAr: p.descriptionAr?.trim()
+          ? p.descriptionAr
+          : ds.ar || null,
         descriptionEn: p.descriptionEn?.trim()
-          ? p.descriptionEn : (ds.en || null),
+          ? p.descriptionEn
+          : ds.en || null,
         imageUrl: presentProductImage({
-          ...p, categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
+          ...p,
+          categorySlug: cat?.slug ?? null,
+          categoryName: cat?.nameAr ?? null,
         }),
       });
     });
   }
 
-  private async attachProductFlags<T extends { id: string }>(rows: T[], caller?: AuthedUser): Promise<Array<T & { isFavorite: boolean; watchingStock: boolean }>> {
-    if (!caller) return rows.map((r) => ({ ...r, isFavorite: false, watchingStock: false }));
+  private async attachProductFlags<T extends { id: string }>(
+    rows: T[],
+    caller?: AuthedUser,
+  ): Promise<Array<T & { isFavorite: boolean; watchingStock: boolean }>> {
+    if (!caller)
+      return rows.map((r) => ({
+        ...r,
+        isFavorite: false,
+        watchingStock: false,
+      }));
     const [fav, watching] = await Promise.all([
       this.favorites.favoriteIds(caller.id),
       this.stockWatch.watchingIds(caller.id),
@@ -3894,7 +5698,9 @@ export class CatalogService {
     const favSet = new Set(fav.products);
     const watchSet = new Set(watching);
     return rows.map((r) => ({
-      ...r, isFavorite: favSet.has(r.id), watchingStock: watchSet.has(r.id),
+      ...r,
+      isFavorite: favSet.has(r.id),
+      watchingStock: watchSet.has(r.id),
     }));
   }
 
@@ -3904,16 +5710,26 @@ export class CatalogService {
    *  unfiltered (the vendor owner must see his own pending products
    *  in his panel; R22 W1 relies on this); everyone else gets
    *  approved-only — the same ownVendor rule as listProducts. */
-  async listVendorProducts(vendorId: string, caller?: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
+  async listVendorProducts(
+    vendorId: string,
+    caller?: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
     // R55: a non-UUID vendorId can match no vendor (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) return [];
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) return [];
-    const privileged = !!caller && (caller.id === v.ownerId || caller.role === 'admin');
+    const privileged =
+      !!caller && (caller.id === v.ownerId || caller.role === 'admin');
     if (!privileged && v.status !== 'approved') return [];
     const pg = parsePagination(page);
-    const rows = await this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+    const rows = await this.products.find({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
+    });
     return this.attachProductFlags(await this.presentProductRows(rows), caller);
   }
   /** Public product catalog (optional vendor filter) — the app boots its
@@ -3936,7 +5752,16 @@ export class CatalogService {
    *  holds 0 products, so the gap hid 0 rows — but the query
    *  definitions still diverged; getProduct/listVendorProducts
    *  already treat admin as privileged, this list was the outlier). */
-  async listProducts(vendorId?: string, caller?: AuthedUser, opts?: { favoritesFirst?: boolean; limit?: unknown; offset?: unknown; page?: unknown }) {
+  async listProducts(
+    vendorId?: string,
+    caller?: AuthedUser,
+    opts?: {
+      favoritesFirst?: boolean;
+      limit?: unknown;
+      offset?: unknown;
+      page?: unknown;
+    },
+  ) {
     // R55: a non-UUID vendorId can match no product (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (vendorId && !UUID_RE.test(vendorId)) return [];
@@ -3946,9 +5771,9 @@ export class CatalogService {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
       ownVendor = !!v && v.ownerId === caller.id;
     }
-    const qb = this.products.createQueryBuilder('p')
-      .leftJoin('p.vendor', 'v');
-    if (!ownVendor && !isAdmin) qb.where('v.status = :approved', { approved: 'approved' });
+    const qb = this.products.createQueryBuilder('p').leftJoin('p.vendor', 'v');
+    if (!ownVendor && !isAdmin)
+      qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
     // ULTIMATE-PERF (2026-12-12, measured local, 20,022 products):
     // the list loaded EVERY product, reloaded every vendor for the
@@ -3973,23 +5798,37 @@ export class CatalogService {
     if (!dbPage && !ownVendor && !isAdmin && rows.length) {
       const vids = [...new Set(rows.map((r) => r.vendorId))];
       const vs = await this.vendors.find({ where: vids.map((id) => ({ id })) });
-      const inactive = await this.inactiveCategoryIds(vs.map((v) => v.categoryId));
+      const inactive = await this.inactiveCategoryIds(
+        vs.map((v) => v.categoryId),
+      );
       if (inactive.size) {
         const catByVendor = new Map(vs.map((v) => [v.id, v.categoryId]));
-        rows = rows.filter((r) => !inactive.has(catByVendor.get(r.vendorId) ?? ''));
+        rows = rows.filter(
+          (r) => !inactive.has(catByVendor.get(r.vendorId) ?? ''),
+        );
       }
     }
     // ترقيم صفحات: القصّ بعد بوابة الأقسام وقبل الإثراء/الأعلام.
     // favoritesFirst يرتّب أولًا ثم يقصّ (يحتاج الأعلام)، وغيره
     // يقصّ مباشرة فلا تُثرى إلا صفحة واحدة.
     if (opts?.favoritesFirst && caller) {
-      const flagged = await this.attachProductFlags(await this.presentProductRows(rows), caller);
+      const flagged = await this.attachProductFlags(
+        await this.presentProductRows(rows),
+        caller,
+      );
       return paginateArray(
-        [...flagged.filter((r) => r.isFavorite), ...flagged.filter((r) => !r.isFavorite)], pg);
+        [
+          ...flagged.filter((r) => r.isFavorite),
+          ...flagged.filter((r) => !r.isFavorite),
+        ],
+        pg,
+      );
     }
     // ULTIMATE-PERF: dbPage rows are already the page (SQL LIMIT).
     return this.attachProductFlags(
-      await this.presentProductRows(dbPage ? rows : paginateArray(rows, pg)), caller);
+      await this.presentProductRows(dbPage ? rows : paginateArray(rows, pg)),
+      caller,
+    );
   }
   /** Fix round 23 (X3): a pending vendor's product was fetchable by
    *  id by anyone. A product whose vendor is not approved is a 404
@@ -4001,24 +5840,48 @@ export class CatalogService {
     const p = await this.products.findOne({ where: { id } });
     if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
-    const privileged = !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
-    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('المنتج غير موجود');
+    const privileged =
+      !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
+    if (v && v.status !== 'approved' && !privileged)
+      throw new NotFoundException('المنتج غير موجود');
     // بوابات الأقسام: منتج نشاط في قسم معطّل = 404 للعامة بالرابط المباشر.
     if (v && !privileged) {
-      const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
-      if (!isCategoryActive(cat)) throw new NotFoundException('المنتج غير موجود');
+      const cat = v.categoryId
+        ? await this.cats.findOne({ where: { id: v.categoryId } })
+        : null;
+      if (!isCategoryActive(cat))
+        throw new NotFoundException('المنتج غير موجود');
     }
-    const [flagged] = await this.attachProductFlags(await this.presentProductRows([p]), caller);
+    const [flagged] = await this.attachProductFlags(
+      await this.presentProductRows([p]),
+      caller,
+    );
     return flagged;
   }
   async updateProduct(id: string, ownerId: string, rawDto: UpdateProductDto) {
     // R4-D460: whitelist before Object.assign(p, rest) below —
     // vendorId/id/createdAt can never be mass-assigned.
-    const dto = pickAllowed(rawDto, ['nameAr', 'description', 'nameEn', 'descriptionEn', 'categoryId', 'price', 'oldPrice', 'unit', 'stock', 'quantityType', 'imageUrl', 'isAvailable', 'kind', 'sizes']);
+    const dto = pickAllowed(rawDto, [
+      'nameAr',
+      'description',
+      'nameEn',
+      'descriptionEn',
+      'categoryId',
+      'price',
+      'oldPrice',
+      'unit',
+      'stock',
+      'quantityType',
+      'imageUrl',
+      'isAvailable',
+      'kind',
+      'sizes',
+    ]);
     this.assertProductTextLengths(dto);
     // R4-D462 (train 19): service ceiling too (direct callers bypass DTO).
     if (dto.price !== undefined) assertMoneyCap(dto.price, 'سعر المنتج');
-    if (dto.oldPrice !== undefined && dto.oldPrice !== null) assertMoneyCap(dto.oldPrice, 'السعر القديم');
+    if (dto.oldPrice !== undefined && dto.oldPrice !== null)
+      assertMoneyCap(dto.oldPrice, 'السعر القديم');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المنتج غير موجود');
     const p = await this.products.findOne({ where: { id } });
@@ -4031,26 +5894,36 @@ export class CatalogService {
     if (!v) throw new ForbiddenException('المنتج ده مش بتاعك');
     if (v.ownerId !== ownerId) {
       const me = await this.users.findOne({ where: { id: ownerId } });
-      if ((!me || me.role !== 'admin')
-        && !(await this.teamHasProductPerm(ownerId, v.id, 'products.update'))) {
+      if (
+        (!me || me.role !== 'admin') &&
+        !(await this.teamHasProductPerm(ownerId, v.id, 'products.update'))
+      ) {
         throw new ForbiddenException('المنتج ده مش بتاعك');
       }
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
-    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    if (v.status === 'suspended')
+      throw new BadRequestException(
+        'النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي',
+      );
     // تجميد النشاط (أحمد 2026-12-11): لا تعديل منتج ولا خفض/تغيير
     // سعر للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
     if (isActivityFrozen(v)) {
       const actor = await this.users.findOne({ where: { id: ownerId } });
-      if (!actor || actor.role !== 'admin') throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+      if (!actor || actor.role !== 'admin')
+        throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل منتج لقسم تاني مرفوض.
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
-      throw new BadRequestException('المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
+      throw new BadRequestException(
+        'المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس',
+      );
     }
     const oldStock = p.stock;
     const oldAvailable = p.isAvailable;
-    const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
+    const { sizes, ...rest } = dto as Partial<ProductDto> & {
+      sizes?: string[] | string | null;
+    };
     // عقد المنتج (F1) على الحالة النهائية المدمجة: التعديل لا يفرّغ
     // الوصف/السعر، وتعديل منتج قديم ناقص (بلا وصف أو سعر صفر/سالب
     // أو oldPrice وهمي) يلزم إكماله في نفس التعديل — وإلا رفض عربي
@@ -4061,35 +5934,46 @@ export class CatalogService {
       nameAr: rest.nameAr !== undefined ? rest.nameAr : p.nameAr,
       price: rest.price !== undefined ? rest.price : Number(p.price),
       oldPrice: rest.oldPrice !== undefined ? rest.oldPrice : p.oldPrice,
-      description: rest.description !== undefined ? rest.description : p.description,
+      description:
+        rest.description !== undefined ? rest.description : p.description,
       // صورة قديمة غير آمنة مخزنة قبل الإصلاح لا تحبس التعديل:
       // تُعامل كبلا صورة وتُستبدل بالافتراضي عند الحفظ.
-      imageUrl: rest.imageUrl !== undefined ? rest.imageUrl
-        : (presentProductImage(p) === p.imageUrl ? p.imageUrl : ''),
+      imageUrl:
+        rest.imageUrl !== undefined
+          ? rest.imageUrl
+          : presentProductImage(p) === p.imageUrl
+            ? p.imageUrl
+            : '',
     };
     const contractErr = productContractError(merged);
     if (contractErr) throw new BadRequestException(contractErr);
     const cat = v.categoryId
-      ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+      ? await this.cats.findOne({ where: { id: v.categoryId } })
+      : null;
     for (const k of Object.keys(rest)) {
       if ((rest as Record<string, unknown>)[k] === undefined) {
         delete (rest as Record<string, unknown>)[k];
       }
     }
     Object.assign(p, rest);
-    p.nameAr = (merged.nameAr as string).trim();
-    p.description = typeof merged.description === 'string' ? merged.description.trim() : '';
-    p.price = roundPrice(merged.price as number);
-    p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice as number) : null;
+    p.nameAr = merged.nameAr.trim();
+    p.description =
+      typeof merged.description === 'string' ? merged.description.trim() : '';
+    p.price = roundPrice(merged.price);
+    p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice) : null;
     p.imageUrl = resolveProductImageForWrite(merged.imageUrl, {
-      nameAr: p.nameAr, description: p.description,
-      categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
+      nameAr: p.nameAr,
+      description: p.description,
+      categorySlug: cat?.slug ?? null,
+      categoryName: cat?.nameAr ?? null,
       kind: p.kind ?? 'product',
     });
     // نوع الكمية النهائي: خدمة = مفتوحة دائمًا؛ منتج بلا قيمة في
     // التعديل يحتفظ بنوعه الحالي (لا يرجع للافتراضي).
     p.quantityType = normalizeQuantityType(
-      rest.quantityType !== undefined ? rest.quantityType : p.quantityType, p.kind);
+      rest.quantityType !== undefined ? rest.quantityType : p.quantityType,
+      p.kind,
+    );
     // An explicit sizes value (array, comma text, or null) replaces
     // the stored sizes; omitting the key leaves them untouched.
     if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
@@ -4098,7 +5982,11 @@ export class CatalogService {
     // notifies the product's «notify me» watchers (once per stockout
     // event); a >0 → 0 transition arms the next event. Best-effort:
     // a notification failure must never fail the product save itself.
-    try { await this.stockWatch.noteStockChange(saved.id, oldStock, oldAvailable); } catch { /* best effort — the stock write already succeeded */ }
+    try {
+      await this.stockWatch.noteStockChange(saved.id, oldStock, oldAvailable);
+    } catch {
+      /* best effort — the stock write already succeeded */
+    }
     return saved;
   }
   async deleteProduct(id: string, ownerId: string) {
@@ -4114,8 +6002,10 @@ export class CatalogService {
     if (!v) throw new ForbiddenException('المنتج ده مش بتاعك');
     if (v.ownerId !== ownerId) {
       const me = await this.users.findOne({ where: { id: ownerId } });
-      if ((!me || me.role !== 'admin')
-        && !(await this.teamHasProductPerm(ownerId, v.id, 'products.delete'))) {
+      if (
+        (!me || me.role !== 'admin') &&
+        !(await this.teamHasProductPerm(ownerId, v.id, 'products.delete'))
+      ) {
         throw new ForbiddenException('المنتج ده مش بتاعك');
       }
     }
@@ -4123,25 +6013,42 @@ export class CatalogService {
     // للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
     if (isActivityFrozen(v)) {
       const actor = await this.users.findOne({ where: { id: ownerId } });
-      if (!actor || actor.role !== 'admin') throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+      if (!actor || actor.role !== 'admin')
+        throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     }
     await this.products.remove(p);
     // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج
     // (best-effort: فشل التخزين لا يمنع حذف الصف).
-    const productPhotoPath = extractStoragePath(p.imageUrl, [v.ownerId, ownerId]);
+    const productPhotoPath = extractStoragePath(p.imageUrl, [
+      v.ownerId,
+      ownerId,
+    ]);
     if (productPhotoPath) {
-      try { await this.uploads.removeObject(productPhotoPath); } catch { /* best effort — لا يمنع الحذف */ }
+      try {
+        await this.uploads.removeObject(productPhotoPath);
+      } catch {
+        /* best effort — لا يمنع الحذف */
+      }
     }
     // R64 (D5) — صف تدقيق بعد الحذف. editedBy يفرّق حذف التاجر لمنتجه
     // عن حذف المالك (نمط R63): الدور يُقرأ من قاعدة البيانات لا من
     // الـ JWT. التفاصيل: أسماء فقط.
     const actor = await this.users.findOne({ where: { id: ownerId } });
-    await this.audit.save(this.audit.create({
-      actorId: ownerId, actorName: actor?.fullName ?? null,
-      action: 'product.deleted', resourceType: 'product', resourceId: id,
-      resourceName: p.nameAr,
-      details: { nameAr: p.nameAr, vendorId: p.vendorId, editedBy: actor?.role === 'admin' ? 'owner' : 'vendor' },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: ownerId,
+        actorName: actor?.fullName ?? null,
+        action: 'product.deleted',
+        resourceType: 'product',
+        resourceId: id,
+        resourceName: p.nameAr,
+        details: {
+          nameAr: p.nameAr,
+          vendorId: p.vendorId,
+          editedBy: actor?.role === 'admin' ? 'owner' : 'vendor',
+        },
+      }),
+    );
     return { deleted: true };
   }
   async comparePrices(nameAr: string) {
@@ -4149,7 +6056,9 @@ export class CatalogService {
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
-      .where('p.nameAr ILIKE :n', { n: `%${escapeLikePattern(nameAr.slice(0, 200))}%` })
+      .where('p.nameAr ILIKE :n', {
+        n: `%${escapeLikePattern(nameAr.slice(0, 200))}%`,
+      })
       .andWhere('p.isAvailable = true')
       // Fix round 21, pass 2 (D1): no price comparison against a
       // vendor the public cannot buy from yet — pending vendors stay
@@ -4160,13 +6069,18 @@ export class CatalogService {
       // vendors."categoryId" is varchar — the uncast comparison
       // 500'd every compare call (uuid = character varying).
       // Cast like admin/people do (c.id::text = v."categoryId").
-      .andWhere('EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" = true)')
+      .andWhere(
+        'EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" = true)',
+      )
       .orderBy('p.price', 'ASC')
       .take(100) // ultimate-security: unbounded public result set
       .getMany();
     return rows.map((p) => ({
-      productId: p.id, nameAr: p.nameAr, price: Number(p.price),
-      vendorId: p.vendorId, vendorName: (p as Product & { vendor: Vendor }).vendor?.nameAr,
+      productId: p.id,
+      nameAr: p.nameAr,
+      price: Number(p.price),
+      vendorId: p.vendorId,
+      vendorName: (p as Product & { vendor: Vendor }).vendor?.nameAr,
     }));
   }
 
@@ -4193,22 +6107,32 @@ export class CatalogService {
     const rows = await this.products
       .createQueryBuilder('p')
       .where('p.vendorId IN (:...ids)', { ids })
-      .andWhere(like ? '(p.nameAr ILIKE :q OR p.description ILIKE :q)' : '1=1', like ? { q: like } : {})
+      .andWhere(
+        like ? '(p.nameAr ILIKE :q OR p.description ILIKE :q)' : '1=1',
+        like ? { q: like } : {},
+      )
       .orderBy('p.nameAr', 'ASC')
       .take(50)
       .getMany();
     const byId = new Map(pharmacies.map((v) => [v.id, v]));
     return rows.map((p) => ({
-      id: p.id, name: p.nameAr, price: Number(p.price),
+      id: p.id,
+      name: p.nameAr,
+      price: Number(p.price),
       oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
       pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
       vendorId: p.vendorId,
       inStock: p.isAvailable && (isOpenQuantity(p) || p.stock > 0),
-      quantityType: p.quantityType ?? 'limited', stock: p.stock,
+      quantityType: p.quantityType ?? 'limited',
+      stock: p.stock,
       description: p.description ?? null,
       /* R35 (item 51) — drug search results carry the product image
          (the seed carries one per drug); the UI renders it. */
-      imageUrl: presentProductImage({ ...p, categorySlug: 'pharmacies', categoryName: 'الصيدليات' }),
+      imageUrl: presentProductImage({
+        ...p,
+        categorySlug: 'pharmacies',
+        categoryName: 'الصيدليات',
+      }),
     }));
   }
 
@@ -4241,29 +6165,50 @@ export class CatalogService {
     // Last resort: any leftover «تجريبي»/«تجريبية» token (unknown variant).
     t = t.replace(/\s*تجريبي[ة]?\s*/g, ' ');
     t = t.replace(/ — التقييم:[^.]*\.?/g, '');
-    t = t.replace(/\s+([.,])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+    t = t
+      .replace(/\s+([.,])/g, '$1')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
     return t;
   }
 
   async cleanTrialWording() {
     const out: Record<string, number> = {
-      productsRenamed: 0, productsRedescribed: 0,
-      vendorsRenamed: 0, vendorsRedescribed: 0,
+      productsRenamed: 0,
+      productsRedescribed: 0,
+      vendorsRenamed: 0,
+      vendorsRedescribed: 0,
     };
     for (const p of await this.products.find()) {
       let changed = false;
       const name = this.cleanTrialText(p.nameAr);
-      if (typeof name === 'string' && name !== p.nameAr) { p.nameAr = name; out.productsRenamed++; changed = true; }
+      if (typeof name === 'string' && name !== p.nameAr) {
+        p.nameAr = name;
+        out.productsRenamed++;
+        changed = true;
+      }
       const desc = this.cleanTrialText(p.description);
-      if (typeof desc === 'string' && desc !== p.description) { p.description = desc; out.productsRedescribed++; changed = true; }
+      if (typeof desc === 'string' && desc !== p.description) {
+        p.description = desc;
+        out.productsRedescribed++;
+        changed = true;
+      }
       if (changed) await this.products.save(p);
     }
     for (const v of await this.vendors.find()) {
       let changed = false;
       const name = this.cleanTrialText(v.nameAr);
-      if (typeof name === 'string' && name !== v.nameAr) { v.nameAr = name; out.vendorsRenamed++; changed = true; }
+      if (typeof name === 'string' && name !== v.nameAr) {
+        v.nameAr = name;
+        out.vendorsRenamed++;
+        changed = true;
+      }
       const desc = this.cleanTrialText(v.description);
-      if (typeof desc === 'string' && desc !== v.description) { v.description = desc; out.vendorsRedescribed++; changed = true; }
+      if (typeof desc === 'string' && desc !== v.description) {
+        v.description = desc;
+        out.vendorsRedescribed++;
+        changed = true;
+      }
       if (changed) await this.vendors.save(v);
     }
     return out;
@@ -4289,7 +6234,10 @@ export class CatalogService {
     // insert clean duplicates alongside the dirty originals).
     const trial = await this.cleanTrialWording();
     const out: Record<string, number> = {
-      hallFixed: 0, doctorsFixed: 0, doctorVendorsFilled: 0, productsInserted: 0,
+      hallFixed: 0,
+      doctorsFixed: 0,
+      doctorVendorsFilled: 0,
+      productsInserted: 0,
       ...trial,
     };
     const vendors = await this.vendors.find();
@@ -4302,7 +6250,8 @@ export class CatalogService {
     for (const h of halls) {
       if (Number(h.pricePerUnit) === 3000 && Number(h.depositAmount) === 3000) {
         h.pricePerUnit = 10000;
-        h.depositRefundPolicy = 'عربون حجز القاعة 3000 جنيه من إجمالي 10000 جنيه — يُخصم من إجمالي الحجز؛ يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك.';
+        h.depositRefundPolicy =
+          'عربون حجز القاعة 3000 جنيه من إجمالي 10000 جنيه — يُخصم من إجمالي الحجز؛ يُسترد كاملًا عند الإلغاء قبل 7 أيام، ويُسترد 50% عند الإلغاء قبل 3 أيام، ولا يُسترد عند الإلغاء بعد ذلك.';
         await this.resources.save(h);
         out.hallFixed++;
       }
@@ -4311,19 +6260,36 @@ export class CatalogService {
     // Doctor resources (guarded by vendor name; the kids clinic resource
     // «د. أحمد — أطفال» stays 150 / 09:00–17:00 — the E2E suite takes
     // resources[0] by type and assumes those values).
-    const doctorFix: Record<string, { price: number; from: string; to: string }> = {
-      'عيادة د. أحمد سامي — طب الأطفال': { price: 200, from: '17:00', to: '22:00' },
+    const doctorFix: Record<
+      string,
+      { price: number; from: string; to: string }
+    > = {
+      'عيادة د. أحمد سامي — طب الأطفال': {
+        price: 200,
+        from: '17:00',
+        to: '22:00',
+      },
       'مركز النور الطبي': { price: 150, from: '09:00', to: '23:00' },
     };
     for (const [name, fix] of Object.entries(doctorFix)) {
       const v = byName.get(name);
       if (!v) continue;
-      const res = await this.resources.find({ where: { vendorId: v.id, type: 'doctor' } });
+      const res = await this.resources.find({
+        where: { vendorId: v.id, type: 'doctor' },
+      });
       for (const r of res) {
         const wh = r.workingHours;
-        if (Number(r.pricePerUnit) !== fix.price || wh?.from !== fix.from || wh?.to !== fix.to) {
+        if (
+          Number(r.pricePerUnit) !== fix.price ||
+          wh?.from !== fix.from ||
+          wh?.to !== fix.to
+        ) {
           r.pricePerUnit = fix.price;
-          r.workingHours = { from: fix.from, to: fix.to, slotMinutes: wh?.slotMinutes ?? 30 };
+          r.workingHours = {
+            from: fix.from,
+            to: fix.to,
+            slotMinutes: wh?.slotMinutes ?? 30,
+          };
           await this.resources.save(r);
           out.doctorsFixed++;
         }
@@ -4332,13 +6298,17 @@ export class CatalogService {
 
     // Doctor vendors: fill missing description/phone/hours (BIZ_SEED
     // values; the kids clinic vendor was created without any of them).
-    const doctorVendorFill: Record<string, { description: string; hours: string }> = {
+    const doctorVendorFill: Record<
+      string,
+      { description: string; hours: string }
+    > = {
       'عيادة د. أحمد — أطفال': {
         description: 'عيادة أطفال — كشف ومتابعة للأطفال وحديثي الولادة.',
         hours: '9 صباحًا — 5 مساءً',
       },
       'عيادة د. أحمد سامي — طب الأطفال': {
-        description: 'استشاري طب الأطفال وحديثي الولادة. الحجز المسبق بالتليفون.',
+        description:
+          'استشاري طب الأطفال وحديثي الولادة. الحجز المسبق بالتليفون.',
         hours: '5 مساءً — 10 مساءً',
       },
       'مركز النور الطبي': {
@@ -4350,16 +6320,27 @@ export class CatalogService {
       const v = byName.get(name);
       if (!v) continue;
       let changed = false;
-      if (!v.description) { v.description = fill.description; changed = true; }
-      if (!v.hours) { v.hours = fill.hours; changed = true; }
-      if (changed) { await this.vendors.save(v); out.doctorVendorsFilled++; }
+      if (!v.description) {
+        v.description = fill.description;
+        changed = true;
+      }
+      if (!v.hours) {
+        v.hours = fill.hours;
+        changed = true;
+      }
+      if (changed) {
+        await this.vendors.save(v);
+        out.doctorVendorsFilled++;
+      }
     }
 
     // Round-8 products: insert missing ones (match by name + vendor).
     for (const p of ALL_R8_PRODUCTS) {
       const v = byName.get(p.vendorName);
       if (!v) continue;
-      const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr: p.nameAr } });
+      const existing = await this.products.findOne({
+        where: { vendorId: v.id, nameAr: p.nameAr },
+      });
       if (existing) {
         // Fix round 10 follow-up (2026-11-29) — backfill kind on the
         // live rows the seed already created: the 4 seeded car-
@@ -4374,29 +6355,37 @@ export class CatalogService {
         // the seed list only — nothing is guessed from names at
         // runtime, and a row already flagged is untouched.
         // Idempotent; also runs on boot via main.ts.
-        if (p.kind === 'service' && (existing as Product).kind !== 'service') {
-          (existing as Product).kind = 'service';
+        if (p.kind === 'service' && existing.kind !== 'service') {
+          existing.kind = 'service';
           await this.products.save(existing);
           out.productsKindFixed = (out.productsKindFixed ?? 0) + 1;
         }
         // Fix round 35 (D-S3-07/S5-D11) — backfill imageUrl for seeded
         // products whose seed gained a photo after they were inserted
         // (vehicles + shops); a row that already has one is untouched.
-        if (p.imageUrl && !(existing as Product).imageUrl) {
-          (existing as Product).imageUrl = p.imageUrl;
+        if (p.imageUrl && !existing.imageUrl) {
+          existing.imageUrl = p.imageUrl;
           await this.products.save(existing);
           out.productsImageFixed = (out.productsImageFixed ?? 0) + 1;
         }
         continue;
       }
-      await this.products.save(this.products.create({
-        vendorId: v.id, categoryId: v.categoryId, nameAr: p.nameAr,
-        description: p.description, price: p.price,
-        oldPrice: p.oldPrice ?? null, unit: 'piece',
-        stock: p.stock ?? 0, isAvailable: p.isAvailable ?? true,
-        imageUrl: p.imageUrl, kind: p.kind ?? 'product',
-        quantityType: normalizeQuantityType(undefined, p.kind ?? 'product'),
-      }));
+      await this.products.save(
+        this.products.create({
+          vendorId: v.id,
+          categoryId: v.categoryId,
+          nameAr: p.nameAr,
+          description: p.description,
+          price: p.price,
+          oldPrice: p.oldPrice ?? null,
+          unit: 'piece',
+          stock: p.stock ?? 0,
+          isAvailable: p.isAvailable ?? true,
+          imageUrl: p.imageUrl,
+          kind: p.kind ?? 'product',
+          quantityType: normalizeQuantityType(undefined, p.kind ?? 'product'),
+        }),
+      );
       out.productsInserted++;
     }
 
@@ -4414,10 +6403,12 @@ export class CatalogService {
     for (const [vendorName, nameAr, unit] of GROCERY_UNITS) {
       const v = byName.get(vendorName);
       if (!v) continue;
-      const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr } });
+      const existing = await this.products.findOne({
+        where: { vendorId: v.id, nameAr },
+      });
       if (!existing) continue;
-      if (((existing as Product).unit || 'piece') === 'piece') {
-        (existing as Product).unit = unit;
+      if ((existing.unit || 'piece') === 'piece') {
+        existing.unit = unit;
         await this.products.save(existing);
         out.productsUnitFixed = (out.productsUnitFixed ?? 0) + 1;
       }
@@ -4428,23 +6419,56 @@ export class CatalogService {
     // inserted. Guarded: only empty rows, keyed on the seed names.
     // Idempotent; also runs on boot via main.ts.
     const VENDOR_IMG_HEAL: [string, string][] = [
-      ['مطعم دار الضيافة', 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70'],
-      ['سوبر ماركت الخير', 'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=640&q=70'],
-      ['خضار وفاكهة البلد', 'https://images.unsplash.com/photo-1592924357228-91a4daadcfea?auto=format&fit=crop&w=640&q=70'],
-      ['أزياء الأميرة', 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=640&q=70'],
-      ['فون ستور', 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70'],
-      ['عالم الموبايلات والصيانة', 'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70'],
-      ['صيدلية الشفاء', 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70'],
-      ['ملعب النجوم الخماسي', 'https://images.unsplash.com/photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70'],
-      ['مول ديرب التجاري', 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1'],
-      ['العطور الملكية', 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg'],
-      ['معرض النور للسيارات', 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg'],
+      [
+        'مطعم دار الضيافة',
+        'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'سوبر ماركت الخير',
+        'https://images.unsplash.com/photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'خضار وفاكهة البلد',
+        'https://images.unsplash.com/photo-1592924357228-91a4daadcfea?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'أزياء الأميرة',
+        'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'فون ستور',
+        'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'عالم الموبايلات والصيانة',
+        'https://images.unsplash.com/photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'صيدلية الشفاء',
+        'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'ملعب النجوم الخماسي',
+        'https://images.unsplash.com/photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'مول ديرب التجاري',
+        'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1',
+      ],
+      [
+        'العطور الملكية',
+        'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg',
+      ],
+      [
+        'معرض النور للسيارات',
+        'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg',
+      ],
     ];
     for (const [vendorName, imageUrl] of VENDOR_IMG_HEAL) {
       const v = byName.get(vendorName);
       if (!v) continue;
-      if (!(v as Vendor).imageUrl) {
-        (v as Vendor).imageUrl = imageUrl;
+      if (!v.imageUrl) {
+        v.imageUrl = imageUrl;
         await this.vendors.save(v);
         out.vendorImageFixed = (out.vendorImageFixed ?? 0) + 1;
       }
@@ -4458,17 +6482,31 @@ export class CatalogService {
     // vendor's own same-named product is never re-photographed.
     // Idempotent; also runs on boot via main.ts.
     const TRIO_IMG_HEAL: [string, string, string][] = [
-      ['مطعم الشيف — ديرب نجم', 'وجبة فراخ مشوية', 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70'],
-      ['مطعم الشيف — ديرب نجم', 'بيتزا خضار كبيرة', 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Margarita_Pizza.jpg/960px-Margarita_Pizza.jpg'],
-      ['صيدلية النور', 'فيتامين سي 1000', 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70'],
+      [
+        'مطعم الشيف — ديرب نجم',
+        'وجبة فراخ مشوية',
+        'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70',
+      ],
+      [
+        'مطعم الشيف — ديرب نجم',
+        'بيتزا خضار كبيرة',
+        'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Margarita_Pizza.jpg/960px-Margarita_Pizza.jpg',
+      ],
+      [
+        'صيدلية النور',
+        'فيتامين سي 1000',
+        'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70',
+      ],
     ];
     for (const [vendorName, nameAr, imageUrl] of TRIO_IMG_HEAL) {
       const v = byName.get(vendorName);
       if (!v) continue;
-      const existing = await this.products.findOne({ where: { vendorId: v.id, nameAr } });
+      const existing = await this.products.findOne({
+        where: { vendorId: v.id, nameAr },
+      });
       if (!existing) continue;
-      if (!(existing as Product).imageUrl) {
-        (existing as Product).imageUrl = imageUrl;
+      if (!existing.imageUrl) {
+        existing.imageUrl = imageUrl;
         await this.products.save(existing);
         out.productsPhotoFixed = (out.productsPhotoFixed ?? 0) + 1;
       }
@@ -4556,17 +6594,32 @@ export class CatalogService {
 export class CategoriesController {
   constructor(private svc: CatalogService) {}
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@CurrentUser() u?: AuthedUser) { return this.svc.listCategories(u); }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Post() create(@Body(new ValidationPipe({ whitelist: true })) dto: CategoryDto) {
+  @Get()
+  list(@CurrentUser() u?: AuthedUser) {
+    return this.svc.listCategories(u);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Post()
+  create(@Body(new ValidationPipe({ whitelist: true })) dto: CategoryDto) {
     return this.svc.createCategory(dto);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Patch(':id') update(@Param('id') id: string, @Body() dto: UpdateCategoryDto, @CurrentUser() u: AuthedUser) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdateCategoryDto,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.updateCategory(id, dto, u?.id ?? null);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteCategory(id, u); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteCategory(id, u);
+  }
 }
 
 /** Fix round 21, pass 2 (D1) — product creation on a vendor.
@@ -4589,28 +6642,47 @@ export class CreateProductGuard implements CanActivate {
   constructor(@InjectDataSource() private ds: DataSource) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest();
-    const user = req.user as AuthedUser | undefined;
+    const req = ctx
+      .switchToHttp()
+      .getRequest<{ user?: AuthedUser; params?: { id?: string } }>();
+    const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
     const { permissions } = await effectivePermissions(this.ds, user);
     // Timed option toggles: a global/user disable vetoes
     // products.create here too (this custom guard bypasses
     // PermissionsGuard); platform owner ('*') exempt.
-    if (!permissions.includes('*')
-      && await platformOptionVeto(this.ds, user.id, ['products.create'])) {
+    if (
+      !permissions.includes('*') &&
+      (await platformOptionVeto(this.ds, user.id, ['products.create']))
+    ) {
       throw new ForbiddenException('الخيار ده معطّل حاليًا (products.create)');
     }
-    if (permissions.includes('*') || permissions.includes('products.create')) return true;
-    const vendorId = req.params?.id as string | undefined;
+    if (permissions.includes('*') || permissions.includes('products.create'))
+      return true;
+    const vendorId = req.params?.id;
     if (vendorId && UUID_RE.test(vendorId)) {
-      const v = await this.ds.getRepository(Vendor).findOne({ where: { id: vendorId } });
+      const v = await this.ds
+        .getRepository(Vendor)
+        .findOne({ where: { id: vendorId } });
       if (v && v.ownerId === user.id && v.status === 'pending') return true;
       // فكرة 1: موظف فريق بصلاحية products.create عند النشاط ده.
       const row = await this.ds.getRepository(VendorTeamMember).findOne({
         where: { userId: user.id, vendorId },
       });
-      if (row && teamMembershipActive(row) && !teamRowDenies(row, 'products.create') && !teamRowDenies(row, null)
-        && await teamOptionEnabled(this.ds, vendorId, user.id, 'products.create', teamRowGrants(row, 'products.create'))) return true;
+      if (
+        row &&
+        teamMembershipActive(row) &&
+        !teamRowDenies(row, 'products.create') &&
+        !teamRowDenies(row, null) &&
+        (await teamOptionEnabled(
+          this.ds,
+          vendorId,
+          user.id,
+          'products.create',
+          teamRowGrants(row, 'products.create'),
+        ))
+      )
+        return true;
     }
     throw new ForbiddenException(
       `ماعندكش صلاحية إضافة منتجات (الصلاحية المطلوبة: products.create)`,
@@ -4628,40 +6700,61 @@ export class CreateProductGuard implements CanActivate {
 @Catch()
 export class ProductImportMulterFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
-    const res = host.switchToHttp().getResponse();
+    const res = host.switchToHttp().getResponse<Response>();
     const code = (exception as { code?: string })?.code;
-    const status = exception instanceof HttpException
-      ? exception.getStatus() : null;
+    const status =
+      exception instanceof HttpException ? exception.getStatus() : null;
     const rawMessage = exception instanceof Error ? exception.message : '';
-    if (code === 'LIMIT_FILE_SIZE' || status === 413
-      || rawMessage === 'File too large') {
+    if (
+      code === 'LIMIT_FILE_SIZE' ||
+      status === 413 ||
+      rawMessage === 'File too large'
+    ) {
       res.status(400).json({
-        statusCode: 400, code: 'import-file-too-large',
+        statusCode: 400,
+        code: 'import-file-too-large',
         message: PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
       });
       return;
     }
     if (exception instanceof HttpException) {
       const body = exception.getResponse();
-      res.status(exception.getStatus()).json(
-        typeof body === 'object' && body !== null
-          ? body : { statusCode: exception.getStatus(), message: body });
+      res
+        .status(exception.getStatus())
+        .json(
+          typeof body === 'object' && body !== null
+            ? body
+            : { statusCode: exception.getStatus(), message: body },
+        );
       return;
     }
-    res.status(500).json({ statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' });
+    res.status(500).json({
+      statusCode: 500,
+      message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى',
+    });
   }
 }
 
 @Controller('vendors')
 export class VendorsController {
   constructor(private svc: CatalogService) {}
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.create')
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: VendorDto, @Res({ passthrough: true }) res: Response) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('vendors.create')
+  @Post()
+  create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: VendorDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     // Fix round 22 (W1 / B1): a deduped create returns the EXISTING
     // vendor with HTTP 200 (not a fresh 201) — the service marks it
     // with __deduped; strip the marker before responding.
-    return this.svc.createVendor(u.id, dto).then((v: any) => {
-      if (v && v.__deduped) { delete v.__deduped; res.status(200); }
+    return this.svc.createVendor(u.id, dto).then((v) => {
+      const marked = v as typeof v & { __deduped?: boolean };
+      if (marked && marked.__deduped) {
+        delete marked.__deduped;
+        res.status(200);
+      }
       return v;
     });
   }
@@ -4669,25 +6762,67 @@ export class VendorsController {
    *  (approved, real terms, ledger-derived standing — never fake paid).
    *  Body: VendorDto fields + ownerId (required) + optional
    *  amountMonthly / commissionPercent. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.manage')
-  @Post('owner') createByOwner(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: OwnerVendorDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('vendors.manage')
+  @Post('owner')
+  createByOwner(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: OwnerVendorDto,
+  ) {
     return this.svc.createVendorByOwner(u, dto);
   }
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('search') search?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('openNow') openNow?: string, @Query('sort') sort?: string, @Query('lat') lat?: string, @Query('lng') lng?: string, @Query('area') area?: string, @Query('favoritesFirst') favoritesFirst?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) {
+  @Get()
+  list(
+    @Query('categoryId') categoryId?: string,
+    @Query('status') status?: string,
+    @Query('ownerId') ownerId?: string,
+    @Query('withSubs') withSubs?: string,
+    @Query('q') q?: string,
+    @Query('search') search?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('openNow') openNow?: string,
+    @Query('sort') sort?: string,
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+    @Query('area') area?: string,
+    @Query('favoritesFirst') favoritesFirst?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+    @CurrentUser() u?: AuthedUser,
+  ) {
     // R35 — the requester (when signed in) decides which rows come back
     // in full; guests get method names only on every row.
     // «فاتح دلوقتي» — ?openNow=1 بيرجع الفاتحين بس في لحظة الطلب.
     // F32 DISCOVERY — sort=nearest (+lat/lng, else +area zone
     // fallback) and favoritesFirst=1 are opt-in; default order kept.
-    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q ?? search, from, to, u, openNow === '1' || openNow === 'true', {
-      sort, lat, lng, area,
-      favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
-      limit, offset, page,
-    });
+    return this.svc.listVendors(
+      categoryId,
+      status,
+      ownerId,
+      withSubs === '1' || withSubs === 'true',
+      q ?? search,
+      from,
+      to,
+      u,
+      openNow === '1' || openNow === 'true',
+      {
+        sort,
+        lat,
+        lng,
+        area,
+        favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
+        limit,
+        offset,
+        page,
+      },
+    );
   }
   @UseGuards(OptionalJwtGuard)
-  @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
+  @Get(':id')
+  get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
     // R35 — the vendor object carries payment VALUES only for the
     // owner / platform owner / a live-order customer (see
     // canSeeVendorFull); every other reader gets method names only.
@@ -4700,7 +6835,8 @@ export class VendorsController {
     return this.svc.vendorReadiness(id, u);
   }
   @UseGuards(JwtAuthGuard)
-  @Get(':id/payment-methods') methods(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Get(':id/payment-methods')
+  methods(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     // Fix round 14 — now returns the FULL registered details (values
     // per method), not just method names: the payment-details screen
     // reads `details` / `paymentDetails` from this one call.
@@ -4712,13 +6848,17 @@ export class VendorsController {
   /** Fix round 14 — explicit alias for the payment-details screen:
    *  same payload as :id/payment-methods (full details + method list). */
   @UseGuards(JwtAuthGuard)
-  @Get(':id/payment-details') details(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Get(':id/payment-details')
+  details(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.getVendorPaymentMethods(id, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Patch(':id/payment-details')
-  updatePd(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: PaymentDetailsDto) {
+  updatePd(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: PaymentDetailsDto,
+  ) {
     // R63 — the service allows the vendor's owner OR the platform
     // owner (DB role 'admin'); the DTO carries the optional explicit
     // enabled list alongside the payment numbers.
@@ -4738,14 +6878,29 @@ export class VendorsController {
    *  self-approval or term-setting is possible through this route. */
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Patch(':id')
-  updateProfile(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
-    nameAr?: unknown; description?: unknown; hours?: unknown;
-    area?: unknown; city?: unknown; phone?: unknown;
-    lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
-    workingDays?: unknown; workingHours?: unknown;
-    closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
-    carsKind?: unknown;
-  }) {
+  updateProfile(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    b: {
+      nameAr?: unknown;
+      description?: unknown;
+      hours?: unknown;
+      area?: unknown;
+      city?: unknown;
+      phone?: unknown;
+      lat?: unknown;
+      lng?: unknown;
+      categoryId?: unknown;
+      imageUrl?: unknown;
+      workingDays?: unknown;
+      workingHours?: unknown;
+      closedFrom?: unknown;
+      closedUntil?: unknown;
+      closedReason?: unknown;
+      carsKind?: unknown;
+    },
+  ) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }
   /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
@@ -4753,57 +6908,104 @@ export class VendorsController {
    *  نمط PATCH /vendors/:id: فحص المالك/المالك في الخدمة). */
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Post(':id/emergency-closure')
-  setEmergencyClosure(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
-    closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
-  }) {
+  setEmergencyClosure(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    b: {
+      closedFrom?: unknown;
+      closedUntil?: unknown;
+      closedReason?: unknown;
+    },
+  ) {
     return this.svc.setEmergencyClosure(id, u, b ?? {});
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Patch(':id/prep')
-  setPrep(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown }) {
+  setPrep(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown },
+  ) {
     return this.svc.setVendorPrep(id, u, b ?? {});
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
-  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { status: Vendor['status']; ownerId?: string; categoryId?: string }) {
-    return this.svc.setVendorStatus(id, b?.status, u.id, b?.ownerId, b?.categoryId, { sid: u.sid ?? null });
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('vendors.approve')
+  @Patch(':id/status')
+  setStatus(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    b: { status: Vendor['status']; ownerId?: string; categoryId?: string },
+  ) {
+    return this.svc.setVendorStatus(
+      id,
+      b?.status,
+      u.id,
+      b?.ownerId,
+      b?.categoryId,
+      { sid: u.sid ?? null },
+    );
   }
   /** H6 — one-call join approval (approve + terms + owner repair). */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
-  @Post(':id/approve') approve(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: VendorApproveDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('vendors.approve')
+  @Post(':id/approve')
+  approve(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: VendorApproveDto,
+  ) {
     return this.svc.approveVendorJoin(id, dto, u);
   }
   /** H6 — persisted activation toggle (active=true → approved). */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
-  @Patch(':id/active') setActive(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: VendorActiveDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('vendors.approve')
+  @Patch(':id/active')
+  setActive(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: VendorActiveDto,
+  ) {
     return this.svc.setVendorActive(id, dto.active, u);
   }
   /** Owner-only: subscription + commission terms (step 2 of join approval). */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch(':id/terms') setTerms(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: VendorTermsDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('subscriptions.manage')
+  @Patch(':id/terms')
+  setTerms(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: VendorTermsDto,
+  ) {
     return this.svc.setVendorTerms(id, dto, u);
   }
   /** Owner-only hard delete: the business and everything under it
    *  (products, resources + bookings, subscriptions, ads, team,
    *  orders). The user account itself stays. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.manage')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('vendors.manage')
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteVendor(id, u);
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
-  @Post(':id/products') addProduct(
-    @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: ProductDto) {
+  @Post(':id/products')
+  addProduct(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ProductDto,
+  ) {
     return this.svc.createProduct(id, u.id, dto, u.role === 'admin');
   }
   /** Ahmed 2026-12-15 — نسخ منتج داخل نفس النشاط (نفس حارس الإنشاء). */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products/:pid/copy')
-  copyProduct(@Param('id') id: string, @Param('pid') pid: string,
-    @CurrentUser() u: AuthedUser) {
+  copyProduct(
+    @Param('id') id: string,
+    @Param('pid') pid: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.copyProduct(id, pid, u.id, u.role === 'admin');
   }
   /** صورة المنتج بالذكاء الاصطناعي: حالة/توليد معلّق/موافقة/رفض —
@@ -4816,106 +7018,210 @@ export class VendorsController {
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products/ai-image/generate')
-  generateAiImage(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() body: { nameAr?: unknown; description?: unknown; productId?: unknown }) {
-    return this.svc.generateAiProductImage(id, u.id, body ?? {}, u.role === 'admin');
+  generateAiImage(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    body: { nameAr?: unknown; description?: unknown; productId?: unknown },
+  ) {
+    return this.svc.generateAiProductImage(
+      id,
+      u.id,
+      body ?? {},
+      u.role === 'admin',
+    );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products/ai-image/:variantId/approve')
-  approveAiImage(@Param('id') id: string, @Param('variantId') variantId: string,
-    @CurrentUser() u: AuthedUser) {
-    return this.svc.approveAiProductImage(id, variantId, u.id, u.role === 'admin');
+  approveAiImage(
+    @Param('id') id: string,
+    @Param('variantId') variantId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.approveAiProductImage(
+      id,
+      variantId,
+      u.id,
+      u.role === 'admin',
+    );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products/ai-image/:variantId/reject')
-  rejectAiImage(@Param('id') id: string, @Param('variantId') variantId: string,
-    @CurrentUser() u: AuthedUser) {
-    return this.svc.rejectAiProductImage(id, variantId, u.id, u.role === 'admin');
+  rejectAiImage(
+    @Param('id') id: string,
+    @Param('variantId') variantId: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
+    return this.svc.rejectAiProductImage(
+      id,
+      variantId,
+      u.id,
+      u.role === 'admin',
+    );
   }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin read of
   // a pending vendor's own products stays unfiltered while the
   // public sees approved-only (listVendorProducts).
   @UseGuards(OptionalJwtGuard)
-  @Get(':id/products') listProducts(@Param('id') id: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) {
+  @Get(':id/products')
+  listProducts(
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+    @CurrentUser() u?: AuthedUser,
+  ) {
     return this.svc.listVendorProducts(id, u, { limit, offset, page });
   }
   /** Phase A-1 — قالب Excel للتنزيل (نفس حارس إنشاء المنتج). */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Get(':id/products/import-template')
-  async importTemplate(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Res() res: Response) {
-    const buf = await this.svc.productImportTemplate(id, u.id, u.role === 'admin');
-    res.setHeader('Content-Type',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition',
-      'attachment; filename="diarb-negm-products-template.xlsx"');
+  async importTemplate(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Res() res: Response,
+  ) {
+    const buf = await this.svc.productImportTemplate(
+      id,
+      u.id,
+      u.role === 'admin',
+    );
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="diarb-negm-products-template.xlsx"',
+    );
     res.send(buf);
   }
   /** Phase A-1 — رفع ملف Excel/CSV واستيراد منتجاته (نفس حارس
    *  إنشاء المنتج؛ الخدمة تعيد فحص الملكية والبوابات). */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @UseFilters(ProductImportMulterFilter)
-  @UseInterceptors(FileInterceptor('file', {
-    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
-  }))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
+        files: 1,
+        fields: 5,
+        parts: 6,
+      },
+    }),
+  )
   private parseImportOptions(body: Record<string, unknown> | undefined) {
-    const parseJson = (raw: unknown) => {
+    const parseJson = (raw: unknown): unknown => {
       if (typeof raw !== 'string' || !raw.trim()) return undefined;
-      try { return JSON.parse(raw); } catch { return undefined; }
+      try {
+        return JSON.parse(raw) as unknown;
+      } catch {
+        return undefined;
+      }
     };
     const mapping = parseJson(body?.mapping);
     const onlyRows = parseJson(body?.onlyRows);
     return {
-      mapping: mapping && typeof mapping === 'object' ? mapping : undefined,
-      duplicateStrategy: body?.duplicateStrategy === 'skip_existing'
-        ? 'skip_existing' as const : 'allow' as const,
+      mapping:
+        mapping && typeof mapping === 'object'
+          ? (mapping as Partial<Record<ProductImportField, number>>)
+          : undefined,
+      duplicateStrategy:
+        body?.duplicateStrategy === 'skip_existing'
+          ? ('skip_existing' as const)
+          : ('allow' as const),
       onlyRows: Array.isArray(onlyRows)
-        ? onlyRows.filter((n): n is number => Number.isInteger(n)) : undefined,
+        ? onlyRows.filter((n): n is number => Number.isInteger(n))
+        : undefined,
     };
   }
   /** معاينة الاستيراد بلا كتابة (مطابقة + تحقق + تكرار). */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @UseFilters(ProductImportMulterFilter)
-  @UseInterceptors(FileInterceptor('file', {
-    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
-  }))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
+        files: 1,
+        fields: 5,
+        parts: 6,
+      },
+    }),
+  )
   @Post(':id/products/import/preview')
-  previewImport(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    @Body() body: Record<string, unknown>) {
+  previewImport(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @UploadedFile()
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    @Body() body: Record<string, unknown>,
+  ) {
     return this.svc.previewImportProducts(
-      id, u.id, file, this.parseImportOptions(body).mapping, u.role === 'admin');
+      id,
+      u.id,
+      file,
+      this.parseImportOptions(body).mapping,
+      u.role === 'admin',
+    );
   }
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @UseFilters(ProductImportMulterFilter)
-  @UseInterceptors(FileInterceptor('file', {
-    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
-  }))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
+        files: 1,
+        fields: 5,
+        parts: 6,
+      },
+    }),
+  )
   @Post(':id/products/import')
-  importProducts(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    @Body() body: Record<string, unknown>) {
-    const allow = body?.allowDuplicates === true
-      || body?.allowDuplicates === 'true' || body?.allowDuplicates === '1';
+  importProducts(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @UploadedFile()
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    @Body() body: Record<string, unknown>,
+  ) {
+    const allow =
+      body?.allowDuplicates === true ||
+      body?.allowDuplicates === 'true' ||
+      body?.allowDuplicates === '1';
     return this.svc.importProducts(
-      id, u.id, file, allow, u.role === 'admin', this.parseImportOptions(body));
+      id,
+      u.id,
+      file,
+      allow,
+      u.role === 'admin',
+      this.parseImportOptions(body),
+    );
   }
   /** تراجع عن دفعة الاستيراد بمعرّفات منتجاتها. */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @Post(':id/products/import/undo')
-  undoImport(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() body: { productIds?: unknown }) {
-    return this.svc.undoImportProducts(id, u.id, body?.productIds, u.role === 'admin');
+  undoImport(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() body: { productIds?: unknown },
+  ) {
+    return this.svc.undoImportProducts(
+      id,
+      u.id,
+      body?.productIds,
+      u.role === 'admin',
+    );
   }
 }
-
 
 @Controller('drugs')
 export class DrugsController {
   constructor(private svc: CatalogService) {}
   /** Public drug search (fix round 8): GET /drugs?q= — empty q returns
    *  pharmacy products, limit 50. */
-  @Get() search(@Query('q') q?: string) { return this.svc.searchDrugs(q); }
+  @Get() search(@Query('q') q?: string) {
+    return this.svc.searchDrugs(q);
+  }
 }
 
 @Controller('products')
@@ -4926,29 +7232,76 @@ export class ProductsController {
   // the approved-only filter for the vendor's owner); guests and other
   // users still get the approved-only public list.
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('vendorId') vendorId?: string, @Query('favoritesFirst') favoritesFirst?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u, { favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true', limit, offset, page }); }
-  @Get('compare') compare(@Query('nameAr') nameAr: string) { return this.svc.comparePrices(nameAr ?? ''); }
+  @Get()
+  list(
+    @Query('vendorId') vendorId?: string,
+    @Query('favoritesFirst') favoritesFirst?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+    @CurrentUser() u?: AuthedUser,
+  ) {
+    return this.svc.listProducts(vendorId, u, {
+      favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
+      limit,
+      offset,
+      page,
+    });
+  }
+  @Get('compare') compare(@Query('nameAr') nameAr: string) {
+    return this.svc.comparePrices(nameAr ?? '');
+  }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin still
   // read a pending vendor's product by id; the public gets a 404.
   @UseGuards(OptionalJwtGuard)
-  @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) { return this.svc.getProduct(id, u); }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.update')
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateProductDto) {
+  @Get(':id')
+  get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
+    return this.svc.getProduct(id, u);
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('products.update')
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() dto: UpdateProductDto,
+  ) {
     return this.svc.updateProduct(id, u.id, dto);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.delete')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('products.delete')
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteProduct(id, u.id);
   }
 }
 
 @Module({
-  imports: [PushModule, PeopleModule, UploadsModule, FavoritesModule, StockWatchModule, TypeOrmModule.forFeature([
-    Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
-    BookableResource,
-  ])],
+  imports: [
+    PushModule,
+    PeopleModule,
+    UploadsModule,
+    FavoritesModule,
+    StockWatchModule,
+    TypeOrmModule.forFeature([
+      Category,
+      Vendor,
+      Product,
+      User,
+      Notification,
+      AuditLog,
+      Subscription,
+      SubscriptionPlan,
+      BookableResource,
+    ]),
+  ],
   providers: [CatalogService, CreateProductGuard],
-  controllers: [CategoriesController, VendorsController, DrugsController, ProductsController],
+  controllers: [
+    CategoriesController,
+    VendorsController,
+    DrugsController,
+    ProductsController,
+  ],
   exports: [CatalogService],
 })
 export class CatalogModule {}

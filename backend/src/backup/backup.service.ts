@@ -15,7 +15,10 @@
 //   بعد بوابات RLS (Security Advisor صفر + [rls] + anon) — قبلها لا
 //   إنشاء ولا جدولة ولا تنزيل.
 import {
-  ConflictException, ForbiddenException, HttpException, Injectable,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
@@ -23,32 +26,187 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import { createHash, randomUUID } from 'crypto';
 import {
-  BACKUP_FORMAT_VERSION, DEFAULT_DB_QUOTA_BYTES, FAILED_KEEP_DAYS,
-  NIGHTLY_ALERT_HOUR_CAIRO, QUOTA_ABORT_RATIO, STALE_RUNNING_MS,
-  backupFileName, cairoIso, cairoParts, canonicalRow, nightlyDateKey,
-  nightlyFailureStats, normalizedRow, quotaVerdict, retentionVictims,
-  ExternalMediaCollector, runBackupBuild, streamGzipToChunks, throwIfBackupCancelled,
+  BACKUP_FORMAT_VERSION,
+  DEFAULT_DB_QUOTA_BYTES,
+  FAILED_KEEP_DAYS,
+  NIGHTLY_ALERT_HOUR_CAIRO,
+  QUOTA_ABORT_RATIO,
+  STALE_RUNNING_MS,
+  backupFileName,
+  cairoIso,
+  cairoParts,
+  canonicalRow,
+  nightlyDateKey,
+  nightlyFailureStats,
+  normalizedRow,
+  quotaVerdict,
+  retentionVictims,
+  ExternalMediaCollector,
+  runBackupBuild,
+  streamGzipToChunks,
+  throwIfBackupCancelled,
 } from './backup-math';
 import type { BackupCancel } from './backup-math';
 import {
-  loadBackupKeyFromEnv, encryptionRequiredFromEnv, keyFingerprint,
+  loadBackupKeyFromEnv,
+  encryptionRequiredFromEnv,
+  keyFingerprint,
 } from './backup-crypto';
 import { buildRlsDenyPostureSql } from '../rls';
 import {
-  backupAutomationStatus, dispatchBackupAlert, offsiteExportPlan,
-  parseBackupAutomationConfig, scheduledNightlyDecision, tieredRetentionPlan,
+  backupAutomationStatus,
+  dispatchBackupAlert,
+  offsiteExportPlan,
+  parseBackupAutomationConfig,
+  scheduledNightlyDecision,
+  tieredRetentionPlan,
 } from './backup-automation';
-import type { BackupAlertEvent } from './backup-automation';
+import type { BackupAlertEvent, RetentionRow } from './backup-automation';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 
-export interface BackupActor { id: string | null; label: string; role?: string }
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export interface BackupActor {
+  id: string | null;
+  label: string;
+  role?: string;
+}
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export interface BackupRow {
-  id: string; kind: string; status: string; nightlyDateCairo: string | null;
-  createdAt: Date; finishedAt: Date | null; createdBy: string | null;
-  fileName: string; sizeBytes: string; sha256: string | null;
-  formatVersion: number; appCommit: string; tablesCount: number;
-  rowsTotal: string; error: string | null; attemptNo: number;
+  id: string;
+  kind: string;
+  status: string;
+  nightlyDateCairo: string | null;
+  createdAt: Date;
+  finishedAt: Date | null;
+  createdBy: string | null;
+  fileName: string;
+  sizeBytes: string;
+  sha256: string | null;
+  formatVersion: number;
+  appCommit: string;
+  tablesCount: number;
+  rowsTotal: string;
+  error: string | null;
+  attemptNo: number;
+}
+
+// Explicit raw-query row shapes (ds/em query<T>): pg returns bigint
+// as string, timestamptz as Date; unknown where only truthiness or a
+// guarded conversion is used.
+interface RegclassRow {
+  b: unknown;
+  c: unknown;
+}
+interface BytesRow {
+  bytes: string;
+}
+interface IdRow {
+  id: string;
+}
+interface StaleRow {
+  id: string;
+  kind: string;
+}
+interface SizeBytesRow {
+  sizeBytes: string;
+}
+interface ExistingBackupRow {
+  createdAt: Date;
+  kind: string;
+  sizeBytes: string;
+  sha256: string | null;
+}
+interface ChunkRow {
+  seq: number;
+  data: Buffer;
+}
+interface MetricsRow {
+  age: string | null;
+  failed: string | null;
+  running: string | null;
+}
+interface TonightRow {
+  status: string;
+  error: string | null;
+  finishedAt: unknown;
+  createdAt: unknown;
+}
+interface SchemaTableRow {
+  name: string;
+  rowsecurity: boolean;
+  forcerowsecurity: boolean;
+}
+interface SchemaColumnRow {
+  name: string;
+  type: string;
+  nullable: boolean;
+  default: string | null;
+  generated: string | null;
+  identity: string | null;
+}
+interface NameRow {
+  name: string;
+}
+interface DefinitionRow {
+  definition: string;
+}
+interface ConstraintRow {
+  name: string;
+  kind: string | null;
+  definition: string;
+}
+interface IndexRow {
+  name: string;
+  definition: string;
+  constraint_backed: boolean;
+}
+interface PolicyRow {
+  name: string;
+  cmd: string;
+  roles: string[];
+  qual: string | null;
+  with_check: string | null;
+}
+interface SequenceRow {
+  name: string;
+  data_type: string;
+  start_value: string | number;
+  increment: string | number;
+  minimum_value: string | number;
+  maximum_value: string | number;
+  cache_size: string | number;
+  cycle_option: boolean | string;
+}
+interface SequenceValueRow {
+  last_value: string;
+  is_called: boolean;
+}
+interface SequenceOwnedRow {
+  owned_by: string;
+  deptype: string;
+}
+interface ExtensionRow {
+  name: string;
+  version: string;
+}
+interface EnumRow {
+  name: string;
+  labels: string[];
+}
+interface DomainRow {
+  name: string;
+  base_type: string;
+  not_null: boolean;
+  default: string | null;
+}
+interface ViewRow {
+  name: string;
+  definition: string;
+}
+interface GrantRow {
+  table: string;
+  grantee: string;
+  privilege: string;
 }
 
 const CHUNK_BYTES = 1024 * 1024;
@@ -57,38 +215,63 @@ const EXCLUDED_TABLES = ['platform_backups', 'platform_backup_chunks'];
 /** جداول إعدادات المنصة المكررة صراحةً في platform_settings. */
 export const PLATFORM_SETTINGS_TABLES = ['app_config'];
 const ENV_VAR_NAMES_EXPECTED = [
-  'DATABASE_URL', 'JWT_SECRET', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY',
-  'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT',
-  'MAIL_HOST', 'MAIL_PORT', 'MAIL_USER', 'MAIL_PASS', 'MAIL_FROM',
-  'GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN',
-  'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_APP_ID',
-  'PUBLIC_BACKEND_URL', 'PLATFORM_BACKUP_ENABLED',
+  'DATABASE_URL',
+  'JWT_SECRET',
+  'SUPABASE_URL',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'VAPID_PUBLIC_KEY',
+  'VAPID_PRIVATE_KEY',
+  'VAPID_SUBJECT',
+  'MAIL_HOST',
+  'MAIL_PORT',
+  'MAIL_USER',
+  'MAIL_PASS',
+  'MAIL_FROM',
+  'GMAIL_CLIENT_ID',
+  'GMAIL_CLIENT_SECRET',
+  'GMAIL_REFRESH_TOKEN',
+  'WHATSAPP_ACCESS_TOKEN',
+  'WHATSAPP_PHONE_NUMBER_ID',
+  'WHATSAPP_APP_ID',
+  'PUBLIC_BACKEND_URL',
+  'PLATFORM_BACKUP_ENABLED',
   // Offsite export (tools/media-backup.js) — names only, disabled
   // by default; see docs/offsite-media-backup.md.
-  'BACKUP_OFFSITE_ENABLED', 'BACKUP_OFFSITE_REQUIRED',
-  'BACKUP_OFFSITE_ENDPOINT', 'BACKUP_OFFSITE_BUCKET',
-  'BACKUP_OFFSITE_REGION', 'BACKUP_OFFSITE_ACCESS_KEY_ID',
-  'BACKUP_OFFSITE_SECRET_ACCESS_KEY', 'BACKUP_OFFSITE_PREFIX',
+  'BACKUP_OFFSITE_ENABLED',
+  'BACKUP_OFFSITE_REQUIRED',
+  'BACKUP_OFFSITE_ENDPOINT',
+  'BACKUP_OFFSITE_BUCKET',
+  'BACKUP_OFFSITE_REGION',
+  'BACKUP_OFFSITE_ACCESS_KEY_ID',
+  'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
+  'BACKUP_OFFSITE_PREFIX',
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
   // Backup encryption (backup-crypto.ts) — names only; the key value
   // lives in the platform secret store / a 0600 file, never in the
   // backup, the DB, or logs.
-  'BACKUP_ENCRYPTION_REQUIRED', 'BACKUP_ENCRYPTION_KEY',
+  'BACKUP_ENCRYPTION_REQUIRED',
+  'BACKUP_ENCRYPTION_KEY',
   'BACKUP_ENCRYPTION_KEY_FILE',
   // Backup automation foundations (backup-automation.ts) — names
   // only, every switch OFF by default; see docs/backup-automation.md.
-  'BACKUP_NIGHTLY_HOUR_CAIRO', 'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
-  'BACKUP_RETENTION_TIERS_ENABLED', 'BACKUP_RETENTION_DAILY_KEEP',
-  'BACKUP_RETENTION_WEEKLY_KEEP', 'BACKUP_RETENTION_MONTHLY_KEEP',
-  'BACKUP_ALERT_WEBHOOK_ENABLED', 'BACKUP_ALERT_WEBHOOK_URL',
+  'BACKUP_NIGHTLY_HOUR_CAIRO',
+  'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
+  'BACKUP_RETENTION_TIERS_ENABLED',
+  'BACKUP_RETENTION_DAILY_KEEP',
+  'BACKUP_RETENTION_WEEKLY_KEEP',
+  'BACKUP_RETENTION_MONTHLY_KEEP',
+  'BACKUP_ALERT_WEBHOOK_ENABLED',
+  'BACKUP_ALERT_WEBHOOK_URL',
 ];
 
 function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 function isUniqueViolation(e: unknown): boolean {
-  return (e as { code?: string })?.code === '23505'
-    || String((e as Error)?.message ?? '').includes('duplicate key');
+  return (
+    (e as { code?: string })?.code === '23505' ||
+    String((e as Error)?.message ?? '').includes('duplicate key')
+  );
 }
 
 @Injectable()
@@ -105,7 +288,9 @@ export class BackupService {
   }
   private assertEnabled(): void {
     if (!this.enabled()) {
-      throw new ForbiddenException('النسخ الاحتياطي مش مفعّل لسه — التفعيل بعد فحص الأمان');
+      throw new ForbiddenException(
+        'النسخ الاحتياطي مش مفعّل لسه — التفعيل بعد فحص الأمان',
+      );
     }
   }
   private quotaBytes(): number {
@@ -113,11 +298,13 @@ export class BackupService {
     return n > 0 ? n : DEFAULT_DB_QUOTA_BYTES;
   }
   private appCommit(): string {
-    return (process.env.RAILWAY_GIT_COMMIT_SHA
-      ?? process.env.BUILD_COMMIT_SHA
-      ?? process.env.GIT_COMMIT_SHA
-      ?? process.env.BACKUP_APP_COMMIT
-      ?? '').trim();
+    return (
+      process.env.RAILWAY_GIT_COMMIT_SHA ??
+      process.env.BUILD_COMMIT_SHA ??
+      process.env.GIT_COMMIT_SHA ??
+      process.env.BACKUP_APP_COMMIT ??
+      ''
+    ).trim();
   }
 
   /** فرض الفهارس الجزئية وFK وRLS عند أول استخدام/إقلاع — لا مشغّل
@@ -125,7 +312,7 @@ export class BackupService {
   ensureSchema(): Promise<void> {
     if (!this.schemaReady) {
       this.schemaReady = (async () => {
-        const exists = await this.ds.query(
+        const exists = await this.ds.query<RegclassRow[]>(
           `SELECT to_regclass('public.platform_backups') AS b,
                   to_regclass('public.platform_backup_chunks') AS c`,
         );
@@ -133,16 +320,20 @@ export class BackupService {
           // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
           // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
           // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
-          console.error('[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed');
+          console.error(
+            '[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed',
+          );
           throw new Error('backup-tables-missing');
         }
         await this.ds.query(
           `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
-             ON public.platform_backups ((1)) WHERE "status" = 'running'`);
+             ON public.platform_backups ((1)) WHERE "status" = 'running'`,
+        );
         await this.ds.query(
           `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_nightly_date"
              ON public.platform_backups ("nightlyDateCairo")
-             WHERE "kind" = 'nightly' AND "status" IN ('running', 'ready')`);
+             WHERE "kind" = 'nightly' AND "status" IN ('running', 'ready')`,
+        );
         await this.ds.query(
           `DO $$ BEGIN
              IF NOT EXISTS (SELECT 1 FROM pg_constraint
@@ -152,56 +343,98 @@ export class BackupService {
                  FOREIGN KEY ("backupId") REFERENCES public.platform_backups ("id")
                  ON DELETE CASCADE;
              END IF;
-           END $$`);
+           END $$`,
+        );
         // Same explicit deny posture as boot (src/rls.ts): ENABLE +
         // REVOKE PUBLIC/anon/authenticated + deny policy, via the
         // shared builder so this path can never drift narrower.
-        await this.ds.query(buildRlsDenyPostureSql(
-          ['platform_backups', 'platform_backup_chunks']));
-      })().catch((e) => { this.schemaReady = null; throw e; });
+        await this.ds.query(
+          buildRlsDenyPostureSql([
+            'platform_backups',
+            'platform_backup_chunks',
+          ]),
+        );
+      })().catch((e) => {
+        this.schemaReady = null;
+        throw e;
+      });
     }
     return this.schemaReady;
   }
 
   // ---------- تدقيق (جدول audit_log القائم، أحداث backup.*) ----------
   private async auditInsert(
-    actor: BackupActor, action: string, backupId: string | null,
-    details: Record<string, unknown>, ip?: string, userAgent?: string,
+    actor: BackupActor,
+    action: string,
+    backupId: string | null,
+    details: Record<string, unknown>,
+    ip?: string,
+    userAgent?: string,
   ): Promise<void> {
     await this.ds.query(
       `INSERT INTO audit_log ("actorId", "actorName", "actorRole", action,
          "resourceType", "resourceId", details)
        VALUES ($1, $2, $3, $4, 'platform_backup', $5, $6::jsonb)`,
-      [actor.id, actor.label.slice(0, 200),
-        actor.role ?? (actor.id ? null : 'system'), action, backupId,
-        JSON.stringify({ ...details, ...(ip ? { ip } : {}), ...(userAgent ? { userAgent: userAgent.slice(0, 200) } : {}) })],
+      [
+        actor.id,
+        actor.label.slice(0, 200),
+        actor.role ?? (actor.id ? null : 'system'),
+        action,
+        backupId,
+        JSON.stringify({
+          ...details,
+          ...(ip ? { ip } : {}),
+          ...(userAgent ? { userAgent: userAgent.slice(0, 200) } : {}),
+        }),
+      ],
     );
   }
   async audit(
-    actor: BackupActor, action: string, backupId: string | null,
-    details: Record<string, unknown>, ip?: string, userAgent?: string,
+    actor: BackupActor,
+    action: string,
+    backupId: string | null,
+    details: Record<string, unknown>,
+    ip?: string,
+    userAgent?: string,
   ): Promise<void> {
     try {
       await this.auditInsert(actor, action, backupId, details, ip, userAgent);
     } catch (e) {
-      console.error('[backup] audit write failed:', redactLogString((e as Error).message));
+      console.error(
+        '[backup] audit write failed:',
+        redactLogString((e as Error).message),
+      );
     }
   }
   /** D-BK3: تدقيق فشل-مغلق — إن تعذّرت كتابته لا يخرج التنزيل. */
   async auditStrict(
-    actor: BackupActor, action: string, backupId: string | null,
-    details: Record<string, unknown>, ip?: string, userAgent?: string,
+    actor: BackupActor,
+    action: string,
+    backupId: string | null,
+    details: Record<string, unknown>,
+    ip?: string,
+    userAgent?: string,
   ): Promise<void> {
     try {
       await this.auditInsert(actor, action, backupId, details, ip, userAgent);
     } catch (e) {
-      console.error('[backup] strict audit write failed:', redactLogString((e as Error).message));
-      throw new HttpException('تعذّر تسجيل التدقيق — التنزيل اتوقف حمايةً للبيانات', 500);
+      console.error(
+        '[backup] strict audit write failed:',
+        redactLogString((e as Error).message),
+      );
+      throw new HttpException(
+        'تعذّر تسجيل التدقيق — التنزيل اتوقف حمايةً للبيانات',
+        500,
+      );
     }
   }
 
   /** محاولة مرفوضة — تدقيق بمعدل مقيد (مرة/دقيقة/فاعل) ضد الإغراق. */
-  async auditAccessDenied(actor: BackupActor, path: string, ip?: string): Promise<void> {
+  async auditAccessDenied(
+    actor: BackupActor,
+    path: string,
+    ip?: string,
+  ): Promise<void> {
     const key = actor.id ?? ip ?? 'anon';
     const now = Date.now();
     if (now - (this.deniedAuditAt.get(key) ?? 0) < 60_000) return;
@@ -209,31 +442,40 @@ export class BackupService {
     await this.audit(actor, 'backup.access_denied', null, { path }, ip);
   }
 
-  private async checkRate(actor: BackupActor, action: string, limitPerHour: number): Promise<void> {
+  private async checkRate(
+    actor: BackupActor,
+    action: string,
+    limitPerHour: number,
+  ): Promise<void> {
     this.limiter ??= sharedLimiter();
     const key = `backup:${action}:${actor.id ?? 'system'}`;
     if (!(await this.limiter.reserve(key, limitPerHour, 3_600_000))) {
-      throw new HttpException('طلبات كتير في وقت قصير — استنى شوية وحاول تاني', 429);
+      throw new HttpException(
+        'طلبات كتير في وقت قصير — استنى شوية وحاول تاني',
+        429,
+      );
     }
   }
 
   // ---------- حصة ----------
   private async dbBytes(): Promise<number> {
-    const rows = await this.ds.query(
-      'SELECT pg_database_size(current_database())::bigint AS bytes');
+    const rows = await this.ds.query<BytesRow[]>(
+      'SELECT pg_database_size(current_database())::bigint AS bytes',
+    );
     return Number(rows[0]?.bytes ?? 0);
   }
   private async backupsBytes(): Promise<number> {
-    const rows = await this.ds.query(
+    const rows = await this.ds.query<BytesRow[]>(
       `SELECT COALESCE(SUM("sizeBytes"), 0)::bigint AS bytes
-         FROM platform_backups WHERE status = 'ready'`);
+         FROM platform_backups WHERE status = 'ready'`,
+    );
     return Number(rows[0]?.bytes ?? 0);
   }
 
   // ---------- منظّف العالق + تنظيف failed القديمة ----------
   async reapStale(): Promise<number> {
     await this.ensureSchema();
-    const stale = await this.ds.query(
+    const stale = await this.ds.query<StaleRow[]>(
       `SELECT id, kind FROM platform_backups
         WHERE status = 'running'
           AND COALESCE("heartbeatAt", "createdAt") < now() - ($1 || ' milliseconds')::interval`,
@@ -242,7 +484,7 @@ export class BackupService {
     let reaped = 0;
     for (const row of stale) {
       const done = await this.ds.transaction(async (em) => {
-        const upd = await em.query(
+        const upd = await em.query<IdRow[]>(
           `UPDATE platform_backups
               SET status = 'failed', error = 'انقطع الإنشاء', "finishedAt" = now()
             WHERE id = $1 AND status = 'running'
@@ -251,34 +493,51 @@ export class BackupService {
           [row.id, String(STALE_RUNNING_MS)],
         );
         if (!upd.length) return false;
-        await em.query('DELETE FROM platform_backup_chunks WHERE "backupId" = $1', [row.id]);
+        await em.query(
+          'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
+          [row.id],
+        );
         return true;
       });
       if (done) {
         reaped++;
-        await this.audit({ id: null, label: 'system' }, 'backup.failed', row.id,
-          { kind: row.kind, reason: 'stale-running-reaped' });
+        await this.audit(
+          { id: null, label: 'system' },
+          'backup.failed',
+          row.id,
+          { kind: row.kind, reason: 'stale-running-reaped' },
+        );
       }
     }
     // صفوف failed أقدم من 30 يومًا تُنظَّف (التدقيق باقٍ).
-    await this.ds.query(
-      `DELETE FROM platform_backups
+    await this.ds
+      .query(
+        `DELETE FROM platform_backups
         WHERE status = 'failed' AND "createdAt" < now() - ($1 || ' days')::interval`,
-      [String(FAILED_KEEP_DAYS)],
-    ).catch(() => undefined);
+        [String(FAILED_KEEP_DAYS)],
+      )
+      .catch(() => undefined);
     return reaped;
   }
 
   // ---------- إنشاء ----------
-  async createManual(actor: BackupActor, ip?: string, ua?: string): Promise<BackupRow> {
+  async createManual(
+    actor: BackupActor,
+    ip?: string,
+    ua?: string,
+  ): Promise<BackupRow> {
     this.assertEnabled();
     await this.checkRate(actor, 'create', 10);
     return this.create('manual', actor, 1, null, ip, ua);
   }
 
   private async create(
-    kind: 'manual' | 'nightly', actor: BackupActor, attemptNo: number,
-    nightlyDate: string | null, ip?: string, ua?: string,
+    kind: 'manual' | 'nightly',
+    actor: BackupActor,
+    attemptNo: number,
+    nightlyDate: string | null,
+    ip?: string,
+    ua?: string,
   ): Promise<BackupRow> {
     await this.ensureSchema();
     await this.reapStale();
@@ -295,22 +554,40 @@ export class BackupService {
     } catch (e) {
       const reason = (e as Error).message.split(':')[0];
       await this.audit(actor, 'backup.failed', null, { kind, reason }, ip, ua);
-      throw new HttpException('مفتاح تشفير النسخ الاحتياطية مش مضبوط — النسخة اتوقفت بدل ما تطلع من غير تشفير', 500);
+      throw new HttpException(
+        'مفتاح تشفير النسخ الاحتياطية مش مضبوط — النسخة اتوقفت بدل ما تطلع من غير تشفير',
+        500,
+      );
     }
     const commit = this.appCommit();
     if (!commit) {
-      await this.audit(actor, 'backup.failed', null, { kind, reason: 'app-commit-missing' }, ip, ua);
-      throw new HttpException('إصدار التطبيق مش معروف — النسخة اتوقفت بدل ما تطلع مجهولة الإصدار', 500);
+      await this.audit(
+        actor,
+        'backup.failed',
+        null,
+        { kind, reason: 'app-commit-missing' },
+        ip,
+        ua,
+      );
+      throw new HttpException(
+        'إصدار التطبيق مش معروف — النسخة اتوقفت بدل ما تطلع مجهولة الإصدار',
+        500,
+      );
     }
     // فحص الحصة المسبق المانع — الرفض لا يحذف أي أقدم ولا ينقص السبع.
     const [dbBytes, backupsBytes, lastReady] = await Promise.all([
-      this.dbBytes(), this.backupsBytes(),
-      this.ds.query(
+      this.dbBytes(),
+      this.backupsBytes(),
+      this.ds.query<SizeBytesRow[]>(
         `SELECT "sizeBytes" FROM platform_backups
-          WHERE status = 'ready' AND kind = $1 ORDER BY "createdAt" DESC LIMIT 1`, [kind]),
+          WHERE status = 'ready' AND kind = $1 ORDER BY "createdAt" DESC LIMIT 1`,
+        [kind],
+      ),
     ]);
     const verdict = quotaVerdict({
-      dbBytes, quotaBytes: this.quotaBytes(), backupsBytes,
+      dbBytes,
+      quotaBytes: this.quotaBytes(),
+      backupsBytes,
       lastReadyBytes: lastReady.length ? Number(lastReady[0].sizeBytes) : null,
     });
     if (verdict.refuse) {
@@ -321,20 +598,41 @@ export class BackupService {
         `INSERT INTO platform_backups (id, kind, status, "nightlyDateCairo",
            "createdBy", "fileName", "appCommit", error, "attemptNo", "finishedAt")
          VALUES ($1, $2, 'failed', $3, $4, $5, $6, $7, $8, now())`,
-        [id, kind, nightlyDate, actor.id, backupFileName(kind, now, id), commit,
-          'مساحة القاعدة قربت تمتلئ — النسخة اترفضت حمايةً للتطبيق', attemptNo],
+        [
+          id,
+          kind,
+          nightlyDate,
+          actor.id,
+          backupFileName(kind, now, id),
+          commit,
+          'مساحة القاعدة قربت تمتلئ — النسخة اترفضت حمايةً للتطبيق',
+          attemptNo,
+        ],
       );
-      await this.audit(actor, 'backup.failed', id,
-        { kind, reason: 'quota-refused', dbRatio: Number(verdict.dbRatio.toFixed(3)) }, ip, ua);
+      await this.audit(
+        actor,
+        'backup.failed',
+        id,
+        {
+          kind,
+          reason: 'quota-refused',
+          dbRatio: Number(verdict.dbRatio.toFixed(3)),
+        },
+        ip,
+        ua,
+      );
       await this.notifyOwnerQuota();
       throw new HttpException(
-        'مساحة القاعدة قربت تمتلئ — النسخة اترفضت حمايةً للتطبيق. نزّل نسخ قديمة واحذفها يدويًا الأول', 507);
+        'مساحة القاعدة قربت تمتلئ — النسخة اترفضت حمايةً للتطبيق. نزّل نسخ قديمة واحذفها يدويًا الأول',
+        507,
+      );
     }
 
     const id = randomUUID();
     const lease = randomUUID();
     const startedAt = new Date();
-    const fileName = backupFileName(kind, startedAt, id) + (encryptionKey ? '.enc' : '');
+    const fileName =
+      backupFileName(kind, startedAt, id) + (encryptionKey ? '.enc' : '');
     try {
       await this.ds.query(
         `INSERT INTO platform_backups (id, kind, status, "nightlyDateCairo",
@@ -344,69 +642,126 @@ export class BackupService {
       );
     } catch (e) {
       if (isUniqueViolation(e)) {
-        throw new ConflictException('فيه نسخة احتياطية شغالة دلوقتي، استنى لما تخلص');
+        throw new ConflictException(
+          'فيه نسخة احتياطية شغالة دلوقتي، استنى لما تخلص',
+        );
       }
       throw e;
     }
 
     const heartbeat = setInterval(() => {
-      this.ds.query(
-        `UPDATE platform_backups SET "heartbeatAt" = now()
-          WHERE id = $1 AND "leaseToken" = $2 AND status = 'running'`, [id, lease],
-      ).catch(() => undefined);
+      this.ds
+        .query(
+          `UPDATE platform_backups SET "heartbeatAt" = now()
+          WHERE id = $1 AND "leaseToken" = $2 AND status = 'running'`,
+          [id, lease],
+        )
+        .catch(() => undefined);
     }, 20_000);
     const maxMs = Number(process.env.BACKUP_MAX_MINUTES ?? 30) * 60_000;
     try {
       // D-BK2: المهلة تضبط علم الإلغاء وتنتظر استقرار البناء
       // (تحرّر الـrunner/اللقطة) قبل وسم failed وحذف القطع تحت.
       const result = await runBackupBuild(
-        (cancel) => this.buildAndStore(id, lease, kind, commit, startedAt, cancel, encryptionKey),
+        (cancel) =>
+          this.buildAndStore(
+            id,
+            lease,
+            kind,
+            commit,
+            startedAt,
+            cancel,
+            encryptionKey,
+          ),
         maxMs,
       );
-      const upd = await this.ds.query(
+      const upd = await this.ds.query<IdRow[]>(
         `UPDATE platform_backups
             SET status = 'ready', "finishedAt" = now(), "sizeBytes" = $3,
                 sha256 = $4, "tablesCount" = $5, "rowsTotal" = $6,
                 manifest = $7::jsonb, "leaseToken" = NULL
           WHERE id = $1 AND "leaseToken" = $2 AND status = 'running'
           RETURNING id`,
-        [id, lease, result.sizeBytes, result.sha256, result.tablesCount,
-          result.rowsTotal, JSON.stringify(result.manifest)],
+        [
+          id,
+          lease,
+          result.sizeBytes,
+          result.sha256,
+          result.tablesCount,
+          result.rowsTotal,
+          JSON.stringify(result.manifest),
+        ],
       );
       if (!upd.length) throw new Error('lease-lost');
-      await this.audit(actor, 'backup.created', id, {
-        kind, sizeBytes: result.sizeBytes, sha256: result.sha256,
-        tablesCount: result.tablesCount, rowsTotal: result.rowsTotal,
-        encrypted: !!encryptionKey,
-        ...(encryptionKey ? { keyId: keyFingerprint(encryptionKey) } : {}),
-      }, ip, ua);
-      console.log(`[backup] created kind=${kind} size=${result.sizeBytes} sha256=${result.sha256.slice(0, 12)} encrypted=${!!encryptionKey}`);
+      await this.audit(
+        actor,
+        'backup.created',
+        id,
+        {
+          kind,
+          sizeBytes: result.sizeBytes,
+          sha256: result.sha256,
+          tablesCount: result.tablesCount,
+          rowsTotal: result.rowsTotal,
+          encrypted: !!encryptionKey,
+          ...(encryptionKey ? { keyId: keyFingerprint(encryptionKey) } : {}),
+        },
+        ip,
+        ua,
+      );
+      console.log(
+        `[backup] created kind=${kind} size=${result.sizeBytes} sha256=${result.sha256.slice(0, 12)} encrypted=${!!encryptionKey}`,
+      );
       if (kind === 'nightly') {
         await this.applyRetention();
-        await this.planOffsiteExport(id, fileName, result.sha256,
-          result.sizeBytes, encryptionKey);
+        await this.planOffsiteExport(
+          id,
+          fileName,
+          result.sha256,
+          result.sizeBytes,
+          encryptionKey,
+        );
       }
       return (await this.getRow(id))!;
     } catch (e) {
       const reason = (e as Error).message || 'unknown';
       // حذف القطع الجزئية + failed — مشروط بالتسييج حتى لا نمس صفًا حصده المنظّف.
-      await this.ds.transaction(async (em) => {
-        const upd = await em.query(
-          `UPDATE platform_backups
+      await this.ds
+        .transaction(async (em) => {
+          const upd = await em.query<IdRow[]>(
+            `UPDATE platform_backups
               SET status = 'failed', error = $3, "finishedAt" = now(), "leaseToken" = NULL
             WHERE id = $1 AND "leaseToken" = $2 AND status = 'running' RETURNING id`,
-          [id, lease, reason === 'quota-abort'
-            ? 'مساحة القاعدة وصلت حد الخطر أثناء الإنشاء — النسخة اتوقفت'
-            : 'فشل إنشاء النسخة'],
-        );
-        if (upd.length) {
-          await em.query('DELETE FROM platform_backup_chunks WHERE "backupId" = $1', [id]);
-        }
-      }).catch(() => undefined);
-      await this.audit(actor, 'backup.failed', id, { kind, reason: reason.slice(0, 120) }, ip, ua);
+            [
+              id,
+              lease,
+              reason === 'quota-abort'
+                ? 'مساحة القاعدة وصلت حد الخطر أثناء الإنشاء — النسخة اتوقفت'
+                : 'فشل إنشاء النسخة',
+            ],
+          );
+          if (upd.length) {
+            await em.query(
+              'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
+              [id],
+            );
+          }
+        })
+        .catch(() => undefined);
+      await this.audit(
+        actor,
+        'backup.failed',
+        id,
+        { kind, reason: reason.slice(0, 120) },
+        ip,
+        ua,
+      );
       if (reason === 'quota-abort') await this.notifyOwnerQuota();
       if (e instanceof HttpException) throw e;
-      throw new HttpException('فشل إنشاء النسخة الاحتياطية — مفيش ملف ناقص اتقدّم كنسخة', 500);
+      throw new HttpException(
+        'فشل إنشاء النسخة الاحتياطية — مفيش ملف ناقص اتقدّم كنسخة',
+        500,
+      );
     } finally {
       clearInterval(heartbeat);
     }
@@ -414,9 +769,20 @@ export class BackupService {
 
   /** المساران داخل لقطة واحدة + ضغط وقطع وكتابة مسيّجة. */
   private async buildAndStore(
-    id: string, lease: string, kind: string, commit: string, startedAt: Date,
-    cancel: BackupCancel, encryptionKey: Buffer | null = null,
-  ): Promise<{ sizeBytes: number; sha256: string; tablesCount: number; rowsTotal: number; manifest: unknown }> {
+    id: string,
+    lease: string,
+    kind: string,
+    commit: string,
+    startedAt: Date,
+    cancel: BackupCancel,
+    encryptionKey: Buffer | null = null,
+  ): Promise<{
+    sizeBytes: number;
+    sha256: string;
+    tablesCount: number;
+    rowsTotal: number;
+    manifest: unknown;
+  }> {
     const runner: QueryRunner = this.ds.createQueryRunner();
     await runner.connect();
     try {
@@ -431,34 +797,52 @@ export class BackupService {
       for (const t of schema.tables) {
         throwIfBackupCancelled(cancel);
         const { count, hash, rows } = await this.scanTable(
-          runner, t,
-          PLATFORM_SETTINGS_TABLES.includes(t.name as string), cancel, media);
+          runner,
+          t,
+          PLATFORM_SETTINGS_TABLES.includes(t.name as string),
+          cancel,
+          media,
+        );
         t.row_count = count;
         t.content_sha256 = hash;
         rowsTotal += count;
         tables.push(t);
         if (rows) settings[t.name as string] = rows;
       }
-      const existing = await runner.query(
+      const existing = await this.ds.query<ExistingBackupRow[]>(
         `SELECT "createdAt", kind, "sizeBytes", sha256 FROM platform_backups
-          WHERE status = 'ready' ORDER BY "createdAt" DESC`);
+          WHERE status = 'ready' ORDER BY "createdAt" DESC`,
+        undefined,
+        runner,
+      );
       const manifest = {
         tables,
         tables_count: tables.length,
         rows_total: rowsTotal,
-        excluded: EXCLUDED_TABLES.map((name) => ({ name, reason: 'backup storage itself' })),
+        excluded: EXCLUDED_TABLES.map((name) => ({
+          name,
+          reason: 'backup storage itself',
+        })),
         sequences: schema.sequences,
         schema_objects: schema.objects,
-        existing_backups: existing.map((r: Record<string, unknown>) => ({
-          created_at_cairo: cairoIso(new Date(r.createdAt as string)),
-          kind: r.kind, size_bytes: Number(r.sizeBytes), sha256: r.sha256,
+        existing_backups: existing.map((r) => ({
+          created_at_cairo: cairoIso(new Date(r.createdAt)),
+          kind: r.kind,
+          size_bytes: Number(r.sizeBytes),
+          sha256: r.sha256,
         })),
         env_var_names_expected: ENV_VAR_NAMES_EXPECTED,
         encryption: encryptionKey
-          ? { enabled: true, alg: 'aes-256-gcm', key_id: keyFingerprint(encryptionKey),
-              note: 'الملف مشفّر AES-256-GCM؛ المفتاح خارج النسخة والقاعدة (BACKUP_ENCRYPTION_KEY أو ملف 0600) — من غيره الاستعادة مستحيلة' }
-          : { enabled: false,
-              note: 'نسخة غير مشفّرة (وضع قديم/محلي) — الإنتاج لازم BACKUP_ENCRYPTION_REQUIRED=true مع مفتاح منفصل' },
+          ? {
+              enabled: true,
+              alg: 'aes-256-gcm',
+              key_id: keyFingerprint(encryptionKey),
+              note: 'الملف مشفّر AES-256-GCM؛ المفتاح خارج النسخة والقاعدة (BACKUP_ENCRYPTION_KEY أو ملف 0600) — من غيره الاستعادة مستحيلة',
+            }
+          : {
+              enabled: false,
+              note: 'نسخة غير مشفّرة (وضع قديم/محلي) — الإنتاج لازم BACKUP_ENCRYPTION_REQUIRED=true مع مفتاح منفصل',
+            },
         external_media: media.inventory(),
         coverage_limits: [
           'قيم الأسرار ومتغيرات البيئة غير منسوخة — الأسماء فقط',
@@ -488,7 +872,7 @@ export class BackupService {
       let seq = 0;
       const flushChunk = async (buf: Buffer) => {
         throwIfBackupCancelled(cancel);
-        const ins = await this.ds.query(
+        const ins = await this.ds.query<Array<{ seq: number }>>(
           `INSERT INTO platform_backup_chunks ("backupId", seq, data)
            SELECT $1, $2, $3
             WHERE EXISTS (SELECT 1 FROM platform_backups
@@ -531,16 +915,26 @@ export class BackupService {
             const verifyHash = createHash('sha256');
             let verifyCount = 0;
             let firstRow = true;
-            await this.eachBatch(runner, t, async (rows) => {
-              for (const row of rows) {
-                verifyHash.update(`${canonicalRow(row)}\n`);
-                verifyCount++;
-                await write(`${firstRow ? '' : ','}${JSON.stringify(normalizedRow(row))}`);
-                firstRow = false;
-              }
-            }, cancel);
+            await this.eachBatch(
+              runner,
+              t,
+              async (rows) => {
+                for (const row of rows) {
+                  verifyHash.update(`${canonicalRow(row)}\n`);
+                  verifyCount++;
+                  await write(
+                    `${firstRow ? '' : ','}${JSON.stringify(normalizedRow(row))}`,
+                  );
+                  firstRow = false;
+                }
+              },
+              cancel,
+            );
             await write(']');
-            if (verifyCount !== t.row_count || verifyHash.digest('hex') !== t.content_sha256) {
+            if (
+              verifyCount !== t.row_count ||
+              verifyHash.digest('hex') !== t.content_sha256
+            ) {
               throw new Error(`verify-mismatch:${name}`);
             }
           }
@@ -550,8 +944,11 @@ export class BackupService {
       throwIfBackupCancelled(cancel);
       await runner.query('COMMIT');
       return {
-        sizeBytes: streamed.sizeBytes, sha256: streamed.sha256,
-        tablesCount: tables.length, rowsTotal, manifest,
+        sizeBytes: streamed.sizeBytes,
+        sha256: streamed.sha256,
+        tablesCount: tables.length,
+        rowsTotal,
+        manifest,
       };
     } catch (e) {
       await runner.query('ROLLBACK').catch(() => undefined);
@@ -567,29 +964,36 @@ export class BackupService {
    *  أداة الاستعادة تقرأ بالطريقة نفسها عند التحقق. */
   private selectList(table: Record<string, unknown>): string {
     const textTypes = new Set([
-      'date', 'timestamp without time zone', 'time without time zone',
-      'time with time zone', 'interval',
+      'date',
+      'timestamp without time zone',
+      'time without time zone',
+      'time with time zone',
+      'interval',
     ]);
     const cols = table.columns as Array<{ name: string; type: string }>;
-    return cols.map((c) => textTypes.has(c.type)
-      ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
-      : quoteIdent(c.name)).join(', ');
+    return cols
+      .map((c) =>
+        textTypes.has(c.type)
+          ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
+          : quoteIdent(c.name),
+      )
+      .join(', ');
   }
 
   private async eachBatch(
-    runner: QueryRunner, table: Record<string, unknown>,
-    fn: (rows: Array<Record<string, unknown>>) => Promise<void>,
+    runner: QueryRunner,
+    table: Record<string, unknown>,
+    fn: (rows: Array<Record<string, unknown>>) => Promise<void> | void,
     cancel?: BackupCancel,
   ): Promise<void> {
     const pk = table.primary_key as string[];
-    const order = pk.length
-      ? pk.map(quoteIdent).join(', ')
-      : 'ctid';
+    const order = pk.length ? pk.map(quoteIdent).join(', ') : 'ctid';
     for (let offset = 0; ; offset += BATCH_ROWS) {
       throwIfBackupCancelled(cancel);
-      const rows = await runner.query(
+      const rows = await this.ds.query<Array<Record<string, unknown>>>(
         `SELECT ${this.selectList(table)} FROM public.${quoteIdent(table.name as string)} ORDER BY ${order} LIMIT $1 OFFSET $2`,
         [BATCH_ROWS, offset],
+        runner,
       );
       if (!rows.length) break;
       await fn(rows);
@@ -598,45 +1002,64 @@ export class BackupService {
   }
 
   private async scanTable(
-    runner: QueryRunner, table: Record<string, unknown>, collect: boolean,
-    cancel?: BackupCancel, media?: ExternalMediaCollector,
+    runner: QueryRunner,
+    table: Record<string, unknown>,
+    collect: boolean,
+    cancel?: BackupCancel,
+    media?: ExternalMediaCollector,
   ): Promise<{ count: number; hash: string; rows: unknown[] | null }> {
     const hash = createHash('sha256');
     let count = 0;
     const collected: unknown[] = [];
-    await this.eachBatch(runner, table, async (rows) => {
-      for (const row of rows) {
-        hash.update(`${canonicalRow(row)}\n`);
-        media?.addValue(row);
-        count++;
-        if (collect) collected.push(normalizedRow(row));
-      }
-    }, cancel);
-    return { count, hash: hash.digest('hex'), rows: collect ? collected : null };
+    await this.eachBatch(
+      runner,
+      table,
+      (rows) => {
+        for (const row of rows) {
+          hash.update(`${canonicalRow(row)}\n`);
+          media?.addValue(row);
+          count++;
+          if (collect) collected.push(normalizedRow(row));
+        }
+      },
+      cancel,
+    );
+    return {
+      count,
+      hash: hash.digest('hex'),
+      rows: collect ? collected : null,
+    };
   }
 
   /** مخطط public كاملًا من الكتالوج داخل اللقطة. */
-  private async readSchema(runner: QueryRunner, cancel?: BackupCancel): Promise<{
+  private async readSchema(
+    runner: QueryRunner,
+    cancel?: BackupCancel,
+  ): Promise<{
     pgMajor: number;
     tables: Array<Record<string, unknown>>;
     sequences: unknown[];
     objects: Record<string, unknown>;
   }> {
-    const q = (sql: string, params: unknown[] = []) => runner.query(sql, params);
-    const ver = await q(`SELECT current_setting('server_version_num')::int AS v`);
+    const q = <T>(sql: string, params: unknown[] = []): Promise<T> =>
+      this.ds.query<T>(sql, params, runner);
+    const ver = await q<Array<{ v: number }>>(
+      `SELECT current_setting('server_version_num')::int AS v`,
+    );
     const pgMajor = Math.floor(Number(ver[0].v) / 10000);
-    const tableRows = await q(
+    const tableRows = await q<SchemaTableRow[]>(
       `SELECT t.tablename AS name, t.rowsecurity,
               c.relforcerowsecurity AS forcerowsecurity
          FROM pg_tables t
          JOIN pg_class c ON c.relname = t.tablename
           AND c.relnamespace = 'public'::regnamespace
-        WHERE t.schemaname = 'public' ORDER BY t.tablename`);
+        WHERE t.schemaname = 'public' ORDER BY t.tablename`,
+    );
     const tables: Array<Record<string, unknown>> = [];
     for (const tr of tableRows) {
       throwIfBackupCancelled(cancel);
       if (EXCLUDED_TABLES.includes(tr.name)) continue;
-      const columns = await q(
+      const columns = await q<SchemaColumnRow[]>(
         `SELECT a.attname AS name,
                 format_type(a.atttypid, a.atttypmod) AS type,
                 NOT a.attnotnull AS nullable,
@@ -651,8 +1074,10 @@ export class BackupService {
            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
           WHERE n.nspname = 'public' AND c.relname = $1
             AND a.attnum > 0 AND NOT a.attisdropped
-          ORDER BY a.attnum`, [tr.name]);
-      const pkRows = await q(
+          ORDER BY a.attnum`,
+        [tr.name],
+      );
+      const pkRows = await q<NameRow[]>(
         `SELECT a.attname AS name
            FROM pg_index i
            JOIN pg_class c ON c.oid = i.indrelid
@@ -660,8 +1085,10 @@ export class BackupService {
            JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
           WHERE n.nspname = 'public' AND c.relname = $1 AND i.indisprimary
-          ORDER BY k.ord`, [tr.name]);
-      const constraints = await q(
+          ORDER BY k.ord`,
+        [tr.name],
+      );
+      const constraints = await q<ConstraintRow[]>(
         `SELECT conname AS name,
                 CASE contype WHEN 'f' THEN 'fk' WHEN 'u' THEN 'unique'
                      WHEN 'c' THEN 'check' WHEN 'x' THEN 'exclusion' END AS kind,
@@ -670,8 +1097,10 @@ export class BackupService {
           WHERE connamespace = 'public'::regnamespace
             AND conrelid = ('public.' || quote_ident($1))::regclass
             AND contype IN ('f', 'u', 'c', 'x')
-          ORDER BY conname`, [tr.name]);
-      const indexes = await q(
+          ORDER BY conname`,
+        [tr.name],
+      );
+      const indexes = await q<IndexRow[]>(
         `SELECT indexname AS name, indexdef AS definition,
                 EXISTS (SELECT 1 FROM pg_constraint cc
                          WHERE cc.conindid = (SELECT oid FROM pg_class
@@ -679,126 +1108,168 @@ export class BackupService {
                                                  AND relnamespace = 'public'::regnamespace))
                   AS constraint_backed
            FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1
-          ORDER BY indexname`, [tr.name]);
+          ORDER BY indexname`,
+        [tr.name],
+      );
       // roles is name[]: cast to text[] so node-pg returns a JS array.
       // Raw, it arrives as the string "{anon,authenticated}" and restore
       // (which also accepts that legacy shape) cannot join it.
-      const policies = await q(
+      const policies = await q<PolicyRow[]>(
         `SELECT policyname AS name, cmd, roles::text[] AS roles, qual, with_check
            FROM pg_policies WHERE schemaname = 'public' AND tablename = $1
-          ORDER BY policyname`, [tr.name]);
-      const triggers = await q(
+          ORDER BY policyname`,
+        [tr.name],
+      );
+      const triggers = await q<DefinitionRow[]>(
         `SELECT pg_get_triggerdef(t.oid) AS definition
            FROM pg_trigger t
            JOIN pg_class c ON c.oid = t.tgrelid
            JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE n.nspname = 'public' AND c.relname = $1 AND NOT t.tgisinternal
-          ORDER BY t.tgname`, [tr.name]);
+          ORDER BY t.tgname`,
+        [tr.name],
+      );
       tables.push({
         name: tr.name,
-        columns, primary_key: pkRows.map((r: { name: string }) => r.name),
-        constraints, indexes,
-        rls: { enabled: !!tr.rowsecurity, force: !!tr.forcerowsecurity, policies },
-        triggers: triggers.map((r: { definition: string }) => r.definition),
+        columns,
+        primary_key: pkRows.map((r) => r.name),
+        constraints,
+        indexes,
+        rls: {
+          enabled: !!tr.rowsecurity,
+          force: !!tr.forcerowsecurity,
+          policies,
+        },
+        triggers: triggers.map((r) => r.definition),
       });
     }
     // التسلسلات بعد تثبيت اللقطة: قيمها غير معاملية فتكون ≥ معرّفاتها.
-    const seqRows = await q(
+    const seqRows = await q<SequenceRow[]>(
       `SELECT sequencename AS name, data_type::text AS data_type, start_value,
               increment_by AS increment, min_value AS minimum_value,
               max_value AS maximum_value, cache_size, cycle AS cycle_option
          FROM pg_sequences WHERE schemaname = 'public'
-        ORDER BY sequencename`);
+        ORDER BY sequencename`,
+    );
     const sequences: unknown[] = [];
     for (const s of seqRows) {
-      const val = await q(
-        `SELECT last_value::text AS last_value, is_called FROM public.${quoteIdent(s.name)}`);
-      const owned = await q(
+      const val = await q<SequenceValueRow[]>(
+        `SELECT last_value::text AS last_value, is_called FROM public.${quoteIdent(s.name)}`,
+      );
+      const owned = await q<SequenceOwnedRow[]>(
         `SELECT c.relname || '.' || a.attname AS owned_by, d.deptype
            FROM pg_depend d
            JOIN pg_class seq ON seq.oid = d.objid AND seq.relkind = 'S'
            JOIN pg_namespace n ON n.oid = seq.relnamespace AND n.nspname = 'public'
            JOIN pg_class c ON c.oid = d.refobjid
            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.refobjsubid
-          WHERE seq.relname = $1 AND d.deptype IN ('a', 'i') LIMIT 1`, [s.name]);
+          WHERE seq.relname = $1 AND d.deptype IN ('a', 'i') LIMIT 1`,
+        [s.name],
+      );
       sequences.push({
         name: s.name,
         last_value: val[0]?.last_value ?? null,
         is_called: !!val[0]?.is_called,
         owned_by: owned[0]?.owned_by ?? null,
         // 'i' = identity داخلي (يُنشأ مع الجدول)، 'a' = serial/default
-        owned_kind: owned[0]?.deptype === 'i' ? 'identity'
-          : owned[0]?.deptype === 'a' ? 'serial' : null,
+        owned_kind:
+          owned[0]?.deptype === 'i'
+            ? 'identity'
+            : owned[0]?.deptype === 'a'
+              ? 'serial'
+              : null,
         definition: {
-          data_type: s.data_type, start_value: String(s.start_value),
-          increment: String(s.increment), minimum_value: String(s.minimum_value),
-          maximum_value: String(s.maximum_value), cache_size: String(s.cache_size),
+          data_type: s.data_type,
+          start_value: String(s.start_value),
+          increment: String(s.increment),
+          minimum_value: String(s.minimum_value),
+          maximum_value: String(s.maximum_value),
+          cache_size: String(s.cache_size),
           cycle: s.cycle_option === true || s.cycle_option === 'YES',
         },
       });
     }
-    const extensions = await q(
-      `SELECT extname AS name, extversion AS version FROM pg_extension ORDER BY extname`);
-    const enums = await q(
+    const extensions = await q<ExtensionRow[]>(
+      `SELECT extname AS name, extversion AS version FROM pg_extension ORDER BY extname`,
+    );
+    const enums = await q<EnumRow[]>(
       `SELECT t.typname AS name,
               array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS labels
          FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
          JOIN pg_namespace n ON n.oid = t.typnamespace
-        WHERE n.nspname = 'public' GROUP BY t.typname ORDER BY t.typname`);
-    const domains = await q(
+        WHERE n.nspname = 'public' GROUP BY t.typname ORDER BY t.typname`,
+    );
+    const domains = await q<DomainRow[]>(
       `SELECT t.typname AS name, format_type(t.typbasetype, t.typtypmod) AS base_type,
               t.typnotnull AS not_null, pg_get_expr(t.typdefaultbin, 0) AS "default"
          FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-        WHERE n.nspname = 'public' AND t.typtype = 'd' ORDER BY t.typname`);
-    const functions = await q(
+        WHERE n.nspname = 'public' AND t.typtype = 'd' ORDER BY t.typname`,
+    );
+    const functions = await q<DefinitionRow[]>(
       `SELECT pg_get_functiondef(p.oid) AS definition
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p')
           AND NOT EXISTS (SELECT 1 FROM pg_depend d
                            WHERE d.objid = p.oid AND d.deptype = 'e')
-        ORDER BY p.proname`);
-    const views = await q(
+        ORDER BY p.proname`,
+    );
+    const views = await q<ViewRow[]>(
       `SELECT viewname AS name, definition FROM pg_views
-        WHERE schemaname = 'public' ORDER BY viewname`);
-    const grants = await q(
+        WHERE schemaname = 'public' ORDER BY viewname`,
+    );
+    const grants = await q<GrantRow[]>(
       `SELECT table_name AS "table", grantee, privilege_type AS privilege
          FROM information_schema.table_privileges
-        WHERE table_schema = 'public' ORDER BY table_name, grantee, privilege_type`);
+        WHERE table_schema = 'public' ORDER BY table_name, grantee, privilege_type`,
+    );
     return {
-      pgMajor, tables, sequences,
+      pgMajor,
+      tables,
+      sequences,
       objects: {
-        extensions, enums, domains,
-        functions: functions.map((r: { definition: string }) => r.definition),
-        views, grants,
+        extensions,
+        enums,
+        domains,
+        functions: functions.map((r) => r.definition),
+        views,
+        grants,
       },
     };
   }
 
   // ---------- احتفاظ ----------
   async applyRetention(): Promise<string[]> {
-    const ready = await this.ds.query(
+    const ready = await this.ds.query<RetentionRow[]>(
       `SELECT id, kind, status, "nightlyDateCairo", "createdAt"
          FROM platform_backups
         WHERE kind = 'nightly' AND status = 'ready'
-        ORDER BY "nightlyDateCairo" DESC NULLS LAST, "createdAt" DESC`);
+        ORDER BY "nightlyDateCairo" DESC NULLS LAST, "createdAt" DESC`,
+    );
     // Tiered GFS retention is OFF by default: legacy keep-7 exactly.
     // When the owner enables it, weekly/monthly anchors survive too
     // (more in-DB bytes — quota guard still refuses creation first).
     const cfg = parseBackupAutomationConfig(process.env);
-    const victims = cfg.retention.tiersEnabled && !cfg.errors.length
-      ? tieredRetentionPlan(ready, cfg.retention).victims
-      : retentionVictims(ready);
+    const victims =
+      cfg.retention.tiersEnabled && !cfg.errors.length
+        ? tieredRetentionPlan(ready, cfg.retention).victims
+        : retentionVictims(ready);
     for (const id of victims) {
       const row = await this.getRow(id);
       await this.ds.transaction(async (em) => {
-        await em.query('DELETE FROM platform_backup_chunks WHERE "backupId" = $1', [id]);
+        await em.query(
+          'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
+          [id],
+        );
         await em.query('DELETE FROM platform_backups WHERE id = $1', [id]);
       });
       await this.audit({ id: null, label: 'system' }, 'backup.deleted', id, {
         kind: 'nightly',
-        reason: cfg.retention.tiersEnabled && !cfg.errors.length
-          ? 'retention-tiered' : 'retention',
-        createdAt: row?.createdAt, sizeBytes: Number(row?.sizeBytes ?? 0),
+        reason:
+          cfg.retention.tiersEnabled && !cfg.errors.length
+            ? 'retention-tiered'
+            : 'retention',
+        createdAt: row?.createdAt,
+        sizeBytes: Number(row?.sizeBytes ?? 0),
       });
     }
     return victims;
@@ -808,11 +1279,13 @@ export class BackupService {
   async getRow(id: string): Promise<BackupRow | null> {
     // معرّف غير UUID = غير موجود (404) لا كاست Postgres يطلع 500.
     if (!UUID_RE.test(id)) return null;
-    const rows = await this.ds.query(
+    const rows = await this.ds.query<BackupRow[]>(
       `SELECT id, kind, status, "nightlyDateCairo", "createdAt", "finishedAt",
               "createdBy", "fileName", "sizeBytes", sha256, "formatVersion",
               "appCommit", "tablesCount", "rowsTotal", error, "attemptNo"
-         FROM platform_backups WHERE id = $1`, [id]);
+         FROM platform_backups WHERE id = $1`,
+      [id],
+    );
     return rows[0] ?? null;
   }
 
@@ -820,7 +1293,7 @@ export class BackupService {
     this.assertEnabled();
     await this.ensureSchema();
     await this.reapStale();
-    const rows: BackupRow[] = await this.ds.query(
+    const rows: BackupRow[] = await this.ds.query<BackupRow[]>(
       `SELECT id, kind, status, "nightlyDateCairo", "createdAt", "finishedAt",
               "createdBy", "fileName", "sizeBytes", sha256, "formatVersion",
               "appCommit", "tablesCount", "rowsTotal", error, "attemptNo"
@@ -828,43 +1301,68 @@ export class BackupService {
         WHERE status IN ('ready', 'running')
            OR id IN (SELECT id FROM platform_backups WHERE status = 'failed'
                       ORDER BY "createdAt" DESC LIMIT 50)
-        ORDER BY "createdAt" DESC`);
-    const [dbBytes, backupsBytes] = await Promise.all([this.dbBytes(), this.backupsBytes()]);
+        ORDER BY "createdAt" DESC`,
+    );
+    const [dbBytes, backupsBytes] = await Promise.all([
+      this.dbBytes(),
+      this.backupsBytes(),
+    ]);
     const quota = this.quotaBytes();
-    const verdict = quotaVerdict({ dbBytes, quotaBytes: quota, backupsBytes, lastReadyBytes: null });
+    const verdict = quotaVerdict({
+      dbBytes,
+      quotaBytes: quota,
+      backupsBytes,
+      lastReadyBytes: null,
+    });
     const today = cairoParts(new Date());
-    const tonightReady = rows.some((r) =>
-      r.kind === 'nightly' && r.status === 'ready'
-      && nightlyDateKey(r.nightlyDateCairo) === today.date);
-    const tonightFailed = rows.filter((r) =>
-      r.kind === 'nightly' && r.status === 'failed'
-      && nightlyDateKey(r.nightlyDateCairo) === today.date);
-    const alert = !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
-      ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
-      : verdict.warn
-        ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
-        : null;
+    const tonightReady = rows.some(
+      (r) =>
+        r.kind === 'nightly' &&
+        r.status === 'ready' &&
+        nightlyDateKey(r.nightlyDateCairo) === today.date,
+    );
+    const tonightFailed = rows.filter(
+      (r) =>
+        r.kind === 'nightly' &&
+        r.status === 'failed' &&
+        nightlyDateKey(r.nightlyDateCairo) === today.date,
+    );
+    const alert =
+      !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
+        ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
+        : verdict.warn
+          ? 'مساحة القاعدة قربت من حد الخطر — نزّل نسخة واحفظها عندك، واحذف يدويات قديمة لو لزم'
+          : null;
     return {
       enabled: true,
       backups: rows.map((r) => ({
         ...r,
-        sizeBytes: Number(r.sizeBytes), rowsTotal: Number(r.rowsTotal),
+        sizeBytes: Number(r.sizeBytes),
+        rowsTotal: Number(r.rowsTotal),
         createdAtCairo: cairoIso(new Date(r.createdAt)),
         nightlyDateCairo: nightlyDateKey(r.nightlyDateCairo),
       })),
       totals: {
-        backupsBytes, dbBytes, quotaBytes: quota,
+        backupsBytes,
+        dbBytes,
+        quotaBytes: quota,
         dbPercent: Math.round((dbBytes / quota) * 1000) / 10,
         quotaWarn: verdict.warn,
       },
       alert,
       tonightFailedCount: tonightFailed.length,
       automation: backupAutomationStatus(process.env),
-      coverageNote: 'النسخة تشمل كل جداول قاعدة البيانات وإعدادات المنصة. الصور/الإيصالات المحفوظة كملفات في التخزين الخارجي مش داخل النسخة — روابطها بس اللي منسوخة.',
+      coverageNote:
+        'النسخة تشمل كل جداول قاعدة البيانات وإعدادات المنصة. الصور/الإيصالات المحفوظة كملفات في التخزين الخارجي مش داخل النسخة — روابطها بس اللي منسوخة.',
     };
   }
 
-  async remove(actor: BackupActor, id: string, ip?: string, ua?: string): Promise<{ deleted: true }> {
+  async remove(
+    actor: BackupActor,
+    id: string,
+    ip?: string,
+    ua?: string,
+  ): Promise<{ deleted: true }> {
     this.assertEnabled();
     await this.ensureSchema();
     const row = await this.getRow(id);
@@ -873,13 +1371,25 @@ export class BackupService {
       throw new ConflictException('النسخة دي شغالة دلوقتي — استنى لما تخلص');
     }
     await this.ds.transaction(async (em) => {
-      await em.query('DELETE FROM platform_backup_chunks WHERE "backupId" = $1', [id]);
+      await em.query(
+        'DELETE FROM platform_backup_chunks WHERE "backupId" = $1',
+        [id],
+      );
       await em.query('DELETE FROM platform_backups WHERE id = $1', [id]);
     });
-    await this.audit(actor, 'backup.deleted', id, {
-      kind: row.kind, reason: 'manual',
-      createdAt: row.createdAt, sizeBytes: Number(row.sizeBytes),
-    }, ip, ua);
+    await this.audit(
+      actor,
+      'backup.deleted',
+      id,
+      {
+        kind: row.kind,
+        reason: 'manual',
+        createdAt: row.createdAt,
+        sizeBytes: Number(row.sizeBytes),
+      },
+      ip,
+      ua,
+    );
     return { deleted: true };
   }
 
@@ -889,8 +1399,11 @@ export class BackupService {
    *  — الناقص (حذف أثناء التنزيل مثلًا) يُدقَّق download_failed
    *  ويُرمي ليُقطع الرد، ولا يُدقَّق downloaded أبدًا. */
   async download(
-    actor: BackupActor, id: string,
-    write: (buf: Buffer) => Promise<void>, ip?: string, ua?: string,
+    actor: BackupActor,
+    id: string,
+    write: (buf: Buffer) => Promise<void>,
+    ip?: string,
+    ua?: string,
   ): Promise<BackupRow> {
     this.assertEnabled();
     await this.checkRate(actor, 'download', 30);
@@ -900,23 +1413,34 @@ export class BackupService {
       throw new NotFoundException('النسخة دي مش جاهزة للتنزيل');
     }
     const expectedBytes = Number(row.sizeBytes);
-    await this.auditStrict(actor, 'backup.download_started', id, {
-      kind: row.kind, sizeBytes: expectedBytes, sha256: row.sha256,
-    }, ip, ua);
+    await this.auditStrict(
+      actor,
+      'backup.download_started',
+      id,
+      {
+        kind: row.kind,
+        sizeBytes: expectedBytes,
+        sha256: row.sha256,
+      },
+      ip,
+      ua,
+    );
     let offset = 0;
     let bytesSent = 0;
     const hash = createHash('sha256');
     try {
       for (;;) {
-        const chunks = await this.ds.query(
+        const chunks = await this.ds.query<ChunkRow[]>(
           `SELECT seq, data FROM platform_backup_chunks
-            WHERE "backupId" = $1 AND seq >= $2 ORDER BY seq LIMIT 8`, [id, offset]);
+            WHERE "backupId" = $1 AND seq >= $2 ORDER BY seq LIMIT 8`,
+          [id, offset],
+        );
         if (!chunks.length) break;
         for (const c of chunks) {
           if (Number(c.seq) !== offset) {
             throw new Error(`backup-chunk-gap:${offset}`);
           }
-          const buf = c.data as Buffer;
+          const buf = c.data;
           hash.update(buf);
           bytesSent += buf.length;
           await write(buf);
@@ -932,57 +1456,93 @@ export class BackupService {
       }
     } catch (e) {
       const rawReason = (e as Error).message ?? '';
-      await this.audit(actor, 'backup.download_failed', id, {
-        kind: row.kind, bytesSent, sizeBytes: expectedBytes,
-        // كود آلي بس في التدقيق — لا رسالة خطأ خام.
-        reason: /^backup-[a-z-]+(:[0-9/]+)?$/.test(rawReason)
-          ? rawReason.slice(0, 120) : 'download-error',
-      }, ip, ua);
+      await this.audit(
+        actor,
+        'backup.download_failed',
+        id,
+        {
+          kind: row.kind,
+          bytesSent,
+          sizeBytes: expectedBytes,
+          // كود آلي بس في التدقيق — لا رسالة خطأ خام.
+          reason: /^backup-[a-z-]+(:[0-9/]+)?$/.test(rawReason)
+            ? rawReason.slice(0, 120)
+            : 'download-error',
+        },
+        ip,
+        ua,
+      );
       throw e;
     }
-    await this.audit(actor, 'backup.downloaded', id, {
-      kind: row.kind, sizeBytes: expectedBytes, bytesSent, sha256: row.sha256,
-    }, ip, ua);
+    await this.audit(
+      actor,
+      'backup.downloaded',
+      id,
+      {
+        kind: row.kind,
+        sizeBytes: expectedBytes,
+        bytesSent,
+        sha256: row.sha256,
+      },
+      ip,
+      ua,
+    );
     return row;
   }
 
   // ---------- إشعار المالك ----------
-  private async notifyOwner(type: string, titleAr: string, bodyAr: string, dedupeKey: string): Promise<void> {
+  private async notifyOwner(
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    dedupeKey: string,
+  ): Promise<void> {
     try {
-      const owners = await this.ds.query(
-        `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`);
+      const owners = await this.ds.query<IdRow[]>(
+        `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`,
+      );
       for (const o of owners) {
-        const dup = await this.ds.query(
+        const dup = await this.ds.query<unknown[]>(
           `SELECT 1 FROM notifications
             WHERE "userId" = $1 AND type = $2 AND data->>'dedupeKey' = $3 LIMIT 1`,
-          [o.id, type, dedupeKey]);
+          [o.id, type, dedupeKey],
+        );
         if (dup.length) continue;
         await this.ds.query(
           `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
            VALUES ($1, $2, $3, $4, $5::jsonb)`,
-          [o.id, type, titleAr, bodyAr, JSON.stringify({ dedupeKey })]);
+          [o.id, type, titleAr, bodyAr, JSON.stringify({ dedupeKey })],
+        );
       }
     } catch (e) {
-      console.error('[backup] owner notify failed:', redactLogString((e as Error).message));
+      console.error(
+        '[backup] owner notify failed:',
+        redactLogString((e as Error).message),
+      );
     }
   }
   private async notifyOwnerQuota(): Promise<void> {
     const today = cairoParts(new Date()).date;
-    await this.notifyOwner('backup_quota',
+    await this.notifyOwner(
+      'backup_quota',
       'النسخ الاحتياطي اترفض — مساحة القاعدة قربت تمتلئ',
       'نزّل نسخة واحفظها عندك، واحذف نسخ يدوية قديمة من قسم النسخ الاحتياطي لو لزم.',
-      `quota-${today}`);
+      `quota-${today}`,
+    );
   }
 
   /** Alert hook: owner in-app notify always; webhook only when the
    *  owner enabled + https-configured it (OFF by default, no URL or
    *  secret ever leaves in the payload — see backup-automation.ts). */
   private async dispatchAlert(
-    event: BackupAlertEvent, titleAr: string, bodyAr: string,
+    event: BackupAlertEvent,
+    titleAr: string,
+    bodyAr: string,
   ): Promise<void> {
     const cfg = parseBackupAutomationConfig(process.env);
     await dispatchBackupAlert(event, cfg, {
-      ownerNotify: () => this.notifyOwner(event.type, titleAr, bodyAr, event.dedupeKey),
+      ownerNotify: () =>
+        this.notifyOwner(event.type, titleAr, bodyAr, event.dedupeKey),
       webhookUrl: process.env.BACKUP_ALERT_WEBHOOK_URL,
     }).catch(() => undefined);
   }
@@ -993,31 +1553,54 @@ export class BackupService {
    *  exporter until activation. Enabled-but-refused alerts the
    *  owner so a flag can never masquerade as an offsite copy. */
   private async planOffsiteExport(
-    id: string, fileName: string, sha256: string, sizeBytes: number,
+    id: string,
+    fileName: string,
+    sha256: string,
+    sizeBytes: number,
     encryptionKey: Buffer | null,
   ): Promise<void> {
     const cfg = parseBackupAutomationConfig(process.env);
-    const plan = offsiteExportPlan({
-      backupId: id, fileName, sha256, sizeBytes,
-      encrypted: !!encryptionKey,
-      keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
-    }, cfg);
+    const plan = offsiteExportPlan(
+      {
+        backupId: id,
+        fileName,
+        sha256,
+        sizeBytes,
+        encrypted: !!encryptionKey,
+        keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+      },
+      cfg,
+    );
     if (plan.action === 'skip-disabled') return;
     if (plan.action === 'refuse') {
-      await this.audit({ id: null, label: 'system' },
-        'backup.offsite_refused', id, { reason: plan.reason });
-      await this.dispatchAlert({
-        type: 'backup_offsite_refused', dedupeKey: `offsite-refused-${id}`,
-        backupId: id, reasonCode: plan.reason,
-      }, 'تصدير النسخة الاحتياطية برّه المنصة اترفض',
-        'النسخة الليلية جاهزة جوه المنصة، بس تصديرها الخارجي اترفض حمايةً للبيانات — راجع إعدادات التشفير والتصدير.');
+      await this.audit(
+        { id: null, label: 'system' },
+        'backup.offsite_refused',
+        id,
+        { reason: plan.reason },
+      );
+      await this.dispatchAlert(
+        {
+          type: 'backup_offsite_refused',
+          dedupeKey: `offsite-refused-${id}`,
+          backupId: id,
+          reasonCode: plan.reason,
+        },
+        'تصدير النسخة الاحتياطية برّه المنصة اترفض',
+        'النسخة الليلية جاهزة جوه المنصة، بس تصديرها الخارجي اترفض حمايةً للبيانات — راجع إعدادات التشفير والتصدير.',
+      );
       return;
     }
-    await this.audit({ id: null, label: 'system' },
-      'backup.offsite_planned', id, {
-        objectKey: plan.objectKey, verifyAfterPut: plan.verifyAfterPut,
+    await this.audit(
+      { id: null, label: 'system' },
+      'backup.offsite_planned',
+      id,
+      {
+        objectKey: plan.objectKey,
+        verifyAfterPut: plan.verifyAfterPut,
         note: 'plan only — upload via operator CLI until activation',
-      });
+      },
+    );
   }
 
   // ---------- فحص الجدولة الليلي (كل دقيقة من مؤقّت التطبيق) ----------
@@ -1026,21 +1609,30 @@ export class BackupService {
    *  a metrics scrape must not change backup state. Disabled or
    *  schema-missing = nulls (unmeasured), never a fake zero age. */
   async metricsSnapshot(): Promise<{
-    enabled: number; last_ready_age_seconds: number | null;
-    failed_last_24h: number | null; running: number | null;
+    enabled: number;
+    last_ready_age_seconds: number | null;
+    failed_last_24h: number | null;
+    running: number | null;
   }> {
     if (!this.enabled()) {
-      return { enabled: 0, last_ready_age_seconds: null, failed_last_24h: null, running: null };
+      return {
+        enabled: 0,
+        last_ready_age_seconds: null,
+        failed_last_24h: null,
+        running: null,
+      };
     }
     try {
-      const rows = await this.ds.query(
+      const rows = await this.ds.query<MetricsRow[]>(
         `SELECT
            EXTRACT(EPOCH FROM (now() - max("finishedAt") FILTER (WHERE status = 'ready'))) AS age,
            count(*) FILTER (WHERE status = 'failed' AND "createdAt" > now() - interval '24 hours') AS failed,
            count(*) FILTER (WHERE status = 'running') AS running
-         FROM platform_backups`);
-      const r = rows[0] ?? {};
-      const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+         FROM platform_backups`,
+      );
+      const r: Partial<MetricsRow> = rows[0] ?? {};
+      const num = (v: unknown) =>
+        v === null || v === undefined ? null : Number(v);
       return {
         enabled: 1,
         last_ready_age_seconds: num(r.age),
@@ -1048,7 +1640,12 @@ export class BackupService {
         running: num(r.running),
       };
     } catch {
-      return { enabled: 1, last_ready_age_seconds: null, failed_last_24h: null, running: null };
+      return {
+        enabled: 1,
+        last_ready_age_seconds: null,
+        failed_last_24h: null,
+        running: null,
+      };
     }
   }
 
@@ -1058,31 +1655,44 @@ export class BackupService {
     if (cfg.errors.length) {
       // Fail closed: a misconfigured automation switch creates
       // nothing and alerts once per Cairo day (codes only, no values).
-      console.error('[backup] automation config invalid:', redactLogString(cfg.errors.join(',')));
+      console.error(
+        '[backup] automation config invalid:',
+        redactLogString(cfg.errors.join(',')),
+      );
       const todayKey = cairoParts(now).date;
-      await this.dispatchAlert({
-        type: 'backup_config_invalid', dedupeKey: `config-invalid-${todayKey}`,
-        reasonCode: cfg.errors[0],
-      }, 'إعدادات النسخ الاحتياطي التلقائي مش مضبوطة',
-        'النسخة الليلية اتوقفت حمايةً للبيانات لحد ما الإعدادات تتظبط — راجع إعدادات النسخ الاحتياطي.');
+      await this.dispatchAlert(
+        {
+          type: 'backup_config_invalid',
+          dedupeKey: `config-invalid-${todayKey}`,
+          reasonCode: cfg.errors[0],
+        },
+        'إعدادات النسخ الاحتياطي التلقائي مش مضبوطة',
+        'النسخة الليلية اتوقفت حمايةً للبيانات لحد ما الإعدادات تتظبط — راجع إعدادات النسخ الاحتياطي.',
+      );
       return `config-invalid:${cfg.errors.join(',')}`;
     }
     try {
       await this.ensureSchema();
     } catch (e) {
       // جداول غائبة = فشل مغلق بصوت عالٍ في اللوج، بلا رمي كل دقيقة.
-      console.error('[backup] nightly tick blocked:', redactLogString((e as Error).message));
+      console.error(
+        '[backup] nightly tick blocked:',
+        redactLogString((e as Error).message),
+      );
       return 'schema-missing';
     }
     await this.reapStale();
     const today = cairoParts(now).date;
-    const tonight = await this.ds.query(
+    const tonight = await this.ds.query<TonightRow[]>(
       `SELECT status, error, "finishedAt", "createdAt" FROM platform_backups
         WHERE kind = 'nightly' AND "nightlyDateCairo" = $1::date
-        ORDER BY "createdAt" DESC`, [today]);
-    const hasTonight = tonight.some((r: { status: string }) =>
-      r.status === 'ready' || r.status === 'running');
-    const failed = tonight.filter((r: { status: string }) => r.status === 'failed');
+        ORDER BY "createdAt" DESC`,
+      [today],
+    );
+    const hasTonight = tonight.some(
+      (r) => r.status === 'ready' || r.status === 'running',
+    );
+    const failed = tonight.filter((r) => r.status === 'failed');
     // رفضات الحصة لا تُحتسب من محاولات الليلة (دلتا صغيرة 3).
     const stats = nightlyFailureStats(failed);
     let quotaBlocked = false;
@@ -1090,23 +1700,35 @@ export class BackupService {
       const ratio = (await this.dbBytes()) / this.quotaBytes();
       quotaBlocked = ratio >= 0.8;
     }
-    const decision = scheduledNightlyDecision(now, {
-      hasTonight,
-      failedAttempts: stats.failedAttempts,
-      lastFailedAtMs: stats.lastFailedAtMs,
-      quotaBlocked,
-    }, cfg);
+    const decision = scheduledNightlyDecision(
+      now,
+      {
+        hasTonight,
+        failedAttempts: stats.failedAttempts,
+        lastFailedAtMs: stats.lastFailedAtMs,
+        quotaBlocked,
+      },
+      cfg,
+    );
     if (decision.action === 'wait') return `wait:${decision.reason}`;
     if (decision.action === 'alert-missing') {
-      await this.dispatchAlert({
-        type: 'backup_nightly_missing', dedupeKey: `nightly-missing-${today}`,
-      }, 'مفيش نسخة احتياطية ليلية جاهزة لليوم',
-        'النسخة الليلية ما اكتملتش — افتح قسم النسخ الاحتياطي في لوحتك وشوف السبب، أو اعمل نسخة يدوية دلوقتي.');
+      await this.dispatchAlert(
+        {
+          type: 'backup_nightly_missing',
+          dedupeKey: `nightly-missing-${today}`,
+        },
+        'مفيش نسخة احتياطية ليلية جاهزة لليوم',
+        'النسخة الليلية ما اكتملتش — افتح قسم النسخ الاحتياطي في لوحتك وشوف السبب، أو اعمل نسخة يدوية دلوقتي.',
+      );
       return 'alert-missing';
     }
     try {
-      await this.create('nightly', { id: null, label: 'system' },
-        decision.attemptNo, today);
+      await this.create(
+        'nightly',
+        { id: null, label: 'system' },
+        decision.attemptNo,
+        today,
+      );
       return 'created';
     } catch (e) {
       // 409 = يدوي شغال دلوقتي؛ الحصة/الفشل مسجلان صفًا وتدقيقًا أصلًا.

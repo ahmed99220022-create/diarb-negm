@@ -8,8 +8,10 @@
 // كتابة الحالة نفسها يُسجل بصوت عالٍ ولا يُخفى، لكنه لا يكسر
 // حفظ المحتوى نفسه (الجدول قد لا يكون هُجّر بعد في بيئة قديمة).
 import {
-  EntitySubscriberInterface, EventSubscriber,
-  InsertEvent, UpdateEvent,
+  EntitySubscriberInterface,
+  EventSubscriber,
+  InsertEvent,
+  UpdateEvent,
 } from 'typeorm';
 import { applyContentI18n } from './content-i18n';
 import { redactLogString } from './observability';
@@ -23,29 +25,29 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
 
   beforeUpdate(event: UpdateEvent<Record<string, unknown>>): void {
     if (event.entity) {
-      applyContentI18n(
-        event.entity,
-        (event.databaseEntity ?? null) as Record<string, unknown> | null,
-      );
+      applyContentI18n(event.entity, event.databaseEntity ?? null);
     }
   }
 
-  async afterInsert(event: InsertEvent<Record<string, unknown>>): Promise<void> {
+  async afterInsert(
+    event: InsertEvent<Record<string, unknown>>,
+  ): Promise<void> {
     await this.persistLifecycle(event, null);
   }
 
-  async afterUpdate(event: UpdateEvent<Record<string, unknown>>): Promise<void> {
-    await this.persistLifecycle(
-      event,
-      (event.databaseEntity ?? null) as Record<string, unknown> | null,
-    );
+  async afterUpdate(
+    event: UpdateEvent<Record<string, unknown>>,
+  ): Promise<void> {
+    await this.persistLifecycle(event, event.databaseEntity ?? null);
   }
 
   private async persistLifecycle(
-    event: InsertEvent<Record<string, unknown>> | UpdateEvent<Record<string, unknown>>,
+    event:
+      | InsertEvent<Record<string, unknown>>
+      | UpdateEvent<Record<string, unknown>>,
     old: Record<string, unknown> | null,
   ): Promise<void> {
-    const entity = event.entity as Record<string, unknown> | undefined;
+    const entity = event.entity;
     if (!entity || typeof entity.id !== 'string') return;
     const table = event.metadata?.tableName;
     if (!table || table === 'content_translations') return;
@@ -65,23 +67,33 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
     // تساوي طابعي updatedAt (حفظان في نفس المللي ثانية) لا يكفي
     // وحده أيضًا: يلزم معه مطابقة الصف الحالي.
     const rawUpdatedAt = entity.updatedAt;
-    const entityAt = rawUpdatedAt instanceof Date
-      ? rawUpdatedAt
-      : typeof rawUpdatedAt === 'string' || typeof rawUpdatedAt === 'number'
-        ? new Date(rawUpdatedAt) : null;
+    const entityAt =
+      rawUpdatedAt instanceof Date
+        ? rawUpdatedAt
+        : typeof rawUpdatedAt === 'string' || typeof rawUpdatedAt === 'number'
+          ? new Date(rawUpdatedAt)
+          : null;
     const entityAtValid = !!entityAt && !Number.isNaN(entityAt.getTime());
     // أعمدة الكيان الحقيقية من metadata (أسماء داخلية ثابتة، لا
     // مدخلات مستخدم) لبناء شرط مطابقة الصف الحالي تحت.
     const colByProp = new Map<string, string>(
-      ((event.metadata as { columns?: Array<{
-        propertyName: string; databaseName: string;
-      }> } | undefined)?.columns ?? [])
-        .map((c) => [c.propertyName, c.databaseName]),
+      (
+        (
+          event.metadata as
+            | {
+                columns?: Array<{
+                  propertyName: string;
+                  databaseName: string;
+                }>;
+              }
+            | undefined
+        )?.columns ?? []
+      ).map((c) => [c.propertyName, c.databaseName]),
     );
     // موثوق = عمود updatedAt موجود فعلًا على الكيان وقيمته صالحة.
     // metadata بلا أعمدة (حدث محاكى) ترجع لوجود قيمة صالحة فقط.
-    const reliableOrder = entityAtValid
-      && (colByProp.size === 0 || colByProp.has('updatedAt'));
+    const reliableOrder =
+      entityAtValid && (colByProp.size === 0 || colByProp.has('updatedAt'));
     const at = reliableOrder && entityAt ? entityAt : new Date();
     const records = describeContentTranslations(table, entity, old, at);
     const q = (ident: string) => `"${ident.replace(/"/g, '""')}"`;
@@ -112,8 +124,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                AND trim(coalesce(e.${q(tgtCol as string)}::text, ''))
                    = coalesce($7::text, ''))`
         : 'FALSE';
-      const insertGuard = canVerifyCurrent
-        ? `WHERE ${matchesCurrent}` : '';
+      const insertGuard = canVerifyCurrent ? `WHERE ${matchesCurrent}` : '';
       const updateOrderGuard = reliableOrder
         ? `(content_translations."attemptAt" < EXCLUDED."attemptAt"
              OR ${matchesCurrent})`
@@ -127,7 +138,9 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
       try {
         await event.manager.query('SAVEPOINT tl_lifecycle');
         savepoint = true;
-      } catch { /* not in a transaction */ }
+      } catch {
+        /* not in a transaction */
+      }
       try {
         await event.manager.query(
           `INSERT INTO public.content_translations
@@ -215,26 +228,42 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
                  THEN content_translations."sourceVersion"
                  ELSE EXCLUDED."sourceVersion" END)
              )`,
-          [r.entityTable, r.entityId, r.field, r.sourceText, r.sourceLang,
-            r.targetLang, r.translatedText, r.sourceVersion, r.status,
-            r.manual, r.attemptAt, r.failureReason, r.reviewedBy, r.reviewedAt],
+          [
+            r.entityTable,
+            r.entityId,
+            r.field,
+            r.sourceText,
+            r.sourceLang,
+            r.targetLang,
+            r.translatedText,
+            r.sourceVersion,
+            r.status,
+            r.manual,
+            r.attemptAt,
+            r.failureReason,
+            r.reviewedBy,
+            r.reviewedAt,
+          ],
         );
         if (savepoint) {
-          await event.manager.query('RELEASE SAVEPOINT tl_lifecycle')
+          await event.manager
+            .query('RELEASE SAVEPOINT tl_lifecycle')
             .catch(() => undefined);
         }
       } catch (e) {
         if (savepoint) {
-          await event.manager.query('ROLLBACK TO SAVEPOINT tl_lifecycle')
+          await event.manager
+            .query('ROLLBACK TO SAVEPOINT tl_lifecycle')
             .catch(() => undefined);
-          await event.manager.query('RELEASE SAVEPOINT tl_lifecycle')
+          await event.manager
+            .query('RELEASE SAVEPOINT tl_lifecycle')
             .catch(() => undefined);
         }
         // لا إخفاء: يُسجل الفشل صراحة، وحفظ المحتوى لا ينكسر.
         // رسالة الخطأ منقحة: تفاصيل DB قد تحمل نص المحتوى نفسه.
         console.error(
-          `[translation-lifecycle] persist failed ${table}.${r.field} `
-          + `status=${r.status}:`,
+          `[translation-lifecycle] persist failed ${table}.${r.field} ` +
+            `status=${r.status}:`,
           redactLogString(e instanceof Error ? e.message : String(e)),
         );
       }

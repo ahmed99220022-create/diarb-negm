@@ -168,13 +168,13 @@ describe('audit-perm — reports/finance/company isolation wiring', () => {
 
   it('finance scoped budget never resolves to platform-all', () => {
     const s = src('finance/finance.module.ts');
-    expect(s).toContain("p === 'budget.view' || p === 'budget.manage'");
-    expect(s).toContain('if (!eff.scopeVendorId && (eff.permissions.includes');
+    expect(s).toContain("p === 'budget.view' ||\n          p === 'budget.manage'");
+    expect(s).toContain('if (\n      !eff.scopeVendorId &&\n      (eff.permissions.includes');
   });
 
   it('delivery-company billing is vendor-confined; hierarchy guards present', () => {
     const people = src('people/people.module.ts');
-    expect(people).toContain("assertOwnerOrGrantedForVendor(this.ds, admin, c.vendorId ?? null, ['subscriptions.manage'])");
+    expect(people).toContain("assertOwnerOrGrantedForVendor(this.ds, admin, c.vendorId ?? null, [\n        'subscriptions.manage',\n      ])");
     expect(people).toContain('ممنوع تتصرف في حساب توصيل مديرك');
     expect(people).toContain('ممنوع تمسح شركة مديرك');
     expect(people).toContain('ممنوع توقف نشاط مديرك');

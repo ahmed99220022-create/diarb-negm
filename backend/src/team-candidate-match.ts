@@ -54,5 +54,7 @@ export function teamNameSimilarity(a: string, b: string): number {
 
 /** الاسم المُدخل يكفي لو تشابهه مع المسجّل ≥ 70٪. */
 export function teamNameMatches(input: string, registered: string): boolean {
-  return teamNameSimilarity(input, registered) >= TEAM_NAME_SIMILARITY_THRESHOLD;
+  return (
+    teamNameSimilarity(input, registered) >= TEAM_NAME_SIMILARITY_THRESHOLD
+  );
 }

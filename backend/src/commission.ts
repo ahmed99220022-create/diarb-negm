@@ -21,7 +21,12 @@
  *  indistinguishable from an owner-set 0, so no retroactive change is
  *  safe — the owner sets those from the terms UI. */
 export const ORDER_CATEGORY_SLUGS = [
-  'restaurants', 'fashion', 'mobiles', 'pharmacies', 'supermarkets', 'shops',
+  'restaurants',
+  'fashion',
+  'mobiles',
+  'pharmacies',
+  'supermarkets',
+  'shops',
 ] as const;
 
 export const DEFAULT_GLOBAL_COMMISSION_RATE = 10;
@@ -50,18 +55,20 @@ export const DEFAULT_REVENUE_MODEL: RevenueModel = 'subscription';
 
 // هل هذه القيمة نموذج إيراد صحيح (اشتراك / عمولة / الاثنان)؟
 export function isRevenueModel(v: unknown): v is RevenueModel {
-  return typeof v === 'string' && (REVENUE_MODELS as readonly string[]).includes(v);
+  return (
+    typeof v === 'string' && (REVENUE_MODELS as readonly string[]).includes(v)
+  );
 }
 
 /** True when subscription dues accrue under this model. */
 // هل تستحق رسوم الاشتراك الشهري في هذا النموذج؟ (نعم للاشتراك والاثنان، ولا للعمولة فقط)
-export function subscriptionAccrues(model: RevenueModel | string | null | undefined): boolean {
+export function subscriptionAccrues(model: string | null | undefined): boolean {
   return model === 'subscription' || model === 'both' || model == null;
 }
 
 /** True when commission accrues under this model. */
 // هل تستحق العمولة في هذا النموذج؟ (نعم للعمولة والاثنان، ولا للاشتراك فقط)
-export function commissionAccrues(model: RevenueModel | string | null | undefined): boolean {
+export function commissionAccrues(model: string | null | undefined): boolean {
   return model === 'commission' || model === 'both';
 }
 
@@ -74,13 +81,14 @@ export function commissionAccrues(model: RevenueModel | string | null | undefine
  *  rate could only have come from an explicit owner terms-set). */
 // النسبة الفعلية للعمولة لتاجر ما: الاشتراك فقط = صفر دائمًا؛ وإلا نسبة المالك الصريحة، أو النسبة العامة إن لم تُحدد.
 export function effectiveCommissionPercentForModel(
-  model: RevenueModel | string | null | undefined,
+  model: string | null | undefined,
   storedPercent: number | null | undefined,
   commissionExplicit: boolean | null | undefined,
   globalPct: number,
 ): number {
   if (!commissionAccrues(model)) return 0;
-  if (commissionExplicit || Number(storedPercent) > 0) return Number(storedPercent) || 0;
+  if (commissionExplicit || Number(storedPercent) > 0)
+    return Number(storedPercent) || 0;
   return globalPct;
 }
 
@@ -105,13 +113,20 @@ export function isOrderCategorySlug(slug?: string | null): boolean {
  *  (أحمد 2026-12-09). */
 // أقسام بلا دفع داخل التطبيق — العميل يتواصل مع صاحب النشاط مباشرة.
 export const NO_PAYMENT_CATEGORY_SLUGS = [
-  'real-estate', 'jobs', 'government', 'classifieds', 'news', 'cars',
+  'real-estate',
+  'jobs',
+  'government',
+  'classifieds',
+  'news',
+  'cars',
 ] as const;
 
 /** True when the section takes no customer payment inside the app. */
 // هل القسم بلا دفع داخل التطبيق؟
 export function isNoPaymentCategorySlug(slug?: string | null): boolean {
-  return !!slug && (NO_PAYMENT_CATEGORY_SLUGS as readonly string[]).includes(slug);
+  return (
+    !!slug && (NO_PAYMENT_CATEGORY_SLUGS as readonly string[]).includes(slug)
+  );
 }
 
 /** D-16-01 (audit-decisions-6، أحمد — قرار محسوم): نشر المنتجات
@@ -122,12 +137,18 @@ export function isNoPaymentCategorySlug(slug?: string | null): boolean {
  *  مسموحة (three-changes T5 بيتعمد 201 لإنشاء منتج عقاري).
  *  الحكومي والأخبار دليل/قراءة بس، فمفيش منتجات تُنشر فيهم أصلًا. */
 // نشر المنتجات محظور في الحكومي والأخبار بس — مش كل أقسام بلا دفع.
-export const NO_PRODUCT_PUBLISH_CATEGORY_SLUGS = ['government', 'news'] as const;
+export const NO_PRODUCT_PUBLISH_CATEGORY_SLUGS = [
+  'government',
+  'news',
+] as const;
 
 /** True when products may NOT be published in this section (government / news only). */
 // هل نشر المنتجات محظور في هذا القسم؟ (حكومي/أخبار بس)
 export function isNoProductPublishCategorySlug(slug?: string | null): boolean {
-  return !!slug && (NO_PRODUCT_PUBLISH_CATEGORY_SLUGS as readonly string[]).includes(slug);
+  return (
+    !!slug &&
+    (NO_PRODUCT_PUBLISH_CATEGORY_SLUGS as readonly string[]).includes(slug)
+  );
 }
 
 /** قسم السيارات — الأنواع الفرعية الأربعة (أحمد 2026-12-09):
@@ -154,7 +175,9 @@ export function isRentalCarsKind(kind?: string | null): boolean {
 /** True when this vendor takes NO customer payment inside the app
  *  even though his section is cars: used / new / workshop / legacy.
  *  A rental cars vendor DOES take payment (bookings). */
-export function isNoPaymentCarsVendor(vendor: { carsKind?: string | null } | null | undefined): boolean {
+export function isNoPaymentCarsVendor(
+  vendor: { carsKind?: string | null } | null | undefined,
+): boolean {
   return !isRentalCarsKind(vendor?.carsKind);
 }
 
@@ -164,16 +187,27 @@ export function isNoPaymentCarsVendor(vendor: { carsKind?: string | null } | nul
  *  the owner may still CHOOSE any model / % (Ahmed 2026-12-09) —
  *  it just accrues 0 there, since no in-app collection exists.
  *  Used by applyCommissionDefault (the server-side default %). */
-export function commissionCanAccrueForSection(slug?: string | null, carsKind?: string | null): boolean {
-  return isOrderCategorySlug(slug) || (slug === 'cars' && isRentalCarsKind(carsKind));
+export function commissionCanAccrueForSection(
+  slug?: string | null,
+  carsKind?: string | null,
+): boolean {
+  return (
+    isOrderCategorySlug(slug) || (slug === 'cars' && isRentalCarsKind(carsKind))
+  );
 }
 
 /** Parse a stored global_commission_rate AppConfig value ({ percent });
  *  anything missing or out of range falls back to the 10% default. */
 // اقرأ النسبة العامة المخزنة (0–100)؛ أي قيمة ناقصة أو خارج النطاق تعود للافتراضي 10%.
 export function parseGlobalCommissionRate(value: unknown): number {
-  const p = Number((value as any)?.percent);
-  return Number.isFinite(p) ? Math.min(100, Math.max(0, p)) : DEFAULT_GLOBAL_COMMISSION_RATE;
+  const percent =
+    value && typeof value === 'object'
+      ? (value as { percent?: unknown }).percent
+      : undefined;
+  const p = Number(percent);
+  return Number.isFinite(p)
+    ? Math.min(100, Math.max(0, p))
+    : DEFAULT_GLOBAL_COMMISSION_RATE;
 }
 
 /** R1-D203/D301 — بوابة استحقاق العمولة على المعاملة نفسها (العقد
@@ -187,7 +221,9 @@ export function parseGlobalCommissionRate(value: unknown): number {
  *  الحجوزات القديمة بلقطة خاطئة true لا تُطالب بعمولة لم تستحق
  *  أصلًا — بلا إعادة كتابة أي صف تاريخي أو كشف أو دفعة. */
 /** True when a booking can accrue commission: car-rental only. */
-export function bookingCommissionEligible(resourceType?: string | null): boolean {
+export function bookingCommissionEligible(
+  resourceType?: string | null,
+): boolean {
   return resourceType === 'rental';
 }
 
@@ -196,7 +232,7 @@ export function bookingCommissionEligible(resourceType?: string | null): boolean
  *  حتى لا تظهر نسبة مضللة على سطر لا عمولة عليه. */
 export function commissionSnapshotFor(args: {
   eligible: boolean;
-  model: RevenueModel | string | null | undefined;
+  model: string | null | undefined;
   storedPercent: number | null | undefined;
   commissionExplicit: boolean | null | undefined;
   globalPct: number;
@@ -204,10 +240,14 @@ export function commissionSnapshotFor(args: {
    *  التجربة» — اللقطة صفر حتى لو النموذج فيه عمولة. */
   trialActive?: boolean;
 }): { rate: number; accrues: boolean } {
-  if (!args.eligible || args.trialActive || !commissionAccrues(args.model)) return { rate: 0, accrues: false };
+  if (!args.eligible || args.trialActive || !commissionAccrues(args.model))
+    return { rate: 0, accrues: false };
   return {
     rate: effectiveCommissionPercentForModel(
-      args.model, args.storedPercent, args.commissionExplicit, args.globalPct,
+      args.model,
+      args.storedPercent,
+      args.commissionExplicit,
+      args.globalPct,
     ),
     accrues: true,
   };

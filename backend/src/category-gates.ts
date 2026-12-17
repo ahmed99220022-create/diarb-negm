@@ -24,7 +24,9 @@ export interface CategoryGateRow {
   isActive?: boolean | null;
 }
 
-export function isCategoryActive(cat: CategoryGateRow | null | undefined): boolean {
+export function isCategoryActive(
+  cat: CategoryGateRow | null | undefined,
+): boolean {
   return !!cat && cat.isActive !== false;
 }
 
@@ -41,7 +43,9 @@ export function categorySlugChangeAllowed(
   nextSlug: string | null | undefined,
 ): boolean {
   if (!nextSlug || nextSlug === currentSlug) return true;
-  return !isProtectedCategorySlug(currentSlug) && !isProtectedCategorySlug(nextSlug);
+  return (
+    !isProtectedCategorySlug(currentSlug) && !isProtectedCategorySlug(nextSlug)
+  );
 }
 
 /** May a paid resource booking be created for this vendor? Every
@@ -58,7 +62,9 @@ export function resourceBookingAllowedInCategory(
   resourceType: string | null | undefined,
 ): boolean {
   if (!isNoPaymentCategorySlug(slug)) return true;
-  return slug === 'cars' && isRentalCarsKind(carsKind) && resourceType === 'rental';
+  return (
+    slug === 'cars' && isRentalCarsKind(carsKind) && resourceType === 'rental'
+  );
 }
 
 /** Public visibility of a bookable resource: approved vendor +
@@ -90,7 +96,8 @@ export function canSeePatientFollowUpState(input: {
 }): boolean {
   if (!input.requesterId || !input.patientName) return false;
   if (input.isAdmin) return true;
-  if (input.vendorOwnerId && input.requesterId === input.vendorOwnerId) return true;
+  if (input.vendorOwnerId && input.requesterId === input.vendorOwnerId)
+    return true;
   if (input.accountName && input.accountName === input.patientName) return true;
   return !!input.bookedForPatient;
 }

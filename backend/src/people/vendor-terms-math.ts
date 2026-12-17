@@ -19,7 +19,7 @@ export type VendorTermsRow = {
   revenueModel: string | null;
   amountMonthly: number;
   commissionPercent: number;
-  kind?: VendorTermsKind | string | null;
+  kind?: string | null;
   validFrom: Date | string;
   validTo?: Date | string | null;
 };
@@ -62,7 +62,8 @@ export function vendorTermsRowCoveringMonth(
     if (fromTs <= lastTs && toTs > firstTs) {
       if (!best || fromTs >= ts(best.validFrom)) best = h;
     }
-    if (toTs <= firstTs && (!lastEnded || toTs > ts(lastEnded.validTo))) lastEnded = h;
+    if (toTs <= firstTs && (!lastEnded || toTs > ts(lastEnded.validTo)))
+      lastEnded = h;
   }
   if (best) return best;
   if (lastEnded) return null; // بعد آخر صف منتهٍ — الشروط الحالية تحكم
@@ -100,7 +101,10 @@ export function vendorTermsRowAtDate(
 /** هل اللحظة دي داخل فترة تجربة مسجلة؟ (طلبات التجربة بلا رسوم
  *  حتى لو لقطتها القديمة قالت تستحق — اللقطة اتكتبت قبل ما
  *  التجربة تتصفّر في المنشأ.) */
-export function vendorInTrialAt(history: VendorTermsRow[], at: Date | string): boolean {
+export function vendorInTrialAt(
+  history: VendorTermsRow[],
+  at: Date | string,
+): boolean {
   const row = vendorTermsRowAtDate(history, at);
   return row?.kind === 'trial';
 }
@@ -119,11 +123,13 @@ export function vendorSubscriptionDueForMonth(
   const row = vendorTermsRowCoveringMonth(history, yyyyMm);
   if (!row) {
     return subscriptionAccrues(fallback.revenueModel)
-      ? round2(Number(fallback.amountMonthly) || 0) : 0;
+      ? round2(Number(fallback.amountMonthly) || 0)
+      : 0;
   }
   if (row.kind === 'trial') return 0;
   return subscriptionAccrues(row.revenueModel)
-    ? round2(Number(row.amountMonthly) || 0) : 0;
+    ? round2(Number(row.amountMonthly) || 0)
+    : 0;
 }
 
 /** شروط عمولة معاملة بلا لقطة في لحظتها: من صف السجل الساري —
@@ -139,7 +145,10 @@ export function vendorCommissionTermsAt(
   const row = vendorTermsRowAtDate(history, at);
   if (!row) {
     const accrues = commissionAccrues(fallback.revenueModel);
-    return { accrues, percent: accrues ? Number(fallback.effectivePercent) || 0 : 0 };
+    return {
+      accrues,
+      percent: accrues ? Number(fallback.effectivePercent) || 0 : 0,
+    };
   }
   if (row.kind === 'trial' || !commissionAccrues(row.revenueModel)) {
     return { accrues: false, percent: 0 };
@@ -177,10 +186,13 @@ export function commissionStatementAmountForPeriod(args: {
   openStatementRemaining: number;
 }): number {
   // طرح exact بالقروش (ultimate-money) لا float ثم تقريب.
-  return Math.max(0, subMoney(
-    subMoney(args.accruedThroughPeriod || 0, args.commissionPaidTotal || 0),
-    args.openStatementRemaining || 0,
-  ));
+  return Math.max(
+    0,
+    subMoney(
+      subMoney(args.accruedThroughPeriod || 0, args.commissionPaidTotal || 0),
+      args.openStatementRemaining || 0,
+    ),
+  );
 }
 
 export type OpenStatementRow = {
@@ -214,10 +226,17 @@ export function reconcileOpenStatements(
       status: s.status,
     }))
     .sort((a, b) => a.period.localeCompare(b.period));
-  const remaining = sumMoney(rows.map((s) => Math.max(0, subMoney(s.amount, s.paidAmount))));
+  const remaining = sumMoney(
+    rows.map((s) => Math.max(0, subMoney(s.amount, s.paidAmount))),
+  );
   let excess = subMoney(remaining, Math.max(0, round2(Number(owedTotal) || 0)));
   if (compareMoney(excess, 0) <= 0) return [];
-  const changed: { id: string; amount: number; paidAmount: number; status: string }[] = [];
+  const changed: {
+    id: string;
+    amount: number;
+    paidAmount: number;
+    status: string;
+  }[] = [];
   for (let i = rows.length - 1; i >= 0 && compareMoney(excess, 0) > 0; i--) {
     const s = rows[i];
     const due = subMoney(s.amount, s.paidAmount);
@@ -225,9 +244,18 @@ export function reconcileOpenStatements(
     const cut = Math.min(due, excess);
     s.amount = subMoney(s.amount, cut);
     excess = subMoney(excess, cut);
-    s.status = compareMoney(s.amount, s.paidAmount) <= 0 ? 'paid'
-      : compareMoney(s.paidAmount, 0) > 0 ? 'partial' : 'pending';
-    changed.push({ id: s.id, amount: s.amount, paidAmount: s.paidAmount, status: s.status });
+    s.status =
+      compareMoney(s.amount, s.paidAmount) <= 0
+        ? 'paid'
+        : compareMoney(s.paidAmount, 0) > 0
+          ? 'partial'
+          : 'pending';
+    changed.push({
+      id: s.id,
+      amount: s.amount,
+      paidAmount: s.paidAmount,
+      status: s.status,
+    });
   }
   return changed;
 }

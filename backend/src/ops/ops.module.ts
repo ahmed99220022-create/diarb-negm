@@ -6,19 +6,40 @@
 // and/or service-level scope checks); sensitive ops write audit_log rows.
 // Points & rewards stay HIDDEN — no loyalty endpoints exist anywhere.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Put, Delete, Param, Body,
-  UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe, Query, Req, HttpException,
-  UseInterceptors, UploadedFile, Res,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Put,
+  Delete,
+  Param,
+  Body,
+  UseGuards,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+  ValidationPipe,
+  Query,
+  Req,
+  HttpException,
+  UseInterceptors,
+  UploadedFile,
+  Res,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import {
-  parseProductImportFile, ProductImportFileError,
-  PRODUCT_IMPORT_MAX_FILE_BYTES, PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
+  parseProductImportFile,
+  ProductImportFileError,
+  PRODUCT_IMPORT_MAX_FILE_BYTES,
+  PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
 } from '../catalog/product-excel';
 import {
-  planPermissionsImport, buildPermissionsTemplateXlsx,
+  planPermissionsImport,
+  buildPermissionsTemplateXlsx,
   PermissionImportFileError,
 } from '../permissions-excel';
 import { SENSITIVE_TEAM_PERMISSIONS } from '../role-permissions';
@@ -30,84 +51,252 @@ import { fillContentI18nOnRead } from '../content-i18n';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In, Between, IsNull, LessThan } from 'typeorm';
-import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, IsBoolean, Min, Max, ArrayMaxSize, MaxLength } from 'class-validator';
+import {
+  Repository,
+  DataSource,
+  QueryFailedError,
+  In,
+  Between,
+  IsNull,
+  LessThan,
+} from 'typeorm';
+import type { FindOptionsWhere } from 'typeorm';
+import {
+  IsString,
+  IsNotEmpty,
+  IsOptional,
+  IsNumber,
+  IsInt,
+  IsArray,
+  IsIn,
+  IsDateString,
+  IsBoolean,
+  Min,
+  Max,
+  ArrayMaxSize,
+  MaxLength,
+} from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { paymentProof } from '../payment-proof';
 import {
-  Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
-  Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
-  VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, VendorTeamInvitation, DeliveryCompany, CompanyTask, AdCampaign, Department, Employee,
-  EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
-  ESTATE_AD_TYPES, CARS_SALE_AD_TYPES, NewsItem,
+  Vendor,
+  User,
+  Order,
+  OrderStatusHistory,
+  Booking,
+  BookableResource,
+  Delivery,
+  Courier,
+  AuditLog,
+  VendorVerification,
+  VerificationDocument,
+  VendorViolation,
+  SupportTicket,
+  TicketReply,
+  TicketInternalNote,
+  VendorTeamMember,
+  VendorTeamInvitation,
+  DeliveryCompany,
+  CompanyTask,
+  AdCampaign,
+  Department,
+  Employee,
+  EmployeeActivity,
+  Subscription,
+  Notification,
+  AdPayment,
+  Address,
+  Product,
+  AppConfig,
+  ViewingRequest,
+  DeliveryFee,
+  AD_TYPES,
+  Category,
+  PaymentReceipt,
+  ESTATE_AD_TYPES,
+  CARS_SALE_AD_TYPES,
+  NewsItem,
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
-  RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,} from '../entities';
+  RefundRequest,
+  EmployeeCommissionRate,
+  EmployeeCommissionPayment,
+} from '../entities';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { PeopleModule, PeopleService } from '../people/people.module';
-import type { BadgeStatus, TicketStatus, TaskStatus, TicketPriority, PaymentMethod } from '../entities';
-import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR } from '../receipt-antifraud';
-import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
-import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
+import type {
+  BadgeStatus,
+  TicketStatus,
+  TaskStatus,
+  TicketPriority,
+  PaymentMethod,
+} from '../entities';
+import {
+  normalizeReceiptRef,
+  isValidReceiptRef,
+  RECEIPT_REF_INVALID_AR,
+} from '../receipt-antifraud';
+import {
+  runReceiptSerialized,
+  RECEIPT_CONFLICT_AR,
+} from '../receipt-atomicity';
+import {
+  assertPaymentReferenceFree,
+  claimPaymentReference,
+  paymentMethodsCompatible,
+  receiptRefLockKey,
+} from '../payment-reference';
 import type { EntityManager } from 'typeorm';
-import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays, calendarDayDiff } from '../common';
+import {
+  JwtAuthGuard,
+  OptionalJwtGuard,
+  CurrentUser,
+  dayStr,
+  cairoDayStartInstant,
+  addCalendarDays,
+  calendarDayDiff,
+} from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, isTeamSensitivePermission, } from '../rbac';
-import { parseGrantExpiry, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  effectivePermissions,
+  validateTeamPermissions,
+  assertOwnerOrGranted,
+  assertOwnerOrGrantedForVendor,
+  assertActivityOwnerOnly,
+  isManagerOf,
+  assertCanActOnUser,
+  assertNotSelfDealing,
+  teamRowGrants,
+  teamRowEffectiveActive,
+  effectiveTeamPermissions,
+  visibleTeamWindows,
+  buildTeamPermissionWindow,
+  buildTeamPermissionWindows,
+  mergeTeamPermissionWindow,
+  teamPermissionOptionsForActivity,
+  teamPermissionLabelAr,
+  teamRowDenies,
+  TEAM_GRANTABLE_PERMISSIONS,
+  teamOptionEnabled,
+  teamMembershipActive,
+  isTeamSensitivePermission,
+} from '../rbac';
+import {
+  parseGrantExpiry,
+  grantExpiryLabelAr,
+  userToggleAllowed,
+} from '../grant-duration';
 import { normalizeResourceScopes } from '../clinic-scheduling';
 import {
-  buildEmergencyDelegation, normalizeEmergencyDelegation,
-  emergencyDelegationState, delegatedSchedulingGrantError,
-  DELEGATED_SCHEDULING_PERMISSIONS, type EmergencyDelegation,
+  buildEmergencyDelegation,
+  normalizeEmergencyDelegation,
+  emergencyDelegationState,
+  delegatedSchedulingGrantError,
+  DELEGATED_SCHEDULING_PERMISSIONS,
+  type EmergencyDelegation,
 } from '../emergency-delegation';
-import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
-import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
+import {
+  dispatchWorkMirror,
+  stampNotificationEventKey,
+} from '../company-notify';
+import {
+  setOptionToggle,
+  clearOptionToggle,
+  listOptionToggles,
+} from '../option-toggle-store';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
-import { assertOwnerOptionEnabled, effectiveOption, loadOwnerOptionsStore, OWNER_OPTION_DEFS } from '../owner-options';
+import {
+  assertOwnerOptionEnabled,
+  effectiveOption,
+  loadOwnerOptionsStore,
+  OWNER_OPTION_DEFS,
+} from '../owner-options';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
 import { expansionPublicLinks } from '../expansion-center/expansion-center.module';
 import { pickAllowed } from '../update-whitelist';
 import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
-  isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
-  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
+  isSafePublicImageUrl,
+  PUBLIC_IMAGE_URL_ERROR_AR,
 } from '../product-contract';
-import { assertMoneyCap, assertNumericCap, assertPasswordByteCap, isRealDateStr } from '../input-limits';
-import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
 import {
-  FREE_LISTINGS_LIMIT, FREE_LISTINGS_LIMIT_MESSAGE_AR, FREE_LISTINGS_LIMIT_STEPS_AR,
-  isFreeTwoScope, countFreeListingsUsed,
+  assertMoneyCap,
+  assertNumericCap,
+  assertPasswordByteCap,
+  isRealDateStr,
+} from '../input-limits';
+import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
+import {
+  activationPowersOn,
+  normalizePendingTerms,
+} from '../vendor-activation';
+import {
+  FREE_LISTINGS_LIMIT,
+  FREE_LISTINGS_LIMIT_MESSAGE_AR,
+  FREE_LISTINGS_LIMIT_STEPS_AR,
+  isFreeTwoScope,
+  countFreeListingsUsed,
 } from '../free-listings';
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
-import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
-import { bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus } from '../finance/finance-buckets';
+import {
+  computeEmployeeCommission,
+  rateAt,
+  employeeOrderCollected,
+} from '../employee-commission';
+import {
+  bookingPaymentParts,
+  isSoldBookingStatus,
+  isSoldOrderStatus,
+} from '../finance/finance-buckets';
 import { sumMoney } from '../money';
 import type { CommissionRateRow } from '../employee-commission';
-import { ACTIVITY_FROZEN_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
+import {
+  ACTIVITY_FROZEN_MESSAGE_AR,
+  assertActivityNotFrozen,
+  isActivityFrozen,
+  shouldSuppressFrozenNotification,
+} from '../commission-freeze';
 import { parseVerificationDocumentRef } from '../uploads/uploads.module';
 /** حالات الاسترداد المعتمدة — نفس قائمة finance.module.ts
  *  (APPROVED_REFUND_STATUSES، غير مصدَّرة): المال خرج فعلًا من ذمة
  *  النشاط. أي تغيير هناك يجب أن ينعكس هنا. */
-const APPROVED_REFUND_STATUSES = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'] as const;
+const APPROVED_REFUND_STATUSES = [
+  'approved',
+  'cash_pending_admin',
+  'settled_cash',
+  'settled_wallet',
+  'settled_customer',
+  'disputed',
+] as const;
 
 function ref(prefix: string) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 }
 /** Fix round 6, I4 — ticket type synonyms the Help Center forms send. */
 const TICKET_TYPE_ALIASES: Record<string, SupportTicket['type']> = {
-  order_issue: 'order_issue', order: 'order_issue',
-  booking_issue: 'booking_issue', booking: 'booking_issue',
-  payment: 'payment', delivery: 'delivery', account: 'account',
-  other: 'other', general: 'other', support: 'other', technical: 'other',
-  complaint: 'other', suggestion: 'other', inquiry: 'other',
+  order_issue: 'order_issue',
+  order: 'order_issue',
+  booking_issue: 'booking_issue',
+  booking: 'booking_issue',
+  payment: 'payment',
+  delivery: 'delivery',
+  account: 'account',
+  other: 'other',
+  general: 'other',
+  support: 'other',
+  technical: 'other',
+  complaint: 'other',
+  suggestion: 'other',
+  inquiry: 'other',
 };
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** نهاية نافذة مؤقتة كما يقرأها الموظف: تاريخ ووقت بتوقيت القاهرة
  *  صراحةً (لا ISO خام بتوقيت UTC في نص الإشعار — تدقيق العقد §6). */
@@ -115,8 +304,13 @@ function teamWindowEndCairoAr(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit',
-    day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
   }).formatToParts(d);
   const got: Record<string, string> = {};
   for (const x of parts) got[x.type] = x.value;
@@ -133,26 +327,56 @@ function teamWindowEndCairoAr(iso: string): string {
  *  «مدفوع» fact the frontend labels from (not receipt evidence).
  *  The owner and the ad's own creator/vendor still read the full row
  *  (their own receipt flow screens need it). */
-function publicAd(a: AdCampaign, contactVisible = false): Record<string, unknown> {
+function publicAd(
+  a: AdCampaign,
+  contactVisible = false,
+): Record<string, unknown> {
   const {
-    receiptNumber: _rn, paymentMethod: _pm, receiptMethod: _rm,
-    receiptAmount: _ra, receiptStatus: _rs, receiptSubmittedAt: _rsa,
-    receiptConfirmedAt: _rca, idempotencyKey: _ik, createdById: _cb,
-    reviewedBy: _rb, reviewNote: _rnote, contactPhone: _cp,
+    receiptNumber: _rn,
+    paymentMethod: _pm,
+    receiptMethod: _rm,
+    receiptAmount: _ra,
+    receiptStatus: _rs,
+    receiptSubmittedAt: _rsa,
+    receiptConfirmedAt: _rca,
+    idempotencyKey: _ik,
+    createdById: _cb,
+    reviewedBy: _rb,
+    reviewNote: _rnote,
+    contactPhone: _cp,
     // Privacy audit 2026-12-15: what the advertiser paid the
     // platform (amount/when/status) is internal money — the public
     // shape keeps only the package price + sponsored/isFree flags.
-    paidAmount: _pa, paidAt: _pat, paymentStatus: _ps, ...rest
+    paidAmount: _pa,
+    paidAt: _pat,
+    paymentStatus: _ps,
+    ...rest
   } = a as AdCampaign & Record<string, unknown>;
-  void _rn; void _pm; void _rm; void _ra; void _rs; void _rsa;
-  void _rca; void _ik; void _cb; void _rb; void _rnote; void _cp;
-  void _pa; void _pat; void _ps;
+  void _rn;
+  void _pm;
+  void _rm;
+  void _ra;
+  void _rs;
+  void _rsa;
+  void _rca;
+  void _ik;
+  void _cb;
+  void _rb;
+  void _rnote;
+  void _cp;
+  void _pa;
+  void _pat;
+  void _ps;
   // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
   // في الإعلان لا يظهر للضيف أبدًا — null + contactVisible: false؛
   // أي مسجَّل يشوفه زي قبل كده.
   // R3 EN residue: fill titleEn/descriptionEn/featuresEn/typeEn on
   // read for legacy listings (stored row + original untouched).
-  return { ...fillContentI18nOnRead(rest as Record<string, unknown>), contactPhone: contactVisible ? a.contactPhone : null, contactVisible };
+  return {
+    ...fillContentI18nOnRead(rest as Record<string, unknown>),
+    contactPhone: contactVisible ? a.contactPhone : null,
+    contactVisible,
+  };
 }
 /** Fix round 6, I3 — same end-time math as CommerceService
  *  (presentBooking): duration + healed endTime for the unified
@@ -167,7 +391,7 @@ function hourNum(t: string | null | undefined): number | null {
   const [h, m] = String(t).split(':').map(Number);
   if (Number.isNaN(h)) return null;
   return h + (Number.isNaN(m) ? 0 : m) / 60;
-}// ---------------- DTOs ----------------
+} // ---------------- DTOs ----------------
 export class CreateDocDto {
   @IsString() @MaxLength(255) docType!: string;
   // Blocker-documents: column widened to text (migration
@@ -179,7 +403,9 @@ export class CreateDocDto {
   @IsOptional() @IsString() @MaxLength(2048) fileUrl?: string;
 }
 export class GrantBadgeDto {
-  @IsString() @IsIn(['verified', 'trusted', 'premium_partner']) status!: BadgeStatus;
+  @IsString()
+  @IsIn(['verified', 'trusted', 'premium_partner'])
+  status!: BadgeStatus;
   // Any payment-related flag in the body is REJECTED (see grantBadge).
   @IsOptional() subscriptionPaid?: unknown;
   @IsOptional() adPaid?: unknown;
@@ -199,7 +425,8 @@ export class MarkCommissionPaidDto {
 }
 export class ViolationDto {
   @IsString() @MaxLength(2000) reason!: string;
-  @IsOptional() @IsIn(['minor', 'major', 'critical']) severity?: 'minor' | 'major' | 'critical';
+  @IsOptional() @IsIn(['minor', 'major', 'critical']) severity?:
+    'minor' | 'major' | 'critical';
   @IsOptional() @IsString() @MaxLength(128) ticketId?: string;
 }
 export class CreateTicketDto {
@@ -225,7 +452,9 @@ export class CreateTicketDto {
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsString() @MaxLength(5000) message?: string;
   @IsOptional() @IsString() @MaxLength(5000) details?: string;
-  @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
+  @IsOptional()
+  @IsIn(['low', 'medium', 'high', 'urgent'])
+  priority?: TicketPriority;
   /** Gap ops G (2026-12-17): one key per complaint intent, re-sent
    *  verbatim on double-click/retry (orders contract) — same
    *  creator + same key replays the original ticket. */
@@ -249,12 +478,16 @@ export class TeamMemberDto {
   @IsOptional() resourceScopes?: Record<string, string[]>;
 }
 export class CreateTaskDto {
-  @IsString() @IsIn(['complaint', 'order', 'booking', 'ops_issue']) sourceType!: string;
+  @IsString()
+  @IsIn(['complaint', 'order', 'booking', 'ops_issue'])
+  sourceType!: string;
   @IsOptional() @IsString() @MaxLength(128) sourceId?: string;
   @IsString() @MaxLength(255) titleAr!: string;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsString() @MaxLength(128) assigneeId?: string;
-  @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
+  @IsOptional()
+  @IsIn(['low', 'medium', 'high', 'urgent'])
+  priority?: TicketPriority;
   @IsOptional() @IsDateString() dueDate?: string;
 }
 export class CreateAdDto {
@@ -282,13 +515,21 @@ export class CreateAdDto {
    *  ad package is 200 EGP for 30 days — Ahmed 2026-12-09). Recorded
    *  with the payment time; the ad still stays hidden until the owner
    *  approves it. */
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) paidAmount?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
   /** R35 F-Ads (D2-D5, D15): 'listing' = a market listing (free,
    *  item price in itemPrice); 'campaign' = a sponsored campaign. */
   @IsOptional() @IsIn(['campaign', 'listing']) kind?: 'campaign' | 'listing';
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) itemPrice?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(99999999.99)
+  itemPrice?: number;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsString() @MaxLength(32) contactPhone?: string;
   @IsOptional() @IsInt() @Min(1) @Max(1000000) sizeSqm?: number;
@@ -319,7 +560,12 @@ export class UpdateNewsDto {
   @IsOptional() @IsString() @MaxLength(255) cat?: string;
 }
 export class AdPackagesDto {
-  @IsArray() @ArrayMaxSize(10) packages!: { id: string; name: string; days: number; price: number }[];
+  @IsArray() @ArrayMaxSize(10) packages!: {
+    id: string;
+    name: string;
+    days: number;
+    price: number;
+  }[];
 }
 export class DepartmentDto {
   @IsString() @MaxLength(255) nameAr!: string;
@@ -350,7 +596,20 @@ export class TeamWindowDto {
 export class UpdateTeamMemberDto {
   // R4-D462 (train 19): same caps as TeamMemberDto.
   // R1of3: الدور من قائمة الدعوة نفسها — قيمة حرة كانت تتخزن كما هي.
-  @IsOptional() @IsString() @MaxLength(32) @IsIn(['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier']) role?: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  @IsIn([
+    'manager',
+    'supervisor',
+    'sales',
+    'cashier',
+    'accountant',
+    'receptionist',
+    'staff',
+    'courier',
+  ])
+  role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
   /** مدد مؤقتة: قائمة كاملة تحل محل الحالية ([] = إلغاء كل المدد). */
@@ -383,9 +642,13 @@ export class UpdateTaskDto {
   @IsOptional() @IsString() @MaxLength(255) titleAr?: string;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsString() @MaxLength(128) assigneeId?: string | null;
-  @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
+  @IsOptional()
+  @IsIn(['low', 'medium', 'high', 'urgent'])
+  priority?: TicketPriority;
   @IsOptional() @IsDateString() dueDate?: string | null;
-  @IsOptional() @IsIn(['open', 'in_progress', 'blocked', 'done', 'cancelled']) status?: CompanyTask['status'];
+  @IsOptional()
+  @IsIn(['open', 'in_progress', 'blocked', 'done', 'cancelled'])
+  status?: CompanyTask['status'];
 }
 export class UpdateDepartmentDto {
   // R4-D462 (train 19): same caps as DepartmentDto.
@@ -399,7 +662,9 @@ export class UpdateEmployeeDto {
   @IsOptional() @IsString() @MaxLength(128) departmentId?: string | null;
   @IsOptional() @IsString() @MaxLength(128) managerId?: string | null;
   @IsOptional() @IsDateString() hireDate?: string | null;
-  @IsOptional() @IsIn(['active', 'suspended', 'on_leave', 'terminated']) accountStatus?: Employee['accountStatus'];
+  @IsOptional()
+  @IsIn(['active', 'suspended', 'on_leave', 'terminated'])
+  accountStatus?: Employee['accountStatus'];
 }
 /** Owner creates an employee WITH the login account in one call (the app's
  *  employee form: name + phone + job). A temporary password is generated
@@ -446,6 +711,20 @@ const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
   cancelled: [],
 };
 
+/** Scalar id text: strings pass, numbers stringify, objects never
+ *  become '[object Object]' in a comparison or a push tag. */
+function scalarIdText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
+}
+/** Scalar text incl. booleans (stored package name / error message). */
+function scalarText(x: unknown): string {
+  return typeof x === 'boolean' ? String(x) : scalarIdText(x);
+}
+
 @Injectable()
 export class OpsService {
   constructor(
@@ -453,45 +732,59 @@ export class OpsService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Order) private orders: Repository<Order>,
-    @InjectRepository(OrderStatusHistory) private history: Repository<OrderStatusHistory>,
+    @InjectRepository(OrderStatusHistory)
+    private history: Repository<OrderStatusHistory>,
     @InjectRepository(Booking) private bookings: Repository<Booking>,
-    @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
+    @InjectRepository(BookableResource)
+    private resources: Repository<BookableResource>,
     @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
     @InjectRepository(Courier) private couriers: Repository<Courier>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
-    @InjectRepository(VendorVerification) private verifs: Repository<VendorVerification>,
-    @InjectRepository(VerificationDocument) private docs: Repository<VerificationDocument>,
-    @InjectRepository(VendorViolation) private violations: Repository<VendorViolation>,
+    @InjectRepository(VendorVerification)
+    private verifs: Repository<VendorVerification>,
+    @InjectRepository(VerificationDocument)
+    private docs: Repository<VerificationDocument>,
+    @InjectRepository(VendorViolation)
+    private violations: Repository<VendorViolation>,
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
     @InjectRepository(TicketReply) private replies: Repository<TicketReply>,
-    @InjectRepository(TicketInternalNote) private notes: Repository<TicketInternalNote>,
-    @InjectRepository(VendorTeamMember) private team: Repository<VendorTeamMember>,
+    @InjectRepository(TicketInternalNote)
+    private notes: Repository<TicketInternalNote>,
+    @InjectRepository(VendorTeamMember)
+    private team: Repository<VendorTeamMember>,
     @InjectRepository(CompanyTask) private tasks: Repository<CompanyTask>,
     @InjectRepository(AdCampaign) private ads: Repository<AdCampaign>,
     @InjectRepository(AdPayment) private adPayments: Repository<AdPayment>,
     @InjectRepository(Department) private departments: Repository<Department>,
     @InjectRepository(Employee) private employees: Repository<Employee>,
-    @InjectRepository(EmployeeActivity) private empActivity: Repository<EmployeeActivity>,
+    @InjectRepository(EmployeeActivity)
+    private empActivity: Repository<EmployeeActivity>,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(Product) private products: Repository<Product>,
     // R47 (f4) — the caller's default address, for the contact fallback
     // on his own booking rows in GET /my-orders (see myOrders()).
     @InjectRepository(Address) private addresses: Repository<Address>,
     // Fix round 14 (B4) — viewing requests under «طلباتي» + the ad
     // target-area list (derived from the delivery-fee zones).
-    @InjectRepository(ViewingRequest) private viewingRequests: Repository<ViewingRequest>,    @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,    // R35 (S12-D-09 + D-01): AppConfig holds the owner-set city name
+    @InjectRepository(ViewingRequest)
+    private viewingRequests: Repository<ViewingRequest>,
+    @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>, // R35 (S12-D-09 + D-01): AppConfig holds the owner-set city name
     // and the estate listing fee; Category resolves the real-estate
     // section; PaymentReceipt holds the listing-fee receipt rows (kind='ad').
     // R35 F-Ads: NewsItem is the news module's table.
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(Category) private categories: Repository<Category>,
-    @InjectRepository(PaymentReceipt) private adReceipts: Repository<PaymentReceipt>,
+    @InjectRepository(PaymentReceipt)
+    private adReceipts: Repository<PaymentReceipt>,
     @InjectRepository(NewsItem) private news: Repository<NewsItem>,
     // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
     @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
-    @InjectRepository(EmployeeCommissionRate) private empCommRates: Repository<EmployeeCommissionRate>,
-    @InjectRepository(EmployeeCommissionPayment) private empCommPayments: Repository<EmployeeCommissionPayment>,
+    @InjectRepository(EmployeeCommissionRate)
+    private empCommRates: Repository<EmployeeCommissionRate>,
+    @InjectRepository(EmployeeCommissionPayment)
+    private empCommPayments: Repository<EmployeeCommissionPayment>,
     @InjectDataSource() private ds: DataSource,
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): حارس النشر
     // في createAd — الحكم من دفتر PeopleService، لا من حقل يدوي.
@@ -500,10 +793,17 @@ export class OpsService {
     private realtime?: RealtimeService,
   ) {}
 
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
     // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
     // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
-    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data))
+      return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -511,17 +811,31 @@ export class OpsService {
     // An explicit data.senderName always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (
+        d.customerId != null &&
+        scalarIdText(d.customerId) === userId &&
+        d.merchantName
+      )
+        d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
-    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    titleAr = _prep.titleAr;
+    bodyAr = _prep.bodyAr;
     // R4-D454 + notification-copy (train 14): prepare first, then stamp
     // the event identity on the PREPARED data, and save that stamped
     // data — neither side alone (copy-only loses dedup, stamp-only
     // loses sender/destination cleaning).
     await stampNotificationEventKey(this.ds, type, _prep.data);
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
+    await this.notifications.save(
+      this.notifications.create({
+        userId,
+        type,
+        titleAr,
+        bodyAr,
+        data: _prep.data,
+      }),
+    );
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row, so ticket replies, vendor approvals, job and
@@ -529,11 +843,16 @@ export class OpsService {
     // MANDATORY: a push failure — including unconfigured VAPID
     // (sendToUser throws 503 push-not-configured) — must NEVER fail
     // the transition that called notify. Swallow everything.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = scalarIdText(data.orderId);
+    const bid = scalarIdText(data.bookingId);
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
+      await this.push.sendToUser(userId, {
+        title: titleAr,
+        body: bodyAr,
+        url: _prep.url,
+        tag,
+      });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
@@ -544,29 +863,64 @@ export class OpsService {
     try {
       // R4-D454: الحساب والكتم مركزيان في company-notify (دور
       // المستلم + نطاق النشاط + هوية الحدث لا العنوان).
-      await dispatchWorkMirror(this.ds, this.notifications,
+      await dispatchWorkMirror(
+        this.ds,
+        this.notifications,
         (uid, t, title, body, data) => this.notify(uid, t, title, body, data),
-        userId, type, titleAr, bodyAr, _prep.data);
-    } catch { /* best-effort — الأصلي وصل خلاص */ }
+        userId,
+        type,
+        titleAr,
+        bodyAr,
+        _prep.data,
+      );
+    } catch {
+      /* best-effort — الأصلي وصل خلاص */
+    }
   }
-  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
-    for (const a of admins) await this.notify(a.id, type, titleAr, bodyAr, data);
+  private async notifyAdmins(
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
+    for (const a of admins)
+      await this.notify(a.id, type, titleAr, bodyAr, data);
   }
 
-  private async log(actorId: string, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
+  private async log(
+    actorId: string,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    details: Record<string, unknown> = {},
+  ) {
     // D8a: store the actor's NAME at write time so the audit list never
     // shows a bare id (older rows are resolved by name at read time in
     // AdminService.listAudit).
-    const actor = actorId ? await this.users.findOne({ where: { id: actorId } }) : null;
-    await this.audit.save(this.audit.create({
-      actorId, actorName: actor?.fullName ?? null,
-      action, resourceType, resourceId, details,
-      // Fix round 14, B6 (note 49) — same rule for the resource's name:
-      // store it when the details carry it (vendor/plan/ad name), so the
-      // audit list shows «name + title» instead of a bare code.
-      resourceName: (details.nameAr as string) ?? (details.titleAr as string) ?? (details.name as string) ?? null,
-    }));
+    const actor = actorId
+      ? await this.users.findOne({ where: { id: actorId } })
+      : null;
+    await this.audit.save(
+      this.audit.create({
+        actorId,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType,
+        resourceId,
+        details,
+        // Fix round 14, B6 (note 49) — same rule for the resource's name:
+        // store it when the details carry it (vendor/plan/ad name), so the
+        // audit list shows «name + title» instead of a bare code.
+        resourceName:
+          (details.nameAr as string) ??
+          (details.titleAr as string) ??
+          (details.name as string) ??
+          null,
+      }),
+    );
   }
   private async hasPerm(user: AuthedUser, perm: string) {
     const eff = await effectivePermissions(this.ds, user);
@@ -578,7 +932,8 @@ export class OpsService {
   }
   private async vendorOrAdmin(vendorId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId === user.id || user.role === 'admin') return v;
@@ -587,14 +942,30 @@ export class OpsService {
     const team = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { vendorId: v.id, userId: user.id },
     });
-    if (team && teamMembershipActive(team) && !teamRowDenies(team, 'vendor_team.manage') && !teamRowDenies(team, null)
-      && await teamOptionEnabled(this.ds, v.id, user.id, 'vendor_team.manage', teamRowGrants(team, 'vendor_team.manage'))) return v;
+    if (
+      team &&
+      teamMembershipActive(team) &&
+      !teamRowDenies(team, 'vendor_team.manage') &&
+      !teamRowDenies(team, null) &&
+      (await teamOptionEnabled(
+        this.ds,
+        v.id,
+        user.id,
+        'vendor_team.manage',
+        teamRowGrants(team, 'vendor_team.manage'),
+      ))
+    )
+      return v;
     // Phase1A.2: scoped vendors.manage holder — his vendor only
     // (was: any vendor's team/documents by direct ID).
     try {
-      await assertOwnerOrGrantedForVendor(this.ds, user, v.id, ['vendors.manage']);
+      await assertOwnerOrGrantedForVendor(this.ds, user, v.id, [
+        'vendors.manage',
+      ]);
       return v;
-    } catch { /* fall through to the 403 below */ }
+    } catch {
+      /* fall through to the 403 below */
+    }
     throw new ForbiddenException('النشاط ده مش بتاعك');
   }
   private async verificationFor(vendorId: string) {
@@ -607,19 +978,41 @@ export class OpsService {
     // same criteria check below (and 400) as an unknown UUID — never reach
     // Postgres as a uuid cast and 500.
     const vendorIsUuid = UUID_RE.test(v.vendorId);
-    const n = vendorIsUuid ? await this.orders.count({ where: { vendorId: v.vendorId, status: 'delivered' } }) : 0;
+    const n = vendorIsUuid
+      ? await this.orders.count({
+          where: { vendorId: v.vendorId, status: 'delivered' },
+        })
+      : 0;
     v.completedOrders = n;
-    const vendor = vendorIsUuid ? await this.vendors.findOne({ where: { id: v.vendorId } }) : null;
+    const vendor = vendorIsUuid
+      ? await this.vendors.findOne({ where: { id: v.vendorId } })
+      : null;
     // Fix round 8 (ratings honesty) — a vendor with zero reviews has NO
     // average (null), never a 4.x copied from the seed. The premium-partner
     // check (avgRating >= 4.5) treats null as 0 via Number(null), so a
     // review-less vendor still cannot qualify.
-    if (vendor) v.avgRating = vendor.ratingCount > 0 ? Number(vendor.ratingAvg) : null;
+    if (vendor)
+      v.avgRating = vendor.ratingCount > 0 ? Number(vendor.ratingAvg) : null;
     // Open complaints ABOUT THIS VENDOR only (tickets linked to its orders).
-    const vendorOrderIds = vendorIsUuid ? (await this.orders.find({ where: { vendorId: v.vendorId }, select: { id: true } })).map((o) => o.id) : [];
+    const vendorOrderIds = vendorIsUuid
+      ? (
+          await this.orders.find({
+            where: { vendorId: v.vendorId },
+            select: { id: true },
+          })
+        ).map((o) => o.id)
+      : [];
     v.openComplaints = vendorOrderIds.length
       ? await this.tickets.count({
-          where: { orderId: In(vendorOrderIds), status: In(['new', 'under_review', 'in_progress', 'waiting_customer']) },
+          where: {
+            orderId: In(vendorOrderIds),
+            status: In([
+              'new',
+              'under_review',
+              'in_progress',
+              'waiting_customer',
+            ]),
+          },
         })
       : 0;
     return v;
@@ -628,15 +1021,23 @@ export class OpsService {
   // ---------------- TRUSTED BADGES (§12) ----------------
   async getBadge(vendorId: string) {
     const v = await this.verificationFor(vendorId);
-    const docs = await this.docs.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
-    const viols = await this.violations.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const docs = await this.docs.find({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+    });
+    const viols = await this.violations.find({
+      where: { vendorId },
+      order: { createdAt: 'DESC' },
+    });
     return { verification: v, documents: docs, violations: viols };
   }
   async submitDocument(vendorId: string, user: AuthedUser, dto: CreateDocDto) {
     const docVendor = await this.vendorOrAdmin(vendorId, user);
     // تجميد النشاط: رفع مستندات توثيق كتابة جانب تاجر؛ المالك وموظف
     // المنصة المخوّل مستثنيان.
-    const _docTeam = await this.team.findOne({ where: { vendorId, userId: user.id } });
+    const _docTeam = await this.team.findOne({
+      where: { vendorId, userId: user.id },
+    });
     if (docVendor.ownerId === user.id || teamRowEffectiveActive(_docTeam)) {
       assertActivityNotFrozen(docVendor, user.role === 'admin');
     }
@@ -648,33 +1049,64 @@ export class OpsService {
     // record); existing rows are untouched.
     let fileUrl: string | undefined;
     if (dto.fileUrl != null && String(dto.fileUrl).trim() !== '') {
-      const parsed = parseVerificationDocumentRef(dto.fileUrl, [user.id, docVendor.ownerId]);
+      const parsed = parseVerificationDocumentRef(dto.fileUrl, [
+        user.id,
+        docVendor.ownerId,
+      ]);
       if (!parsed) {
         throw new BadRequestException({
-          statusCode: 400, code: 'document-bad-file-url',
-          message: 'رابط المستند غير صالح — المستند لازم يترفع من التطبيق نفسه، ومش بنقبل روابط خارجية',
+          statusCode: 400,
+          code: 'document-bad-file-url',
+          message:
+            'رابط المستند غير صالح — المستند لازم يترفع من التطبيق نفسه، ومش بنقبل روابط خارجية',
         });
       }
       fileUrl = parsed;
     }
-    const d = await this.docs.save(this.docs.create({ vendorId, docType: dto.docType, fileUrl, status: 'pending' }));
+    const d = await this.docs.save(
+      this.docs.create({
+        vendorId,
+        docType: dto.docType,
+        fileUrl,
+        status: 'pending',
+      }),
+    );
     const v = await this.verificationFor(vendorId);
-    if (v.status === 'unverified') { v.status = 'docs_pending'; await this.verifs.save(v); }
+    if (v.status === 'unverified') {
+      v.status = 'docs_pending';
+      await this.verifs.save(v);
+    }
     // Sections audit: submitting a verification document told the
     // owner NOTHING — the review queue only moved if he happened to
     // open it. Notify admins (skip the submitter himself).
     if (user.role !== 'admin') {
-      await this.notifyAdmins('vendor', 'مستند توثيق جديد بانتظار المراجعة',
+      await this.notifyAdmins(
+        'vendor',
+        'مستند توثيق جديد بانتظار المراجعة',
         `نشاط «${docVendor.nameAr}» رفع مستند توثيق (${dto.docType}) — راجعه ووافق عليه أو ارفضه`,
-        { vendorId, merchantName: docVendor.nameAr, senderName: docVendor.nameAr, actionKind: 'badge_review' });
+        {
+          vendorId,
+          merchantName: docVendor.nameAr,
+          senderName: docVendor.nameAr,
+          actionKind: 'badge_review',
+        },
+      );
     }
     return d;
   }
-  async reviewDocument(vendorId: string, docId: string, user: AuthedUser, status: 'approved' | 'rejected', note?: string) {
+  async reviewDocument(
+    vendorId: string,
+    docId: string,
+    user: AuthedUser,
+    status: 'approved' | 'rejected',
+    note?: string,
+  ) {
     // Gap ops G (2026-12-17): the route body is an inline type (no
     // DTO pipe), so an arbitrary status string was stored verbatim.
     if (!['approved', 'rejected'].includes(status)) {
-      throw new BadRequestException('قرار مراجعة المستند لازم يكون موافقة أو رفض');
+      throw new BadRequestException(
+        'قرار مراجعة المستند لازم يكون موافقة أو رفض',
+      );
     }
     if (note !== undefined && note !== null && typeof note !== 'string') {
       throw new BadRequestException('ملاحظة المراجعة لازم تكون نصًا');
@@ -682,7 +1114,8 @@ export class OpsService {
     // R55: a non-UUID docId (or vendorId) must 404, never reach Postgres
     // as a uuid cast and 500 (both columns are uuid).
     if (!UUID_RE.test(docId)) throw new NotFoundException('المستند غير موجود');
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('المستند غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('المستند غير موجود');
     const d = await this.docs.findOne({ where: { id: docId, vendorId } });
     if (!d) throw new NotFoundException('المستند غير موجود');
     // Gap ops G: re-decision guard. A decided document never flips:
@@ -692,36 +1125,68 @@ export class OpsService {
     // concurrent approve+reject has exactly one winner.
     if (d.status !== 'pending') {
       if (d.status === status) return d;
-      throw new ConflictException('المستند ده اتراجع خلاص — القرار ما بيتغيّرش، والتاجر يرفع مستند جديد لو محتاج');
+      throw new ConflictException(
+        'المستند ده اتراجع خلاص — القرار ما بيتغيّرش، والتاجر يرفع مستند جديد لو محتاج',
+      );
     }
     const reviewedAt = new Date();
     const claim = await this.docs.update(
       { id: docId, vendorId, status: 'pending' },
-      { status, reviewedBy: user.id, reviewedAt, reviewNote: note ?? undefined });
+      {
+        status,
+        reviewedBy: user.id,
+        reviewedAt,
+        reviewNote: note ?? undefined,
+      },
+    );
     if (!claim.affected) {
       const now = await this.docs.findOne({ where: { id: docId, vendorId } });
       if (now && now.status === status) return now;
-      throw new ConflictException('المستند ده اتراجع خلاص — القرار ما بيتغيّرش، والتاجر يرفع مستند جديد لو محتاج');
+      throw new ConflictException(
+        'المستند ده اتراجع خلاص — القرار ما بيتغيّرش، والتاجر يرفع مستند جديد لو محتاج',
+      );
     }
-    d.status = status; d.reviewedBy = user.id; d.reviewedAt = reviewedAt; d.reviewNote = note ?? undefined;
+    d.status = status;
+    d.reviewedBy = user.id;
+    d.reviewedAt = reviewedAt;
+    d.reviewNote = note ?? undefined;
     const v = await this.verificationFor(vendorId);
     const all = await this.docs.find({ where: { vendorId } });
-    v.documentsComplete = all.length > 0 && all.every((x) => x.status === 'approved');
+    v.documentsComplete =
+      all.length > 0 && all.every((x) => x.status === 'approved');
     // Targeted write: a full-row save here stomped a concurrent
     // grant/revoke decided from the same stale verification row.
-    await this.verifs.update({ vendorId }, { documentsComplete: v.documentsComplete });
-    await this.log(user.id, `verification_document.${status}`, 'verification_document', docId, { vendorId });
+    await this.verifs.update(
+      { vendorId },
+      { documentsComplete: v.documentsComplete },
+    );
+    await this.log(
+      user.id,
+      `verification_document.${status}`,
+      'verification_document',
+      docId,
+      { vendorId },
+    );
     // Sections audit: the vendor never learned his document was
     // approved/rejected. 'vendor' type = standing notice (reaches a
     // frozen vendor too, like activation notices).
     const _docVendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (_docVendor && _docVendor.ownerId !== user.id) {
-      await this.notify(_docVendor.ownerId, 'vendor',
-        status === 'approved' ? 'تم قبول مستند التوثيق' : 'تم رفض مستند التوثيق',
+      await this.notify(
+        _docVendor.ownerId,
+        'vendor',
+        status === 'approved'
+          ? 'تم قبول مستند التوثيق'
+          : 'تم رفض مستند التوثيق',
         status === 'approved'
           ? `مستند التوثيق (${d.docType}) لنشاط «${_docVendor.nameAr}» اتقبل${v.documentsComplete ? ' — مستنداتك بقت كاملة' : ''}`
           : `مستند التوثيق (${d.docType}) لنشاط «${_docVendor.nameAr}» اترفض${note ? ` — ${note}` : ''} — ارفع مستند صحيح`,
-        { vendorId, merchantName: _docVendor.nameAr, senderName: 'مالك المنصة' });
+        {
+          vendorId,
+          merchantName: _docVendor.nameAr,
+          senderName: 'مالك المنصة',
+        },
+      );
     }
     return d;
   }
@@ -732,15 +1197,21 @@ export class OpsService {
     // exactly once and never stomp a concurrent grant/revoke.
     if (v.phoneVerified) return v;
     const claim = await this.verifs.update(
-      { vendorId, phoneVerified: false }, { phoneVerified: true });
+      { vendorId, phoneVerified: false },
+      { phoneVerified: true },
+    );
     if (!claim.affected) return this.verificationFor(vendorId);
     v.phoneVerified = true;
     await this.log(user.id, 'vendor.phone_verified', 'vendor', vendorId);
     const _pv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_pv && _pv.ownerId !== user.id) {
-      await this.notify(_pv.ownerId, 'vendor', 'تم توثيق رقم هاتف نشاطك',
+      await this.notify(
+        _pv.ownerId,
+        'vendor',
+        'تم توثيق رقم هاتف نشاطك',
         `رقم هاتف نشاط «${_pv.nameAr}» اتوثّق — خطوة من شروط شارة الثقة خلصت`,
-        { vendorId, merchantName: _pv.nameAr, senderName: 'مالك المنصة' });
+        { vendorId, merchantName: _pv.nameAr, senderName: 'مالك المنصة' },
+      );
     }
     return v;
   }
@@ -751,10 +1222,13 @@ export class OpsService {
     if (dto.subscriptionPaid || dto.adPaid || dto.paidForBadge) {
       throw new BadRequestException({
         error: 'BADGE_NOT_FOR_PAYMENT',
-        message: 'شارة الثقة عمرها ما بتتاخد مقابل دفع اشتراك أو إعلان — بمعايير التوثيق بس',
+        message:
+          'شارة الثقة عمرها ما بتتاخد مقابل دفع اشتراك أو إعلان — بمعايير التوثيق بس',
       });
     }
-    const v = await this.refreshCompletedOrders(await this.verificationFor(vendorId));
+    const v = await this.refreshCompletedOrders(
+      await this.verificationFor(vendorId),
+    );
     const missing: string[] = [];
     if (!v.documentsComplete) missing.push('documentsComplete');
     if (!v.phoneVerified) missing.push('phoneVerified');
@@ -768,7 +1242,9 @@ export class OpsService {
       if (v.completedOrders < 50) missing.push('completedOrders>=50');
     }
     if (missing.length) {
-      throw new BadRequestException(`شروط الشارة لسه مش مكتملة: ${missing.join('، ')}`);
+      throw new BadRequestException(
+        `شروط الشارة لسه مش مكتملة: ${missing.join('، ')}`,
+      );
     }
     // Gap ops G: re-granting the SAME badge is an idempotent no-op;
     // a level change claims CAS on the status read above, so a
@@ -777,28 +1253,42 @@ export class OpsService {
     if (v.status === dto.status) return v;
     const prevStatus = v.status;
     const grantedAt = new Date();
-    const claim = await this.verifs.update(
-      { vendorId, status: prevStatus },
-      {
-        status: dto.status, grantedBy: user.id, grantedAt,
-        revokedAt: null, revokeReason: null,
-        documentsComplete: v.documentsComplete, phoneVerified: v.phoneVerified,
-        completedOrders: v.completedOrders, avgRating: v.avgRating ?? null,
-        openComplaints: v.openComplaints,
-      } as any);
+    const claim = await this.verifs.update({ vendorId, status: prevStatus }, {
+      status: dto.status,
+      grantedBy: user.id,
+      grantedAt,
+      revokedAt: null,
+      revokeReason: null,
+      documentsComplete: v.documentsComplete,
+      phoneVerified: v.phoneVerified,
+      completedOrders: v.completedOrders,
+      avgRating: v.avgRating ?? null,
+      openComplaints: v.openComplaints,
+    } as any);
     if (!claim.affected) {
       const now = await this.verificationFor(vendorId);
       if (now.status === dto.status) return now;
-      throw new ConflictException('حالة الشارة اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر');
+      throw new ConflictException(
+        'حالة الشارة اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر',
+      );
     }
-    v.status = dto.status; v.grantedBy = user.id; v.grantedAt = grantedAt;
-    v.revokedAt = undefined; v.revokeReason = undefined;
-    await this.log(user.id, 'badge.granted', 'vendor', vendorId, { badge: dto.status });
+    v.status = dto.status;
+    v.grantedBy = user.id;
+    v.grantedAt = grantedAt;
+    v.revokedAt = undefined;
+    v.revokeReason = undefined;
+    await this.log(user.id, 'badge.granted', 'vendor', vendorId, {
+      badge: dto.status,
+    });
     const _gv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_gv && _gv.ownerId !== user.id) {
-      await this.notify(_gv.ownerId, 'vendor', 'مبروك — نشاطك خد شارة الثقة',
+      await this.notify(
+        _gv.ownerId,
+        'vendor',
+        'مبروك — نشاطك خد شارة الثقة',
         `نشاط «${_gv.nameAr}» حصل على شارة الثقة — هتظهر للعملاء على صفحته`,
-        { vendorId, merchantName: _gv.nameAr, senderName: 'مالك المنصة' });
+        { vendorId, merchantName: _gv.nameAr, senderName: 'مالك المنصة' },
+      );
     }
     return v;
   }
@@ -807,31 +1297,50 @@ export class OpsService {
     // Gap ops G: no badge to revoke (unverified/docs_pending) =
     // idempotent no-op, never a repeat «اتشالت» bell. A real revoke
     // claims CAS on the badge status read, racing grant safely.
-    if (!['verified', 'trusted', 'premium_partner'].includes(v.status)) return v;
+    if (!['verified', 'trusted', 'premium_partner'].includes(v.status))
+      return v;
     const revokedAt = new Date();
-    const claim = await this.verifs.update(
-      { vendorId, status: v.status },
-      { status: 'unverified', revokedAt, revokeReason: reason ?? null } as any);
+    const claim = await this.verifs.update({ vendorId, status: v.status }, {
+      status: 'unverified',
+      revokedAt,
+      revokeReason: reason ?? null,
+    } as any);
     if (!claim.affected) {
       const now = await this.verificationFor(vendorId);
-      if (!['verified', 'trusted', 'premium_partner'].includes(now.status)) return now;
-      throw new ConflictException('حالة الشارة اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر');
+      if (!['verified', 'trusted', 'premium_partner'].includes(now.status))
+        return now;
+      throw new ConflictException(
+        'حالة الشارة اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر',
+      );
     }
-    v.status = 'unverified'; v.revokedAt = revokedAt; v.revokeReason = reason ?? undefined;
-    await this.log(user.id, 'badge.revoked', 'vendor', vendorId, { reason: reason ?? null });
+    v.status = 'unverified';
+    v.revokedAt = revokedAt;
+    v.revokeReason = reason ?? undefined;
+    await this.log(user.id, 'badge.revoked', 'vendor', vendorId, {
+      reason: reason ?? null,
+    });
     const _rv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_rv && _rv.ownerId !== user.id) {
-      await this.notify(_rv.ownerId, 'vendor', 'اتشالت شارة الثقة من نشاطك',
+      await this.notify(
+        _rv.ownerId,
+        'vendor',
+        'اتشالت شارة الثقة من نشاطك',
         `شارة الثقة اتشالت من نشاط «${_rv.nameAr}»${reason ? ` — ${reason}` : ''}`,
-        { vendorId, merchantName: _rv.nameAr, senderName: 'مالك المنصة' });
+        { vendorId, merchantName: _rv.nameAr, senderName: 'مالك المنصة' },
+      );
     }
     return v;
   }
   async addViolation(vendorId: string, user: AuthedUser, dto: ViolationDto) {
-    const viol = await this.violations.save(this.violations.create({
-      vendorId, reason: dto.reason, severity: dto.severity ?? 'minor',
-      reportedBy: user.id, ticketId: dto.ticketId,
-    }));
+    const viol = await this.violations.save(
+      this.violations.create({
+        vendorId,
+        reason: dto.reason,
+        severity: dto.severity ?? 'minor',
+        reportedBy: user.id,
+        ticketId: dto.ticketId,
+      }),
+    );
     const v = await this.verificationFor(vendorId);
     // Gap ops G: atomic increment (concurrent violations lost counts
     // in the read-modify-save) + CAS auto-revoke on a live badge
@@ -839,27 +1348,42 @@ export class OpsService {
     await this.verifs.increment({ vendorId }, 'violationsCount', 1);
     v.violationsCount += 1;
     let autoRevoked = false;
-    if ((dto.severity === 'major' || dto.severity === 'critical')
-      && ['verified', 'trusted', 'premium_partner'].includes(v.status)) {
+    if (
+      (dto.severity === 'major' || dto.severity === 'critical') &&
+      ['verified', 'trusted', 'premium_partner'].includes(v.status)
+    ) {
       const revokedAt = new Date();
       const claim = await this.verifs.update(
         { vendorId, status: v.status },
-        { status: 'unverified', revokedAt, revokeReason: `Auto-revoked: ${dto.severity} violation` });
+        {
+          status: 'unverified',
+          revokedAt,
+          revokeReason: `Auto-revoked: ${dto.severity} violation`,
+        },
+      );
       if (claim.affected) {
         autoRevoked = true;
-        v.status = 'unverified'; v.revokedAt = revokedAt;
+        v.status = 'unverified';
+        v.revokedAt = revokedAt;
         v.revokeReason = `Auto-revoked: ${dto.severity} violation`;
       }
     }
-    await this.log(user.id, 'vendor.violation', 'vendor', vendorId, { severity: dto.severity ?? 'minor', reason: dto.reason });
+    await this.log(user.id, 'vendor.violation', 'vendor', vendorId, {
+      severity: dto.severity ?? 'minor',
+      reason: dto.reason,
+    });
     // Sections audit: a recorded violation (which can auto-revoke
     // the badge) was silent — the vendor only found out by opening
     // his badge page, if ever.
     const _vv = await this.vendors.findOne({ where: { id: vendorId } });
     if (_vv && _vv.ownerId !== user.id) {
-      await this.notify(_vv.ownerId, 'vendor', 'اتسجلت مخالفة على نشاطك',
+      await this.notify(
+        _vv.ownerId,
+        'vendor',
+        'اتسجلت مخالفة على نشاطك',
         `اتسجلت مخالفة على نشاط «${_vv.nameAr}»: ${dto.reason}${autoRevoked ? ' — وشارة الثقة اتشالت بسببها' : ''}`,
-        { vendorId, merchantName: _vv.nameAr, senderName: 'مالك المنصة' });
+        { vendorId, merchantName: _vv.nameAr, senderName: 'مالك المنصة' },
+      );
     }
     return viol;
   }
@@ -878,10 +1402,15 @@ export class OpsService {
     const code = v.toUpperCase();
     if (/^(DN|ORD)-/.test(code)) {
       const o = await this.orders.findOne({ where: { orderNumber: code } });
-      if (!o) throw new NotFoundException(`الطلب ${code} غير موجود — اتأكد من رقم الطلب`);
+      if (!o)
+        throw new NotFoundException(
+          `الطلب ${code} غير موجود — اتأكد من رقم الطلب`,
+        );
       return o.id;
     }
-    throw new BadRequestException('معرّف الطلب لازم يكون معرّفًا صحيحًا أو رقم طلب يبدأ بـDN-');
+    throw new BadRequestException(
+      'معرّف الطلب لازم يكون معرّفًا صحيحًا أو رقم طلب يبدأ بـDN-',
+    );
   }
   private async resolveBookingRef(ref: string): Promise<string> {
     const v = ref.trim();
@@ -890,19 +1419,27 @@ export class OpsService {
     const code = v.toUpperCase();
     if (/^BK-/.test(code)) {
       const b = await this.bookings.findOne({ where: { bookingNumber: code } });
-      if (!b) throw new NotFoundException(`الحجز ${code} غير موجود — اتأكد من رقم الحجز`);
+      if (!b)
+        throw new NotFoundException(
+          `الحجز ${code} غير موجود — اتأكد من رقم الحجز`,
+        );
       return b.id;
     }
-    throw new BadRequestException('معرّف الحجز لازم يكون معرّفًا صحيحًا أو رقم حجز يبدأ بـBK-');
+    throw new BadRequestException(
+      'معرّف الحجز لازم يكون معرّفًا صحيحًا أو رقم حجز يبدأ بـBK-',
+    );
   }
   /** Gap ops G: same key shape rule as orders (commerce
    *  normalizeIdempotencyKey) — blank/absent = no key, malformed =
    *  explicit Arabic 400 instead of storing an untrustworthy key. */
   private normalizeTicketIdempotencyKey(raw: unknown): string | null {
-    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    if (raw === undefined || raw === null || String(raw).trim() === '')
+      return null;
     const key = String(raw).trim();
     if (!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
-      throw new BadRequestException('مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق');
+      throw new BadRequestException(
+        'مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق',
+      );
     }
     return key;
   }
@@ -918,7 +1455,10 @@ export class OpsService {
     // nothing was created, and no usable error surfaced. Every bad
     // reference here is a clear 4xx. Sender identity is always the JWT
     // (createdById = user.id) — never a body field.
-    const rawType = String(dto.type ?? '').trim().toLowerCase() || 'other';
+    const rawType =
+      String(dto.type ?? '')
+        .trim()
+        .toLowerCase() || 'other';
     const type = TICKET_TYPE_ALIASES[rawType];
     if (!type) {
       throw new BadRequestException(
@@ -930,23 +1470,37 @@ export class OpsService {
     // IS a category word ('complaint'/'suggestion'/'inquiry', the old
     // Help Center aliases) is read as the category, so older callers
     // that sent only type:'suggestion' still file under «اقتراح».
-    const category = (dto.category as SupportTicket['category'] | undefined)
-      ?? (['complaint', 'suggestion', 'inquiry'].includes(rawType)
-        ? (rawType as SupportTicket['category']) : undefined);
+    const category =
+      (dto.category as SupportTicket['category'] | undefined) ??
+      (['complaint', 'suggestion', 'inquiry'].includes(rawType)
+        ? (rawType as SupportTicket['category'])
+        : undefined);
     const subject = (dto.subject ?? dto.title ?? '').trim();
-    if (!subject) throw new BadRequestException('الموضوع مطلوب (أرسل الموضوع أو العنوان)');
-    const description = dto.description ?? dto.message ?? dto.details ?? undefined;
+    if (!subject)
+      throw new BadRequestException('الموضوع مطلوب (أرسل الموضوع أو العنوان)');
+    const description =
+      dto.description ?? dto.message ?? dto.details ?? undefined;
     let orderId: string | undefined;
     let bookingId: string | undefined;
-    if (dto.orderId || dto.orderNumber) orderId = await this.resolveOrderRef(String(dto.orderId ?? dto.orderNumber));
-    if (dto.bookingId || dto.bookingCode) bookingId = await this.resolveBookingRef(String(dto.bookingId ?? dto.bookingCode));
+    if (dto.orderId || dto.orderNumber)
+      orderId = await this.resolveOrderRef(
+        String(dto.orderId ?? dto.orderNumber),
+      );
+    if (dto.bookingId || dto.bookingCode)
+      bookingId = await this.resolveBookingRef(
+        String(dto.bookingId ?? dto.bookingCode),
+      );
     if (orderId) {
       const o = await this.orders.findOne({ where: { id: orderId } });
       if (!o) throw new NotFoundException('الطلب غير موجود');
       // Fix round 6, I4 — a VENDOR may open a ticket about an order at
       // HIS business (the old check only allowed the customer who placed
       // it, so a vendor ticket about a customer's order 403'd silently).
-      if (o.userId !== user.id && user.role !== 'admin' && !(o.vendorId && (await this.ownsVendor(user.id, o.vendorId)))) {
+      if (
+        o.userId !== user.id &&
+        user.role !== 'admin' &&
+        !(o.vendorId && (await this.ownsVendor(user.id, o.vendorId)))
+      ) {
         throw new ForbiddenException('الطلب ده مش بتاعك');
       }
     }
@@ -957,9 +1511,12 @@ export class OpsService {
       if (!mine) {
         // Fix round 8 — service bookings have no resource; the vendor is
         // on the booking row itself.
-        const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
-        mine = !!r && (await this.ownsVendor(user.id, r.vendorId))
-          || (!!b.vendorId && (await this.ownsVendor(user.id, b.vendorId)));
+        const r = b.resourceId
+          ? await this.resources.findOne({ where: { id: b.resourceId } })
+          : null;
+        mine =
+          (!!r && (await this.ownsVendor(user.id, r.vendorId))) ||
+          (!!b.vendorId && (await this.ownsVendor(user.id, b.vendorId)));
       }
       if (!mine) throw new ForbiddenException('الحجز ده مش بتاعك');
     }
@@ -969,16 +1526,25 @@ export class OpsService {
     // different content is a 409, never a silent replay of the
     // wrong complaint. The unique (createdById, idempotencyKey)
     // index is the concurrent-submit backstop.
-    const idempotencyKey = this.normalizeTicketIdempotencyKey(dto.idempotencyKey);
-    const priorTicket = async () => idempotencyKey
-      ? this.tickets.findOne({ where: { createdById: user.id, idempotencyKey } })
-      : null;
+    const idempotencyKey = this.normalizeTicketIdempotencyKey(
+      dto.idempotencyKey,
+    );
+    const priorTicket = async () =>
+      idempotencyKey
+        ? this.tickets.findOne({
+            where: { createdById: user.id, idempotencyKey },
+          })
+        : null;
     const replayOrConflict = (prior: SupportTicket) => {
-      if (prior.subject !== subject
-        || (prior.description ?? undefined) !== (description ?? undefined)
-        || (prior.orderId ?? undefined) !== (orderId ?? undefined)
-        || (prior.bookingId ?? undefined) !== (bookingId ?? undefined)) {
-        throw new ConflictException('نفس مفتاح عدم التكرار بمحتوى شكوى مختلف — أعد المحاولة من التطبيق');
+      if (
+        prior.subject !== subject ||
+        (prior.description ?? undefined) !== (description ?? undefined) ||
+        (prior.orderId ?? undefined) !== (orderId ?? undefined) ||
+        (prior.bookingId ?? undefined) !== (bookingId ?? undefined)
+      ) {
+        throw new ConflictException(
+          'نفس مفتاح عدم التكرار بمحتوى شكوى مختلف — أعد المحاولة من التطبيق',
+        );
       }
       return prior;
     };
@@ -986,15 +1552,25 @@ export class OpsService {
     if (prior) return replayOrConflict(prior);
     let t: SupportTicket;
     try {
-      t = await this.tickets.save(this.tickets.create({
-        ticketNumber: ref('TK'), createdById: user.id, type, category,
-        orderId, bookingId, subject,
-        description, priority: dto.priority ?? 'medium', status: 'new',
-        idempotencyKey,
-      }));
+      t = await this.tickets.save(
+        this.tickets.create({
+          ticketNumber: ref('TK'),
+          createdById: user.id,
+          type,
+          category,
+          orderId,
+          bookingId,
+          subject,
+          description,
+          priority: dto.priority ?? 'medium',
+          status: 'new',
+          idempotencyKey,
+        }),
+      );
     } catch (e) {
-      const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
-        ?? (e as { code?: string }).code;
+      const code =
+        (e as { code?: string; driverError?: { code?: string } }).driverError
+          ?.code ?? (e as { code?: string }).code;
       if (idempotencyKey && e instanceof QueryFailedError && code === '23505') {
         const raced = await priorTicket();
         if (raced) return replayOrConflict(raced);
@@ -1006,14 +1582,31 @@ export class OpsService {
     // name + the subject (in the body AND in data), so the owner sees
     // who wrote it and what it is about without opening an empty page.
     const sender = await this.users.findOne({ where: { id: user.id } });
-    await this.notifyAdmins('ticket', 'تذكرة دعم جديدة', `تذكرة جديدة من «${sender?.fullName ?? 'مستخدم'}»: «${subject}» — راجعها ورد عليها`, { ticketId: t.id, actionKind: 'ticket_review', senderName: sender?.fullName ?? null, subject });
+    await this.notifyAdmins(
+      'ticket',
+      'تذكرة دعم جديدة',
+      `تذكرة جديدة من «${sender?.fullName ?? 'مستخدم'}»: «${subject}» — راجعها ورد عليها`,
+      {
+        ticketId: t.id,
+        actionKind: 'ticket_review',
+        senderName: sender?.fullName ?? null,
+        subject,
+      },
+    );
     return t;
   }
   async listTickets(user: AuthedUser) {
     if (await this.hasPerm(user, 'tickets.manage')) {
-      return this.enrichTickets(await this.tickets.find({ order: { createdAt: 'DESC' } }));
+      return this.enrichTickets(
+        await this.tickets.find({ order: { createdAt: 'DESC' } }),
+      );
     }
-    return this.enrichTickets(await this.tickets.find({ where: { createdById: user.id }, order: { createdAt: 'DESC' } }));
+    return this.enrichTickets(
+      await this.tickets.find({
+        where: { createdById: user.id },
+        order: { createdAt: 'DESC' },
+      }),
+    );
   }
   /** F12 — ticket list/detail carry the REAL sender name (from the
    *  user account, never a generic «مستخدم») and the booking CODE
@@ -1021,14 +1614,21 @@ export class OpsService {
    *  list does not N+1 per ticket. */
   private async enrichTickets(list: SupportTicket[]) {
     const senderIds = [...new Set(list.map((t) => t.createdById))];
-    const bookingIds = [...new Set(list.map((t) => t.bookingId).filter((x): x is string => !!x))];
-    const orderIds = [...new Set(list.map((t) => t.orderId).filter((x): x is string => !!x))];
+    const bookingIds = [
+      ...new Set(list.map((t) => t.bookingId).filter((x): x is string => !!x)),
+    ];
+    const orderIds = [
+      ...new Set(list.map((t) => t.orderId).filter((x): x is string => !!x)),
+    ];
     const senders = senderIds.length
-      ? await this.users.find({ where: senderIds.map((id) => ({ id })) }) : [];
+      ? await this.users.find({ where: senderIds.map((id) => ({ id })) })
+      : [];
     const bookings = bookingIds.length
-      ? await this.bookings.find({ where: bookingIds.map((id) => ({ id })) }) : [];
+      ? await this.bookings.find({ where: bookingIds.map((id) => ({ id })) })
+      : [];
     const orders = orderIds.length
-      ? await this.orders.find({ where: orderIds.map((id) => ({ id })) }) : [];
+      ? await this.orders.find({ where: orderIds.map((id) => ({ id })) })
+      : [];
     const sById = new Map(senders.map((u) => [u.id, u]));
     const bById = new Map(bookings.map((b) => [b.id, b]));
     const oById = new Map(orders.map((o) => [o.id, o]));
@@ -1036,13 +1636,18 @@ export class OpsService {
       ...t,
       senderName: sById.get(t.createdById)?.fullName ?? null,
       senderEmail: sById.get(t.createdById)?.email ?? null,
-      bookingCode: t.bookingId ? (bById.get(t.bookingId)?.bookingNumber ?? null) : null,
-      orderNumber: t.orderId ? (oById.get(t.orderId)?.orderNumber ?? null) : null,
+      bookingCode: t.bookingId
+        ? (bById.get(t.bookingId)?.bookingNumber ?? null)
+        : null,
+      orderNumber: t.orderId
+        ? (oById.get(t.orderId)?.orderNumber ?? null)
+        : null,
     }));
   }
   private async ticketOr404(id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('تذكرة الدعم غير موجودة');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('تذكرة الدعم غير موجودة');
     const t = await this.tickets.findOne({ where: { id } });
     if (!t) throw new NotFoundException('تذكرة الدعم غير موجودة');
     return t;
@@ -1055,26 +1660,46 @@ export class OpsService {
     if (t.createdById !== user.id && t.assigneeId !== user.id && !staff) {
       throw new ForbiddenException('التذكرة دي مش بتاعتك');
     }
-    const replies = await this.replies.find({ where: { ticketId: id }, order: { createdAt: 'ASC' } });
-    const visible = staff ? replies : replies.filter((r) => r.visibleToCustomer);
+    const replies = await this.replies.find({
+      where: { ticketId: id },
+      order: { createdAt: 'ASC' },
+    });
+    const visible = staff
+      ? replies
+      : replies.filter((r) => r.visibleToCustomer);
     const [enriched] = await this.enrichTickets([t]);
     return { ...enriched, replies: visible };
   }
   async listInternalNotes(id: string, user: AuthedUser) {
     const t = await this.ticketOr404(id);
-    if (!(await this.hasPerm(user, 'tickets.manage')) && t.assigneeId !== user.id) {
+    if (
+      !(await this.hasPerm(user, 'tickets.manage')) &&
+      t.assigneeId !== user.id
+    ) {
       throw new ForbiddenException('الملاحظات الداخلية لفريق المنصة بس');
     }
-    return this.notes.find({ where: { ticketId: id }, order: { createdAt: 'ASC' } });
+    return this.notes.find({
+      where: { ticketId: id },
+      order: { createdAt: 'ASC' },
+    });
   }
   async addInternalNote(id: string, user: AuthedUser, body: string) {
-    if (typeof body !== 'string' || !body.trim()) throw new BadRequestException('نص الملاحظة مطلوب');
-    if (body.length > 5000) throw new BadRequestException('نص الملاحظة طويل أوي — الحد الأقصى 5000 حرف'); // R4-D463 scalar body cap
+    if (typeof body !== 'string' || !body.trim())
+      throw new BadRequestException('نص الملاحظة مطلوب');
+    if (body.length > 5000)
+      throw new BadRequestException(
+        'نص الملاحظة طويل أوي — الحد الأقصى 5000 حرف',
+      ); // R4-D463 scalar body cap
     const t = await this.ticketOr404(id);
-    if (!(await this.hasPerm(user, 'tickets.manage')) && t.assigneeId !== user.id) {
+    if (
+      !(await this.hasPerm(user, 'tickets.manage')) &&
+      t.assigneeId !== user.id
+    ) {
       throw new ForbiddenException('الملاحظات الداخلية لفريق المنصة بس');
     }
-    return this.notes.save(this.notes.create({ ticketId: id, authorId: user.id, body }));
+    return this.notes.save(
+      this.notes.create({ ticketId: id, authorId: user.id, body }),
+    );
   }
   async addReply(id: string, user: AuthedUser, dto: TicketReplyDto) {
     const pre = await this.ticketOr404(id);
@@ -1082,7 +1707,8 @@ export class OpsService {
     if (pre.createdById !== user.id && pre.assigneeId !== user.id && !staff) {
       throw new ForbiddenException('التذكرة دي مش بتاعتك');
     }
-    if (pre.status === 'closed') throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
+    if (pre.status === 'closed')
+      throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
     // Gap ops G (2026-12-17): reply under the ticket row lock.
     // Before, the closed-check was check-then-insert (a reply could
     // land after a concurrent close) and the staff first-response
@@ -1093,17 +1719,27 @@ export class OpsService {
     // setTicketStatus CAS waits on the lock, then sees the truth.
     const { t, r } = await this.ds.transaction(async (tx) => {
       const locked = await tx.findOne(SupportTicket, {
-        where: { id }, lock: { mode: 'pessimistic_write' },
+        where: { id },
+        lock: { mode: 'pessimistic_write' },
       });
       if (!locked) throw new NotFoundException('تذكرة الدعم غير موجودة');
-      if (locked.createdById !== user.id && locked.assigneeId !== user.id && !staff) {
+      if (
+        locked.createdById !== user.id &&
+        locked.assigneeId !== user.id &&
+        !staff
+      ) {
         throw new ForbiddenException('التذكرة دي مش بتاعتك');
       }
-      if (locked.status === 'closed') throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
-      const reply = await tx.save(tx.create(TicketReply, {
-        ticketId: id, authorId: user.id, body: dto.body,
-        visibleToCustomer: dto.visibleToCustomer ?? true,
-      }));
+      if (locked.status === 'closed')
+        throw new BadRequestException('التذكرة مقفولة — افتحها الأول');
+      const reply = await tx.save(
+        tx.create(TicketReply, {
+          ticketId: id,
+          authorId: user.id,
+          body: dto.body,
+          visibleToCustomer: dto.visibleToCustomer ?? true,
+        }),
+      );
       if (staff && !locked.firstResponseAt) {
         const firstResponseAt = new Date();
         const status = locked.status === 'new' ? 'under_review' : locked.status;
@@ -1120,12 +1756,41 @@ export class OpsService {
     const _rpAuthor = await this.users.findOne({ where: { id: user.id } });
     if (staff) {
       if (r.visibleToCustomer && user.id !== t.createdById) {
-        await this.notify(t.createdById, 'ticket', 'رد جديد على تذكرتك', `ردّ فريق الدعم على تذكرتك ${t.ticketNumber} «${t.subject}»`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+        await this.notify(
+          t.createdById,
+          'ticket',
+          'رد جديد على تذكرتك',
+          `ردّ فريق الدعم على تذكرتك ${t.ticketNumber} «${t.subject}»`,
+          {
+            ticketId: t.id,
+            ticketNumber: t.ticketNumber,
+            senderName: 'فريق الدعم',
+          },
+        );
       }
     } else if (t.assigneeId && t.assigneeId !== user.id) {
-      await this.notify(t.assigneeId, 'ticket', 'رد جديد على تذكرة مسندة إليك', `ردّ «${_rpAuthor?.fullName ?? 'صاحب التذكرة'}» على التذكرة ${t.ticketNumber} «${t.subject}»`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: _rpAuthor?.fullName ?? null });
+      await this.notify(
+        t.assigneeId,
+        'ticket',
+        'رد جديد على تذكرة مسندة إليك',
+        `ردّ «${_rpAuthor?.fullName ?? 'صاحب التذكرة'}» على التذكرة ${t.ticketNumber} «${t.subject}»`,
+        {
+          ticketId: t.id,
+          ticketNumber: t.ticketNumber,
+          senderName: _rpAuthor?.fullName ?? null,
+        },
+      );
     } else if (!t.assigneeId) {
-      await this.notifyAdmins('ticket', 'رد جديد على تذكرة', `ردّ «${_rpAuthor?.fullName ?? 'صاحب التذكرة'}» على التذكرة ${t.ticketNumber} «${t.subject}»`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: _rpAuthor?.fullName ?? null });
+      await this.notifyAdmins(
+        'ticket',
+        'رد جديد على تذكرة',
+        `ردّ «${_rpAuthor?.fullName ?? 'صاحب التذكرة'}» على التذكرة ${t.ticketNumber} «${t.subject}»`,
+        {
+          ticketId: t.id,
+          ticketNumber: t.ticketNumber,
+          senderName: _rpAuthor?.fullName ?? null,
+        },
+      );
     }
     return r;
   }
@@ -1135,10 +1800,13 @@ export class OpsService {
     // reopened first — assigning it silently parked finished work
     // on someone (and notified him about a dead ticket).
     if (t.status === 'closed' || t.status === 'resolved') {
-      throw new ConflictException('التذكرة دي محلولة أو مقفولة — افتحها الأول قبل ما تسندها لحد');
+      throw new ConflictException(
+        'التذكرة دي محلولة أو مقفولة — افتحها الأول قبل ما تسندها لحد',
+      );
     }
     // R55: a non-UUID assigneeId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(assigneeId)) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+    if (!UUID_RE.test(assigneeId))
+      throw new NotFoundException('المستخدم المُسند إليه غير موجود');
     const emp = await this.users.findOne({ where: { id: assigneeId } });
     if (!emp) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
     // Gap ops C: re-assigning the SAME person is a no-op — no save,
@@ -1152,34 +1820,60 @@ export class OpsService {
     const status = t.status === 'new' ? 'under_review' : t.status;
     const claim = await this.tickets.update(
       {
-        id, status: t.status,
+        id,
+        status: t.status,
         assigneeId: t.assigneeId ?? IsNull(),
       } as any,
-      { assigneeId, status });
+      { assigneeId, status },
+    );
     if (!claim.affected) {
       const now = await this.ticketOr404(id);
-      if (now.assigneeId === assigneeId
-        && now.status !== 'closed' && now.status !== 'resolved') return now;
-      throw new ConflictException('حالة التذكرة أو المُسند إليه اتغير في نفس اللحظة — حدّث الصفحة وراجع قبل ما تسند');
+      if (
+        now.assigneeId === assigneeId &&
+        now.status !== 'closed' &&
+        now.status !== 'resolved'
+      )
+        return now;
+      throw new ConflictException(
+        'حالة التذكرة أو المُسند إليه اتغير في نفس اللحظة — حدّث الصفحة وراجع قبل ما تسند',
+      );
     }
     t.assigneeId = assigneeId;
     t.status = status;
-    await this.log(user.id, 'ticket.assigned', 'support_ticket', id, { assigneeId });
+    await this.log(user.id, 'ticket.assigned', 'support_ticket', id, {
+      assigneeId,
+    });
     // FINISH-LINE (notifications-audit): assigning a ticket was
     // audit-log-only — the assignee never learned he owns it now.
     if (assigneeId !== user.id) {
       const _asAssigner = await this.users.findOne({ where: { id: user.id } });
-      await this.notify(assigneeId, 'ticket', 'أُسندت إليك تذكرة دعم', `أُسندت إليك التذكرة ${t.ticketNumber} «${t.subject}» — راجعها ورد عليها`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: _asAssigner?.fullName ?? null });
+      await this.notify(
+        assigneeId,
+        'ticket',
+        'أُسندت إليك تذكرة دعم',
+        `أُسندت إليك التذكرة ${t.ticketNumber} «${t.subject}» — راجعها ورد عليها`,
+        {
+          ticketId: t.id,
+          ticketNumber: t.ticketNumber,
+          senderName: _asAssigner?.fullName ?? null,
+        },
+      );
     }
     return t;
   }
   async setTicketStatus(id: string, user: AuthedUser, status: TicketStatus) {
     const t = await this.ticketOr404(id);
     const staff = await this.hasPerm(user, 'tickets.manage');
-    if (t.assigneeId !== user.id && !staff) throw new ForbiddenException('تغيير حالة التذكرة للمُسند إليه أو فريق الدعم بس');
-    if (status === 'closed' && t.status === 'closed') throw new BadRequestException('التذكرة مقفولة أصلًا');
+    if (t.assigneeId !== user.id && !staff)
+      throw new ForbiddenException(
+        'تغيير حالة التذكرة للمُسند إليه أو فريق الدعم بس',
+      );
+    if (status === 'closed' && t.status === 'closed')
+      throw new BadRequestException('التذكرة مقفولة أصلًا');
     if (!TICKET_TRANSITIONS[t.status].includes(status)) {
-      throw new BadRequestException(`ماينفعش تنقل التذكرة من «${t.status}» لـ«${status}»`);
+      throw new BadRequestException(
+        `ماينفعش تنقل التذكرة من «${t.status}» لـ«${status}»`,
+      );
     }
     // Phase4 workflow2: conditional claim from the read status —
     // plain save let concurrent resolved-vs-closed both pass the
@@ -1188,9 +1882,12 @@ export class OpsService {
     const from = t.status;
     const claim = await this.tickets.update(
       { id: t.id, status: from },
-      { status,
+      {
+        status,
         ...(status === 'resolved' ? { resolvedAt: new Date() } : {}),
-        ...(status === 'closed' ? { closedAt: new Date() } : {}) });
+        ...(status === 'closed' ? { closedAt: new Date() } : {}),
+      },
+    );
     if (!claim.affected) {
       throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
     }
@@ -1200,23 +1897,44 @@ export class OpsService {
     // FINISH-LINE (notifications-audit): resolving/closing a ticket
     // told its creator nothing — he kept waiting for an answer that
     // had already been given (or a closure he never saw).
-    if ((status === 'resolved' || status === 'closed') && user.id !== t.createdById) {
-      await this.notify(t.createdById, 'ticket', status === 'resolved' ? 'تم حل تذكرتك' : 'تم إغلاق تذكرتك', status === 'resolved'
-        ? `تم حل تذكرتك ${t.ticketNumber} «${t.subject}» — ولو مشكلتك ماتحلّتش فعلًا تقدر تفتحها تاني`
-        : `تم إغلاق تذكرتك ${t.ticketNumber} «${t.subject}» — تقدر تفتحها تاني خلال 7 أيام لو لزم`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+    if (
+      (status === 'resolved' || status === 'closed') &&
+      user.id !== t.createdById
+    ) {
+      await this.notify(
+        t.createdById,
+        'ticket',
+        status === 'resolved' ? 'تم حل تذكرتك' : 'تم إغلاق تذكرتك',
+        status === 'resolved'
+          ? `تم حل تذكرتك ${t.ticketNumber} «${t.subject}» — ولو مشكلتك ماتحلّتش فعلًا تقدر تفتحها تاني`
+          : `تم إغلاق تذكرتك ${t.ticketNumber} «${t.subject}» — تقدر تفتحها تاني خلال 7 أيام لو لزم`,
+        {
+          ticketId: t.id,
+          ticketNumber: t.ticketNumber,
+          senderName: 'فريق الدعم',
+        },
+      );
     }
     return t;
   }
   async reopenTicket(id: string, user: AuthedUser) {
     const t = await this.ticketOr404(id);
     const staff = await this.hasPerm(user, 'tickets.manage');
-    if (t.createdById !== user.id && !staff) throw new ForbiddenException('إعادة فتح التذكرة لصاحبها أو فريق الدعم بس');
+    if (t.createdById !== user.id && !staff)
+      throw new ForbiddenException(
+        'إعادة فتح التذكرة لصاحبها أو فريق الدعم بس',
+      );
     if (!['resolved', 'closed'].includes(t.status)) {
-      throw new BadRequestException(`التذكرة حالتها «${t.status}» — إعادة الفتح للتذاكر المحلولة أو المقفولة بس`);
+      throw new BadRequestException(
+        `التذكرة حالتها «${t.status}» — إعادة الفتح للتذاكر المحلولة أو المقفولة بس`,
+      );
     }
     if (t.status === 'closed' && t.closedAt) {
       const days = (Date.now() - new Date(t.closedAt).getTime()) / 86400000;
-      if (days > 7) throw new BadRequestException('التذكرة المقفولة تتفتح تاني خلال 7 أيام من قفلها بس — افتح تذكرة جديدة');
+      if (days > 7)
+        throw new BadRequestException(
+          'التذكرة المقفولة تتفتح تاني خلال 7 أيام من قفلها بس — افتح تذكرة جديدة',
+        );
     }
     // Phase4 workflow2: conditional claim (resolved|closed ->
     // in_progress) with the stamps nulled in the same write —
@@ -1227,44 +1945,89 @@ export class OpsService {
       { id: t.id, status: t.status },
       // Gap ops G: clear the escalation stamp too — a reopened
       // ticket is a new pending episode and may escalate again.
-      { status: 'in_progress', resolvedAt: null, closedAt: null, pendingEscalatedAt: null } as any);
+      {
+        status: 'in_progress',
+        resolvedAt: null,
+        closedAt: null,
+        pendingEscalatedAt: null,
+      } as any,
+    );
     if (!claim.affected) {
       throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
     }
     t.status = 'in_progress';
-    (t as any).resolvedAt = null; (t as any).closedAt = null; t.pendingEscalatedAt = null;
+    (t as any).resolvedAt = null;
+    (t as any).closedAt = null;
+    t.pendingEscalatedAt = null;
     // Sections audit: reopening told the other side nothing — the
     // assignee/admins never saw the ticket come back, and a staff
     // reopen never reached the creator.
     if (user.id === t.createdById) {
       if (t.assigneeId && t.assigneeId !== user.id) {
-        await this.notify(t.assigneeId, 'ticket', 'اتفتحت تذكرة مسندة إليك تاني',
+        await this.notify(
+          t.assigneeId,
+          'ticket',
+          'اتفتحت تذكرة مسندة إليك تاني',
           `صاحب التذكرة ${t.ticketNumber} «${t.subject}» فتحها تاني — راجعها ورد عليه`,
-          { ticketId: t.id, ticketNumber: t.ticketNumber });
+          { ticketId: t.id, ticketNumber: t.ticketNumber },
+        );
       } else {
-        await this.notifyAdmins('ticket', 'اتفتحت تذكرة دعم تاني',
+        await this.notifyAdmins(
+          'ticket',
+          'اتفتحت تذكرة دعم تاني',
           `التذكرة ${t.ticketNumber} «${t.subject}» اتفتحت تاني من صاحبها — راجعها ورد عليه`,
-          { ticketId: t.id, ticketNumber: t.ticketNumber, actionKind: 'ticket_review' });
+          {
+            ticketId: t.id,
+            ticketNumber: t.ticketNumber,
+            actionKind: 'ticket_review',
+          },
+        );
       }
     } else {
-      await this.notify(t.createdById, 'ticket', 'اتفتحت تذكرتك تاني',
+      await this.notify(
+        t.createdById,
+        'ticket',
+        'اتفتحت تذكرتك تاني',
         `فريق الدعم فتح تذكرتك ${t.ticketNumber} «${t.subject}» تاني وبيتابعها`,
-        { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+        {
+          ticketId: t.id,
+          ticketNumber: t.ticketNumber,
+          senderName: 'فريق الدعم',
+        },
+      );
     }
     return { ...t, resolvedAt: null, closedAt: null };
   }
   async ticketKpis() {
     const all = await this.tickets.find();
-    const open = all.filter((t) => !['resolved', 'closed'].includes(t.status)).length;
-    const resp = all.filter((t) => t.firstResponseAt).map((t) =>
-      (new Date(t.firstResponseAt!).getTime() - new Date(t.createdAt).getTime()) / 60000);
-    const res = all.filter((t) => t.resolvedAt).map((t) =>
-      (new Date(t.resolvedAt!).getTime() - new Date(t.createdAt).getTime()) / 60000);
-    const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+    const open = all.filter(
+      (t) => !['resolved', 'closed'].includes(t.status),
+    ).length;
+    const resp = all
+      .filter((t) => t.firstResponseAt)
+      .map(
+        (t) =>
+          (new Date(t.firstResponseAt!).getTime() -
+            new Date(t.createdAt).getTime()) /
+          60000,
+      );
+    const res = all
+      .filter((t) => t.resolvedAt)
+      .map(
+        (t) =>
+          (new Date(t.resolvedAt!).getTime() -
+            new Date(t.createdAt).getTime()) /
+          60000,
+      );
+    const avg = (xs: number[]) =>
+      xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null;
     return {
-      total: all.length, open, resolved: all.filter((t) => t.status === 'resolved').length,
+      total: all.length,
+      open,
+      resolved: all.filter((t) => t.status === 'resolved').length,
       closed: all.filter((t) => t.status === 'closed').length,
-      avgFirstResponseMinutes: avg(resp), avgResolutionMinutes: avg(res),
+      avgFirstResponseMinutes: avg(resp),
+      avgResolutionMinutes: avg(res),
     };
   }
 
@@ -1276,8 +2039,13 @@ export class OpsService {
    *  the delegation's own 72h expiry all bite immediately on the
    *  same token/session. An expired delegation writes its expiry
    *  audit row exactly once (first denied attempt). */
-  private async activeEmergencyDelegate(vendorId: string, user: AuthedUser):
-    Promise<{ row: VendorTeamMember; delegation: EmergencyDelegation } | null> {
+  private async activeEmergencyDelegate(
+    vendorId: string,
+    user: AuthedUser,
+  ): Promise<{
+    row: VendorTeamMember;
+    delegation: EmergencyDelegation;
+  } | null> {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { vendorId, userId: user.id },
     });
@@ -1289,34 +2057,60 @@ export class OpsService {
         try {
           const seen = await this.ds.query(
             `SELECT 1 FROM audit_log WHERE action = 'emergency_delegation.expired'
-              AND details->>'delegationId' = $1 LIMIT 1`, [d.id]);
+              AND details->>'delegationId' = $1 LIMIT 1`,
+            [d.id],
+          );
           if (!seen?.length) {
-            await this.audit.save(this.audit.create({
-              actorId: user.id, action: 'emergency_delegation.expired',
-              resourceType: 'vendor_team_member', resourceId: row.id,
-              details: {
-                vendorId, memberUserId: row.userId, delegationId: d.id,
-                grantedBy: d.grantedBy, grantedAt: d.grantedAt,
-                expiresAt: d.expiresAt, resourceIds: d.resourceIds,
-              },
-            }));
+            await this.audit.save(
+              this.audit.create({
+                actorId: user.id,
+                action: 'emergency_delegation.expired',
+                resourceType: 'vendor_team_member',
+                resourceId: row.id,
+                details: {
+                  vendorId,
+                  memberUserId: row.userId,
+                  delegationId: d.id,
+                  grantedBy: d.grantedBy,
+                  grantedAt: d.grantedAt,
+                  expiresAt: d.expiresAt,
+                  resourceIds: d.resourceIds,
+                },
+              }),
+            );
           }
-        } catch { /* audit best-effort; the 403 below still stands */ }
+        } catch {
+          /* audit best-effort; the 403 below still stands */
+        }
       }
       return null;
     }
     if (state !== 'active') return null;
-    if (!teamMembershipActive(row) || teamRowDenies(row, 'vendor_team.manage')
-      || teamRowDenies(row, null)
-      || !await teamOptionEnabled(this.ds, vendorId, user.id,
-        'vendor_team.manage', teamRowGrants(row, 'vendor_team.manage'))) {
+    if (
+      !teamMembershipActive(row) ||
+      teamRowDenies(row, 'vendor_team.manage') ||
+      teamRowDenies(row, null) ||
+      !(await teamOptionEnabled(
+        this.ds,
+        vendorId,
+        user.id,
+        'vendor_team.manage',
+        teamRowGrants(row, 'vendor_team.manage'),
+      ))
+    ) {
       return null;
     }
-    return { row, delegation: normalizeEmergencyDelegation(row.emergencyDelegation)! };
+    return {
+      row,
+      delegation: normalizeEmergencyDelegation(row.emergencyDelegation)!,
+    };
   }
   async listTeam(vendorId: string, user: AuthedUser) {
     const vendor = await this.vendorOrAdmin(vendorId, user);
-    let rows = await this.team.find({ where: { vendorId }, order: { createdAt: 'ASC' } });
+    let rows = await this.team.find({
+      where: { vendorId },
+      order: { createdAt: 'ASC' },
+    });
     // B05: employee views never reveal colleagues — a team member
     // (not activity owner / platform admin) sees only his own row.
     // R6 exception: an ACTIVE emergency delegate sees the team list
@@ -1343,28 +2137,44 @@ export class OpsService {
           if (entry) scopes[code] = entry;
         }
         return {
-          id: r.id, vendorId: r.vendorId, userId: r.userId, role: r.role,
+          id: r.id,
+          vendorId: r.vendorId,
+          userId: r.userId,
+          role: r.role,
           name: byId.get(r.userId)?.fullName ?? null,
           fullName: byId.get(r.userId)?.fullName ?? null,
           phone: null,
-          permissions: (r.permissions ?? []).filter(
-            (c) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
-          effectivePermissions: effectiveTeamPermissions(r).filter(
-            (c) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
+          permissions: (r.permissions ?? []).filter((c) =>
+            DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
+          ),
+          effectivePermissions: effectiveTeamPermissions(r).filter((c) =>
+            DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
+          ),
           resourceScopes: scopes,
           status: r.status,
           effectiveStatus: teamRowEffectiveActive(r) ? 'active' : 'inactive',
-          emergencyDelegation: r.userId === user.id
-            ? normalizeEmergencyDelegation(r.emergencyDelegation) : null,
+          emergencyDelegation:
+            r.userId === user.id
+              ? normalizeEmergencyDelegation(r.emergencyDelegation)
+              : null,
           delegateScopeView: true,
         };
       });
     }
-    return rows.map((r) => this.teamMemberView(
-      r, byId.get(r.userId)?.fullName ?? null, byId.get(r.userId)?.phone ?? null));
+    return rows.map((r) =>
+      this.teamMemberView(
+        r,
+        byId.get(r.userId)?.fullName ?? null,
+        byId.get(r.userId)?.phone ?? null,
+      ),
+    );
   }
   /** عرض عضو فريق مع خياراته المؤقتة وحالته/صلاحياته الفعّالة. */
-  private teamMemberView(r: VendorTeamMember, name?: string | null, phone?: string | null) {
+  private teamMemberView(
+    r: VendorTeamMember,
+    name?: string | null,
+    phone?: string | null,
+  ) {
     return {
       ...r,
       permissionWindows: visibleTeamWindows(r),
@@ -1379,9 +2189,17 @@ export class OpsService {
    *  سياراته) — قراءة لصاحب النشاط/المخوّل بعرض الفريق. */
   async teamPermissionOptions(vendorId: string, user: AuthedUser) {
     const vendor = await this.vendorOrAdmin(vendorId, user);
-    const cat = await this.categories.findOne({ where: { id: vendor.categoryId } });
-    const allResources = (await this.resources.find({ where: { vendorId } }))
-      .map((r) => ({ id: r.id, nameAr: r.nameAr, type: r.type, assignedUserId: r.assignedUserId ?? null }));
+    const cat = await this.categories.findOne({
+      where: { id: vendor.categoryId },
+    });
+    const allResources = (
+      await this.resources.find({ where: { vendorId } })
+    ).map((r) => ({
+      id: r.id,
+      nameAr: r.nameAr,
+      type: r.type,
+      assignedUserId: r.assignedUserId ?? null,
+    }));
     // R6: a team member who is not the owner gets this catalogue
     // only as an ACTIVE emergency delegate, and then only the
     // scheduling options + his delegation's named resources. Direct
@@ -1393,17 +2211,22 @@ export class OpsService {
       if (teamRow) {
         const delegate = await this.activeEmergencyDelegate(vendorId, user);
         if (!delegate) {
-          throw new ForbiddenException('كتالوج صلاحيات الفريق لصاحب النشاط أو مفوَّض طوارئ ساري بس');
+          throw new ForbiddenException(
+            'كتالوج صلاحيات الفريق لصاحب النشاط أو مفوَّض طوارئ ساري بس',
+          );
         }
         return {
           vendorId: vendor.id,
           categorySlug: cat?.slug ?? null,
           categoryNameAr: cat?.nameAr ?? null,
           carsKind: vendor.carsKind ?? null,
-          options: teamPermissionOptionsForActivity(cat?.slug ?? null, vendor.carsKind ?? null)
-            .filter((o) => DELEGATED_SCHEDULING_PERMISSIONS.includes(o.code)),
-          resources: allResources.filter(
-            (r) => delegate.delegation.resourceIds.includes(r.id)),
+          options: teamPermissionOptionsForActivity(
+            cat?.slug ?? null,
+            vendor.carsKind ?? null,
+          ).filter((o) => DELEGATED_SCHEDULING_PERMISSIONS.includes(o.code)),
+          resources: allResources.filter((r) =>
+            delegate.delegation.resourceIds.includes(r.id),
+          ),
           emergencyDelegation: delegate.delegation,
         };
       }
@@ -1413,40 +2236,61 @@ export class OpsService {
       categorySlug: cat?.slug ?? null,
       categoryNameAr: cat?.nameAr ?? null,
       carsKind: vendor.carsKind ?? null,
-      options: teamPermissionOptionsForActivity(cat?.slug ?? null, vendor.carsKind ?? null),
+      options: teamPermissionOptionsForActivity(
+        cat?.slug ?? null,
+        vendor.carsKind ?? null,
+      ),
       resources: allResources,
     };
   }
   /** إشعار نافذة مؤقتة للموظف وصاحب النشاط معًا (نفس هوية الحدث
    *  فلا تتكرر نسخة المرآة على الصاحب). */
   private async notifyTeamWindow(
-    vendor: Vendor, member: VendorTeamMember, actorId: string,
-    titleAr: string, bodyAr: string, eventId: string,
+    vendor: Vendor,
+    member: VendorTeamMember,
+    actorId: string,
+    titleAr: string,
+    bodyAr: string,
+    eventId: string,
   ) {
     const data = {
-      vendorId: vendor.id, merchantName: vendor.nameAr,
-      teamMemberId: member.id, actorId, eventId,
+      vendorId: vendor.id,
+      merchantName: vendor.nameAr,
+      teamMemberId: member.id,
+      actorId,
+      eventId,
     };
     await this.notify(member.userId, 'team', titleAr, bodyAr, data);
     if (vendor.ownerId !== member.userId) {
-      await this.notify(vendor.ownerId, 'team', titleAr,
+      await this.notify(
+        vendor.ownerId,
+        'team',
+        titleAr,
         `${bodyAr} (عند نشاط «${vendor.nameAr}»)`,
-        { ...data, senderName: vendor.nameAr });
+        { ...data, senderName: vendor.nameAr },
+      );
     }
   }
   /** صاحب النشاط بس يضبط خيارًا مؤقتًا لموظفه: سماح/منع بمدة
    *  لصلاحية واحدة أو للعضوية كلها. Step-up + تجميد النشاط يقفل،
    *  والقفل على صف العضو يمنع ضياع تحديث متزامن. */
-  async createTeamWindow(vendorId: string, memberId: string, user: AuthedUser, dto: unknown) {
+  async createTeamWindow(
+    vendorId: string,
+    memberId: string,
+    user: AuthedUser,
+    dto: unknown,
+  ) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: timed permission grant
     assertActivityNotFrozen(teamVendor);
-    if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
-    let window;
+    if (!UUID_RE.test(memberId))
+      throw new NotFoundException('عضو الفريق غير موجود');
+    let window: ReturnType<typeof buildTeamPermissionWindow>;
     try {
       window = buildTeamPermissionWindow(dto, {
-        createdBy: user.id, id: crypto.randomUUID(),
+        createdBy: user.id,
+        id: crypto.randomUUID(),
       });
     } catch (e) {
       throw new BadRequestException((e as Error).message);
@@ -1465,39 +2309,70 @@ export class OpsService {
         throw new BadRequestException((e as Error).message);
       }
       const row = await tx.save(m);
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, actorName: actor?.fullName ?? null,
-        action: 'vendor_team.window_created', resourceType: 'vendor_team_member',
-        resourceId: row.id, resourceName: teamVendor.nameAr,
-        details: {
-          vendorId, memberUserId: row.userId, window,
-          before: { permissionWindows: before },
-          after: { permissionWindows: visibleTeamWindows(row) },
-        },
-      }));
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'vendor_team.window_created',
+          resourceType: 'vendor_team_member',
+          resourceId: row.id,
+          resourceName: teamVendor.nameAr,
+          details: {
+            vendorId,
+            memberUserId: row.userId,
+            window,
+            before: { permissionWindows: before },
+            after: { permissionWindows: visibleTeamWindows(row) },
+          },
+        }),
+      );
       return row;
     });
-    try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
-    const memberUser = await this.users.findOne({ where: { id: saved.userId } });
-    const what = window.code === null
-      ? 'عضويتك في فريق النشاط كلها'
-      : `صلاحية «${teamPermissionLabelAr(window.code)}»`;
-    await this.notifyTeamWindow(teamVendor, saved, user.id,
+    try {
+      this.realtime?.closeUser(saved.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    const memberUser = await this.users.findOne({
+      where: { id: saved.userId },
+    });
+    const what =
+      window.code === null
+        ? 'عضويتك في فريق النشاط كلها'
+        : `صلاحية «${teamPermissionLabelAr(window.code)}»`;
+    await this.notifyTeamWindow(
+      teamVendor,
+      saved,
+      user.id,
       window.effect === 'allow' ? 'اتفعّل لك خيار مؤقت' : 'اتعطّل عندك خيار مؤقت',
       window.effect === 'allow'
         ? `فعّل صاحب نشاط «${teamVendor.nameAr}» ${what} مؤقتًا لحد ${teamWindowEndCairoAr(window.endsAt)}.`
         : `عطّل صاحب نشاط «${teamVendor.nameAr}» ${what} مؤقتًا لحد ${teamWindowEndCairoAr(window.endsAt)}، وبعدها يرجع زي ما كان.`,
-      `team-window-${window.id}`);
-    return { ...this.teamMemberView(saved, memberUser?.fullName ?? null, memberUser?.phone ?? null), window };
+      `team-window-${window.id}`,
+    );
+    return {
+      ...this.teamMemberView(
+        saved,
+        memberUser?.fullName ?? null,
+        memberUser?.phone ?? null,
+      ),
+      window,
+    };
   }
   /** صاحب النشاط بس يحذف نافذة مؤقتة (الخيار يرجع لحالته
    *  الأساسية فورًا) — نفس بوابات الإنشاء وقفل الصف. */
-  async deleteTeamWindow(vendorId: string, memberId: string, windowId: string, user: AuthedUser) {
+  async deleteTeamWindow(
+    vendorId: string,
+    memberId: string,
+    windowId: string,
+    user: AuthedUser,
+  ) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: timed permission revoke
     assertActivityNotFrozen(teamVendor);
-    if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
+    if (!UUID_RE.test(memberId))
+      throw new NotFoundException('عضو الفريق غير موجود');
     const actor = await this.users.findOne({ where: { id: user.id } });
     const { saved, removed } = await this.ds.transaction(async (tx) => {
       const m = await tx.findOne(VendorTeamMember, {
@@ -1505,38 +2380,66 @@ export class OpsService {
         lock: { mode: 'pessimistic_write' },
       });
       if (!m) throw new NotFoundException('عضو الفريق غير موجود');
-      const stored = Array.isArray(m.permissionWindows) ? m.permissionWindows : [];
+      const stored = Array.isArray(m.permissionWindows)
+        ? m.permissionWindows
+        : [];
       const removedWindow = stored.find(
-        (w) => w && typeof w === 'object' && (w as { id?: unknown }).id === windowId);
-      if (!removedWindow) throw new NotFoundException('النافذة المؤقتة غير موجودة');
+        (w) =>
+          w && typeof w === 'object' && (w as { id?: unknown }).id === windowId,
+      );
+      if (!removedWindow)
+        throw new NotFoundException('النافذة المؤقتة غير موجودة');
       const before = visibleTeamWindows(m);
       m.permissionWindows = stored.filter((w) => w !== removedWindow);
       const row = await tx.save(m);
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, actorName: actor?.fullName ?? null,
-        action: 'vendor_team.window_deleted', resourceType: 'vendor_team_member',
-        resourceId: row.id, resourceName: teamVendor.nameAr,
-        details: {
-          vendorId, memberUserId: row.userId, window: removedWindow,
-          before: { permissionWindows: before },
-          after: { permissionWindows: visibleTeamWindows(row) },
-        },
-      }));
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'vendor_team.window_deleted',
+          resourceType: 'vendor_team_member',
+          resourceId: row.id,
+          resourceName: teamVendor.nameAr,
+          details: {
+            vendorId,
+            memberUserId: row.userId,
+            window: removedWindow,
+            before: { permissionWindows: before },
+            after: { permissionWindows: visibleTeamWindows(row) },
+          },
+        }),
+      );
       return { saved: row, removed: removedWindow };
     });
-    try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
-    const memberUser = await this.users.findOne({ where: { id: saved.userId } });
+    try {
+      this.realtime?.closeUser(saved.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    const memberUser = await this.users.findOne({
+      where: { id: saved.userId },
+    });
     const removedCode = (removed as { code?: unknown })?.code;
-    const removedWhat = removedCode === null || removedCode === undefined
-      ? 'عضويتك في فريق النشاط كلها'
-      : `صلاحية «${teamPermissionLabelAr(String(removedCode))}»`;
-    await this.notifyTeamWindow(teamVendor, saved, user.id,
+    const removedWhat =
+      removedCode === null || removedCode === undefined
+        ? 'عضويتك في فريق النشاط كلها'
+        : `صلاحية «${teamPermissionLabelAr(scalarIdText(removedCode))}»`;
+    await this.notifyTeamWindow(
+      teamVendor,
+      saved,
+      user.id,
       'اتشالت نافذة مؤقتة من خياراتك',
       `شال صاحب نشاط «${teamVendor.nameAr}» النافذة المؤقتة عن ${removedWhat} — رجع لحالته الأساسية فورًا.`,
-      `team-window-delete-${windowId}-${crypto.randomUUID()}`);
+      `team-window-delete-${windowId}-${crypto.randomUUID()}`,
+    );
     return {
-      ...this.teamMemberView(saved, memberUser?.fullName ?? null, memberUser?.phone ?? null),
-      deletedWindowId: windowId, window: removed,
+      ...this.teamMemberView(
+        saved,
+        memberUser?.fullName ?? null,
+        memberUser?.phone ?? null,
+      ),
+      deletedWindowId: windowId,
+      window: removed,
     };
   }
 
@@ -1544,32 +2447,38 @@ export class OpsService {
    *  منفذة وتطبيق الكل-أو-لا-شيء لصاحب النشاط وحده. أي رفض —
    *  وبالذات محاولة تصعيد — يُسجَّل في التدقيق والملف كله يقف. */
   private async permissionsImportPlan(
-    vendorId: string, user: AuthedUser,
+    vendorId: string,
+    user: AuthedUser,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
     members?: VendorTeamMember[],
   ) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
     if (!file?.buffer?.length) {
-      throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV فيه تعديلات الصلاحيات الأول.');
+      throw new BadRequestException(
+        'اختر ملف Excel ‏(.xlsx) أو CSV فيه تعديلات الصلاحيات الأول.',
+      );
     }
     if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
       throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
     }
-    const rows = members ?? await this.team.find({ where: { vendorId } });
+    const rows = members ?? (await this.team.find({ where: { vendorId } }));
     const users = rows.length
-      ? await this.users.find({ where: rows.map((r) => ({ id: r.userId })) }) : [];
+      ? await this.users.find({ where: rows.map((r) => ({ id: r.userId })) })
+      : [];
     const nameById = new Map(users.map((u) => [u.id, u.fullName]));
     try {
       const grid = parseProductImportFile(file.buffer, file.originalname ?? '');
       const vendorResources = await this.resources.find({
-        where: { vendorId }, select: { id: true },
+        where: { vendorId },
+        select: { id: true },
       });
       const plan = planPermissionsImport(grid, {
         vendorId,
         resourceIds: new Set(vendorResources.map((r) => r.id)),
         members: rows.map((r) => ({
-          id: r.id, userId: r.userId,
+          id: r.id,
+          userId: r.userId,
           name: nameById.get(r.userId) ?? null,
           permissions: [...(r.permissions ?? [])],
         })),
@@ -1578,8 +2487,12 @@ export class OpsService {
       });
       return { teamVendor, plan };
     } catch (e) {
-      if (e instanceof PermissionImportFileError || e instanceof ProductImportFileError) {
-        const escalation = e instanceof PermissionImportFileError && e.escalation;
+      if (
+        e instanceof PermissionImportFileError ||
+        e instanceof ProductImportFileError
+      ) {
+        const escalation =
+          e instanceof PermissionImportFileError && e.escalation;
         // R4-D502: audit reason must stay Arabic even if a future
         // import error carries raw English — keep the specific
         // Arabic message, else the generic Arabic diagnostic.
@@ -1587,18 +2500,25 @@ export class OpsService {
           ? e.message
           : arabicDiagnosticError('رفض استيراد صلاحيات الفريق');
         const actor = await this.users.findOne({ where: { id: user.id } });
-        await this.audit.save(this.audit.create({
-          actorId: user.id, actorName: actor?.fullName ?? null,
-          action: escalation
-            ? 'vendor_team.permissions_import_escalation_rejected'
-            : 'vendor_team.permissions_import_rejected',
-          resourceType: 'vendor', resourceId: vendorId,
-          resourceName: teamVendor.nameAr,
-          details: {
-            vendorId, fileName: String(file.originalname ?? '').slice(0, 200),
-            reason: reasonAr,
-          },
-        })).catch(() => undefined);
+        await this.audit
+          .save(
+            this.audit.create({
+              actorId: user.id,
+              actorName: actor?.fullName ?? null,
+              action: escalation
+                ? 'vendor_team.permissions_import_escalation_rejected'
+                : 'vendor_team.permissions_import_rejected',
+              resourceType: 'vendor',
+              resourceId: vendorId,
+              resourceName: teamVendor.nameAr,
+              details: {
+                vendorId,
+                fileName: String(file.originalname ?? '').slice(0, 200),
+                reason: reasonAr,
+              },
+            }),
+          )
+          .catch(() => undefined);
         throw new BadRequestException(e.message);
       }
       throw e;
@@ -1606,7 +2526,8 @@ export class OpsService {
   }
 
   async previewPermissionsImport(
-    vendorId: string, user: AuthedUser,
+    vendorId: string,
+    user: AuthedUser,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
   ) {
     const { plan } = await this.permissionsImportPlan(vendorId, user, file);
@@ -1621,7 +2542,8 @@ export class OpsService {
   }
 
   async applyPermissionsImport(
-    vendorId: string, user: AuthedUser,
+    vendorId: string,
+    user: AuthedUser,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
   ) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
@@ -1633,58 +2555,106 @@ export class OpsService {
       // قفل كل أعضاء الفريق بترتيب ثابت ثم إعادة التخطيط على
       // الصفوف المقفلة — الكل أو لا شيء حتى ضد تعديل متزامن.
       const members = await tx.find(VendorTeamMember, {
-        where: { vendorId }, order: { id: 'ASC' },
+        where: { vendorId },
+        order: { id: 'ASC' },
         lock: { mode: 'pessimistic_write' },
       });
-      const { plan } = await this.permissionsImportPlan(vendorId, user, file, members);
+      const { plan } = await this.permissionsImportPlan(
+        vendorId,
+        user,
+        file,
+        members,
+      );
       const byId = new Map(members.map((m) => [m.id, m]));
       const touched = new Set<string>();
       for (const r of plan.rows) {
         const m = byId.get(r.memberId)!;
-        if (r.effect === 'grant' && (r.changes || r.resourceScope !== undefined)) {
+        if (
+          r.effect === 'grant' &&
+          (r.changes || r.resourceScope !== undefined)
+        ) {
           if (r.changes) {
-            m.permissions = validateTeamPermissions([...(m.permissions ?? []), r.code]);
+            m.permissions = validateTeamPermissions([
+              ...(m.permissions ?? []),
+              r.code,
+            ]);
           }
           if (r.resourceScope !== undefined) {
-            m.resourceScopes = { ...(m.resourceScopes ?? {}), [r.code]: r.resourceScope };
+            m.resourceScopes = {
+              ...(m.resourceScopes ?? {}),
+              [r.code]: r.resourceScope,
+            };
           }
           touched.add(m.id);
         } else if (r.effect === 'revoke' && r.changes) {
           m.permissions = validateTeamPermissions(
-            (m.permissions ?? []).filter((c) => c !== r.code));
+            (m.permissions ?? []).filter((c) => c !== r.code),
+          );
           touched.add(m.id);
         } else if (r.effect === 'deny') {
           const window = buildTeamPermissionWindow(
-            { code: r.code, effect: 'deny', startsAt: r.startsAt, endsAt: r.endsAt },
-            { createdBy: user.id, id: crypto.randomUUID() });
+            {
+              code: r.code,
+              effect: 'deny',
+              startsAt: r.startsAt,
+              endsAt: r.endsAt,
+            },
+            { createdBy: user.id, id: crypto.randomUUID() },
+          );
           m.permissionWindows = mergeTeamPermissionWindow(m, window);
           touched.add(m.id);
         }
       }
       for (const id of touched) await tx.save(byId.get(id)!);
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, actorName: actor?.fullName ?? null,
-        action: 'vendor_team.permissions_imported',
-        resourceType: 'vendor', resourceId: vendorId,
-        resourceName: teamVendor.nameAr,
-        details: {
-          vendorId, fileName: String(file?.originalname ?? '').slice(0, 200),
-          totalRows: plan.totalRows, summary: plan.summary,
-          rows: plan.rows.map((r) => ({
-            memberId: r.memberId, code: r.code, effect: r.effect,
-            sensitive: r.sensitive, startsAt: r.startsAt, endsAt: r.endsAt,
-            resourceScope: r.resourceScope ?? null,
-            changes: r.changes,
-          })),
-        },
-      }));
-      return { plan, touchedUserIds: [...touched].map((id) => byId.get(id)!.userId) };
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'vendor_team.permissions_imported',
+          resourceType: 'vendor',
+          resourceId: vendorId,
+          resourceName: teamVendor.nameAr,
+          details: {
+            vendorId,
+            fileName: String(file?.originalname ?? '').slice(0, 200),
+            totalRows: plan.totalRows,
+            summary: plan.summary,
+            rows: plan.rows.map((r) => ({
+              memberId: r.memberId,
+              code: r.code,
+              effect: r.effect,
+              sensitive: r.sensitive,
+              startsAt: r.startsAt,
+              endsAt: r.endsAt,
+              resourceScope: r.resourceScope ?? null,
+              changes: r.changes,
+            })),
+          },
+        }),
+      );
+      return {
+        plan,
+        touchedUserIds: [...touched].map((id) => byId.get(id)!.userId),
+      };
     });
     for (const uid of result.touchedUserIds) {
-      try { this.realtime?.closeUser(uid, 'permissions-changed'); } catch { /* */ }
-      await this.notify(uid, 'team', 'اتحدّثت صلاحياتك عند النشاط',
+      try {
+        this.realtime?.closeUser(uid, 'permissions-changed');
+      } catch {
+        /* */
+      }
+      await this.notify(
+        uid,
+        'team',
+        'اتحدّثت صلاحياتك عند النشاط',
         `حدّث صاحب نشاط «${teamVendor.nameAr}» صلاحيات فريقه من ملف Excel — راجع صلاحياتك الحالية في لوحة النشاط.`,
-        { vendorId, teamMemberId: null, actorId: user.id, eventId: `team-perm-import-${crypto.randomUUID()}` });
+        {
+          vendorId,
+          teamMemberId: null,
+          actorId: user.id,
+          eventId: `team-perm-import-${crypto.randomUUID()}`,
+        },
+      );
     }
     return { executed: true, ...result.plan };
   }
@@ -1692,13 +2662,29 @@ export class OpsService {
   private async validateResourceScopes(vendorId: string, raw: unknown) {
     if (raw === undefined) return undefined;
     let scopes: Record<string, string[]>;
-    try { scopes = normalizeResourceScopes(raw); }
-    catch (e) { throw new BadRequestException((e as Error).message); }
-    const ids = [...new Set(Object.values(scopes).flat().filter((x) => x !== '*'))];
+    try {
+      scopes = normalizeResourceScopes(raw);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    const ids = [
+      ...new Set(
+        Object.values(scopes)
+          .flat()
+          .filter((x) => x !== '*'),
+      ),
+    ];
     if (ids.length) {
-      const rows = await this.resources.find({ where: ids.map((id) => ({ id })) });
-      if (rows.length !== ids.length || rows.some((r) => r.vendorId !== vendorId)) {
-        throw new BadRequestException('نطاق الموارد فيه مورد مش تابع للنشاط ده');
+      const rows = await this.resources.find({
+        where: ids.map((id) => ({ id })),
+      });
+      if (
+        rows.length !== ids.length ||
+        rows.some((r) => r.vendorId !== vendorId)
+      ) {
+        throw new BadRequestException(
+          'نطاق الموارد فيه مورد مش تابع للنشاط ده',
+        );
       }
     }
     return scopes;
@@ -1714,13 +2700,21 @@ export class OpsService {
     // بالاسم + الموبايل معًا (موبايل 100٪ + اسم ≥70٪) — نفس عقد
     // مسار الدعوات، ومفيش طريق مختصر بـuserId.
     return this.people.inviteTeamMember(vendorId, user, {
-      name: dto.name, phone: dto.phone, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
+      name: dto.name,
+      phone: dto.phone,
+      role: dto.role ?? 'staff',
+      permissions: dto.permissions ?? [],
       permissionWindows: dto.permissionWindows,
       resourceScopes: dto.resourceScopes,
       expiresAt: dto.expiresAt,
     });
   }
-  async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
+  async updateTeamMember(
+    vendorId: string,
+    memberId: string,
+    user: AuthedUser,
+    rawDto: UpdateTeamMemberDto,
+  ) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     // Emergency delegation (R6): a non-owner may edit a member ONLY
     // as an ACTIVE emergency delegate (owner-granted, named
@@ -1733,7 +2727,10 @@ export class OpsService {
     // permissions (incl. the delegation itself) is the activity
     // owner's alone (Ahmed 2026-12-11) — admin has no team row, so
     // no delegation, and falls into the same 403.
-    let delegate: { row: VendorTeamMember; delegation: EmergencyDelegation } | null = null;
+    let delegate: {
+      row: VendorTeamMember;
+      delegation: EmergencyDelegation;
+    } | null = null;
     if (teamVendor.ownerId !== user.id) {
       delegate = await this.activeEmergencyDelegate(vendorId, user);
       if (!delegate) assertActivityOwnerOnly(teamVendor, user);
@@ -1741,14 +2738,24 @@ export class OpsService {
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team permission grant
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
-    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows', 'resourceScopes', 'expiresAt', 'emergencyDelegation']);
+    const dto = pickAllowed(rawDto, [
+      'role',
+      'permissions',
+      'status',
+      'permissionWindows',
+      'resourceScopes',
+      'expiresAt',
+      'emergencyDelegation',
+    ]);
     // Owner grant/revoke of the delegation itself. Validate shape +
     // resource ownership up front; the record is built inside the
     // transaction so grantedAt is the commit-time truth.
     let delegationGrant: EmergencyDelegation | null | undefined;
     if (dto.emergencyDelegation !== undefined) {
       if (delegate) {
-        throw new ForbiddenException('المفوَّض مايقدرش يمنح أو يلغي تفويض — ده لصاحب النشاط بس');
+        throw new ForbiddenException(
+          'المفوَّض مايقدرش يمنح أو يلغي تفويض — ده لصاحب النشاط بس',
+        );
       }
       if (dto.emergencyDelegation === null) {
         delegationGrant = null; // revoke marker
@@ -1756,22 +2763,33 @@ export class OpsService {
         const raw = dto.emergencyDelegation as Record<string, unknown>;
         try {
           delegationGrant = buildEmergencyDelegation({
-            id: crypto.randomUUID(), grantedBy: user.id,
-            resourceIds: raw?.resourceIds, durationHours: raw?.durationHours,
+            id: crypto.randomUUID(),
+            grantedBy: user.id,
+            resourceIds: raw?.resourceIds,
+            durationHours: raw?.durationHours,
           });
-        } catch (e) { throw new BadRequestException((e as Error).message); }
+        } catch (e) {
+          throw new BadRequestException((e as Error).message);
+        }
         const rows = await this.resources.find({
           where: delegationGrant.resourceIds.map((id) => ({ id })),
         });
-        if (rows.length !== delegationGrant.resourceIds.length
-          || rows.some((r) => r.vendorId !== vendorId)) {
-          throw new BadRequestException('نطاق التفويض فيه مورد مش تابع للنشاط ده');
+        if (
+          rows.length !== delegationGrant.resourceIds.length ||
+          rows.some((r) => r.vendorId !== vendorId)
+        ) {
+          throw new BadRequestException(
+            'نطاق التفويض فيه مورد مش تابع للنشاط ده',
+          );
         }
       }
     }
-    const newResourceScopes = dto.resourceScopes !== undefined
-      ? await this.validateResourceScopes(vendorId, dto.resourceScopes) : undefined;
-    if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
+    const newResourceScopes =
+      dto.resourceScopes !== undefined
+        ? await this.validateResourceScopes(vendorId, dto.resourceScopes)
+        : undefined;
+    if (!UUID_RE.test(memberId))
+      throw new NotFoundException('عضو الفريق غير موجود');
     // تدقيق العقد 2026-12-15 §10 (عالي): التعديل كان يقرأ الصف بلا
     // قفل ويحفظ الكيان كله — نافذة منع تُنشأ متزامنة بين القراءة
     // والحفظ كانت تُمسح بصمت (fail-open). دلوقتي نفس قفل إنشاء/
@@ -1786,10 +2804,14 @@ export class OpsService {
       });
       if (!m) throw new NotFoundException('عضو الفريق غير موجود');
       const before = {
-        role: m.role, permissions: [...(m.permissions ?? [])], status: m.status,
+        role: m.role,
+        permissions: [...(m.permissions ?? [])],
+        status: m.status,
         permissionWindows: visibleTeamWindows(m),
         resourceScopes: m.resourceScopes ?? {},
-        emergencyDelegation: normalizeEmergencyDelegation(m.emergencyDelegation),
+        emergencyDelegation: normalizeEmergencyDelegation(
+          m.emergencyDelegation,
+        ),
       };
       if (delegate) {
         // Re-read the delegate INSIDE the transaction: revocation /
@@ -1799,24 +2821,38 @@ export class OpsService {
           where: { id: delegate.row.id, vendorId },
         });
         const freshDelegation = fresh
-          ? normalizeEmergencyDelegation(fresh.emergencyDelegation) : null;
-        if (!fresh || fresh.userId !== user.id
-          || !teamMembershipActive(fresh)
-          || teamRowDenies(fresh, 'vendor_team.manage')
-          || teamRowDenies(fresh, null)
-          || !teamRowGrants(fresh, 'vendor_team.manage')
-          || emergencyDelegationState(fresh.emergencyDelegation) !== 'active'
-          || !freshDelegation
-          || freshDelegation.id !== delegate.delegation.id) {
-          throw new ForbiddenException('تفويض إدارة جدولة الطوارئ مش ساري دلوقتي');
+          ? normalizeEmergencyDelegation(fresh.emergencyDelegation)
+          : null;
+        if (
+          !fresh ||
+          fresh.userId !== user.id ||
+          !teamMembershipActive(fresh) ||
+          teamRowDenies(fresh, 'vendor_team.manage') ||
+          teamRowDenies(fresh, null) ||
+          !teamRowGrants(fresh, 'vendor_team.manage') ||
+          emergencyDelegationState(fresh.emergencyDelegation) !== 'active' ||
+          !freshDelegation ||
+          freshDelegation.id !== delegate.delegation.id
+        ) {
+          throw new ForbiddenException(
+            'تفويض إدارة جدولة الطوارئ مش ساري دلوقتي',
+          );
         }
         if (m.userId === user.id) {
-          throw new ForbiddenException('ماينفعش تعدّل صلاحياتك أنت بالتفويض — التفويض الذاتي ممنوع');
+          throw new ForbiddenException(
+            'ماينفعش تعدّل صلاحياتك أنت بالتفويض — التفويض الذاتي ممنوع',
+          );
         }
-        if (dto.role !== undefined || dto.status !== undefined
-          || dto.permissionWindows !== undefined || dto.expiresAt !== undefined
-          || dto.emergencyDelegation !== undefined) {
-          throw new ForbiddenException('التفويض ده لصلاحيات الجدولة ونطاق مواردها بس — الدور والحالة والمدد والتفويض لصاحب النشاط');
+        if (
+          dto.role !== undefined ||
+          dto.status !== undefined ||
+          dto.permissionWindows !== undefined ||
+          dto.expiresAt !== undefined ||
+          dto.emergencyDelegation !== undefined
+        ) {
+          throw new ForbiddenException(
+            'التفويض ده لصلاحيات الجدولة ونطاق مواردها بس — الدور والحالة والمدد والتفويض لصاحب النشاط',
+          );
         }
         let resulting: string[];
         try {
@@ -1828,15 +2864,20 @@ export class OpsService {
             // block on them. Adding a NEW non-scheduling code is
             // still refused by the grant check below.
             const preserved = (m.permissions ?? []).filter(
-              (c) => !DELEGATED_SCHEDULING_PERMISSIONS.includes(c));
+              (c) => !DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
+            );
             resulting = [...new Set([...asked, ...preserved])];
             dto.permissions = resulting;
           } else resulting = [...(m.permissions ?? [])];
-        } catch (e) { throw new BadRequestException((e as Error).message); }
+        } catch (e) {
+          throw new BadRequestException((e as Error).message);
+        }
         if (newResourceScopes !== undefined) {
           for (const [code, entry] of Object.entries(m.resourceScopes ?? {})) {
-            if (!DELEGATED_SCHEDULING_PERMISSIONS.includes(code)
-              && newResourceScopes[code] === undefined) {
+            if (
+              !DELEGATED_SCHEDULING_PERMISSIONS.includes(code) &&
+              newResourceScopes[code] === undefined
+            ) {
               newResourceScopes[code] = entry;
             }
           }
@@ -1854,7 +2895,9 @@ export class OpsService {
       }
       if (delegationGrant !== undefined && m.userId === user.id) {
         // No self-delegation, even for the owner granting himself.
-        throw new ForbiddenException('التفويض الذاتي ممنوع — التفويض لعضو فريق غيرك');
+        throw new ForbiddenException(
+          'التفويض الذاتي ممنوع — التفويض لعضو فريق غيرك',
+        );
       }
       // R1of3 (جولة موظفي التاجر): الدور كان نصًا حرًا عند التعديل —
       // «garbage»/«owner» تتخزن، و«courier» عند نشاط غير شركة توصيل
@@ -1862,11 +2905,26 @@ export class OpsService {
       // قائمة الدعوة نفسها، والتحول من/إلى مندوب من مسار دعوة الشركة
       // بس (القبول وحده يربط الانتماء) — لا من تعديل عضو قائم.
       if (dto.role !== undefined) {
-        if (!['manager', 'supervisor', 'sales', 'cashier', 'accountant', 'receptionist', 'staff', 'courier'].includes(dto.role)) {
-          throw new BadRequestException('الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب');
+        if (
+          ![
+            'manager',
+            'supervisor',
+            'sales',
+            'cashier',
+            'accountant',
+            'receptionist',
+            'staff',
+            'courier',
+          ].includes(dto.role)
+        ) {
+          throw new BadRequestException(
+            'الدور لازم يكون مدير أو مشرف أو مبيعات أو كاشير أو محاسب أو موظف استقبال أو موظف أو مندوب',
+          );
         }
         if ((dto.role === 'courier') !== (m.role === 'courier')) {
-          throw new BadRequestException('تحويل العضو من/إلى مندوب توصيل من دعوة شركة التوصيل وقبول المندوب بس — مش من تعديل الدور');
+          throw new BadRequestException(
+            'تحويل العضو من/إلى مندوب توصيل من دعوة شركة التوصيل وقبول المندوب بس — مش من تعديل الدور',
+          );
         }
       }
       // التاجر له كامل الصلاحية على صلاحيات موظفينه ضمن جانب التاجر —
@@ -1879,16 +2937,22 @@ export class OpsService {
           throw new BadRequestException((e as Error).message);
         }
       }
-      if (dto.status !== undefined && dto.status !== 'active' && dto.status !== 'inactive') {
+      if (
+        dto.status !== undefined &&
+        dto.status !== 'active' &&
+        dto.status !== 'inactive'
+      ) {
         throw new BadRequestException('حالة العضو لازم تكون نشط أو غير نشط بس');
       }
       if (newResourceScopes !== undefined) m.resourceScopes = newResourceScopes;
       if (dto.role !== undefined) m.role = dto.role;
-      if (dto.status !== undefined) m.status = dto.status as 'active' | 'inactive';
+      if (dto.status !== undefined) m.status = dto.status;
       if (dto.permissionWindows !== undefined) {
         try {
           m.permissionWindows = buildTeamPermissionWindows(
-            dto.permissionWindows, { createdBy: user.id, newId: () => crypto.randomUUID() });
+            dto.permissionWindows,
+            { createdBy: user.id, newId: () => crypto.randomUUID() },
+          );
         } catch (e) {
           throw new BadRequestException((e as Error).message);
         }
@@ -1909,7 +2973,9 @@ export class OpsService {
           const prev = normalizeEmergencyDelegation(m.emergencyDelegation);
           if (prev && !prev.revokedAt) {
             m.emergencyDelegation = {
-              ...prev, revokedAt: new Date().toISOString(), revokedBy: user.id,
+              ...prev,
+              revokedAt: new Date().toISOString(),
+              revokedBy: user.id,
             } as unknown as Record<string, unknown>;
             delegationAction = 'emergency_delegation.revoked';
           }
@@ -1924,51 +2990,86 @@ export class OpsService {
           const scopes = { ...(m.resourceScopes ?? {}) };
           for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
             const cur = scopes[code];
-            scopes[code] = !cur || cur.includes('*')
-              ? [...delegationGrant.resourceIds]
-              : [...new Set([...cur.filter(
-                  (id) => delegationGrant!.resourceIds.includes(id)),
-                ...delegationGrant.resourceIds])];
+            scopes[code] =
+              !cur || cur.includes('*')
+                ? [...delegationGrant.resourceIds]
+                : [
+                    ...new Set([
+                      ...cur.filter((id) =>
+                        delegationGrant!.resourceIds.includes(id),
+                      ),
+                      ...delegationGrant.resourceIds,
+                    ]),
+                  ];
           }
           m.resourceScopes = scopes;
-          m.emergencyDelegation = delegationGrant as unknown as Record<string, unknown>;
+          m.emergencyDelegation = delegationGrant as unknown as Record<
+            string,
+            unknown
+          >;
           delegationAction = 'emergency_delegation.granted';
         }
       }
       const row = await tx.save(m);
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, actorName: actor?.fullName ?? null,
-        action: delegate ? 'emergency_delegation.applied' : 'vendor_team.member_updated',
-        resourceType: 'vendor_team_member',
-        resourceId: row.id, resourceName: teamVendor.nameAr,
-        details: {
-          vendorId, memberUserId: row.userId, nameAr: teamVendor.nameAr, before,
-          ...(delegate ? {
-            delegationId: delegate.delegation.id,
-            delegationResourceIds: delegate.delegation.resourceIds,
-            delegationExpiresAt: delegate.delegation.expiresAt,
-          } : {}),
-          after: {
-            role: row.role, permissions: [...(row.permissions ?? [])],
-            status: row.status, permissionWindows: visibleTeamWindows(row),
-            resourceScopes: row.resourceScopes ?? {}, expiresAt: row.expiresAt ?? null,
-            emergencyDelegation: normalizeEmergencyDelegation(row.emergencyDelegation),
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: delegate
+            ? 'emergency_delegation.applied'
+            : 'vendor_team.member_updated',
+          resourceType: 'vendor_team_member',
+          resourceId: row.id,
+          resourceName: teamVendor.nameAr,
+          details: {
+            vendorId,
+            memberUserId: row.userId,
+            nameAr: teamVendor.nameAr,
+            before,
+            ...(delegate
+              ? {
+                  delegationId: delegate.delegation.id,
+                  delegationResourceIds: delegate.delegation.resourceIds,
+                  delegationExpiresAt: delegate.delegation.expiresAt,
+                }
+              : {}),
+            after: {
+              role: row.role,
+              permissions: [...(row.permissions ?? [])],
+              status: row.status,
+              permissionWindows: visibleTeamWindows(row),
+              resourceScopes: row.resourceScopes ?? {},
+              expiresAt: row.expiresAt ?? null,
+              emergencyDelegation: normalizeEmergencyDelegation(
+                row.emergencyDelegation,
+              ),
+            },
           },
-        },
-      }));
+        }),
+      );
       if (delegationAction) {
         const d = normalizeEmergencyDelegation(row.emergencyDelegation);
-        await tx.save(tx.create(AuditLog, {
-          actorId: user.id, actorName: actor?.fullName ?? null,
-          action: delegationAction, resourceType: 'vendor_team_member',
-          resourceId: row.id, resourceName: teamVendor.nameAr,
-          details: {
-            vendorId, memberUserId: row.userId, delegationId: d?.id ?? null,
-            grantedBy: d?.grantedBy ?? null, grantedAt: d?.grantedAt ?? null,
-            expiresAt: d?.expiresAt ?? null, resourceIds: d?.resourceIds ?? [],
-            revokedAt: d?.revokedAt ?? null, revokedBy: d?.revokedBy ?? null,
-          },
-        }));
+        await tx.save(
+          tx.create(AuditLog, {
+            actorId: user.id,
+            actorName: actor?.fullName ?? null,
+            action: delegationAction,
+            resourceType: 'vendor_team_member',
+            resourceId: row.id,
+            resourceName: teamVendor.nameAr,
+            details: {
+              vendorId,
+              memberUserId: row.userId,
+              delegationId: d?.id ?? null,
+              grantedBy: d?.grantedBy ?? null,
+              grantedAt: d?.grantedAt ?? null,
+              expiresAt: d?.expiresAt ?? null,
+              resourceIds: d?.resourceIds ?? [],
+              revokedAt: d?.revokedAt ?? null,
+              revokedBy: d?.revokedBy ?? null,
+            },
+          }),
+        );
       }
       return row;
     });
@@ -1976,28 +3077,59 @@ export class OpsService {
     // streams to reconnect+resync (retryable reason — the token
     // stays valid as a plain customer) BEFORE the notify signal,
     // so no vendor signal reaches the pre-change subscription.
-    try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
-    const memberUser = await this.users.findOne({ where: { id: saved.userId } });
-    await this.notify(saved.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
+    try {
+      this.realtime?.closeUser(saved.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    const memberUser = await this.users.findOne({
+      where: { id: saved.userId },
+    });
+    await this.notify(
+      saved.userId,
+      'team',
+      'اتحدّثت صلاحياتك عند النشاط',
       delegate
         ? 'حدّث مفوَّض إدارة جدولة الطوارئ صلاحيات الجدولة ونطاق مواردك في النشاط.'
         : `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}، ${grantExpiryLabelAr(saved.expiresAt)}).`,
-      { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-update-${crypto.randomUUID()}` });
+      {
+        vendorId,
+        teamMemberId: saved.id,
+        actorId: user.id,
+        eventId: `team-update-${crypto.randomUUID()}`,
+      },
+    );
     if (delegate && teamVendor.ownerId !== user.id) {
-      await this.notify(teamVendor.ownerId, 'team', 'المفوَّض عدّل صلاحيات جدولة',
+      await this.notify(
+        teamVendor.ownerId,
+        'team',
+        'المفوَّض عدّل صلاحيات جدولة',
         `مفوَّض إدارة جدولة الطوارئ عدّل صلاحيات جدولة عضو في نشاط «${teamVendor.nameAr}» ضمن نطاق تفويضه.`,
-        { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-delegate-${crypto.randomUUID()}` });
+        {
+          vendorId,
+          teamMemberId: saved.id,
+          actorId: user.id,
+          eventId: `team-delegate-${crypto.randomUUID()}`,
+        },
+      );
     }
-    const view = this.teamMemberView(saved, memberUser?.fullName ?? null,
-      delegate ? null : (memberUser?.phone ?? null));
-    return delegate ? {
-      ...view,
-      permissions: view.permissions.filter(
-        (c: string) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
-      effectivePermissions: view.effectivePermissions.filter(
-        (c: string) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
-      emergencyDelegation: null,
-    } : view;
+    const view = this.teamMemberView(
+      saved,
+      memberUser?.fullName ?? null,
+      delegate ? null : (memberUser?.phone ?? null),
+    );
+    return delegate
+      ? {
+          ...view,
+          permissions: view.permissions.filter((c: string) =>
+            DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
+          ),
+          effectivePermissions: view.effectivePermissions.filter((c: string) =>
+            DELEGATED_SCHEDULING_PERMISSIONS.includes(c),
+          ),
+          emergencyDelegation: null,
+        }
+      : view;
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
@@ -2006,7 +3138,8 @@ export class OpsService {
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
     // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
+    if (!UUID_RE.test(memberId))
+      throw new NotFoundException('عضو الفريق غير موجود');
     // نفس قفل النوافذ/التعديل: حذف متزامن مع إنشاء نافذة أو تعديل
     // صلاحيات يتسلسل معهما بدل سباق حفظ كيان كامل (§10).
     const actor = await this.users.findOne({ where: { id: user.id } });
@@ -2017,28 +3150,46 @@ export class OpsService {
       });
       if (!row) throw new NotFoundException('عضو الفريق غير موجود');
       const beforeRemove = {
-        role: row.role, permissions: [...(row.permissions ?? [])], status: row.status,
+        role: row.role,
+        permissions: [...(row.permissions ?? [])],
+        status: row.status,
         permissionWindows: visibleTeamWindows(row),
       };
       await tx.remove(row);
-      await tx.save(tx.create(AuditLog, {
-        actorId: user.id, actorName: actor?.fullName ?? null,
-        action: 'vendor_team.member_removed', resourceType: 'vendor_team_member',
-        resourceId: memberId, resourceName: teamVendor.nameAr,
-        details: {
-          vendorId, memberUserId: row.userId, nameAr: teamVendor.nameAr,
-          before: beforeRemove, after: null,
-        },
-      }));
+      await tx.save(
+        tx.create(AuditLog, {
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action: 'vendor_team.member_removed',
+          resourceType: 'vendor_team_member',
+          resourceId: memberId,
+          resourceName: teamVendor.nameAr,
+          details: {
+            vendorId,
+            memberUserId: row.userId,
+            nameAr: teamVendor.nameAr,
+            before: beforeRemove,
+            after: null,
+          },
+        }),
+      );
       return row;
     });
-    try { this.realtime?.closeUser(m.userId, 'permissions-changed'); } catch { /* */ }
+    try {
+      this.realtime?.closeUser(m.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
     // فكرة 2: إزالة مندوب شركة من فريق نشاطها تفك انتماءه كمان —
     // يرجع حرًا، ما يفضلش تابعًا لشركة شالته من فريقها.
     if (m.role === 'courier') {
-      const courier = await this.couriers.findOne({ where: { userId: m.userId } });
+      const courier = await this.couriers.findOne({
+        where: { userId: m.userId },
+      });
       if (courier?.companyId) {
-        const company = await this.ds.getRepository(DeliveryCompany).findOne({ where: { id: courier.companyId } });
+        const company = await this.ds
+          .getRepository(DeliveryCompany)
+          .findOne({ where: { id: courier.companyId } });
         if (company?.vendorId === vendorId) {
           courier.companyId = null;
           courier.company = null;
@@ -2053,16 +3204,41 @@ export class OpsService {
     // R4-D454 (train 22): removal is one event instance shared by the
     // member row, its mirror and the explicit owner row below.
     const removeEventId = `team-remove-${crypto.randomUUID()}`;
-    await this.notify(m.userId, 'team', 'تمت إزالتك من فريق نشاط',
+    await this.notify(
+      m.userId,
+      'team',
+      'تمت إزالتك من فريق نشاط',
       `أزالك «${_f32v?.nameAr ?? 'صاحب النشاط'}» من فريق نشاطه`,
-      { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط', actorId: user.id, eventId: removeEventId });
+      {
+        vendorId,
+        merchantName: _f32v?.nameAr ?? null,
+        teamMemberId: memberId,
+        senderName: _f32v?.nameAr ?? 'صاحب النشاط',
+        actorId: user.id,
+        eventId: removeEventId,
+      },
+    );
     // R4-D418: الحذف قبل الإشعار قطع المرآة — صاحب النشاط يعرف
     // إزالة عضو فريقه صراحةً لو الفاعل أدمن/مدير موظف مش هو.
-    if (_f32v?.ownerId && _f32v.ownerId !== user.id && _f32v.ownerId !== m.userId) {
+    if (
+      _f32v?.ownerId &&
+      _f32v.ownerId !== user.id &&
+      _f32v.ownerId !== m.userId
+    ) {
       const _rmUser = await this.users.findOne({ where: { id: m.userId } });
-      await this.notify(_f32v.ownerId, 'team', 'اتشال عضو من فريق نشاطك',
+      await this.notify(
+        _f32v.ownerId,
+        'team',
+        'اتشال عضو من فريق نشاطك',
         `اتشال «${_rmUser?.fullName ?? 'عضو الفريق'}» من فريق نشاط «${_f32v.nameAr}»`,
-        { vendorId, merchantName: _f32v.nameAr, teamMemberId: memberId, actorId: user.id, eventId: removeEventId });
+        {
+          vendorId,
+          merchantName: _f32v.nameAr,
+          teamMemberId: memberId,
+          actorId: user.id,
+          eventId: removeEventId,
+        },
+      );
     }
     return { deleted: true };
   }
@@ -2079,13 +3255,18 @@ export class OpsService {
    *  only. The platform owner's global/user toggles still veto
    *  above these (hierarchy global > vendor > employee). */
   private async employeeOptionTarget(
-    vendorId: string, user: AuthedUser, memberId?: string | null,
+    vendorId: string,
+    user: AuthedUser,
+    memberId?: string | null,
   ) {
     const vendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
     if (!memberId) return { vendor, member: null as VendorTeamMember | null };
-    if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
-    const member = await this.team.findOne({ where: { id: memberId, vendorId } });
+    if (!UUID_RE.test(memberId))
+      throw new NotFoundException('عضو الفريق غير موجود');
+    const member = await this.team.findOne({
+      where: { id: memberId, vendorId },
+    });
     if (!member) throw new NotFoundException('عضو الفريق غير موجود');
     return { vendor, member };
   }
@@ -2095,28 +3276,43 @@ export class OpsService {
     const rows = await listOptionToggles(this.ds, { vendorId });
     return rows.filter((r) => r.scope === 'vendor' || r.scope === 'employee');
   }
-  async setEmployeeOption(vendorId: string, user: AuthedUser, dto: EmployeeOptionDto) {
-    const { vendor, member } = await this.employeeOptionTarget(vendorId, user, dto.memberId);
+  async setEmployeeOption(
+    vendorId: string,
+    user: AuthedUser,
+    dto: EmployeeOptionDto,
+  ) {
+    const { vendor, member } = await this.employeeOptionTarget(
+      vendorId,
+      user,
+      dto.memberId,
+    );
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     assertActivityNotFrozen(vendor);
     const optionKey = dto.optionKey?.trim();
     if (!TEAM_GRANTABLE_PERMISSIONS.has(optionKey)) {
       throw new BadRequestException(
-        `الخيار «${optionKey}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`);
+        `الخيار «${optionKey}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`,
+      );
     }
     // Sensitive money codes default OFF (reserved Ahmed policy):
     // enabling needs the owner's explicit confirmation flag, so a
     // stray/default UI state can never switch one on.
-    if (dto.enabled && isTeamSensitivePermission(optionKey) && dto.confirmSensitive !== true) {
+    if (
+      dto.enabled &&
+      isTeamSensitivePermission(optionKey) &&
+      dto.confirmSensitive !== true
+    ) {
       throw new BadRequestException(
-        `«${optionKey}» صلاحية حساسة وموقوفة افتراضيًا — فعّلها بس بتأكيد صريح من صاحب النشاط`);
+        `«${optionKey}» صلاحية حساسة وموقوفة افتراضيًا — فعّلها بس بتأكيد صريح من صاحب النشاط`,
+      );
     }
-    let saved;
+    let saved: Awaited<ReturnType<typeof setOptionToggle>>;
     try {
       saved = await setOptionToggle(this.ds, {
         optionKey,
         scope: member ? 'employee' : 'vendor',
-        vendorId, userId: member?.userId ?? null,
+        vendorId,
+        userId: member?.userId ?? null,
         enabled: dto.enabled,
         durationMinutes: dto.durationMinutes ?? undefined,
         expiresAt: dto.expiresAt ?? undefined,
@@ -2126,34 +3322,56 @@ export class OpsService {
       throw new BadRequestException((e as Error).message);
     }
     if (member) {
-      try { this.realtime?.closeUser(member.userId, 'permissions-changed'); } catch { /* */ }
-      await this.notify(member.userId, 'team',
+      try {
+        this.realtime?.closeUser(member.userId, 'permissions-changed');
+      } catch {
+        /* */
+      }
+      await this.notify(
+        member.userId,
+        'team',
         dto.enabled ? 'اتفعّل خيار عند النشاط' : 'اتعطّل خيار عند النشاط',
         `${dto.enabled ? 'فعّل' : 'عطّل'} صاحب النشاط خيار «${optionKey}» لحسابك في فريقه${saved.expiresAt ? ' لفترة مؤقتة' : ''}.`,
-        { vendorId, teamMemberId: member.id, actorId: user.id, eventId: `employee-option-${crypto.randomUUID()}` });
+        {
+          vendorId,
+          teamMemberId: member.id,
+          actorId: user.id,
+          eventId: `employee-option-${crypto.randomUUID()}`,
+        },
+      );
     }
     return saved;
   }
   async clearEmployeeOption(
-    vendorId: string, user: AuthedUser,
+    vendorId: string,
+    user: AuthedUser,
     q: { optionKey?: string; memberId?: string },
   ) {
-    const { vendor, member } = await this.employeeOptionTarget(vendorId, user, q.memberId);
+    const { vendor, member } = await this.employeeOptionTarget(
+      vendorId,
+      user,
+      q.memberId,
+    );
     await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     assertActivityNotFrozen(vendor);
-    let cleared;
+    let cleared: Awaited<ReturnType<typeof clearOptionToggle>>;
     try {
       cleared = await clearOptionToggle(this.ds, {
         optionKey: q.optionKey,
         scope: member ? 'employee' : 'vendor',
-        vendorId, userId: member?.userId ?? null,
+        vendorId,
+        userId: member?.userId ?? null,
         actorId: user.id,
       });
     } catch (e) {
       throw new BadRequestException((e as Error).message);
     }
     if (member && cleared.cleared) {
-      try { this.realtime?.closeUser(member.userId, 'permissions-changed'); } catch { /* */ }
+      try {
+        this.realtime?.closeUser(member.userId, 'permissions-changed');
+      } catch {
+        /* */
+      }
     }
     return cleared;
   }
@@ -2162,29 +3380,46 @@ export class OpsService {
   async createTask(user: AuthedUser, dto: CreateTaskDto) {
     if (dto.assigneeId) {
       // R55: a non-UUID assigneeId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.assigneeId)) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+      if (!UUID_RE.test(dto.assigneeId))
+        throw new NotFoundException('المستخدم المُسند إليه غير موجود');
       const u = await this.users.findOne({ where: { id: dto.assigneeId } });
       if (!u) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
     }
     if (dto.sourceType === 'complaint' && dto.sourceId) {
       // R55: a non-UUID sourceId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.sourceId)) throw new NotFoundException('تذكرة المصدر غير موجودة');
+      if (!UUID_RE.test(dto.sourceId))
+        throw new NotFoundException('تذكرة المصدر غير موجودة');
       const t = await this.tickets.findOne({ where: { id: dto.sourceId } });
       if (!t) throw new NotFoundException('تذكرة المصدر غير موجودة');
     }
-    const task = await this.tasks.save(this.tasks.create({
-      sourceType: dto.sourceType as CompanyTask['sourceType'], sourceId: dto.sourceId,
-      titleAr: dto.titleAr, description: dto.description,
-      assigneeId: dto.assigneeId, priority: dto.priority ?? 'medium',
-      dueDate: dto.dueDate ?? null, status: 'open', createdById: user.id,
-    }));
+    const task = await this.tasks.save(
+      this.tasks.create({
+        sourceType: dto.sourceType as CompanyTask['sourceType'],
+        sourceId: dto.sourceId,
+        titleAr: dto.titleAr,
+        description: dto.description,
+        assigneeId: dto.assigneeId,
+        priority: dto.priority ?? 'medium',
+        dueDate: dto.dueDate ?? null,
+        status: 'open',
+        createdById: user.id,
+      }),
+    );
     if (dto.assigneeId) {
-      await this.log(user.id, 'task.assigned', 'company_task', task.id, { assigneeId: dto.assigneeId });
+      await this.log(user.id, 'task.assigned', 'company_task', task.id, {
+        assigneeId: dto.assigneeId,
+      });
       // FINISH-LINE (notifications-audit): assigning an internal task
       // was audit-log-only — the assignee never learned he has a task.
       if (dto.assigneeId !== user.id) {
         const _tkCreator = await this.users.findOne({ where: { id: user.id } });
-        await this.notify(dto.assigneeId, 'task', 'مهمة جديدة مسندة إليك', `أُسندت إليك مهمة «${dto.titleAr}»${dto.dueDate ? ` — مستحقة ${dto.dueDate}` : ''}`, { taskId: task.id, senderName: _tkCreator?.fullName ?? null });
+        await this.notify(
+          dto.assigneeId,
+          'task',
+          'مهمة جديدة مسندة إليك',
+          `أُسندت إليك مهمة «${dto.titleAr}»${dto.dueDate ? ` — مستحقة ${dto.dueDate}` : ''}`,
+          { taskId: task.id, senderName: _tkCreator?.fullName ?? null },
+        );
       }
     }
     return task;
@@ -2193,58 +3428,94 @@ export class OpsService {
     if (await this.hasPerm(user, 'tasks.manage')) {
       return this.tasks.find({ order: { createdAt: 'DESC' } });
     }
-    const mine = await this.tasks.find({ where: { assigneeId: user.id }, order: { createdAt: 'DESC' } });
+    const mine = await this.tasks.find({
+      where: { assigneeId: user.id },
+      order: { createdAt: 'DESC' },
+    });
     if (mine.length) return mine;
     throw new ForbiddenException('مفيش مهام مُسندة ليك');
   }
   async updateTask(id: string, user: AuthedUser, rawDto: UpdateTaskDto) {
-    const dto = pickAllowed(rawDto, ['titleAr', 'description', 'assigneeId', 'priority', 'dueDate', 'status']);
+    const dto = pickAllowed(rawDto, [
+      'titleAr',
+      'description',
+      'assigneeId',
+      'priority',
+      'dueDate',
+      'status',
+    ]);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المهمة غير موجودة');
     const t = await this.tasks.findOne({ where: { id } });
     if (!t) throw new NotFoundException('المهمة غير موجودة');
     const staff = await this.hasPerm(user, 'tasks.manage');
-    if (t.assigneeId !== user.id && !staff) throw new ForbiddenException('تحديث المهمة دي للمُسند إليه أو فريق العمليات بس');
+    if (t.assigneeId !== user.id && !staff)
+      throw new ForbiddenException(
+        'تحديث المهمة دي للمُسند إليه أو فريق العمليات بس',
+      );
     // Gap ops C (2026-12-17): validate BEFORE mutating — the DTO's
     // @IsIn only guards HTTP callers; direct service callers stored
     // any status/priority string, reversed done/cancelled tasks,
     // and parked tasks on non-UUID / nonexistent assignees.
     if (dto.status) {
       if (!Object.prototype.hasOwnProperty.call(TASK_TRANSITIONS, dto.status)) {
-        throw new BadRequestException('حالة المهمة لازم تكون: مفتوحة، أو قيد التنفيذ، أو متوقفة، أو منجزة، أو ملغاة');
+        throw new BadRequestException(
+          'حالة المهمة لازم تكون: مفتوحة، أو قيد التنفيذ، أو متوقفة، أو منجزة، أو ملغاة',
+        );
       }
       if (dto.status !== t.status) {
         const terminal = t.status === 'done' || t.status === 'cancelled';
-        const knownCurrent = Object.prototype.hasOwnProperty.call(TASK_TRANSITIONS, t.status);
+        const knownCurrent = Object.prototype.hasOwnProperty.call(
+          TASK_TRANSITIONS,
+          t.status,
+        );
         // Terminal (or legacy-garbage) states come back only via a
         // staff reopen to 'open' — never by the assignee, and never
         // straight into another working/final state.
-        const staffReopen = staff && dto.status === 'open' && (terminal || !knownCurrent);
-        if (!staffReopen && !(knownCurrent && TASK_TRANSITIONS[t.status].includes(dto.status))) {
-          throw new ConflictException(terminal
-            ? 'المهمة دي منجزة أو ملغاة — إعادة فتحها لفريق العمليات بس، وترجع مفتوحة الأول'
-            : `ماينفعش تنقل المهمة من «${t.status}» لـ«${dto.status}»`);
+        const staffReopen =
+          staff && dto.status === 'open' && (terminal || !knownCurrent);
+        if (
+          !staffReopen &&
+          !(knownCurrent && TASK_TRANSITIONS[t.status].includes(dto.status))
+        ) {
+          throw new ConflictException(
+            terminal
+              ? 'المهمة دي منجزة أو ملغاة — إعادة فتحها لفريق العمليات بس، وترجع مفتوحة الأول'
+              : `ماينفعش تنقل المهمة من «${t.status}» لـ«${dto.status}»`,
+          );
         }
       }
     }
-    if (dto.priority && !['low', 'medium', 'high', 'urgent'].includes(dto.priority)) {
-      throw new BadRequestException('أولوية المهمة لازم تكون: منخفضة، أو متوسطة، أو عالية، أو عاجلة');
+    if (
+      dto.priority &&
+      !['low', 'medium', 'high', 'urgent'].includes(dto.priority)
+    ) {
+      throw new BadRequestException(
+        'أولوية المهمة لازم تكون: منخفضة، أو متوسطة، أو عالية، أو عاجلة',
+      );
     }
     if (dto.assigneeId !== undefined) {
-      if (!staff) throw new ForbiddenException('إعادة إسناد المهمة لفريق العمليات بس');
+      if (!staff)
+        throw new ForbiddenException('إعادة إسناد المهمة لفريق العمليات بس');
       if (dto.assigneeId !== null) {
         // R55 (same as createTask): non-UUID / unknown assignee 404s.
-        if (!UUID_RE.test(dto.assigneeId)) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
-        const assigneeUser = await this.users.findOne({ where: { id: dto.assigneeId } });
-        if (!assigneeUser) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+        if (!UUID_RE.test(dto.assigneeId))
+          throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+        const assigneeUser = await this.users.findOne({
+          where: { id: dto.assigneeId },
+        });
+        if (!assigneeUser)
+          throw new NotFoundException('المستخدم المُسند إليه غير موجود');
       }
     }
     const oldAssignee = t.assigneeId;
     // Gap ops G: a moved due date / reopened task is a new overdue
     // episode — clear the escalation stamp so it can escalate again
     // (and a task pushed into the future never carries a stale one).
-    if ((dto.dueDate !== undefined && dto.dueDate !== t.dueDate)
-      || (dto.status && dto.status !== t.status)) {
+    if (
+      (dto.dueDate !== undefined && dto.dueDate !== t.dueDate) ||
+      (dto.status && dto.status !== t.status)
+    ) {
       t.pendingEscalatedAt = null;
     }
     if (dto.status) t.status = dto.status;
@@ -2258,12 +3529,22 @@ export class OpsService {
     }
     const saved = await this.tasks.save(t);
     if (dto.assigneeId !== undefined && dto.assigneeId !== oldAssignee) {
-      await this.log(user.id, 'task.assigned', 'company_task', id, { assigneeId: dto.assigneeId });
+      await this.log(user.id, 'task.assigned', 'company_task', id, {
+        assigneeId: dto.assigneeId,
+      });
       // FINISH-LINE (notifications-audit): re-assigning a task was
       // audit-log-only too — the new assignee never learned it is his.
       if (dto.assigneeId && dto.assigneeId !== user.id) {
-        const _tkReassigner = await this.users.findOne({ where: { id: user.id } });
-        await this.notify(dto.assigneeId, 'task', 'مهمة مسندة إليك', `أُسندت إليك مهمة «${t.titleAr}»${t.dueDate ? ` — مستحقة ${t.dueDate}` : ''}`, { taskId: t.id, senderName: _tkReassigner?.fullName ?? null });
+        const _tkReassigner = await this.users.findOne({
+          where: { id: user.id },
+        });
+        await this.notify(
+          dto.assigneeId,
+          'task',
+          'مهمة مسندة إليك',
+          `أُسندت إليك مهمة «${t.titleAr}»${t.dueDate ? ` — مستحقة ${t.dueDate}` : ''}`,
+          { taskId: t.id, senderName: _tkReassigner?.fullName ?? null },
+        );
       }
     }
     return saved;
@@ -2291,7 +3572,8 @@ export class OpsService {
    *  disjoint rows. Re-entry into pending clears the stamp at the
    *  transition (ticket reopen, task re-date/reopen). */
   async escalatePendingOps(now: Date = new Date()): Promise<{
-    escalated: number; errors: number;
+    escalated: number;
+    errors: number;
     byKind: Record<string, number>;
   }> {
     const H = 3600_000;
@@ -2313,46 +3595,78 @@ export class OpsService {
       const claimAt = new Date();
       const claim = await repo.update(
         { id: row.id, ...criteria, pendingEscalatedAt: IsNull() },
-        { pendingEscalatedAt: claimAt });
+        { pendingEscalatedAt: claimAt },
+      );
       if (!claim.affected) return;
       try {
         await notify();
         // System action: no actorId (same rule as receipt.escalated).
-        await this.audit.save(this.audit.create({
-          action: 'pending.escalated', resourceType: kind,
-          resourceId: row.id, details: auditDetails,
-        }));
+        await this.audit.save(
+          this.audit.create({
+            action: 'pending.escalated',
+            resourceType: kind,
+            resourceId: row.id,
+            details: auditDetails,
+          }),
+        );
         escalated++;
         byKind[kind] = (byKind[kind] ?? 0) + 1;
       } catch (e) {
         errors++;
-        console.error(`[pending-escalation] ${kind} ${row.id} failed:`,
-          redactLogString(e instanceof Error ? e.message : String(e)));
-        await repo.update(
-          { id: row.id, pendingEscalatedAt: claimAt },
-          { pendingEscalatedAt: null }).catch(() => undefined);
+        console.error(
+          `[pending-escalation] ${kind} ${row.id} failed:`,
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
+        await repo
+          .update(
+            { id: row.id, pendingEscalatedAt: claimAt },
+            { pendingEscalatedAt: null },
+          )
+          .catch(() => undefined);
       }
     };
     const section = async (fn: () => Promise<void>) => {
-      try { await fn(); } catch (e) {
+      try {
+        await fn();
+      } catch (e) {
         errors++;
-        console.error('[pending-escalation] section failed:',
-          redactLogString(e instanceof Error ? e.message : String(e)));
+        console.error(
+          '[pending-escalation] section failed:',
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
       }
     };
 
     // 1) Vendor join requests waiting on the owner.
     await section(async () => {
       const rows = await this.vendors.find({
-        where: { status: 'pending', pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff24) },
-        order: { createdAt: 'ASC' }, take: 200,
+        where: {
+          status: 'pending',
+          pendingEscalatedAt: IsNull(),
+          createdAt: LessThan(cutoff24),
+        },
+        order: { createdAt: 'ASC' },
+        take: 200,
       });
       for (const v of rows) {
-        await claimAndNotify('vendor_join', this.vendors, v, { status: 'pending' },
-          () => this.notifyAdmins('vendor', 'طلب انضمام نشاط متأخر — تصعيد',
-            `طلب انضمام نشاط «${v.nameAr}» بقاله أكتر من يوم بانتظار الاعتماد — راجعه ووافق عليه أو ارفضه`,
-            { vendorId: v.id, merchantName: v.nameAr, actionKind: 'vendor_approval' }),
-          { vendorId: v.id, nameAr: v.nameAr });
+        await claimAndNotify(
+          'vendor_join',
+          this.vendors,
+          v,
+          { status: 'pending' },
+          () =>
+            this.notifyAdmins(
+              'vendor',
+              'طلب انضمام نشاط متأخر — تصعيد',
+              `طلب انضمام نشاط «${v.nameAr}» بقاله أكتر من يوم بانتظار الاعتماد — راجعه ووافق عليه أو ارفضه`,
+              {
+                vendorId: v.id,
+                merchantName: v.nameAr,
+                actionKind: 'vendor_approval',
+              },
+            ),
+          { vendorId: v.id, nameAr: v.nameAr },
+        );
       }
     });
 
@@ -2360,15 +3674,29 @@ export class OpsService {
     //    paid ads carry a receipt and escalate through that sweep).
     await section(async () => {
       const rows = await this.ads.find({
-        where: { status: 'pending', pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff24) },
-        order: { createdAt: 'ASC' }, take: 200,
+        where: {
+          status: 'pending',
+          pendingEscalatedAt: IsNull(),
+          createdAt: LessThan(cutoff24),
+        },
+        order: { createdAt: 'ASC' },
+        take: 200,
       });
       for (const a of rows.filter((x) => Number(x.price) === 0)) {
-        await claimAndNotify('free_ad', this.ads, a, { status: 'pending' },
-          () => this.notifyAdmins('ad', 'إعلان مجاني متأخر — تصعيد',
-            `الإعلان المجاني «${a.titleAr}» بقاله أكتر من يوم بانتظار الموافقة — راجعه ووافق عليه أو ارفضه`,
-            { adId: a.id, vendorId: a.vendorId, actionKind: 'ad_review' }),
-          { adId: a.id, vendorId: a.vendorId, titleAr: a.titleAr });
+        await claimAndNotify(
+          'free_ad',
+          this.ads,
+          a,
+          { status: 'pending' },
+          () =>
+            this.notifyAdmins(
+              'ad',
+              'إعلان مجاني متأخر — تصعيد',
+              `الإعلان المجاني «${a.titleAr}» بقاله أكتر من يوم بانتظار الموافقة — راجعه ووافق عليه أو ارفضه`,
+              { adId: a.id, vendorId: a.vendorId, actionKind: 'ad_review' },
+            ),
+          { adId: a.id, vendorId: a.vendorId, titleAr: a.titleAr },
+        );
       }
     });
 
@@ -2376,27 +3704,56 @@ export class OpsService {
     await section(async () => {
       const rows = await this.tickets.find({
         where: {
-          status: In(['new', 'under_review', 'in_progress', 'waiting_customer']),
-          pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff24),
+          status: In([
+            'new',
+            'under_review',
+            'in_progress',
+            'waiting_customer',
+          ]),
+          pendingEscalatedAt: IsNull(),
+          createdAt: LessThan(cutoff24),
         },
-        order: { createdAt: 'ASC' }, take: 200,
+        order: { createdAt: 'ASC' },
+        take: 200,
       });
       for (const t of rows) {
-        const stale = t.status === 'new'
-          || new Date(t.updatedAt ?? t.createdAt) < cutoff48;
+        const stale =
+          t.status === 'new' || new Date(t.updatedAt ?? t.createdAt) < cutoff48;
         if (!stale) continue;
-        await claimAndNotify('ticket', this.tickets, t, { status: t.status },
+        await claimAndNotify(
+          'ticket',
+          this.tickets,
+          t,
+          { status: t.status },
           async () => {
             const body = `التذكرة ${t.ticketNumber} «${t.subject}» معلّقة من غير حركة — راجعها ورد عليها`;
             if (t.assigneeId) {
-              await this.notify(t.assigneeId, 'ticket', 'تذكرة معلّقة — تذكير', body,
-                { ticketId: t.id, ticketNumber: t.ticketNumber, actionKind: 'ticket_review' });
+              await this.notify(
+                t.assigneeId,
+                'ticket',
+                'تذكرة معلّقة — تذكير',
+                body,
+                {
+                  ticketId: t.id,
+                  ticketNumber: t.ticketNumber,
+                  actionKind: 'ticket_review',
+                },
+              );
             } else {
-              await this.notifyAdmins('ticket', 'تذكرة معلّقة — تصعيد', body,
-                { ticketId: t.id, ticketNumber: t.ticketNumber, actionKind: 'ticket_review' });
+              await this.notifyAdmins('ticket', 'تذكرة معلّقة — تصعيد', body, {
+                ticketId: t.id,
+                ticketNumber: t.ticketNumber,
+                actionKind: 'ticket_review',
+              });
             }
           },
-          { ticketId: t.id, ticketNumber: t.ticketNumber, status: t.status, assigneeId: t.assigneeId ?? null });
+          {
+            ticketId: t.id,
+            ticketNumber: t.ticketNumber,
+            status: t.status,
+            assigneeId: t.assigneeId ?? null,
+          },
+        );
       }
     });
 
@@ -2404,16 +3761,42 @@ export class OpsService {
     await section(async () => {
       const invitations = this.ds.getRepository(VendorTeamInvitation);
       const rows = await invitations.find({
-        where: { status: 'pending', pendingEscalatedAt: IsNull(), createdAt: LessThan(cutoff72) },
-        order: { createdAt: 'ASC' }, take: 200,
+        where: {
+          status: 'pending',
+          pendingEscalatedAt: IsNull(),
+          createdAt: LessThan(cutoff72),
+        },
+        order: { createdAt: 'ASC' },
+        take: 200,
       });
       for (const inv of rows) {
-        const vendor = await this.vendors.findOne({ where: { id: inv.vendorId } });
-        await claimAndNotify('team_invitation', invitations, inv, { status: 'pending' },
-          () => this.notify(inv.inviteeUserId, 'team_invitation', 'دعوة انضمام لسه معلّقة — تذكير',
-            `دعوة نشاط «${vendor?.nameAr ?? 'نشاط'}» للانضمام لفريقه لسه مستنية ردك — اقبلها أو ارفضها من حسابك`,
-            { invitationId: inv.id, vendorId: inv.vendorId, merchantName: vendor?.nameAr ?? null, senderName: vendor?.nameAr ?? null }),
-          { invitationId: inv.id, vendorId: inv.vendorId, inviteeUserId: inv.inviteeUserId });
+        const vendor = await this.vendors.findOne({
+          where: { id: inv.vendorId },
+        });
+        await claimAndNotify(
+          'team_invitation',
+          invitations,
+          inv,
+          { status: 'pending' },
+          () =>
+            this.notify(
+              inv.inviteeUserId,
+              'team_invitation',
+              'دعوة انضمام لسه معلّقة — تذكير',
+              `دعوة نشاط «${vendor?.nameAr ?? 'نشاط'}» للانضمام لفريقه لسه مستنية ردك — اقبلها أو ارفضها من حسابك`,
+              {
+                invitationId: inv.id,
+                vendorId: inv.vendorId,
+                merchantName: vendor?.nameAr ?? null,
+                senderName: vendor?.nameAr ?? null,
+              },
+            ),
+          {
+            invitationId: inv.id,
+            vendorId: inv.vendorId,
+            inviteeUserId: inv.inviteeUserId,
+          },
+        );
       }
     });
 
@@ -2422,24 +3805,44 @@ export class OpsService {
       const rows = await this.tasks.find({
         where: {
           status: In(['open', 'in_progress', 'blocked']),
-          pendingEscalatedAt: IsNull(), dueDate: LessThan(today),
+          pendingEscalatedAt: IsNull(),
+          dueDate: LessThan(today),
         },
-        order: { createdAt: 'ASC' }, take: 200,
+        order: { createdAt: 'ASC' },
+        take: 200,
       });
       for (const task of rows) {
-        await claimAndNotify('company_task', this.tasks, task,
+        await claimAndNotify(
+          'company_task',
+          this.tasks,
+          task,
           { status: task.status, dueDate: task.dueDate },
           async () => {
             const body = `المهمة «${task.titleAr}» كان موعدها ${task.dueDate} ولسه ما خلصتش — كمّلها أو حدّث حالتها`;
             if (task.assigneeId) {
-              await this.notify(task.assigneeId, 'task', 'مهمة فات موعدها — تذكير', body,
-                { taskId: task.id });
+              await this.notify(
+                task.assigneeId,
+                'task',
+                'مهمة فات موعدها — تذكير',
+                body,
+                { taskId: task.id },
+              );
             } else {
-              await this.notifyAdmins('task', 'مهمة فات موعدها من غير مُسند — تصعيد', body,
-                { taskId: task.id });
+              await this.notifyAdmins(
+                'task',
+                'مهمة فات موعدها من غير مُسند — تصعيد',
+                body,
+                { taskId: task.id },
+              );
             }
           },
-          { taskId: task.id, titleAr: task.titleAr, dueDate: task.dueDate, assigneeId: task.assigneeId ?? null });
+          {
+            taskId: task.id,
+            titleAr: task.titleAr,
+            dueDate: task.dueDate,
+            assigneeId: task.assigneeId ?? null,
+          },
+        );
       }
     });
 
@@ -2455,7 +3858,9 @@ export class OpsService {
     });
     const late = lateOrders.filter((o) => new Date(o.createdAt) < lateCutoff);
     const openTickets = await this.tickets.find({
-      where: { status: In(['new', 'under_review', 'in_progress', 'waiting_customer']) },
+      where: {
+        status: In(['new', 'under_review', 'in_progress', 'waiting_customer']),
+      },
       order: { priority: 'DESC', createdAt: 'ASC' },
     });
     const couriers = await this.couriers.find();
@@ -2469,27 +3874,46 @@ export class OpsService {
       // D5: same single truth as the team list — a courier with an active
       // delivery is busy; a delivery-driven stale 'busy' flag with no
       // active delivery counts as available (manual off-duty never heals).
-      available: couriers.filter((c) =>
-        c.status === 'approved' && !busyCourierIds.has(c.id) &&
-        (c.availability === 'available' ||
-          (c.availability === 'busy' && c.availabilitySource !== 'manual')),
+      available: couriers.filter(
+        (c) =>
+          c.status === 'approved' &&
+          !busyCourierIds.has(c.id) &&
+          (c.availability === 'available' ||
+            (c.availability === 'busy' && c.availabilitySource !== 'manual')),
       ).length,
       busy: couriers.filter((c) => busyCourierIds.has(c.id)).length,
-      pendingApproval: couriers.filter((c) => c.status === 'pending_approval').length,
-      busyCouriers: couriers.filter((c) => busyCourierIds.has(c.id)).map((c) => ({
-        courierId: c.id, userId: c.userId,
-        activeDeliveryIds: activeDeliveries.filter((d) => d.courierId === c.id).map((d) => d.id),
-      })),
+      pendingApproval: couriers.filter((c) => c.status === 'pending_approval')
+        .length,
+      busyCouriers: couriers
+        .filter((c) => busyCourierIds.has(c.id))
+        .map((c) => ({
+          courierId: c.id,
+          userId: c.userId,
+          activeDeliveryIds: activeDeliveries
+            .filter((d) => d.courierId === c.id)
+            .map((d) => d.id),
+        })),
     };
     const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const staleBookings = (await this.bookings.find({
-      where: { status: 'awaiting_payment_confirmation' }, order: { createdAt: 'ASC' },
-    })).filter((b) => new Date(b.createdAt) < dayAgo);
+    const staleBookings = (
+      await this.bookings.find({
+        where: { status: 'awaiting_payment_confirmation' },
+        order: { createdAt: 'ASC' },
+      })
+    ).filter((b) => new Date(b.createdAt) < dayAgo);
     // Fix round 6, I3 — heal a blank stored endTime here too (same rule as
     // presentBooking: startTime + duration), so the ops-center list never
     // renders «—».
     const staleRes = staleBookings.length
-      ? await this.resources.find({ where: [...new Set(staleBookings.map((b) => b.resourceId).filter((x): x is string => !!x))].map((id) => ({ id })) })
+      ? await this.resources.find({
+          where: [
+            ...new Set(
+              staleBookings
+                .map((b) => b.resourceId)
+                .filter((x): x is string => !!x),
+            ),
+          ].map((id) => ({ id })),
+        })
       : [];
     const staleResById = new Map(staleRes.map((r) => [r.id, r]));
     // Fix round 15 (B-01 — same pattern as the round-14 B6 audit
@@ -2502,21 +3926,59 @@ export class OpsService {
     const ticketUserIds = [...new Set(openTickets.map((t) => t.createdById))];
     const staleUserIds = [...new Set(staleBookings.map((b) => b.userId))];
     const staleVendorIds = [...new Set(staleRes.map((r) => r.vendorId))];
-    const busyCourierUserIds = [...new Set(couriers.filter((c) => busyCourierIds.has(c.id)).map((c) => c.userId))];
-    const allUserIds = [...new Set([...orderUserIds, ...ticketUserIds, ...staleUserIds, ...busyCourierUserIds])];
+    const busyCourierUserIds = [
+      ...new Set(
+        couriers.filter((c) => busyCourierIds.has(c.id)).map((c) => c.userId),
+      ),
+    ];
+    const allUserIds = [
+      ...new Set([
+        ...orderUserIds,
+        ...ticketUserIds,
+        ...staleUserIds,
+        ...busyCourierUserIds,
+      ]),
+    ];
     const allVendorIds = [...new Set([...orderVendorIds, ...staleVendorIds])];
     const ocUsers = allUserIds.length
       ? await this.users.find({ where: allUserIds.map((id) => ({ id })) })
       : [];
     const ocVendors = allVendorIds.length
-      ? await this.vendors.find({ where: allVendorIds.filter((x): x is string => !!x).map((id) => ({ id })) })
+      ? await this.vendors.find({
+          where: allVendorIds
+            .filter((x): x is string => !!x)
+            .map((id) => ({ id })),
+        })
       : [];
     const ocUserName = new Map(ocUsers.map((u) => [u.id, u.fullName]));
     const ocVendorName = new Map(ocVendors.map((v) => [v.id, v.nameAr]));
     return {
       generatedAt: new Date().toISOString(),
-      lateOrders: { count: late.length, orders: late.map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, createdAt: o.createdAt, customerId: o.userId, customerName: ocUserName.get(o.userId) ?? null, merchantName: ocVendorName.get(o.vendorId ?? '') ?? null, vendorId: o.vendorId })) },
-      openIssues: { count: openTickets.length, tickets: openTickets.slice(0, 10).map((t) => ({ id: t.id, ticketNumber: t.ticketNumber, priority: t.priority, status: t.status, subject: t.subject, customerId: t.createdById, customerName: ocUserName.get(t.createdById) ?? null })) },
+      lateOrders: {
+        count: late.length,
+        orders: late.map((o) => ({
+          id: o.id,
+          orderNumber: o.orderNumber,
+          status: o.status,
+          createdAt: o.createdAt,
+          customerId: o.userId,
+          customerName: ocUserName.get(o.userId) ?? null,
+          merchantName: ocVendorName.get(o.vendorId ?? '') ?? null,
+          vendorId: o.vendorId,
+        })),
+      },
+      openIssues: {
+        count: openTickets.length,
+        tickets: openTickets.slice(0, 10).map((t) => ({
+          id: t.id,
+          ticketNumber: t.ticketNumber,
+          priority: t.priority,
+          status: t.status,
+          subject: t.subject,
+          customerId: t.createdById,
+          customerName: ocUserName.get(t.createdById) ?? null,
+        })),
+      },
       courierStatus: {
         ...courierStatus,
         busyCouriers: courierStatus.busyCouriers.map((bc) => ({
@@ -2528,8 +3990,25 @@ export class OpsService {
         count: staleBookings.length,
         bookings: staleBookings.map((b) => {
           const r = b.resourceId ? staleResById.get(b.resourceId) : undefined;
-          const dur = r?.type === 'doctor' ? (r?.workingHours?.slotMinutes ?? 30) : (b.hoursCount || 1) * 60;
-          return { id: b.id, bookingNumber: b.bookingNumber, date: b.date, startTime: b.startTime, endTime: b.endTime || (b.startTime ? addMinutes(b.startTime, dur) : null), createdAt: b.createdAt, customerId: b.userId, customerName: ocUserName.get(b.userId) ?? null, merchantName: r ? (ocVendorName.get(r.vendorId) ?? null) : null, vendorId: r?.vendorId ?? null, activityName: r?.nameAr ?? null, resourceId: b.resourceId ?? null };
+          const dur =
+            r?.type === 'doctor'
+              ? (r?.workingHours?.slotMinutes ?? 30)
+              : (b.hoursCount || 1) * 60;
+          return {
+            id: b.id,
+            bookingNumber: b.bookingNumber,
+            date: b.date,
+            startTime: b.startTime,
+            endTime:
+              b.endTime || (b.startTime ? addMinutes(b.startTime, dur) : null),
+            createdAt: b.createdAt,
+            customerId: b.userId,
+            customerName: ocUserName.get(b.userId) ?? null,
+            merchantName: r ? (ocVendorName.get(r.vendorId) ?? null) : null,
+            vendorId: r?.vendorId ?? null,
+            activityName: r?.nameAr ?? null,
+            resourceId: b.resourceId ?? null,
+          };
         }),
       },
     };
@@ -2546,10 +4025,15 @@ export class OpsService {
   /** True iff this ad is a real-estate listing: its section is the
    *  real-estate category, or its type is one of the estate form's
    *  five types. */
-  private async isEstateListing(dto: { targetSectionId?: string | null; adType?: string | null }): Promise<boolean> {
+  private async isEstateListing(dto: {
+    targetSectionId?: string | null;
+    adType?: string | null;
+  }): Promise<boolean> {
     if (dto.adType && ESTATE_AD_TYPES.includes(dto.adType)) return true;
     if (dto.targetSectionId) {
-      const cat = await this.categories.findOne({ where: { slug: 'real-estate' } });
+      const cat = await this.categories.findOne({
+        where: { slug: 'real-estate' },
+      });
       if (cat && dto.targetSectionId === cat.id) return true;
     }
     return false;
@@ -2561,7 +4045,11 @@ export class OpsService {
    *  نشاطه مستعملة/جديدة (وقسم الإعلان السيارات أو بلا قسم)؛ بلا
    *  تاجر (إعلان مقيم) — نوع بيع سيارات أو قسم السيارات. تاجر
    *  تأجير/ورشة أو قسم تاني = مش معفي (D-05 عادي). */
-  private async isFreeListing(dto: { targetSectionId?: string | null; adType?: string | null; vendorId?: string | null }): Promise<boolean> {
+  private async isFreeListing(dto: {
+    targetSectionId?: string | null;
+    adType?: string | null;
+    vendorId?: string | null;
+  }): Promise<boolean> {
     if (await this.isEstateListing(dto)) return true;
     const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
     if (dto.vendorId) {
@@ -2581,17 +4069,28 @@ export class OpsService {
       // صف التاجر مش موجود (اتمسح): نفس الوقوع تحت.
     }
     if (dto.adType && CARS_SALE_AD_TYPES.includes(dto.adType)) return true;
-    if (dto.targetSectionId && carsCat && dto.targetSectionId === carsCat.id) return true;
+    if (dto.targetSectionId && carsCat && dto.targetSectionId === carsCat.id)
+      return true;
     return false;
   }
   /** قاعدة أحمد 2026-12-11 — هل صلاحيات التاجر مفعّلة للمعلن؟
    *  نشاط معتمَد يملكه (أو النشاط المستهدف نفسه لو هو صاحبه/من فريقه)
    *  وصلاحياته شغالة دلوقتي (activationPowersOn). التاجر المفعّل
    *  خارج حد المرتين تمامًا. */
-  private async hasActivatedVendorPowers(user: AuthedUser, targetVendorId?: string | null): Promise<boolean> {
+  private async hasActivatedVendorPowers(
+    user: AuthedUser,
+    targetVendorId?: string | null,
+  ): Promise<boolean> {
     const today = dayStr(new Date())!;
-    const powers = (v: Vendor) => v.status === 'approved'
-      && activationPowersOn(v.activationState, v.trialEndsAt, today, v.status, normalizePendingTerms(v.pendingTerms));
+    const powers = (v: Vendor) =>
+      v.status === 'approved' &&
+      activationPowersOn(
+        v.activationState,
+        v.trialEndsAt,
+        today,
+        v.status,
+        normalizePendingTerms(v.pendingTerms),
+      );
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (mine.some(powers)) return true;
     if (targetVendorId && UUID_RE.test(targetVendorId)) {
@@ -2608,18 +4107,26 @@ export class OpsService {
   }
   /** عدّاد المرتين: يرمي 403 عربي بالشرح خطوة خطوة لو العميل غير
    *  التاجر استهلك مرتيه في نطاق العقارات/السيارات المستعملة. */
-  private async assertFreeListingsLimit(user: AuthedUser, mgr?: EntityManager): Promise<number> {
-    const estateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
+  private async assertFreeListingsLimit(
+    user: AuthedUser,
+    mgr?: EntityManager,
+  ): Promise<number> {
+    const estateCat = await this.categories.findOne({
+      where: { slug: 'real-estate' },
+    });
     const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
     const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
-    const mine = await repo.find({ where: { createdById: user.id, kind: 'listing' } });
+    const mine = await repo.find({
+      where: { createdById: user.id, kind: 'listing' },
+    });
     const used = countFreeListingsUsed(mine, estateCat?.id, carsCat?.id);
     if (used >= FREE_LISTINGS_LIMIT) {
       throw new ForbiddenException({
         error: 'FREE_LISTINGS_LIMIT',
         message: FREE_LISTINGS_LIMIT_MESSAGE_AR,
         steps: FREE_LISTINGS_LIMIT_STEPS_AR,
-        used, limit: FREE_LISTINGS_LIMIT,
+        used,
+        limit: FREE_LISTINGS_LIMIT,
       });
     }
     return used;
@@ -2633,25 +4140,45 @@ export class OpsService {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
     if (a.status !== 'approved') {
-      throw new BadRequestException('الإعلان ده مش منشور دلوقتي — الرد بيكون على الإعلانات المنشورة بس');
+      throw new BadRequestException(
+        'الإعلان ده مش منشور دلوقتي — الرد بيكون على الإعلانات المنشورة بس',
+      );
     }
     const text = (message ?? '').trim();
     if (!text) throw new BadRequestException('اكتب ردك الأول');
-    if (text.length > 1000) throw new BadRequestException('الرد طويل أوي — الحد الأقصى 1000 حرف');
+    if (text.length > 1000)
+      throw new BadRequestException('الرد طويل أوي — الحد الأقصى 1000 حرف');
     const advertiserId = a.createdById ?? null;
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
-    const vendorOwnerId = v && v.nameAr !== 'الإعلانات المبوبة' ? v.ownerId : null;
+    const vendorOwnerId =
+      v && v.nameAr !== 'الإعلانات المبوبة' ? v.ownerId : null;
     if (user.id === advertiserId || user.id === vendorOwnerId) {
-      throw new BadRequestException('ده إعلانك أنت — الردود بتجيلك من العملاء المهتمين');
+      throw new BadRequestException(
+        'ده إعلانك أنت — الردود بتجيلك من العملاء المهتمين',
+      );
     }
     const sender = await this.users.findOne({ where: { id: user.id } });
     const senderName = sender?.fullName ?? 'عميل';
-    const targets = [...new Set([advertiserId, vendorOwnerId].filter((x): x is string => !!x))];
-    if (!targets.length) throw new BadRequestException('ماقدرناش نوصل لصاحب الإعلان — جرّب رقم التواصل في الإعلان');
+    const targets = [
+      ...new Set([advertiserId, vendorOwnerId].filter((x): x is string => !!x)),
+    ];
+    if (!targets.length)
+      throw new BadRequestException(
+        'ماقدرناش نوصل لصاحب الإعلان — جرّب رقم التواصل في الإعلان',
+      );
     for (const targetId of targets) {
-      await this.notify(targetId, 'ad', 'رد جديد على إعلانك',
+      await this.notify(
+        targetId,
+        'ad',
+        'رد جديد على إعلانك',
         `ردّ «${senderName}» على إعلانك «${a.titleAr}»: ${text}`,
-        { adId: a.id, customerId: user.id, customerName: senderName, vendorId: a.vendorId });
+        {
+          adId: a.id,
+          customerId: user.id,
+          customerName: senderName,
+          vendorId: a.vendorId,
+        },
+      );
     }
     return { ok: true, adId: a.id };
   }
@@ -2663,30 +4190,54 @@ export class OpsService {
    *  for the SAME customer only; the same number under a DIFFERENT
    *  method does not reject — it returns { crossMethod: true } and
    *  the row carries the soft warning flag for the owner. */
-  private async assertAdReceiptNumberFree(adId: string, receiptNumber: string, method: PaymentMethod, customerId: string, mgr?: EntityManager): Promise<{ crossMethod: boolean }> {
+  private async assertAdReceiptNumberFree(
+    adId: string,
+    receiptNumber: string,
+    method: PaymentMethod,
+    customerId: string,
+    mgr?: EntityManager,
+  ): Promise<{ crossMethod: boolean }> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return { crossMethod: false };
-    const rows = await (mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts)
-      .find({ where: { receiptNumberNorm: norm } });
-    const clash = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status !== 'rejected' && r.adId !== adId);
+    const rows = await (
+      mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts
+    ).find({ where: { receiptNumberNorm: norm } });
+    const clash = rows.find(
+      (r) =>
+        paymentMethodsCompatible(method, r.method) &&
+        r.status !== 'rejected' &&
+        r.adId !== adId,
+    );
     if (clash) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+        message:
+          'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    const rejectedSameMethod = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status === 'rejected' && r.adId !== adId);
+    const rejectedSameMethod = rows.find(
+      (r) =>
+        paymentMethodsCompatible(method, r.method) &&
+        r.status === 'rejected' &&
+        r.adId !== adId,
+    );
     if (rejectedSameMethod && rejectedSameMethod.userId !== customerId) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+        message:
+          'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    const crossMethod = rows.some((r) => !paymentMethodsCompatible(method, r.method) && r.adId !== adId);
+    const crossMethod = rows.some(
+      (r) => !paymentMethodsCompatible(method, r.method) && r.adId !== adId,
+    );
     // R4-D409 — ولا يثبت دفع اشتراك/عمولة تاجر كمان (الاتجاه ده كان
     // ناقص: اشتراك أولًا ثم إعلان بنفس المرجع كان بيعدي).
     const cross = await assertPaymentReferenceFree(mgr ?? this.ds.manager, {
-      method, receiptNumber, submitterId: customerId, tables: ['subscription'],
+      method,
+      receiptNumber,
+      submitterId: customerId,
+      tables: ['subscription'],
     });
     return { crossMethod: crossMethod || cross.crossMethod };
   }
@@ -2699,26 +4250,41 @@ export class OpsService {
    *  (non-rejected) row under the same method clashes; a rejected
    *  row frees the number for ITS owner only; another method never
    *  clashes. */
-  private async assertAdCampaignReceiptFree(receiptNumber: string, method: PaymentMethod, userId: string, mgr?: EntityManager): Promise<void> {
+  private async assertAdCampaignReceiptFree(
+    receiptNumber: string,
+    method: PaymentMethod,
+    userId: string,
+    mgr?: EntityManager,
+  ): Promise<void> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
     const rows = await (mgr ? mgr.getRepository(AdCampaign) : this.ads).find({
-      select: { id: true, receiptNumber: true, paymentMethod: true, status: true, createdById: true },
+      select: {
+        id: true,
+        receiptNumber: true,
+        paymentMethod: true,
+        status: true,
+        createdById: true,
+      },
     });
     const same = rows.filter(
-      (a) => !!a.paymentMethod && paymentMethodsCompatible(method, a.paymentMethod)
-        && normalizeReceiptRef(a.receiptNumber ?? '') === norm,
+      (a) =>
+        !!a.paymentMethod &&
+        paymentMethodsCompatible(method, a.paymentMethod) &&
+        normalizeReceiptRef(a.receiptNumber ?? '') === norm,
     );
     if (same.some((a) => a.status !== 'rejected')) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+        message:
+          'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
     if (same.some((a) => a.status === 'rejected' && a.createdById !== userId)) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+        message:
+          'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
   }
@@ -2737,16 +4303,43 @@ export class OpsService {
   static readonly DEFAULT_AD_PACKAGES = [
     { id: 'mo', name: 'شهري', days: 30, price: 200 },
   ];
-  async adPackages() {
+  async adPackages(): Promise<{
+    packages: { id: string; name: string; days: number; price: number }[];
+  }> {
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
     const v = row?.value as { packages?: unknown } | null | undefined;
-    const pkgs = Array.isArray((v as any)?.packages) ? (v as any).packages : null;
-    if (pkgs && pkgs.length === 1 && pkgs.every((x: any) => x && typeof x.id === 'string' && Number(x.days) >= 1 && Number(x.price) >= 0)) {
-      return { packages: pkgs.map((x: any) => ({ id: String(x.id), name: String(x.name ?? x.id), days: Number(x.days), price: Number(x.price) })) };
+    const pkgs: unknown[] | null = Array.isArray(v?.packages)
+      ? v.packages
+      : null;
+    const isPkg = (
+      x: unknown,
+    ): x is {
+      id: string;
+      name?: unknown;
+      days: unknown;
+      price: unknown;
+    } =>
+      !!x &&
+      typeof x === 'object' &&
+      typeof (x as { id?: unknown }).id === 'string' &&
+      Number((x as { days?: unknown }).days) >= 1 &&
+      Number((x as { price?: unknown }).price) >= 0;
+    if (pkgs && pkgs.length === 1 && pkgs.every(isPkg)) {
+      return {
+        packages: pkgs.map((x) => ({
+          id: x.id,
+          name: scalarText(x.name ?? x.id),
+          days: Number(x.days),
+          price: Number(x.price),
+        })),
+      };
     }
     return { packages: OpsService.DEFAULT_AD_PACKAGES.map((x) => ({ ...x })) };
   }
-  private async adPackage(_pkg: 'weekly' | 'monthly'): Promise<{ price: number; days: number }> {
+  private async adPackage(
+    _pkg: 'weekly' | 'monthly',
+  ): Promise<{ price: number; days: number }> {
+    void _pkg; // one package whatever old clients send
     // Ahmed 2026-12-09: ONE package (monthly 200 EGP / 30 days) —
     // whatever the caller sends ('weekly' or 'monthly', old clients
     // included), it prices as the single package. No 150/500 fallback.
@@ -2772,56 +4365,101 @@ export class OpsService {
    *  still allowed (scheduled ad, ADS-07). The owner is exempt so
    *  he can still mint an already-expired row (ADS-07 simulation);
    *  reviewAd's dateless-legacy backfill stays unenforced. */
-  private adDates(pkgDays: number, startsAt?: string | null, endsAt?: string | null, enforce = false): { startsAt: string; endsAt: string } {
+  private adDates(
+    pkgDays: number,
+    startsAt?: string | null,
+    endsAt?: string | null,
+    enforce = false,
+  ): { startsAt: string; endsAt: string } {
     const start = startsAt ? dayStr(startsAt)! : dayStr(new Date())!;
     const end = endsAt ? dayStr(endsAt)! : addCalendarDays(start, pkgDays);
     if (enforce) {
       if (!isRealDateStr(start) || !isRealDateStr(end)) {
-        throw new BadRequestException('تاريخ بداية أو نهاية الإعلان غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+        throw new BadRequestException(
+          'تاريخ بداية أو نهاية الإعلان غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+        );
       }
       if (start < dayStr(new Date())!) {
-        throw new BadRequestException('تاريخ بداية الإعلان ماينفعش يكون في الماضي — الإعلان يبدأ من النهاردة أو بعده');
+        throw new BadRequestException(
+          'تاريخ بداية الإعلان ماينفعش يكون في الماضي — الإعلان يبدأ من النهاردة أو بعده',
+        );
       }
       if (end !== addCalendarDays(start, pkgDays)) {
-        throw new BadRequestException(`مدة الإعلان لازم تكون مدة الباقة بالضبط (${pkgDays} يوم من تاريخ البداية) — ماينفعش تمديدها من تاريخ النهاية`);
+        throw new BadRequestException(
+          `مدة الإعلان لازم تكون مدة الباقة بالضبط (${pkgDays} يوم من تاريخ البداية) — ماينفعش تمديدها من تاريخ النهاية`,
+        );
       }
     }
     return { startsAt: start, endsAt: end };
   }
-  async saveAdPackages(pkgs: { id: string; name: string; days: number; price: number }[]) {
+  async saveAdPackages(
+    pkgs: { id: string; name: string; days: number; price: number }[],
+  ) {
     // Ahmed 2026-12-09: ONE package only ({id:'mo', days:30,
     // price:200} by default) — the owner changes the AMOUNT later
     // via this same endpoint; a two-package payload is rejected.
     if (!Array.isArray(pkgs) || pkgs.length !== 1) {
-      throw new BadRequestException('باقات الإعلان لازم تكون الباقة الشهرية الواحدة بس');
+      throw new BadRequestException(
+        'باقات الإعلان لازم تكون الباقة الشهرية الواحدة بس',
+      );
     }
-    if (pkgs[0].id !== 'mo') throw new BadRequestException('باقات الإعلان لازم تحوي الباقة الشهرية الواحدة');
+    if (pkgs[0].id !== 'mo')
+      throw new BadRequestException(
+        'باقات الإعلان لازم تحوي الباقة الشهرية الواحدة',
+      );
     for (const x of pkgs) {
-      if (!x || !Number.isInteger(Number(x.days)) || Number(x.days) < 1 || Number(x.price) < 0 || Number.isNaN(Number(x.price))) {
-        throw new BadRequestException('كل باقة محتاجة أيام يوم واحد على الأقل وسعر صفر أو أكتر');
+      if (
+        !x ||
+        !Number.isInteger(Number(x.days)) ||
+        Number(x.days) < 1 ||
+        Number(x.price) < 0 ||
+        Number.isNaN(Number(x.price))
+      ) {
+        throw new BadRequestException(
+          'كل باقة محتاجة أيام يوم واحد على الأقل وسعر صفر أو أكتر',
+        );
       }
       // R4-D462: package price/days ceilings (stored config feeds ad
       // pricing decimal columns downstream).
       assertMoneyCap(Number(x.price), 'سعر الباقة');
       assertNumericCap(Number(x.days), 3650, 'أيام الباقة');
       if (typeof x.name === 'string' && x.name.length > 255) {
-        throw new BadRequestException('اسم الباقة طويل أوي — الحد الأقصى 255 حرفًا');
+        throw new BadRequestException(
+          'اسم الباقة طويل أوي — الحد الأقصى 255 حرفًا',
+        );
       }
     }
     // R35 F-Ads: the name is display-only — default it when a caller
     // sends only id/days/price.
-    const clean = pkgs.map((x) => ({ id: x.id, name: (typeof x.name === 'string' && x.name.trim()) ? x.name.trim() : 'شهري', days: Number(x.days), price: Number(x.price) }));
+    const clean = pkgs.map((x) => ({
+      id: x.id,
+      name:
+        typeof x.name === 'string' && x.name.trim() ? x.name.trim() : 'شهري',
+      days: Number(x.days),
+      price: Number(x.price),
+    }));
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
-    if (row) { row.value = { packages: clean }; await this.config.save(row); }
-    else await this.config.save(this.config.create({ key: 'ad_packages', value: { packages: clean } }));
+    if (row) {
+      row.value = { packages: clean };
+      await this.config.save(row);
+    } else
+      await this.config.save(
+        this.config.create({ key: 'ad_packages', value: { packages: clean } }),
+      );
     return { packages: clean };
   }
   async createAd(user: AuthedUser, dto: CreateAdDto) {
     // Team Q: per-user ad-creation cap (spam guard; bump cap exists).
     // Phase6: shared across replicas when SCALE_RATE_LIMIT_REDIS on.
+    const caller = await this.users.findOne({ where: { id: user.id } });
     this.limiter ??= sharedLimiter();
-    if (!(await this.limiter.reserve(`ad-create:${user.id}`, 30, 60 * 60 * 1000))) {
-      throw new HttpException('إعلانات كتير في وقت قصير — حاول مرة أخرى بعد ساعة', 429);
+    if (
+      !(await this.limiter.reserve(`ad-create:${user.id}`, 30, 60 * 60 * 1000))
+    ) {
+      throw new HttpException(
+        'إعلانات كتير في وقت قصير — حاول مرة أخرى بعد ساعة',
+        429,
+      );
     }
     // Audit-api-edge H1: ad imageUrl was arbitrary text (signer
     // oracle planting vector) — same public-image rule as products.
@@ -2831,36 +4469,57 @@ export class OpsService {
     // R35 F-Ads (canAds): the owner's per-user ads toggle is enforced
     // HERE, server-side, on every create — the frontend's local
     // `cu.canAds` mirror alone could never stop another device.
-    const caller = await this.users.findOne({ where: { id: user.id } });
     if (caller && !userToggleAllowed(caller.canAds, caller.canAdsExpiresAt)) {
       throw new ForbiddenException('الإعلانات موقوفة لحسابك من مالك المنصة');
     }
     // Owner options: pausing new ads applies to everyone but the owner.
-    if (caller?.role !== 'admin') await assertOwnerOptionEnabled(this.config, 'ads_new');
+    if (caller?.role !== 'admin')
+      await assertOwnerOptionEnabled(this.config, 'ads_new');
     // R35 F-Ads (R35-SCOPE): idempotency — a retry/double-click with
     // the same key returns the original campaign, never a duplicate
     // campaign or a duplicate ledger row.
     if (dto.idempotencyKey) {
-      const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
+      const prior = await this.ads.findOne({
+        where: { idempotencyKey: dto.idempotencyKey },
+      });
       if (prior) {
-        if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة');
+        if (
+          prior.createdById &&
+          prior.createdById !== user.id &&
+          user.role !== 'admin'
+        )
+          throw new ForbiddenException(
+            'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
+          );
         return prior;
       }
     }
     // R35 F-Ads: a malformed vendorId (not a UUID) must be a 400,
     // never a Postgres uuid-syntax 500 from vendorOrAdmin's findOne.
-    if (dto.vendorId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.vendorId)) {
+    if (
+      dto.vendorId &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        dto.vendorId,
+      )
+    ) {
       throw new BadRequestException('معرّف النشاط غير صحيح');
     }
     // تجميد النشاط (أحمد 2026-12-11): لا رفع إعلانات لنشاط مجمّد
     // من التاجر وفريقه — قراءة فقط لحد سداد المستحقات؛ المالك مستثنى.
     if (dto.vendorId && user.role !== 'admin') {
-      const frozenVendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
-      if (frozenVendor && isActivityFrozen(frozenVendor)
-        && (frozenVendor.ownerId === user.id
-          || teamRowEffectiveActive(await this.team.findOne({
-            where: { vendorId: frozenVendor.id, userId: user.id },
-          })))) {
+      const frozenVendor = await this.vendors.findOne({
+        where: { id: dto.vendorId },
+      });
+      if (
+        frozenVendor &&
+        isActivityFrozen(frozenVendor) &&
+        (frozenVendor.ownerId === user.id ||
+          teamRowEffectiveActive(
+            await this.team.findOne({
+              where: { vendorId: frozenVendor.id, userId: user.id },
+            }),
+          ))
+      ) {
         throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
       }
     }
@@ -2872,15 +4531,23 @@ export class OpsService {
     // five types (ESTATE_AD_TYPES — 'شقة للبيع' …) are valid ad types
     // too — before this, every estate listing the frontend submitted
     // 400d here, so no estate listing could ever reach the server.
-    if (dto.adType != null && !AD_TYPES.includes(dto.adType) && !ESTATE_AD_TYPES.includes(dto.adType)) {
-      throw new BadRequestException(`نوع الإعلان لازم يكون واحد من: ${AD_TYPES.join('، ')}`);
+    if (
+      dto.adType != null &&
+      !AD_TYPES.includes(dto.adType) &&
+      !ESTATE_AD_TYPES.includes(dto.adType)
+    ) {
+      throw new BadRequestException(
+        `نوع الإعلان لازم يكون واحد من: ${AD_TYPES.join('، ')}`,
+      );
     }
     if (dto.area != null) {
       const { areas } = await this.adAreas();
       if (!areas.includes(dto.area)) {
-        throw new BadRequestException(`المنطقة لازم تكون واحدة من: ${areas.join('، ')}`);
+        throw new BadRequestException(
+          `المنطقة لازم تكون واحدة من: ${areas.join('، ')}`,
+        );
       }
-    }    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر إعلان العقارات
+    } // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر إعلان العقارات
     // اتشال — إعلان العقارات مفيهوش أي رسم لكل إعلان، وبينشر تحت نموذج
     // اشتراك/عمولة التاجر العادي. الباقة هنا {سعر 0، مدة 30 يوم} للإعلانات
     // المجانية (عقارات + بيع سيارات مستعملة/جديدة — أحمد 2026-12-09)
@@ -2897,11 +4564,17 @@ export class OpsService {
     // the spec wins. Estate listings are exempt from the payment
     // enforcement below (D-80) — their D-01 receipt flow decides.
     // (2026-12-09: بيع السيارات المستعملة/الجديدة معفي زي العقارات.)
-    const pkg = _r35estate ? { price: 0, days: 30 } : await this.adPackage(dto.package);
+    const pkg = _r35estate
+      ? { price: 0, days: 30 }
+      : await this.adPackage(dto.package);
     const serverPrice = pkg.price;
     // الإعلانات المجانية: paid = 0 دايمًا — أي paidAmount مبعوت
     // لإعلان مجاني يتجاهل (مفيش رسم لكل إعلان) فلا سطر دفتر ولا حالة دفع.
-    const paid = _r35estate ? 0 : (dto.paidAmount != null ? Number(dto.paidAmount) : 0);
+    const paid = _r35estate
+      ? 0
+      : dto.paidAmount != null
+        ? Number(dto.paidAmount)
+        : 0;
     let vendorId = dto.vendorId;
     let itemPrice: number | null = null;
     if (kind === 'listing') {
@@ -2912,12 +4585,19 @@ export class OpsService {
       // The item's own price is mandatory and lives in itemPrice,
       // never in `price` (the package price).
       if (dto.itemPrice == null || Number(dto.itemPrice) <= 0) {
-        throw new BadRequestException('سعر بيع السلعة إجباري للإعلان المبوب — اكتب سعر السلعة نفسها (مش سعر باقة الإعلان)');
+        throw new BadRequestException(
+          'سعر بيع السلعة إجباري للإعلان المبوب — اكتب سعر السلعة نفسها (مش سعر باقة الإعلان)',
+        );
       }
       itemPrice = Number(dto.itemPrice);
       if (!vendorId) {
-        const merged = await this.vendors.findOne({ where: { nameAr: 'الإعلانات المبوبة' } });
-        if (!merged) throw new BadRequestException('نشاط الإعلانات المبوبة غير موجود على المنصة — كلّم إدارة المنصة');
+        const merged = await this.vendors.findOne({
+          where: { nameAr: 'الإعلانات المبوبة' },
+        });
+        if (!merged)
+          throw new BadRequestException(
+            'نشاط الإعلانات المبوبة غير موجود على المنصة — كلّم إدارة المنصة',
+          );
         vendorId = merged.id;
       } else {
         const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -2925,14 +4605,21 @@ export class OpsService {
         // A listing may be filed under the shared activity by any
         // signed-in user, or under the caller's OWN vendor; never
         // under someone else's business.
-        if (v.nameAr !== 'الإعلانات المبوبة' && v.ownerId !== user.id && user.role !== 'admin') {
+        if (
+          v.nameAr !== 'الإعلانات المبوبة' &&
+          v.ownerId !== user.id &&
+          user.role !== 'admin'
+        ) {
           throw new ForbiddenException('النشاط ده مش بتاعك');
         }
       }
     } else {
       // Sponsored campaign: the caller must own the vendor (or be
       // the owner), and the package price is enforced server-side.
-      if (!vendorId) throw new BadRequestException('الحملة الممولة لازم تكون لنشاط — اختر النشاط الأول');
+      if (!vendorId)
+        throw new BadRequestException(
+          'الحملة الممولة لازم تكون لنشاط — اختر النشاط الأول',
+        );
       await this.vendorOrAdmin(vendorId, user);
     }
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
@@ -2952,7 +4639,9 @@ export class OpsService {
     if (kind === 'campaign' && dto.targetSectionId) {
       const _av = await this.vendors.findOne({ where: { id: vendorId } });
       if (_av && _av.categoryId !== dto.targetSectionId) {
-        throw new BadRequestException('الحملة الممولة تظهر في قسم نشاطك بس — التاجر قسم واحد');
+        throw new BadRequestException(
+          'الحملة الممولة تظهر في قسم نشاطك بس — التاجر قسم واحد',
+        );
       }
     }
     // Team11 R1: حظر النشر في الحكومي والأخبار يشمل الإعلانات
@@ -2961,12 +4650,20 @@ export class OpsService {
     // القسمين كان بيتنشأ ويتعتمد ويظهر في /ads/active. ينطبق على
     // المالك كمان زي حظر المنتجات.
     {
-      const noPublishCats = await this.categories.find({ where: [{ slug: 'government' }, { slug: 'news' }] });
+      const noPublishCats = await this.categories.find({
+        where: [{ slug: 'government' }, { slug: 'news' }],
+      });
       const noPublishIds = new Set(noPublishCats.map((c) => c.id));
-      const adVendor = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
-      if ((dto.targetSectionId && noPublishIds.has(dto.targetSectionId))
-        || (adVendor?.categoryId && noPublishIds.has(adVendor.categoryId))) {
-        throw new BadRequestException('لا يمكن نشر إعلانات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+      const adVendor = vendorId
+        ? await this.vendors.findOne({ where: { id: vendorId } })
+        : null;
+      if (
+        (dto.targetSectionId && noPublishIds.has(dto.targetSectionId)) ||
+        (adVendor?.categoryId && noPublishIds.has(adVendor.categoryId))
+      ) {
+        throw new BadRequestException(
+          'لا يمكن نشر إعلانات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط',
+        );
       }
     }
     // قاعدة أحمد 2026-12-11 (المرتين): إعلان عقار/سيارة مستعملة من
@@ -2975,10 +4672,16 @@ export class OpsService {
     // المفعّل والمالك خارج الحد، وفئات خارج النطاق لا تتأثر.
     let freeTwoGuard = false;
     if (kind === 'listing' && user.role !== 'admin') {
-      const estateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
-      const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
-      if (isFreeTwoScope({ ...dto, kind }, estateCat?.id, carsCat?.id)
-        && !(await this.hasActivatedVendorPowers(user, dto.vendorId))) {
+      const estateCat = await this.categories.findOne({
+        where: { slug: 'real-estate' },
+      });
+      const carsCat = await this.categories.findOne({
+        where: { slug: 'cars' },
+      });
+      if (
+        isFreeTwoScope({ ...dto, kind }, estateCat?.id, carsCat?.id) &&
+        !(await this.hasActivatedVendorPowers(user, dto.vendorId))
+      ) {
         freeTwoGuard = true;
         await this.assertFreeListingsLimit(user);
       }
@@ -2993,27 +4696,56 @@ export class OpsService {
     // under the vendor's subscription/commission (no per-ad fee).
     if (!_r35estate) {
       if (Number(dto.price) !== serverPrice) {
-        throw new BadRequestException(`سعر الإعلان لازم يكون سعر الباقة (${serverPrice} جنيه)`);
+        throw new BadRequestException(
+          `سعر الإعلان لازم يكون سعر الباقة (${serverPrice} جنيه)`,
+        );
       }
       const cardAd = dto.paymentMethod?.trim() === 'card_gateway';
       if (cardAd && !(await cardGatewayEffectivelyActive(this.config))) {
-        throw new BadRequestException('طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)');
+        throw new BadRequestException(
+          'طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)',
+        );
       }
       if (!cardAd && paid !== serverPrice) {
-        throw new BadRequestException(`المبلغ المدفوع لازم يساوي سعر الباقة (${serverPrice} جنيه) — كل إعلان بيتدفع وقت إنشائه`);
+        throw new BadRequestException(
+          `المبلغ المدفوع لازم يساوي سعر الباقة (${serverPrice} جنيه) — كل إعلان بيتدفع وقت إنشائه`,
+        );
       }
-      if (!cardAd && (!dto.receiptNumber?.trim() || !dto.paymentMethod?.trim())) {
-        throw new BadRequestException('الإعلان المدفوع محتاج رقم إيصال وطريقة دفع');
+      if (
+        !cardAd &&
+        (!dto.receiptNumber?.trim() || !dto.paymentMethod?.trim())
+      ) {
+        throw new BadRequestException(
+          'الإعلان المدفوع محتاج رقم إيصال وطريقة دفع',
+        );
       }
       if (!cardAd && !isValidReceiptRef(dto.receiptNumber)) {
         throw new BadRequestException(RECEIPT_REF_INVALID_AR);
       }
       if (!cardAd) {
-        const allowed = ['cash', 'wallet', 'instapay', 'bank', 'bank_transfer', 'vodafone_cash', 'etisalat_cash', 'orange_cash', 'cash_on_site'];
-        if (!allowed.includes(dto.paymentMethod!.trim())) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)');
+        const allowed = [
+          'cash',
+          'wallet',
+          'instapay',
+          'bank',
+          'bank_transfer',
+          'vodafone_cash',
+          'etisalat_cash',
+          'orange_cash',
+          'cash_on_site',
+        ];
+        if (!allowed.includes(dto.paymentMethod!.trim()))
+          throw new BadRequestException(
+            'طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)',
+          );
       }
     }
-    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null, user.role !== 'admin');
+    const dates = this.adDates(
+      pkg.days,
+      dto.startsAt ?? null,
+      dto.endsAt ?? null,
+      user.role !== 'admin',
+    );
     // F32-ADS — duplicate receipt at creation: a paid campaign is
     // receipt-backed, so the SAME transfer reference (same method,
     // normalised) must not pay for two campaigns. assertAdReceiptNumberFree
@@ -3038,11 +4770,28 @@ export class OpsService {
     // inside the lock so a concurrent retry with the same key
     // still returns the original campaign instead of a duplicate
     // 409.
-    const paidReceipt = paid > 0 && dto.paymentMethod?.trim() !== 'card_gateway' && !!dto.receiptNumber?.trim() && !!dto.paymentMethod?.trim();
-    const createLocked = async (mgr?: EntityManager): Promise<{ ad: AdCampaign; isNew: boolean }> => {
+    const paidReceipt =
+      paid > 0 &&
+      dto.paymentMethod?.trim() !== 'card_gateway' &&
+      !!dto.receiptNumber?.trim() &&
+      !!dto.paymentMethod?.trim();
+    const createLocked = async (
+      mgr?: EntityManager,
+    ): Promise<{ ad: AdCampaign; isNew: boolean }> => {
       if (paidReceipt) {
-        await this.assertAdReceiptNumberFree('', dto.receiptNumber!.trim(), dto.paymentMethod!.trim() as PaymentMethod, user.id, mgr);
-        await this.assertAdCampaignReceiptFree(dto.receiptNumber!.trim(), dto.paymentMethod!.trim() as PaymentMethod, user.id, mgr);
+        await this.assertAdReceiptNumberFree(
+          '',
+          dto.receiptNumber!.trim(),
+          dto.paymentMethod!.trim() as PaymentMethod,
+          user.id,
+          mgr,
+        );
+        await this.assertAdCampaignReceiptFree(
+          dto.receiptNumber!.trim(),
+          dto.paymentMethod!.trim() as PaymentMethod,
+          user.id,
+          mgr,
+        );
       }
       const adsRepo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
       // R4-D409 — atomic cross-type claim in the same transaction as
@@ -3051,59 +4800,117 @@ export class OpsService {
       // same-owner claim is held, never double-claimed).
       if (paidReceipt) {
         await claimPaymentReference(mgr ?? this.ds.manager, {
-          method: dto.paymentMethod!.trim(), receiptNumber: dto.receiptNumber!.trim(),
-          ownerId: user.id, kind: 'ad', recordId: null,
+          method: dto.paymentMethod!.trim(),
+          receiptNumber: dto.receiptNumber!.trim(),
+          ownerId: user.id,
+          kind: 'ad',
+          recordId: null,
         });
       }
       let replayed = false;
-      const ad = await adsRepo.save(adsRepo.create({
-      vendorId: vendorId!, package: dto.package, titleAr: dto.titleAr,
-      imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
-      targetZone: dto.targetZone, price: serverPrice,
-      adType: dto.adType ?? null, area: dto.area ?? null,
-      startsAt: dates.startsAt, endsAt: dates.endsAt, status: 'pending',
-      kind, itemPrice,
-      description: dto.description?.trim() || null,
-      contactPhone: dto.contactPhone?.trim() || null,
-      sizeSqm: dto.sizeSqm != null ? Number(dto.sizeSqm) : null,
-      features: dto.features?.trim() || null,
-      createdById: user.id,
-      // Ultimate-business audit: a FREE listing's client-sent
-      // paidAmount/receipt are ignored (paid=0 above) and must not be
-      // stored either — adReport backfills a ledger row from any
-      // paidAmount>0, so a stored claim invented ad revenue.
-      receiptNumber: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? (dto.receiptNumber?.trim() || null) : null),
-      paymentMethod: dto.paymentMethod?.trim() === 'card_gateway' ? 'card_gateway' : (paid > 0 ? (dto.paymentMethod?.trim() || null) : null),
-      paymentStatus: dto.paymentMethod?.trim() === 'card_gateway' ? 'unpaid' : (paid > 0 ? 'receipt_submitted' : 'unpaid'),
-      idempotencyKey: dto.idempotencyKey?.trim() || null,
-      // Paid at creation (the customer pays while creating the ad).
-      paidAmount: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? paid : null), paidAt: dto.paymentMethod?.trim() === 'card_gateway' ? null : (paid > 0 ? new Date() : null),
-      })).catch(async (e: any) => {
-        // Unique-key race: two concurrent posts with the same key —
-        // return the winner instead of a 500.
-        if (e?.code === '23505' || /duplicate key/i.test(String(e?.message ?? ''))) {
-          if (dto.idempotencyKey) {
-            const prior = await (mgr ? mgr.getRepository(AdCampaign) : this.ads)
-              .findOne({ where: { idempotencyKey: dto.idempotencyKey } });
-            if (prior) {
-              /* OFF-14: same createdBy guard as the pre-check — the
+      const ad = await adsRepo
+        .save(
+          adsRepo.create({
+            vendorId: vendorId,
+            package: dto.package,
+            titleAr: dto.titleAr,
+            imageUrl: dto.imageUrl,
+            targetSectionId: dto.targetSectionId,
+            targetZone: dto.targetZone,
+            price: serverPrice,
+            adType: dto.adType ?? null,
+            area: dto.area ?? null,
+            startsAt: dates.startsAt,
+            endsAt: dates.endsAt,
+            status: 'pending',
+            kind,
+            itemPrice,
+            description: dto.description?.trim() || null,
+            contactPhone: dto.contactPhone?.trim() || null,
+            sizeSqm: dto.sizeSqm != null ? Number(dto.sizeSqm) : null,
+            features: dto.features?.trim() || null,
+            createdById: user.id,
+            // Ultimate-business audit: a FREE listing's client-sent
+            // paidAmount/receipt are ignored (paid=0 above) and must not be
+            // stored either — adReport backfills a ledger row from any
+            // paidAmount>0, so a stored claim invented ad revenue.
+            receiptNumber:
+              dto.paymentMethod?.trim() === 'card_gateway'
+                ? null
+                : paid > 0
+                  ? dto.receiptNumber?.trim() || null
+                  : null,
+            paymentMethod:
+              dto.paymentMethod?.trim() === 'card_gateway'
+                ? 'card_gateway'
+                : paid > 0
+                  ? dto.paymentMethod?.trim() || null
+                  : null,
+            paymentStatus:
+              dto.paymentMethod?.trim() === 'card_gateway'
+                ? 'unpaid'
+                : paid > 0
+                  ? 'receipt_submitted'
+                  : 'unpaid',
+            idempotencyKey: dto.idempotencyKey?.trim() || null,
+            // Paid at creation (the customer pays while creating the ad).
+            paidAmount:
+              dto.paymentMethod?.trim() === 'card_gateway'
+                ? null
+                : paid > 0
+                  ? paid
+                  : null,
+            paidAt:
+              dto.paymentMethod?.trim() === 'card_gateway'
+                ? null
+                : paid > 0
+                  ? new Date()
+                  : null,
+          }),
+        )
+        .catch(async (e: unknown) => {
+          const errCode =
+            e && typeof e === 'object'
+              ? (e as { code?: unknown }).code
+              : undefined;
+          const errMessage =
+            e && typeof e === 'object'
+              ? scalarText((e as { message?: unknown }).message)
+              : '';
+          // Unique-key race: two concurrent posts with the same key —
+          // return the winner instead of a 500.
+          if (errCode === '23505' || /duplicate key/i.test(errMessage)) {
+            if (dto.idempotencyKey) {
+              const prior = await (
+                mgr ? mgr.getRepository(AdCampaign) : this.ads
+              ).findOne({ where: { idempotencyKey: dto.idempotencyKey } });
+              if (prior) {
+                /* OFF-14: same createdBy guard as the pre-check — the
                  race path must not leak another account's ad. */
-              if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة');
-              replayed = true; return prior;
+                if (
+                  prior.createdById &&
+                  prior.createdById !== user.id &&
+                  user.role !== 'admin'
+                )
+                  throw new ForbiddenException(
+                    'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
+                  );
+                replayed = true;
+                return prior;
+              }
+            }
+            // R3-D130 — any other unique clash on a receipt-backed
+            // create is the duplicate-reference rule: Arabic 409,
+            // never a bare 500.
+            if (paidReceipt) {
+              throw new ConflictException({
+                error: 'DUPLICATE_RECEIPT_NUMBER',
+                message: RECEIPT_CONFLICT_AR.duplicateReference,
+              });
             }
           }
-          // R3-D130 — any other unique clash on a receipt-backed
-          // create is the duplicate-reference rule: Arabic 409,
-          // never a bare 500.
-          if (paidReceipt) {
-            throw new ConflictException({
-              error: 'DUPLICATE_RECEIPT_NUMBER',
-              message: RECEIPT_CONFLICT_AR.duplicateReference,
-            });
-          }
-        }
-        throw e;
-      });
+          throw e;
+        });
       // Fix round 7, N7 — the payment is REAL money received at creation,
       // so it goes to the ads ledger (ad_payments) at once — R35 F-Ads
       // (D8): ONLY when receipt-backed (paidAmount > 0 + receiptNumber).
@@ -3122,77 +4929,144 @@ export class OpsService {
     if (!paidReceipt && freeTwoGuard) {
       // عدّاد المرتين check-then-act: قفل لكل عميل + إعادة العدّ جوه
       // المعاملة، عشان إعلانين متزامنين ما يعدّوش الحد معًا.
-      created = await runReceiptSerialized([`free-listings:${user.id}`], async () => {
-        if (dto.idempotencyKey) {
-          const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
-          if (prior) {
-            if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة');
-            return { ad: prior, isNew: false };
+      created = await runReceiptSerialized(
+        [`free-listings:${user.id}`],
+        async () => {
+          if (dto.idempotencyKey) {
+            const prior = await this.ads.findOne({
+              where: { idempotencyKey: dto.idempotencyKey },
+            });
+            if (prior) {
+              if (
+                prior.createdById &&
+                prior.createdById !== user.id &&
+                user.role !== 'admin'
+              )
+                throw new ForbiddenException(
+                  'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
+                );
+              return { ad: prior, isNew: false };
+            }
           }
-        }
-        return this.ds.transaction(async (mgr) => {
-          await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`free-listings:${user.id}`]);
-          await this.assertFreeListingsLimit(user, mgr);
-          return createLocked(mgr);
-        });
-      });
+          return this.ds.transaction(async (mgr) => {
+            await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              `free-listings:${user.id}`,
+            ]);
+            await this.assertFreeListingsLimit(user, mgr);
+            return createLocked(mgr);
+          });
+        },
+      );
     } else if (!paidReceipt) {
       created = await createLocked();
     } else {
-      const method = dto.paymentMethod!.trim();
+      dto.paymentMethod!.trim(); // presence asserted; value validated upstream
       const norm = normalizeReceiptRef(dto.receiptNumber!.trim());
-      created = await runReceiptSerialized(freeTwoGuard ? [`free-listings:${user.id}`, receiptRefLockKey(norm!)] : [receiptRefLockKey(norm!)], async () => {
-        // Idempotent replay re-check INSIDE the lock (R3-D130): a
-        // concurrent retry with the same key returns the original
-        // campaign — it must not fall into the duplicate-reference
-        // 409 against its own first attempt.
-        if (dto.idempotencyKey) {
-          const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
-          if (prior) {
-            if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة');
-            return { ad: prior, isNew: false };
+      created = await runReceiptSerialized(
+        freeTwoGuard
+          ? [`free-listings:${user.id}`, receiptRefLockKey(norm!)]
+          : [receiptRefLockKey(norm!)],
+        async () => {
+          // Idempotent replay re-check INSIDE the lock (R3-D130): a
+          // concurrent retry with the same key returns the original
+          // campaign — it must not fall into the duplicate-reference
+          // 409 against its own first attempt.
+          if (dto.idempotencyKey) {
+            const prior = await this.ads.findOne({
+              where: { idempotencyKey: dto.idempotencyKey },
+            });
+            if (prior) {
+              if (
+                prior.createdById &&
+                prior.createdById !== user.id &&
+                user.role !== 'admin'
+              )
+                throw new ForbiddenException(
+                  'مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة',
+                );
+              return { ad: prior, isNew: false };
+            }
           }
-        }
-        return this.ds.transaction(async (mgr) => {
-          await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-            [receiptRefLockKey(norm!)]);
-          if (freeTwoGuard) {
-            await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`free-listings:${user.id}`]);
-            await this.assertFreeListingsLimit(user, mgr);
-          }
-          return createLocked(mgr);
-        });
-      });
+          return this.ds.transaction(async (mgr) => {
+            await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              receiptRefLockKey(norm!),
+            ]);
+            if (freeTwoGuard) {
+              await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+                `free-listings:${user.id}`,
+              ]);
+              await this.assertFreeListingsLimit(user, mgr);
+            }
+            return createLocked(mgr);
+          });
+        },
+      );
     }
     const ad = created.ad;
     if (created.isNew) {
       // Owner must act: a new ad lands in his bell with an action.
       // Fix round 15 (B-03): the notification names the submitter and
       // the business in the body AND in `data` (same pattern as B6).
-      const _r15submitter = await this.users.findOne({ where: { id: user.id } });
+      const _r15submitter = await this.users.findOne({
+        where: { id: user.id },
+      });
       const _r15adv = await this.vendors.findOne({ where: { id: vendorId } });
-      await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} جنيه` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
+      await this.notifyAdmins(
+        'ad',
+        kind === 'listing'
+          ? 'إعلان مبوب جديد بانتظار الموافقة'
+          : 'إعلان جديد بانتظار الموافقة',
+        `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} جنيه` : ''} — راجعه ووافق عليه ليظهر`,
+        {
+          adId: ad.id,
+          actionKind: 'ad_review',
+          customerId: user.id,
+          customerName: _r15submitter?.fullName ?? null,
+          merchantName: _r15adv?.nameAr ?? null,
+          vendorId: vendorId,
+        },
+      );
     }
     return ad;
   }
 
-  async listAds(user: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
+  async listAds(
+    user: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
     const pg = parsePagination(page, 200);
     if (user.role === 'admin' || (await this.hasPerm(user, 'ads.manage'))) {
-      return this.ads.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+      return this.ads.find({
+        order: { createdAt: 'DESC' },
+        take: pg.take,
+        skip: pg.skip,
+      });
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     const ids = mine.map((v) => v.id);
     // Phase1A.2: scoped employee lists HIS vendor's ads.
     const effAds = await effectivePermissions(this.ds, user);
-    if (effAds.scopeVendorId && (effAds.customRolePermissions ?? []).some((p) => p === 'ads.view' || p === 'ads.manage')
-      && !ids.includes(effAds.scopeVendorId)) ids.push(effAds.scopeVendorId);
-    const where: Record<string, unknown>[] = ids.map((id) => ({ vendorId: id }));
+    if (
+      effAds.scopeVendorId &&
+      (effAds.customRolePermissions ?? []).some(
+        (p) => p === 'ads.view' || p === 'ads.manage',
+      ) &&
+      !ids.includes(effAds.scopeVendorId)
+    )
+      ids.push(effAds.scopeVendorId);
+    const where: Record<string, unknown>[] = ids.map((id) => ({
+      vendorId: id,
+    }));
     // R35 F-Ads (D6): a resident's own listings are filed under the
     // shared merged-ads activity, so vendor ownership alone would
     // hide them from him — include ads he submitted himself.
     where.push({ createdById: user.id });
-    return this.ads.find({ where, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+    return this.ads.find({
+      where,
+      order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
+    });
   }
 
   // ---------------- NEWS (§18) — R35 F-Ads (D1) ----------------
@@ -3206,29 +5080,52 @@ export class OpsService {
   async listNews(page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
     const store = await loadOwnerOptionsStore(this.config);
     let visible: boolean;
-    if (store.news_section) visible = effectiveOption('news_section', store).enabled;
+    if (store.news_section)
+      visible = effectiveOption('news_section', store).enabled;
     else {
       const row = await this.config.findOne({ where: { key: 'news_visible' } });
-      visible = (row?.value as { visible?: unknown } | undefined)?.visible === true;
+      visible =
+        (row?.value as { visible?: unknown } | undefined)?.visible === true;
     }
     if (!visible) return [];
     const pg = parsePagination(page);
-    return this.news.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+    return this.news.find({
+      order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
+    });
   }
   /** Manager read (GET /news/admin, categories.manage): the full list
    *  regardless of the visibility toggle, so the owner can manage
    *  news while the section is hidden. */
-  async listNewsAdmin(page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
+  async listNewsAdmin(page?: {
+    limit?: unknown;
+    offset?: unknown;
+    page?: unknown;
+  }) {
     const pg = parsePagination(page, 200);
-    return this.news.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+    return this.news.find({
+      order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
+    });
   }
   async createNews(user: AuthedUser, dto: NewsDto) {
-    if (!dto.title?.trim() || !dto.body?.trim()) throw new BadRequestException('العنوان والنص إجباريين');
-    if (!dto.source?.trim()) throw new BadRequestException('المصدر إجباري — مفيش خبر من غير مصدر موثوق');
-    return this.news.save(this.news.create({
-      title: dto.title.trim(), body: dto.body.trim(), source: dto.source.trim(),
-      cat: dto.cat?.trim() || undefined, publishedBy: user.id,
-    }));
+    if (!dto.title?.trim() || !dto.body?.trim())
+      throw new BadRequestException('العنوان والنص إجباريين');
+    if (!dto.source?.trim())
+      throw new BadRequestException(
+        'المصدر إجباري — مفيش خبر من غير مصدر موثوق',
+      );
+    return this.news.save(
+      this.news.create({
+        title: dto.title.trim(),
+        body: dto.body.trim(),
+        source: dto.source.trim(),
+        cat: dto.cat?.trim() || undefined,
+        publishedBy: user.id,
+      }),
+    );
   }
   async updateNews(id: string, dto: UpdateNewsDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -3269,9 +5166,17 @@ export class OpsService {
    *  false) — which used to hide every approved ad that had dates
    *  set. Dates are normalised to 'YYYY-MM-DD' strings before
    *  comparing. */
-  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string, requester?: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
+  async activeAds(
+    sectionId?: string,
+    zone?: string,
+    type?: string,
+    area?: string,
+    requester?: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
     const today = dayStr(new Date())!;
-    const toDay = (v: unknown): string | null => dayStr(v as Date | string | null);
+    const toDay = (v: unknown): string | null =>
+      dayStr(v as Date | string | null);
     const all = await this.ads.find({ where: { status: 'approved' } });
     // D-05: unpaid ads never serve (legacy pre-R35 free rows included)
     // — EXCEPT free listings: أحمد 2026-12-09 («شيلها من الكود»)
@@ -3282,12 +5187,16 @@ export class OpsService {
     // (2026-12-09: بيع السيارات المستعملة/الجديدة مجاني زي العقارات —
     // نوع نشاط التاجر مستعملة/جديدة، أو نوع بيع سيارات/قسم السيارات
     // لإعلان مقيم بلا تاجر.)
-    const realEstateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
+    const realEstateCat = await this.categories.findOne({
+      where: { slug: 'real-estate' },
+    });
     const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
     // Team11 R1: حظر النشر في الحكومي والأخبار (دليل/قراءة فقط،
     // نفس قاعدة المنتجات D-16-01) يشمل الإعلانات — صف معتمَد قديم
     // مستهدف القسمين أو تابع لنشاط فيهما لا يُخدَم للعموم.
-    const noPublishCats = await this.categories.find({ where: [{ slug: 'government' }, { slug: 'news' }] });
+    const noPublishCats = await this.categories.find({
+      where: [{ slug: 'government' }, { slug: 'news' }],
+    });
     const noPublishCatIds = new Set(noPublishCats.map((c) => c.id));
     // Gap ops C (2026-12-17): the stored endsAt is the truth. The
     // old serve-time cap (startsAt + TODAY's package days) clipped
@@ -3295,8 +5204,12 @@ export class OpsService {
     // package — the advertiser bought the stored window, and
     // createAd already enforces endsAt = startsAt + package days
     // at purchase time, so no client-extended window can be minted.
-    const adVendorIds = [...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!))];
-    const adVendors = adVendorIds.length ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) }) : [];
+    const adVendorIds = [
+      ...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!)),
+    ];
+    const adVendors = adVendorIds.length
+      ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) })
+      : [];
     const adVendorById = new Map(adVendors.map((v) => [v.id, v]));
     const isEstateAd = (a: AdCampaign) =>
       (a.adType != null && ESTATE_AD_TYPES.includes(a.adType)) ||
@@ -3305,52 +5218,83 @@ export class OpsService {
       if (isEstateAd(a)) return true;
       const v = a.vendorId ? adVendorById.get(a.vendorId) : undefined;
       if (v) {
-        return (v.carsKind === 'used' || v.carsKind === 'new')
-          && (!a.targetSectionId || !carsCat || a.targetSectionId === carsCat.id);
+        return (
+          (v.carsKind === 'used' || v.carsKind === 'new') &&
+          (!a.targetSectionId || !carsCat || a.targetSectionId === carsCat.id)
+        );
       }
-      return (a.adType != null && CARS_SALE_AD_TYPES.includes(a.adType))
-        || (carsCat != null && a.targetSectionId === carsCat.id);
+      return (
+        (a.adType != null && CARS_SALE_AD_TYPES.includes(a.adType)) ||
+        (carsCat != null && a.targetSectionId === carsCat.id)
+      );
     };
     // A2-05 (2026-12-17): serving requires CONFIRMED payment — a
     // 'receipt_submitted' (unverified) approved row used to serve
     // publicly. Only 'verified'/'paid' serve; free listings keep
     // their approval-only gate.
-    const paidOnly = all.filter((a) => isFreeAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0
-      && (a.paymentStatus === 'verified' || a.paymentStatus === 'paid')));
+    const paidOnly = all.filter(
+      (a) =>
+        isFreeAd(a) ||
+        (a.paidAmount != null &&
+          Number(a.paidAmount) > 0 &&
+          (a.paymentStatus === 'verified' || a.paymentStatus === 'paid')),
+    );
     // ترقيم صفحات بعد كل المرشحات (مدفوع/تاريخ/نوع/منطقة).
-    return paginateArray(paidOnly.filter((a) => {
-      const start = toDay(a.startsAt);
-      const end = toDay(a.endsAt);
-      const vendorCatId = a.vendorId ? adVendorById.get(a.vendorId)?.categoryId : undefined;
-      if ((a.targetSectionId && noPublishCatIds.has(a.targetSectionId))
-        || (vendorCatId && noPublishCatIds.has(vendorCatId))) return false;
-      return (
-        (!sectionId || !a.targetSectionId || a.targetSectionId === sectionId) &&
-        (!zone || !a.targetZone || a.targetZone === zone) &&
-        // Fix round 14 (B4): the ONE merged section filters by type
-        // (exact «النوع») and by area (an ad with no area, or area
-        // 'الكل', targets everywhere and matches any area filter).
-        (!type || a.adType === type) &&
-        (!area || area === 'الكل' || !a.area || a.area === 'الكل' || a.area === area) &&
-        // A2-05: a dateless approved row served forever; a paid/free
-        // period must be bounded and current to serve.
-        (!!start && start <= today) &&
-        (!!end && end >= today)
-      );
-    }).map((a) => {
-      // A FREE ad (no package price and no payment recorded) is NOT
-      // sponsored — only a paid campaign is. The frontend labels from
-      // this flag; a free ad must never render «ممول» (fix round 2,
-      // 2026-11-28). "Free" is priced by the package price: a paid
-      // package (price > 0) is sponsored even when the payment record
-      // was not attached at creation.
-      const isFree = Number(a.price) === 0 && (a.paidAmount == null || Number(a.paidAmount) === 0);
-      // F32 api-contract (F3): the public list never carries receipt
-      // evidence or internal fields — see publicAd(). أحمد 2026-12-09
-      // (أرقام للمسجلين بس): رقم التواصل للمسجَّل بس (!!requester).
-      return slimHeavyFields({ ...publicAd(a, !!requester), sponsored: !isFree, isFree },
-        { imageUrl: 'hasImage' });
-    }), parsePagination(page));
+    return paginateArray(
+      paidOnly
+        .filter((a) => {
+          const start = toDay(a.startsAt);
+          const end = toDay(a.endsAt);
+          const vendorCatId = a.vendorId
+            ? adVendorById.get(a.vendorId)?.categoryId
+            : undefined;
+          if (
+            (a.targetSectionId && noPublishCatIds.has(a.targetSectionId)) ||
+            (vendorCatId && noPublishCatIds.has(vendorCatId))
+          )
+            return false;
+          return (
+            (!sectionId ||
+              !a.targetSectionId ||
+              a.targetSectionId === sectionId) &&
+            (!zone || !a.targetZone || a.targetZone === zone) &&
+            // Fix round 14 (B4): the ONE merged section filters by type
+            // (exact «النوع») and by area (an ad with no area, or area
+            // 'الكل', targets everywhere and matches any area filter).
+            (!type || a.adType === type) &&
+            (!area ||
+              area === 'الكل' ||
+              !a.area ||
+              a.area === 'الكل' ||
+              a.area === area) &&
+            // A2-05: a dateless approved row served forever; a paid/free
+            // period must be bounded and current to serve.
+            !!start &&
+            start <= today &&
+            !!end &&
+            end >= today
+          );
+        })
+        .map((a) => {
+          // A FREE ad (no package price and no payment recorded) is NOT
+          // sponsored — only a paid campaign is. The frontend labels from
+          // this flag; a free ad must never render «ممول» (fix round 2,
+          // 2026-11-28). "Free" is priced by the package price: a paid
+          // package (price > 0) is sponsored even when the payment record
+          // was not attached at creation.
+          const isFree =
+            Number(a.price) === 0 &&
+            (a.paidAmount == null || Number(a.paidAmount) === 0);
+          // F32 api-contract (F3): the public list never carries receipt
+          // evidence or internal fields — see publicAd(). أحمد 2026-12-09
+          // (أرقام للمسجلين بس): رقم التواصل للمسجَّل بس (!!requester).
+          return slimHeavyFields(
+            { ...publicAd(a, !!requester), sponsored: !isFree, isFree },
+            { imageUrl: 'hasImage' },
+          );
+        }),
+      parsePagination(page),
+    );
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
   /** The «النوع» list for the ONE merged ads section (AD_TYPES in
@@ -3368,22 +5312,30 @@ export class OpsService {
    *  endpoint; if the zones or vendor areas change, the list follows
    *  without a code change. */
   async adAreas() {
-    const fees = await this.fees.find({ where: { isActive: true }, order: { createdAt: 'ASC' } });
+    const fees = await this.fees.find({
+      where: { isActive: true },
+      order: { createdAt: 'ASC' },
+    });
     // R35 (S12-D-09): the city name is the owner-set config value, not a
     // hardcoded string — a renamed/cloned city flows through here.
-    const cityRow = await this.config.findOne({ where: { key: 'city.nameAr' } });
+    const cityRow = await this.config.findOne({
+      where: { key: 'city.nameAr' },
+    });
     const city = (cityRow?.value as { nameAr?: unknown } | null)?.nameAr;
-    const cityName = typeof city === 'string' && city.trim() ? city : 'ديرب نجم';
+    const cityName =
+      typeof city === 'string' && city.trim() ? city : 'ديرب نجم';
     const villages: string[] = [];
     const push = (name: string) => {
       const n = name.trim();
       if (n && n !== cityName && !villages.includes(n)) villages.push(n);
     };
-    for (const f of fees) {      // R35 (F-D6): tier/group rows carry zoneId — they are not places
+    for (const f of fees) {
+      // R35 (F-D6): tier/group rows carry zoneId — they are not places
       // and never enter the area list. Per-village rows (zoneId null)
       // ARE the village names; no string-parsing of tier labels.
       if (f.zoneId) continue;
-      push(f.placeName);    }
+      push(f.placeName);
+    }
     // Bare vendor area names (a vendor registers his own place): only
     // a bare place name counts — street/mall/road/«يغطي»/neighbourhood
     // labels are NOT village names and are skipped.
@@ -3391,7 +5343,23 @@ export class OpsService {
     for (const v of vendors) {
       const area = (v.area ?? '').trim();
       if (!area) continue;
-      if (['—', '/', 'شارع', 'مول', 'طريق', 'سوق', 'برج', 'حي ', 'أونلاين', 'يغطي', 'وسط البلد', 'أطراف المدينة'].some((p) => area.includes(p))) continue;
+      if (
+        [
+          '—',
+          '/',
+          'شارع',
+          'مول',
+          'طريق',
+          'سوق',
+          'برج',
+          'حي ',
+          'أونلاين',
+          'يغطي',
+          'وسط البلد',
+          'أطراف المدينة',
+        ].some((p) => area.includes(p))
+      )
+        continue;
       if (area.length > 30) continue;
       push(area);
     }
@@ -3408,8 +5376,20 @@ export class OpsService {
    *  section is unified. The frontend renders ONE section from this
    *  endpoint (or GET /ads/active with the same filters) instead of
    *  two. */
-  async unifiedAds(type?: string, area?: string, requester?: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
-    const ads = await this.activeAds(undefined, undefined, type, area, requester, page);
+  async unifiedAds(
+    type?: string,
+    area?: string,
+    requester?: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown; page?: unknown },
+  ) {
+    const ads = await this.activeAds(
+      undefined,
+      undefined,
+      type,
+      area,
+      requester,
+      page,
+    );
     return {
       section: 'unified',
       sectionNameAr: 'الإعلانات المبوبة',
@@ -3418,11 +5398,19 @@ export class OpsService {
       ads,
     };
   }
-  async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped' | 'banned', note?: string, banOwner = false) {
+  async reviewAd(
+    id: string,
+    user: AuthedUser,
+    status: 'approved' | 'rejected' | 'stopped' | 'banned',
+    note?: string,
+    banOwner = false,
+  ) {
     // Ultimate-business audit: the route body is an inline type (no
     // DTO pipe), so an arbitrary status string was stored verbatim.
     if (!['approved', 'rejected', 'stopped', 'banned'].includes(status)) {
-      throw new BadRequestException('حالة مراجعة الإعلان لازم تكون: موافقة أو رفض أو إيقاف أو حظر');
+      throw new BadRequestException(
+        'حالة مراجعة الإعلان لازم تكون: موافقة أو رفض أو إيقاف أو حظر',
+      );
     }
     if (note !== undefined && note !== null && typeof note !== 'string') {
       throw new BadRequestException('ملاحظة المراجعة لازم تكون نصًا');
@@ -3437,13 +5425,17 @@ export class OpsService {
     // listing, or his activity's campaign) — approval is the owner's
     // gate, and a free listing has no payment gate behind it.
     await assertNotSelfDealing(this.ds, user, a.createdById);
-    const _adVendor = a.vendorId ? await this.vendors.findOne({ where: { id: a.vendorId } }) : null;
+    const _adVendor = a.vendorId
+      ? await this.vendors.findOne({ where: { id: a.vendorId } })
+      : null;
     if (_adVendor) await assertNotSelfDealing(this.ds, user, _adVendor.ownerId);
     // Route code ads.manage, service-enforced per row vendor (same
     // as updateAd/deleteAd): owner / platform delegate unchanged,
     // explicit ads.manage team grant at THIS ad's vendor passes,
     // other activity / vendor-less ad = 403 on a team grant.
-    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, ['ads.manage']);
+    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
+      'ads.manage',
+    ]);
     // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر العقارات اتشال —
     // مفيش بوابة رسم هنا بعد كده؛ اعتماد إعلان عقاري زي أي إعلان
     // (المالك يعتمد/يرفض). الإعفاء بالنوع/القسم/التاجر
@@ -3458,29 +5450,46 @@ export class OpsService {
     // ad used to resurrect to approved+verified with a fresh ledger
     // row. (Reject/stop remain owner corrections; approval does not.)
     if (status === 'approved' && a.status === 'banned') {
-      throw new BadRequestException('الإعلان ده محظور — الحظر نهائي وماينفعش يتعتمد بعده');
+      throw new BadRequestException(
+        'الإعلان ده محظور — الحظر نهائي وماينفعش يتعتمد بعده',
+      );
     }
     // A2-05: period sanity for EVERY approval (free listings too).
     if (status === 'approved') {
       const _today = dayStr(new Date())!;
-      const _start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
+      const _start = a.startsAt
+        ? dayStr(a.startsAt as unknown as string)
+        : null;
       const _end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
       if (_start && _end && _end < _start) {
-        throw new BadRequestException('الإعلان ده ماينفعش يتعتمد: تاريخ نهايته قبل تاريخ بدايته');
+        throw new BadRequestException(
+          'الإعلان ده ماينفعش يتعتمد: تاريخ نهايته قبل تاريخ بدايته',
+        );
       }
       if (_end && _end < _today) {
-        throw new BadRequestException('الإعلان ده ماينفعش يتعتمد: فترته انتهت خلاص — اعمل إعلان جديد بفترة جديدة');
+        throw new BadRequestException(
+          'الإعلان ده ماينفعش يتعتمد: فترته انتهت خلاص — اعمل إعلان جديد بفترة جديدة',
+        );
       }
     }
     if (status === 'approved' && !_r35isEstate) {
-      if (a.paidAmount == null || Number(a.paidAmount) <= 0 || !a.receiptNumber || a.paymentStatus === 'unpaid') {
-        throw new BadRequestException('الإعلان ده ماينفعش يتعتمد: ما اتدفعش وقت إنشائه (محتاج إيصال دفع)');
+      if (
+        a.paidAmount == null ||
+        Number(a.paidAmount) <= 0 ||
+        !a.receiptNumber ||
+        a.paymentStatus === 'unpaid'
+      ) {
+        throw new BadRequestException(
+          'الإعلان ده ماينفعش يتعتمد: ما اتدفعش وقت إنشائه (محتاج إيصال دفع)',
+        );
       }
       // A2-05: partial payment is not the package price — approving
       // 1 EGP against a 200 EGP package verified it and booked
       // revenue. The confirmed amount must cover the price.
       if (Number(a.paidAmount) < Number(a.price)) {
-        throw new BadRequestException(`الإعلان ده ماينفعش يتعتمد: المدفوع (${Number(a.paidAmount)} جنيه) أقل من سعر الباقة (${Number(a.price)} جنيه)`);
+        throw new BadRequestException(
+          `الإعلان ده ماينفعش يتعتمد: المدفوع (${Number(a.paidAmount)} جنيه) أقل من سعر الباقة (${Number(a.price)} جنيه)`,
+        );
       }
       // D3 backstop: an approved ad without dates would live forever.
       // Gap ops C: the backfilled window also starts at approval
@@ -3489,13 +5498,21 @@ export class OpsService {
       if (!a.startsAt || !a.endsAt) {
         const pkg = await this.adPackage(a.package);
         const todayD = dayStr(new Date())!;
-        const storedStart = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
-        const storedEnd = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
-        const start = storedStart && isRealDateStr(storedStart) && storedStart > todayD
-          ? storedStart : todayD;
+        const storedStart = a.startsAt
+          ? dayStr(a.startsAt as unknown as string)
+          : null;
+        const storedEnd = a.endsAt
+          ? dayStr(a.endsAt as unknown as string)
+          : null;
+        const start =
+          storedStart && isRealDateStr(storedStart) && storedStart > todayD
+            ? storedStart
+            : todayD;
         a.startsAt = start;
-        a.endsAt = storedEnd && isRealDateStr(storedEnd) && storedEnd >= start
-          ? storedEnd : addCalendarDays(start, pkg.days);
+        a.endsAt =
+          storedEnd && isRealDateStr(storedEnd) && storedEnd >= start
+            ? storedEnd
+            : addCalendarDays(start, pkg.days);
       }
     }
     // Gap ops C (2026-12-17): the window was minted at creation
@@ -3510,8 +5527,14 @@ export class OpsService {
       const todayD = dayStr(new Date())!;
       const start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
       const end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
-      if (start && end && isRealDateStr(start) && isRealDateStr(end)
-        && end >= start && start < todayD) {
+      if (
+        start &&
+        end &&
+        isRealDateStr(start) &&
+        isRealDateStr(end) &&
+        end >= start &&
+        start < todayD
+      ) {
         a.startsAt = todayD;
         a.endsAt = addCalendarDays(todayD, calendarDayDiff(start, end));
       }
@@ -3529,31 +5552,49 @@ export class OpsService {
     const claim = await this.ads.update(
       { id, status: prevStatus },
       {
-        status, reviewedBy: user.id, reviewNote: note ?? undefined,
-        startsAt: a.startsAt ?? null, endsAt: a.endsAt ?? null,
+        status,
+        reviewedBy: user.id,
+        reviewNote: note ?? undefined,
+        startsAt: a.startsAt ?? null,
+        endsAt: a.endsAt ?? null,
       },
     );
     if (!claim.affected) {
-      throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر');
+      throw new ConflictException(
+        'حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر',
+      );
     }
-    a.status = status; a.reviewedBy = user.id; a.reviewNote = note ?? undefined;
+    a.status = status;
+    a.reviewedBy = user.id;
+    a.reviewNote = note ?? undefined;
     // Finance audit #4: ledger follows verification exactly once;
     // rejection/ban reverses any ledger row (re-approval recreates
     // one row only, so reject->resubmit->approve = one revenue).
-    if (status === 'approved' && a.paidAmount != null && Number(a.paidAmount) > 0 && a.receiptNumber) {
+    if (
+      status === 'approved' &&
+      a.paidAmount != null &&
+      Number(a.paidAmount) > 0 &&
+      a.receiptNumber
+    ) {
       const existing = await this.adPayments.find({ where: { adId: a.id } });
       if (!existing.length) {
         try {
-          await this.adPayments.save(this.adPayments.create({
-            adId: a.id, vendorId: a.vendorId,
-            amount: Number(a.paidAmount), paidAt: new Date(), source: 'live',
-          }));
+          await this.adPayments.save(
+            this.adPayments.create({
+              adId: a.id,
+              vendorId: a.vendorId,
+              amount: Number(a.paidAmount),
+              paidAt: new Date(),
+              source: 'live',
+            }),
+          );
         } catch (e) {
           // Phase2 track C: UQ_ad_payments_ad_id — a concurrent
           // approve/backfill recorded the row first; that IS the
           // exactly-once outcome, not an error.
-          const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
-            ?? (e as { code?: string }).code;
+          const code =
+            (e as { code?: string; driverError?: { code?: string } })
+              .driverError?.code ?? (e as { code?: string }).code;
           if (!(e instanceof QueryFailedError && code === '23505')) throw e;
         }
       }
@@ -3567,23 +5608,36 @@ export class OpsService {
       if (rows.length) await this.adPayments.remove(rows);
       if (a.paymentStatus === 'verified') {
         a.paymentStatus = 'receipt_submitted';
-        await this.ads.update({ id, status }, { paymentStatus: 'receipt_submitted' });
+        await this.ads.update(
+          { id, status },
+          { paymentStatus: 'receipt_submitted' },
+        );
       }
     }
     // R35 F-Ads (D-75): banning the ADVERTISER bans all of his ads —
     // same createdById first (resident listings), else same vendorId.
-    let bannedSiblingIds: string[] = [];
+    const bannedSiblingIds: string[] = [];
     if (status === 'banned' && banOwner) {
       const sibs = await this.ads.find({ where: {} });
       for (const sib of sibs) {
-        if (sib.id === id || sib.status === 'banned' || sib.status === 'rejected') continue;
-        const sameOwner = (a.createdById && sib.createdById === a.createdById) || (!a.createdById && sib.vendorId === a.vendorId);
+        if (
+          sib.id === id ||
+          sib.status === 'banned' ||
+          sib.status === 'rejected'
+        )
+          continue;
+        const sameOwner =
+          (a.createdById && sib.createdById === a.createdById) ||
+          (!a.createdById && sib.vendorId === a.vendorId);
         if (!sameOwner) continue;
         const sibPrev = sib.status;
-        sib.status = 'banned'; sib.reviewedBy = user.id; sib.reviewNote = note ?? 'banned with the advertiser';
+        sib.status = 'banned';
+        sib.reviewedBy = user.id;
+        sib.reviewNote = note ?? 'banned with the advertiser';
         const sibClaim = await this.ads.update(
           { id: sib.id, status: sibPrev },
-          { status: 'banned', reviewedBy: user.id, reviewNote: sib.reviewNote });
+          { status: 'banned', reviewedBy: user.id, reviewNote: sib.reviewNote },
+        );
         if (!sibClaim.affected) continue;
         // A sibling that was revenue-bearing loses its ledger row too
         // (same rule as the main rejected/banned branch above) —
@@ -3594,27 +5648,44 @@ export class OpsService {
         bannedSiblingIds.push(sib.id);
       }
     }
-    await this.log(user.id, `ad.${status}`, 'ad_campaign', id, { vendorId: a.vendorId, price: Number(a.price) });
+    await this.log(user.id, `ad.${status}`, 'ad_campaign', id, {
+      vendorId: a.vendorId,
+      price: Number(a.price),
+    });
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
     // أحمد 2026-12-11: المعلن العميل (تحت النشاط المدمج) لازم يوصله
     // إشعار نتيجة المراجعة هو نفسه، مش صاحب النشاط المدمج بس.
     if (a.createdById && (!v || a.createdById !== v.ownerId)) {
-      await this.notify(a.createdById, 'ad',
-        status === 'approved' ? 'تمت الموافقة على إعلانك' : status === 'rejected' ? 'تم رفض إعلانك' : 'تم إيقاف إعلانك',
+      await this.notify(
+        a.createdById,
+        'ad',
+        status === 'approved'
+          ? 'تمت الموافقة على إعلانك'
+          : status === 'rejected'
+            ? 'تم رفض إعلانك'
+            : 'تم إيقاف إعلانك',
         status === 'approved'
           ? `إعلانك «${a.titleAr}» أصبح ظاهرًا الآن — الردود هتوصلك إشعارات هنا`
           : `إعلانك «${a.titleAr}» — ${note ?? 'راجعه المالك'}`,
-        { adId: id, vendorId: a.vendorId });
+        { adId: id, vendorId: a.vendorId },
+      );
     }
     if (v) {
-      await this.notify(v.ownerId, 'ad',
-        status === 'approved' ? 'تمت الموافقة على إعلانك' : status === 'rejected' ? 'تم رفض إعلانك' : 'تم إيقاف إعلانك',
+      await this.notify(
+        v.ownerId,
+        'ad',
+        status === 'approved'
+          ? 'تمت الموافقة على إعلانك'
+          : status === 'rejected'
+            ? 'تم رفض إعلانك'
+            : 'تم إيقاف إعلانك',
         status === 'approved'
           ? `إعلان «${a.titleAr}» من «${v.nameAr}» أصبح ظاهرًا الآن`
           : `إعلان «${a.titleAr}» من «${v.nameAr}» — ${note ?? 'راجعه المالك'}`,
         // F3 — the vendor's own notification carries NO action metadata.
         // Fix round 15 (B-03): it also carries the merchant name.
-        { adId: id, merchantName: v.nameAr, vendorId: a.vendorId });
+        { adId: id, merchantName: v.nameAr, vendorId: a.vendorId },
+      );
     }
     return { ...a, bannedSiblingIds };
   }
@@ -3653,20 +5724,34 @@ export class OpsService {
    *  banned or deleted. Admin-only (DB role, like deleteTicket);
    *  the campaign package `price` is NOT editable here (server
    *  re-prices packages from its own store). */
-  async updateAd(id: string, user: AuthedUser, dto: {
-    titleAr?: unknown; description?: unknown; itemPrice?: unknown; area?: unknown;
-    adType?: unknown; contactPhone?: unknown; sizeSqm?: unknown; features?: unknown; imageUrl?: unknown;
-  }) {
+  async updateAd(
+    id: string,
+    user: AuthedUser,
+    dto: {
+      titleAr?: unknown;
+      description?: unknown;
+      itemPrice?: unknown;
+      area?: unknown;
+      adType?: unknown;
+      contactPhone?: unknown;
+      sizeSqm?: unknown;
+      features?: unknown;
+      imageUrl?: unknown;
+    },
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
     // كود المسار ads.manage: موظف منصة ممنوح، أو موظف فريق النشاط
     // صاحب الإعلان بمنح صريح لنطاقه — لا غيرهما.
-    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, ['ads.manage']);
+    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
+      'ads.manage',
+    ]);
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
-      if (typeof val !== 'string') throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
+      if (typeof val !== 'string')
+        throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
       return val.trim();
     };
     // Gap ops F (2026-12-17): collect ONLY the edited fields and
@@ -3678,14 +5763,18 @@ export class OpsService {
     const patch: Record<string, unknown> = {};
     if (dto.titleAr !== undefined) {
       const t = asText('titleAr', dto.titleAr);
-      if (!t) throw new BadRequestException('العنوان بالعربية ماينفعش يكون فاضي');
+      if (!t)
+        throw new BadRequestException('العنوان بالعربية ماينفعش يكون فاضي');
       patch.titleAr = t;
     }
-    if (dto.description !== undefined) patch.description = asText('description', dto.description);
+    if (dto.description !== undefined)
+      patch.description = asText('description', dto.description);
     if (dto.area !== undefined) patch.area = asText('area', dto.area);
     if (dto.adType !== undefined) patch.adType = asText('adType', dto.adType);
-    if (dto.contactPhone !== undefined) patch.contactPhone = asText('contactPhone', dto.contactPhone);
-    if (dto.features !== undefined) patch.features = asText('features', dto.features);
+    if (dto.contactPhone !== undefined)
+      patch.contactPhone = asText('contactPhone', dto.contactPhone);
+    if (dto.features !== undefined)
+      patch.features = asText('features', dto.features);
     if (dto.imageUrl !== undefined) {
       const img = asText('imageUrl', dto.imageUrl);
       if (!isSafePublicImageUrl(img)) {
@@ -3694,30 +5783,54 @@ export class OpsService {
       patch.imageUrl = img;
     }
     if (dto.itemPrice !== undefined) {
-      if (dto.itemPrice !== null && (typeof dto.itemPrice !== 'number' || !Number.isFinite(dto.itemPrice) || dto.itemPrice < 0))
+      if (
+        dto.itemPrice !== null &&
+        (typeof dto.itemPrice !== 'number' ||
+          !Number.isFinite(dto.itemPrice) ||
+          dto.itemPrice < 0)
+      )
         throw new BadRequestException('سعر السلعة لازم يكون صفر أو أكتر');
       patch.itemPrice = dto.itemPrice as number | null;
     }
     if (dto.sizeSqm !== undefined) {
-      if (dto.sizeSqm !== null && (!Number.isInteger(dto.sizeSqm) || (dto.sizeSqm as number) < 1))
-        throw new BadRequestException('المساحة بالمتر لازم تكون عددًا صحيحًا 1 على الأقل');
+      if (
+        dto.sizeSqm !== null &&
+        (!Number.isInteger(dto.sizeSqm) || (dto.sizeSqm as number) < 1)
+      )
+        throw new BadRequestException(
+          'المساحة بالمتر لازم تكون عددًا صحيحًا 1 على الأقل',
+        );
       patch.sizeSqm = dto.sizeSqm as number | null;
     }
     if (Object.keys(patch).length) {
-      const claim = await this.ads.update({ id, status: a.status }, patch as never);
+      const claim = await this.ads.update(
+        { id, status: a.status },
+        patch as never,
+      );
       if (!claim.affected) {
-        throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تعدّل');
+        throw new ConflictException(
+          'حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تعدّل',
+        );
       }
       Object.assign(a, patch);
     }
     const saved = a;
-    await this.log(user.id, 'ad.updated', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
+    await this.log(user.id, 'ad.updated', 'ad_campaign', id, {
+      vendorId: a.vendorId,
+      titleAr: a.titleAr,
+    });
     // Sections audit: an owner edit to someone's ad was silent.
-    const _adTarget = a.createdById ?? (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
+    const _adTarget =
+      a.createdById ??
+      (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
     if (_adTarget && _adTarget !== user.id) {
-      await this.notify(_adTarget, 'ad', 'اتعدّل إعلانك',
+      await this.notify(
+        _adTarget,
+        'ad',
+        'اتعدّل إعلانك',
         `مالك المنصة عدّل إعلانك «${a.titleAr}» — راجعه من لوحتك`,
-        { adId: a.id, vendorId: a.vendorId, senderName: 'مالك المنصة' });
+        { adId: a.id, vendorId: a.vendorId, senderName: 'مالك المنصة' },
+      );
     }
     return saved;
   }
@@ -3729,7 +5842,9 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
-    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, ['ads.manage']);
+    await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, [
+      'ads.manage',
+    ]);
     // Gap ops F (2026-12-17): the delete used to read the ad, strip
     // its ledger/receipts, then remove the stale row — a review
     // decision landing in between was silently overwritten (an
@@ -3744,25 +5859,37 @@ export class OpsService {
     if (typeof this.ds?.transaction === 'function') {
       await this.ds.transaction(async (mgr: EntityManager) => {
         const locked = await mgr.findOne(AdCampaign, {
-          where: { id }, lock: { mode: 'pessimistic_write' },
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
         });
         if (!locked || locked.status !== prevStatus) {
-          throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تحذف');
+          throw new ConflictException(
+            'حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تحذف',
+          );
         }
-        ledgerRows = await mgr.getRepository(AdPayment).find({ where: { adId: id } });
-        if (ledgerRows.length) await mgr.getRepository(AdPayment).remove(ledgerRows);
+        ledgerRows = await mgr
+          .getRepository(AdPayment)
+          .find({ where: { adId: id } });
+        if (ledgerRows.length)
+          await mgr.getRepository(AdPayment).remove(ledgerRows);
         // R35 (D-01) — the listing-fee receipt rows go with the
         // campaign (same reversal policy as the ledger).
-        await mgr.getRepository(PaymentReceipt).delete({ kind: 'ad', adId: id });
+        await mgr
+          .getRepository(PaymentReceipt)
+          .delete({ kind: 'ad', adId: id });
         await mgr.getRepository(AdCampaign).remove(locked);
       });
     } else {
       // Unit fakes without a DataSource transaction: CAS claim on
       // the status read above before touching ledger/receipts.
       const claim = await this.ads.update(
-        { id, status: prevStatus }, { status: prevStatus });
+        { id, status: prevStatus },
+        { status: prevStatus },
+      );
       if (!claim.affected) {
-        throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تحذف');
+        throw new ConflictException(
+          'حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تحذف',
+        );
       }
       ledgerRows = await this.adPayments.find({ where: { adId: id } });
       if (ledgerRows.length) await this.adPayments.remove(ledgerRows);
@@ -3770,22 +5897,39 @@ export class OpsService {
       await this.ads.remove(a);
     }
     const reversedAmount = ledgerRows.reduce((s, p) => s + Number(p.amount), 0);
-    const _delTarget = a.createdById ?? (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
+    const _delTarget =
+      a.createdById ??
+      (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
     const _delTitle = a.titleAr;
     // Sections audit: deleting someone's ad (and reversing its
     // ledger) told the advertiser nothing.
     if (_delTarget && _delTarget !== user.id) {
-      await this.notify(_delTarget, 'ad', 'اتحذف إعلانك',
+      await this.notify(
+        _delTarget,
+        'ad',
+        'اتحذف إعلانك',
         `مالك المنصة حذف إعلانك «${_delTitle}»${ledgerRows.length ? ` — واتعكس مبلغ ${reversedAmount} جنيه من دفتر الإعلان` : ''}`,
-        { vendorId: a.vendorId, senderName: 'مالك المنصة' });
+        { vendorId: a.vendorId, senderName: 'مالك المنصة' },
+      );
     }
-    await this.log(user.id, 'ad.deleted', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
+    await this.log(user.id, 'ad.deleted', 'ad_campaign', id, {
+      vendorId: a.vendorId,
+      titleAr: a.titleAr,
+    });
     if (ledgerRows.length) {
       await this.log(user.id, 'ad.ledger_reversed', 'ad_campaign', id, {
-        vendorId: a.vendorId, titleAr: a.titleAr, amount: reversedAmount, rows: ledgerRows.length,
+        vendorId: a.vendorId,
+        titleAr: a.titleAr,
+        amount: reversedAmount,
+        rows: ledgerRows.length,
       });
     }
-    return { deleted: true, adId: id, ledgerReversed: ledgerRows.length, reversedAmount };
+    return {
+      deleted: true,
+      adId: id,
+      ledgerReversed: ledgerRows.length,
+      reversedAmount,
+    };
   }
   /** Owner hard-delete of a support ticket (fix round 4, G2 — contract
    *  pin: DELETE /tickets/:id, owner-only, same pattern as
@@ -3795,10 +5939,10 @@ export class OpsService {
    *  DB role is checked here (not just the JWT claim) so no custom
    *  role that somehow holds the permission can delete. */
   async deleteTicket(id: string, user: AuthedUser) {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['tickets.delete']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('تذكرة الدعم غير موجودة');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('تذكرة الدعم غير موجودة');
     const t = await this.tickets.findOne({ where: { id } });
     if (!t) throw new NotFoundException('تذكرة الدعم غير موجودة');
     const ticketNumber = t.ticketNumber;
@@ -3807,8 +5951,14 @@ export class OpsService {
     await this.tickets.remove(t);
     // Fix round 14, B6 (note 39) — the ticket's bell notifications must
     // not survive it: they would open an empty page.
-    await this.notifications.createQueryBuilder().delete().where("data ->> 'ticketId' = :id", { id }).execute();
-    await this.log(user.id, 'ticket.deleted', 'support_ticket', id, { ticketNumber });
+    await this.notifications
+      .createQueryBuilder()
+      .delete()
+      .where("data ->> 'ticketId' = :id", { id })
+      .execute();
+    await this.log(user.id, 'ticket.deleted', 'support_ticket', id, {
+      ticketNumber,
+    });
     return { deleted: true, ticketId: id, ticketNumber };
   }
   // Ultimate-security: impression/click are unauthenticated (guests
@@ -3831,10 +5981,18 @@ export class OpsService {
     // current period, and (for a paid package) CONFIRMED payment.
     // An unpaid/unverified approved row used to collect impressions.
     const paidPackage = Number(a.price) > 0;
-    const paymentConfirmed = a.paidAmount != null && Number(a.paidAmount) > 0
-      && (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
-    if (a.status !== 'approved' || !start || !end || start > today || end < today
-      || (paidPackage && !paymentConfirmed)) {
+    const paymentConfirmed =
+      a.paidAmount != null &&
+      Number(a.paidAmount) > 0 &&
+      (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
+    if (
+      a.status !== 'approved' ||
+      !start ||
+      !end ||
+      start > today ||
+      end < today ||
+      (paidPackage && !paymentConfirmed)
+    ) {
       throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
     }
     this.limiter ??= sharedLimiter();
@@ -3844,7 +6002,10 @@ export class OpsService {
     }
     const r = await this.ads.increment({ id }, field, 1);
     if (r && !r.affected) throw new NotFoundException('الإعلان غير موجود');
-    const fresh = await this.ads.findOne({ where: { id }, select: { id: true, impressions: true, clicks: true } });
+    const fresh = await this.ads.findOne({
+      where: { id },
+      select: { id: true, impressions: true, clicks: true },
+    });
     return { id, [field]: fresh ? fresh[field] : a[field] + 1 };
   }
   /** Fix round 9, N7 — one-time ad-ledger heal. The round-8 live
@@ -3860,23 +6021,39 @@ export class OpsService {
    *  cleanupOrphanSubscriptions on the subscribers reads. A failure
    *  must never fail the boot (callers wrap it in try/catch). */
   async healAdLedger() {
-    const rows = await this.adPayments.find({ order: { paidAt: 'ASC', createdAt: 'ASC' } });
-    if (!rows.length) return { checked: 0, orphans: 0, kept: 0, deleted: 0, deletedAmount: 0 };
-    const campaignIds = new Set((await this.ads.find({ select: { id: true } })).map((a) => a.id));
+    const rows = await this.adPayments.find({
+      order: { paidAt: 'ASC', createdAt: 'ASC' },
+    });
+    if (!rows.length)
+      return { checked: 0, orphans: 0, kept: 0, deleted: 0, deletedAmount: 0 };
+    const campaignIds = new Set(
+      (await this.ads.find({ select: { id: true } })).map((a) => a.id),
+    );
     // Only rows that point at a (now missing) campaign are orphans;
     // a null adId row cannot be attributed to a campaign, so it stays.
     const orphans = rows.filter((p) => p.adId && !campaignIds.has(p.adId));
     // Finance audit #4: no ghost kept — an orphan ledger row is
     // unverifiable revenue and all of them go.
     if (!orphans.length) {
-      return { checked: rows.length, orphans: 0, kept: 0, deleted: 0, deletedAmount: 0 };
+      return {
+        checked: rows.length,
+        orphans: 0,
+        kept: 0,
+        deleted: 0,
+        deletedAmount: 0,
+      };
     }
     const toDelete = orphans;
     const deletedAmount = toDelete.reduce((s, p) => s + Number(p.amount), 0);
     await this.adPayments.remove(toDelete);
     const out = {
-      checked: rows.length, orphans: orphans.length, kept: 0, deleted: toDelete.length,
-      deletedAmount, keptAdId: null, keptAmount: 0,
+      checked: rows.length,
+      orphans: orphans.length,
+      kept: 0,
+      deleted: toDelete.length,
+      deletedAmount,
+      keptAdId: null,
+      keptAmount: 0,
     };
     console.log('[ad-ledger-heal]', redactLogString(JSON.stringify(out), 2000));
     return out;
@@ -3918,7 +6095,9 @@ export class OpsService {
     // approval (reviewAd, unique adId) and reversed on reject/ban/
     // delete; orphan sweeping stays a boot-time heal (main.ts).
     const all = await this.ads.find();
-    const live = all.filter((a) => a.status === 'approved' || a.status === 'stopped');
+    const live = all.filter(
+      (a) => a.status === 'approved' || a.status === 'stopped',
+    );
     const approved = all.filter((a) => a.status === 'approved');
     const existingLedger = await this.adPayments.find();
     const liveIds = new Set(live.map((a) => a.id));
@@ -3933,22 +6112,48 @@ export class OpsService {
       revenueAds: revenuePaidTotal,
       revenuePaidTotal,
       paidCampaignsEver: ledger.length,
-      approvedCampaignsRevenue: ledger.filter((p) => { const a = all.find((x) => x.id === p.adId); return a?.status === 'approved' && !(a.endsAt && new Date(a.endsAt).getTime() < Date.now()); }).reduce((s, p) => s + Number(p.amount), 0),
-      livePaidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
-      revenuePending: all.filter((a) => a.status === 'pending').reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),
-      paidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
+      approvedCampaignsRevenue: ledger
+        .filter((p) => {
+          const a = all.find((x) => x.id === p.adId);
+          return (
+            a?.status === 'approved' &&
+            !(a.endsAt && new Date(a.endsAt).getTime() < Date.now())
+          );
+        })
+        .reduce((s, p) => s + Number(p.amount), 0),
+      livePaidCampaigns: live.filter(
+        (a) => a.paidAmount != null && Number(a.paidAmount) > 0,
+      ).length,
+      revenuePending: all
+        .filter((a) => a.status === 'pending')
+        .reduce(
+          (s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0),
+          0,
+        ),
+      paidCampaigns: live.filter(
+        (a) => a.paidAmount != null && Number(a.paidAmount) > 0,
+      ).length,
     };
   }
 
   // ---------------- UNIFIED «طلباتي وحجوزاتي» (§10) ----------------
   async myOrders(user: AuthedUser) {
-    const orders = await this.orders.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
-    const bookings = await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    const orders = await this.orders.find({
+      where: { userId: user.id },
+      order: { createdAt: 'DESC' },
+    });
+    const bookings = await this.bookings.find({
+      where: { userId: user.id },
+      order: { createdAt: 'DESC' },
+    });
     // Fix round 14 (B4 — note 26): viewing requests are the customer's
     // OWN requests — they belong in «طلباتي» (kind='viewing'), NOT
     // under complaints/help. Loaded here alongside orders/bookings;
     // the support-ticket flow is untouched and separate.
-    const viewings = await this.viewingRequests.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+    const viewings = await this.viewingRequests.find({
+      where: { userId: user.id },
+      order: { createdAt: 'DESC' },
+    });
     const vendorNames = new Map<string, string>();
     // Fix round 8 — service bookings have resourceId NULL: filter them
     // out of the resource batch and resolve vendor/title from the
@@ -3956,23 +6161,39 @@ export class OpsService {
     // Fix round 14 (B4) — viewing requests carry a resourceId too
     // (the place being viewed); include it so their resourceName
     // resolves in «طلباتي» instead of reading null.
-    const resIds = [...new Set([
-      ...bookings.map((b) => b.resourceId).filter((x): x is string => !!x),
-      ...viewings.map((v) => v.resourceId).filter((x): x is string => !!x),
-    ])];
-    const resources = resIds.length ? await this.resources.find({ where: resIds.map((id) => ({ id })) }) : [];
+    const resIds = [
+      ...new Set([
+        ...bookings.map((b) => b.resourceId).filter((x): x is string => !!x),
+        ...viewings.map((v) => v.resourceId).filter((x): x is string => !!x),
+      ]),
+    ];
+    const resources = resIds.length
+      ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
+      : [];
     const resVendorIds = [...new Set(resources.map((r) => r.vendorId))];
-    const pIds = [...new Set(bookings.map((b) => b.productId).filter((x): x is string => !!x))];
-    const prodRows = pIds.length ? await this.products.find({ where: pIds.map((id) => ({ id })) }) : [];
+    const pIds = [
+      ...new Set(
+        bookings.map((b) => b.productId).filter((x): x is string => !!x),
+      ),
+    ];
+    const prodRows = pIds.length
+      ? await this.products.find({ where: pIds.map((id) => ({ id })) })
+      : [];
     const prodById = new Map(prodRows.map((p) => [p.id, p]));
-    const allVendorIds = [...new Set([
-      ...orders.map((o) => o.vendorId),
-      ...resVendorIds,
-      ...bookings.map((b) => b.vendorId).filter((x): x is string => !!x),
-      ...viewings.map((v) => v.vendorId),
-    ])];
+    const allVendorIds = [
+      ...new Set([
+        ...orders.map((o) => o.vendorId),
+        ...resVendorIds,
+        ...bookings.map((b) => b.vendorId).filter((x): x is string => !!x),
+        ...viewings.map((v) => v.vendorId),
+      ]),
+    ];
     if (allVendorIds.length) {
-      const vs = await this.vendors.find({ where: allVendorIds.filter((x): x is string => !!x).map((id) => ({ id })) });
+      const vs = await this.vendors.find({
+        where: allVendorIds
+          .filter((x): x is string => !!x)
+          .map((id) => ({ id })),
+      });
       vs.forEach((v) => vendorNames.set(v.id, v.nameAr));
     }
     const resById = new Map(resources.map((r) => [r.id, r]));
@@ -3989,54 +6210,113 @@ export class OpsService {
     // /my-orders, not from the mirrors) could never show an address
     // or a phone on a booking — the customer surfaces stayed blank
     // even after the GET /bookings fix.
-    const defaultAddr = await this.addresses.findOne({ where: { userId: user.id, isDefault: true } })
-      ?? await this.addresses.findOne({ where: { userId: user.id } });
-    const myContact = resolveBookingContact(me?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null));
+    const defaultAddr =
+      (await this.addresses.findOne({
+        where: { userId: user.id, isDefault: true },
+      })) ?? (await this.addresses.findOne({ where: { userId: user.id } }));
+    const myContact = resolveBookingContact(
+      me?.phone ?? null,
+      defaultAddr?.phone ?? null,
+      formatAddressAr(defaultAddr ?? null),
+    );
     // Ahmed 2026-12-09 — «مين اللي لغاه»: أسماء الملغين دفعة واحدة
     // (استعلام واحد) بدل N+1 داخل الحلقة. المالك يظهر «المالك».
-    const cancellerIds = [...new Set(orders.filter((o) => o.status === 'cancelled' && o.cancelledBy).map((o) => o.cancelledBy as string))];
-    const cancellerRows = cancellerIds.length ? await this.users.find({ where: cancellerIds.map((id) => ({ id })) }) : [];
-    const cancellerName = new Map(cancellerRows.map((u) => [u.id, u.role === 'admin' ? 'المالك' : (u.fullName ?? null)]));
+    const cancellerIds = [
+      ...new Set(
+        orders
+          .filter((o) => o.status === 'cancelled' && o.cancelledBy)
+          .map((o) => o.cancelledBy as string),
+      ),
+    ];
+    const cancellerRows = cancellerIds.length
+      ? await this.users.find({ where: cancellerIds.map((id) => ({ id })) })
+      : [];
+    const cancellerName = new Map(
+      cancellerRows.map((u) => [
+        u.id,
+        u.role === 'admin' ? 'المالك' : (u.fullName ?? null),
+      ]),
+    );
     const items: Record<string, unknown>[] = [];
     for (const o of orders) {
-      const hist = await this.history.find({ where: { orderId: o.id }, order: { createdAt: 'ASC' } });
+      const hist = await this.history.find({
+        where: { orderId: o.id },
+        order: { createdAt: 'ASC' },
+      });
       const cashFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
       items.push({
-        kind: 'order', id: o.id, number: o.orderNumber, status: o.status,
-        vendorId: o.vendorId, vendorName: vendorNames.get(o.vendorId ?? '') ?? null,
+        kind: 'order',
+        id: o.id,
+        number: o.orderNumber,
+        status: o.status,
+        vendorId: o.vendorId,
+        vendorName: vendorNames.get(o.vendorId ?? '') ?? null,
         // Fix round 14 (note 31): `amount` is the merchant money paid
         // online — the delivery fee is NEVER inside it. The fee is cash
         // on delivery (cashOnDeliveryFee + message), 0 for pickup or for
         // a later order in a NEAR multi-merchant group (one trip = one
         // fee, carried by the anchor order).
-        amount: Number(o.total), deliveryFee: Number(o.deliveryFee),
+        amount: Number(o.total),
+        deliveryFee: Number(o.deliveryFee),
         cashOnDeliveryFee: cashFee,
         onlinePayableTotal: Number(o.total),
-        cashOnDeliveryMessageAr: cashFee > 0
-          ? `ادفع للمندوب ${cashFee} جنيه عند الاستلام`
-          : null,
+        cashOnDeliveryMessageAr:
+          cashFee > 0 ? `ادفع للمندوب ${cashFee} جنيه عند الاستلام` : null,
         deliveryGroupId: o.deliveryGroupId ?? null,
         // Fix round 14 — the receipt snapshot (what the customer
         // submitted and where it stands).
         receiptNumber: o.receiptNumber ?? null,
         receiptMethod: o.receiptMethod ?? null,
         receiptStatus: o.receiptStatus ?? null,
-        paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus,
-        paymentMode: o.paymentModeSnapshot ?? null, paymentModeSnapshot: o.paymentModeSnapshot ?? null,
-        amountDueNow: Number(o.amountDueNow ?? 0), balanceDue: Number(o.balanceDue ?? 0),
+        paymentMethod: o.paymentMethod,
+        paymentStatus: o.paymentStatus,
+        paymentMode: o.paymentModeSnapshot ?? null,
+        paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+        amountDueNow: Number(o.amountDueNow ?? 0),
+        balanceDue: Number(o.balanceDue ?? 0),
         balanceMethod: o.balanceMethod ?? null,
-        paidAmount: o.paymentStatus === 'paid' && o.receiptStatus !== 'pending' && o.receiptStatus !== 'rejected' ? Number(o.total)
-          : o.paymentStatus === 'partially_paid' ? Math.max(0, Number(o.total) - Number(o.balanceDue ?? 0)) : 0,
-        depositPaid: o.paymentStatus === 'partially_paid' ? Math.max(0, Number(o.total) - Number(o.balanceDue ?? 0)) : 0,
+        paidAmount:
+          o.paymentStatus === 'paid' &&
+          o.receiptStatus !== 'pending' &&
+          o.receiptStatus !== 'rejected'
+            ? Number(o.total)
+            : o.paymentStatus === 'partially_paid'
+              ? Math.max(0, Number(o.total) - Number(o.balanceDue ?? 0))
+              : 0,
+        depositPaid:
+          o.paymentStatus === 'partially_paid'
+            ? Math.max(0, Number(o.total) - Number(o.balanceDue ?? 0))
+            : 0,
         walletCreditApplied: Number(o.walletCreditApplied ?? 0),
         receiptConfirmedAt: o.receiptConfirmedAt ?? null,
         paymentProof: paymentProof(o as never),
         createdAt: o.createdAt,
-        timeline: hist.map((h) => ({ status: h.status, at: h.createdAt, note: h.note ?? null })),
+        timeline: hist.map((h) => ({
+          status: h.status,
+          at: h.createdAt,
+          note: h.note ?? null,
+        })),
         // Ahmed 2026-12-09 — الإلغاء يلغي الطلب كامل، ويتكتب جنبه
         // مين اللي لغاه (by/byId) والسبب (reason) ووقته (at).
-        cancel: o.status === 'cancelled' ? { reason: o.cancelReason ?? null, at: o.cancelledAt ?? null, by: o.cancelledBy ? (cancellerName.get(o.cancelledBy) ?? null) : null, byId: o.cancelledBy ?? null } : null,
-        refund: (o.paymentStatus === 'refunded' || Number(o.refundAmount ?? 0) > 0) ? { amount: o.refundAmount != null ? Number(o.refundAmount) : null, reason: o.refundReason ?? null, at: o.refundedAt ?? null } : null,
+        cancel:
+          o.status === 'cancelled'
+            ? {
+                reason: o.cancelReason ?? null,
+                at: o.cancelledAt ?? null,
+                by: o.cancelledBy
+                  ? (cancellerName.get(o.cancelledBy) ?? null)
+                  : null,
+                byId: o.cancelledBy ?? null,
+              }
+            : null,
+        refund:
+          o.paymentStatus === 'refunded' || Number(o.refundAmount ?? 0) > 0
+            ? {
+                amount: o.refundAmount != null ? Number(o.refundAmount) : null,
+                reason: o.refundReason ?? null,
+                at: o.refundedAt ?? null,
+              }
+            : null,
       });
     }
     for (const b of bookings) {
@@ -4048,11 +6328,18 @@ export class OpsService {
       // so the unified list never renders «—»/NaN for a booking whose
       // stored endTime is null.
       const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
-      const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
-      const endTime = b.endTime || (b.startTime ? addMinutes(b.startTime, durationMinutes) : null);
+      const durationMinutes =
+        r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
+      const endTime =
+        b.endTime ||
+        (b.startTime ? addMinutes(b.startTime, durationMinutes) : null);
       items.push({
-        kind: 'booking', id: b.id, number: b.bookingNumber, status: b.status,
-        vendorId, vendorName: vendorId ? (vendorNames.get(vendorId) ?? null) : null,
+        kind: 'booking',
+        id: b.id,
+        number: b.bookingNumber,
+        status: b.status,
+        vendorId,
+        vendorName: vendorId ? (vendorNames.get(vendorId) ?? null) : null,
         customerName,
         // R47 (f4) — the requester's contact, same fallback as
         // GET /bookings (account phone, else default-address phone;
@@ -4062,35 +6349,58 @@ export class OpsService {
         customerAddress: myContact.customerAddress,
         resourceName: r?.nameAr ?? p?.nameAr ?? null,
         resourceType: r?.type ?? (b.vendorId ? 'service' : null),
-        productId: b.productId ?? null, productName: p?.nameAr ?? null,
-        amount: Number(b.totalPrice), deliveryFee: 0,
+        productId: b.productId ?? null,
+        productName: p?.nameAr ?? null,
+        amount: Number(b.totalPrice),
+        deliveryFee: 0,
         // Fix round 14 — receipt snapshot + online payable (bookings
         // are prepaid-only, no delivery fee).
         onlinePayableTotal: Number(b.totalPrice),
         receiptNumber: b.receiptNumber ?? null,
         receiptMethod: b.receiptMethod ?? null,
         receiptStatus: b.receiptStatus ?? null,
-        paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
-        paymentMode: b.paymentMode ?? null, paymentModeSnapshot: b.paymentMode ?? null,
-        amountDueNow: Math.max(0, Number(b.totalPrice) - Number(b.paidAmount ?? 0)),
-        balanceDue: Math.max(0, Number(b.totalPrice) - Number(b.paidAmount ?? 0)),
+        paymentMethod: b.paymentMethod,
+        paymentStatus: b.paymentStatus,
+        paymentMode: b.paymentMode ?? null,
+        paymentModeSnapshot: b.paymentMode ?? null,
+        amountDueNow: Math.max(
+          0,
+          Number(b.totalPrice) - Number(b.paidAmount ?? 0),
+        ),
+        balanceDue: Math.max(
+          0,
+          Number(b.totalPrice) - Number(b.paidAmount ?? 0),
+        ),
         balanceMethod: b.balanceMethod ?? null,
-        paidAmount: Number(b.paidAmount ?? 0), depositPaid: Number(b.depositPaid ?? 0),
-        vendorDepositAmount: b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : null,
+        paidAmount: Number(b.paidAmount ?? 0),
+        depositPaid: Number(b.depositPaid ?? 0),
+        vendorDepositAmount:
+          b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : null,
         paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
         paidCashAmount: Number(b.paidCashAmount ?? 0),
         receiptConfirmedAt: b.receiptConfirmedAt ?? null,
         paymentProof: paymentProof(b as never),
-        date: b.date, startTime: b.startTime, endTime,
+        date: b.date,
+        startTime: b.startTime,
+        endTime,
         emergencyRecovery: b.emergencyRecovery ?? null,
-        durationMinutes, slotMinutes,
-        startHour: hourNum(b.startTime), endHour: hourNum(endTime),
+        durationMinutes,
+        slotMinutes,
+        startHour: hourNum(b.startTime),
+        endHour: hourNum(endTime),
         createdAt: b.createdAt,
         timeline: [
-          { status: 'awaiting_payment_confirmation', at: b.createdAt, note: 'Booking created' },
-          ...(b.status !== 'awaiting_payment_confirmation' ? [{ status: b.status, at: b.updatedAt, note: null }] : []),
+          {
+            status: 'awaiting_payment_confirmation',
+            at: b.createdAt,
+            note: 'Booking created',
+          },
+          ...(b.status !== 'awaiting_payment_confirmation'
+            ? [{ status: b.status, at: b.updatedAt, note: null }]
+            : []),
         ],
-        cancel: b.status === 'cancelled' ? { reason: null, at: b.updatedAt } : null,
+        cancel:
+          b.status === 'cancelled' ? { reason: null, at: b.updatedAt } : null,
         refund: null,
       });
     }
@@ -4100,35 +6410,56 @@ export class OpsService {
     for (const vr of viewings) {
       const r = vr.resourceId ? resById.get(vr.resourceId) : undefined;
       items.push({
-        kind: 'viewing', id: vr.id, number: vr.requestNumber, status: vr.status,
-        vendorId: vr.vendorId, vendorName: vendorNames.get(vr.vendorId) ?? null,
+        kind: 'viewing',
+        id: vr.id,
+        number: vr.requestNumber,
+        status: vr.status,
+        vendorId: vr.vendorId,
+        vendorName: vendorNames.get(vr.vendorId) ?? null,
         customerName,
         resourceName: r?.nameAr ?? null,
         resourceType: r?.type ?? null,
-        amount: 0, deliveryFee: 0,
-        paymentMethod: null, paymentStatus: null,
-        date: vr.date, startTime: vr.startTime, endTime: vr.endTime,
-        startHour: hourNum(vr.startTime), endHour: hourNum(vr.endTime),
+        amount: 0,
+        deliveryFee: 0,
+        paymentMethod: null,
+        paymentStatus: null,
+        date: vr.date,
+        startTime: vr.startTime,
+        endTime: vr.endTime,
+        startHour: hourNum(vr.startTime),
+        endHour: hourNum(vr.endTime),
         createdAt: vr.createdAt,
         timeline: [
           { status: 'pending', at: vr.createdAt, note: 'Viewing requested' },
-          ...(vr.status !== 'pending' ? [{ status: vr.status, at: vr.updatedAt, note: null }] : []),
+          ...(vr.status !== 'pending'
+            ? [{ status: vr.status, at: vr.updatedAt, note: null }]
+            : []),
         ],
-        cancel: vr.status === 'cancelled' ? { reason: null, at: vr.updatedAt } : null,
+        cancel:
+          vr.status === 'cancelled' ? { reason: null, at: vr.updatedAt } : null,
         refund: null,
       });
     }
-    items.sort((a, b) => new Date(b.createdAt as string).getTime() - new Date(a.createdAt as string).getTime());
+    items.sort(
+      (a, b) =>
+        new Date(b.createdAt as string).getTime() -
+        new Date(a.createdAt as string).getTime(),
+    );
     return items;
   }
 
   // ---------------- DEPARTMENTS & EMPLOYEES (§4) ----------------
-  listDepartments() { return this.departments.find({ order: { nameAr: 'ASC' } }); }
+  listDepartments() {
+    return this.departments.find({ order: { nameAr: 'ASC' } });
+  }
   async createDepartment(dto: DepartmentDto) {
     try {
       return await this.departments.save(this.departments.create(dto));
     } catch (e) {
-      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+      if (
+        e instanceof QueryFailedError &&
+        (e as QueryFailedError & { code?: string }).code === '23505'
+      ) {
         throw new ConflictException('الإدارة دي موجودة أصلًا');
       }
       throw e;
@@ -4140,7 +6471,8 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الإدارة غير موجودة');
     const d = await this.departments.findOne({ where: { id } });
     if (!d) throw new NotFoundException('الإدارة غير موجودة');
-    Object.assign(d, dto); return this.departments.save(d);
+    Object.assign(d, dto);
+    return this.departments.save(d);
   }
   async deleteDepartment(id: string, user: AuthedUser) {
     // حذف القسم بكود المسار departments.manage (كان
@@ -4151,10 +6483,15 @@ export class OpsService {
     const d = await this.departments.findOne({ where: { id } });
     if (!d) throw new NotFoundException('الإدارة غير موجودة');
     const used = await this.employees.count({ where: { departmentId: id } });
-    if (used > 0) throw new BadRequestException(`الإدارة دي فيها ${used} موظف — انقلهم الأول`);
+    if (used > 0)
+      throw new BadRequestException(
+        `الإدارة دي فيها ${used} موظف — انقلهم الأول`,
+      );
     await this.departments.remove(d);
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
-    await this.log(user.id, 'department.deleted', 'department', id, { nameAr: d.nameAr });
+    await this.log(user.id, 'department.deleted', 'department', id, {
+      nameAr: d.nameAr,
+    });
     return { deleted: true };
   }
 
@@ -4163,17 +6500,24 @@ export class OpsService {
    *  ولا في موظف صلاحياته أعلى منه (assertCanActOnUser). منح
    *  الصلاحيات نفسه (إسناد دور/تعديل صلاحيات) يفضل لمالك المنصة
    *  بس في مساراته — إنشاء سجل موظف لا يمنح أي صلاحية. */
-  private async assertEmployeeDelegateTarget(user: AuthedUser, targetUserId: string) {
+  private async assertEmployeeDelegateTarget(
+    user: AuthedUser,
+    targetUserId: string,
+  ) {
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return;
     if (targetUserId === user.id) {
-      throw new ForbiddenException('ممنوع تتصرف في سجل موظفك أنت بصلاحية مفوَّضة — حماية التسلسل');
+      throw new ForbiddenException(
+        'ممنوع تتصرف في سجل موظفك أنت بصلاحية مفوَّضة — حماية التسلسل',
+      );
     }
     const target = await this.users.findOne({ where: { id: targetUserId } });
     if (target?.role === 'admin') {
-      throw new ForbiddenException('ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل');
+      throw new ForbiddenException(
+        'ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل',
+      );
     }
-    if (await isManagerOf(this.ds as never, user.id, targetUserId)) {
+    if (await isManagerOf(this.ds, user.id, targetUserId)) {
       throw new ForbiddenException('ممنوع تتصرف في حساب مديرك — حماية التسلسل');
     }
     await assertCanActOnUser(this.ds, user, targetUserId);
@@ -4186,7 +6530,8 @@ export class OpsService {
     await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: non-UUID user/department/manager ids must 404, never reach Postgres as uuid casts and 500.
-    if (!UUID_RE.test(dto.userId)) throw new NotFoundException('المستخدم غير موجود');
+    if (!UUID_RE.test(dto.userId))
+      throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     await this.assertEmployeeDelegateTarget(user, u.id);
@@ -4198,33 +6543,56 @@ export class OpsService {
     if (dup) throw new ConflictException('المستخدم ده عنده سجل موظف أصلًا');
     if (dto.departmentId) {
       // R55: a non-UUID departmentId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.departmentId)) throw new NotFoundException('الإدارة غير موجودة');
-      const d = await this.departments.findOne({ where: { id: dto.departmentId } });
+      if (!UUID_RE.test(dto.departmentId))
+        throw new NotFoundException('الإدارة غير موجودة');
+      const d = await this.departments.findOne({
+        where: { id: dto.departmentId },
+      });
       if (!d) throw new NotFoundException('الإدارة غير موجودة');
     }
     if (dto.managerId) {
       // R55: a non-UUID managerId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.managerId)) throw new NotFoundException('سجل موظف المدير غير موجود');
+      if (!UUID_RE.test(dto.managerId))
+        throw new NotFoundException('سجل موظف المدير غير موجود');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
     }
     try {
-      const e = await this.employees.save(this.employees.create({
-        userId: dto.userId, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
-        managerId: dto.managerId, hireDate: dto.hireDate ?? null, accountStatus: 'active',
-      }));
-      await this.empActivity.save(this.empActivity.create({
-        employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
-      }));
-      await this.log(user.id, 'employee.created', 'employee', e.id, { userId: dto.userId, jobTitle: dto.jobTitle });
+      const e = await this.employees.save(
+        this.employees.create({
+          userId: dto.userId,
+          jobTitle: dto.jobTitle,
+          departmentId: dto.departmentId,
+          managerId: dto.managerId,
+          hireDate: dto.hireDate ?? null,
+          accountStatus: 'active',
+        }),
+      );
+      await this.empActivity.save(
+        this.empActivity.create({
+          employeeId: e.id,
+          action: 'employee.created',
+          details: { by: user.id, jobTitle: dto.jobTitle },
+        }),
+      );
+      await this.log(user.id, 'employee.created', 'employee', e.id, {
+        userId: dto.userId,
+        jobTitle: dto.jobTitle,
+      });
       // R35 (S11-D-06) — employee creation was audit-only; the owner
       // is now notified too.
-      await this.notifyAdmins('employee', 'موظف جديد',
+      await this.notifyAdmins(
+        'employee',
+        'موظف جديد',
         `موظف جديد: «${u.fullName}» — ${dto.jobTitle}`,
-        { employeeId: e.id, userId: dto.userId, customerName: u.fullName });
+        { employeeId: e.id, userId: dto.userId, customerName: u.fullName },
+      );
       return e;
     } catch (e) {
-      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+      if (
+        e instanceof QueryFailedError &&
+        (e as QueryFailedError & { code?: string }).code === '23505'
+      ) {
         throw new ConflictException('المستخدم ده عنده سجل موظف أصلًا');
       }
       throw e;
@@ -4236,16 +6604,38 @@ export class OpsService {
   async listEmployees(opts: { q?: string; from?: string; to?: string } = {}) {
     const list = await this.employees.find({ order: { createdAt: 'DESC' } });
     const users = await this.users.find();
-    const uById = new Map(users.map((u) => [u.id, { phone: u.phone, fullName: u.fullName, role: u.role, status: u.status, customRoleId: u.customRoleId ?? null, customRoleExpiresAt: u.customRoleExpiresAt ?? null }]));
+    const uById = new Map(
+      users.map((u) => [
+        u.id,
+        {
+          phone: u.phone,
+          fullName: u.fullName,
+          role: u.role,
+          status: u.status,
+          customRoleId: u.customRoleId ?? null,
+          customRoleExpiresAt: u.customRoleExpiresAt ?? null,
+        },
+      ]),
+    );
     const deps = await this.departments.find();
     const dById = new Map(deps.map((d) => [d.id, d.nameAr]));
-    let out = list.map((e) => ({ ...e, customRoleId: uById.get(e.userId)?.customRoleId ?? null, customRoleExpiresAt: uById.get(e.userId)?.customRoleExpiresAt ?? null, user: uById.get(e.userId) ?? null, departmentName: e.departmentId ? (dById.get(e.departmentId) ?? null) : null }));
+    let out = list.map((e) => ({
+      ...e,
+      customRoleId: uById.get(e.userId)?.customRoleId ?? null,
+      customRoleExpiresAt: uById.get(e.userId)?.customRoleExpiresAt ?? null,
+      user: uById.get(e.userId) ?? null,
+      departmentName: e.departmentId
+        ? (dById.get(e.departmentId) ?? null)
+        : null,
+    }));
     if (opts.q?.trim()) {
       const needle = opts.q.trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
-      out = out.filter((e) =>
-        (e.user?.fullName ?? '').toLowerCase().includes(needle)
-        || (e.user?.phone ?? '').includes(needle)
-        || e.jobTitle.toLowerCase().includes(needle));
+      out = out.filter(
+        (e) =>
+          (e.user?.fullName ?? '').toLowerCase().includes(needle) ||
+          (e.user?.phone ?? '').includes(needle) ||
+          e.jobTitle.toLowerCase().includes(needle),
+      );
     }
     if (opts.from || opts.to) {
       out = out.filter((e) => {
@@ -4265,10 +6655,20 @@ export class OpsService {
     if (!e) throw new NotFoundException('الموظف غير موجود');
     return e;
   }
-  async updateEmployee(id: string, user: AuthedUser, rawDto: UpdateEmployeeDto) {
+  async updateEmployee(
+    id: string,
+    user: AuthedUser,
+    rawDto: UpdateEmployeeDto,
+  ) {
     // R4-D460: userId/id are NOT writable — Object.assign below only
     // ever sees this whitelist.
-    const dto = pickAllowed(rawDto, ['jobTitle', 'departmentId', 'managerId', 'hireDate', 'accountStatus']);
+    const dto = pickAllowed(rawDto, [
+      'jobTitle',
+      'departmentId',
+      'managerId',
+      'hireDate',
+      'accountStatus',
+    ]);
     // تغيير حالة حساب الموظف (تفعيل/إيقاف/إنهاء) أو مديره بكود
     // المسار employees.manage (المالك أو ممنوحه) — بسقف التسلسل
     // تحت: لا نفسه ولا المالك ولا مديره ولا الأعلى صلاحية.
@@ -4288,9 +6688,14 @@ export class OpsService {
     // للعمل إعادة تعيين صريحة (سجل/دعوة جديدة + إسناد دور)، مش قلب
     // الحالة لـ active في صمت بعد ما الإنهاء سحب الدور. تكرار
     // terminated نفسه مسموح (idempotent، بيفرض سحب الدور كل مرة).
-    if (e.accountStatus === 'terminated' && dto.accountStatus !== undefined
-      && dto.accountStatus !== 'terminated') {
-      throw new ConflictException('خدمة الموظف منتهية — الرجوع للعمل يكون بتعيين جديد صريح، مش بتفعيل السجل القديم');
+    if (
+      e.accountStatus === 'terminated' &&
+      dto.accountStatus !== undefined &&
+      dto.accountStatus !== 'terminated'
+    ) {
+      throw new ConflictException(
+        'خدمة الموظف منتهية — الرجوع للعمل يكون بتعيين جديد صريح، مش بتفعيل السجل القديم',
+      );
     }
     // سقف التسلسل: تغيير managerId إعادة رسم للتسلسل نفسه — الممنوح
     // ما يمسحش مديره من سجله هو (managerId: null على نفسه) ففحص
@@ -4306,31 +6711,40 @@ export class OpsService {
     // was linked to his account.
     if (dto.accountStatus === 'terminated') {
       const linked = await this.users.findOne({ where: { id: e.userId } });
-      if (linked?.role === 'admin') throw new ForbiddenException('ماينفعش إنهاء خدمة مالك المنصة');
+      if (linked?.role === 'admin')
+        throw new ForbiddenException('ماينفعش إنهاء خدمة مالك المنصة');
       if (await isManagerOf(this.ds, user.id, e.userId)) {
         throw new ForbiddenException('ممنوع تنهي خدمة مديرك — حماية التسلسل');
       }
     }
     if (dto.departmentId) {
       // R55: a non-UUID departmentId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.departmentId)) throw new NotFoundException('الإدارة غير موجودة');
-      const d = await this.departments.findOne({ where: { id: dto.departmentId } });
+      if (!UUID_RE.test(dto.departmentId))
+        throw new NotFoundException('الإدارة غير موجودة');
+      const d = await this.departments.findOne({
+        where: { id: dto.departmentId },
+      });
       if (!d) throw new NotFoundException('الإدارة غير موجودة');
     }
     if (dto.managerId) {
       // R55: a non-UUID managerId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.managerId)) throw new NotFoundException('سجل موظف المدير غير موجود');
+      if (!UUID_RE.test(dto.managerId))
+        throw new NotFoundException('سجل موظف المدير غير موجود');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
-      if (dto.managerId === id) throw new BadRequestException('الموظف ماينفعش يكون مدير نفسه');
+      if (dto.managerId === id)
+        throw new BadRequestException('الموظف ماينفعش يكون مدير نفسه');
       // منع دورات التسلسل (A مدير B وB مدير A): فحص المدير بيمشي
       // السلسلة لفوق، والدورة بتكسر معنى التسلسل كله.
       let cursor: Employee | null = m;
       const seenMgr = new Set<string>();
       while (cursor?.managerId && !seenMgr.has(cursor.managerId)) {
-        if (cursor.managerId === id) throw new BadRequestException('ماينفعش تعمل دورة في تسلسل المديرين');
+        if (cursor.managerId === id)
+          throw new BadRequestException('ماينفعش تعمل دورة في تسلسل المديرين');
         seenMgr.add(cursor.managerId);
-        cursor = await this.employees.findOne({ where: { id: cursor.managerId } });
+        cursor = await this.employees.findOne({
+          where: { id: cursor.managerId },
+        });
       }
     }
     const prevAccountStatus = e.accountStatus;
@@ -4340,9 +6754,16 @@ export class OpsService {
     // suspending/terminating an employee revokes ALL his sessions at
     // once — like account suspension — not only his staff powers on
     // the next request. Reactivation never resurrects old sessions.
-    if ((dto.accountStatus === 'suspended' || dto.accountStatus === 'terminated')
-      && prevAccountStatus !== dto.accountStatus) {
-      await revokeAllUserSessions(this.ds, e.userId, `employee-${dto.accountStatus}`);
+    if (
+      (dto.accountStatus === 'suspended' ||
+        dto.accountStatus === 'terminated') &&
+      prevAccountStatus !== dto.accountStatus
+    ) {
+      await revokeAllUserSessions(
+        this.ds,
+        e.userId,
+        `employee-${dto.accountStatus}`,
+      );
     }
     // Role-audit fix round (terminated-employee customRoleId) — a
     // terminated employee kept his directly assigned custom role
@@ -4373,11 +6794,26 @@ export class OpsService {
       }
     }
     // Employee record/permission change: force reconnect+resync.
-    try { this.realtime?.closeUser(e.userId, 'permissions-changed'); } catch { /* */ }
-    await this.empActivity.save(this.empActivity.create({
-      employeeId: id, action: 'employee.updated', details: { by: user.id, changes: dto, ...(roleCleared ? { roleCleared: true } : {}) },
-    }));
-    await this.log(user.id, 'employee.updated', 'employee', id, { changes: dto, ...(roleCleared ? { roleCleared: true } : {}) });
+    try {
+      this.realtime?.closeUser(e.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    await this.empActivity.save(
+      this.empActivity.create({
+        employeeId: id,
+        action: 'employee.updated',
+        details: {
+          by: user.id,
+          changes: dto,
+          ...(roleCleared ? { roleCleared: true } : {}),
+        },
+      }),
+    );
+    await this.log(user.id, 'employee.updated', 'employee', id, {
+      changes: dto,
+      ...(roleCleared ? { roleCleared: true } : {}),
+    });
     return saved;
   }
   /** Fix round 23 (X4) — owner-only hard delete of a TERMINATED
@@ -4402,9 +6838,11 @@ export class OpsService {
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
     await this.assertEmployeeDelegateTarget(user, e.userId);
-    if (e.accountStatus !== 'terminated') throw new ConflictException('مسح سجل الموظف للمنتهية خدمته بس');
+    if (e.accountStatus !== 'terminated')
+      throw new ConflictException('مسح سجل الموظف للمنتهية خدمته بس');
     const linked = await this.users.findOne({ where: { id: e.userId } });
-    if (linked?.role === 'admin') throw new ForbiddenException('ماينفعش مسح مالك المنصة');
+    if (linked?.role === 'admin')
+      throw new ForbiddenException('ماينفعش مسح مالك المنصة');
     if (await isManagerOf(this.ds, user.id, e.userId)) {
       throw new ForbiddenException('ممنوع تمسح سجل مديرك — حماية التسلسل');
     }
@@ -4434,9 +6872,24 @@ export class OpsService {
       linked.customRoleExpiresAt = null;
       await this.users.save(linked);
     }
-    try { this.realtime?.closeUser(e.userId, 'permissions-changed'); } catch { /* */ }
-    await this.log(user.id, 'employee.deleted', 'employee', id, { userId: e.userId, jobTitle: e.jobTitle, roleCleared });
-    return { deleted: true, employeeId: id, userId: e.userId, jobTitle: e.jobTitle, activityDeleted: activity.affected ?? 0, roleCleared };
+    try {
+      this.realtime?.closeUser(e.userId, 'permissions-changed');
+    } catch {
+      /* */
+    }
+    await this.log(user.id, 'employee.deleted', 'employee', id, {
+      userId: e.userId,
+      jobTitle: e.jobTitle,
+      roleCleared,
+    });
+    return {
+      deleted: true,
+      employeeId: id,
+      userId: e.userId,
+      jobTitle: e.jobTitle,
+      activityDeleted: activity.affected ?? 0,
+      roleCleared,
+    };
   }
   /** Owner creates an employee + login account in one call. The temporary
    *  password is returned ONCE — the owner shows it to the employee, who
@@ -4467,7 +6920,8 @@ export class OpsService {
     let existingUser = false;
     if (dto.userId) {
       // R55: a non-UUID userId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.userId)) throw new NotFoundException('المستخدم غير موجود');
+      if (!UUID_RE.test(dto.userId))
+        throw new NotFoundException('المستخدم غير موجود');
       target = await this.users.findOne({ where: { id: dto.userId } });
       if (!target) throw new NotFoundException('المستخدم غير موجود');
       if (dto.phone && target.phone && phone !== target.phone) {
@@ -4480,67 +6934,128 @@ export class OpsService {
     }
     if (dto.departmentId) {
       // R55: a non-UUID departmentId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.departmentId)) throw new NotFoundException('الإدارة غير موجودة');
-      const d = await this.departments.findOne({ where: { id: dto.departmentId } });
+      if (!UUID_RE.test(dto.departmentId))
+        throw new NotFoundException('الإدارة غير موجودة');
+      const d = await this.departments.findOne({
+        where: { id: dto.departmentId },
+      });
       if (!d) throw new NotFoundException('الإدارة غير موجودة');
     }
     if (dto.managerId) {
       // R55: a non-UUID managerId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.managerId)) throw new NotFoundException('سجل موظف المدير غير موجود');
+      if (!UUID_RE.test(dto.managerId))
+        throw new NotFoundException('سجل موظف المدير غير موجود');
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
     }
     if (target) {
       // ربط حساب موجود: لا نفسه ولا المالك ولا مديره ولا الأعلى.
       await this.assertEmployeeDelegateTarget(user, target.id);
-      const dup = await this.employees.findOne({ where: { userId: target.id } });
+      const dup = await this.employees.findOne({
+        where: { userId: target.id },
+      });
       if (dup) throw new ConflictException('المستخدم ده عنده سجل موظف أصلًا');
     }
     if (existingUser && target) {
       try {
-        const e = await this.employees.save(this.employees.create({
-          userId: target.id, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
-          managerId: dto.managerId, hireDate: dto.hireDate ?? null, accountStatus: 'active',
-        }));
-        await this.empActivity.save(this.empActivity.create({
-          employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle, existingUser: true },
-        }));
-        await this.log(user.id, 'employee.created', 'employee', e.id, { userId: target.id, jobTitle: dto.jobTitle, existingUser: true });
-        await this.notifyAdmins('employee', 'موظف جديد',
+        const e = await this.employees.save(
+          this.employees.create({
+            userId: target.id,
+            jobTitle: dto.jobTitle,
+            departmentId: dto.departmentId,
+            managerId: dto.managerId,
+            hireDate: dto.hireDate ?? null,
+            accountStatus: 'active',
+          }),
+        );
+        await this.empActivity.save(
+          this.empActivity.create({
+            employeeId: e.id,
+            action: 'employee.created',
+            details: {
+              by: user.id,
+              jobTitle: dto.jobTitle,
+              existingUser: true,
+            },
+          }),
+        );
+        await this.log(user.id, 'employee.created', 'employee', e.id, {
+          userId: target.id,
+          jobTitle: dto.jobTitle,
+          existingUser: true,
+        });
+        await this.notifyAdmins(
+          'employee',
+          'موظف جديد',
           `موظف جديد: «${target.fullName}» — ${dto.jobTitle}`,
-          { employeeId: e.id, userId: target.id, customerName: target.fullName });
-        return { employee: e, userId: target.id, tempPassword: null, existingUser: true };
+          {
+            employeeId: e.id,
+            userId: target.id,
+            customerName: target.fullName,
+          },
+        );
+        return {
+          employee: e,
+          userId: target.id,
+          tempPassword: null,
+          existingUser: true,
+        };
       } catch (e) {
-        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        if (
+          e instanceof QueryFailedError &&
+          (e as QueryFailedError & { code?: string }).code === '23505'
+        ) {
           throw new ConflictException('المستخدم ده عنده سجل موظف أصلًا');
         }
         throw e;
       }
     }
     const tempPassword = this.makeTempPassword();
-    const u = await this.users.save(this.users.create({
-      phone, email: dto.email?.trim().toLowerCase() || null,
-      passwordHash: await bcrypt.hash(tempPassword, 10),
-      fullName: dto.fullName, role: 'customer', mustChangePassword: true,
-      // R35 (S11-D-01): owner-created employee accounts are owner-vouched
-      // — the owner created them in person and hands over the temp
-      // password, so they count as activated (they must still change
-      // the temp password on first use; the guard enforces that).
-      // Role-audit fix round (F27): record the vouch as the activation
-      // method, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
-      phoneVerified: true, activationMethod: 'manual',
-    }));
-    const e = await this.employees.save(this.employees.create({
-      userId: u.id, jobTitle: dto.jobTitle, departmentId: dto.departmentId,
-      managerId: dto.managerId, hireDate: dto.hireDate ?? null, accountStatus: 'active',
-    }));
-    await this.empActivity.save(this.empActivity.create({
-      employeeId: e.id, action: 'employee.created', details: { by: user.id, jobTitle: dto.jobTitle },
-    }));
-    await this.log(user.id, 'employee.created', 'employee', e.id, { userId: u.id, jobTitle: dto.jobTitle });
-    await this.notifyAdmins('employee', 'موظف جديد',
+    const u = await this.users.save(
+      this.users.create({
+        phone,
+        email: dto.email?.trim().toLowerCase() || null,
+        passwordHash: await bcrypt.hash(tempPassword, 10),
+        fullName: dto.fullName,
+        role: 'customer',
+        mustChangePassword: true,
+        // R35 (S11-D-01): owner-created employee accounts are owner-vouched
+        // — the owner created them in person and hands over the temp
+        // password, so they count as activated (they must still change
+        // the temp password on first use; the guard enforces that).
+        // Role-audit fix round (F27): record the vouch as the activation
+        // method, so the UI says «مفعّل من الإدارة», never «بكود التفعيل».
+        phoneVerified: true,
+        activationMethod: 'manual',
+      }),
+    );
+    const e = await this.employees.save(
+      this.employees.create({
+        userId: u.id,
+        jobTitle: dto.jobTitle,
+        departmentId: dto.departmentId,
+        managerId: dto.managerId,
+        hireDate: dto.hireDate ?? null,
+        accountStatus: 'active',
+      }),
+    );
+    await this.empActivity.save(
+      this.empActivity.create({
+        employeeId: e.id,
+        action: 'employee.created',
+        details: { by: user.id, jobTitle: dto.jobTitle },
+      }),
+    );
+    await this.log(user.id, 'employee.created', 'employee', e.id, {
+      userId: u.id,
+      jobTitle: dto.jobTitle,
+    });
+    await this.notifyAdmins(
+      'employee',
+      'موظف جديد',
       `موظف جديد: «${u.fullName}» — ${dto.jobTitle}`,
-      { employeeId: e.id, userId: u.id, customerName: u.fullName });
+      { employeeId: e.id, userId: u.id, customerName: u.fullName },
+    );
     return { employee: e, tempPassword };
   }
   /** Owner re-issues a temporary password any time (old one stops working).
@@ -4555,7 +7070,6 @@ export class OpsService {
    *  The DB-role owner check closes that chain; the tokenVersion bump
    *  kills every already-issued token for the account at once. */
   async tempPasswordForEmployee(id: string, user: AuthedUser) {
-    const caller = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -4577,26 +7091,44 @@ export class OpsService {
     // must die with it, not linger behind the mustChangePassword gate.
     // revokeAllUserSessions also bumps tokenVersion (no double bump).
     await revokeAllUserSessions(this.ds, u.id, 'employee-password-reset');
-    try { this.realtime?.closeUser(u.id, 'password-reset'); } catch { /* */ }
-    await this.empActivity.save(this.empActivity.create({
-      employeeId: id, action: 'employee.password_reset', details: { by: user.id },
-    }));
+    try {
+      this.realtime?.closeUser(u.id, 'password-reset');
+    } catch {
+      /* */
+    }
+    await this.empActivity.save(
+      this.empActivity.create({
+        employeeId: id,
+        action: 'employee.password_reset',
+        details: { by: user.id },
+      }),
+    );
     await this.log(user.id, 'employee.password_reset', 'employee', id, {});
     // F32 (notifs-matrix): a password reset is a security event the
     // account holder must hear about — the temp password reaches him
     // out of band, but the bell must record that the owner reset it.
-    await this.notify(u.id, 'account', 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+    await this.notify(
+      u.id,
+      'account',
+      'تمت إعادة تعيين كلمة المرور الخاصة بك',
       'أعاد مالك المنصة تعيين كلمة المرور الخاصة بحسابك — استخدم كلمة المرور المؤقتة التي سلّمها لك ثم غيّرها فور تسجيل الدخول',
-      { senderName: 'مالك المنصة' });
+      { senderName: 'مالك المنصة' },
+    );
     return { tempPassword };
   }
-  async resetEmployeePassword(id: string, user: AuthedUser, newPassword: string) {
-    if (!newPassword || newPassword.length < 6) throw new BadRequestException('كلمة المرور الجديدة لازم تكون 6 حروف على الأقل');
+  async resetEmployeePassword(
+    id: string,
+    user: AuthedUser,
+    newPassword: string,
+  ) {
+    if (!newPassword || newPassword.length < 6)
+      throw new BadRequestException(
+        'كلمة المرور الجديدة لازم تكون 6 حروف على الأقل',
+      );
     assertPasswordByteCap(newPassword); // R4-D463: bcrypt 72-byte cap (set only)
     // Security finish-line (2026-12-07): owner-only, like
     // tempPasswordForEmployee above — a grantable `employees.manage`
     // must never be enough to set another person's password.
-    const caller = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -4616,15 +7148,27 @@ export class OpsService {
     // Revoke every already-issued token (see tempPasswordForEmployee).
     // revokeAllUserSessions also bumps tokenVersion (no double bump).
     await revokeAllUserSessions(this.ds, u.id, 'employee-password-reset');
-    try { this.realtime?.closeUser(u.id, 'password-reset'); } catch { /* */ }
-    await this.empActivity.save(this.empActivity.create({
-      employeeId: id, action: 'employee.password_reset', details: { by: user.id },
-    }));
+    try {
+      this.realtime?.closeUser(u.id, 'password-reset');
+    } catch {
+      /* */
+    }
+    await this.empActivity.save(
+      this.empActivity.create({
+        employeeId: id,
+        action: 'employee.password_reset',
+        details: { by: user.id },
+      }),
+    );
     await this.log(user.id, 'employee.password_reset', 'employee', id, {});
     // F32 (notifs-matrix): same security notice as tempPasswordForEmployee above.
-    await this.notify(u.id, 'account', 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+    await this.notify(
+      u.id,
+      'account',
+      'تمت إعادة تعيين كلمة المرور الخاصة بك',
       'أعاد مالك المنصة تعيين كلمة المرور الخاصة بحسابك — استخدم كلمة المرور الجديدة التي سلّمها لك ثم غيّرها فور تسجيل الدخول',
-      { senderName: 'مالك المنصة' });
+      { senderName: 'مالك المنصة' },
+    );
     return { reset: true };
   }
   async employeeActivity(id: string) {
@@ -4632,7 +7176,11 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
-    return this.empActivity.find({ where: { employeeId: id }, order: { createdAt: 'DESC' }, take: 200 });
+    return this.empActivity.find({
+      where: { employeeId: id },
+      order: { createdAt: 'DESC' },
+      take: 200,
+    });
   }
 
   // ---------------- عمولة الموظف على التجار اللي جابهم ----------------
@@ -4644,7 +7192,10 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
-    if (e.accountStatus !== 'active') throw new BadRequestException('الموظف النشط بس هو اللي يقدر يجلب أنشطة ويكسب عمولة');
+    if (e.accountStatus !== 'active')
+      throw new BadRequestException(
+        'الموظف النشط بس هو اللي يقدر يجلب أنشطة ويكسب عمولة',
+      );
     return e;
   }
 
@@ -4656,25 +7207,38 @@ export class OpsService {
 
   /** المالك بس: تعيين/تغيير الموظف اللي جاب التاجر (تصحيح بعد
    *  الاعتماد). employeeId null = «مباشر / مفيش موظف». تدقيق. */
-  async setVendorRecruiter(vendorId: string, employeeId: string | null | undefined, admin: AuthedUser) {
+  async setVendorRecruiter(
+    vendorId: string,
+    employeeId: string | null | undefined,
+    admin: AuthedUser,
+  ) {
     await this.assertOwner(admin, 'employee_commissions.manage');
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    const emp = employeeId ? await this.requireActiveEmployee(employeeId) : null;
+    const emp = employeeId
+      ? await this.requireActiveEmployee(employeeId)
+      : null;
     await assertNotSelfDealing(this.ds, admin, emp?.userId);
     const prev = v.recruitedByEmployeeId ?? null;
     v.recruitedByEmployeeId = emp ? emp.id : null;
     await this.vendors.save(v);
     await this.log(admin.id, 'vendor.recruiter_changed', 'vendor', vendorId, {
-      nameAr: v.nameAr, fromEmployeeId: prev, toEmployeeId: v.recruitedByEmployeeId,
+      nameAr: v.nameAr,
+      fromEmployeeId: prev,
+      toEmployeeId: v.recruitedByEmployeeId,
     });
     return { vendorId, recruitedByEmployeeId: v.recruitedByEmployeeId };
   }
 
   /** المالك بس: نسبة عمولة موظف (0–100). سطر تاريخ جديد يسري من
    *  الآن لقدام؛ السطور القديمة تبقى لتاريخها (مش بأثر رجعي). تدقيق. */
-  async setEmployeeCommissionRate(employeeId: string, ratePercent: number, admin: AuthedUser) {
+  async setEmployeeCommissionRate(
+    employeeId: string,
+    ratePercent: number,
+    admin: AuthedUser,
+  ) {
     await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
     await assertNotSelfDealing(this.ds, admin, emp.userId);
@@ -4682,39 +7246,72 @@ export class OpsService {
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
       throw new BadRequestException('نسبة العمولة لازم تكون رقمًا بين 0 و100');
     }
-    const row = await this.empCommRates.save(this.empCommRates.create({
-      employeeId: emp.id, ratePercent: rate, effectiveFrom: new Date(), createdById: admin.id,
-    }));
-    await this.log(admin.id, 'employee.commission_rate_set', 'employee', emp.id, {
-      name: await this.employeeDisplayName(emp), ratePercent: rate,
-    });
+    const row = await this.empCommRates.save(
+      this.empCommRates.create({
+        employeeId: emp.id,
+        ratePercent: rate,
+        effectiveFrom: new Date(),
+        createdById: admin.id,
+      }),
+    );
+    await this.log(
+      admin.id,
+      'employee.commission_rate_set',
+      'employee',
+      emp.id,
+      {
+        name: await this.employeeDisplayName(emp),
+        ratePercent: rate,
+      },
+    );
     // Sections audit: the employee's own commission rate changed
     // silently — money terms must reach the person they bind.
     if (emp.userId && emp.userId !== admin.id) {
-      await this.notify(emp.userId, 'employee', 'اتحدّثت نسبة عمولتك',
+      await this.notify(
+        emp.userId,
+        'employee',
+        'اتحدّثت نسبة عمولتك',
         `نسبة عمولتك بقت ${rate}% من دلوقتي`,
-        { employeeId: emp.id, senderName: 'مالك المنصة' });
+        { employeeId: emp.id, senderName: 'مالك المنصة' },
+      );
     }
-    return { employeeId: emp.id, ratePercent: rate, effectiveFrom: row.effectiveFrom, id: row.id };
+    return {
+      employeeId: emp.id,
+      ratePercent: rate,
+      effectiveFrom: row.effectiveFrom,
+      id: row.id,
+    };
   }
 
   /** النسبة الحالية لموظف + تاريخ نسبه (لملف الموظف). المالك أو
    *  الموظف نفسه؛ غيرهما 403. */
   async getEmployeeCommissionRate(employeeId: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    const own = await this.employees.findOne({ where: { userId: user.id, accountStatus: 'active' } });
+    const own = await this.employees.findOne({
+      where: { userId: user.id, accountStatus: 'active' },
+    });
     if (dbUser?.role !== 'admin' && (!own || own.id !== employeeId)) {
       throw new ForbiddenException('نسبة العمولة دي مش بتاعتك');
     }
-    if (!UUID_RE.test(employeeId)) throw new NotFoundException('الموظف غير موجود');
+    if (!UUID_RE.test(employeeId))
+      throw new NotFoundException('الموظف غير موجود');
     const emp = await this.employees.findOne({ where: { id: employeeId } });
     if (!emp) throw new NotFoundException('الموظف غير موجود');
-    const rows = await this.empCommRates.find({ where: { employeeId }, order: { effectiveFrom: 'DESC', createdAt: 'DESC' } });
+    const rows = await this.empCommRates.find({
+      where: { employeeId },
+      order: { effectiveFrom: 'DESC', createdAt: 'DESC' },
+    });
     const current = rows.length ? Number(rows[0].ratePercent) : 0;
     return {
-      employeeId, employeeName: await this.employeeDisplayName(emp),
-      currentRate: current, effectiveFrom: rows[0]?.effectiveFrom ?? null,
-      history: rows.map((r) => ({ id: r.id, ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom })),
+      employeeId,
+      employeeName: await this.employeeDisplayName(emp),
+      currentRate: current,
+      effectiveFrom: rows[0]?.effectiveFrom ?? null,
+      history: rows.map((r) => ({
+        id: r.id,
+        ratePercent: Number(r.ratePercent),
+        effectiveFrom: r.effectiveFrom,
+      })),
     };
   }
 
@@ -4730,18 +7327,29 @@ export class OpsService {
    *    السارية وقت كل دفعة، والفترة حسب تاريخ الدفع لا إنشاء الحجز.
    *  - المنفذ = حالة مباعة (isSoldOrderStatus)؛ المعلّق = بانتظار
    *    تأكيد الدفع/جديد؛ الملغي لا يُحسب في أي عمود. */
-  async employeeCommissionsReport(user: AuthedUser, q: { employeeId?: string; vendorId?: string; from?: string; to?: string }) {
+  async employeeCommissionsReport(
+    user: AuthedUser,
+    q: { employeeId?: string; vendorId?: string; from?: string; to?: string },
+  ) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
+    if (!dbUser)
+      throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     const isOwner = dbUser.role === 'admin';
     let scopedEmployeeIds: string[] | null = null; // null = الكل (مالك)
     if (!isOwner) {
-      const own = await this.employees.findOne({ where: { userId: user.id, accountStatus: 'active' } });
-      if (!own) throw new ForbiddenException('عرض تقارير العمولة للمالك أو موظف نشط بس');
-      if (q.employeeId && q.employeeId !== own.id) throw new ForbiddenException('الموظف يقدر يعرض تقرير عمولته هو بس');
+      const own = await this.employees.findOne({
+        where: { userId: user.id, accountStatus: 'active' },
+      });
+      if (!own)
+        throw new ForbiddenException(
+          'عرض تقارير العمولة للمالك أو موظف نشط بس',
+        );
+      if (q.employeeId && q.employeeId !== own.id)
+        throw new ForbiddenException('الموظف يقدر يعرض تقرير عمولته هو بس');
       scopedEmployeeIds = [own.id];
     } else if (q.employeeId) {
-      if (!UUID_RE.test(q.employeeId)) throw new NotFoundException('الموظف غير موجود');
+      if (!UUID_RE.test(q.employeeId))
+        throw new NotFoundException('الموظف غير موجود');
       const emp = await this.employees.findOne({ where: { id: q.employeeId } });
       if (!emp) throw new NotFoundException('الموظف غير موجود');
       scopedEmployeeIds = [emp.id];
@@ -4749,64 +7357,99 @@ export class OpsService {
     // حدود اليوم بتوقيت القاهرة لا UTC: طلب 01:00 القاهرة أول
     // الشهر كان يقع في الشهر السابق بحدود UTC (00:00Z = 02:00
     // القاهرة شتاءً) فتضيع عمولته من فترة شهره.
-    if (q.from && !isRealDateStr(q.from)) throw new BadRequestException('تاريخ البدء لازم يكون بصيغة YYYY-MM-DD');
-    if (q.to && !isRealDateStr(q.to)) throw new BadRequestException('تاريخ النهاية لازم يكون بصيغة YYYY-MM-DD');
+    if (q.from && !isRealDateStr(q.from))
+      throw new BadRequestException('تاريخ البدء لازم يكون بصيغة YYYY-MM-DD');
+    if (q.to && !isRealDateStr(q.to))
+      throw new BadRequestException('تاريخ النهاية لازم يكون بصيغة YYYY-MM-DD');
     const from = q.from ? cairoDayStartInstant(q.from) : null;
-    const to = q.to ? new Date(cairoDayStartInstant(addCalendarDays(q.to, 1)).getTime() - 1) : null;
-    if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
+    const to = q.to
+      ? new Date(cairoDayStartInstant(addCalendarDays(q.to, 1)).getTime() - 1)
+      : null;
+    if (from && to && from > to)
+      throw new BadRequestException(
+        'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
+      );
     let vendorFilter: Vendor | null = null;
     if (q.vendorId) {
-      if (!UUID_RE.test(q.vendorId)) throw new NotFoundException('النشاط غير موجود');
+      if (!UUID_RE.test(q.vendorId))
+        throw new NotFoundException('النشاط غير موجود');
       vendorFilter = await this.vendors.findOne({ where: { id: q.vendorId } });
       if (!vendorFilter) throw new NotFoundException('النشاط غير موجود');
-      if (scopedEmployeeIds && vendorFilter.recruitedByEmployeeId !== scopedEmployeeIds[0]) {
+      if (
+        scopedEmployeeIds &&
+        vendorFilter.recruitedByEmployeeId !== scopedEmployeeIds[0]
+      ) {
         throw new ForbiddenException('النشاط ده مش من جلبك');
       }
-      if (vendorFilter.recruitedByEmployeeId) scopedEmployeeIds = [vendorFilter.recruitedByEmployeeId];
+      if (vendorFilter.recruitedByEmployeeId)
+        scopedEmployeeIds = [vendorFilter.recruitedByEmployeeId];
       else scopedEmployeeIds = []; // تاجر مباشر — لا عمولة موظف عليه
     }
     // التجار في النطاق: المجالَبون من الموظفين المطلوبين. قائمة
     // موظفين فارغة = تاجر مباشر بلا جالب → لا تجار في النطاق أصلًا
     // (In([]) يولّد SQL باطلًا، فتُتخطى القراءة).
-    const vendorWhere: any = {};
-    if (scopedEmployeeIds) vendorWhere.recruitedByEmployeeId = In(scopedEmployeeIds);
+    const vendorWhere: FindOptionsWhere<Vendor> = {};
+    if (scopedEmployeeIds)
+      vendorWhere.recruitedByEmployeeId = In(scopedEmployeeIds);
     if (vendorFilter) vendorWhere.id = vendorFilter.id;
-    const vendors = scopedEmployeeIds && scopedEmployeeIds.length === 0
-      ? []
-      : await this.vendors.find({ where: vendorWhere });
-    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    const vendors =
+      scopedEmployeeIds && scopedEmployeeIds.length === 0
+        ? []
+        : await this.vendors.find({ where: vendorWhere });
     const vendorIds = vendors.map((v) => v.id);
     // الموظفون في النطاق (للأسماء والنسب)، حتى لو بلا تجار في الفترة.
-    const employeeIds = scopedEmployeeIds ?? [...new Set(vendors.map((v) => v.recruitedByEmployeeId).filter((x): x is string => !!x))];
+    const employeeIds = scopedEmployeeIds ?? [
+      ...new Set(
+        vendors
+          .map((v) => v.recruitedByEmployeeId)
+          .filter((x): x is string => !!x),
+      ),
+    ];
     const emps = employeeIds.length
       ? await this.employees.find({ where: employeeIds.map((id) => ({ id })) })
       : [];
     const ratesByEmp = new Map<string, CommissionRateRow[]>();
     if (employeeIds.length) {
-      const rateRows = await this.empCommRates.find({ where: employeeIds.map((id) => ({ employeeId: id })), order: { effectiveFrom: 'ASC' } });
+      const rateRows = await this.empCommRates.find({
+        where: employeeIds.map((id) => ({ employeeId: id })),
+        order: { effectiveFrom: 'ASC' },
+      });
       for (const r of rateRows) {
         const list = ratesByEmp.get(r.employeeId) ?? [];
-        list.push({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom });
+        list.push({
+          ratePercent: Number(r.ratePercent),
+          effectiveFrom: r.effectiveFrom,
+        });
         ratesByEmp.set(r.employeeId, list);
       }
     }
     // الطلبات: حسب تاريخ الإنشاء في الفترة.
     const orders = vendorIds.length
       ? await this.orders.find({
-        where: {
-          vendorId: In(vendorIds),
-          ...(from || to ? { createdAt: Between(from ?? new Date(0), to ?? new Date(8640000000000000)) } : {}),
-        },
-        order: { createdAt: 'ASC' },
-      })
+          where: {
+            vendorId: In(vendorIds),
+            ...(from || to
+              ? {
+                  createdAt: Between(
+                    from ?? new Date(0),
+                    to ?? new Date(8640000000000000),
+                  ),
+                }
+              : {}),
+          },
+          order: { createdAt: 'ASC' },
+        })
       : [];
     // الاستردادات المعتمدة: حسب وقت الاعتماد (reviewedAt وإلا createdAt).
     const refundRows = vendorIds.length
-      ? await this.refunds.createQueryBuilder('r')
-        .where('r.kind IN (:...kinds)', { kinds: ['order', 'booking'] })
-        .andWhere('r."vendorId" IN (:...vids)', { vids: vendorIds })
-        .andWhere('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] })
-        .getMany()
+      ? await this.refunds
+          .createQueryBuilder('r')
+          .where('r.kind IN (:...kinds)', { kinds: ['order', 'booking'] })
+          .andWhere('r."vendorId" IN (:...vids)', { vids: vendorIds })
+          .andWhere('r.status IN (:...st)', {
+            st: [...APPROVED_REFUND_STATUSES],
+          })
+          .getMany()
       : [];
     const refundsInRange = refundRows.filter((r) => {
       const at = r.reviewedAt ?? r.createdAt;
@@ -4816,9 +7459,15 @@ export class OpsService {
     });
     // فترات «اتدفعت» المتداخلة مع الفترة المطلوبة.
     const paidRows = employeeIds.length
-      ? await this.empCommPayments.find({ where: employeeIds.map((id) => ({ employeeId: id })), order: { fromDate: 'DESC' } })
+      ? await this.empCommPayments.find({
+          where: employeeIds.map((id) => ({ employeeId: id })),
+          order: { fromDate: 'DESC' },
+        })
       : [];
-    const paidByEmp = new Map<string, { fromDate: string; toDate: string; paidAt: Date }[]>();
+    const paidByEmp = new Map<
+      string,
+      { fromDate: string; toDate: string; paidAt: Date }[]
+    >();
     for (const p of paidRows) {
       if (from && p.toDate < (q.from as string)) continue;
       if (to && p.fromDate > (q.to as string)) continue;
@@ -4829,7 +7478,10 @@ export class OpsService {
     // الحجوزات: تُحمّل كلها (بلا فلتر تاريخ إنشاء — تاريخ الدفع
     // الفعلي هو ما يحكم)، ويُؤخذ منها المباع فقط.
     const bookings = vendorIds.length
-      ? await this.bookings.find({ where: { vendorId: In(vendorIds) }, order: { createdAt: 'ASC' } })
+      ? await this.bookings.find({
+          where: { vendorId: In(vendorIds) },
+          order: { createdAt: 'ASC' },
+        })
       : [];
     const bookingsByVendor = new Map<string, typeof bookings>();
     for (const b of bookings) {
@@ -4852,17 +7504,62 @@ export class OpsService {
       list.push(r);
       refundsByVendor.set(r.vendorId, list);
     }
-    const employeesOut: Array<Record<string, any>> = [];
-    let grand = { executedCount: 0, executedTotal: 0, pendingCount: 0, pendingTotal: 0, refundedCount: 0, refundedTotal: 0, net: 0, commission: 0 };
+    type EmployeeCommissionOut = {
+      employeeId: string;
+      employeeName: string;
+      currentRate: number;
+      executedCount: number;
+      executedTotal: number;
+      pendingCount: number;
+      pendingTotal: number;
+      refundedCount: number;
+      refundedTotal: number;
+      net: number;
+      commission: number;
+      ratesUsed: number[];
+      paidPeriods: { fromDate: string; toDate: string; paidAt: Date }[];
+      vendors: {
+        vendorId: string;
+        vendorName: string;
+        executedCount: number;
+        executedTotal: number;
+        pendingCount: number;
+        pendingTotal: number;
+        refundedCount: number;
+        refundedTotal: number;
+        net: number;
+        commission: number;
+        ratesUsed: number[];
+      }[];
+    };
+    const employeesOut: EmployeeCommissionOut[] = [];
+    let grand = {
+      executedCount: 0,
+      executedTotal: 0,
+      pendingCount: 0,
+      pendingTotal: 0,
+      refundedCount: 0,
+      refundedTotal: 0,
+      net: 0,
+      commission: 0,
+    };
     for (const emp of emps) {
       const rates = ratesByEmp.get(emp.id) ?? [];
-      const empVendors = vendors.filter((v) => v.recruitedByEmployeeId === emp.id);
+      const empVendors = vendors.filter(
+        (v) => v.recruitedByEmployeeId === emp.id,
+      );
       const perVendor: Array<{
-        vendorId: string; vendorName: string;
-        executedCount: number; executedTotal: number;
-        pendingCount: number; pendingTotal: number;
-        refundedCount: number; refundedTotal: number;
-        net: number; commission: number; ratesUsed: number[];
+        vendorId: string;
+        vendorName: string;
+        executedCount: number;
+        executedTotal: number;
+        pendingCount: number;
+        pendingTotal: number;
+        refundedCount: number;
+        refundedTotal: number;
+        net: number;
+        commission: number;
+        ratesUsed: number[];
       }> = [];
       for (const v of empVendors) {
         // أجزاء دفع الحجوزات المباعة: كل دفعة فعلية صف مستقل بتاريخ
@@ -4878,7 +7575,14 @@ export class OpsService {
             const at = part.at ?? b.paidAt ?? b.createdAt;
             if (from && at < from) return [];
             if (to && at > to) return [];
-            return [{ vendorId: v.id, total: part.amount, status: 'delivered', createdAt: at }];
+            return [
+              {
+                vendorId: v.id,
+                total: part.amount,
+                status: 'delivered',
+                createdAt: at,
+              },
+            ];
           }),
         );
         const c = computeEmployeeCommission(
@@ -4887,32 +7591,54 @@ export class OpsService {
             // المؤكد غير المدفوع وCOD قبل التسليم صفر، والجزئي
             // المسترد بلقطة الأصلي ثم يُخصم المسترد مرة واحدة.
             ...(ordersByVendor.get(v.id) ?? []).map((o) => ({
-              vendorId: v.id, status: o.status, createdAt: o.createdAt,
+              vendorId: v.id,
+              status: o.status,
+              createdAt: o.createdAt,
               total: isSoldOrderStatus(o.status)
                 ? employeeOrderCollected({
-                  status: o.status, paymentMethod: o.paymentMethod ?? null,
-                  paymentStatus: o.paymentStatus, total: Number(o.total),
-                  subtotal: Number(o.subtotal),
-                  cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
-                  originalTotal: refundRows.find((r) => r.orderId === o.id)?.originalTotal != null
-                    ? Number(refundRows.find((r) => r.orderId === o.id)!.originalTotal) : null,
-                  paymentModeSnapshot: o.paymentModeSnapshot ?? null,
-                  amountDueNow: o.amountDueNow ?? null,
-                  balanceDue: o.balanceDue ?? null,
-                })
+                    status: o.status,
+                    paymentMethod: o.paymentMethod ?? null,
+                    paymentStatus: o.paymentStatus,
+                    total: Number(o.total),
+                    subtotal: Number(o.subtotal),
+                    cashOnDeliveryFee: Number(
+                      o.cashOnDeliveryFee ?? o.deliveryFee ?? 0,
+                    ),
+                    originalTotal:
+                      refundRows.find((r) => r.orderId === o.id)
+                        ?.originalTotal != null
+                        ? Number(
+                            refundRows.find((r) => r.orderId === o.id)!
+                              .originalTotal,
+                          )
+                        : null,
+                    paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+                    amountDueNow: o.amountDueNow ?? null,
+                    balanceDue: o.balanceDue ?? null,
+                  })
                 : Number(o.total),
             })),
             ...bookingRows,
           ],
-          (refundsByVendor.get(v.id) ?? []).map((r) => ({ vendorId: v.id, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),
+          (refundsByVendor.get(v.id) ?? []).map((r) => ({
+            vendorId: v.id,
+            amount: Number(r.amount),
+            at: r.reviewedAt ?? r.createdAt,
+          })),
           rates,
         );
         perVendor.push({
-          vendorId: v.id, vendorName: v.nameAr,
-          executedCount: c.executedCount, executedTotal: c.executedTotal,
-          pendingCount: c.pendingCount, pendingTotal: c.pendingTotal,
-          refundedCount: c.refundedCount, refundedTotal: c.refundedTotal,
-          net: c.net, commission: c.commission, ratesUsed: c.ratesUsed,
+          vendorId: v.id,
+          vendorName: v.nameAr,
+          executedCount: c.executedCount,
+          executedTotal: c.executedTotal,
+          pendingCount: c.pendingCount,
+          pendingTotal: c.pendingTotal,
+          refundedCount: c.refundedCount,
+          refundedTotal: c.refundedTotal,
+          net: c.net,
+          commission: c.commission,
+          ratesUsed: c.ratesUsed,
         });
       }
       // Prio-reports (2026-12-15): money columns sum in exact
@@ -4939,16 +7665,20 @@ export class OpsService {
         commission: sumMoney([grand.commission, tot.commission]),
       };
       employeesOut.push({
-        employeeId: emp.id, employeeName: await this.employeeDisplayName(emp),
+        employeeId: emp.id,
+        employeeName: await this.employeeDisplayName(emp),
         currentRate: rates.length ? rateAt(rates, new Date()) : 0,
         ...tot,
-        ratesUsed: [...new Set(perVendor.flatMap((v) => v.ratesUsed))].sort((a, b) => a - b),
+        ratesUsed: [...new Set(perVendor.flatMap((v) => v.ratesUsed))].sort(
+          (a, b) => a - b,
+        ),
         paidPeriods: paidByEmp.get(emp.id) ?? [],
         vendors: perVendor,
       });
     }
     return {
-      from: q.from ?? null, to: q.to ?? null,
+      from: q.from ?? null,
+      to: q.to ?? null,
       scope: isOwner ? 'owner' : 'employee',
       employeeId: scopedEmployeeIds?.length === 1 ? scopedEmployeeIds[0] : null,
       vendorId: vendorFilter?.id ?? null,
@@ -4959,50 +7689,107 @@ export class OpsService {
 
   /** المالك بس: تعليم فترة موظف «اتدفعت» (من-إلى). الدفع نفسه برّه
    *  التطبيق — هذا سجل إثبات فقط. تكرار نفس الفترة بالضبط 409. */
-  async markEmployeeCommissionPaid(employeeId: string, from: string, to: string, admin: AuthedUser) {
+  async markEmployeeCommissionPaid(
+    employeeId: string,
+    from: string,
+    to: string,
+    admin: AuthedUser,
+  ) {
     // Audit finance-deep (H3) — overlap check + insert were
     // check-then-act: 8 concurrent identical mark-paid calls wrote
     // 2 paid-period rows for the same days. One advisory xact lock
     // per employee serialises check+insert across processes; losers
     // re-read after the winner commits and take the overlap 409.
-    const result = typeof this.ds?.transaction !== 'function'
-      ? await this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin)
-      : await this.ds.transaction(async (tx) => {
-        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-          [`employee-commission-paid:${employeeId}`]);
-        return this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin);
-      });
+    const result =
+      typeof this.ds?.transaction !== 'function'
+        ? await this.markEmployeeCommissionPaidLocked(
+            employeeId,
+            from,
+            to,
+            admin,
+          )
+        : await this.ds.transaction(async (tx) => {
+            await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+              `employee-commission-paid:${employeeId}`,
+            ]);
+            return this.markEmployeeCommissionPaidLocked(
+              employeeId,
+              from,
+              to,
+              admin,
+            );
+          });
     // Notify after commit — never hold the advisory lock across a
     // push send.
-    const { _notifyUserId, ...pub } = result as typeof result & { _notifyUserId?: string | null };
+    const { _notifyUserId, ...pub } = result as typeof result & {
+      _notifyUserId?: string | null;
+    };
     if (_notifyUserId && _notifyUserId !== admin.id) {
-      await this.notify(_notifyUserId, 'employee', 'اتعلّمت عمولتك مدفوعة',
+      await this.notify(
+        _notifyUserId,
+        'employee',
+        'اتعلّمت عمولتك مدفوعة',
         `عمولتك عن الفترة من ${from} لحد ${to} اتعلّمت مدفوعة`,
-        { employeeId, senderName: 'مالك المنصة' });
+        { employeeId, senderName: 'مالك المنصة' },
+      );
     }
     return pub;
   }
-  private async markEmployeeCommissionPaidLocked(employeeId: string, from: string, to: string, admin: AuthedUser) {
+  private async markEmployeeCommissionPaidLocked(
+    employeeId: string,
+    from: string,
+    to: string,
+    admin: AuthedUser,
+  ) {
     await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
     await assertNotSelfDealing(this.ds, admin, emp.userId);
     if (!isRealDateStr(from) || !isRealDateStr(to)) {
-      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا تاريخين حقيقيين بصيغة YYYY-MM-DD');
+      throw new BadRequestException(
+        'تاريخ البدء والنهاية لازم يكونا تاريخين حقيقيين بصيغة YYYY-MM-DD',
+      );
     }
-    if (from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
+    if (from > to)
+      throw new BadRequestException(
+        'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
+      );
     // Ultimate-business audit: an OVERLAPPING paid period double-marks
     // the same days as paid (exact-duplicate was already 409).
-    const prior = await this.empCommPayments.find({ where: { employeeId: emp.id } });
-    if (prior.some((p) => from <= p.toDate && to >= p.fromDate)) {
-      throw new ConflictException('الفترة دي متداخلة مع فترة متعلمة مدفوعة للموظف ده أصلًا');
-    }
-    const row = await this.empCommPayments.save(this.empCommPayments.create({
-      employeeId: emp.id, fromDate: from, toDate: to, paidAt: new Date(), paidById: admin.id,
-    }));
-    await this.log(admin.id, 'employee.commission_marked_paid', 'employee', emp.id, {
-      name: await this.employeeDisplayName(emp), fromDate: from, toDate: to,
+    const prior = await this.empCommPayments.find({
+      where: { employeeId: emp.id },
     });
-    return { employeeId: emp.id, fromDate: row.fromDate, toDate: row.toDate, paidAt: row.paidAt, _notifyUserId: emp.userId ?? null };
+    if (prior.some((p) => from <= p.toDate && to >= p.fromDate)) {
+      throw new ConflictException(
+        'الفترة دي متداخلة مع فترة متعلمة مدفوعة للموظف ده أصلًا',
+      );
+    }
+    const row = await this.empCommPayments.save(
+      this.empCommPayments.create({
+        employeeId: emp.id,
+        fromDate: from,
+        toDate: to,
+        paidAt: new Date(),
+        paidById: admin.id,
+      }),
+    );
+    await this.log(
+      admin.id,
+      'employee.commission_marked_paid',
+      'employee',
+      emp.id,
+      {
+        name: await this.employeeDisplayName(emp),
+        fromDate: from,
+        toDate: to,
+      },
+    );
+    return {
+      employeeId: emp.id,
+      fromDate: row.fromDate,
+      toDate: row.toDate,
+      paidAt: row.paidAt,
+      _notifyUserId: emp.userId ?? null,
+    };
   }
 }
 
@@ -5012,29 +7799,59 @@ export class OpsService {
 export class BadgesController {
   constructor(private svc: OpsService) {}
   @RequirePermissions('badges.view')
-  @Get('vendors/:vendorId') get(@Param('vendorId') id: string) { return this.svc.getBadge(id); }
+  @Get('vendors/:vendorId')
+  get(@Param('vendorId') id: string) {
+    return this.svc.getBadge(id);
+  }
   @RequirePermissions('vendors.update_own')
-  @Post('vendors/:vendorId/documents') submitDoc(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateDocDto) {
+  @Post('vendors/:vendorId/documents')
+  submitDoc(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateDocDto,
+  ) {
     return this.svc.submitDocument(id, u, dto);
   }
   @RequirePermissions('badges.manage')
-  @Post('vendors/:vendorId/documents/:docId/review') reviewDoc(@Param('vendorId') vid: string, @Param('docId') did: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected'; note?: string }) {
+  @Post('vendors/:vendorId/documents/:docId/review')
+  reviewDoc(
+    @Param('vendorId') vid: string,
+    @Param('docId') did: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { status: 'approved' | 'rejected'; note?: string },
+  ) {
     return this.svc.reviewDocument(vid, did, u, b.status, b.note);
   }
   @RequirePermissions('badges.manage')
-  @Post('vendors/:vendorId/verify-phone') verifyPhone(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @Post('vendors/:vendorId/verify-phone')
+  verifyPhone(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.verifyPhone(id, u);
   }
   @RequirePermissions('badges.manage')
-  @Post('vendors/:vendorId/grant') grant(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: GrantBadgeDto) {
+  @Post('vendors/:vendorId/grant')
+  grant(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: GrantBadgeDto,
+  ) {
     return this.svc.grantBadge(id, u, dto);
   }
   @RequirePermissions('badges.manage')
-  @Post('vendors/:vendorId/revoke') revoke(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+  @Post('vendors/:vendorId/revoke')
+  revoke(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { reason?: string },
+  ) {
     return this.svc.revokeBadge(id, u, b?.reason);
   }
   @RequirePermissions('badges.manage')
-  @Post('vendors/:vendorId/violations') violation(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ViolationDto) {
+  @Post('vendors/:vendorId/violations')
+  violation(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ViolationDto,
+  ) {
     return this.svc.addViolation(id, u, dto);
   }
 }
@@ -5044,35 +7861,72 @@ export class BadgesController {
 export class TicketsController {
   constructor(private svc: OpsService) {}
   @RequirePermissions('tickets.create')
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateTicketDto) {
+  @Post()
+  create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateTicketDto,
+  ) {
     return this.svc.createTicket(u, dto);
   }
   @RequirePermissions('tickets.view')
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listTickets(u); }
+  @Get()
+  list(@CurrentUser() u: AuthedUser) {
+    return this.svc.listTickets(u);
+  }
   @RequirePermissions('tickets.manage')
-  @Get('kpis') kpis() { return this.svc.ticketKpis(); }
+  @Get('kpis')
+  kpis() {
+    return this.svc.ticketKpis();
+  }
   @RequirePermissions('tickets.view')
-  @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getTicket(id, u); }
+  @Get(':id')
+  get(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getTicket(id, u);
+  }
   @RequirePermissions('tickets.manage')
-  @Get(':id/internal-notes') notes(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.listInternalNotes(id, u); }
+  @Get(':id/internal-notes')
+  notes(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listInternalNotes(id, u);
+  }
   @RequirePermissions('tickets.manage')
-  @Post(':id/internal-notes') addNote(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('body') body: string) {
+  @Post(':id/internal-notes')
+  addNote(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('body') body: string,
+  ) {
     return this.svc.addInternalNote(id, u, body);
   }
   @RequirePermissions('tickets.view')
-  @Post(':id/replies') reply(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: TicketReplyDto) {
+  @Post(':id/replies')
+  reply(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: TicketReplyDto,
+  ) {
     return this.svc.addReply(id, u, dto);
   }
   @RequirePermissions('tickets.assign')
-  @Post(':id/assign') assign(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('assigneeId') assigneeId: string) {
+  @Post(':id/assign')
+  assign(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('assigneeId') assigneeId: string,
+  ) {
     return this.svc.assignTicket(id, u, assigneeId);
   }
   @RequirePermissions('tickets.view')
-  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('status') status: TicketStatus) {
+  @Patch(':id/status')
+  setStatus(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('status') status: TicketStatus,
+  ) {
     return this.svc.setTicketStatus(id, u, status);
   }
   @RequirePermissions('tickets.view')
-  @Post(':id/reopen') reopen(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Post(':id/reopen')
+  reopen(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.reopenTicket(id, u);
   }
   /** G2 — owner-only hard delete of a support ticket (contract pin:
@@ -5081,7 +7935,8 @@ export class TicketsController {
    *  permission guard + DB role check in the service, audit-logged,
    *  audit log never deleted. */
   @RequirePermissions('tickets.delete')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteTicket(id, u);
   }
 }
@@ -5091,48 +7946,106 @@ export class TicketsController {
 @RequirePermissions('vendor_team.manage')
 export class VendorTeamController {
   constructor(private svc: OpsService) {}
-  @Get() list(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) { return this.svc.listTeam(id, u); }
-  @Get('permission-options') permissionOptions(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+  @Get() list(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listTeam(id, u);
+  }
+  @Get('permission-options') permissionOptions(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.teamPermissionOptions(id, u);
   }
-  @Post(':memberId/windows') createWindow(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser, @Body() _dto: TeamWindowDto, @Req() req: any) {
+  @Post(':memberId/windows') createWindow(
+    @Param('vendorId') id: string,
+    @Param('memberId') mid: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() _dto: TeamWindowDto,
+    @Req() req: { body?: unknown },
+  ) {
     // الجسم الخام: الـwhitelist العالمي كان هيسقط حقول الهوية بصمت،
     // والمطلوب رفضها صراحة في buildTeamPermissionWindow.
     return this.svc.createTeamWindow(id, mid, u, req?.body);
   }
-  @Delete(':memberId/windows/:windowId') deleteWindow(@Param('vendorId') id: string, @Param('memberId') mid: string, @Param('windowId') wid: string, @CurrentUser() u: AuthedUser) {
+  @Delete(':memberId/windows/:windowId') deleteWindow(
+    @Param('vendorId') id: string,
+    @Param('memberId') mid: string,
+    @Param('windowId') wid: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.deleteTeamWindow(id, mid, wid, u);
   }
   @Get('permissions-import/template')
-  async permissionsTemplate(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Res() res: Response) {
+  async permissionsTemplate(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Res() res: Response,
+  ) {
     const buf = await this.svc.permissionsImportTemplate(id, u);
     res.setHeader('Content-Type', XLSX_CONTENT_TYPE);
-    res.setHeader('Content-Disposition', 'attachment; filename="diarb-negm-team-permissions-template.xlsx"');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="diarb-negm-team-permissions-template.xlsx"',
+    );
     res.send(buf);
   }
-  @UseInterceptors(FileInterceptor('file', {
-    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 2, parts: 3 },
-  }))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
+        files: 1,
+        fields: 2,
+        parts: 3,
+      },
+    }),
+  )
   @Post('permissions-import/preview')
-  previewPermissionsImport(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined) {
+  previewPermissionsImport(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @UploadedFile()
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+  ) {
     return this.svc.previewPermissionsImport(id, u, file);
   }
-  @UseInterceptors(FileInterceptor('file', {
-    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 2, parts: 3 },
-  }))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES,
+        files: 1,
+        fields: 2,
+        parts: 3,
+      },
+    }),
+  )
   @Post('permissions-import')
-  applyPermissionsImport(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined) {
+  applyPermissionsImport(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @UploadedFile()
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+  ) {
     return this.svc.applyPermissionsImport(id, u, file);
   }
-  @Post() add(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: TeamMemberDto) {
+  @Post() add(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: TeamMemberDto,
+  ) {
     return this.svc.addTeamMember(id, u, dto);
   }
-  @Patch(':memberId') update(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateTeamMemberDto) {
+  @Patch(':memberId') update(
+    @Param('vendorId') id: string,
+    @Param('memberId') mid: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() dto: UpdateTeamMemberDto,
+  ) {
     return this.svc.updateTeamMember(id, mid, u, dto);
   }
-  @Delete(':memberId') remove(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser) {
+  @Delete(':memberId') remove(
+    @Param('vendorId') id: string,
+    @Param('memberId') mid: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.removeTeamMember(id, mid, u);
   }
 }
@@ -5149,10 +8062,18 @@ export class VendorEmployeeOptionsController {
   @Get() list(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.listEmployeeOptions(id, u);
   }
-  @Put() set(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeOptionDto) {
+  @Put() set(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeOptionDto,
+  ) {
     return this.svc.setEmployeeOption(id, u, dto);
   }
-  @Delete() clear(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Query() q: { optionKey?: string; memberId?: string }) {
+  @Delete() clear(
+    @Param('vendorId') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Query() q: { optionKey?: string; memberId?: string },
+  ) {
     return this.svc.clearEmployeeOption(id, u, q ?? {});
   }
 }
@@ -5161,12 +8082,23 @@ export class VendorEmployeeOptionsController {
 @UseGuards(JwtAuthGuard)
 export class TasksController {
   constructor(private svc: OpsService) {}
-  @UseGuards(PermissionsGuard) @RequirePermissions('tasks.manage')
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateTaskDto) {
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions('tasks.manage')
+  @Post()
+  create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateTaskDto,
+  ) {
     return this.svc.createTask(u, dto);
   }
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listTasks(u); }
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateTaskDto) {
+  @Get() list(@CurrentUser() u: AuthedUser) {
+    return this.svc.listTasks(u);
+  }
+  @Patch(':id') update(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() dto: UpdateTaskDto,
+  ) {
     return this.svc.updateTask(id, u, dto);
   }
 }
@@ -5176,14 +8108,20 @@ export class TasksController {
 export class OpsCenterController {
   constructor(private svc: OpsService) {}
   @RequirePermissions('ops.view')
-  @Get('center') center() { return this.svc.opsCenter(); }
+  @Get('center')
+  center() {
+    return this.svc.opsCenter();
+  }
   /** Gap ops G: manual trigger for the pending-escalation sweep
    *  (the 6h interval task in main.ts is the normal path; this is
    *  the owner/staff force-run, same pattern as
    *  POST /payments/admin/escalate-stale-receipts). Idempotent:
    *  already-escalated rows claim nothing. */
   @RequirePermissions('tasks.manage')
-  @Post('escalate-pending') escalatePending() { return this.svc.escalatePendingOps(); }
+  @Post('escalate-pending')
+  escalatePending() {
+    return this.svc.escalatePendingOps();
+  }
 }
 
 // ---------------- Public settings ----------------
@@ -5212,7 +8150,9 @@ export const DEFAULT_AD_PACKAGES = [
 ];
 @Controller('public-settings')
 export class PublicSettingsController {
-  constructor(@InjectRepository(AppConfig) private config: Repository<AppConfig>) {}
+  constructor(
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
+  ) {}
 
   @Get()
   async get() {
@@ -5224,65 +8164,99 @@ export class PublicSettingsController {
       const s = v?.[field];
       return typeof s === 'string' && s.trim() ? s : null;
     };
-    const pkgsRaw = byKey.get('ad_packages') as { packages?: unknown } | undefined;
+    const pkgsRaw = byKey.get('ad_packages') as
+      { packages?: unknown } | undefined;
     const pkgs = Array.isArray(pkgsRaw?.packages)
-      ? (pkgsRaw.packages as Array<Record<string, unknown>>).filter(
-          (p) =>
-            p && typeof p.id === 'string' && typeof p.name === 'string'
-            && Number.isInteger(p.days) && (p.days as number) >= 1
-            && typeof p.price === 'number' && (p.price as number) >= 0,
-        ).map((p) => ({ id: p.id as string, name: p.name as string, days: p.days as number, price: p.price as number }))
+      ? (pkgsRaw.packages as Array<Record<string, unknown>>)
+          .filter(
+            (p) =>
+              p &&
+              typeof p.id === 'string' &&
+              typeof p.name === 'string' &&
+              Number.isInteger(p.days) &&
+              (p.days as number) >= 1 &&
+              typeof p.price === 'number' &&
+              p.price >= 0,
+          )
+          .map((p) => ({
+            id: p.id as string,
+            name: p.name as string,
+            days: p.days as number,
+            price: p.price as number,
+          }))
       : [];
     // R35 (S12/F-D8): the map centre + zone keywords the UI consumes
     // on boot (validated shapes only; invalid/missing => null, and
     // the frontend keeps its compiled defaults).
-    const mapCenterRaw = byKey.get('city.mapCenter') as { lat?: unknown; lng?: unknown } | undefined;
+    const mapCenterRaw = byKey.get('city.mapCenter') as
+      { lat?: unknown; lng?: unknown } | undefined;
     const mapCenter =
-      typeof mapCenterRaw?.lat === 'number' && Number.isFinite(mapCenterRaw.lat)
-      && typeof mapCenterRaw?.lng === 'number' && Number.isFinite(mapCenterRaw.lng)
+      typeof mapCenterRaw?.lat === 'number' &&
+      Number.isFinite(mapCenterRaw.lat) &&
+      typeof mapCenterRaw?.lng === 'number' &&
+      Number.isFinite(mapCenterRaw.lng)
         ? { lat: mapCenterRaw.lat, lng: mapCenterRaw.lng }
         : null;
-    const kwRaw = byKey.get('city.zoneKeywords') as Record<string, unknown> | undefined;
+    const kwRaw = byKey.get('city.zoneKeywords') as
+      Record<string, unknown> | undefined;
     let zoneKeywords: Record<string, string[]> | null = null;
     if (kwRaw && typeof kwRaw === 'object') {
       const out: Record<string, string[]> = {};
       let ok = true;
       for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet']) {
         const list = kwRaw[z];
-        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string')) { ok = false; break; }
+        if (
+          !Array.isArray(list) ||
+          (list as unknown[]).some((x) => typeof x !== 'string')
+        ) {
+          ok = false;
+          break;
+        }
         out[z] = (list as string[]).map((s) => s.trim()).filter(Boolean);
       }
       if (ok) zoneKeywords = out;
     }
     // R35 (S12/T-D3): the three booking-notice policy texts — public
     // (they are shown on booking screens), so guests get them on boot.
-    const ptRaw = byKey.get('policy_texts') as Record<string, unknown> | undefined;
-    const policyTexts = ptRaw && typeof ptRaw === 'object'
-      ? {
-          fieldCancel: typeof ptRaw.fieldCancel === 'string' ? ptRaw.fieldCancel : null,
-          tableCancel: typeof ptRaw.tableCancel === 'string' ? ptRaw.tableCancel : null,
-          orderRefund: typeof ptRaw.orderRefund === 'string' ? ptRaw.orderRefund : null,
-        }
-      : { fieldCancel: null, tableCancel: null, orderRefund: null };
+    const ptRaw = byKey.get('policy_texts') as
+      Record<string, unknown> | undefined;
+    const policyTexts =
+      ptRaw && typeof ptRaw === 'object'
+        ? {
+            fieldCancel:
+              typeof ptRaw.fieldCancel === 'string' ? ptRaw.fieldCancel : null,
+            tableCancel:
+              typeof ptRaw.tableCancel === 'string' ? ptRaw.tableCancel : null,
+            orderRefund:
+              typeof ptRaw.orderRefund === 'string' ? ptRaw.orderRefund : null,
+          }
+        : { fieldCancel: null, tableCancel: null, orderRefund: null };
     // R35 (S7-D6): vendor tab visibility rides the same public boot
     // read — the vendor panel needs it before any owner sync runs.
-    const visRow = await this.config.findOne({ where: { key: 'vendor_visibility' } });
+    const visRow = await this.config.findOne({
+      where: { key: 'vendor_visibility' },
+    });
     const vis = visRow?.value as Record<string, boolean> | null | undefined;
     // S3 (2026-12-07) — the owner-set default delivery fee: a public
     // price (every unmatched place quotes it), so guests get it on
     // boot and the UI never falls back to a hardcoded 15.
-    const defaultDeliveryFee = defaultDeliveryFeeOf(byKey.get('default_delivery_fee'));
+    const defaultDeliveryFee = defaultDeliveryFeeOf(
+      byKey.get('default_delivery_fee'),
+    );
     // Owner options: public effective states so the UI can hide/disable
     // paused features; enforcement is server-side regardless.
     const ooStore = await loadOwnerOptionsStore(this.config);
     const ownerOptions: Record<string, boolean> = {};
     for (const def of OWNER_OPTION_DEFS) {
-      if (def.public) ownerOptions[def.key] = effectiveOption(def.key, ooStore).enabled;
+      if (def.public)
+        ownerOptions[def.key] = effectiveOption(def.key, ooStore).enabled;
     }
     const newsVisible = ooStore.news_section
       ? ownerOptions.news_section
       : news?.visible === true;
-    const cardPaymentAvailable = await cardGatewayEffectivelyActive(this.config);
+    const cardPaymentAvailable = await cardGatewayEffectivelyActive(
+      this.config,
+    );
     const expansionLinks = await expansionPublicLinks(this.config);
     return {
       ...(cardPaymentAvailable ? { cardPaymentAvailable: true } : {}),
@@ -5305,68 +8279,166 @@ export class PublicSettingsController {
       // single default, same rule as OpsService.adPackages().
       adPackages: pkgs.length === 1 ? pkgs : DEFAULT_AD_PACKAGES,
       policyTexts,
-    };  }
+    };
+  }
 }
 
 @Controller('ads')
 export class AdsController {
   constructor(private svc: OpsService) {}
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.create')
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateAdDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.create')
+  @Post()
+  create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateAdDto,
+  ) {
     return this.svc.createAd(u, dto);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
-  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) { return this.svc.listAds(u, { limit, offset, page }); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.view')
+  @Get()
+  list(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.listAds(u, { limit, offset, page });
+  }
   /** Fix round 14 (B4 — note 36): the «النوع» list for the ONE merged
    *  ads section (~26 general types). Public: the ad form reads it. */
-  @Get('types') types() { return this.svc.adTypes(); }
+  @Get('types') types() {
+    return this.svc.adTypes();
+  }
   /** Fix round 14 (B4 — note 12): the target-area list — «الكل»
    *  first, then every village and city name. Public: the ad form
    *  reads it. */
-  @Get('areas') areas() { return this.svc.adAreas(); }
+  @Get('areas') areas() {
+    return this.svc.adAreas();
+  }
   /** Fix round 14 (B4 — note 36): THE single ads source — the two
    *  sections merged into one. Public: the frontend renders ONE
    *  section from here. أحمد 2026-12-09 (أرقام للمسجلين بس):
    *  OptionalJwtGuard يمرّر المسجَّل عشان رقم التواصل يظهر له،
    *  والضيف ياخد الإعلانات بلا رقم. */
   @UseGuards(OptionalJwtGuard)
-  @Get('unified') unified(@CurrentUser() u: AuthedUser, @Query('type') type?: string, @Query('area') area?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) {
+  @Get('unified')
+  unified(
+    @CurrentUser() u: AuthedUser,
+    @Query('type') type?: string,
+    @Query('area') area?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
     return this.svc.unifiedAds(type, area, u, { limit, offset, page });
   }
   @UseGuards(OptionalJwtGuard)
-  @Get('active') active(@CurrentUser() u: AuthedUser, @Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) {
-    return this.svc.activeAds(sectionId, zone, type, area, u, { limit, offset, page });
+  @Get('active')
+  active(
+    @CurrentUser() u: AuthedUser,
+    @Query('sectionId') sectionId?: string,
+    @Query('zone') zone?: string,
+    @Query('type') type?: string,
+    @Query('area') area?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.activeAds(sectionId, zone, type, area, u, {
+      limit,
+      offset,
+      page,
+    });
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Get('report') report() { return this.svc.adReport(); }  /** R35 F-Ads (D9): the server package store — public read, owner
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Get('report')
+  report() {
+    return this.svc.adReport();
+  } /** R35 F-Ads (D9): the server package store — public read, owner
    *  write. The frontend syncs prices from here on every boot. */
-  @Get('packages') packages() { return this.svc.adPackages(); }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Put('packages') savePackages(@Body(new ValidationPipe({ whitelist: true })) dto: AdPackagesDto) {
+  @Get('packages') packages() {
+    return this.svc.adPackages();
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Put('packages')
+  savePackages(
+    @Body(new ValidationPipe({ whitelist: true })) dto: AdPackagesDto,
+  ) {
     return this.svc.saveAdPackages(dto.packages);
-  }  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
-  @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getAd(id, u); }
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.view')
+  @Get(':id')
+  get(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getAd(id, u);
+  }
   @UseGuards(JwtAuthGuard)
-  @Post(':id/reply') reply(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { message?: string }) {
+  @Post(':id/reply')
+  reply(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() b: { message?: string },
+  ) {
     return this.svc.replyAd(id, u, b?.message);
   }
-  @Post(':id/impression') impression(@Param('id') id: string, @Req() req: any) { return this.svc.bumpAd(id, 'impressions', req?.ip ?? 'unknown'); }
-  @Post(':id/click') click(@Param('id') id: string, @Req() req: any) { return this.svc.bumpAd(id, 'clicks', req?.ip ?? 'unknown'); }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped' | 'banned'; note?: string; banOwner?: boolean }) {
+  @Post(':id/impression') impression(
+    @Param('id') id: string,
+    @Req() req: { ip?: string },
+  ) {
+    return this.svc.bumpAd(id, 'impressions', req?.ip ?? 'unknown');
+  }
+  @Post(':id/click') click(
+    @Param('id') id: string,
+    @Req() req: { ip?: string },
+  ) {
+    return this.svc.bumpAd(id, 'clicks', req?.ip ?? 'unknown');
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Post(':id/review')
+  review(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    b: {
+      status: 'approved' | 'rejected' | 'stopped' | 'banned';
+      note?: string;
+      banOwner?: boolean;
+    },
+  ) {
     return this.svc.reviewAd(id, u, b.status, b.note, !!b.banOwner);
   }
   /** Owner-only hard delete of an ad campaign. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteAd(id, u);
   }
   /** R45 (owner-options C8) — owner edit of an ad / listing. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: {
-    titleAr?: unknown; description?: unknown; itemPrice?: unknown; area?: unknown;
-    adType?: unknown; contactPhone?: unknown; sizeSqm?: unknown; features?: unknown; imageUrl?: unknown;
-  }) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body()
+    dto: {
+      titleAr?: unknown;
+      description?: unknown;
+      itemPrice?: unknown;
+      area?: unknown;
+      adType?: unknown;
+      contactPhone?: unknown;
+      sizeSqm?: unknown;
+      features?: unknown;
+      imageUrl?: unknown;
+    },
+  ) {
     return this.svc.updateAd(id, u, dto ?? {});
   }
 }
@@ -5374,19 +8446,47 @@ export class AdsController {
 @Controller('news')
 export class NewsController {
   constructor(private svc: OpsService) {}
-  @Get() list(@Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) { return this.svc.listNews({ limit, offset, page }); }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Get('admin') listAdmin(@Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) { return this.svc.listNewsAdmin({ limit, offset, page }); }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: NewsDto) {
+  @Get() list(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.listNews({ limit, offset, page });
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Get('admin')
+  listAdmin(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+    @Query('page') page?: string,
+  ) {
+    return this.svc.listNewsAdmin({ limit, offset, page });
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Post()
+  create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: NewsDto,
+  ) {
     return this.svc.createNews(u, dto);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Patch(':id') update(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateNewsDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateNewsDto,
+  ) {
     return this.svc.updateNews(id, dto);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteNews(id, u); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('categories.manage')
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteNews(id, u);
+  }
 }
 
 @Controller('my-orders')
@@ -5394,88 +8494,213 @@ export class NewsController {
 @RequirePermissions('myorders.view')
 export class MyOrdersController {
   constructor(private svc: OpsService) {}
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.myOrders(u); }
+  @Get() list(@CurrentUser() u: AuthedUser) {
+    return this.svc.myOrders(u);
+  }
 }
 
 @Controller('admin')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class OpsAdminController {
   constructor(private svc: OpsService) {}
-  @RequirePermissions('departments.manage') @Get('departments') deps() { return this.svc.listDepartments(); }
-  @RequirePermissions('departments.manage') @Post('departments')
-  createDep(@Body(new ValidationPipe({ whitelist: true })) dto: DepartmentDto) { return this.svc.createDepartment(dto); }
-  @RequirePermissions('departments.manage') @Patch('departments/:id')
-  updateDep(@Param('id') id: string, @Body() dto: UpdateDepartmentDto) { return this.svc.updateDepartment(id, dto); }
-  @RequirePermissions('departments.manage') @Delete('departments/:id')
-  deleteDep(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteDepartment(id, u); }
+  @RequirePermissions('departments.manage') @Get('departments') deps() {
+    return this.svc.listDepartments();
+  }
+  @RequirePermissions('departments.manage')
+  @Post('departments')
+  createDep(@Body(new ValidationPipe({ whitelist: true })) dto: DepartmentDto) {
+    return this.svc.createDepartment(dto);
+  }
+  @RequirePermissions('departments.manage')
+  @Patch('departments/:id')
+  updateDep(@Param('id') id: string, @Body() dto: UpdateDepartmentDto) {
+    return this.svc.updateDepartment(id, dto);
+  }
+  @RequirePermissions('departments.manage')
+  @Delete('departments/:id')
+  deleteDep(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteDepartment(id, u);
+  }
 
-  @RequirePermissions('employees.manage') @Get('employees')
-  emps(@Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) { return this.svc.listEmployees({ q, from, to }); }
-  @RequirePermissions('employees.manage') @Post('employees')
-  createEmp(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeDto) { return this.svc.createEmployee(u, dto); }
-  @RequirePermissions('employees.manage') @Post('employees/with-user')
-  createEmpWithUser(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeWithUserDto) { return this.svc.createEmployeeWithUser(u, dto); }
-  @RequirePermissions('employees.manage') @Get('employees/:id')
-  getEmp(@Param('id') id: string) { return this.svc.getEmployee(id); }
-  @RequirePermissions('employees.manage') @Patch('employees/:id')
-  updateEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateEmployeeDto) { return this.svc.updateEmployee(id, u, dto); }
+  @RequirePermissions('employees.manage')
+  @Get('employees')
+  emps(
+    @Query('q') q?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.svc.listEmployees({ q, from, to });
+  }
+  @RequirePermissions('employees.manage')
+  @Post('employees')
+  createEmp(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeDto,
+  ) {
+    return this.svc.createEmployee(u, dto);
+  }
+  @RequirePermissions('employees.manage')
+  @Post('employees/with-user')
+  createEmpWithUser(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: EmployeeWithUserDto,
+  ) {
+    return this.svc.createEmployeeWithUser(u, dto);
+  }
+  @RequirePermissions('employees.manage')
+  @Get('employees/:id')
+  getEmp(@Param('id') id: string) {
+    return this.svc.getEmployee(id);
+  }
+  @RequirePermissions('employees.manage')
+  @Patch('employees/:id')
+  updateEmp(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body() dto: UpdateEmployeeDto,
+  ) {
+    return this.svc.updateEmployee(id, u, dto);
+  }
   /** Fix round 23 (X4) — owner-only delete of a terminated employee
    *  record. The service enforces the DB-role owner check plus the
    *  terminated-only 409; the permission gate keeps non-staff out. */
-  @RequirePermissions('employees.manage') @Delete('employees/:id')
-  deleteEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteEmployee(id, u); }
-  @RequirePermissions('employees.manage') @Post('employees/:id/reset-password')
-  resetPw(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('newPassword') pw: string) { return this.svc.resetEmployeePassword(id, u, pw); }
-  @RequirePermissions('employees.manage') @Post('employees/:id/temp-password')
-  tempPw(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.tempPasswordForEmployee(id, u); }
-  @RequirePermissions('employees.manage') @Get('employees/:id/activity')
-  activity(@Param('id') id: string) { return this.svc.employeeActivity(id); }
+  @RequirePermissions('employees.manage')
+  @Delete('employees/:id')
+  deleteEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteEmployee(id, u);
+  }
+  @RequirePermissions('employees.manage')
+  @Post('employees/:id/reset-password')
+  resetPw(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body('newPassword') pw: string,
+  ) {
+    return this.svc.resetEmployeePassword(id, u, pw);
+  }
+  @RequirePermissions('employees.manage')
+  @Post('employees/:id/temp-password')
+  tempPw(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.tempPasswordForEmployee(id, u);
+  }
+  @RequirePermissions('employees.manage')
+  @Get('employees/:id/activity')
+  activity(@Param('id') id: string) {
+    return this.svc.employeeActivity(id);
+  }
 
   // ---- عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) ----
   /** المالك بس: تعيين/تغيير الموظف اللي جاب التاجر. */
-  @RequirePermissions('employee_commissions.manage') @Patch('vendors/:id/recruiter')
-  setRecruiter(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: SetRecruiterDto) {
+  @RequirePermissions('employee_commissions.manage')
+  @Patch('vendors/:id/recruiter')
+  setRecruiter(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: SetRecruiterDto,
+  ) {
     return this.svc.setVendorRecruiter(id, dto.employeeId ?? null, u);
   }
   /** نسبة عمولة موظف: قراءة (مالك أو الموظف نفسه) وضبط (مالك بس). */
-  @RequirePermissions('employee_commissions.view') @Get('employees/:id/commission-rate')
-  getCommRate(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getEmployeeCommissionRate(id, u); }
-  @RequirePermissions('employee_commissions.manage') @Patch('employees/:id/commission-rate')
-  setCommRate(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: SetCommissionRateDto) {
+  @RequirePermissions('employee_commissions.view')
+  @Get('employees/:id/commission-rate')
+  getCommRate(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getEmployeeCommissionRate(id, u);
+  }
+  @RequirePermissions('employee_commissions.manage')
+  @Patch('employees/:id/commission-rate')
+  setCommRate(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: SetCommissionRateDto,
+  ) {
     return this.svc.setEmployeeCommissionRate(id, dto.ratePercent, u);
   }
   /** تقرير «عمولات الموظفين»: المالك الكل، والموظف بتاعه بس (الخدمة
    *  تفرض النطاق). فلاتر: employeeId / vendorId / from / to. */
-  @RequirePermissions('employee_commissions.view') @Get('employee-commissions')
-  empCommissions(@CurrentUser() u: AuthedUser,
-    @Query('employeeId') employeeId?: string, @Query('vendorId') vendorId?: string,
-    @Query('from') from?: string, @Query('to') to?: string) {
-    return this.svc.employeeCommissionsReport(u, { employeeId, vendorId, from, to });
+  @RequirePermissions('employee_commissions.view')
+  @Get('employee-commissions')
+  empCommissions(
+    @CurrentUser() u: AuthedUser,
+    @Query('employeeId') employeeId?: string,
+    @Query('vendorId') vendorId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.svc.employeeCommissionsReport(u, {
+      employeeId,
+      vendorId,
+      from,
+      to,
+    });
   }
   /** المالك بس: تعليم فترة موظف «اتدفعت». */
-  @RequirePermissions('employee_commissions.manage') @Post('employee-commissions/:employeeId/mark-paid')
-  markCommPaid(@Param('employeeId') employeeId: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: MarkCommissionPaidDto) {
+  @RequirePermissions('employee_commissions.manage')
+  @Post('employee-commissions/:employeeId/mark-paid')
+  markCommPaid(
+    @Param('employeeId') employeeId: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: MarkCommissionPaidDto,
+  ) {
     return this.svc.markEmployeeCommissionPaid(employeeId, dto.from, dto.to, u);
   }
 }
 
 @Module({
-  imports: [PushModule, PeopleModule, TypeOrmModule.forFeature([
-    Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
-    Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
-    VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
-    VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-    EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,    AppConfig, ViewingRequest, DeliveryFee, Category, PaymentReceipt, NewsItem,
-    // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
-    RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,  ])],
+  imports: [
+    PushModule,
+    PeopleModule,
+    TypeOrmModule.forFeature([
+      Vendor,
+      User,
+      Order,
+      OrderStatusHistory,
+      Booking,
+      BookableResource,
+      Delivery,
+      Courier,
+      AuditLog,
+      VendorVerification,
+      VerificationDocument,
+      VendorViolation,
+      SupportTicket,
+      TicketReply,
+      TicketInternalNote,
+      VendorTeamMember,
+      CompanyTask,
+      AdCampaign,
+      Department,
+      Employee,
+      EmployeeActivity,
+      Subscription,
+      Notification,
+      AdPayment,
+      Address,
+      Product,
+      AppConfig,
+      ViewingRequest,
+      DeliveryFee,
+      Category,
+      PaymentReceipt,
+      NewsItem,
+      // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
+      RefundRequest,
+      EmployeeCommissionRate,
+      EmployeeCommissionPayment,
+    ]),
+  ],
   providers: [OpsService],
   controllers: [
-    BadgesController, TicketsController, VendorTeamController, VendorEmployeeOptionsController,
-    TasksController, OpsCenterController, AdsController, NewsController,
-    MyOrdersController, OpsAdminController, PublicSettingsController,
+    BadgesController,
+    TicketsController,
+    VendorTeamController,
+    VendorEmployeeOptionsController,
+    TasksController,
+    OpsCenterController,
+    AdsController,
+    NewsController,
+    MyOrdersController,
+    OpsAdminController,
+    PublicSettingsController,
   ],
   exports: [OpsService],
 })

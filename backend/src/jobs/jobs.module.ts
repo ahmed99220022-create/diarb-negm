@@ -4,30 +4,76 @@
 // per user per job (unique index -> 409 on duplicate); seeker profiles are
 // the public «باحثون عن عمل» list. No payment, no fees.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, NotFoundException, ForbiddenException, ConflictException,
-  BadRequestException, ValidationPipe,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  Query,
+  UseGuards,
+  NotFoundException,
+  ForbiddenException,
+  ConflictException,
+  BadRequestException,
+  ValidationPipe,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
-import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog, VendorTeamMember } from '../entities';
+import { IsString, IsOptional, IsIn, MaxLength } from 'class-validator';
+import {
+  Job,
+  JobApplication,
+  SeekerProfile,
+  Vendor,
+  User,
+  Notification,
+  AuditLog,
+  VendorTeamMember,
+} from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
-import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone, escapeLikePattern } from '../common';
+import {
+  dispatchWorkMirror,
+  notifyVendorTeamWithPermShared,
+  stampNotificationEventKey,
+} from '../company-notify';
+import {
+  JwtAuthGuard,
+  OptionalJwtGuard,
+  CurrentUser,
+  isEgyptianMobile,
+  normalizeEgyptianPhone,
+  escapeLikePattern,
+} from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, scopedStaffMayAccessVendor, effectivePermissions, staffMayReadAll, teamRowGrantsWithToggles } from '../rbac';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  scopedStaffMayAccessVendor,
+  effectivePermissions,
+  staffMayReadAll,
+  teamRowGrantsWithToggles,
+} from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
-import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
+import {
+  ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
+  assertActivityNotFrozen,
+  isActivityFrozen,
+  shouldSuppressFrozenNotification,
+} from '../commission-freeze';
 import { parsePagination } from '../pagination';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateJobDto {
   @IsString() @MaxLength(128) vendorId!: string;
@@ -64,7 +110,8 @@ export class UpdateJobDto {
 }
 /** R35 (S4-D02): the employer sets an application's review status. */
 export class UpdateApplicationDto {
-  @IsString() @IsIn(['review', 'accepted', 'rejected']) status!: 'review' | 'accepted' | 'rejected';
+  @IsString() @IsIn(['review', 'accepted', 'rejected']) status!:
+    'review' | 'accepted' | 'rejected';
 }
 /** Fix round 10 (J-1/J-7): the frontend seeker form sends
  *  {name, specialization, area, phone, note} — NO `title` at all, so
@@ -90,16 +137,30 @@ function presentJob(j: Job) {
   // الأصل حرفيًا في حقله والترجمة في حقلها المنفصل *En — اختيار
   // لغة المشاهد يعرض من الحقلين ولا يستبدل الأصل بترجمته.
   return {
-    id: j.id, title: j.title, titleAr: j.titleAr ?? null, titleEn: j.titleEn ?? null,
-    companyName: j.companyName, companyNameAr: j.companyNameAr ?? null, companyNameEn: j.companyNameEn ?? null,
+    id: j.id,
+    title: j.title,
+    titleAr: j.titleAr ?? null,
+    titleEn: j.titleEn ?? null,
+    companyName: j.companyName,
+    companyNameAr: j.companyNameAr ?? null,
+    companyNameEn: j.companyNameEn ?? null,
     vendorId: j.vendorId,
-    location: j.location ?? null, locationAr: j.locationAr ?? null, locationEn: j.locationEn ?? null,
-    type: j.type ?? null, typeAr: j.typeAr ?? null, typeEn: j.typeEn ?? null,
-    salaryText: j.salaryText ?? null, salaryTextAr: j.salaryTextAr ?? null, salaryTextEn: j.salaryTextEn ?? null,
-    description: j.description ?? null, descriptionAr: j.descriptionAr ?? null,
+    location: j.location ?? null,
+    locationAr: j.locationAr ?? null,
+    locationEn: j.locationEn ?? null,
+    type: j.type ?? null,
+    typeAr: j.typeAr ?? null,
+    typeEn: j.typeEn ?? null,
+    salaryText: j.salaryText ?? null,
+    salaryTextAr: j.salaryTextAr ?? null,
+    salaryTextEn: j.salaryTextEn ?? null,
+    description: j.description ?? null,
+    descriptionAr: j.descriptionAr ?? null,
     descriptionEn: j.descriptionEn ?? null,
-    specialization: j.specialization ?? null, specializationAr: j.specializationAr ?? null,
-    specializationEn: j.specializationEn ?? null, createdAt: j.createdAt,
+    specialization: j.specialization ?? null,
+    specializationAr: j.specializationAr ?? null,
+    specializationEn: j.specializationEn ?? null,
+    createdAt: j.createdAt,
   };
 }
 
@@ -112,17 +173,35 @@ function presentJob(j: Job) {
 // أبدًا — null + phoneVisible: false؛ أي مسجَّل يشوفه زي قبل كده.
 function presentSeeker(s: SeekerProfile, phoneVisible = false) {
   return {
-    id: s.id, userId: s.userId, name: s.name, title: s.title,
-    titleAr: s.titleAr ?? null, titleEn: s.titleEn ?? null,
-    specialization: s.specialization ?? null, specializationAr: s.specializationAr ?? null,
+    id: s.id,
+    userId: s.userId,
+    name: s.name,
+    title: s.title,
+    titleAr: s.titleAr ?? null,
+    titleEn: s.titleEn ?? null,
+    specialization: s.specialization ?? null,
+    specializationAr: s.specializationAr ?? null,
     specializationEn: s.specializationEn ?? null,
-    experience: s.experience ?? null, experienceAr: s.experienceAr ?? null,
+    experience: s.experience ?? null,
+    experienceAr: s.experienceAr ?? null,
     experienceEn: s.experienceEn ?? null,
-    phone: phoneVisible ? (s.phone ?? null) : null, phoneVisible,
-    area: (s as SeekerProfile).area ?? null,
-    notes: s.notes ?? null, note: s.notes ?? null,
+    phone: phoneVisible ? (s.phone ?? null) : null,
+    phoneVisible,
+    area: s.area ?? null,
+    notes: s.notes ?? null,
+    note: s.notes ?? null,
     createdAt: s.createdAt,
   };
+}
+
+/** Scalar id text: strings pass, numbers stringify, objects never
+ *  become '[object Object]' in a comparison or a push tag. */
+function scalarIdText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
 }
 
 @Injectable()
@@ -134,29 +213,52 @@ export class JobsService {
     @InjectRepository(SeekerProfile) private seekers: Repository<SeekerProfile>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectDataSource() private ds: DataSource,
   ) {}
 
   /** R64 (D5) — صف تدقيق واحد لكل حذف (الأسماء فقط، لا قيم)؛ اسم
    *  الفاعل يُخزن وقت الكتابة حتى لا تظهر قائمة التدقيق بهوية عارية. */
-  private async log(actorId: string, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
-    const actor = actorId ? await this.users.findOne({ where: { id: actorId } }) : null;
-    await this.audit.save(this.audit.create({
-      actorId, actorName: actor?.fullName ?? null,
-      action, resourceType, resourceId, details,
-      resourceName: (details.title as string) ?? (details.name as string) ?? null,
-    }));
+  private async log(
+    actorId: string,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    details: Record<string, unknown> = {},
+  ) {
+    const actor = actorId
+      ? await this.users.findOne({ where: { id: actorId } })
+      : null;
+    await this.audit.save(
+      this.audit.create({
+        actorId,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType,
+        resourceId,
+        details,
+        resourceName:
+          (details.title as string) ?? (details.name as string) ?? null,
+      }),
+    );
   }
 
   /** R35 (S11-D-04 / S4-D-07) — jobs had ZERO notify calls: a job
    *  application, a new job post, or a seeker profile never reached
    *  the owner's bell. Same notify/notifyAdmins pattern as commerce. */
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
     // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
     // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
-    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data))
+      return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -164,15 +266,29 @@ export class JobsService {
     // An explicit data.senderName always wins.
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
-      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      if (
+        d.customerId != null &&
+        scalarIdText(d.customerId) === String(userId) &&
+        d.merchantName
+      )
+        d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
-    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    titleAr = _prep.titleAr;
+    bodyAr = _prep.bodyAr;
     // R4-D454 (train 22): stamp event identity on the prepared data so
     // an explicit row from this module also suppresses the work mirror.
     await stampNotificationEventKey(this.ds, type, _prep.data);
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
+    await this.notifications.save(
+      this.notifications.create({
+        userId,
+        type,
+        titleAr,
+        bodyAr,
+        data: _prep.data,
+      }),
+    );
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row, so ticket replies, vendor approvals, job and
@@ -180,22 +296,42 @@ export class JobsService {
     // MANDATORY: a push failure — including unconfigured VAPID
     // (sendToUser throws 503 push-not-configured) — must NEVER fail
     // the transition that called notify. Swallow everything.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const oid = scalarIdText(data.orderId);
+    const bid = scalarIdText(data.bookingId);
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
+      await this.push.sendToUser(userId, {
+        title: titleAr,
+        body: bodyAr,
+        url: _prep.url,
+        tag,
+      });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
     // R4-D417: مرآة الشغل — الوحدة كانت بلا مرآة فإشعارات الموظف/
     // المندوب لا تصل تاجره/شركته.
-    await dispatchWorkMirror(this.ds, this.notifications,
+    await dispatchWorkMirror(
+      this.ds,
+      this.notifications,
       (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-      userId, type, titleAr, bodyAr, _prep.data);
+      userId,
+      type,
+      titleAr,
+      bodyAr,
+      _prep.data,
+    );
   }
-  private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+  private async notifyAdmins(
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+    skip: string[] = [],
+  ) {
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
     for (const a of admins) {
       if (skip.includes(a.id)) continue;
       await this.notify(a.id, type, titleAr, bodyAr, data);
@@ -210,25 +346,36 @@ export class JobsService {
   // بذرة الإصلاح: تأكد من وجود وظائف تجريبية دون تكرارها إن وُجدت.
   async healJobsSeed() {
     const count = await this.jobs.count();
-    if (count > 0) return { seeded: false, reason: 'jobs already exist', count };
+    if (count > 0)
+      return { seeded: false, reason: 'jobs already exist', count };
     const vendors = await this.vendors.find();
     const byName = new Map(vendors.map((v) => [v.nameAr, v]));
     let inserted = 0;
     for (const j of JOBS_R8) {
       const v = byName.get(j.vendorName);
       if (!v) continue;
-      await this.jobs.save(this.jobs.create({
-        vendorId: v.id, title: j.title, companyName: j.companyName,
-        location: j.location, salaryText: j.salaryText,
-        description: j.description, specialization: j.specialization,
-      }));
+      await this.jobs.save(
+        this.jobs.create({
+          vendorId: v.id,
+          title: j.title,
+          companyName: j.companyName,
+          location: j.location,
+          salaryText: j.salaryText,
+          description: j.description,
+          specialization: j.specialization,
+        }),
+      );
       inserted++;
     }
     return { seeded: true, inserted };
   }
 
   // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
-  async listJobs(specialization?: string, q?: string, page?: { limit?: unknown; offset?: unknown }) {
+  async listJobs(
+    specialization?: string,
+    q?: string,
+    page?: { limit?: unknown; offset?: unknown },
+  ) {
     const pg = parsePagination(page);
     await this.healJobsSeed();
     const where: Record<string, unknown> = {};
@@ -247,17 +394,27 @@ export class JobsService {
           { ...where, description: ILike(like) },
           { ...where, location: ILike(like) },
         ],
-        order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip,
+        order: { createdAt: 'DESC' },
+        take: pg.take,
+        skip: pg.skip,
       });
     } else {
-      list = await this.jobs.find({ where, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+      list = await this.jobs.find({
+        where,
+        order: { createdAt: 'DESC' },
+        take: pg.take,
+        skip: pg.skip,
+      });
     }
     return list.map(presentJob);
   }
 
   /** Phase1A.2: owner/admin, or scoped merchant employee with
    *  jobs.create on HIS scoped vendor only. */
-  private async mayActOnJobVendor(user: AuthedUser, v: Vendor | null): Promise<boolean> {
+  private async mayActOnJobVendor(
+    user: AuthedUser,
+    v: Vendor | null,
+  ): Promise<boolean> {
     if (user.role === 'admin') return true;
     if (!v) return false;
     if (v.ownerId === user.id) return true;
@@ -296,9 +453,18 @@ export class JobsService {
     const savedJob = await this.jobs.save(j);
     // Sections audit: an owner edit to a vendor's job was silent.
     if (v && v.ownerId !== user.id) {
-      await this.notify(v.ownerId, 'job', 'اتعدّلت وظيفة عندك',
+      await this.notify(
+        v.ownerId,
+        'job',
+        'اتعدّلت وظيفة عندك',
         `مالك المنصة عدّل وظيفة «${savedJob.title}» في نشاط «${v.nameAr}»`,
-        { jobId: savedJob.id, vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' });
+        {
+          jobId: savedJob.id,
+          vendorId: v.id,
+          merchantName: v.nameAr,
+          senderName: 'مالك المنصة',
+        },
+      );
     }
     return presentJob(savedJob);
   }
@@ -321,15 +487,25 @@ export class JobsService {
     if (v) assertActivityNotFrozen(v, user.role === 'admin');
     const appCount = await this.apps.count({ where: { jobId: id } });
     if (appCount > 0) {
-      throw new ConflictException(`ماينفعش تمسح وظيفة عليها ${appCount} طلب تقديم — راجعهم الأول`);
+      throw new ConflictException(
+        `ماينفعش تمسح وظيفة عليها ${appCount} طلب تقديم — راجعهم الأول`,
+      );
     }
     await this.jobs.remove(j);
     // R64 (D5) — صف تدقيق بعد الحذف.
-    await this.log(user.id, 'job.deleted', 'job', id, { title: j.title, vendorId: j.vendorId, editedBy: user.role === 'admin' ? 'owner' : 'vendor' });
+    await this.log(user.id, 'job.deleted', 'job', id, {
+      title: j.title,
+      vendorId: j.vendorId,
+      editedBy: user.role === 'admin' ? 'owner' : 'vendor',
+    });
     if (v && v.ownerId !== user.id) {
-      await this.notify(v.ownerId, 'job', 'اتحذفت وظيفة عندك',
+      await this.notify(
+        v.ownerId,
+        'job',
+        'اتحذفت وظيفة عندك',
         `مالك المنصة حذف وظيفة «${j.title}» من نشاط «${v.nameAr}»`,
-        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' });
+        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' },
+      );
     }
     return { deleted: true, jobId: id };
   }
@@ -339,7 +515,8 @@ export class JobsService {
   // أنشئ وظيفة جديدة (تاجر أو مالك — من نموذج الإنشاء في لوحة الإدارة/التاجر).
   async createJob(user: AuthedUser, dto: CreateJobDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(dto.vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (!(await this.mayActOnJobVendor(user, v))) {
@@ -347,16 +524,25 @@ export class JobsService {
     }
     // تجميد النشاط: إنشاء وظيفة رفع/نشر جانب تاجر — ممنوع وقت التجميد.
     assertActivityNotFrozen(v, user.role === 'admin');
-    const saved = await this.jobs.save(this.jobs.create({
-      vendorId: v.id, title: dto.title,
-      companyName: dto.companyName ?? v.nameAr,
-      location: dto.location, type: dto.type,
-      salaryText: dto.salaryText, description: dto.description,
-      specialization: dto.specialization,
-    }));
-    await this.notifyAdmins('job', 'وظيفة جديدة',
+    const saved = await this.jobs.save(
+      this.jobs.create({
+        vendorId: v.id,
+        title: dto.title,
+        companyName: dto.companyName ?? v.nameAr,
+        location: dto.location,
+        type: dto.type,
+        salaryText: dto.salaryText,
+        description: dto.description,
+        specialization: dto.specialization,
+      }),
+    );
+    await this.notifyAdmins(
+      'job',
+      'وظيفة جديدة',
       `وظيفة جديدة «${saved.title}» من «${v.nameAr}»`,
-      { jobId: saved.id, vendorId: v.id, merchantName: v.nameAr }, [v.ownerId]);
+      { jobId: saved.id, vendorId: v.id, merchantName: v.nameAr },
+      [v.ownerId],
+    );
     return presentJob(saved);
   }
 
@@ -372,51 +558,92 @@ export class JobsService {
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
     // تجميد النشاط: نشاط مجمّد ما يستقبلش طلبات تقديم جديدة.
     const jobVendor = await this.vendors.findOne({ where: { id: j.vendorId } });
-    if (isActivityFrozen(jobVendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+    if (isActivityFrozen(jobVendor))
+      throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     // F32 api-contract (F6): the application phone goes to the employer —
     // same Egyptian-mobile rule as the seeker profile.
     if (!isEgyptianMobile(dto.phone)) {
-      throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+      throw new BadRequestException(
+        'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
+      );
     }
-    const existing = await this.apps.findOne({ where: { jobId, userId: user.id } });
+    const existing = await this.apps.findOne({
+      where: { jobId, userId: user.id },
+    });
     if (existing) throw new ConflictException('إنت قدّمت على الوظيفة دي أصلًا');
     try {
-      const saved = await this.apps.save(this.apps.create({
-        jobId, userId: user.id, name: dto.name, phone: normalizeEgyptianPhone(dto.phone), notes: dto.notes,
-        // R35 (S4-D03/D-55): the CV file (data URL) + filename +
-        // experience summary the applicant sent are stored now (they
-        // used to be whitelisted away, so the employer saw name +
-        // phone only — and a bare filename with no file to open).
-        cvFileName: dto.cv?.trim() || undefined,
-        cvData: dto.cvData?.trim() || undefined,
-        summary: dto.summary?.trim() || undefined,
-      }));
+      const saved = await this.apps.save(
+        this.apps.create({
+          jobId,
+          userId: user.id,
+          name: dto.name,
+          phone: normalizeEgyptianPhone(dto.phone),
+          notes: dto.notes,
+          // R35 (S4-D03/D-55): the CV file (data URL) + filename +
+          // experience summary the applicant sent are stored now (they
+          // used to be whitelisted away, so the employer saw name +
+          // phone only — and a bare filename with no file to open).
+          cvFileName: dto.cv?.trim() || undefined,
+          cvData: dto.cvData?.trim() || undefined,
+          summary: dto.summary?.trim() || undefined,
+        }),
+      );
       const v = await this.vendors.findOne({ where: { id: j.vendorId } });
       const appData = {
-        applicationId: saved.id, jobId, jobTitle: j.title,
-        customerId: user.id, customerName: dto.name,
-        merchantName: v?.nameAr ?? j.companyName ?? null, vendorId: j.vendorId,
+        applicationId: saved.id,
+        jobId,
+        jobTitle: j.title,
+        customerId: user.id,
+        customerName: dto.name,
+        merchantName: v?.nameAr ?? j.companyName ?? null,
+        vendorId: j.vendorId,
       };
       if (v) {
-        await this.notify(v.ownerId, 'job', 'تقديم جديد على وظيفة',
-          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`, { ...appData, actorId: user.id });
-        await notifyVendorTeamWithPermShared(this.ds,
+        await this.notify(
+          v.ownerId,
+          'job',
+          'تقديم جديد على وظيفة',
+          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`,
+          { ...appData, actorId: user.id },
+        );
+        await notifyVendorTeamWithPermShared(
+          this.ds,
           (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-          v, ['jobs.create'], 'job', 'تقديم جديد على وظيفة',
-          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`, appData, user.id);
+          v,
+          ['jobs.create'],
+          'job',
+          'تقديم جديد على وظيفة',
+          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`,
+          appData,
+          user.id,
+        );
       }
-      await this.notifyAdmins('job', 'تقديم جديد على وظيفة',
+      await this.notifyAdmins(
+        'job',
+        'تقديم جديد على وظيفة',
         `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — النشاط: «${v?.nameAr ?? j.companyName ?? ''}»`,
-        appData, v ? [v.ownerId] : []);      return {
-        id: saved.id, jobId, jobTitle: j.title, companyName: j.companyName,
-        name: saved.name, phone: saved.phone, notes: saved.notes ?? null,
-        status: saved.status, cv: saved.cvFileName ?? null,
+        appData,
+        v ? [v.ownerId] : [],
+      );
+      return {
+        id: saved.id,
+        jobId,
+        jobTitle: j.title,
+        companyName: j.companyName,
+        name: saved.name,
+        phone: saved.phone,
+        notes: saved.notes ?? null,
+        status: saved.status,
+        cv: saved.cvFileName ?? null,
         cvData: saved.cvData ?? null,
         summary: saved.summary ?? null,
         createdAt: saved.createdAt,
       };
     } catch (e) {
-      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+      if (
+        e instanceof QueryFailedError &&
+        (e as QueryFailedError & { code?: string }).code === '23505'
+      ) {
         throw new ConflictException('إنت قدّمت على الوظيفة دي أصلًا');
       }
       throw e;
@@ -424,22 +651,38 @@ export class JobsService {
   }
 
   // طلبات التوظيف الخاصة بالمستخدم الحالي.
-  async myApplications(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+  async myApplications(
+    user: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown },
+  ) {
     const pg = parsePagination(page, 200);
-    const list = await this.apps.find({ where: { userId: user.id }, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+    const list = await this.apps.find({
+      where: { userId: user.id },
+      order: { createdAt: 'DESC' },
+      take: pg.take,
+      skip: pg.skip,
+    });
     if (!list.length) return [];
-    const jobs = await this.jobs.find({ where: list.map((a) => ({ id: a.jobId })) });
+    const jobs = await this.jobs.find({
+      where: list.map((a) => ({ id: a.jobId })),
+    });
     const byId = new Map(jobs.map((j) => [j.id, j]));
     return list.map((a) => ({
-      id: a.id, jobId: a.jobId,
+      id: a.id,
+      jobId: a.jobId,
       jobTitle: byId.get(a.jobId)?.title ?? null,
       companyName: byId.get(a.jobId)?.companyName ?? null,
-      name: a.name, phone: a.phone, notes: a.notes ?? null,
+      name: a.name,
+      phone: a.phone,
+      notes: a.notes ?? null,
       // R35 (S4-D02/D03): the applicant follows the vendor-set status
       // here, and sees the CV name/summary he sent.
       // السيرة الذاتية base64 خارج القائمة — علم وجود بس، والملف
       // من GET /jobs/applications/:id/cv بطلب مفرد مصادق.
-      status: a.status, cv: a.cvFileName ?? null, cvData: null, hasCvFile: !!a.cvData,
+      status: a.status,
+      cv: a.cvFileName ?? null,
+      cvData: null,
+      hasCvFile: !!a.cvData,
       summary: a.summary ?? null,
       createdAt: a.createdAt,
     }));
@@ -461,8 +704,11 @@ export class JobsService {
     // it from the specialization (the seeker's headline), so the
     // submit is a 201 instead of a 400. `area` + `note` are stored
     // (they used to be whitelisted away).
-    const title = dto.title?.trim()
-      || (dto.specialization?.trim() ? `باحث عن عمل — ${dto.specialization.trim()}` : 'باحث عن عمل');
+    const title =
+      dto.title?.trim() ||
+      (dto.specialization?.trim()
+        ? `باحث عن عمل — ${dto.specialization.trim()}`
+        : 'باحث عن عمل');
     // F32 api-contract (F6): a seeker profile is PUBLIC (the «باحثون
     // عن عمل» list shows the phone) — a malformed phone must 400 here,
     // never be stored and published. Same Egyptian-mobile rule as
@@ -470,19 +716,30 @@ export class JobsService {
     let phone: string | undefined;
     if (dto.phone?.trim()) {
       if (!isEgyptianMobile(dto.phone)) {
-        throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+        throw new BadRequestException(
+          'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
+        );
       }
       phone = normalizeEgyptianPhone(dto.phone);
     }
-    const saved = await this.seekers.save(this.seekers.create({
-      userId: user.id, name: dto.name, title,
-      specialization: dto.specialization, experience: dto.experience,
-      phone, area: dto.area,
-      notes: dto.note ?? dto.notes ?? undefined,
-    }));
-    await this.notifyAdmins('job', 'باحث عن عمل جديد',
+    const saved = await this.seekers.save(
+      this.seekers.create({
+        userId: user.id,
+        name: dto.name,
+        title,
+        specialization: dto.specialization,
+        experience: dto.experience,
+        phone,
+        area: dto.area,
+        notes: dto.note ?? dto.notes ?? undefined,
+      }),
+    );
+    await this.notifyAdmins(
+      'job',
+      'باحث عن عمل جديد',
       `باحث عن عمل جديد: «${dto.name}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
-      { seekerId: saved.id, customerId: user.id, customerName: dto.name });
+      { seekerId: saved.id, customerId: user.id, customerName: dto.name },
+    );
     return presentSeeker(saved, true);
   }
 
@@ -493,21 +750,31 @@ export class JobsService {
    *  only; anyone else gets 403. Rows carry job title + company so
    *  the owner can act without a second round-trip. */
   // كل طلبات التوظيف (لصاحب الوظيفة والإدارة) — ليست لكل المستخدمين.
-  async listApplications(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+  async listApplications(
+    user: AuthedUser,
+    page?: { limit?: unknown; offset?: unknown },
+  ) {
     const pg = parsePagination(page, 200);
-    const me = await this.ds.getRepository(User).findOne({ where: { id: user.id } });
+    const me = await this.ds
+      .getRepository(User)
+      .findOne({ where: { id: user.id } });
     const eff = await effectivePermissions(this.ds, user);
     // Owner (DB role, not stale JWT) or unscoped platform delegate
     // explicitly granted jobs.create in a custom role.
     if (me?.role === 'admin' || staffMayReadAll(eff, 'jobs.create')) {
-      const list = await this.apps.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
+      const list = await this.apps.find({
+        order: { createdAt: 'DESC' },
+        take: pg.take,
+        skip: pg.skip,
+      });
       return this.presentApplications(list);
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     // Team member explicitly granted jobs.create at an activity
     // reads THAT activity's applications (multi-activity isolation;
     // toggle/deny/expiry honoured).
-    const teamRows = await this.ds.getRepository(VendorTeamMember)
+    const teamRows = await this.ds
+      .getRepository(VendorTeamMember)
       .find({ where: { userId: user.id } });
     for (const row of teamRows) {
       if (mine.some((v) => v.id === row.vendorId)) continue;
@@ -518,31 +785,53 @@ export class JobsService {
     }
     // Phase1A.2: scoped employee reads HIS vendor's applications.
     const effApps = eff;
-    if (effApps.scopeVendorId && (effApps.customRolePermissions ?? []).includes('jobs.create')
-      && !mine.some((v) => v.id === effApps.scopeVendorId)) {
-      const scoped = await this.vendors.findOne({ where: { id: effApps.scopeVendorId } });
+    if (
+      effApps.scopeVendorId &&
+      (effApps.customRolePermissions ?? []).includes('jobs.create') &&
+      !mine.some((v) => v.id === effApps.scopeVendorId)
+    ) {
+      const scoped = await this.vendors.findOne({
+        where: { id: effApps.scopeVendorId },
+      });
       if (scoped) mine.push(scoped);
     }
-    if (!mine.length) throw new ForbiddenException('عرض كل طلبات التقديم لمالك المنصة بس');
-    const jobs = await this.jobs.find({ where: mine.map((v) => ({ vendorId: v.id })) });
+    if (!mine.length)
+      throw new ForbiddenException('عرض كل طلبات التقديم لمالك المنصة بس');
+    const jobs = await this.jobs.find({
+      where: mine.map((v) => ({ vendorId: v.id })),
+    });
     const ids = jobs.map((j) => j.id);
     if (!ids.length) return [];
-    return this.presentApplications(await this.apps.find({
-      where: ids.map((id) => ({ jobId: id })), order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip,
-    }));
+    return this.presentApplications(
+      await this.apps.find({
+        where: ids.map((id) => ({ jobId: id })),
+        order: { createdAt: 'DESC' },
+        take: pg.take,
+        skip: pg.skip,
+      }),
+    );
   }
   private async presentApplications(list: JobApplication[]) {
     if (!list.length) return [];
-    const jobs = await this.jobs.find({ where: [...new Set(list.map((a) => a.jobId))].map((id) => ({ id })) });
+    const jobs = await this.jobs.find({
+      where: [...new Set(list.map((a) => a.jobId))].map((id) => ({ id })),
+    });
     const byId = new Map(jobs.map((j) => [j.id, j]));
     return list.map((a) => ({
-      id: a.id, jobId: a.jobId, userId: a.userId,
+      id: a.id,
+      jobId: a.jobId,
+      userId: a.userId,
       jobTitle: byId.get(a.jobId)?.title ?? null,
       companyName: byId.get(a.jobId)?.companyName ?? null,
-      name: a.name, phone: a.phone, notes: a.notes ?? null,
+      name: a.name,
+      phone: a.phone,
+      notes: a.notes ?? null,
       // R35 (S4-D02/D03): the employer sees the review status he set
       // plus the CV file (data URL, openable) + filename + summary.
-      status: a.status, cv: a.cvFileName ?? null, cvData: null, hasCvFile: !!a.cvData,
+      status: a.status,
+      cv: a.cvFileName ?? null,
+      cvData: null,
+      hasCvFile: !!a.cvData,
       summary: a.summary ?? null,
       createdAt: a.createdAt,
     }));
@@ -557,18 +846,29 @@ export class JobsService {
     let allowed = user.role === 'admin' || a.userId === user.id;
     if (!allowed) {
       const j = await this.jobs.findOne({ where: { id: a.jobId } });
-      const v = j ? await this.vendors.findOne({ where: { id: j.vendorId } }) : null;
+      const v = j
+        ? await this.vendors.findOne({ where: { id: j.vendorId } })
+        : null;
       allowed = await this.mayActOnJobVendor(user, v);
     }
-    if (!allowed) throw new ForbiddenException('السيرة الذاتية دي مش من حقك تشوفها');
-    return { applicationId: a.id, cv: a.cvFileName ?? null, cvData: a.cvData ?? null };
+    if (!allowed)
+      throw new ForbiddenException('السيرة الذاتية دي مش من حقك تشوفها');
+    return {
+      applicationId: a.id,
+      cv: a.cvFileName ?? null,
+      cvData: a.cvData ?? null,
+    };
   }
 
   /** R35 (S4-D02): the employer of the job (or the owner) sets an
    *  application's review status — the applicant sees it at once
    *  from GET /jobs/applications/mine. Anyone else gets 403. */
   // حدّث حالة طلب توظيف (قبول/رفض — صاحب الوظيفة أو المالك).
-  async updateApplication(id: string, user: AuthedUser, dto: UpdateApplicationDto) {
+  async updateApplication(
+    id: string,
+    user: AuthedUser,
+    dto: UpdateApplicationDto,
+  ) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب التقديم غير موجود');
     const a = await this.apps.findOne({ where: { id } });
@@ -590,26 +890,58 @@ export class JobsService {
     // decided it).
     const _f32employer = v?.nameAr ?? j.companyName ?? null;
     const _f32from = user.role === 'admin' ? 'مالك المنصة' : _f32employer;
-    await this.notify(a.userId, 'job',
-      dto.status === 'accepted' ? 'تم قبول طلب توظيفك' : dto.status === 'rejected' ? 'تم رفض طلب توظيفك' : 'طلب توظيفك قيد المراجعة',
+    await this.notify(
+      a.userId,
+      'job',
+      dto.status === 'accepted'
+        ? 'تم قبول طلب توظيفك'
+        : dto.status === 'rejected'
+          ? 'تم رفض طلب توظيفك'
+          : 'طلب توظيفك قيد المراجعة',
       dto.status === 'accepted'
         ? `قبل «${_f32employer ?? 'صاحب العمل'}» طلب توظيفك لوظيفة «${j.title}» — تواصل معه لاستكمال الإجراءات`
         : dto.status === 'rejected'
           ? `رفض «${_f32employer ?? 'صاحب العمل'}» طلب توظيفك لوظيفة «${j.title}»`
           : `طلب توظيفك لوظيفة «${j.title}» قيد المراجعة لدى «${_f32employer ?? 'صاحب العمل'}»`,
-      { applicationId: saved.id, jobId: j.id, jobTitle: j.title, customerId: a.userId, customerName: a.name, merchantName: _f32employer, vendorId: j.vendorId, senderName: _f32from, actorId: user.id });
+      {
+        applicationId: saved.id,
+        jobId: j.id,
+        jobTitle: j.title,
+        customerId: a.userId,
+        customerName: a.name,
+        merchantName: _f32employer,
+        vendorId: j.vendorId,
+        senderName: _f32from,
+        actorId: user.id,
+      },
+    );
     // R4-D417: صاحب النشاط (لو القرار أدمن) وفريق jobs.create.
     if (v && v.ownerId !== user.id) {
-      await this.notify(v.ownerId, 'job', 'اتحدّثت حالة طلب توظيف',
+      await this.notify(
+        v.ownerId,
+        'job',
+        'اتحدّثت حالة طلب توظيف',
         `اتحدّثت حالة طلب «${a.name}» لوظيفة «${j.title}» إلى: ${dto.status}`,
-        { applicationId: saved.id, jobId: j.id, vendorId: j.vendorId, actorId: user.id });
+        {
+          applicationId: saved.id,
+          jobId: j.id,
+          vendorId: j.vendorId,
+          actorId: user.id,
+        },
+      );
     }
     if (v) {
-      await notifyVendorTeamWithPermShared(this.ds,
+      await notifyVendorTeamWithPermShared(
+        this.ds,
         (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-        v, ['jobs.create'], 'job', 'اتحدّثت حالة طلب توظيف',
+        v,
+        ['jobs.create'],
+        'job',
+        'اتحدّثت حالة طلب توظيف',
         `اتحدّثت حالة طلب «${a.name}» لوظيفة «${j.title}» إلى: ${dto.status}`,
-        { applicationId: saved.id, jobId: j.id, vendorId: j.vendorId }, user.id);
+        { applicationId: saved.id, jobId: j.id, vendorId: j.vendorId },
+        user.id,
+      );
     }
     return (await this.presentApplications([saved]))[0];
   }
@@ -624,25 +956,46 @@ export class JobsService {
     const a = await this.apps.findOne({ where: { id } });
     if (!a) throw new NotFoundException('طلب التقديم غير موجود');
     if (user.role !== 'admin' && a.userId !== user.id) {
-      throw new ForbiddenException('مسح طلب التقديم ده لصاحبه أو مالك المنصة بس');
+      throw new ForbiddenException(
+        'مسح طلب التقديم ده لصاحبه أو مالك المنصة بس',
+      );
     }
     const _job = await this.jobs.findOne({ where: { id: a.jobId } });
     await this.apps.remove(a);
     // R64 (D5) — صف تدقيق بعد الحذف.
-    await this.log(user.id, 'application.deleted', 'job_application', id, { jobId: a.jobId, name: a.name, editedBy: user.role === 'admin' ? 'owner' : 'applicant' });
+    await this.log(user.id, 'application.deleted', 'job_application', id, {
+      jobId: a.jobId,
+      name: a.name,
+      editedBy: user.role === 'admin' ? 'owner' : 'applicant',
+    });
     // Sections audit: withdrawing/deleting an application told the
     // other side nothing.
     if (user.id === a.userId) {
-      const _v = _job ? await this.vendors.findOne({ where: { id: _job.vendorId } }) : null;
+      const _v = _job
+        ? await this.vendors.findOne({ where: { id: _job.vendorId } })
+        : null;
       if (_v && _v.ownerId !== user.id) {
-        await this.notify(_v.ownerId, 'job', 'اتسحب طلب تقديم',
+        await this.notify(
+          _v.ownerId,
+          'job',
+          'اتسحب طلب تقديم',
           `«${a.name}» سحب طلب تقديمه على وظيفة «${_job?.title ?? ''}»`,
-          { jobId: a.jobId, vendorId: _v.id, merchantName: _v.nameAr, customerName: a.name });
+          {
+            jobId: a.jobId,
+            vendorId: _v.id,
+            merchantName: _v.nameAr,
+            customerName: a.name,
+          },
+        );
       }
     } else if (a.userId !== user.id) {
-      await this.notify(a.userId, 'job', 'اتحذف طلب تقديمك',
+      await this.notify(
+        a.userId,
+        'job',
+        'اتحذف طلب تقديمك',
         `مالك المنصة حذف طلب تقديمك على وظيفة «${_job?.title ?? ''}»`,
-        { jobId: a.jobId, senderName: 'مالك المنصة' });
+        { jobId: a.jobId, senderName: 'مالك المنصة' },
+      );
     }
     return { deleted: true, applicationId: id };
   }
@@ -653,7 +1006,8 @@ export class JobsService {
   // احذف ملف باحث عن عمل (صاحبه أو المالك).
   async deleteSeeker(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('ملف الباحث عن عمل غير موجود');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('ملف الباحث عن عمل غير موجود');
     const s = await this.seekers.findOne({ where: { id } });
     if (!s) throw new NotFoundException('ملف الباحث عن عمل غير موجود');
     if (user.role !== 'admin' && s.userId !== user.id) {
@@ -661,7 +1015,10 @@ export class JobsService {
     }
     await this.seekers.remove(s);
     // R64 (D5) — صف تدقيق بعد الحذف.
-    await this.log(user.id, 'seeker.deleted', 'seeker_profile', id, { name: s.name, editedBy: user.role === 'admin' ? 'owner' : 'seeker' });
+    await this.log(user.id, 'seeker.deleted', 'seeker_profile', id, {
+      name: s.name,
+      editedBy: user.role === 'admin' ? 'owner' : 'seeker',
+    });
     return { deleted: true, seekerId: id };
   }
 }
@@ -672,7 +1029,12 @@ export class JobsController {
 
   /** Public job board. ?specialization= exact match, ?q= free text over
    *  title / company / description. */
-  @Get() list(@Query('specialization') specialization?: string, @Query('q') q?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+  @Get() list(
+    @Query('specialization') specialization?: string,
+    @Query('q') q?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
     return this.svc.listJobs(specialization, q, { limit, offset });
   }
   /** Public seeker list (?specialization= filter). Registered BEFORE
@@ -680,75 +1042,131 @@ export class JobsController {
    *  (أرقام للمسجلين بس): رقم الباحث للمسجَّل بس — الضيف يشوف
    *  الاسم والتخصص والمنطقة بلا رقم. */
   @UseGuards(OptionalJwtGuard)
-  @Get('seekers') seekers(@CurrentUser() u: AuthedUser, @Query('specialization') specialization?: string) {
+  @Get('seekers')
+  seekers(
+    @CurrentUser() u: AuthedUser,
+    @Query('specialization') specialization?: string,
+  ) {
     return this.svc.listSeekers(specialization, u);
   }
   /** The caller's own applications (job title + company attached). */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.apply')
-  @Get('applications/mine') mine(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('jobs.apply')
+  @Get('applications/mine')
+  mine(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
     return this.svc.myApplications(u, { limit, offset });
   }
   @UseGuards(JwtAuthGuard)
-  @Get('applications/:id/cv') applicationCv(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Get('applications/:id/cv')
+  applicationCv(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.getApplicationCv(id, u);
   }
   /** Fix round 10 — owner/vendor applications list. Registered BEFORE
    *  :id so 'applications' is never read as a job id. */
   @UseGuards(JwtAuthGuard)
-  @Get('applications') allApplications(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+  @Get('applications')
+  allApplications(
+    @CurrentUser() u: AuthedUser,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
     return this.svc.listApplications(u, { limit, offset });
   }
   /** Fix round 10 — withdraw (applicant) / delete (owner). */
   @UseGuards(JwtAuthGuard)
-  @Delete('applications/:id') deleteApplication(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Delete('applications/:id')
+  deleteApplication(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteApplication(id, u);
   }
   /** R35 (S4-D02) — the employer sets an application's review status
    *  (the applicant sees it at once from /applications/mine). */
   @UseGuards(JwtAuthGuard)
-  @Patch('applications/:id') updateApplication(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateApplicationDto) {
+  @Patch('applications/:id')
+  updateApplication(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateApplicationDto,
+  ) {
     return this.svc.updateApplication(id, u, dto);
   }
   /** R35 (S4-D04) — the vendor edits one of his own jobs. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.create')
-  @Patch(':id') updateJob(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateJobDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('jobs.create')
+  @Patch(':id')
+  updateJob(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateJobDto,
+  ) {
     return this.svc.updateJob(id, u, dto);
   }
   /** R35 (S4-D04) — the vendor deletes one of his own jobs (409 while
    *  applications exist). */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.create')
-  @Delete(':id') deleteJob(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('jobs.create')
+  @Delete(':id')
+  deleteJob(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteJob(id, u);
   }
   /** Fix round 10 — delete a seeker profile (seeker himself / owner). */
   @UseGuards(JwtAuthGuard)
-  @Delete('seekers/:id') deleteSeeker(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Delete('seekers/:id')
+  deleteSeeker(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteSeeker(id, u);
   }
-  @Get(':id') get(@Param('id') id: string) { return this.svc.getJob(id); }
+  @Get(':id') get(@Param('id') id: string) {
+    return this.svc.getJob(id);
+  }
   /** Vendor (own business) or admin posts a job. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.create')
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateJobDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('jobs.create')
+  @Post()
+  create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateJobDto,
+  ) {
     return this.svc.createJob(u, dto);
   }
   /** Apply to a job (201; 409 on a duplicate application by the same user). */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.apply')
-  @Post(':id/apply') apply(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: ApplyJobDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('jobs.apply')
+  @Post(':id/apply')
+  apply(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ApplyJobDto,
+  ) {
     return this.svc.applyJob(id, u, dto);
   }
   /** Any signed-in user publishes his seeker profile. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('seekers.create')
-  @Post('seekers') createSeeker(@CurrentUser() u: AuthedUser,
-    @Body(new ValidationPipe({ whitelist: true })) dto: CreateSeekerDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('seekers.create')
+  @Post('seekers')
+  createSeeker(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateSeekerDto,
+  ) {
     return this.svc.createSeeker(u, dto);
   }
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog])],
+  imports: [
+    PushModule,
+    TypeOrmModule.forFeature([
+      Job,
+      JobApplication,
+      SeekerProfile,
+      Vendor,
+      User,
+      Notification,
+      AuditLog,
+    ]),
+  ],
   providers: [JobsService],
   controllers: [JobsController],
   exports: [JobsService],

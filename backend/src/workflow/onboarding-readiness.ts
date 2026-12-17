@@ -13,9 +13,17 @@
 // existing status/powers the caller computed. Pure, no imports.
 
 export type OnboardingStepKey =
-  | 'account' | 'business_type' | 'business_info' | 'configuration'
-  | 'verification' | 'first_branch' | 'services' | 'operations'
-  | 'invite_employees' | 'readiness' | 'activate';
+  | 'account'
+  | 'business_type'
+  | 'business_info'
+  | 'configuration'
+  | 'verification'
+  | 'first_branch'
+  | 'services'
+  | 'operations'
+  | 'invite_employees'
+  | 'readiness'
+  | 'activate';
 
 export type OnboardingStepState = 'done' | 'missing' | 'optional' | 'blocked';
 
@@ -88,44 +96,67 @@ export interface OnboardingReadiness {
 const nonEmpty = (v: unknown): boolean =>
   typeof v === 'string' ? v.trim().length > 0 : v != null;
 
-export function computeOnboardingReadiness(s: OnboardingSnapshot): OnboardingReadiness {
-  const hasLocation = nonEmpty(s.city) || nonEmpty(s.area)
-    || (typeof s.lat === 'number' && typeof s.lng === 'number');
+export function computeOnboardingReadiness(
+  s: OnboardingSnapshot,
+): OnboardingReadiness {
+  const hasLocation =
+    nonEmpty(s.city) ||
+    nonEmpty(s.area) ||
+    (typeof s.lat === 'number' && typeof s.lng === 'number');
   const branchCount = s.branchCount ?? (hasLocation ? 1 : 0);
   const methods = s.enabledPaymentMethods ?? [];
   const configured = s.noPaymentSection === true || methods.length > 0;
-  const hasSchedule = (Array.isArray(s.workingDays) && s.workingDays.length > 0)
-    || nonEmpty(s.workingHours?.from) || nonEmpty(s.hoursText);
-  const verified = ['verified', 'trusted', 'premium_partner'].includes(s.verificationStatus ?? '');
-  const docsPending = (s.verificationDocsPending ?? 0) > 0
-    || s.verificationStatus === 'docs_pending';
-  const invited = (s.teamMemberCount ?? 0) > 0 || (s.pendingInvitationCount ?? 0) > 0;
+  const hasSchedule =
+    (Array.isArray(s.workingDays) && s.workingDays.length > 0) ||
+    nonEmpty(s.workingHours?.from) ||
+    nonEmpty(s.hoursText);
+  const verified = ['verified', 'trusted', 'premium_partner'].includes(
+    s.verificationStatus ?? '',
+  );
+  const docsPending =
+    (s.verificationDocsPending ?? 0) > 0 ||
+    s.verificationStatus === 'docs_pending';
+  const invited =
+    (s.teamMemberCount ?? 0) > 0 || (s.pendingInvitationCount ?? 0) > 0;
   const isLive = s.vendorStatus === 'approved' && s.powersOn === true;
 
   const steps: OnboardingStep[] = [
     {
-      key: 'account', labelAr: 'الحساب', required: true,
+      key: 'account',
+      labelAr: 'الحساب',
+      required: true,
       state: s.hasOwnerAccount ? 'done' : 'missing',
       hintAr: s.hasOwnerAccount
-        ? (s.ownerPhoneVerified || s.ownerEmailVerified
+        ? s.ownerPhoneVerified || s.ownerEmailVerified
           ? 'الحساب جاهز ومتحقق منه'
-          : 'الحساب موجود — التحقق من الموبايل أو الإيميل يقوّي الثقة')
+          : 'الحساب موجود — التحقق من الموبايل أو الإيميل يقوّي الثقة'
         : 'لازم حساب صاحب النشاط الأول',
     },
     {
-      key: 'business_type', labelAr: 'نوع النشاط', required: true,
+      key: 'business_type',
+      labelAr: 'نوع النشاط',
+      required: true,
       state: s.hasCategory ? 'done' : 'missing',
-      hintAr: s.hasCategory ? 'القسم متحدد' : 'اختار قسم النشاط — كل نشاط في قسم واحد',
+      hintAr: s.hasCategory
+        ? 'القسم متحدد'
+        : 'اختار قسم النشاط — كل نشاط في قسم واحد',
     },
     {
-      key: 'business_info', labelAr: 'بيانات النشاط', required: true,
-      state: nonEmpty(s.nameAr) && (nonEmpty(s.phone) || hasLocation) ? 'done' : 'missing',
+      key: 'business_info',
+      labelAr: 'بيانات النشاط',
+      required: true,
+      state:
+        nonEmpty(s.nameAr) && (nonEmpty(s.phone) || hasLocation)
+          ? 'done'
+          : 'missing',
       hintAr: nonEmpty(s.nameAr)
         ? 'كمّل رقم التواصل أو العنوان عشان العملاء يوصلوا لك'
         : 'اكتب اسم النشاط وبيانات التواصل',
     },
     {
-      key: 'configuration', labelAr: 'الإعدادات وطرق الدفع', required: true,
+      key: 'configuration',
+      labelAr: 'الإعدادات وطرق الدفع',
+      required: true,
       state: configured ? 'done' : 'missing',
       hintAr: s.noPaymentSection
         ? 'القسم ده من غير دفع — مفيش إعداد دفع مطلوب'
@@ -134,7 +165,9 @@ export function computeOnboardingReadiness(s: OnboardingSnapshot): OnboardingRea
           : 'فعّل طريقة دفع واحدة على الأقل (كاش/محفظة/إنستاباي/حساب بنكي)',
     },
     {
-      key: 'verification', labelAr: 'التوثيق', required: false,
+      key: 'verification',
+      labelAr: 'التوثيق',
+      required: false,
       state: verified ? 'done' : docsPending ? 'blocked' : 'optional',
       hintAr: verified
         ? 'النشاط موثّق'
@@ -143,13 +176,24 @@ export function computeOnboardingReadiness(s: OnboardingSnapshot): OnboardingRea
           : 'اختياري — التوثيق يزود ثقة العملاء',
     },
     {
-      key: 'first_branch', labelAr: 'أول فرع / الموقع', required: true,
+      key: 'first_branch',
+      labelAr: 'أول فرع / الموقع',
+      required: true,
       state: branchCount > 0 ? 'done' : 'missing',
-      hintAr: branchCount > 0 ? 'الموقع متسجل' : 'سجّل موقع النشاط (مدينة/منطقة أو موقع على الخريطة)',
+      hintAr:
+        branchCount > 0
+          ? 'الموقع متسجل'
+          : 'سجّل موقع النشاط (مدينة/منطقة أو موقع على الخريطة)',
     },
     {
-      key: 'services', labelAr: 'الخدمات والمنتجات', required: !s.noProductSection,
-      state: s.noProductSection ? 'optional' : s.offeringCount > 0 ? 'done' : 'missing',
+      key: 'services',
+      labelAr: 'الخدمات والمنتجات',
+      required: !s.noProductSection,
+      state: s.noProductSection
+        ? 'optional'
+        : s.offeringCount > 0
+          ? 'done'
+          : 'missing',
       hintAr: s.noProductSection
         ? 'القسم ده من غير منتجات منشورة'
         : s.offeringCount > 0
@@ -157,12 +201,16 @@ export function computeOnboardingReadiness(s: OnboardingSnapshot): OnboardingRea
           : 'ضيف منتج أو خدمة واحدة على الأقل قبل الافتتاح',
     },
     {
-      key: 'operations', labelAr: 'التشغيل ومواعيد العمل', required: true,
+      key: 'operations',
+      labelAr: 'التشغيل ومواعيد العمل',
+      required: true,
       state: hasSchedule ? 'done' : 'missing',
       hintAr: hasSchedule ? 'مواعيد العمل متسجلة' : 'حدد أيام ومواعيد العمل',
     },
     {
-      key: 'invite_employees', labelAr: 'دعوة الموظفين', required: false,
+      key: 'invite_employees',
+      labelAr: 'دعوة الموظفين',
+      required: false,
       state: invited ? 'done' : 'optional',
       hintAr: invited
         ? 'فيه فريق أو دعوات معلّقة'
@@ -178,14 +226,18 @@ export function computeOnboardingReadiness(s: OnboardingSnapshot): OnboardingRea
   const canRequestApproval = blockersAr.length === 0;
 
   steps.push({
-    key: 'readiness', labelAr: 'قائمة الجاهزية', required: true,
+    key: 'readiness',
+    labelAr: 'قائمة الجاهزية',
+    required: true,
     state: canRequestApproval ? 'done' : 'blocked',
     hintAr: canRequestApproval
       ? 'كل المطلوب جاهز — تقدر تطلب اعتماد المالك'
       : 'كمّل الخطوات الناقصة الأول بالترتيب',
   });
   steps.push({
-    key: 'activate', labelAr: 'التفعيل', required: true,
+    key: 'activate',
+    labelAr: 'التفعيل',
+    required: true,
     state: isLive ? 'done' : canRequestApproval ? 'missing' : 'blocked',
     hintAr: isLive
       ? 'النشاط شغال وظاهر للعملاء'
@@ -204,9 +256,10 @@ export function computeOnboardingReadiness(s: OnboardingSnapshot): OnboardingRea
     nextStepKey: isLive ? null : (firstMissing?.key ?? 'activate'),
     requiredDone,
     requiredTotal: requiredSteps.length,
-    percentRequired: requiredSteps.length === 0
-      ? 100
-      : Math.round((requiredDone / requiredSteps.length) * 100),
+    percentRequired:
+      requiredSteps.length === 0
+        ? 100
+        : Math.round((requiredDone / requiredSteps.length) * 100),
     blockersAr,
     canRequestApproval,
     isLive,

@@ -62,7 +62,13 @@ export interface PermissionImportPlan {
   totalRows: number;
   rows: PermissionImportRow[];
   /** ملخص الفرق للمعاينة. */
-  summary: { grants: number; revokes: number; denies: number; noChange: number; sensitiveGrants: number };
+  summary: {
+    grants: number;
+    revokes: number;
+    denies: number;
+    noChange: number;
+    sensitiveGrants: number;
+  };
 }
 
 export class PermissionImportFileError extends Error {
@@ -77,17 +83,32 @@ export class PermissionImportFileError extends Error {
 const HEADER_ALIASES: Record<string, string> = {};
 function alias(field: string, names: string[]) {
   for (const n of names) {
-    HEADER_ALIASES[normalizeAr(n).replace(/\([^)]*\)/g, ' ').replace(/\*/g, ' ')
-      .replace(/\s+/g, ' ').trim()] = field;
+    HEADER_ALIASES[
+      normalizeAr(n)
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/\*/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    ] = field;
   }
 }
 alias('memberId', ['رقم العضو', 'memberId', 'member id', 'العضو']);
 alias('code', ['كود الصلاحية', 'الصلاحية', 'permission', 'code']);
 alias('effect', ['الإجراء', 'الاجراء', 'effect', 'action']);
-alias('explicitSensitive', ['تأكيد صريح للحساسة', 'تاكيد صريح للحساسة', 'explicitSensitive', 'sensitive confirm']);
+alias('explicitSensitive', [
+  'تأكيد صريح للحساسة',
+  'تاكيد صريح للحساسة',
+  'explicitSensitive',
+  'sensitive confirm',
+]);
 alias('startsAt', ['بداية المنع المؤقت', 'بداية المنع', 'startsAt']);
 alias('endsAt', ['نهاية المنع المؤقت', 'نهاية المنع', 'endsAt']);
-alias('resourceScope', ['نطاق الموارد', 'resourceIds', 'resourceScope', 'نطاق الأطباء']);
+alias('resourceScope', [
+  'نطاق الموارد',
+  'resourceIds',
+  'resourceScope',
+  'نطاق الأطباء',
+]);
 // أعمدة هوية/نطاق: وجودها بقيمة مخالفة = تصعيد؛ بقيمة مطابقة
 // تُتجاهل. أي عمود آخر غير معروف يرفض الملف (لا تجاهل صامت
 // لعمود قد يحمل نية تصعيد).
@@ -96,9 +117,15 @@ alias('role', ['الدور', 'role']);
 alias('userId', ['رقم المستخدم', 'userId']);
 
 const EFFECT_ALIASES: Record<string, PermissionImportEffect> = {
-  [normalizeAr('منح')]: 'grant', grant: 'grant', allow: 'grant',
-  [normalizeAr('سحب')]: 'revoke', revoke: 'revoke', remove: 'revoke',
-  [normalizeAr('منع مؤقت')]: 'deny', [normalizeAr('منع')]: 'deny', deny: 'deny',
+  [normalizeAr('منح')]: 'grant',
+  grant: 'grant',
+  allow: 'grant',
+  [normalizeAr('سحب')]: 'revoke',
+  revoke: 'revoke',
+  remove: 'revoke',
+  [normalizeAr('منع مؤقت')]: 'deny',
+  [normalizeAr('منع')]: 'deny',
+  deny: 'deny',
 };
 const YES = new Set(['نعم', 'ايوه', 'اه', 'yes', 'true', '1'].map(normalizeAr));
 
@@ -115,41 +142,58 @@ export interface PermissionImportContext {
 /** تحقق شبكة مقروءة وبناء خطة — يرمي PermissionImportFileError
  *  عند أي رفض (الملف كله)، ولا يكتب شيئًا أبدًا. */
 export function planPermissionsImport(
-  grid: string[][], ctx: PermissionImportContext,
+  grid: string[][],
+  ctx: PermissionImportContext,
 ): PermissionImportPlan {
   const isEmpty = (r: string[]) => r.every((c) => !String(c ?? '').trim());
   const headerIdx = grid.findIndex((r) => !isEmpty(r));
-  if (headerIdx < 0) throw new PermissionImportFileError(
-    'الملف فاضي — نزّل قالب الصلاحيات واملاه بأعضاء فريقك الحاليين.');
+  if (headerIdx < 0)
+    throw new PermissionImportFileError(
+      'الملف فاضي — نزّل قالب الصلاحيات واملاه بأعضاء فريقك الحاليين.',
+    );
   const colOf = new Map<string, number>();
   grid[headerIdx].forEach((h, i) => {
-    const key = normalizeAr(h).replace(/\([^)]*\)/g, ' ').replace(/\*/g, ' ')
-      .replace(/\s+/g, ' ').trim();
+    const key = normalizeAr(h)
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!key) return;
     const field = HEADER_ALIASES[key];
     if (!field) {
       throw new PermissionImportFileError(
         `عمود «${String(h).trim()}» مش من أعمدة قالب الصلاحيات — احذفه وحاول تاني. الملف كله اترفض ومفيش أي صلاحية اتغيّرت.`,
-        true);
+        true,
+      );
     }
-    if (colOf.has(field)) throw new PermissionImportFileError(
-      `عمود «${String(h).trim()}» مكرر — كل عمود مرة واحدة بس. الملف كله اترفض.`);
+    if (colOf.has(field))
+      throw new PermissionImportFileError(
+        `عمود «${String(h).trim()}» مكرر — كل عمود مرة واحدة بس. الملف كله اترفض.`,
+      );
     colOf.set(field, i);
   });
   for (const req of ['memberId', 'code', 'effect']) {
-    if (!colOf.has(req)) throw new PermissionImportFileError(
-      'لازم أعمدة «رقم العضو» و«كود الصلاحية» و«الإجراء» في الصف الأول — نزّل القالب من هنا واملاه.');
+    if (!colOf.has(req))
+      throw new PermissionImportFileError(
+        'لازم أعمدة «رقم العضو» و«كود الصلاحية» و«الإجراء» في الصف الأول — نزّل القالب من هنا واملاه.',
+      );
   }
   const cell = (cells: string[], field: string): string => {
     const i = colOf.get(field);
     return i === undefined ? '' : String(cells[i] ?? '').trim();
   };
-  const dataRows = grid.map((cells, i) => ({ cells, row: i + 1 }))
-    .slice(headerIdx + 1).filter(({ cells }) => !isEmpty(cells));
-  if (!dataRows.length) throw new PermissionImportFileError(
-    'الملف فيه العناوين بس — اكتب كل تعديل صلاحية في صف.');
-  if (dataRows.length > PERMISSIONS_IMPORT_MAX_ROWS) throw new PermissionImportFileError(
-    `الملف فيه ${dataRows.length} صف — الحد الأقصى ${PERMISSIONS_IMPORT_MAX_ROWS}. قسّم الملف وحاول تاني.`);
+  const dataRows = grid
+    .map((cells, i) => ({ cells, row: i + 1 }))
+    .slice(headerIdx + 1)
+    .filter(({ cells }) => !isEmpty(cells));
+  if (!dataRows.length)
+    throw new PermissionImportFileError(
+      'الملف فيه العناوين بس — اكتب كل تعديل صلاحية في صف.',
+    );
+  if (dataRows.length > PERMISSIONS_IMPORT_MAX_ROWS)
+    throw new PermissionImportFileError(
+      `الملف فيه ${dataRows.length} صف — الحد الأقصى ${PERMISSIONS_IMPORT_MAX_ROWS}. قسّم الملف وحاول تاني.`,
+    );
 
   const memberById = new Map(ctx.members.map((m) => [m.id, m]));
   const seen = new Map<string, PermissionImportEffect>();
@@ -159,21 +203,38 @@ export function planPermissionsImport(
   for (const { cells, row } of dataRows) {
     const fail = (msg: string, escalation = false): never => {
       throw new PermissionImportFileError(
-        `صف ${row}: ${msg} الملف كله اترفض ومفيش أي صلاحية اتغيّرت.`, escalation);
+        `صف ${row}: ${msg} الملف كله اترفض ومفيش أي صلاحية اتغيّرت.`,
+        escalation,
+      );
     };
     // أعمدة النطاق/الهوية: مخالفة = تصعيد.
     const vendorCell = cell(cells, 'vendorId');
     if (vendorCell && vendorCell !== ctx.vendorId) {
-      fail('الصف بيشير لنشاط تاني غير نشاطك — الصلاحيات تتعدل داخل نشاطك بس.', true);
+      fail(
+        'الصف بيشير لنشاط تاني غير نشاطك — الصلاحيات تتعدل داخل نشاطك بس.',
+        true,
+      );
     }
     const roleCell = normalizeAr(cell(cells, 'role'));
-    if (roleCell && ['owner', 'admin', normalizeAr('مالك'), normalizeAr('مدير منصة'), '*'].includes(roleCell)) {
+    if (
+      roleCell &&
+      [
+        'owner',
+        'admin',
+        normalizeAr('مالك'),
+        normalizeAr('مدير منصة'),
+        '*',
+      ].includes(roleCell)
+    ) {
       fail('الدور ده مش بيتمنح من ملف صلاحيات فريق النشاط.', true);
     }
     const memberId = cell(cells, 'memberId');
     const member = memberById.get(memberId);
     if (!member) {
-      fail('رقم العضو مش من فريق النشاط ده — الملف بيعدّل أعضاء قائمين في نشاطك بس، والأعضاء الجدد بالدعوة وقبولهم.', true);
+      fail(
+        'رقم العضو مش من فريق النشاط ده — الملف بيعدّل أعضاء قائمين في نشاطك بس، والأعضاء الجدد بالدعوة وقبولهم.',
+        true,
+      );
     }
     const userCell = cell(cells, 'userId');
     if (userCell && userCell !== member!.userId) {
@@ -181,23 +242,33 @@ export function planPermissionsImport(
     }
     const code = cell(cells, 'code').trim();
     if (!code || code === '*' || !ctx.grantable.has(code)) {
-      fail(`الصلاحية «${code || '(فاضية)'}» مش قابلة للمنح لموظف نشاط — أكواد المنصة والمالك بره نطاق فريق النشاط.`, true);
+      fail(
+        `الصلاحية «${code || '(فاضية)'}» مش قابلة للمنح لموظف نشاط — أكواد المنصة والمالك بره نطاق فريق النشاط.`,
+        true,
+      );
     }
     const effectRaw = cell(cells, 'effect');
     const effect = EFFECT_ALIASES[normalizeAr(effectRaw)];
-    if (!effect) fail(`الإجراء «${effectRaw}» مش معروف — اكتب: منح أو سحب أو منع مؤقت.`);
+    if (!effect)
+      fail(`الإجراء «${effectRaw}» مش معروف — اكتب: منح أو سحب أو منع مؤقت.`);
     const dupKey = `${memberId}|${code}`;
     const prev = seen.get(dupKey);
     if (prev && prev !== effect) {
       fail('نفس العضو والصلاحية بإجراءين متعارضين في نفس الملف.');
     }
     if (prev === effect) fail('الصف مكرر بنفس العضو والصلاحية والإجراء.');
-    seen.set(dupKey, effect!);
+    seen.set(dupKey, effect);
 
     const sensitive = ctx.sensitive.has(code);
-    if (effect === 'grant' && sensitive
-      && !YES.has(normalizeAr(cell(cells, 'explicitSensitive')))) {
-      fail(`الصلاحية «${code}» حساسة ومقفولة افتراضيًا — منحها لازم تأكيد صريح «نعم» في عمود «تأكيد صريح للحساسة».`, true);
+    if (
+      effect === 'grant' &&
+      sensitive &&
+      !YES.has(normalizeAr(cell(cells, 'explicitSensitive')))
+    ) {
+      fail(
+        `الصلاحية «${code}» حساسة ومقفولة افتراضيًا — منحها لازم تأكيد صريح «نعم» في عمود «تأكيد صريح للحساسة».`,
+        true,
+      );
     }
     let startsAt: string | null = null;
     let endsAt: string | null = null;
@@ -207,12 +278,16 @@ export function planPermissionsImport(
       const sMs = s ? Date.parse(s) : now.getTime();
       const eMs = e ? Date.parse(e) : NaN;
       if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || sMs >= eMs) {
-        fail('المنع المؤقت لازم بداية ونهاية صحيحة والنهاية بعد البداية (مثال: 2026-12-20T00:00:00+02:00).');
+        fail(
+          'المنع المؤقت لازم بداية ونهاية صحيحة والنهاية بعد البداية (مثال: 2026-12-20T00:00:00+02:00).',
+        );
       }
       startsAt = new Date(sMs).toISOString();
       endsAt = new Date(eMs).toISOString();
     } else if (cell(cells, 'startsAt') || cell(cells, 'endsAt')) {
-      fail('تواريخ المنع المؤقت للمنع المؤقت بس — المنح والسحب دائمين، احذف التواريخ.');
+      fail(
+        'تواريخ المنع المؤقت للمنع المؤقت بس — المنح والسحب دائمين، احذف التواريخ.',
+      );
     }
     let resourceScope: string[] | undefined;
     const scopeCell = cell(cells, 'resourceScope');
@@ -226,25 +301,49 @@ export function planPermissionsImport(
       } else if (normalizeAr(raw) === normalizeAr('لا شيء') || raw === '[]') {
         resourceScope = [];
       } else {
-        const ids = [...new Set(raw.split(/[,،;\s]+/).map((x) => x.trim()).filter(Boolean))];
+        const ids = [
+          ...new Set(
+            raw
+              .split(/[,،;\s]+/)
+              .map((x) => x.trim())
+              .filter(Boolean),
+          ),
+        ];
         const valid = ctx.resourceIds ?? new Set<string>();
         const bad = ids.filter((id) => !valid.has(id));
         if (!ids.length || bad.length) {
-          fail('نطاق الموارد فيه مورد مش من موارد نشاطك — اكتب * للكل أو أرقام موارد نشاطك مفصولة بفاصلة.', true);
+          fail(
+            'نطاق الموارد فيه مورد مش من موارد نشاطك — اكتب * للكل أو أرقام موارد نشاطك مفصولة بفاصلة.',
+            true,
+          );
         }
         resourceScope = ids;
       }
     }
     const has = (member!.permissions ?? []).includes(code);
-    const changes = effect === 'grant' ? !has : effect === 'revoke' ? has : true;
+    const changes =
+      effect === 'grant' ? !has : effect === 'revoke' ? has : true;
     rows.push({
-      row, memberId, memberName: member!.name ?? null, code,
-      effect: effect!, sensitive, startsAt, endsAt, resourceScope, changes,
-      noteAr: effect === 'grant'
-        ? (has ? 'عنده الصلاحية أصلًا — بلا تغيير' : 'منح جديد')
-        : effect === 'revoke'
-          ? (has ? 'سحب صلاحية قائمة' : 'مش عنده الصلاحية — بلا تغيير')
-          : 'منع مؤقت (المنع يكسب أي منح في مدته)',
+      row,
+      memberId,
+      memberName: member!.name ?? null,
+      code,
+      effect: effect,
+      sensitive,
+      startsAt,
+      endsAt,
+      resourceScope,
+      changes,
+      noteAr:
+        effect === 'grant'
+          ? has
+            ? 'عنده الصلاحية أصلًا — بلا تغيير'
+            : 'منح جديد'
+          : effect === 'revoke'
+            ? has
+              ? 'سحب صلاحية قائمة'
+              : 'مش عنده الصلاحية — بلا تغيير'
+            : 'منع مؤقت (المنع يكسب أي منح في مدته)',
     });
   }
   return {
@@ -255,7 +354,8 @@ export function planPermissionsImport(
       revokes: rows.filter((r) => r.effect === 'revoke' && r.changes).length,
       denies: rows.filter((r) => r.effect === 'deny').length,
       noChange: rows.filter((r) => !r.changes).length,
-      sensitiveGrants: rows.filter((r) => r.effect === 'grant' && r.sensitive).length,
+      sensitiveGrants: rows.filter((r) => r.effect === 'grant' && r.sensitive)
+        .length,
     },
   };
 }
@@ -265,23 +365,50 @@ export function planPermissionsImport(
 export function buildPermissionsTemplateXlsx(): Buffer {
   const help: string[][] = [
     ['إزاي تملا قالب صلاحيات فريق النشاط؟'],
-    ['١) كل صف تعديل واحد لعضو قائم في فريق نشاطك: رقم العضو (memberId من قائمة الفريق) + كود الصلاحية + الإجراء.'],
-    ['٢) الإجراء: «منح» أو «سحب» (دائم) أو «منع مؤقت» (لازم بداية ونهاية، والمنع يكسب أي منح في مدته).'],
-    ['٣) الصلاحيات الحساسة مقفولة افتراضيًا: منحها لازم «نعم» صريحة في عمود «تأكيد صريح للحساسة».'],
-    ['٤) المعاينة الأول: هنوريك كل تغيير قبل ما يتنفذ أي حاجة. التطبيق الكل أو لا شيء — أي صف غلط أو محاولة منح صلاحية بره نطاق نشاطك ترفض الملف كله.'],
-    ['٥) مفيش أعضاء جدد من الملف: العضو الجديد بالدعوة وقبوله، وبعدها عدّل صلاحياته من هنا.'],
-    ['٦) أكواد الصلاحيات هي نفس أكواد شاشة صلاحيات الفريق (مثال: orders.view).'],
-    ['٧) نطاق الموارد (اختياري، للمنح بس): * = كل الأطباء/الموارد، أو أرقام موارد نشاطك مفصولة بفاصلة (سكرتير دكتور محدد)، أو «لا شيء». فاضي = بلا تغيير للنطاق الحالي.'],
+    [
+      '١) كل صف تعديل واحد لعضو قائم في فريق نشاطك: رقم العضو (memberId من قائمة الفريق) + كود الصلاحية + الإجراء.',
+    ],
+    [
+      '٢) الإجراء: «منح» أو «سحب» (دائم) أو «منع مؤقت» (لازم بداية ونهاية، والمنع يكسب أي منح في مدته).',
+    ],
+    [
+      '٣) الصلاحيات الحساسة مقفولة افتراضيًا: منحها لازم «نعم» صريحة في عمود «تأكيد صريح للحساسة».',
+    ],
+    [
+      '٤) المعاينة الأول: هنوريك كل تغيير قبل ما يتنفذ أي حاجة. التطبيق الكل أو لا شيء — أي صف غلط أو محاولة منح صلاحية بره نطاق نشاطك ترفض الملف كله.',
+    ],
+    [
+      '٥) مفيش أعضاء جدد من الملف: العضو الجديد بالدعوة وقبوله، وبعدها عدّل صلاحياته من هنا.',
+    ],
+    [
+      '٦) أكواد الصلاحيات هي نفس أكواد شاشة صلاحيات الفريق (مثال: orders.view).',
+    ],
+    [
+      '٧) نطاق الموارد (اختياري، للمنح بس): * = كل الأطباء/الموارد، أو أرقام موارد نشاطك مفصولة بفاصلة (سكرتير دكتور محدد)، أو «لا شيء». فاضي = بلا تغيير للنطاق الحالي.',
+    ],
     [''],
     ['مثال (انسخ الشكل ده في ورقة «الصلاحيات»):'],
     [...PERMISSIONS_IMPORT_HEADERS],
     ['<memberId>', 'orders.view', 'منح', '', '', '', ''],
     ['<memberId>', 'payments.view', 'منح', 'نعم', '', '', '*'],
     ['<memberId>', 'bookings.reschedule', 'منح', '', '', '', '<resourceId>'],
-    ['<memberId>', 'orders.cancel', 'منع مؤقت', '', '2026-12-20T00:00:00+02:00', '2026-12-27T00:00:00+02:00', ''],
+    [
+      '<memberId>',
+      'orders.cancel',
+      'منع مؤقت',
+      '',
+      '2026-12-20T00:00:00+02:00',
+      '2026-12-27T00:00:00+02:00',
+      '',
+    ],
   ];
   return buildXlsx([
-    { name: 'الصلاحيات', rows: [[...PERMISSIONS_IMPORT_HEADERS]], headerRow: true, widths: [38, 26, 16, 22, 26, 26, 30] },
+    {
+      name: 'الصلاحيات',
+      rows: [[...PERMISSIONS_IMPORT_HEADERS]],
+      headerRow: true,
+      widths: [38, 26, 16, 22, 26, 26, 30],
+    },
     { name: 'الشرح والمثال', rows: help, widths: [110] },
   ]);
 }

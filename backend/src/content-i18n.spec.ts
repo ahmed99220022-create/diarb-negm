@@ -224,11 +224,14 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     const src = (rel: string) => fs.readFileSync(
       path.join(__dirname, rel), 'utf8');
     const jobs = src('jobs/jobs.module.ts');
-    expect(jobs).toContain('title: j.title, titleAr: j.titleAr ?? null, titleEn: j.titleEn ?? null');
+    expect(jobs).toMatch(
+      /title: j\.title,\s*titleAr: j\.titleAr \?\? null,\s*titleEn: j\.titleEn \?\? null/,
+    );
     expect(jobs).toContain('companyNameEn: j.companyNameEn ?? null');
     expect(jobs).toContain('titleEn: s.titleEn ?? null');
-    expect(src('banners/banners.module.ts'))
-      .toContain('title: b.title, titleAr: b.titleAr ?? null, titleEn: b.titleEn ?? null');
+    expect(src('banners/banners.module.ts')).toMatch(
+      /title: b\.title,\s*titleAr: b\.titleAr \?\? null,\s*titleEn: b\.titleEn \?\? null/,
+    );
     expect(src('coupons/coupons.module.ts'))
       .toContain('descriptionEn: c.descriptionEn ?? null');
     // عرض المنتجات عند القراءة لا يستبدل الاسم/الوصف الأصلي بترجمته.

@@ -6,139 +6,303 @@
 // المالك كل شيء، والموظف يحتاج admin.reports، والتاجر أنشطته فقط،
 // والعميل طلباته/حجوزاته فقط، والمندوب مهام توصيله فقط.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Body, Param, Query, Header,
-  UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ValidationPipe, StreamableFile,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  Query,
+  Header,
+  UseGuards,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  ValidationPipe,
+  StreamableFile,
 } from '@nestjs/common';
-import { redactLogString, redactAuditDetails, redactAuditText } from '../observability';
 import {
-  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
+  redactLogString,
+  redactAuditDetails,
+  redactAuditText,
+} from '../observability';
+import {
+  isOwnSensitivePhotoUrl,
+  SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
 } from '../product-contract';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, Between, In, IsNull, QueryFailedError } from 'typeorm';
-import { IsString, IsNumber, Min, Max, IsNotEmpty, Matches, IsOptional, IsUUID, IsInt, IsBoolean, MaxLength } from 'class-validator';
 import {
-  Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
-  PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
-  SubscriptionPlan, PlanPriceHistory, Settlement, Employee, AdPayment, AdCampaign, Vendor, Category,
-  User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, WalletLedgerEntry,
-  DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, ReceivableAlert, Notification, Budget,
-  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
-  EmployeeCommissionRate, VendorTeamMember,
+  Repository,
+  DataSource,
+  Between,
+  In,
+  IsNull,
+  QueryFailedError,
+} from 'typeorm';
+import {
+  IsString,
+  IsNumber,
+  Min,
+  Max,
+  IsNotEmpty,
+  Matches,
+  IsOptional,
+  IsUUID,
+  IsInt,
+  IsBoolean,
+  MaxLength,
+} from 'class-validator';
+import {
+  Order,
+  OrderItem,
+  Booking,
+  BookableResource,
+  Product,
+  RefundRequest,
+  PaymentReceipt,
+  SubscriptionPayment,
+  SubscriptionPaymentReceipt,
+  Subscription,
+  SubscriptionPlan,
+  PlanPriceHistory,
+  Settlement,
+  Employee,
+  AdPayment,
+  AdCampaign,
+  Vendor,
+  Category,
+  User,
+  Courier,
+  Delivery,
+  AuditLog,
+  AppConfig,
+  PlatformCost,
+  WalletLedgerEntry,
+  DeliveryCompany,
+  DeliveryCompanyPayment,
+  ExpenseCategory,
+  ReceivableAlert,
+  Notification,
+  Budget,
+  RecurringExpenseRule,
+  RecurringExpenseGeneration,
+  RecurringReminderAlert,
+  BudgetAlert,
+  RoleEntity,
+  EmployeeCommissionRate,
+  VendorTeamMember,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
-import { effectivePermissions, PermissionsGuard, RequirePermissions, teamRowGrantsWithToggles, } from '../rbac';
+import {
+  effectivePermissions,
+  PermissionsGuard,
+  RequirePermissions,
+  teamRowGrantsWithToggles,
+} from '../rbac';
 import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import { computeCourierStatement } from '../people/courier-statement';
 
 import {
-  effectiveCommissionPercentForModel, commissionAccrues,
-  parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
-  isOrderCategorySlug, bookingCommissionEligible, isRentalCarsKind,
+  effectiveCommissionPercentForModel,
+  commissionAccrues,
+  parseGlobalCommissionRate,
+  GLOBAL_COMMISSION_RATE_KEY,
+  isOrderCategorySlug,
+  bookingCommissionEligible,
+  isRentalCarsKind,
 } from '../commission';
 import {
-  orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
-  bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus,
-  isDirectPaymentMethod, isCodPaymentMethod, allocateProductAmounts,
+  orderBucket,
+  bookingBucket,
+  orderMoney,
+  bookingMoney,
+  computeTotals,
+  round2,
+  bookingPaymentParts,
+  isSoldBookingStatus,
+  isSoldOrderStatus,
+  isDirectPaymentMethod,
+  isCodPaymentMethod,
+  allocateProductAmounts,
 } from './finance-buckets';
 import { commissionOf } from '../money';
 import {
-  resolveReportFilters, financeRowMatches, hasNarrowReportFilters, reportFiltersEcho,
+  resolveReportFilters,
+  financeRowMatches,
+  hasNarrowReportFilters,
+  reportFiltersEcho,
 } from '../report-filters';
-import type { ReportFilterOpts, ResolvedReportFilters } from '../report-filters';
+import type {
+  ReportFilterOpts,
+  ResolvedReportFilters,
+} from '../report-filters';
 
 /** Slice B (2026-12-15): finance report/ledger narrow filters — the
  *  same vendor/activity/customer/courier/company/time dimensions the
  *  admin reports already honour (Ahmed: reports filter by time, date,
  *  vendor name, activity, customer, courier and company). */
-export type FinanceFilterOpts = Pick<ReportFilterOpts,
-  'vendorName' | 'activity' | 'activityId' | 'customerId' | 'customerName'
-  | 'courierId' | 'courierName' | 'companyId' | 'companyName' | 'company'
-  | 'timeFrom' | 'timeTo'>;
+export type FinanceFilterOpts = Pick<
+  ReportFilterOpts,
+  | 'vendorName'
+  | 'activity'
+  | 'activityId'
+  | 'customerId'
+  | 'customerName'
+  | 'courierId'
+  | 'courierName'
+  | 'companyId'
+  | 'companyName'
+  | 'company'
+  | 'timeFrom'
+  | 'timeTo'
+>;
 /** Dues (receivables) filters — the SAME set on the screen
  *  (GET /finance/receivables) and both exports, so headline =
  *  detail = file under any filter; no match = zero, never the
  *  unfiltered list. Date = dueDate; vendorId/ownerId/category
  *  intersect on the item's vendor attribution. */
-export type ReceivablesFilterOpts = ReceivableFilterOpts & FinanceFilterOpts
-  & Pick<ReportFilterOpts, 'vendorId' | 'ownerId' | 'category'>;
-import { computeEmployeeCommission, employeeOrderCollected } from '../employee-commission';
+export type ReceivablesFilterOpts = ReceivableFilterOpts &
+  FinanceFilterOpts &
+  Pick<ReportFilterOpts, 'vendorId' | 'ownerId' | 'category'>;
 import {
-  DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
-  expenseReportRange, groupExpensesByCategory,
+  computeEmployeeCommission,
+  employeeOrderCollected,
+} from '../employee-commission';
+import {
+  DEFAULT_EXPENSE_CATEGORIES,
+  UNCATEGORIZED_EXPENSE_NAME,
+  expenseReportRange,
+  groupExpensesByCategory,
 } from './expenses';
 import {
-  reportExportCsv, ledgerExportCsv, costsExportCsv,
-  reportExportXlsx, ledgerExportXlsx, costsExportXlsx,
-  receivablesExportCsv, receivablesExportXlsx,
+  reportExportCsv,
+  ledgerExportCsv,
+  costsExportCsv,
+  reportExportXlsx,
+  ledgerExportXlsx,
+  costsExportXlsx,
+  receivablesExportCsv,
+  receivablesExportXlsx,
 } from './budget-export';
 import { XLSX_CONTENT_TYPE } from '../xlsx';
-import { reconcileWalletLedger, walletAccountsOverview } from './wallet-reconciliation';
+import {
+  reconcileWalletLedger,
+  walletAccountsOverview,
+} from './wallet-reconciliation';
 import { reportCatalog } from './report-catalog';
 import {
-  isValidMonth, currentBudgetMonth, monthRangeOf,
-  budgetComparison, budgetComparisonRow, mergeBudgetRows,
+  isValidMonth,
+  currentBudgetMonth,
+  monthRangeOf,
+  budgetComparison,
+  budgetComparisonRow,
+  mergeBudgetRows,
 } from './budget-planning';
 import {
-  monthOf, dueDateForMonth, planGeneration,
-  buildReminders, generatedCostLabel, REMINDER_WINDOW_DAYS,
+  monthOf,
+  dueDateForMonth,
+  planGeneration,
+  buildReminders,
+  generatedCostLabel,
+  REMINDER_WINDOW_DAYS,
 } from './recurring-expenses';
 import {
-  recurringReminderRecipients, recurringReminderTitleAr,
-  recurringReminderBodyAr, recurringReminderDueMonth,
+  recurringReminderRecipients,
+  recurringReminderTitleAr,
+  recurringReminderBodyAr,
+  recurringReminderDueMonth,
 } from './recurring-reminder-notifications';
 import type { RecurringReminderLevel } from './recurring-reminder-notifications';
 import {
-  newlyCrossedLevels, budgetCategoryStatus, monthOfExpenseDate,
-  budgetAlertTitleAr, budgetAlertBodyAr,
+  newlyCrossedLevels,
+  budgetCategoryStatus,
+  monthOfExpenseDate,
+  budgetAlertTitleAr,
+  budgetAlertBodyAr,
 } from './budget-alerts';
 import type { BudgetAlertLevel } from './budget-alerts';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
 import {
-  currentMonthRange, previousRange, computeBudgetCompare, computeBudgetCompareSections,
+  currentMonthRange,
+  previousRange,
+  computeBudgetCompare,
+  computeBudgetCompareSections,
 } from './budget-compare';
 // التدفق النقدي — شريحة 4 من 8: السلسلة اليومية/الأسبوعية من الدفتر،
 // والمتوقع من الاشتراكات (دوال نقية في budget-cashflow.ts).
 import {
-  CASHFLOW_GAPS, FORECAST_HORIZON_DAYS,
-  cashflowDailySeries, cashflowTotals, cashflowWeeklySeries,
+  CASHFLOW_GAPS,
+  FORECAST_HORIZON_DAYS,
+  cashflowDailySeries,
+  cashflowTotals,
+  cashflowWeeklySeries,
   dueSubscriptions,
 } from './budget-cashflow';
 import type { DueSubscriptionInput } from './budget-cashflow';
 import {
-  cairoToday, dayKey, subscriptionArrears, bookingInstallmentBalance,
-  codCashHeld, pendingRefundItem, employeeCommissionDue, salaryRentDue,
-  receivablesTotals, filterReceivableItems,
+  cairoToday,
+  dayKey,
+  subscriptionArrears,
+  bookingInstallmentBalance,
+  codCashHeld,
+  pendingRefundItem,
+  employeeCommissionDue,
+  salaryRentDue,
+  receivablesTotals,
+  filterReceivableItems,
 } from './budget-receivables';
-import type { ReceivableItem, ReceivableFilterOpts } from './budget-receivables';
+import type {
+  ReceivableItem,
+  ReceivableFilterOpts,
+} from './budget-receivables';
 import {
-  receivableNotifyLevel, receivableNotifyParties,
-  receivableAlertTitleAr, receivableAlertBodyAr,
+  receivableNotifyLevel,
+  receivableNotifyParties,
+  receivableAlertTitleAr,
+  receivableAlertBodyAr,
 } from './budget-receivables-notifications';
-import type { ReceivableNotifyLevel, ReceivablePartyRef } from './budget-receivables-notifications';
+import type {
+  ReceivableNotifyLevel,
+  ReceivablePartyRef,
+} from './budget-receivables-notifications';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** حالات الاسترداد المعتمدة — المال خرج فعلًا من ذمة النشاط
  *  (اعتماد ثم تسوية بالمحفظة أو نقدًا). */
-const APPROVED_REFUND_STATUSES = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'] as const;
+const APPROVED_REFUND_STATUSES = [
+  'approved',
+  'cash_pending_admin',
+  'settled_cash',
+  'settled_wallet',
+  'settled_customer',
+  'disputed',
+] as const;
 
 /** أفعال الاعتماد في سجل التدقيق (من مفردات الكود الفعلية — انظر
  *  grep على action: في الوحدات): تأكيد/اعتماد/رفض إيصال أو استرداد
  *  أو طلب، منح دور أو صلاحية، تفعيل أو إيقاف، شروط إيراد، دفع نقدي
  *  مسجل. أي فعل آخر لموظف (صاحب customRoleId) يُعد اعتمادًا أيضًا
  *  لأنه تصرف إداري لا يصدر عن عميل أو تاجر بصفته. */
-const APPROVAL_ACTION_RE = /(confirmed|approve|approved|rejected|assigned|granted|activated|suspended|terms_set|cash_paid|cash_payout|refunded|forced)/;
+const APPROVAL_ACTION_RE =
+  /(confirmed|approve|approved|rejected|assigned|granted|activated|suspended|terms_set|cash_paid|cash_payout|refunded|forced)/;
 
 export class CreateCostDto {
   @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
   @IsString() @IsNotEmpty() @MaxLength(255) label!: string;
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount!: number;
   // مصروفات الشركة: الفئة والإيصال اختياريان (تكاليف قديمة بلا فئة).
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
@@ -151,7 +315,10 @@ export class CreateCostDto {
 export class CreateExpenseDto {
   @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
   @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount!: number;
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
@@ -160,7 +327,11 @@ export class CreateExpenseDto {
 export class UpdateExpenseDto {
   @IsOptional() @IsString() @Matches(DATE_RE) date?: string;
   @IsOptional() @IsString() @MaxLength(300) label?: string;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount?: number;
   // null صراحةً = إزالة الفئة (يرجع «غير مصنّف»).
   @IsOptional() @IsUUID() categoryId?: string | null;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string | null;
@@ -178,24 +349,42 @@ export class UpdateExpenseCategoryDto {
 // الشهر YYYY-MM؛ والمبلغ المخطط لفئة في شهر واحد فقط (قيد فريد).
 export class CreateBudgetDto {
   @IsString() @IsNotEmpty() @IsUUID() categoryId!: string;
-  @IsString() @IsNotEmpty() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) month!: string;
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/)
+  month!: string;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount!: number;
 }
 
 export class UpdateBudgetDto {
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount!: number;
 }
 
 export class CopyBudgetsDto {
-  @IsString() @IsNotEmpty() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) fromMonth!: string;
-  @IsString() @IsNotEmpty() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) toMonth!: string;
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/)
+  fromMonth!: string;
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/)
+  toMonth!: string;
 }
 
 // ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
 export class CreateRecurringRuleDto {
   @IsUUID() categoryId!: string;
   @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount!: number;
   // يوم الشهر للاستحقاق (1–31)؛ إن زاد عن أيام الشهر يستحق آخر يوم فيه.
   @IsInt() @Min(1) @Max(31) dayOfMonth!: number;
 }
@@ -203,7 +392,11 @@ export class CreateRecurringRuleDto {
 export class UpdateRecurringRuleDto {
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(300) label?: string;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount?: number;
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(99999999.99)
+  amount?: number;
   @IsOptional() @IsInt() @Min(1) @Max(31) dayOfMonth?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -211,33 +404,55 @@ export class UpdateRecurringRuleDto {
 export class GenerateRecurringExpensesDto {
   // شهر التوليد YYYY-MM — افتراضيًا الشهر الحالي (تقويم القاهرة).
   // شهر مستقبلي 400 (لا توليد لما لم يحلّ).
-  @IsOptional() @IsString() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) month?: string;
+  @IsOptional()
+  @IsString()
+  @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/)
+  month?: string;
 }
 
 // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8، 2026-12-08) ----
 // الفحص اليدوي: الشهر الحالي افتراضيًا، أو شهر YYYY-MM صريح.
 export class CheckBudgetAlertsDto {
-  @IsOptional() @IsString() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) month?: string;
+  @IsOptional()
+  @IsString()
+  @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/)
+  month?: string;
 }
 
 /** تسميات الحالات وطرق الدفع بالعربية — نفس ألفاظ الواجهة. */
 const ORDER_STATUS_AR: Record<string, string> = {
-  awaiting_payment_confirmation: 'بانتظار تأكيد الدفع', new: 'جديد',
-  confirmed: 'مؤكد', preparing: 'قيد التجهيز', with_courier: 'مع المندوب',
-  on_way: 'في الطريق', delivered: 'تم التوصيل', cancelled: 'ملغي',
+  awaiting_payment_confirmation: 'بانتظار تأكيد الدفع',
+  new: 'جديد',
+  confirmed: 'مؤكد',
+  preparing: 'قيد التجهيز',
+  with_courier: 'مع المندوب',
+  on_way: 'في الطريق',
+  delivered: 'تم التوصيل',
+  cancelled: 'ملغي',
 };
 const BOOKING_STATUS_AR: Record<string, string> = {
-  awaiting_payment_confirmation: 'بانتظار تأكيد الدفع', confirmed: 'مؤكد',
-  cancelled: 'ملغي', completed: 'مكتمل', no_show: 'لم يحضر',
+  awaiting_payment_confirmation: 'بانتظار تأكيد الدفع',
+  confirmed: 'مؤكد',
+  cancelled: 'ملغي',
+  completed: 'مكتمل',
+  no_show: 'لم يحضر',
 };
 const DELIVERY_STATUS_AR: Record<string, string> = {
-  pending: 'بانتظار مندوب', accepted: 'قُبلت', picked_up: 'استُلمت',
-  on_way: 'في الطريق', delivered: 'تم التوصيل', cancelled: 'ملغاة',
+  pending: 'بانتظار مندوب',
+  accepted: 'قُبلت',
+  picked_up: 'استُلمت',
+  on_way: 'في الطريق',
+  delivered: 'تم التوصيل',
+  cancelled: 'ملغاة',
 };
 const PAYMENT_METHOD_AR: Record<string, string> = {
-  cash_on_delivery: 'الدفع عند الاستلام', cash_on_site: 'نقدي في الموقع',
-  vodafone_cash: 'فودافون كاش', etisalat_cash: 'اتصالات كاش',
-  orange_cash: 'أورنج كاش', instapay: 'إنستاباي', bank_transfer: 'تحويل بنكي',
+  cash_on_delivery: 'الدفع عند الاستلام',
+  cash_on_site: 'نقدي في الموقع',
+  vodafone_cash: 'فودافون كاش',
+  etisalat_cash: 'اتصالات كاش',
+  orange_cash: 'أورنج كاش',
+  instapay: 'إنستاباي',
+  bank_transfer: 'تحويل بنكي',
 };
 
 function timeStr(d: Date | string | null | undefined): string {
@@ -259,6 +474,28 @@ interface FinanceScope {
    *  يصدّر نطاق نشاطه المقيد وحده (بلا أعمدة حساسة) — تفويض صريح
    *  من المالك، لا استنتاج من payments.view فريقية. */
   scopedReportsDelegate?: boolean;
+}
+
+interface DeliveryCourierRow {
+  courierId: string;
+  userId: string;
+  name: string;
+  companyId: string | null;
+  companyName: string | null;
+  affiliationLabel: string;
+  freelance: boolean;
+  deliveredCount: number;
+  feesEarned: number;
+  cashHeldOwed: number;
+  netPosition: number;
+}
+interface DeliveryCompanySection {
+  companyId: string | null;
+  companyName: string;
+  vendorId: string | null;
+  ownerUserId: string | null;
+  couriers: DeliveryCourierRow[];
+  totals: { deliveredCount: number; feesEarned: number; cashHeldOwed: number };
 }
 
 export interface ReportLine extends LineMoney {
@@ -309,11 +546,14 @@ export class FinanceService {
     @InjectRepository(Order) private orders: Repository<Order>,
     @InjectRepository(OrderItem) private orderItems: Repository<OrderItem>,
     @InjectRepository(Booking) private bookings: Repository<Booking>,
-    @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
+    @InjectRepository(BookableResource)
+    private resources: Repository<BookableResource>,
     @InjectRepository(Product) private products: Repository<Product>,
     @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
-    @InjectRepository(PaymentReceipt) private receipts: Repository<PaymentReceipt>,
-    @InjectRepository(SubscriptionPayment) private subPayments: Repository<SubscriptionPayment>,
+    @InjectRepository(PaymentReceipt)
+    private receipts: Repository<PaymentReceipt>,
+    @InjectRepository(SubscriptionPayment)
+    private subPayments: Repository<SubscriptionPayment>,
     @InjectRepository(AdPayment) private adPayments: Repository<AdPayment>,
     @InjectRepository(AdCampaign) private ads: Repository<AdCampaign>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
@@ -324,31 +564,46 @@ export class FinanceService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlatformCost) private costs: Repository<PlatformCost>,
-    @InjectRepository(DeliveryCompanyPayment) private companyPayments: Repository<DeliveryCompanyPayment>,
-    @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
-    @InjectRepository(ExpenseCategory) private expenseCats: Repository<ExpenseCategory>,
-    @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
-    @InjectRepository(Subscription) private subscriptions: Repository<Subscription>,
-    @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
+    @InjectRepository(DeliveryCompanyPayment)
+    private companyPayments: Repository<DeliveryCompanyPayment>,
+    @InjectRepository(DeliveryCompany)
+    private companies: Repository<DeliveryCompany>,
+    @InjectRepository(ExpenseCategory)
+    private expenseCats: Repository<ExpenseCategory>,
+    @InjectRepository(SubscriptionPlan)
+    private plans: Repository<SubscriptionPlan>,
+    @InjectRepository(Subscription)
+    private subscriptions: Repository<Subscription>,
+    @InjectRepository(PlanPriceHistory)
+    private priceHistory: Repository<PlanPriceHistory>,
     @InjectRepository(Settlement) private settlements: Repository<Settlement>,
     @InjectRepository(Employee) private employees: Repository<Employee>,
-    @InjectRepository(ReceivableAlert) private receivableAlerts: Repository<ReceivableAlert>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(ReceivableAlert)
+    private receivableAlerts: Repository<ReceivableAlert>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(Budget) private budgets: Repository<Budget>,
-    @InjectRepository(RecurringExpenseRule) private recRules: Repository<RecurringExpenseRule>,
-    @InjectRepository(RecurringExpenseGeneration) private recGens: Repository<RecurringExpenseGeneration>,
-    @InjectRepository(RecurringReminderAlert) private recReminderAlerts: Repository<RecurringReminderAlert>,
+    @InjectRepository(RecurringExpenseRule)
+    private recRules: Repository<RecurringExpenseRule>,
+    @InjectRepository(RecurringExpenseGeneration)
+    private recGens: Repository<RecurringExpenseGeneration>,
+    @InjectRepository(RecurringReminderAlert)
+    private recReminderAlerts: Repository<RecurringReminderAlert>,
     // إشعارات المستحقات والتذكيرات (قاعدة الإشعارات العامة Ahmed 2026-12-08 22:26):
     // كل تنبيه يوصل push + صف جرس — PushService هنا لنفس الغرض (نمط commerce.notify()).
     @InjectRepository(BudgetAlert) private alerts: Repository<BudgetAlert>,
     @InjectRepository(RoleEntity) private roleRows: Repository<RoleEntity>,
-    @InjectRepository(EmployeeCommissionRate) private empCommRates: Repository<EmployeeCommissionRate>,
+    @InjectRepository(EmployeeCommissionRate)
+    private empCommRates: Repository<EmployeeCommissionRate>,
     private push: PushService,
   ) {}
 
   /** هل يملك المستخدم صلاحية ميزانية؟ المالك يملك كل شيء؛ وإلا
    *  تُقرأ الصلاحيات الفعالة (الدور المخصص). */
-  private async hasBudgetPermission(user: AuthedUser, action: 'view' | 'manage'): Promise<boolean> {
+  private async hasBudgetPermission(
+    user: AuthedUser,
+    action: 'view' | 'manage',
+  ): Promise<boolean> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser) return false;
     if (dbUser.role === 'admin') return true;
@@ -358,7 +613,8 @@ export class FinanceService {
     if (eff.permissions.includes('*')) return true;
     if (eff.permissions.includes(`budget.${action}`)) return true;
     // manage يضمّ view لغرض القراءة (نفس قاعدة الواجهة).
-    if (action === 'view' && eff.permissions.includes('budget.manage')) return true;
+    if (action === 'view' && eff.permissions.includes('budget.manage'))
+      return true;
     return false;
   }
 
@@ -367,7 +623,10 @@ export class FinanceService {
   private cairoToday(): string {
     try {
       const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+        timeZone: 'Africa/Cairo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
       }).formatToParts(new Date());
       const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
       return `${get('year')}-${get('month')}-${get('day')}`;
@@ -391,7 +650,10 @@ export class FinanceService {
     const def = currentMonthRange(today);
     const from = range.from ?? def.from;
     const to = range.to ?? def.to;
-    if (from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
+    if (from > to)
+      throw new BadRequestException(
+        'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
+      );
     // الدفتر بالنطاق الكامل (resolveScope يمنح حامل budget النطاق
     // الكامل) — صفوفه هي مصدر السلسلة الوحيد.
     // F32: ledgerRows بلا سقف صفحة — شهر بأكثر من 500 حركة لا يُقطع صامتًا.
@@ -401,21 +663,27 @@ export class FinanceService {
     const weekly = cashflowWeeklySeries(daily);
     // المتوقع: أحدث اشتراك (غير ملغي/موقوف) لكل تاجر — تاريخ
     // الاستحقاق = endsAt، والمبلغ = سعر الباقة الشهري الحالي.
-    const subs = await this.ds.getRepository(Subscription).find({ order: { createdAt: 'ASC' } });
+    const subs = await this.ds
+      .getRepository(Subscription)
+      .find({ order: { createdAt: 'ASC' } });
     // تدقيق 2026-12-10: الاستحقاق القادم من نهاية التغطية المدفوعة
     // (أبعد periodEnd في دفتر الاشتراك — النموذج المتدحرج) لا من
     // endsAt صف الاشتراك التقويمي، وإلا ظهر المدفوع مستحقًا بدري.
-    const subPayRows = await this.subPayments.find({ where: { kind: 'subscription' } });
+    const subPayRows = await this.subPayments.find({
+      where: { kind: 'subscription' },
+    });
     const paidUntilByVendor = new Map<string, Date>();
     for (const p of subPayRows) {
       if (!p.periodEnd) continue;
-      const d = new Date(p.periodEnd as unknown as string);
+      const d = new Date(p.periodEnd);
       if (isNaN(d.getTime())) continue;
       const prev = paidUntilByVendor.get(p.vendorId);
       if (!prev || d > prev) paidUntilByVendor.set(p.vendorId, d);
     }
     const planById = new Map((await this.plans.find()).map((p) => [p.id, p]));
-    const vendorById = new Map((await this.vendors.find()).map((v) => [v.id, v]));
+    const vendorById = new Map(
+      (await this.vendors.find()).map((v) => [v.id, v]),
+    );
     const latestByVendor = new Map<string, Subscription>();
     for (const s of subs) latestByVendor.set(s.vendorId, s);
     const inputs: DueSubscriptionInput[] = [];
@@ -425,14 +693,24 @@ export class FinanceService {
       inputs.push({
         vendorId: s.vendorId,
         vendorName: v?.nameAr ?? s.vendorId,
-        endsAt: paidUntilByVendor.has(s.vendorId) ? dayStr(paidUntilByVendor.get(s.vendorId)!) ?? s.endsAt : s.endsAt,
+        endsAt: paidUntilByVendor.has(s.vendorId)
+          ? (dayStr(paidUntilByVendor.get(s.vendorId)) ?? s.endsAt)
+          : s.endsAt,
         status: s.status,
         // Finance audit #32: forecast at the vendor's own last
         // paid subscription amount when known, else plan price.
         priceMonthly: (() => {
-          const mine = subPayRows.filter((p) => p.vendorId === s.vendorId && Number(p.amount) > 0)
-            .sort((a, b) => new Date(b.paidAt as any).getTime() - new Date(a.paidAt as any).getTime());
-          return mine.length ? Number(mine[0].amount) : (plan ? Number(plan.priceMonthly) : null);
+          const mine = subPayRows
+            .filter((p) => p.vendorId === s.vendorId && Number(p.amount) > 0)
+            .sort(
+              (a, b) =>
+                new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime(),
+            );
+          return mine.length
+            ? Number(mine[0].amount)
+            : plan
+              ? Number(plan.priceMonthly)
+              : null;
         })(),
         // عمولة-فقط: لا اشتراك مستحق — لا يُخترع له توقع بسعر الباقة.
         revenueModel: v?.revenueModel ?? null,
@@ -441,7 +719,8 @@ export class FinanceService {
     const due = dueSubscriptions(inputs, today, FORECAST_HORIZON_DAYS);
     const inTotal = round2(due.reduce((s, r) => s + r.amount, 0));
     return {
-      from, to,
+      from,
+      to,
       series: daily,
       weekly,
       totals,
@@ -464,10 +743,17 @@ export class FinanceService {
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
   private async resolveScope(user: AuthedUser): Promise<FinanceScope> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
+    if (!dbUser)
+      throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     // المالك: كل شيء.
     if (dbUser.role === 'admin') {
-      return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
+      return {
+        kind: 'all',
+        vendorIds: null,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: true,
+      };
     }
     // الموظف: admin.reports فقط (المحاسب يملكها) — وإلا 403.
     // قائمة الدخل (شريحة 1 من 8، 2026-12-08): حامل budget.view أو
@@ -480,14 +766,25 @@ export class FinanceService {
     // Finance audit #28: a vendor-scoped employee (scopeVendorId)
     // must NEVER get platform-wide finance via admin.reports /
     // budget.* — his scope is that one vendor, full stop.
-    if (eff.scopeVendorId
-      && (eff.customRolePermissions ?? []).some((p) => p === 'payments.view' || p === 'admin.reports'
-        || p === 'budget.view' || p === 'budget.manage')) {
+    if (
+      eff.scopeVendorId &&
+      (eff.customRolePermissions ?? []).some(
+        (p) =>
+          p === 'payments.view' ||
+          p === 'admin.reports' ||
+          p === 'budget.view' ||
+          p === 'budget.manage',
+      )
+    ) {
       return {
-        kind: 'vendor', vendorIds: [eff.scopeVendorId],
-        customerId: null, courierId: null, isOwnerLike: false,
-        scopedReportsDelegate: (eff.customRolePermissions ?? [])
-          .includes('admin.reports'),
+        kind: 'vendor',
+        vendorIds: [eff.scopeVendorId],
+        customerId: null,
+        courierId: null,
+        isOwnerLike: false,
+        scopedReportsDelegate: (eff.customRolePermissions ?? []).includes(
+          'admin.reports',
+        ),
       };
     }
     // Phase1A.2: scoped WITHOUT a finance code gets no vendor money
@@ -495,11 +792,20 @@ export class FinanceService {
     // scope alone never opens the merchant's finances.
     // موظف مقيّد بنطاق نشاط لا يأخذ نطاق المنصة الكامل أبدًا من
     // هذا الفرع (budget.* كانت تتسرب له رغم أنها platform-only).
-    if (!eff.scopeVendorId && (eff.permissions.includes('*')
-      || eff.permissions.includes('admin.reports')
-      || eff.permissions.includes('budget.view')
-      || eff.permissions.includes('budget.manage'))) {
-      return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
+    if (
+      !eff.scopeVendorId &&
+      (eff.permissions.includes('*') ||
+        eff.permissions.includes('admin.reports') ||
+        eff.permissions.includes('budget.view') ||
+        eff.permissions.includes('budget.manage'))
+    ) {
+      return {
+        kind: 'all',
+        vendorIds: null,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: true,
+      };
     }
     // شريحة تصدير التقارير (ميزانية الشركة): حامل budget.view /
     // budget.manage يرى النطاق الكامل مثل حامل admin.reports
@@ -512,13 +818,23 @@ export class FinanceService {
     // the code arrived by. (Today budget.* only arrives via the
     // custom role, which the scoped branch above already claims;
     // the guard keeps that true by construction, not by luck.)
-    if (!eff.scopeVendorId && (eff.permissions.includes('budget.view') || eff.permissions.includes('budget.manage'))) {
-    // التدفق النقدي (شريحة 4): حامل budget.view/budget.manage يرى
-    // التقرير بالنطاق الكامل مثل حامل admin.reports — وإلا ما كان
-    // لقسم «التدفق النقدي» بيانات أصلًا (نفس نمط شريحة قائمة الدخل).
-    // وحامل budget.view/budget.manage (ميزانية الشركة) يرى النطاق
-    // الكامل أيضًا: تقرير الميزانية والدفتر والمستحقات بلا قيود.
-      return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
+    if (
+      !eff.scopeVendorId &&
+      (eff.permissions.includes('budget.view') ||
+        eff.permissions.includes('budget.manage'))
+    ) {
+      // التدفق النقدي (شريحة 4): حامل budget.view/budget.manage يرى
+      // التقرير بالنطاق الكامل مثل حامل admin.reports — وإلا ما كان
+      // لقسم «التدفق النقدي» بيانات أصلًا (نفس نمط شريحة قائمة الدخل).
+      // وحامل budget.view/budget.manage (ميزانية الشركة) يرى النطاق
+      // الكامل أيضًا: تقرير الميزانية والدفتر والمستحقات بلا قيود.
+      return {
+        kind: 'all',
+        vendorIds: null,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: true,
+      };
     }
     // التاجر: أنشطته هو فقط (أي حالة — حتى الموقوف يرى تقاريره).
     // R1-D201/D303: موظف التاجر صاحب payments.view في صف فريق
@@ -547,11 +863,16 @@ export class FinanceService {
         teamVendorIds.push(r.vendorId);
       }
     }
-    const vendorIds = [...new Set([...mine.map((v) => v.id), ...teamVendorIds])];
+    const vendorIds = [
+      ...new Set([...mine.map((v) => v.id), ...teamVendorIds]),
+    ];
     if (vendorIds.length) {
       return {
-        kind: 'vendor', vendorIds,
-        customerId: null, courierId: null, isOwnerLike: false,
+        kind: 'vendor',
+        vendorIds,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: false,
       };
     }
     // المندوب المعتمد: مهام توصيله فقط.
@@ -560,14 +881,20 @@ export class FinanceService {
     });
     if (courier) {
       return {
-        kind: 'courier', vendorIds: null, customerId: null,
-        courierId: courier.id, isOwnerLike: false,
+        kind: 'courier',
+        vendorIds: null,
+        customerId: null,
+        courierId: courier.id,
+        isOwnerLike: false,
       };
     }
     // ما عدا ذلك: عميل — طلباته وحجوزاته فقط.
     return {
-      kind: 'customer', vendorIds: null, customerId: user.id,
-      courierId: null, isOwnerLike: false,
+      kind: 'customer',
+      vendorIds: null,
+      customerId: user.id,
+      courierId: null,
+      isOwnerLike: false,
     };
   }
 
@@ -575,28 +902,45 @@ export class FinanceService {
    *  المفتاح الأساسي global_commission_rate، والقديم commission_global
    *  احتياطي؛ الغائب/الفاسد → 10%). */
   private async globalCommissionPercent(): Promise<number> {
-    const row = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
-      ?? await this.config.findOne({ where: { key: 'commission_global' } });
+    const row =
+      (await this.config.findOne({
+        where: { key: GLOBAL_COMMISSION_RATE_KEY },
+      })) ??
+      (await this.config.findOne({ where: { key: 'commission_global' } }));
     return parseGlobalCommissionRate(row?.value);
   }
 
-  private parseRange(q: { from?: string; to?: string }): { from: string | null; to: string | null; start: Date | null; end: Date | null } {
+  private parseRange(q: { from?: string; to?: string }): {
+    from: string | null;
+    to: string | null;
+    start: Date | null;
+    end: Date | null;
+  } {
     const from = q.from && isRealDateStr(q.from) ? q.from : null;
     const to = q.to && isRealDateStr(q.to) ? q.to : null;
     if ((q.from && !from) || (q.to && !to)) {
       // R4-D464: 2026-02-30 used to roll silently to Mar 2 via
       // dayStart — an impossible date is an Arabic 400 now.
-      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+      throw new BadRequestException(
+        'التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+      );
     }
-    if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
+    if (from && to && from > to)
+      throw new BadRequestException(
+        'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
+      );
     return {
-      from, to,
+      from,
+      to,
       start: from ? dayStart(from) : null,
       end: to ? dayEnd(to) : null,
     };
   }
 
-  private between(start: Date | null, end: Date | null): { start: Date; end: Date } | null {
+  private between(
+    start: Date | null,
+    end: Date | null,
+  ): { start: Date; end: Date } | null {
     if (!start && !end) return null;
     return {
       start: start ?? new Date(0),
@@ -614,13 +958,21 @@ export class FinanceService {
   private vendorTermsFor(v: Vendor, slug: string | null, globalPct: number) {
     const model = v.revenueModel ?? 'subscription';
     const rate = effectiveCommissionPercentForModel(
-      model, Number(v.commissionPercent ?? 0), v.commissionExplicit, globalPct,
+      model,
+      Number(v.commissionPercent ?? 0),
+      v.commissionExplicit,
+      globalPct,
     );
     const orderEligible = isOrderCategorySlug(slug);
-    const rentalEligible = slug === 'cars' && isRentalCarsKind((v as Vendor).carsKind);
-    const accrues = commissionAccrues(model) && (orderEligible || rentalEligible);
+    const rentalEligible = slug === 'cars' && isRentalCarsKind(v.carsKind);
+    const accrues =
+      commissionAccrues(model) && (orderEligible || rentalEligible);
     return {
-      rate, model, accrues, orderEligible, rentalEligible,
+      rate,
+      model,
+      accrues,
+      orderEligible,
+      rentalEligible,
       reason: !commissionAccrues(model)
         ? 'اشتراك فقط — لا عمولة'
         : orderEligible
@@ -631,13 +983,19 @@ export class FinanceService {
     };
   }
 
-  private async slugByVendorId(vendors: Vendor[]): Promise<Map<string, string | null>> {
-    const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
+  private async slugByVendorId(
+    vendors: Vendor[],
+  ): Promise<Map<string, string | null>> {
+    const catIds = [
+      ...new Set(vendors.map((v) => v.categoryId).filter(Boolean)),
+    ];
     const cats = catIds.length
       ? await this.categories.find({ where: catIds.map((id) => ({ id })) })
       : [];
     const slugByCat = new Map(cats.map((c) => [c.id, c.slug]));
-    return new Map(vendors.map((v) => [v.id, slugByCat.get(v.categoryId) ?? null]));
+    return new Map(
+      vendors.map((v) => [v.id, slugByCat.get(v.categoryId) ?? null]),
+    );
   }
 
   private async ensureVendorTerms(
@@ -646,13 +1004,22 @@ export class FinanceService {
     vendorTerms: Map<string, ReturnType<FinanceService['vendorTermsFor']>>,
     globalPct: number,
   ): Promise<void> {
-    const missing = [...new Set(vendorIds.filter((x): x is string => !!x && !vendorById.has(x)))];
+    const missing = [
+      ...new Set(
+        vendorIds.filter((x): x is string => !!x && !vendorById.has(x)),
+      ),
+    ];
     if (!missing.length) return;
-    const extra = await this.vendors.find({ where: missing.map((id) => ({ id })) });
+    const extra = await this.vendors.find({
+      where: missing.map((id) => ({ id })),
+    });
     const slugs = await this.slugByVendorId(extra);
     for (const v of extra) {
       vendorById.set(v.id, v);
-      vendorTerms.set(v.id, this.vendorTermsFor(v, slugs.get(v.id) ?? null, globalPct));
+      vendorTerms.set(
+        v.id,
+        this.vendorTermsFor(v, slugs.get(v.id) ?? null, globalPct),
+      );
     }
   }
 
@@ -663,13 +1030,28 @@ export class FinanceService {
    *  (أو للصفوف القديمة بلا لقطة) فيُستخدم إجمالي الطلب الحالي.
    *  PERF — نطاق التاريخ يُدفع إلى قاعدة البيانات (COALESCE(reviewedAt,
    *  createdAt)) بدل تحميل كل الاستردادات المعتمدة وتصفيتها في JS. */
-  private async approvedRefundMap(scope: FinanceScope, range: { start: Date | null; end: Date | null }): Promise<Map<string, { amount: number; originalTotal: number | null; at: Date }>> {
-    const qb = this.refunds.createQueryBuilder('r')
+  private async approvedRefundMap(
+    scope: FinanceScope,
+    range: { start: Date | null; end: Date | null },
+  ): Promise<
+    Map<string, { amount: number; originalTotal: number | null; at: Date }>
+  > {
+    const qb = this.refunds
+      .createQueryBuilder('r')
       .where('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] });
-    if (range.start) qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") >= :start', { start: range.start });
-    if (range.end) qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") <= :end', { end: range.end });
+    if (range.start)
+      qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") >= :start', {
+        start: range.start,
+      });
+    if (range.end)
+      qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") <= :end', {
+        end: range.end,
+      });
     const rows = await qb.getMany();
-    const out = new Map<string, { amount: number; originalTotal: number | null; at: Date }>();
+    const out = new Map<
+      string,
+      { amount: number; originalTotal: number | null; at: Date }
+    >();
     for (const r of rows) {
       // فلتر تاجر واحد للمالك (personType=vendor) يضبط scope.vendorIds
       // مع بقاء kind='all' — التصفية بقائمة الأنشطة نفسها لا بنوع
@@ -678,7 +1060,12 @@ export class FinanceService {
       if (scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
       // customerId null = «كل العملاء» (فلتر personType للمالك بلا
       // personId) — لا يُصفّى أحد حينها.
-      if (scope.kind === 'customer' && scope.customerId && r.userId !== scope.customerId) continue;
+      if (
+        scope.kind === 'customer' &&
+        scope.customerId &&
+        r.userId !== scope.customerId
+      )
+        continue;
       if (scope.kind === 'courier') continue;
       // تاريخ الاسترداد = وقت الاعتماد، وإلا وقت الإنشاء.
       const at = r.reviewedAt ?? r.createdAt;
@@ -713,21 +1100,38 @@ export class FinanceService {
   ): Promise<number> {
     let vendors = vendorRows;
     if (!vendors.length) {
-      const ids = [...new Set(orderList.map((o) => o.vendorId).filter((x): x is string => !!x))];
-      vendors = ids.length ? await this.vendors.find({ where: ids.map((id) => ({ id })) }) : [];
+      const ids = [
+        ...new Set(
+          orderList.map((o) => o.vendorId).filter((x): x is string => !!x),
+        ),
+      ];
+      vendors = ids.length
+        ? await this.vendors.find({ where: ids.map((id) => ({ id })) })
+        : [];
     }
     const recruited = vendors.filter((v) => !!v.recruitedByEmployeeId);
     if (!recruited.length) return 0;
     const vendorIds = recruited.map((v) => v.id);
-    const rateRows = await this.empCommRates.find({ order: { effectiveFrom: 'ASC' } });
-    const ratesByEmp = new Map<string, { ratePercent: number; effectiveFrom: Date | string }[]>();
+    const rateRows = await this.empCommRates.find({
+      order: { effectiveFrom: 'ASC' },
+    });
+    const ratesByEmp = new Map<
+      string,
+      { ratePercent: number; effectiveFrom: Date | string }[]
+    >();
     for (const r of rateRows) {
       const list = ratesByEmp.get(r.employeeId) ?? [];
-      list.push({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom });
+      list.push({
+        ratePercent: Number(r.ratePercent),
+        effectiveFrom: r.effectiveFrom,
+      });
       ratesByEmp.set(r.employeeId, list);
     }
-    const bookings = await this.bookings.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
-    const refundRows = await this.refunds.createQueryBuilder('r')
+    const bookings = await this.bookings.find({
+      where: vendorIds.map((id) => ({ vendorId: id })),
+    });
+    const refundRows = await this.refunds
+      .createQueryBuilder('r')
       .where('r."vendorId" IN (:...vids)', { vids: vendorIds })
       .andWhere('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] })
       .getMany();
@@ -746,18 +1150,27 @@ export class FinanceService {
       const origByOrder = new Map<string, number | null>();
       for (const r of refundRows) {
         if (r.orderId && !origByOrder.has(r.orderId)) {
-          origByOrder.set(r.orderId, r.originalTotal != null ? Number(r.originalTotal) : null);
+          origByOrder.set(
+            r.orderId,
+            r.originalTotal != null ? Number(r.originalTotal) : null,
+          );
         }
       }
       const orderRows = orderList
         .filter((o) => o.vendorId === v.id && isSoldOrderStatus(o.status))
         .map((o) => ({
-          vendorId: v.id, status: o.status, createdAt: o.createdAt,
+          vendorId: v.id,
+          status: o.status,
+          createdAt: o.createdAt,
           total: employeeOrderCollected({
-            status: o.status, paymentMethod: o.paymentMethod ?? null,
-            paymentStatus: o.paymentStatus, total: Number(o.total),
+            status: o.status,
+            paymentMethod: o.paymentMethod ?? null,
+            paymentStatus: o.paymentStatus,
+            total: Number(o.total),
             subtotal: Number(o.subtotal),
-            cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+            cashOnDeliveryFee: Number(
+              o.cashOnDeliveryFee ?? o.deliveryFee ?? 0,
+            ),
             originalTotal: origByOrder.get(o.id) ?? null,
             paymentModeSnapshot: o.paymentModeSnapshot ?? null,
             amountDueNow: o.amountDueNow ?? null,
@@ -766,24 +1179,42 @@ export class FinanceService {
         }));
       const bookingRows = bookings
         .filter((b) => b.vendorId === v.id && isSoldBookingStatus(b.status))
-        .flatMap((b) => bookingPaymentParts({
-          paidAmount: Number(b.paidAmount ?? 0),
-          paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
-          paidCashAmount: Number(b.paidCashAmount ?? 0),
-          paidAt: b.paidAt ?? null,
-          balancePaidAt: b.balancePaidAt ?? null,
-        }).flatMap((part) => {
-          const at = part.at ?? b.paidAt ?? b.createdAt;
-          if (range.start && at < range.start) return [];
-          if (range.end && at > range.end) return [];
-          return [{ vendorId: v.id, total: part.amount, status: 'delivered', createdAt: at }];
-        }));
+        .flatMap((b) =>
+          bookingPaymentParts({
+            paidAmount: Number(b.paidAmount ?? 0),
+            paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+            paidCashAmount: Number(b.paidCashAmount ?? 0),
+            paidAt: b.paidAt ?? null,
+            balancePaidAt: b.balancePaidAt ?? null,
+          }).flatMap((part) => {
+            const at = part.at ?? b.paidAt ?? b.createdAt;
+            if (range.start && at < range.start) return [];
+            if (range.end && at > range.end) return [];
+            return [
+              {
+                vendorId: v.id,
+                total: part.amount,
+                status: 'delivered',
+                createdAt: at,
+              },
+            ];
+          }),
+        );
       const refundPartRows = refundsInRange
         .filter((r) => r.vendorId === v.id)
-        .map((r) => ({ vendorId: v.id, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt }));
-      total = round2(total + computeEmployeeCommission(
-        [...orderRows, ...bookingRows], refundPartRows, rates,
-      ).commission);
+        .map((r) => ({
+          vendorId: v.id,
+          amount: Number(r.amount),
+          at: r.reviewedAt ?? r.createdAt,
+        }));
+      total = round2(
+        total +
+          computeEmployeeCommission(
+            [...orderRows, ...bookingRows],
+            refundPartRows,
+            rates,
+          ).commission,
+      );
     }
     return total;
   }
@@ -801,15 +1232,24 @@ export class FinanceService {
     range: { from: string | null; to: string | null },
   ) {
     const empty = {
-      companies: [] as any[], freelance: [] as any[],
-      totals: { deliveredCount: 0, feesEarned: 0, cashHeldOwed: 0, companyFees: 0, freelanceFees: 0 },
+      companies: [] as DeliveryCompanySection[],
+      freelance: [] as DeliveryCourierRow[],
+      totals: {
+        deliveredCount: 0,
+        feesEarned: 0,
+        cashHeldOwed: 0,
+        companyFees: 0,
+        freelanceFees: 0,
+      },
     };
     if (scope.kind === 'customer') return empty;
     // نطاق الشركات/المناديب حسب الطالب: المالك الكل، التاجر شركات
     // أنشطته بس، المندوب نفسه بس.
     let companies = await this.companies.find();
     if (scope.vendorIds) {
-      companies = companies.filter((c) => c.vendorId && (scope.vendorIds ?? []).includes(c.vendorId));
+      companies = companies.filter(
+        (c) => c.vendorId && (scope.vendorIds ?? []).includes(c.vendorId),
+      );
     }
     const companyIds = new Set(companies.map((c) => c.id));
     // شركة نصية بلا companyId (صفوف قديمة: الاسم في courier.company
@@ -817,60 +1257,103 @@ export class FinanceService {
     // شركة مستقل باسمها النصي — أجرتها لا تختفي من الإجماليات
     // (كانت لا شركة ولا حر، فتخرج من companyFees+freelanceFees).
     const normCompany = (n: string | null | undefined) =>
-      (n ?? '').trim().replace(/^شركة\s+/, '').trim().toLowerCase();
+      (n ?? '')
+        .trim()
+        .replace(/^شركة\s+/, '')
+        .trim()
+        .toLowerCase();
     const companyByName = new Map(
-      companies.filter((c) => normCompany(c.name)).map((c) => [normCompany(c.name), c]),
+      companies
+        .filter((c) => normCompany(c.name))
+        .map((c) => [normCompany(c.name), c]),
     );
-    const effectiveCompanyId = (c: { companyId?: string | null; company?: string | null }) =>
-      (c.companyId && companyIds.has(c.companyId) ? c.companyId : null)
-      ?? (normCompany(c.company) ? companyByName.get(normCompany(c.company))?.id ?? null : null);
+    const effectiveCompanyId = (c: {
+      companyId?: string | null;
+      company?: string | null;
+    }) =>
+      (c.companyId && companyIds.has(c.companyId) ? c.companyId : null) ??
+      (normCompany(c.company)
+        ? (companyByName.get(normCompany(c.company))?.id ?? null)
+        : null);
     let courierRows = await this.couriers.find();
     if (scope.vendorIds) {
       courierRows = courierRows.filter((c) => effectiveCompanyId(c));
     } else if (scope.kind === 'courier') {
       courierRows = courierRows.filter((c) => c.id === scope.courierId);
-      companies = companies.filter((c) => courierRows.some((x) => effectiveCompanyId(x) === c.id));
+      companies = companies.filter((c) =>
+        courierRows.some((x) => effectiveCompanyId(x) === c.id),
+      );
     }
     if (!courierRows.length && !companies.length) return empty;
     const courierIds = courierRows.map((c) => c.id);
     const deliveries = courierIds.length
-      ? (await this.deliveries.find({
-          where: { courierId: In(courierIds), status: 'delivered' },
-        })).filter((d) => !!d.deliveredAt)
+      ? (
+          await this.deliveries.find({
+            where: { courierId: In(courierIds), status: 'delivered' },
+          })
+        ).filter((d) => !!d.deliveredAt)
       : [];
-    const orderIds = [...new Set(deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]))];
+    const orderIds = [
+      ...new Set(
+        deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]),
+      ),
+    ];
     const orders = orderIds.length
       ? await this.orders.find({ where: orderIds.map((id) => ({ id })) })
       : [];
     const orderById = new Map(orders.map((o) => [o.id, o]));
     const users = courierRows.length
-      ? await this.users.find({ where: courierRows.map((c) => ({ id: c.userId })) })
+      ? await this.users.find({
+          where: courierRows.map((c) => ({ id: c.userId })),
+        })
       : [];
     const nameByUser = new Map(users.map((u) => [u.id, u.fullName]));
     const companyById = new Map(companies.map((c) => [c.id, c]));
     const perCourier = courierRows.map((c) => {
       const mine = deliveries.filter((d) => d.courierId === c.id);
-      const st = computeCourierStatement(mine.map((d) => {
-        const anchor = orderById.get(d.orderId);
-        const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
-          .map((id) => orderById.get(id)).filter(Boolean) as Order[];
-        const cashOrders = group.filter((o) => o.paymentStatus === 'pending_cod');
-        return {
-          deliveryId: d.id, orderId: d.orderId,
-          orderNumber: anchor?.orderNumber ?? null,
-          vendorId: anchor?.vendorId ?? null, vendorName: null,
-          fee: Number(d.fee), deliveredAt: d.deliveredAt!,
-          orderPaymentStatus: cashOrders.length ? 'pending_cod' : (anchor?.paymentStatus ?? null),
-          orderTotal: cashOrders.reduce((s, o) => s + (Number(o.total) || 0), 0),
-        };
-      }), { from: range.from, to: range.to });
+      const st = computeCourierStatement(
+        mine.map((d) => {
+          const anchor = orderById.get(d.orderId);
+          const group = (
+            d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]
+          )
+            .map((id) => orderById.get(id))
+            .filter(Boolean) as Order[];
+          const cashOrders = group.filter(
+            (o) => o.paymentStatus === 'pending_cod',
+          );
+          return {
+            deliveryId: d.id,
+            orderId: d.orderId,
+            orderNumber: anchor?.orderNumber ?? null,
+            vendorId: anchor?.vendorId ?? null,
+            vendorName: null,
+            fee: Number(d.fee),
+            deliveredAt: d.deliveredAt!,
+            orderPaymentStatus: cashOrders.length
+              ? 'pending_cod'
+              : (anchor?.paymentStatus ?? null),
+            orderTotal: cashOrders.reduce(
+              (s, o) => s + (Number(o.total) || 0),
+              0,
+            ),
+          };
+        }),
+        { from: range.from, to: range.to },
+      );
       const effCompanyId = effectiveCompanyId(c);
       const company = effCompanyId ? companyById.get(effCompanyId) : undefined;
       return {
-        courierId: c.id, userId: c.userId, name: nameByUser.get(c.userId) ?? '',
+        courierId: c.id,
+        userId: c.userId,
+        name: nameByUser.get(c.userId) ?? '',
         companyId: effCompanyId,
         companyName: company?.name ?? (c.company?.trim() || null),
-        affiliationLabel: company ? `شركة ${company.name.replace(/^شركة\s+/, '')}` : (c.company?.trim() ? `شركة ${c.company.trim().replace(/^شركة\s+/, '')}` : 'حر'),
+        affiliationLabel: company
+          ? `شركة ${company.name.replace(/^شركة\s+/, '')}`
+          : c.company?.trim()
+            ? `شركة ${c.company.trim().replace(/^شركة\s+/, '')}`
+            : 'حر',
         freelance: !effCompanyId && !c.company?.trim(),
         deliveredCount: st.totals.deliveredCount,
         feesEarned: st.totals.feesEarned,
@@ -881,8 +1364,10 @@ export class FinanceService {
     const companySections = companies.map((company) => {
       const mine = perCourier.filter((r) => r.companyId === company.id);
       return {
-        companyId: company.id, companyName: company.name,
-        vendorId: company.vendorId ?? null, ownerUserId: company.ownerUserId ?? null,
+        companyId: company.id,
+        companyName: company.name,
+        vendorId: company.vendorId ?? null,
+        ownerUserId: company.ownerUserId ?? null,
         couriers: mine,
         totals: {
           deliveredCount: mine.reduce((s, r) => s + r.deliveredCount, 0),
@@ -893,12 +1378,15 @@ export class FinanceService {
     });
     // أقسام شركات نصية بلا صف شركة مطابق (مالك/مندوب): قسم لكل اسم.
     const textOnly = perCourier.filter((r) => !r.companyId && !r.freelance);
-    const textSections = [...new Set(textOnly.map((r) => normCompany(r.companyName)))].map((key) => {
+    const textSections = [
+      ...new Set(textOnly.map((r) => normCompany(r.companyName))),
+    ].map((key) => {
       const mine = textOnly.filter((r) => normCompany(r.companyName) === key);
       return {
         companyId: null as string | null,
         companyName: mine[0]?.companyName ?? key,
-        vendorId: null as string | null, ownerUserId: null as string | null,
+        vendorId: null as string | null,
+        ownerUserId: null as string | null,
         couriers: mine,
         totals: {
           deliveredCount: mine.reduce((s, r) => s + r.deliveredCount, 0),
@@ -909,16 +1397,23 @@ export class FinanceService {
     });
     const allCompanySections = [...companySections, ...textSections];
     const freelance = perCourier.filter((r) => r.freelance);
-    const companyFees = round2(allCompanySections.reduce((s, c) => s + c.totals.feesEarned, 0));
-    const freelanceFees = round2(freelance.reduce((s, r) => s + r.feesEarned, 0));
+    const companyFees = round2(
+      allCompanySections.reduce((s, c) => s + c.totals.feesEarned, 0),
+    );
+    const freelanceFees = round2(
+      freelance.reduce((s, r) => s + r.feesEarned, 0),
+    );
     return {
       companies: allCompanySections,
       freelance,
       totals: {
         deliveredCount: perCourier.reduce((s, r) => s + r.deliveredCount, 0),
         feesEarned: round2(companyFees + freelanceFees),
-        cashHeldOwed: round2(perCourier.reduce((s, r) => s + r.cashHeldOwed, 0)),
-        companyFees, freelanceFees,
+        cashHeldOwed: round2(
+          perCourier.reduce((s, r) => s + r.cashHeldOwed, 0),
+        ),
+        companyFees,
+        freelanceFees,
       },
     };
   }
@@ -952,16 +1447,35 @@ export class FinanceService {
     }
     if (!vendorIds.length) return { vendors: [] };
     const refunds = await this.approvedRefundMap(
-      { kind: 'vendor', vendorIds, customerId: null, courierId: null, isOwnerLike: false },
+      {
+        kind: 'vendor',
+        vendorIds,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: false,
+      },
       { start: null, end: null },
     );
-    const orderList = await this.orders.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
-    const bookingList = await this.bookings.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
+    const orderList = await this.orders.find({
+      where: vendorIds.map((id) => ({ vendorId: id })),
+    });
+    const bookingList = await this.bookings.find({
+      where: vendorIds.map((id) => ({ vendorId: id })),
+    });
     // الحجوزات اليتيمة (vendorId null — G1) تُنسب عبر المورد، كما
     // يفعل التقرير، حتى لا تضيع مبيعاتها من الحساب.
-    const orphanBookings = await this.bookings.find({ where: { vendorId: IsNull() } });
+    const resolvedVendorByBooking = new Map<string, string>();
+    const orphanBookings = await this.bookings.find({
+      where: { vendorId: IsNull() },
+    });
     if (orphanBookings.length) {
-      const resIds = [...new Set(orphanBookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+      const resIds = [
+        ...new Set(
+          orphanBookings
+            .map((b) => b.resourceId)
+            .filter((x): x is string => !!x),
+        ),
+      ];
       const resRows = resIds.length
         ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
         : [];
@@ -969,27 +1483,42 @@ export class FinanceService {
       for (const b of orphanBookings) {
         const vId = b.resourceId ? resById.get(b.resourceId)?.vendorId : null;
         if (vId && vendorIds.includes(vId)) {
-          (b as any)._resolvedVendorId = vId;
+          resolvedVendorByBooking.set(b.id, vId);
           bookingList.push(b);
         }
       }
     }
-    const payRows = await this.subPayments.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
-    const vendorRows = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    const payRows = await this.subPayments.find({
+      where: vendorIds.map((id) => ({ vendorId: id })),
+    });
+    const vendorRows = await this.vendors.find({
+      where: vendorIds.map((id) => ({ id })),
+    });
     const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
     const _dw = await this.deliveryWorkSection(
-      { kind: 'vendor', vendorIds, customerId: null, courierId: null, isOwnerLike: false },
+      {
+        kind: 'vendor',
+        vendorIds,
+        customerId: null,
+        courierId: null,
+        isOwnerLike: false,
+      },
       { from: null, to: null },
     );
     const deliveryWorkByVendor = new Map(
-      _dw.companies.filter((c) => c.vendorId).map((c) => [c.vendorId as string, c]),
+      _dw.companies
+        .filter((c) => c.vendorId)
+        .map((c) => [c.vendorId as string, c]),
     );
     const vendors = vendorIds.map((vid) => {
-      let sales = 0; let returns = 0;
+      let sales = 0;
+      let returns = 0;
       for (const o of orderList.filter((o) => o.vendorId === vid)) {
         const m = orderMoney({
-          status: o.status, paymentMethod: o.paymentMethod ?? null,
-          paymentStatus: o.paymentStatus, total: Number(o.total),
+          status: o.status,
+          paymentMethod: o.paymentMethod ?? null,
+          paymentStatus: o.paymentStatus,
+          total: Number(o.total),
           subtotal: Number(o.subtotal),
           cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
           approvedRefundAmount: refunds.get(`o:${o.id}`)?.amount ?? 0,
@@ -1000,27 +1529,49 @@ export class FinanceService {
           paymentModeSnapshot: o.paymentModeSnapshot ?? null,
           amountDueNow: o.amountDueNow ?? null,
           balanceDue: o.balanceDue ?? null,
-          commissionRate: 0, commissionAccrues: false,
+          commissionRate: 0,
+          commissionAccrues: false,
         });
         sales = round2(sales + m.paid);
         returns = round2(returns + m.refunded);
       }
-      for (const b of bookingList.filter((b) => (b.vendorId ?? null) === vid || (b as any)._resolvedVendorId === vid)) {
+      for (const b of bookingList.filter(
+        (b) =>
+          (b.vendorId ?? null) === vid ||
+          resolvedVendorByBooking.get(b.id) === vid,
+      )) {
         const m = bookingMoney({
-          status: b.status, paymentStatus: b.paymentStatus,
-          totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
+          status: b.status,
+          paymentStatus: b.paymentStatus,
+          totalPrice: Number(b.totalPrice),
+          paidAmount: Number(b.paidAmount ?? 0),
           approvedRefundAmount: refunds.get(`b:${b.id}`)?.amount ?? 0,
         });
         sales = round2(sales + m.paid);
         returns = round2(returns + m.refunded);
       }
       const mine = payRows.filter((p) => p.vendorId === vid);
-      const subscriptionPaid = round2(mine.filter((p) => p.kind === 'subscription').reduce((a, p) => a + Number(p.amount ?? 0), 0));
-      const commissionPaid = round2(mine.filter((p) => p.kind === 'commission').reduce((a, p) => a + Number(p.amount ?? 0), 0));
-      const accountBalance = round2(sales - returns - subscriptionPaid - commissionPaid);
+      const subscriptionPaid = round2(
+        mine
+          .filter((p) => p.kind === 'subscription')
+          .reduce((a, p) => a + Number(p.amount ?? 0), 0),
+      );
+      const commissionPaid = round2(
+        mine
+          .filter((p) => p.kind === 'commission')
+          .reduce((a, p) => a + Number(p.amount ?? 0), 0),
+      );
+      const accountBalance = round2(
+        sales - returns - subscriptionPaid - commissionPaid,
+      );
       return {
-        vendorId: vid, vendorName: vendorById.get(vid)?.nameAr ?? null,
-        sales, returns, subscriptionPaid, commissionPaid, accountBalance,
+        vendorId: vid,
+        vendorName: vendorById.get(vid)?.nameAr ?? null,
+        sales,
+        returns,
+        subscriptionPaid,
+        commissionPaid,
+        accountBalance,
         // شغل مناديب الشركة (إن كان النشاط شركة توصيل) — قسم مستقل
         // بأرقام القاعدة نفسها، لا يدخل accountBalance (أجر التوصيل
         // كاش عند العميل/المندوب، مش مبيعات محتجزة عند المنصة).
@@ -1041,33 +1592,58 @@ export class FinanceService {
     opts: FinanceFilterOpts,
   ): Promise<ResolvedReportFilters | null> {
     if (!hasNarrowReportFilters(opts)) return null;
-    const [vendors, users, couriers, companies, categories] = await Promise.all([
-      this.vendors.find(), this.users.find(), this.couriers.find(), this.companies.find(),
-      this.categories.find(),
-    ]);
+    const [vendors, users, couriers, companies, categories] = await Promise.all(
+      [
+        this.vendors.find(),
+        this.users.find(),
+        this.couriers.find(),
+        this.companies.find(),
+        this.categories.find(),
+      ],
+    );
     try {
-      return resolveReportFilters(opts, { vendors, users, couriers, companies, categories });
+      return resolveReportFilters(opts, {
+        vendors,
+        users,
+        couriers,
+        companies,
+        categories,
+      });
     } catch (e) {
       throw new BadRequestException(
         (e as Error).message === 'INVALID_CLOCK_RANGE'
           ? 'وقت البدء لازم يكون قبل وقت النهاية أو يساويه (HH:MM)'
-          : 'الوقت لازم يكون بصيغة HH:MM (24 ساعة)');
+          : 'الوقت لازم يكون بصيغة HH:MM (24 ساعة)',
+      );
     }
   }
 
-  async report(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string } & FinanceFilterOpts) {
+  async report(
+    user: AuthedUser,
+    q: {
+      from?: string;
+      to?: string;
+      personType?: string;
+      personId?: string;
+    } & FinanceFilterOpts,
+  ) {
     const scope = await this.resolveScope(user);
-    const realCustomerScope = scope.kind === 'customer' || scope.kind === 'courier';
+    const realCustomerScope =
+      scope.kind === 'customer' || scope.kind === 'courier';
     const range = this.parseRange(q);
-    const between = this.between(range.start, range.end);
 
     // فلتر الشخص الذي يطلبه المالك (أو يرفضه لغير المالك).
-    let person: { type: 'vendor' | 'customer'; id: string; name: string } | null = null;
+    let person: {
+      type: 'vendor' | 'customer';
+      id: string;
+      name: string;
+    } | null = null;
     if (q.personId || q.personType) {
       if (scope.kind === 'customer' || scope.kind === 'courier') {
         // العميل/المندوب: personType/personId تُتجاهل — نطاقه هو نفسه.
       } else if (scope.kind === 'vendor') {
-        if (q.personType === 'customer') throw new ForbiddenException('التاجر ماينفعش يعرض تقرير عميل');
+        if (q.personType === 'customer')
+          throw new ForbiddenException('التاجر ماينفعش يعرض تقرير عميل');
         if (q.personId && !scope.vendorIds!.includes(q.personId)) {
           throw new ForbiddenException('النشاط ده مش من أنشطتك');
         }
@@ -1083,7 +1659,8 @@ export class FinanceService {
           if (q.personType !== 'vendor' && q.personType !== 'customer') {
             throw new BadRequestException('نوع الشخص لازم يكون تاجر أو عميل');
           }
-          if (!UUID_RE.test(q.personId)) throw new NotFoundException('الشخص غير موجود');
+          if (!UUID_RE.test(q.personId))
+            throw new NotFoundException('الشخص غير موجود');
           if (q.personType === 'vendor') {
             const v = await this.vendors.findOne({ where: { id: q.personId } });
             if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -1114,16 +1691,22 @@ export class FinanceService {
     // بلا قائمة مسبقة — أنشطة سطوره تُحمل بعد بناء السطور أدناه
     // (أسماء فقط، لعرضها في سطوره).
     const vendorRows = scope.vendorIds
-      ? await this.vendors.find({ where: scope.vendorIds.map((id) => ({ id })) })
+      ? await this.vendors.find({
+          where: scope.vendorIds.map((id) => ({ id })),
+        })
       : scope.isOwnerLike
         ? await this.vendors.find()
         : [];
     const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
     const vendorSlugs = await this.slugByVendorId(vendorRows);
-    const vendorTerms = new Map(vendorRows.map((v) => [
-      v.id, this.vendorTermsFor(v, vendorSlugs.get(v.id) ?? null, globalPct),
-    ]));
+    const vendorTerms = new Map(
+      vendorRows.map((v) => [
+        v.id,
+        this.vendorTermsFor(v, vendorSlugs.get(v.id) ?? null, globalPct),
+      ]),
+    );
 
+    const between = this.between(range.start, range.end);
     const lines: ReportLine[] = [];
 
     // ---- الطلبات (ليست للمندوب — المندوب يرى مهام التوصيل فقط) ----
@@ -1133,24 +1716,43 @@ export class FinanceService {
     let itemsByOrder = new Map<string, OrderItem[]>();
     if (scope.kind !== 'courier') {
       const orderWhere: Record<string, unknown>[] = [];
-      const createdAt = between ? Between(between.start, between.end) : undefined;
+      const createdAt = between
+        ? Between(between.start, between.end)
+        : undefined;
       if (scope.vendorIds) {
-        for (const id of scope.vendorIds) orderWhere.push({ vendorId: id, ...(createdAt ? { createdAt } : {}) });
+        for (const id of scope.vendorIds)
+          orderWhere.push({
+            vendorId: id,
+            ...(createdAt ? { createdAt } : {}),
+          });
       } else if (scope.kind === 'customer' && scope.customerId) {
-        orderWhere.push({ userId: scope.customerId, ...(createdAt ? { createdAt } : {}) });
+        orderWhere.push({
+          userId: scope.customerId,
+          ...(createdAt ? { createdAt } : {}),
+        });
       } else if (createdAt) {
         orderWhere.push({ createdAt });
       }
       // personType=customer للمالك بلا personId: كل العملاء = بلا قيد إضافي.
       orderList = orderWhere.length
-        ? await this.orders.find({ where: orderWhere as never, order: { createdAt: 'DESC' } })
+        ? await this.orders.find({
+            where: orderWhere as never,
+            order: { createdAt: 'DESC' },
+          })
         : await this.orders.find({ order: { createdAt: 'DESC' } });
       const orderIds = orderList.map((o) => o.id);
       const items = orderIds.length
-        ? await this.orderItems.find({ where: orderIds.map((id) => ({ orderId: id })) })
+        ? await this.orderItems.find({
+            where: orderIds.map((id) => ({ orderId: id })),
+          })
         : [];
       // شروط أنشطة هذه الطلبات قبل بناء السطور (العمولة تُحسب منها).
-      await this.ensureVendorTerms(orderList.map((o) => o.vendorId), vendorById, vendorTerms, globalPct);
+      await this.ensureVendorTerms(
+        orderList.map((o) => o.vendorId),
+        vendorById,
+        vendorTerms,
+        globalPct,
+      );
       itemsByOrder = new Map<string, OrderItem[]>();
       for (const it of items) {
         const arr = itemsByOrder.get(it.orderId) ?? [];
@@ -1164,28 +1766,39 @@ export class FinanceService {
       const userById = new Map(orderUsers.map((u) => [u.id, u]));
       for (const o of orderList) {
         const its = itemsByOrder.get(o.id) ?? [];
-        const terms = o.vendorId && vendorById.has(o.vendorId)
-          ? vendorTerms.get(o.vendorId ?? '')!
-          : {
-              rate: 0, model: 'subscription', accrues: false,
-              orderEligible: false, rentalEligible: false,
-              reason: 'اشتراك فقط — لا عمولة',
-            };
+        const terms =
+          o.vendorId && vendorById.has(o.vendorId)
+            ? vendorTerms.get(o.vendorId ?? '')!
+            : {
+                rate: 0,
+                model: 'subscription',
+                accrues: false,
+                orderEligible: false,
+                rentalEligible: false,
+                reason: 'اشتراك فقط — لا عمولة',
+              };
         // قرار منتج 3 — لقطة الطلب تغلب شروط التاجر الحالية: طلب
         // أُنشئ قبل تغيير النموذج/النسبة يفضل على لقطته (لا رجعية).
         // طلب قديم بلا لقطة (null) يُحسب بالشروط الحالية كما كان.
         // R1-D301: بوابة الاستحقاق فوق اللقطة — طلب قسم غير مستحق
         // (لقطة قديمة خاطئة) عمولته 0 ولا يُعاد كتابة صفه.
         const rate = terms.orderEligible
-          ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : terms.rate)
+          ? o.commissionRateSnapshot != null
+            ? Number(o.commissionRateSnapshot)
+            : terms.rate
           : 0;
-        const accrues = terms.orderEligible
-          && (o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : terms.accrues);
+        const accrues =
+          terms.orderEligible &&
+          (o.commissionAccruesSnapshot != null
+            ? !!o.commissionAccruesSnapshot
+            : terms.accrues);
         const refundEntry = refunds.get(`o:${o.id}`);
         const refunded = refundEntry?.amount ?? 0;
         const money = orderMoney({
-          status: o.status, paymentMethod: o.paymentMethod ?? null,
-          paymentStatus: o.paymentStatus, total: Number(o.total),
+          status: o.status,
+          paymentMethod: o.paymentMethod ?? null,
+          paymentStatus: o.paymentStatus,
+          total: Number(o.total),
           subtotal: Number(o.subtotal),
           cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
           approvedRefundAmount: refunded,
@@ -1195,28 +1808,39 @@ export class FinanceService {
           paymentModeSnapshot: o.paymentModeSnapshot ?? null,
           amountDueNow: o.amountDueNow ?? null,
           balanceDue: o.balanceDue ?? null,
-          commissionRate: rate, commissionAccrues: accrues,
+          commissionRate: rate,
+          commissionAccrues: accrues,
         });
         const cu = userById.get(o.userId);
         lines.push({
           ...money,
-          kind: 'order', no: o.orderNumber,
-          date: dayStr(o.createdAt) ?? '', time: timeStr(o.createdAt),
+          kind: 'order',
+          no: o.orderNumber,
+          date: dayStr(o.createdAt) ?? '',
+          time: timeStr(o.createdAt),
           item: its.length ? its.map((i) => i.nameSnapshot).join('، ') : 'طلب',
-          vendorId: o.vendorId, vendorName: vendorById.get(o.vendorId ?? '')?.nameAr ?? null,
-          customerId: o.userId, customerName: cu?.fullName ?? null,
+          vendorId: o.vendorId,
+          vendorName: vendorById.get(o.vendorId ?? '')?.nameAr ?? null,
+          customerId: o.userId,
+          customerName: cu?.fullName ?? null,
           customerPhone: cu?.phone ?? null,
           quantity: its.reduce((s, i) => s + Number(i.quantity ?? 0), 0),
-          amount: round2(Number(o.total) + Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)),
+          amount: round2(
+            Number(o.total) + Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+          ),
           itemsAmount: round2(Number(o.subtotal)),
-          deliveryFee: round2(Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)),
+          deliveryFee: round2(
+            Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+          ),
           discount: round2(Number(o.discount ?? 0)),
           couponCode: o.couponCode ?? null,
-          paymentMethod: PAYMENT_METHOD_AR[o.paymentMethod ?? ''] ?? (o.paymentMethod ?? ''),
+          paymentMethod:
+            PAYMENT_METHOD_AR[o.paymentMethod ?? ''] ?? o.paymentMethod ?? '',
           status: ORDER_STATUS_AR[o.status] ?? o.status,
           bucket: orderBucket(o.status, refunded),
           // النسبة المعروضة هي اللي اتحسبت بيها العمولة (اللقطة).
-          commissionRate: rate, commissionModel: terms.model,
+          commissionRate: rate,
+          commissionModel: terms.model,
         });
       }
     }
@@ -1224,48 +1848,78 @@ export class FinanceService {
     const bookingIdsInReport = new Set<string>();
     // ---- الحجوزات (ليست للمندوب) ----
     if (scope.kind !== 'courier') {
-      const bookingWhere: Record<string, unknown>[] = [];
-      const createdAt = between ? Between(between.start, between.end) : undefined;
+      const createdAt = between
+        ? Between(between.start, between.end)
+        : undefined;
+      let bookingList: Booking[];
       if (scope.vendorIds) {
         // الحجز يعرف نشاطه مباشرة أو عبر المورد.
-        const resList = await this.resources.find({ where: scope.vendorIds.map((id) => ({ vendorId: id })) });
+        const resList = await this.resources.find({
+          where: scope.vendorIds.map((id) => ({ vendorId: id })),
+        });
         const resIds = new Set(resList.map((r) => r.id));
         const direct = await this.bookings.find({
-          where: scope.vendorIds.map((id) => ({ vendorId: id, ...(createdAt ? { createdAt } : {}) })),
+          where: scope.vendorIds.map((id) => ({
+            vendorId: id,
+            ...(createdAt ? { createdAt } : {}),
+          })),
           order: { createdAt: 'DESC' },
         });
         const viaRes = resIds.size
           ? await this.bookings.find({
-              where: [...resIds].map((id) => ({ resourceId: id, ...(createdAt ? { createdAt } : {}) })),
+              where: [...resIds].map((id) => ({
+                resourceId: id,
+                ...(createdAt ? { createdAt } : {}),
+              })),
               order: { createdAt: 'DESC' },
             })
           : [];
-        var bookingList = [...direct, ...viaRes.filter((b) => !direct.some((d) => d.id === b.id))];
+        bookingList = [
+          ...direct,
+          ...viaRes.filter((b) => !direct.some((d) => d.id === b.id)),
+        ];
       } else if (scope.kind === 'customer' && scope.customerId) {
-        var bookingList = await this.bookings.find({
-          where: { userId: scope.customerId, ...(createdAt ? { createdAt } : {}) },
+        bookingList = await this.bookings.find({
+          where: {
+            userId: scope.customerId,
+            ...(createdAt ? { createdAt } : {}),
+          },
           order: { createdAt: 'DESC' },
         });
       } else {
-        var bookingList = await this.bookings.find({
+        bookingList = await this.bookings.find({
           where: createdAt ? { createdAt } : {},
           order: { createdAt: 'DESC' },
         });
       }
-      const resIds2 = [...new Set(bookingList.map((b) => b.resourceId).filter((x): x is string => !!x))];
+      const resIds2 = [
+        ...new Set(
+          bookingList.map((b) => b.resourceId).filter((x): x is string => !!x),
+        ),
+      ];
       const resRows = resIds2.length
         ? await this.resources.find({ where: resIds2.map((id) => ({ id })) })
         : [];
       const resById = new Map(resRows.map((r) => [r.id, r]));
-      const prodIds = [...new Set(bookingList.map((b) => b.productId).filter((x): x is string => !!x))];
+      const prodIds = [
+        ...new Set(
+          bookingList.map((b) => b.productId).filter((x): x is string => !!x),
+        ),
+      ];
       const prodRows = prodIds.length
         ? await this.products.find({ where: prodIds.map((id) => ({ id })) })
         : [];
       const prodById = new Map(prodRows.map((p) => [p.id, p]));
       // شروط أنشطة هذه الحجوزات قبل بناء السطور.
       await this.ensureVendorTerms(
-        bookingList.map((b) => b.vendorId ?? (b.resourceId ? resById.get(b.resourceId)?.vendorId : null)),
-        vendorById, vendorTerms, globalPct,
+        bookingList.map(
+          (b) =>
+            b.vendorId ??
+            (b.resourceId ? resById.get(b.resourceId)?.vendorId : null),
+        ),
+        vendorById,
+        vendorTerms,
+        globalPct,
       );
       const bUserIds = [...new Set(bookingList.map((b) => b.userId))];
       const bUsers = bUserIds.length
@@ -1283,23 +1937,39 @@ export class FinanceService {
         // لقطته (لا رجعية). حجز قديم بلا لقطة (null) يُحسب بالشروط
         // الحالية كما كان. العمولة أصلًا لتأجير السيارات بس — باقي
         // الحجوزات لقطتها 0/لا تستحق (اشتراك فقط).
-        const bTerms = vId && vendorById.has(vId)
-          ? vendorTerms.get(vId)!
-          : { rate: 0, model: 'subscription', accrues: false, orderEligible: false, rentalEligible: false, reason: 'اشتراك فقط — لا عمولة' };
+        const bTerms =
+          vId && vendorById.has(vId)
+            ? vendorTerms.get(vId)!
+            : {
+                rate: 0,
+                model: 'subscription',
+                accrues: false,
+                orderEligible: false,
+                rentalEligible: false,
+                reason: 'اشتراك فقط — لا عمولة',
+              };
         // R1-D203/D301: عمولة الحجز لتأجير السيارات بس (نوع المورد
         // rental — لقطة resourceType أو نوع المورد نفسه للقديم).
         // أي حجز آخر 0 حتى لو لقطته القديمة true.
         const bEligible = bookingCommissionEligible(b.resourceType ?? r?.type);
         const bRate = bEligible
-          ? (b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : bTerms.rate)
+          ? b.commissionRateSnapshot != null
+            ? Number(b.commissionRateSnapshot)
+            : bTerms.rate
           : 0;
-        const bAccrues = bEligible
-          && (b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : bTerms.accrues);
+        const bAccrues =
+          bEligible &&
+          (b.commissionAccruesSnapshot != null
+            ? !!b.commissionAccruesSnapshot
+            : bTerms.accrues);
         const money = bookingMoney({
-          status: b.status, paymentStatus: b.paymentStatus,
-          totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
+          status: b.status,
+          paymentStatus: b.paymentStatus,
+          totalPrice: Number(b.totalPrice),
+          paidAmount: Number(b.paidAmount ?? 0),
           approvedRefundAmount: refunded,
-          commissionRate: bRate, commissionAccrues: bAccrues,
+          commissionRate: bRate,
+          commissionAccrues: bAccrues,
           // سياسة دفع التاجر — تقسيمة المدفوع/المعلّق حسب طريقة
           // التحصيل (Ahmed 2026-12-08 20:26/20:29/20:30). العربون
           // الفعلي: القاعة من المورد، والتقسيم من لقطة التاجر.
@@ -1310,32 +1980,41 @@ export class FinanceService {
           balancePaidMethod: b.balancePaidMethod ?? null,
           // اللقطة أولًا — تعديل عربون المورد بعد الحجز لا
           // يغيّر تقسيمة المعلّق أونلاين/كاش لحجز قائم.
-          depositAmount: b.vendorDepositAmount != null
-            ? Number(b.vendorDepositAmount)
-            : (r?.type === 'hall' ? Number(r.depositAmount ?? 0) : 0),
+          depositAmount:
+            b.vendorDepositAmount != null
+              ? Number(b.vendorDepositAmount)
+              : r?.type === 'hall'
+                ? Number(r.depositAmount ?? 0)
+                : 0,
         });
         const cu = bUserById.get(b.userId);
         lines.push({
           ...money,
-          kind: 'booking', no: b.bookingNumber,
-          date: dayStr(b.createdAt) ?? '', time: timeStr(b.createdAt),
+          kind: 'booking',
+          no: b.bookingNumber,
+          date: dayStr(b.createdAt) ?? '',
+          time: timeStr(b.createdAt),
           item: r?.nameAr ?? p?.nameAr ?? 'حجز',
-          vendorId: vId, vendorName: vId ? vendorById.get(vId)?.nameAr ?? null : null,
-          customerId: b.userId, customerName: cu?.fullName ?? null,
+          vendorId: vId,
+          vendorName: vId ? (vendorById.get(vId)?.nameAr ?? null) : null,
+          customerId: b.userId,
+          customerName: cu?.fullName ?? null,
           customerPhone: cu?.phone ?? null,
           quantity: Number(b.hoursCount ?? 1),
           amount: round2(Number(b.totalPrice)),
           itemsAmount: round2(Number(b.totalPrice)),
           deliveryFee: 0,
-          discount: 0, couponCode: null,
-          paymentMethod: PAYMENT_METHOD_AR[b.paymentMethod ?? ''] ?? (b.paymentMethod ?? ''),
+          discount: 0,
+          couponCode: null,
+          paymentMethod:
+            PAYMENT_METHOD_AR[b.paymentMethod ?? ''] ?? b.paymentMethod ?? '',
           status: BOOKING_STATUS_AR[b.status] ?? b.status,
           bucket: bookingBucket(b.status, refunded),
-          commissionRate: bRate, commissionModel: bTerms.model,
+          commissionRate: bRate,
+          commissionModel: bTerms.model,
         });
       }
     }
-
 
     // ---- استرداد عبر فترتين: طلب/حجز أُنشئ في فترة سابقة واستُرد
     // في هذه الفترة كان يختفي (السطر مصفّى بتاريخ الإنشاء والاسترداد
@@ -1349,93 +2028,201 @@ export class FinanceService {
         .filter((k) => k.startsWith('o:') && !orderIdsInReport.has(k.slice(2)))
         .map((k) => k.slice(2));
       const missingBookingIds = [...refunds.keys()]
-        .filter((k) => k.startsWith('b:') && !bookingIdsInReport.has(k.slice(2)))
+        .filter(
+          (k) => k.startsWith('b:') && !bookingIdsInReport.has(k.slice(2)),
+        )
         .map((k) => k.slice(2));
       if (missingOrderIds.length) {
-        const missOrders = await this.orders.find({ where: missingOrderIds.map((id) => ({ id })) });
-        await this.ensureVendorTerms(missOrders.map((o) => o.vendorId), vendorById, vendorTerms, globalPct);
+        const missOrders = await this.orders.find({
+          where: missingOrderIds.map((id) => ({ id })),
+        });
+        await this.ensureVendorTerms(
+          missOrders.map((o) => o.vendorId),
+          vendorById,
+          vendorTerms,
+          globalPct,
+        );
         const missUsers = await this.users.find({
-          where: [...new Set(missOrders.map((o) => o.userId))].map((id) => ({ id })),
+          where: [...new Set(missOrders.map((o) => o.userId))].map((id) => ({
+            id,
+          })),
         });
         const missUserById = new Map(missUsers.map((u) => [u.id, u]));
         for (const o of missOrders) {
           const entry = refunds.get(`o:${o.id}`)!;
-          const terms = o.vendorId && vendorById.has(o.vendorId)
-            ? vendorTerms.get(o.vendorId)!
-            : { rate: 0, model: 'subscription', accrues: false, orderEligible: false, rentalEligible: false, reason: 'اشتراك فقط — لا عمولة' };
+          const terms =
+            o.vendorId && vendorById.has(o.vendorId)
+              ? vendorTerms.get(o.vendorId)!
+              : {
+                  rate: 0,
+                  model: 'subscription',
+                  accrues: false,
+                  orderEligible: false,
+                  rentalEligible: false,
+                  reason: 'اشتراك فقط — لا عمولة',
+                };
           const rate = terms.orderEligible
-            ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : terms.rate) : 0;
-          const accrues = terms.orderEligible
-            && (o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : terms.accrues);
+            ? o.commissionRateSnapshot != null
+              ? Number(o.commissionRateSnapshot)
+              : terms.rate
+            : 0;
+          const accrues =
+            terms.orderEligible &&
+            (o.commissionAccruesSnapshot != null
+              ? !!o.commissionAccruesSnapshot
+              : terms.accrues);
           const cod = isCodPaymentMethod(o.paymentMethod);
-          const reversal = isSoldOrderStatus(o.status) && accrues
-            && (!cod ? isDirectPaymentMethod(o.paymentMethod) : o.status === 'delivered')
-            ? -commissionOf(entry.amount, rate) : 0;
+          const reversal =
+            isSoldOrderStatus(o.status) &&
+            accrues &&
+            (!cod
+              ? isDirectPaymentMethod(o.paymentMethod)
+              : o.status === 'delivered')
+              ? -commissionOf(entry.amount, rate)
+              : 0;
           const cu = missUserById.get(o.userId);
           lines.push({
-            paid: 0, supplied: 0, hold: 0, refunded: entry.amount,
-            commission: reversal, gross: 0, netSales: round2(-entry.amount),
-            paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
-            kind: 'order', no: o.orderNumber,
-            date: dayStr(entry.at) ?? '', time: timeStr(entry.at),
+            paid: 0,
+            supplied: 0,
+            hold: 0,
+            refunded: entry.amount,
+            commission: reversal,
+            gross: 0,
+            netSales: round2(-entry.amount),
+            paidOnline: 0,
+            paidCash: 0,
+            holdOnline: 0,
+            holdCash: 0,
+            kind: 'order',
+            no: o.orderNumber,
+            date: dayStr(entry.at) ?? '',
+            time: timeStr(entry.at),
             item: `استرداد — طلب ${o.orderNumber}`,
-            vendorId: o.vendorId, vendorName: vendorById.get(o.vendorId ?? '')?.nameAr ?? null,
-            customerId: o.userId, customerName: cu?.fullName ?? null,
+            vendorId: o.vendorId,
+            vendorName: vendorById.get(o.vendorId ?? '')?.nameAr ?? null,
+            customerId: o.userId,
+            customerName: cu?.fullName ?? null,
             customerPhone: cu?.phone ?? null,
-            quantity: 0, amount: 0, itemsAmount: 0, deliveryFee: 0,
-            discount: 0, couponCode: null,
-            paymentMethod: PAYMENT_METHOD_AR[o.paymentMethod ?? ''] ?? (o.paymentMethod ?? ''),
-            status: 'مسترد', bucket: 'refunded',
-            commissionRate: rate, commissionModel: terms.model,
+            quantity: 0,
+            amount: 0,
+            itemsAmount: 0,
+            deliveryFee: 0,
+            discount: 0,
+            couponCode: null,
+            paymentMethod:
+              PAYMENT_METHOD_AR[o.paymentMethod ?? ''] ?? o.paymentMethod ?? '',
+            status: 'مسترد',
+            bucket: 'refunded',
+            commissionRate: rate,
+            commissionModel: terms.model,
           });
         }
       }
       if (missingBookingIds.length) {
-        const missBookings = await this.bookings.find({ where: missingBookingIds.map((id) => ({ id })) });
-        const missResIds = [...new Set(missBookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+        const missBookings = await this.bookings.find({
+          where: missingBookingIds.map((id) => ({ id })),
+        });
+        const missResIds = [
+          ...new Set(
+            missBookings
+              .map((b) => b.resourceId)
+              .filter((x): x is string => !!x),
+          ),
+        ];
         const missRes = missResIds.length
-          ? await this.resources.find({ where: missResIds.map((id) => ({ id })) }) : [];
+          ? await this.resources.find({
+              where: missResIds.map((id) => ({ id })),
+            })
+          : [];
         const missResById = new Map(missRes.map((r) => [r.id, r]));
         await this.ensureVendorTerms(
-          missBookings.map((b) => b.vendorId ?? (b.resourceId ? missResById.get(b.resourceId)?.vendorId : null)),
-          vendorById, vendorTerms, globalPct,
+          missBookings.map(
+            (b) =>
+              b.vendorId ??
+              (b.resourceId ? missResById.get(b.resourceId)?.vendorId : null),
+          ),
+          vendorById,
+          vendorTerms,
+          globalPct,
         );
         const missUsers = await this.users.find({
-          where: [...new Set(missBookings.map((b) => b.userId))].map((id) => ({ id })),
+          where: [...new Set(missBookings.map((b) => b.userId))].map((id) => ({
+            id,
+          })),
         });
         const missUserById = new Map(missUsers.map((u) => [u.id, u]));
         for (const b of missBookings) {
           const entry = refunds.get(`b:${b.id}`)!;
           const r = b.resourceId ? missResById.get(b.resourceId) : undefined;
           const vId = b.vendorId ?? r?.vendorId ?? null;
-          const bTerms = vId && vendorById.has(vId)
-            ? vendorTerms.get(vId)!
-            : { rate: 0, model: 'subscription', accrues: false, orderEligible: false, rentalEligible: false, reason: 'اشتراك فقط — لا عمولة' };
-          const bEligible = bookingCommissionEligible(b.resourceType ?? r?.type);
+          const bTerms =
+            vId && vendorById.has(vId)
+              ? vendorTerms.get(vId)!
+              : {
+                  rate: 0,
+                  model: 'subscription',
+                  accrues: false,
+                  orderEligible: false,
+                  rentalEligible: false,
+                  reason: 'اشتراك فقط — لا عمولة',
+                };
+          const bEligible = bookingCommissionEligible(
+            b.resourceType ?? r?.type,
+          );
           const bRate = bEligible
-            ? (b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : bTerms.rate) : 0;
-          const bAccrues = bEligible
-            && (b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : bTerms.accrues);
+            ? b.commissionRateSnapshot != null
+              ? Number(b.commissionRateSnapshot)
+              : bTerms.rate
+            : 0;
+          const bAccrues =
+            bEligible &&
+            (b.commissionAccruesSnapshot != null
+              ? !!b.commissionAccruesSnapshot
+              : bTerms.accrues);
           const cod = isCodPaymentMethod(b.paymentMethod);
-          const reversal = isSoldBookingStatus(b.status) && bAccrues
-            && (!cod ? isDirectPaymentMethod(b.paymentMethod) : b.status === 'completed')
-            ? -commissionOf(entry.amount, bRate) : 0;
+          const reversal =
+            isSoldBookingStatus(b.status) &&
+            bAccrues &&
+            (!cod
+              ? isDirectPaymentMethod(b.paymentMethod)
+              : b.status === 'completed')
+              ? -commissionOf(entry.amount, bRate)
+              : 0;
           const cu = missUserById.get(b.userId);
           lines.push({
-            paid: 0, supplied: 0, hold: 0, refunded: entry.amount,
-            commission: reversal, gross: 0, netSales: round2(-entry.amount),
-            paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
-            kind: 'booking', no: b.bookingNumber,
-            date: dayStr(entry.at) ?? '', time: timeStr(entry.at),
+            paid: 0,
+            supplied: 0,
+            hold: 0,
+            refunded: entry.amount,
+            commission: reversal,
+            gross: 0,
+            netSales: round2(-entry.amount),
+            paidOnline: 0,
+            paidCash: 0,
+            holdOnline: 0,
+            holdCash: 0,
+            kind: 'booking',
+            no: b.bookingNumber,
+            date: dayStr(entry.at) ?? '',
+            time: timeStr(entry.at),
             item: `استرداد — حجز ${b.bookingNumber}`,
-            vendorId: vId, vendorName: vId ? vendorById.get(vId)?.nameAr ?? null : null,
-            customerId: b.userId, customerName: cu?.fullName ?? null,
+            vendorId: vId,
+            vendorName: vId ? (vendorById.get(vId)?.nameAr ?? null) : null,
+            customerId: b.userId,
+            customerName: cu?.fullName ?? null,
             customerPhone: cu?.phone ?? null,
-            quantity: 0, amount: 0, itemsAmount: 0, deliveryFee: 0,
-            discount: 0, couponCode: null,
-            paymentMethod: PAYMENT_METHOD_AR[b.paymentMethod ?? ''] ?? (b.paymentMethod ?? ''),
-            status: 'مسترد', bucket: 'refunded',
-            commissionRate: bRate, commissionModel: bTerms.model,
+            quantity: 0,
+            amount: 0,
+            itemsAmount: 0,
+            deliveryFee: 0,
+            discount: 0,
+            couponCode: null,
+            paymentMethod:
+              PAYMENT_METHOD_AR[b.paymentMethod ?? ''] ?? b.paymentMethod ?? '',
+            status: 'مسترد',
+            bucket: 'refunded',
+            commissionRate: bRate,
+            commissionModel: bTerms.model,
           });
         }
       }
@@ -1450,12 +2237,16 @@ export class FinanceService {
       const spWhere: Record<string, unknown>[] = [];
       const paidAt = between ? Between(between.start, between.end) : undefined;
       if (scope.vendorIds) {
-        for (const id of scope.vendorIds) spWhere.push({ vendorId: id, ...(paidAt ? { paidAt } : {}) });
+        for (const id of scope.vendorIds)
+          spWhere.push({ vendorId: id, ...(paidAt ? { paidAt } : {}) });
       } else if (paidAt) {
         spWhere.push({ paidAt });
       }
       const spList = spWhere.length
-        ? await this.subPayments.find({ where: spWhere as never, order: { paidAt: 'DESC' } })
+        ? await this.subPayments.find({
+            where: spWhere as never,
+            order: { paidAt: 'DESC' },
+          })
         : await this.subPayments.find({ order: { paidAt: 'DESC' } });
       for (const sp of spList) {
         // الإجمالي يحسب الاشتراكات فقط — عمولة مسددة للمالك سطر
@@ -1463,27 +2254,47 @@ export class FinanceService {
         if (sp.kind === 'subscription') {
           subscriptionTotal = round2(subscriptionTotal + Number(sp.amount));
         } else {
-          commissionSettledTotal = round2(commissionSettledTotal + Number(sp.amount));
+          commissionSettledTotal = round2(
+            commissionSettledTotal + Number(sp.amount),
+          );
         }
         lines.push({
-          paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, netSales: 0,
+          paid: 0,
+          supplied: 0,
+          hold: 0,
+          refunded: 0,
+          commission: 0,
+          netSales: 0,
           gross: round2(Number(sp.amount)),
           // F32 subs-commission: العمولة المسددة نوعها commission
           // ورقمها COM- واسمها «عمولة مسددة» — مش سطر اشتراك.
-          kind: sp.kind === 'commission' ? 'commission' : 'subscription', subKind: sp.kind,
+          kind: sp.kind === 'commission' ? 'commission' : 'subscription',
+          subKind: sp.kind,
           no: `${sp.kind === 'commission' ? 'COM' : 'SUB'}-${sp.id.slice(0, 8)}`,
-          date: dayStr(sp.paidAt) ?? '', time: timeStr(sp.paidAt),
-          item: sp.kind === 'commission'
-            ? `عمولة مسددة — ${vendorById.get(sp.vendorId)?.nameAr ?? 'نشاط'}`
-            : `اشتراك شهري — ${vendorById.get(sp.vendorId)?.nameAr ?? 'نشاط'}`,
-          vendorId: sp.vendorId, vendorName: vendorById.get(sp.vendorId)?.nameAr ?? null,
-          customerId: null, customerName: null, customerPhone: null,
-          quantity: 1, amount: round2(Number(sp.amount)),
-          itemsAmount: round2(Number(sp.amount)), deliveryFee: 0,
-          discount: 0, couponCode: null,
-          paymentMethod: sp.method ? (PAYMENT_METHOD_AR[sp.method] ?? sp.method) : '',
+          date: dayStr(sp.paidAt) ?? '',
+          time: timeStr(sp.paidAt),
+          item:
+            sp.kind === 'commission'
+              ? `عمولة مسددة — ${vendorById.get(sp.vendorId)?.nameAr ?? 'نشاط'}`
+              : `اشتراك شهري — ${vendorById.get(sp.vendorId)?.nameAr ?? 'نشاط'}`,
+          vendorId: sp.vendorId,
+          vendorName: vendorById.get(sp.vendorId)?.nameAr ?? null,
+          customerId: null,
+          customerName: null,
+          customerPhone: null,
+          quantity: 1,
+          amount: round2(Number(sp.amount)),
+          itemsAmount: round2(Number(sp.amount)),
+          deliveryFee: 0,
+          discount: 0,
+          couponCode: null,
+          paymentMethod: sp.method
+            ? (PAYMENT_METHOD_AR[sp.method] ?? sp.method)
+            : '',
           status: sp.kind === 'commission' ? 'عمولة مسددة' : 'مدفوع',
-          bucket: 'sold', commissionRate: 0, commissionModel: null,
+          bucket: 'sold',
+          commissionRate: 0,
+          commissionModel: null,
         });
       }
     }
@@ -1499,10 +2310,15 @@ export class FinanceService {
     if (scope.kind === 'all' || scope.kind === 'vendor') {
       const cpWhere: Record<string, unknown> = {};
       if (between) cpWhere.paidAt = Between(between.start, between.end);
-      let cpList = await this.companyPayments.find({ where: cpWhere as never, order: { paidAt: 'DESC' } });
+      let cpList = await this.companyPayments.find({
+        where: cpWhere as never,
+        order: { paidAt: 'DESC' },
+      });
       if (cpList.length) {
         const cpCompanyIds = [...new Set(cpList.map((p) => p.companyId))];
-        const cpCompanies = await this.companies.find({ where: cpCompanyIds.map((id) => ({ id })) });
+        const cpCompanies = await this.companies.find({
+          where: cpCompanyIds.map((id) => ({ id })),
+        });
         const cpById = new Map(cpCompanies.map((c) => [c.id, c]));
         const cpNameById = new Map(cpCompanies.map((c) => [c.id, c.name]));
         if (scope.vendorIds) {
@@ -1517,30 +2333,49 @@ export class FinanceService {
             subscriptionTotal = round2(subscriptionTotal + Number(cp.amount));
           } else {
             // عمولة شركة مسددة تدخل commissionSettled زي عمولة التاجر.
-            commissionSettledTotal = round2(commissionSettledTotal + Number(cp.amount));
+            commissionSettledTotal = round2(
+              commissionSettledTotal + Number(cp.amount),
+            );
           }
           lines.push({
-            paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0,
-            gross: round2(Number(cp.amount)), netSales: 0,
+            paid: 0,
+            supplied: 0,
+            hold: 0,
+            refunded: 0,
+            commission: 0,
+            gross: round2(Number(cp.amount)),
+            netSales: 0,
             // تدقيق 2026-12-10: عمولة الشركة نوعها commission ولها
             // subKind — كانت تُحسب في عمود «اشتراك» بـ byVendor/
             // bySection فتخالف totals.subscription.
-            kind: cp.kind === 'commission' ? 'commission' : 'subscription', subKind: cp.kind,
+            kind: cp.kind === 'commission' ? 'commission' : 'subscription',
+            subKind: cp.kind,
             no: `DCP-${cp.id.slice(0, 8)}`,
-            date: dayStr(cp.paidAt) ?? '', time: timeStr(cp.paidAt),
-            item: cp.kind === 'commission'
-              ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`
-              : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`,
+            date: dayStr(cp.paidAt) ?? '',
+            time: timeStr(cp.paidAt),
+            item:
+              cp.kind === 'commission'
+                ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`
+                : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`,
             vendorId: cpById.get(cp.companyId)?.vendorId ?? null,
             vendorName: cpNameById.get(cp.companyId) ?? null,
             companyId: cp.companyId,
-            customerId: null, customerName: null, customerPhone: null,
-            quantity: 1, amount: round2(Number(cp.amount)),
-            itemsAmount: round2(Number(cp.amount)), deliveryFee: 0,
-            discount: 0, couponCode: null,
-            paymentMethod: cp.method ? (PAYMENT_METHOD_AR[cp.method] ?? cp.method) : '',
+            customerId: null,
+            customerName: null,
+            customerPhone: null,
+            quantity: 1,
+            amount: round2(Number(cp.amount)),
+            itemsAmount: round2(Number(cp.amount)),
+            deliveryFee: 0,
+            discount: 0,
+            couponCode: null,
+            paymentMethod: cp.method
+              ? (PAYMENT_METHOD_AR[cp.method] ?? cp.method)
+              : '',
             status: cp.kind === 'commission' ? 'عمولة مسددة' : 'مدفوع',
-            bucket: 'sold', commissionRate: 0, commissionModel: null,
+            bucket: 'sold',
+            commissionRate: 0,
+            commissionModel: null,
           });
         }
       }
@@ -1552,14 +2387,20 @@ export class FinanceService {
       const adWhere: Record<string, unknown>[] = [];
       const paidAt = between ? Between(between.start, between.end) : undefined;
       if (scope.vendorIds) {
-        for (const id of scope.vendorIds) adWhere.push({ vendorId: id, ...(paidAt ? { paidAt } : {}) });
+        for (const id of scope.vendorIds)
+          adWhere.push({ vendorId: id, ...(paidAt ? { paidAt } : {}) });
       } else if (paidAt) {
         adWhere.push({ paidAt });
       }
       const adList = adWhere.length
-        ? await this.adPayments.find({ where: adWhere as never, order: { paidAt: 'DESC' } })
+        ? await this.adPayments.find({
+            where: adWhere as never,
+            order: { paidAt: 'DESC' },
+          })
         : await this.adPayments.find({ order: { paidAt: 'DESC' } });
-      const campIds = [...new Set(adList.map((a) => a.adId).filter((x): x is string => !!x))];
+      const campIds = [
+        ...new Set(adList.map((a) => a.adId).filter((x): x is string => !!x)),
+      ];
       const camps = campIds.length
         ? await this.ads.find({ where: campIds.map((id) => ({ id })) })
         : [];
@@ -1572,18 +2413,34 @@ export class FinanceService {
         if (!camp || !['approved', 'stopped'].includes(camp.status)) continue;
         adRevenueTotal = round2(adRevenueTotal + Number(ap.amount));
         lines.push({
-          paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, netSales: 0,
+          paid: 0,
+          supplied: 0,
+          hold: 0,
+          refunded: 0,
+          commission: 0,
+          netSales: 0,
           gross: round2(Number(ap.amount)),
-          kind: 'ad', no: `AD-${ap.id.slice(0, 8)}`,
-          date: dayStr(ap.paidAt) ?? '', time: timeStr(ap.paidAt),
+          kind: 'ad',
+          no: `AD-${ap.id.slice(0, 8)}`,
+          date: dayStr(ap.paidAt) ?? '',
+          time: timeStr(ap.paidAt),
           item: camp?.titleAr ?? 'إعلان مدفوع',
-          vendorId: ap.vendorId, vendorName: vendorById.get(ap.vendorId)?.nameAr ?? null,
-          customerId: null, customerName: null, customerPhone: null,
-          quantity: 1, amount: round2(Number(ap.amount)),
-          itemsAmount: round2(Number(ap.amount)), deliveryFee: 0,
-          discount: 0, couponCode: null,
-          paymentMethod: '', status: 'مدفوع',
-          bucket: 'sold', commissionRate: 0, commissionModel: null,
+          vendorId: ap.vendorId,
+          vendorName: vendorById.get(ap.vendorId)?.nameAr ?? null,
+          customerId: null,
+          customerName: null,
+          customerPhone: null,
+          quantity: 1,
+          amount: round2(Number(ap.amount)),
+          itemsAmount: round2(Number(ap.amount)),
+          deliveryFee: 0,
+          discount: 0,
+          couponCode: null,
+          paymentMethod: '',
+          status: 'مدفوع',
+          bucket: 'sold',
+          commissionRate: 0,
+          commissionModel: null,
         });
       }
     }
@@ -1593,7 +2450,9 @@ export class FinanceService {
       const dList = await this.deliveries.find({
         where: {
           courierId: scope.courierId,
-          ...(between ? { createdAt: Between(between.start, between.end) } : {}),
+          ...(between
+            ? { createdAt: Between(between.start, between.end) }
+            : {}),
         },
         order: { createdAt: 'DESC' },
       });
@@ -1609,7 +2468,11 @@ export class FinanceService {
       const dUserById = new Map(dUsers.map((u) => [u.id, u]));
       // أسماء الأنشطة لمهام المندوب: vendorRows فارغة في نطاق المندوب
       // (لا أنشطة يملكها)، فتُحمل أنشطة طلباته هنا.
-      const dVendorIds = [...new Set(dOrders.map((o) => o.vendorId).filter((x): x is string => !!x))];
+      const dVendorIds = [
+        ...new Set(
+          dOrders.map((o) => o.vendorId).filter((x): x is string => !!x),
+        ),
+      ];
       const dVendors = dVendorIds.length
         ? await this.vendors.find({ where: dVendorIds.map((id) => ({ id })) })
         : [];
@@ -1619,32 +2482,56 @@ export class FinanceService {
         // F17 — عرض الأجرة: المخزن صفرًا يُعرض بأجرة الطلب (15 داخل
         // المدينة) بدل تعديل الصف المخزن — انظر enrichDelivery.
         const storedFee = Number(d.fee ?? 0);
-        const orderFee = o ? Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0) : 0;
+        const orderFee = o
+          ? Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)
+          : 0;
         const fee = storedFee > 0 ? storedFee : orderFee;
         const delivered = d.status === 'delivered';
-        const bucket: FinanceBucket = delivered ? 'sold' : d.status === 'cancelled' ? 'cancelled' : 'pending';
+        const bucket: FinanceBucket = delivered
+          ? 'sold'
+          : d.status === 'cancelled'
+            ? 'cancelled'
+            : 'pending';
         const cu = o ? dUserById.get(o.userId) : undefined;
         lines.push({
-          paid: delivered ? fee : 0, supplied: 0,
+          paid: delivered ? fee : 0,
+          supplied: 0,
           hold: delivered || d.status === 'cancelled' ? 0 : fee,
-          refunded: 0, commission: 0, gross: fee, netSales: delivered ? fee : 0,
+          refunded: 0,
+          commission: 0,
+          gross: fee,
+          netSales: delivered ? fee : 0,
           // أجرة التوصيل كاش عند التسليم (Ahmed 2026-12-08 20:30) —
           // تقسيمة المندوب في تقريره: مدفوع كاش بعد التسليم، ومعلّق
           // كاش قبله.
-          paidCash: delivered ? fee : 0, paidOnline: 0,
-          holdCash: delivered || d.status === 'cancelled' ? 0 : fee, holdOnline: 0,
-          kind: 'delivery', no: o?.orderNumber ?? d.id.slice(0, 8),
-          date: dayStr(d.createdAt) ?? '', time: timeStr(d.createdAt),
-          item: `توصيل — ${o ? dVendorById.get(o.vendorId ?? '')?.nameAr ?? 'طلب' : 'طلب'}`,
+          paidCash: delivered ? fee : 0,
+          paidOnline: 0,
+          holdCash: delivered || d.status === 'cancelled' ? 0 : fee,
+          holdOnline: 0,
+          kind: 'delivery',
+          no: o?.orderNumber ?? d.id.slice(0, 8),
+          date: dayStr(d.createdAt) ?? '',
+          time: timeStr(d.createdAt),
+          item: `توصيل — ${o ? (dVendorById.get(o.vendorId ?? '')?.nameAr ?? 'طلب') : 'طلب'}`,
           vendorId: o?.vendorId ?? null,
           courierId: scope.courierId,
-          vendorName: o ? dVendorById.get(o.vendorId ?? '')?.nameAr ?? null : null,
-          customerId: o?.userId ?? null, customerName: cu?.fullName ?? null,
+          vendorName: o
+            ? (dVendorById.get(o.vendorId ?? '')?.nameAr ?? null)
+            : null,
+          customerId: o?.userId ?? null,
+          customerName: cu?.fullName ?? null,
           customerPhone: cu?.phone ?? null,
-          quantity: 1, amount: fee, itemsAmount: 0, deliveryFee: fee,
-          discount: 0, couponCode: null,
-          paymentMethod: 'نقدي', status: DELIVERY_STATUS_AR[d.status] ?? d.status,
-          bucket, commissionRate: 0, commissionModel: null,
+          quantity: 1,
+          amount: fee,
+          itemsAmount: 0,
+          deliveryFee: fee,
+          discount: 0,
+          couponCode: null,
+          paymentMethod: 'نقدي',
+          status: DELIVERY_STATUS_AR[d.status] ?? d.status,
+          bucket,
+          commissionRate: 0,
+          commissionModel: null,
         });
       }
     }
@@ -1653,7 +2540,10 @@ export class FinanceService {
     // الإعلانات ولم يكن في vendorRows يُحمل هنا (أسماء فقط)،
     // وتُملأ vendorName الناقصة في السطور.
     await this.ensureVendorTerms(
-      lines.map((l) => l.vendorId), vendorById, vendorTerms, globalPct,
+      lines.map((l) => l.vendorId),
+      vendorById,
+      vendorTerms,
+      globalPct,
     );
     for (const l of lines) {
       if (!l.vendorName && l.vendorId) {
@@ -1691,15 +2581,29 @@ export class FinanceService {
       const kept = lines.filter((l) => financeRowMatches(narrow, l));
       lines.length = 0;
       lines.push(...kept);
-      subscriptionTotal = round2(lines
-        .filter((l) => (l.kind === 'subscription' || l.kind === 'commission') && l.subKind !== 'commission')
-        .reduce((sum, l) => sum + l.gross, 0));
-      commissionSettledTotal = round2(lines
-        .filter((l) => (l.kind === 'subscription' || l.kind === 'commission') && l.subKind === 'commission')
-        .reduce((sum, l) => sum + l.gross, 0));
-      adRevenueTotal = round2(lines
-        .filter((l) => l.kind === 'ad')
-        .reduce((sum, l) => sum + l.gross, 0));
+      subscriptionTotal = round2(
+        lines
+          .filter(
+            (l) =>
+              (l.kind === 'subscription' || l.kind === 'commission') &&
+              l.subKind !== 'commission',
+          )
+          .reduce((sum, l) => sum + l.gross, 0),
+      );
+      commissionSettledTotal = round2(
+        lines
+          .filter(
+            (l) =>
+              (l.kind === 'subscription' || l.kind === 'commission') &&
+              l.subKind === 'commission',
+          )
+          .reduce((sum, l) => sum + l.gross, 0),
+      );
+      adRevenueTotal = round2(
+        lines
+          .filter((l) => l.kind === 'ad')
+          .reduce((sum, l) => sum + l.gross, 0),
+      );
     }
 
     // ---- التكاليف (المالك/الموظف فقط — لا تُعرض لغيرهما) ----
@@ -1708,7 +2612,12 @@ export class FinanceService {
     // تفصيلة التكاليف حسب فئة المصروف (مصروفات الشركة 2026-12-08):
     // الافتراضي أنها تدخل بند «التكاليف» نفسه — التفصيلة عرض فقط،
     // ومعادلة الربح كما هي (أحمد يقدر يغيّر الافتراضي ده لاحقًا).
-    let costsByCategory: { categoryId: string | null; categoryName: string; count: number; total: number }[] = [];
+    let costsByCategory: {
+      categoryId: string | null;
+      categoryName: string;
+      count: number;
+      total: number;
+    }[] = [];
     // فلتر شخص واحد (تاجر/عميل) للمالك: تكاليف المنصة كلها لا
     // تُنسب لشخص بعينه — كانت تُطرح كاملة في ربح فلتره فيظهر
     // خاسرًا بتكاليف ليست له. التكاليف في تقرير المنصة الكامل بس.
@@ -1720,12 +2629,18 @@ export class FinanceService {
       for (const c of costRows) {
         costsTotal = round2(costsTotal + Number(c.amount));
       }
-      const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
-      costsByCategory = groupExpensesByCategory(costRows.map((c) => ({
-        categoryId: c.categoryId ?? null,
-        categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
-        amount: Number(c.amount),
-      }))).byCategory;
+      const catNames = new Map(
+        (await this.expenseCats.find()).map((c) => [c.id, c.name]),
+      );
+      costsByCategory = groupExpensesByCategory(
+        costRows.map((c) => ({
+          categoryId: c.categoryId ?? null,
+          categoryName: c.categoryId
+            ? (catNames.get(c.categoryId) ?? null)
+            : null,
+          amount: Number(c.amount),
+        })),
+      ).byCategory;
     }
 
     // عمولة الموظفين (إحالة) المتراكمة في الفترة — مصروف قائمة
@@ -1735,24 +2650,32 @@ export class FinanceService {
     // فلتر عميل واحد: عمولة الموظفين المحسوبة من كل التجار
     // المجالَبين لا تُنسب لعميل — صفر في فلتره (فلتر التاجر يبقيها
     // لأنها منسوبة لتجاره هو أصلًا عبر vendorRows المصفّاة).
-    const employeeCommission = (narrow || person?.type === 'customer'
-      || scope.kind === 'customer' || scope.kind === 'courier')
-      ? 0
-      : await this.accruedEmployeeCommission(vendorRows, orderList, range);
+    const employeeCommission =
+      narrow ||
+      person?.type === 'customer' ||
+      scope.kind === 'customer' ||
+      scope.kind === 'courier'
+        ? 0
+        : await this.accruedEmployeeCommission(vendorRows, orderList, range);
 
     // Finance audit #29: a real customer/courier never sees vendor
     // commission amounts/rates/models in his own report lines.
     if (realCustomerScope) {
       for (const l of lines) {
-        l.commission = 0; l.commissionRate = 0; l.commissionModel = null;
+        l.commission = 0;
+        l.commissionRate = 0;
+        l.commissionModel = null;
       }
     }
     // ترتيب السطور: الأحدث أولًا (بالتاريخ ثم الوقت).
     lines.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
 
     const totals = computeTotals({
-      lines, buckets: lines.map((l) => l.bucket),
-      subscription: subscriptionTotal, adRevenue: adRevenueTotal, costs: costsTotal,
+      lines,
+      buckets: lines.map((l) => l.bucket),
+      subscription: subscriptionTotal,
+      adRevenue: adRevenueTotal,
+      costs: costsTotal,
       commissionSettled: commissionSettledTotal,
       employeeCommission,
     });
@@ -1768,27 +2691,72 @@ export class FinanceService {
     // يُسقَط صامتًا بـ `if (!t || !v) continue` — الآن يذهب إلى صف
     // «بلا نشاط محدد» الظاهر، فلا سطر يختفي من أي جدول.
     type ByVendorRow = {
-      id: string | null; name: string; count: number; paid: number; supplied: number;
-      hold: number; refunded: number; commission: number; gross: number;
-      subscription: number; adRevenue: number; commissionPaid: number;
+      id: string | null;
+      name: string;
+      count: number;
+      paid: number;
+      supplied: number;
+      hold: number;
+      refunded: number;
+      commission: number;
+      gross: number;
+      subscription: number;
+      adRevenue: number;
+      commissionPaid: number;
       netSales: number;
-      commissionRate: number; commissionModel: string; commissionReason: string;
+      commissionRate: number;
+      commissionModel: string;
+      commissionReason: string;
       /** تقسيمة المدفوع/المعلّق حسب طريقة التحصيل (Ahmed 2026-12-08
        *  20:26/20:29/20:30) — بتتصالح مع paid/hold في كل صف. */
-      paidOnline: number; paidCash: number; holdOnline: number; holdCash: number;
+      paidOnline: number;
+      paidCash: number;
+      holdOnline: number;
+      holdCash: number;
     };
-    const newByVendorRow = (id: string | null, name: string, rate: number, model: string, reason: string): ByVendorRow => ({
-      id, name, count: 0, paid: 0, supplied: 0, hold: 0,
-      refunded: 0, commission: 0, gross: 0, netSales: 0, subscription: 0, adRevenue: 0, commissionPaid: 0,
-      commissionRate: rate, commissionModel: model, commissionReason: reason,
-      paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
+    const newByVendorRow = (
+      id: string | null,
+      name: string,
+      rate: number,
+      model: string,
+      reason: string,
+    ): ByVendorRow => ({
+      id,
+      name,
+      count: 0,
+      paid: 0,
+      supplied: 0,
+      hold: 0,
+      refunded: 0,
+      commission: 0,
+      gross: 0,
+      netSales: 0,
+      subscription: 0,
+      adRevenue: 0,
+      commissionPaid: 0,
+      commissionRate: rate,
+      commissionModel: model,
+      commissionReason: reason,
+      paidOnline: 0,
+      paidCash: 0,
+      holdOnline: 0,
+      holdCash: 0,
     });
     const byVendorMap = new Map<string, ByVendorRow>();
     for (const v of vendorRows) {
       const t = vendorTerms.get(v.id)!;
-      byVendorMap.set(v.id, newByVendorRow(v.id, v.nameAr, t.rate, t.model, t.reason));
+      byVendorMap.set(
+        v.id,
+        newByVendorRow(v.id, v.nameAr, t.rate, t.model, t.reason),
+      );
     }
-    const unattributedVendor = newByVendorRow(null, 'بلا نشاط محدد', 0, 'subscription', 'سطر بلا نشاط قابل للحل — لا عمولة');
+    const unattributedVendor = newByVendorRow(
+      null,
+      'بلا نشاط محدد',
+      0,
+      'subscription',
+      'سطر بلا نشاط قابل للحل — لا عمولة',
+    );
     const addToByVendorRow = (row: ByVendorRow, l: ReportLine) => {
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
@@ -1805,21 +2773,29 @@ export class FinanceService {
         // عمود «اشتراك» = الاشتراكات الشهرية فقط؛ العمولة المسددة
         // للمالك لها عمودها «عمولة مسددة» — كانت تُجمع هنا خطأً
         // فتخالف totals.subscription.
-        if (l.subKind === 'commission') row.commissionPaid = round2(row.commissionPaid + l.gross);
+        if (l.subKind === 'commission')
+          row.commissionPaid = round2(row.commissionPaid + l.gross);
         else row.subscription = round2(row.subscription + l.gross);
-      }      row.netSales = round2(row.netSales + l.netSales);
+      }
+      row.netSales = round2(row.netSales + l.netSales);
 
       if (l.kind === 'ad') row.adRevenue = round2(row.adRevenue + l.gross);
     };
     for (const l of lines) {
-      if (!l.vendorId) { addToByVendorRow(unattributedVendor, l); continue; }
+      if (!l.vendorId) {
+        addToByVendorRow(unattributedVendor, l);
+        continue;
+      }
       let row = byVendorMap.get(l.vendorId);
       if (!row) {
         // نطاق العميل/المندوب: النشاط ظهر في سطوره فقط (ليس في
         // vendorRows) — يُنشأ صفه من شروطه المحملة أعلاه.
         const t = vendorTerms.get(l.vendorId);
         const v = vendorById.get(l.vendorId);
-        if (!t || !v) { addToByVendorRow(unattributedVendor, l); continue; }
+        if (!t || !v) {
+          addToByVendorRow(unattributedVendor, l);
+          continue;
+        }
         row = newByVendorRow(v.id, v.nameAr, t.rate, t.model, t.reason);
         byVendorMap.set(l.vendorId, row);
       }
@@ -1833,35 +2809,87 @@ export class FinanceService {
     // (customerId null) كانت تُستبعد من byCustomer صامتًا، فمجموعه
     // أقل من العنوان. الآن الباقي غير المنسوب يظهر صراحةً في صف
     // «بلا عميل محدد» آخر الجدول: مجموع counts يساوي totals.count.
-    const byCustomerMap = new Map<string, {
-      id: string | null; name: string | null; phone: string | null; count: number;
-      paid: number; supplied: number; hold: number; refunded: number; gross: number; netSales: number;
-      paidOnline: number; paidCash: number; holdOnline: number; holdCash: number;
-    }>();
+    const byCustomerMap = new Map<
+      string,
+      {
+        id: string | null;
+        name: string | null;
+        phone: string | null;
+        count: number;
+        paid: number;
+        supplied: number;
+        hold: number;
+        refunded: number;
+        gross: number;
+        netSales: number;
+        paidOnline: number;
+        paidCash: number;
+        holdOnline: number;
+        holdCash: number;
+      }
+    >();
     const unattributedCustomer = {
-      id: null as string | null, name: 'بلا عميل محدد', phone: null as string | null,
-      count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0, netSales: 0,
-      paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
+      id: null as string | null,
+      name: 'بلا عميل محدد',
+      phone: null as string | null,
+      count: 0,
+      paid: 0,
+      supplied: 0,
+      hold: 0,
+      refunded: 0,
+      gross: 0,
+      netSales: 0,
+      paidOnline: 0,
+      paidCash: 0,
+      holdOnline: 0,
+      holdCash: 0,
     };
     for (const l of lines) {
       if (!l.customerId) {
         unattributedCustomer.count += 1;
         unattributedCustomer.paid = round2(unattributedCustomer.paid + l.paid);
-        unattributedCustomer.paidOnline = round2(unattributedCustomer.paidOnline + (l.paidOnline ?? 0));
-        unattributedCustomer.paidCash = round2(unattributedCustomer.paidCash + (l.paidCash ?? 0));
-        unattributedCustomer.holdOnline = round2(unattributedCustomer.holdOnline + (l.holdOnline ?? 0));
-        unattributedCustomer.holdCash = round2(unattributedCustomer.holdCash + (l.holdCash ?? 0));
-        unattributedCustomer.supplied = round2(unattributedCustomer.supplied + l.supplied);
+        unattributedCustomer.paidOnline = round2(
+          unattributedCustomer.paidOnline + (l.paidOnline ?? 0),
+        );
+        unattributedCustomer.paidCash = round2(
+          unattributedCustomer.paidCash + (l.paidCash ?? 0),
+        );
+        unattributedCustomer.holdOnline = round2(
+          unattributedCustomer.holdOnline + (l.holdOnline ?? 0),
+        );
+        unattributedCustomer.holdCash = round2(
+          unattributedCustomer.holdCash + (l.holdCash ?? 0),
+        );
+        unattributedCustomer.supplied = round2(
+          unattributedCustomer.supplied + l.supplied,
+        );
         unattributedCustomer.hold = round2(unattributedCustomer.hold + l.hold);
-        unattributedCustomer.refunded = round2(unattributedCustomer.refunded + l.refunded);
-        unattributedCustomer.gross = round2(unattributedCustomer.gross + l.gross);
-        unattributedCustomer.netSales = round2(unattributedCustomer.netSales + l.netSales);
+        unattributedCustomer.refunded = round2(
+          unattributedCustomer.refunded + l.refunded,
+        );
+        unattributedCustomer.gross = round2(
+          unattributedCustomer.gross + l.gross,
+        );
+        unattributedCustomer.netSales = round2(
+          unattributedCustomer.netSales + l.netSales,
+        );
         continue;
       }
       const row = byCustomerMap.get(l.customerId) ?? {
-        id: l.customerId, name: l.customerName, phone: l.customerPhone,
-        count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, gross: 0, netSales: 0,
-        paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
+        id: l.customerId,
+        name: l.customerName,
+        phone: l.customerPhone,
+        count: 0,
+        paid: 0,
+        supplied: 0,
+        hold: 0,
+        refunded: 0,
+        gross: 0,
+        netSales: 0,
+        paidOnline: 0,
+        paidCash: 0,
+        holdOnline: 0,
+        holdCash: 0,
       };
       row.count += 1;
       row.paid = round2(row.paid + l.paid);
@@ -1888,15 +2916,43 @@ export class FinanceService {
     // totals.count ومجموع gross يساوي totals.gross — وتُثبت المطابقة
     // في reconciliation.bySection / bySectionGross.
     type BySectionRow = {
-      id: string | null; name: string; count: number; paid: number; supplied: number;
-      hold: number; refunded: number; commission: number; gross: number;
-      subscription: number; adRevenue: number; commissionPaid: number;
-      paidOnline: number; paidCash: number; holdOnline: number; holdCash: number;
+      id: string | null;
+      name: string;
+      count: number;
+      paid: number;
+      supplied: number;
+      hold: number;
+      refunded: number;
+      commission: number;
+      gross: number;
+      subscription: number;
+      adRevenue: number;
+      commissionPaid: number;
+      paidOnline: number;
+      paidCash: number;
+      holdOnline: number;
+      holdCash: number;
     };
-    const newBySectionRow = (id: string | null, name: string): BySectionRow => ({
-      id, name, count: 0, paid: 0, supplied: 0, hold: 0,
-      refunded: 0, commission: 0, gross: 0, subscription: 0, adRevenue: 0, commissionPaid: 0,
-      paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
+    const newBySectionRow = (
+      id: string | null,
+      name: string,
+    ): BySectionRow => ({
+      id,
+      name,
+      count: 0,
+      paid: 0,
+      supplied: 0,
+      hold: 0,
+      refunded: 0,
+      commission: 0,
+      gross: 0,
+      subscription: 0,
+      adRevenue: 0,
+      commissionPaid: 0,
+      paidOnline: 0,
+      paidCash: 0,
+      holdOnline: 0,
+      holdCash: 0,
     });
     const catRows = await this.categories.find();
     const catNameById = new Map(catRows.map((c) => [c.id, c.nameAr]));
@@ -1904,7 +2960,10 @@ export class FinanceService {
     for (const v of vendorRows) {
       const catId = v.categoryId;
       if (!catId || bySectionMap.has(catId)) continue;
-      bySectionMap.set(catId, newBySectionRow(catId, catNameById.get(catId) ?? 'قسم'));
+      bySectionMap.set(
+        catId,
+        newBySectionRow(catId, catNameById.get(catId) ?? 'قسم'),
+      );
     }
     const unattributedSection = newBySectionRow(null, 'غير مصنّف');
     const addToBySectionRow = (row: BySectionRow, l: ReportLine) => {
@@ -1920,14 +2979,20 @@ export class FinanceService {
       row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
       row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
       if (l.kind === 'subscription' || l.kind === 'commission') {
-        if (l.subKind === 'commission') row.commissionPaid = round2(row.commissionPaid + l.gross);
+        if (l.subKind === 'commission')
+          row.commissionPaid = round2(row.commissionPaid + l.gross);
         else row.subscription = round2(row.subscription + l.gross);
       }
       if (l.kind === 'ad') row.adRevenue = round2(row.adRevenue + l.gross);
     };
     for (const l of lines) {
-      const catId = l.vendorId ? vendorById.get(l.vendorId)?.categoryId ?? null : null;
-      if (!catId) { addToBySectionRow(unattributedSection, l); continue; }
+      const catId = l.vendorId
+        ? (vendorById.get(l.vendorId)?.categoryId ?? null)
+        : null;
+      if (!catId) {
+        addToBySectionRow(unattributedSection, l);
+        continue;
+      }
       let row = bySectionMap.get(catId);
       if (!row) {
         // نطاق العميل/المندوب: قسم ظهر في سطوره فقط (ليس في
@@ -1940,15 +3005,23 @@ export class FinanceService {
     const bySection: BySectionRow[] = [...bySectionMap.values()];
     if (unattributedSection.count > 0) bySection.push(unattributedSection);
 
-
     // ---- byProduct: المباع من كل منتج (F9 — مصدر خادمي لأرقام
     // «متابعة المبيعات» بدل العدّاد المحلي p.orders في الواجهة) ----
-    const byProductMap = new Map<string, {
-      id: string; name: string; vendorName: string | null; sold: number; amount: number;
-    }>();
+    const byProductMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        vendorName: string | null;
+        sold: number;
+        amount: number;
+      }
+    >();
     if (scope.kind !== 'courier') {
       const soldOrderNos = new Set(
-        lines.filter((l) => l.kind === 'order' && l.bucket === 'sold').map((l) => l.no),
+        lines
+          .filter((l) => l.kind === 'order' && l.bucket === 'sold')
+          .map((l) => l.no),
       );
       if (soldOrderNos.size) {
         // PERF — إعادة استخدام الطلبات وعناصرها المحمّلة أعلاه بدل
@@ -1957,7 +3030,9 @@ export class FinanceService {
         const soldOrders = [...soldOrderNos]
           .map((no) => orderByNo.get(no))
           .filter((o): o is Order => !!o);
-        const soldItems = soldOrders.flatMap((o) => itemsByOrder.get(o.id) ?? []);
+        const soldItems = soldOrders.flatMap(
+          (o) => itemsByOrder.get(o.id) ?? [],
+        );
         const orderById = new Map(soldOrders.map((o) => [o.id, o]));
         // Finance audit #32: allocate each order's paid product
         // total in exact piastres (largest remainder) so byProduct
@@ -1965,7 +3040,8 @@ export class FinanceService {
         const itemsBySoldOrder = new Map<string, typeof soldItems>();
         for (const it of soldItems) {
           const arr = itemsBySoldOrder.get(it.orderId) ?? [];
-          arr.push(it); itemsBySoldOrder.set(it.orderId, arr);
+          arr.push(it);
+          itemsBySoldOrder.set(it.orderId, arr);
         }
         for (const [orderId, items] of itemsBySoldOrder) {
           const o = orderById.get(orderId);
@@ -1973,12 +3049,18 @@ export class FinanceService {
           // (allocateProductAmounts) — byProduct sums to the order
           // total to the piastre, no float netFactor drift.
           const allocated = allocateProductAmounts(
-            items.map((it) => Number(it.total ?? 0)), Number(o?.total ?? 0));
+            items.map((it) => Number(it.total ?? 0)),
+            Number(o?.total ?? 0),
+          );
           items.forEach((it, idx) => {
             const row = byProductMap.get(it.productId) ?? {
-              id: it.productId, name: it.nameSnapshot,
-              vendorName: o ? vendorById.get(o.vendorId ?? '')?.nameAr ?? null : null,
-              sold: 0, amount: 0,
+              id: it.productId,
+              name: it.nameSnapshot,
+              vendorName: o
+                ? (vendorById.get(o.vendorId ?? '')?.nameAr ?? null)
+                : null,
+              sold: 0,
+              amount: 0,
             };
             row.sold += Number(it.quantity ?? 0);
             row.amount = round2(row.amount + allocated[idx]);
@@ -1987,13 +3069,40 @@ export class FinanceService {
         }
       }
     }
-    const byProduct = [...byProductMap.values()].sort((a, b) => b.sold - a.sold);
+    const byProduct = [...byProductMap.values()].sort(
+      (a, b) => b.sold - a.sold,
+    );
 
     // ---- daily: صف لكل يوم في الفترة (حدود القاهرة) ----
-    const dailyMap = new Map<string, { date: string; count: number; paid: number; supplied: number; hold: number; refunded: number; paidOnline: number; paidCash: number; holdOnline: number; holdCash: number }>();
+    const dailyMap = new Map<
+      string,
+      {
+        date: string;
+        count: number;
+        paid: number;
+        supplied: number;
+        hold: number;
+        refunded: number;
+        paidOnline: number;
+        paidCash: number;
+        holdOnline: number;
+        holdCash: number;
+      }
+    >();
     const ensureDay = (date: string) => {
       if (!dailyMap.has(date)) {
-        dailyMap.set(date, { date, count: 0, paid: 0, supplied: 0, hold: 0, refunded: 0, paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0 });
+        dailyMap.set(date, {
+          date,
+          count: 0,
+          paid: 0,
+          supplied: 0,
+          hold: 0,
+          refunded: 0,
+          paidOnline: 0,
+          paidCash: 0,
+          holdOnline: 0,
+          holdCash: 0,
+        });
       }
       return dailyMap.get(date)!;
     };
@@ -2017,10 +3126,14 @@ export class FinanceService {
       row.hold = round2(row.hold + l.hold);
       row.refunded = round2(row.refunded + l.refunded);
     }
-    const daily = [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+    const daily = [...dailyMap.values()].sort((a, b) =>
+      a.date.localeCompare(b.date),
+    );
 
     const approvals = await this.listApprovalsInternal(user, {
-      from: range.from ?? undefined, to: range.to ?? undefined, scope,
+      from: range.from ?? undefined,
+      to: range.to ?? undefined,
+      scope,
     });
 
     // Slice B: under a narrow filter, zero-count vendor/section rows
@@ -2053,23 +3166,41 @@ export class FinanceService {
       bySectionGross: round2(bySection.reduce((s, r) => s + r.gross, 0)),
       // F32 subs-commission: أعمدة الاشتراك/العمولة المسددة في
       // byVendor تتطابق مع totals (العمولة مش فلوس اشتراك أبدًا).
-      byVendorSubscription: round2(byVendor.reduce((s, r) => s + r.subscription, 0)),
-      byVendorCommissionPaid: round2(byVendor.reduce((s, r) => s + r.commissionPaid, 0)),
+      byVendorSubscription: round2(
+        byVendor.reduce((s, r) => s + r.subscription, 0),
+      ),
+      byVendorCommissionPaid: round2(
+        byVendor.reduce((s, r) => s + r.commissionPaid, 0),
+      ),
     };
     if (realCustomerScope) {
       for (const r of byVendor) {
-        r.commission = 0; r.commissionRate = 0;
-        r.commissionModel = 'subscription'; r.commissionReason = '';
-        r.commissionPaid = 0; r.subscription = 0; r.adRevenue = 0;
+        r.commission = 0;
+        r.commissionRate = 0;
+        r.commissionModel = 'subscription';
+        r.commissionReason = '';
+        r.commissionPaid = 0;
+        r.subscription = 0;
+        r.adRevenue = 0;
       }
     }
     return {
-      from: range.from, to: range.to,
+      from: range.from,
+      to: range.to,
       scope: scope.kind === 'all' ? 'all' : scope.kind,
       person,
-      lines, totals, byVendor, byCustomer, bySection, byProduct, daily, approvals,
+      lines,
+      totals,
+      byVendor,
+      byCustomer,
+      bySection,
+      byProduct,
+      daily,
+      approvals,
       filters: {
-        ...reportFiltersEcho(q, null), from: range.from, to: range.to,
+        ...reportFiltersEcho(q, null),
+        from: range.from,
+        to: range.to,
         narrowActive: !!narrow,
         note: narrow
           ? 'كل الإجماليات والجداول من السطور المصفّاة نفسها؛ تكاليف المنصة وعمولة الموظفين غير منسوبة لشريحة ضيقة فهي صفر هنا'
@@ -2095,35 +3226,62 @@ export class FinanceService {
   // فقط ← 400، لأن السابقة لا تُشتق من نطاق مفتوح الطرف.
   async compare(user: AuthedUser, q: { from?: string; to?: string }) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
+    if (!dbUser)
+      throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     let allowed = dbUser.role === 'admin';
     if (!allowed) {
       const eff = await effectivePermissions(this.ds, user);
-      allowed = !eff.scopeVendorId && (eff.permissions.includes('*')
-        || eff.permissions.includes('budget.view')
-        || eff.permissions.includes('budget.manage'));
+      allowed =
+        !eff.scopeVendorId &&
+        (eff.permissions.includes('*') ||
+          eff.permissions.includes('budget.view') ||
+          eff.permissions.includes('budget.manage'));
     }
     if (!allowed) {
-      throw new ForbiddenException('مقارنة الفترات للمالك أو صاحب صلاحية عرض الميزانية بس');
+      throw new ForbiddenException(
+        'مقارنة الفترات للمالك أو صاحب صلاحية عرض الميزانية بس',
+      );
     }
     const range = this.parseRange(q); // 400 على تاريخ فاسد أو من > إلى
     if ((range.from && !range.to) || (!range.from && range.to)) {
-      throw new BadRequestException('المقارنة محتاجة تاريخ بدء ونهاية معًا، أو ولا واحد (الافتراضي الشهر الحالي)');
+      throw new BadRequestException(
+        'المقارنة محتاجة تاريخ بدء ونهاية معًا، أو ولا واحد (الافتراضي الشهر الحالي)',
+      );
     }
     const today = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
     }).format(new Date());
-    const current = range.from && range.to
-      ? { from: range.from, to: range.to }
-      : currentMonthRange(today);
+    const current =
+      range.from && range.to
+        ? { from: range.from, to: range.to }
+        : currentMonthRange(today);
     const prev = previousRange(current.from, current.to);
-    const curRep = await this.report(user, { from: current.from, to: current.to });
+    const curRep = await this.report(user, {
+      from: current.from,
+      to: current.to,
+    });
     const prevRep = await this.report(user, { from: prev.from, to: prev.to });
     return {
-      current: { from: current.from, to: current.to, totals: curRep.totals, bySection: curRep.bySection },
-      previous: { from: prev.from, to: prev.to, totals: prevRep.totals, bySection: prevRep.bySection },
+      current: {
+        from: current.from,
+        to: current.to,
+        totals: curRep.totals,
+        bySection: curRep.bySection,
+      },
+      previous: {
+        from: prev.from,
+        to: prev.to,
+        totals: prevRep.totals,
+        bySection: prevRep.bySection,
+      },
       compare: computeBudgetCompare(curRep.totals, prevRep.totals),
-      sections: computeBudgetCompareSections(curRep.bySection ?? [], prevRep.bySection ?? []),
+      sections: computeBudgetCompareSections(
+        curRep.bySection ?? [],
+        prevRep.bySection ?? [],
+      ),
       scope: curRep.scope,
     };
   }
@@ -2136,24 +3294,38 @@ export class FinanceService {
   // F32 (export-ledger): بناء الصفوف كله في ledgerRows() بلا سقف —
   // ledger() يصفّح فوقها للشاشة، وexportLedger() يصدّرها كاملة
   // (كان ينادي ledger() بلا limit فيرث سقف 500 ويقطع الملف صامتًا).
-  async ledger(user: AuthedUser, q: { from?: string; to?: string; limit?: string; offset?: string } & FinanceFilterOpts) {
+  async ledger(
+    user: AuthedUser,
+    q: {
+      from?: string;
+      to?: string;
+      limit?: string;
+      offset?: string;
+    } & FinanceFilterOpts,
+  ) {
     const rows = await this.ledgerRows(user, q);
     const limitRaw = Number(q.limit);
-    const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 500;
+    const limit = Number.isFinite(limitRaw)
+      ? Math.min(500, Math.max(1, Math.floor(limitRaw)))
+      : 500;
     const offset = clampOffset(q.offset); // R4-D463: ?offset=1e30 ceiling
     const items = rows.slice(offset, offset + limit);
     // Batch gaps: ledger screen totals over the WHOLE filtered set
     // (not the page) — same rows the export serialises, so screen
     // totals reconcile with the file to the piastre.
-    let inTotal = 0; let outTotal = 0;
+    let inTotal = 0;
+    let outTotal = 0;
     for (const r of rows) {
-      if (r.direction === 'out') outTotal = round2(outTotal + Number(r.amount ?? 0));
+      if (r.direction === 'out')
+        outTotal = round2(outTotal + Number(r.amount ?? 0));
       else inTotal = round2(inTotal + Number(r.amount ?? 0));
     }
     return {
       items,
       totals: {
-        count: rows.length, inTotal, outTotal,
+        count: rows.length,
+        inTotal,
+        outTotal,
         net: round2(inTotal - outTotal),
       },
       total: rows.length,
@@ -2168,10 +3340,12 @@ export class FinanceService {
   // كل حركات الفترة بالنطاق الذي يفرضه resolveScope، مرتبة الأحدث
   // أولًا وبلا أي سقف — المصادر تُجلب كاملة أصلًا (بلا take) ثم
   // تُصفّى بالفترة هنا، فلا تكلفة إضافية على التصدير الكامل.
-  private async ledgerRows(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
+  private async ledgerRows(
+    user: AuthedUser,
+    q: { from?: string; to?: string } & FinanceFilterOpts,
+  ) {
     const scope = await this.resolveScope(user);
     const range = this.parseRange(q);
-    const between = this.between(range.start, range.end);
     const inRange = (d: Date | string | null | undefined): boolean => {
       if (!d) return false;
       const dt = d instanceof Date ? d : new Date(d);
@@ -2184,15 +3358,32 @@ export class FinanceService {
       // Fix round 2 (ledgers) — معرّف ثابت + نشاط الصف، حتى يعرض
       // قسم «المالية والتسويات» الدفتر نفسه (GET /finance/ledger)
       // بأعمدته كاملة (رقم العملية/النشاط) بدل مصدره القديم.
-      id: string; vendorId: string | null;
-      date: string; time: string; kind: 'receipt' | 'subscription' | 'commission' | 'ad' | 'refund' | 'cost' | 'order';
-      label: string; amount: number; direction: 'in' | 'out'; ref: string | null; actorName: string | null;
+      id: string;
+      vendorId: string | null;
+      date: string;
+      time: string;
+      kind:
+        | 'receipt'
+        | 'subscription'
+        | 'commission'
+        | 'ad'
+        | 'refund'
+        | 'cost'
+        | 'order';
+      label: string;
+      amount: number;
+      direction: 'in' | 'out';
+      ref: string | null;
+      actorName: string | null;
       // S4 — the confirmed receipt's reference number + payment
       // method as structured fields (the label already carried the
       // number as text; the owner/vendor reports read these).
-      receiptNumber?: string | null; method?: string | null;
+      receiptNumber?: string | null;
+      method?: string | null;
       // Slice B: narrow-filter attribution (null = unattributed).
-      customerId: string | null; courierId: string | null; companyId: string | null;
+      customerId: string | null;
+      courierId: string | null;
+      companyId: string | null;
       // مصروفات الشركة — فئة التكلفة (لصفوف kind 'cost' فقط).
       category?: string | null;
     };
@@ -2202,29 +3393,49 @@ export class FinanceService {
     // الإيصالات المؤكدة (مال دخل فعلًا — الإيصال المقدَّم وحده لا يدخل).
     const receiptWhere: Record<string, unknown>[] = [];
     if (scope.vendorIds) {
-      for (const id of scope.vendorIds) receiptWhere.push({ vendorId: id, status: 'confirmed' });
+      for (const id of scope.vendorIds)
+        receiptWhere.push({ vendorId: id, status: 'confirmed' });
     } else if (scope.kind === 'customer' && scope.customerId) {
       receiptWhere.push({ userId: scope.customerId, status: 'confirmed' });
     } else if (scope.kind !== 'courier') {
       receiptWhere.push({ status: 'confirmed' });
     }
     if (scope.kind !== 'courier' && receiptWhere.length) {
-      const list = await this.receipts.find({ where: receiptWhere as never, order: { confirmedAt: 'DESC' } });
-      const oIds = [...new Set(list.filter((r) => r.orderId).map((r) => r.orderId!))];
-      const bIds = [...new Set(list.filter((r) => r.bookingId).map((r) => r.bookingId!))];
-      const oRows = oIds.length ? await this.orders.find({ where: oIds.map((id) => ({ id })) }) : [];
-      const bRows = bIds.length ? await this.bookings.find({ where: bIds.map((id) => ({ id })) }) : [];
+      const list = await this.receipts.find({
+        where: receiptWhere as never,
+        order: { confirmedAt: 'DESC' },
+      });
+      const oIds = [
+        ...new Set(list.filter((r) => r.orderId).map((r) => r.orderId!)),
+      ];
+      const bIds = [
+        ...new Set(list.filter((r) => r.bookingId).map((r) => r.bookingId!)),
+      ];
+      const oRows = oIds.length
+        ? await this.orders.find({ where: oIds.map((id) => ({ id })) })
+        : [];
+      const bRows = bIds.length
+        ? await this.bookings.find({ where: bIds.map((id) => ({ id })) })
+        : [];
       const oById = new Map(oRows.map((o) => [o.id, o]));
       const bById = new Map(bRows.map((b) => [b.id, b]));
-      const confirmerIds = [...new Set(list.map((r) => r.confirmedBy).filter((x): x is string => !!x))];
+      const confirmerIds = [
+        ...new Set(
+          list.map((r) => r.confirmedBy).filter((x): x is string => !!x),
+        ),
+      ];
       const confirmers = confirmerIds.length
         ? await this.users.find({ where: confirmerIds.map((id) => ({ id })) })
         : [];
       const confirmerById = new Map(confirmers.map((u) => [u.id, u]));
       const receiptDeliveries = oIds.length
-        ? await this.deliveries.find({ where: oIds.map((id) => ({ orderId: id })) })
+        ? await this.deliveries.find({
+            where: oIds.map((id) => ({ orderId: id })),
+          })
         : [];
-      const courierByOrder = new Map(receiptDeliveries.map((d) => [d.orderId, d.courierId]));
+      const courierByOrder = new Map(
+        receiptDeliveries.map((d) => [d.orderId, d.courierId]),
+      );
       for (const r of list) {
         const at = r.confirmedAt ?? r.createdAt;
         if (!inRange(at)) continue;
@@ -2232,14 +3443,22 @@ export class FinanceService {
         const b = r.bookingId ? bById.get(r.bookingId) : undefined;
         const ref = o?.orderNumber ?? b?.bookingNumber ?? null;
         push({
-          id: r.id, vendorId: o?.vendorId ?? b?.vendorId ?? r.vendorId ?? null,
-          date: dayStr(at) ?? '', time: timeStr(at), kind: 'receipt',
+          id: r.id,
+          vendorId: o?.vendorId ?? b?.vendorId ?? r.vendorId ?? null,
+          date: dayStr(at) ?? '',
+          time: timeStr(at),
+          kind: 'receipt',
           label: `إيصال مؤكد ${r.receiptNumber ?? 'بدون رقم'} — ${ref ?? ''}`,
-          amount: round2(Number(r.amount)), direction: 'in', ref,
-          actorName: r.confirmedBy ? confirmerById.get(r.confirmedBy)?.fullName ?? null : null,
-          receiptNumber: r.receiptNumber ?? null, method: r.method,
+          amount: round2(Number(r.amount)),
+          direction: 'in',
+          ref,
+          actorName: r.confirmedBy
+            ? (confirmerById.get(r.confirmedBy)?.fullName ?? null)
+            : null,
+          receiptNumber: r.receiptNumber ?? null,
+          method: r.method,
           customerId: r.userId ?? o?.userId ?? b?.userId ?? null,
-          courierId: r.orderId ? courierByOrder.get(r.orderId) ?? null : null,
+          courierId: r.orderId ? (courierByOrder.get(r.orderId) ?? null) : null,
           companyId: null,
         });
       }
@@ -2252,23 +3471,35 @@ export class FinanceService {
         for (const id of scope.vendorIds) spWhere.push({ vendorId: id });
       }
       const spList = spWhere.length
-        ? await this.subPayments.find({ where: spWhere as never, order: { paidAt: 'DESC' } })
+        ? await this.subPayments.find({
+            where: spWhere as never,
+            order: { paidAt: 'DESC' },
+          })
         : await this.subPayments.find({ order: { paidAt: 'DESC' } });
       const vIds = [...new Set(spList.map((s) => s.vendorId))];
-      const vRows = vIds.length ? await this.vendors.find({ where: vIds.map((id) => ({ id })) }) : [];
+      const vRows = vIds.length
+        ? await this.vendors.find({ where: vIds.map((id) => ({ id })) })
+        : [];
       const vById = new Map(vRows.map((v) => [v.id, v]));
       for (const sp of spList) {
         if (!inRange(sp.paidAt)) continue;
         push({
-          id: sp.id, vendorId: sp.vendorId,
-          date: dayStr(sp.paidAt) ?? '', time: timeStr(sp.paidAt),
+          id: sp.id,
+          vendorId: sp.vendorId,
+          date: dayStr(sp.paidAt) ?? '',
+          time: timeStr(sp.paidAt),
           kind: sp.kind === 'commission' ? 'commission' : 'subscription',
-          label: sp.kind === 'commission'
-            ? `عمولة مسددة — ${vById.get(sp.vendorId)?.nameAr ?? ''}`
-            : `اشتراك شهري مسدد — ${vById.get(sp.vendorId)?.nameAr ?? ''}`,
-          amount: round2(Number(sp.amount)), direction: 'in',
-          ref: vById.get(sp.vendorId)?.nameAr ?? null, actorName: null,
-          customerId: null, courierId: null, companyId: null,
+          label:
+            sp.kind === 'commission'
+              ? `عمولة مسددة — ${vById.get(sp.vendorId)?.nameAr ?? ''}`
+              : `اشتراك شهري مسدد — ${vById.get(sp.vendorId)?.nameAr ?? ''}`,
+          amount: round2(Number(sp.amount)),
+          direction: 'in',
+          ref: vById.get(sp.vendorId)?.nameAr ?? null,
+          actorName: null,
+          customerId: null,
+          courierId: null,
+          companyId: null,
         });
       }
       // الإعلانات المدفوعة المؤكدة (F11).
@@ -2277,21 +3508,35 @@ export class FinanceService {
         for (const id of scope.vendorIds) adWhere.push({ vendorId: id });
       }
       const adList = adWhere.length
-        ? await this.adPayments.find({ where: adWhere as never, order: { paidAt: 'DESC' } })
+        ? await this.adPayments.find({
+            where: adWhere as never,
+            order: { paidAt: 'DESC' },
+          })
         : await this.adPayments.find({ order: { paidAt: 'DESC' } });
-      const campIds = [...new Set(adList.map((a) => a.adId).filter((x): x is string => !!x))];
-      const camps = campIds.length ? await this.ads.find({ where: campIds.map((id) => ({ id })) }) : [];
+      const campIds = [
+        ...new Set(adList.map((a) => a.adId).filter((x): x is string => !!x)),
+      ];
+      const camps = campIds.length
+        ? await this.ads.find({ where: campIds.map((id) => ({ id })) })
+        : [];
       const campById = new Map(camps.map((c) => [c.id, c]));
       for (const ap of adList) {
         if (!inRange(ap.paidAt)) continue;
         const camp = ap.adId ? campById.get(ap.adId) : undefined;
         push({
-          id: ap.id, vendorId: ap.vendorId,
-          date: dayStr(ap.paidAt) ?? '', time: timeStr(ap.paidAt), kind: 'ad',
+          id: ap.id,
+          vendorId: ap.vendorId,
+          date: dayStr(ap.paidAt) ?? '',
+          time: timeStr(ap.paidAt),
+          kind: 'ad',
           label: `إعلان مدفوع — ${camp?.titleAr ?? ''}`,
-          amount: round2(Number(ap.amount)), direction: 'in',
-          ref: camp?.titleAr ?? null, actorName: null,
-          customerId: null, courierId: null, companyId: null,
+          amount: round2(Number(ap.amount)),
+          direction: 'in',
+          ref: camp?.titleAr ?? null,
+          actorName: null,
+          customerId: null,
+          courierId: null,
+          companyId: null,
         });
       }
     }
@@ -2302,7 +3547,11 @@ export class FinanceService {
         where: { status: In([...APPROVED_REFUND_STATUSES]) },
         order: { reviewedAt: 'DESC' },
       });
-      const reviewerIds = [...new Set(rfRows.map((r) => r.reviewedBy).filter((x): x is string => !!x))];
+      const reviewerIds = [
+        ...new Set(
+          rfRows.map((r) => r.reviewedBy).filter((x): x is string => !!x),
+        ),
+      ];
       const reviewers = reviewerIds.length
         ? await this.users.find({ where: reviewerIds.map((id) => ({ id })) })
         : [];
@@ -2310,17 +3559,27 @@ export class FinanceService {
       for (const r of rfRows) {
         // نفس قاعدة approvedRefundMap: التصفية بقائمة الأنشطة إن وُجدت.
         if (scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
-        if (scope.kind === 'customer' && r.userId !== scope.customerId) continue;
+        if (scope.kind === 'customer' && r.userId !== scope.customerId)
+          continue;
         if (Number(r.amount) <= 0) continue;
         const at = r.reviewedAt ?? r.createdAt;
         if (!inRange(at)) continue;
         push({
-          id: r.id, vendorId: r.vendorId ?? null,
-          date: dayStr(at) ?? '', time: timeStr(at), kind: 'refund',
+          id: r.id,
+          vendorId: r.vendorId ?? null,
+          date: dayStr(at) ?? '',
+          time: timeStr(at),
+          kind: 'refund',
           label: `استرداد معتمد ${r.requestNumber} — ${r.vendorName ?? ''}`,
-          amount: round2(Number(r.amount)), direction: 'out', ref: r.requestNumber,
-          actorName: r.reviewedBy ? reviewerById.get(r.reviewedBy)?.fullName ?? null : null,
-          customerId: r.userId ?? null, courierId: null, companyId: null,
+          amount: round2(Number(r.amount)),
+          direction: 'out',
+          ref: r.requestNumber,
+          actorName: r.reviewedBy
+            ? (reviewerById.get(r.reviewedBy)?.fullName ?? null)
+            : null,
+          customerId: r.userId ?? null,
+          courierId: null,
+          companyId: null,
         });
       }
     }
@@ -2332,34 +3591,56 @@ export class FinanceService {
       // كاش زي COD بالظبط — كان غائبًا من الدفتر والتدفق النقدي.
       for (const pm of ['cash_on_delivery', 'cash_on_site']) {
         if (scope.vendorIds) {
-          for (const id of scope.vendorIds) codWhere.push({ vendorId: id, paymentMethod: pm, status: 'delivered' });
+          for (const id of scope.vendorIds)
+            codWhere.push({
+              vendorId: id,
+              paymentMethod: pm,
+              status: 'delivered',
+            });
         } else if (scope.kind === 'customer' && scope.customerId) {
-          codWhere.push({ userId: scope.customerId, paymentMethod: pm, status: 'delivered' });
+          codWhere.push({
+            userId: scope.customerId,
+            paymentMethod: pm,
+            status: 'delivered',
+          });
         } else {
           codWhere.push({ paymentMethod: pm, status: 'delivered' });
         }
       }
-      const codList = await this.orders.find({ where: codWhere as never, order: { updatedAt: 'DESC' } });
+      const codList = await this.orders.find({
+        where: codWhere as never,
+        order: { updatedAt: 'DESC' },
+      });
       const dIds = codList.map((o) => o.id);
       const dRows = dIds.length
-        ? await this.deliveries.find({ where: dIds.map((id) => ({ orderId: id })) })
+        ? await this.deliveries.find({
+            where: dIds.map((id) => ({ orderId: id })),
+          })
         : [];
       const dByOrder = new Map(dRows.map((d) => [d.orderId, d]));
       for (const o of codList) {
         const at = dByOrder.get(o.id)?.deliveredAt ?? o.updatedAt;
         if (!inRange(at)) continue;
         push({
-          id: o.id, vendorId: o.vendorId,
-          date: dayStr(at) ?? '', time: timeStr(at), kind: 'order',
+          id: o.id,
+          vendorId: o.vendorId,
+          date: dayStr(at) ?? '',
+          time: timeStr(at),
+          kind: 'order',
           label: `تحصيل نقدي عند التسليم — ${o.orderNumber}`,
           // رصيد محفظة مطبَّق على طلب كاش (صفوف قديمة قبل قصر الصرف
           // على الدفع المباشر) ليس نقدًا استلمه المندوب — النقدي
           // الفعلي = الإجمالي − الرصيد، وإلا اتحسب المال مرتين.
-          amount: Math.max(0, round2(Number(o.total) - Number(o.walletCreditApplied ?? 0))),
+          amount: Math.max(
+            0,
+            round2(Number(o.total) - Number(o.walletCreditApplied ?? 0)),
+          ),
           direction: 'in',
-          ref: o.orderNumber, actorName: null,
+          ref: o.orderNumber,
+          actorName: null,
           customerId: o.userId ?? null,
-          courierId: dByOrder.get(o.id)?.courierId ?? null, companyId: null,
+          courierId: dByOrder.get(o.id)?.courierId ?? null,
+          companyId: null,
         });
       }
     }
@@ -2378,7 +3659,10 @@ export class FinanceService {
       } else {
         bkWhere.push({});
       }
-      const bkList = await this.bookings.find({ where: bkWhere as never, order: { paidAt: 'DESC' } });
+      const bkList = await this.bookings.find({
+        where: bkWhere as never,
+        order: { paidAt: 'DESC' },
+      });
       for (const b of bkList) {
         const cash = round2(Number(b.paidCashAmount ?? 0));
         // حجز اتلغى بعد تحصيل كاش: التحصيل حدث فعلًا ويقابله سطر
@@ -2387,12 +3671,19 @@ export class FinanceService {
         const at = b.balancePaidAt ?? b.paidAt ?? b.createdAt;
         if (!inRange(at)) continue;
         push({
-          id: b.id, vendorId: b.vendorId ?? null,
-          date: dayStr(at) ?? '', time: timeStr(at), kind: 'order',
+          id: b.id,
+          vendorId: b.vendorId ?? null,
+          date: dayStr(at) ?? '',
+          time: timeStr(at),
+          kind: 'order',
           label: `تحصيل نقدي حجز — ${b.bookingNumber}`,
-          amount: cash, direction: 'in',
-          ref: b.bookingNumber, actorName: null,
-          customerId: b.userId ?? null, courierId: null, companyId: null,
+          amount: cash,
+          direction: 'in',
+          ref: b.bookingNumber,
+          actorName: null,
+          customerId: b.userId ?? null,
+          courierId: null,
+          companyId: null,
         });
       }
     }
@@ -2400,24 +3691,35 @@ export class FinanceService {
     // تدقيق 2026-12-10: مدفوعات شركات التوصيل (اشتراك/عمولة) مال
     // داخل للمنصة — كانت في تقرير المالك وغائبة من الدفتر والتدفق.
     if (scope.kind === 'all') {
-      const cpList = await this.companyPayments.find({ order: { paidAt: 'DESC' } });
+      const cpList = await this.companyPayments.find({
+        order: { paidAt: 'DESC' },
+      });
       const cpCompanyIds = [...new Set(cpList.map((x) => x.companyId))];
       const cpCompanies = cpCompanyIds.length
-        ? await this.companies.find({ where: cpCompanyIds.map((id) => ({ id })) })
+        ? await this.companies.find({
+            where: cpCompanyIds.map((id) => ({ id })),
+          })
         : [];
       const cpNameById = new Map(cpCompanies.map((c) => [c.id, c.name]));
       for (const cp of cpList) {
         if (!inRange(cp.paidAt)) continue;
         push({
-          id: cp.id, vendorId: null,
-          date: dayStr(cp.paidAt) ?? '', time: timeStr(cp.paidAt),
+          id: cp.id,
+          vendorId: null,
+          date: dayStr(cp.paidAt) ?? '',
+          time: timeStr(cp.paidAt),
           kind: cp.kind === 'commission' ? 'commission' : 'subscription',
-          label: cp.kind === 'commission'
-            ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? ''}`
-            : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? ''}`,
-          amount: round2(Number(cp.amount)), direction: 'in',
-          ref: cpNameById.get(cp.companyId) ?? null, actorName: null,
-          customerId: null, courierId: null, companyId: cp.companyId,
+          label:
+            cp.kind === 'commission'
+              ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? ''}`
+              : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? ''}`,
+          amount: round2(Number(cp.amount)),
+          direction: 'in',
+          ref: cpNameById.get(cp.companyId) ?? null,
+          actorName: null,
+          customerId: null,
+          courierId: null,
+          companyId: cp.companyId,
         });
       }
     }
@@ -2425,8 +3727,14 @@ export class FinanceService {
     // التكاليف (المالك فقط).
     if (scope.isOwnerLike) {
       const costRows = await this.costs.find({ order: { date: 'DESC' } });
-      const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
-      const creatorIds = [...new Set(costRows.map((c) => c.createdById).filter((x): x is string => !!x))];
+      const catNames = new Map(
+        (await this.expenseCats.find()).map((c) => [c.id, c.name]),
+      );
+      const creatorIds = [
+        ...new Set(
+          costRows.map((c) => c.createdById).filter((x): x is string => !!x),
+        ),
+      ];
       const creators = creatorIds.length
         ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
         : [];
@@ -2435,12 +3743,22 @@ export class FinanceService {
         if (range.from && c.date < range.from) continue;
         if (range.to && c.date > range.to) continue;
         push({
-          id: c.id, vendorId: null,
-          date: c.date, time: '', kind: 'cost', label: c.label,
-          amount: round2(Number(c.amount)), direction: 'out', ref: null,
-          actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
-          category: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
-          customerId: null, courierId: null, companyId: null,
+          id: c.id,
+          vendorId: null,
+          date: c.date,
+          time: '',
+          kind: 'cost',
+          label: c.label,
+          amount: round2(Number(c.amount)),
+          direction: 'out',
+          ref: null,
+          actorName: c.createdById
+            ? (creatorById.get(c.createdById)?.fullName ?? null)
+            : null,
+          category: c.categoryId ? (catNames.get(c.categoryId) ?? null) : null,
+          customerId: null,
+          courierId: null,
+          companyId: null,
         });
       }
     }
@@ -2449,7 +3767,9 @@ export class FinanceService {
     // supplied filter matches only rows attributed to it; costs and
     // other unattributed rows drop out, never leak unfiltered.
     const narrow = await this.resolveFinanceFilters(q);
-    const kept = narrow ? rows.filter((r) => financeRowMatches(narrow, r)) : rows;
+    const kept = narrow
+      ? rows.filter((r) => financeRowMatches(narrow, r))
+      : rows;
     kept.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
     return kept;
   }
@@ -2461,14 +3781,26 @@ export class FinanceService {
   // التكاليف محجوب عنهم هنا بـ 403.
   private async assertCanViewCosts(user: AuthedUser): Promise<void> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
+    if (!dbUser)
+      throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     if (dbUser.role === 'admin') return;
     const eff = await effectivePermissions(this.ds, user);
-    if (eff.scopeVendorId) throw new ForbiddenException('عرض تكاليف المنصة للمالك أو صاحب صلاحية الميزانية/المصروفات بس');
+    if (eff.scopeVendorId)
+      throw new ForbiddenException(
+        'عرض تكاليف المنصة للمالك أو صاحب صلاحية الميزانية/المصروفات بس',
+      );
     const p = eff.permissions;
-    if (p.includes('*') || p.includes('budget.view') || p.includes('budget.manage')
-      || p.includes('expenses.view') || p.includes('expenses.manage')) return;
-    throw new ForbiddenException('عرض تكاليف المنصة للمالك أو صاحب صلاحية الميزانية/المصروفات بس');
+    if (
+      p.includes('*') ||
+      p.includes('budget.view') ||
+      p.includes('budget.manage') ||
+      p.includes('expenses.view') ||
+      p.includes('expenses.manage')
+    )
+      return;
+    throw new ForbiddenException(
+      'عرض تكاليف المنصة للمالك أو صاحب صلاحية الميزانية/المصروفات بس',
+    );
   }
 
   // تسجيل التكاليف: المالك أو حامل budget.manage فقط.
@@ -2476,11 +3808,19 @@ export class FinanceService {
   // الشركة، لا في هذه النقطة — انظر تقرير الشريحة.)
   private async assertCanManageCosts(user: AuthedUser): Promise<void> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
+    if (!dbUser)
+      throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     if (dbUser.role === 'admin') return;
     const eff = await effectivePermissions(this.ds, user);
-    if (!eff.scopeVendorId && (eff.permissions.includes('*') || eff.permissions.includes('budget.manage'))) return;
-    throw new ForbiddenException('تسجيل تكاليف المنصة للمالك أو مدير الميزانية بس');
+    if (
+      !eff.scopeVendorId &&
+      (eff.permissions.includes('*') ||
+        eff.permissions.includes('budget.manage'))
+    )
+      return;
+    throw new ForbiddenException(
+      'تسجيل تكاليف المنصة للمالك أو مدير الميزانية بس',
+    );
   }
 
   // تكاليف المنصة المسجلة (ما يسجله المالك) — تُطرح من الربح.
@@ -2488,17 +3828,23 @@ export class FinanceService {
   // التدفق النقدي/قائمة الدخل)؛ التاجر/العميل 403.
   async listCosts(user: AuthedUser) {
     await this.assertCanViewCosts(user);
-    const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
-    const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
+    const rows = await this.costs.find({
+      order: { date: 'DESC', createdAt: 'DESC' },
+    });
+    const catNames = new Map(
+      (await this.expenseCats.find()).map((c) => [c.id, c.name]),
+    );
     return rows.map((c) => ({
-      id: c.id, date: c.date, label: c.label,
-      amount: round2(Number(c.amount)), createdAt: c.createdAt,
+      id: c.id,
+      date: c.date,
+      label: c.label,
+      amount: round2(Number(c.amount)),
+      createdAt: c.createdAt,
       categoryId: c.categoryId ?? null,
-      categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
+      categoryName: c.categoryId ? (catNames.get(c.categoryId) ?? null) : null,
       receiptUrl: c.receiptUrl ?? null,
     }));
   }
-
 
   /** Phase4 money2 audit: expense/cost creation had NO idempotency
    *  at all — a double-tap, a retried request after a timeout, or an
@@ -2514,7 +3860,13 @@ export class FinanceService {
   private async insertCostIdempotent(
     user: AuthedUser,
     action: 'expense.created' | 'cost.created',
-    fields: { date: string; label: string; amount: number; categoryId: string | null; receiptUrl: string | null },
+    fields: {
+      date: string;
+      label: string;
+      amount: number;
+      categoryId: string | null;
+      receiptUrl: string | null;
+    },
     idempotencyKey?: string,
   ): Promise<{ row: PlatformCost; replayed: boolean }> {
     const key = String(idempotencyKey ?? '').trim() || null;
@@ -2522,48 +3874,76 @@ export class FinanceService {
       getRepository: (e: never) => Repository<never>;
       query: (q: string, params?: unknown[]) => Promise<unknown>;
     }) => {
-      const costs = man.getRepository(PlatformCost as never) as unknown as Repository<PlatformCost>;
-      const audit = man.getRepository(AuditLog as never) as unknown as Repository<AuditLog>;
+      const costs = man.getRepository(
+        PlatformCost as never,
+      ) as unknown as Repository<PlatformCost>;
+      const audit = man.getRepository(
+        AuditLog as never,
+      ) as unknown as Repository<AuditLog>;
       if (key) {
-        await man.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-          [`finance-cost-idem:${action}:${key}`]);
-        const priors = await audit.createQueryBuilder('a')
+        await man.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `finance-cost-idem:${action}:${key}`,
+        ]);
+        const priors = await audit
+          .createQueryBuilder('a')
           .where('a.action = :action', { action })
           .andWhere(`a.details ->> 'idempotencyKey' = :k`, { k: key })
           .orderBy('a."createdAt"', 'ASC')
           .getMany();
         for (const prior of priors) {
-          const d = (prior.details ?? {}) as Record<string, unknown>;
-          const sameIntent = d.date === fields.date && d.label === fields.label
-            && Math.abs(Number(d.amount) - fields.amount) < 0.005
-            && (d.categoryId ?? null) === fields.categoryId;
+          const d = prior.details ?? {};
+          const sameIntent =
+            d.date === fields.date &&
+            d.label === fields.label &&
+            Math.abs(Number(d.amount) - fields.amount) < 0.005 &&
+            (d.categoryId ?? null) === fields.categoryId;
           if (!sameIntent) continue;
-          const existing = d.expenseId
-            ? await costs.findOne({ where: { id: String(d.expenseId) } }) : null;
+          const expenseId =
+            typeof d.expenseId === 'string'
+              ? d.expenseId
+              : typeof d.expenseId === 'number' ||
+                  typeof d.expenseId === 'bigint'
+                ? String(d.expenseId)
+                : '';
+          const existing = expenseId
+            ? await costs.findOne({ where: { id: expenseId } })
+            : null;
           if (existing) return { row: existing, replayed: true };
         }
       }
-      const row = await costs.save(costs.create({ ...fields, createdById: user.id }));
+      const row = await costs.save(
+        costs.create({ ...fields, createdById: user.id }),
+      );
       const actor = await this.users.findOne({ where: { id: user.id } });
-      await audit.save(audit.create({
-        actorId: user.id, actorName: actor?.fullName ?? null,
-        action, resourceType: 'expense', resourceId: row.id,
-        resourceName: fields.label,
-        details: {
-          label: fields.label, amount: fields.amount, date: fields.date,
-          categoryId: fields.categoryId, expenseId: row.id,
-          idempotencyKey: key,
-        },
-      }));
+      await audit.save(
+        audit.create({
+          actorId: user.id,
+          actorName: actor?.fullName ?? null,
+          action,
+          resourceType: 'expense',
+          resourceId: row.id,
+          resourceName: fields.label,
+          details: {
+            label: fields.label,
+            amount: fields.amount,
+            date: fields.date,
+            categoryId: fields.categoryId,
+            expenseId: row.id,
+            idempotencyKey: key,
+          },
+        }),
+      );
       return { row, replayed: false };
     };
     if (typeof this.ds?.transaction === 'function') {
       return this.ds.transaction(async (man) => run(man as never));
     }
     return run({
-      getRepository: (e: never) => (e === (PlatformCost as never)
-        ? this.costs : this.audit) as unknown as Repository<never>,
-      query: async () => undefined,
+      getRepository: (e: never) =>
+        (e === (PlatformCost as never)
+          ? this.costs
+          : this.audit) as unknown as Repository<never>,
+      query: () => Promise.resolve(undefined),
     });
   }
 
@@ -2577,23 +3957,47 @@ export class FinanceService {
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('الاسم إجباري');
     if (dto.categoryId) {
-      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      const cat = await this.expenseCats.findOne({
+        where: { id: dto.categoryId },
+      });
       if (!cat) throw new NotFoundException('القسم غير موجود');
     }
-    const { row, replayed } = await this.insertCostIdempotent(user, 'cost.created', {
-      date: dto.date, label, amount: round2(Number(dto.amount)),
-      categoryId: dto.categoryId ?? null, receiptUrl: dto.receiptUrl?.trim() || null,
-    }, dto.idempotencyKey);
+    const { row, replayed } = await this.insertCostIdempotent(
+      user,
+      'cost.created',
+      {
+        date: dto.date,
+        label,
+        amount: round2(Number(dto.amount)),
+        categoryId: dto.categoryId ?? null,
+        receiptUrl: dto.receiptUrl?.trim() || null,
+      },
+      dto.idempotencyKey,
+    );
     // تنبيهات الميزانية (شريحة 8): فحص فئة التكلفة الجديدة في شهر
     // تاريخها — التنبيه ثانوي ولا يجب أن يُفشل تسجيل التكلفة نفسه.
     if (row.categoryId && !replayed) {
-      try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
-      catch (e) { console.error('budget alert check failed', redactLogString(e instanceof Error ? e.message : String(e))); }
+      try {
+        await this.checkBudgetAlertsForCategory(
+          user,
+          row.categoryId,
+          monthOfExpenseDate(row.date),
+        );
+      } catch (e) {
+        console.error(
+          'budget alert check failed',
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
+      }
     }
     return {
-      id: row.id, date: row.date, label: row.label,
-      amount: round2(Number(row.amount)), createdAt: row.createdAt,
-      categoryId: row.categoryId ?? null, receiptUrl: row.receiptUrl ?? null,
+      id: row.id,
+      date: row.date,
+      label: row.label,
+      amount: round2(Number(row.amount)),
+      createdAt: row.createdAt,
+      categoryId: row.categoryId ?? null,
+      receiptUrl: row.receiptUrl ?? null,
     };
   }
 
@@ -2605,21 +4009,35 @@ export class FinanceService {
    *  is the same Arabic 400 the sequential dup check returns —
    *  never a bare 500. Rethrows anything else. */
   private rethrowDupAsBadRequest(e: unknown, messageAr: string): never {
-    const code = (e as { code?: string; driverError?: { code?: string } })?.driverError?.code
-      ?? (e as { code?: string })?.code;
+    const code =
+      (e as { code?: string; driverError?: { code?: string } })?.driverError
+        ?.code ?? (e as { code?: string })?.code;
     if (e instanceof QueryFailedError && code === '23505') {
       throw new BadRequestException(messageAr);
     }
     throw e;
   }
 
-  private async logExpense(user: AuthedUser, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
+  private async logExpense(
+    user: AuthedUser,
+    action: string,
+    resourceType: string,
+    resourceId: string,
+    details: Record<string, unknown> = {},
+  ) {
     const actor = await this.users.findOne({ where: { id: user.id } });
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: actor?.fullName ?? null,
-      action, resourceType, resourceId, details,
-      resourceName: (details.name as string) ?? (details.label as string) ?? null,
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType,
+        resourceId,
+        details,
+        resourceName:
+          (details.name as string) ?? (details.label as string) ?? null,
+      }),
+    );
   }
 
   // الفئات الخمس الجاهزة تُزرع عند أول استخدام (مرة واحدة — إن كان
@@ -2636,8 +4054,9 @@ export class FinanceService {
     } catch (e) {
       // Task-B: two first-uses raced the seed; name is unique, so
       // the loser takes 23505 — the defaults exist either way.
-      const code = (e as { code?: string; driverError?: { code?: string } })?.driverError?.code
-        ?? (e as { code?: string })?.code;
+      const code =
+        (e as { code?: string; driverError?: { code?: string } })?.driverError
+          ?.code ?? (e as { code?: string })?.code;
       if (!(e instanceof QueryFailedError && code === '23505')) throw e;
     }
   }
@@ -2647,10 +4066,16 @@ export class FinanceService {
     return new Map(cats.map((c) => [c.id, c]));
   }
 
-  private expenseView(c: PlatformCost, cats: Map<string, ExpenseCategory>, names: Map<string, string | null>) {
+  private expenseView(
+    c: PlatformCost,
+    cats: Map<string, ExpenseCategory>,
+    names: Map<string, string | null>,
+  ) {
     const cat = c.categoryId ? cats.get(c.categoryId) : undefined;
     return {
-      id: c.id, date: c.date, label: c.label,
+      id: c.id,
+      date: c.date,
+      label: c.label,
       amount: round2(Number(c.amount)),
       categoryId: c.categoryId ?? null,
       categoryName: cat?.name ?? UNCATEGORIZED_EXPENSE_NAME,
@@ -2667,11 +4092,16 @@ export class FinanceService {
     const cats = await this.expenseCats.find({ order: { createdAt: 'ASC' } });
     const counts = new Map<string, number>();
     for (const c of await this.costs.find({ select: { categoryId: true } })) {
-      if (c.categoryId) counts.set(c.categoryId, (counts.get(c.categoryId) ?? 0) + 1);
+      if (c.categoryId)
+        counts.set(c.categoryId, (counts.get(c.categoryId) ?? 0) + 1);
     }
     return cats.map((c) => ({
-      id: c.id, name: c.name, nameEn: c.nameEn ?? null, isDefault: c.isDefault,
-      expenseCount: counts.get(c.id) ?? 0, createdAt: c.createdAt,
+      id: c.id,
+      name: c.name,
+      nameEn: c.nameEn ?? null,
+      isDefault: c.isDefault,
+      expenseCount: counts.get(c.id) ?? 0,
+      createdAt: c.createdAt,
     }));
   }
 
@@ -2683,25 +4113,66 @@ export class FinanceService {
     if (dup) throw new BadRequestException('التصنيف ده موجود أصلًا');
     let row: ExpenseCategory;
     try {
-      row = await this.expenseCats.save(this.expenseCats.create({ name, isDefault: false, createdById: user.id }));
-    } catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
-    await this.logExpense(user, 'expense.category_created', 'expense_category', row.id, { name });
-    return { id: row.id, name: row.name, nameEn: row.nameEn ?? null, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
+      row = await this.expenseCats.save(
+        this.expenseCats.create({
+          name,
+          isDefault: false,
+          createdById: user.id,
+        }),
+      );
+    } catch (e) {
+      this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا');
+    }
+    await this.logExpense(
+      user,
+      'expense.category_created',
+      'expense_category',
+      row.id,
+      { name },
+    );
+    return {
+      id: row.id,
+      name: row.name,
+      nameEn: row.nameEn ?? null,
+      isDefault: row.isDefault,
+      expenseCount: 0,
+      createdAt: row.createdAt,
+    };
   }
 
-  async updateExpenseCategory(user: AuthedUser, id: string, dto: UpdateExpenseCategoryDto) {
+  async updateExpenseCategory(
+    user: AuthedUser,
+    id: string,
+    dto: UpdateExpenseCategoryDto,
+  ) {
     if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
     const row = await this.expenseCats.findOne({ where: { id } });
     if (!row) throw new NotFoundException('القسم غير موجود');
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('الاسم إجباري');
     const dup = await this.expenseCats.findOne({ where: { name } });
-    if (dup && dup.id !== id) throw new BadRequestException('التصنيف ده موجود أصلًا');
+    if (dup && dup.id !== id)
+      throw new BadRequestException('التصنيف ده موجود أصلًا');
     row.name = name;
-    try { await this.expenseCats.save(row); }
-    catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
-    await this.logExpense(user, 'expense.category_updated', 'expense_category', row.id, { name });
-    return { id: row.id, name: row.name, nameEn: row.nameEn ?? null, isDefault: row.isDefault, createdAt: row.createdAt };
+    try {
+      await this.expenseCats.save(row);
+    } catch (e) {
+      this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا');
+    }
+    await this.logExpense(
+      user,
+      'expense.category_updated',
+      'expense_category',
+      row.id,
+      { name },
+    );
+    return {
+      id: row.id,
+      name: row.name,
+      nameEn: row.nameEn ?? null,
+      isDefault: row.isDefault,
+      createdAt: row.createdAt,
+    };
   }
 
   async deleteExpenseCategory(user: AuthedUser, id: string) {
@@ -2712,46 +4183,84 @@ export class FinanceService {
     // الميزانية تشير للفئة، فمسحها كان سيترك ميزانية يتيمة بلا اسم.
     // DB hardening: recurring rules also reference the category —
     // deleting it orphaned them (the guard counted costs+budgets only).
-    const used = (await this.costs.count({ where: { categoryId: id } }))
-      + (await this.budgets.count({ where: { categoryId: id } }))
-      + (await this.recRules.count({ where: { categoryId: id } }));
-    if (used > 0) throw new BadRequestException('التصنيف ده مستخدم في مصروفات — ماينفعش يتمسح');
+    const used =
+      (await this.costs.count({ where: { categoryId: id } })) +
+      (await this.budgets.count({ where: { categoryId: id } })) +
+      (await this.recRules.count({ where: { categoryId: id } }));
+    if (used > 0)
+      throw new BadRequestException(
+        'التصنيف ده مستخدم في مصروفات — ماينفعش يتمسح',
+      );
     const delCat = await this.expenseCats.delete({ id });
     if (!delCat.affected) throw new NotFoundException('القسم غير موجود');
-    await this.logExpense(user, 'expense.category_deleted', 'expense_category', id, { name: row.name });
+    await this.logExpense(
+      user,
+      'expense.category_deleted',
+      'expense_category',
+      id,
+      { name: row.name },
+    );
     return { deleted: true };
   }
 
   // تقرير المصروفات: شهري افتراضيًا (الشهر الحالي) أو فترة من–إلى
   // + فلتر فئة؛ إجمالي كل فئة + الإجمالي العام + تفصيلة كل مصروف.
-  async listExpenses(user: AuthedUser, q: { from?: string; to?: string; categoryId?: string }) {
+  async listExpenses(
+    user: AuthedUser,
+    q: { from?: string; to?: string; categoryId?: string },
+  ) {
     if ((q.from && !isRealDateStr(q.from)) || (q.to && !isRealDateStr(q.to))) {
-      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+      throw new BadRequestException(
+        'التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD',
+      );
     }
-    if (q.from && q.to && q.from > q.to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
-    if (q.categoryId && !UUID_RE.test(q.categoryId)) throw new BadRequestException('معرّف التصنيف غير صحيح');
+    if (q.from && q.to && q.from > q.to)
+      throw new BadRequestException(
+        'تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها',
+      );
+    if (q.categoryId && !UUID_RE.test(q.categoryId))
+      throw new BadRequestException('معرّف التصنيف غير صحيح');
     const range = expenseReportRange(q.from, q.to);
     await this.ensureDefaultCategories();
     const cats = await this.categoryMap();
-    const qb = this.costs.createQueryBuilder('c')
+    const qb = this.costs
+      .createQueryBuilder('c')
       .where('c.date >= :from', { from: range.from })
       .andWhere('c.date <= :to', { to: range.to });
     if (q.categoryId) qb.andWhere('c.categoryId = :cat', { cat: q.categoryId });
-    const rows = await qb.orderBy('c.date', 'DESC').addOrderBy('c.createdAt', 'DESC').getMany();
-    const creatorIds = [...new Set(rows.map((r) => r.createdById).filter((x): x is string => !!x))];
+    const rows = await qb
+      .orderBy('c.date', 'DESC')
+      .addOrderBy('c.createdAt', 'DESC')
+      .getMany();
+    const creatorIds = [
+      ...new Set(
+        rows.map((r) => r.createdById).filter((x): x is string => !!x),
+      ),
+    ];
     const creators = creatorIds.length
       ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
       : [];
     const names = new Map(creators.map((u) => [u.id, u.fullName]));
     const items = rows.map((r) => this.expenseView(r, cats, names));
-    const totals = groupExpensesByCategory(rows.map((r) => ({
-      categoryId: r.categoryId ?? null,
-      categoryName: r.categoryId ? cats.get(r.categoryId)?.name ?? null : null,
-      amount: Number(r.amount),
-    })));
+    const totals = groupExpensesByCategory(
+      rows.map((r) => ({
+        categoryId: r.categoryId ?? null,
+        categoryName: r.categoryId
+          ? (cats.get(r.categoryId)?.name ?? null)
+          : null,
+        amount: Number(r.amount),
+      })),
+    );
     return {
-      from: range.from, to: range.to, items, totals,
-      categories: [...cats.values()].map((c) => ({ id: c.id, name: c.name, isDefault: c.isDefault })),
+      from: range.from,
+      to: range.to,
+      items,
+      totals,
+      categories: [...cats.values()].map((c) => ({
+        id: c.id,
+        name: c.name,
+        isDefault: c.isDefault,
+      })),
     };
   }
 
@@ -2761,25 +4270,49 @@ export class FinanceService {
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('الاسم إجباري');
     if (dto.categoryId) {
-      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      const cat = await this.expenseCats.findOne({
+        where: { id: dto.categoryId },
+      });
       if (!cat) throw new NotFoundException('القسم غير موجود');
     }
     if (dto.receiptUrl && !isOwnSensitivePhotoUrl(dto.receiptUrl, user.id)) {
       throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
     }
     const actor = await this.users.findOne({ where: { id: user.id } });
-    const { row, replayed } = await this.insertCostIdempotent(user, 'expense.created', {
-      date: dto.date, label, amount: round2(Number(dto.amount)),
-      categoryId: dto.categoryId ?? null, receiptUrl: dto.receiptUrl?.trim() || null,
-    }, dto.idempotencyKey);
+    const { row, replayed } = await this.insertCostIdempotent(
+      user,
+      'expense.created',
+      {
+        date: dto.date,
+        label,
+        amount: round2(Number(dto.amount)),
+        categoryId: dto.categoryId ?? null,
+        receiptUrl: dto.receiptUrl?.trim() || null,
+      },
+      dto.idempotencyKey,
+    );
     // تنبيهات الميزانية (شريحة 8): فحص فئة المصروف الجديد في شهر
     // تاريخه — التنبيه ثانوي ولا يجب أن يُفشل تسجيل المصروف نفسه.
     if (row.categoryId && !replayed) {
-      try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
-      catch (e) { console.error('budget alert check failed', redactLogString(e instanceof Error ? e.message : String(e))); }
+      try {
+        await this.checkBudgetAlertsForCategory(
+          user,
+          row.categoryId,
+          monthOfExpenseDate(row.date),
+        );
+      } catch (e) {
+        console.error(
+          'budget alert check failed',
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
+      }
     }
     const cats = await this.categoryMap();
-    return this.expenseView(row, cats, new Map([[user.id, actor?.fullName ?? null]]));
+    return this.expenseView(
+      row,
+      cats,
+      new Map([[user.id, actor?.fullName ?? null]]),
+    );
   }
 
   async updateExpense(user: AuthedUser, id: string, dto: UpdateExpenseDto) {
@@ -2787,10 +4320,15 @@ export class FinanceService {
     const row = await this.costs.findOne({ where: { id } });
     if (!row) throw new NotFoundException('المصروف غير موجود');
     if (dto.categoryId !== undefined && dto.categoryId !== null) {
-      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      const cat = await this.expenseCats.findOne({
+        where: { id: dto.categoryId },
+      });
       if (!cat) throw new NotFoundException('القسم غير موجود');
     }
-    if (dto.date !== undefined) { assertRealDateStr(dto.date, 'تاريخ المصروف'); row.date = dto.date; } // R4-D464
+    if (dto.date !== undefined) {
+      assertRealDateStr(dto.date, 'تاريخ المصروف');
+      row.date = dto.date;
+    } // R4-D464
     if (dto.label !== undefined) {
       const label = dto.label.trim();
       if (!label) throw new BadRequestException('الاسم إجباري');
@@ -2807,15 +4345,31 @@ export class FinanceService {
     // MoneyWF audit: conditional update — a plain save() after a
     // concurrent delete could resurrect the expense (and its audit
     // row claimed an update to a deleted salary). affected=0 = gone.
-    const updExp = await this.costs.update({ id: row.id }, {
-      date: row.date, label: row.label, amount: row.amount,
-      categoryId: row.categoryId ?? null, receiptUrl: row.receiptUrl ?? null,
-    });
+    const updExp = await this.costs.update(
+      { id: row.id },
+      {
+        date: row.date,
+        label: row.label,
+        amount: row.amount,
+        categoryId: row.categoryId ?? null,
+        receiptUrl: row.receiptUrl ?? null,
+      },
+    );
     if (!updExp.affected) throw new NotFoundException('المصروف غير موجود');
-    await this.logExpense(user, 'expense.updated', 'expense', row.id, { label: row.label, amount: row.amount, date: row.date });
+    await this.logExpense(user, 'expense.updated', 'expense', row.id, {
+      label: row.label,
+      amount: row.amount,
+      date: row.date,
+    });
     const cats = await this.categoryMap();
-    const actor = row.createdById ? await this.users.findOne({ where: { id: row.createdById } }) : null;
-    return this.expenseView(row, cats, new Map([[row.createdById ?? '', actor?.fullName ?? null]]));
+    const actor = row.createdById
+      ? await this.users.findOne({ where: { id: row.createdById } })
+      : null;
+    return this.expenseView(
+      row,
+      cats,
+      new Map([[row.createdById ?? '', actor?.fullName ?? null]]),
+    );
   }
 
   async deleteExpense(user: AuthedUser, id: string) {
@@ -2824,7 +4378,11 @@ export class FinanceService {
     if (!row) throw new NotFoundException('المصروف غير موجود');
     const delExp = await this.costs.delete({ id });
     if (!delExp.affected) throw new NotFoundException('المصروف غير موجود');
-    await this.logExpense(user, 'expense.deleted', 'expense', id, { label: row.label, amount: row.amount, date: row.date });
+    await this.logExpense(user, 'expense.deleted', 'expense', id, {
+      label: row.label,
+      amount: row.amount,
+      date: row.date,
+    });
     return { deleted: true };
   }
 
@@ -2834,12 +4392,21 @@ export class FinanceService {
   // نطاق تاجر/عميل: ميزانية الشركة تُرى كاملة لمن يحمل الصلاحية).
   // الفعلي لا يُخزَّن — يُحسب من المصروفات الفعلية (PlatformCost)
   // في نفس الشهر، فالمقارنة لا يمكن أن تختلف عن المصروفات المسجلة.
-  private budgetView(b: Budget, catName: string | null, setByName: string | null) {
+  private budgetView(
+    b: Budget,
+    catName: string | null,
+    setByName: string | null,
+  ) {
     return {
-      id: b.id, categoryId: b.categoryId, categoryName: catName,
-      month: b.month, amount: round2(Number(b.amount)),
-      setById: b.setById ?? null, setByName,
-      setAt: b.createdAt, updatedAt: b.updatedAt,
+      id: b.id,
+      categoryId: b.categoryId,
+      categoryName: catName,
+      month: b.month,
+      amount: round2(Number(b.amount)),
+      setById: b.setById ?? null,
+      setByName,
+      setAt: b.createdAt,
+      updatedAt: b.updatedAt,
     };
   }
 
@@ -2854,16 +4421,23 @@ export class FinanceService {
     await this.ensureDefaultCategories();
     const cats = await this.categoryMap();
     const budgets = await this.budgets.find({ where: { month: m } });
-    const rows = await this.costs.createQueryBuilder('c')
+    const rows = await this.costs
+      .createQueryBuilder('c')
       .where('c.date >= :from', { from: range.from })
       .andWhere('c.date <= :to', { to: range.to })
       .getMany();
-    const actuals = groupExpensesByCategory(rows.map((r) => ({
-      categoryId: r.categoryId ?? null,
-      categoryName: r.categoryId ? cats.get(r.categoryId)?.name ?? null : null,
-      amount: Number(r.amount),
-    }))).byCategory.map((c) => ({
-      categoryId: c.categoryId, categoryName: c.categoryName, amount: c.total,
+    const actuals = groupExpensesByCategory(
+      rows.map((r) => ({
+        categoryId: r.categoryId ?? null,
+        categoryName: r.categoryId
+          ? (cats.get(r.categoryId)?.name ?? null)
+          : null,
+        amount: Number(r.amount),
+      })),
+    ).byCategory.map((c) => ({
+      categoryId: c.categoryId,
+      categoryName: c.categoryName,
+      amount: c.total,
     }));
     const merged = mergeBudgetRows(
       budgets.map((b) => ({
@@ -2874,37 +4448,63 @@ export class FinanceService {
       actuals,
     );
     const cmp = budgetComparison(merged);
-    const setterIds = [...new Set(budgets.map((b) => b.setById).filter((x): x is string => !!x))];
+    const setterIds = [
+      ...new Set(budgets.map((b) => b.setById).filter((x): x is string => !!x)),
+    ];
     const setters = setterIds.length
       ? await this.users.find({ where: setterIds.map((id) => ({ id })) })
       : [];
     const names = new Map(setters.map((u) => [u.id, u.fullName]));
     return {
-      month: m, from: range.from, to: range.to,
-      rows: cmp.rows, totals: cmp.totals,
-      budgets: budgets.map((b) => this.budgetView(
-        b, cats.get(b.categoryId)?.name ?? null,
-        b.setById ? names.get(b.setById) ?? null : null,
-      )),
-      categories: [...cats.values()].map((c) => ({ id: c.id, name: c.name, isDefault: c.isDefault })),
+      month: m,
+      from: range.from,
+      to: range.to,
+      rows: cmp.rows,
+      totals: cmp.totals,
+      budgets: budgets.map((b) =>
+        this.budgetView(
+          b,
+          cats.get(b.categoryId)?.name ?? null,
+          b.setById ? (names.get(b.setById) ?? null) : null,
+        ),
+      ),
+      categories: [...cats.values()].map((c) => ({
+        id: c.id,
+        name: c.name,
+        isDefault: c.isDefault,
+      })),
     };
   }
 
   // تحديد ميزانية فئة لشهر (فئة + شهر = صف واحد؛ المكرر 400).
   async setBudget(user: AuthedUser, dto: CreateBudgetDto) {
-    const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+    const cat = await this.expenseCats.findOne({
+      where: { id: dto.categoryId },
+    });
     if (!cat) throw new NotFoundException('القسم غير موجود');
-    const dup = await this.budgets.findOne({ where: { categoryId: dto.categoryId, month: dto.month } });
-    if (dup) throw new BadRequestException('في ميزانية للتصنيف والشهر دول أصلًا');
+    const dup = await this.budgets.findOne({
+      where: { categoryId: dto.categoryId, month: dto.month },
+    });
+    if (dup)
+      throw new BadRequestException('في ميزانية للتصنيف والشهر دول أصلًا');
     let row: Budget;
     try {
-      row = await this.budgets.save(this.budgets.create({
-        categoryId: dto.categoryId, month: dto.month,
-        amount: round2(Number(dto.amount)), setById: user.id,
-      }));
-    } catch (e) { this.rethrowDupAsBadRequest(e, 'في ميزانية للتصنيف والشهر دول أصلًا'); }
+      row = await this.budgets.save(
+        this.budgets.create({
+          categoryId: dto.categoryId,
+          month: dto.month,
+          amount: round2(Number(dto.amount)),
+          setById: user.id,
+        }),
+      );
+    } catch (e) {
+      this.rethrowDupAsBadRequest(e, 'في ميزانية للتصنيف والشهر دول أصلًا');
+    }
     await this.logExpense(user, 'budget.created', 'budget', row.id, {
-      categoryId: row.categoryId, categoryName: cat.name, month: row.month, amount: row.amount,
+      categoryId: row.categoryId,
+      categoryName: cat.name,
+      month: row.month,
+      amount: row.amount,
     });
     const actor = await this.users.findOne({ where: { id: user.id } });
     return this.budgetView(row, cat.name, actor?.fullName ?? null);
@@ -2918,12 +4518,19 @@ export class FinanceService {
     row.amount = round2(Number(dto.amount));
     row.setById = user.id;
     // MoneyWF audit: conditional update (no resurrect after delete).
-    const updBud = await this.budgets.update({ id: row.id },
-      { amount: row.amount, setById: row.setById });
+    const updBud = await this.budgets.update(
+      { id: row.id },
+      { amount: row.amount, setById: row.setById },
+    );
     if (!updBud.affected) throw new NotFoundException('الميزانية غير موجودة');
-    const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
+    const cat = await this.expenseCats.findOne({
+      where: { id: row.categoryId },
+    });
     await this.logExpense(user, 'budget.updated', 'budget', row.id, {
-      categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
+      categoryId: row.categoryId,
+      categoryName: cat?.name ?? null,
+      month: row.month,
+      amount: row.amount,
     });
     const actor = await this.users.findOne({ where: { id: user.id } });
     return this.budgetView(row, cat?.name ?? null, actor?.fullName ?? null);
@@ -2935,9 +4542,14 @@ export class FinanceService {
     if (!row) throw new NotFoundException('الميزانية غير موجودة');
     const delBud = await this.budgets.delete({ id });
     if (!delBud.affected) throw new NotFoundException('الميزانية غير موجودة');
-    const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
+    const cat = await this.expenseCats.findOne({
+      where: { id: row.categoryId },
+    });
     await this.logExpense(user, 'budget.deleted', 'budget', id, {
-      categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
+      categoryId: row.categoryId,
+      categoryName: cat?.name ?? null,
+      month: row.month,
+      amount: row.amount,
     });
     return { deleted: true };
   }
@@ -2956,14 +4568,18 @@ export class FinanceService {
     generatedIds: ReadonlySet<string>,
   ) {
     return {
-      id: r.id, categoryId: r.categoryId,
+      id: r.id,
+      categoryId: r.categoryId,
       categoryName: cats.get(r.categoryId)?.name ?? null,
-      label: r.label, amount: round2(Number(r.amount)),
-      dayOfMonth: r.dayOfMonth, isActive: r.isActive,
+      label: r.label,
+      amount: round2(Number(r.amount)),
+      dayOfMonth: r.dayOfMonth,
+      isActive: r.isActive,
       generatedThisMonth: generatedIds.has(r.id),
       createdById: r.createdById ?? null,
       createdByName: names.get(r.createdById ?? '') ?? null,
-      createdAt: r.createdAt, updatedAt: r.updatedAt,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
     };
   }
 
@@ -2975,45 +4591,86 @@ export class FinanceService {
   // قواعد المصروفات المتكررة (بيوم الاستحقاق + نشطة/متوقفة).
   async listRecurringRules() {
     await this.ensureDefaultCategories();
-    const rules = await this.recRules.find({ order: { dayOfMonth: 'ASC', createdAt: 'ASC' } });
+    const rules = await this.recRules.find({
+      order: { dayOfMonth: 'ASC', createdAt: 'ASC' },
+    });
     const cats = await this.categoryMap();
     const today = dayStr(new Date()) ?? '';
     const generatedIds = await this.recurringGeneratedIds(monthOf(today));
-    const creatorIds = [...new Set(rules.map((r) => r.createdById).filter((x): x is string => !!x))];
+    const creatorIds = [
+      ...new Set(
+        rules.map((r) => r.createdById).filter((x): x is string => !!x),
+      ),
+    ];
     const creators = creatorIds.length
       ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
       : [];
     const names = new Map(creators.map((u) => [u.id, u.fullName]));
-    return rules.map((r) => this.recurringRuleView(r, cats, names, generatedIds));
+    return rules.map((r) =>
+      this.recurringRuleView(r, cats, names, generatedIds),
+    );
   }
 
   async createRecurringRule(user: AuthedUser, dto: CreateRecurringRuleDto) {
     await this.ensureDefaultCategories();
-    const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+    const cat = await this.expenseCats.findOne({
+      where: { id: dto.categoryId },
+    });
     if (!cat) throw new NotFoundException('القسم غير موجود');
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('الاسم إجباري');
-    if (!Number.isInteger(dto.dayOfMonth) || dto.dayOfMonth < 1 || dto.dayOfMonth > 31) {
+    if (
+      !Number.isInteger(dto.dayOfMonth) ||
+      dto.dayOfMonth < 1 ||
+      dto.dayOfMonth > 31
+    ) {
       throw new BadRequestException('يوم الشهر لازم يكون من 1 لـ31');
     }
-    const row = await this.recRules.save(this.recRules.create({
-      categoryId: dto.categoryId, label, amount: round2(Number(dto.amount)),
-      dayOfMonth: dto.dayOfMonth, isActive: true, createdById: user.id,
-    }));
-    await this.logExpense(user, 'budget.recurring_rule_created', 'recurring_expense_rule', row.id, {
-      label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth, categoryName: cat.name,
-    });
+    const row = await this.recRules.save(
+      this.recRules.create({
+        categoryId: dto.categoryId,
+        label,
+        amount: round2(Number(dto.amount)),
+        dayOfMonth: dto.dayOfMonth,
+        isActive: true,
+        createdById: user.id,
+      }),
+    );
+    await this.logExpense(
+      user,
+      'budget.recurring_rule_created',
+      'recurring_expense_rule',
+      row.id,
+      {
+        label: row.label,
+        amount: row.amount,
+        dayOfMonth: row.dayOfMonth,
+        categoryName: cat.name,
+      },
+    );
     const cats = await this.categoryMap();
     const actor = await this.users.findOne({ where: { id: user.id } });
-    return this.recurringRuleView(row, cats, new Map([[user.id, actor?.fullName ?? null]]), new Set());
+    return this.recurringRuleView(
+      row,
+      cats,
+      new Map([[user.id, actor?.fullName ?? null]]),
+      new Set(),
+    );
   }
 
-  async updateRecurringRule(user: AuthedUser, id: string, dto: UpdateRecurringRuleDto) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('قاعدة التكرار غير موجودة');
+  async updateRecurringRule(
+    user: AuthedUser,
+    id: string,
+    dto: UpdateRecurringRuleDto,
+  ) {
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('قاعدة التكرار غير موجودة');
     const row = await this.recRules.findOne({ where: { id } });
     if (!row) throw new NotFoundException('قاعدة التكرار غير موجودة');
     if (dto.categoryId !== undefined) {
-      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      const cat = await this.expenseCats.findOne({
+        where: { id: dto.categoryId },
+      });
       if (!cat) throw new NotFoundException('القسم غير موجود');
       row.categoryId = dto.categoryId;
     }
@@ -3024,7 +4681,11 @@ export class FinanceService {
     }
     if (dto.amount !== undefined) row.amount = round2(Number(dto.amount));
     if (dto.dayOfMonth !== undefined) {
-      if (!Number.isInteger(dto.dayOfMonth) || dto.dayOfMonth < 1 || dto.dayOfMonth > 31) {
+      if (
+        !Number.isInteger(dto.dayOfMonth) ||
+        dto.dayOfMonth < 1 ||
+        dto.dayOfMonth > 31
+      ) {
         throw new BadRequestException('يوم الشهر لازم يكون من 1 لـ31');
       }
       row.dayOfMonth = dto.dayOfMonth;
@@ -3032,24 +4693,48 @@ export class FinanceService {
     if (dto.isActive !== undefined) row.isActive = dto.isActive;
     // MoneyWF audit: conditional update (no resurrect after delete;
     // a deleted salary rule must stay deleted).
-    const updRule = await this.recRules.update({ id: row.id }, {
-      categoryId: row.categoryId, label: row.label, amount: row.amount,
-      dayOfMonth: row.dayOfMonth, isActive: row.isActive,
-    });
-    if (!updRule.affected) throw new NotFoundException('قاعدة التكرار غير موجودة');
+    const updRule = await this.recRules.update(
+      { id: row.id },
+      {
+        categoryId: row.categoryId,
+        label: row.label,
+        amount: row.amount,
+        dayOfMonth: row.dayOfMonth,
+        isActive: row.isActive,
+      },
+    );
+    if (!updRule.affected)
+      throw new NotFoundException('قاعدة التكرار غير موجودة');
     const cats = await this.categoryMap();
-    await this.logExpense(user, 'budget.recurring_rule_updated', 'recurring_expense_rule', row.id, {
-      label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth,
-      categoryName: cats.get(row.categoryId)?.name ?? null, isActive: row.isActive,
-    });
+    await this.logExpense(
+      user,
+      'budget.recurring_rule_updated',
+      'recurring_expense_rule',
+      row.id,
+      {
+        label: row.label,
+        amount: row.amount,
+        dayOfMonth: row.dayOfMonth,
+        categoryName: cats.get(row.categoryId)?.name ?? null,
+        isActive: row.isActive,
+      },
+    );
     const today = dayStr(new Date()) ?? '';
     const generatedIds = await this.recurringGeneratedIds(monthOf(today));
-    const actor = row.createdById ? await this.users.findOne({ where: { id: row.createdById } }) : null;
-    return this.recurringRuleView(row, cats, new Map([[row.createdById ?? '', actor?.fullName ?? null]]), generatedIds);
+    const actor = row.createdById
+      ? await this.users.findOne({ where: { id: row.createdById } })
+      : null;
+    return this.recurringRuleView(
+      row,
+      cats,
+      new Map([[row.createdById ?? '', actor?.fullName ?? null]]),
+      generatedIds,
+    );
   }
 
   async deleteRecurringRule(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('قاعدة التكرار غير موجودة');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('قاعدة التكرار غير موجودة');
     const row = await this.recRules.findOne({ where: { id } });
     if (!row) throw new NotFoundException('قاعدة التكرار غير موجودة');
     // MoneyWF audit (2026-12-14): generation marks are KEPT as
@@ -3061,9 +4746,17 @@ export class FinanceService {
     // month as already generated for this label+category.
     const del = await this.recRules.delete({ id });
     if (!del.affected) throw new NotFoundException('قاعدة التكرار غير موجودة');
-    await this.logExpense(user, 'budget.recurring_rule_deleted', 'recurring_expense_rule', id, {
-      label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth,
-    });
+    await this.logExpense(
+      user,
+      'budget.recurring_rule_deleted',
+      'recurring_expense_rule',
+      id,
+      {
+        label: row.label,
+        amount: row.amount,
+        dayOfMonth: row.dayOfMonth,
+      },
+    );
     return { deleted: true };
   }
 
@@ -3072,35 +4765,56 @@ export class FinanceService {
   // والباقي يُنسخ كما هو (نفس المبلغ) باسم الناسخ.
   async copyBudgets(user: AuthedUser, dto: CopyBudgetsDto) {
     if (dto.fromMonth === dto.toMonth) {
-      throw new BadRequestException('شهر البدء وشهر النهاية لازم يكونا مختلفين');
+      throw new BadRequestException(
+        'شهر البدء وشهر النهاية لازم يكونا مختلفين',
+      );
     }
     const source = await this.budgets.find({ where: { month: dto.fromMonth } });
     const existing = new Set(
-      (await this.budgets.find({ where: { month: dto.toMonth } })).map((b) => b.categoryId),
+      (await this.budgets.find({ where: { month: dto.toMonth } })).map(
+        (b) => b.categoryId,
+      ),
     );
     let copied = 0;
     let skipped = 0;
     for (const b of source) {
-      if (existing.has(b.categoryId)) { skipped += 1; continue; }
+      if (existing.has(b.categoryId)) {
+        skipped += 1;
+        continue;
+      }
       try {
-        await this.budgets.save(this.budgets.create({
-          categoryId: b.categoryId, month: dto.toMonth,
-          amount: Number(b.amount), setById: user.id,
-        }));
+        await this.budgets.save(
+          this.budgets.create({
+            categoryId: b.categoryId,
+            month: dto.toMonth,
+            amount: Number(b.amount),
+            setById: user.id,
+          }),
+        );
         copied += 1;
       } catch (e) {
         // Task-B: a concurrent copy/setBudget won this category —
         // it is 'already set in target' = skipped, not a 500 that
         // abandons the rest of the month half-copied.
-        const code = (e as { code?: string; driverError?: { code?: string } })?.driverError?.code
-          ?? (e as { code?: string })?.code;
+        const code =
+          (e as { code?: string; driverError?: { code?: string } })?.driverError
+            ?.code ?? (e as { code?: string })?.code;
         if (!(e instanceof QueryFailedError && code === '23505')) throw e;
         skipped += 1;
       }
     }
-    await this.logExpense(user, 'budget.copied', 'budget', `${dto.fromMonth}->${dto.toMonth}`, {
-      fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped,
-    });
+    await this.logExpense(
+      user,
+      'budget.copied',
+      'budget',
+      `${dto.fromMonth}->${dto.toMonth}`,
+      {
+        fromMonth: dto.fromMonth,
+        toMonth: dto.toMonth,
+        copied,
+        skipped,
+      },
+    );
     return { fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped };
   }
 
@@ -3108,23 +4822,35 @@ export class FinanceService {
   // حلّ يومها في الشهر ولم تُولَّد بعد — بطريقة لا تكرر (قيد فريد
   // قاعدة/شهر + فحص داخل معاملة لكل قاعدة؛ سباق متزامن ينتهي
   // بانتهاك القيد 23505 فيُحسب تخطيًا لا مصروفًا مكررًا).
-  async generateRecurringExpenses(user: AuthedUser, dto?: GenerateRecurringExpensesDto) {
+  async generateRecurringExpenses(
+    user: AuthedUser,
+    dto?: GenerateRecurringExpensesDto,
+  ) {
     const today = dayStr(new Date()) ?? '';
     const month = dto?.month ?? monthOf(today);
-    if (!isValidMonth(month)) throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
-    if (month > monthOf(today)) throw new BadRequestException('ماينفعش تولّد شهر في المستقبل');
+    if (!isValidMonth(month))
+      throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
+    if (month > monthOf(today))
+      throw new BadRequestException('ماينفعش تولّد شهر في المستقبل');
     await this.ensureDefaultCategories();
-    const rules = await this.recRules.find({ order: { dayOfMonth: 'ASC', createdAt: 'ASC' } });
+    const rules = await this.recRules.find({
+      order: { dayOfMonth: 'ASC', createdAt: 'ASC' },
+    });
     const cats = await this.categoryMap();
     const generatedIds = await this.recurringGeneratedIds(month);
     const plan = planGeneration(
       rules.map((r) => ({
-        id: r.id, categoryId: r.categoryId,
+        id: r.id,
+        categoryId: r.categoryId,
         categoryName: cats.get(r.categoryId)?.name ?? null,
-        label: r.label, amount: Number(r.amount),
-        dayOfMonth: r.dayOfMonth, isActive: r.isActive,
+        label: r.label,
+        amount: Number(r.amount),
+        dayOfMonth: r.dayOfMonth,
+        isActive: r.isActive,
       })),
-      month, today, generatedIds,
+      month,
+      today,
+      generatedIds,
     );
     const generated: Record<string, unknown>[] = [];
     const skipped: { ruleId: string; reason: string }[] = [];
@@ -3144,10 +4870,13 @@ export class FinanceService {
           // generate from the FRESH row only; the row lock also
           // serialises against a concurrent update/delete.
           const fresh = await man.findOne(RecurringExpenseRule, {
-            where: { id: item.rule.id }, lock: { mode: 'pessimistic_write' },
+            where: { id: item.rule.id },
+            lock: { mode: 'pessimistic_write' },
           });
           if (!fresh || !fresh.isActive) return null;
-          const existing = await genRepo.findOne({ where: { ruleId: fresh.id, month } });
+          const existing = await genRepo.findOne({
+            where: { ruleId: fresh.id, month },
+          });
           if (existing) return null;
           const genLabel = generatedCostLabel(fresh.label, month);
           // Orphan-mark duplicate guard: an identical rule that was
@@ -3156,26 +4885,42 @@ export class FinanceService {
           // salary twice. A generation owned by another LIVE rule
           // (twin rules, same label) does not block; a deleted
           // generated cost (admin correction) does not block.
-          await man.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-            [`recurring-gen:${fresh.categoryId}:${genLabel}`]);
+          await man.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `recurring-gen:${fresh.categoryId}:${genLabel}`,
+          ]);
           const monthGens = await genRepo.find({ where: { month } });
           for (const g of monthGens) {
             if (g.ruleId === fresh.id) continue;
             const gCost = await costRepo.findOne({ where: { id: g.costId } });
-            if (!gCost || gCost.label !== genLabel
-              || (gCost.categoryId ?? null) !== fresh.categoryId) continue;
-            const ownerAlive = await man.findOne(RecurringExpenseRule,
-              { where: { id: g.ruleId } });
+            if (
+              !gCost ||
+              gCost.label !== genLabel ||
+              (gCost.categoryId ?? null) !== fresh.categoryId
+            )
+              continue;
+            const ownerAlive = await man.findOne(RecurringExpenseRule, {
+              where: { id: g.ruleId },
+            });
             if (!ownerAlive) return null;
           }
-          const c = await costRepo.save(costRepo.create({
-            date: dueDateForMonth(month, fresh.dayOfMonth), label: genLabel,
-            amount: round2(Number(fresh.amount)),
-            categoryId: fresh.categoryId, receiptUrl: null, createdById: user.id,
-          }));
-          await genRepo.save(genRepo.create({
-            ruleId: fresh.id, month, costId: c.id, generatedById: user.id,
-          }));
+          const c = await costRepo.save(
+            costRepo.create({
+              date: dueDateForMonth(month, fresh.dayOfMonth),
+              label: genLabel,
+              amount: round2(Number(fresh.amount)),
+              categoryId: fresh.categoryId,
+              receiptUrl: null,
+              createdById: user.id,
+            }),
+          );
+          await genRepo.save(
+            genRepo.create({
+              ruleId: fresh.id,
+              month,
+              costId: c.id,
+              generatedById: user.id,
+            }),
+          );
           return c;
         });
         if (!cost) {
@@ -3183,25 +4928,41 @@ export class FinanceService {
           continue;
         }
         generated.push({
-          ruleId: item.rule.id, costId: cost.id, date: cost.date,
-          label: cost.label, amount: round2(Number(cost.amount)),
+          ruleId: item.rule.id,
+          costId: cost.id,
+          date: cost.date,
+          label: cost.label,
+          amount: round2(Number(cost.amount)),
           categoryId: cost.categoryId ?? null,
           categoryName: cats.get(cost.categoryId ?? '')?.name ?? null,
         });
       } catch (e) {
         // سباق توليد متزامن: القيد الفريد رفض الثاني — تخطٍ لا خطأ.
-        if (e instanceof QueryFailedError && (e as unknown as { code?: string }).code === '23505') {
+        if (
+          e instanceof QueryFailedError &&
+          (e as unknown as { code?: string }).code === '23505'
+        ) {
           skipped.push({ ruleId: item.rule.id, reason: 'already_generated' });
           continue;
         }
         throw e;
       }
     }
-    await this.logExpense(user, 'budget.recurring_generated', 'recurring_expense_generation', `generate:${month}`, {
-      month, generated: generated.map((g) => g.ruleId), skipped: skipped.length,
-    });
+    await this.logExpense(
+      user,
+      'budget.recurring_generated',
+      'recurring_expense_generation',
+      `generate:${month}`,
+      {
+        month,
+        generated: generated.map((g) => g.ruleId),
+        skipped: skipped.length,
+      },
+    );
     return {
-      month, generated, skipped,
+      month,
+      generated,
+      skipped,
       counts: { generated: generated.length, skipped: skipped.length },
     };
   }
@@ -3212,18 +4973,24 @@ export class FinanceService {
     const today = dayStr(new Date()) ?? '';
     const month = monthOf(today);
     await this.ensureDefaultCategories();
-    const rules = await this.recRules.find({ order: { dayOfMonth: 'ASC', createdAt: 'ASC' } });
+    const rules = await this.recRules.find({
+      order: { dayOfMonth: 'ASC', createdAt: 'ASC' },
+    });
     const cats = await this.categoryMap();
     const generatedIds = await this.recurringGeneratedIds(month);
     const items = buildReminders(
       rules.map((r) => ({
-        id: r.id, categoryId: r.categoryId,
+        id: r.id,
+        categoryId: r.categoryId,
         categoryName: cats.get(r.categoryId)?.name ?? null,
-        label: r.label, amount: Number(r.amount),
-        dayOfMonth: r.dayOfMonth, isActive: r.isActive,
+        label: r.label,
+        amount: Number(r.amount),
+        dayOfMonth: r.dayOfMonth,
+        isActive: r.isActive,
         createdById: r.createdById ?? null,
       })),
-      today, generatedIds,
+      today,
+      generatedIds,
     );
     return { today, month, items };
   }
@@ -3267,10 +5034,15 @@ export class FinanceService {
   // التذكير يبقى صحيحًا حتى لو عُدّلت القاعدة أو مُسحت بعد إرساله.
   private recurringReminderAlertView(a: RecurringReminderAlert) {
     return {
-      id: a.id, ruleId: a.ruleId, level: a.level as RecurringReminderLevel,
-      dueMonth: a.dueMonth, categoryId: a.categoryId ?? null,
-      label: a.label ?? null, amount: round2(Number(a.amount)),
-      dueDate: a.dueDate ?? null, sentAt: a.createdAt,
+      id: a.id,
+      ruleId: a.ruleId,
+      level: a.level as RecurringReminderLevel,
+      dueMonth: a.dueMonth,
+      categoryId: a.categoryId ?? null,
+      label: a.label ?? null,
+      amount: round2(Number(a.amount)),
+      dueDate: a.dueDate ?? null,
+      sentAt: a.createdAt,
     };
   }
 
@@ -3280,45 +5052,91 @@ export class FinanceService {
   async checkRecurringReminders(user: AuthedUser) {
     const { today, month, items } = await this.recurringRemindersInternal();
     const sent = await this.recReminderAlerts.find();
-    const sentKeys = new Set(sent.map((s) => `${s.ruleId}:${s.level}:${s.dueMonth}`));
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const sentKeys = new Set(
+      sent.map((s) => `${s.ruleId}:${s.level}:${s.dueMonth}`),
+    );
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
     const ownerIds = admins.map((u) => u.id);
-    const created: Array<ReturnType<FinanceService['recurringReminderAlertView']> & {
-      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
-    }> = [];
+    const created: Array<
+      ReturnType<FinanceService['recurringReminderAlertView']> & {
+        push: {
+          attempted: boolean;
+          reason: string | null;
+          subscriptions: number;
+          sent: number;
+          failed: number;
+        };
+      }
+    > = [];
     for (const item of items) {
-      const level = item.status as RecurringReminderLevel;
+      const level = item.status;
       const dueMonth = recurringReminderDueMonth(item);
       if (sentKeys.has(`${item.ruleId}:${level}:${dueMonth}`)) continue;
       let alert: RecurringReminderAlert;
       try {
-        alert = await this.recReminderAlerts.save(this.recReminderAlerts.create({
-          ruleId: item.ruleId, level, dueMonth,
-          categoryId: item.categoryId, label: item.label,
-          amount: item.amount, dueDate: item.dueDate.slice(0, 10),
-        }));
+        alert = await this.recReminderAlerts.save(
+          this.recReminderAlerts.create({
+            ruleId: item.ruleId,
+            level,
+            dueMonth,
+            categoryId: item.categoryId,
+            label: item.label,
+            amount: item.amount,
+            dueDate: item.dueDate.slice(0, 10),
+          }),
+        );
       } catch (e) {
         // سباق: القاعدة نفسها أُرسلت في هذه الأثناء — تخطٍ لا تكرار.
-        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        if (
+          e instanceof QueryFailedError &&
+          (e as QueryFailedError & { code?: string }).code === '23505'
+        )
+          continue;
         throw e;
       }
       const titleAr = recurringReminderTitleAr(level, item);
       const bodyAr = recurringReminderBodyAr(level, item);
       const recipients = recurringReminderRecipients(item, ownerIds);
-      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      const pushSummary = {
+        attempted: false,
+        reason: null as string | null,
+        subscriptions: 0,
+        sent: 0,
+        failed: 0,
+      };
       for (const userId of recipients) {
-        const _prep = prepareNotification(userId, 'recurring_reminder', titleAr, bodyAr, {
-          alertId: alert.id, ruleId: item.ruleId,
-          categoryId: item.categoryId, categoryName: item.categoryName,
-          level, amount: round2(item.amount), dueDate: item.dueDate,
-          label: item.label,
-        });
-        await this.notifications.save(this.notifications.create({
-          userId, type: 'recurring_reminder', titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
-        }));
+        const _prep = prepareNotification(
+          userId,
+          'recurring_reminder',
+          titleAr,
+          bodyAr,
+          {
+            alertId: alert.id,
+            ruleId: item.ruleId,
+            categoryId: item.categoryId,
+            categoryName: item.categoryName,
+            level,
+            amount: round2(item.amount),
+            dueDate: item.dueDate,
+            label: item.label,
+          },
+        );
+        await this.notifications.save(
+          this.notifications.create({
+            userId,
+            type: 'recurring_reminder',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            data: _prep.data,
+          }),
+        );
         try {
           const res = await this.push.sendToUser(userId, {
-            title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
+            title: _prep.titleAr,
+            body: _prep.bodyAr,
+            url: _prep.url,
             tag: `recurring-reminder-${alert.id}`,
           });
           pushSummary.attempted = true;
@@ -3328,26 +5146,58 @@ export class FinanceService {
         } catch (e) {
           // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
           if (!pushSummary.attempted && pushSummary.reason === null) {
-            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+            pushSummary.reason = this.push.configured()
+              ? 'push-send-failed'
+              : 'push-not-configured';
           }
           void e;
         }
       }
-      await this.logExpense(user, 'budget.recurring_reminder_sent', 'recurring_reminder_alert', alert.id, {
-        ruleId: item.ruleId, categoryId: item.categoryId,
-        categoryName: item.categoryName, level, dueMonth,
-        amount: round2(item.amount), dueDate: item.dueDate, label: item.label,
-        recipients: recipients.length,
-        pushAttempted: pushSummary.attempted,
-        pushSubscriptions: pushSummary.subscriptions,
-        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
+      await this.logExpense(
+        user,
+        'budget.recurring_reminder_sent',
+        'recurring_reminder_alert',
+        alert.id,
+        {
+          ruleId: item.ruleId,
+          categoryId: item.categoryId,
+          categoryName: item.categoryName,
+          level,
+          dueMonth,
+          amount: round2(item.amount),
+          dueDate: item.dueDate,
+          label: item.label,
+          recipients: recipients.length,
+          pushAttempted: pushSummary.attempted,
+          pushSubscriptions: pushSummary.subscriptions,
+          pushSent: pushSummary.sent,
+          pushFailed: pushSummary.failed,
+        },
+      );
+      created.push({
+        ...this.recurringReminderAlertView(alert),
+        push: pushSummary,
       });
-      created.push({ ...this.recurringReminderAlertView(alert), push: pushSummary });
     }
-    await this.logExpense(user, 'budget.recurring_reminders_checked', 'recurring_reminder_alert', today, {
-      asOf: today, month, checked: items.length, created: created.length,
-    });
-    return { today, month, checked: items.length, createdCount: created.length, created };
+    await this.logExpense(
+      user,
+      'budget.recurring_reminders_checked',
+      'recurring_reminder_alert',
+      today,
+      {
+        asOf: today,
+        month,
+        checked: items.length,
+        created: created.length,
+      },
+    );
+    return {
+      today,
+      month,
+      checked: items.length,
+      createdCount: created.length,
+      created,
+    };
   }
 
   // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8،
@@ -3363,12 +5213,16 @@ export class FinanceService {
   // push + صف جرس (Notification) معًا — لا سطر في صفحة فقط.
   private budgetAlertView(a: BudgetAlert, catName: string | null) {
     return {
-      id: a.id, categoryId: a.categoryId,
+      id: a.id,
+      categoryId: a.categoryId,
       categoryName: catName ?? UNCATEGORIZED_EXPENSE_NAME,
-      month: a.month, level: a.level as BudgetAlertLevel,
+      month: a.month,
+      level: a.level as BudgetAlertLevel,
       usedPercent: a.usedPercent == null ? null : round2(Number(a.usedPercent)),
-      planned: round2(Number(a.planned)), actual: round2(Number(a.actual)),
-      isRead: a.isRead, sentAt: a.createdAt,
+      planned: round2(Number(a.planned)),
+      actual: round2(Number(a.actual)),
+      isRead: a.isRead,
+      sentAt: a.createdAt,
     };
   }
 
@@ -3389,20 +5243,32 @@ export class FinanceService {
         budgetRoleNames.add(r.name);
       }
     }
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
     const ids = new Set(admins.map((u) => u.id));
     if (budgetRoleIds.size > 0) {
       const holders = await this.users.find({
         where: [
-          ...[...budgetRoleIds].map((id) => ({ customRoleId: id, status: 'active' as const })),
-          ...[...budgetRoleNames].map((name) => ({ customRoleId: name, status: 'active' as const })),
+          ...[...budgetRoleIds].map((id) => ({
+            customRoleId: id,
+            status: 'active' as const,
+          })),
+          ...[...budgetRoleNames].map((name) => ({
+            customRoleId: name,
+            status: 'active' as const,
+          })),
         ],
       });
       const empRows = holders.length
-        ? await this.employees.find({ where: holders.map((h) => ({ userId: h.id })) })
+        ? await this.employees.find({
+            where: holders.map((h) => ({ userId: h.id })),
+          })
         : [];
       const inactive = new Set(
-        empRows.filter((e) => e.accountStatus !== 'active').map((e) => e.userId),
+        empRows
+          .filter((e) => e.accountStatus !== 'active')
+          .map((e) => e.userId),
       );
       for (const h of holders) if (!inactive.has(h.id)) ids.add(h.id);
     }
@@ -3416,14 +5282,27 @@ export class FinanceService {
   // متزامن على نفس العتبة ينتهي بانتهاك القيد الفريد فيُحسب تخطيًا
   // لا تنبيهًا مكررًا (نفس نمط توليد المصروفات المتكررة).
   private async checkBudgetAlertsForCategory(
-    user: AuthedUser, categoryId: string, month: string,
-  ): Promise<Array<ReturnType<FinanceService['budgetAlertView']> & {
-    push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
-  }>> {
+    user: AuthedUser,
+    categoryId: string,
+    month: string,
+  ): Promise<
+    Array<
+      ReturnType<FinanceService['budgetAlertView']> & {
+        push: {
+          attempted: boolean;
+          reason: string | null;
+          subscriptions: number;
+          sent: number;
+          failed: number;
+        };
+      }
+    >
+  > {
     const budget = await this.budgets.findOne({ where: { categoryId, month } });
     if (!budget) return [];
     const range = monthRangeOf(month);
-    const sum = await this.costs.createQueryBuilder('c')
+    const sum = await this.costs
+      .createQueryBuilder('c')
       .select('COALESCE(SUM(c.amount), 0)', 'total')
       .where('c.categoryId = :cat', { cat: categoryId })
       .andWhere('c.date >= :from', { from: range.from })
@@ -3432,32 +5311,55 @@ export class FinanceService {
     const cats = await this.categoryMap();
     const catName = cats.get(categoryId)?.name ?? UNCATEGORIZED_EXPENSE_NAME;
     const row = budgetComparisonRow({
-      categoryId, categoryName: cats.get(categoryId)?.name ?? null,
-      planned: Number(budget.amount), actual: Number(sum?.total ?? 0),
+      categoryId,
+      categoryName: cats.get(categoryId)?.name ?? null,
+      planned: Number(budget.amount),
+      actual: Number(sum?.total ?? 0),
     });
     const sent = await this.alerts.find({ where: { categoryId, month } });
     const sentLevels = new Set(sent.map((s) => s.level as BudgetAlertLevel));
     const levels = newlyCrossedLevels(row, sentLevels);
-    const created: Array<ReturnType<FinanceService['budgetAlertView']> & {
-      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
-    }> = [];
+    const created: Array<
+      ReturnType<FinanceService['budgetAlertView']> & {
+        push: {
+          attempted: boolean;
+          reason: string | null;
+          subscriptions: number;
+          sent: number;
+          failed: number;
+        };
+      }
+    > = [];
     for (const level of levels) {
       let alert: BudgetAlert;
       try {
-        alert = await this.alerts.save(this.alerts.create({
-          categoryId, month, level,
-          usedPercent: row.usedPercent, planned: row.planned, actual: row.actual,
-        }));
+        alert = await this.alerts.save(
+          this.alerts.create({
+            categoryId,
+            month,
+            level,
+            usedPercent: row.usedPercent,
+            planned: row.planned,
+            actual: row.actual,
+          }),
+        );
       } catch (e) {
         // سباق: العتبة نفسها أُرسلت في هذه الأثناء — تخطٍ لا تكرار.
-        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        if (
+          e instanceof QueryFailedError &&
+          (e as QueryFailedError & { code?: string }).code === '23505'
+        )
+          continue;
         throw e;
       }
       const titleAr = budgetAlertTitleAr(level, catName, month);
       const bodyAr = budgetAlertBodyAr(
-        level, catName, month,
+        level,
+        catName,
+        month,
         alert.usedPercent == null ? null : Number(alert.usedPercent),
-        Number(alert.planned), Number(alert.actual),
+        Number(alert.planned),
+        Number(alert.actual),
       );
       // قاعدة الإشعارات العامة (Ahmed 2026-12-08 22:26): كل تنبيه
       // يوصل push + صف جرس معًا. الجرس سجل دائم (صف Notification
@@ -3465,18 +5367,43 @@ export class FinanceService {
       // مهيأ: 503 push-not-configured) لا يُفشل التنبيه ولا المصروف
       // الذي أطلقه (نمط commerce.notify()).
       const recipients = await this.budgetAlertRecipients();
-      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      const pushSummary = {
+        attempted: false,
+        reason: null as string | null,
+        subscriptions: 0,
+        sent: 0,
+        failed: 0,
+      };
       for (const userId of recipients) {
-        const _prep = prepareNotification(userId, 'budget_alert', titleAr, bodyAr, {
-          alertId: alert.id, categoryId, categoryName: catName,
-          month, level, usedPercent: alert.usedPercent == null ? null : Number(alert.usedPercent),
-        });
-        await this.notifications.save(this.notifications.create({
-          userId, type: 'budget_alert', titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
-        }));
+        const _prep = prepareNotification(
+          userId,
+          'budget_alert',
+          titleAr,
+          bodyAr,
+          {
+            alertId: alert.id,
+            categoryId,
+            categoryName: catName,
+            month,
+            level,
+            usedPercent:
+              alert.usedPercent == null ? null : Number(alert.usedPercent),
+          },
+        );
+        await this.notifications.save(
+          this.notifications.create({
+            userId,
+            type: 'budget_alert',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            data: _prep.data,
+          }),
+        );
         try {
           const res = await this.push.sendToUser(userId, {
-            title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
+            title: _prep.titleAr,
+            body: _prep.bodyAr,
+            url: _prep.url,
             tag: `budget-alert-${alert.id}`,
           });
           pushSummary.attempted = true;
@@ -3487,20 +5414,37 @@ export class FinanceService {
           // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
           // السبب يُسجَّل بدقة: مهيأ أم لا، لا تخمين من نوع الخطأ.
           if (!pushSummary.attempted && pushSummary.reason === null) {
-            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+            pushSummary.reason = this.push.configured()
+              ? 'push-send-failed'
+              : 'push-not-configured';
           }
           void e;
         }
       }
-      await this.logExpense(user, 'budget.alert_sent', 'budget_alert', alert.id, {
-        categoryId, categoryName: catName, month, level,
-        usedPercent: alert.usedPercent == null ? null : Number(alert.usedPercent),
-        planned: Number(alert.planned), actual: Number(alert.actual),
-        pushAttempted: pushSummary.attempted,
-        pushSubscriptions: pushSummary.subscriptions,
-        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
+      await this.logExpense(
+        user,
+        'budget.alert_sent',
+        'budget_alert',
+        alert.id,
+        {
+          categoryId,
+          categoryName: catName,
+          month,
+          level,
+          usedPercent:
+            alert.usedPercent == null ? null : Number(alert.usedPercent),
+          planned: Number(alert.planned),
+          actual: Number(alert.actual),
+          pushAttempted: pushSummary.attempted,
+          pushSubscriptions: pushSummary.subscriptions,
+          pushSent: pushSummary.sent,
+          pushFailed: pushSummary.failed,
+        },
+      );
+      created.push({
+        ...this.budgetAlertView(alert, catName),
+        push: pushSummary,
       });
-      created.push({ ...this.budgetAlertView(alert, catName), push: pushSummary });
     }
     return created;
   }
@@ -3514,20 +5458,29 @@ export class FinanceService {
       throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
     }
     const m = month ?? currentBudgetMonth();
-    const alerts = await this.alerts.find({ where: { month: m }, order: { createdAt: 'DESC' } });
+    const alerts = await this.alerts.find({
+      where: { month: m },
+      order: { createdAt: 'DESC' },
+    });
     const cats = await this.categoryMap();
     const cmp = await this.budgetComparison(user, m);
     const statuses = cmp.rows
       .filter((r) => r.planned > 0)
       .map((r) => ({
-        categoryId: r.categoryId, categoryName: r.categoryName,
-        planned: r.planned, actual: r.actual, remaining: r.remaining,
-        usedPercent: r.usedPercent, overBudget: r.overBudget,
+        categoryId: r.categoryId,
+        categoryName: r.categoryName,
+        planned: r.planned,
+        actual: r.actual,
+        remaining: r.remaining,
+        usedPercent: r.usedPercent,
+        overBudget: r.overBudget,
         status: budgetCategoryStatus(r),
       }));
     return {
       month: m,
-      alerts: alerts.map((a) => this.budgetAlertView(a, cats.get(a.categoryId)?.name ?? null)),
+      alerts: alerts.map((a) =>
+        this.budgetAlertView(a, cats.get(a.categoryId)?.name ?? null),
+      ),
       statuses,
       unreadCount: alerts.filter((a) => !a.isRead).length,
     };
@@ -3543,21 +5496,39 @@ export class FinanceService {
     }
     const m = month ?? currentBudgetMonth();
     const budgets = await this.budgets.find({ where: { month: m } });
-    const created: Array<ReturnType<FinanceService['budgetAlertView']> & {
-      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
-    }> = [];
+    const created: Array<
+      ReturnType<FinanceService['budgetAlertView']> & {
+        push: {
+          attempted: boolean;
+          reason: string | null;
+          subscriptions: number;
+          sent: number;
+          failed: number;
+        };
+      }
+    > = [];
     for (const b of budgets) {
-      created.push(...await this.checkBudgetAlertsForCategory(user, b.categoryId, m));
+      created.push(
+        ...(await this.checkBudgetAlertsForCategory(user, b.categoryId, m)),
+      );
     }
     await this.logExpense(user, 'budget.alerts_checked', 'budget_alert', m, {
-      month: m, checked: budgets.length, created: created.length,
+      month: m,
+      checked: budgets.length,
+      created: created.length,
     });
-    return { month: m, checked: budgets.length, createdCount: created.length, created };
+    return {
+      month: m,
+      checked: budgets.length,
+      createdCount: created.length,
+      created,
+    };
   }
 
   // تعليم تنبيه كمقروء (إدارة فقط — حامل budget.manage).
   async markBudgetAlertRead(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('تنبيه الميزانية غير موجود');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('تنبيه الميزانية غير موجود');
     const row = await this.alerts.findOne({ where: { id } });
     if (!row) throw new NotFoundException('تنبيه الميزانية غير موجود');
     if (!row.isRead) {
@@ -3566,8 +5537,10 @@ export class FinanceService {
     }
     const cats = await this.categoryMap();
     await this.logExpense(user, 'budget.alert_read', 'budget_alert', id, {
-      categoryId: row.categoryId, categoryName: cats.get(row.categoryId)?.name ?? null,
-      month: row.month, level: row.level,
+      categoryId: row.categoryId,
+      categoryName: cats.get(row.categoryId)?.name ?? null,
+      month: row.month,
+      level: row.level,
     });
     return this.budgetAlertView(row, cats.get(row.categoryId)?.name ?? null);
   }
@@ -3575,9 +5548,16 @@ export class FinanceService {
   // ---- GET /finance/approvals ----
   private async listApprovalsInternal(
     user: AuthedUser,
-    opts: { from?: string; to?: string; actorId?: string; scope?: FinanceScope; limit?: string; offset?: string },
+    opts: {
+      from?: string;
+      to?: string;
+      actorId?: string;
+      scope?: FinanceScope;
+      limit?: string;
+      offset?: string;
+    },
   ) {
-    const scope = opts.scope ?? await this.resolveScope(user);
+    const scope = opts.scope ?? (await this.resolveScope(user));
     const range = this.parseRange({ from: opts.from, to: opts.to });
     const between = this.between(range.start, range.end);
     if (opts.actorId && !UUID_RE.test(opts.actorId)) return [];
@@ -3601,177 +5581,257 @@ export class FinanceService {
     // scan in batches, scope-filter each batch, and only then take
     // their offset..offset+limit slice. Unscoped (owner/staff)
     // keeps the single SQL-paged query exactly as before.
-    const scopedApprovals = !!scope.vendorIds
-      || (scope.kind === 'customer' && !!scope.customerId)
-      || scope.kind === 'courier';
+    const scopedApprovals =
+      !!scope.vendorIds ||
+      (scope.kind === 'customer' && !!scope.customerId) ||
+      scope.kind === 'courier';
     if (scope.kind === 'courier') return [];
     const needApprovals = offset + limit;
     const batchSize = scopedApprovals ? Math.max(needApprovals, 500) : limit;
     let scanOffset = scopedApprovals ? 0 : offset;
     const out: {
       id: string;
-      action: string; actorName: string | null; actorRole: string | null;
-      time: string; resourceName: string | null; details: Record<string, unknown>;
+      action: string;
+      actorName: string | null;
+      actorRole: string | null;
+      time: string;
+      resourceName: string | null;
+      details: Record<string, unknown>;
     }[] = [];
     for (;;) {
-    const qb = this.audit.createQueryBuilder('a')
-      .leftJoin('users', 'actor', 'actor.id::text = a."actorId"')
-      .where('(a.action ~ :approvalRe OR actor."customRoleId" IS NOT NULL)',
-        { approvalRe: APPROVAL_ACTION_RE.source })
-      .orderBy('a.createdAt', 'DESC')
-      .take(batchSize)
-      .skip(scanOffset);
-    if (between) {
-      qb.andWhere('a."createdAt" BETWEEN :rangeStart AND :rangeEnd',
-        { rangeStart: between.start, rangeEnd: between.end });
-    }
-    if (opts.actorId) qb.andWhere('a."actorId" = :actorId', { actorId: opts.actorId });
-    const rows = await qb.getMany();
-    const actorIds = [...new Set(rows.map((r) => r.actorId).filter((x): x is string => !!x))];
-    const actors = actorIds.length
-      ? await this.users.find({ where: actorIds.map((id) => ({ id })) })
-      : [];
-    const actorById = new Map(actors.map((u) => [u.id, u]));
-    // Fix round 2 (D9c) — customRoleId قديمًا كان يحمل اسم الدور لا
-    // UUID؛ وصول اسمٍ إلى استعلام uuid كان يكسر القائمة كلها (500).
-    // مثل listAudit: الـ UUID فقط يصل إلى الاستعلام.
-    const roleIds = [...new Set(actors.map((u) => u.customRoleId).filter((x): x is string => !!x && UUID_RE.test(x)))];
-    // أسماء الأدوار المخصصة — تُقرأ من جدول الأدوار مباشرة (بلا وحدة
-    // أدوار كاملة هنا؛ الاسم فقط للعرض).
-    const roleNames = new Map<string, string>();
-    if (roleIds.length) {
-      const roleRows = await this.ds.query(
-        'SELECT id, name FROM roles WHERE id = ANY($1)', [roleIds],
-      ) as { id: string; name: string }[];
-      for (const r of roleRows) roleNames.set(r.id, r.name);
-    }
-    // Fix round 2 (D9c) — حلّ اسم المورد لكل صف اعتماد: التفاصيل
-    // أولًا (رقم الطلب/الحجز/الطلب، ثم العناوين)، ثم بحث مجمّع حسب
-    // نوع المورد ومعرّفه — فصفوف تأكيد الإيصالات (order/booking
-    // receipt_confirmed و payment_confirmed) وصفوف الاشتراكات/
-    // العمولات كانت تُخزَّن بلا resourceName، فظهر «المورد» فارغًا
-    // رغم أن الرقم موجود في التفاصيل أو في الصف الأب.
-    const detailsOf = (r: (typeof rows)[number]): Record<string, unknown> => {
-      const d = r.details as unknown;
-      if (d && typeof d === 'object') return d as Record<string, unknown>;
-      if (typeof d === 'string') {
-        try { return JSON.parse(d) as Record<string, unknown>; } catch { return {}; }
+      const qb = this.audit
+        .createQueryBuilder('a')
+        .leftJoin('users', 'actor', 'actor.id::text = a."actorId"')
+        .where('(a.action ~ :approvalRe OR actor."customRoleId" IS NOT NULL)', {
+          approvalRe: APPROVAL_ACTION_RE.source,
+        })
+        .orderBy('a.createdAt', 'DESC')
+        .take(batchSize)
+        .skip(scanOffset);
+      if (between) {
+        qb.andWhere('a."createdAt" BETWEEN :rangeStart AND :rangeEnd', {
+          rangeStart: between.start,
+          rangeEnd: between.end,
+        });
       }
-      return {};
-    };
-    const resNameById = new Map<string, string>();
-    const collectIds = (type: string) => [...new Set(
-      rows.filter((r) => r.resourceType === type && r.resourceId && UUID_RE.test(r.resourceId)).map((r) => r.resourceId!),
-    )];
-    // OWNER-24 (2026-12-08): نطاق التاجر في قائمة الاعتمادات — صاحب
-    // النشاط يرى اعتمادات أنشطته هو فقط. صفوف تأكيد/رفض إيصالات
-    // الطلبات والحجوزات والاستردادات (order/booking.receipt_confirmed،
-    // order/booking.payment_confirmed، order/booking.refunded،
-    // refund.approved/…) لا تحمل vendorId في التفاصيل، فكان الفلتر
-    // القديم يمرّرها لأي تاجر — فيرى رقم طلب تاجر آخر ومبلغه واسم من
-    // اعتمده. وصفوف بلا مورد أصلًا (user.granted…) كانت تمرّر أيضًا.
-    // الحل: نحلّ التاجر من المورد نفسه بدفعات مجمّعة، وأي صف بلا تاجر
-    // معروف لا يظهر للتاجر أبدًا (للمالك/الموظف فقط، كما يقول التعليق
-    // القديم دون أن ينفّذه).
-    const vendorOfResource = new Map<string, string>();
-    const orderIds = collectIds('order');
-    if (orderIds.length) {
-      for (const o of await this.orders.findBy({ id: In(orderIds) })) { resNameById.set(o.id, o.orderNumber); if (o.vendorId) vendorOfResource.set(o.id, o.vendorId); }
-    }
-    const bookingIds = collectIds('booking');
-    if (bookingIds.length) {
-      for (const b of await this.bookings.findBy({ id: In(bookingIds) })) { resNameById.set(b.id, b.bookingNumber); if (b.vendorId) vendorOfResource.set(b.id, b.vendorId); }
-    }
-    const vendorResIds = collectIds('vendor');
-    if (vendorResIds.length) {
-      for (const v of await this.vendors.findBy({ id: In(vendorResIds) })) { resNameById.set(v.id, v.nameAr); vendorOfResource.set(v.id, v.id); }
-    }
-    const userResIds = collectIds('user');
-    if (userResIds.length) {
-      for (const u of await this.users.findBy({ id: In(userResIds) })) resNameById.set(u.id, u.fullName);
-    }
-    const adIds = collectIds('ad_campaign');
-    if (adIds.length) {
-      for (const a of await this.ads.findBy({ id: In(adIds) })) { resNameById.set(a.id, a.titleAr); if (a.vendorId) vendorOfResource.set(a.id, a.vendorId); }
-    }
-    const subReceiptIds = collectIds('subscription_payment_receipt');
-    if (subReceiptIds.length) {
-      const recs = await this.ds.getRepository(SubscriptionPaymentReceipt).findBy({ id: In(subReceiptIds) });
-      const vIds = [...new Set(recs.map((x) => x.vendorId))];
-      const vById = new Map((await this.vendors.findBy({ id: In(vIds) })).map((v) => [v.id, v.nameAr]));
-      for (const x of recs) {
-        resNameById.set(x.id, `إيصال ${x.receiptNumber ?? ''} — ${vById.get(x.vendorId) ?? ''}`.trim());
-        if (x.vendorId) vendorOfResource.set(x.id, x.vendorId);
+      if (opts.actorId)
+        qb.andWhere('a."actorId" = :actorId', { actorId: opts.actorId });
+      const rows = await qb.getMany();
+      const actorIds = [
+        ...new Set(rows.map((r) => r.actorId).filter((x): x is string => !!x)),
+      ];
+      const actors = actorIds.length
+        ? await this.users.find({ where: actorIds.map((id) => ({ id })) })
+        : [];
+      const actorById = new Map(actors.map((u) => [u.id, u]));
+      // Fix round 2 (D9c) — customRoleId قديمًا كان يحمل اسم الدور لا
+      // UUID؛ وصول اسمٍ إلى استعلام uuid كان يكسر القائمة كلها (500).
+      // مثل listAudit: الـ UUID فقط يصل إلى الاستعلام.
+      const roleIds = [
+        ...new Set(
+          actors
+            .map((u) => u.customRoleId)
+            .filter((x): x is string => !!x && UUID_RE.test(x)),
+        ),
+      ];
+      // أسماء الأدوار المخصصة — تُقرأ من جدول الأدوار مباشرة (بلا وحدة
+      // أدوار كاملة هنا؛ الاسم فقط للعرض).
+      const roleNames = new Map<string, string>();
+      if (roleIds.length) {
+        const roleRows = await this.ds.query<{ id: string; name: string }[]>(
+          'SELECT id, name FROM roles WHERE id = ANY($1)',
+          [roleIds],
+        );
+        for (const r of roleRows) roleNames.set(r.id, r.name);
       }
-    }
-    const subIds = collectIds('subscription');
-    if (subIds.length) {
-      const subs = await this.ds.getRepository(Subscription).findBy({ id: In(subIds) });
-      const vIds = [...new Set(subs.map((x) => x.vendorId))];
-      const vById = new Map((await this.vendors.findBy({ id: In(vIds) })).map((v) => [v.id, v.nameAr]));
-      for (const x of subs) { resNameById.set(x.id, vById.get(x.vendorId) ?? x.id); if (x.vendorId) vendorOfResource.set(x.id, x.vendorId); }
-    }
-    const refundIds = collectIds('refund_request');
-    if (refundIds.length) {
-      for (const rf of await this.refunds.findBy({ id: In(refundIds) })) if (rf.vendorId) vendorOfResource.set(rf.id, rf.vendorId);
-    }
-    // `out` declared before the batch loop (numbering after scope).
-    for (const r of rows) {
-      const actor = r.actorId ? actorById.get(r.actorId) : undefined;
-      const isStaff = !!actor?.customRoleId;
-      const isApprovalAction = APPROVAL_ACTION_RE.test(r.action);
-      if (!isApprovalAction && !isStaff) continue;
-      // نطاق الموظف/التاجر/العميل: الاعتماد يخص نطاقه فقط — الاعتماد
-      // بلا مورد معروف (مثل منح دور) يظهر للمالك/الموظف فقط.
-      // OWNER-24: التاجر يرى صفًا فقط إذا كان تاجره معروفًا ومن أنشطته
-      // — التفاصيل أولًا، ثم التاجر المحلول من المورد؛ بلا تاجر معروف
-      // يُحجب الصف عنه (لا يمرّر كما كان يفعل الفلتر القديم).
-      // Finance audit #30: owner person-filter (kind 'all' +
-      // vendorIds) scopes approvals too, not only vendor scope.
-      if (scope.vendorIds) {
-        const vId = (detailsOf(r)?.vendorId as string | undefined)
-          || (r.resourceId ? vendorOfResource.get(r.resourceId) : undefined);
-        if (!vId || !scope.vendorIds.includes(vId)) continue;
+      // Fix round 2 (D9c) — حلّ اسم المورد لكل صف اعتماد: التفاصيل
+      // أولًا (رقم الطلب/الحجز/الطلب، ثم العناوين)، ثم بحث مجمّع حسب
+      // نوع المورد ومعرّفه — فصفوف تأكيد الإيصالات (order/booking
+      // receipt_confirmed و payment_confirmed) وصفوف الاشتراكات/
+      // العمولات كانت تُخزَّن بلا resourceName، فظهر «المورد» فارغًا
+      // رغم أن الرقم موجود في التفاصيل أو في الصف الأب.
+      const detailsOf = (r: (typeof rows)[number]): Record<string, unknown> => {
+        const d = r.details as unknown;
+        if (d && typeof d === 'object') return d as Record<string, unknown>;
+        if (typeof d === 'string') {
+          try {
+            return JSON.parse(d) as Record<string, unknown>;
+          } catch {
+            return {};
+          }
+        }
+        return {};
+      };
+      const resNameById = new Map<string, string>();
+      const collectIds = (type: string) => [
+        ...new Set(
+          rows
+            .filter(
+              (r) =>
+                r.resourceType === type &&
+                r.resourceId &&
+                UUID_RE.test(r.resourceId),
+            )
+            .map((r) => r.resourceId!),
+        ),
+      ];
+      // OWNER-24 (2026-12-08): نطاق التاجر في قائمة الاعتمادات — صاحب
+      // النشاط يرى اعتمادات أنشطته هو فقط. صفوف تأكيد/رفض إيصالات
+      // الطلبات والحجوزات والاستردادات (order/booking.receipt_confirmed،
+      // order/booking.payment_confirmed، order/booking.refunded،
+      // refund.approved/…) لا تحمل vendorId في التفاصيل، فكان الفلتر
+      // القديم يمرّرها لأي تاجر — فيرى رقم طلب تاجر آخر ومبلغه واسم من
+      // اعتمده. وصفوف بلا مورد أصلًا (user.granted…) كانت تمرّر أيضًا.
+      // الحل: نحلّ التاجر من المورد نفسه بدفعات مجمّعة، وأي صف بلا تاجر
+      // معروف لا يظهر للتاجر أبدًا (للمالك/الموظف فقط، كما يقول التعليق
+      // القديم دون أن ينفّذه).
+      const vendorOfResource = new Map<string, string>();
+      const orderIds = collectIds('order');
+      if (orderIds.length) {
+        for (const o of await this.orders.findBy({ id: In(orderIds) })) {
+          resNameById.set(o.id, o.orderNumber);
+          if (o.vendorId) vendorOfResource.set(o.id, o.vendorId);
+        }
       }
-      if (scope.kind === 'customer' && scope.customerId) {
-        if (r.actorId !== scope.customerId) continue;
+      const bookingIds = collectIds('booking');
+      if (bookingIds.length) {
+        for (const b of await this.bookings.findBy({ id: In(bookingIds) })) {
+          resNameById.set(b.id, b.bookingNumber);
+          if (b.vendorId) vendorOfResource.set(b.id, b.vendorId);
+        }
       }
-      // courier scope already returned [] above (global-gap early return).
-      const det = detailsOf(r);
-      const storedActor = (r.actorName ?? '').trim();
-      out.push({
-        // Stable row id so paged clients can dedupe across pages
-        // (search-export paging contract); additive, shape otherwise same.
-        id: r.id,
-        action: r.action,
-        actorName: redactAuditText(storedActor ? storedActor : (actor?.fullName ?? null)),
-        actorRole: actor
-          ? actor.role === 'admin'
-            ? 'مالك المنصة'
-            : actor.customRoleId
-              ? (roleNames.get(actor.customRoleId) ?? 'موظف')
-              : actor.role === 'vendor' ? 'صاحب نشاط' : actor.role === 'courier' ? 'مندوب توصيل' : 'عميل'
-          : null,
-        time: r.createdAt ? new Date(r.createdAt).toISOString() : '',
-        resourceName: redactAuditText((r.resourceName ?? '').trim()
-          || (det.orderNumber as string | undefined)
-          || (det.bookingNumber as string | undefined)
-          || (det.requestNumber as string | undefined)
-          || (det.titleAr as string | undefined)
-          || (det.nameAr as string | undefined)
-          || (det.vendorName as string | undefined)
-          || (det.userName as string | undefined)
-          || (det.name as string | undefined)
-          || (det.receiptNumber as string | undefined)
-          || (r.resourceId ? (resNameById.get(r.resourceId) ?? null) : null)
-          || null),
-        // Gap audit 2026-12-15: never hand raw audit details to a
-        // scoped vendor/customer (or staff) — recursive redaction.
-        details: redactAuditDetails(det) as Record<string, unknown>,
-      });
-    }
-    if (!scopedApprovals || out.length >= needApprovals || rows.length < batchSize) break;
-    scanOffset += rows.length;
+      const vendorResIds = collectIds('vendor');
+      if (vendorResIds.length) {
+        for (const v of await this.vendors.findBy({ id: In(vendorResIds) })) {
+          resNameById.set(v.id, v.nameAr);
+          vendorOfResource.set(v.id, v.id);
+        }
+      }
+      const userResIds = collectIds('user');
+      if (userResIds.length) {
+        for (const u of await this.users.findBy({ id: In(userResIds) }))
+          resNameById.set(u.id, u.fullName);
+      }
+      const adIds = collectIds('ad_campaign');
+      if (adIds.length) {
+        for (const a of await this.ads.findBy({ id: In(adIds) })) {
+          resNameById.set(a.id, a.titleAr);
+          if (a.vendorId) vendorOfResource.set(a.id, a.vendorId);
+        }
+      }
+      const subReceiptIds = collectIds('subscription_payment_receipt');
+      if (subReceiptIds.length) {
+        const recs = await this.ds
+          .getRepository(SubscriptionPaymentReceipt)
+          .findBy({ id: In(subReceiptIds) });
+        const vIds = [...new Set(recs.map((x) => x.vendorId))];
+        const vById = new Map(
+          (await this.vendors.findBy({ id: In(vIds) })).map((v) => [
+            v.id,
+            v.nameAr,
+          ]),
+        );
+        for (const x of recs) {
+          resNameById.set(
+            x.id,
+            `إيصال ${x.receiptNumber ?? ''} — ${vById.get(x.vendorId) ?? ''}`.trim(),
+          );
+          if (x.vendorId) vendorOfResource.set(x.id, x.vendorId);
+        }
+      }
+      const subIds = collectIds('subscription');
+      if (subIds.length) {
+        const subs = await this.ds
+          .getRepository(Subscription)
+          .findBy({ id: In(subIds) });
+        const vIds = [...new Set(subs.map((x) => x.vendorId))];
+        const vById = new Map(
+          (await this.vendors.findBy({ id: In(vIds) })).map((v) => [
+            v.id,
+            v.nameAr,
+          ]),
+        );
+        for (const x of subs) {
+          resNameById.set(x.id, vById.get(x.vendorId) ?? x.id);
+          if (x.vendorId) vendorOfResource.set(x.id, x.vendorId);
+        }
+      }
+      const refundIds = collectIds('refund_request');
+      if (refundIds.length) {
+        for (const rf of await this.refunds.findBy({ id: In(refundIds) }))
+          if (rf.vendorId) vendorOfResource.set(rf.id, rf.vendorId);
+      }
+      // `out` declared before the batch loop (numbering after scope).
+      for (const r of rows) {
+        const actor = r.actorId ? actorById.get(r.actorId) : undefined;
+        const isStaff = !!actor?.customRoleId;
+        const isApprovalAction = APPROVAL_ACTION_RE.test(r.action);
+        if (!isApprovalAction && !isStaff) continue;
+        // نطاق الموظف/التاجر/العميل: الاعتماد يخص نطاقه فقط — الاعتماد
+        // بلا مورد معروف (مثل منح دور) يظهر للمالك/الموظف فقط.
+        // OWNER-24: التاجر يرى صفًا فقط إذا كان تاجره معروفًا ومن أنشطته
+        // — التفاصيل أولًا، ثم التاجر المحلول من المورد؛ بلا تاجر معروف
+        // يُحجب الصف عنه (لا يمرّر كما كان يفعل الفلتر القديم).
+        // Finance audit #30: owner person-filter (kind 'all' +
+        // vendorIds) scopes approvals too, not only vendor scope.
+        if (scope.vendorIds) {
+          const vId =
+            (detailsOf(r)?.vendorId as string | undefined) ||
+            (r.resourceId ? vendorOfResource.get(r.resourceId) : undefined);
+          if (!vId || !scope.vendorIds.includes(vId)) continue;
+        }
+        if (scope.kind === 'customer' && scope.customerId) {
+          if (r.actorId !== scope.customerId) continue;
+        }
+        // courier scope already returned [] above (global-gap early return).
+        const det = detailsOf(r);
+        const storedActor = (r.actorName ?? '').trim();
+        out.push({
+          // Stable row id so paged clients can dedupe across pages
+          // (search-export paging contract); additive, shape otherwise same.
+          id: r.id,
+          action: r.action,
+          actorName: redactAuditText(
+            storedActor ? storedActor : (actor?.fullName ?? null),
+          ),
+          actorRole: actor
+            ? actor.role === 'admin'
+              ? 'مالك المنصة'
+              : actor.customRoleId
+                ? (roleNames.get(actor.customRoleId) ?? 'موظف')
+                : actor.role === 'vendor'
+                  ? 'صاحب نشاط'
+                  : actor.role === 'courier'
+                    ? 'مندوب توصيل'
+                    : 'عميل'
+            : null,
+          time: r.createdAt ? new Date(r.createdAt).toISOString() : '',
+          resourceName: redactAuditText(
+            (r.resourceName ?? '').trim() ||
+              det.orderNumber ||
+              det.bookingNumber ||
+              det.requestNumber ||
+              det.titleAr ||
+              det.nameAr ||
+              det.vendorName ||
+              det.userName ||
+              det.name ||
+              det.receiptNumber ||
+              (r.resourceId ? (resNameById.get(r.resourceId) ?? null) : null) ||
+              null,
+          ),
+          // Gap audit 2026-12-15: never hand raw audit details to a
+          // scoped vendor/customer (or staff) — recursive redaction.
+          details: redactAuditDetails(det) as Record<string, unknown>,
+        });
+      }
+      if (
+        !scopedApprovals ||
+        out.length >= needApprovals ||
+        rows.length < batchSize
+      )
+        break;
+      scanOffset += rows.length;
     }
     return scopedApprovals ? out.slice(offset, offset + limit) : out;
   }
@@ -3790,30 +5850,44 @@ export class FinanceService {
   // القسم فارغًا مع فجوة موثقة في الرد، ولا يُخترع أي مبلغ.
   private async tableExists(table: string): Promise<boolean> {
     try {
-      const rows = await this.ds.query(
+      const rows = await this.ds.query<{ '?column?': number }[]>(
         `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1`,
         [table],
       );
       return rows.length > 0;
-    } catch { return false; }
+    } catch {
+      return false;
+    }
   }
 
   private async columnExists(table: string, column: string): Promise<boolean> {
     try {
-      const rows = await this.ds.query(
+      const rows = await this.ds.query<{ '?column?': number }[]>(
         `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
         [table, column],
       );
       return rows.length > 0;
-    } catch { return false; }
+    } catch {
+      return false;
+    }
   }
 
   async receivables(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
     // فلاتر المستحقات (2026-12-15): تحقق صريح — قيمة فاسدة 400
     // عربي، أبدًا تجاهل صامت يرجّع الكل. التاريخ على dueDate.
     const range = this.parseRange(q);
-    if (q.kind && !['subscription', 'installment', 'delivery_company',
-      'employee_commission', 'refund', 'salary_rent', 'settlement'].includes(q.kind)) {
+    if (
+      q.kind &&
+      ![
+        'subscription',
+        'installment',
+        'delivery_company',
+        'employee_commission',
+        'refund',
+        'salary_rent',
+        'settlement',
+      ].includes(q.kind)
+    ) {
       throw new BadRequestException('نوع المستحق غير صحيح');
     }
     if (q.side && !['due_to_us', 'due_from_us'].includes(q.side)) {
@@ -3828,11 +5902,13 @@ export class FinanceService {
     const notes: { code: string; message: string }[] = [
       {
         code: 'installment_model',
-        message: 'بواقي الأقساط تُقرأ من حالة الدفع الجزئي على main؛ عند الدمج مع فرع سياسة دفع التاجر (fix-vendor-payment-policy) تُؤخذ طريقة تحصيل الباقي (كاش/أونلاين عند الحضور) من لقطة الحجز (bookingPaymentParts).',
+        message:
+          'بواقي الأقساط تُقرأ من حالة الدفع الجزئي على main؛ عند الدمج مع فرع سياسة دفع التاجر (fix-vendor-payment-policy) تُؤخذ طريقة تحصيل الباقي (كاش/أونلاين عند الحضور) من لقطة الحجز (bookingPaymentParts).',
       },
       {
         code: 'refund_loop',
-        message: 'الاستردادات المعلّقة تُقرأ من سجلات RF-... الحالية؛ عند الدمج مع فرع دورة الاسترداد الكاملة (fix-refund-loop) تنقسم إلى «بانتظار دفع التاجر» و«بانتظار تأكيد العميل» (بعد تسجيل الإيصال) وتسقط المُسوّاة من القائمة.',
+        message:
+          'الاستردادات المعلّقة تُقرأ من سجلات RF-... الحالية؛ عند الدمج مع فرع دورة الاسترداد الكاملة (fix-refund-loop) تنقسم إلى «بانتظار دفع التاجر» و«بانتظار تأكيد العميل» (بعد تسجيل الإيصال) وتسقط المُسوّاة من القائمة.',
       },
     ];
     const items: ReceivableItem[] = [];
@@ -3857,8 +5933,13 @@ export class FinanceService {
     if (vendors.length) {
       const vIds = vendors.map((v) => v.id);
       const [subs, pays, plans, history] = await Promise.all([
-        this.subscriptions.find({ where: vIds.map((id) => ({ vendorId: id })), order: { startsAt: 'ASC' } }),
-        this.subPayments.find({ where: vIds.map((id) => ({ vendorId: id, kind: 'subscription' })) }),
+        this.subscriptions.find({
+          where: vIds.map((id) => ({ vendorId: id })),
+          order: { startsAt: 'ASC' },
+        }),
+        this.subPayments.find({
+          where: vIds.map((id) => ({ vendorId: id, kind: 'subscription' })),
+        }),
         this.plans.find(),
         this.priceHistory.find(),
       ]);
@@ -3868,15 +5949,18 @@ export class FinanceService {
       const histByPlan = new Map<string, PlanPriceHistory[]>();
       for (const s of subs) {
         const l = subsByVendor.get(s.vendorId) ?? [];
-        l.push(s); subsByVendor.set(s.vendorId, l);
+        l.push(s);
+        subsByVendor.set(s.vendorId, l);
       }
       for (const p of pays) {
         const l = paysByVendor.get(p.vendorId) ?? [];
-        l.push(p); paysByVendor.set(p.vendorId, l);
+        l.push(p);
+        paysByVendor.set(p.vendorId, l);
       }
       for (const h of history) {
         const l = histByPlan.get(h.planId) ?? [];
-        l.push(h); histByPlan.set(h.planId, l);
+        l.push(h);
+        histByPlan.set(h.planId, l);
       }
       for (const v of vendors) {
         // نفس فلتر subscriberRows في تقرير المستحقات (duesSummary):
@@ -3886,15 +5970,22 @@ export class FinanceService {
         if (!vSubs.length) continue;
         const latest = vSubs[vSubs.length - 1];
         const plan = planById.get(latest.planId);
-        items.push(...subscriptionArrears({
-          vendorId: v.id, vendorName: v.nameAr,
-          planName: plan?.nameAr ?? null,
-          planPrice: plan ? Number(plan.priceMonthly) : null,
-          priceHistory: histByPlan.get(latest.planId) ?? [],
-          subs: vSubs.map((s) => ({ startsAt: s.startsAt })),
-          payments: (paysByVendor.get(v.id) ?? []).map((p) => ({ periodStart: p.periodStart, paidAt: p.paidAt })),
-          revenueModel: v.revenueModel, today,
-        }));
+        items.push(
+          ...subscriptionArrears({
+            vendorId: v.id,
+            vendorName: v.nameAr,
+            planName: plan?.nameAr ?? null,
+            planPrice: plan ? Number(plan.priceMonthly) : null,
+            priceHistory: histByPlan.get(latest.planId) ?? [],
+            subs: vSubs.map((s) => ({ startsAt: s.startsAt })),
+            payments: (paysByVendor.get(v.id) ?? []).map((p) => ({
+              periodStart: p.periodStart,
+              paidAt: p.paidAt,
+            })),
+            revenueModel: v.revenueModel,
+            today,
+          }),
+        );
       }
     }
 
@@ -3902,10 +5993,22 @@ export class FinanceService {
     // بواقي الحجوزات: جزئي الدفع + من قدّم إيصال الباقي بعد عربون
     // (receipt_submitted/awaiting) — الباقي مستحق حتى تأكيد الإيصال.
     const partialBookings = await this.bookings.find({
-      where: { paymentStatus: In(['partially_paid', 'receipt_submitted', 'awaiting_payment_confirmation']) },
+      where: {
+        paymentStatus: In([
+          'partially_paid',
+          'receipt_submitted',
+          'awaiting_payment_confirmation',
+        ]),
+      },
     });
     if (partialBookings.length) {
-      const resIds = [...new Set(partialBookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
+      const resIds = [
+        ...new Set(
+          partialBookings
+            .map((b) => b.resourceId)
+            .filter((x): x is string => !!x),
+        ),
+      ];
       const resRows = resIds.length
         ? await this.resources.find({ where: resIds.map((id) => ({ id })) })
         : [];
@@ -3913,19 +6016,29 @@ export class FinanceService {
       const custIds = [...new Set(partialBookings.map((b) => b.userId))];
       const names = await userName(custIds);
       for (const b of partialBookings) {
-        const vendorId = b.vendorId ?? (b.resourceId ? resById.get(b.resourceId)?.vendorId ?? null : null);
+        const vendorId =
+          b.vendorId ??
+          (b.resourceId ? (resById.get(b.resourceId)?.vendorId ?? null) : null);
         if (!vendorId) continue;
         if (myVendorIds && !myVendorIds.includes(vendorId)) continue;
         if (scope.kind === 'customer' || scope.kind === 'courier') continue;
-        const v = vendorById.get(vendorId)
-          ?? await this.vendors.findOne({ where: { id: vendorId } });
+        const v =
+          vendorById.get(vendorId) ??
+          (await this.vendors.findOne({ where: { id: vendorId } }));
         if (v) vendorById.set(v.id, v);
         const item = bookingInstallmentBalance({
-          id: b.id, bookingNumber: b.bookingNumber, vendorId,
-          vendorName: v?.nameAr ?? null, customerId: b.userId,
+          id: b.id,
+          bookingNumber: b.bookingNumber,
+          vendorId,
+          vendorName: v?.nameAr ?? null,
+          customerId: b.userId,
           customerName: names.get(b.userId) ?? null,
-          totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
-          date: b.date, status: b.status, paymentStatus: b.paymentStatus, today,
+          totalPrice: Number(b.totalPrice),
+          paidAmount: Number(b.paidAmount ?? 0),
+          date: b.date,
+          status: b.status,
+          paymentStatus: b.paymentStatus,
+          today,
         });
         if (item) items.push(item);
       }
@@ -3941,15 +6054,24 @@ export class FinanceService {
       // المجموعة من مستحقات COD. تُحمَّل التوصيلات المنفذة وتُفهرس
       // بكل طلبات مجموعتها.
       const codOrderIds = new Set(codOrders.map((o) => o.id));
-      const dels = (await this.deliveries.find({ where: { status: 'delivered' } }))
-        .filter((d) => [d.orderId, ...(d.groupOrderIds ?? [])].some((oid) => codOrderIds.has(oid)));
+      const dels = (
+        await this.deliveries.find({ where: { status: 'delivered' } })
+      ).filter((d) =>
+        [d.orderId, ...(d.groupOrderIds ?? [])].some((oid) =>
+          codOrderIds.has(oid),
+        ),
+      );
       const delByOrder = new Map<string, (typeof dels)[number]>();
       for (const d of dels) {
         for (const oid of [d.orderId, ...(d.groupOrderIds ?? [])]) {
           if (oid && !delByOrder.has(oid)) delByOrder.set(oid, d);
         }
       }
-      const courierIds = [...new Set(dels.map((d) => d.courierId).filter((x): x is string => !!x))];
+      const courierIds = [
+        ...new Set(
+          dels.map((d) => d.courierId).filter((x): x is string => !!x),
+        ),
+      ];
       const courierRows = courierIds.length
         ? await this.couriers.find({ where: courierIds.map((id) => ({ id })) })
         : [];
@@ -3957,32 +6079,59 @@ export class FinanceService {
       const courierUserNames = await userName(courierRows.map((c) => c.userId));
       // فكرة 2: نقدية بحوزة مندوب شركة تظهر لشركته (التاجر) كمان،
       // مش للتاجر صاحب الطلب بس — ذمة مناديبها جزء من تقاريرها.
-      const codCompanyIds = [...new Set(courierRows.map((c) => c.companyId).filter((x): x is string => !!x))];
+      const codCompanyIds = [
+        ...new Set(
+          courierRows.map((c) => c.companyId).filter((x): x is string => !!x),
+        ),
+      ];
       const codCompanies = codCompanyIds.length
-        ? await this.companies.find({ where: codCompanyIds.map((id) => ({ id })) })
+        ? await this.companies.find({
+            where: codCompanyIds.map((id) => ({ id })),
+          })
         : [];
-      const companyVendorById = new Map(codCompanies.map((c) => [c.id, c.vendorId ?? null]));
+      const companyVendorById = new Map(
+        codCompanies.map((c) => [c.id, c.vendorId ?? null]),
+      );
       for (const o of codOrders) {
         const d = delByOrder.get(o.id);
         if (!d || !d.courierId) continue;
-        if (scope.kind === 'courier' && scope.courierId !== d.courierId) continue;
+        if (scope.kind === 'courier' && scope.courierId !== d.courierId)
+          continue;
         if (!o.vendorId) continue; // طلب مفتوح بلا تاجر: لا كاش تاجر معلّق هنا.
         const c = courierById.get(d.courierId);
-        const courierCompanyVendorId = c?.companyId ? companyVendorById.get(c.companyId) : null;
-        if (myVendorIds && !myVendorIds.includes(o.vendorId)
-          && !(courierCompanyVendorId && myVendorIds.includes(courierCompanyVendorId))) continue;
-        const v = vendorById.get(o.vendorId)
-          ?? await this.vendors.findOne({ where: { id: o.vendorId } });
+        const courierCompanyVendorId = c?.companyId
+          ? companyVendorById.get(c.companyId)
+          : null;
+        if (
+          myVendorIds &&
+          !myVendorIds.includes(o.vendorId) &&
+          !(
+            courierCompanyVendorId &&
+            myVendorIds.includes(courierCompanyVendorId)
+          )
+        )
+          continue;
+        const v =
+          vendorById.get(o.vendorId) ??
+          (await this.vendors.findOne({ where: { id: o.vendorId } }));
         if (v) vendorById.set(v.id, v);
         const item = codCashHeld({
-          orderId: o.id, orderNumber: o.orderNumber, total: Number(o.total),
+          orderId: o.id,
+          orderNumber: o.orderNumber,
+          total: Number(o.total),
           walletCreditApplied: Number(o.walletCreditApplied ?? 0),
-          vendorId: o.vendorId, vendorName: v?.nameAr ?? null,
-          orderStatus: o.status, paymentStatus: o.paymentStatus,
+          vendorId: o.vendorId,
+          vendorName: v?.nameAr ?? null,
+          orderStatus: o.status,
+          paymentStatus: o.paymentStatus,
           paymentMethod: o.paymentMethod ?? null,
-          delivery: { courierId: d.courierId, deliveredAt: d.deliveredAt ?? null },
+          delivery: {
+            courierId: d.courierId,
+            deliveredAt: d.deliveredAt ?? null,
+          },
           courierName: c ? (courierUserNames.get(c.userId) ?? null) : null,
-          companyName: c?.company ?? null, today,
+          companyName: c?.company ?? null,
+          today,
         });
         if (item) items.push(item);
       }
@@ -3990,67 +6139,100 @@ export class FinanceService {
 
     // ---- 4) استردادات معلّقة (وعليه — التاجر مدين للعميل) ----
     const pendingRefunds = await this.refunds.find({
-      where: { status: In(['pending', 'approved', 'cash_pending_admin', 'disputed']) },
+      where: {
+        status: In(['pending', 'approved', 'cash_pending_admin', 'disputed']),
+      },
       order: { createdAt: 'ASC' },
     });
     // تدقيق 2026-12-10: مبلغ المعتمد هو المتبقي في المحفظة
     // (مجموع wallet_ledger للطلب) لا مبلغ الطلب كله — المسدّد
     // جزئيًا/كليًا كان يظهر بكامل مبلغه في المستحقات.
-    const walletSums: { refundRequestId: string; s: string }[] = pendingRefunds.length
-      ? await this.ds.query(
-        `SELECT "refundRequestId", SUM(amount) AS s FROM wallet_ledger WHERE "refundRequestId" = ANY($1) GROUP BY "refundRequestId"`,
-        [pendingRefunds.map((r) => r.id)],
-      )
-      : [];
-    const remainingByRefund = new Map(walletSums.map((w) => [w.refundRequestId, round2(Number(w.s ?? 0))]));
+    const walletSums: { refundRequestId: string; s: string }[] =
+      pendingRefunds.length
+        ? await this.ds.query(
+            `SELECT "refundRequestId", SUM(amount) AS s FROM wallet_ledger WHERE "refundRequestId" = ANY($1) GROUP BY "refundRequestId"`,
+            [pendingRefunds.map((r) => r.id)],
+          )
+        : [];
+    const remainingByRefund = new Map(
+      walletSums.map((w) => [w.refundRequestId, round2(Number(w.s ?? 0))]),
+    );
     if (pendingRefunds.length && scope.kind !== 'courier') {
       const custIds = [...new Set(pendingRefunds.map((r) => r.userId))];
       const names = await userName(custIds);
       for (const r of pendingRefunds) {
         if (myVendorIds && !myVendorIds.includes(r.vendorId)) continue;
-        if (scope.kind === 'customer' && scope.customerId !== r.userId) continue;
-        const v = vendorById.get(r.vendorId)
-          ?? await this.vendors.findOne({ where: { id: r.vendorId } });
+        if (scope.kind === 'customer' && scope.customerId !== r.userId)
+          continue;
+        const v =
+          vendorById.get(r.vendorId) ??
+          (await this.vendors.findOne({ where: { id: r.vendorId } }));
         if (v) vendorById.set(v.id, v);
         const item = pendingRefundItem({
-          id: r.id, requestNumber: r.requestNumber, vendorId: r.vendorId,
+          id: r.id,
+          requestNumber: r.requestNumber,
+          vendorId: r.vendorId,
           vendorName: r.vendorName ?? v?.nameAr ?? null,
-          customerId: r.userId, customerName: names.get(r.userId) ?? null,
-          kind: r.kind, orderNumber: r.orderNumber ?? null,
+          customerId: r.userId,
+          customerName: names.get(r.userId) ?? null,
+          kind: r.kind,
+          orderNumber: r.orderNumber ?? null,
           bookingNumber: r.bookingNumber ?? null,
-          amount: r.status === 'pending'
-            ? Number(r.amount)
-            : Math.max(0, remainingByRefund.get(r.id) ?? Number(r.amount)),
-          status: r.status, ruleLabelAr: r.ruleLabelAr ?? null,
-          proofImageUrl: r.proofImageUrl ?? null, proofNote: r.proofNote ?? null,
-          createdAt: r.createdAt, today,
+          amount:
+            r.status === 'pending'
+              ? Number(r.amount)
+              : Math.max(0, remainingByRefund.get(r.id) ?? Number(r.amount)),
+          status: r.status,
+          ruleLabelAr: r.ruleLabelAr ?? null,
+          proofImageUrl: r.proofImageUrl ?? null,
+          proofNote: r.proofNote ?? null,
+          createdAt: r.createdAt,
+          today,
         });
         if (item) items.push(item);
       }
     }
 
     // ---- 5) عمولات موظفين مستحقة (وعليه) — نموذج الفرع الشقيق، دفاعيًا ----
-    const empModelPresent = (await this.tableExists('employee_commission_rates'))
-      && (await this.tableExists('employee_commission_payments'))
-      && (await this.columnExists('vendors', 'recruitedByEmployeeId'));
+    const empModelPresent =
+      (await this.tableExists('employee_commission_rates')) &&
+      (await this.tableExists('employee_commission_payments')) &&
+      (await this.columnExists('vendors', 'recruitedByEmployeeId'));
     if (!empModelPresent) {
       gaps.push({
         code: 'employee_commission_model',
-        message: 'عمولات الموظفين: نموذج الإحالة (فرع fix-employee-referral-commission) غير مدمج بعد — لا توجد عمولات محسوبة هنا، والأرقام لا تُخترع.',
+        message:
+          'عمولات الموظفين: نموذج الإحالة (فرع fix-employee-referral-commission) غير مدمج بعد — لا توجد عمولات محسوبة هنا، والأرقام لا تُخترع.',
       });
     } else if (isAll || scope.kind !== 'customer') {
       // الموظف المتصل يرى عمولته هو فقط؛ المالك يرى الكل.
-      const meEmployee = await this.employees.findOne({ where: { userId: user.id } });
-      const ratesRows: { employeeId: string; ratePercent: string; effectiveFrom: Date }[] =
-        await this.ds.query(`SELECT "employeeId", "ratePercent", "effectiveFrom" FROM employee_commission_rates ORDER BY "effectiveFrom" ASC`);
-      const paidRows: { employeeId: string; fromDate: string; toDate: string }[] =
-        await this.ds.query(`SELECT "employeeId", "fromDate", "toDate" FROM employee_commission_payments`);
+      const meEmployee = await this.employees.findOne({
+        where: { userId: user.id },
+      });
+      const ratesRows: {
+        employeeId: string;
+        ratePercent: string;
+        effectiveFrom: Date;
+      }[] = await this.ds.query(
+        `SELECT "employeeId", "ratePercent", "effectiveFrom" FROM employee_commission_rates ORDER BY "effectiveFrom" ASC`,
+      );
+      const paidRows: {
+        employeeId: string;
+        fromDate: string;
+        toDate: string;
+      }[] = await this.ds.query(
+        `SELECT "employeeId", "fromDate", "toDate" FROM employee_commission_payments`,
+      );
       const recruited: { id: string; recruitedByEmployeeId: string }[] =
-        await this.ds.query(`SELECT id, "recruitedByEmployeeId" FROM vendors WHERE "recruitedByEmployeeId" IS NOT NULL`);
+        await this.ds.query(
+          `SELECT id, "recruitedByEmployeeId" FROM vendors WHERE "recruitedByEmployeeId" IS NOT NULL`,
+        );
       const employeeIds = [...new Set(ratesRows.map((r) => r.employeeId))];
       const visibleEmployees = isAll
         ? employeeIds
-        : meEmployee ? employeeIds.filter((id) => id === meEmployee.id) : [];
+        : meEmployee
+          ? employeeIds.filter((id) => id === meEmployee.id)
+          : [];
       if (recruited.length && visibleEmployees.length) {
         const vendorIds = recruited.map((v) => v.id);
         // تدقيق 2026-12-10: نفس أساس تقرير العمولات — محصّل
@@ -4062,60 +6244,115 @@ export class FinanceService {
         const soldBookingRows = await this.bookings.find({
           where: vendorIds.map((id) => ({ vendorId: id })),
         });
-        const approvedRefundRows = await this.refunds.createQueryBuilder('r')
+        const approvedRefundRows = await this.refunds
+          .createQueryBuilder('r')
           .where('r."vendorId" IN (:...vids)', { vids: vendorIds })
-          .andWhere('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] })
+          .andWhere('r.status IN (:...st)', {
+            st: [...APPROVED_REFUND_STATUSES],
+          })
           .getMany();
-        const empRows = await this.employees.find({ where: visibleEmployees.map((id) => ({ id })) });
+        const empRows = await this.employees.find({
+          where: visibleEmployees.map((id) => ({ id })),
+        });
         const empUserNames = await userName(empRows.map((e) => e.userId));
-        const vendorNames = new Map(vendorById.size
-          ? [...vendorById.values()].map((v) => [v.id, v.nameAr] as [string, string])
-          : []);
+        const vendorNames = new Map(
+          vendorById.size
+            ? [...vendorById.values()].map(
+                (v) => [v.id, v.nameAr] as [string, string],
+              )
+            : [],
+        );
         if (!vendorNames.size) {
-          const vRows = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+          const vRows = await this.vendors.find({
+            where: vendorIds.map((id) => ({ id })),
+          });
           for (const v of vRows) vendorNames.set(v.id, v.nameAr);
         }
         for (const empId of visibleEmployees) {
-          const myVendors = recruited.filter((v) => v.recruitedByEmployeeId === empId).map((v) => v.id);
+          const myVendors = recruited
+            .filter((v) => v.recruitedByEmployeeId === empId)
+            .map((v) => v.id);
           if (!myVendors.length) continue;
           const emp = empRows.find((e) => e.id === empId);
           const item = employeeCommissionDue({
             employeeId: empId,
-            employeeName: emp ? (empUserNames.get(emp.userId) ?? emp.jobTitle) : null,
-            rates: ratesRows.filter((r) => r.employeeId === empId)
-              .map((r) => ({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom })),
+            employeeName: emp
+              ? (empUserNames.get(emp.userId) ?? emp.jobTitle)
+              : null,
+            rates: ratesRows
+              .filter((r) => r.employeeId === empId)
+              .map((r) => ({
+                ratePercent: Number(r.ratePercent),
+                effectiveFrom: r.effectiveFrom,
+              })),
             orders: [
-              ...soldOrderRows.filter((o) => o.vendorId && myVendors.includes(o.vendorId) && isSoldOrderStatus(o.status))
+              ...soldOrderRows
+                .filter(
+                  (o) =>
+                    o.vendorId &&
+                    myVendors.includes(o.vendorId) &&
+                    isSoldOrderStatus(o.status),
+                )
                 .map((o) => ({
-                  vendorId: o.vendorId!, status: o.status, createdAt: o.createdAt,
+                  vendorId: o.vendorId!,
+                  status: o.status,
+                  createdAt: o.createdAt,
                   total: employeeOrderCollected({
-                    status: o.status, paymentMethod: o.paymentMethod ?? null,
-                    paymentStatus: o.paymentStatus, total: Number(o.total),
+                    status: o.status,
+                    paymentMethod: o.paymentMethod ?? null,
+                    paymentStatus: o.paymentStatus,
+                    total: Number(o.total),
                     subtotal: Number(o.subtotal),
-                    cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
-                    originalTotal: approvedRefundRows.find((r) => r.orderId === o.id)?.originalTotal != null
-                      ? Number(approvedRefundRows.find((r) => r.orderId === o.id)!.originalTotal) : null,
+                    cashOnDeliveryFee: Number(
+                      o.cashOnDeliveryFee ?? o.deliveryFee ?? 0,
+                    ),
+                    originalTotal:
+                      approvedRefundRows.find((r) => r.orderId === o.id)
+                        ?.originalTotal != null
+                        ? Number(
+                            approvedRefundRows.find((r) => r.orderId === o.id)!
+                              .originalTotal,
+                          )
+                        : null,
                     paymentModeSnapshot: o.paymentModeSnapshot ?? null,
                     amountDueNow: o.amountDueNow ?? null,
                     balanceDue: o.balanceDue ?? null,
                   }),
                 })),
-              ...soldBookingRows.filter((b) => b.vendorId && myVendors.includes(b.vendorId) && isSoldBookingStatus(b.status))
-                .flatMap((b) => bookingPaymentParts({
-                  paidAmount: Number(b.paidAmount ?? 0),
-                  paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
-                  paidCashAmount: Number(b.paidCashAmount ?? 0),
-                  paidAt: b.paidAt ?? null, balancePaidAt: b.balancePaidAt ?? null,
-                }).map((part) => ({
-                  vendorId: b.vendorId!, total: part.amount, status: 'delivered',
-                  createdAt: part.at ?? b.paidAt ?? b.createdAt,
-                }))),
+              ...soldBookingRows
+                .filter(
+                  (b) =>
+                    b.vendorId &&
+                    myVendors.includes(b.vendorId) &&
+                    isSoldBookingStatus(b.status),
+                )
+                .flatMap((b) =>
+                  bookingPaymentParts({
+                    paidAmount: Number(b.paidAmount ?? 0),
+                    paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+                    paidCashAmount: Number(b.paidCashAmount ?? 0),
+                    paidAt: b.paidAt ?? null,
+                    balancePaidAt: b.balancePaidAt ?? null,
+                  }).map((part) => ({
+                    vendorId: b.vendorId!,
+                    total: part.amount,
+                    status: 'delivered',
+                    createdAt: part.at ?? b.paidAt ?? b.createdAt,
+                  })),
+                ),
             ],
-            refunds: approvedRefundRows.filter((r) => myVendors.includes(r.vendorId))
-              .map((r) => ({ vendorId: r.vendorId, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),
-            paidPeriods: paidRows.filter((p) => p.employeeId === empId)
+            refunds: approvedRefundRows
+              .filter((r) => myVendors.includes(r.vendorId))
+              .map((r) => ({
+                vendorId: r.vendorId,
+                amount: Number(r.amount),
+                at: r.reviewedAt ?? r.createdAt,
+              })),
+            paidPeriods: paidRows
+              .filter((p) => p.employeeId === empId)
               .map((p) => ({ fromDate: p.fromDate, toDate: p.toDate })),
-            vendorNames, today,
+            vendorNames,
+            today,
           });
           if (item) items.push(item);
         }
@@ -4123,62 +6360,93 @@ export class FinanceService {
     }
 
     // ---- 6) رواتب/إيجارات قرب موعدها (وعليه) — نموذج الفرع الشقيق، دفاعيًا ----
-    const salaryModelPresent = (await this.columnExists('platform_costs', 'categoryId'))
-      && (await this.tableExists('expense_categories'));
+    const salaryModelPresent =
+      (await this.columnExists('platform_costs', 'categoryId')) &&
+      (await this.tableExists('expense_categories'));
     if (!salaryModelPresent) {
       gaps.push({
         code: 'salary_rent_model',
-        message: 'الرواتب/الإيجارات: فئات المصروفات (فرع fix-company-expenses) غير مدمجة بعد — لا توجد مصروفات مجدولة هنا، والأرقام لا تُخترع.',
+        message:
+          'الرواتب/الإيجارات: فئات المصروفات (فرع fix-company-expenses) غير مدمجة بعد — لا توجد مصروفات مجدولة هنا، والأرقام لا تُخترع.',
       });
     } else if (isAll) {
       const horizon = new Date(`${today}T00:00:00`);
       horizon.setDate(horizon.getDate() + 30);
       const horizonKey = dayKey(horizon) ?? today;
-      const schedRows: { id: string; label: string; amount: string; date: string | Date; categoryName: string | null }[] =
-        await this.ds.query(
-          `SELECT pc.id, pc.label, pc.amount, pc.date, ec.name AS "categoryName" FROM platform_costs pc LEFT JOIN expense_categories ec ON ec.id = pc."categoryId" WHERE pc.date >= $1 AND pc.date <= $2 ORDER BY pc.date ASC`,
-          [today, horizonKey],
-        );
+      const schedRows: {
+        id: string;
+        label: string;
+        amount: string;
+        date: string | Date;
+        categoryName: string | null;
+      }[] = await this.ds.query(
+        `SELECT pc.id, pc.label, pc.amount, pc.date, ec.name AS "categoryName" FROM platform_costs pc LEFT JOIN expense_categories ec ON ec.id = pc."categoryId" WHERE pc.date >= $1 AND pc.date <= $2 ORDER BY pc.date ASC`,
+        [today, horizonKey],
+      );
       // الاستعلام الخام يعيد عمود date ككائن Date لا كنص (node-postgres)
       // — يُطبَّع إلى YYYY-MM-DD قبل الدخول في البند، وإلا خرج في الرد
       // كنص ISO كامل ('2026-12-12T22:00:00.000Z') وكسر إدخال التنبيه
       // (varchar(10)) عند الفحص.
-      items.push(...salaryRentDue(schedRows.map((r) => ({
-        id: r.id, label: r.label, amount: Number(r.amount), date: dayKey(r.date) ?? today, categoryName: r.categoryName,
-      })), today));
+      items.push(
+        ...salaryRentDue(
+          schedRows.map((r) => ({
+            id: r.id,
+            label: r.label,
+            amount: Number(r.amount),
+            date: dayKey(r.date) ?? today,
+            categoryName: r.categoryName,
+          })),
+          today,
+        ),
+      );
     }
 
     // ---- 7) تسويات تجار بانتظار الصرف (وعليه) ----
     if (isAll || myVendorIds) {
       const stRows = await this.settlements.find({
-        where: { status: 'review' }, order: { createdAt: 'ASC' },
+        where: { status: 'review' },
+        order: { createdAt: 'ASC' },
       });
       for (const s of stRows) {
         if (myVendorIds && !myVendorIds.includes(s.vendorId)) continue;
         const net = round2(Number(s.net) || 0);
         if (!(net > 0)) continue;
-        const v = vendorById.get(s.vendorId)
-          ?? await this.vendors.findOne({ where: { id: s.vendorId } });
+        const v =
+          vendorById.get(s.vendorId) ??
+          (await this.vendors.findOne({ where: { id: s.vendorId } }));
         if (v) vendorById.set(v.id, v);
         items.push({
           id: `setl:${s.id}`,
-          kind: 'settlement', side: 'due_from_us', amount: net,
-          dueDate: dayKey(s.createdAt) ?? today, status: 'due',
-          debtorName: 'المنصة', debtorId: null,
-          creditorName: v?.nameAr ?? null, creditorId: s.vendorId,
+          kind: 'settlement',
+          side: 'due_from_us',
+          amount: net,
+          dueDate: dayKey(s.createdAt) ?? today,
+          status: 'due',
+          debtorName: 'المنصة',
+          debtorId: null,
+          creditorName: v?.nameAr ?? null,
+          creditorId: s.vendorId,
           ref: s.period,
           label: `تسوية ${v?.nameAr ?? 'تاجر'} — فترة ${s.period}`,
-          details: { period: s.period, sales: Number(s.sales), refundsAmt: Number(s.refundsAmt) },
+          details: {
+            period: s.period,
+            sales: Number(s.sales),
+            refundsAmt: Number(s.refundsAmt),
+          },
         });
       }
     }
 
     // الترتيب: المتأخر أولًا، ثم الأقرب استحقاقًا.
-    const rank = (i: ReceivableItem) => (i.status === 'overdue' ? 0 : i.status === 'due' ? 1 : 2);
-    const sortItems = (list: ReceivableItem[]) => list.sort((a, b) =>
-      rank(a) - rank(b)
-      || (a.dueDate ?? '').localeCompare(b.dueDate ?? '')
-      || b.amount - a.amount);
+    const rank = (i: ReceivableItem) =>
+      i.status === 'overdue' ? 0 : i.status === 'due' ? 1 : 2;
+    const sortItems = (list: ReceivableItem[]) =>
+      list.sort(
+        (a, b) =>
+          rank(a) - rank(b) ||
+          (a.dueDate ?? '').localeCompare(b.dueDate ?? '') ||
+          b.amount - a.amount,
+      );
     // نفس الفلاتر على العنوان والتفصيل والتصدير: التضييق هنا
     // مرة واحدة بعد فرض النطاق، والإجماليات من البنود المفلترة
     // نفسها — فلتر بلا مطابقة = بنود فارغة وإجماليات صفر.
@@ -4186,7 +6454,8 @@ export class FinanceService {
     let allowedVendorIds: Set<string> | null = null;
     if (q.vendorId?.trim() || q.ownerId?.trim() || q.category?.trim()) {
       const [allVendors, cats] = await Promise.all([
-        this.vendors.find(), this.categories.find(),
+        this.vendors.find(),
+        this.categories.find(),
       ]);
       let set: Set<string> | null = null;
       const intersect = (next: Set<string>) => {
@@ -4194,41 +6463,77 @@ export class FinanceService {
       };
       if (q.vendorId?.trim()) {
         const vid = q.vendorId.trim();
-        intersect(new Set(allVendors.filter((v) => v.id === vid).map((v) => v.id)));
+        intersect(
+          new Set(allVendors.filter((v) => v.id === vid).map((v) => v.id)),
+        );
       }
       if (q.ownerId?.trim()) {
         const oid = q.ownerId.trim();
-        intersect(new Set(allVendors.filter((v) => v.ownerId === oid).map((v) => v.id)));
+        intersect(
+          new Set(allVendors.filter((v) => v.ownerId === oid).map((v) => v.id)),
+        );
       }
       if (q.category?.trim()) {
         const raw = q.category.trim();
-        const cat = cats.find((c) => c.id === raw
-          || c.slug.toLowerCase() === raw.toLowerCase() || c.nameAr.trim() === raw);
-        intersect(new Set(cat
-          ? allVendors.filter((v) => v.categoryId === cat.id).map((v) => v.id)
-          : []));
+        const cat = cats.find(
+          (c) =>
+            c.id === raw ||
+            c.slug.toLowerCase() === raw.toLowerCase() ||
+            c.nameAr.trim() === raw,
+        );
+        intersect(
+          new Set(
+            cat
+              ? allVendors
+                  .filter((v) => v.categoryId === cat.id)
+                  .map((v) => v.id)
+              : [],
+          ),
+        );
       }
       allowedVendorIds = set ?? new Set<string>();
     }
-    const filtered = filterReceivableItems(items,
-      { from: range.from ?? undefined, to: range.to ?? undefined,
-        kind: q.kind, side: q.side, status: q.status, q: q.q },
-      narrow, allowedVendorIds);
+    const filtered = filterReceivableItems(
+      items,
+      {
+        from: range.from ?? undefined,
+        to: range.to ?? undefined,
+        kind: q.kind,
+        side: q.side,
+        status: q.status,
+        q: q.q,
+      },
+      narrow,
+      allowedVendorIds,
+    );
     const dueToUs = sortItems(filtered.filter((i) => i.side === 'due_to_us'));
-    const dueFromUs = sortItems(filtered.filter((i) => i.side === 'due_from_us'));
+    const dueFromUs = sortItems(
+      filtered.filter((i) => i.side === 'due_from_us'),
+    );
     const totals = receivablesTotals(filtered);
     return {
       asOf: today,
       scope: scope.kind,
-      dueToUs: { total: totals.dueToUs, count: totals.countToUs, items: dueToUs },
-      dueFromUs: { total: totals.dueFromUs, count: totals.countFromUs, items: dueFromUs },
+      dueToUs: {
+        total: totals.dueToUs,
+        count: totals.countToUs,
+        items: dueToUs,
+      },
+      dueFromUs: {
+        total: totals.dueFromUs,
+        count: totals.countFromUs,
+        items: dueFromUs,
+      },
       totals,
       filters: {
         ...reportFiltersEcho(q, null),
-        kind: q.kind ?? null, side: q.side ?? null,
-        status: q.status ?? null, q: q.q ?? null,
+        kind: q.kind ?? null,
+        side: q.side ?? null,
+        status: q.status ?? null,
+        q: q.q ?? null,
       },
-      gaps, notes,
+      gaps,
+      notes,
     };
   }
 
@@ -4258,8 +6563,12 @@ export class FinanceService {
   // المستحق يبقى صحيحًا حتى لو سُدّد البند أو حُذف أصله.
   private receivableAlertView(a: ReceivableAlert) {
     return {
-      id: a.id, receivableId: a.receivableId, level: a.level as ReceivableNotifyLevel,
-      kind: a.kind, amount: round2(Number(a.amount)), dueDate: a.dueDate ?? null,
+      id: a.id,
+      receivableId: a.receivableId,
+      level: a.level as ReceivableNotifyLevel,
+      kind: a.kind,
+      amount: round2(Number(a.amount)),
+      dueDate: a.dueDate ?? null,
       sentAt: a.createdAt,
     };
   }
@@ -4268,15 +6577,24 @@ export class FinanceService {
   // فلا يوجد مساعد logExpense المشترك من فروع الميزانية — نفس الشكل
   // والحقول، باسم مستقل حتى لا يتعارض عند الدمج).
   private async logReceivablesAudit(
-    user: AuthedUser, action: string, resourceType: string, resourceId: string,
+    user: AuthedUser,
+    action: string,
+    resourceType: string,
+    resourceId: string,
     details: Record<string, unknown> = {},
   ) {
     const actor = await this.users.findOne({ where: { id: user.id } });
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: actor?.fullName ?? null,
-      action, resourceType, resourceId, details,
-      resourceName: (details.label as string) ?? null,
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType,
+        resourceId,
+        details,
+        resourceName: (details.label as string) ?? null,
+      }),
+    );
   }
 
   // ترجمة طرف (نطاقه من نوع البند) إلى userId يصله الإشعار —
@@ -4320,7 +6638,8 @@ export class FinanceService {
   // - متأخر: المدين + الدائن (والمالك بدل الدائن إن كان الدائن المنصة).
   // - قادم: المالك + المدين + الدائن.
   private async receivableAlertRecipients(
-    level: ReceivableNotifyLevel, item: ReceivableItem,
+    level: ReceivableNotifyLevel,
+    item: ReceivableItem,
     ctx: {
       ownerIds: string[];
       vendorOwner: Map<string, string>;
@@ -4334,9 +6653,11 @@ export class FinanceService {
     const creditorUser = await this.receivablePartyUserId(creditor, ctx);
     if (level === 'overdue') {
       if (debtorUser) ids.add(debtorUser);
-      else if (debtor.domain === 'platform') for (const o of ctx.ownerIds) ids.add(o);
+      else if (debtor.domain === 'platform')
+        for (const o of ctx.ownerIds) ids.add(o);
       if (creditorUser) ids.add(creditorUser);
-      else if (creditor.domain === 'platform') for (const o of ctx.ownerIds) ids.add(o);
+      else if (creditor.domain === 'platform')
+        for (const o of ctx.ownerIds) ids.add(o);
     } else {
       for (const o of ctx.ownerIds) ids.add(o);
       if (debtorUser) ids.add(debtorUser);
@@ -4355,54 +6676,102 @@ export class FinanceService {
     }
     const today = cairoToday();
     const res = await this.receivables(user);
-    const items: ReceivableItem[] = [...res.dueToUs.items, ...res.dueFromUs.items];
+    const items: ReceivableItem[] = [
+      ...res.dueToUs.items,
+      ...res.dueFromUs.items,
+    ];
     const sent = await this.receivableAlerts.find();
     const sentKeys = new Set(sent.map((s) => `${s.receivableId}:${s.level}`));
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const admins = await this.users.find({
+      where: { role: 'admin', status: 'active' },
+    });
     const ownerIds = admins.map((u) => u.id);
     const vendorRows = await this.vendors.find();
     const ctx = {
       ownerIds,
-      vendorOwner: new Map(vendorRows.map((v) => [v.id, v.ownerId] as [string, string])),
+      vendorOwner: new Map(
+        vendorRows.map((v) => [v.id, v.ownerId] as [string, string]),
+      ),
       courierUser: new Map<string, string>(),
       employeeUser: new Map<string, string>(),
     };
-    const created: Array<ReturnType<FinanceService['receivableAlertView']> & {
-      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
-    }> = [];
+    const created: Array<
+      ReturnType<FinanceService['receivableAlertView']> & {
+        push: {
+          attempted: boolean;
+          reason: string | null;
+          subscriptions: number;
+          sent: number;
+          failed: number;
+        };
+      }
+    > = [];
     for (const item of items) {
       const level = receivableNotifyLevel(item, today);
       if (!level) continue;
       if (sentKeys.has(`${item.id}:${level}`)) continue;
       let alert: ReceivableAlert;
       try {
-        alert = await this.receivableAlerts.save(this.receivableAlerts.create({
-          receivableId: item.id, level, kind: item.kind,
-          // دفاع: تاريخ الاستحقاق يُحفظ يومًا فقط (YYYY-MM-DD) — أي
-          // قيمة ISO كاملة تسرّبت من مصدر خام تُقصّ هنا لا أن تكسر الإدخال.
-          amount: item.amount, dueDate: item.dueDate ? item.dueDate.slice(0, 10) : null,
-        }));
+        alert = await this.receivableAlerts.save(
+          this.receivableAlerts.create({
+            receivableId: item.id,
+            level,
+            kind: item.kind,
+            // دفاع: تاريخ الاستحقاق يُحفظ يومًا فقط (YYYY-MM-DD) — أي
+            // قيمة ISO كاملة تسرّبت من مصدر خام تُقصّ هنا لا أن تكسر الإدخال.
+            amount: item.amount,
+            dueDate: item.dueDate ? item.dueDate.slice(0, 10) : null,
+          }),
+        );
       } catch (e) {
         // سباق: البند نفسه أُرسل في هذه الأثناء — تخطٍ لا تكرار.
-        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        if (
+          e instanceof QueryFailedError &&
+          (e as QueryFailedError & { code?: string }).code === '23505'
+        )
+          continue;
         throw e;
       }
       const titleAr = receivableAlertTitleAr(level, item);
       const bodyAr = receivableAlertBodyAr(level, item);
       const recipients = await this.receivableAlertRecipients(level, item, ctx);
-      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      const pushSummary = {
+        attempted: false,
+        reason: null as string | null,
+        subscriptions: 0,
+        sent: 0,
+        failed: 0,
+      };
       for (const userId of recipients) {
-        const _prep = prepareNotification(userId, 'receivable_alert', titleAr, bodyAr, {
-          alertId: alert.id, receivableId: item.id, kind: item.kind,
-          level, amount: round2(item.amount), dueDate: item.dueDate ?? null,
-          ref: item.ref ?? null,
-        });
-        await this.notifications.save(this.notifications.create({
-          userId, type: 'receivable_alert', titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
-        }));
+        const _prep = prepareNotification(
+          userId,
+          'receivable_alert',
+          titleAr,
+          bodyAr,
+          {
+            alertId: alert.id,
+            receivableId: item.id,
+            kind: item.kind,
+            level,
+            amount: round2(item.amount),
+            dueDate: item.dueDate ?? null,
+            ref: item.ref ?? null,
+          },
+        );
+        await this.notifications.save(
+          this.notifications.create({
+            userId,
+            type: 'receivable_alert',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            data: _prep.data,
+          }),
+        );
         try {
           const r = await this.push.sendToUser(userId, {
-            title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
+            title: _prep.titleAr,
+            body: _prep.bodyAr,
+            url: _prep.url,
             tag: `receivable-alert-${alert.id}`,
           });
           pushSummary.attempted = true;
@@ -4412,32 +6781,66 @@ export class FinanceService {
         } catch (e) {
           // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
           if (!pushSummary.attempted && pushSummary.reason === null) {
-            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+            pushSummary.reason = this.push.configured()
+              ? 'push-send-failed'
+              : 'push-not-configured';
           }
           void e;
         }
       }
-      await this.logReceivablesAudit(user, 'receivables.alert_sent', 'receivable_alert', alert.id, {
-        receivableId: item.id, kind: item.kind, level,
-        amount: round2(item.amount), dueDate: item.dueDate ?? null,
-        label: item.label, recipients: recipients.length,
-        pushAttempted: pushSummary.attempted,
-        pushSubscriptions: pushSummary.subscriptions,
-        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
-      });
+      await this.logReceivablesAudit(
+        user,
+        'receivables.alert_sent',
+        'receivable_alert',
+        alert.id,
+        {
+          receivableId: item.id,
+          kind: item.kind,
+          level,
+          amount: round2(item.amount),
+          dueDate: item.dueDate ?? null,
+          label: item.label,
+          recipients: recipients.length,
+          pushAttempted: pushSummary.attempted,
+          pushSubscriptions: pushSummary.subscriptions,
+          pushSent: pushSummary.sent,
+          pushFailed: pushSummary.failed,
+        },
+      );
       created.push({ ...this.receivableAlertView(alert), push: pushSummary });
     }
-    await this.logReceivablesAudit(user, 'receivables.alerts_checked', 'receivable_alert', today, {
-      asOf: today, checked: items.length, created: created.length,
-    });
-    return { asOf: today, checked: items.length, createdCount: created.length, created };
+    await this.logReceivablesAudit(
+      user,
+      'receivables.alerts_checked',
+      'receivable_alert',
+      today,
+      {
+        asOf: today,
+        checked: items.length,
+        created: created.length,
+      },
+    );
+    return {
+      asOf: today,
+      checked: items.length,
+      createdCount: created.length,
+      created,
+    };
   }
 
   // من وافق على ماذا ومتى: سجل الاعتمادات (اسم الموظف ودوره ووقته بتوقيت القاهرة) للفترة.
-  async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string; limit?: string; offset?: string }) {
+  async approvals(
+    user: AuthedUser,
+    q: {
+      from?: string;
+      to?: string;
+      actorId?: string;
+      limit?: string;
+      offset?: string;
+    },
+  ) {
     return this.listApprovalsInternal(user, q);
   }
-
 
   // ---- كتالوج التقارير + مطابقة دفتر المحفظة (global money 2026-12-15) ----
   /** Server-owned catalog: every money report/export + whether THIS
@@ -4465,17 +6868,32 @@ export class FinanceService {
   async walletReconciliation(user: AuthedUser) {
     const scope = await this.resolveScope(user);
     if (scope.kind === 'courier') {
-      throw new ForbiddenException('مطابقة دفتر المحفظة مش متاحة لحساب المندوب');
+      throw new ForbiddenException(
+        'مطابقة دفتر المحفظة مش متاحة لحساب المندوب',
+      );
     }
     const eff = await effectivePermissions(this.ds, user);
     const repo = this.ds.getRepository(WalletLedgerEntry);
-    const qb = repo.createQueryBuilder('w')
-      .select(['w.id', 'w.userId', 'w.vendorId', 'w.refundRequestId', 'w.orderId', 'w.kind', 'w.amount', 'w.balanceAfter', 'w.createdAt'])
-      .orderBy('w.createdAt', 'ASC').addOrderBy('w.id', 'ASC');
+    const qb = repo
+      .createQueryBuilder('w')
+      .select([
+        'w.id',
+        'w.userId',
+        'w.vendorId',
+        'w.refundRequestId',
+        'w.orderId',
+        'w.kind',
+        'w.amount',
+        'w.balanceAfter',
+        'w.createdAt',
+      ])
+      .orderBy('w.createdAt', 'ASC')
+      .addOrderBy('w.id', 'ASC');
     if (eff.scopeVendorId) {
       qb.where('w.vendorId = :vid', { vid: eff.scopeVendorId });
     } else if (scope.kind === 'vendor') {
-      if (!scope.vendorIds?.length) return { scope: scope.kind, ...reconcileWalletLedger([]) };
+      if (!scope.vendorIds?.length)
+        return { scope: scope.kind, ...reconcileWalletLedger([]) };
       qb.where('w.vendorId IN (:...vids)', { vids: scope.vendorIds });
     } else if (scope.kind === 'customer') {
       qb.where('w.userId = :uid', { uid: user.id });
@@ -4483,7 +6901,6 @@ export class FinanceService {
     const rows = await qb.getMany();
     return { scope: scope.kind, ...reconcileWalletLedger(rows) };
   }
-
 
   /** ADM-018 wallet-accounts overview (batch gaps): accounts are
    *  derived ONLY from real wallet_ledger rows under the same
@@ -4498,14 +6915,31 @@ export class FinanceService {
     }
     const eff = await effectivePermissions(this.ds, user);
     const repo = this.ds.getRepository(WalletLedgerEntry);
-    const qb = repo.createQueryBuilder('w')
-      .select(['w.id', 'w.userId', 'w.vendorId', 'w.vendorName', 'w.refundRequestId', 'w.orderId', 'w.kind', 'w.amount', 'w.balanceAfter', 'w.createdAt'])
-      .orderBy('w.createdAt', 'ASC').addOrderBy('w.id', 'ASC');
+    const qb = repo
+      .createQueryBuilder('w')
+      .select([
+        'w.id',
+        'w.userId',
+        'w.vendorId',
+        'w.vendorName',
+        'w.refundRequestId',
+        'w.orderId',
+        'w.kind',
+        'w.amount',
+        'w.balanceAfter',
+        'w.createdAt',
+      ])
+      .orderBy('w.createdAt', 'ASC')
+      .addOrderBy('w.id', 'ASC');
     if (eff.scopeVendorId) {
       qb.where('w.vendorId = :vid', { vid: eff.scopeVendorId });
     } else if (scope.kind === 'vendor') {
       if (!scope.vendorIds?.length) {
-        return { scope: scope.kind, accounts: [], totals: walletAccountsOverview([]).totals };
+        return {
+          scope: scope.kind,
+          accounts: [],
+          totals: walletAccountsOverview([]).totals,
+        };
       }
       qb.where('w.vendorId IN (:...vids)', { vids: scope.vendorIds });
     } else if (scope.kind === 'customer') {
@@ -4516,11 +6950,19 @@ export class FinanceService {
     const userIds = [...new Set(overview.accounts.map((a) => a.userId))];
     const vendorIds = [...new Set(overview.accounts.map((a) => a.vendorId))];
     const [users, vendors] = await Promise.all([
-      userIds.length ? this.users.find({ where: userIds.map((id) => ({ id })) }) : [],
-      vendorIds.length ? this.vendors.find({ where: vendorIds.map((id) => ({ id })) }) : [],
+      userIds.length
+        ? this.users.find({ where: userIds.map((id) => ({ id })) })
+        : [],
+      vendorIds.length
+        ? this.vendors.find({ where: vendorIds.map((id) => ({ id })) })
+        : [],
     ]);
-    const userName = new Map<string, string>(users.map((u: User): [string, string] => [u.id, u.fullName]));
-    const vendorName = new Map<string, string>(vendors.map((v: Vendor): [string, string] => [v.id, v.nameAr]));
+    const userName = new Map<string, string>(
+      users.map((u: User): [string, string] => [u.id, u.fullName]),
+    );
+    const vendorName = new Map<string, string>(
+      vendors.map((v: Vendor): [string, string] => [v.id, v.nameAr]),
+    );
     const snapshot = new Map<string, string>();
     for (const r of rows) {
       if (r.vendorName) snapshot.set(r.vendorId, r.vendorName);
@@ -4531,7 +6973,8 @@ export class FinanceService {
       accounts: overview.accounts.map((a) => ({
         ...a,
         customerName: userName.get(a.userId) ?? null,
-        vendorName: vendorName.get(a.vendorId) ?? snapshot.get(a.vendorId) ?? null,
+        vendorName:
+          vendorName.get(a.vendorId) ?? snapshot.get(a.vendorId) ?? null,
       })),
     };
   }
@@ -4539,21 +6982,54 @@ export class FinanceService {
   // ---- .xlsx حرفي (batch gaps): نفس بوابات CSV بالحرف (تصدير
   // حساس منفصل عن العرض، أعمدة حساسة للمالك/تقارير المنصة بس)
   // ونفس الصفوف، فإجماليات الملف = إجماليات الشاشة.
-  async exportReportXlsx(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string } & FinanceFilterOpts) {
-    if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
-      throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
+  async exportReportXlsx(
+    user: AuthedUser,
+    q: {
+      from?: string;
+      to?: string;
+      personType?: string;
+      personId?: string;
+      bucket?: string;
+    } & FinanceFilterOpts,
+  ) {
+    if (
+      q.bucket &&
+      !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)
+    ) {
+      throw new BadRequestException(
+        'تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي',
+      );
     }
     const gate = await this.assertCanExport(user, q);
     const rep = await this.report(user, { ...q });
-    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
-    return reportExportXlsx(rep, { bucket: q.bucket || undefined, includeSensitiveColumns: gate.sensitive, filters });
+    const filters =
+      Object.entries(q)
+        .filter(([, v]) => v)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('؛ ') || undefined;
+    return reportExportXlsx(rep, {
+      bucket: q.bucket || undefined,
+      includeSensitiveColumns: gate.sensitive,
+      filters,
+    });
   }
 
-  async exportLedgerXlsx(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
+  async exportLedgerXlsx(
+    user: AuthedUser,
+    q: { from?: string; to?: string } & FinanceFilterOpts,
+  ) {
     await this.assertCanExport(user);
     const rows = await this.ledgerRows(user, q);
-    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
-    return ledgerExportXlsx(rows, { from: q.from ?? null, to: q.to ?? null, filters });
+    const filters =
+      Object.entries(q)
+        .filter(([, v]) => v)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('؛ ') || undefined;
+    return ledgerExportXlsx(rows, {
+      from: q.from ?? null,
+      to: q.to ?? null,
+      filters,
+    });
   }
 
   // ---- تصدير المستحقات CSV/XLSX (2026-12-15) ----
@@ -4565,38 +7041,68 @@ export class FinanceService {
   async exportReceivablesCsv(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
     const gate = await this.assertCanExportReceivables(user);
     const rep = await this.receivables(user, q);
-    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
-    return receivablesExportCsv(rep, { includeSensitiveColumns: gate.sensitive, filters });
+    const filters =
+      Object.entries(q)
+        .filter(([, v]) => v)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('؛ ') || undefined;
+    return receivablesExportCsv(rep, {
+      includeSensitiveColumns: gate.sensitive,
+      filters,
+    });
   }
 
   async exportReceivablesXlsx(user: AuthedUser, q: ReceivablesFilterOpts = {}) {
     const gate = await this.assertCanExportReceivables(user);
     const rep = await this.receivables(user, q);
-    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
-    return receivablesExportXlsx(rep, { includeSensitiveColumns: gate.sensitive, filters });
+    const filters =
+      Object.entries(q)
+        .filter(([, v]) => v)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('؛ ') || undefined;
+    return receivablesExportXlsx(rep, {
+      includeSensitiveColumns: gate.sensitive,
+      filters,
+    });
   }
 
   async exportCostsXlsx(user: AuthedUser, q: { from?: string; to?: string }) {
     await this.assertCanViewCosts(user);
     const range = this.parseRange(q);
-    const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
-    const creatorIds = [...new Set(rows.map((c) => c.createdById).filter((x): x is string => !!x))];
+    const rows = await this.costs.find({
+      order: { date: 'DESC', createdAt: 'DESC' },
+    });
+    const creatorIds = [
+      ...new Set(
+        rows.map((c) => c.createdById).filter((x): x is string => !!x),
+      ),
+    ];
     const creators = creatorIds.length
-      ? await this.users.find({ where: creatorIds.map((id) => ({ id })) }) : [];
+      ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
+      : [];
     const creatorById = new Map(creators.map((u) => [u.id, u]));
     const inRange = rows.filter((c) => {
       if (range.from && c.date < range.from) return false;
       if (range.to && c.date > range.to) return false;
       return true;
     });
-    const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
+    const catNames = new Map(
+      (await this.expenseCats.find()).map((c) => [c.id, c.name]),
+    );
     return costsExportXlsx(
       inRange.map((c) => ({
-        date: c.date, label: c.label, amount: round2(Number(c.amount)),
-        categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
-        actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
+        date: c.date,
+        label: c.label,
+        amount: round2(Number(c.amount)),
+        categoryName: c.categoryId
+          ? (catNames.get(c.categoryId) ?? null)
+          : null,
+        actorName: c.createdById
+          ? (creatorById.get(c.createdById)?.fullName ?? null)
+          : null,
       })),
-      range.from, range.to,
+      range.from,
+      range.to,
     );
   }
 
@@ -4628,10 +7134,14 @@ export class FinanceService {
   //    نشاطه المقيد وحده، بلا أعمدة حساسة، وأي تضييق لنشاط آخر
   //    يفضل 403. أكواد المنصة محجوبة عن صفوف الفريق أصلًا فلا
   //    يقدر موظف تاجر يوصل للاستثناء ده من صف فريقه.
-  private async assertCanExportReceivables(user: AuthedUser): Promise<{ sensitive: boolean }> {
+  private async assertCanExportReceivables(
+    user: AuthedUser,
+  ): Promise<{ sensitive: boolean }> {
     const scope = await this.resolveScope(user);
     if (scope.kind === 'customer' || scope.kind === 'courier') {
-      throw new ForbiddenException('تصدير المستحقات صلاحية حساسة منفصلة عن العرض');
+      throw new ForbiddenException(
+        'تصدير المستحقات صلاحية حساسة منفصلة عن العرض',
+      );
     }
     return this.assertCanExport(user);
   }
@@ -4649,44 +7159,88 @@ export class FinanceService {
     // مملوكًا للمصدِّر نفسه — نشاط واحد مخوَّل فريقًا في النطاق
     // (ولو معه نشاط يملكه، بلا تضييق personId إليه) يقفل الملف.
     const owned = new Set(
-      (await this.vendors.find({ where: { ownerId: user.id } })).map((v) => v.id),
+      (await this.vendors.find({ where: { ownerId: user.id } })).map(
+        (v) => v.id,
+      ),
     );
     // تضييق لنشاط برّه النطاق أصلًا = 403 صريح، مش سقوط صامت
     // للنطاق الكامل (الملف كان هيحمل نشاطًا ما طلبوش المصدِّر).
-    if (q?.personId && q.personType !== 'customer'
-      && !(scope.vendorIds ?? []).includes(q.personId)) {
+    if (
+      q?.personId &&
+      q.personType !== 'customer' &&
+      !(scope.vendorIds ?? []).includes(q.personId)
+    ) {
       throw new ForbiddenException('النشاط ده برّه نطاق تقاريرك');
     }
-    const narrowed = q?.personId && q.personType !== 'customer'
-      ? [q.personId]
-      : (scope.vendorIds ?? []);
+    const narrowed =
+      q?.personId && q.personType !== 'customer'
+        ? [q.personId]
+        : (scope.vendorIds ?? []);
     if (narrowed.length && narrowed.every((id) => owned.has(id))) {
       return { sensitive: false };
     }
-    if (scope.scopedReportsDelegate && narrowed.length
-      && narrowed.every((id) => (scope.vendorIds ?? []).includes(id))) {
+    if (
+      scope.scopedReportsDelegate &&
+      narrowed.length &&
+      narrowed.every((id) => (scope.vendorIds ?? []).includes(id))
+    ) {
       return { sensitive: false };
     }
-    throw new ForbiddenException('تصدير تقارير النشاط لصاحب النشاط بس — صلاحية العرض المخوَّلة للفريق لا تشمل التصدير');
+    throw new ForbiddenException(
+      'تصدير تقارير النشاط لصاحب النشاط بس — صلاحية العرض المخوَّلة للفريق لا تشمل التصدير',
+    );
   }
 
-  async exportReport(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string } & FinanceFilterOpts) {
-    if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
-      throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
+  async exportReport(
+    user: AuthedUser,
+    q: {
+      from?: string;
+      to?: string;
+      personType?: string;
+      personId?: string;
+      bucket?: string;
+    } & FinanceFilterOpts,
+  ) {
+    if (
+      q.bucket &&
+      !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)
+    ) {
+      throw new BadRequestException(
+        'تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي',
+      );
     }
     const gate = await this.assertCanExport(user, q);
     const rep = await this.report(user, { ...q });
-    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
-    return reportExportCsv(rep, { bucket: q.bucket || undefined, includeSensitiveColumns: gate.sensitive, filters });
+    const filters =
+      Object.entries(q)
+        .filter(([, v]) => v)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('؛ ') || undefined;
+    return reportExportCsv(rep, {
+      bucket: q.bucket || undefined,
+      includeSensitiveColumns: gate.sensitive,
+      filters,
+    });
   }
 
-  async exportLedger(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
+  async exportLedger(
+    user: AuthedUser,
+    q: { from?: string; to?: string } & FinanceFilterOpts,
+  ) {
     // F32: التصدير كامل دائمًا — ledgerRows بلا سقف صفحة، فلا
     // تختفي الحركات الأقدم من الملف ولا من إجمالياته فوق 500 حركة.
     await this.assertCanExport(user);
     const rows = await this.ledgerRows(user, q);
-    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
-    return ledgerExportCsv(rows, { from: q.from ?? null, to: q.to ?? null, filters });
+    const filters =
+      Object.entries(q)
+        .filter(([, v]) => v)
+        .map(([k, v]) => `${k}=${v}`)
+        .join('؛ ') || undefined;
+    return ledgerExportCsv(rows, {
+      from: q.from ?? null,
+      to: q.to ?? null,
+      filters,
+    });
   }
 
   // ملخص المصروفات بالفئة: تكاليف الفترة نفسها التي يراها
@@ -4696,8 +7250,14 @@ export class FinanceService {
   async exportCosts(user: AuthedUser, q: { from?: string; to?: string }) {
     await this.assertCanViewCosts(user);
     const range = this.parseRange(q);
-    const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
-    const creatorIds = [...new Set(rows.map((c) => c.createdById).filter((x): x is string => !!x))];
+    const rows = await this.costs.find({
+      order: { date: 'DESC', createdAt: 'DESC' },
+    });
+    const creatorIds = [
+      ...new Set(
+        rows.map((c) => c.createdById).filter((x): x is string => !!x),
+      ),
+    ];
     const creators = creatorIds.length
       ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
       : [];
@@ -4707,14 +7267,23 @@ export class FinanceService {
       if (range.to && c.date > range.to) return false;
       return true;
     });
-    const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
+    const catNames = new Map(
+      (await this.expenseCats.find()).map((c) => [c.id, c.name]),
+    );
     return costsExportCsv(
       inRange.map((c) => ({
-        date: c.date, label: c.label, amount: round2(Number(c.amount)),
-        categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
-        actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
+        date: c.date,
+        label: c.label,
+        amount: round2(Number(c.amount)),
+        categoryName: c.categoryId
+          ? (catNames.get(c.categoryId) ?? null)
+          : null,
+        actorName: c.createdById
+          ? (creatorById.get(c.createdById)?.fullName ?? null)
+          : null,
       })),
-      range.from, range.to,
+      range.from,
+      range.to,
     );
   }
 }
@@ -4722,7 +7291,6 @@ export class FinanceService {
 @Controller('finance')
 export class FinanceController {
   constructor(private svc: FinanceService) {}
-
 
   @UseGuards(JwtAuthGuard)
   @Get('catalog')
@@ -4752,19 +7320,30 @@ export class FinanceController {
    *  مبيعاته − اشتراكاته المدفوعة − عمولاته المدفوعة. */
   @UseGuards(JwtAuthGuard)
   @Get('vendor-account')
-  vendorAccount(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId?: string) {
+  vendorAccount(
+    @CurrentUser() u: AuthedUser,
+    @Query('vendorId') vendorId?: string,
+  ) {
     return this.svc.vendorAccount(u, { vendorId });
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('compare')
-  compare(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+  compare(
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     return this.svc.compare(u, { from, to });
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('cashflow')
-  cashflow(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+  cashflow(
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     return this.svc.cashflow(u, { from, to });
   }
 
@@ -4782,14 +7361,23 @@ export class FinanceController {
 
   @UseGuards(JwtAuthGuard)
   @Post('costs')
-  createCost(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateCostDto) {
+  createCost(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateCostDto,
+  ) {
     return this.svc.createCost(u, dto);
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('approvals')
-  approvals(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
-    @Query('actorId') actorId?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+  approvals(
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('actorId') actorId?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
     return this.svc.approvals(u, { from, to, actorId, limit, offset });
   }
 
@@ -4798,22 +7386,33 @@ export class FinanceController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('expenses.view')
   @Get('expenses')
-  expenses(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
-    @Query('categoryId') categoryId?: string) {
+  expenses(
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('categoryId') categoryId?: string,
+  ) {
     return this.svc.listExpenses(u, { from, to, categoryId });
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('expenses.manage')
   @Post('expenses')
-  createExpense(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateExpenseDto) {
+  createExpense(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateExpenseDto,
+  ) {
     return this.svc.createExpense(u, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('expenses.manage')
   @Patch('expenses/:id')
-  updateExpense(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateExpenseDto) {
+  updateExpense(
+    @CurrentUser() u: AuthedUser,
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateExpenseDto,
+  ) {
     return this.svc.updateExpense(u, id, dto);
   }
 
@@ -4828,20 +7427,30 @@ export class FinanceController {
   @RequirePermissions('expenses.view')
   @Get('expense-categories')
   expenseCategories(@CurrentUser() u: AuthedUser) {
+    void u; // permission guard already ran; list is platform-wide
     return this.svc.listExpenseCategories();
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('expenses.manage')
   @Post('expense-categories')
-  createExpenseCategory(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateExpenseCategoryDto) {
+  createExpenseCategory(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: CreateExpenseCategoryDto,
+  ) {
     return this.svc.createExpenseCategory(u, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('expenses.manage')
   @Patch('expense-categories/:id')
-  updateExpenseCategory(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateExpenseCategoryDto) {
+  updateExpenseCategory(
+    @CurrentUser() u: AuthedUser,
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: UpdateExpenseCategoryDto,
+  ) {
     return this.svc.updateExpenseCategory(u, id, dto);
   }
 
@@ -4859,16 +7468,28 @@ export class FinanceController {
   @UseGuards(JwtAuthGuard)
   @Get('export/report.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
-  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-report.csv"')
-  exportReport(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+  @Header(
+    'Content-Disposition',
+    'attachment; filename="diarb-negm-finance-report.csv"',
+  )
+  exportReport(
+    @CurrentUser() u: AuthedUser,
+    @Query() q: Record<string, string>,
+  ) {
     return this.svc.exportReport(u, q ?? {});
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('export/report.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
-  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-report.xlsx"')
-  async exportReportXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+  @Header(
+    'Content-Disposition',
+    'attachment; filename="diarb-negm-finance-report.xlsx"',
+  )
+  async exportReportXlsx(
+    @CurrentUser() u: AuthedUser,
+    @Query() q: Record<string, string>,
+  ) {
     // StreamableFile: a bare Buffer JSON-serialises (see admin xlsx).
     return new StreamableFile(await this.svc.exportReportXlsx(u, q ?? {}));
   }
@@ -4876,32 +7497,58 @@ export class FinanceController {
   @UseGuards(JwtAuthGuard)
   @Get('export/ledger.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
-  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-ledger.csv"')
-  exportLedger(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+  @Header(
+    'Content-Disposition',
+    'attachment; filename="diarb-negm-finance-ledger.csv"',
+  )
+  exportLedger(
+    @CurrentUser() u: AuthedUser,
+    @Query() q: Record<string, string>,
+  ) {
     return this.svc.exportLedger(u, q ?? {});
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('export/ledger.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
-  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-ledger.xlsx"')
-  async exportLedgerXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+  @Header(
+    'Content-Disposition',
+    'attachment; filename="diarb-negm-finance-ledger.xlsx"',
+  )
+  async exportLedgerXlsx(
+    @CurrentUser() u: AuthedUser,
+    @Query() q: Record<string, string>,
+  ) {
     return new StreamableFile(await this.svc.exportLedgerXlsx(u, q ?? {}));
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('export/costs.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
-  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-costs.csv"')
-  exportCosts(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+  @Header(
+    'Content-Disposition',
+    'attachment; filename="diarb-negm-finance-costs.csv"',
+  )
+  exportCosts(
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     return this.svc.exportCosts(u, { from, to });
   }
 
   @UseGuards(JwtAuthGuard)
   @Get('export/costs.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
-  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-costs.xlsx"')
-  async exportCostsXlsx(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+  @Header(
+    'Content-Disposition',
+    'attachment; filename="diarb-negm-finance-costs.xlsx"',
+  )
+  async exportCostsXlsx(
+    @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
     return new StreamableFile(await this.svc.exportCostsXlsx(u, { from, to }));
   }
 
@@ -4909,7 +7556,10 @@ export class FinanceController {
   // والفلاتر نفسها على الشاشة والتصدير (عنوان=تفصيل=ملف).
   @UseGuards(JwtAuthGuard)
   @Get('receivables')
-  receivables(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+  receivables(
+    @CurrentUser() u: AuthedUser,
+    @Query() q: Record<string, string>,
+  ) {
     return this.svc.receivables(u, q ?? {});
   }
 
@@ -4919,7 +7569,10 @@ export class FinanceController {
   @Get('export/receivables.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-dues.csv"')
-  exportReceivablesCsv(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+  exportReceivablesCsv(
+    @CurrentUser() u: AuthedUser,
+    @Query() q: Record<string, string>,
+  ) {
     return this.svc.exportReceivablesCsv(u, q ?? {});
   }
 
@@ -4927,7 +7580,10 @@ export class FinanceController {
   @Get('export/receivables.xlsx')
   @Header('Content-Type', XLSX_CONTENT_TYPE)
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-dues.xlsx"')
-  async exportReceivablesXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+  async exportReceivablesXlsx(
+    @CurrentUser() u: AuthedUser,
+    @Query() q: Record<string, string>,
+  ) {
     // StreamableFile: a bare Buffer JSON-serialises (see admin xlsx).
     return new StreamableFile(await this.svc.exportReceivablesXlsx(u, q ?? {}));
   }
@@ -4948,7 +7604,10 @@ export class FinanceController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.view')
   @Get('budget-comparison')
-  budgetComparison(@CurrentUser() u: AuthedUser, @Query('month') month?: string) {
+  budgetComparison(
+    @CurrentUser() u: AuthedUser,
+    @Query('month') month?: string,
+  ) {
     return this.svc.budgetComparison(u, month);
   }
 
@@ -4959,34 +7618,49 @@ export class FinanceController {
   @RequirePermissions('budget.view')
   @Get('recurring-rules')
   recurringRules(@CurrentUser() u: AuthedUser) {
+    void u;
     return this.svc.listRecurringRules();
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.manage')
   @Post('budgets')
-  createBudget(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateBudgetDto) {
+  createBudget(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateBudgetDto,
+  ) {
     return this.svc.setBudget(u, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.manage')
   @Post('recurring-rules')
-  createRecurringRule(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateRecurringRuleDto) {
+  createRecurringRule(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateRecurringRuleDto,
+  ) {
     return this.svc.createRecurringRule(u, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.manage')
   @Patch('budgets/:id')
-  updateBudget(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateBudgetDto) {
+  updateBudget(
+    @CurrentUser() u: AuthedUser,
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateBudgetDto,
+  ) {
     return this.svc.updateBudget(u, id, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.manage')
   @Patch('recurring-rules/:id')
-  updateRecurringRule(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateRecurringRuleDto) {
+  updateRecurringRule(
+    @CurrentUser() u: AuthedUser,
+    @Param('id') id: string,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateRecurringRuleDto,
+  ) {
     return this.svc.updateRecurringRule(u, id, dto);
   }
 
@@ -5007,14 +7681,21 @@ export class FinanceController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.manage')
   @Post('budgets/copy')
-  copyBudgets(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CopyBudgetsDto) {
+  copyBudgets(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CopyBudgetsDto,
+  ) {
     return this.svc.copyBudgets(u, dto);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.manage')
   @Post('recurring-expenses/generate')
-  generateRecurringExpenses(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: GenerateRecurringExpensesDto) {
+  generateRecurringExpenses(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true }))
+    dto: GenerateRecurringExpensesDto,
+  ) {
     return this.svc.generateRecurringExpenses(u, dto);
   }
 
@@ -5022,6 +7703,7 @@ export class FinanceController {
   @RequirePermissions('budget.view')
   @Get('recurring-reminders')
   recurringReminders(@CurrentUser() u: AuthedUser) {
+    void u;
     return this.svc.listRecurringReminders();
   }
 
@@ -5048,7 +7730,10 @@ export class FinanceController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions('budget.manage')
   @Post('budget-alerts/check')
-  checkBudgetAlerts(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CheckBudgetAlertsDto) {
+  checkBudgetAlerts(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CheckBudgetAlertsDto,
+  ) {
     return this.svc.checkBudgetAlerts(u, dto.month);
   }
 
@@ -5061,15 +7746,47 @@ export class FinanceController {
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([
-    Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
-    PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor, Category,
-    User, Courier, Delivery, AuditLog, AppConfig, PlatformCost, SubscriptionPlan,
-    DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, Subscription,
-    PlanPriceHistory, Settlement, Employee, ReceivableAlert, Notification, Budget,
-    RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
-    EmployeeCommissionRate, VendorTeamMember,
-  ])],
+  imports: [
+    PushModule,
+    TypeOrmModule.forFeature([
+      Order,
+      OrderItem,
+      Booking,
+      BookableResource,
+      Product,
+      RefundRequest,
+      PaymentReceipt,
+      SubscriptionPayment,
+      AdPayment,
+      AdCampaign,
+      Vendor,
+      Category,
+      User,
+      Courier,
+      Delivery,
+      AuditLog,
+      AppConfig,
+      PlatformCost,
+      SubscriptionPlan,
+      DeliveryCompany,
+      DeliveryCompanyPayment,
+      ExpenseCategory,
+      Subscription,
+      PlanPriceHistory,
+      Settlement,
+      Employee,
+      ReceivableAlert,
+      Notification,
+      Budget,
+      RecurringExpenseRule,
+      RecurringExpenseGeneration,
+      RecurringReminderAlert,
+      BudgetAlert,
+      RoleEntity,
+      EmployeeCommissionRate,
+      VendorTeamMember,
+    ]),
+  ],
   providers: [FinanceService],
   controllers: [FinanceController],
   exports: [FinanceService],

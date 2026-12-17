@@ -10,23 +10,51 @@
 // exists and the no-duplicate rule — it does not recompute dues (dues
 // logic lives in the subscriptions ledger).
 import {
-  Module, Injectable, Controller, Get, Post, Delete, Param, Body,
-  UseGuards, NotFoundException, ConflictException, BadRequestException,
-  ForbiddenException, ValidationPipe,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Delete,
+  Param,
+  Body,
+  UseGuards,
+  NotFoundException,
+  ConflictException,
+  BadRequestException,
+  ForbiddenException,
+  ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, MinLength, Min, Max, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsNumber,
+  MinLength,
+  Min,
+  Max,
+  MaxLength,
+} from 'class-validator';
 import { assertMoneyNotNegative } from '../update-whitelist';
 import { Settlement, Vendor, User, AuditLog, Notification } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { prepareNotification } from '../notification-copy';
-import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
+import {
+  dispatchWorkMirror,
+  stampNotificationEventKey,
+} from '../company-notify';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions, assertNotSelfDealing } from '../rbac';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  assertOwnerOrGranted,
+  effectivePermissions,
+  assertNotSelfDealing,
+} from '../rbac';
 import { assertMoneyCap } from '../input-limits';
 import { round2 } from '../money';
 
@@ -34,27 +62,53 @@ import { round2 } from '../money';
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateSettlementDto {
   @IsString() @MaxLength(128) vendorId!: string;
   @IsString() @MinLength(1) @MaxLength(64) period!: string;
   // R4-D461+D462: settlement amounts are money — never negative,
   // never above the decimal(10,2) ceiling.
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' })
-  @Min(0, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) sales?: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
-  @Min(0, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) refundsAmt?: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' }) @Max(99999999.99) net?: number;
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' },
+  )
+  @Min(0, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' })
+  @Max(99999999.99)
+  sales?: number;
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' },
+  )
+  @Min(0, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
+  @Max(99999999.99)
+  refundsAmt?: number;
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' },
+  )
+  @Max(99999999.99)
+  net?: number;
 }
 
 function presentSettlement(s: Settlement) {
   return {
-    id: s.id, vendorId: s.vendorId, period: s.period,
-    sales: Number(s.sales), refundsAmt: Number(s.refundsAmt), net: Number(s.net),
-    status: s.status, createdBy: s.createdBy ?? null,
-    paidDate: s.paidDate ?? null, paidBy: s.paidBy ?? null,
-    createdAt: s.createdAt, updatedAt: s.updatedAt,
+    id: s.id,
+    vendorId: s.vendorId,
+    period: s.period,
+    sales: Number(s.sales),
+    refundsAmt: Number(s.refundsAmt),
+    net: Number(s.net),
+    status: s.status,
+    createdBy: s.createdBy ?? null,
+    paidDate: s.paidDate ?? null,
+    paidBy: s.paidBy ?? null,
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
   };
 }
 
@@ -69,7 +123,8 @@ export class SettlementsService {
     // Appended last: existing positional constructions in specs
     // keep working; Nest resolves by type/decorator either way.
     private push: PushService,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
   ) {}
 
   /** Sections audit: settlements (owner payout records) were created
@@ -78,28 +133,68 @@ export class SettlementsService {
    *  paid. Same notify shape as the other modules (bell + best-
    *  effort push + work mirror); type 'settlement' is freeze-allowed
    *  (a money record, like dues). */
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
-    const _prep = prepareNotification(userId, type, titleAr, bodyAr, { ...data });
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data))
+      return;
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, {
+      ...data,
+    });
     await stampNotificationEventKey(this.ds, type, _prep.data);
-    await this.notifications.save(this.notifications.create({
-      userId, type, titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
-    }));
+    await this.notifications.save(
+      this.notifications.create({
+        userId,
+        type,
+        titleAr: _prep.titleAr,
+        bodyAr: _prep.bodyAr,
+        data: _prep.data,
+      }),
+    );
     try {
-      await this.push.sendToUser(userId, { title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url });
-    } catch { /* best-effort: bell row is the durable record */ }
+      await this.push.sendToUser(userId, {
+        title: _prep.titleAr,
+        body: _prep.bodyAr,
+        url: _prep.url,
+      });
+    } catch {
+      /* best-effort: bell row is the durable record */
+    }
     try {
-      await dispatchWorkMirror(this.ds, this.notifications,
+      await dispatchWorkMirror(
+        this.ds,
+        this.notifications,
         (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-        userId, type, _prep.titleAr, _prep.bodyAr, _prep.data);
-    } catch { /* best-effort */ }
+        userId,
+        type,
+        _prep.titleAr,
+        _prep.bodyAr,
+        _prep.data,
+      );
+    } catch {
+      /* best-effort */
+    }
   }
 
-  private async notifyVendorOwner(vendorId: string, actorId: string, titleAr: string, bodyAr: string, data: Record<string, unknown>) {
+  private async notifyVendorOwner(
+    vendorId: string,
+    actorId: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown>,
+  ) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || v.ownerId === actorId) return;
-    await this.notify(v.ownerId, 'settlement', titleAr, bodyAr,
-      { ...data, vendorId, merchantName: v.nameAr, senderName: 'مالك المنصة' });
+    await this.notify(v.ownerId, 'settlement', titleAr, bodyAr, {
+      ...data,
+      vendorId,
+      merchantName: v.nameAr,
+      senderName: 'مالك المنصة',
+    });
   }
 
   /** R64 (D1-7) — owner-only guard (F6): the DB role must be admin —
@@ -115,7 +210,9 @@ export class SettlementsService {
     if (user) {
       const eff = await effectivePermissions(this.ds, user);
       if (eff.scopeVendorId) {
-        return rows.filter((r) => r.vendorId === eff.scopeVendorId).map(presentSettlement);
+        return rows
+          .filter((r) => r.vendorId === eff.scopeVendorId)
+          .map(presentSettlement);
       }
     }
     return rows.map(presentSettlement);
@@ -123,7 +220,8 @@ export class SettlementsService {
 
   async create(u: AuthedUser, dto: CreateSettlementDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(dto.vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // No self-dealing (roles audit 2026-12-15): a delegated holder never creates
@@ -132,12 +230,16 @@ export class SettlementsService {
     // Phase1A.2: scoped holder creates settlements for his vendor only.
     const effCreate = await effectivePermissions(this.ds, u);
     if (effCreate.scopeVendorId && effCreate.scopeVendorId !== dto.vendorId) {
-      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك');
+      throw new ForbiddenException(
+        'صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك',
+      );
     }
     // R4-D461+D462: service-level guards too (direct callers bypass
     // the DTO) — sign AND decimal(10,2) ceiling, both Arabic 400s.
-    if (dto.sales !== undefined) assertMoneyNotNegative(dto.sales, 'مبلغ المبيعات في التسوية');
-    if (dto.refundsAmt !== undefined) assertMoneyNotNegative(dto.refundsAmt, 'مبلغ الاستردادات في التسوية');
+    if (dto.sales !== undefined)
+      assertMoneyNotNegative(dto.sales, 'مبلغ المبيعات في التسوية');
+    if (dto.refundsAmt !== undefined)
+      assertMoneyNotNegative(dto.refundsAmt, 'مبلغ الاستردادات في التسوية');
     assertMoneyCap(dto.sales ?? 0, 'المبيعات');
     assertMoneyCap(dto.refundsAmt ?? 0, 'الاستردادات');
     assertMoneyCap(dto.net ?? 0, 'الصافي');
@@ -148,13 +250,16 @@ export class SettlementsService {
     const sales = round2(dto.sales ?? 0);
     const refundsAmt = round2(dto.refundsAmt ?? 0);
     const net = round2(dto.net ?? 0);
-    if (!(net > 0)) throw new BadRequestException('صافي التسوية لازم يكون أكبر من صفر');
+    if (!(net > 0))
+      throw new BadRequestException('صافي التسوية لازم يكون أكبر من صفر');
     // Phase4 money2: refunds cannot exceed the sales they refund —
     // an inconsistent snapshot (sales 100, refunds 500, net 50)
     // poisoned every report that sums the three columns. Only when
     // sales is stated (>0): a net-only settlement stays allowed.
     if (sales > 0 && refundsAmt > sales) {
-      throw new BadRequestException('مبلغ الاستردادات في التسوية لا يمكن أن يكون أكبر من مبلغ المبيعات');
+      throw new BadRequestException(
+        'مبلغ الاستردادات في التسوية لا يمكن أن يكون أكبر من مبلغ المبيعات',
+      );
     }
     const period = dto.period.trim();
     // R3-D120: «تسوية واحدة لكل تاجر + فترة» كانت فحصًا ثم إنشاءً بلا
@@ -197,19 +302,31 @@ export class SettlementsService {
       });
     } catch (e) {
       if ((e as { code?: string })?.code === '23505') {
-        throw new ConflictException('توجد تسوية بالفعل لهذا التاجر عن هذه الفترة');
+        throw new ConflictException(
+          'توجد تسوية بالفعل لهذا التاجر عن هذه الفترة',
+        );
       }
       throw e;
     }
     const actor = await this.users.findOne({ where: { id: u.id } });
-    await this.audit.save(this.audit.create({
-      actorId: u.id, actorName: actor?.fullName ?? null,
-      action: 'settlement.created', resourceType: 'settlement', resourceId: created.id,
-      resourceName: period, details: { vendorId: dto.vendorId, period, net },
-    }));
-    await this.notifyVendorOwner(dto.vendorId, u.id, 'تسوية جديدة لنشاطك',
+    await this.audit.save(
+      this.audit.create({
+        actorId: u.id,
+        actorName: actor?.fullName ?? null,
+        action: 'settlement.created',
+        resourceType: 'settlement',
+        resourceId: created.id,
+        resourceName: period,
+        details: { vendorId: dto.vendorId, period, net },
+      }),
+    );
+    await this.notifyVendorOwner(
+      dto.vendorId,
+      u.id,
+      'تسوية جديدة لنشاطك',
       `اتعملت تسوية لنشاطك عن فترة ${period} بصافي ${net} جنيه — قيد المراجعة لحد ما تتصرف`,
-      { settlementId: created.id, period, net });
+      { settlementId: created.id, period, net },
+    );
     return created;
   }
 
@@ -236,21 +353,37 @@ export class SettlementsService {
     if ((res.affected ?? 0) === 1) {
       const s = await this.settlements.findOne({ where: { id } });
       const actor = await this.users.findOne({ where: { id: u.id } });
-      await this.audit.save(this.audit.create({
-        actorId: u.id, actorName: actor?.fullName ?? null,
-        action: 'settlement.marked_paid', resourceType: 'settlement', resourceId: id,
-        resourceName: s!.period,
-        details: { vendorId: s!.vendorId, period: s!.period, net: Number(s!.net) },
-      }));
-      await this.notifyVendorOwner(s!.vendorId, u.id, 'اتصرفت تسويتك',
+      await this.audit.save(
+        this.audit.create({
+          actorId: u.id,
+          actorName: actor?.fullName ?? null,
+          action: 'settlement.marked_paid',
+          resourceType: 'settlement',
+          resourceId: id,
+          resourceName: s!.period,
+          details: {
+            vendorId: s!.vendorId,
+            period: s!.period,
+            net: Number(s!.net),
+          },
+        }),
+      );
+      await this.notifyVendorOwner(
+        s!.vendorId,
+        u.id,
+        'اتصرفت تسويتك',
         `تسوية فترة ${s!.period} بصافي ${Number(s!.net)} جنيه اتعلّمت مدفوعة`,
-        { settlementId: id, period: s!.period, net: Number(s!.net) });
+        { settlementId: id, period: s!.period, net: Number(s!.net) },
+      );
       return presentSettlement(s!);
     }
     const s = await this.settlements.findOne({ where: { id } });
     if (!s) throw new NotFoundException('التسوية غير موجودة');
-    if (s.status === 'paid') throw new ConflictException('هذه التسوية مدفوعة بالفعل');
-    throw new ConflictException('لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة');
+    if (s.status === 'paid')
+      throw new ConflictException('هذه التسوية مدفوعة بالفعل');
+    throw new ConflictException(
+      'لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة',
+    );
   }
 
   /** R64 (D1-7) — حذف تسوية واحدة (مالك فقط، نمط F6). القرار مشروط
@@ -268,7 +401,9 @@ export class SettlementsService {
     const s = await this.settlements.findOne({ where: { id } });
     if (!s) throw new NotFoundException('التسوية غير موجودة');
     if (s.status === 'paid') {
-      throw new ConflictException('ماينفعش تمسح تسوية مدفوعة: هي سجل صرف مكتمل — سجل الصرف عمره ما يتمسح');
+      throw new ConflictException(
+        'ماينفعش تمسح تسوية مدفوعة: هي سجل صرف مكتمل — سجل الصرف عمره ما يتمسح',
+      );
     }
     const { vendorId, period, status } = s;
     // R3-F1b (عيب مجاور اكتُشف أثناء الإصلاح): الحذف كان قراءة-ثم-
@@ -288,30 +423,47 @@ export class SettlementsService {
     if (deleted !== 1) {
       const now = await this.settlements.findOne({ where: { id } });
       if (!now) throw new NotFoundException('التسوية غير موجودة');
-      throw new ConflictException('لا يمكن حذف تسوية مدفوعة: هي سجل دفع مكتمل — تاريخ الدفع لا يُحذف أبدًا');
+      throw new ConflictException(
+        'لا يمكن حذف تسوية مدفوعة: هي سجل دفع مكتمل — تاريخ الدفع لا يُحذف أبدًا',
+      );
     }
     const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action: 'settlement.deleted', resourceType: 'settlement', resourceId: id,
-      resourceName: period, details: { vendorId, period, status },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: admin.id,
+        actorName: actor?.fullName ?? null,
+        action: 'settlement.deleted',
+        resourceType: 'settlement',
+        resourceId: id,
+        resourceName: period,
+        details: { vendorId, period, status },
+      }),
+    );
     return { deleted: true, settlementId: id, vendorId, period };
   }
 }
 
 @Controller('settlements')
-@UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('subscriptions.manage')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermissions('subscriptions.manage')
 export class SettlementsController {
   constructor(private svc: SettlementsService) {}
 
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.list(u); }
+  @Get() list(@CurrentUser() u: AuthedUser) {
+    return this.svc.list(u);
+  }
 
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateSettlementDto) {
+  @Post() create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateSettlementDto,
+  ) {
     return this.svc.create(u, dto);
   }
 
-  @Post(':id/mark-paid') markPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Post(':id/mark-paid') markPaid(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.markPaid(id, u);
   }
 
@@ -320,13 +472,23 @@ export class SettlementsController {
    *  history is never deleted). The method-level permission overrides
    *  the class-level 'subscriptions.manage'. */
   @RequirePermissions('settlements.delete')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteSettlement(id, u);
   }
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([Settlement, Vendor, User, AuditLog, Notification])],
+  imports: [
+    PushModule,
+    TypeOrmModule.forFeature([
+      Settlement,
+      Vendor,
+      User,
+      AuditLog,
+      Notification,
+    ]),
+  ],
   providers: [SettlementsService],
   controllers: [SettlementsController],
   exports: [SettlementsService],

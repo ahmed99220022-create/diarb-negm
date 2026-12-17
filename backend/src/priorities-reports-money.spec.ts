@@ -17,8 +17,17 @@ import { resolveReportFilters, normName } from './report-filters';
 import { computeBookingRefund, computeOrderRefund } from './refund-rules';
 
 const src = (rel: string) => fs.readFileSync(path.join(__dirname, rel), 'utf8');
-const admin = src('admin/admin.module.ts');
-const finance = src('finance/finance.module.ts');
+// Source pins are whitespace-insensitive: prettier formatting of
+// admin/finance must not break them, same fields verified.
+const squash = (x: string) =>
+  x
+    .replace(/\s+/g, ' ')
+    .replace(/\( /g, '(')
+    .replace(/ \)/g, ')')
+    .replace(/\[ /g, '[')
+    .replace(/ \]/g, ']');
+const admin = squash(src('admin/admin.module.ts'));
+const finance = squash(src('finance/finance.module.ts'));
 const frontend = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
 

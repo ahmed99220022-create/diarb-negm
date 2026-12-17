@@ -15,12 +15,23 @@ export const ORDER_TRANSITIONS: Readonly<Record<string, readonly string[]>> = {
   // Online order: only receipt confirmation (→confirmed, receipt
   // gate in the service) or cancellation. Never →new (escapes the
   // payment gate) and never straight to preparing/delivered.
-  awaiting_payment_confirmation: ['awaiting_payment_confirmation', 'confirmed', 'cancelled'],
+  awaiting_payment_confirmation: [
+    'awaiting_payment_confirmation',
+    'confirmed',
+    'cancelled',
+  ],
   // COD / cash-on-site awaiting vendor acceptance. →preparing is
   // the one-step accept-and-prepare (creates the delivery job);
   // →delivered/with_courier/on_way must pass confirmation first.
   new: ['new', 'confirmed', 'preparing', 'cancelled'],
-  confirmed: ['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered', 'cancelled'],
+  confirmed: [
+    'confirmed',
+    'preparing',
+    'with_courier',
+    'on_way',
+    'delivered',
+    'cancelled',
+  ],
   preparing: ['preparing', 'with_courier', 'on_way', 'delivered'],
   with_courier: ['with_courier', 'on_way', 'delivered'],
   on_way: ['on_way', 'delivered'],
@@ -37,7 +48,8 @@ export function orderTransitionAllowed(from: string, to: string): boolean {
  *  يقبل طلب استلام أو مهمة لسه في المجمّع. on_way أشد: المندوب
  *  استلم فعلًا (picked_up) أو على الطريق. */
 export function courierStageAllowsOrderStatus(
-  delivery: { status?: string | null; courierId?: string | null } | null | undefined,
+  delivery:
+    { status?: string | null; courierId?: string | null } | null | undefined,
   target: string,
 ): boolean {
   if (target !== 'with_courier' && target !== 'on_way') return true;

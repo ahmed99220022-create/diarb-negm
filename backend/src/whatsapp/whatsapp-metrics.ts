@@ -15,7 +15,8 @@ export const WHATSAPP_GRAPH_BASE = 'https://graph.facebook.com';
 /** مهلة إرسال واتساب (مللي ثانية) — الإرسال best-effort ولا يوقف أي انتقال. */
 export const WHATSAPP_SEND_TIMEOUT_MS = 5000;
 /** رابط الباكند الحيّ — احتياطي لما لا يوجد PUBLIC_BACKEND_URL. */
-export const WHATSAPP_FALLBACK_BACKEND_URL = 'https://diarb-negm-production.up.railway.app';
+export const WHATSAPP_FALLBACK_BACKEND_URL =
+  'https://diarb-negm-production.up.railway.app';
 /** صفحة إدارة واتساب في Meta — تُفتح لما لا يوجد APP_ID للـ Embedded Signup. */
 export const WHATSAPP_MANAGER_URL = 'https://business.facebook.com/wa/manage';
 
@@ -39,48 +40,65 @@ export interface WhatsappTemplate {
  *  المسماة توثيقٌ لصفحة التفعيل وتوسعة مستقبلية بلا تغيير في المسار. */
 export const WHATSAPP_TEMPLATES: WhatsappTemplate[] = [
   {
-    name: 'diarbnegm_update', language: 'ar', category: 'UTILITY',
-    body: '{{1}}\n{{2}}', params: ['title', 'body'],
+    name: 'diarbnegm_update',
+    language: 'ar',
+    category: 'UTILITY',
+    body: '{{1}}\n{{2}}',
+    params: ['title', 'body'],
     useAr: 'تحديث عام — كل إشعارات المنصة (عنوان + نص) بقالب واحد معتمد',
   },
   {
-    name: 'order_confirmed', language: 'ar', category: 'UTILITY',
+    name: 'order_confirmed',
+    language: 'ar',
+    category: 'UTILITY',
     body: 'تم تأكيد طلبك {{1}} من «{{2}}» — جارٍ تجهيزه',
     params: ['orderNumber', 'merchantName'],
     useAr: 'تأكيد الطلب للعميل',
   },
   {
-    name: 'order_on_way', language: 'ar', category: 'UTILITY',
+    name: 'order_on_way',
+    language: 'ar',
+    category: 'UTILITY',
     body: 'طلبك {{1}} في الطريق إليك — المندوب {{2}} ({{3}})',
     params: ['orderNumber', 'courierName', 'courierPhone'],
     useAr: 'الطلب في الطريق للعميل',
   },
   {
-    name: 'order_delivered', language: 'ar', category: 'UTILITY',
+    name: 'order_delivered',
+    language: 'ar',
+    category: 'UTILITY',
     body: 'وصل طلبك {{1}} — شكرًا لثقتك',
     params: ['orderNumber'],
     useAr: 'تسليم الطلب للعميل',
   },
   {
-    name: 'courier_assigned', language: 'ar', category: 'UTILITY',
+    name: 'courier_assigned',
+    language: 'ar',
+    category: 'UTILITY',
     body: 'المندوب {{1}} ({{2}}) هيستلم طلبك {{3}} ويوصله ليك',
     params: ['courierName', 'courierPhone', 'orderNumber'],
     useAr: 'إسناد مندوب لطلب العميل',
   },
   {
-    name: 'payment_confirmed', language: 'ar', category: 'UTILITY',
+    name: 'payment_confirmed',
+    language: 'ar',
+    category: 'UTILITY',
     body: 'تم تأكيد دفعك {{1}} جنيه للطلب {{2}}',
     params: ['amount', 'orderNumber'],
     useAr: 'تأكيد الدفع للعميل',
   },
   {
-    name: 'refund_approved', language: 'ar', category: 'UTILITY',
+    name: 'refund_approved',
+    language: 'ar',
+    category: 'UTILITY',
     body: 'اعتُمد استرداد {{1}} جنيه للطلب {{2}} — راجعه في «محفظتي»',
     params: ['amount', 'orderNumber'],
     useAr: 'اعتماد الاسترداد للعميل',
   },
   {
-    name: 'booking_confirmed', language: 'ar', category: 'UTILITY',
+    name: 'booking_confirmed',
+    language: 'ar',
+    category: 'UTILITY',
     body: 'تم تأكيد حجزك {{1}} — {{2}}',
     params: ['bookingNumber', 'merchantName'],
     useAr: 'تأكيد الحجز للعميل',
@@ -139,8 +157,9 @@ export function buildActivationPackage(input: {
   appId?: string | null;
   publicBackendUrl?: string | null;
 }): WhatsappActivationPackage {
-  const base = String(input.publicBackendUrl || '').replace(/\/+$/, '')
-    || WHATSAPP_FALLBACK_BACKEND_URL;
+  const base =
+    String(input.publicBackendUrl || '').replace(/\/+$/, '') ||
+    WHATSAPP_FALLBACK_BACKEND_URL;
   const webhookUrl = base + '/whatsapp/webhook';
   const numberOk = isEgyptianMobile(input.senderNumber);
   const activationKind = input.appId ? 'embedded-signup' : 'manager';
@@ -148,11 +167,15 @@ export function buildActivationPackage(input: {
   // (GET /whatsapp/embedded-signup-return) — بلا حراس، لأن Meta يعيد
   // توجيه المتصفح إليه بلا توكن.
   const activationUrl = input.appId
-    ? 'https://www.facebook.com/' + WHATSAPP_GRAPH_VERSION + '/dialog/oauth'
-      + '?client_id=' + encodeURIComponent(input.appId)
-      + '&redirect_uri=' + encodeURIComponent(base + '/whatsapp/embedded-signup-return')
-      + '&scope=whatsapp_business_management,whatsapp_business_messaging'
-      + '&response_type=code&state=whatsapp-activation'
+    ? 'https://www.facebook.com/' +
+      WHATSAPP_GRAPH_VERSION +
+      '/dialog/oauth' +
+      '?client_id=' +
+      encodeURIComponent(input.appId) +
+      '&redirect_uri=' +
+      encodeURIComponent(base + '/whatsapp/embedded-signup-return') +
+      '&scope=whatsapp_business_management,whatsapp_business_messaging' +
+      '&response_type=code&state=whatsapp-activation'
     : WHATSAPP_MANAGER_URL;
   return {
     connected: input.connected,
@@ -165,25 +188,38 @@ export function buildActivationPackage(input: {
     templates: WHATSAPP_TEMPLATES,
     checklist: [
       {
-        key: 'number', labelAr: 'رقم الإرسال', ready: numberOk,
-        noteAr: numberOk ? input.senderNumber : 'رقم غير صالح — حدّثه من لوحة المالك',
+        key: 'number',
+        labelAr: 'رقم الإرسال',
+        ready: numberOk,
+        noteAr: numberOk
+          ? input.senderNumber
+          : 'رقم غير صالح — حدّثه من لوحة المالك',
       },
       {
-        key: 'templates', labelAr: 'قوالب المعاملات', ready: true,
+        key: 'templates',
+        labelAr: 'قوالب المعاملات',
+        ready: true,
         noteAr: WHATSAPP_TEMPLATES.length + ' قالب Utility بالعربية، بلا تسويق',
       },
       {
-        key: 'webhook', labelAr: 'الـ webhook', ready: true,
+        key: 'webhook',
+        labelAr: 'الـ webhook',
+        ready: true,
         noteAr: webhookUrl,
       },
       {
-        key: 'webhook-secret', labelAr: 'سر الـ webhook', ready: input.appSecretConfigured === true,
-        noteAr: input.appSecretConfigured === true
-          ? 'WHATSAPP_APP_SECRET معرّف — توقيع Meta يتحقق'
-          : 'WHATSAPP_APP_SECRET مش معرّف — التفعيل ممنوع من غيره (الـ webhook يرفض Meta)',
+        key: 'webhook-secret',
+        labelAr: 'سر الـ webhook',
+        ready: input.appSecretConfigured === true,
+        noteAr:
+          input.appSecretConfigured === true
+            ? 'WHATSAPP_APP_SECRET معرّف — توقيع Meta يتحقق'
+            : 'WHATSAPP_APP_SECRET مش معرّف — التفعيل ممنوع من غيره (الـ webhook يرفض Meta)',
       },
       {
-        key: 'connection', labelAr: 'الربط مع Meta', ready: input.connected,
+        key: 'connection',
+        labelAr: 'الربط مع Meta',
+        ready: input.connected,
         noteAr: input.connected
           ? 'متربط — التوكن ورقم الهاتف معرّفان'
           : 'مش متربط بعد — افتح صفحة التفعيل وأكّد الربط مرة واحدة',

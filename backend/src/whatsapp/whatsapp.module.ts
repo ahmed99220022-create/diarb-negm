@@ -22,11 +22,26 @@
 //    (~0.19 ج)؛ أول 1,000 رسالة خدمة شهريًا مجانًا. فوق الحد Meta
 //    يطلب وسيلة دفع في حسابه — قرار المالك وقتها، مش قرارنا.
 import {
-  Module, Injectable, Controller, Get, Post, Body, Query, Res, Req,
-  UseGuards, ForbiddenException, BadRequestException, Optional, Inject,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Body,
+  Query,
+  Res,
+  Req,
+  UseGuards,
+  BadRequestException,
+  Optional,
+  Inject,
   HttpCode,
 } from '@nestjs/common';
-import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import {
+  TypeOrmModule,
+  InjectRepository,
+  InjectDataSource,
+} from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { IsString, MaxLength } from 'class-validator';
 import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
@@ -37,15 +52,22 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, assertOwnerOrGranted } from '../rbac';
 import {
-  WHATSAPP_SETTINGS_KEY, WHATSAPP_DEFAULT_SENDER, WHATSAPP_GRAPH_BASE,
-  WHATSAPP_GRAPH_VERSION, WHATSAPP_SEND_TIMEOUT_MS, WHATSAPP_TEMPLATES,
-  toE164Egyptian, buildActivationPackage,
+  WHATSAPP_SETTINGS_KEY,
+  WHATSAPP_DEFAULT_SENDER,
+  WHATSAPP_GRAPH_BASE,
+  WHATSAPP_GRAPH_VERSION,
+  WHATSAPP_SEND_TIMEOUT_MS,
+  WHATSAPP_TEMPLATES,
+  toE164Egyptian,
+  buildActivationPackage,
 } from './whatsapp-metrics';
 
 /** حقن مرسل واتساب (للاختبار): افتراضيًا fetch الحقيقي. */
 export const WHATSAPP_SENDER_TOKEN = 'WHATSAPP_SENDER';
 export type WhatsappSenderFn = (args: {
-  url: string; token: string; body: unknown;
+  url: string;
+  token: string;
+  body: unknown;
 }) => Promise<{ ok: boolean; status: number }>;
 
 /** إعدادات واتساب كما تُحفظ في AppConfig (بلا أسرار — التوكن في البيئة). */
@@ -78,7 +100,9 @@ export class WhatsappService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectDataSource() private ds: DataSource,
-    @Optional() @Inject(WHATSAPP_SENDER_TOKEN) private sender?: WhatsappSenderFn,
+    @Optional()
+    @Inject(WHATSAPP_SENDER_TOKEN)
+    private sender?: WhatsappSenderFn,
   ) {}
 
   /** الربط مع Meta تم؟ التوكن + رقم الهاتف معرّفان في البيئة. */
@@ -86,8 +110,10 @@ export class WhatsappService {
     // Phase8-C: whitespace-only values (a dashboard paste artifact)
     // are not a connection — they used to read as connected, enable
     // succeeded, and every send then failed at Meta.
-    return !!(process.env.WHATSAPP_ACCESS_TOKEN ?? '').trim()
-      && !!(process.env.WHATSAPP_PHONE_NUMBER_ID ?? '').trim();
+    return (
+      !!(process.env.WHATSAPP_ACCESS_TOKEN ?? '').trim() &&
+      !!(process.env.WHATSAPP_PHONE_NUMBER_ID ?? '').trim()
+    );
   }
 
   /** Webhook signature secret present? Required to ENABLE (Phase8-C):
@@ -105,38 +131,64 @@ export class WhatsappService {
   }
 
   private async readSettings(): Promise<WhatsappSettings> {
-    const row = await this.config.findOne({ where: { key: WHATSAPP_SETTINGS_KEY } });
+    const row = await this.config.findOne({
+      where: { key: WHATSAPP_SETTINGS_KEY },
+    });
     const v = (row?.value ?? {}) as Partial<WhatsappSettings>;
     return {
       ...WHATSAPP_DEFAULT_SETTINGS,
       ...v,
       enabled: v.enabled === true,
-      senderNumber: typeof v.senderNumber === 'string' && v.senderNumber.trim()
-        ? v.senderNumber.trim() : WHATSAPP_DEFAULT_SENDER,
+      senderNumber:
+        typeof v.senderNumber === 'string' && v.senderNumber.trim()
+          ? v.senderNumber.trim()
+          : WHATSAPP_DEFAULT_SENDER,
       verifyToken: typeof v.verifyToken === 'string' ? v.verifyToken : '',
     };
   }
 
   private async writeSettings(s: WhatsappSettings): Promise<void> {
-    const existing = await this.config.findOne({ where: { key: WHATSAPP_SETTINGS_KEY } });
+    const existing = await this.config.findOne({
+      where: { key: WHATSAPP_SETTINGS_KEY },
+    });
     if (existing) await this.config.save(Object.assign(existing, { value: s }));
-    else await this.config.save(this.config.create({ key: WHATSAPP_SETTINGS_KEY, value: s }));
+    else
+      await this.config.save(
+        this.config.create({ key: WHATSAPP_SETTINGS_KEY, value: s }),
+      );
   }
 
   /** توكن تحقق الـ webhook: مولّد مرة واحدة ويُحفظ (بلا إعادة توليد). */
-  private async ensureVerifyToken(s: WhatsappSettings): Promise<WhatsappSettings> {
+  private async ensureVerifyToken(
+    s: WhatsappSettings,
+  ): Promise<WhatsappSettings> {
     if (s.verifyToken && s.verifyToken.trim()) return s;
-    const next = { ...s, verifyToken: 'wa-verify-' + randomBytes(16).toString('hex') };
+    const next = {
+      ...s,
+      verifyToken: 'wa-verify-' + randomBytes(16).toString('hex'),
+    };
     await this.writeSettings(next);
     return next;
   }
 
-  private async log(actorId: string, action: string, details: Record<string, unknown> = {}) {
-    const actor = actorId ? await this.users.findOne({ where: { id: actorId } }) : null;
-    await this.audit.save(this.audit.create({
-      actorId, actorName: actor?.fullName ?? null,
-      action, resourceType: 'whatsapp', resourceId: 'whatsapp', details,
-    }));
+  private async log(
+    actorId: string,
+    action: string,
+    details: Record<string, unknown> = {},
+  ) {
+    const actor = actorId
+      ? await this.users.findOne({ where: { id: actorId } })
+      : null;
+    await this.audit.save(
+      this.audit.create({
+        actorId,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType: 'whatsapp',
+        resourceId: 'whatsapp',
+        details,
+      }),
+    );
   }
 
   private activationPackage(s: WhatsappSettings) {
@@ -166,9 +218,13 @@ export class WhatsappService {
     const s = await this.ensureVerifyToken(await this.readSettings());
     const pkg = this.activationPackage(s);
     if (!pkg.connected || !pkg.appSecretConfigured) {
-      await this.writeSettings({ ...s, activationRequestedAt: new Date().toISOString() });
+      await this.writeSettings({
+        ...s,
+        activationRequestedAt: new Date().toISOString(),
+      });
       return {
-        enabled: false, ...pkg,
+        enabled: false,
+        ...pkg,
         needsConnection: true,
         messageAr: !pkg.connected
           ? 'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل على طول.'
@@ -177,7 +233,9 @@ export class WhatsappService {
     }
     if (!s.enabled) {
       await this.writeSettings({ ...s, enabled: true });
-      await this.log(user.id, 'whatsapp.enabled', { senderNumber: s.senderNumber });
+      await this.log(user.id, 'whatsapp.enabled', {
+        senderNumber: s.senderNumber,
+      });
     }
     return { enabled: true, ...pkg, needsConnection: false };
   }
@@ -188,7 +246,9 @@ export class WhatsappService {
     const s = await this.ensureVerifyToken(await this.readSettings());
     if (s.enabled) {
       await this.writeSettings({ ...s, enabled: false });
-      await this.log(user.id, 'whatsapp.disabled', { senderNumber: s.senderNumber });
+      await this.log(user.id, 'whatsapp.disabled', {
+        senderNumber: s.senderNumber,
+      });
     }
     const pkg = this.activationPackage({ ...s, enabled: false });
     return { enabled: false, ...pkg, needsConnection: !pkg.connected };
@@ -199,13 +259,21 @@ export class WhatsappService {
     await this.assertOwner(user, 'admin.config');
     const clean = String(number || '').replace(/[^0-9+]/g, '');
     if (!/^01[0-9]{9}$/.test(clean)) {
-      throw new BadRequestException('رقم المُرسل لازم يكون موبايل مصري 11 رقم يبدأ بـ01');
+      throw new BadRequestException(
+        'رقم المُرسل لازم يكون موبايل مصري 11 رقم يبدأ بـ01',
+      );
     }
     const s = await this.ensureVerifyToken(await this.readSettings());
     const prev = s.senderNumber;
     await this.writeSettings({ ...s, senderNumber: clean });
-    await this.log(user.id, 'whatsapp.sender_changed', { from: prev, to: clean });
-    return { enabled: s.enabled, ...this.activationPackage({ ...s, senderNumber: clean }) };
+    await this.log(user.id, 'whatsapp.sender_changed', {
+      from: prev,
+      to: clean,
+    });
+    return {
+      enabled: s.enabled,
+      ...this.activationPackage({ ...s, senderNumber: clean }),
+    };
   }
 
   /** POST /admin/whatsapp/check-connection — أعد قراءة البيئة (زر «تحقق من الربط»). */
@@ -216,7 +284,11 @@ export class WhatsappService {
   }
 
   /** تحقق الـ webhook: يرد التحدي فقط لو الوضع والتوكن صحيحان. */
-  async verifyWebhook(mode: string | undefined, token: string | undefined, challenge: string | undefined): Promise<string | null> {
+  async verifyWebhook(
+    mode: string | undefined,
+    token: string | undefined,
+    challenge: string | undefined,
+  ): Promise<string | null> {
     if (mode !== 'subscribe' || !challenge) return null;
     const s = await this.readSettings();
     if (!s.verifyToken || !token) return null;
@@ -234,7 +306,10 @@ export class WhatsappService {
    *  the secret, fail closed — an enabled webhook must never
    *  accept unsigned posts. Disabled + unconfigured keeps the
    *  current no-op 200 so Meta's setup probes still pass. */
-  async verifyWebhookSignature(rawBody: Buffer | undefined, header: string | undefined): Promise<boolean> {
+  async verifyWebhookSignature(
+    rawBody: Buffer | undefined,
+    header: string | undefined,
+  ): Promise<boolean> {
     const secret = (process.env.WHATSAPP_APP_SECRET ?? '').trim();
     if (!secret) {
       const s = await this.readSettings();
@@ -253,15 +328,37 @@ export class WhatsappService {
    *  عرضه: رمز لمرة واحدة قصير العمر، وتبادله يحتاج سر التطبيق
    *  (متغير بيئة) فلا يتم هنا — الصفحة توجه المالك للخطوات المتبقية
    *  فقط (توكن + رقم هاتف في بيئة Railway، ثم «تحقق من الربط»). */
-  embeddedSignupReturnPage(q: { code?: string; state?: string; error?: string }): { status: number; html: string } {
+  embeddedSignupReturnPage(q: {
+    code?: string;
+    state?: string;
+    error?: string;
+  }): { status: number; html: string } {
     const wrap = (title: string, body: string) =>
-      '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + title + '</title></head>'
-      + '<body style="font-family:sans-serif;max-width:640px;margin:40px auto;padding:0 16px;line-height:1.8"><h1>' + title + '</h1><p>' + body + '</p></body></html>';
+      '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' +
+      title +
+      '</title></head>' +
+      '<body style="font-family:sans-serif;max-width:640px;margin:40px auto;padding:0 16px;line-height:1.8"><h1>' +
+      title +
+      '</h1><p>' +
+      body +
+      '</p></body></html>';
     if (q.error) {
-      return { status: 200, html: wrap('عملية الربط اتلغت في Meta', 'لم يكتمل الربط عشان العملية اتلغت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.') };
+      return {
+        status: 200,
+        html: wrap(
+          'عملية الربط اتلغت في Meta',
+          'لم يكتمل الربط عشان العملية اتلغت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.',
+        ),
+      };
     }
     if (q.state !== 'whatsapp-activation' || !q.code) {
-      return { status: 403, html: wrap('رابط غير صالح', 'رابط العودة غير صحيح. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد.') };
+      return {
+        status: 403,
+        html: wrap(
+          'رابط غير صالح',
+          'رابط العودة غير صحيح. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد.',
+        ),
+      };
     }
     return {
       status: 200,
@@ -272,7 +369,11 @@ export class WhatsappService {
     };
   }
 
-  private async defaultSender(args: { url: string; token: string; body: unknown }): Promise<{ ok: boolean; status: number }> {
+  private async defaultSender(args: {
+    url: string;
+    token: string;
+    body: unknown;
+  }): Promise<{ ok: boolean; status: number }> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), WHATSAPP_SEND_TIMEOUT_MS);
     try {
@@ -292,11 +393,23 @@ export class WhatsappService {
   }
 
   /** أرسل قالبًا لمستلم E.164 — لا يرمي أبدًا (يرجع النتيجة). */
-  async sendTemplate(toE164: string, templateName: string, params: string[]): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+  async sendTemplate(
+    toE164: string,
+    templateName: string,
+    params: string[],
+  ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
     if (!this.connected()) return { ok: false, skipped: 'not-connected' };
-    const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID as string).trim();
+    const phoneNumberId = (
+      process.env.WHATSAPP_PHONE_NUMBER_ID as string
+    ).trim();
     const token = (process.env.WHATSAPP_ACCESS_TOKEN as string).trim();
-    const url = WHATSAPP_GRAPH_BASE + '/' + WHATSAPP_GRAPH_VERSION + '/' + phoneNumberId + '/messages';
+    const url =
+      WHATSAPP_GRAPH_BASE +
+      '/' +
+      WHATSAPP_GRAPH_VERSION +
+      '/' +
+      phoneNumberId +
+      '/messages';
     const body = {
       messaging_product: 'whatsapp',
       to: toE164,
@@ -304,11 +417,22 @@ export class WhatsappService {
       template: {
         name: templateName,
         language: { code: 'ar' },
-        components: [{ type: 'body', parameters: params.map((t) => ({ type: 'text', text: String(t).slice(0, 1000) })) }],
+        components: [
+          {
+            type: 'body',
+            parameters: params.map((t) => ({
+              type: 'text',
+              text: String(t).slice(0, 1000),
+            })),
+          },
+        ],
       },
     };
     try {
-      const send = this.sender ?? ((a: { url: string; token: string; body: unknown }) => this.defaultSender(a));
+      const send =
+        this.sender ??
+        ((a: { url: string; token: string; body: unknown }) =>
+          this.defaultSender(a));
       const res = await send({ url, token, body });
       if (!res.ok) return { ok: false, error: 'meta-http-' + res.status };
       return { ok: true };
@@ -320,7 +444,11 @@ export class WhatsappService {
   /** أرسل إشعارًا لمستخدم عبر واتساب — البوابة التي يستدعيها notify().
    *  best-effort تمامًا: مغلق/غير متربط/بلا رقم = تخطٍّ صامت، وأي فشل
    *  لا يرمي — الانتقال الذي استدعى الإشعار لا يتأثر أبدًا. */
-  async sendNotification(userId: string, titleAr: string, bodyAr: string): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+  async sendNotification(
+    userId: string,
+    titleAr: string,
+    bodyAr: string,
+  ): Promise<{ ok: boolean; skipped?: string; error?: string }> {
     try {
       const s = await this.readSettings();
       if (!s.enabled) return { ok: false, skipped: 'disabled' };
@@ -332,8 +460,10 @@ export class WhatsappService {
       // معاينة شاشة القفل زي الـpush بالضبط — نفس حجب رقم العميل
       // وبيانات الدفع/البريد عند نقطة الإرسال؛ الجرس داخل التطبيق
       // يفضل كاملًا لصاحب الحق.
-      return await this.sendTemplate(to, WHATSAPP_TEMPLATES[0].name,
-        [maskPhonesForPush(titleAr), maskPhonesForPush(bodyAr)]);
+      return await this.sendTemplate(to, WHATSAPP_TEMPLATES[0].name, [
+        maskPhonesForPush(titleAr),
+        maskPhonesForPush(bodyAr),
+      ]);
     } catch {
       return { ok: false, error: 'send-failed' };
     }
@@ -345,15 +475,21 @@ export class WhatsappService {
 export class WhatsappController {
   constructor(private svc: WhatsappService) {}
 
-  @Get('status') status(@CurrentUser() u: AuthedUser) { return this.svc.getStatus(u); }
+  @Get('status') status(@CurrentUser() u: AuthedUser) {
+    return this.svc.getStatus(u);
+  }
 
   @Post('enable')
   @HttpCode(200)
-  enable(@CurrentUser() u: AuthedUser) { return this.svc.enable(u); }
+  enable(@CurrentUser() u: AuthedUser) {
+    return this.svc.enable(u);
+  }
 
   @Post('disable')
   @HttpCode(200)
-  disable(@CurrentUser() u: AuthedUser) { return this.svc.disable(u); }
+  disable(@CurrentUser() u: AuthedUser) {
+    return this.svc.disable(u);
+  }
 
   @Post('sender-number')
   @HttpCode(200)
@@ -388,7 +524,11 @@ export class WhatsappWebhookController {
   }
 
   @Post()
-  async receive(@Body() _body: unknown, @Req() req: Request & { rawBody?: Buffer }, @Res() res: Response) {
+  async receive(
+    @Body() _body: unknown,
+    @Req() req: Request & { rawBody?: Buffer },
+    @Res() res: Response,
+  ) {
     const ok = await this.svc.verifyWebhookSignature(
       req?.rawBody,
       Array.isArray(req?.headers?.['x-hub-signature-256'])
@@ -407,20 +547,27 @@ export class WhatsappEmbeddedSignupController {
   constructor(private svc: WhatsappService) {}
 
   @Get('embedded-signup-return')
-  async embeddedSignupReturn(
+  embeddedSignupReturn(
     @Query('code') code: string | undefined,
     @Query('state') state: string | undefined,
     @Query('error') error: string | undefined,
     @Res() res: Response,
   ) {
     const page = this.svc.embeddedSignupReturnPage({ code, state, error });
-    return res.status(page.status).type('text/html; charset=utf-8').send(page.html);
+    return res
+      .status(page.status)
+      .type('text/html; charset=utf-8')
+      .send(page.html);
   }
 }
 
 @Module({
   imports: [TypeOrmModule.forFeature([AppConfig, AuditLog, User])],
-  controllers: [WhatsappController, WhatsappWebhookController, WhatsappEmbeddedSignupController],
+  controllers: [
+    WhatsappController,
+    WhatsappWebhookController,
+    WhatsappEmbeddedSignupController,
+  ],
   providers: [WhatsappService],
   exports: [WhatsappService],
 })

@@ -21,6 +21,17 @@ import { resolveScaleConfig } from './scale-config';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { redactLogString } from '../observability';
 
+// Exact desugaring of an async method with no await: the body runs
+// synchronously (atomicity preserved), a throw becomes a rejected
+// promise instead of a sync throw a caller's .catch would miss.
+function settled<T>(fn: () => T): Promise<T> {
+  try {
+    return Promise.resolve(fn());
+  } catch (e) {
+    return Promise.reject(e as Error);
+  }
+}
+
 export interface Job<T = unknown> {
   id: string;
   type: string;
@@ -32,15 +43,28 @@ export interface Job<T = unknown> {
 export type JobHandler<T = unknown> = (job: Job<T>) => Promise<void>;
 
 export interface JobQueue {
-  enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }): Promise<{ id: string; deduped: boolean }>;
+  enqueue<T>(
+    type: string,
+    payload: T,
+    opts?: { idempotencyKey?: string },
+  ): Promise<{ id: string; deduped: boolean }>;
   register<T>(type: string, handler: JobHandler<T>): void;
   /** In-process: resolves when the queue drains (tests/shutdown). */
   drain(): Promise<void>;
   deadLetters(): Array<{ job: Job; error: string }>;
   close(): void;
   /** Phase6 Team D metrics seam: counts only; null = unmeasured. */
-  metricsSnapshot?(): Promise<{ pending: number | null; running: number | null; dead_letters: number | null }>
-    | { pending: number | null; running: number | null; dead_letters: number | null };
+  metricsSnapshot?():
+    | Promise<{
+        pending: number | null;
+        running: number | null;
+        dead_letters: number | null;
+      }>
+    | {
+        pending: number | null;
+        running: number | null;
+        dead_letters: number | null;
+      };
 }
 
 const MAX_ATTEMPTS = 3;
@@ -62,10 +86,14 @@ export class InProcessQueue implements JobQueue {
     private retryDelayMs = 1000,
   ) {}
   register<T>(type: string, handler: JobHandler<T>): void {
-    this.handlers.set(type, handler as JobHandler);
+    this.handlers.set(type, handler);
   }
   /** Phase6 Team D metrics seam: counts only, no payloads/ids. */
-  metricsSnapshot(): { pending: number; running: number; dead_letters: number } {
+  metricsSnapshot(): {
+    pending: number;
+    running: number;
+    dead_letters: number;
+  } {
     return {
       pending: this.pending.length,
       running: this.running,
@@ -76,10 +104,15 @@ export class InProcessQueue implements JobQueue {
     this.dead.push({ job, error });
     if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
   }
-  async enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }) {
+  async enqueue<T>(
+    type: string,
+    payload: T,
+    opts?: { idempotencyKey?: string },
+  ) {
     // Gap 2026-12-17: enqueue after close() used to accept and
     // run jobs on a queue its owner believed shut down.
-    if (this.closed) throw new Error('queue closed — enqueue refused after close()');
+    if (this.closed)
+      throw new Error('queue closed — enqueue refused after close()');
     const key = opts?.idempotencyKey;
     // Dedupe hit first: it adds no work, so a full queue must not
     // reject (and thereby retry-amplify) an already-accepted job.
@@ -92,13 +125,16 @@ export class InProcessQueue implements JobQueue {
       }
     }
     if (this.pending.length >= this.maxPending) {
-      throw new Error(`queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`);
+      throw new Error(
+        `queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`,
+      );
     }
     if (key) {
       this.seenKeys.set(key, Date.now());
       if (this.seenKeys.size > 50000) {
         const cutoff = Date.now() - this.dedupeWindowMs;
-        for (const [k, t] of this.seenKeys) if (t < cutoff) this.seenKeys.delete(k);
+        for (const [k, t] of this.seenKeys)
+          if (t < cutoff) this.seenKeys.delete(k);
         // Still over cap (all keys inside the window): evict oldest
         // — the map itself must stay bounded under a key flood.
         while (this.seenKeys.size > 50000) {
@@ -108,7 +144,11 @@ export class InProcessQueue implements JobQueue {
     }
     const job: Job = {
       id: `job-${Date.now().toString(36)}-${++this.seq}`,
-      type, payload, idempotencyKey: key, attempts: 0, enqueuedAt: Date.now(),
+      type,
+      payload,
+      idempotencyKey: key,
+      attempts: 0,
+      enqueuedAt: Date.now(),
     };
     this.pending.push(job);
     this.pump();
@@ -143,9 +183,13 @@ export class InProcessQueue implements JobQueue {
         // cancels a pending retry instead of firing it later.
         const t1 = setTimeout(() => {
           this.retryTimers.delete(t1);
-          if (!this.closed) { this.pending.push(job); this.pump(); }
+          if (!this.closed) {
+            this.pending.push(job);
+            this.pump();
+          }
         }, delay);
-        t1.unref?.(); this.retryTimers.add(t1);
+        t1.unref?.();
+        this.retryTimers.add(t1);
         // Keep drain() honest while a retry is scheduled.
         this.running++;
         const t2 = setTimeout(() => {
@@ -161,9 +205,13 @@ export class InProcessQueue implements JobQueue {
             for (const w of this.waiters.splice(0)) w();
           }
         }, delay + 1);
-        t2.unref?.(); this.retryTimers.add(t2);
+        t2.unref?.();
+        this.retryTimers.add(t2);
       } else {
-        console.error(`[queue] job ${job.type} dead-lettered:`, redactLogString(e instanceof Error ? e.message : String(e)));
+        console.error(
+          `[queue] job ${job.type} dead-lettered:`,
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
       }
     }
@@ -172,7 +220,9 @@ export class InProcessQueue implements JobQueue {
     if (!this.pending.length && this.running === 0) return;
     return new Promise((resolve) => this.waiters.push(resolve));
   }
-  deadLetters() { return [...this.dead]; }
+  deadLetters() {
+    return [...this.dead];
+  }
   close(): void {
     this.closed = true;
     for (const t of this.retryTimers) clearTimeout(t);
@@ -249,33 +299,60 @@ export class RedisQueue implements JobQueue {
   ) {
     this.producer = new RedisRespClient({ url: redisUrl });
     // BLMOVE blocks server-side; client timeout must exceed it.
-    this.worker = new RedisRespClient({ url: redisUrl, commandTimeoutMs: 15000 });
+    this.worker = new RedisRespClient({
+      url: redisUrl,
+      commandTimeoutMs: 15000,
+    });
     this.maxPending = opts.maxPending ?? 10000;
     this.visibilityTimeoutMs = opts.visibilityTimeoutMs ?? 5 * 60_000;
     this.sweepIntervalMs = opts.sweepIntervalMs ?? 60_000;
-    this.instanceId = opts.instanceId
-      ?? `q-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    this.instanceId =
+      opts.instanceId ??
+      `q-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   }
-  private get processingKey(): string { return `${this.listKey}:processing`; }
-  private get claimedKey(): string { return `${this.listKey}:claimed`; }
+  private get processingKey(): string {
+    return `${this.listKey}:processing`;
+  }
+  private get claimedKey(): string {
+    return `${this.listKey}:claimed`;
+  }
   register<T>(type: string, handler: JobHandler<T>): void {
-    this.handlers.set(type, handler as JobHandler);
+    this.handlers.set(type, handler);
     void this.loop();
     this.startSweeper();
   }
-  async enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }) {
+  async enqueue<T>(
+    type: string,
+    payload: T,
+    opts?: { idempotencyKey?: string },
+  ) {
     const job: Job = {
       id: `job-${Date.now().toString(36)}-${++this.seq}-${Math.random().toString(36).slice(2, 6)}`,
-      type, payload, idempotencyKey: opts?.idempotencyKey,
-      attempts: 0, enqueuedAt: Date.now(),
+      type,
+      payload,
+      idempotencyKey: opts?.idempotencyKey,
+      attempts: 0,
+      enqueuedAt: Date.now(),
     };
-    const dedupeKey = opts?.idempotencyKey ? `dn:queue:dedupe:${opts.idempotencyKey}` : '';
+    const dedupeKey = opts?.idempotencyKey
+      ? `dn:queue:dedupe:${opts.idempotencyKey}`
+      : '';
     const res = await this.producer.command(
-      'EVAL', ENQUEUE_LUA, 2, this.listKey, dedupeKey,
-      this.maxPending, JSON.stringify(job), job.id);
-    if (res === 0) return { id: `dedupe:${opts?.idempotencyKey}`, deduped: true };
+      'EVAL',
+      ENQUEUE_LUA,
+      2,
+      this.listKey,
+      dedupeKey,
+      this.maxPending,
+      JSON.stringify(job),
+      job.id,
+    );
+    if (res === 0)
+      return { id: `dedupe:${opts?.idempotencyKey}`, deduped: true };
     if (res === -1) {
-      throw new Error(`queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`);
+      throw new Error(
+        `queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`,
+      );
     }
     if (res !== 1) throw new Error('queue enqueue: malformed Redis reply');
     return { id: job.id, deduped: false };
@@ -292,12 +369,26 @@ export class RedisQueue implements JobQueue {
       let raw: unknown;
       try {
         raw = this.useLegacyClaim
-          ? await this.worker.command('BRPOPLPUSH', this.listKey, this.processingKey, 5)
+          ? await this.worker.command(
+              'BRPOPLPUSH',
+              this.listKey,
+              this.processingKey,
+              5,
+            )
           : await this.worker.command(
-            'BLMOVE', this.listKey, this.processingKey, 'RIGHT', 'LEFT', 5);
+              'BLMOVE',
+              this.listKey,
+              this.processingKey,
+              'RIGHT',
+              'LEFT',
+              5,
+            );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        if (!this.useLegacyClaim && /unknown command|wrong number of arguments/i.test(msg)) {
+        if (
+          !this.useLegacyClaim &&
+          /unknown command|wrong number of arguments/i.test(msg)
+        ) {
           this.useLegacyClaim = true; // Redis < 6.2: BRPOPLPUSH equivalent
           continue;
         }
@@ -312,7 +403,9 @@ export class RedisQueue implements JobQueue {
         continue;
       }
       this.inflight++;
-      void this.claimAndRun(raw).finally(() => { this.inflight--; });
+      void this.claimAndRun(raw).finally(() => {
+        this.inflight--;
+      });
     }
   }
   /** Wrap the claimed raw job, drop the raw processing entry, run
@@ -320,7 +413,9 @@ export class RedisQueue implements JobQueue {
    *  list the sweeper can recover — never only in this process. */
   private async claimAndRun(raw: string): Promise<void> {
     const wrapper = JSON.stringify({
-      job: raw, claimedAt: Date.now(), owner: this.instanceId,
+      job: raw,
+      claimedAt: Date.now(),
+      owner: this.instanceId,
     });
     try {
       await this.producer.command('LPUSH', this.claimedKey, wrapper);
@@ -330,16 +425,27 @@ export class RedisQueue implements JobQueue {
       // wrapper) stays listed; the sweeper requeues it. Do NOT run
       // the handler unclaimed — a second delivery is fine, a lost
       // ack trail is not.
-      console.error('[queue] claim wrap failed, job left for sweeper:',
-        redactLogString(e instanceof Error ? e.message : String(e)));
+      console.error(
+        '[queue] claim wrap failed, job left for sweeper:',
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
       return;
     }
     let job: Job;
-    try { job = JSON.parse(raw) as Job; } catch {
+    try {
+      job = JSON.parse(raw) as Job;
+    } catch {
       console.error('[queue] malformed job frame dead-lettered');
       this.pushDead(
-        { id: 'malformed', type: 'unknown', payload: null, attempts: MAX_ATTEMPTS, enqueuedAt: Date.now() },
-        arabicDiagnosticError('مهمة غير مقروءة'));
+        {
+          id: 'malformed',
+          type: 'unknown',
+          payload: null,
+          attempts: MAX_ATTEMPTS,
+          enqueuedAt: Date.now(),
+        },
+        arabicDiagnosticError('مهمة غير مقروءة'),
+      );
       await this.pushDlq(raw).catch(() => undefined);
       await this.ack(wrapper);
       return;
@@ -352,48 +458,78 @@ export class RedisQueue implements JobQueue {
   }
   private async ack(wrapper: string): Promise<void> {
     // Ack failure = visibility sweep redelivers later (at-least-once).
-    await this.producer.command('LREM', this.claimedKey, 1, wrapper)
+    await this.producer
+      .command('LREM', this.claimedKey, 1, wrapper)
       .catch(() => undefined);
   }
   private startSweeper(): void {
     if (this.sweepTimer || this.sweepIntervalMs <= 0) return;
-    const tick = () => { void this.sweepOnce().catch(() => undefined); };
+    const tick = () => {
+      void this.sweepOnce().catch(() => undefined);
+    };
     tick();
     this.sweepTimer = setInterval(tick, this.sweepIntervalMs);
     this.sweepTimer.unref?.();
   }
   /** Requeue orphaned claims. Public for tests/ops. */
-  async sweepOnce(now = Date.now()): Promise<{ claimed: number; processing: number }> {
+  async sweepOnce(
+    now = Date.now(),
+  ): Promise<{ claimed: number; processing: number }> {
     let claimed = 0;
     let processing = 0;
     // Oldest-first (tail): LPUSH puts newest at the head, orphans
     // age at the tail — LRANGE 0 999 never reached them once more
     // than 1000 claims were listed (Phase6 Team C).
-    const wrappers = await this.producer.command('LRANGE', this.claimedKey, -1000, -1);
+    const wrappers = await this.producer.command(
+      'LRANGE',
+      this.claimedKey,
+      -1000,
+      -1,
+    );
     if (Array.isArray(wrappers)) {
       for (const w of wrappers) {
         if (typeof w !== 'string') continue;
         let parsed: { job?: unknown; claimedAt?: unknown };
-        try { parsed = JSON.parse(w); } catch { parsed = {}; }
-        if (typeof parsed.job !== 'string' || typeof parsed.claimedAt !== 'number') {
+        try {
+          parsed = JSON.parse(w);
+        } catch {
+          parsed = {};
+        }
+        if (
+          typeof parsed.job !== 'string' ||
+          typeof parsed.claimedAt !== 'number'
+        ) {
           // Gap 2026-12-17: a malformed claimed wrapper (poison)
           // was skipped by every sweep forever, pinning the list.
           // Dead-letter it exactly like a malformed job frame.
-          const removed = await this.producer.command(
-            'LREM', this.claimedKey, 1, w).catch(() => 0);
+          const removed = await this.producer
+            .command('LREM', this.claimedKey, 1, w)
+            .catch(() => 0);
           if (removed === 1) await this.pushDlq(w).catch(() => undefined);
           continue;
         }
         if (now - parsed.claimedAt < this.visibilityTimeoutMs) continue;
         const moved = await this.producer.command(
-          'EVAL', REQUEUE_CLAIMED_LUA, 2, this.claimedKey, this.listKey, w, parsed.job);
+          'EVAL',
+          REQUEUE_CLAIMED_LUA,
+          2,
+          this.claimedKey,
+          this.listKey,
+          w,
+          parsed.job,
+        );
         if (moved === 1) claimed++;
       }
     }
     // Raw processing entries are normally wrapped within ms. One
     // that persists across sweeps (first-seen older than half the
     // visibility window) belongs to a worker that died mid-claim.
-    const raws = await this.producer.command('LRANGE', this.processingKey, -1000, -1);
+    const raws = await this.producer.command(
+      'LRANGE',
+      this.processingKey,
+      -1000,
+      -1,
+    );
     const present = new Set<string>();
     if (Array.isArray(raws)) {
       for (const raw of raws) {
@@ -404,8 +540,18 @@ export class RedisQueue implements JobQueue {
           this.processingSeen.set(raw, now);
         } else if (now - firstSeen >= this.visibilityTimeoutMs / 2) {
           const moved = await this.producer.command(
-            'EVAL', REQUEUE_CLAIMED_LUA, 2, this.processingKey, this.listKey, raw, raw);
-          if (moved === 1) { processing++; this.processingSeen.delete(raw); }
+            'EVAL',
+            REQUEUE_CLAIMED_LUA,
+            2,
+            this.processingKey,
+            this.listKey,
+            raw,
+            raw,
+          );
+          if (moved === 1) {
+            processing++;
+            this.processingSeen.delete(raw);
+          }
         }
       }
     }
@@ -413,7 +559,9 @@ export class RedisQueue implements JobQueue {
       if (!present.has(raw)) this.processingSeen.delete(raw);
     }
     if (claimed || processing) {
-      console.error(`[queue] sweeper requeued ${claimed} claimed + ${processing} processing orphan(s)`);
+      console.error(
+        `[queue] sweeper requeued ${claimed} claimed + ${processing} processing orphan(s)`,
+      );
     }
     return { claimed, processing };
   }
@@ -444,20 +592,35 @@ export class RedisQueue implements JobQueue {
       if (job.attempts < MAX_ATTEMPTS) {
         await new Promise((r) => setTimeout(r, 1000 * 2 ** (job.attempts - 1)));
         try {
-          await this.producer.command('LPUSH', this.listKey, JSON.stringify(job));
+          await this.producer.command(
+            'LPUSH',
+            this.listKey,
+            JSON.stringify(job),
+          );
           return true;
         } catch (requeueErr) {
-          console.error(`[queue] job ${job.type} requeue failed, claim left for sweeper:`,
-            redactLogString(requeueErr instanceof Error ? requeueErr.message : String(requeueErr)));
+          console.error(
+            `[queue] job ${job.type} requeue failed, claim left for sweeper:`,
+            redactLogString(
+              requeueErr instanceof Error
+                ? requeueErr.message
+                : String(requeueErr),
+            ),
+          );
           return false;
         }
       } else {
-        console.error(`[queue] job ${job.type} dead-lettered:`, redactLogString(e instanceof Error ? e.message : String(e)));
+        console.error(
+          `[queue] job ${job.type} dead-lettered:`,
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
         try {
           await this.pushDlq(JSON.stringify(job));
           return true;
-        } catch { return false; /* claim left for sweeper; in-memory copy kept */ }
+        } catch {
+          return false; /* claim left for sweeper; in-memory copy kept */
+        }
       }
     }
   }
@@ -475,13 +638,16 @@ export class RedisQueue implements JobQueue {
       if (lens.every((n) => n === 0) && this.inflight === 0) return;
       if (Date.now() >= deadline) {
         throw new Error(
-          `queue drain timed out after ${timeoutMs}ms `
-          + `(pending=${lens[0]} processing=${lens[1]} claimed=${lens[2]} inflight=${this.inflight})`);
+          `queue drain timed out after ${timeoutMs}ms ` +
+            `(pending=${String(lens[0])} processing=${String(lens[1])} claimed=${String(lens[2])} inflight=${this.inflight})`,
+        );
       }
       await new Promise((r) => setTimeout(r, 100));
     }
   }
-  deadLetters() { return [...this.dead]; }
+  deadLetters() {
+    return [...this.dead];
+  }
   /** Counts only (LLEN pending + :dlq, local inflight). A Redis
    *  error yields null (unmeasured), never a fake zero. */
   async metricsSnapshot() {
@@ -490,7 +656,11 @@ export class RedisQueue implements JobQueue {
       this.producer.command('LLEN', `${this.listKey}:dlq`).catch(() => null),
     ]);
     const num = (v: unknown) => (typeof v === 'number' && v >= 0 ? v : null);
-    return { pending: num(pending), running: this.inflight, dead_letters: num(dlq) };
+    return {
+      pending: num(pending),
+      running: this.inflight,
+      dead_letters: num(dlq),
+    };
   }
   close(): void {
     this.stopped = true;
@@ -507,10 +677,12 @@ export function sharedQueue(): JobQueue | null {
   if (shared) return shared;
   const cfg = resolveScaleConfig();
   if (!cfg.queueEnabled) return null;
-  shared = cfg.redisEnabled && cfg.redisUrl
-    ? new RedisQueue(cfg.redisUrl, 'dn:queue:jobs', cfg.queueConcurrency, {
-      maxPending: cfg.queueMaxPending, instanceId: cfg.instanceId,
-    })
-    : new InProcessQueue(cfg.queueConcurrency, cfg.queueMaxPending);
+  shared =
+    cfg.redisEnabled && cfg.redisUrl
+      ? new RedisQueue(cfg.redisUrl, 'dn:queue:jobs', cfg.queueConcurrency, {
+          maxPending: cfg.queueMaxPending,
+          instanceId: cfg.instanceId,
+        })
+      : new InProcessQueue(cfg.queueConcurrency, cfg.queueMaxPending);
   return shared;
 }

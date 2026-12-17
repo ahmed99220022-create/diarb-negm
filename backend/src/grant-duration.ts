@@ -30,7 +30,10 @@ export const GRANT_EXPIRY_TOO_FAR_AR =
  *  null (منح دائم). أي مدخل غلط يرمي Error عربي — المتصل يحوّله
  *  400. التاريخ الماضي مرفوض عند المنح عشان المنح ما يتولدش
  *  منتهيًا بصمت والمالك فاكر إنه فعّال. */
-export function parseGrantExpiry(input: unknown, now: number = Date.now()): Date | null {
+export function parseGrantExpiry(
+  input: unknown,
+  now: number = Date.now(),
+): Date | null {
   if (input === undefined || input === null || input === '') return null;
   if (typeof input !== 'string' && !(input instanceof Date)) {
     throw new Error(GRANT_EXPIRY_INVALID_AR);
@@ -49,8 +52,12 @@ export function isGrantExpired(
   expiresAt: Date | string | null | undefined,
   now: number = Date.now(),
 ): boolean {
-  if (expiresAt === null || expiresAt === undefined || expiresAt === '') return false;
-  const t = expiresAt instanceof Date ? expiresAt.getTime() : Date.parse(String(expiresAt));
+  if (expiresAt === null || expiresAt === undefined || expiresAt === '')
+    return false;
+  const t =
+    expiresAt instanceof Date
+      ? expiresAt.getTime()
+      : Date.parse(String(expiresAt));
   if (!Number.isFinite(t)) return true;
   return t <= now;
 }
@@ -60,10 +67,15 @@ export function isGrantExpired(
  *  والإشعارات) — صف منتهي المدة ما يمنحش ولا يوسّع نطاق ولا
  *  يستقبل إشعارات شغل. */
 export function teamGrantActive(
-  row: { status?: string | null; expiresAt?: Date | string | null } | null | undefined,
+  row:
+    | { status?: string | null; expiresAt?: Date | string | null }
+    | null
+    | undefined,
   now: number = Date.now(),
 ): boolean {
-  return !!row && row.status === 'active' && !isGrantExpired(row.expiresAt, now);
+  return (
+    !!row && row.status === 'active' && !isGrantExpired(row.expiresAt, now)
+  );
 }
 
 /** حالة الحساب الفعّالة: إيقاف له تاريخ انتهاء عدى = الحساب رجع
@@ -76,24 +88,35 @@ export function effectiveAccountStatus(
   now: number = Date.now(),
 ): string {
   if (status !== 'suspended') return status ?? 'active';
-  if (statusExpiresAt === null || statusExpiresAt === undefined || statusExpiresAt === '') {
+  if (
+    statusExpiresAt === null ||
+    statusExpiresAt === undefined ||
+    statusExpiresAt === ''
+  ) {
     return 'suspended';
   }
-  const t = statusExpiresAt instanceof Date
-    ? statusExpiresAt.getTime()
-    : Date.parse(String(statusExpiresAt));
+  const t =
+    statusExpiresAt instanceof Date
+      ? statusExpiresAt.getTime()
+      : Date.parse(String(statusExpiresAt));
   if (!Number.isFinite(t)) return 'suspended';
   return t <= now ? 'active' : 'suspended';
 }
 
 /** نص عربي قصير لمدة المنح للإشعارات («حتى ٢٠٢٦-١٢-٢٠») أو
  *  «دائمًا» بلا تاريخ. التاريخ بتوقيت القاهرة — توقيت التشغيل. */
-export function grantExpiryLabelAr(expiresAt: Date | string | null | undefined): string {
-  if (expiresAt === null || expiresAt === undefined || expiresAt === '') return 'دائمًا';
+export function grantExpiryLabelAr(
+  expiresAt: Date | string | null | undefined,
+): string {
+  if (expiresAt === null || expiresAt === undefined || expiresAt === '')
+    return 'دائمًا';
   const d = expiresAt instanceof Date ? expiresAt : new Date(String(expiresAt));
   if (!Number.isFinite(d.getTime())) return 'دائمًا';
   const day = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   }).format(d);
   return `حتى ${day}`;
 }
@@ -107,5 +130,9 @@ export function userToggleAllowed(
   now: number = Date.now(),
 ): boolean {
   if (flag !== false) return true;
-  return isGrantExpired(offExpiresAt, now) && offExpiresAt != null && offExpiresAt !== '';
+  return (
+    isGrantExpired(offExpiresAt, now) &&
+    offExpiresAt != null &&
+    offExpiresAt !== ''
+  );
 }

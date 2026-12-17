@@ -18,6 +18,17 @@ import { isPrivateOrReservedIp } from '../ssrf-guard';
 import { isIP } from 'net';
 
 /** الرصيد المجاني الشهري لحساب ديرب نجم على Railway (دولار). */
+/** Scalar text: strings/numbers/booleans stringify, objects never
+ *  become '[object Object]' (quality batch 12). */
+function scalarText(v: unknown): string {
+  return typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'boolean' ||
+    typeof v === 'bigint'
+    ? String(v)
+    : '';
+}
+
 export const HOSTING_CREDIT_LIMIT_USD = 5;
 /** دقائق الشهر التي يحسب عليها Railway (30 يومًا). */
 export const HOSTING_MONTH_MINUTES = 43200;
@@ -32,17 +43,21 @@ export const RAILWAY_BILLING_URL = 'https://railway.com/account/billing';
 
 /** مزودو الاستضافة الذين تعرفهم اللوحة + ملاحظات باقتهم المجانية. */
 export const HOSTING_PROVIDERS: ReadonlyArray<{
-  id: string; name: string; freeNoteAr: string;
+  id: string;
+  name: string;
+  freeNoteAr: string;
 }> = [
   {
     id: 'railway',
     name: 'Railway',
-    freeNoteAr: 'رصيد 5 دولار شهريًا — الخدمة تنام بعد 5–10 دقائق بلا استخدام، وتتوقف عند انتهاء الرصيد حتى الشهر التالي.',
+    freeNoteAr:
+      'رصيد 5 دولار شهريًا — الخدمة تنام بعد 5–10 دقائق بلا استخدام، وتتوقف عند انتهاء الرصيد حتى الشهر التالي.',
   },
   {
     id: 'render',
     name: 'Render',
-    freeNoteAr: '750 ساعة شهريًا — الخدمة تنام بعد 15 دقيقة بلا استخدام وتستيقظ في نحو دقيقة؛ باندويث مجاني 5 جيجا شهريًا.',
+    freeNoteAr:
+      '750 ساعة شهريًا — الخدمة تنام بعد 15 دقيقة بلا استخدام وتستيقظ في نحو دقيقة؛ باندويث مجاني 5 جيجا شهريًا.',
   },
   {
     id: 'zeabur',
@@ -53,8 +68,7 @@ export const HOSTING_PROVIDERS: ReadonlyArray<{
 
 /** هل هذا المزود معروف للوحة؟ */
 export function isKnownHostingProvider(id: unknown): id is string {
-  return typeof id === 'string'
-    && HOSTING_PROVIDERS.some((p) => p.id === id);
+  return typeof id === 'string' && HOSTING_PROVIDERS.some((p) => p.id === id);
 }
 
 // ---------------------------------------------------------------------------
@@ -71,7 +85,10 @@ export function bumpHostingRequests(): void {
 }
 
 /** لقطة العدّادات الحالية (للاختبارات وإعادة الضبط). */
-export function hostingMetricsSnapshot(): { requestCount: number; bootAt: Date } {
+export function hostingMetricsSnapshot(): {
+  requestCount: number;
+  bootAt: Date;
+} {
   return { requestCount: hostingRequestCount, bootAt: hostingBootAt };
 }
 
@@ -105,16 +122,24 @@ export function estimateHostingUsage(
   now: Date,
   requestCount: number,
 ): HostingEstimate {
-  const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-  const elapsedMinutes = Math.max(0, (now.getTime() - periodStart.getTime()) / 60000);
+  const periodStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+  );
+  const elapsedMinutes = Math.max(
+    0,
+    (now.getTime() - periodStart.getTime()) / 60000,
+  );
   const elapsedDays = elapsedMinutes / 1440;
   const awakeMinutes = Math.min(
     elapsedMinutes,
     Math.max(0, requestCount) * HOSTING_AWAKE_MINUTES_PER_REQUEST,
   );
-  const usedUsd = Math.round(
-    (awakeMinutes / HOSTING_MONTH_MINUTES) * HOSTING_FULL_MONTH_ESTIMATE_USD * 100,
-  ) / 100;
+  const usedUsd =
+    Math.round(
+      (awakeMinutes / HOSTING_MONTH_MINUTES) *
+        HOSTING_FULL_MONTH_ESTIMATE_USD *
+        100,
+    ) / 100;
   const remainingUsd = Math.max(
     0,
     Math.round((HOSTING_CREDIT_LIMIT_USD - usedUsd) * 100) / 100,
@@ -125,19 +150,22 @@ export function estimateHostingUsage(
   );
   // معدل الحرق: الاستهلاك مقسومًا على الأيام المنقضية (يوم واحد على
   // الأقل، حتى لا ينفجر المعدل في أول ساعات الشهر).
-  const dailyBurnUsd = Math.round(
-    (usedUsd / Math.max(elapsedDays, 1)) * 100,
-  ) / 100;
+  const dailyBurnUsd =
+    Math.round((usedUsd / Math.max(elapsedDays, 1)) * 100) / 100;
   let projectedExhaustionDate: string | null = null;
   if (dailyBurnUsd > 0 && remainingUsd > 0) {
     const daysLeft = remainingUsd / dailyBurnUsd;
-    projectedExhaustionDate = new Date(
-      now.getTime() + daysLeft * 86400000,
-    ).toISOString().slice(0, 10);
+    projectedExhaustionDate = new Date(now.getTime() + daysLeft * 86400000)
+      .toISOString()
+      .slice(0, 10);
   }
   return {
-    usedUsd, remainingUsd, percentUsed, dailyBurnUsd,
-    projectedExhaustionDate, awakeMinutes: Math.round(awakeMinutes),
+    usedUsd,
+    remainingUsd,
+    percentUsed,
+    dailyBurnUsd,
+    projectedExhaustionDate,
+    awakeMinutes: Math.round(awakeMinutes),
   };
 }
 
@@ -162,15 +190,24 @@ export function railwayUsageToUsd(input: unknown): {
   if (Array.isArray(obj.measurements)) {
     for (const m of obj.measurements as Record<string, unknown>[]) {
       if (typeof m !== 'object' || m === null) continue;
-      const name = String((m as Record<string, unknown>).measurement ?? '');
-      const value = Number((m as Record<string, unknown>).value);
+      const name = scalarText(m.measurement);
+      const value = Number(m.value);
       if (!Number.isFinite(value) || value < 0) continue;
       // قياس مجهول الاسم لا يُحتسب — رد بلا قياسات معروفة يعيد null
       // فيتحول المتصل إلى التقدير.
-      if (name === 'CPU_USAGE') { cpuMin = value; found = true; }
-      else if (name === 'MEMORY_USAGE_GB') { memGbMin = value; found = true; }
-      else if (name === 'NETWORK_TX_GB') { egressGb = value; found = true; }
-      else if (name === 'DISK_USAGE_GB') { diskGbMin = value; found = true; }
+      if (name === 'CPU_USAGE') {
+        cpuMin = value;
+        found = true;
+      } else if (name === 'MEMORY_USAGE_GB') {
+        memGbMin = value;
+        found = true;
+      } else if (name === 'NETWORK_TX_GB') {
+        egressGb = value;
+        found = true;
+      } else if (name === 'DISK_USAGE_GB') {
+        diskGbMin = value;
+        found = true;
+      }
     }
   }
   const flat = (key: string): number | null => {
@@ -181,10 +218,22 @@ export function railwayUsageToUsd(input: unknown): {
   const memFlat = flat('memoryUsageGb');
   const egrFlat = flat('networkTxGb');
   const diskFlat = flat('diskUsageGb');
-  if (cpuFlat !== null) { cpuMin = cpuFlat; found = true; }
-  if (memFlat !== null) { memGbMin = memFlat; found = true; }
-  if (egrFlat !== null) { egressGb = egrFlat; found = true; }
-  if (diskFlat !== null) { diskGbMin = diskFlat; found = true; }
+  if (cpuFlat !== null) {
+    cpuMin = cpuFlat;
+    found = true;
+  }
+  if (memFlat !== null) {
+    memGbMin = memFlat;
+    found = true;
+  }
+  if (egrFlat !== null) {
+    egressGb = egrFlat;
+    found = true;
+  }
+  if (diskFlat !== null) {
+    diskGbMin = diskFlat;
+    found = true;
+  }
   if (!found) return null;
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const breakdownUsd = {
@@ -194,7 +243,10 @@ export function railwayUsageToUsd(input: unknown): {
     disk: round2((diskGbMin * 0.15) / HOSTING_MONTH_MINUTES),
   };
   const usedUsd = round2(
-    breakdownUsd.cpu + breakdownUsd.memory + breakdownUsd.egress + breakdownUsd.disk,
+    breakdownUsd.cpu +
+      breakdownUsd.memory +
+      breakdownUsd.egress +
+      breakdownUsd.disk,
   );
   return { usedUsd, breakdownUsd };
 }
@@ -227,9 +279,13 @@ export function normalizeBackendBaseUrl(input: unknown): string | null {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   if (u.username || u.password) return null;
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  const loopback = host === 'localhost' || host.endsWith('.localhost')
-    || host.endsWith('.local') || host.endsWith('.internal');
-  if (loopback && !(isLocalDevEnv() && process.env.LOCAL_DEV === 'true')) return null;
+  const loopback =
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal');
+  if (loopback && !(isLocalDevEnv() && process.env.LOCAL_DEV === 'true'))
+    return null;
   // Ultimate-security (SSRF): the health check fetches this URL
   // server-side. Private/reserved IP literals (cloud metadata
   // 169.254.169.254, RFC1918, loopback, CGNAT, documentation,
@@ -239,7 +295,11 @@ export function normalizeBackendBaseUrl(input: unknown): string | null {
   // rebinding) is caught at probe time: checkHealth fetches via
   // the pinned SSRF guard (resolve once, connect to the
   // validated IP), so this literal check is only the first gate.
-  if (isPrivateOrReservedIpLiteral(host) && !(isLocalDevEnv() && process.env.LOCAL_DEV === 'true')) return null;
+  if (
+    isPrivateOrReservedIpLiteral(host) &&
+    !(isLocalDevEnv() && process.env.LOCAL_DEV === 'true')
+  )
+    return null;
   if (u.pathname !== '/' && u.pathname !== '') return null;
   if (u.search || u.hash) return null;
   return `${u.protocol}//${u.host}`;

@@ -1,7 +1,12 @@
 // R35 — pure subscription math (D-06/D-16/D-17/D-19). No DB, no Nest:
 // every rule the service and the daily scheduler apply is a pure
 // function here so it is unit-testable in isolation.
-import { monthBoundsOf, shiftMonthKey, addCalendarMonth, calendarDayDiff } from '../calendar';
+import {
+  monthBoundsOf,
+  shiftMonthKey,
+  addCalendarMonth,
+  calendarDayDiff,
+} from '../calendar';
 
 /** Unpaid calendar months in [firstMonth .. throughMonth] (inclusive),
  *  in order. `paidMonths` is the set of 'YYYY-MM' keys with a ledger
@@ -35,7 +40,11 @@ export function unpaidMonths(
  *  price that was in effect when they accrued. */
 // سعر الخطة الساري في شهر ما — من سجل الأسعار؛ تعديل السعر لا يعيد تسعير الشهور القديمة.
 export function priceAtMonth(
-  history: { priceMonthly: number; validFrom: Date | string; validTo?: Date | string | null }[],
+  history: {
+    priceMonthly: number;
+    validFrom: Date | string;
+    validTo?: Date | string | null;
+  }[],
   currentPrice: number,
   yyyyMm: string,
 ): number {
@@ -44,11 +53,13 @@ export function priceAtMonth(
   const firstTs = new Date(first + 'T00:00:00').getTime();
   const lastTs = new Date(last + 'T23:59:59').getTime();
   let best: { priceMonthly: number; validFrom: Date | string } | null = null;
-  let earliest: { priceMonthly: number; validFrom: Date | string } | null = null;
+  let earliest: { priceMonthly: number; validFrom: Date | string } | null =
+    null;
   for (const h of history) {
     const fromTs = new Date(h.validFrom).getTime();
     if (isNaN(fromTs)) continue;
-    if (!earliest || fromTs < new Date(earliest.validFrom).getTime()) earliest = h;
+    if (!earliest || fromTs < new Date(earliest.validFrom).getTime())
+      earliest = h;
     const toTs = h.validTo ? new Date(h.validTo).getTime() : Infinity;
     if (fromTs <= lastTs && toTs > firstTs) {
       if (!best || fromTs >= new Date(best.validFrom).getTime()) best = h;
@@ -84,9 +95,9 @@ export const MAX_SUBSCRIPTION_GRACE_DAYS = 60;
 // اقرأ فترة السماح من قيمة الإعداد؛ الغائب/الفاسد يرجع الافتراضي 7.
 export function subscriptionGraceDaysOf(value: unknown): number {
   const days = (value as { days?: unknown } | null)?.days;
-  return Number.isInteger(days)
-    && (days as number) >= 0
-    && (days as number) <= MAX_SUBSCRIPTION_GRACE_DAYS
+  return Number.isInteger(days) &&
+    (days as number) >= 0 &&
+    (days as number) <= MAX_SUBSCRIPTION_GRACE_DAYS
     ? (days as number)
     : DEFAULT_SUBSCRIPTION_GRACE_DAYS;
 }
@@ -209,14 +220,19 @@ export function shouldSuspendVendorDaily(args: {
   if (args.owedMonths === 1 && args.startsAt) {
     const start = new Date(args.startsAt.slice(0, 10) + 'T00:00:00');
     if (!isNaN(start.getTime())) {
-      start.setDate(start.getDate() + (args.graceDays ?? DEFAULT_SUBSCRIPTION_GRACE_DAYS));
+      start.setDate(
+        start.getDate() + (args.graceDays ?? DEFAULT_SUBSCRIPTION_GRACE_DAYS),
+      );
       const p = (n: number) => String(n).padStart(2, '0');
       const graceEnd = `${start.getFullYear()}-${p(start.getMonth() + 1)}-${p(start.getDate())}`;
       if (args.today <= graceEnd) return false;
     }
   }
-  if (args.owedMonths >= 2
-    && !oldestUnpaidMonthEndedOverWeekAgo(args.oldestUnpaidMonth, args.today)) return false;
+  if (
+    args.owedMonths >= 2 &&
+    !oldestUnpaidMonthEndedOverWeekAgo(args.oldestUnpaidMonth, args.today)
+  )
+    return false;
   if (paidWithinDays(args.lastPaidDay, args.today, 7)) return false;
   return true;
 }
@@ -266,7 +282,9 @@ export const SEED_VENDOR_CREATED_BEFORE = '2026-12-01';
  *  01000000000–01000000006 and 01000000010–01000000012.
  *  01000000007/08/09 are NOT fixtures (real-or-unknown) and never match. */
 // هل هذا الهاتف من أرقام حسابات البذرة التجريبية (01000000000–06 و01000000010–12)؟
-export function isSeedFixtureOwnerPhone(phone: string | null | undefined): boolean {
+export function isSeedFixtureOwnerPhone(
+  phone: string | null | undefined,
+): boolean {
   return /^010000000(0[0-6]|1[0-2])$/.test(phone ?? '');
 }
 
@@ -347,7 +365,10 @@ export function pickSettlementMonths(args: {
 /** بداية نافذة التفعيل لدفعة جديدة: لحظة الدفع، أو نهاية التغطية
  *  الحالية إن كانت أبعد (الدفع المبكر يمدّد، لا يلغي أيامًا مدفوعة). */
 // بداية نافذة شهر جديد: الآن أو نهاية التغطية الحالية (أيهما أبعد).
-export function rollingWindowStart(existingPaidUntil: string | null, now: Date): string {
+export function rollingWindowStart(
+  existingPaidUntil: string | null,
+  now: Date,
+): string {
   const p = (n: number) => String(n).padStart(2, '0');
   const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
   if (!existingPaidUntil) return today;
@@ -379,7 +400,9 @@ export function shouldSuspendVendorRolling(args: {
   if (args.owedAmount !== undefined && args.owedAmount <= 0) return false;
   if (paidWithinDays(args.lastPaidDay, args.today, 7)) return false;
   const end = new Date(args.paidUntil + 'T00:00:00');
-  end.setDate(end.getDate() + (args.graceDays ?? DEFAULT_SUBSCRIPTION_GRACE_DAYS));
+  end.setDate(
+    end.getDate() + (args.graceDays ?? DEFAULT_SUBSCRIPTION_GRACE_DAYS),
+  );
   const p = (n: number) => String(n).padStart(2, '0');
   const graceEnd = `${end.getFullYear()}-${p(end.getMonth() + 1)}-${p(end.getDate())}`;
   return args.today > graceEnd;

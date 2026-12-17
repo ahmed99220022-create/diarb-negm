@@ -61,21 +61,36 @@ function hhmmToMinutes(t: string): number {
  *  calendar.ts cairoPartsFmt / refund-rules.ts CAIRO_FMT). Output is
  *  byte-identical: same locales, options and time zone. */
 const CAIRO_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+  timeZone: 'Africa/Cairo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
 });
 const CAIRO_TIME_FMT = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  timeZone: 'Africa/Cairo',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
 });
 const CAIRO_AR_DATE_FMT = new Intl.DateTimeFormat('ar-EG', {
-  timeZone: 'Africa/Cairo', weekday: 'long', day: 'numeric', month: 'long',
+  timeZone: 'Africa/Cairo',
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
 });
 const CAIRO_AR_TIME_FMT = new Intl.DateTimeFormat('ar-EG', {
-  timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit',
+  timeZone: 'Africa/Cairo',
+  hour: '2-digit',
+  minute: '2-digit',
 });
 
 /** أجزاء لحظة ما بتوقيت القاهرة (Intl، فقواعد التوقيت الصيفي من
  *  المنصة مش من إزاحة مكتوبة بالإيد). */
-export function cairoParts(d: Date): { date: string; weekday: number; minutes: number } {
+export function cairoParts(d: Date): {
+  date: string;
+  weekday: number;
+  minutes: number;
+} {
   const parts = CAIRO_DATE_FMT.formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
   const date = `${get('year')}-${get('month')}-${get('day')}`;
@@ -104,14 +119,24 @@ export function formatCairoAr(d: Date): string {
  *  ووقت الحائط بيتظبط بإزاحة المنطقة المقروءة من Intl. */
 function cairoDateTime(dateStr: string, hhmm: string): Date {
   const [hh, mm] = hhmm.split(':').map(Number);
-  let guess = new Date(Date.UTC(
-    Number(dateStr.slice(0, 4)), Number(dateStr.slice(5, 7)) - 1,
-    Number(dateStr.slice(8, 10)), hh, mm, 0, 0,
-  ));
+  let guess = new Date(
+    Date.UTC(
+      Number(dateStr.slice(0, 4)),
+      Number(dateStr.slice(5, 7)) - 1,
+      Number(dateStr.slice(8, 10)),
+      hh,
+      mm,
+      0,
+      0,
+    ),
+  );
   for (let i = 0; i < 2; i++) {
     const parts = cairoParts(guess);
-    const offsetMin = (hh * 60 + mm) - parts.minutes
-      + (parts.date === dateStr ? 0 : (parts.date < dateStr ? 24 * 60 : -24 * 60));
+    const offsetMin =
+      hh * 60 +
+      mm -
+      parts.minutes +
+      (parts.date === dateStr ? 0 : parts.date < dateStr ? 24 * 60 : -24 * 60);
     if (offsetMin === 0) break;
     guess = new Date(guess.getTime() + offsetMin * 60000);
   }
@@ -147,17 +172,33 @@ function nextOpenAt(v: VendorClosedSettings, fromDate: string): Date | null {
  *  الإجازة، بعدين يوم العمل، بعدين ساعات العمل. إعداد مش متظبط
  *  عمره ما يقفل المحل (تاجر مظبطش حاجة فاتح على طول — سلوك
  *  النهاردة لكل التجار الموجودين). */
-export function vendorClosedStatus(v: VendorClosedSettings, now: Date): VendorClosedStatus {
-  const open: VendorClosedStatus = { closed: false, reason: null, reopensAt: null, messageAr: null };
+export function vendorClosedStatus(
+  v: VendorClosedSettings,
+  now: Date,
+): VendorClosedStatus {
+  const open: VendorClosedStatus = {
+    closed: false,
+    reason: null,
+    reopensAt: null,
+    messageAr: null,
+  };
   const { date, weekday, minutes } = cairoParts(now);
   const wh = v.workingHours ?? null;
   const openMin = wh ? hhmmToMinutes(wh.from) : null;
   const closeMin = wh ? hhmmToMinutes(wh.to) : null;
 
-  const closed = (reason: VendorClosedReason, reopensAt: Date | null, extra: string): VendorClosedStatus => {
-    const reopenTxt = reopensAt ? ` — يفتح مجددًا ${formatCairoAr(reopensAt)}` : '';
+  const closed = (
+    reason: VendorClosedReason,
+    reopensAt: Date | null,
+    extra: string,
+  ): VendorClosedStatus => {
+    const reopenTxt = reopensAt
+      ? ` — يفتح مجددًا ${formatCairoAr(reopensAt)}`
+      : '';
     return {
-      closed: true, reason, reopensAt,
+      closed: true,
+      reason,
+      reopensAt,
       messageAr: `المحل مغلق حاليًا${extra}${reopenTxt}`,
     };
   };
@@ -167,20 +208,34 @@ export function vendorClosedStatus(v: VendorClosedSettings, now: Date): VendorCl
     const reason = v.closedReason?.trim() ? ` (${v.closedReason.trim()})` : '';
     const reopen = nextOpenAt(v, addDays(v.closedUntil!, 1));
     // formatCairoAr بيبدأ بـ «يوم …» — هنا بناخد نص التاريخ بس.
-    const untilDay = formatCairoAr(cairoDateTime(v.closedUntil!, wh?.to ?? '23:59')).split('،')[0];
+    const untilDay = formatCairoAr(
+      cairoDateTime(v.closedUntil!, wh?.to ?? '23:59'),
+    ).split('،')[0];
     return closed('vacation', reopen, ` — في إجازة حتى ${untilDay}${reason}`);
   }
   // 2 — مش يوم شغل.
   if (v.workingDays?.length && !v.workingDays.includes(weekday)) {
-    return closed('day_off', nextOpenAt(v, addDays(date, 1)), ' — اليوم ليس من أيام العمل');
+    return closed(
+      'day_off',
+      nextOpenAt(v, addDays(date, 1)),
+      ' — اليوم ليس من أيام العمل',
+    );
   }
   // 3 — برّه ساعات العمل.
   if (wh && openMin !== null && closeMin !== null) {
     if (minutes < openMin) {
-      return closed('outside_hours', cairoDateTime(date, wh.from), ` — يفتح اليوم الساعة ${wh.from}`);
+      return closed(
+        'outside_hours',
+        cairoDateTime(date, wh.from),
+        ` — يفتح اليوم الساعة ${wh.from}`,
+      );
     }
     if (minutes >= closeMin) {
-      return closed('outside_hours', nextOpenAt(v, addDays(date, 1)), ' — انتهت ساعات العمل اليوم');
+      return closed(
+        'outside_hours',
+        nextOpenAt(v, addDays(date, 1)),
+        ' — انتهت ساعات العمل اليوم',
+      );
     }
   }
   return open;
@@ -200,32 +255,50 @@ export function isOpenNow(v: VendorClosedSettings, now: Date): boolean {
 /** تطبيع + تحقق من جسم PATCH مواعيد العمل/الإجازة. المفاتيح الغايبة
  *  بتفضل `undefined` (تتساب زي ما هي)؛ null الصريح بيمسح الحقل. */
 export function validateVendorClosedInput(b: {
-  workingDays?: unknown; workingHours?: unknown;
-  closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
+  workingDays?: unknown;
+  workingHours?: unknown;
+  closedFrom?: unknown;
+  closedUntil?: unknown;
+  closedReason?: unknown;
 }): {
-  workingDays?: number[] | null; workingHours?: { from: string; to: string } | null;
-  closedFrom?: string | null; closedUntil?: string | null; closedReason?: string | null;
+  workingDays?: number[] | null;
+  workingHours?: { from: string; to: string } | null;
+  closedFrom?: string | null;
+  closedUntil?: string | null;
+  closedReason?: string | null;
 } {
   const out: ReturnType<typeof validateVendorClosedInput> = {};
   if (b.workingDays !== undefined) {
-    if (b.workingDays === null) { out.workingDays = null; }
-    else {
-      if (!Array.isArray(b.workingDays)) throw new Error('أيام العمل يجب أن تكون قائمة بأرقام الأيام (0 = الأحد … 6 = السبت)');
+    if (b.workingDays === null) {
+      out.workingDays = null;
+    } else {
+      if (!Array.isArray(b.workingDays))
+        throw new Error(
+          'أيام العمل يجب أن تكون قائمة بأرقام الأيام (0 = الأحد … 6 = السبت)',
+        );
       const days = [...new Set(b.workingDays.map((d) => Number(d)))];
-      if (days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) throw new Error('أيام العمل يجب أن تكون أرقامًا من 0 (الأحد) إلى 6 (السبت)');
-      if (!days.length) throw new Error('اختر يوم عمل واحدًا على الأقل أو امسح القائمة كلها');
+      if (days.some((d) => !Number.isInteger(d) || d < 0 || d > 6))
+        throw new Error(
+          'أيام العمل يجب أن تكون أرقامًا من 0 (الأحد) إلى 6 (السبت)',
+        );
+      if (!days.length)
+        throw new Error('اختر يوم عمل واحدًا على الأقل أو امسح القائمة كلها');
       out.workingDays = days.sort((x, y) => x - y);
     }
   }
   if (b.workingHours !== undefined) {
-    if (b.workingHours === null) { out.workingHours = null; }
-    else {
+    if (b.workingHours === null) {
+      out.workingHours = null;
+    } else {
       const wh = b.workingHours as { from?: unknown; to?: unknown };
-      if (!wh || typeof wh !== 'object') throw new Error('ساعات العمل يجب أن تكون {from: "HH:MM", to: "HH:MM"}');
+      if (!wh || typeof wh !== 'object')
+        throw new Error('ساعات العمل يجب أن تكون {from: "HH:MM", to: "HH:MM"}');
       const from = typeof wh.from === 'string' ? wh.from.trim() : '';
       const to = typeof wh.to === 'string' ? wh.to.trim() : '';
       if (!HHMM_RE.test(from) || !HHMM_RE.test(to) || !(from < to)) {
-        throw new Error('ساعات العمل يجب أن تكون بصيغة HH:MM وأن تكون ساعة البدء قبل ساعة الإغلاق');
+        throw new Error(
+          'ساعات العمل يجب أن تكون بصيغة HH:MM وأن تكون ساعة البدء قبل ساعة الإغلاق',
+        );
       }
       out.workingHours = { from, to };
     }
@@ -233,30 +306,51 @@ export function validateVendorClosedInput(b: {
   let from: string | null | undefined;
   let until: string | null | undefined;
   if (b.closedFrom !== undefined) {
-    if (b.closedFrom === null) { out.closedFrom = null; from = null; }
-    else {
-      if (typeof b.closedFrom !== 'string' || !isValidDateStr(b.closedFrom.trim())) throw new Error('تاريخ بداية الإجازة يجب أن يكون بصيغة YYYY-MM-DD');
-      out.closedFrom = b.closedFrom.trim(); from = out.closedFrom;
+    if (b.closedFrom === null) {
+      out.closedFrom = null;
+      from = null;
+    } else {
+      if (
+        typeof b.closedFrom !== 'string' ||
+        !isValidDateStr(b.closedFrom.trim())
+      )
+        throw new Error('تاريخ بداية الإجازة يجب أن يكون بصيغة YYYY-MM-DD');
+      out.closedFrom = b.closedFrom.trim();
+      from = out.closedFrom;
     }
   }
   if (b.closedUntil !== undefined) {
-    if (b.closedUntil === null) { out.closedUntil = null; until = null; }
-    else {
-      if (typeof b.closedUntil !== 'string' || !isValidDateStr(b.closedUntil.trim())) throw new Error('تاريخ نهاية الإجازة يجب أن يكون بصيغة YYYY-MM-DD');
-      out.closedUntil = b.closedUntil.trim(); until = out.closedUntil;
+    if (b.closedUntil === null) {
+      out.closedUntil = null;
+      until = null;
+    } else {
+      if (
+        typeof b.closedUntil !== 'string' ||
+        !isValidDateStr(b.closedUntil.trim())
+      )
+        throw new Error('تاريخ نهاية الإجازة يجب أن يكون بصيغة YYYY-MM-DD');
+      out.closedUntil = b.closedUntil.trim();
+      until = out.closedUntil;
     }
   }
   // نطاق نصه ممسوح (طرف null والتاني متظبط) غير صالح لما المفتاحين
   // اتبعتوا مع بعض؛ مفتاح واحد لوحده بيحتفظ بالطرف التاني المخزّن
   // (الخدمة بتدمج قبل التحقق — شوف assertWholeVacationRange).
-  if (from !== undefined && until !== undefined && (from === null) !== (until === null)) {
+  if (
+    from !== undefined &&
+    until !== undefined &&
+    (from === null) !== (until === null)
+  ) {
     throw new Error('حدّد تاريخي بداية الإجازة ونهايتها معًا، أو امسحهما معًا');
   }
-  if (from && until && from > until) throw new Error('تاريخ بداية الإجازة يجب ألا يكون بعد تاريخ نهايتها');
+  if (from && until && from > until)
+    throw new Error('تاريخ بداية الإجازة يجب ألا يكون بعد تاريخ نهايتها');
   if (b.closedReason !== undefined) {
-    if (b.closedReason === null) { out.closedReason = null; }
-    else {
-      if (typeof b.closedReason !== 'string') throw new Error('سبب الإجازة يجب أن يكون نصًا');
+    if (b.closedReason === null) {
+      out.closedReason = null;
+    } else {
+      if (typeof b.closedReason !== 'string')
+        throw new Error('سبب الإجازة يجب أن يكون نصًا');
       out.closedReason = b.closedReason.trim().slice(0, 200) || null;
     }
   }
@@ -265,7 +359,10 @@ export function validateVendorClosedInput(b: {
 
 /** نطاق الإجازة بعد دمج الـ PATCH (القيم المخزنة + الباتش) لازم
  *  يبقى كامل: الطرفين متظبطين أو الطرفين ممسوحين. */
-export function assertWholeVacationRange(closedFrom: string | null | undefined, closedUntil: string | null | undefined): void {
+export function assertWholeVacationRange(
+  closedFrom: string | null | undefined,
+  closedUntil: string | null | undefined,
+): void {
   if ((closedFrom == null) !== (closedUntil == null)) {
     throw new Error('حدّد تاريخي بداية الإجازة ونهايتها معًا، أو امسحهما معًا');
   }
@@ -274,18 +371,33 @@ export function assertWholeVacationRange(closedFrom: string | null | undefined, 
   }
 }
 
-const WEEKDAY_AR_OPEN_NOW = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const WEEKDAY_AR_OPEN_NOW = [
+  'الأحد',
+  'الاثنين',
+  'الثلاثاء',
+  'الأربعاء',
+  'الخميس',
+  'الجمعة',
+  'السبت',
+];
 
 /** هل التاجر مقفول في يوم معين (إجازة أو مش يوم شغل)؟ — لفحص
  *  التوافر باليوم (availability) وقايمة المواعيد المتأثرة بإغلاق
  *  طارئ. الساعات مش هنا: اليوم نفسه مفتوح أو مقفول. */
-export function vendorClosedOnDate(v: VendorClosedSettings, dateStr: string): { closed: boolean; reasonAr: string | null } {
-  if (!isValidDateStr(dateStr)) return { closed: true, reasonAr: 'التاريخ غير صحيح' };
+export function vendorClosedOnDate(
+  v: VendorClosedSettings,
+  dateStr: string,
+): { closed: boolean; reasonAr: string | null } {
+  if (!isValidDateStr(dateStr))
+    return { closed: true, reasonAr: 'التاريخ غير صحيح' };
   if (isOnVacation(v, dateStr)) {
     return { closed: true, reasonAr: `المحل في إجازة حتى يوم ${dateStr}` };
   }
   if (!isWorkingDay(v, dateStr)) {
-    return { closed: true, reasonAr: `المحل لا يعمل يوم ${WEEKDAY_AR_OPEN_NOW[new Date(`${dateStr}T12:00:00Z`).getUTCDay()]}` };
+    return {
+      closed: true,
+      reasonAr: `المحل لا يعمل يوم ${WEEKDAY_AR_OPEN_NOW[new Date(`${dateStr}T12:00:00Z`).getUTCDay()]}`,
+    };
   }
   return { closed: false, reasonAr: null };
 }
@@ -297,11 +409,17 @@ export function vendorClosedOnDate(v: VendorClosedSettings, dateStr: string): { 
  *  ساعة واحدة من البداية. بلا أي قيد متظبط (تاجر مظبطش حاجة) كل
  *  موعد متاح — نفس سلوك «فاتح على طول». */
 export function vendorSlotAvailable(
-  v: VendorClosedSettings, dateStr: string, startTime: string, endTime?: string,
+  v: VendorClosedSettings,
+  dateStr: string,
+  startTime: string,
+  endTime?: string,
 ): { ok: boolean; reasonAr: string | null } {
-  if (!isValidDateStr(dateStr)) return { ok: false, reasonAr: 'التاريخ غير صحيح — لازم YYYY-MM-DD' };
-  if (!HHMM_RE.test(startTime)) return { ok: false, reasonAr: 'وقت البداية غير صحيح — لازم HH:MM' };
-  const end = endTime && HHMM_RE.test(endTime) ? endTime : addMinutes(startTime, 60);
+  if (!isValidDateStr(dateStr))
+    return { ok: false, reasonAr: 'التاريخ غير صحيح — لازم YYYY-MM-DD' };
+  if (!HHMM_RE.test(startTime))
+    return { ok: false, reasonAr: 'وقت البداية غير صحيح — لازم HH:MM' };
+  const end =
+    endTime && HHMM_RE.test(endTime) ? endTime : addMinutes(startTime, 60);
   const day = vendorClosedOnDate(v, dateStr);
   if (day.closed) return { ok: false, reasonAr: day.reasonAr };
   const wh = v.workingHours ?? null;
@@ -311,7 +429,10 @@ export function vendorSlotAvailable(
     const sMin = hhmmToMinutes(startTime);
     const eMin = hhmmToMinutes(end);
     if (sMin < fromMin || eMin > toMin) {
-      return { ok: false, reasonAr: `خارج مواعيد عمل المحل (${wh.from}–${wh.to})` };
+      return {
+        ok: false,
+        reasonAr: `خارج مواعيد عمل المحل (${wh.from}–${wh.to})`,
+      };
     }
   }
   return { ok: true, reasonAr: null };

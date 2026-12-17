@@ -56,7 +56,8 @@ export interface EmergencyRecoveryState {
 export const RECOVERY_PROPOSAL_TTL_MS = 72 * 3600000;
 
 export function isRecoveryProposalExpired(
-  r: unknown, now: Date | number = Date.now(),
+  r: unknown,
+  now: Date | number = Date.now(),
 ): boolean {
   if (!r || typeof r !== 'object') return false;
   const exp = (r as EmergencyRecoveryState).expiresAt;
@@ -87,8 +88,10 @@ export function substituteOptions(args: {
   return args.sameTypeActive
     .filter((r) => r.id !== args.originalResourceId && args.freeIds.has(r.id))
     .map((r) => ({
-      resourceId: r.id, resourceNameAr: r.nameAr,
-      date: args.date, startTime: args.startTime,
+      resourceId: r.id,
+      resourceNameAr: r.nameAr,
+      date: args.date,
+      startTime: args.startTime,
     }));
 }
 
@@ -125,9 +128,11 @@ export function insertImpact(
     }))
     .sort((a, b) => a.start - b.start);
   const patientsInHour = sorted.filter(
-    (b) => b.start >= hourStart && b.start < hourStart + 60).length;
+    (b) => b.start >= hourStart && b.start < hourStart + 60,
+  ).length;
   const overlappingRows = sorted.filter(
-    (b) => b.start < start + durationMins && start < b.end);
+    (b) => b.start < start + durationMins && start < b.end,
+  );
   // Everyone from the insertion point onward that day shifts by the
   // inserted duration when the time is not actually free.
   const affected = overlappingRows.length
@@ -199,7 +204,10 @@ export function regroupPlan(args: {
   targetStartTime: string;
   minutesPerPatient: number;
 }): RegroupPlan {
-  const per = Math.max(5, Math.min(240, Math.round(args.minutesPerPatient) || 15));
+  const per = Math.max(
+    5,
+    Math.min(240, Math.round(args.minutesPerPatient) || 15),
+  );
   const start = regroupToMin(args.targetStartTime);
   const hourStart = Math.floor(start / 60) * 60;
   const already = args.targetDayBookings.filter((b) => {
@@ -216,12 +224,15 @@ export function regroupPlan(args: {
     queuePosition: i + 1,
     likelyWaitMins: i * per,
   }));
-  const inHourAfter = already + assignments.filter((a) => {
-    const s = regroupToMin(a.toStartTime);
-    return s >= hourStart && s < hourStart + 60;
-  }).length;
+  const inHourAfter =
+    already +
+    assignments.filter((a) => {
+      const s = regroupToMin(a.toStartTime);
+      return s >= hourStart && s < hourStart + 60;
+    }).length;
   const maxWait = assignments.length
-    ? assignments[assignments.length - 1].likelyWaitMins : 0;
+    ? assignments[assignments.length - 1].likelyWaitMins
+    : 0;
   return {
     assignments,
     movedCount: assignments.length,
@@ -238,18 +249,28 @@ export function regroupPlan(args: {
 
 /** Waitlist priority: earliest original appointment first (the 11:00
  *  patient beats a later one), then earliest booking creation. */
-export function waitlistOrder<T extends {
-  originalDate: string; originalStartTime: string; createdAt: string;
-}>(rows: T[]): T[] {
-  return [...rows].sort((a, b) =>
-    `${a.originalDate} ${a.originalStartTime}`.localeCompare(
-      `${b.originalDate} ${b.originalStartTime}`)
-    || a.createdAt.localeCompare(b.createdAt));
+export function waitlistOrder<
+  T extends {
+    originalDate: string;
+    originalStartTime: string;
+    createdAt: string;
+  },
+>(rows: T[]): T[] {
+  return [...rows].sort(
+    (a, b) =>
+      `${a.originalDate} ${a.originalStartTime}`.localeCompare(
+        `${b.originalDate} ${b.originalStartTime}`,
+      ) || a.createdAt.localeCompare(b.createdAt),
+  );
 }
 
 export type RecoveryChoice =
-  | 'substitute' | 'earliest' | 'extra' | 'waitlist_offer'
-  | 'waitlist' | 'cancel_refund';
+  | 'substitute'
+  | 'earliest'
+  | 'extra'
+  | 'waitlist_offer'
+  | 'waitlist'
+  | 'cancel_refund';
 
 /** Resolve a customer choice to the exact offered slot, or null when
  *  the choice is not actually on offer (tampered/stale request). The
@@ -261,12 +282,14 @@ export function offeredSlotFor(
   pick?: { resourceId?: string; date?: string; startTime?: string },
 ): RecoverySlotOption | null {
   const match = (o: RecoverySlotOption | null | undefined) =>
-    !!o && (!pick?.resourceId || o.resourceId === pick.resourceId)
-    && (!pick?.date || o.date === pick.date)
-    && (!pick?.startTime || o.startTime === pick.startTime);
+    !!o &&
+    (!pick?.resourceId || o.resourceId === pick.resourceId) &&
+    (!pick?.date || o.date === pick.date) &&
+    (!pick?.startTime || o.startTime === pick.startTime);
   if (choice === 'substitute') return state.substitutes.find(match) ?? null;
   if (choice === 'extra') return state.extraSlots.find(match) ?? null;
-  if (choice === 'earliest') return match(state.earliest) ? state.earliest : null;
+  if (choice === 'earliest')
+    return match(state.earliest) ? state.earliest : null;
   if (choice === 'waitlist_offer') {
     if (!state.waitlistOffer) return null;
     if (Date.parse(state.waitlistOffer.expiresAt) <= Date.now()) return null;
@@ -276,8 +299,12 @@ export function offeredSlotFor(
 }
 
 export function buildRecoveryState(args: {
-  windowId: string; vendorId: string; resourceId: string;
-  resourceNameAr: string; originalDate: string; originalStartTime: string;
+  windowId: string;
+  vendorId: string;
+  resourceId: string;
+  resourceNameAr: string;
+  originalDate: string;
+  originalStartTime: string;
   substitutes: RecoverySlotOption[];
   earliest: RecoverySlotOption | null;
   extraSlots: RecoverySlotOption[];
@@ -285,17 +312,23 @@ export function buildRecoveryState(args: {
   now?: Date;
 }): EmergencyRecoveryState {
   return {
-    windowId: args.windowId, vendorId: args.vendorId,
-    resourceId: args.resourceId, resourceNameAr: args.resourceNameAr,
+    windowId: args.windowId,
+    vendorId: args.vendorId,
+    resourceId: args.resourceId,
+    resourceNameAr: args.resourceNameAr,
     status: 'awaiting_customer',
     createdAt: (args.now ?? new Date()).toISOString(),
     originalDate: args.originalDate,
     originalStartTime: args.originalStartTime,
-    substitutes: args.substitutes, earliest: args.earliest,
-    extraSlots: args.extraSlots, waitlistOffer: null,
+    substitutes: args.substitutes,
+    earliest: args.earliest,
+    extraSlots: args.extraSlots,
+    waitlistOffer: null,
     refundAmount: Math.max(0, Math.round(args.refundAmount * 100) / 100),
-    choice: null, resolvedAt: null,
-    expiresAt: new Date((args.now ?? new Date()).getTime()
-      + RECOVERY_PROPOSAL_TTL_MS).toISOString(),
+    choice: null,
+    resolvedAt: null,
+    expiresAt: new Date(
+      (args.now ?? new Date()).getTime() + RECOVERY_PROPOSAL_TTL_MS,
+    ).toISOString(),
   };
 }

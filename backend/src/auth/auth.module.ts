@@ -4,9 +4,28 @@
 // explicit local dev/test; in production it is withheld (issuePhoneCode).
 // Team L removed the dead login-OTP pair (/auth/otp/*).
 import {
-  Module, Injectable, Controller, Post, Patch, Get, Delete, Param, Res, Body, Query, BadRequestException,
-  UnauthorizedException, ForbiddenException, NotFoundException,
-  UseGuards, ValidationPipe, HttpException, HttpStatus, Optional, Req,} from '@nestjs/common';
+  Module,
+  Injectable,
+  Controller,
+  Post,
+  Patch,
+  Get,
+  Delete,
+  Param,
+  Res,
+  Body,
+  Query,
+  BadRequestException,
+  UnauthorizedException,
+  ForbiddenException,
+  NotFoundException,
+  UseGuards,
+  ValidationPipe,
+  HttpException,
+  HttpStatus,
+  Optional,
+  Req,
+} from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -14,21 +33,61 @@ import { Repository, IsNull, Not, LessThan, MoreThan } from 'typeorm';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  MinLength,
+  IsEmail,
+  IsBoolean,
+  IsIn,
+  MaxLength,
+} from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
-import { effectiveAccountStatus, isGrantExpired, userToggleAllowed } from '../grant-duration';
+import {
+  effectiveAccountStatus,
+  isGrantExpired,
+  userToggleAllowed,
+} from '../grant-duration';
 import { prepareNotification } from '../notification-copy';
-import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce, AppConfig } from '../entities';
+import {
+  User,
+  OtpCode,
+  Employee,
+  Vendor,
+  Courier,
+  Notification,
+  AuditLog,
+  RoleEntity,
+  VendorTeamMember,
+  AuthSession,
+  AuthRefreshToken,
+  LogoutNonce,
+  AppConfig,
+} from '../entities';
 import { assertOwnerOptionEnabled } from '../owner-options';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
  *  commerce (see common.ts). */
-import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, } from '../common';
+import {
+  isEgyptianMobile,
+  normalizeEgyptianPhone,
+  canonicalLoginPhone,
+  isNameScriptValid,
+  realPhone,
+} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
-import { effectivePermissions, isBaseRoleName, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, teamMembershipActive, effectiveTeamPermissionsWithToggles, } from '../rbac';
+import {
+  effectivePermissions,
+  isBaseRoleName,
+  teamRowEffectiveActive,
+  effectiveTeamPermissions,
+  visibleTeamWindows,
+  teamMembershipActive,
+  effectiveTeamPermissionsWithToggles,
+} from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -38,14 +97,31 @@ import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
 import { sharedLimiter, DbSharedLimiter } from '../scale/shared-limiter';
 import { resolveScaleConfig } from '../scale/scale-config';
-import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
 import {
-  ACCESS_TOKEN_TTL_SECONDS, REFRESH_REUSE_LEEWAY_MS, REFRESH_GRACE_MAX_REDEMPTIONS,
-  mintRefreshToken, sessionExpiry, sessionPolicyExpired,
-  absoluteSessionCapMs, refreshIdleMs, SESSION_NO_EXPIRY_AT,
-  hashRefreshToken, parseRefreshToken, deviceFingerprint,
-  ipHash, deviceLabel, isMobileClient, serializeRefreshCookie,
-  clearRefreshCookie, readRefreshCookie, stepUpSatisfied,
+  isProductionLike,
+  isLocalDevEnv,
+  testAffordancesAllowed,
+} from '../prod-env';
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
+  REFRESH_REUSE_LEEWAY_MS,
+  REFRESH_GRACE_MAX_REDEMPTIONS,
+  mintRefreshToken,
+  sessionExpiry,
+  sessionPolicyExpired,
+  absoluteSessionCapMs,
+  refreshIdleMs,
+  SESSION_NO_EXPIRY_AT,
+  hashRefreshToken,
+  parseRefreshToken,
+  deviceFingerprint,
+  ipHash,
+  deviceLabel,
+  isMobileClient,
+  serializeRefreshCookie,
+  clearRefreshCookie,
+  readRefreshCookie,
+  stepUpSatisfied,
 } from './session-policy';
 import type { RequestContext } from './session-policy';
 import { allowedCorsOrigins } from '../cors';
@@ -67,7 +143,8 @@ interface AuthRes {
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
  *  404), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Continuous sessions (2026-12-13) — access JWT is 10 minutes,
  *  auto-renewed by the rotating refresh token, so the user is never
@@ -76,12 +153,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  *  JWT_EXPIRES_IN_SECONDS may only SHORTEN it; 0 / no-expiry and
  *  values above the cap are refused (the old 30-day/no-exp opt-in is
  *  retired — legacy tokens without sid are rejected by the guard). */
-export function jwtExpiresInSeconds(env: NodeJS.ProcessEnv = process.env): number {
+export function jwtExpiresInSeconds(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
   const raw = env.JWT_EXPIRES_IN_SECONDS?.trim();
   if (!raw) return ACCESS_TOKEN_TTL_SECONDS;
   const n = Number(raw);
   if (!Number.isInteger(n) || n <= 0 || n > ACCESS_TOKEN_TTL_SECONDS) {
-    throw new Error(`JWT_EXPIRES_IN_SECONDS must be an integer in 1..${ACCESS_TOKEN_TTL_SECONDS} (access tokens are short-lived; refresh renews them)`);
+    throw new Error(
+      `JWT_EXPIRES_IN_SECONDS must be an integer in 1..${ACCESS_TOKEN_TTL_SECONDS} (access tokens are short-lived; refresh renews them)`,
+    );
   }
   return n;
 }
@@ -95,8 +176,11 @@ export function jwtExpiresInSeconds(env: NodeJS.ProcessEnv = process.env): numbe
  *  scope merchants to their own business. */
 export interface SessionBinding {
   employee: {
-    id: string; jobTitle: string; departmentId: string | null;
-    accountStatus: string; hireDate: string | null;
+    id: string;
+    jobTitle: string;
+    departmentId: string | null;
+    accountStatus: string;
+    hireDate: string | null;
   } | null;
   vendorId: string | null;
   vendorIds: string[];
@@ -104,9 +188,14 @@ export interface SessionBinding {
    *  وصلاحياته في كل نشاط — مدخل الموظف للوحة النشاط من حسابه،
    *  والواجهة تخفي ما لا صلاحية له. فاضية لغير الموظفين. */
   teamMemberships: Array<{
-    id: string; vendorId: string; vendorName: string | null;
-    role: string; permissions: string[]; expiresAt: Date | null;
-    effectivePermissions: string[]; effectiveStatus: 'active' | 'inactive';
+    id: string;
+    vendorId: string;
+    vendorName: string | null;
+    role: string;
+    permissions: string[];
+    expiresAt: Date | null;
+    effectivePermissions: string[];
+    effectiveStatus: 'active' | 'inactive';
     permissionWindows: unknown[];
     resourceScopes: Record<string, string[]>;
     emergencyDelegation: Record<string, unknown> | null;
@@ -120,10 +209,18 @@ export interface SessionBinding {
    *  vendor panel with no activity («لا يوجد نشاط») despite the scope. */
   scopeVendorId: string | null;
   scopeVendorName: string | null;
-  courier: { id: string; status: string; availability: string;
-    lat: number | null; lng: number | null; lastLocationAt: Date | null;
-    vehicleType: string | null; coverageAreas: string[]; company: string | null;
-    affiliationLabel: string } | null;
+  courier: {
+    id: string;
+    status: string;
+    availability: string;
+    lat: number | null;
+    lng: number | null;
+    lastLocationAt: Date | null;
+    vehicleType: string | null;
+    coverageAreas: string[];
+    company: string | null;
+    affiliationLabel: string;
+  } | null;
 }
 
 /** R35 (D-69): four-part name — ≥4 non-empty whitespace-separated
@@ -131,7 +228,10 @@ export interface SessionBinding {
  *  in sendRegCode). The server is the authority: a name with fewer
  *  parts is rejected here, never only in the browser. */
 function isFourPartName(name: string): boolean {
-  return typeof name === 'string' && name.trim().split(/\s+/).filter(Boolean).length >= 4;
+  return (
+    typeof name === 'string' &&
+    name.trim().split(/\s+/).filter(Boolean).length >= 4
+  );
 }
 
 /** R35 (S7-D1): the phone path offers NO role choice — every new
@@ -264,7 +364,10 @@ export class LogoutDeviceDto {
 @Injectable()
 export class AuthService {
   // Hash ثابت لمقارنة توقيت وهمية عند غياب الحساب (منع تعداد بالتوقيت).
-  private static readonly DUMMY_HASH = bcrypt.hashSync('dn-dummy-timing-guard', 10);
+  private static readonly DUMMY_HASH = bcrypt.hashSync(
+    'dn-dummy-timing-guard',
+    10,
+  );
   constructor(
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(OtpCode) private otps: Repository<OtpCode>,
@@ -276,20 +379,32 @@ export class AuthService {
     private jwt: JwtService,
     private mailer: MailerService,
     // فكرة 1: في الآخر عشان mocks الاختبارات الموضعية ما تتكسرش.
-    @Optional() @InjectRepository(VendorTeamMember) private teamMembers?: Repository<VendorTeamMember>,
+    @Optional()
+    @InjectRepository(VendorTeamMember)
+    private teamMembers?: Repository<VendorTeamMember>,
     // Continuous sessions — optional ONLY so positional unit-test
     // construction keeps working; AuthModule always provides them.
-    @Optional() @InjectRepository(AuthSession) private sessions?: Repository<AuthSession>,
-    @Optional() @InjectRepository(AuthRefreshToken) private refreshTokens?: Repository<AuthRefreshToken>,
-    @Optional() @InjectRepository(Notification) private notifications?: Repository<Notification>,
+    @Optional()
+    @InjectRepository(AuthSession)
+    private sessions?: Repository<AuthSession>,
+    @Optional()
+    @InjectRepository(AuthRefreshToken)
+    private refreshTokens?: Repository<AuthRefreshToken>,
+    @Optional()
+    @InjectRepository(Notification)
+    private notifications?: Repository<Notification>,
     // Revoke-closes-open-stream: last + optional, same reason.
     @Optional() private realtime?: RealtimeService,
     // OFF-02 registry absorbed into sid (final merge): last +
     // optional for the same mock reason. Absent (old unit mocks) =
     // pre-registry behaviour: mint writes only the legacy slot.
-    @Optional() @InjectRepository(LogoutNonce) private logoutNonces?: Repository<LogoutNonce>,
+    @Optional()
+    @InjectRepository(LogoutNonce)
+    private logoutNonces?: Repository<LogoutNonce>,
     // Owner options: last + optional for positional unit mocks.
-    @Optional() @InjectRepository(AppConfig) private appConfig?: Repository<AppConfig>,
+    @Optional()
+    @InjectRepository(AppConfig)
+    private appConfig?: Repository<AppConfig>,
     // Timed-toggle truth for team effective permissions; optional
     // for positional unit mocks (absent = row/window grants only).
     @Optional() @InjectDataSource() private ds?: DataSource,
@@ -299,13 +414,25 @@ export class AuthService {
    *  (logout / password change). Never fails the auth action;
    *  the periodic revalidation in RealtimeService is the backstop. */
   private closeRealtime(userId: string, reason: string): void {
-    try { this.realtime?.closeUser(userId, reason); } catch { /* */ }
+    try {
+      this.realtime?.closeUser(userId, reason);
+    } catch {
+      /* */
+    }
   }
 
   /** Per-device variant: close only that session's SSE streams;
    *  the user's other devices stay connected. */
-  private closeRealtimeSession(userId: string, sid: string, reason: string): void {
-    try { this.realtime?.closeSession(userId, sid, reason); } catch { /* */ }
+  private closeRealtimeSession(
+    userId: string,
+    sid: string,
+    reason: string,
+  ): void {
+    try {
+      this.realtime?.closeSession(userId, sid, reason);
+    } catch {
+      /* */
+    }
   }
 
   /** Resolve the session binding for a user: employee record, owned
@@ -366,45 +493,64 @@ export class AuthService {
     const customerPrunable = expiryPrunable('customer');
     let deleted = 0;
     try {
-      const mgr = (this.sessions as unknown as { manager?: { query?: unknown } }).manager;
+      const mgr = (
+        this.sessions as unknown as { manager?: { query?: unknown } }
+      ).manager;
       if (mgr && typeof mgr.query === 'function') {
-        const q = mgr.query.bind(mgr) as (sql: string, p: unknown[]) => Promise<unknown>;
+        const q = mgr.query.bind(mgr) as (
+          sql: string,
+          p: unknown[],
+        ) => Promise<unknown>;
         const batch = async (sql: string, params: unknown[] = [cutoff]) => {
           for (let i = 0; i < 20; i++) {
-            const rows = await q(sql, params) as unknown[];
+            const rows = (await q(sql, params)) as unknown[];
             const n = Array.isArray(rows) ? rows.length : 0;
             deleted += n;
             if (n < 1000) break;
           }
         };
         if (adminPrunable || customerPrunable) {
-          await batch(`DELETE FROM auth_refresh_tokens WHERE id IN
+          await batch(
+            `DELETE FROM auth_refresh_tokens WHERE id IN
             (SELECT t.id FROM auth_refresh_tokens t
                LEFT JOIN users u ON u.id = t."userId"
               WHERE t."expiresAt" < $1
                 AND ((u.role = 'admin' AND $2) OR (COALESCE(u.role, '') <> 'admin' AND $3))
-              LIMIT 1000) RETURNING id`, [cutoff, adminPrunable, customerPrunable]);
+              LIMIT 1000) RETURNING id`,
+            [cutoff, adminPrunable, customerPrunable],
+          );
         }
         await batch(`DELETE FROM auth_refresh_tokens WHERE id IN
           (SELECT t.id FROM auth_refresh_tokens t JOIN auth_sessions s ON s.id = t."sessionId"
             WHERE s."revokedAt" < $1 LIMIT 1000) RETURNING id`);
-        await batch(`DELETE FROM auth_sessions WHERE id IN
+        await batch(
+          `DELETE FROM auth_sessions WHERE id IN
           (SELECT s.id FROM auth_sessions s
              LEFT JOIN users u ON u.id = s."userId"
             WHERE s."revokedAt" < $1
                OR (s."expiresAt" < $1
                    AND ((u.role = 'admin' AND $2) OR (COALESCE(u.role, '') <> 'admin' AND $3)))
-            LIMIT 1000) RETURNING id`, [cutoff, adminPrunable, customerPrunable]);
+            LIMIT 1000) RETURNING id`,
+          [cutoff, adminPrunable, customerPrunable],
+        );
       } else {
         const roleOf = async (userId: string) =>
-          (await this.users.findOne({ where: { id: userId } }).catch(() => null))?.role ?? null;
-        const expiredSessions = await this.sessions.find({ where: { expiresAt: LessThan(cutoff) } });
+          (
+            await this.users
+              .findOne({ where: { id: userId } })
+              .catch(() => null)
+          )?.role ?? null;
+        const expiredSessions = await this.sessions.find({
+          where: { expiresAt: LessThan(cutoff) },
+        });
         const doomed: AuthSession[] = [];
         for (const s of expiredSessions) {
           if (expiryPrunable(await roleOf(s.userId))) doomed.push(s);
         }
         if (adminPrunable || customerPrunable) {
-          const staleTokens = await this.refreshTokens.find({ where: { expiresAt: LessThan(cutoff) } });
+          const staleTokens = await this.refreshTokens.find({
+            where: { expiresAt: LessThan(cutoff) },
+          });
           for (const t of staleTokens) {
             if (expiryPrunable(await roleOf(t.userId))) {
               const d = await this.refreshTokens.delete({ id: t.id });
@@ -416,7 +562,11 @@ export class AuthService {
         // sessions but leave their refresh rows orphaned — the
         // real-DB path above deletes them via the revokedAt join.
         // Mirror it here.
-        doomed.push(...(await this.sessions.find({ where: { revokedAt: LessThan(cutoff) } })));
+        doomed.push(
+          ...(await this.sessions.find({
+            where: { revokedAt: LessThan(cutoff) },
+          })),
+        );
         const seen = new Set<string>();
         for (const s of doomed) {
           if (seen.has(s.id)) continue;
@@ -428,7 +578,10 @@ export class AuthService {
         }
       }
     } catch (e) {
-      console.error('[auth] session prune failed:', redactLogString((e as Error).message));
+      console.error(
+        '[auth] session prune failed:',
+        redactLogString((e as Error).message),
+      );
     }
     return { deleted };
   }
@@ -444,25 +597,61 @@ export class AuthService {
       preloadedUser !== undefined
         ? Promise.resolve(preloadedUser)
         : this.users.findOne({
-          where: { id: userId },
-          select: { id: true, role: true, status: true, statusExpiresAt: true, scopeVendorId: true, customRoleId: true, customRoleExpiresAt: true },
-        }),
+            where: { id: userId },
+            select: {
+              id: true,
+              role: true,
+              status: true,
+              statusExpiresAt: true,
+              scopeVendorId: true,
+              customRoleId: true,
+              customRoleExpiresAt: true,
+            },
+          }),
       this.employees.findOne({
         where: { userId },
-        select: { id: true, jobTitle: true, departmentId: true, accountStatus: true, hireDate: true },
+        select: {
+          id: true,
+          jobTitle: true,
+          departmentId: true,
+          accountStatus: true,
+          hireDate: true,
+        },
       }),
-      this.vendors.find({ where: { ownerId: userId }, select: { id: true, status: true } }),
+      this.vendors.find({
+        where: { ownerId: userId },
+        select: { id: true, status: true },
+      }),
       this.couriers.findOne({
         where: { userId },
         select: {
-          id: true, status: true, availability: true, lat: true, lng: true,
-          lastLocationAt: true, vehicleType: true, coverageAreas: true, company: true,
+          id: true,
+          status: true,
+          availability: true,
+          lat: true,
+          lng: true,
+          lastLocationAt: true,
+          vehicleType: true,
+          coverageAreas: true,
+          company: true,
         },
       }),
-      this.teamMembers?.find({
-        where: { userId }, order: { createdAt: 'ASC' },
-        select: { id: true, vendorId: true, role: true, permissions: true, status: true, permissionWindows: true, expiresAt: true },
-      }).then((rows) => rows.filter((r) => teamMembershipActive(r))) ?? Promise.resolve([]),
+      this.teamMembers
+        ?.find({
+          where: { userId },
+          order: { createdAt: 'ASC' },
+          select: {
+            id: true,
+            vendorId: true,
+            role: true,
+            permissions: true,
+            status: true,
+            permissionWindows: true,
+            expiresAt: true,
+          },
+        })
+        .then((rows) => rows.filter((r) => teamMembershipActive(r))) ??
+        Promise.resolve([]),
     ]);
     // خيارات بمدة: العضوية المعروضة = الفعّالة دلوقتي بس (منع
     // مؤقت/حالة غير نشطة بلا سماح = مش عضوية شغّالة)، وصلاحياتها
@@ -473,79 +662,120 @@ export class AuthService {
     const teamVendorIds = [...new Set(teamRows.map((r) => r.vendorId))];
     const teamVendors = teamVendorIds.length
       ? await this.vendors.find({
-        where: teamVendorIds.map((id) => ({ id })), select: { id: true, nameAr: true },
-      })
+          where: teamVendorIds.map((id) => ({ id })),
+          select: { id: true, nameAr: true },
+        })
       : [];
     const teamVendorName = new Map(teamVendors.map((v) => [v.id, v.nameAr]));
     const isOwner = user?.role === 'admin';
     // Phase1A.2: resolve the scoped-merchant-employee activity.
     let scopeVendorId: string | null = null;
     let scopeVendorName: string | null = null;
-    if (!isOwner && effectiveAccountStatus(user?.status, user?.statusExpiresAt) === 'active'
-      && user?.scopeVendorId && user.customRoleId && !isGrantExpired(user.customRoleExpiresAt)
-      && !(emp && emp.accountStatus !== 'active')) {
-      const roleRow = await this.roles.findOne({ where: { id: user.customRoleId } })
-        ?? await this.roles.findOne({ where: { name: user.customRoleId } });
+    if (
+      !isOwner &&
+      effectiveAccountStatus(user?.status, user?.statusExpiresAt) ===
+        'active' &&
+      user?.scopeVendorId &&
+      user.customRoleId &&
+      !isGrantExpired(user.customRoleExpiresAt) &&
+      !(emp && emp.accountStatus !== 'active')
+    ) {
+      const roleRow =
+        (await this.roles.findOne({ where: { id: user.customRoleId } })) ??
+        (await this.roles.findOne({ where: { name: user.customRoleId } }));
       if (roleRow && !isBaseRoleName(roleRow.name)) {
-        const scopeVendor = await this.vendors.findOne({ where: { id: user.scopeVendorId } });
-        if (scopeVendor) { scopeVendorId = scopeVendor.id; scopeVendorName = scopeVendor.nameAr ?? null; }
+        const scopeVendor = await this.vendors.findOne({
+          where: { id: user.scopeVendorId },
+        });
+        if (scopeVendor) {
+          scopeVendorId = scopeVendor.id;
+          scopeVendorName = scopeVendor.nameAr ?? null;
+        }
       }
     }
     const teamEffective = new Map<string, string[]>();
     for (const r of teamRows) {
-      teamEffective.set(r.id, this.ds
-        ? await effectiveTeamPermissionsWithToggles(this.ds, r)
-        : effectiveTeamPermissions(r));
+      teamEffective.set(
+        r.id,
+        this.ds
+          ? await effectiveTeamPermissionsWithToggles(this.ds, r)
+          : effectiveTeamPermissions(r),
+      );
     }
     const approved = mine.filter((v) => v.status === 'approved');
     const primary = approved[0] ?? mine[0] ?? null;
     return {
-      employee: !isOwner && emp?.accountStatus === 'active' ? {
-        id: emp.id, jobTitle: emp.jobTitle,
-        departmentId: emp.departmentId ?? null,
-        accountStatus: emp.accountStatus, hireDate: emp.hireDate ?? null,
-      } : null,
+      employee:
+        !isOwner && emp?.accountStatus === 'active'
+          ? {
+              id: emp.id,
+              jobTitle: emp.jobTitle,
+              departmentId: emp.departmentId ?? null,
+              accountStatus: emp.accountStatus,
+              hireDate: emp.hireDate ?? null,
+            }
+          : null,
       vendorId: primary ? primary.id : null,
       vendorIds: mine.map((v) => v.id),
-      teamMemberships: isOwner ? [] : teamRows.map((r) => ({
-        id: r.id, vendorId: r.vendorId,
-        vendorName: teamVendorName.get(r.vendorId) ?? null,
-        role: r.role, permissions: teamEffective.get(r.id) ?? [],
-        effectivePermissions: teamEffective.get(r.id) ?? [],
-        effectiveStatus: teamRowEffectiveActive(r) ? 'active' as const : 'inactive' as const,
-        permissionWindows: visibleTeamWindows(r),
-        resourceScopes: r.resourceScopes ?? {},
-        emergencyDelegation: (r.emergencyDelegation as Record<string, unknown> | null) ?? null,
-        expiresAt: r.expiresAt ?? null,
-      })),
-      scopeVendorId, scopeVendorName,
-      courier: cour ? {
-        id: cour.id, status: cour.status, availability: cour.availability,
-        /* R56 (NEW-2/NEW-4): the session courier used to carry only id/
+      teamMemberships: isOwner
+        ? []
+        : teamRows.map((r) => ({
+            id: r.id,
+            vendorId: r.vendorId,
+            vendorName: teamVendorName.get(r.vendorId) ?? null,
+            role: r.role,
+            permissions: teamEffective.get(r.id) ?? [],
+            effectivePermissions: teamEffective.get(r.id) ?? [],
+            effectiveStatus: teamRowEffectiveActive(r)
+              ? ('active' as const)
+              : ('inactive' as const),
+            permissionWindows: visibleTeamWindows(r),
+            resourceScopes: r.resourceScopes ?? {},
+            emergencyDelegation:
+              (r.emergencyDelegation as Record<string, unknown> | null) ?? null,
+            expiresAt: r.expiresAt ?? null,
+          })),
+      scopeVendorId,
+      scopeVendorName,
+      courier: cour
+        ? {
+            id: cour.id,
+            status: cour.status,
+            availability: cour.availability,
+            /* R56 (NEW-2/NEW-4): the session courier used to carry only id/
            status/availability, so the tasks panel could never show the
            server's last known position and «حسابي» could never show the
            courier's affiliation/vehicle/coverage without a second fetch.
            Carry the same fields GET /couriers/me returns (courierView):
            last known position + age inputs, and the profile fields. */
-        lat: cour.lat != null ? Number(cour.lat) : null,
-        lng: cour.lng != null ? Number(cour.lng) : null,
-        lastLocationAt: cour.lastLocationAt ?? null,
-        vehicleType: cour.vehicleType ?? null,
-        coverageAreas: cour.coverageAreas ?? [],
-        company: cour.company?.trim() ? cour.company.trim() : null,
-        affiliationLabel: cour.company?.trim() ? `شركة ${cour.company.trim()}` : 'حر',
-      } : null,
+            lat: cour.lat != null ? Number(cour.lat) : null,
+            lng: cour.lng != null ? Number(cour.lng) : null,
+            lastLocationAt: cour.lastLocationAt ?? null,
+            vehicleType: cour.vehicleType ?? null,
+            coverageAreas: cour.coverageAreas ?? [],
+            company: cour.company?.trim() ? cour.company.trim() : null,
+            affiliationLabel: cour.company?.trim()
+              ? `شركة ${cour.company.trim()}`
+              : 'حر',
+          }
+        : null,
     };
   }
 
   private async token(
     u: User,
-    opts: { imp?: { impersonatedBy: string; sid?: string | null; tv?: number }; sid?: string; fam?: string; authTime?: number; binding?: SessionBinding } = {},
+    opts: {
+      imp?: { impersonatedBy: string; sid?: string | null; tv?: number };
+      sid?: string;
+      fam?: string;
+      authTime?: number;
+      binding?: SessionBinding;
+    } = {},
   ) {
     // PHASE3-PERF: login/refresh already resolved the binding for
     // the response body — token() only needs employeeId/vendorId
     // claims, so re-resolving it was 4 duplicate queries per mint.
-    const b = opts.binding ?? await this.sessionBinding(u.id, u);
+    const b = opts.binding ?? (await this.sessionBinding(u.id, u));
     // Continuous sessions: 10-minute access token bound to a registry
     // session (sid). Impersonation stays session-less (no refresh —
     // it can never renew itself) and is also capped at 10 minutes.
@@ -581,23 +811,35 @@ export class AuthService {
       for (let attempt = 0; attempt < 2 && !persisted; attempt++) {
         try {
           if (this.logoutNonces) {
-            await this.logoutNonces.save(this.logoutNonces.create({
-              userId: u.id,
-              // Sid-primary absorption: bind the nonce to the auth
-              // session so logout-pending revokes exactly it.
-              sessionId: opts.sid ?? null,
-              nonceHash: hashLogoutNonce(lo),
-              tokenVersion: u.tokenVersion ?? 0,
-              revokedAt: null,
-            }));
+            await this.logoutNonces.save(
+              this.logoutNonces.create({
+                userId: u.id,
+                // Sid-primary absorption: bind the nonce to the auth
+                // session so logout-pending revokes exactly it.
+                sessionId: opts.sid ?? null,
+                nonceHash: hashLogoutNonce(lo),
+                tokenVersion: u.tokenVersion ?? 0,
+                revokedAt: null,
+              }),
+            );
           }
           try {
-            await this.users.update({ id: u.id }, { logoutNonceHash: hashLogoutNonce(lo) });
-          } catch { if (this.logoutNonces) { /* registry landed; slot is legacy-only */ } else throw new Error('legacy slot persist failed'); }
+            await this.users.update(
+              { id: u.id },
+              { logoutNonceHash: hashLogoutNonce(lo) },
+            );
+          } catch {
+            if (this.logoutNonces) {
+              /* registry landed; slot is legacy-only */
+            } else throw new Error('legacy slot persist failed');
+          }
           persisted = true;
         } catch (e) {
           if (attempt === 1) {
-            console.error('[logout-nonce] OFF-18 persist failed after retry, token issued without lo:', redactLogString((e as Error).message));
+            console.error(
+              '[logout-nonce] OFF-18 persist failed after retry, token issued without lo:',
+              redactLogString((e as Error).message),
+            );
           }
         }
       }
@@ -608,22 +850,33 @@ export class AuthService {
     // موسوم imp + من انتحل، وينتهي بعد 30 دقيقة، والحارس يمنعه من
     // إجراءات الحساب الحساسة (تغيير كلمة المرور/الخروج/تعديل
     // البيانات/ربط أجهزة إشعارات/انتحال آخر) — شغل الموظف نفسه بس.
-    return this.jwt.sign({
-      sub: u.id, phone: u.phone ?? null, role: u.role,
-      tv: u.tokenVersion ?? 0,
-      typ: 'access',
-      ...(opts.sid ? { sid: opts.sid, fam: opts.fam ?? null } : {}),
-      auth_time: opts.authTime ?? Date.now(),
-      ...(lo ? { lo } : {}),
-      employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
-      // Fix D: bind to the owner's session + tokenVersion so any
-      // owner revoke kills this token immediately (guard-checked).
-      ...(opts.imp ? {
-        imp: true, impBy: opts.imp.impersonatedBy,
-        ...(opts.imp.sid ? { impSid: opts.imp.sid } : {}),
-        ...(typeof opts.imp.tv === 'number' ? { impTv: opts.imp.tv } : {}),
-      } : {}),
-    }, { expiresIn: jwtExpiresInSeconds() });
+    return this.jwt.sign(
+      {
+        sub: u.id,
+        phone: u.phone ?? null,
+        role: u.role,
+        tv: u.tokenVersion ?? 0,
+        typ: 'access',
+        ...(opts.sid ? { sid: opts.sid, fam: opts.fam ?? null } : {}),
+        auth_time: opts.authTime ?? Date.now(),
+        ...(lo ? { lo } : {}),
+        employeeId: b.employee?.id ?? null,
+        vendorId: b.vendorId,
+        // Fix D: bind to the owner's session + tokenVersion so any
+        // owner revoke kills this token immediately (guard-checked).
+        ...(opts.imp
+          ? {
+              imp: true,
+              impBy: opts.imp.impersonatedBy,
+              ...(opts.imp.sid ? { impSid: opts.imp.sid } : {}),
+              ...(typeof opts.imp.tv === 'number'
+                ? { impTv: opts.imp.tv }
+                : {}),
+            }
+          : {}),
+      },
+      { expiresIn: jwtExpiresInSeconds() },
+    );
   }
 
   private normCtx(ctx?: string | RequestContext | null): RequestContext {
@@ -636,49 +889,95 @@ export class AuthService {
    *  (cookie on web, secure storage on mobile). */
   private async createSession(u: User, ctx: RequestContext) {
     const now = new Date();
-    const expiresAt = sessionExpiry(u.role, now.getTime(), now.getTime())
-      ?? new Date(SESSION_NO_EXPIRY_AT.getTime());
+    const expiresAt =
+      sessionExpiry(u.role, now.getTime(), now.getTime()) ??
+      new Date(SESSION_NO_EXPIRY_AT.getTime());
     const client = isMobileClient(ctx) ? 'mobile' : 'web';
     const fingerprint = deviceFingerprint(ctx);
     if (!this.sessions || !this.refreshTokens) {
       const sid = crypto.randomUUID();
-      return { sessionId: sid, familyId: sid, refreshToken: mintRefreshToken(sid), expiresAt, client };
+      return {
+        sessionId: sid,
+        familyId: sid,
+        refreshToken: mintRefreshToken(sid),
+        expiresAt,
+        client,
+      };
     }
-    const prior = await this.sessions.find({
-      where: { userId: u.id, revokedAt: IsNull() },
-      select: { id: true, fingerprintHash: true },
-    }).catch(() => [] as AuthSession[]);
-    const sess = await this.sessions.save(this.sessions.create({
-      userId: u.id, familyId: crypto.randomUUID(),
-      client,
-      deviceLabel: deviceLabel(ctx), fingerprintHash: fingerprint,
-      ipHash: ipHash(ctx.ip), authTimeAt: now, stepUpRequired: false,
-      riskReason: null, expiresAt, lastUsedAt: now,
-      revokedAt: null, revokeReason: null,
-      // Fix D: mint-time tokenVersion (see AuthSession.tokenVersion).
-      tokenVersion: u.tokenVersion ?? 0,
-    }));
+    const prior = await this.sessions
+      .find({
+        where: { userId: u.id, revokedAt: IsNull() },
+        select: { id: true, fingerprintHash: true },
+      })
+      .catch(() => [] as AuthSession[]);
+    const sess = await this.sessions.save(
+      this.sessions.create({
+        userId: u.id,
+        familyId: crypto.randomUUID(),
+        client,
+        deviceLabel: deviceLabel(ctx),
+        fingerprintHash: fingerprint,
+        ipHash: ipHash(ctx.ip),
+        authTimeAt: now,
+        stepUpRequired: false,
+        riskReason: null,
+        expiresAt,
+        lastUsedAt: now,
+        revokedAt: null,
+        revokeReason: null,
+        // Fix D: mint-time tokenVersion (see AuthSession.tokenVersion).
+        tokenVersion: u.tokenVersion ?? 0,
+      }),
+    );
     const refreshToken = mintRefreshToken(sess.id);
-    await this.refreshTokens.save(this.refreshTokens.create({
-      sessionId: sess.id, familyId: sess.familyId, userId: u.id,
-      tokenHash: hashRefreshToken(refreshToken), generation: 0,
-      expiresAt, usedAt: null, replacedById: null,
-    }));
+    await this.refreshTokens.save(
+      this.refreshTokens.create({
+        sessionId: sess.id,
+        familyId: sess.familyId,
+        userId: u.id,
+        tokenHash: hashRefreshToken(refreshToken),
+        generation: 0,
+        expiresAt,
+        usedAt: null,
+        replacedById: null,
+      }),
+    );
     if (prior.length && !prior.some((x) => x.fingerprintHash === fingerprint)) {
-      await this.notifySecurity(u.id, 'تسجيل دخول من جهاز جديد',
-        `تم تسجيل الدخول إلى حسابك من جهاز جديد (${deviceLabel(ctx)}). لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.`);
+      await this.notifySecurity(
+        u.id,
+        'تسجيل دخول من جهاز جديد',
+        `تم تسجيل الدخول إلى حسابك من جهاز جديد (${deviceLabel(ctx)}). لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.`,
+      );
     }
-    return { sessionId: sess.id, familyId: sess.familyId, refreshToken, expiresAt, client };
+    return {
+      sessionId: sess.id,
+      familyId: sess.familyId,
+      refreshToken,
+      expiresAt,
+      client,
+    };
   }
 
-  private async notifySecurity(userId: string, titleAr: string, bodyAr: string) {
+  private async notifySecurity(
+    userId: string,
+    titleAr: string,
+    bodyAr: string,
+  ) {
     try {
       if (!this.notifications) return;
       const prep = prepareNotification(userId, 'account', titleAr, bodyAr, {});
-      await this.notifications.save(this.notifications.create({
-        userId, type: 'account', titleAr: prep.titleAr, bodyAr: prep.bodyAr, data: prep.data,
-      }));
-    } catch { /* best effort — never block auth */ }
+      await this.notifications.save(
+        this.notifications.create({
+          userId,
+          type: 'account',
+          titleAr: prep.titleAr,
+          bodyAr: prep.bodyAr,
+          data: prep.data,
+        }),
+      );
+    } catch {
+      /* best effort — never block auth */
+    }
   }
 
   /** Stamp live logout-nonce rows so no `lo` outlives the session it
@@ -689,9 +988,14 @@ export class AuthService {
   private async stampLogoutNonces(userId: string, sessionId?: string | null) {
     try {
       await this.logoutNonces?.update(
-        sessionId ? { userId, sessionId, revokedAt: IsNull() } : { userId, revokedAt: IsNull() },
-        { revokedAt: new Date() });
-    } catch { /* pre-migration DB: sid/tv checks already landed */ }
+        sessionId
+          ? { userId, sessionId, revokedAt: IsNull() }
+          : { userId, revokedAt: IsNull() },
+        { revokedAt: new Date() },
+      );
+    } catch {
+      /* pre-migration DB: sid/tv checks already landed */
+    }
   }
 
   /** Real EntityManager only (fake repos in unit specs have no
@@ -700,18 +1004,29 @@ export class AuthService {
     query: (sql: string, p?: unknown[]) => Promise<unknown>;
     transaction: (fn: (tx: never) => Promise<void>) => Promise<void>;
   } | null {
-    const mgr = (this.sessions as unknown as {
-      manager?: Record<string, unknown>;
-    } | undefined)?.manager;
-    if (mgr && typeof mgr.query === 'function'
-      && typeof mgr.transaction === 'function'
-      && (mgr.dataSource || mgr.connection)) {
+    const mgr = (
+      this.sessions as unknown as
+        | {
+            manager?: Record<string, unknown>;
+          }
+        | undefined
+    )?.manager;
+    if (
+      mgr &&
+      typeof mgr.query === 'function' &&
+      typeof mgr.transaction === 'function' &&
+      (mgr.dataSource || mgr.connection)
+    ) {
       return mgr as never;
     }
     return null;
   }
 
-  async revokeSessions(userId: string, reason: string, exceptSessionId?: string | null) {
+  async revokeSessions(
+    userId: string,
+    reason: string,
+    exceptSessionId?: string | null,
+  ) {
     if (!this.sessions) return;
     const mgr = this.realManager();
     if (mgr) {
@@ -720,25 +1035,29 @@ export class AuthService {
       // before the loop finished could survive; now every live row
       // at statement time dies, and one created after it carries
       // the pre-bump tokenVersion and fails guard/refresh equality.
-      const rows = await mgr.query(
+      const rows = (await mgr.query(
         `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
           WHERE "userId" = $1 AND "revokedAt" IS NULL
             AND ($3::uuid IS NULL OR id <> $3::uuid)
           RETURNING id`,
         [userId, reason, exceptSessionId ?? null],
-      ) as Array<{ id: string }>;
+      )) as Array<{ id: string }>;
       for (const r of rows) {
         this.closeRealtimeSession(userId, r.id, reason);
         await this.stampLogoutNonces(userId, r.id);
       }
       return;
     }
-    const rows = await this.sessions.find({ where: { userId, revokedAt: IsNull() } });
+    const rows = await this.sessions.find({
+      where: { userId, revokedAt: IsNull() },
+    });
     const now = new Date();
     for (const r of rows) {
       if (exceptSessionId && r.id === exceptSessionId) continue;
-      await this.sessions.update({ id: r.id, revokedAt: IsNull() },
-        { revokedAt: now, revokeReason: reason });
+      await this.sessions.update(
+        { id: r.id, revokedAt: IsNull() },
+        { revokedAt: now, revokeReason: reason },
+      );
       // Per-device revoke does not move tokenVersion — close
       // that session's open SSE streams explicitly (the sweep
       // against auth_sessions is the backstop).
@@ -758,31 +1077,37 @@ export class AuthService {
       // kill switch that must not be lost.
       try {
         let revokedIds: string[] = [];
-        await mgr.transaction(async (tx: {
-          query: (sql: string, p?: unknown[]) => Promise<unknown>;
-        }) => {
-          const rows = await tx.query(
-            `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
+        await mgr.transaction(
+          async (tx: {
+            query: (sql: string, p?: unknown[]) => Promise<unknown>;
+          }) => {
+            const rows = (await tx.query(
+              `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
               WHERE "userId" = $1 AND "revokedAt" IS NULL RETURNING id`,
-            [userId, reason],
-          ) as Array<{ id: string }>;
-          revokedIds = rows.map((r) => r.id);
-          await tx.query(
-            `UPDATE users SET "tokenVersion" = COALESCE("tokenVersion", 0) + 1,
+              [userId, reason],
+            )) as Array<{ id: string }>;
+            revokedIds = rows.map((r) => r.id);
+            await tx.query(
+              `UPDATE users SET "tokenVersion" = COALESCE("tokenVersion", 0) + 1,
                     "logoutNonceHash" = NULL WHERE id = $1`,
-            [userId],
-          );
-          await tx.query(
-            `UPDATE logout_nonces SET "revokedAt" = now()
+              [userId],
+            );
+            await tx.query(
+              `UPDATE logout_nonces SET "revokedAt" = now()
               WHERE "userId" = $1 AND "revokedAt" IS NULL`,
-            [userId],
-          );
-        });
-        for (const id of revokedIds) this.closeRealtimeSession(userId, id, reason);
+              [userId],
+            );
+          },
+        );
+        for (const id of revokedIds)
+          this.closeRealtimeSession(userId, id, reason);
         this.closeRealtime(userId, reason);
         return;
       } catch (e) {
-        console.error('[auth] central revoke transaction failed, falling back:', redactLogString((e as Error).message));
+        console.error(
+          '[auth] central revoke transaction failed, falling back:',
+          redactLogString((e as Error).message),
+        );
       }
     }
     await this.revokeSessions(userId, reason);
@@ -792,7 +1117,11 @@ export class AuthService {
     // find nothing live to stamp, and the slot must not let a stale
     // nonce claim a later sign-in. Best-effort (pre-migration DB).
     await this.stampLogoutNonces(userId);
-    try { await this.users.update({ id: userId }, { logoutNonceHash: null }); } catch { /* pre-migration */ }
+    try {
+      await this.users.update({ id: userId }, { logoutNonceHash: null });
+    } catch {
+      /* pre-migration */
+    }
     // Global revoke (logout-all, refresh reuse, revoke-all):
     // every open stream of the user closes now, incl. any
     // unbound/impersonation stream the sid closes cannot reach.
@@ -801,19 +1130,27 @@ export class AuthService {
 
   private sessionView(r: AuthSession, currentSid?: string | null) {
     return {
-      id: r.id, client: r.client, deviceLabel: r.deviceLabel ?? null,
-      createdAt: r.createdAt, lastUsedAt: r.lastUsedAt ?? null,
-      expiresAt: r.expiresAt, current: !!currentSid && r.id === currentSid,
+      id: r.id,
+      client: r.client,
+      deviceLabel: r.deviceLabel ?? null,
+      createdAt: r.createdAt,
+      lastUsedAt: r.lastUsedAt ?? null,
+      expiresAt: r.expiresAt,
+      current: !!currentSid && r.id === currentSid,
       stepUpRequired: !!r.stepUpRequired,
     };
   }
   async listSessions(userId: string, currentSid?: string | null) {
-    if (!this.sessions) return { sessions: [] as ReturnType<AuthService['sessionView']>[] };
+    if (!this.sessions)
+      return { sessions: [] as ReturnType<AuthService['sessionView']>[] };
     const rows = await this.sessions.find({
-      where: { userId, revokedAt: IsNull() }, order: { lastUsedAt: 'DESC' },
+      where: { userId, revokedAt: IsNull() },
+      order: { lastUsedAt: 'DESC' },
     });
     const now = Date.now();
-    const role = (await this.users.findOne({ where: { id: userId } }).catch(() => null))?.role ?? null;
+    const role =
+      (await this.users.findOne({ where: { id: userId } }).catch(() => null))
+        ?.role ?? null;
     return {
       sessions: rows
         .filter((r) => !sessionPolicyExpired(role, r, now))
@@ -821,12 +1158,15 @@ export class AuthService {
     };
   }
   async revokeOwnSession(userId: string, sessionId: string) {
-    if (!UUID_RE.test(sessionId) || !this.sessions) throw new NotFoundException('الجلسة غير موجودة');
+    if (!UUID_RE.test(sessionId) || !this.sessions)
+      throw new NotFoundException('الجلسة غير موجودة');
     const r = await this.sessions.findOne({ where: { id: sessionId, userId } });
     if (!r) throw new NotFoundException('الجلسة غير موجودة');
     if (!r.revokedAt) {
-      await this.sessions.update({ id: r.id, revokedAt: IsNull() },
-        { revokedAt: new Date(), revokeReason: 'user-revoke' });
+      await this.sessions.update(
+        { id: r.id, revokedAt: IsNull() },
+        { revokedAt: new Date(), revokeReason: 'user-revoke' },
+      );
     }
     await this.stampLogoutNonces(userId, r.id);
     this.closeRealtimeSession(userId, r.id, 'user-revoke');
@@ -835,17 +1175,33 @@ export class AuthService {
 
   async assertStepUp(userId: string, sid?: string | null) {
     if (!sid || !this.sessions) {
-      throw new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
+      throw new ForbiddenException(
+        'لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED',
+      );
     }
     const sess = await this.sessions.findOne({ where: { id: sid, userId } });
-    const authTime = sess?.authTimeAt ? new Date(sess.authTimeAt).getTime() : null;
-    const role = (await this.users.findOne({ where: { id: userId } }).catch(() => null))?.role ?? null;
-    if (!sess || sess.revokedAt || sessionPolicyExpired(role, sess)
-      || !stepUpSatisfied({ authTime, stepUpRequired: sess.stepUpRequired })) {
-      throw new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
+    const authTime = sess?.authTimeAt
+      ? new Date(sess.authTimeAt).getTime()
+      : null;
+    const role =
+      (await this.users.findOne({ where: { id: userId } }).catch(() => null))
+        ?.role ?? null;
+    if (
+      !sess ||
+      sess.revokedAt ||
+      sessionPolicyExpired(role, sess) ||
+      !stepUpSatisfied({ authTime, stepUpRequired: sess.stepUpRequired })
+    ) {
+      throw new ForbiddenException(
+        'لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED',
+      );
     }
   }
-  async stepUp(userId: string, sid: string | null | undefined, password: string) {
+  async stepUp(
+    userId: string,
+    sid: string | null | undefined,
+    password: string,
+  ) {
     const key = `stepup:${userId}`;
     await this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { id: userId } });
@@ -858,17 +1214,31 @@ export class AuthService {
     // A no-sid (impersonation/legacy) token must never mint a stepped-up
     // access token — the guard already denies imp step-up, this is
     // defense in depth at the service boundary.
-    if (!sid || !this.sessions) throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+    if (!sid || !this.sessions)
+      throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     const sess = await this.sessions.findOne({ where: { id: sid, userId } });
-    if (!sess || sess.revokedAt || sessionPolicyExpired(u.role, sess, now.getTime())) {
+    if (
+      !sess ||
+      sess.revokedAt ||
+      sessionPolicyExpired(u.role, sess, now.getTime())
+    ) {
       throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     }
     const fam = sess.familyId;
-    const upd = await this.sessions.update({ id: sess.id, revokedAt: IsNull() },
-      { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now });
-    if ((upd.affected ?? 0) !== 1) throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+    const upd = await this.sessions.update(
+      { id: sess.id, revokedAt: IsNull() },
+      {
+        authTimeAt: now,
+        stepUpRequired: false,
+        riskReason: null,
+        lastUsedAt: now,
+      },
+    );
+    if ((upd.affected ?? 0) !== 1)
+      throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     return {
-      steppedUp: true, sessionId: sid,
+      steppedUp: true,
+      sessionId: sid,
       token: await this.token(u, { sid, fam, authTime: now.getTime() }),
       accessExpiresIn: jwtExpiresInSeconds(),
     };
@@ -892,12 +1262,17 @@ export class AuthService {
   ) {
     const ctx = this.normCtx(ctxIn);
     const parsed = parseRefreshToken(presented);
-    const dead = () => new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+    const dead = () =>
+      new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     // No token at all = guest boot probe, not a failure to budget.
-    if (!parsed || !presented || !this.sessions || !this.refreshTokens) throw dead();
+    if (!parsed || !presented || !this.sessions || !this.refreshTokens)
+      throw dead();
     const failKey = `refresh:${ctx.ip ?? 'unknown'}:${parsed.sessionId}`;
     await this.assertFailureBudget(failKey);
-    const fail = () => { this.recordFailure(failKey); return dead(); };
+    const fail = () => {
+      this.recordFailure(failKey);
+      return dead();
+    };
     const row = await this.refreshTokens.findOne({
       where: { tokenHash: hashRefreshToken(presented) },
     });
@@ -915,7 +1290,10 @@ export class AuthService {
     // below still applies. This distinction is what lets the
     // policy check below ignore a legacy stored expiry without
     // resurrecting burned tokens inside the leeway.
-    if (row.usedAt && new Date(row.expiresAt).getTime() <= new Date(row.usedAt).getTime()) {
+    if (
+      row.usedAt &&
+      new Date(row.expiresAt).getTime() <= new Date(row.usedAt).getTime()
+    ) {
       throw fail();
     }
     // Grace claim: a presentation of an already-rotated token inside
@@ -931,15 +1309,24 @@ export class AuthService {
     // configured absolute cap. The atomic claim below still decides
     // concurrent presentations of one generation.
     const u = await this.users.findOne({ where: { id: row.userId } });
-    if (!u || effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') throw fail();
+    if (!u || effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active')
+      throw fail();
     // Fix D: session minted under an older tokenVersion (login
     // racing logout-all/password-change/reuse-revoke) must not
     // refresh into the new version. Null = pre-migration row.
-    if (sess.tokenVersion != null && sess.tokenVersion !== (u.tokenVersion ?? 0)) {
+    if (
+      sess.tokenVersion != null &&
+      sess.tokenVersion !== (u.tokenVersion ?? 0)
+    ) {
       throw fail();
     }
-    if (!u.emailVerified && !u.phoneVerified && u.role !== 'admin'
-      && !(await this.hasActiveEmployee(u.id))) throw dead();
+    if (
+      !u.emailVerified &&
+      !u.phoneVerified &&
+      u.role !== 'admin' &&
+      !(await this.hasActiveEmployee(u.id))
+    )
+      throw dead();
     // Idle window + absolute cap (both opt-in via env only; unset =
     // disabled for every role incl. admin): with neither configured
     // the session never expires by inactivity/age, however old
@@ -947,13 +1334,20 @@ export class AuthService {
     // alone no longer kills a refresh. Checked BEFORE claiming the
     // generation, so a policy-expired presentation burns nothing.
     if (sessionPolicyExpired(u.role, sess, now.getTime())) throw fail();
-    const createdMs = sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime();
+    const createdMs = sess.createdAt
+      ? new Date(sess.createdAt).getTime()
+      : now.getTime();
     const expiresAt = sessionExpiry(u.role, createdMs, now.getTime());
     if (!expiresAt) throw fail();
     const claimGrace = async (): Promise<boolean> => {
       const r = await this.refreshTokens!.increment(
-        { id: row.id, graceRedemptions: LessThan(REFRESH_GRACE_MAX_REDEMPTIONS) },
-        'graceRedemptions', 1);
+        {
+          id: row.id,
+          graceRedemptions: LessThan(REFRESH_GRACE_MAX_REDEMPTIONS),
+        },
+        'graceRedemptions',
+        1,
+      );
       return ((r as { affected?: number })?.affected ?? 0) === 1;
     };
     let grace = false;
@@ -961,20 +1355,30 @@ export class AuthService {
       const age = now.getTime() - new Date(row.usedAt).getTime();
       if (age > REFRESH_REUSE_LEEWAY_MS) {
         await this.centralRevoke(row.userId, 'refresh-reuse');
-        await this.notifySecurity(row.userId, 'تم إيقاف جلسات حسابك لحمايته',
-          'رصدنا إعادة استخدام رمز جلسة قديم، فأوقفنا كل الجلسات. سجّل دخولك من جديد، ولو ده مش أنت غيّر كلمة المرور فورًا.');
+        await this.notifySecurity(
+          row.userId,
+          'تم إيقاف جلسات حسابك لحمايته',
+          'رصدنا إعادة استخدام رمز جلسة قديم، فأوقفنا كل الجلسات. سجّل دخولك من جديد، ولو ده مش أنت غيّر كلمة المرور فورًا.',
+        );
         throw fail();
       }
       if (!(await claimGrace())) throw fail();
       grace = true;
     } else {
       const claimed = await this.refreshTokens.update(
-        { id: row.id, usedAt: IsNull() }, { usedAt: now });
+        { id: row.id, usedAt: IsNull() },
+        { usedAt: now },
+      );
       if ((claimed.affected ?? 0) !== 1) {
-        const again = await this.refreshTokens.findOne({ where: { id: row.id } });
-        if (!again?.usedAt
-          || now.getTime() - new Date(again.usedAt).getTime() > REFRESH_REUSE_LEEWAY_MS
-          || !(await claimGrace())) {
+        const again = await this.refreshTokens.findOne({
+          where: { id: row.id },
+        });
+        if (
+          !again?.usedAt ||
+          now.getTime() - new Date(again.usedAt).getTime() >
+            REFRESH_REUSE_LEEWAY_MS ||
+          !(await claimGrace())
+        ) {
           throw fail();
         }
         grace = true;
@@ -983,24 +1387,44 @@ export class AuthService {
     const fp = deviceFingerprint(ctx);
     const risky = !!sess.fingerprintHash && sess.fingerprintHash !== fp;
     const nextToken = mintRefreshToken(sess.id);
-    const next = await this.refreshTokens.save(this.refreshTokens.create({
-      sessionId: sess.id, familyId: sess.familyId, userId: u.id,
-      tokenHash: hashRefreshToken(nextToken), generation: (row.generation ?? 0) + 1,
-      expiresAt, usedAt: null, replacedById: null, graceRedemptions: 0,
-    }));
+    const next = await this.refreshTokens.save(
+      this.refreshTokens.create({
+        sessionId: sess.id,
+        familyId: sess.familyId,
+        userId: u.id,
+        tokenHash: hashRefreshToken(nextToken),
+        generation: (row.generation ?? 0) + 1,
+        expiresAt,
+        usedAt: null,
+        replacedById: null,
+        graceRedemptions: 0,
+      }),
+    );
     // Retention: the used row's expiry extends to the session's, so
     // reuse detection survives as long as the session does (it used
     // to be pruned at its original expiry while the session slid on).
-    await this.refreshTokens.update({ id: row.id },
-      { expiresAt, ...(grace ? {} : { replacedById: next.id }) });
+    await this.refreshTokens.update(
+      { id: row.id },
+      { expiresAt, ...(grace ? {} : { replacedById: next.id }) },
+    );
     // Conditional on still-live: a revoke landing mid-refresh wins;
     // burn the just-minted token instead of resurrecting the session.
-    const upd = await this.sessions.update({ id: sess.id, revokedAt: IsNull() }, {
-      expiresAt, lastUsedAt: now, ipHash: ipHash(ctx.ip) ?? sess.ipHash,
-      ...(risky ? { stepUpRequired: true, riskReason: 'fingerprint-change' } : {}),
-    });
+    const upd = await this.sessions.update(
+      { id: sess.id, revokedAt: IsNull() },
+      {
+        expiresAt,
+        lastUsedAt: now,
+        ipHash: ipHash(ctx.ip) ?? sess.ipHash,
+        ...(risky
+          ? { stepUpRequired: true, riskReason: 'fingerprint-change' }
+          : {}),
+      },
+    );
     if ((upd.affected ?? 0) !== 1) {
-      await this.refreshTokens.update({ id: next.id }, { usedAt: now, expiresAt: now });
+      await this.refreshTokens.update(
+        { id: next.id },
+        { usedAt: now, expiresAt: now },
+      );
       throw fail();
     }
     // Fix D: a central revoke landing mid-refresh bumps tv after
@@ -1008,25 +1432,47 @@ export class AuthService {
     // hands back a usable pair for a just-revoked version (the
     // access token would already fail the guard's tv check, and
     // the next refresh the session-tv check — burn now instead).
-    const uNow = await this.users.findOne({
-      where: { id: u.id }, select: { id: true, tokenVersion: true, status: true, statusExpiresAt: true },
-    }).catch(() => null);
-    if (uNow && ((uNow.tokenVersion ?? 0) !== (u.tokenVersion ?? 0)
-      || effectiveAccountStatus(uNow.status, uNow.statusExpiresAt) !== 'active')) {
-      await this.refreshTokens.update({ id: next.id }, { usedAt: now, expiresAt: now });
+    const uNow = await this.users
+      .findOne({
+        where: { id: u.id },
+        select: {
+          id: true,
+          tokenVersion: true,
+          status: true,
+          statusExpiresAt: true,
+        },
+      })
+      .catch(() => null);
+    if (
+      uNow &&
+      ((uNow.tokenVersion ?? 0) !== (u.tokenVersion ?? 0) ||
+        effectiveAccountStatus(uNow.status, uNow.statusExpiresAt) !== 'active')
+    ) {
+      await this.refreshTokens.update(
+        { id: next.id },
+        { usedAt: now, expiresAt: now },
+      );
       throw fail();
     }
     const b = await this.sessionBinding(u.id, u);
     return {
-      id: u.id, phone: u.phone ?? null, email: u.email ?? null,
-      fullName: u.fullName, role: u.role, gender: u.gender ?? null,
+      id: u.id,
+      phone: u.phone ?? null,
+      email: u.email ?? null,
+      fullName: u.fullName,
+      role: u.role,
+      gender: u.gender ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       token: await this.token(u, {
-        sid: sess.id, fam: sess.familyId,
-        authTime: sess.authTimeAt ? new Date(sess.authTimeAt).getTime() : undefined,
+        sid: sess.id,
+        fam: sess.familyId,
+        authTime: sess.authTimeAt
+          ? new Date(sess.authTimeAt).getTime()
+          : undefined,
         binding: b,
       }),
-      refreshToken: nextToken, sessionId: sess.id,
+      refreshToken: nextToken,
+      sessionId: sess.id,
       sessionClient: sess.client === 'mobile' ? 'mobile' : 'web',
       refreshExpiresAt: expiresAt,
       accessExpiresIn: jwtExpiresInSeconds(),
@@ -1038,15 +1484,31 @@ export class AuthService {
   private async authPayload(
     u: User,
     method: LoginAuditMethod = 'phone',
-    extra: { impersonatedBy?: string; impersonatedByName?: string; impSid?: string | null; impTv?: number; ctx?: RequestContext } = {},
+    extra: {
+      impersonatedBy?: string;
+      impersonatedByName?: string;
+      impSid?: string | null;
+      impTv?: number;
+      ctx?: RequestContext;
+    } = {},
   ) {
     const b = await this.sessionBinding(u.id, u);
     await this.logLogin(u, b, method, extra);
     if (extra.impersonatedBy) {
       return {
-        id: u.id, phone: u.phone ?? null, email: u.email ?? null,
-        fullName: u.fullName, role: u.role,
-        token: await this.token(u, { imp: { impersonatedBy: extra.impersonatedBy, sid: extra.impSid, tv: extra.impTv }, binding: b }),
+        id: u.id,
+        phone: u.phone ?? null,
+        email: u.email ?? null,
+        fullName: u.fullName,
+        role: u.role,
+        token: await this.token(u, {
+          imp: {
+            impersonatedBy: extra.impersonatedBy,
+            sid: extra.impSid,
+            tv: extra.impTv,
+          },
+          binding: b,
+        }),
         accessExpiresIn: jwtExpiresInSeconds(),
         gender: u.gender ?? null,
         mustChangePassword: u.mustChangePassword ?? false,
@@ -1055,12 +1517,22 @@ export class AuthService {
     }
     const sess = await this.createSession(u, extra.ctx ?? {});
     return {
-      id: u.id, phone: u.phone ?? null, email: u.email ?? null,
-      fullName: u.fullName, role: u.role,
-      token: await this.token(u, { sid: sess.sessionId, fam: sess.familyId, binding: b }),
-      refreshToken: sess.refreshToken, sessionId: sess.sessionId,
-      sessionClient: sess.client, refreshExpiresAt: sess.expiresAt,
-      accessExpiresIn: jwtExpiresInSeconds(), stepUpRequired: false,
+      id: u.id,
+      phone: u.phone ?? null,
+      email: u.email ?? null,
+      fullName: u.fullName,
+      role: u.role,
+      token: await this.token(u, {
+        sid: sess.sessionId,
+        fam: sess.familyId,
+        binding: b,
+      }),
+      refreshToken: sess.refreshToken,
+      sessionId: sess.sessionId,
+      sessionClient: sess.client,
+      refreshExpiresAt: sess.expiresAt,
+      accessExpiresIn: jwtExpiresInSeconds(),
+      stepUpRequired: false,
       gender: u.gender ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       ...b,
@@ -1072,26 +1544,39 @@ export class AuthService {
    *  أبدًا — يُسجَّل في سجل الخادم ويكمل الدخول. لا كلمة مرور
    *  ولا رمز ولا توكن في الصف أبدًا. */
   private async logLogin(
-    u: User, b: SessionBinding, method: LoginAuditMethod,
+    u: User,
+    b: SessionBinding,
+    method: LoginAuditMethod,
     extra: { impersonatedBy?: string; impersonatedByName?: string } = {},
   ): Promise<void> {
     try {
       let customRoleName: string | null = null;
       if (u.customRoleId) {
         // نفس التسامح في rbac: قد يحمل الصف اسم الدور لا UUID.
-        const r = await this.roles.findOne({ where: { id: u.customRoleId } })
-          ?? await this.roles.findOne({ where: { name: u.customRoleId } });
+        const r =
+          (await this.roles.findOne({ where: { id: u.customRoleId } })) ??
+          (await this.roles.findOne({ where: { name: u.customRoleId } }));
         customRoleName = r?.name ?? null;
       }
-      await this.audit.save(this.audit.create(buildLoginAuditRow({
-        userId: u.id, fullName: u.fullName, role: u.role,
-        customRoleName, jobTitle: b.employee?.jobTitle ?? null,
-        method,
-        impersonatedBy: extra.impersonatedBy ?? null,
-        impersonatedByName: extra.impersonatedByName ?? null,
-      })));
+      await this.audit.save(
+        this.audit.create(
+          buildLoginAuditRow({
+            userId: u.id,
+            fullName: u.fullName,
+            role: u.role,
+            customRoleName,
+            jobTitle: b.employee?.jobTitle ?? null,
+            method,
+            impersonatedBy: extra.impersonatedBy ?? null,
+            impersonatedByName: extra.impersonatedByName ?? null,
+          }),
+        ),
+      );
     } catch (e) {
-      console.error('[audit-login] failed:', redactLogString((e as Error).message));
+      console.error(
+        '[audit-login] failed:',
+        redactLogString((e as Error).message),
+      );
     }
   }
   private makeCode() {
@@ -1118,11 +1603,19 @@ export class AuthService {
   private limiter = (() => {
     const cfg = resolveScaleConfig();
     if (cfg.rateLimitRedis && cfg.redisUrl) return sharedLimiter();
-    const mgr = (this.users as unknown as {
-      manager?: Record<string, unknown>;
-    })?.manager;
-    if (mgr && typeof mgr.query === 'function' && (mgr.dataSource || mgr.connection)) {
-      const query: LimiterQuery = (mgr.query as LimiterQuery).bind(mgr) as LimiterQuery;
+    const mgr = (
+      this.users as unknown as {
+        manager?: Record<string, unknown>;
+      }
+    )?.manager;
+    if (
+      mgr &&
+      typeof mgr.query === 'function' &&
+      (mgr.dataSource || mgr.connection)
+    ) {
+      const query: LimiterQuery = (mgr.query as LimiterQuery).bind(
+        mgr,
+      ) as LimiterQuery;
       return new DbSharedLimiter(query);
     }
     return sharedLimiter();
@@ -1134,11 +1627,20 @@ export class AuthService {
    *  (in-process: جسم reserve متزامن بلا await بين الفحص والزيادة؛
    *  Redis: سكربت Lua واحد). نجاح واحد يصفّر العداد، ومحاولة بكلمة
    *  صحيحة محجوبة لسبب آخر تُحرَّر خاناتها بـreleaseLoginAttempt. */
-  private async reserveLoginAttempt(key: string, limit = AuthService.LOGIN_MAX_ATTEMPTS) {
+  private async reserveLoginAttempt(
+    key: string,
+    limit = AuthService.LOGIN_MAX_ATTEMPTS,
+  ) {
     const ok = await this.limiter.reserve(
-      `login:${key}`, limit, AuthService.LOGIN_WINDOW_MS);
+      `login:${key}`,
+      limit,
+      AuthService.LOGIN_WINDOW_MS,
+    );
     if (!ok) {
-      throw new HttpException('محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
+      throw new HttpException(
+        'محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة',
+        429,
+      );
     }
   }
   /** Team L (lockout DoS): the 5-failure budget used to be keyed by
@@ -1148,7 +1650,10 @@ export class AuthService {
    *  his own address); a looser global identifier cap (20/15 min)
    *  still stops distributed guessing across IPs. Without an IP
    *  (internal callers) the identifier key alone applies, as before. */
-  private loginAttemptKeys(identKey: string, ip?: string): Array<[string, number]> {
+  private loginAttemptKeys(
+    identKey: string,
+    ip?: string,
+  ): Array<[string, number]> {
     const cleanIp = (ip ?? '').trim();
     if (!cleanIp) return [[identKey, AuthService.LOGIN_MAX_ATTEMPTS]];
     return [
@@ -1156,11 +1661,17 @@ export class AuthService {
       [identKey, AuthService.LOGIN_MAX_ATTEMPTS * 4],
     ];
   }
-  private async reserveLoginAttempts(identKey: string, ip?: string): Promise<string[]> {
+  private async reserveLoginAttempts(
+    identKey: string,
+    ip?: string,
+  ): Promise<string[]> {
     const keys = this.loginAttemptKeys(identKey, ip);
     const reserved: string[] = [];
     try {
-      for (const [key, limit] of keys) { await this.reserveLoginAttempt(key, limit); reserved.push(key); }
+      for (const [key, limit] of keys) {
+        await this.reserveLoginAttempt(key, limit);
+        reserved.push(key);
+      }
     } catch (e) {
       for (const key of reserved) await this.releaseLoginAttempt(key);
       throw e;
@@ -1187,9 +1698,15 @@ export class AuthService {
    *  a 256-bit token needs no guessing budget, only abuse damping.
    *  Phase6: shared via sharedLimiter() like the lockout above. */
   private async assertFailureBudget(key: string, limit = 20) {
-    const n = await this.limiter.count(`login:${key}`, AuthService.LOGIN_WINDOW_MS);
+    const n = await this.limiter.count(
+      `login:${key}`,
+      AuthService.LOGIN_WINDOW_MS,
+    );
     if (n >= limit) {
-      throw new HttpException('محاولات كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
+      throw new HttpException(
+        'محاولات كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة',
+        429,
+      );
     }
   }
   private recordFailure(key: string) {
@@ -1197,7 +1714,10 @@ export class AuthService {
     // in-process limiter counts synchronously, Redis mode lands
     // within a round trip — this is abuse damping, not a guess gate.
     void this.limiter.reserve(
-      `login:${key}`, Number.MAX_SAFE_INTEGER, AuthService.LOGIN_WINDOW_MS);
+      `login:${key}`,
+      Number.MAX_SAFE_INTEGER,
+      AuthService.LOGIN_WINDOW_MS,
+    );
   }
 
   /** R35 (S11-D-11 / D-67) — OTP attempt limiting. A code that already
@@ -1228,7 +1748,12 @@ export class AuthService {
 
   /** Team L (pre-hijack) — credentials from a re-registration of an
    *  unverified account, bound to the issued code row (entities.ts). */
-  private pendingOf(dto: { password: string; fullName: string; phone: string; gender?: string | null }) {
+  private pendingOf(dto: {
+    password: string;
+    fullName: string;
+    phone: string;
+    gender?: string | null;
+  }) {
     return bcrypt.hash(dto.password, 10).then((pendingPasswordHash) => ({
       pendingPasswordHash,
       pendingFullName: dto.fullName,
@@ -1247,10 +1772,14 @@ export class AuthService {
    *  Residual (no SMS provider): an attacker who verifies his OWN
    *  email while claiming a victim phone becomes a proven holder —
    *  only phone-ownership proof (SMS/WhatsApp code) closes that. */
-  private async detachUnprovenPhone(phone: string, exceptUserId?: string): Promise<boolean> {
+  private async detachUnprovenPhone(
+    phone: string,
+    exceptUserId?: string,
+  ): Promise<boolean> {
     const owner = await this.users.findOne({ where: { phone } });
     if (!owner || owner.id === exceptUserId) return true;
-    if (owner.emailVerified || owner.phoneVerified || owner.role !== 'customer') return false;
+    if (owner.emailVerified || owner.phoneVerified || owner.role !== 'customer')
+      return false;
     if (await this.hasActiveEmployee(owner.id)) return false;
     owner.phone = null;
     await this.users.save(owner);
@@ -1263,12 +1792,21 @@ export class AuthService {
    *  per-identifier issue lock, so count-then-insert cannot race
    *  in-process. Each code still carries its own atomic 5-guess
    *  budget (reserveOtpAttempt). */
-  private async assertOtpIssueBudget(where: { email?: string; phone?: string; purpose: string }) {
+  private async assertOtpIssueBudget(where: {
+    email?: string;
+    phone?: string;
+    purpose: string;
+  }) {
     if (typeof this.otps.count !== 'function') return;
     const since = new Date(Date.now() - 60 * 60 * 1000);
-    const n = await this.otps.count({ where: { ...where, createdAt: MoreThan(since) } as never });
+    const n = await this.otps.count({
+      where: { ...where, createdAt: MoreThan(since) } as never,
+    });
     if (n >= 5) {
-      throw new HttpException('طلبت أكواد كتير — حاول مرة أخرى بعد ساعة', HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        'طلبت أكواد كتير — حاول مرة أخرى بعد ساعة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
   }
 
@@ -1297,13 +1835,20 @@ export class AuthService {
    *  no pending => a supplied password must match the account's. */
   private async assertVerifyPassword(u: User, otp: OtpCode, password?: string) {
     if (otp.pendingPasswordHash) {
-      if (!password || !(await bcrypt.compare(password, otp.pendingPasswordHash))) {
-        throw new BadRequestException('الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك');
+      if (
+        !password ||
+        !(await bcrypt.compare(password, otp.pendingPasswordHash))
+      ) {
+        throw new BadRequestException(
+          'الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك',
+        );
       }
       return;
     }
     if (password && !(await bcrypt.compare(password, u.passwordHash))) {
-      throw new BadRequestException('الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك');
+      throw new BadRequestException(
+        'الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك',
+      );
     }
   }
 
@@ -1320,7 +1865,9 @@ export class AuthService {
     // path rejected it. Mirror registerEmail exactly: every part
     // Arabic-script or Latin letters only (no digits/symbols).
     if (!isNameScriptValid(dto.fullName)) {
-      throw new BadRequestException('الاسم لازم يتكوّن من حروف عربي أو إنجليزي بس، من غير أرقام أو رموز');
+      throw new BadRequestException(
+        'الاسم لازم يتكوّن من حروف عربي أو إنجليزي بس، من غير أرقام أو رموز',
+      );
     }
     // W1 audit (2026-12-06, D2): the phone path never validated the
     // number — «12345» registered live (201) and got an activation
@@ -1328,7 +1875,9 @@ export class AuthService {
     // (R61): 11 digits, 01[0125] + 8. Stored canonical (normalised).
     const phone = normalizeEgyptianPhone(dto.phone);
     if (!isEgyptianMobile(phone)) {
-      throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+      throw new BadRequestException(
+        'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
+      );
     }
     const existing = await this.users.findOne({ where: { phone } });
     if (existing) {
@@ -1336,15 +1885,29 @@ export class AuthService {
       // unverified phone account may be re-registered; the new
       // credential rides the fresh code as pending and binds only on
       // verify-with-that-password. A verified holder keeps the 400.
-      if (!existing.phoneVerified && !existing.emailVerified && existing.role === 'customer'
-        && !(await this.hasActiveEmployee(existing.id))) {
+      if (
+        !existing.phoneVerified &&
+        !existing.emailVerified &&
+        existing.role === 'customer' &&
+        !(await this.hasActiveEmployee(existing.id))
+      ) {
         const pending = await this.pendingOf({
-          password: dto.password, fullName: dto.fullName, phone, gender: dto.gender,
+          password: dto.password,
+          fullName: dto.fullName,
+          phone,
+          gender: dto.gender,
         });
         const code = await this.issuePhoneCode(phone, 'activation', pending);
-        return { id: existing.id, fullName: dto.fullName, role: existing.role, ...code };
+        return {
+          id: existing.id,
+          fullName: dto.fullName,
+          role: existing.role,
+          ...code,
+        };
       }
-      throw new BadRequestException('رقم الموبايل مسجّل بالفعل — سجّل دخولك بنفس الرقم وهتلاقي بياناتك وسجلات نشاطك زي ما هي');
+      throw new BadRequestException(
+        'رقم الموبايل مسجّل بالفعل — سجّل دخولك بنفس الرقم وهتلاقي بياناتك وسجلات نشاطك زي ما هي',
+      );
     }
     const u = this.users.create({
       phone,
@@ -1367,7 +1930,10 @@ export class AuthService {
     try {
       await this.users.save(u);
     } catch (e) {
-      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+      if (
+        e instanceof QueryFailedError &&
+        (e as QueryFailedError & { code?: string }).code === '23505'
+      ) {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
       throw e;
@@ -1391,7 +1957,8 @@ export class AuthService {
   }
 
   async login(dto: LoginDto, ipOrCtx?: string | RequestContext) {
-    const ctx = this.normCtx(ipOrCtx); const ip = ctx.ip ?? undefined;
+    const ctx = this.normCtx(ipOrCtx);
+    const ip = ctx.ip ?? undefined;
     // Fix round 2 (D10): look the phone up in the same canonical form
     // registration stores — the raw input was compared before, so a
     // pasted «0100 000 0004» or «+201000000004» 401'd with the right
@@ -1401,7 +1968,10 @@ export class AuthService {
     const keys = await this.reserveLoginAttempts(`phone:${phone}`, ip);
     const u = await this.users.findOne({ where: { phone } });
     // مقارنة وهمية لغير الموجود: زمن الرد ما يفضحش وجود الحساب.
-    const ok = await bcrypt.compare(dto.password, u?.passwordHash ?? AuthService.DUMMY_HASH);
+    const ok = await bcrypt.compare(
+      dto.password,
+      u?.passwordHash ?? AuthService.DUMMY_HASH,
+    );
     if (!u || !ok) {
       throw new UnauthorizedException('رقم الموبايل أو كلمة المرور غير صحيحة');
     }
@@ -1409,11 +1979,20 @@ export class AuthService {
     // until the account is activated (phone code, or an email
     // verification on the same account). Unified login: an ACTIVE
     // employee record vouches for the account (see hasActiveEmployee).
-    if (!u.phoneVerified && !u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
+    if (
+      !u.phoneVerified &&
+      !u.emailVerified &&
+      !(await this.hasActiveEmployee(u.id))
+    ) {
       await this.releaseLoginAttempts(keys);
-      throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك');
+      throw new UnauthorizedException(
+        'الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك',
+      );
     }
-    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') {
+      await this.releaseLoginAttempts(keys);
+      throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
+    }
     await this.clearLoginAttempts(keys);
     return this.authPayload(u, 'phone', { ctx });
   }
@@ -1425,9 +2004,14 @@ export class AuthService {
    *  `phone:<phone>` مثل login() بالضبط، فيُحسب إخفاق إعادة التعيين
    *  مع إخفاقات الدخول والعكس. لا ينشئ جلسة ولا يغيّر كلمة المرور.
    *  كلمة المرور نفسها لا تُسجَّل ولا تُعاد في أي رسالة خطأ. */
-  async verifyPasswordForReset(adminId: string, password: string, sid?: string | null): Promise<User> {
+  async verifyPasswordForReset(
+    adminId: string,
+    password: string,
+    sid?: string | null,
+  ): Promise<User> {
     const u = await this.users.findOne({ where: { id: adminId } });
-    if (!u || u.role !== 'admin') throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
+    if (!u || u.role !== 'admin')
+      throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
     const key = u.phone ? `phone:${u.phone}` : `id:${u.id}`;
     await this.reserveLoginAttempt(key);
     if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
@@ -1442,10 +2026,17 @@ export class AuthService {
     // for a session that does not exist).
     if (sid && this.sessions) {
       const now = new Date();
-      await this.sessions.update(
-        { id: sid, userId: u.id, revokedAt: IsNull() },
-        { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now },
-      ).catch(() => undefined);
+      await this.sessions
+        .update(
+          { id: sid, userId: u.id, revokedAt: IsNull() },
+          {
+            authTimeAt: now,
+            stepUpRequired: false,
+            riskReason: null,
+            lastUsedAt: now,
+          },
+        )
+        .catch(() => undefined);
     }
     return u;
   }
@@ -1472,16 +2063,17 @@ export class AuthService {
     emailOrWhere: string | { email?: string; phone?: string; purpose?: string },
     purpose = 'activation',
   ) {
-    const where = typeof emailOrWhere === 'string'
-      ? { email: emailOrWhere, purpose }
-      : { ...emailOrWhere, purpose: emailOrWhere.purpose ?? purpose };
+    const where =
+      typeof emailOrWhere === 'string'
+        ? { email: emailOrWhere, purpose }
+        : { ...emailOrWhere, purpose: emailOrWhere.purpose ?? purpose };
     const latest = await this.otps.findOne({
-      where, order: { createdAt: 'DESC' },
+      where,
+      order: { createdAt: 'DESC' },
     });
     if (
       latest &&
-      Date.now() - latest.createdAt.getTime() <
-        AuthService.RESEND_COOLDOWN_MS
+      Date.now() - latest.createdAt.getTime() < AuthService.RESEND_COOLDOWN_MS
     ) {
       throw new HttpException(
         'انتظر دقيقة قبل طلب كود جديد',
@@ -1505,16 +2097,24 @@ export class AuthService {
   // trip each). No DataSource (unit fakes) = local gate only.
   private emailCodeLocks = new Map<string, Promise<void>>();
 
-  private async withEmailCodeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  private async withEmailCodeLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
     // Audit-api-edge M4: concurrent distinct keys were unbounded.
     // At cap, refuse new keys (429) instead of growing the map;
     // in-flight locks always complete and delete themselves.
     if (!this.emailCodeLocks.has(key) && this.emailCodeLocks.size >= 5000) {
-      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     const prev = this.emailCodeLocks.get(key) ?? Promise.resolve();
     let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const chained = prev.then(() => gate);
     this.emailCodeLocks.set(key, chained);
     await prev;
@@ -1522,9 +2122,11 @@ export class AuthService {
     // issue (one pooled connection for the send's duration; the
     // 30s lock_timeout bounds queueing behind a hung send on
     // another replica, then the caller gets the cooldown 429).
-    const ds = (this.users as unknown as {
-      manager?: { connection?: { createQueryRunner?: unknown } };
-    })?.manager?.connection;
+    const ds = (
+      this.users as unknown as {
+        manager?: { connection?: { createQueryRunner?: unknown } };
+      }
+    )?.manager?.connection;
     let runner: {
       connect(): Promise<void>;
       query(sql: string, params?: unknown[]): Promise<unknown>;
@@ -1535,30 +2137,38 @@ export class AuthService {
         runner = (ds.createQueryRunner as () => NonNullable<typeof runner>)();
         await runner.connect();
         await runner.query("SET lock_timeout = '30s'");
-        await runner.query(
-          'SELECT pg_advisory_lock(hashtext($1))', [`dn-email-code:${key}`]);
+        await runner.query('SELECT pg_advisory_lock(hashtext($1))', [
+          `dn-email-code:${key}`,
+        ]);
       }
     } catch {
       await runner?.release().catch(() => undefined);
       release();
-      if (this.emailCodeLocks.get(key) === chained) this.emailCodeLocks.delete(key);
-      throw new HttpException('انتظر دقيقة قبل طلب كود جديد', HttpStatus.TOO_MANY_REQUESTS);
+      if (this.emailCodeLocks.get(key) === chained)
+        this.emailCodeLocks.delete(key);
+      throw new HttpException(
+        'انتظر دقيقة قبل طلب كود جديد',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     try {
       return await fn();
     } finally {
       if (runner) {
         try {
-          await runner.query(
-            'SELECT pg_advisory_unlock(hashtext($1))', [`dn-email-code:${key}`]);
+          await runner.query('SELECT pg_advisory_unlock(hashtext($1))', [
+            `dn-email-code:${key}`,
+          ]);
         } catch {
-          await runner.query('SELECT pg_terminate_backend(pg_backend_pid())')
+          await runner
+            .query('SELECT pg_terminate_backend(pg_backend_pid())')
             .catch(() => undefined);
         }
         await runner.release().catch(() => undefined);
       }
       release();
-      if (this.emailCodeLocks.get(key) === chained) this.emailCodeLocks.delete(key);
+      if (this.emailCodeLocks.get(key) === chained)
+        this.emailCodeLocks.delete(key);
     }
   }
 
@@ -1584,15 +2194,27 @@ export class AuthService {
    *  neither budget (historical semantics). */
   private async assertInboxFloodCap(email: string) {
     const key = this.canonicalInbox(email);
-    const hourly = await this.limiter.reserve(`inbox-hour:${key}`, 5, 60 * 60 * 1000);
+    const hourly = await this.limiter.reserve(
+      `inbox-hour:${key}`,
+      5,
+      60 * 60 * 1000,
+    );
     if (!hourly) {
-      throw new HttpException('طلبت أكواد كتير — حاول مرة أخرى بعد ساعة', HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        'طلبت أكواد كتير — حاول مرة أخرى بعد ساعة',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     const recent = await this.limiter.claimOnce(
-      `inbox-recent:${key}`, AuthService.RESEND_COOLDOWN_MS);
+      `inbox-recent:${key}`,
+      AuthService.RESEND_COOLDOWN_MS,
+    );
     if (!recent) {
       await this.limiter.release(`inbox-hour:${key}`);
-      throw new HttpException('انتظر دقيقة قبل طلب كود جديد', HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        'انتظر دقيقة قبل طلب كود جديد',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
   }
   /** Successful verification proves inbox ownership, so the 1-minute
@@ -1606,8 +2228,15 @@ export class AuthService {
   }
 
   private async issueEmailCode(
-    email: string, purpose = 'activation', fullName = '',
-    pending?: { pendingPasswordHash: string; pendingFullName: string; pendingPhone: string; pendingGender: string | null },
+    email: string,
+    purpose = 'activation',
+    fullName = '',
+    pending?: {
+      pendingPasswordHash: string;
+      pendingFullName: string;
+      pendingPhone: string;
+      pendingGender: string | null;
+    },
   ) {
     return this.withEmailCodeLock(`${email}:${purpose}`, async () => {
       await this.assertResendCooldown(email, purpose);
@@ -1622,13 +2251,20 @@ export class AuthService {
       // previous code stays the latest usable one and the user can
       // retry the resend or use the old code while it is still valid.
       const row = this.otps.create({
-        email, purpose, codeHash: await bcrypt.hash(code, 10),
+        email,
+        purpose,
+        codeHash: await bcrypt.hash(code, 10),
         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
         ...(pending ?? {}),
       });
       await this.otps.save(row);
       try {
-        await this.mailer.sendActivationCode(email, code, fullName, purpose === 'password_reset' ? 'password_reset' : 'activation');
+        await this.mailer.sendActivationCode(
+          email,
+          code,
+          fullName,
+          purpose === 'password_reset' ? 'password_reset' : 'activation',
+        );
       } catch (e) {
         await this.otps.delete({ id: row.id });
         throw e;
@@ -1654,18 +2290,24 @@ export class AuthService {
     // R61 — name script: every part Arabic-script or Latin letters
     // only (no digits/symbols); the 4-part rule above still applies.
     if (!isNameScriptValid(dto.fullName)) {
-      throw new BadRequestException('الاسم لازم يتكوّن من حروف عربي أو إنجليزي بس، من غير أرقام أو رموز');
+      throw new BadRequestException(
+        'الاسم لازم يتكوّن من حروف عربي أو إنجليزي بس، من غير أرقام أو رموز',
+      );
     }
     // R61 — phone is REQUIRED on the email path now and must be a
     // valid Egyptian mobile, unique across accounts (same 400 message
     // as the phone path on conflict). Stored canonical (normalised).
     const phone = normalizeEgyptianPhone(dto.phone);
     if (!isEgyptianMobile(phone)) {
-      throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+      throw new BadRequestException(
+        'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
+      );
     }
     const email = dto.email.trim().toLowerCase();
     if (isProductionLike() && isUndeliverableEmailDomain(email)) {
-      throw new BadRequestException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
+      throw new BadRequestException(
+        'البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل',
+      );
     }
     const existing = await this.users.findOne({ where: { email } });
     if (existing) {
@@ -1674,7 +2316,10 @@ export class AuthService {
       // (Enumeration residual, accepted for that UX: a VERIFIED email
       // is distinguishable; an unverified one is not — same response
       // shape as a fresh registration, no reissued flag.)
-      if (existing.emailVerified) throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل — سجّل دخولك بنفس الإيميل وهتلاقي بياناتك وسجلات نشاطك زي ما هي');
+      if (existing.emailVerified)
+        throw new BadRequestException(
+          'البريد الإلكتروني مسجّل بالفعل — سجّل دخولك بنفس الإيميل وهتلاقي بياناتك وسجلات نشاطك زي ما هي',
+        );
       // Team L (HIGH pre-hijack): whoever registered this email FIRST
       // may not be its owner (attacker pre-registration with the
       // attacker's password/phone/name). The re-registration therefore
@@ -1686,10 +2331,23 @@ export class AuthService {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
       const pending = await this.pendingOf({
-        password: dto.password, fullName: dto.fullName, phone, gender: dto.gender,
+        password: dto.password,
+        fullName: dto.fullName,
+        phone,
+        gender: dto.gender,
       });
-      const code = await this.issueEmailCode(email, 'activation', dto.fullName, pending);
-      return { ...code, id: existing.id, email: existing.email, fullName: dto.fullName };
+      const code = await this.issueEmailCode(
+        email,
+        'activation',
+        dto.fullName,
+        pending,
+      );
+      return {
+        ...code,
+        id: existing.id,
+        email: existing.email,
+        fullName: dto.fullName,
+      };
     }
     // Team L (phone squatting): an unproven squatter is detached, a
     // proven holder keeps the conflict.
@@ -1718,10 +2376,16 @@ export class AuthService {
     try {
       await this.users.save(u);
     } catch (e) {
-      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+      if (
+        e instanceof QueryFailedError &&
+        (e as QueryFailedError & { code?: string }).code === '23505'
+      ) {
         const phoneRace = await this.users.findOne({ where: { phone } });
-        if (phoneRace) throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
-        throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل — سجّل دخولك بنفس الإيميل وهتلاقي بياناتك وسجلات نشاطك زي ما هي');
+        if (phoneRace)
+          throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
+        throw new BadRequestException(
+          'البريد الإلكتروني مسجّل بالفعل — سجّل دخولك بنفس الإيميل وهتلاقي بياناتك وسجلات نشاطك زي ما هي',
+        );
       }
       throw e;
     }
@@ -1781,20 +2445,31 @@ export class AuthService {
     assertPasswordByteCap(newPassword);
     const em = email.trim().toLowerCase();
     const otp = await this.otps.findOne({
-      where: { email: em, purpose: 'password_reset' }, order: { createdAt: 'DESC' },
+      where: { email: em, purpose: 'password_reset' },
+      order: { createdAt: 'DESC' },
     });
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
-      throw new BadRequestException('كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا');
+      throw new BadRequestException(
+        'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
+      );
     }
     await this.reserveOtpAttempt(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       throw new BadRequestException('كود إعادة التعيين غير صحيح');
     }
     const u = await this.users.findOne({ where: { email: em } });
-    if (!u) throw new BadRequestException('كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا');
-    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
+    if (!u)
+      throw new BadRequestException(
+        'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
+      );
+    const claimed = await this.otps.update(
+      { id: otp.id, usedAt: IsNull() },
+      { usedAt: new Date() },
+    );
     if ((claimed.affected ?? 0) !== 1) {
-      throw new BadRequestException('كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا');
+      throw new BadRequestException(
+        'كود إعادة التعيين غير صحيح أو منتهي الصلاحية — اطلب كودًا جديدًا',
+      );
     }
     u.passwordHash = await bcrypt.hash(newPassword, 10);
     u.mustChangePassword = false;
@@ -1808,10 +2483,16 @@ export class AuthService {
     return { reset: true };
   }
 
-  async verifyEmail(email: string, code: string, password?: string, ctx?: RequestContext) {
+  async verifyEmail(
+    email: string,
+    code: string,
+    password?: string,
+    ctx?: RequestContext,
+  ) {
     const em = email.trim().toLowerCase();
     const otp = await this.otps.findOne({
-      where: { email: em, purpose: 'activation' }, order: { createdAt: 'DESC' },
+      where: { email: em, purpose: 'activation' },
+      order: { createdAt: 'DESC' },
     });
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
@@ -1824,13 +2505,17 @@ export class AuthService {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
     const u = await this.users.findOne({ where: { email: em } });
-    if (!u) throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
+    if (!u)
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     // Team L (pre-hijack): bind credential to code holder BEFORE the
     // code is claimed — a mismatch activates nothing.
     await this.assertVerifyPassword(u, otp, password);
     // R35 (D8): claim the code ATOMICALLY — two parallel verifies for
     // the same code: only the first UPDATE (usedAt IS NULL) wins.
-    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
+    const claimed = await this.otps.update(
+      { id: otp.id, usedAt: IsNull() },
+      { usedAt: new Date() },
+    );
     if ((claimed.affected ?? 0) !== 1) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
@@ -1846,7 +2531,8 @@ export class AuthService {
   }
 
   async loginEmail(dto: LoginEmailDto, ipOrCtx?: string | RequestContext) {
-    const ctx = this.normCtx(ipOrCtx); const ip = ctx.ip ?? undefined;
+    const ctx = this.normCtx(ipOrCtx);
+    const ip = ctx.ip ?? undefined;
     const ident = dto.email.trim().toLowerCase();
     // Security finish-line (2026-12-07): the 'admin' alias used to
     // resolve to the owner account AFTER the lockout key was computed,
@@ -1859,9 +2545,14 @@ export class AuthService {
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
     const u = await this.users.findOne({ where: { email } });
-    const ok = await bcrypt.compare(dto.password, u?.passwordHash ?? AuthService.DUMMY_HASH);
+    const ok = await bcrypt.compare(
+      dto.password,
+      u?.passwordHash ?? AuthService.DUMMY_HASH,
+    );
     if (!u || !ok) {
-      throw new UnauthorizedException('البريد الإلكتروني أو كلمة المرور غير صحيحة');
+      throw new UnauthorizedException(
+        'البريد الإلكتروني أو كلمة المرور غير صحيحة',
+      );
     }
     // Unified login: an ACTIVE employee record vouches for the account
     // (see hasActiveEmployee) — an employee created with an email
@@ -1869,9 +2560,14 @@ export class AuthService {
     // the gate exactly as before.
     if (!u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
       await this.releaseLoginAttempts(keys);
-      throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني');
+      throw new UnauthorizedException(
+        'الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني',
+      );
     }
-    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') {
+      await this.releaseLoginAttempts(keys);
+      throw new UnauthorizedException(accountStatusLoginMessageAr(u.status));
+    }
     await this.clearLoginAttempts(keys);
     return this.authPayload(u, 'email', { ctx });
   }
@@ -1879,7 +2575,12 @@ export class AuthService {
   /** Self password change. Accepts the current password — which may be a
    *  temporary one (employee temp password / admin reset) — and clears the
    *  forced-change flag. */
-  async changePassword(userId: string, dto: ChangePasswordDto, sid?: string | null, ctx?: RequestContext) {
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    sid?: string | null,
+    ctx?: RequestContext,
+  ) {
     assertPasswordByteCap(dto.newPassword); // R4-D463: set only — currentPassword stays uncapped
     // Security finish-line (2026-12-07): the current-password guess
     // here had NO attempt limit — with a stolen token for a
@@ -1896,7 +2597,10 @@ export class AuthService {
     const key = `changepw:${userId}`;
     await this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) { await this.releaseLoginAttempt(key); throw new UnauthorizedException('المستخدم غير موجود'); }
+    if (!u) {
+      await this.releaseLoginAttempt(key);
+      throw new UnauthorizedException('المستخدم غير موجود');
+    }
     if (!(await bcrypt.compare(dto.currentPassword, u.passwordHash))) {
       throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة');
     }
@@ -1922,35 +2626,65 @@ export class AuthService {
       // Recompute the stored expiry under current policy: a legacy
       // row's stored expiry may already be past (retired idle
       // windows) and re-issuing it would zero the cookie Max-Age.
-      const recomputed = sess && !sess.revokedAt
-        ? sessionExpiry(u.role,
-            sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime(),
-            now.getTime())
-        : null;
+      const recomputed =
+        sess && !sess.revokedAt
+          ? sessionExpiry(
+              u.role,
+              sess.createdAt
+                ? new Date(sess.createdAt).getTime()
+                : now.getTime(),
+              now.getTime(),
+            )
+          : null;
       if (sess && !sess.revokedAt && recomputed) {
         fam = sess.familyId;
         sessionClient = sess.client === 'mobile' ? 'mobile' : 'web';
         refreshExpiresAt = recomputed;
-        const live = await this.refreshTokens.find({ where: { sessionId: sid, usedAt: IsNull() } });
-        for (const t of live) await this.refreshTokens.update({ id: t.id }, { usedAt: now, expiresAt: now }); // burned: expiry kills leeway too
+        const live = await this.refreshTokens.find({
+          where: { sessionId: sid, usedAt: IsNull() },
+        });
+        for (const t of live)
+          await this.refreshTokens.update(
+            { id: t.id },
+            { usedAt: now, expiresAt: now },
+          ); // burned: expiry kills leeway too
         refreshToken = mintRefreshToken(sid);
-        await this.refreshTokens.save(this.refreshTokens.create({
-          sessionId: sid, familyId: sess.familyId, userId,
-          tokenHash: hashRefreshToken(refreshToken),
-          generation: Math.max(0, ...live.map((t) => (t.generation ?? 0) + 1)),
-          expiresAt: recomputed, usedAt: null, replacedById: null,
-        }));
-        await this.sessions.update({ id: sid },
-          { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now, expiresAt: recomputed,
+        await this.refreshTokens.save(
+          this.refreshTokens.create({
+            sessionId: sid,
+            familyId: sess.familyId,
+            userId,
+            tokenHash: hashRefreshToken(refreshToken),
+            generation: Math.max(
+              0,
+              ...live.map((t) => (t.generation ?? 0) + 1),
+            ),
+            expiresAt: recomputed,
+            usedAt: null,
+            replacedById: null,
+          }),
+        );
+        await this.sessions.update(
+          { id: sid },
+          {
+            authTimeAt: now,
+            stepUpRequired: false,
+            riskReason: null,
+            lastUsedAt: now,
+            expiresAt: recomputed,
             // Fix D: this device continues under the NEW version.
-            tokenVersion: u.tokenVersion ?? 0 });
+            tokenVersion: u.tokenVersion ?? 0,
+          },
+        );
       } else {
         // No live session, or a configured cap already passed:
         // password proof is present, so mint a fresh session below
         // (and revoke the capped one so it cannot linger).
         if (sess && !sess.revokedAt) {
-          await this.sessions.update({ id: sid, revokedAt: IsNull() },
-            { revokedAt: now, revokeReason: 'password-change' });
+          await this.sessions.update(
+            { id: sid, revokedAt: IsNull() },
+            { revokedAt: now, revokeReason: 'password-change' },
+          );
         }
         sessionId = null;
       }
@@ -1959,11 +2693,18 @@ export class AuthService {
       // No live registry session (unit construction): mint one so the
       // returned access token is guard-valid in real deployments.
       const created = await this.createSession(u, ctx ?? {});
-      sessionId = created.sessionId; fam = created.familyId; refreshToken = created.refreshToken;
-      sessionClient = created.client; refreshExpiresAt = created.expiresAt;
+      sessionId = created.sessionId;
+      fam = created.familyId;
+      refreshToken = created.refreshToken;
+      sessionClient = created.client;
+      refreshExpiresAt = created.expiresAt;
     }
     return {
-      changed: true, sessionId, refreshToken, sessionClient, refreshExpiresAt,
+      changed: true,
+      sessionId,
+      refreshToken,
+      sessionClient,
+      refreshExpiresAt,
       token: await this.token(u, { sid: sessionId, fam }),
       accessExpiresIn: jwtExpiresInSeconds(),
     };
@@ -1987,7 +2728,8 @@ export class AuthService {
     if (this.sessions) {
       await this.sessions.update(
         { id: sid, userId, revokedAt: IsNull() },
-        { revokedAt: new Date(), revokeReason: 'logout' });
+        { revokedAt: new Date(), revokeReason: 'logout' },
+      );
     }
     await this.stampLogoutNonces(userId, sid);
     this.closeRealtimeSession(userId, sid, 'logout');
@@ -2039,13 +2781,15 @@ export class AuthService {
     const now = new Date();
     const upd = await this.sessions.update(
       { id: sess.id, revokedAt: IsNull() },
-      { revokedAt: now, revokeReason: 'logout' });
+      { revokedAt: now, revokeReason: 'logout' },
+    );
     // Burn any live refresh generations too (guard/refresh already
     // check revokedAt; this is defence in depth, and expiry kills
     // the grace leeway for the burned rows).
     await this.refreshTokens.update(
       { sessionId: sess.id, usedAt: IsNull() },
-      { usedAt: now, expiresAt: now });
+      { usedAt: now, expiresAt: now },
+    );
     if ((upd.affected ?? 0) === 1) {
       await this.stampLogoutNonces(sess.userId, sess.id);
       this.closeRealtimeSession(sess.userId, sess.id, 'logout');
@@ -2082,7 +2826,9 @@ export class AuthService {
         row = await this.logoutNonces.findOne({
           where: { userId, nonceHash: hashLogoutNonce(nonce) },
         });
-      } catch { row = null; /* pre-migration DB: legacy slot below */ }
+      } catch {
+        row = null; /* pre-migration DB: legacy slot below */
+      }
       if (row) {
         // A registry row EXISTS for this nonce: never fall through
         // to the legacy slot — the slot still holds this nonce hash
@@ -2101,16 +2847,21 @@ export class AuthService {
           const now = new Date();
           await this.sessions.update(
             { id: row.sessionId, userId, revokedAt: IsNull() },
-            { revokedAt: now, revokeReason: 'logout' });
+            { revokedAt: now, revokeReason: 'logout' },
+          );
           try {
             await this.refreshTokens?.update(
               { sessionId: row.sessionId, usedAt: IsNull() },
-              { usedAt: now, expiresAt: now });
-          } catch { /* session revokedAt already gates refresh */ }
+              { usedAt: now, expiresAt: now },
+            );
+          } catch {
+            /* session revokedAt already gates refresh */
+          }
         }
         const res = await this.logoutNonces.update(
           { id: row.id, revokedAt: IsNull() },
-          { revokedAt: new Date() });
+          { revokedAt: new Date() },
+        );
         if ((res.affected ?? 0) === 0) return { loggedOut: false };
         if (row.sessionId) {
           await this.stampLogoutNonces(userId, row.sessionId);
@@ -2127,9 +2878,17 @@ export class AuthService {
     // session. This path still bumps tokenVersion (all devices):
     // a legacy nonce has no per-session row to stamp.
     try {
-      const res = await this.users.createQueryBuilder().update(User)
-        .set({ tokenVersion: () => '"tokenVersion" + 1', logoutNonceHash: null })
-        .where('id = :id AND "logoutNonceHash" = :h', { id: userId, h: hashLogoutNonce(nonce) })
+      const res = await this.users
+        .createQueryBuilder()
+        .update(User)
+        .set({
+          tokenVersion: () => '"tokenVersion" + 1',
+          logoutNonceHash: null,
+        })
+        .where('id = :id AND "logoutNonceHash" = :h', {
+          id: userId,
+          h: hashLogoutNonce(nonce),
+        })
         .execute();
       if ((res.affected ?? 0) > 0) {
         // Legacy claim landed (all-device semantics): the tv bump
@@ -2142,7 +2901,10 @@ export class AuthService {
           await this.stampLogoutNonces(userId);
           this.closeRealtime(userId, 'logout');
         } catch (e) {
-          console.error('[logout-nonce] legacy pending revoke of sessions failed:', redactLogString((e as Error).message));
+          console.error(
+            '[logout-nonce] legacy pending revoke of sessions failed:',
+            redactLogString((e as Error).message),
+          );
         }
         return { loggedOut: true };
       }
@@ -2157,8 +2919,12 @@ export class AuthService {
     if (!u) throw new UnauthorizedException('المستخدم غير موجود');
     const b = await this.sessionBinding(userId, u);
     return {
-      id: u.id, phone: u.phone ?? null, email: u.email ?? null,
-      fullName: u.fullName, role: u.role, status: u.status,
+      id: u.id,
+      phone: u.phone ?? null,
+      email: u.email ?? null,
+      fullName: u.fullName,
+      role: u.role,
+      status: u.status,
       gender: u.gender ?? null,
       // القيمة الفعّالة: إيقاف مدته خلصت = مسموح تاني (الواجهة
       // تخفي/تظهر على دي)، وتاريخ الانتهاء للعرض.
@@ -2197,14 +2963,16 @@ export class AuthService {
     if (dto.fullName !== undefined) u.fullName = dto.fullName.trim();
     if (dto.gender !== undefined) {
       if (!isValidGender(dto.gender)) {
-        throw new BadRequestException("النوع يجب أن يكون «ذكر» أو «أنثى»");
+        throw new BadRequestException('النوع يجب أن يكون «ذكر» أو «أنثى»');
       }
       u.gender = normalizeGender(dto.gender);
     }
     if (dto.phone !== undefined) {
       const phone = normalizeEgyptianPhone(dto.phone);
       if (!isEgyptianMobile(phone)) {
-        throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+        throw new BadRequestException(
+          'رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)',
+        );
       }
       // F32 api-contract (F2) — Ahmed's S2 rule (2026-12-07 18:14):
       // an EXISTING phone is never changed from here — changing the
@@ -2229,7 +2997,9 @@ export class AuthService {
       // NULL or the legacy placeholder) stays allowed — it is an
       // add, not a change — and re-saving the SAME number is a no-op.
       if (realPhone(u.phone) && phone !== realPhone(u.phone)) {
-        throw new ForbiddenException('تغيير رقم الهاتف يحتاج موافقة الإدارة — تواصل مع الإدارة على واتساب 01091463109 واطلب تغيير رقمك');
+        throw new ForbiddenException(
+          'تغيير رقم الهاتف يحتاج موافقة الإدارة — تواصل مع الإدارة على واتساب 01091463109 واطلب تغيير رقمك',
+        );
       }
       u.phone = phone;
     }
@@ -2246,19 +3016,29 @@ export class AuthService {
    *  with their approve/reject actions. The frontend "stops
    *  impersonating" by discarding this token and going back to the
    *  owner's token. Owner-only (DB role check, not the JWT claim). */
-  async impersonateEmployee(adminId: string, employeeId: string, adminSid?: string | null) {
+  async impersonateEmployee(
+    adminId: string,
+    employeeId: string,
+    adminSid?: string | null,
+  ) {
     // Tier-1, unconditional: omitting sid must refuse, never skip.
     await this.assertStepUp(adminId, adminSid ?? null);
     const admin = await this.users.findOne({ where: { id: adminId } });
-    if (!admin || admin.role !== 'admin') throw new ForbiddenException('الدخول كموظف لمالك المنصة بس');
+    if (!admin || admin.role !== 'admin')
+      throw new ForbiddenException('الدخول كموظف لمالك المنصة بس');
     // R55: a non-UUID employeeId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(employeeId)) throw new NotFoundException('الموظف غير موجود');
+    if (!UUID_RE.test(employeeId))
+      throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id: employeeId } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
-    if (e.accountStatus !== 'active') throw new BadRequestException(
-      e.accountStatus === 'suspended' ? 'حساب الموظف موقوف حاليًا — فعّله الأول'
-        : e.accountStatus === 'terminated' ? 'حساب الموظف منتهٍ — ماينفعش الدخول بصفته'
-        : 'حساب الموظف غير نشط حاليًا');
+    if (e.accountStatus !== 'active')
+      throw new BadRequestException(
+        e.accountStatus === 'suspended'
+          ? 'حساب الموظف موقوف حاليًا — فعّله الأول'
+          : e.accountStatus === 'terminated'
+            ? 'حساب الموظف منتهٍ — ماينفعش الدخول بصفته'
+            : 'حساب الموظف غير نشط حاليًا',
+      );
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('حساب الموظف غير موجود');
     // R37 (EmpRow) — the platform owner can never be impersonated as an
@@ -2270,15 +3050,25 @@ export class AuthService {
     // deleted — a row that can never be terminated or deleted either
     // (B6 pin). Refuse here, with the same 403 shape as the
     // terminate/delete guards.
-    if (u.role === 'admin') throw new ForbiddenException('ماينفعش الدخول كمالك المنصة بصفة موظف');
-    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active') throw new BadRequestException(accountStatusLoginMessageAr(u.status));
+    if (u.role === 'admin')
+      throw new ForbiddenException('ماينفعش الدخول كمالك المنصة بصفة موظف');
+    if (effectiveAccountStatus(u.status, u.statusExpiresAt) !== 'active')
+      throw new BadRequestException(accountStatusLoginMessageAr(u.status));
     const payload = await this.authPayload(u, 'impersonate', {
-      impersonatedBy: admin.id, impersonatedByName: admin.fullName,
+      impersonatedBy: admin.id,
+      impersonatedByName: admin.fullName,
       // Fix D: adminSid was step-up-verified above; bind the imp
       // token to that exact owner session + current tokenVersion.
-      impSid: adminSid ?? null, impTv: admin.tokenVersion ?? 0,
+      impSid: adminSid ?? null,
+      impTv: admin.tokenVersion ?? 0,
     });
-    return { ...payload, employeeId: e.id, jobTitle: e.jobTitle, impersonated: true, impersonatedBy: admin.id };
+    return {
+      ...payload,
+      employeeId: e.id,
+      jobTitle: e.jobTitle,
+      impersonated: true,
+      impersonatedBy: admin.id,
+    };
   }
 
   /** Issue a 6-digit phone code (hashed, 10-min expiry). Shared by the
@@ -2287,42 +3077,67 @@ export class AuthService {
    *  so the flow can be tested. Production must send it by SMS and
    *  never return it. */
   private async issuePhoneCode(
-    phone: string, purpose = 'activation',
-    pending?: { pendingPasswordHash: string; pendingFullName: string; pendingPhone: string; pendingGender: string | null },
+    phone: string,
+    purpose = 'activation',
+    pending?: {
+      pendingPasswordHash: string;
+      pendingFullName: string;
+      pendingPhone: string;
+      pendingGender: string | null;
+    },
   ) {
     // Team L (OTP budget/atomicity): serialize issue per phone+purpose
     // (same lock as email) so cooldown + hourly budget + invalidation
     // cannot race; a fresh code — and a fresh 5-guess budget — can no
     // longer be minted without limit.
     return this.withEmailCodeLock(`phone:${phone}:${purpose}`, async () => {
-    await this.assertResendCooldown({ phone, purpose });
-    await this.assertOtpIssueBudget({ phone, purpose });
-    const code = this.makeCode();
-    // R35 (D8): issuing a new code invalidates every prior UNUSED code
-    // for this phone+purpose — only the newest code can ever verify.
-    await this.otps.update({ phone, purpose, usedAt: IsNull() }, { usedAt: new Date() });
-    await this.otps.save(this.otps.create({
-      phone, purpose, codeHash: await bcrypt.hash(code, 10),
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-      ...(pending ?? {}),
-    }));
-    // DEV ONLY: no SMS provider connected yet — return the code so the flow
-    // can be tested. Production must send it by SMS and never return it.
-    // W1 audit (2026-12-06, D1 — BLOCKER): the code was returned
-    // UNCONDITIONALLY, so live (production) POST /auth/register answered
-    // 201 with the activation code in the body — anyone could register
-    // ANY phone number and activate it without any SMS. The app itself
-    // never uses this path (the UI registers via /auth/register-email
-    // only), so gating the return on NODE_ENV breaks nothing live; the
-    // code is issued + stored either way and verified the same way.
-    // Final prod gate: the code is returned ONLY in explicit local
-    // dev/test on a non-production-like env. Railway markers (or a
-    // bare NODE_ENV-unset boot) withhold it exactly like
-    // NODE_ENV=production — forgetting NODE_ENV cannot leak codes.
-    if (!testAffordancesAllowed()) {
-      return { phone, purpose, devOnly: false, codeSent: false, note: 'SMS provider not connected — activation code is not returned in production' };
-    }
-    return { phone, purpose, devOnly: true, code, note: 'SMS provider not connected — code returned for dev testing only' };
+      await this.assertResendCooldown({ phone, purpose });
+      await this.assertOtpIssueBudget({ phone, purpose });
+      const code = this.makeCode();
+      // R35 (D8): issuing a new code invalidates every prior UNUSED code
+      // for this phone+purpose — only the newest code can ever verify.
+      await this.otps.update(
+        { phone, purpose, usedAt: IsNull() },
+        { usedAt: new Date() },
+      );
+      await this.otps.save(
+        this.otps.create({
+          phone,
+          purpose,
+          codeHash: await bcrypt.hash(code, 10),
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+          ...(pending ?? {}),
+        }),
+      );
+      // DEV ONLY: no SMS provider connected yet — return the code so the flow
+      // can be tested. Production must send it by SMS and never return it.
+      // W1 audit (2026-12-06, D1 — BLOCKER): the code was returned
+      // UNCONDITIONALLY, so live (production) POST /auth/register answered
+      // 201 with the activation code in the body — anyone could register
+      // ANY phone number and activate it without any SMS. The app itself
+      // never uses this path (the UI registers via /auth/register-email
+      // only), so gating the return on NODE_ENV breaks nothing live; the
+      // code is issued + stored either way and verified the same way.
+      // Final prod gate: the code is returned ONLY in explicit local
+      // dev/test on a non-production-like env. Railway markers (or a
+      // bare NODE_ENV-unset boot) withhold it exactly like
+      // NODE_ENV=production — forgetting NODE_ENV cannot leak codes.
+      if (!testAffordancesAllowed()) {
+        return {
+          phone,
+          purpose,
+          devOnly: false,
+          codeSent: false,
+          note: 'SMS provider not connected — activation code is not returned in production',
+        };
+      }
+      return {
+        phone,
+        purpose,
+        devOnly: true,
+        code,
+        note: 'SMS provider not connected — code returned for dev testing only',
+      };
     });
   }
 
@@ -2335,9 +3150,15 @@ export class AuthService {
   /** R35 (S11-D-01) — verify the phone activation code issued at
    *  register() and activate the account. Mirrors verifyEmail, on the
    *  phone path. Returns the first real token for the account. */
-  async verifyPhoneOtp(phone: string, code: string, password?: string, ctx?: RequestContext) {
+  async verifyPhoneOtp(
+    phone: string,
+    code: string,
+    password?: string,
+    ctx?: RequestContext,
+  ) {
     const otp = await this.otps.findOne({
-      where: { phone, purpose: 'activation' }, order: { createdAt: 'DESC' },
+      where: { phone, purpose: 'activation' },
+      order: { createdAt: 'DESC' },
     });
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
@@ -2347,10 +3168,14 @@ export class AuthService {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
     const u = await this.users.findOne({ where: { phone } });
-    if (!u) throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
+    if (!u)
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     await this.assertVerifyPassword(u, otp, password);
     // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
-    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
+    const claimed = await this.otps.update(
+      { id: otp.id, usedAt: IsNull() },
+      { usedAt: new Date() },
+    );
     if ((claimed.affected ?? 0) !== 1) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
@@ -2377,7 +3202,6 @@ export class AuthService {
     }
     return { phone, purpose: 'activation', devOnly: false, codeSent: false };
   }
-
 }
 
 @Controller('auth')
@@ -2407,7 +3231,8 @@ export class AuthController {
     if (!email) throw new BadRequestException('البريد الإلكتروني إجباري');
     const em = email.trim().toLowerCase();
     const code = this.mailer.lastFileCode(em);
-    if (!code) throw new NotFoundException('لا يوجد بريد تفعيل مسجّل لهذا العنوان');
+    if (!code)
+      throw new NotFoundException('لا يوجد بريد تفعيل مسجّل لهذا العنوان');
     return { email: em, code };
   }
 
@@ -2418,25 +3243,47 @@ export class AuthController {
    *  so the R35 W-Email work on the code-issuing path is untouched. */
   private async notifyAdminsRegistration(fullName: string, contact: string) {
     try {
-      const admins = await this.ds.getRepository(User).find({ where: { role: 'admin', status: 'active' } });
+      const admins = await this.ds
+        .getRepository(User)
+        .find({ where: { role: 'admin', status: 'active' } });
       const notifications = this.ds.getRepository(Notification);
       for (const a of admins) {
-        const _prep = prepareNotification(a.id, 'registration', 'تسجيل جديد',
-          `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`, { customerName: fullName });
-        await notifications.save(notifications.create({
-          userId: a.id, type: 'registration', titleAr: _prep.titleAr,
-          bodyAr: _prep.bodyAr, data: _prep.data,
-        }));
+        const _prep = prepareNotification(
+          a.id,
+          'registration',
+          'تسجيل جديد',
+          `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`,
+          { customerName: fullName },
+        );
+        await notifications.save(
+          notifications.create({
+            userId: a.id,
+            type: 'registration',
+            titleAr: _prep.titleAr,
+            bodyAr: _prep.bodyAr,
+            data: _prep.data,
+          }),
+        );
         // F32: the owner's registration notice also pushes to his devices.
         try {
-          await this.push.sendToUser(a.id, { title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url });
-        } catch { /* best-effort only */ }
+          await this.push.sendToUser(a.id, {
+            title: _prep.titleAr,
+            body: _prep.bodyAr,
+            url: _prep.url,
+          });
+        } catch {
+          /* best-effort only */
+        }
       }
-    } catch { /* best effort — never block registration */ }
+    } catch {
+      /* best effort — never block registration */
+    }
   }
 
   @Post('register')
-  async register(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterDto) {
+  async register(
+    @Body(new ValidationPipe({ whitelist: true })) dto: RegisterDto,
+  ) {
     const r = await this.svc.register(dto);
     await this.notifyAdminsRegistration(dto.fullName, dto.phone);
     return r;
@@ -2466,19 +3313,32 @@ export class AuthController {
    *  token in the JS-readable body, defeating HttpOnly. The header
    *  only declares the kind at sign-in (password present), where it
    *  becomes the session's immutable client. */
-  private deliver<T extends Record<string, unknown>>(payload: T, req: AuthReq, res: AuthRes): T {
+  private deliver<T extends Record<string, unknown>>(
+    payload: T,
+    req: AuthReq,
+    res: AuthRes,
+  ): T {
     const refreshToken = payload?.refreshToken as string | undefined;
     if (!refreshToken) return payload;
     const sessionClient = payload?.sessionClient as string | undefined;
-    const mobile = sessionClient ? sessionClient === 'mobile'
+    const mobile = sessionClient
+      ? sessionClient === 'mobile'
       : isMobileClient(this.ctx(req));
     if (mobile) return payload;
-    const { refreshToken: _stripped, ...rest } = payload; void _stripped;
+    const { refreshToken: _stripped, ...rest } = payload;
+    void _stripped;
     try {
       const exp = payload?.refreshExpiresAt as Date | string | undefined;
-      const maxAgeMs = exp ? Math.max(0, new Date(exp).getTime() - Date.now()) : undefined;
-      res?.setHeader?.('Set-Cookie', serializeRefreshCookie(refreshToken, process.env, maxAgeMs));
-    } catch { /* header already sent — body token still stripped */ }
+      const maxAgeMs = exp
+        ? Math.max(0, new Date(exp).getTime() - Date.now())
+        : undefined;
+      res?.setHeader?.(
+        'Set-Cookie',
+        serializeRefreshCookie(refreshToken, process.env, maxAgeMs),
+      );
+    } catch {
+      /* header already sent — body token still stripped */
+    }
     return rest as T;
   }
   /** CSRF gate for cookie-authenticated calls: a cross-site form
@@ -2494,13 +3354,30 @@ export class AuthController {
   }
 
   @Post('login')
-  async login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
+  async login(
+    @Body(new ValidationPipe({ whitelist: true })) dto: LoginDto,
+    @Req() req: AuthReq,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
     return this.deliver(await this.svc.login(dto, this.ctx(req)), req, res);
   }
 
   @Post('verify-phone')
-  async verifyPhone(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
-    return this.deliver(await this.svc.verifyPhoneOtp(dto.phone, dto.code, dto.password, this.ctx(req)), req, res);
+  async verifyPhone(
+    @Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto,
+    @Req() req: AuthReq,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
+    return this.deliver(
+      await this.svc.verifyPhoneOtp(
+        dto.phone,
+        dto.code,
+        dto.password,
+        this.ctx(req),
+      ),
+      req,
+      res,
+    );
   }
 
   @Post('resend-phone-code')
@@ -2510,19 +3387,36 @@ export class AuthController {
   }
 
   @Post('register-email')
-  async registerEmail(@Body(new ValidationPipe({ whitelist: true })) dto: RegisterEmailDto) {
+  async registerEmail(
+    @Body(new ValidationPipe({ whitelist: true })) dto: RegisterEmailDto,
+  ) {
     const r = await this.svc.registerEmail(dto);
     await this.notifyAdminsRegistration(dto.fullName, dto.email);
     return r;
   }
 
   @Post('verify-email')
-  async verifyEmail(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
-    return this.deliver(await this.svc.verifyEmail(dto.email, dto.code, dto.password, this.ctx(req)), req, res);
+  async verifyEmail(
+    @Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto,
+    @Req() req: AuthReq,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
+    return this.deliver(
+      await this.svc.verifyEmail(
+        dto.email,
+        dto.code,
+        dto.password,
+        this.ctx(req),
+      ),
+      req,
+      res,
+    );
   }
 
   @Post('resend-code')
-  resendCode(@Body(new ValidationPipe({ whitelist: true })) dto: ResendCodeDto) {
+  resendCode(
+    @Body(new ValidationPipe({ whitelist: true })) dto: ResendCodeDto,
+  ) {
     return this.svc.resendEmailCode(dto.email);
   }
 
@@ -2530,36 +3424,59 @@ export class AuthController {
    *  (no account enumeration); the code is emailed only when the
    *  account exists. */
   @Post('forgot-password')
-  forgotPassword(@Body(new ValidationPipe({ whitelist: true })) dto: ForgotPasswordDto) {
+  forgotPassword(
+    @Body(new ValidationPipe({ whitelist: true })) dto: ForgotPasswordDto,
+  ) {
     return this.svc.forgotPassword(dto.email);
   }
 
   /** CUS-014: reset with the emailed code. Revokes every session. */
   @Post('reset-password')
-  resetPassword(@Body(new ValidationPipe({ whitelist: true })) dto: ResetPasswordDto) {
+  resetPassword(
+    @Body(new ValidationPipe({ whitelist: true })) dto: ResetPasswordDto,
+  ) {
     return this.svc.resetPassword(dto.email, dto.code, dto.newPassword);
   }
 
   @Post('login-email')
-  async loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
-    return this.deliver(await this.svc.loginEmail(dto, this.ctx(req)), req, res);
+  async loginEmail(
+    @Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto,
+    @Req() req: AuthReq,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
+    return this.deliver(
+      await this.svc.loginEmail(dto, this.ctx(req)),
+      req,
+      res,
+    );
   }
 
   /** Auto-renewal: rotating refresh (cookie on web, body on mobile)
    *  mints a fresh 10-minute access token. No password, ever, while
    *  the device session lives. */
   @Post('refresh')
-  async refresh(@Body(new ValidationPipe({ whitelist: true })) dto: RefreshDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
+  async refresh(
+    @Body(new ValidationPipe({ whitelist: true })) dto: RefreshDto,
+    @Req() req: AuthReq,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
     const cookieToken = readRefreshCookie(req?.headers?.cookie);
     const presented = dto?.refreshToken ?? cookieToken;
     if (!dto?.refreshToken && cookieToken) this.assertCookieRequest(req);
     const channel = dto?.refreshToken ? 'body' : 'cookie';
-    return this.deliver(await this.svc.refresh(presented, this.ctx(req), channel), req, res);
+    return this.deliver(
+      await this.svc.refresh(presented, this.ctx(req), channel),
+      req,
+      res,
+    );
   }
 
   @UseGuards(JwtAuthGuard)
   @Post('step-up')
-  stepUp(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: StepUpDto) {
+  stepUp(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: StepUpDto,
+  ) {
     return this.svc.stepUp(u.id, u.sid ?? null, dto.password);
   }
 
@@ -2571,7 +3488,10 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Post('sessions/revoke-all')
-  async revokeAllSessions(@CurrentUser() u: AuthedUser, @Body() body: { exceptCurrent?: boolean }) {
+  async revokeAllSessions(
+    @CurrentUser() u: AuthedUser,
+    @Body() body: { exceptCurrent?: boolean },
+  ) {
     await this.svc.assertStepUp(u.id, u.sid ?? null);
     if (body?.exceptCurrent) {
       await this.svc.revokeSessions(u.id, 'user-revoke-all', u.sid ?? null);
@@ -2589,17 +3509,34 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Post('change-password')
-  async changePassword(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
-    return this.deliver(await this.svc.changePassword(u.id, dto, u.sid ?? null, this.ctx(req)), req, res);
+  async changePassword(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto,
+    @Req() req: AuthReq,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
+    return this.deliver(
+      await this.svc.changePassword(u.id, dto, u.sid ?? null, this.ctx(req)),
+      req,
+      res,
+    );
   }
 
   /** Logout this device (default) or everywhere (all=true). Clears
    *  the refresh cookie either way. */
   @UseGuards(JwtAuthGuard)
   @Post('logout')
-  async logout(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: LogoutDto, @Res({ passthrough: true }) res: AuthRes) {
+  async logout(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: LogoutDto,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
     const r = await this.svc.logout(u.id, u.sid ?? null, !!dto?.all);
-    try { res?.setHeader?.('Set-Cookie', clearRefreshCookie()); } catch { /* ignore */ }
+    try {
+      res?.setHeader?.('Set-Cookie', clearRefreshCookie());
+    } catch {
+      /* ignore */
+    }
     return r;
   }
 
@@ -2610,14 +3547,26 @@ export class AuthController {
    *  unless the pending logout was superseded by a newer sign-in
    *  (whose cookie this now is). */
   @Post('logout-device')
-  async logoutDevice(@Body(new ValidationPipe({ whitelist: true })) dto: LogoutDeviceDto, @Req() req: AuthReq, @Res({ passthrough: true }) res: AuthRes) {
+  async logoutDevice(
+    @Body(new ValidationPipe({ whitelist: true })) dto: LogoutDeviceDto,
+    @Req() req: AuthReq,
+    @Res({ passthrough: true }) res: AuthRes,
+  ) {
     const cookieToken = readRefreshCookie(req?.headers?.cookie);
     const presented = dto?.refreshToken ?? cookieToken;
     if (!dto?.refreshToken && cookieToken) this.assertCookieRequest(req);
     const channel = dto?.refreshToken ? 'body' : 'cookie';
-    const r = await this.svc.logoutDevice(presented, channel, dto?.sessionId ?? null);
+    const r = await this.svc.logoutDevice(
+      presented,
+      channel,
+      dto?.sessionId ?? null,
+    );
     if (!r.superseded) {
-      try { res?.setHeader?.('Set-Cookie', clearRefreshCookie()); } catch { /* ignore */ }
+      try {
+        res?.setHeader?.('Set-Cookie', clearRefreshCookie());
+      } catch {
+        /* ignore */
+      }
     }
     return r;
   }
@@ -2639,7 +3588,10 @@ export class AuthController {
    *  act-as) and POST /auth/change-password are untouched. */
   @UseGuards(JwtAuthGuard)
   @Post('impersonate')
-  impersonate(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ImpersonateDto) {
+  impersonate(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: ImpersonateDto,
+  ) {
     return this.svc.impersonateEmployee(u.id, dto.employeeId, u.sid ?? null);
   }
 
@@ -2651,7 +3603,10 @@ export class AuthController {
 
   @UseGuards(JwtAuthGuard)
   @Patch('me')
-  updateMe(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateMeDto) {
+  updateMe(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: UpdateMeDto,
+  ) {
     return this.svc.updateMe(u.id, dto);
   }
 
@@ -2664,18 +3619,34 @@ export class AuthController {
       this.svc.sessionBinding(u.id),
     ]);
     return {
-      role: u.role, permissions: eff.permissions,
-      ...b, scopeVendorId: eff.scopeVendorId,
+      role: u.role,
+      permissions: eff.permissions,
+      ...b,
+      scopeVendorId: eff.scopeVendorId,
     };
   }
 }
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce, AppConfig]),
+    TypeOrmModule.forFeature([
+      User,
+      OtpCode,
+      Employee,
+      Vendor,
+      Courier,
+      AuditLog,
+      RoleEntity,
+      VendorTeamMember,
+      AuthSession,
+      AuthRefreshToken,
+      LogoutNonce,
+      AppConfig,
+    ]),
     MailModule,
     PushModule,
-    JwtModule.registerAsync({      global: true,
+    JwtModule.registerAsync({
+      global: true,
       useFactory: () => {
         // R35 (D-41): NO hard-coded JWT secret. JWT_SECRET when set;
         // local dev without it gets a random per-boot secret (tokens do
@@ -2691,17 +3662,26 @@ export class AuthController {
           // A weak/placeholder secret in production is a missing
           // secret (assertProductionConfig also enforces at boot).
           if (isProductionLike() && secret.length < 32) {
-            throw new Error('JWT_SECRET is too short for production (need >= 32 random chars)');
+            throw new Error(
+              'JWT_SECRET is too short for production (need >= 32 random chars)',
+            );
           }
           return { secret, signOptions: { expiresIn: jwtExpiresInSeconds() } };
         }
         // Random per-boot secret ONLY in explicit local dev/test;
         // production-like envs fail closed even with LOCAL_DEV=true.
         if (!isLocalDevEnv()) {
-          throw new Error('JWT_SECRET is not set — refusing to sign tokens with a fallback secret');
+          throw new Error(
+            'JWT_SECRET is not set — refusing to sign tokens with a fallback secret',
+          );
         }
-        console.warn('[auth] JWT_SECRET not set — using a random per-boot secret (local dev only)');
-        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: { expiresIn: jwtExpiresInSeconds() } };
+        console.warn(
+          '[auth] JWT_SECRET not set — using a random per-boot secret (local dev only)',
+        );
+        return {
+          secret: crypto.randomBytes(32).toString('hex'),
+          signOptions: { expiresIn: jwtExpiresInSeconds() },
+        };
       },
     }),
   ],

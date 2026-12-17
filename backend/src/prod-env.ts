@@ -9,11 +9,10 @@
 // every local-dev signal, everywhere, and test affordances require
 // an explicit local-dev/test signal on a non-production-like env.
 import {
-  GLOBAL_RATE_LIMIT_IP_MAX, GLOBAL_RATE_LIMIT_USER_MAX,
+  GLOBAL_RATE_LIMIT_IP_MAX,
+  GLOBAL_RATE_LIMIT_USER_MAX,
 } from './rate-limit-window';
-import {
-  REALTIME_SSE_MAX_CONNECTIONS_CEILING,
-} from './push/realtime-capacity';
+import { REALTIME_SSE_MAX_CONNECTIONS_CEILING } from './push/realtime-capacity';
 
 export type ProdEnv = Record<string, string | undefined>;
 
@@ -48,8 +47,10 @@ const present = (v: string | undefined): boolean => (v ?? '').trim() !== '';
 
 export function isProductionLike(env: ProdEnv = process.env): boolean {
   if (norm(env.NODE_ENV) === 'production') return true;
-  return RAILWAY_MARKERS.some((k) => present(env[k]))
-    || RENDER_MARKERS.some((k) => present(env[k]));
+  return (
+    RAILWAY_MARKERS.some((k) => present(env[k])) ||
+    RENDER_MARKERS.some((k) => present(env[k]))
+  );
 }
 
 /** Explicit local development / test, and NEVER production-like.
@@ -58,7 +59,11 @@ export function isProductionLike(env: ProdEnv = process.env): boolean {
 export function isLocalDevEnv(env: ProdEnv = process.env): boolean {
   if (isProductionLike(env)) return false;
   const nodeEnv = norm(env.NODE_ENV);
-  return nodeEnv === 'development' || nodeEnv === 'test' || norm(env.LOCAL_DEV) === 'true';
+  return (
+    nodeEnv === 'development' ||
+    nodeEnv === 'test' ||
+    norm(env.LOCAL_DEV) === 'true'
+  );
 }
 
 /** Test/debug affordances (_test/last-code, returned phone codes,
@@ -93,21 +98,30 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   const jwt = (env.JWT_SECRET ?? '').trim();
   if (!jwt) problems.push('JWT_SECRET is not set');
   else if (jwt.length < 32 || PLACEHOLDER_SECRETS.has(jwt)) {
-    problems.push('JWT_SECRET is too short or a published placeholder (need >= 32 random chars)');
+    problems.push(
+      'JWT_SECRET is too short or a published placeholder (need >= 32 random chars)',
+    );
   }
 
   if (present(env.DATABASE_URL)) {
     let ok = false;
     try {
       const u = new URL(env.DATABASE_URL!.trim());
-      ok = (u.protocol === 'postgres:' || u.protocol === 'postgresql:') && !!u.hostname;
-    } catch { ok = false; }
+      ok =
+        (u.protocol === 'postgres:' || u.protocol === 'postgresql:') &&
+        !!u.hostname;
+    } catch {
+      ok = false;
+    }
     if (!ok) problems.push('DATABASE_URL is not a valid postgres:// URL');
   } else {
-    const parts = ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME']
-      .filter((k) => !present(env[k]));
+    const parts = ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME'].filter(
+      (k) => !present(env[k]),
+    );
     if (parts.length) {
-      problems.push(`DATABASE_URL is not set and discrete DB config is incomplete (missing ${parts.join(', ')})`);
+      problems.push(
+        `DATABASE_URL is not set and discrete DB config is incomplete (missing ${parts.join(', ')})`,
+      );
     } else if (env.DB_PASSWORD!.trim() === 'diarbnegm_dev') {
       problems.push('DB_PASSWORD is the published local-dev default');
     }
@@ -121,31 +135,52 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   // (resolveDbSsl); refusing these env values makes a latent
   // misconfiguration visible instead of silently relying on that.
   if (norm(env.NODE_TLS_REJECT_UNAUTHORIZED) === '0') {
-    problems.push('NODE_TLS_REJECT_UNAUTHORIZED=0 is forbidden in production (disables TLS verification)');
+    problems.push(
+      'NODE_TLS_REJECT_UNAUTHORIZED=0 is forbidden in production (disables TLS verification)',
+    );
   }
   for (const key of ['DATABASE_URL', 'SCHEDULER_LOCK_DATABASE_URL']) {
     if (!present(env[key])) continue;
     try {
-      const sslmode = new URL(env[key]!.trim()).searchParams.get('sslmode')?.toLowerCase();
-      if (sslmode && !['require', 'verify-ca', 'verify-full'].includes(sslmode)) {
-        problems.push(`${key} sslmode=${sslmode} is forbidden in production (use sslmode=verify-full)`);
+      const sslmode = new URL(env[key]!.trim()).searchParams
+        .get('sslmode')
+        ?.toLowerCase();
+      if (
+        sslmode &&
+        !['require', 'verify-ca', 'verify-full'].includes(sslmode)
+      ) {
+        problems.push(
+          `${key} sslmode=${sslmode} is forbidden in production (use sslmode=verify-full)`,
+        );
       }
-    } catch { /* invalid DATABASE_URL already reported above */ }
+    } catch {
+      /* invalid DATABASE_URL already reported above */
+    }
   }
 
-  const gmail = ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN'];
+  const gmail = [
+    'GMAIL_CLIENT_ID',
+    'GMAIL_CLIENT_SECRET',
+    'GMAIL_REFRESH_TOKEN',
+  ];
   const gmailSet = gmail.filter((k) => present(env[k]));
   if (gmailSet.length > 0 && gmailSet.length < gmail.length) {
-    problems.push(`partial Gmail API config (set: ${gmailSet.join(', ')}; need all three or none)`);
+    problems.push(
+      `partial Gmail API config (set: ${gmailSet.join(', ')}; need all three or none)`,
+    );
   }
   if (gmailSet.length === 0 && !present(env.MAIL_HOST)) {
-    problems.push('no mail transport configured (need the Gmail API trio or MAIL_HOST)');
+    problems.push(
+      'no mail transport configured (need the Gmail API trio or MAIL_HOST)',
+    );
   }
 
   const supa = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'];
   const supaSet = supa.filter((k) => present(env[k]));
   if (supaSet.length === 1) {
-    problems.push(`partial Supabase config (set: ${supaSet.join(', ')}; need both or neither)`);
+    problems.push(
+      `partial Supabase config (set: ${supaSet.join(', ')}; need both or neither)`,
+    );
   }
   // Audit-api-edge (LOW): the service-role key is sent to whatever
   // SUPABASE_URL names — in production it must be an https origin
@@ -154,29 +189,56 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     let ok = false;
     try {
       const u = new URL(env.SUPABASE_URL!.trim());
-      ok = u.protocol === 'https:' && !!u.hostname && !u.username && !u.password
-        && (u.pathname === '/' || u.pathname === '');
-    } catch { ok = false; }
-    if (!ok) problems.push('SUPABASE_URL must be an https:// origin (no credentials, no path) in production');
+      ok =
+        u.protocol === 'https:' &&
+        !!u.hostname &&
+        !u.username &&
+        !u.password &&
+        (u.pathname === '/' || u.pathname === '');
+    } catch {
+      ok = false;
+    }
+    if (!ok)
+      problems.push(
+        'SUPABASE_URL must be an https:// origin (no credentials, no path) in production',
+      );
   }
 
-  for (const origin of (env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+  for (const origin of (env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
     let ok = false;
-    try { ok = new URL(origin).protocol === 'https:'; } catch { ok = false; }
-    if (!ok) problems.push('CORS_ORIGINS must contain only https:// origins in production');
+    try {
+      ok = new URL(origin).protocol === 'https:';
+    } catch {
+      ok = false;
+    }
+    if (!ok)
+      problems.push(
+        'CORS_ORIGINS must contain only https:// origins in production',
+      );
   }
 
   // Test-only switches must never ride along into production. The
   // gates already ignore them when production-like; refusing to boot
   // makes the misconfiguration visible instead of silently latent.
-  if (norm(env.LOCAL_DEV) === 'true') problems.push('LOCAL_DEV=true is forbidden in production');
+  if (norm(env.LOCAL_DEV) === 'true')
+    problems.push('LOCAL_DEV=true is forbidden in production');
   if (norm(env.ALLOW_LOOPBACK_RECEIPT_PHOTOS) === '1') {
     problems.push('ALLOW_LOOPBACK_RECEIPT_PHOTOS=1 is forbidden in production');
   }
-  if (norm(env.DB_LOGGING) === 'true') problems.push('DB_LOGGING=true is forbidden in production (SQL logs)');
+  if (norm(env.DB_LOGGING) === 'true')
+    problems.push('DB_LOGGING=true is forbidden in production (SQL logs)');
   for (const k of Object.keys(env)) {
-    if (k.startsWith('WIPE_TEST_PAUSE_') && present(env[k]) && Number(env[k]) > 0) {
-      problems.push(`${k} is a test-only switch and is forbidden in production`);
+    if (
+      k.startsWith('WIPE_TEST_PAUSE_') &&
+      present(env[k]) &&
+      Number(env[k]) > 0
+    ) {
+      problems.push(
+        `${k} is a test-only switch and is forbidden in production`,
+      );
     }
   }
 
@@ -196,7 +258,7 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     if (!Number.isSafeInteger(n) || n < 1 || n > max) {
       problems.push(
         `${k} must be an integer between 1 and ${max} in production ` +
-        '(values above the ceiling effectively disable the global rate limit)',
+          '(values above the ceiling effectively disable the global rate limit)',
       );
     }
   }
@@ -209,12 +271,15 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   if (present(env.REALTIME_SSE_MAX_CONNECTIONS)) {
     const raw = env.REALTIME_SSE_MAX_CONNECTIONS!.trim();
     const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
-    if (!Number.isSafeInteger(n) || n < 1
-      || n > REALTIME_SSE_MAX_CONNECTIONS_CEILING) {
+    if (
+      !Number.isSafeInteger(n) ||
+      n < 1 ||
+      n > REALTIME_SSE_MAX_CONNECTIONS_CEILING
+    ) {
       problems.push(
-        'REALTIME_SSE_MAX_CONNECTIONS must be an integer between 1 and '
-        + `${REALTIME_SSE_MAX_CONNECTIONS_CEILING} in production `
-        + '(values above the ceiling effectively disable SSE admission shedding)',
+        'REALTIME_SSE_MAX_CONNECTIONS must be an integer between 1 and ' +
+          `${REALTIME_SSE_MAX_CONNECTIONS_CEILING} in production ` +
+          '(values above the ceiling effectively disable SSE admission shedding)',
       );
     }
   }
@@ -233,10 +298,18 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   // the flags exist to prevent. Refuse boot, naming each orphan.
   // SCALE_QUEUE_ENABLED is exempt: in-process queue is a documented
   // mode (bounded, per-replica, warned at boot in scale-config).
-  for (const sub of ['SCALE_CACHE_ENABLED', 'SCALE_RATE_LIMIT_REDIS', 'SCALE_SSE_REDIS']) {
-    if (['true', '1', 'yes', 'on'].includes(norm(env[sub]))
-      && !['true', '1', 'yes', 'on'].includes(norm(env.SCALE_REDIS_ENABLED))) {
-      problems.push(`${sub}=true requires SCALE_REDIS_ENABLED=true in production (otherwise it silently falls back to per-replica behaviour)`);
+  for (const sub of [
+    'SCALE_CACHE_ENABLED',
+    'SCALE_RATE_LIMIT_REDIS',
+    'SCALE_SSE_REDIS',
+  ]) {
+    if (
+      ['true', '1', 'yes', 'on'].includes(norm(env[sub])) &&
+      !['true', '1', 'yes', 'on'].includes(norm(env.SCALE_REDIS_ENABLED))
+    ) {
+      problems.push(
+        `${sub}=true requires SCALE_REDIS_ENABLED=true in production (otherwise it silently falls back to per-replica behaviour)`,
+      );
     }
   }
   if (['true', '1', 'yes', 'on'].includes(norm(env.SCALE_REDIS_ENABLED))) {
@@ -245,14 +318,23 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     let remotePlaintext = false;
     try {
       const u = new URL(raw);
-      const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname.toLowerCase());
-      ok = (u.protocol === 'redis:' || u.protocol === 'rediss:') && !!u.hostname;
+      const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(
+        u.hostname.toLowerCase(),
+      );
+      ok =
+        (u.protocol === 'redis:' || u.protocol === 'rediss:') && !!u.hostname;
       remotePlaintext = ok && u.protocol === 'redis:' && !loopback;
-    } catch { ok = false; }
+    } catch {
+      ok = false;
+    }
     if (!ok) {
-      problems.push('SCALE_REDIS_ENABLED=true requires a valid REDIS_URL (redis:// or rediss://) in production');
+      problems.push(
+        'SCALE_REDIS_ENABLED=true requires a valid REDIS_URL (redis:// or rediss://) in production',
+      );
     } else if (remotePlaintext) {
-      problems.push('REDIS_URL must use rediss:// (TLS) for a remote Redis in production — plaintext sends AUTH and payloads in cleartext');
+      problems.push(
+        'REDIS_URL must use rediss:// (TLS) for a remote Redis in production — plaintext sends AUTH and payloads in cleartext',
+      );
     }
   }
 
@@ -260,9 +342,15 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   // fail-closed at the route; an operator who enables it in
   // production must also set a strong scrape token, otherwise the
   // endpoint silently stays 404 while dashboards look 'configured'.
-  if (['true', '1', 'yes', 'on'].includes(norm(env.OBSERVABILITY_METRICS_ENABLED))
-    && (env.OBSERVABILITY_METRICS_TOKEN ?? '').trim().length < 32) {
-    problems.push('OBSERVABILITY_METRICS_ENABLED=true requires OBSERVABILITY_METRICS_TOKEN of at least 32 characters in production');
+  if (
+    ['true', '1', 'yes', 'on'].includes(
+      norm(env.OBSERVABILITY_METRICS_ENABLED),
+    ) &&
+    (env.OBSERVABILITY_METRICS_TOKEN ?? '').trim().length < 32
+  ) {
+    problems.push(
+      'OBSERVABILITY_METRICS_ENABLED=true requires OBSERVABILITY_METRICS_TOKEN of at least 32 characters in production',
+    );
   }
 
   if (problems.length) {

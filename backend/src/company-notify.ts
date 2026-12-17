@@ -30,30 +30,62 @@
 //     إن كان الصاحب مستلمًا صريحًا (أو أخذ مرآة) لنفس الهوية.
 import type { DataSource } from 'typeorm';
 import {
-  Booking, CompanyTask, Courier, Delivery, DeliveryCompany, Order,
-  ServiceRequest, Vendor, VendorTeamInvitation, VendorTeamMember,
+  Booking,
+  CompanyTask,
+  Courier,
+  Delivery,
+  DeliveryCompany,
+  Order,
+  ServiceRequest,
+  Vendor,
+  VendorTeamInvitation,
+  VendorTeamMember,
 } from './entities';
-import { teamRowEffectiveActive, teamRowGrants, teamMembershipActive, teamRowGrantsWithToggles, } from './rbac';
+import {
+  teamRowEffectiveActive,
+  teamMembershipActive,
+  teamRowGrantsWithToggles,
+} from './rbac';
 
 /** أنواع إشعارات الشغل اللي تتمسّخ للشركة/التاجر. الإشعارات
  *  الشخصية (محفظة، استرداد كعميل، حساب) ما تروحش لصاحب الشغل. */
 export const WORK_NOTIFICATION_TYPES = new Set([
-  'delivery', 'courier', 'courier_company', 'team', 'order', 'booking',
-  'order_chat', 'service_request', 'task',
+  'delivery',
+  'courier',
+  'courier_company',
+  'team',
+  'order',
+  'booking',
+  'order_chat',
+  'service_request',
+  'task',
   // R4-D417: وحدات كانت بلا مرآة (jobs/reviews/reports) — أنواع شغلها
   // تتمسّخ لصاحب النشاط زي باقي الوحدات. payment/refund/viewing
   // تفضل برّه عمدًا: نسخ موظفيها صريحة بصلاحية في commerce، ومسخها
   // كان هيكرر نسخة الصاحب الصريحة أو يسرّب إشعار عميل لصاحب شغله.
-  'job', 'review', 'ad',
+  'job',
+  'review',
+  'ad',
 ]);
 
 /** حقول هوية كيان الحدث بترتيب الأولوية: أول حقل موجود هو كيان
  *  الحدث (إشعار توصيل يحمل deliveryId+orderId كيانه التوصيلة). */
 const EVENT_ENTITY_FIELDS = [
-  'deliveryId', 'orderId', 'bookingId', 'invitationId',
-  'serviceRequestId', 'requestId', 'jobId', 'applicationId',
-  'reviewId', 'adId', 'viewingRequestId', 'refundRequestId',
-  'taskId', 'courierId', 'teamMemberId',
+  'deliveryId',
+  'orderId',
+  'bookingId',
+  'invitationId',
+  'serviceRequestId',
+  'requestId',
+  'jobId',
+  'applicationId',
+  'reviewId',
+  'adId',
+  'viewingRequestId',
+  'refundRequestId',
+  'taskId',
+  'courierId',
+  'teamMemberId',
 ] as const;
 
 export function eventEntityOf(
@@ -83,9 +115,10 @@ export function mirrorEventKey(
   }
   const entity = eventEntityOf(data);
   if (!entity) return null;
-  const st = stage
-    ?? (typeof data.eventStage === 'string' ? data.eventStage : null)
-    ?? (typeof data.status === 'string' ? data.status : null);
+  const st =
+    stage ??
+    (typeof data.eventStage === 'string' ? data.eventStage : null) ??
+    (typeof data.status === 'string' ? data.status : null);
   return `${entity.field}:${entity.id}:${st ?? 'event'}`;
 }
 
@@ -98,23 +131,48 @@ async function entityStage(
   id: string,
 ): Promise<string | null> {
   try {
-    const repo = (e: any) => ds.getRepository(e);
-    let row: any = null;
+    type StageRow = {
+      status?: unknown;
+      paymentStatus?: unknown;
+      receiptStatus?: unknown;
+    };
+    let row: StageRow | null = null;
     switch (field) {
-      case 'deliveryId': row = await repo(Delivery).findOne({ where: { id } }); break;
-      case 'orderId': row = await repo(Order).findOne({ where: { id } }); break;
-      case 'bookingId': row = await repo(Booking).findOne({ where: { id } }); break;
-      case 'invitationId': row = await repo(VendorTeamInvitation).findOne({ where: { id } }); break;
+      case 'deliveryId':
+        row = await ds.getRepository(Delivery).findOne({ where: { id } });
+        break;
+      case 'orderId':
+        row = await ds.getRepository(Order).findOne({ where: { id } });
+        break;
+      case 'bookingId':
+        row = await ds.getRepository(Booking).findOne({ where: { id } });
+        break;
+      case 'invitationId':
+        row = await ds
+          .getRepository(VendorTeamInvitation)
+          .findOne({ where: { id } });
+        break;
       case 'serviceRequestId':
-      case 'requestId': row = await repo(ServiceRequest).findOne({ where: { id } }); break;
-      case 'taskId': row = await repo(CompanyTask).findOne({ where: { id } }); break;
-      case 'courierId': row = await repo(Courier).findOne({ where: { id } }); break;
-      case 'teamMemberId': row = await repo(VendorTeamMember).findOne({ where: { id } }); break;
-      default: return null;
+      case 'requestId':
+        row = await ds.getRepository(ServiceRequest).findOne({ where: { id } });
+        break;
+      case 'taskId':
+        row = await ds.getRepository(CompanyTask).findOne({ where: { id } });
+        break;
+      case 'courierId':
+        row = await ds.getRepository(Courier).findOne({ where: { id } });
+        break;
+      case 'teamMemberId':
+        row = await ds
+          .getRepository(VendorTeamMember)
+          .findOne({ where: { id } });
+        break;
+      default:
+        return null;
     }
     if (!row?.status) return null;
     return [row.status, row.paymentStatus, row.receiptStatus]
-      .filter((x) => x != null && x !== '')
+      .filter((x): x is string => typeof x === 'string' && x !== '')
       .join('/');
   } catch {
     return null;
@@ -150,7 +208,9 @@ export async function stampNotificationEventKey(
   try {
     const key = await notificationEventKey(ds, type, data);
     if (key) data.eventKey = key;
-  } catch { /* بلا ختم: فحص المرآة يقع على احتياط الكيان الحديث */ }
+  } catch {
+    /* بلا ختم: فحص المرآة يقع على احتياط الكيان الحديث */
+  }
 }
 
 /** هل المستلم مخاطب بصفته عميل الحدث (صاحب الطلب/الحجز/طلب
@@ -161,18 +221,38 @@ async function recipientIsEventCustomer(
   userId: string,
   data: Record<string, unknown>,
 ): Promise<boolean> {
-  if (data.customerId != null && String(data.customerId) === userId) return true;
-  if (data.applicantId != null && String(data.applicantId) === userId) return true;
-  if (data.requesterId != null && String(data.requesterId) === userId) return true;
-  const checks: Array<[unknown, any]> = [
-    [data.orderId, Order],
-    [data.bookingId, Booking],
-    [data.serviceRequestId ?? data.requestId, ServiceRequest],
-  ];
-  for (const [id, entity] of checks) {
-    if (id == null || String(id) === '') continue;
-    const row = await ds.getRepository(entity).findOne({ where: { id: String(id) } });
-    if (row && String((row as any).userId) === userId) return true;
+  if (data.customerId != null && String(data.customerId) === userId)
+    return true;
+  if (data.applicantId != null && String(data.applicantId) === userId)
+    return true;
+  if (data.requesterId != null && String(data.requesterId) === userId)
+    return true;
+  const scalarId = (v: unknown): string | null =>
+    typeof v === 'string' && v !== ''
+      ? v
+      : typeof v === 'number' || typeof v === 'bigint'
+        ? String(v)
+        : null;
+  const orderId = scalarId(data.orderId);
+  if (orderId) {
+    const row = await ds
+      .getRepository(Order)
+      .findOne({ where: { id: orderId } });
+    if (row && String(row.userId) === userId) return true;
+  }
+  const bookingId = scalarId(data.bookingId);
+  if (bookingId) {
+    const row = await ds
+      .getRepository(Booking)
+      .findOne({ where: { id: bookingId } });
+    if (row && String(row.userId) === userId) return true;
+  }
+  const requestId = scalarId(data.serviceRequestId ?? data.requestId);
+  if (requestId) {
+    const row = await ds
+      .getRepository(ServiceRequest)
+      .findOne({ where: { id: requestId } });
+    if (row && String(row.userId) === userId) return true;
   }
   return false;
 }
@@ -195,9 +275,13 @@ export async function mirrorOwnersForWorkNotification(
     // دور العميل يكسب هوية الموظف/المندوب: لا مرآة لإشعار عميل.
     if (await recipientIsEventCustomer(ds, userId, data)) return [];
     // مندوب شركة: صاحب الشركة (التاجر) ياخد نسخة إشعارات شغله.
-    const courier = await ds.getRepository(Courier).findOne({ where: { userId } });
+    const courier = await ds
+      .getRepository(Courier)
+      .findOne({ where: { userId } });
     if (courier?.companyId) {
-      const company = await ds.getRepository(DeliveryCompany).findOne({ where: { id: courier.companyId } });
+      const company = await ds
+        .getRepository(DeliveryCompany)
+        .findOne({ where: { id: courier.companyId } });
       if (company?.ownerUserId) owners.add(company.ownerUserId);
     }
     // موظف فريق نشاط: صاحب النشاط المذكور في الإشعار وحده ياخد
@@ -205,9 +289,11 @@ export async function mirrorOwnersForWorkNotification(
     // منصة/عام) فلا مرآة لأصحاب كل أنشطته — كان هذا تسرب مهمة
     // المنصة وكل إشعار عام لأصحاب الأنشطة.
     if (data.vendorId) {
-      const teamRows = (await ds.getRepository(VendorTeamMember).find({
-        where: { userId },
-      })).filter((r) => teamRowEffectiveActive(r));
+      const teamRows = (
+        await ds.getRepository(VendorTeamMember).find({
+          where: { userId },
+        })
+      ).filter((r) => teamRowEffectiveActive(r));
       const vendorIds = teamRows
         .filter((r) => teamMembershipActive(r))
         .map((r) => r.vendorId)
@@ -228,7 +314,10 @@ export async function mirrorOwnersForWorkNotification(
 }
 
 export type NotifyFn = (
-  userId: string, type: string, titleAr: string, bodyAr: string,
+  userId: string,
+  type: string,
+  titleAr: string,
+  bodyAr: string,
   data: Record<string, unknown>,
 ) => Promise<void>;
 
@@ -250,7 +339,12 @@ function ownerAlreadyHasEvent(
     if (d.eventKey === key || d.mirrorEventKey === key) return true;
     if (d.eventKey || d.mirrorEventKey || !entity) return false;
     if (String(d[entity.field] ?? '') !== entity.id) return false;
-    const at = n.createdAt ? new Date(n.createdAt as any).getTime() : NaN;
+    const at =
+      n.createdAt instanceof Date ||
+      typeof n.createdAt === 'string' ||
+      typeof n.createdAt === 'number'
+        ? new Date(n.createdAt).getTime()
+        : NaN;
     return Number.isFinite(at) && now - at <= UNSTAMPED_EXPLICIT_WINDOW_MS;
   });
 }
@@ -263,10 +357,15 @@ function ownerAlreadyHasEvent(
 export async function dispatchWorkMirror(
   ds: DataSource,
   notifications: {
-    find: (opts: unknown) => Promise<Array<{ data: unknown; createdAt?: unknown }>>;
+    find: (
+      opts: unknown,
+    ) => Promise<Array<{ data: unknown; createdAt?: unknown }>>;
   },
   notify: NotifyFn,
-  userId: string, type: string, titleAr: string, bodyAr: string,
+  userId: string,
+  type: string,
+  titleAr: string,
+  bodyAr: string,
   data: Record<string, unknown>,
 ): Promise<void> {
   const owners = await mirrorOwnersForWorkNotification(ds, userId, type, data);
@@ -281,9 +380,18 @@ export async function dispatchWorkMirror(
       });
       if (ownerAlreadyHasEvent(seen, key, data)) continue;
     }
-    await notify(ownerId, type, titleAr,
+    await notify(
+      ownerId,
+      type,
+      titleAr,
       `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-      { ...data, eventKey: key, mirroredForUserId: userId, mirrorEventKey: key });
+      {
+        ...data,
+        eventKey: key,
+        mirroredForUserId: userId,
+        mirrorEventKey: key,
+      },
+    );
   }
 }
 
@@ -296,8 +404,12 @@ export async function notifyVendorTeamWithPermShared(
   ds: DataSource,
   notify: NotifyFn,
   vendor: { id: string; ownerId: string; nameAr: string },
-  perm: string | string[], type: string, titleAr: string, bodyAr: string,
-  data: Record<string, unknown>, excludeUserId?: string,
+  perm: string | string[],
+  type: string,
+  titleAr: string,
+  bodyAr: string,
+  data: Record<string, unknown>,
+  excludeUserId?: string,
 ): Promise<void> {
   try {
     const perms = Array.isArray(perm) ? perm : [perm];
@@ -310,11 +422,21 @@ export async function notifyVendorTeamWithPermShared(
       if (excludeUserId && row.userId === excludeUserId) continue;
       let granted = false;
       for (const x of perms) {
-        if (await teamRowGrantsWithToggles(ds, row, x)) { granted = true; break; }
+        if (await teamRowGrantsWithToggles(ds, row, x)) {
+          granted = true;
+          break;
+        }
       }
       if (!granted) continue;
-      await notify(row.userId, type, titleAr, bodyAr,
-        { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId, realActorId: excludeUserId ?? null });
+      await notify(row.userId, type, titleAr, bodyAr, {
+        ...data,
+        vendorId: vendor.id,
+        merchantName: vendor.nameAr,
+        actorId: vendor.ownerId,
+        realActorId: excludeUserId ?? null,
+      });
     }
-  } catch { /* إشعار الموظف جهد إضافي — فشله ما يكسرش الحدث */ }
+  } catch {
+    /* إشعار الموظف جهد إضافي — فشله ما يكسرش الحدث */
+  }
 }

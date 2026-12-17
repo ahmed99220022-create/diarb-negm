@@ -26,7 +26,12 @@ export const IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR =
 
 export interface OrderIdempotencyInput {
   vendorId?: unknown;
-  items?: Array<{ productId?: unknown; quantity?: unknown; size?: unknown; extras?: unknown }> | null;
+  items?: Array<{
+    productId?: unknown;
+    quantity?: unknown;
+    size?: unknown;
+    extras?: unknown;
+  }> | null;
   addressId?: unknown;
   deliveryPhone?: unknown;
   deliveryLat?: unknown;
@@ -94,19 +99,32 @@ const sha256 = (s: string): string =>
 
 function canonicalItems(
   items: OrderIdempotencyInput['items'],
-): Array<[string, number, string | null] | [string, number, string | null, string[]]> {
+): Array<
+  [string, number, string | null] | [string, number, string | null, string[]]
+> {
   return (Array.isArray(items) ? items : [])
     .map((it) => {
       const base: [string, number, string | null] = [
-        String(it?.productId ?? ''), Number(it?.quantity), text(it?.size),
+        typeof it?.productId === 'string' ||
+        typeof it?.productId === 'number' ||
+        typeof it?.productId === 'bigint'
+          ? String(it.productId)
+          : '',
+        Number(it?.quantity),
+        text(it?.size),
       ];
       // Design216 ease (a): extras codes are content — same key with
       // different extras is a different intent (409), not a replay.
       // No extras keeps the legacy 3-tuple so pre-existing
       // fingerprints still replay instead of conflicting.
-      const extras = (Array.isArray(it?.extras)
-        ? it.extras.map((x) => String(x).trim()).filter(Boolean) : []).sort();
-      return extras.length ? [...base, extras] as [string, number, string | null, string[]] : base;
+      const extras = (
+        Array.isArray(it?.extras)
+          ? it.extras.map((x) => String(x).trim()).filter(Boolean)
+          : []
+      ).sort();
+      return extras.length
+        ? ([...base, extras] as [string, number, string | null, string[]])
+        : base;
     })
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
@@ -129,7 +147,8 @@ function canonicalOrder(dto: OrderIdempotencyInput) {
     place: text(dto.place),
     notes: text(dto.notes),
     rxImageSha256: text(dto.rxImageDataUrl)
-      ? sha256(String(dto.rxImageDataUrl)) : null,
+      ? sha256(String(dto.rxImageDataUrl))
+      : null,
     // أكواد الكوبونات تُخزن كبيرة الحروف — «diarb10» هي «DIARB10».
     couponCode: text(dto.couponCode)?.toUpperCase() ?? null,
     useWalletCredit: dto.useWalletCredit !== false,
@@ -149,7 +168,9 @@ function canonicalOpenRequest(dto: OpenRequestIdempotencyInput) {
 }
 
 /** بصمة محتوى طلب شراء (تُحفظ على الطلب وتُقارن عند إعادة المفتاح). */
-export function orderIdempotencyFingerprint(dto: OrderIdempotencyInput): string {
+export function orderIdempotencyFingerprint(
+  dto: OrderIdempotencyInput,
+): string {
   return sha256(JSON.stringify(canonicalOrder(dto)));
 }
 
@@ -177,28 +198,38 @@ export function legacyOrderMatchesContent(
 ): boolean {
   if (prior.isOpenRequest) return false;
   const want = canonicalOrder(dto);
-  const storedItems = canonicalItems(priorItems.map((it) => ({
-    productId: it.productId ?? undefined,
-    quantity: it.quantity ?? undefined,
-    size: it.size ?? undefined,
-    extras: (it.extras ?? []).map((x) => x.code).filter(Boolean),
-  })));
+  const storedItems = canonicalItems(
+    priorItems.map((it) => ({
+      productId: it.productId ?? undefined,
+      quantity: it.quantity ?? undefined,
+      size: it.size ?? undefined,
+      extras: (it.extras ?? []).map((x) => x.code).filter(Boolean),
+    })),
+  );
   if (JSON.stringify(storedItems) !== JSON.stringify(want.items)) return false;
   if ((prior.vendorId ?? null) !== want.vendorId) return false;
   if ((prior.addressId ?? null) !== want.addressId) return false;
   if (phone(prior.deliveryPhone) !== want.deliveryPhone) return false;
   if (coord(prior.deliveryLat) !== want.deliveryLat) return false;
   if (coord(prior.deliveryLng) !== want.deliveryLng) return false;
-  if ((text(prior.deliveryType) ?? 'delivery') !== want.deliveryType) return false;
+  if ((text(prior.deliveryType) ?? 'delivery') !== want.deliveryType)
+    return false;
   const storedMethod = text(prior.paymentMethod);
-  if (storedMethod !== want.paymentMethod
-    && !(want.paymentMethod === null && storedItems.length === 0)) return false;
+  if (
+    storedMethod !== want.paymentMethod &&
+    !(want.paymentMethod === null && storedItems.length === 0)
+  )
+    return false;
   const storedPlace = text(prior.place);
-  if (storedPlace !== want.place
-    && !(want.place === null && want.addressId !== null)) return false;
+  if (
+    storedPlace !== want.place &&
+    !(want.place === null && want.addressId !== null)
+  )
+    return false;
   if (text(prior.notes) !== want.notes) return false;
   const storedRx = text(prior.rxImageDataUrl)
-    ? sha256(String(prior.rxImageDataUrl)) : null;
+    ? sha256(String(prior.rxImageDataUrl))
+    : null;
   if (storedRx !== want.rxImageSha256) return false;
   if ((text(prior.couponCode)?.toUpperCase() ?? null) !== want.couponCode) {
     return false;
@@ -221,7 +252,10 @@ export function legacyOpenRequestMatchesContent(
   if ((prior.addressId ?? null) !== want.addressId) return false;
   if (phone(prior.deliveryPhone) !== want.deliveryPhone) return false;
   const storedPlace = text(prior.place);
-  if (storedPlace !== want.place
-    && !(want.place === null && want.addressId !== null)) return false;
+  if (
+    storedPlace !== want.place &&
+    !(want.place === null && want.addressId !== null)
+  )
+    return false;
   return true;
 }

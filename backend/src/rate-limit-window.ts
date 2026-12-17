@@ -79,7 +79,12 @@ export class FixedWindowLimiter {
 
   constructor(private cap: number = 50_000) {}
 
-  hit(key: string, limit: number, windowMs: number, now: number = Date.now()): boolean {
+  hit(
+    key: string,
+    limit: number,
+    windowMs: number,
+    now: number = Date.now(),
+  ): boolean {
     const existing = this.buckets.get(key);
     if (existing && now < existing.resetAt) {
       existing.count += 1;
@@ -113,13 +118,18 @@ export function normalizePathForRateLimit(rawPath: string): string {
   let p = String(rawPath ?? '').split('?')[0];
   try {
     p = decodeURIComponent(p);
-  } catch { /* malformed escapes stay as-is */ }
+  } catch {
+    /* malformed escapes stay as-is */
+  }
   p = p.replace(/\\/g, '/').toLowerCase();
   const segments: string[] = [];
   for (const raw of p.split('/')) {
     const seg = raw.split(';')[0];
     if (!seg || seg === '.') continue;
-    if (seg === '..') { segments.pop(); continue; }
+    if (seg === '..') {
+      segments.pop();
+      continue;
+    }
     segments.push(seg);
   }
   return `/${segments.join('/')}`;
@@ -130,12 +140,19 @@ export function normalizePathForRateLimit(rawPath: string): string {
  *  only burn its own IP's budget — it cannot frame a victim on
  *  another IP, and rotating subs still hits the per-IP cap. */
 function unverifiedJwtSubject(authHeader: unknown): string | null {
-  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return null;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer '))
+    return null;
   const parts = authHeader.slice(7).split('.');
   if (parts.length !== 3) return null;
   try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-    return typeof payload?.sub === 'string' && payload.sub ? payload.sub : null;
+    const payload: unknown = JSON.parse(
+      Buffer.from(parts[1], 'base64url').toString('utf8'),
+    );
+    const sub =
+      payload && typeof payload === 'object'
+        ? (payload as { sub?: unknown }).sub
+        : undefined;
+    return typeof sub === 'string' && sub ? sub : null;
   } catch {
     return null;
   }
@@ -200,6 +217,20 @@ export function resolveGlobalRateLimits(
   };
 }
 
+interface RateLimitReq {
+  path?: string;
+  url?: string;
+  method?: string;
+  ip?: string;
+  socket?: { remoteAddress?: string };
+  headers?: { authorization?: unknown };
+}
+
+interface RateLimitRes {
+  set?: (name: string, value: string) => void;
+  status: (code: number) => { json: (body: unknown) => void };
+}
+
 /** Coarse flood cap over the whole API (M4). Generous by design —
  *  the app polls and whole neighbourhoods share CGNAT IPs — it
  *  exists to stop one source saturating the single instance/DB
@@ -210,12 +241,22 @@ export function globalRateLimitMiddleware(opts: GlobalRateLimitOptions = {}) {
   // Sanitised here too, not only in the env resolver: no caller can
   // hand this middleware an effectively-unlimited (or zero) cap.
   const ipLimit = sanitizeGlobalLimit(
-    opts.ipLimit, GLOBAL_RATE_LIMIT_IP_DEFAULT, GLOBAL_RATE_LIMIT_IP_MAX);
+    opts.ipLimit,
+    GLOBAL_RATE_LIMIT_IP_DEFAULT,
+    GLOBAL_RATE_LIMIT_IP_MAX,
+  );
   const userLimit = sanitizeGlobalLimit(
-    opts.userLimit, GLOBAL_RATE_LIMIT_USER_DEFAULT, GLOBAL_RATE_LIMIT_USER_MAX);
+    opts.userLimit,
+    GLOBAL_RATE_LIMIT_USER_DEFAULT,
+    GLOBAL_RATE_LIMIT_USER_MAX,
+  );
   const windowMs = opts.windowMs ?? 60_000;
   const limiter = new FixedWindowLimiter();
-  return function globalRateLimit(req: any, res: any, next: () => void): void {
+  return function globalRateLimit(
+    req: RateLimitReq,
+    res: RateLimitRes,
+    next: () => void,
+  ): void {
     const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
     if (path === '/health') return next();
     if (String(req?.method ?? '').toUpperCase() === 'OPTIONS') return next();

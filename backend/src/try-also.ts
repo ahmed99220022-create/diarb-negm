@@ -17,8 +17,14 @@
 // لو مفيش سجل كافي (عميل جديد أو تاجر جديد) الرد يبقى فاضي من غير خطأ
 // ({previouslyOrdered: [], boughtTogether: []}) والصف يتخفي من الواجهة.
 import {
-  Module, Injectable, Controller, Get, Query,
-  UseGuards, NotFoundException, BadRequestException,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Query,
+  UseGuards,
+  NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -31,7 +37,8 @@ import { presentProductImage } from './product-contract';
 
 /** R55 — الـ ids دي uuids: أي id مش uuid ياخد 404، ومايوصلش Postgres
  *  كـ uuid cast و500 (نفس قاعدة commerce و reviews). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** أقصى عدد اقتراحات في كل نوع — صف أفقي واحد، مش قائمة طويلة. */
 export const TRY_ALSO_LIMIT = 8;
@@ -41,10 +48,16 @@ export const TRY_ALSO_LIMIT = 8;
 // ---------------------------------------------------------------------------
 
 /** سطر واحد من سجل الطلبات: أي منتج اتطلب في أي طلب. */
-export interface TryAlsoOrderLine { orderId: string; productId: string; }
+export interface TryAlsoOrderLine {
+  orderId: string;
+  productId: string;
+}
 
 /** منتج طلبه العميل قبل كده، مع وقت الطلب (للترتيب: الأحدث أولًا). */
-export interface TryAlsoHistoryEntry { productId: string; orderedAt: number; }
+export interface TryAlsoHistoryEntry {
+  productId: string;
+  orderedAt: number;
+}
 
 /** مفتاح زوج منتجات — مرتب أبجديًا عشان (أ،ب) و(ب،أ) يبقوا زوج واحد. */
 function pairKey(a: string, b: string): string {
@@ -56,12 +69,17 @@ function pairKey(a: string, b: string): string {
  *  — كمية > 1 — لا يضاعف العدّ). المفتاح «a\nb» والقيمة عدد الطلبات
  *  اللي جمعت الزوج ده. */
 // عدّ أزواج المنتجات اللي اتطلبت مع بعض في نفس الطلب (مرة واحدة لكل طلب).
-export function countCoOccurrences(lines: TryAlsoOrderLine[]): Map<string, number> {
+export function countCoOccurrences(
+  lines: TryAlsoOrderLine[],
+): Map<string, number> {
   const byOrder = new Map<string, Set<string>>();
   for (const l of lines) {
     if (!l || !l.orderId || !l.productId) continue;
     let set = byOrder.get(l.orderId);
-    if (!set) { set = new Set<string>(); byOrder.set(l.orderId, set); }
+    if (!set) {
+      set = new Set<string>();
+      byOrder.set(l.orderId, set);
+    }
     set.add(l.productId);
   }
   const counts = new Map<string, number>();
@@ -104,7 +122,7 @@ export function rankBoughtTogether(
   }
   return [...totals.entries()]
     .map(([productId, times]) => ({ productId, times }))
-    .sort((x, y) => (y.times - x.times) || (x.productId < y.productId ? -1 : 1))
+    .sort((x, y) => y.times - x.times || (x.productId < y.productId ? -1 : 1))
     .slice(0, Math.max(0, limit));
 }
 
@@ -201,9 +219,14 @@ export class TryAlsoService {
     vendorId: string,
     cartProductIds: string[],
   ): Promise<TryAlsoResponse> {
-    const empty: TryAlsoResponse = { vendorId, previouslyOrdered: [], boughtTogether: [] };
+    const empty: TryAlsoResponse = {
+      vendorId,
+      previouslyOrdered: [],
+      boughtTogether: [],
+    };
     // R55: id مش uuid ياخد 404، مش 500 من Postgres.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const cart = new Set((cartProductIds ?? []).filter(Boolean));
@@ -227,7 +250,10 @@ export class TryAlsoService {
     for (const l of lines) {
       const o = orderById.get(l.orderId);
       if (o && o.userId === userId) {
-        history.push({ productId: l.productId, orderedAt: o.createdAt.getTime() });
+        history.push({
+          productId: l.productId,
+          orderedAt: o.createdAt.getTime(),
+        });
       }
     }
     const prevIds = pickPreviouslyOrdered(history, [...cart], TRY_ALSO_LIMIT);
@@ -238,13 +264,24 @@ export class TryAlsoService {
     const pairCounts = countCoOccurrences(lines);
     const anchors = [...new Set([...cart, ...prevIds])];
     const excluded = new Set([...cart, ...prevIds]);
-    const ranked = rankBoughtTogether(anchors, pairCounts, [...excluded], TRY_ALSO_LIMIT);
+    const ranked = rankBoughtTogether(
+      anchors,
+      pairCounts,
+      [...excluded],
+      TRY_ALSO_LIMIT,
+    );
 
     // جيب المنتجات المقترحة (من التاجر ده بس) وقدّمها بنفس ترتيب العدّ.
-    const wanted = [...new Set([...prevIds, ...ranked.map((r) => r.productId)])];
+    const wanted = [
+      ...new Set([...prevIds, ...ranked.map((r) => r.productId)]),
+    ];
     if (!wanted.length) return empty;
-    const rows = await this.products.find({ where: { id: In(wanted), vendorId } });
-    const byId = new Map(rows.filter(isSuggestibleProduct).map((p) => [p.id, p]));
+    const rows = await this.products.find({
+      where: { id: In(wanted), vendorId },
+    });
+    const byId = new Map(
+      rows.filter(isSuggestibleProduct).map((p) => [p.id, p]),
+    );
     const previouslyOrdered = prevIds
       .map((id) => byId.get(id))
       .filter((p): p is Product => !!p)
@@ -252,7 +289,10 @@ export class TryAlsoService {
     const boughtTogether = ranked
       .map((r) => ({ p: byId.get(r.productId), times: r.times }))
       .filter((x): x is { p: Product; times: number } => !!x.p)
-      .map(({ p, times }) => ({ ...presentProduct(p), timesBoughtTogether: times }));
+      .map(({ p, times }) => ({
+        ...presentProduct(p),
+        timesBoughtTogether: times,
+      }));
     return { vendorId, previouslyOrdered, boughtTogether };
   }
 }
@@ -273,7 +313,11 @@ export class TryAlsoController {
     @Query('cart') cart?: string,
   ): Promise<TryAlsoResponse> {
     if (!vendorId) throw new BadRequestException('حدّد النشاط الأول');
-    const cartIds = (cart ?? '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 50);
+    const cartIds = (cart ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 50);
     return this.svc.getSuggestions(u.id, vendorId, cartIds);
   }
 }

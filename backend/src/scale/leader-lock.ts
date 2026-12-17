@@ -24,7 +24,10 @@ export interface LeaderLockResult<T> {
 
 export interface LockClient {
   connect(): Promise<void>;
-  query(sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: Array<Record<string, unknown>> }>;
   end(): Promise<void>;
 }
 
@@ -39,15 +42,29 @@ export type LockClientFactory = (url: string) => LockClient;
 // TLS verification is never disabled for a remote DB
 // (resolveDbSsl, db-config.ts) — this dedicated connection
 // previously had no ssl option at all.
+interface LeaderLockClientConfig {
+  connectionString: string;
+  statement_timeout: number;
+  connectionTimeoutMillis: number;
+  application_name: string;
+  ssl?: { rejectUnauthorized: true; ca?: string };
+}
+
+// pg ships no bundled types here, so Client is any at the import
+// boundary; pin the exact constructor shape we use, once.
+const PgClient = Client as unknown as new (
+  config: LeaderLockClientConfig,
+) => LockClient;
+
 const defaultFactory: LockClientFactory = (url) => {
   const ssl = resolveDbSsl(process.env, url);
-  return new Client({
+  return new PgClient({
     connectionString: url,
     statement_timeout: 10000,
     connectionTimeoutMillis: 5000,
     application_name: 'diarb-negm-scheduler-lock',
     ...(ssl ? { ssl } : {}),
-  }) as unknown as LockClient;
+  });
 };
 
 /** Run fn iff this process wins the named advisory lock on the
@@ -59,15 +76,22 @@ export async function withLeaderLock<T>(
   fn: () => Promise<T>,
   opts: { url?: string; factory?: LockClientFactory } = {},
 ): Promise<LeaderLockResult<T>> {
-  const url = (opts.url ?? process.env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
+  const url = (
+    opts.url ??
+    process.env.SCHEDULER_LOCK_DATABASE_URL ??
+    ''
+  ).trim();
   if (!url) return { acquired: false, reason: 'lock-error' };
   const client = (opts.factory ?? defaultFactory)(url);
   let locked = false;
   try {
     await client.connect();
     const { rows } = await client.query(
-      'SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`dn-sched:${name}`]);
-    if (typeof rows?.[0]?.locked !== 'boolean') throw new Error('malformed advisory-lock answer');
+      'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+      [`dn-sched:${name}`],
+    );
+    if (typeof rows?.[0]?.locked !== 'boolean')
+      throw new Error('malformed advisory-lock answer');
     locked = rows[0].locked;
     if (!locked) return { acquired: false, reason: 'lock-held' };
     return { acquired: true, result: await fn() };
@@ -75,17 +99,23 @@ export async function withLeaderLock<T>(
     // fn errors propagate only when the lock WAS held (the run
     // happened); lock-infra errors fail closed.
     if (locked) throw e;
-    console.error(`[leader-lock ${name}] lock check failed:`, redactLogString(e instanceof Error ? e.message : e));
+    console.error(
+      `[leader-lock ${name}] lock check failed:`,
+      redactLogString(e instanceof Error ? e.message : e),
+    );
     return { acquired: false, reason: 'lock-error' };
   } finally {
     if (locked) {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`dn-sched:${name}`])
+      await client
+        .query('SELECT pg_advisory_unlock(hashtext($1))', [`dn-sched:${name}`])
         .catch(() => undefined);
     }
     await client.end().catch(() => undefined);
   }
 }
 
-export function leaderLockConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+export function leaderLockConfigured(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   return !!(env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
 }

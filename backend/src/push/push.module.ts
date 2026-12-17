@@ -26,9 +26,23 @@
 // public-key endpoint reports {configured:false} and every mutating
 // endpoint answers 503 push-not-configured; the app otherwise works.
 import {
-  Module, Injectable, Controller, Get, Post, Delete, Body, Sse, Res,
-  UseGuards, BadRequestException, ForbiddenException, ServiceUnavailableException,
-  Inject, Optional, Logger, MessageEvent,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Delete,
+  Body,
+  Sse,
+  Res,
+  UseGuards,
+  BadRequestException,
+  ForbiddenException,
+  ServiceUnavailableException,
+  Inject,
+  Optional,
+  Logger,
+  MessageEvent,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { Observable, Subject, interval, finalize, takeUntil } from 'rxjs';
@@ -36,20 +50,35 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
-import { IsString, IsOptional, IsUrl, IsObject, ValidateNested, MinLength, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsUrl,
+  IsObject,
+  ValidateNested,
+  MinLength,
+  MaxLength,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import * as webpush from 'web-push';
 import { PushSubscription, User, AuthSession } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { createHash, timingSafeEqual } from 'crypto';
-import { eventBusFromEnv, INVALIDATE_KIND, type EventBus } from '../scale/pubsub';
+import {
+  eventBusFromEnv,
+  INVALIDATE_KIND,
+  type EventBus,
+} from '../scale/pubsub';
 import { sessionPolicyExpired } from '../auth/session-policy';
 import { sharedQueue, type JobQueue } from '../scale/queue';
 import {
-  RealtimeCapacityError, REALTIME_SSE_PER_USER_MAX,
-  REALTIME_SSE_QUEUE_MAX_EVENTS, REALTIME_SSE_SLOW_CONSUMER_GRACE_MS,
-  realtimeSseRetryAfterSeconds, resolveRealtimeSseMaxConnections,
+  RealtimeCapacityError,
+  REALTIME_SSE_PER_USER_MAX,
+  REALTIME_SSE_QUEUE_MAX_EVENTS,
+  REALTIME_SSE_SLOW_CONSUMER_GRACE_MS,
+  realtimeSseRetryAfterSeconds,
+  resolveRealtimeSseMaxConnections,
   resolveRealtimeSseMaxBufferedBytes,
 } from './realtime-capacity';
 
@@ -70,13 +99,19 @@ export class PushKeysDto {
 }
 
 export class SubscribeDto {
-  @IsString() @MaxLength(2000) @IsUrl({ require_protocol: true, protocols: ['https'] }) endpoint!: string;
+  @IsString()
+  @MaxLength(2000)
+  @IsUrl({ require_protocol: true, protocols: ['https'] })
+  endpoint!: string;
   @IsObject() @ValidateNested() @Type(() => PushKeysDto) keys!: PushKeysDto;
   @IsOptional() @IsString() @MaxLength(300) userAgent?: string;
 }
 
 export class UnsubscribeDto {
-  @IsString() @MaxLength(2000) @IsUrl({ require_protocol: true, protocols: ['https'] }) endpoint!: string;
+  @IsString()
+  @MaxLength(2000)
+  @IsUrl({ require_protocol: true, protocols: ['https'] })
+  endpoint!: string;
 }
 
 /** تدقيق أمني 2026-12-12 — SSRF عبر نقطة نهاية الـpush: الاشتراك كان
@@ -99,15 +134,26 @@ const PUSH_ENDPOINT_SUFFIXES = [
 ];
 export function isAllowedPushEndpoint(raw: string): boolean {
   let u: URL;
-  try { u = new URL(String(raw ?? '').trim()); } catch { return false; }
+  try {
+    u = new URL(String(raw ?? '').trim());
+  } catch {
+    return false;
+  }
   if (u.protocol !== 'https:') return false;
   if (u.username || u.password) return false;
   if (u.port && u.port !== '443') return false;
   const host = u.hostname.toLowerCase();
   // IP literals (v4/v6) are never a browser push service.
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':') || host.startsWith('[')) return false;
+  if (
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+    host.includes(':') ||
+    host.startsWith('[')
+  )
+    return false;
   if (PUSH_ENDPOINT_HOSTS.includes(host)) return true;
-  return PUSH_ENDPOINT_SUFFIXES.some((s) => host.length > s.length && host.endsWith(s));
+  return PUSH_ENDPOINT_SUFFIXES.some(
+    (s) => host.length > s.length && host.endsWith(s),
+  );
 }
 
 /** خصوصية هاتف العميل وبيانات الدفع في الـpush (قرار افتراضي فريق D،
@@ -146,34 +192,47 @@ export function maskPhonesForPush(text: string): string {
     // المعرّف العاري بلا @instapay والحساب القصير (≥8 أرقام،
     // بشرطات مائلة أو مسافات) كانا يصلان شاشة القفل مكشوفين.
     // الحجب سياقي: الكلمة المفتاحية نفسها تفضل، والقيمة تتحجب.
-    .replace(/(إنستاباي|instapay)(\s*[:：]?\s+)([A-Za-z][A-Za-z0-9._-]{2,})/gi,
-      '$1$2رقم مخفي')
-    .replace(/(حساب بنكي(?:\s+[^\s\d٠-٩۰-۹،,]+){0,4}\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/]{6,}[0-9٠-٩۰-۹])/g,
+    .replace(
+      /(إنستاباي|instapay)(\s*[:：]?\s+)([A-Za-z][A-Za-z0-9._-]{2,})/gi,
+      '$1$2رقم مخفي',
+    )
+    .replace(
+      /(حساب بنكي(?:\s+[^\s\d٠-٩۰-۹،,]+){0,4}\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/]{6,}[0-9٠-٩۰-۹])/g,
       (whole, prefix: string, token: string) =>
         normalizeDigits(token).replace(/[\s.\-/]/g, '').length >= 8
-          ? `${prefix}رقم مخفي` : whole)
+          ? `${prefix}رقم مخفي`
+          : whole,
+    )
     // IBAN مصري: EG + رقما تحقق + حتى 27 حرفًا/رقمًا بفواصل اختيارية.
-    .replace(/(?<![A-Za-z0-9])EG\d{2}(?:[\s-]?[A-Z0-9]){10,27}(?![A-Za-z0-9])/gi, 'رقم مخفي');
+    .replace(
+      /(?<![A-Za-z0-9])EG\d{2}(?:[\s-]?[A-Z0-9]){10,27}(?![A-Za-z0-9])/gi,
+      'رقم مخفي',
+    );
   // مسح رموز رقمية (أي نظام أرقام، فواصل مسافة/شرطة/نقطة/شرطة
   // مائلة، ومجموعة أولى بين قوسين «(0101) 234 5678»): يُحجب
   // الموبايل المصري والهاتف الأرضي (02+8) وأي سلسلة ≥11 رقمًا
   // (حساب بنكي/مرجع طويل — حسابات مصرية كتير 11 رقمًا)، ويبقى
   // غير الحساس حرفيًا كما هو (مبلغ/كود/تاريخ قصير). رقم الطلب/
   // الحجز المسبوق بكود حرفي (DN-…) مش بيانات دفع فيفضل زي ما هو.
-  return masked
-    // مجموعة أولى بين قوسين «(0101) 234 5678» تُفك قبل المسح،
-    // وقوسا رقم كامل «(01012345678)» يفضلان حول «رقم مخفي».
-    .replace(/\((0[0-9٠-٩۰-۹]{2,3})\)\s*(?=[0-9٠-٩۰-۹])/g, '$1 ')
-    .replace(
-    /(?<![0-9٠-٩۰-۹+])(?<![A-Za-z]{2}-)\+?[0-9٠-٩۰-۹](?:[\s.\-/]?[0-9٠-٩۰-۹]){7,}(?![0-9٠-٩۰-۹])/g,
-    (token) => {
-      const digits = normalizeDigits(token).replace(/[\s.\-/()]/g, '');
-      const isMobile = /^(\+20|0020|0)?1[0125]\d{8}$/.test(digits)
-        && (digits.startsWith('01') || digits.startsWith('+20') || digits.startsWith('0020'));
-      const isLandline = /^02\d{8}$/.test(digits);
-      const isLongAccount = /^\+?\d{11,}$/.test(digits);
-      return isMobile || isLandline || isLongAccount ? 'رقم مخفي' : token;
-    },
+  return (
+    masked
+      // مجموعة أولى بين قوسين «(0101) 234 5678» تُفك قبل المسح،
+      // وقوسا رقم كامل «(01012345678)» يفضلان حول «رقم مخفي».
+      .replace(/\((0[0-9٠-٩۰-۹]{2,3})\)\s*(?=[0-9٠-٩۰-۹])/g, '$1 ')
+      .replace(
+        /(?<![0-9٠-٩۰-۹+])(?<![A-Za-z]{2}-)\+?[0-9٠-٩۰-۹](?:[\s.\-/]?[0-9٠-٩۰-۹]){7,}(?![0-9٠-٩۰-۹])/g,
+        (token) => {
+          const digits = normalizeDigits(token).replace(/[\s.\-/()]/g, '');
+          const isMobile =
+            /^(\+20|0020|0)?1[0125]\d{8}$/.test(digits) &&
+            (digits.startsWith('01') ||
+              digits.startsWith('+20') ||
+              digits.startsWith('0020'));
+          const isLandline = /^02\d{8}$/.test(digits);
+          const isLongAccount = /^\+?\d{11,}$/.test(digits);
+          return isMobile || isLandline || isLongAccount ? 'رقم مخفي' : token;
+        },
+      )
   );
 }
 
@@ -195,44 +254,69 @@ export function maskPhonesForPush(text: string): string {
  *  shapes can still reach the lock screen; fully generic push copy
  *  remains Ahmed's product option if he wants that stronger rule. */
 const PUSH_QUOTED_ALLOWLIST = new Set([
-  'تم الاستلام', 'موافق', 'إلغاء', 'تأكيد', 'ديرب نجم', 'مخفي',
+  'تم الاستلام',
+  'موافق',
+  'إلغاء',
+  'تأكيد',
+  'ديرب نجم',
+  'مخفي',
 ]);
 export function maskPrivateForPush(text: string): string {
-  return maskPhonesForPush(text)
-    // Delivery / OTP / verification codes (label + digits, any digit
-    // system). «أدخل كود التسليم في تطبيقك» has no digits — untouched.
-    // Privacy audit 2026-12-15: plain «الكود 123456» / «كود: …» /
-    // bare «رمز 1234» reached the lock screen. Generic «وكود 4821»
-    // (order code, no separator) deliberately stays — pinned spec.
-    .replace(/(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل)|الكود|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام)|رمز|كودك|otp|verification\s+code|delivery\s+code)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
-      '$1$2مخفي')
-    .replace(/(كود)(\s*[:：=]\s*)[0-9٠-٩۰-۹]{3,8}/g, '$1$2مخفي')
-    // Labelled short wallet/account number (below the >=11 bare-run
-    // rule in maskPhonesForPush): «المحفظة: 12345678».
-    .replace(/(المحفظة|محفظة|رقم الحساب|الحساب البنكي|حساب بنكي)(\s*[:：]?\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/]{4,}[0-9٠-٩۰-۹])/g,
-      (whole, label: string, sep: string, token: string) =>
-        normalizeDigits(token).replace(/[\s.\-/]/g, '').length >= 6
-          ? `${label}${sep}رقم مخفي` : whole)
-    // Address value after its label, up to the clause separator.
-    .replace(/(العنوان(?:\s+التفصيلي)?|عنوان\s+(?:التوصيل|الاستلام|العميل|السكن)|عنوانه|عنوانها)(\s*[:：]\s*)[^،\n—;]+/g,
-      '$1$2مخفي')
-    .replace(/(العنوان)\s+((?:شارع|طريق|حي|قرية|عزبة|بجوار|أمام)[^،\n—;]*)/g,
-      '$1: مخفي')
-    // Bare street address with a building number.
-    .replace(/شارع\s+[^\s،,]+(?:\s+[^\s،,]+){0,3}?\s*(?:رقم|عمارة|برج|منزل|بيت)\s*[0-9٠-٩۰-۹]+/g,
-      'عنوان مخفي')
-    // Medicine after its label (rx context).
-    .replace(/(الدواء|العلاج|الروشتة|الوصفة(?:\s+الطبية)?)(\s*[:：]\s*)[^،\n—;]+/g,
-      '$1$2مخفي')
-    // Unquoted name in narrow sender shapes.
-    .replace(/(إيصال من|دفعة من|طلب من|حجز من|رسالة من|تقييم من)\s+[ء-ي]{2,}(?:\s+[ء-ي]{2,}){0,2}(?=\s*(?:\(|،|,|بقيمة|$))/g,
-      '$1 مخفي')
-    .replace(/(العميل|المستخدم|المريض|الزبون)(\s*[:：]\s*)[^\s،,—(]+(?:\s+[^\s،,—(]+){0,2}/g,
-      '$1$2مخفي')
-    // Quoted spans: embedded names/shops/products. Fixed UI labels
-    // the instruction needs stay readable.
-    .replace(/«([^»]{1,80})»/g, (whole, inner: string) =>
-      PUSH_QUOTED_ALLOWLIST.has(inner.trim()) ? whole : '«مخفي»');
+  return (
+    maskPhonesForPush(text)
+      // Delivery / OTP / verification codes (label + digits, any digit
+      // system). «أدخل كود التسليم في تطبيقك» has no digits — untouched.
+      // Privacy audit 2026-12-15: plain «الكود 123456» / «كود: …» /
+      // bare «رمز 1234» reached the lock screen. Generic «وكود 4821»
+      // (order code, no separator) deliberately stays — pinned spec.
+      .replace(
+        /(كود\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل)|الكود|رمز\s+(?:التحقق|التأكيد|التسليم|الاستلام)|رمز|كودك|otp|verification\s+code|delivery\s+code)(\s*(?:هو|:|：|=)?\s*)[0-9٠-٩۰-۹]{3,8}/gi,
+        '$1$2مخفي',
+      )
+      .replace(/(كود)(\s*[:：=]\s*)[0-9٠-٩۰-۹]{3,8}/g, '$1$2مخفي')
+      // Labelled short wallet/account number (below the >=11 bare-run
+      // rule in maskPhonesForPush): «المحفظة: 12345678».
+      .replace(
+        /(المحفظة|محفظة|رقم الحساب|الحساب البنكي|حساب بنكي)(\s*[:：]?\s+)([0-9٠-٩۰-۹][0-9٠-٩۰-۹\s.\-/]{4,}[0-9٠-٩۰-۹])/g,
+        (whole, label: string, sep: string, token: string) =>
+          normalizeDigits(token).replace(/[\s.\-/]/g, '').length >= 6
+            ? `${label}${sep}رقم مخفي`
+            : whole,
+      )
+      // Address value after its label, up to the clause separator.
+      .replace(
+        /(العنوان(?:\s+التفصيلي)?|عنوان\s+(?:التوصيل|الاستلام|العميل|السكن)|عنوانه|عنوانها)(\s*[:：]\s*)[^،\n—;]+/g,
+        '$1$2مخفي',
+      )
+      .replace(
+        /(العنوان)\s+((?:شارع|طريق|حي|قرية|عزبة|بجوار|أمام)[^،\n—;]*)/g,
+        '$1: مخفي',
+      )
+      // Bare street address with a building number.
+      .replace(
+        /شارع\s+[^\s،,]+(?:\s+[^\s،,]+){0,3}?\s*(?:رقم|عمارة|برج|منزل|بيت)\s*[0-9٠-٩۰-۹]+/g,
+        'عنوان مخفي',
+      )
+      // Medicine after its label (rx context).
+      .replace(
+        /(الدواء|العلاج|الروشتة|الوصفة(?:\s+الطبية)?)(\s*[:：]\s*)[^،\n—;]+/g,
+        '$1$2مخفي',
+      )
+      // Unquoted name in narrow sender shapes.
+      .replace(
+        /(إيصال من|دفعة من|طلب من|حجز من|رسالة من|تقييم من)\s+[ء-ي]{2,}(?:\s+[ء-ي]{2,}){0,2}(?=\s*(?:\(|،|,|بقيمة|$))/g,
+        '$1 مخفي',
+      )
+      .replace(
+        /(العميل|المستخدم|المريض|الزبون)(\s*[:：]\s*)[^\s،,—(]+(?:\s+[^\s،,—(]+){0,2}/g,
+        '$1$2مخفي',
+      )
+      // Quoted spans: embedded names/shops/products. Fixed UI labels
+      // the instruction needs stay readable.
+      .replace(/«([^»]{1,80})»/g, (whole, inner: string) =>
+        PUSH_QUOTED_ALLOWLIST.has(inner.trim()) ? whole : '«مخفي»',
+      )
+  );
 }
 
 export interface PushPayload {
@@ -251,7 +335,12 @@ export interface PushPayload {
  *  notification would replace the first on the device. */
 // وسم فريد لكل إشعار حتى لا يدمج المتصفح إشعارين في واحد.
 function uniqueTag(): string {
-  return 'dn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+  return (
+    'dn-' +
+    Date.now().toString(36) +
+    '-' +
+    Math.random().toString(36).slice(2, 8)
+  );
 }
 
 /** FCM collapse key for the send: mirrors the notification tag when it
@@ -277,8 +366,13 @@ function fcmTopic(tag: string): string | undefined {
 export function safePushUrl(raw: string | undefined): string {
   const u = String(raw ?? '').trim();
   if (!u || u.length > 500) return '/';
-  if (!u.startsWith('/') || u.startsWith('//') || u.includes('\\')
-    || /[\u0000-\u001f\u007f]/.test(u)) return '/';
+  if (
+    !u.startsWith('/') ||
+    u.startsWith('//') ||
+    u.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(u)
+  )
+    return '/';
   return u;
 }
 
@@ -300,14 +394,17 @@ export interface PushSendResult {
 }
 
 // اقرأ مفاتيح VAPID من متغيرات البيئة (بلا مفاتيح لا إشعارات ويب إطلاقًا) — القيم نفسها لا تُسجَّل أبدًا.
-function vapidConfig(): { publicKey: string; privateKey: string; subject: string } | null {
+function vapidConfig(): {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+} | null {
   const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
   const subject = process.env.VAPID_SUBJECT?.trim();
   if (!publicKey || !privateKey || !subject) return null;
   return { publicKey, privateKey, subject };
 }
-
 
 /** تحديث لحظي خفيف (SSE) — قلق أحمد 2026-12-12 من تأخر الاستجابة
  *  بعد كبح polling: الخادم يبعت إشارة صغيرة (~80 بايت، بلا عنوان
@@ -319,7 +416,11 @@ function vapidConfig(): { publicKey: string; privateKey: string; subject: string
  *  (REALTIME_SSE_MAX_CONNECTIONS, safe default — see
  *  realtime-capacity.ts); over it, new connects shed with
  *  503 + Retry-After instead of growing sockets/timers unboundedly. */
-export interface RealtimeEvent { kind: string; tag?: string | null; at: number }
+export interface RealtimeEvent {
+  kind: string;
+  tag?: string | null;
+  at: number;
+}
 
 /** Revoke-closes-open-stream (2026-12-14): auth used to be checked
  *  only at SSE connect, so logout / password change / suspend
@@ -362,7 +463,11 @@ export interface RealtimeBinding {
   /** Fix D: per-stream impersonation binding (parallel to impBys):
    *  owner session id + owner tokenVersion at mint. An imp stream
    *  without a complete binding is dead at the next sweep. */
-  impBindings?: ReadonlyArray<{ impBy: string; impSid: string | null; impTv: number | null } | null>;
+  impBindings?: ReadonlyArray<{
+    impBy: string;
+    impSid: string | null;
+    impTv: number | null;
+  } | null>;
 }
 /** Map of userId -> which of its streams are no longer authorised:
  *  'all' (gone / suspended / forced password change), or the set
@@ -376,7 +481,11 @@ export type RealtimeInvalidStreams = ReadonlyMap<
   string,
   | 'all'
   | ReadonlySet<number | null>
-  | { tokenVersions?: ReadonlySet<number | null>; sids?: ReadonlySet<string>; impersonators?: ReadonlySet<string> }
+  | {
+      tokenVersions?: ReadonlySet<number | null>;
+      sids?: ReadonlySet<string>;
+      impersonators?: ReadonlySet<string>;
+    }
 >;
 export type RealtimeValidityChecker = (
   bindings: ReadonlyArray<RealtimeBinding>,
@@ -459,11 +568,17 @@ export class RealtimeService {
    *  are per-process since boot (reset on restart), like the
    *  observability counters. */
   capacitySnapshot(): {
-    activeConnections: number; maxConnections: number;
-    connectedUsers: number; admittedTotal: number;
-    shedTotal: number; evictedTotal: number; peakConnections: number;
-    slowConsumerClosedTotal: number; droppedTotal: number;
-    queuedEvents: number; maxBufferedBytes: number;
+    activeConnections: number;
+    maxConnections: number;
+    connectedUsers: number;
+    admittedTotal: number;
+    shedTotal: number;
+    evictedTotal: number;
+    peakConnections: number;
+    slowConsumerClosedTotal: number;
+    droppedTotal: number;
+    queuedEvents: number;
+    maxBufferedBytes: number;
   } {
     let queuedEvents = 0;
     for (const set of this.streams.values()) {
@@ -511,9 +626,9 @@ export class RealtimeService {
     const shed = this.shedSinceLog;
     this.shedSinceLog = 0;
     this.logger.warn(
-      `[sse-capacity] shedding connects: shed=${shed} `
-      + `active=${this.activeConnections} cap=${this.maxConnections} `
-      + `users=${this.streams.size} shedTotal=${this.shedTotal}`,
+      `[sse-capacity] shedding connects: shed=${shed} ` +
+        `active=${this.activeConnections} cap=${this.maxConnections} ` +
+        `users=${this.streams.size} shedTotal=${this.shedTotal}`,
     );
   }
 
@@ -523,23 +638,29 @@ export class RealtimeService {
    *  is never delivered as a signal. */
   attachBus(bus: EventBus): void {
     this.bus = bus;
-    void bus.subscribe((e) => {
-      if (e.kind === REALTIME_REVOKE_KIND) {
-        const reason = typeof e.tag === 'string' && e.tag ? e.tag : 'revoked';
-        this.closeLocal(e.userId, reason);
-        this.closeImpersonationBy(e.userId, reason);
-        return;
-      }
-      if (e.kind === INVALIDATE_KIND) return; // cache coherence, not a user signal
-      if (e.kind === REALTIME_REVOKE_SESSION_KIND) {
-        if (typeof e.tag === 'string' && e.tag) {
-          this.closeLocal(e.userId, 'revoked', { sids: new Set([e.tag]) });
-          this.closeImpersonationBy(e.userId, 'revoked', e.tag);
+    void bus
+      .subscribe((e) => {
+        if (e.kind === REALTIME_REVOKE_KIND) {
+          const reason = typeof e.tag === 'string' && e.tag ? e.tag : 'revoked';
+          this.closeLocal(e.userId, reason);
+          this.closeImpersonationBy(e.userId, reason);
+          return;
         }
-        return;
-      }
-      this.deliverLocal(e.userId, { kind: e.kind, tag: e.tag ?? null, at: e.at });
-    }).catch(() => undefined);
+        if (e.kind === INVALIDATE_KIND) return; // cache coherence, not a user signal
+        if (e.kind === REALTIME_REVOKE_SESSION_KIND) {
+          if (typeof e.tag === 'string' && e.tag) {
+            this.closeLocal(e.userId, 'revoked', { sids: new Set([e.tag]) });
+            this.closeImpersonationBy(e.userId, 'revoked', e.tag);
+          }
+          return;
+        }
+        this.deliverLocal(e.userId, {
+          kind: e.kind,
+          tag: e.tag ?? null,
+          at: e.at,
+        });
+      })
+      .catch(() => undefined);
   }
 
   /** Test / future-auth seam: replace the DB validity checker. */
@@ -551,16 +672,27 @@ export class RealtimeService {
   private async checkAgainstDb(
     bindings: ReadonlyArray<RealtimeBinding>,
   ): Promise<RealtimeInvalidStreams> {
-    const ids = [...new Set([...bindings.map((b) => b.userId),
-      ...bindings.flatMap((b) => (b.impBys ?? [])
-        .filter((x): x is string => !!x))])];
+    const ids = [
+      ...new Set([
+        ...bindings.map((b) => b.userId),
+        ...bindings.flatMap((b) =>
+          (b.impBys ?? []).filter((x): x is string => !!x),
+        ),
+      ]),
+    ];
     const byId = new Map<string, User>();
     // Chunked: one query per 500 connected users per sweep, never
     // one query per stream and never an unbounded IN list.
     for (let i = 0; i < ids.length; i += 500) {
       const rows = await this.ds!.getRepository(User).find({
         where: { id: In(ids.slice(i, i + 500)) },
-        select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true },
+        select: {
+          id: true,
+          status: true,
+          tokenVersion: true,
+          mustChangePassword: true,
+          role: true,
+        },
       });
       for (const r of rows) byId.set(r.id, r);
     }
@@ -571,23 +703,37 @@ export class RealtimeService {
     // (no auth_sessions table): skip sid checks — status +
     // tokenVersion above still apply, and the guard cannot mint
     // sid tokens there anyway.
-    const boundSids = [...new Set([
-      ...bindings.flatMap((b) => b.sids.filter((s): s is string => !!s)),
-      ...bindings.flatMap((b) => (b.impBindings ?? [])
-        .map((x) => x?.impSid).filter((s): s is string => !!s)),
-    ])];
+    const boundSids = [
+      ...new Set([
+        ...bindings.flatMap((b) => b.sids.filter((s): s is string => !!s)),
+        ...bindings.flatMap((b) =>
+          (b.impBindings ?? [])
+            .map((x) => x?.impSid)
+            .filter((s): s is string => !!s),
+        ),
+      ]),
+    ];
     const sessById = new Map<string, AuthSession>();
     let sessionsTableMissing = false;
     for (let i = 0; i < boundSids.length; i += 500) {
       try {
         const rows = await this.ds!.getRepository(AuthSession).find({
           where: { id: In(boundSids.slice(i, i + 500)) },
-          select: { id: true, userId: true, revokedAt: true, expiresAt: true, createdAt: true, lastUsedAt: true },
+          select: {
+            id: true,
+            userId: true,
+            revokedAt: true,
+            expiresAt: true,
+            createdAt: true,
+            lastUsedAt: true,
+          },
         });
         for (const r of rows) sessById.set(r.id, r);
       } catch (e) {
-        if ((e as { code?: string })?.code === '42P01'
-          || /auth_sessions/.test((e as Error)?.message ?? '')) {
+        if (
+          (e as { code?: string })?.code === '42P01' ||
+          /auth_sessions/.test((e as Error)?.message ?? '')
+        ) {
           sessionsTableMissing = true;
           break;
         }
@@ -595,8 +741,15 @@ export class RealtimeService {
       }
     }
     const now = Date.now();
-    const invalid = new Map<string,
-      'all' | { tokenVersions?: Set<number | null>; sids?: Set<string>; impersonators?: Set<string> }>();
+    const invalid = new Map<
+      string,
+      | 'all'
+      | {
+          tokenVersions?: Set<number | null>;
+          sids?: Set<string>;
+          impersonators?: Set<string>;
+        }
+    >();
     for (const b of bindings) {
       const u = byId.get(b.userId);
       // Same gates JwtAuthGuard applies at connect (minus the
@@ -608,8 +761,11 @@ export class RealtimeService {
         invalid.set(b.userId, 'all');
         continue;
       }
-      const stale = new Set(b.tokenVersions.filter(
-        (tv) => tv !== null && tv !== (u.tokenVersion ?? 0)));
+      const stale = new Set(
+        b.tokenVersions.filter(
+          (tv) => tv !== null && tv !== (u.tokenVersion ?? 0),
+        ),
+      );
       const deadSids = new Set<string>();
       if (!sessionsTableMissing) {
         for (const sid of b.sids) {
@@ -619,8 +775,13 @@ export class RealtimeService {
           // stored column — legacy rows past expiresAt stay live
           // while idle+cap are unset (c2dd802); an opt-in idle/cap
           // closes the stream even on the sentinel column.
-          if (!s || s.userId !== b.userId || s.revokedAt
-            || sessionPolicyExpired(u.role, s, now)) deadSids.add(sid);
+          if (
+            !s ||
+            s.userId !== b.userId ||
+            s.revokedAt ||
+            sessionPolicyExpired(u.role, s, now)
+          )
+            deadSids.add(sid);
         }
       }
       // Impersonation streams (Fix D): bound to the owner's exact
@@ -633,18 +794,28 @@ export class RealtimeService {
       // owner session; bare impBy keys from custom checkers still
       // match in closeLocal.
       const deadImps = new Set<string>();
-      const impRows = b.impBindings
-        ?? (b.impBys ?? []).map((impBy) => impBy ? { impBy, impSid: null, impTv: null } : null);
+      const impRows =
+        b.impBindings ??
+        (b.impBys ?? []).map((impBy) =>
+          impBy ? { impBy, impSid: null, impTv: null } : null,
+        );
       for (const ib of impRows) {
         if (!ib) continue;
         const owner = byId.get(ib.impBy);
         const osess = ib.impSid ? sessById.get(ib.impSid) : undefined;
-        const live = !!owner && owner.status === 'active' && owner.role === 'admin'
-          && ib.impTv !== null && (owner.tokenVersion ?? 0) === ib.impTv
-          && (sessionsTableMissing
-            || (!!osess && osess.userId === ib.impBy && !osess.revokedAt
-              && !sessionPolicyExpired(owner.role, osess, now)));
-        if (!live) deadImps.add(`${ib.impBy}|${ib.impSid ?? ''}|${ib.impTv ?? ''}`);
+        const live =
+          !!owner &&
+          owner.status === 'active' &&
+          owner.role === 'admin' &&
+          ib.impTv !== null &&
+          (owner.tokenVersion ?? 0) === ib.impTv &&
+          (sessionsTableMissing ||
+            (!!osess &&
+              osess.userId === ib.impBy &&
+              !osess.revokedAt &&
+              !sessionPolicyExpired(owner.role, osess, now)));
+        if (!live)
+          deadImps.add(`${ib.impBy}|${ib.impSid ?? ''}|${ib.impTv ?? ''}`);
       }
       if (stale.size || deadSids.size || deadImps.size) {
         invalid.set(b.userId, {
@@ -663,8 +834,9 @@ export class RealtimeService {
       tokenVersions: [...set].map((e) => e.tokenVersion),
       sids: [...set].map((e) => e.sid),
       impBys: [...set].map((e) => e.impBy),
-      impBindings: [...set].map((e) => e.impBy
-        ? { impBy: e.impBy, impSid: e.impSid, impTv: e.impTv } : null),
+      impBindings: [...set].map((e) =>
+        e.impBy ? { impBy: e.impBy, impSid: e.impSid, impTv: e.impTv } : null,
+      ),
     }));
   }
 
@@ -678,10 +850,15 @@ export class RealtimeService {
     const nowMs = Date.now();
     for (const [userId, set] of [...this.streams.entries()]) {
       const dead = [...set].filter(
-        (e) => e.expiresAtMs !== null && e.expiresAtMs <= nowMs);
+        (e) => e.expiresAtMs !== null && e.expiresAtMs <= nowMs,
+      );
       for (const entry of dead) this.removeEntry(userId, entry);
       for (const entry of dead) {
-        try { entry.close('revoked', 'token-expired'); } catch { /* */ }
+        try {
+          entry.close('revoked', 'token-expired');
+        } catch {
+          /* */
+        }
         expiredClosed++;
       }
     }
@@ -718,7 +895,9 @@ export class RealtimeService {
   private syncSweepTimer(): void {
     const want = !!this.checker && this.streams.size > 0;
     if (want && !this.sweepTimer) {
-      this.sweepTimer = setInterval(() => { void this.revalidateNow(); }, REALTIME_REVALIDATE_MS);
+      this.sweepTimer = setInterval(() => {
+        void this.revalidateNow();
+      }, REALTIME_REVALIDATE_MS);
       // Never keep the process alive just to revalidate streams.
       (this.sweepTimer as { unref?: () => void }).unref?.();
     } else if (!want && this.sweepTimer) {
@@ -743,12 +922,16 @@ export class RealtimeService {
       const closed = this.slowSinceLog;
       this.slowSinceLog = 0;
       this.logger.warn(
-        `[sse-backpressure] closed slow consumers: closed=${closed} `
-        + `active=${this.activeConnections} droppedTotal=${this.droppedTotal} `
-        + `slowClosedTotal=${this.slowConsumerClosedTotal}`,
+        `[sse-backpressure] closed slow consumers: closed=${closed} ` +
+          `active=${this.activeConnections} droppedTotal=${this.droppedTotal} ` +
+          `slowClosedTotal=${this.slowConsumerClosedTotal}`,
       );
     }
-    try { entry.close('evicted', 'slow-consumer'); } catch { /* */ }
+    try {
+      entry.close('evicted', 'slow-consumer');
+    } catch {
+      /* */
+    }
     this.syncSweepTimer();
   }
 
@@ -762,8 +945,10 @@ export class RealtimeService {
    *  memory is bounded by queue cap + buffered cap. */
   private enqueue(entry: StreamEntry, key: string, msg: MessageEvent): boolean {
     if (entry.closedFlag) return false;
-    if (!entry.queue.has(key)
-      && entry.queue.size >= REALTIME_SSE_QUEUE_MAX_EVENTS) {
+    if (
+      !entry.queue.has(key) &&
+      entry.queue.size >= REALTIME_SSE_QUEUE_MAX_EVENTS
+    ) {
       this.droppedTotal += 1; // overflow drop: signal is a hint, polling covers it
     } else {
       entry.queue.set(key, msg); // coalesce duplicates by kind|tag
@@ -784,14 +969,24 @@ export class RealtimeService {
     const highWater = Math.floor(this.maxBufferedBytes / 2);
     while (entry.queue.size > 0) {
       if ((entry.sink?.writableLength ?? 0) > highWater) break;
-      const [key, msg] = entry.queue.entries().next().value as [string, MessageEvent];
+      const [key, msg] = entry.queue.entries().next().value as [
+        string,
+        MessageEvent,
+      ];
       entry.queue.delete(key);
-      try { entry.subj.next(msg); } catch { /* ميت */ }
+      try {
+        entry.subj.next(msg);
+      } catch {
+        /* ميت */
+      }
       if (entry.closedFlag) return;
     }
     if (entry.queue.size === 0) {
       entry.queuedSinceMs = null;
-      if (entry.flushTimer) { clearTimeout(entry.flushTimer); entry.flushTimer = null; }
+      if (entry.flushTimer) {
+        clearTimeout(entry.flushTimer);
+        entry.flushTimer = null;
+      }
       return;
     }
     // Still queued = socket not draining. Retry on a timer; if it
@@ -812,15 +1007,22 @@ export class RealtimeService {
   }
 
   private deliverLocal(userId: string, event: RealtimeEvent): number {
-    if (event.kind === REALTIME_REVOKE_KIND
-      || event.kind === REALTIME_REVOKE_SESSION_KIND) return 0;
+    if (
+      event.kind === REALTIME_REVOKE_KIND ||
+      event.kind === REALTIME_REVOKE_SESSION_KIND
+    )
+      return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
     const msg: MessageEvent = { type: 'dn', data: event };
     const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
     for (const entry of [...set]) {
-      try { if (this.enqueue(entry, key, msg)) n++; } catch { /* ميت */ }
+      try {
+        if (this.enqueue(entry, key, msg)) n++;
+      } catch {
+        /* ميت */
+      }
     }
     return n;
   }
@@ -831,32 +1033,58 @@ export class RealtimeService {
     // connected to another replica. Origin echo is dropped in the
     // bus, so local delivery above is never duplicated.
     if (this.bus) {
-      void this.bus.publish({ userId, kind: event.kind, tag: event.tag ?? null, at: event.at })
+      void this.bus
+        .publish({
+          userId,
+          kind: event.kind,
+          tag: event.tag ?? null,
+          at: event.at,
+        })
         .catch(() => undefined);
     }
     return n;
   }
 
   private closeLocal(
-    userId: string, reason: string,
-    which: 'all' | ReadonlySet<number | null>
-      | { tokenVersions?: ReadonlySet<number | null>; sids?: ReadonlySet<string>; impersonators?: ReadonlySet<string> } = 'all',
+    userId: string,
+    reason: string,
+    which:
+      | 'all'
+      | ReadonlySet<number | null>
+      | {
+          tokenVersions?: ReadonlySet<number | null>;
+          sids?: ReadonlySet<string>;
+          impersonators?: ReadonlySet<string>;
+        } = 'all',
   ): number {
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
     const entries = [...set].filter((e) => {
       if (which === 'all') return true;
       if (which instanceof Set) return which.has(e.tokenVersion);
-      const w = which as { tokenVersions?: ReadonlySet<number | null>; sids?: ReadonlySet<string>; impersonators?: ReadonlySet<string> };
-      return (!!w.tokenVersions?.has(e.tokenVersion))
-        || (!!e.sid && !!w.sids?.has(e.sid))
-        || (!!e.impBy && (!!w.impersonators?.has(e.impBy)
-          || !!w.impersonators?.has(`${e.impBy}|${e.impSid ?? ''}|${e.impTv ?? ''}`)));
+      const w = which as {
+        tokenVersions?: ReadonlySet<number | null>;
+        sids?: ReadonlySet<string>;
+        impersonators?: ReadonlySet<string>;
+      };
+      return (
+        !!w.tokenVersions?.has(e.tokenVersion) ||
+        (!!e.sid && !!w.sids?.has(e.sid)) ||
+        (!!e.impBy &&
+          (!!w.impersonators?.has(e.impBy) ||
+            !!w.impersonators?.has(
+              `${e.impBy}|${e.impSid ?? ''}|${e.impTv ?? ''}`,
+            )))
+      );
     });
     // Remove first: an emit racing the close finds no stream.
     for (const entry of entries) this.removeEntry(userId, entry);
     for (const entry of entries) {
-      try { entry.close('revoked', reason); } catch { /* */ }
+      try {
+        entry.close('revoked', reason);
+      } catch {
+        /* */
+      }
     }
     this.syncSweepTimer();
     return entries.length;
@@ -872,14 +1100,24 @@ export class RealtimeService {
    *  impersonating through (optionally only those bound to one
    *  owner session). Local scan; other replicas get the same via
    *  the __revoke / __revoke-session bus kinds, sweep backstop. */
-  private closeImpersonationBy(ownerId: string, reason: string, impSid?: string): number {
+  private closeImpersonationBy(
+    ownerId: string,
+    reason: string,
+    impSid?: string,
+  ): number {
     let closed = 0;
     for (const [userId, set] of [...this.streams.entries()]) {
-      const dead = [...set].filter((e) => e.impBy === ownerId
-        && (impSid === undefined || e.impSid === impSid));
+      const dead = [...set].filter(
+        (e) =>
+          e.impBy === ownerId && (impSid === undefined || e.impSid === impSid),
+      );
       for (const entry of dead) this.removeEntry(userId, entry);
       for (const entry of dead) {
-        try { entry.close('revoked', reason); } catch { /* */ }
+        try {
+          entry.close('revoked', reason);
+        } catch {
+          /* */
+        }
         closed++;
       }
     }
@@ -888,12 +1126,18 @@ export class RealtimeService {
   }
 
   closeUser(userId: string, reason = 'revoked'): number {
-    const closed = this.closeLocal(userId, reason)
-      + this.closeImpersonationBy(userId, reason);
+    const closed =
+      this.closeLocal(userId, reason) +
+      this.closeImpersonationBy(userId, reason);
     if (this.bus) {
-      void this.bus.publish({
-        userId, kind: REALTIME_REVOKE_KIND, tag: reason, at: Date.now(),
-      }).catch(() => undefined);
+      void this.bus
+        .publish({
+          userId,
+          kind: REALTIME_REVOKE_KIND,
+          tag: reason,
+          at: Date.now(),
+        })
+        .catch(() => undefined);
     }
     return closed;
   }
@@ -904,12 +1148,18 @@ export class RealtimeService {
    *  to other replicas over the bus (tag = sid). Idempotent. */
   closeSession(userId: string, sid: string, reason = 'revoked'): number {
     if (!sid) return 0;
-    const closed = this.closeLocal(userId, reason, { sids: new Set([sid]) })
-      + this.closeImpersonationBy(userId, reason, sid);
+    const closed =
+      this.closeLocal(userId, reason, { sids: new Set([sid]) }) +
+      this.closeImpersonationBy(userId, reason, sid);
     if (this.bus) {
-      void this.bus.publish({
-        userId, kind: REALTIME_REVOKE_SESSION_KIND, tag: sid, at: Date.now(),
-      }).catch(() => undefined);
+      void this.bus
+        .publish({
+          userId,
+          kind: REALTIME_REVOKE_SESSION_KIND,
+          tag: sid,
+          at: Date.now(),
+        })
+        .catch(() => undefined);
     }
     return closed;
   }
@@ -921,21 +1171,39 @@ export class RealtimeService {
    *  total; a user already at the per-user cap replacing their
    *  own oldest tab is net-zero and is always admitted. A shed
    *  connect registers nothing (no map entry, no timer). */
-  stream(userId: string, opts: { tokenVersion?: number | null; sid?: string | null; impBy?: string | null; impSid?: string | null; impTv?: number | null; expiresAtMs?: number | null; sink?: { writableLength?: number } | null } = {}): Observable<MessageEvent> {
+  stream(
+    userId: string,
+    opts: {
+      tokenVersion?: number | null;
+      sid?: string | null;
+      impBy?: string | null;
+      impSid?: string | null;
+      impTv?: number | null;
+      expiresAtMs?: number | null;
+      sink?: { writableLength?: number } | null;
+    } = {},
+  ): Observable<MessageEvent> {
     let set = this.streams.get(userId);
     const replacingOwn = !!set && set.size >= REALTIME_SSE_PER_USER_MAX;
     if (!replacingOwn && this.activeConnections >= this.maxConnections) {
       this.noteShed();
       throw new RealtimeCapacityError(realtimeSseRetryAfterSeconds());
     }
-    if (!set) { set = new Set(); this.streams.set(userId, set); }
+    if (!set) {
+      set = new Set();
+      this.streams.set(userId, set);
+    }
     if (replacingOwn) {
       // أقدم اتصال يُقفل لصالح الجديد (تبويب قديم منسي) — قفل
       // فعلي للسوكت، مش بس حذف من العداد.
       const oldest = set.values().next().value as StreamEntry;
       this.removeEntry(userId, oldest);
       this.evictedTotal += 1;
-      try { oldest.close('evicted'); } catch { /* */ }
+      try {
+        oldest.close('evicted');
+      } catch {
+        /* */
+      }
       // The evicted tab's finalize may have dropped the (now
       // empty) map entry only if this was its last stream — it
       // was not (cap >= 1 other streams remain) — but re-fetch
@@ -966,16 +1234,31 @@ export class RealtimeService {
         closed = true;
         entry.closedFlag = true;
         entry.queue.clear();
-        if (entry.flushTimer) { clearTimeout(entry.flushTimer); entry.flushTimer = null; }
+        if (entry.flushTimer) {
+          clearTimeout(entry.flushTimer);
+          entry.flushTimer = null;
+        }
         // Tell the tab why, so it does not immediately reconnect:
         // an evicted tab parks for 5 minutes, a revoked tab stops
         // until its token changes (dnRtConnect).
         try {
-          subj.next(terminal === 'revoked'
-            ? { type: 'revoked', data: { at: Date.now(), reason: reason ?? 'revoked' } }
-            : { type: 'evicted', data: { at: Date.now(), ...(reason ? { reason } : {}) } });
-        } catch { /* */ }
-        done.next(); done.complete(); subj.complete();
+          subj.next(
+            terminal === 'revoked'
+              ? {
+                  type: 'revoked',
+                  data: { at: Date.now(), reason: reason ?? 'revoked' },
+                }
+              : {
+                  type: 'evicted',
+                  data: { at: Date.now(), ...(reason ? { reason } : {}) },
+                },
+          );
+        } catch {
+          /* */
+        }
+        done.next();
+        done.complete();
+        subj.complete();
       },
     };
     set.add(entry);
@@ -997,7 +1280,10 @@ export class RealtimeService {
         heartbeatSub.unsubscribe();
         entry.closedFlag = true;
         entry.queue.clear();
-        if (entry.flushTimer) { clearTimeout(entry.flushTimer); entry.flushTimer = null; }
+        if (entry.flushTimer) {
+          clearTimeout(entry.flushTimer);
+          entry.flushTimer = null;
+        }
         // No-op if evict/revoke/expiry already removed it.
         this.removeEntry(userId, entry);
         this.syncSweepTimer();
@@ -1015,13 +1301,21 @@ export class RealtimeService {
  *  either alone is not the browser subscription). Digests keep the
  *  compare constant-time regardless of key length. */
 function pushKeysMatch(
-  stored: { p256dh: string; auth: string }, p256dh: string, auth: string,
+  stored: { p256dh: string; auth: string },
+  p256dh: string,
+  auth: string,
 ): boolean {
-  const norm = (v: string) => String(v ?? '').trim()
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const norm = (v: string) =>
+    String(v ?? '')
+      .trim()
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
   const digest = (v: string) => createHash('sha256').update(norm(v)).digest();
-  return timingSafeEqual(digest(stored.p256dh), digest(p256dh))
-    && timingSafeEqual(digest(stored.auth), digest(auth));
+  return (
+    timingSafeEqual(digest(stored.p256dh), digest(p256dh)) &&
+    timingSafeEqual(digest(stored.auth), digest(auth))
+  );
 }
 
 @Injectable()
@@ -1033,13 +1327,17 @@ export class PushService {
   private queue: JobQueue | null = sharedQueue();
 
   constructor(
-    @InjectRepository(PushSubscription) private subs: Repository<PushSubscription>,
+    @InjectRepository(PushSubscription)
+    private subs: Repository<PushSubscription>,
     @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
     @Optional() private realtime?: RealtimeService,
   ) {
-    this.queue?.register<{ userId: string; payload: PushPayload }>('push.send', async (job) => {
-      await this.runPushJob(job.payload.userId, job.payload.payload);
-    });
+    this.queue?.register<{ userId: string; payload: PushPayload }>(
+      'push.send',
+      async (job) => {
+        await this.runPushJob(job.payload.userId, job.payload.payload);
+      },
+    );
   }
 
   /** Queue worker body (P4 ops/integration, 2026-12-17).
@@ -1057,12 +1355,15 @@ export class PushService {
    *  the failures are logged per endpoint in sendToUserDirect);
    *  no subscriptions is a successful no-op (bell row is durable). */
   async runPushJob(userId: string, payload: PushPayload): Promise<void> {
-    const res = await this.sendToUserDirect(userId, payload, { skipRealtime: true });
+    const res = await this.sendToUserDirect(userId, payload, {
+      skipRealtime: true,
+    });
     const retryable = res.results.filter((r) => !r.ok && !r.pruned);
     if (res.sent === 0 && retryable.length > 0) {
       throw new Error(
         `push delivery failed for all ${res.subscriptions} subscription(s) ` +
-        `(${retryable.length} retryable) — queue will retry/dead-letter, not delivered`);
+          `(${retryable.length} retryable) — queue will retry/dead-letter, not delivered`,
+      );
     }
   }
 
@@ -1093,8 +1394,10 @@ export class PushService {
     // otherwise) — wrap the injected sender (or the real one) so the
     // unit-test fake gets the same call shape as production.
     const cfg = this.requireConfigured();
-    const raw = this.sender ?? ((sub, payload, options) =>
-      webpush.sendNotification(sub, payload, options));
+    const raw =
+      this.sender ??
+      ((sub, payload, options) =>
+        webpush.sendNotification(sub, payload, options));
     return (sub, payload, options) => {
       webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
       return raw(sub, payload, options);
@@ -1133,16 +1436,22 @@ export class PushService {
     // manager keep the direct path.
     const run = async (repo: Repository<PushSubscription>) => {
       const existing = await repo.findOne({ where: { endpoint } });
-      if (existing && existing.userId !== userId
-        && !pushKeysMatch(existing, p256dh, auth)) {
+      if (
+        existing &&
+        existing.userId !== userId &&
+        !pushKeysMatch(existing, p256dh, auth)
+      ) {
         throw new ForbiddenException(
-          'مش قادرين نتحقق إن الجهاز ده بتاعك — فعّل الإشعارات من الجهاز نفسه');
+          'مش قادرين نتحقق إن الجهاز ده بتاعك — فعّل الإشعارات من الجهاز نفسه',
+        );
       }
       // سقف اشتراكات للمستخدم: أجهزة حقيقية قليلة؛ بلا سقف يقدر حساب
       // واحد يزرع آلاف النقاط ويحوّل كل إشعار لسيل طلبات صادرة.
       const mine = await repo.find({ where: { userId } });
       if (mine.length >= 10 && !mine.some((r) => r.endpoint === endpoint)) {
-        throw new BadRequestException('وصلت لأقصى عدد أجهزة للإشعارات — أوقف الإشعارات من جهاز قديم الأول');
+        throw new BadRequestException(
+          'وصلت لأقصى عدد أجهزة للإشعارات — أوقف الإشعارات من جهاز قديم الأول',
+        );
       }
       if (existing) {
         existing.userId = userId;
@@ -1153,15 +1462,22 @@ export class PushService {
         return { subscribed: true, endpoint, updated: true };
       }
       const row = repo.create({
-        userId, endpoint, p256dh, auth, userAgent: dto.userAgent ?? undefined,
+        userId,
+        endpoint,
+        p256dh,
+        auth,
+        userAgent: dto.userAgent ?? undefined,
       });
       await repo.save(row);
       return { subscribed: true, endpoint, updated: false };
     };
-    const manager: any = (this.subs as any).manager;
-    if (manager && typeof manager.transaction === 'function'
-      && typeof manager.query === 'function') {
-      return manager.transaction(async (tx: any) => {
+    const manager = this.subs.manager;
+    if (
+      manager &&
+      typeof manager.transaction === 'function' &&
+      typeof manager.query === 'function'
+    ) {
+      return manager.transaction(async (tx) => {
         await tx.query(
           'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
           [`push-subscribe:user:${userId}`],
@@ -1184,17 +1500,29 @@ export class PushService {
 
   // اشتراكات الإشعارات الخاصة بالمستخدم الحالي.
   listMine(userId: string) {
-    return this.subs.find({ where: { userId }, order: { createdAt: 'ASC' } })
-      .then((rows) => rows.map((r) => ({
-        endpoint: r.endpoint, userAgent: r.userAgent ?? null, createdAt: r.createdAt,
-      })));
+    return this.subs
+      .find({ where: { userId }, order: { createdAt: 'ASC' } })
+      .then((rows) =>
+        rows.map((r) => ({
+          endpoint: r.endpoint,
+          userAgent: r.userAgent ?? null,
+          createdAt: r.createdAt,
+        })),
+      );
   }
 
   /** Send one payload to every subscription of a user. Endpoints the
    *  push service reports as gone (404/410) are pruned. */
   // أرسل إشعارًا لمستخدم: لكل اشتراكاته، واحذف الاشتراكات الميتة (410/404) تلقائيًا.
-  async sendToUser(userId: string, payload: PushPayload): Promise<{
-    subscriptions: number; sent: number; failed: number; results: PushSendResult[]; queued?: boolean;
+  async sendToUser(
+    userId: string,
+    payload: PushPayload,
+  ): Promise<{
+    subscriptions: number;
+    sent: number;
+    failed: number;
+    results: PushSendResult[];
+    queued?: boolean;
   }> {
     // P-1: mask BEFORE queueing too, so the raw private text is
     // never stored in the queue either. Idempotent — the direct
@@ -1208,39 +1536,72 @@ export class PushService {
       // Instant SSE signal now; the web-push fan-out rides the
       // queue (retry + concurrency cap). Callers get a queued ack
       // instead of per-endpoint results — only in queue mode.
-      try { this.realtime?.emit(userId, { kind: 'notification', tag: payload.tag ?? null, at: Date.now() }); } catch { /* */ }
+      try {
+        this.realtime?.emit(userId, {
+          kind: 'notification',
+          tag: payload.tag ?? null,
+          at: Date.now(),
+        });
+      } catch {
+        /* */
+      }
       const idempotencyKey = payload.tag
         ? `push:${userId}:${payload.tag}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`
         : undefined;
       try {
-        await this.queue.enqueue('push.send', { userId, payload }, { idempotencyKey });
+        await this.queue.enqueue(
+          'push.send',
+          { userId, payload },
+          { idempotencyKey },
+        );
       } catch (e) {
         // Queue/Redis down or queue full must degrade to the direct
         // send, never fail the order/booking transition that awaited
         // this (the bell row is already the durable record).
         this.logger.error(
-          `Push queue enqueue failed, falling back to direct send: ${redactLogString(e instanceof Error ? e.message : String(e))}`);
+          `Push queue enqueue failed, falling back to direct send: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+        );
         return this.sendToUserDirect(userId, payload, { skipRealtime: true });
       }
-      return { subscriptions: 0, sent: 0, failed: 0, results: [], queued: true };
+      return {
+        subscriptions: 0,
+        sent: 0,
+        failed: 0,
+        results: [],
+        queued: true,
+      };
     }
     return this.sendToUserDirect(userId, payload);
   }
 
   private async sendToUserDirect(
-    userId: string, payload: PushPayload, opts: { skipRealtime?: boolean } = {},
+    userId: string,
+    payload: PushPayload,
+    opts: { skipRealtime?: boolean } = {},
   ): Promise<{
-    subscriptions: number; sent: number; failed: number; results: PushSendResult[];
+    subscriptions: number;
+    sent: number;
+    failed: number;
+    results: PushSendResult[];
   }> {
     // إشارة لحظية للتبويب المفتوح قبل أي فحص VAPID — تشتغل حتى لو
     // إشعارات الويب مش مهيأة، وبلا أي نص/بيانات حساسة.
     if (!opts.skipRealtime) {
-      try { this.realtime?.emit(userId, { kind: 'notification', tag: payload.tag ?? null, at: Date.now() }); } catch { /* */ }
+      try {
+        this.realtime?.emit(userId, {
+          kind: 'notification',
+          tag: payload.tag ?? null,
+          at: Date.now(),
+        });
+      } catch {
+        /* */
+      }
     }
     const cfg = this.requireConfigured();
     void cfg;
     const rows = await this.subs.find({ where: { userId } });
-    if (rows.length === 0) return { subscriptions: 0, sent: 0, failed: 0, results: [] };
+    if (rows.length === 0)
+      return { subscriptions: 0, sent: 0, failed: 0, results: [] };
     const sender = this.getSender();
     // R62 — per-event tag: every notification used to share the single
     // tag 'diarb-negm' (and the single FCM topic), so distinct pushes
@@ -1248,7 +1609,9 @@ export class PushService {
     // pushes. An explicit tag (order-<id>) lets updates to the SAME
     // order replace each other while different orders stack; with no
     // explicit tag each send gets a fresh unique one.
-    const tag = payload.tag?.trim() ? payload.tag.trim().slice(0, 100) : uniqueTag();
+    const tag = payload.tag?.trim()
+      ? payload.tag.trim().slice(0, 100)
+      : uniqueTag();
     const body = JSON.stringify({
       title: slicePushText(maskPrivateForPush(payload.title), 100),
       body: slicePushText(maskPrivateForPush(payload.body), 200),
@@ -1261,38 +1624,63 @@ export class PushService {
     // transitions await push) and each extra device stacked another
     // unbounded wait (up to 10 subscriptions). Bound each send at
     // 10s and fan out in parallel; result order still follows rows.
-    const results: PushSendResult[] = await Promise.all(rows.map(async (row): Promise<PushSendResult> => {
-      if (!isAllowedPushEndpoint(row.endpoint)) {
-        await this.subs.delete({ id: row.id });
-        return { endpoint: row.endpoint, ok: false, pruned: true, error: arabicDiagnosticError('إرسال الإشعار') };
-      }
-      try {
-        // Audit-api-edge (LOW): socket timeout so a hung push service
-        // cannot stall notify paths that await the send.
-        const options: webpush.RequestOptions = { TTL: 24 * 3600, urgency: 'normal', timeout: 10_000 };
-        const topic = fcmTopic(tag);
-        if (topic) options.topic = topic;
-        const res = await sender(
-          { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } },
-          body,
-          options,
-        );
-        return { endpoint: row.endpoint, ok: true, statusCode: res.statusCode };
-      } catch (e) {
-        const status = (e as { statusCode?: number })?.statusCode;
-        if (status === 404 || status === 410) {
+    const results: PushSendResult[] = await Promise.all(
+      rows.map(async (row): Promise<PushSendResult> => {
+        if (!isAllowedPushEndpoint(row.endpoint)) {
           await this.subs.delete({ id: row.id });
-          return { endpoint: row.endpoint, ok: false, statusCode: status, pruned: true };
+          return {
+            endpoint: row.endpoint,
+            ok: false,
+            pruned: true,
+            error: arabicDiagnosticError('إرسال الإشعار'),
+          };
         }
-        this.logger.error(
-          `Push send failed (status ${status ?? 'n/a'}): ${redactLogString(e instanceof Error ? e.message : String(e))}`,
-        );
-        return {
-          endpoint: row.endpoint, ok: false, statusCode: status,
-          error: arabicDiagnosticError('إرسال الإشعار'),
-        };
-      }
-    }));
+        try {
+          // Audit-api-edge (LOW): socket timeout so a hung push service
+          // cannot stall notify paths that await the send.
+          const options: webpush.RequestOptions = {
+            TTL: 24 * 3600,
+            urgency: 'normal',
+            timeout: 10_000,
+          };
+          const topic = fcmTopic(tag);
+          if (topic) options.topic = topic;
+          const res = await sender(
+            {
+              endpoint: row.endpoint,
+              keys: { p256dh: row.p256dh, auth: row.auth },
+            },
+            body,
+            options,
+          );
+          return {
+            endpoint: row.endpoint,
+            ok: true,
+            statusCode: res.statusCode,
+          };
+        } catch (e) {
+          const status = (e as { statusCode?: number })?.statusCode;
+          if (status === 404 || status === 410) {
+            await this.subs.delete({ id: row.id });
+            return {
+              endpoint: row.endpoint,
+              ok: false,
+              statusCode: status,
+              pruned: true,
+            };
+          }
+          this.logger.error(
+            `Push send failed (status ${status ?? 'n/a'}): ${redactLogString(e instanceof Error ? e.message : String(e))}`,
+          );
+          return {
+            endpoint: row.endpoint,
+            ok: false,
+            statusCode: status,
+            error: arabicDiagnosticError('إرسال الإشعار'),
+          };
+        }
+      }),
+    );
     return {
       subscriptions: rows.length,
       sent: results.filter((r) => r.ok).length,
@@ -1314,14 +1702,21 @@ export class PushService {
 
 @Controller('push')
 export class PushController {
-  constructor(private push: PushService, private realtime: RealtimeService) {}
+  constructor(
+    private push: PushService,
+    private realtime: RealtimeService,
+  ) {}
 
   /** قناة التحديث اللحظي (SSE) للمستخدم الحالي — إشارات صغيرة بس. */
   @UseGuards(JwtAuthGuard)
   @Sse('events')
   events(
     @CurrentUser() user: AuthedUser,
-    @Res({ passthrough: true }) res: { setHeader?: (k: string, v: string) => void; writableLength?: number },
+    @Res({ passthrough: true })
+    res: {
+      setHeader?: (k: string, v: string) => void;
+      writableLength?: number;
+    },
   ): Observable<MessageEvent> {
     // Bind the stream to the tokenVersion AND auth session (sid)
     // the guard just verified: global revoke moves the version,
@@ -1334,7 +1729,8 @@ export class PushController {
         // Fix E: res is the backpressure sink — its writableLength
         // bounds bytes buffered for a client that stops reading.
         sink: res ?? null,
-        tokenVersion: user.tv ?? 0, sid: user.sid ?? null,
+        tokenVersion: user.tv ?? 0,
+        sid: user.sid ?? null,
         // Impersonation tokens have no registry session and cannot
         // refresh: bound the stream by the JWT expiry and by the
         // impersonating owner staying active (sweep-enforced).
@@ -1365,7 +1761,10 @@ export class PushController {
    *  configured flag to hide the toggle when push is not set up. */
   @Get('vapid-public-key')
   vapidPublicKey() {
-    return { configured: this.push.configured(), publicKey: this.push.vapidPublicKey() };
+    return {
+      configured: this.push.configured(),
+      publicKey: this.push.vapidPublicKey(),
+    };
   }
 
   @UseGuards(JwtAuthGuard)

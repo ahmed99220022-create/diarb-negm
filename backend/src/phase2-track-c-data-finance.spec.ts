@@ -79,10 +79,10 @@ describe('phase2 track C: vendor-money doors are cross-process serialised', () =
     for (const door of [
       'this.markCashPaidLocked(id, admin, opts)',
       'this.recordSubscriptionPaymentLocked(id, admin, dto)',
-      'this.markCommissionCashPaidLocked(vendorId, admin, amount, method, idempotencyKey)',
+      'this.markCommissionCashPaidLocked(\n          vendorId,\n          admin,\n          amount,\n          method,\n          idempotencyKey,\n        )',
       // Batch2 ADM-010: confirm requires an audit reason, threaded
       // through the locked door; withVendorMoneyLock still wraps it.
-      'this.confirmSubscriptionReceiptLocked(admin, id, String(reason).trim())',
+      'this.confirmSubscriptionReceiptLocked(\n            admin,\n            id,\n            String(reason).trim(),\n          )',
     ]) {
       const idx = people.indexOf(door);
       expect(idx).toBeGreaterThan(-1);
