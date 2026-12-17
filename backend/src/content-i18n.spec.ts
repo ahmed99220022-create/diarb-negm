@@ -224,7 +224,9 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     const src = (rel: string) => fs.readFileSync(
       path.join(__dirname, rel), 'utf8');
     const jobs = src('jobs/jobs.module.ts');
-    expect(jobs).toContain('title: j.title, titleAr: j.titleAr ?? null, titleEn: j.titleEn ?? null');
+    expect(jobs).toMatch(
+      /title: j\.title,\s*titleAr: j\.titleAr \?\? null,\s*titleEn: j\.titleEn \?\? null/,
+    );
     expect(jobs).toContain('companyNameEn: j.companyNameEn ?? null');
     expect(jobs).toContain('titleEn: s.titleEn ?? null');
     expect(src('banners/banners.module.ts')).toMatch(
