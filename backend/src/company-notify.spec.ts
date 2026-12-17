@@ -139,7 +139,7 @@ describe('R4-D454 هوية الحدث: كيان+مرحلة لا عنوان', () 
     const tables = baseTables();
     const ds = fakeDs(tables);
     const before = await notificationEventKey(ds, 'delivery', { deliveryId: 'delivery-1' });
-    tables.get(Delivery)[0].status = 'on_way';
+    tables.get(Delivery)![0].status = 'on_way';
     const after = await notificationEventKey(ds, 'delivery', { deliveryId: 'delivery-1' });
     expect(before).toBe('deliveryId:delivery-1:accepted');
     expect(after).toBe('deliveryId:delivery-1:on_way');

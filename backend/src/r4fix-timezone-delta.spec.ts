@@ -117,7 +117,7 @@ describe('R4-D423 دلتا — أول نشر بلا علامة: تهيئة وت�
       alreadySettled: true, markerInitialized: true,
     });
     expect(state.statements).toHaveLength(0);
-    expect(svc.notify).not.toHaveBeenCalled();
+    expect((svc as any).notify).not.toHaveBeenCalled();
     expect(state.marker()).toBe('2026-12');
     // باقي الشهر: سكوت، لا إعادة محاولة توسّم الكسب الحالي.
     const again: any = await svc.runMonthlyCommissionSettlement();
@@ -184,7 +184,7 @@ describe('R4-D423 دلتا — فشل منتصف التسوية يُستأنف �
       marker: '2026-11',
     });
     // notify يرمي عند v2 بعد إنشاء كشفه — v3 لا يُعالَج أصلًا.
-    (svc.notify as jest.Mock).mockImplementation(async (ownerId: string) => {
+    ((svc as any).notify as jest.Mock).mockImplementation(async (ownerId: string) => {
       if (ownerId === 'u-v2') throw new Error('notify boom');
       return {};
     });
@@ -194,7 +194,7 @@ describe('R4-D423 دلتا — فشل منتصف التسوية يُستأنف �
     expect(state.marker()).toBe('2026-11');
     // الاستئناف: لا اختصار «أي كشف موجود» — v3 يُكشَف،
     // والموجود لا يتكرر ولا يُشعَر ثانية.
-    (svc.notify as jest.Mock).mockImplementation(async () => ({}));
+    ((svc as any).notify as jest.Mock).mockImplementation(async () => ({}));
     const resumed: any = await svc.runMonthlyCommissionSettlement();
     expect(resumed).toMatchObject({ period: '2026-12', created: 1, alreadySettled: false });
     expect(state.statements).toHaveLength(3);
@@ -202,7 +202,7 @@ describe('R4-D423 دلتا — فشل منتصف التسوية يُستأنف �
     expect(state.statements.find((s) => s.vendorId === 'v3'))
       .toMatchObject({ period: '2026-12', amount: 300 });
     expect(state.marker()).toBe('2026-12');
-    const notifiedOwners = (svc.notify as jest.Mock).mock.calls.map((c) => c[0]);
+    const notifiedOwners = ((svc as any).notify as jest.Mock).mock.calls.map((c) => c[0]);
     expect(notifiedOwners.filter((o) => o === 'u-v1')).toHaveLength(1);
     expect(notifiedOwners.filter((o) => o === 'u-v3')).toHaveLength(1);
     // وبعد الاكتمال: سكوت تام.

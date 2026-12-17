@@ -60,7 +60,7 @@ describe('Fix D §7: updateRole SSE resync', () => {
     expect(w.closeUser.mock.calls).toEqual([
       ['h1', 'permissions-changed'], ['h2', 'permissions-changed'],
     ]);
-    const where = (w.usersFind.mock.calls[0][0] as { where: unknown[] }).where;
+    const where = ((w.usersFind.mock.calls as unknown[][])[0][0] as { where: unknown[] }).where;
     expect(where).toContainEqual({ customRoleId: ROLE_ID });
     expect(where).toContainEqual({ customRoleId: 'role-support' });
   });
@@ -69,7 +69,7 @@ describe('Fix D §7: updateRole SSE resync', () => {
     const w = world('vendor');
     await (AdminService.prototype.updateRole as never as Function)
       .call(w.fakeThis, ROLE_ID, { permissions: ['b'] }, admin);
-    const where = (w.usersFind.mock.calls[0][0] as { where: unknown[] }).where;
+    const where = ((w.usersFind.mock.calls as unknown[][])[0][0] as { where: unknown[] }).where;
     expect(where).toContainEqual({ role: 'vendor' });
     expect(w.closeUser).toHaveBeenCalledTimes(2);
   });

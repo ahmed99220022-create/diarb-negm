@@ -108,6 +108,7 @@ describe('finish-32 — ads / jobs / support', () => {
   let fieldResId: string;
   let bookingDate: string;
   let baseAdRevenue = 0;
+  let baseAdPending = 0;
   let baseFinanceAd = 0;
   let vendorBId: string;
   let ownerJobId: string;
@@ -135,6 +136,7 @@ describe('finish-32 — ads / jobs / support', () => {
     const rep = await get('/ads/report', admin);
     expect(rep.status).toBe(200);
     baseAdRevenue = Number((rep.body as any).revenuePaidTotal ?? 0);
+    baseAdPending = Number((rep.body as any).revenuePending ?? 0);
     const fin = await get('/finance/report', admin);
     expect(fin.status).toBe(200);
     baseFinanceAd = Number((fin.body as any).totals?.adRevenue ?? 0);
@@ -258,8 +260,11 @@ describe('finish-32 — ads / jobs / support', () => {
     });
     expect([200, 201]).toContain(status);
     expiredAd = body;
+    // A2-05 (2026-12-17): approving AFTER the period ended used to
+    // verify payment and book ledger revenue for a period that never
+    // serves. Approval is now blocked; the ad stays pending/unserved.
     const ok = await req('POST', `/ads/${expiredAd.id}/review`, admin, { status: 'approved' });
-    expect([200, 201]).toContain(ok.status);
+    expect(ok.status).toBe(400);
     const active = await get('/ads/active');
     expect((active.body as any[]).some((a: any) => a.id === expiredAd.id)).toBe(false);
     const future = await req('POST', '/ads', admin, {
@@ -287,25 +292,27 @@ describe('finish-32 — ads / jobs / support', () => {
   });
 
   it('ADS-09: ads revenue is in the ad report AND in finance (report totals + ledger AD- rows)', async () => {
-    // Verified so far: main 200 + expired 200 = 400 (idem still pending — finance audit: revenue on verification only).
+    // Verified so far: main 200 only (A2-05: the expired ad's approval
+    // is blocked, so its 200 stays pending with the idem ad's 200 —
+    // revenue on verification only, never after the period).
     const rep = await get('/ads/report', admin);
     expect(rep.status).toBe(200);
-    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(400);
-    expect(Number((rep.body as any).revenuePending) - 0).toBe(200); // idem ad still pending
-    expect(Number((rep.body as any).approvedCampaignsRevenue)).toBe(200 + 200);
+    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(200);
+    expect(Number((rep.body as any).revenuePending) - baseAdPending).toBe(400); // idem + expired still pending (delta: seed pending ads exist)
+    expect(Number((rep.body as any).approvedCampaignsRevenue)).toBe(200);
     const fin = await get('/finance/report', admin);
     expect(fin.status).toBe(200);
-    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(400);
+    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(200);
     const adLines = ((fin.body as any).lines as any[]).filter((l: any) => l.kind === 'ad');
-    expect(adLines.length).toBe(2);
-    expect(adLines.reduce((s: number, l: any) => s + Number(l.amount), 0)).toBe(400);
+    expect(adLines.length).toBe(1);
+    expect(adLines.reduce((s: number, l: any) => s + Number(l.amount), 0)).toBe(200);
     const ledger = await get('/finance/ledger', admin);
     expect(ledger.status).toBe(200);
     // The ledger returns {items, total, truncated} (finance-reports
     // paging slice) — the old `.rows` read was stale since that slice.
     const adRows = (((ledger.body as any).items ?? (ledger.body as any).rows ?? (ledger.body as any[])) as any[]).filter((r: any) => r.kind === 'ad');
-    expect(adRows.length).toBe(2);
-    expect(adRows.reduce((s: number, r: any) => s + Number(r.amount), 0)).toBe(400);
+    expect(adRows.length).toBe(1);
+    expect(adRows.reduce((s: number, r: any) => s + Number(r.amount), 0)).toBe(200);
   });
 
   it('ADS-10: owner can change the single package price; new creations follow the new price; restore after', async () => {
@@ -372,7 +379,7 @@ describe('finish-32 — ads / jobs / support', () => {
     expect(gone.status).toBe(404);
     // Finance follows the reversal too.
     const fin = await get('/finance/report', admin);
-    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(400); // main 200 + expired 200
+    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(200); // main 200 only (expired approval blocked, A2-05)
   });
 
   // ---------------- JOBS (D8 re-verify) ----------------

@@ -2898,7 +2898,12 @@ export class OpsService {
       return (a.adType != null && CARS_SALE_AD_TYPES.includes(a.adType))
         || (carsCat != null && a.targetSectionId === carsCat.id);
     };
-    const paidOnly = all.filter((a) => isFreeAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid'));
+    // A2-05 (2026-12-17): serving requires CONFIRMED payment — a
+    // 'receipt_submitted' (unverified) approved row used to serve
+    // publicly. Only 'verified'/'paid' serve; free listings keep
+    // their approval-only gate.
+    const paidOnly = all.filter((a) => isFreeAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0
+      && (a.paymentStatus === 'verified' || a.paymentStatus === 'paid')));
     // ترقيم صفحات بعد كل المرشحات (مدفوع/تاريخ/نوع/منطقة).
     return paginateArray(paidOnly.filter((a) => {
       const start = toDay(a.startsAt);
@@ -2916,8 +2921,10 @@ export class OpsService {
         // 'الكل', targets everywhere and matches any area filter).
         (!type || a.adType === type) &&
         (!area || area === 'الكل' || !a.area || a.area === 'الكل' || a.area === area) &&
-        (!start || start <= today) &&
-        (!end || end >= today)
+        // A2-05: a dateless approved row served forever; a paid/free
+        // period must be bounded and current to serve.
+        (!!start && start <= today) &&
+        (!!end && end >= today)
       );
     }).map((a) => {
       // A FREE ad (no package price and no payment recorded) is NOT
@@ -3036,9 +3043,33 @@ export class OpsService {
     // an unpaid ad (or one with no receipt) can never be approved
     // into public visibility, even a legacy pre-R35 row. Free
     // listings are exempt (D-80) — their D-01 gate above decides.
+    // A2-05 (2026-12-17): banned is terminal for approval — a banned
+    // ad used to resurrect to approved+verified with a fresh ledger
+    // row. (Reject/stop remain owner corrections; approval does not.)
+    if (status === 'approved' && a.status === 'banned') {
+      throw new BadRequestException('الإعلان ده محظور — الحظر نهائي وماينفعش يتعتمد بعده');
+    }
+    // A2-05: period sanity for EVERY approval (free listings too).
+    if (status === 'approved') {
+      const _today = dayStr(new Date())!;
+      const _start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
+      const _end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+      if (_start && _end && _end < _start) {
+        throw new BadRequestException('الإعلان ده ماينفعش يتعتمد: تاريخ نهايته قبل تاريخ بدايته');
+      }
+      if (_end && _end < _today) {
+        throw new BadRequestException('الإعلان ده ماينفعش يتعتمد: فترته انتهت خلاص — اعمل إعلان جديد بفترة جديدة');
+      }
+    }
     if (status === 'approved' && !_r35isEstate) {
       if (a.paidAmount == null || Number(a.paidAmount) <= 0 || !a.receiptNumber || a.paymentStatus === 'unpaid') {
         throw new BadRequestException('الإعلان ده ماينفعش يتعتمد: ما اتدفعش وقت إنشائه (محتاج إيصال دفع)');
+      }
+      // A2-05: partial payment is not the package price — approving
+      // 1 EGP against a 200 EGP package verified it and booked
+      // revenue. The confirmed amount must cover the price.
+      if (Number(a.paidAmount) < Number(a.price)) {
+        throw new BadRequestException(`الإعلان ده ماينفعش يتعتمد: المدفوع (${Number(a.paidAmount)} جنيه) أقل من سعر الباقة (${Number(a.price)} جنيه)`);
       }
       // D3 backstop: an approved ad without dates would live forever.
       if (!a.startsAt || !a.endsAt) {
@@ -3312,7 +3343,14 @@ export class OpsService {
     const today = dayStr(new Date())!;
     const start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
     const end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
-    if (a.status !== 'approved' || (start && start > today) || (end && end < today)) {
+    // A2-05: same serving predicate as activeAds — approved, bounded
+    // current period, and (for a paid package) CONFIRMED payment.
+    // An unpaid/unverified approved row used to collect impressions.
+    const paidPackage = Number(a.price) > 0;
+    const paymentConfirmed = a.paidAmount != null && Number(a.paidAmount) > 0
+      && (a.paymentStatus === 'verified' || a.paymentStatus === 'paid');
+    if (a.status !== 'approved' || !start || !end || start > today || end < today
+      || (paidPackage && !paymentConfirmed)) {
       throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
     }
     this.limiter ??= sharedLimiter();
@@ -3388,47 +3426,19 @@ export class OpsService {
    *  The backfill only touches campaigns that still exist, so it can
    *  never resurrect a reversed row (the campaign row is gone). */
   async adReport() {
-    // Fix round 9, N7 — one-time ledger heal, also lazy here (same
-    // pattern as cleanupOrphanSubscriptions on the subscribers reads):
-    // orphan ledger rows whose campaign is gone are swept, keeping only
-    // the earliest one. Idempotent; a no-op once the ledger is clean.
-    await this.healAdLedger();
+    // A2 reverify (Hassan, 2026-12-17): a READ must never create or
+    // delete a ledger entry. The lazy heal + backfill that used to
+    // run here turned a mere report read (even repeated/concurrent
+    // reads) into a ledger write; revenue is now summed from the
+    // EXISTING ledger only. Entries are created exactly once at
+    // approval (reviewAd, unique adId) and reversed on reject/ban/
+    // delete; orphan sweeping stays a boot-time heal (main.ts).
     const all = await this.ads.find();
-    const paid = (a: AdCampaign) =>
-      a.paidAmount != null ? Number(a.paidAmount) : Number(a.price);
     const live = all.filter((a) => a.status === 'approved' || a.status === 'stopped');
     const approved = all.filter((a) => a.status === 'approved');
-    // Fix round 7, N7 — backfill the ledger from campaigns that were
-    // created before it existed (idempotent: one row per adId).
     const existingLedger = await this.adPayments.find();
-    const ledgerAdIds = new Set(existingLedger.map((p) => p.adId).filter(Boolean));
-    let backfilled = false;
-    for (const a of all) {
-      // Finance audit #4: backfill only campaigns that actually went
-      // live with a receipt — pending/rejected paidAmount invented
-      // revenue from an unverified claim.
-      if ((a.status === 'approved' || a.status === 'stopped')
-        && a.receiptNumber && a.paymentStatus !== 'unpaid'
-        && a.paidAmount != null && Number(a.paidAmount) > 0 && !ledgerAdIds.has(a.id)) {
-        try {
-          await this.adPayments.save(this.adPayments.create({
-            adId: a.id, vendorId: a.vendorId,
-            amount: Number(a.paidAmount), paidAt: a.paidAt ?? a.createdAt, source: 'backfill',
-          }));
-        } catch (e) {
-          // Phase2 track C: UQ_ad_payments_ad_id — reviewAd (or a
-          // concurrent report) recorded it first; backfill is done.
-          const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
-            ?? (e as { code?: string }).code;
-          if (!(e instanceof QueryFailedError && code === '23505')) throw e;
-        }
-        ledgerAdIds.add(a.id);
-        backfilled = true;
-      }
-    }
-    const ledgerAll = backfilled ? await this.adPayments.find() : existingLedger;
     const liveIds = new Set(live.map((a) => a.id));
-    const ledger = ledgerAll.filter((p) => p.adId && liveIds.has(p.adId));
+    const ledger = existingLedger.filter((p) => p.adId && liveIds.has(p.adId));
     const revenuePaidTotal = ledger.reduce((s, p) => s + Number(p.amount), 0);
     return {
       total: all.length,
@@ -3437,12 +3447,8 @@ export class OpsService {
       totalImpressions: all.reduce((s, a) => s + a.impressions, 0),
       totalClicks: all.reduce((s, a) => s + a.clicks, 0),
       revenueAds: revenuePaidTotal,
-      // LEDGER (reversed on campaign delete) — money actually received
-      // for campaigns that still exist.
       revenuePaidTotal,
       paidCampaignsEver: ledger.length,
-      // LIVE (0 when there are 0 campaigns) — the "sum of approved
-      // campaigns" card must read THESE, not the ledger totals.
       approvedCampaignsRevenue: ledger.filter((p) => { const a = all.find((x) => x.id === p.adId); return a?.status === 'approved' && !(a.endsAt && new Date(a.endsAt).getTime() < Date.now()); }).reduce((s, p) => s + Number(p.amount), 0),
       livePaidCampaigns: live.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0).length,
       revenuePending: all.filter((a) => a.status === 'pending').reduce((s, a) => s + (a.paidAmount != null ? Number(a.paidAmount) : 0), 0),

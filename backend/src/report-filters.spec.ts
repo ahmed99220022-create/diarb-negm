@@ -2,9 +2,13 @@ import { resolveReportFilters, parseClockTime, financeRowMatches, hasNarrowRepor
 
 const data = {
   vendors: [
-    { id: 'v1', ownerId: 'u1', nameAr: 'مطعم الشيف', nameEn: 'Chef' },
-    { id: 'v2', ownerId: 'u1', nameAr: 'صيدلية الشيف', nameEn: null },
-    { id: 'v3', ownerId: 'u2', nameAr: 'محل النور', nameEn: null },
+    { id: 'v1', ownerId: 'u1', categoryId: 'cat-rest', nameAr: 'مطعم الشيف', nameEn: 'Chef' },
+    { id: 'v2', ownerId: 'u1', categoryId: 'cat-pharm', nameAr: 'صيدلية الشيف', nameEn: null },
+    { id: 'v3', ownerId: 'u2', categoryId: 'cat-rest', nameAr: 'محل النور', nameEn: null },
+  ],
+  categories: [
+    { id: 'cat-rest', slug: 'restaurants', nameAr: 'المطاعم' },
+    { id: 'cat-pharm', slug: 'pharmacies', nameAr: 'الصيدليات' },
   ],
   users: [
     { id: 'u1', fullName: 'أحمد الشيف' }, { id: 'u2', fullName: 'محمود النور' },
@@ -90,7 +94,8 @@ describe('financeRowMatches (Slice B finance report/ledger filters)', () => {
   it('hasNarrowReportFilters detects every dimension', () => {
     expect(hasNarrowReportFilters({})).toBe(false);
     expect(hasNarrowReportFilters({ vendorName: ' ' })).toBe(false);
-    for (const k of ['vendorName','activity','activityId','customerId','customerName',
+    for (const k of ['vendorName','activity','activityId','vendorId','ownerId','category',
+      'customerId','customerName',
       'courierId','courierName','companyId','companyName','company','timeFrom','timeTo']) {
       expect(hasNarrowReportFilters({ [k]: 'x' })).toBe(true);
     }
@@ -113,6 +118,24 @@ describe('financeRowMatches (Slice B finance report/ledger filters)', () => {
     expect(financeRowMatches(
       resolveReportFilters({ courierId: 'c1', companyId: 'co1' }, data), companyPayRow)).toBe(false);
     expect(financeRowMatches(resolveReportFilters({ companyName: 'لا يوجد' }, data), orderRow)).toBe(false);
+  });
+  it('A2-06 vendorId/ownerId/category narrow and intersect (were echoed, never applied)', () => {
+    expect([...resolveReportFilters({ vendorId: 'v1' }, data).vendorNameIds!]).toEqual(['v1']);
+    // vendorId as owning user id = all his activities.
+    expect([...resolveReportFilters({ vendorId: 'u1' }, data).vendorNameIds!].sort())
+      .toEqual(['v1', 'v2']);
+    expect([...resolveReportFilters({ ownerId: 'u2' }, data).vendorNameIds!]).toEqual(['v3']);
+    expect([...resolveReportFilters({ category: 'restaurants' }, data).vendorNameIds!].sort())
+      .toEqual(['v1', 'v3']);
+    expect([...resolveReportFilters({ category: 'cat-pharm' }, data).vendorNameIds!]).toEqual(['v2']);
+    expect([...resolveReportFilters({ category: 'المطاعم' }, data).vendorNameIds!].sort())
+      .toEqual(['v1', 'v3']);
+    expect(resolveReportFilters({ category: 'no-such' }, data).vendorNameIds!.size).toBe(0);
+    expect(resolveReportFilters({ vendorId: 'no-such' }, data).vendorNameIds!.size).toBe(0);
+    expect([...resolveReportFilters(
+      { category: 'restaurants', ownerId: 'u1' }, data).vendorNameIds!]).toEqual(['v1']);
+    expect(financeRowMatches(resolveReportFilters({ category: 'pharmacies' }, data), orderRow))
+      .toBe(false);
   });
   it('time window inclusive; timeless rows excluded under a time filter', () => {
     const f = resolveReportFilters({ timeFrom: '10:30', timeTo: '10:30' }, data);

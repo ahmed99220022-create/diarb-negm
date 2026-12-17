@@ -162,7 +162,7 @@ describe('R4-D460+D462 train 19: PATCH update DTOs carry Min + caps together', (
   // overflow 500. Every case below must fail validation, and the
   // negative cases must keep their Arabic @Min message (Min + cap).
   it('delivery-fee PATCH: fee 1e12 caps, fee -1 keeps Arabic Min, name 100k caps', async () => {
-    const { UpdateDeliveryFeeDto } = await import('./admin/admin.module');
+    const { UpdateDeliveryFeeDto } = await import('./admin/admin.module' as string);
     const big = Object.assign(new UpdateDeliveryFeeDto(), { fee: 1e12, etaMin: 1e9 });
     expect(await constraintsOf(big, 'fee')).toContain('max');
     expect(await constraintsOf(big, 'etaMin')).toContain('max');
@@ -176,7 +176,7 @@ describe('R4-D460+D462 train 19: PATCH update DTOs carry Min + caps together', (
   });
 
   it('resource PATCH: prices 1e12 cap, name 100k caps, arrays cap', async () => {
-    const { UpdateResourceDto } = await import('./commerce/commerce.module');
+    const { UpdateResourceDto } = await import('./commerce/commerce.module' as string);
     const dto = Object.assign(new UpdateResourceDto(), {
       pricePerUnit: 1e12, dayPricePerUnit: 1e12, nightPricePerUnit: 1e12,
       depositAmount: 1e12, nightFromHour: 99, nameAr: 'ا'.repeat(100000),
@@ -194,11 +194,11 @@ describe('R4-D460+D462 train 19: PATCH update DTOs carry Min + caps together', (
   });
 
   it('banner/category/product/plan PATCH DTOs cap like create', async () => {
-    const { UpdateBannerDto } = await import('./banners/banners.module');
+    const { UpdateBannerDto } = await import('./banners/banners.module' as string);
     const banner = Object.assign(new UpdateBannerDto(), { title: 'ا'.repeat(100000), sortOrder: 1e12 });
     expect(await constraintsOf(banner, 'title')).toContain('maxLength');
     expect(await constraintsOf(banner, 'sortOrder')).toContain('max');
-    const { UpdateCategoryDto, UpdateProductDto } = await import('./catalog/catalog.module');
+    const { UpdateCategoryDto, UpdateProductDto } = await import('./catalog/catalog.module' as string);
     const cat = Object.assign(new UpdateCategoryDto(), { nameAr: 'ا'.repeat(100000), sortOrder: 1e12 });
     expect(await constraintsOf(cat, 'nameAr')).toContain('maxLength');
     expect(await constraintsOf(cat, 'sortOrder')).toContain('max');
@@ -206,7 +206,7 @@ describe('R4-D460+D462 train 19: PATCH update DTOs carry Min + caps together', (
     expect(await constraintsOf(prod, 'price')).toContain('max');
     expect(await constraintsOf(prod, 'oldPrice')).toContain('max');
     expect(await constraintsOf(prod, 'categoryId')).toContain('maxLength');
-    const { UpdatePlanDto } = await import('./people/people.module');
+    const { UpdatePlanDto } = await import('./people/people.module' as string);
     const plan = Object.assign(new UpdatePlanDto(), { priceMonthly: 1e12, nameAr: 'ا'.repeat(100000) });
     expect(await constraintsOf(plan, 'priceMonthly')).toContain('max');
     expect(await constraintsOf(plan, 'nameAr')).toContain('maxLength');
@@ -216,7 +216,7 @@ describe('R4-D460+D462 train 19: PATCH update DTOs carry Min + caps together', (
 
   it('ops PATCH DTOs cap like create (role/task/department/employee)', async () => {
     const { UpdateTeamMemberDto, UpdateTaskDto, UpdateDepartmentDto, UpdateEmployeeDto } =
-      await import('./ops/ops.module');
+      await import('./ops/ops.module' as string);
     const team = Object.assign(new UpdateTeamMemberDto(), {
       role: 'ا'.repeat(100000), permissions: Array.from({ length: 201 }, () => 'x'),
     });
@@ -228,7 +228,7 @@ describe('R4-D460+D462 train 19: PATCH update DTOs carry Min + caps together', (
     expect(await constraintsOf(dept, 'nameAr')).toContain('maxLength');
     const emp = Object.assign(new UpdateEmployeeDto(), { jobTitle: 'ا'.repeat(100000) });
     expect(await constraintsOf(emp, 'jobTitle')).toContain('maxLength');
-    const { UpdateRoleDto } = await import('./admin/admin.module');
+    const { UpdateRoleDto } = await import('./admin/admin.module' as string);
     const role = Object.assign(new UpdateRoleDto(), { name: 'ا'.repeat(100000) });
     expect(await constraintsOf(role, 'name')).toContain('maxLength');
   });

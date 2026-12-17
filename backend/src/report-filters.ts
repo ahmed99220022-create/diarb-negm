@@ -66,7 +66,8 @@ export interface ResolvedReportFilters {
   narrowActive: boolean;
 }
 
-type VendorRow = { id: string; ownerId: string; nameAr?: string | null; nameEn?: string | null };
+type VendorRow = { id: string; ownerId: string; categoryId?: string | null; nameAr?: string | null; nameEn?: string | null };
+type CategoryRow = { id: string; slug?: string | null; nameAr?: string | null };
 type UserRow = { id: string; fullName?: string | null };
 type CourierRow = { id: string; userId: string; company?: string | null; companyId?: string | null };
 type CompanyRow = { id: string; name?: string | null };
@@ -76,7 +77,7 @@ const intersect = (a: Set<string> | null, b: Set<string>): Set<string> =>
 
 export function resolveReportFilters(
   opts: ReportFilterOpts,
-  data: { vendors: VendorRow[]; users: UserRow[]; couriers: CourierRow[]; companies: CompanyRow[] },
+  data: { vendors: VendorRow[]; users: UserRow[]; couriers: CourierRow[]; companies: CompanyRow[]; categories?: CategoryRow[] },
 ): ResolvedReportFilters {
   const userById = new Map(data.users.map((u) => [u.id, u]));
   let vendorNameIds: Set<string> | null = null;
@@ -95,6 +96,32 @@ export function resolveReportFilters(
   if (opts.activityId?.trim()) {
     vendorNameIds = intersect(vendorNameIds,
       new Set(data.vendors.filter((v) => v.id === opts.activityId!.trim()).map((v) => v.id)));
+  }
+  // A2-06 (2026-12-17): vendorId/ownerId/category were echoed in the
+  // finance report/ledger `filters` but never applied there (only in
+  // receivables) — a supplied filter returned the UNFILTERED records.
+  // Same intersection rule as every other dimension: a filter that
+  // matches nothing matches NOTHING. Category accepts id, slug or
+  // Arabic name (the receivables spelling).
+  if (opts.vendorId?.trim()) {
+    // A vendor row id, or an owning user's id (all his activities) —
+    // the admin reports' documented spelling, kept identical here.
+    const vid = opts.vendorId.trim();
+    vendorNameIds = intersect(vendorNameIds,
+      new Set(data.vendors.filter((v) => v.id === vid || v.ownerId === vid).map((v) => v.id)));
+  }
+  if (opts.ownerId?.trim()) {
+    vendorNameIds = intersect(vendorNameIds,
+      new Set(data.vendors.filter((v) => v.ownerId === opts.ownerId!.trim()).map((v) => v.id)));
+  }
+  if (opts.category?.trim()) {
+    const raw = opts.category.trim();
+    const cat = (data.categories ?? []).find((c) => c.id === raw
+      || (c.slug ?? '').toLowerCase() === raw.toLowerCase()
+      || (c.nameAr ?? '').trim() === raw);
+    vendorNameIds = intersect(vendorNameIds, new Set(cat
+      ? data.vendors.filter((v) => v.categoryId === cat.id).map((v) => v.id)
+      : []));
   }
 
   let customerIds: string[] | null = null;
@@ -191,6 +218,7 @@ export function reportFiltersEcho(opts: ReportFilterOpts, categoryId: string | n
 /** True when any narrow (non-date) report filter was supplied. */
 export function hasNarrowReportFilters(opts: ReportFilterOpts): boolean {
   return !!(opts.vendorName?.trim() || opts.activity?.trim() || opts.activityId?.trim()
+    || opts.vendorId?.trim() || opts.ownerId?.trim() || opts.category?.trim()
     || opts.customerId?.trim() || opts.customerName?.trim()
     || opts.courierId?.trim() || opts.courierName?.trim()
     || opts.companyId?.trim() || opts.companyName?.trim() || opts.company?.trim()
