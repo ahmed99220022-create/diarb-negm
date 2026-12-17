@@ -103,8 +103,9 @@ describe('owner wallet/subs direct routes', () => {
 
 describe('transaction extras before listing grid; gov steps; anchors', () => {
   it('cat page puts transaction extras first', () => {
-    // T1 REVISE: homesvc/transport/gov landings are discovery-first; transaction extras first only where booking/contact is the entry
-    expect(HTML).toContain("var extrasFirst = ['doctors','outings','edu','estate','cars','classified'].indexOf(c.id) > -1");
+    // T1 REVISE: homesvc/transport landings are discovery-first; transaction extras first only where booking/contact is the entry.
+    // R3-TXID (cus-067): gov joined extras-first — its request hero is the transaction, directory below.
+    expect(HTML).toContain("var extrasFirst = ['doctors','outings','edu','estate','cars','classified','gov'].indexOf(c.id) > -1");
   });
   it('gov service steps + write-review/book anchors exist', () => {
     expect(HTML).toContain('id="gov-service"');

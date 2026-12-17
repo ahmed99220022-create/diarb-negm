@@ -6182,7 +6182,9 @@ function bookingHTML(b){
   var isOut = !!(S.outings && S.outings[b.id]);
   var f = isOut ? S.outings[b.id] : S.fields[b.id];
   var placeWord = isOut ? 'مكان الألعاب' : 'الملعب';
-  var h = '<div class="form-grid">'
+  var h = (typeof dnStepperHTML==='function' ? dnStepperHTML([dnPick('اختر اليوم والفترة','Pick day & slot'), dnPick('راجع السعر وخطة الدفع','Review price & payment plan'), dnPick('التأكيد','Confirmation')], BK.start===null?0:1, dnPick('خطوات الحجز','Booking steps')) : '')
+    + ((typeof w3BookingPolicyNoteHTML==='function') ? w3BookingPolicyNoteHTML(b, null, null, dnPick('الحضور','arrival')) : '')
+    + '<div class="form-grid">'
     + '<div class="field"><label for="bk-date">تاريخ الحجز</label><input id="bk-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+BK.date+'" onchange="BK.date=this.value;BK.start=null;w1BkDateChanged()" onblur="w2BkDateBlur(this)" /></div>'
     + '<div class="field"><label>عدد الساعات (1–3)</label><div class="radio-cards">'
     + [1,2,3].map(function(n){ return '<label class="radio-card"><input type="radio" name="bk-hours" value="'+n+'"'+(BK.hours===n?' checked':'')+' onchange="BK.hours='+n+';refreshBkZone()" /> '+n+(n===1?' ساعة':(n===2?' ساعتان':' ساعات'))+'</label>'; }).join('')
@@ -16345,6 +16347,45 @@ function outingsSubtypeOf(b){
 /* فلتر نوع المكان في صفحة القسم: '' = الكل، وإلا مفتاح نوع أو 'other'
    (أي نوع حر غير الثلاثة المعروفة). */
 var OUTINGS_SUBTYPE_FILTER = '';
+/* R3-TXID (cus-034/046/052/067/076/085): transaction hero — the
+   booking/request journey itself is the first thing on the screen,
+   the directory/list stays below it. */
+function dnTxHeroHTML(key, title, steps, idx, body){
+  return '<section class="card form-card" data-tx-hero="'+key+'" style="margin-bottom:14px;border-inline-start:6px solid #5f7290;padding:16px 18px">'
+    + '<h2 style="margin:0 0 8px;font-size:1.25rem">'+esc(title)+'</h2>'
+    + (typeof dnStepperHTML==='function' ? dnStepperHTML(steps, idx, title) : '')
+    + body + '</section>';
+}
+var DN_OUT_TX = {biz:'', date:'', hours:1};
+function dnOutTxGo(){
+  var bizEl = document.getElementById('out-tx-biz');
+  var dateEl = document.getElementById('out-tx-date');
+  var hoursEl = document.getElementById('out-tx-hours');
+  var bid = bizEl ? bizEl.value : DN_OUT_TX.biz;
+  if(!bid){ toast(dnPick('اختر مكان الألعاب الأول.','Choose the games venue first.'), true); return; }
+  BK = {biz:bid, date:(dateEl && dateEl.value) || dateISO(0), start:null, hours:parseInt(hoursEl ? hoursEl.value : '1', 10) || 1};
+  goBiz(bid);
+  setTimeout(function(){ var z=document.getElementById('bkZone'); if(z && z.scrollIntoView) z.scrollIntoView({behavior:'smooth', block:'start'}); }, 120);
+}
+function dnOutingsTxHeroHTML(){
+  var venues = (S.businesses||[]).filter(function(b){ return b.cat==='outings' && b.active; });
+  if(!venues.length) return '';
+  var cur = venues.filter(function(b){ return b.id===DN_OUT_TX.biz; })[0] || venues[0];
+  DN_OUT_TX.biz = cur.id;
+  var o = (S.outings && S.outings[cur.id]) || null;
+  var date = DN_OUT_TX.date || dateISO(0);
+  var body = '<div class="form-grid">'
+    + '<div class="field"><label for="out-tx-biz">'+dnPick('مكان الألعاب','Games venue')+'</label><select id="out-tx-biz" onchange="DN_OUT_TX.biz=this.value;render()">'
+    + venues.map(function(b){ return '<option value="'+esc(b.id)+'"'+(b.id===cur.id?' selected':'')+'>'+esc(b.name)+' — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="out-tx-date">'+dnPick('يوم الحجز','Booking day')+'</label><input id="out-tx-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+esc(date)+'" onchange="DN_OUT_TX.date=this.value" /></div>'
+    + '<div class="field"><label for="out-tx-hours">'+dnPick('عدد الساعات','Hours')+'</label><select id="out-tx-hours" onchange="DN_OUT_TX.hours=parseInt(this.value,10)||1">'
+    + [1,2,3].map(function(n){ return '<option value="'+n+'"'+(DN_OUT_TX.hours===n?' selected':'')+'>'+n+' '+dnPick(n===1?'ساعة':'ساعات', n===1?'hour':'hours')+'</option>'; }).join('') + '</select></div></div>'
+    + (o ? '<div class="kv" style="margin-top:8px"><span>'+dnPick('سعر الساعة','Hourly price')+'</span><b class="price">'+((o.dayPrice!=null && Number(o.dayPrice)>0) ? egp(o.dayPrice) : '…')+' '+dnPick('نهاري','daytime')+' / '+((o.nightPrice!=null && Number(o.nightPrice)>0) ? egp(o.nightPrice) : '…')+' '+dnPick('ليلي','night')+'</b></div>' : '')
+    + '<p class="small muted" style="margin:6px 0 0">'+dnPick('الخطوة الجاية: اختر فترة متاحة في صفحة المكان، وسيظهر الإجمالي وخطة الدفع (كامل/جزئي حسب سياسة صاحب المكان) قبل التأكيد.','Next: pick an available slot on the venue page; the total and payment plan (full/partial per the venue policy) appear before you confirm.')+'</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="dnOutTxGo()">'+dnPick('اختر الفترة وأكّد الحجز','Pick a slot and confirm the booking')+'</button></div>';
+  return dnTxHeroHTML('outings', dnPick('احجز مكان ألعاب — ابدأ الحجز','Book a games venue — start your booking'),
+    [dnPick('المكان واليوم','Venue & day'), dnPick('الفترة والسعر','Slot & price'), dnPick('الدفع والتأكيد','Payment & confirmation')], 0, body);
+}
 function outingsExtraHTML(){
   var counts = {all:0, kids_play:0, playstation:0, bowling:0, other:0};
   (S.businesses||[]).forEach(function(b){
@@ -16358,7 +16399,7 @@ function outingsExtraHTML(){
     var on = OUTINGS_SUBTYPE_FILTER===val;
     return '<button class="btn btn-sm'+(on ? ' btn-green' : ' btn-soft')+'" onclick="OUTINGS_SUBTYPE_FILTER=\''+val+'\';render()">'+esc(label)+' ('+n+')</button>';
   };
-  return '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label>نوع المكان</label><div style="display:flex;gap:6px;flex-wrap:wrap">'
+  return dnOutingsTxHeroHTML() + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label>نوع المكان</label><div style="display:flex;gap:6px;flex-wrap:wrap">'
     + chip('', 'الكل', counts.all)
     + chip('kids_play', 'ملاهي أطفال', counts.kids_play)
     + chip('playstation', 'بلايستيشن', counts.playstation)
@@ -16527,8 +16568,33 @@ function dnScrollToDocBooking(docId){
     if(el && el.scrollIntoView) el.scrollIntoView({behavior:'smooth', block:'center'});
   }catch(e){}
 }
+function dnDocHeroPick(docId){
+  DOC = {id:docId, date:(DOC.date || cairoToday(0)), time:null, reason:(DOC.reason||'new'), patientName:(DOC.patientName||'')};
+  render();
+}
+function dnDocHeroDate(docId, val){
+  DOC = {id:docId, date:val, time:null, reason:(DOC.reason||'new'), patientName:(DOC.patientName||'')};
+  render();
+}
+function dnDoctorsTxHeroHTML(){
+  var docs = (S.doctors||[]);
+  if(!docs.length) return '';
+  var cur = docs.filter(function(d){ return d.id===DOC.id; })[0] || docs[0];
+  var date = (DOC.id===cur.id && DOC.date) ? DOC.date : cairoToday(0);
+  var b = bizOf(cur.biz);
+  var body = '<div class="form-grid">'
+    + '<div class="field"><label for="doc-tx-doctor">'+dnPick('الطبيب','Doctor')+'</label><select id="doc-tx-doctor" onchange="dnDocHeroPick(this.value)">'
+    + docs.map(function(d){ return '<option value="'+esc(d.id)+'"'+(d.id===cur.id?' selected':'')+'>'+esc(d.name)+' — '+esc(d.spec||'')+'</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="doc-tx-date">'+dnPick('يوم الحجز','Appointment day')+'</label><input id="doc-tx-date" type="date" min="'+cairoToday(0)+'" max="'+cairoToday(14)+'" value="'+esc(date)+'" onchange="dnDocHeroDate(\''+cur.id+'\', this.value)" /></div></div>'
+    + '<div class="kv" style="margin-top:8px"><span>'+dnPick('العيادة وسعر الكشف','Clinic & consultation fee')+'</span><b>'+esc(b?b.name:'')+' — <span class="price">'+((cur.fee!=null && Number(cur.fee)>0) ? egp(cur.fee) : '…')+'</span></b></div>'
+    + '<div class="field" style="margin-top:8px"><label>'+dnPick('المواعيد المتاحة — اختر فترة لبدء الحجز','Available times — pick a slot to start booking')+'</label><div id="doc-tx-slots">'+docSlotsHTMLFor(cur)+'</div></div>'
+    + '<p class="small muted" style="margin:6px 0 0">'+dnPick('بعد اختيار الفترة: اكتب اسم المريض وسبب الزيارة، وادفع الكشف كاملًا أونلاين لصاحب النشاط، ويتأكد الحجز عند تأكيد استلام الدفع. الدليل الكامل تحت لو عايز تقارن.','After picking a slot: enter the patient name and visit reason, pay the full fee online to the provider, and the booking confirms once payment receipt is confirmed. The full directory is below if you want to compare.')+'</p>';
+  return dnTxHeroHTML('doctors', dnPick('احجز موعد طبيب — ابدأ الحجز','Book a doctor appointment — start booking'),
+    [dnPick('الطبيب والموعد','Doctor & slot'), dnPick('بيانات المريض','Patient details'), dnPick('الدفع والتأكيد','Payment & confirmation')],
+    (DOC.id===cur.id && DOC.time!==null && DOC.time!==undefined) ? 1 : 0, body);
+}
 function doctorsExtraHTML(){
-  var h = dnDocBookingSummaryHTML() + '<div class="sec-head"><h2>دليل الأطباء وحجز المواعيد</h2><span class="line"></span><p>اختر اليوم والوقت من المواعيد المتاحة بس — ماينفعش حجز نفس الموعد مرتين</p></div>';
+  var h = dnDoctorsTxHeroHTML() + dnDocBookingSummaryHTML() + '<div class="sec-head"><h2>دليل الأطباء وحجز المواعيد</h2><span class="line"></span><p>اختر اليوم والوقت من المواعيد المتاحة بس — ماينفعش حجز نفس الموعد مرتين</p></div>';
   h += '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('med')+'<span><b>خصوصية بيانات المرضى:</b> اسم المريض وسبب الزيارة يظهران للطبيب المعني بس — والإدارة ترى أعداد الحجوزات بس دون أسماء أو أسباب. لا يظهر أيٌّ منهما لأي صاحب نشاط أو نشاط آخر داخل المنصة.</span></div>';
   h += '<div class="grid" style="gap:12px">';
   S.doctors.forEach(function(d){
@@ -16755,6 +16821,36 @@ function w8EduTokens(p){
   var m2 = d.match(/المرحلة:\s*([^—\n]+)/); if(m2) stage = m2[1].trim();
   return {subtype: sub, stage: stage};
 }
+var DN_EDU_TX = {pid:'', date:'', time:12};
+function dnEduTxBook(){
+  var pidEl = document.getElementById('edu-tx-course');
+  var pid = pidEl ? pidEl.value : DN_EDU_TX.pid;
+  var p = null; (S.products||[]).forEach(function(x){ if(x.id===pid) p=x; });
+  if(!p){ toast(dnPick('اختر الدورة أو الحصة الأول.','Choose the course or lesson first.'), true); return; }
+  if(guardCustomerAction('حجز حصة')) return;
+  var dateEl = document.getElementById('edu-tx-date'), timeEl = document.getElementById('edu-tx-time');
+  var date = dateEl ? dateEl.value : '';
+  var time = timeEl ? parseInt(timeEl.value, 10) : NaN;
+  if(!date){ toast(dnPick('اختر اليوم الأول.','Choose the day first.'), true); return; }
+  w8OpenServiceBooking({vendorId:p.biz, productId:p.id, title:p.name, price:p.price, date:date, timeHour:time, note:''});
+}
+function dnEduTxHeroHTML(prods){
+  if(!prods || !prods.length) return '';
+  var cur = prods.filter(function(p){ return p.id===DN_EDU_TX.pid; })[0] || prods[0];
+  DN_EDU_TX.pid = cur.id;
+  var b = bizOf(cur.biz);
+  var times = ''; for(var hr=12; hr<=20; hr++) times += '<option value="'+hr+'"'+(DN_EDU_TX.time===hr?' selected':'')+'>'+fmtHour(hr)+'</option>';
+  var body = '<div class="form-grid">'
+    + '<div class="field"><label for="edu-tx-course">'+dnPick('الدورة / الحصة','Course / lesson')+'</label><select id="edu-tx-course" onchange="DN_EDU_TX.pid=this.value;render()">'
+    + prods.map(function(p){ var pb=bizOf(p.biz); return '<option value="'+esc(p.id)+'"'+(p.id===cur.id?' selected':'')+'>'+esc(p.name)+' — '+esc(pb?pb.name:'')+' — '+egp(p.price)+'</option>'; }).join('') + '</select></div>'
+    + '<div class="field"><label for="edu-tx-date">'+dnPick('يوم الحصة','Lesson day')+'</label><input id="edu-tx-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+esc(DN_EDU_TX.date || dateISO(1))+'" onchange="DN_EDU_TX.date=this.value" /></div>'
+    + '<div class="field"><label for="edu-tx-time">'+dnPick('الوقت','Time')+'</label><select id="edu-tx-time" onchange="DN_EDU_TX.time=parseInt(this.value,10)||12">'+times+'</select></div></div>'
+    + '<div class="kv" style="margin-top:8px"><span>'+dnPick('المركز والسعر','Centre & price')+'</span><b>'+esc(b?b.name:'')+' — <span class="price">'+egp(cur.price)+'</span></b></div>'
+    + '<p class="small muted" style="margin:6px 0 0">'+dnPick('التسجيل مدفوع مقدّم كاملًا أونلاين لصاحب النشاط (محفظة، إنستا باي، حساب بنكي) — ويتأكد الحجز عند تأكيد استلام الدفع. قائمة المدرسين والدورات تحت للمقارنة.','Enrolment is prepaid in full online to the provider (wallet, InstaPay, bank account) and confirms once payment receipt is confirmed. The teacher/course list is below for comparison.')+'</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="dnEduTxBook()">'+dnPick('سجّل واحجز — متابعة للدفع والتأكيد','Enrol & book — continue to payment')+'</button></div>';
+  return dnTxHeroHTML('education', dnPick('سجّل في حصة أو دورة — ابدأ التسجيل','Enrol in a lesson or course — start enrolment'),
+    [dnPick('الدورة والموعد','Course & time'), dnPick('الدفع الكامل مقدّمًا','Full prepayment'), dnPick('التأكيد','Confirmation')], 0, body);
+}
 function eduExtraHTML(){
   var vendors = (S.businesses||[]).filter(function(b){ return b.cat==='edu' && b.active && (!EDUF.biz || b.id===EDUF.biz); });
   var vids = {}; vendors.forEach(function(b){ vids[b.id]=1; });
@@ -16786,7 +16882,7 @@ function eduExtraHTML(){
       h += '</div>';
     });
   }
-  return h;
+  return dnEduTxHeroHTML(prods) + h;
 }
 function openEduBooking(pid){
   var p = null; (S.products||[]).forEach(function(x){ if(x.id===pid) p=x; });
@@ -17272,12 +17368,55 @@ function newsExtraHTML(){
   return h + '</div>';
 }
 /* ---------- 10. Government directory ---------- */
+function dnGovTxSubmit(btn){
+  if(guardCustomerAction('طلب خدمة حكومية')) return;
+  var entEl = document.getElementById('gov-tx-entity');
+  var svcEl = document.getElementById('gov-tx-service');
+  var dateEl = document.getElementById('gov-tx-date');
+  var entity = entEl ? entEl.value.trim() : '';
+  var service = svcEl ? svcEl.value.trim() : '';
+  if(!entity || !service){ toast(dnPick('اختر الجهة واكتب الخدمة المطلوبة الأول.','Choose the authority and write the service you need first.'), true); return; }
+  var docs = [];
+  document.querySelectorAll('.gov-tx-doc:checked').forEach(function(c){ docs.push(c.value); });
+  var desc = 'طلب تجهيز خدمة حكومية — الجهة: ' + entity + ' — الخدمة: ' + service
+    + (dateEl && dateEl.value ? ' — اليوم المفضل للذهاب: ' + dateEl.value : '')
+    + ' — الأوراق الجاهزة: ' + (docs.length ? docs.join('، ') : 'لم يحدد بعد')
+    + '. الخدمة نفسها تتم في الجهة الرسمية؛ المطلوب إرشاد المنصة وتأكيد الأوراق.';
+  if(btn) btn.disabled = true;
+  dnCreatePost('/tickets', {type:'other', category:'inquiry', subject:'طلب خدمة حكومية — ' + entity + ' — ' + service, description:desc, priority:'medium'}).then(function(t){
+    toast(dnPick('تم إرسال طلبك','Your request was sent') + (t && t.ticketNumber ? ' ' + t.ticketNumber : '') + dnPick(' — تابعه من «تذاكري»، والخدمة نفسها تتم في الجهة الرسمية.',' — track it under My tickets; the service itself is done at the official authority.'));
+    mineTab = 'tickets'; goMine();
+  }).catch(function(e){
+    if(btn && document.contains(btn)) btn.disabled = false;
+    toast((e && e.status >= 400 && e.status < 500 && e.message) ? e.message : dnPick('ماقدرناش نبعت الطلب — حاول مرة أخرى.','We could not send the request — try again.'), true);
+  });
+}
+function dnGovTxHeroHTML(presetEntity){
+  var dir = (typeof w45GovDir === 'function') ? w45GovDir() : [];
+  var docOpts = [dnPick('بطاقة الرقم القومي','National ID card'), dnPick('شهادة ميلاد','Birth certificate'), dnPick('صور شخصية','Personal photos'), dnPick('مستندات الخدمة نفسها','The service documents')];
+  var body = '<div class="form-grid">'
+    + '<div class="field"><label for="gov-tx-entity">'+dnPick('الجهة الحكومية','Government authority')+'</label>'
+    + (presetEntity
+        ? '<input id="gov-tx-entity" value="'+esc(presetEntity)+'" readonly />'
+        : '<select id="gov-tx-entity">' + dir.map(function(e){ return '<option value="'+esc(e.name)+'">'+esc(e.name)+' — '+esc(e.group||'')+'</option>'; }).join('') + '</select>')
+    + '</div>'
+    + '<div class="field"><label for="gov-tx-service">'+dnPick('الخدمة المطلوبة *','Service you need *')+'</label><input id="gov-tx-service" aria-required="true" placeholder="'+dnPick('مثال: استخراج بطاقة / تجديد رخصة','e.g. ID card issue / licence renewal')+'" /></div>'
+    + '<div class="field"><label for="gov-tx-date">'+dnPick('اليوم المفضل للذهاب','Preferred day to go')+'</label><input id="gov-tx-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(60)+'" value="'+dateISO(1)+'" /></div></div>'
+    + '<div class="field" style="margin-top:8px"><label>'+dnPick('أوراقك الجاهزة','Documents you have ready')+'</label><div style="display:flex;gap:14px;flex-wrap:wrap">'
+    + docOpts.map(function(x){ return '<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="gov-tx-doc" value="'+esc(x)+'" /> '+esc(x)+'</label>'; }).join('')
+    + '</div></div>'
+    + '<p class="small muted" style="margin:6px 0 0">'+dnPick('مفيش دفع حكومي جوه التطبيق — طلبك بيتبعت لإدارة المنصة كتذكرة إرشاد وتأكيد أوراق، والخدمة نفسها تتم في الجهة الرسمية. دليل الجهات تحت.','There is no government payment inside the app — your request goes to platform management as a guidance/documents ticket, and the service itself is done at the official authority. The authority directory is below.')+'</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="dnGovTxSubmit(this)">'+dnPick('تأكيد وإرسال طلب الخدمة','Confirm & send the service request')+'</button></div>';
+  return dnTxHeroHTML('government', dnPick('اطلب خدمة حكومية — ابدأ الطلب','Request a government service — start the request'),
+    [dnPick('الجهة والخدمة','Authority & service'), dnPick('الأوراق واليوم','Documents & day'), dnPick('الإرسال والمتابعة','Send & track')], 0, body);
+}
 function govExtraHTML(){
   /* R45 (owner-options F6): the directory is DATA now, not literal
      HTML — w45GovDir() returns the seeded defaults merged with the
      owner's edits (S.govDirectory, persisted by saveState). The
      owner edits it from the admin «إدارة الوظائف والطلبات» tab. */
-  var h = '<div class="sec-head" id="gov-service"><h2>طلب خدمة حكومية — الخطوات</h2><span class="line"></span></div>'
+  var h = dnGovTxHeroHTML('')
+    + '<div class="sec-head" id="gov-service"><h2>طلب خدمة حكومية — الخطوات</h2><span class="line"></span></div>'
     + '<section class="card" style="padding:16px 18px;margin-bottom:14px"><ol style="margin:0;padding-inline-start:20px;line-height:1.9"><li>اختار الجهة من الدليل تحت وافتح بياناتها (العنوان ومواعيد العمل).</li><li>جهّز أوراقك المطلوبة للخدمة قبل ما تروح.</li><li>الخدمة نفسها تتم في الجهة الرسمية — المنصة دليل إرشادي ومفيش دفع حكومي جواها.</li><li>لو بيانات جهة غلط أو ناقصة، بلّغنا من مركز المساعدة وهنراجعها.</li></ol>'
     + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="mineTab=\'newticket\';goMine()">بلّغ عن بيانات جهة</button></div></section>'
     + '<div class="notice notice-gold" style="margin:14px 0">'+icon('landmark')+'<span>بيانات الجهات من سجلات المنصة — الجهات الحكومية المسجلة تظهر كبطاقات أنشطة في هذا القسم بتفاصيلها المسجلة على المنصة، والخدمات الحكومية الفعلية تتم عبر الجهات الرسمية وقنواتها.</span></div>';
@@ -17404,8 +17543,35 @@ function bizExtraHTML(b, part){
   if(b.cat==='transport' && b.active){
     h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="W8_TRN_VENDOR=\''+b.id+'\';goCat(\'transport\')">اطلب توصيل / احجز مندوب من هذا النشاط</button></div>';
   }
+  if(b.cat==='cars' && b.active){
+    var _rentals = (typeof carsRentalResources==='function') ? carsRentalResources().filter(function(r){ return r.vendorId===b.id; }) : [];
+    var _carProds = (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p); });
+    var _kind = (typeof carsKindOf==='function') ? carsKindOf(b) : 'used';
+    h += '<div class="sec-head"><h2>'+dnPick('إجراء المعاملة مع هذا النشاط','Transact with this business')+'</h2><span class="line"></span></div>'
+      + '<section class="card form-card" data-tx-hero="cars-biz" style="margin-bottom:14px;border-inline-start:6px solid #5f7290">'
+      + (typeof dnStepperHTML==='function' ? dnStepperHTML(_rentals.length
+          ? [dnPick('اختر العربية واليوم','Pick car & day'), dnPick('خطة الدفع كامل/جزئي','Full/partial payment plan'), dnPick('التأكيد','Confirmation')]
+          : [dnPick('اختر العربية','Pick the car'), dnPick('تواصل مع المعرض','Contact the showroom'), dnPick('الاتفاق والمعاينة','Agree & inspect')], 0, dnPick('خطوات معاملة السيارات','Car transaction steps')) : '');
+    if(_rentals.length){
+      _rentals.forEach(function(r){
+        h += '<div class="kv"><span><b>'+esc(r.nameAr)+'</b> — '+dnPick('إيجار باليوم','daily rental')+'</span><span><b class="price">'+egp(r.pricePerUnit)+' / '+dnPick('يوم','day')+'</b> <button class="btn btn-green btn-sm" onclick="openRentalBooking(\''+r.id+'\')">'+dnPick('احجز باليوم','Book by the day')+'</button></span></div>';
+      });
+      h += '<p class="small muted" style="margin:6px 0 0">'+dnPick('الدفع بطرق مكتب التأجير، وخطة الدفع (كامل أو جزئي بعربون) تظهر بالمبالغ قبل تأكيد الحجز.','Payment uses the rental office methods; the payment plan (full, or partial with a deposit) shows with amounts before you confirm.')+'</p>';
+    } else if(_carProds.length){
+      _carProds.slice(0,6).forEach(function(p){
+        h += '<div class="kv"><span><b>'+esc(p.name)+'</b>'+(p.desc ? ' — <span class="small muted">'+esc(p.desc)+'</span>' : '')+'</span><span><b class="price">'+egp(p.price)+'</b> <button class="btn btn-green btn-sm" onclick="trackContact(\'biz\',\''+b.id+'\')">'+dnPick('إظهار رقم التواصل','Show contact number')+'</button></span></div>';
+      });
+      h += '<p class="small muted" style="margin:6px 0 0">'+dnPick('بيع/صيانة السيارات تواصل مباشر بلا دفع جوه التطبيق — اتفق مع المعرض على المعاينة والسعر النهائي. اشتراك التاجر على المنصة لا يضيف أي مبلغ عليك.','Car sale/maintenance is direct contact with no in-app payment — agree inspection and final price with the showroom. The dealer platform subscription adds nothing to your price.')+'</p>';
+    } else {
+      h += '<p class="small muted" style="margin:0 0 8px">'+dnPick('لا عربيات معروضة دلوقتي من هذا النشاط — تواصل معاه مباشرة.','No cars listed by this business right now — contact it directly.')+'</p>'
+        + '<div class="form-actions"><button class="btn btn-green" onclick="trackContact(\'biz\',\''+b.id+'\')">'+dnPick('إظهار رقم التواصل','Show contact number')+'</button></div>';
+    }
+    h += '</section>';
+  }
   if(b.cat==='edu' && b.active){
-    h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="EDUF.biz=\''+b.id+'\';goCat(\'edu\')">احجز حصة / دورة لدى هذا المركز</button></div>';
+    var _eduProds = (S.products||[]).filter(function(p){ return p.biz===b.id && prodVisible(p); });
+    h += (typeof dnEduTxHeroHTML==='function' && _eduProds.length) ? dnEduTxHeroHTML(_eduProds)
+      : '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="EDUF.biz=\''+b.id+'\';goCat(\'edu\')">احجز حصة / دورة لدى هذا المركز</button></div>';
   }
   if(b.cat==='jobs' && b.active){
     var _jobs = (S.jobsList||[]).filter(function(j){ return j.biz===b.id; });
@@ -17424,9 +17590,8 @@ function bizExtraHTML(b, part){
     }
   }
   if(b.cat==='gov' && b.active){
-    h += '<div class="sec-head"><h2>طلب خدمة حكومية من هذه الجهة</h2><span class="line"></span></div>'
-      + '<section class="card" style="padding:16px 18px;margin-bottom:14px"><ol style="margin:0;padding-inline-start:20px;line-height:1.9"><li>جهّز أوراقك المطلوبة للخدمة قبل ما تروح.</li><li>الخدمة نفسها تتم في الجهة الرسمية — المنصة دليل إرشادي ومفيش دفع حكومي جواها.</li><li>لو بيانات جهة غلط أو ناقصة، بلّغنا من مركز المساعدة وهنراجعها.</li></ol>'
-      + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="mineTab=\'newticket\';goMine()">بلّغ عن بيانات جهة</button></div></section>';
+    h += (typeof dnGovTxHeroHTML==='function' ? dnGovTxHeroHTML(b.name) : '')
+      + '<div class="form-actions" style="margin-bottom:14px"><button class="btn btn-soft btn-sm" onclick="mineTab=\'newticket\';goMine()">بلّغ عن بيانات جهة</button></div>';
   }
   }
   if(!wantReviews) return h;
@@ -26168,7 +26333,7 @@ function renderCatPage(){
      and the gov steps card move below the business grid — EXCEPT a
      directed request started from a business page (W8_HS_VENDOR /
      W8_TRN_VENDOR), which must land straight on its form. */
-  var extrasFirst = ['doctors','outings','edu','estate','cars','classified'].indexOf(c.id) > -1
+  var extrasFirst = ['doctors','outings','edu','estate','cars','classified','gov'].indexOf(c.id) > -1
     || (c.id==='homesvc' && typeof W8_HS_VENDOR !== 'undefined' && !!W8_HS_VENDOR)
     || (c.id==='transport' && typeof W8_TRN_VENDOR !== 'undefined' && !!W8_TRN_VENDOR);
   if(extrasFirst){ h += extras; }
@@ -29366,9 +29531,65 @@ function confirmRentalBooking(resourceId){
   closeModal();
   w3BookResource(b, 'rental', d, t, 1, 'rental', null, {resourceId: r.id});
 }
+var DN_CAR_TX = {rid:'', pid:'', date:'', time:'10:00'};
+function dnCarTxGo(){
+  var rentals = carsRentalResources();
+  if(document.getElementById('car-tx-rental')){
+    var rEl = document.getElementById('car-tx-rental');
+    var rid = rEl ? rEl.value : DN_CAR_TX.rid;
+    var r = null; rentals.forEach(function(x){ if(x.id===rid) r=x; });
+    if(!r){ toast(dnPick('اختر العربية الأول.','Choose the car first.'), true); return; }
+    if(guardCustomerAction('حجز سيارة للإيجار')) return;
+    var b = bizOf(r.vendorId);
+    if(!b){ toast(dnPick('ماقدرناش نلاقي مكتب التأجير.','We could not find the rental office.'), true); return; }
+    var dEl = document.getElementById('car-tx-date'), tEl = document.getElementById('car-tx-time');
+    w3BookResource(b, 'rental', (dEl && dEl.value) || dateISO(0), (tEl && tEl.value) || '10:00', 1, 'rental', null, {resourceId: r.id});
+    return;
+  }
+  var pEl = document.getElementById('car-tx-car');
+  var pid = pEl ? pEl.value : DN_CAR_TX.pid;
+  var p = null; (S.products||[]).forEach(function(x){ if(x.id===pid) p=x; });
+  if(!p){ toast(dnPick('اختر العربية الأول.','Choose the car first.'), true); return; }
+  trackContact('biz', p.biz);
+}
+function dnCarsTxHeroHTML(){
+  var rentals = (typeof CARS_KIND_FILTER!=='undefined' && CARS_KIND_FILTER && CARS_KIND_FILTER!=='rental') ? [] : carsRentalResources();
+  var body = '';
+  if(rentals.length){
+    var cur = rentals.filter(function(r){ return r.id===DN_CAR_TX.rid; })[0] || rentals[0];
+    DN_CAR_TX.rid = cur.id;
+    var vb = bizOf(cur.vendorId);
+    var times = ''; for(var hr=9; hr<=20; hr++) times += '<option value="'+String(hr).padStart(2,'0')+':00"'+(DN_CAR_TX.time===String(hr).padStart(2,'0')+':00'?' selected':'')+'>'+fmtHour(hr)+'</option>';
+    body = '<div class="form-grid">'
+      + '<div class="field"><label for="car-tx-rental">'+dnPick('عربية للإيجار باليوم','Car for daily rental')+'</label><select id="car-tx-rental" onchange="DN_CAR_TX.rid=this.value;render()">'
+      + rentals.map(function(r){ var rb=bizOf(r.vendorId); return '<option value="'+esc(r.id)+'"'+(r.id===cur.id?' selected':'')+'>'+esc(r.nameAr)+' — '+esc(rb?rb.name:'')+' — '+egp(r.pricePerUnit)+' / '+dnPick('يوم','day')+'</option>'; }).join('') + '</select></div>'
+      + '<div class="field"><label for="car-tx-date">'+dnPick('يوم الاستلام','Pickup day')+'</label><input id="car-tx-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+esc(DN_CAR_TX.date || dateISO(0))+'" onchange="DN_CAR_TX.date=this.value" /></div>'
+      + '<div class="field"><label for="car-tx-time">'+dnPick('وقت الاستلام','Pickup time')+'</label><select id="car-tx-time" onchange="DN_CAR_TX.time=this.value">'+times+'</select></div></div>'
+      + '<div class="kv" style="margin-top:8px"><span>'+dnPick('مكتب التأجير وسعر اليوم','Rental office & daily price')+'</span><b>'+esc(vb?vb.name:'')+' — <span class="price">'+egp(cur.pricePerUnit)+'</span></b></div>'
+      + '<p class="small muted" style="margin:6px 0 0">'+dnPick('الخطوة الجاية: خطة الدفع (كامل أو جزئي بعربون حسب سياسة المكتب) بالمبالغ، وبعدين التأكيد. عربيات البيع والصيانة تواصل مباشر من القائمة تحت.','Next: the payment plan (full, or partial with a deposit per office policy) with amounts, then confirmation. Cars for sale and maintenance are direct-contact in the list below.')+'</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="dnCarTxGo()">'+dnPick('احجز العربية — متابعة لخطة الدفع','Book the car — continue to payment plan')+'</button></div>';
+    return dnTxHeroHTML('cars', dnPick('احجز عربية للإيجار — ابدأ الحجز','Book a rental car — start booking'),
+      [dnPick('العربية واليوم','Car & day'), dnPick('خطة الدفع كامل/جزئي','Full/partial payment plan'), dnPick('التأكيد','Confirmation')], 0, body);
+  }
+  var carBizIds = {};
+  (S.businesses||[]).forEach(function(b){ if(b.cat==='cars' && b.active) carBizIds[b.id]=1; });
+  var veh = (S.products||[]).filter(function(p){ return carBizIds[p.biz] && prodVisible(p); });
+  if(!veh.length) return '';
+  var curP = veh.filter(function(p){ return p.id===DN_CAR_TX.pid; })[0] || veh[0];
+  DN_CAR_TX.pid = curP.id;
+  var pb = bizOf(curP.biz);
+  body = '<div class="form-grid"><div class="field"><label for="car-tx-car">'+dnPick('العربية','Car')+'</label><select id="car-tx-car" onchange="DN_CAR_TX.pid=this.value;render()">'
+    + veh.map(function(p){ var b2=bizOf(p.biz); return '<option value="'+esc(p.id)+'"'+(p.id===curP.id?' selected':'')+'>'+esc(p.name)+' — '+esc(b2?b2.name:'')+' — '+egp(p.price)+'</option>'; }).join('') + '</select></div></div>'
+    + '<div class="kv" style="margin-top:8px"><span>'+dnPick('المعرض والسعر المعلن','Showroom & listed price')+'</span><b>'+esc(pb?pb.name:'')+' — <span class="price">'+egp(curP.price)+'</span></b></div>'
+    + '<p class="small muted" style="margin:6px 0 0">'+dnPick('بيع السيارات تواصل مباشر بلا دفع جوه التطبيق — أظهر رقم المعرض واتفق على المعاينة والسعر النهائي. قائمة العربيات والمعارض تحت.','Car sales are direct contact with no in-app payment — reveal the showroom number and agree inspection and final price. The car/showroom list is below.')+'</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="dnCarTxGo()">'+dnPick('إظهار رقم التواصل مع المعرض','Show the showroom contact number')+'</button>'
+    + '<button class="btn btn-soft" onclick="goBiz(\''+curP.biz+'\')">'+dnPick('صفحة المعرض','Showroom page')+'</button></div>';
+  return dnTxHeroHTML('cars', dnPick('اشترِ عربية — ابدأ بالتواصل مع المعرض','Buy a car — start by contacting the showroom'),
+    [dnPick('اختر العربية','Pick the car'), dnPick('تواصل مع المعرض','Contact the showroom'), dnPick('المعاينة والاتفاق','Inspect & agree')], 0, body);
+}
 function carsExtraHTML(){
   var times = ''; for(var hr=9; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
-  var h = '<div class="sec-head"><h2>سيارات وموتوسيكلات وقطع غيار للبيع</h2><span class="line"></span></div>';
+  var h = dnCarsTxHeroHTML() + '<div class="sec-head"><h2>سيارات وموتوسيكلات وقطع غيار للبيع</h2><span class="line"></span></div>';
   var carVendors = (S.businesses||[]).filter(function(b){ return b.cat==='cars' && b.active; });
   /* شريحة الأنواع الأربعة بعدّاداتها (أحمد 2026-12-09): مستعملة /
      جديدة / تأجير / ورش صيانة — الفلتر بيصفّي القائمة أعلاه
@@ -31036,6 +31257,48 @@ function dnOrderPayPlan(biz, method, total){
   return {mode:mode, dueNow:dep, balance:bal,
     balanceMethod: bal>0 ? (mode==='split_cash' ? 'cash_on_delivery' : 'online') : null};
 }
+/* R3-TXID (cus-085): the full-vs-partial choice, explicit with
+   amounts, before any method radio. The vendor's policy decides
+   which plan applies (never invented for the customer); a legacy
+   vendor with no policy lets the customer choose by method — full
+   online now, or full cash on delivery — and partial is honestly
+   unavailable there. */
+function dnPayPlanCardHTML(biz, total, whenAr, depOverride, forceMode){
+  var tot = (total==null) ? null : Math.max(0, Number(total)||0);
+  var mode = forceMode || (biz && biz.paymentMode) || null;
+  var when = whenAr || dnPick('التسليم/الاستلام','delivery/pickup');
+  var amt = function(n){ return (n==null) ? '…' : egp(n); };
+  var row = function(on, title, detail){
+    return '<div class="kv" style="align-items:flex-start;'+(on?'':'opacity:.65')+'"><span>'+(on?'✓ ':'')+'<b>'+title+'</b><br /><span class="small muted">'+detail+'</span></span></div>';
+  };
+  var h = '<section class="card" data-pay-plan="1" style="padding:12px 14px;margin:10px 0"><h4 style="margin:0 0 6px">'+dnPick('خطة الدفع — كامل ولا جزئي؟','Payment plan — full or partial?')+'</h4>';
+  if(mode==='split_cash' || mode==='split_online'){
+    var dep = (depOverride!=null) ? Number(depOverride) : ((biz && biz.depositAmount!=null) ? Number(biz.depositAmount) : null);
+    if(dep!=null && tot!=null) dep = Math.min(Math.max(0, dep), tot);
+    var bal = (dep!=null && tot!=null) ? Math.max(0, tot-dep) : null;
+    var restHow = mode==='split_cash' ? dnPick('كاش عند ','cash on ') + when : dnPick('أونلاين عند ','online on ') + when;
+    h += row(true, dnPick('دفع جزئي — دي خطة النشاط','Partial payment — this is the business plan'),
+        dnPick('عربون ','Deposit ') + amt(dep) + dnPick(' أونلاين دلوقتي + باقي ',' online now + balance ') + amt(bal) + ' ' + restHow + dnPick(' — الإجمالي ',' — total ') + amt(tot))
+      + row(false, dnPick('دفع كامل','Full payment'),
+        amt(tot) + dnPick(' مرة واحدة — غير متاح هنا لأن النشاط حدد الدفع الجزئي.',' in one go — unavailable here because the business set partial payment.'));
+  } else if(mode==='cash_full'){
+    h += row(true, dnPick('دفع كامل كاش عند ','Full cash payment on ') + when,
+        amt(tot) + dnPick(' كاش لصاحب النشاط — مفيش تحويل مسبق.',' cash to the business — no advance transfer.'))
+      + row(false, dnPick('دفع جزئي بعربون أونلاين','Partial payment with an online deposit'),
+        dnPick('غير متاح هنا لأن النشاط حدد الكاش الكامل عند ','Unavailable here because the business set full cash on ') + when + '.');
+  } else if(mode==='online_full'){
+    h += row(true, dnPick('دفع كامل أونلاين دلوقتي','Full online payment now'),
+        amt(tot) + dnPick(' يتحوّل لصاحب النشاط دلوقتي، والباقي عند ',' goes to the business now, balance on ') + when + ': ' + amt(0) + '.')
+      + row(false, dnPick('دفع جزئي بعربون','Partial payment with a deposit'),
+        dnPick('غير متاح هنا لأن النشاط حدد الدفع الكامل مقدّمًا.','Unavailable here because the business set full prepayment.'));
+  } else {
+    h += row(true, dnPick('دفع كامل — اختر طريقته تحت','Full payment — choose its method below'),
+        dnPick('يا ','Either ') + amt(tot) + dnPick(' أونلاين دلوقتي بطريقة رقمية، يا ',' online now by a digital method, or ') + amt(tot) + dnPick(' كاش عند ',' cash on ') + when + '.')
+      + row(false, dnPick('دفع جزئي بعربون','Partial payment with a deposit'),
+        dnPick('غير متاح من النشاط ده — الدفع كامل بإحدى الطريقتين فوق.','Unavailable from this business — payment is in full by one of the two ways above.'));
+  }
+  return h + '</section>';
+}
 function dnPayWhenLabel(plan, pickup){
   if(plan.balance>0 && plan.dueNow>0) return 'عربون تحوّله أونلاين دلوقتي (والباقي '+egp(plan.balance)+(plan.balanceMethod==='cash_on_delivery' ? ' كاش عند '+(pickup?'الاستلام من المحل':'التسليم') : ' أونلاين عند '+(pickup?'الاستلام':'التسليم'))+')';
   if(plan.dueNow>0) return 'المبلغ الذي تحوّله أونلاين دلوقتي';
@@ -31062,6 +31325,10 @@ function dnCartPayWhenHTML(){
     } else unknown += tot;
   });
   var h = '';
+  order.forEach(function(bid, i){
+    var tot2 = Math.max(0, groups[bid] - (i===0 ? disc : 0));
+    if(typeof dnPayPlanCardHTML==='function') h += dnPayPlanCardHTML(bizOf(bid), tot2, dnPick('التسليم/الاستلام','delivery/pickup'));
+  });
   if(online>0) h += '<div class="kv" style="font-size:1.08rem"><span>هتحوّل أونلاين دلوقتي لصاحب النشاط</span><b class="price" id="co-total">'+egp(online)+'</b></div>';
   if(cash>0) h += '<div class="kv"><span>كاش عند التسليم/الاستلام لصاحب النشاط</span><b class="price">'+egp(cash)+'</b></div>';
   if(rem>0) h += '<div class="kv"><span>باقي أونلاين عند التسليم/الاستلام</span><b class="price">'+egp(rem)+'</b></div>';
@@ -31848,15 +32115,9 @@ function w3BookingPayMethods(biz, methods){
   return w3PrepaidMethods(methods);
 }
 function w3BookingPolicyNoteHTML(biz, total, depOverride, whenAr){
-  var mode = w3BookingPolicyMode(biz);
-  var when = whenAr || 'الحضور';
-  if(mode === 'cash_full') return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>كاش بالكامل عند '+when+'</b> — مفيش تحويل مسبق؛ هتدفع '+egp(total||0)+' كاش لصاحب النشاط عند '+when+'.</span></div>';
-  var dep = (depOverride != null) ? Number(depOverride) : ((biz && biz.depositAmount != null) ? Number(biz.depositAmount) : null);
-  if((mode === 'split_cash' || mode === 'split_online') && dep != null && dep > 0){
-    var bal = Math.max(0, (Number(total)||0) - dep);
-    var restHow = (mode === 'split_cash') ? 'كاش عند '+when : 'أونلاين عند '+when;
-    return '<div class="notice notice-gold">'+icon('info')+'<span>الدفع <b>جزئي</b>: ادفع العربون <b>'+egp(dep)+'</b> أونلاين دلوقتي، والباقي <b>'+egp(bal)+'</b> '+restHow+'.</span></div>';
-  }
+  /* R3-TXID (cus-085): every plan — full, partial, cash-full — is
+     shown explicitly with amounts; online_full used to render ''. */
+  if(typeof dnPayPlanCardHTML==='function') return dnPayPlanCardHTML(biz, total, whenAr || dnPick('الحضور','arrival'), depOverride, w3BookingPolicyMode(biz));
   return '';
 }
 function w3VendorMethods(bizId){
@@ -32771,7 +33032,7 @@ placeOrder = function(){
         + '<div class="kv"><span class="w3-paywhen-label" data-biz="'+bid+'">المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp((i===0 && S.cartCoupon) ? Math.max(0, sub - couponDiscount()) : sub)+'</b></div>'
         + '<div class="kv"><span>الإجمالي الكامل (أونلاين + توصيل كاش)</span><b class="price w3-grand-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeGrandText(bid, sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الدفع</label>'
-        + ((b && b.paymentMode) ? w3BookingPolicyNoteHTML(b, Math.max(0, sub - (i===0 ? couponDiscount() : 0)), null, 'التسليم/الاستلام') : '')
+        + ((b && b.paymentMode) ? w3BookingPolicyNoteHTML(b, Math.max(0, sub - (i===0 ? couponDiscount() : 0)), null, 'التسليم/الاستلام') : dnPayPlanCardHTML(b, Math.max(0, sub - (i===0 ? couponDiscount() : 0)), dnPick('التسليم/الاستلام','delivery/pickup')))
         + w3MethodOptionsHTML((b && b.paymentMode) ? w3BookingPayMethods(b, methodsList[i]) : methodsList[i], 'w3m-'+bid, !!(b && b.cat === 'pharmacy'))
         + ((b && b.cat === 'pharmacy') ? '<p class="small muted" style="margin:6px 0 0">الدفع مسبق إلزامي لطلبات الصيدلية — لا يوجد دفع عند الاستلام.</p>' : '')
         + '</div></section>';
