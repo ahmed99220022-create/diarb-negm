@@ -524,3 +524,35 @@ implied-eval typing, unused-var omissions.
   after merge. Zero fail.
 - Remaining: 146 unformatted spec files; full lint +
   gate on final merged SHA.
+
+## Batches 39-41 (spec files, continuation)
+- Spec phased formatting, smallest first, 30 files per batch
+  (146 unformatted spec files measured after batch 38):
+  batch 39 next 30 (162-188 lines), batch 40 next 30
+  (191-229 lines), batch 41 next 30 (230-279 lines),
+  run in parallel on separate branches and merged.
+  Prettier --check clean and eslint exit 0 zero findings
+  on all 90. No rule relaxed, no eslint-disable added,
+  no any (pre-existing disables removed via typed vm
+  sandboxes / createRequire).
+- Non-prettier findings -> 0: batch 39 2028 total
+  findings, batch 40 2367, batch 41 3672 (typed
+  mocks/guards/sandboxes, Promise.resolve/reject instead
+  of async-without-await, redundant assertions dropped).
+- Stale source pins broken by earlier production
+  formatting updated whitespace-insensitively, same
+  fields/guards verified.
+- Pre-existing rtl-i18n Fusha failure fixed in the UI
+  text itself (Egyptian wording, no rule relaxed):
+  subscription-suspended notice and cash-payment
+  advance-payment lines; display-audit-money pin
+  updated to the new wording. rtl-i18n +
+  display-audit-money + design216-tracking 45/45,
+  i18n-gap-audit + en-residue-allscreens 26/26.
+- Tests: batch 39 324 pass + 7 todo (1 pre-existing
+  rtl-i18n fail, fixed above), batch 40 424/424,
+  batch 41 419/419 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0
+  after merge. Zero fail remaining.
+- Remaining: 56 unformatted spec files; full lint +
+  gate on final merged SHA.

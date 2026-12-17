@@ -4479,7 +4479,7 @@ function dnPayLineHTML(ent, hint, payBtn, kindWord, cashWord){
   }
   if(ent.paymentStatus==='pending_cod' || ent.paymentMode==='cash_full' || ent.paymentModeSnapshot==='cash_full'
       || ent.payMethod==='cod' || ent.payMethod==='cash_site' || ent.paymentMethod==='cash_on_delivery' || ent.paymentMethod==='cash_on_site')
-    return '<br /><span class="pill pill-conf">الدفع كاش '+(cashWord||'عند الاستلام')+'</span> <span class="small muted">هيتحصّل المبلغ كاش '+(cashWord||'عند الاستلام')+' — مش محتاج تدفع مسبقًا دلوقتي.</span>';
+    return '<br /><span class="pill pill-conf">الدفع كاش '+(cashWord||'عند الاستلام')+'</span> <span class="small muted">هيتحصّل المبلغ كاش '+(cashWord||'عند الاستلام')+' — مش محتاج تدفع قبلها دلوقتي.</span>';
   if(dnReceiptPending(ent))
     return '<br /><span class="pill pill-conf">الإيصال اتبعت — بانتظار تأكيد صاحب النشاط</span> <span class="small muted">حوّلت المبلغ وبعت الإيصال — الدفع لسه مش مؤكد لحد ما صاحب النشاط يؤكد استلامه، ومتدفعش تاني.</span>';
   var stage = dnStageDueAmount(ent, hint);
@@ -7893,7 +7893,7 @@ function dnPayPlanLineHTML(e){
     h += '<p class="small" style="margin:8px 0 0"><b>'+dnPick('الإيصال مرفوض — الدفع لسه مش مؤكد، أعد إرسال إيصال صحيح.','Receipt rejected — payment is not confirmed; resend a valid receipt.')+'</b></p>'
       + btn(dnPick('ادفع وأعد إرسال الإيصال ','Pay and resend the receipt ') + amt(_stageR));
   } else if(mode==='cash_full' || ps==='pending_cod'){
-    h += '<p class="small" style="margin:8px 0 0"><b>'+dnPick('الإجراء: ادفع ','Action: pay ')+amt(total)+dnPick(' كاش عند ',' cash on ')+when+dnPick(' — مش محتاج تدفع مسبقًا.',' — no advance payment needed.')+'</b></p>';
+    h += '<p class="small" style="margin:8px 0 0"><b>'+dnPick('الإجراء: ادفع ','Action: pay ')+amt(total)+dnPick(' كاش عند ',' cash on ')+when+dnPick(' — مش محتاج تدفع قبلها.',' — no advance payment needed.')+'</b></p>';
   } else {
     var dueNow = dnStageDueAmount(ent, total) || (isSplit ? dep : total);
     h += '<p class="small" style="margin:8px 0 0"><b>'+dnPick('لسه ما دفعتش — حوّل وابعث الإيصال.','Not paid yet — transfer and send the receipt.')+'</b></p>'
@@ -12957,7 +12957,7 @@ function openPayment(ctx){
       return;
     }
     if(mir.paymentStatus==='pending_cod' || mir.paymentMode==='cash_full' || mir.paymentModeSnapshot==='cash_full'){
-      toast('الدفع كاش عند الاستلام/الحضور — مش محتاج تدفع مسبقًا دلوقتي.', true);
+      toast('الدفع كاش عند الاستلام/الحضور — مش محتاج تدفع قبلها دلوقتي.', true);
       return;
     }
     if(mir.paymentStatus!=='partially_paid' && ctx.refIds.some(function(rid){ return awaitingPaymentFor(rid); })){
@@ -29347,7 +29347,7 @@ function vendorSub(b, sub){
   if(_frozen){
     h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>نشاطك مجمّد دلوقتي</b> — قراءة بس لحد سداد المستحق وفك التجميد من الإدارة'+(amt!==null && amt<=0 ? '، حتى لو مبلغ اشتراكك الحالي صفر' : '')+'.</span></div>';
   } else if(standing==='suspended'){
-    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>اشتراكك موقوف مؤقتًا</b>'+(amt!==null && amt<=0 ? ' — مبلغك الحالي صفر لكن الإيقاف قائم' : '')+' — تواصل مع الإدارة لاستئنافه.</span></div>';
+    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>اشتراكك واقف دلوقتي</b>'+(amt!==null && amt<=0 ? ' — مبلغك الحالي صفر بس الإيقاف لسه قائم' : '')+' — كلّم الإدارة عشان يرجع يشتغل.</span></div>';
   } else if(_trial){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span><b>انت في فترة تجربة</b>'+(((vb && vb.trialEndsAt) || b.trialEndsAt) ? ' لحد '+w4ShortDate((vb && vb.trialEndsAt) || b.trialEndsAt) : '')+' — مفيش اشتراك مستحق عن أيام التجربة، وده مش «اشتراك مدفوع».</span></div>';
   } else if(amt===null){

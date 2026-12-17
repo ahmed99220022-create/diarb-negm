@@ -207,7 +207,7 @@ describe('vendorSub standing/frozen/trial/receipt-pending', () => {
   it('zero amount does not override frozen/suspended/owed', () => {
     expect(subHTML({ id: 'b1', activityFrozen: true, subscriptionStanding: 'paid' }, 0)).toContain('مجمّد');
     expect(subHTML({ id: 'b1', activityFrozen: true, subscriptionStanding: 'paid' }, 0)).not.toContain('نشط بالكامل');
-    expect(subHTML({ id: 'b1', subscriptionStanding: 'suspended' }, 0)).toContain('موقوف مؤقتًا');
+    expect(subHTML({ id: 'b1', subscriptionStanding: 'suspended' }, 0)).toContain('اشتراكك واقف دلوقتي');
     const owed = subHTML({ id: 'b1', subscriptionStanding: 'owed', subscriptionOwedAmount: 250 }, 0);
     expect(owed).toContain('مستحقات سابقة');
     expect(owed).toContain('250 ج.م');
