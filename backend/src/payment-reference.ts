@@ -176,7 +176,7 @@ export async function claimPaymentReference(
   // transaction in Postgres, so each claim insert runs under a
   // savepoint: rolling back to it keeps the transaction usable for
   // the owner lookup below and for the caller's own insert.
-  const inTx = !!(manager as any).queryRunner?.isTransactionActive;
+  const inTx = !!manager.queryRunner?.isTransactionActive;
   try {
     for (const method of canonicalClaimMethods(opts.method)) {
       if (inTx) await manager.query('SAVEPOINT payment_ref_claim');

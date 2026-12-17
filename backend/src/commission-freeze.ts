@@ -21,7 +21,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { DataSource, EntityManager } from 'typeorm';
 import { Vendor, VendorTeamMember } from './entities';
-import { teamRowEffectiveActive, teamMembershipActive, } from './rbac';
+import { teamMembershipActive } from './rbac';
 
 /** صلاحية «التواصل مع التاجر وفريقه لمطالبتهم بالعمولة» — نفس بوابة
  *  إدارة الاشتراكات/العمولات القائمة، فمن يملكها يملك التمديد
@@ -93,7 +93,8 @@ export function commissionStatementDueOn(
   createdDay: string,
   extendedUntil?: string | null,
 ): string {
-  if (extendedUntil && /^\d{4}-\d{2}-\d{2}$/.test(extendedUntil)) return extendedUntil;
+  if (extendedUntil && /^\d{4}-\d{2}-\d{2}$/.test(extendedUntil))
+    return extendedUntil;
   return addDaysToDayStr(createdDay, COMMISSION_REMINDER_DAYS);
 }
 
@@ -119,7 +120,8 @@ export function extendedDueOn(args: {
   if (typeof args.until === 'string' && args.until) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(args.until)) return null;
     // تاريخ صريح لازم يكون بعد النهاردة وبعد المهلة الحالية.
-    if (args.until <= args.today || args.until <= args.currentDueOn) return null;
+    if (args.until <= args.today || args.until <= args.currentDueOn)
+      return null;
     return args.until;
   }
   const days = Number(args.days);
@@ -134,14 +136,24 @@ export function extendedDueOn(args: {
  *  العادي تفضل شغالة: إشعاراته كعميل توصله عادي). القرار النهائي
  *  يحتاج معرفة إن النشاط مجمّد فعلًا وإن المستلم صاحبه/فريقه —
  *  ده في shouldSuppressFrozenNotification تحت. */
+function scalarIdText(value: unknown): string {
+  return typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'bigint'
+    ? String(value)
+    : '';
+}
+
 export function isActivityNotificationForFreeze(
   userId: string,
   type: string,
   data: Record<string, unknown> | null | undefined,
 ): boolean {
-  if (!data || data.vendorId == null || String(data.vendorId) === '') return false;
+  const vendorId = scalarIdText(data?.vendorId);
+  if (!data || vendorId === '') return false;
   if (FREEZE_ALLOWED_NOTIFICATION_TYPES.has(type)) return false;
-  if (data.customerId != null && String(data.customerId) === String(userId)) return false;
+  const customerId = scalarIdText(data.customerId);
+  if (customerId !== '' && customerId === userId) return false;
   return true;
 }
 
@@ -165,9 +177,11 @@ export async function shouldSuppressFrozenNotification(
 ): Promise<boolean> {
   try {
     if (!isActivityNotificationForFreeze(userId, type, data)) return false;
-    const vendorId = String((data as Record<string, unknown>).vendorId);
-    const v = await dsOrMgr.getRepository(Vendor).findOne({ where: { id: vendorId } });
-    if (!v || !(v as Vendor).activityFrozen) return false;
+    const vendorId = scalarIdText(data?.vendorId);
+    const v = await dsOrMgr
+      .getRepository(Vendor)
+      .findOne({ where: { id: vendorId } });
+    if (!v || !v.activityFrozen) return false;
     if (v.ownerId === userId) return true;
     const teamRow = await dsOrMgr.getRepository(VendorTeamMember).findOne({
       where: { vendorId, userId },

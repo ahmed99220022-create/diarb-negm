@@ -27,7 +27,12 @@ export interface ReportFilterOpts {
 // «صيدلية», «موسى»/«موسي» and diacritics/tatweel never hide a row.
 // Folding is search-only — stored/displayed names are untouched.
 export const normName = (s: unknown): string =>
-  String(s ?? '').trim().toLowerCase()
+  (typeof s === 'string' || typeof s === 'number' || typeof s === 'bigint'
+    ? String(s)
+    : ''
+  )
+    .trim()
+    .toLowerCase()
     .replace(/[ً-ٰٟ]/g, '') // harakat / superscript alef
     .replace(/ـ/g, '') // tatweel
     .replace(/[إأآا]/g, 'ا')

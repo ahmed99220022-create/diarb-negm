@@ -98,7 +98,13 @@ function canonicalItems(
   return (Array.isArray(items) ? items : [])
     .map((it) => {
       const base: [string, number, string | null] = [
-        String(it?.productId ?? ''), Number(it?.quantity), text(it?.size),
+        typeof it?.productId === 'string' ||
+        typeof it?.productId === 'number' ||
+        typeof it?.productId === 'bigint'
+          ? String(it.productId)
+          : '',
+        Number(it?.quantity),
+        text(it?.size),
       ];
       // Design216 ease (a): extras codes are content — same key with
       // different extras is a different intent (409), not a replay.

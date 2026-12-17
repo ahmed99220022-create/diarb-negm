@@ -153,3 +153,33 @@ implied-eval typing, unused-var omissions.
   + booking-contact + stale-orders + scale/shared-limiter 93/93
   (single worker, --experimental-vm-modules); tsc full --noEmit
   exit 0. Zero fail.
+
+## Batch 8 (continuation)
+- Production unsafe (rate-limit-window.ts): 18 -> 0. JWT payload
+  decoded as unknown with sub guard; minimal RateLimitReq/Res
+  instead of req/res any. File lint-clean (incl. its 6 prettier).
+- Production unsafe (owner-options.module.ts): 15 -> 0. Typed
+  mgr.query generics (advisory lock + locked rows) and
+  ReturnType annotation on `applied`. Remaining: prettier 58.
+- Production base-to-string (commission-freeze.ts): 2 -> 0 +
+  unused import removed + redundant assertion dropped;
+  scalarIdText guard for vendor/customer ids. File lint-clean.
+- Singles: report-filters normName scalar guard (base-to-string
+  1 -> 0, prettier 63 left); order-idempotency productId scalar
+  guard (1 -> 0, prettier 20 left); payment-reference
+  manager.queryRunner typed access (unsafe 1 -> 0, prettier 29
+  left); commission.ts percent unknown guard + redundant
+  RevenueModel|string unions narrowed to string (5 -> 0, file
+  lint-clean incl. prettier); boot-leader.ts pg Client pinned
+  to a typed constructor at the import boundary (pg ships no
+  types here) + local BootLockClientConfig + noopRelease
+  require-await fix (3 -> 0, file lint-clean incl. prettier).
+- Next candidates (grep `as any`/`: any`, unmeasured): common.ts,
+  rbac.ts, http-cache.ts, observability.ts, ssrf-guard.ts,
+  scale/leader-lock.ts, scale/pubsub.ts, scale/rate-limit-store.ts
+  and the large modules — later phased batches.
+- Tests: rate-limit-window + owner-options + commission-freeze +
+  boot-leader + report-filters + payment-reference +
+  order-idempotency + commission-eligibility 106/106 (single
+  worker, --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.

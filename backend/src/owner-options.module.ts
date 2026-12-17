@@ -89,11 +89,15 @@ export class OwnerOptionsService {
       // nothing — two concurrent FIRST writes could insert duplicate
       // owner_options rows and enforcement findOne might read the
       // stale one. An advisory xact lock serialises first creation.
-      await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['owner_options_registry']);
+      await mgr.query<unknown[]>(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        ['owner_options_registry'],
+      );
       // Row lock so two owner tabs cannot lose each other's update.
-      const locked = await mgr.query(
-        'SELECT id, value FROM app_config WHERE key = $1 FOR UPDATE', [OWNER_OPTIONS_KEY],
-      ) as Array<{ id: string; value: unknown }>;
+      const locked = await mgr.query<Array<{ id: string; value: unknown }>>(
+        'SELECT id, value FROM app_config WHERE key = $1 FOR UPDATE',
+        [OWNER_OPTIONS_KEY],
+      );
       let store = parseOwnerOptionsStore(locked[0]?.value);
       if (!store.news_section && key === 'news_section') {
         const legacy = await cfgRepo.findOne({ where: { key: 'news_visible' } });
@@ -101,7 +105,7 @@ export class OwnerOptionsService {
           store = { ...store, news_section: { baseEnabled: true, override: null } };
         }
       }
-      let applied;
+      let applied: ReturnType<typeof applyOwnerOptionUpdate>;
       try {
         applied = applyOwnerOptionUpdate(store, key, {
           enabled: dto.enabled as boolean, mode: dto.mode,
