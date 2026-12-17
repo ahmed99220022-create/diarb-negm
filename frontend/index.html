@@ -64646,7 +64646,7 @@ var KEYS = Object.keys(DICT).sort(function(a,b){return b.length-a.length;});
    so re-merge whenever its size changes and drop the translate cache. */
 var pickMergedCount = -1, pickPhraseRes = [];
 function mergePickPairs(){
-  var reg = window.__dnPickPairs || {};
+  var reg = (typeof window !== 'undefined' && window.__dnPickPairs) || {};
   var ks = Object.keys(reg);
   if(ks.length === pickMergedCount) return;
   pickMergedCount = ks.length;
@@ -64878,7 +64878,7 @@ function restoreAll(){
   mergePickPairs();
   var rev = {};
   for(var k in DICT){ if(DICT[k] && !(DICT[k] in rev)) rev[DICT[k]] = k; }
-  var reg = window.__dnPickPairs || {};
+  var reg = (typeof window !== 'undefined' && window.__dnPickPairs) || {};
   for(var rk in reg){ rev[reg[rk]] = rk; }
   if(!document.body) return;
   var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
