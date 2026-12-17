@@ -76,7 +76,15 @@ describe('platform backup — owner button, nightly storage, audit', () => {
   });
 
   it('owner creates a full backup immediately', async () => {
-    const { status, body } = await req('POST', '/admin/backups', owner, {});
+    // 409 = نسخة تانية شغالة (ليلية تعويضية عند الإقلاع مثلًا):
+    // استنى تخلص وحاول تاني بدل ما السويت كلها تقع تتابعيًا.
+    let status = 0;
+    let body: Record<string, unknown> = {};
+    for (let attempt = 0; attempt < 60; attempt++) {
+      ({ status, body } = await req('POST', '/admin/backups', owner, {}));
+      if (status !== 409) break;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('ready');
     expect(body.kind).toBe('manual');

@@ -1651,6 +1651,11 @@ export class BackupService {
 
   async nightlyTick(now = new Date()): Promise<string> {
     if (!this.enabled()) return 'disabled';
+    // مفتاح إيقاف الليلية وحدها (اليدوية تفضل شغالة): ستاك الاختبار
+    // يضبطه حتى لا يزاحم التعويض عند الإقلاع الإنشاء اليدوي في e2e.
+    if (process.env.PLATFORM_BACKUP_NIGHTLY_DISABLED === 'true') {
+      return 'nightly-disabled';
+    }
     const cfg = parseBackupAutomationConfig(process.env);
     if (cfg.errors.length) {
       // Fail closed: a misconfigured automation switch creates

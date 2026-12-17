@@ -311,13 +311,16 @@ export function buildRecoveryState(args: {
   refundAmount: number;
   now?: Date;
 }): EmergencyRecoveryState {
+  // لحظة واحدة للإنشاء والانتهاء: لحظتان منفصلتان كانتا تزودان
+  // الـTTL ملي ثانية فوق الحد (72.0000002777h) فتوقع حد الـ72 ساعة.
+  const now = args.now ?? new Date();
   return {
     windowId: args.windowId,
     vendorId: args.vendorId,
     resourceId: args.resourceId,
     resourceNameAr: args.resourceNameAr,
     status: 'awaiting_customer',
-    createdAt: (args.now ?? new Date()).toISOString(),
+    createdAt: now.toISOString(),
     originalDate: args.originalDate,
     originalStartTime: args.originalStartTime,
     substitutes: args.substitutes,
@@ -328,7 +331,7 @@ export function buildRecoveryState(args: {
     choice: null,
     resolvedAt: null,
     expiresAt: new Date(
-      (args.now ?? new Date()).getTime() + RECOVERY_PROPOSAL_TTL_MS,
+      now.getTime() + RECOVERY_PROPOSAL_TTL_MS,
     ).toISOString(),
   };
 }
