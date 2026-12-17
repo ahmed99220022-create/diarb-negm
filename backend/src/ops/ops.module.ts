@@ -45,12 +45,12 @@ import {
   RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,} from '../entities';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { PeopleModule, PeopleService } from '../people/people.module';
-import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
+import type { BadgeStatus, TicketStatus, TaskStatus, TicketPriority, PaymentMethod } from '../entities';
 import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import type { EntityManager } from 'typeorm';
-import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays, calendarDayDiff } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, isTeamSensitivePermission, } from '../rbac';
@@ -414,6 +414,21 @@ const TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
   waiting_customer: ['in_progress', 'resolved', 'closed'],
   resolved: ['closed', 'in_progress'],
   closed: [],
+};
+
+/** Gap ops C (2026-12-17) — internal-task lifecycle. updateTask
+ *  stored any status string and any jump (the assignee could
+ *  reverse done/cancelled back to work). Forward moves between the
+ *  live states are the assignee's/staff's; done/cancelled are
+ *  terminal — the only way back is a staff (tasks.manage) reopen
+ *  to 'open', never a direct jump to in_progress/done. Same-status
+ *  writes stay idempotent (handled in updateTask). */
+const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
+  open: ['in_progress', 'blocked', 'done', 'cancelled'],
+  in_progress: ['open', 'blocked', 'done', 'cancelled'],
+  blocked: ['open', 'in_progress', 'done', 'cancelled'],
+  done: [],
+  cancelled: [],
 };
 
 @Injectable()
@@ -959,10 +974,19 @@ export class OpsService {
   }
   async assignTicket(id: string, user: AuthedUser, assigneeId: string) {
     const t = await this.ticketOr404(id);
+    // Gap ops C (2026-12-17): a resolved/closed ticket must be
+    // reopened first — assigning it silently parked finished work
+    // on someone (and notified him about a dead ticket).
+    if (t.status === 'closed' || t.status === 'resolved') {
+      throw new ConflictException('التذكرة دي محلولة أو مقفولة — افتحها الأول قبل ما تسندها لحد');
+    }
     // R55: a non-UUID assigneeId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(assigneeId)) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
     const emp = await this.users.findOne({ where: { id: assigneeId } });
     if (!emp) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+    // Gap ops C: re-assigning the SAME person is a no-op — no save,
+    // no audit row, and above all no duplicate «أُسندت إليك» bell.
+    if (t.assigneeId === assigneeId) return t;
     t.assigneeId = assigneeId;
     if (t.status === 'new') t.status = 'under_review';
     await this.tickets.save(t);
@@ -1721,6 +1745,40 @@ export class OpsService {
     if (!t) throw new NotFoundException('المهمة غير موجودة');
     const staff = await this.hasPerm(user, 'tasks.manage');
     if (t.assigneeId !== user.id && !staff) throw new ForbiddenException('تحديث المهمة دي للمُسند إليه أو فريق العمليات بس');
+    // Gap ops C (2026-12-17): validate BEFORE mutating — the DTO's
+    // @IsIn only guards HTTP callers; direct service callers stored
+    // any status/priority string, reversed done/cancelled tasks,
+    // and parked tasks on non-UUID / nonexistent assignees.
+    if (dto.status) {
+      if (!Object.prototype.hasOwnProperty.call(TASK_TRANSITIONS, dto.status)) {
+        throw new BadRequestException('حالة المهمة لازم تكون: مفتوحة، أو قيد التنفيذ، أو متوقفة، أو منجزة، أو ملغاة');
+      }
+      if (dto.status !== t.status) {
+        const terminal = t.status === 'done' || t.status === 'cancelled';
+        const knownCurrent = Object.prototype.hasOwnProperty.call(TASK_TRANSITIONS, t.status);
+        // Terminal (or legacy-garbage) states come back only via a
+        // staff reopen to 'open' — never by the assignee, and never
+        // straight into another working/final state.
+        const staffReopen = staff && dto.status === 'open' && (terminal || !knownCurrent);
+        if (!staffReopen && !(knownCurrent && TASK_TRANSITIONS[t.status].includes(dto.status))) {
+          throw new ConflictException(terminal
+            ? 'المهمة دي منجزة أو ملغاة — إعادة فتحها لفريق العمليات بس، وترجع مفتوحة الأول'
+            : `ماينفعش تنقل المهمة من «${t.status}» لـ«${dto.status}»`);
+        }
+      }
+    }
+    if (dto.priority && !['low', 'medium', 'high', 'urgent'].includes(dto.priority)) {
+      throw new BadRequestException('أولوية المهمة لازم تكون: منخفضة، أو متوسطة، أو عالية، أو عاجلة');
+    }
+    if (dto.assigneeId !== undefined) {
+      if (!staff) throw new ForbiddenException('إعادة إسناد المهمة لفريق العمليات بس');
+      if (dto.assigneeId !== null) {
+        // R55 (same as createTask): non-UUID / unknown assignee 404s.
+        if (!UUID_RE.test(dto.assigneeId)) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+        const assigneeUser = await this.users.findOne({ where: { id: dto.assigneeId } });
+        if (!assigneeUser) throw new NotFoundException('المستخدم المُسند إليه غير موجود');
+      }
+    }
     const oldAssignee = t.assigneeId;
     if (dto.status) t.status = dto.status;
     if (dto.priority) t.priority = dto.priority;
@@ -1728,7 +1786,6 @@ export class OpsService {
     if (dto.titleAr) t.titleAr = dto.titleAr;
     if (dto.description !== undefined) t.description = dto.description;
     if (dto.assigneeId !== undefined) {
-      if (!staff) throw new ForbiddenException('إعادة إسناد المهمة لفريق العمليات بس');
       // null = unassign (column is nullable; entity type omits null).
       t.assigneeId = dto.assigneeId as string | undefined;
     }
@@ -2588,10 +2645,12 @@ export class OpsService {
     // مستهدف القسمين أو تابع لنشاط فيهما لا يُخدَم للعموم.
     const noPublishCats = await this.categories.find({ where: [{ slug: 'government' }, { slug: 'news' }] });
     const noPublishCatIds = new Set(noPublishCats.map((c) => c.id));
-    // Team11 R1: سقف مدة الباقة عند الخدمة كمان — صف قديم بنافذة
-    // أطول من الباقة (endsAt ممدود من العميل قبل الإصلاح) ينتهي
-    // فعليًا عند startsAt + أيام الباقة، لا عند endsAt المخزن.
-    const pkgDays = (await this.adPackage('monthly')).days;
+    // Gap ops C (2026-12-17): the stored endsAt is the truth. The
+    // old serve-time cap (startsAt + TODAY's package days) clipped
+    // a live, already-paid ad whenever the owner later shrank the
+    // package — the advertiser bought the stored window, and
+    // createAd already enforces endsAt = startsAt + package days
+    // at purchase time, so no client-extended window can be minted.
     const adVendorIds = [...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!))];
     const adVendors = adVendorIds.length ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) }) : [];
     const adVendorById = new Map(adVendors.map((v) => [v.id, v]));
@@ -2612,9 +2671,7 @@ export class OpsService {
     // ترقيم صفحات بعد كل المرشحات (مدفوع/تاريخ/نوع/منطقة).
     return paginateArray(paidOnly.filter((a) => {
       const start = toDay(a.startsAt);
-      const storedEnd = toDay(a.endsAt);
-      const capEnd = start && isRealDateStr(start) ? addCalendarDays(start, pkgDays) : null;
-      const end = storedEnd && capEnd && capEnd < storedEnd ? capEnd : storedEnd;
+      const end = toDay(a.endsAt);
       const vendorCatId = a.vendorId ? adVendorById.get(a.vendorId)?.categoryId : undefined;
       if ((a.targetSectionId && noPublishCatIds.has(a.targetSectionId))
         || (vendorCatId && noPublishCatIds.has(vendorCatId))) return false;
@@ -2751,10 +2808,37 @@ export class OpsService {
         throw new BadRequestException('الإعلان ده ماينفعش يتعتمد: ما اتدفعش وقت إنشائه (محتاج إيصال دفع)');
       }
       // D3 backstop: an approved ad without dates would live forever.
+      // Gap ops C: the backfilled window also starts at approval
+      // (a past stored start must not eat the package days) — only
+      // a future-scheduled start is kept.
       if (!a.startsAt || !a.endsAt) {
         const pkg = await this.adPackage(a.package);
-        const d = this.adDates(pkg.days, a.startsAt ?? null, a.endsAt ?? null);
-        a.startsAt = d.startsAt; a.endsAt = d.endsAt;
+        const todayD = dayStr(new Date())!;
+        const storedStart = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
+        const storedEnd = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+        const start = storedStart && isRealDateStr(storedStart) && storedStart > todayD
+          ? storedStart : todayD;
+        a.startsAt = start;
+        a.endsAt = storedEnd && isRealDateStr(storedEnd) && storedEnd >= start
+          ? storedEnd : addCalendarDays(start, pkg.days);
+      }
+    }
+    // Gap ops C (2026-12-17): the window was minted at creation
+    // (pending), so every day the ad waited for approval was eaten
+    // from the paid duration — a 30-day ad approved after 20 days
+    // served only 10. On approval from pending, shift the whole
+    // window so it starts today with its full stored duration.
+    // A future-scheduled start is the advertiser's choice and is
+    // kept; re-approving an already-approved/stopped/rejected ad
+    // never extends it.
+    if (status === 'approved' && a.status === 'pending') {
+      const todayD = dayStr(new Date())!;
+      const start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
+      const end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+      if (start && end && isRealDateStr(start) && isRealDateStr(end)
+        && end >= start && start < todayD) {
+        a.startsAt = todayD;
+        a.endsAt = addCalendarDays(todayD, calendarDayDiff(start, end));
       }
     }
     // Phase4 money2 audit: conditional claim on the status read

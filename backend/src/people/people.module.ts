@@ -8339,9 +8339,16 @@ export class PeopleService {
     if (!Number.isInteger(days) || days < 1 || days > 60) {
       throw new BadRequestException('عدد الأيام لازم يكون عددًا صحيحًا بين 1 و60');
     }
-    const base = s.graceUntil ? new Date(s.graceUntil) : new Date(s.endsAt);
-    base.setDate(base.getDate() + days);
-    s.graceUntil = dayStr(base);
+    // Gap ops C (2026-12-17): count from max(today, stored grace
+    // end) — adding onto a graceUntil that already passed could
+    // leave the "extended" deadline still in the past, so the
+    // vendor stayed suspended/overdue despite the owner's grant.
+    const todayD = dayStr(new Date())!;
+    const stored = s.graceUntil
+      ? dayStr(s.graceUntil as unknown as string)
+      : (s.endsAt ? dayStr(s.endsAt as unknown as string) : null);
+    const baseDay = stored && stored > todayD ? stored : todayD;
+    s.graceUntil = addCalendarDays(baseDay, days);
     s.status = 'grace';
     await this.subs.save(s);
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
