@@ -16922,9 +16922,17 @@ function loadBizReviews(bizId){
     try{ delete S.bizReviews[bizId]; }catch(e){}
   });
 }
-function bizExtraHTML(b){
+/* T1-PATTERN5 (REVISE 2026-12-17): part='tx' renders only the
+   transaction blocks (booking / viewing / request / application) so
+   the business page can show the transaction right under the
+   identity card, before the product listing; part='reviews' renders
+   only reviews/trust for the page bottom. No part = both (legacy). */
+function bizExtraHTML(b, part){
   if(role!=='customer') return '';
   var h = '';
+  var wantTx = !part || part==='tx';
+  var wantReviews = !part || part==='reviews';
+  if(wantTx){
   /* 7. Events booking with per-business deposit policy */
   var pol = EVENT_POLICIES[b.id];
   /* R35-HALLS (item 30): صندوق حجز القاعة يظهر بس لنشاطٍ عنده مورد قاعة
@@ -16981,6 +16989,29 @@ function bizExtraHTML(b){
   if(b.cat==='edu' && b.active){
     h += '<div class="form-actions" style="margin-top:14px"><button class="btn btn-green" onclick="EDUF.biz=\''+b.id+'\';goCat(\'edu\')">احجز حصة / دورة لدى هذا المركز</button></div>';
   }
+  if(b.cat==='jobs' && b.active){
+    var _jobs = (S.jobsList||[]).filter(function(j){ return j.biz===b.id; });
+    h += '<div class="sec-head"><h2>الوظائف المتاحة والتقديم</h2><span class="line"></span><p>'+_jobs.length+' وظيفة</p></div>';
+    if(!_jobs.length) h += '<div class="empty">لا توجد وظائف متاحة من هذا النشاط دلوقتي — شوف كل الوظائف المتاحة في قسم الوظائف.<br /><br /><button class="btn btn-green btn-sm" onclick="JOBTAB=\'offers\';goCat(\'jobs\')">كل الوظائف المتاحة</button></div>';
+    else{
+      h += '<div class="grid" style="gap:10px">';
+      _jobs.forEach(function(j){
+        var applied = (window.__API_BOOT && typeof W8_MY_APPS !== 'undefined' && W8_MY_APPS) ? W8_MY_APPS.some(function(a){ return a.jobId===j.id; }) : (S.applications||[]).some(function(a){ return a.jobId===j.id && a.mine; });
+        h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(j.title)+'</b><br />'
+          + '<span class="small muted">التخصص: '+esc(j.spec)+' — المنطقة: '+esc(j.area)+'</span><br />'
+          + '<span>'+esc(j.desc)+'</span><br /><span class="muted small">الراتب الشهري: </span><b class="price">'+esc(j.salaryText || (j.salary!=null ? egp(j.salary) : '—'))+'</b></div>'
+          + '<div class="row-actions">'+(applied ? '<span class="pill pill-conf">تم التقديم — قيد المراجعة</span>' : '<button class="btn btn-green btn-sm" onclick="openApply(\''+j.id+'\')">قدّم الآن</button>')+'</div></div>';
+      });
+      h += '</div>';
+    }
+  }
+  if(b.cat==='gov' && b.active){
+    h += '<div class="sec-head"><h2>طلب خدمة حكومية من هذه الجهة</h2><span class="line"></span></div>'
+      + '<section class="card" style="padding:16px 18px;margin-bottom:14px"><ol style="margin:0;padding-inline-start:20px;line-height:1.9"><li>جهّز أوراقك المطلوبة للخدمة قبل ما تروح.</li><li>الخدمة نفسها تتم في الجهة الرسمية — المنصة دليل إرشادي ومفيش دفع حكومي جواها.</li><li>لو بيانات جهة غلط أو ناقصة، بلّغنا من مركز المساعدة وهنراجعها.</li></ol>'
+      + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="mineTab=\'newticket\';goMine()">بلّغ عن بيانات جهة</button></div></section>';
+  }
+  }
+  if(!wantReviews) return h;
   /* 13. Reviews & trust — R35 (D-23): من الخادم (S.bizReviews)، لا من
      S.reviews المحلي؛ الخادم هو مصدر الحقيقة الوحيد للتقييمات. */
   var revCache = (S.bizReviews && S.bizReviews[b.id]) || null;
@@ -25564,13 +25595,16 @@ function renderBizPage(){
     h += '<div class="sec-head"><h2>'+(_isOutBiz ? 'حجز مكان الألعاب' : 'حجز الملعب')+'</h2><span class="line"></span><p>اختر التاريخ وبعدين الفترة المتاحة</p></div>'
        + '<section class="card form-card" id="bkZone">'+bookingHTML(b)+'</section>';
   }
+  /* T1-PATTERN5: the transaction (booking/viewing/request/apply)
+     sits directly under the identity card — before the listing. */
+  h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b, 'tx') : '');
   h += '<div class="sec-head" id="book-service"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة وطلب الخدمة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
   if(!prods.length && !dnCatalogReady()){ h += dnCatalogStateHTML('جاري تحميل منتجات هذا النشاط…'); }
   else if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
   else { h += '<div class="grid prod-grid">'; prods.forEach(function(p){ h += prodCard(p,false); }); h += '</div>'; }
   h += tryAlsoRowHTML(b.id);
   if(b.cat==='grocery' || b.cat==='transport' || b.cat==='mobiles'){ w8EnsureFees(); h += w3DeliveryFeesTableHTML(); }
-  h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b) : '');
+  h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b, 'reviews') : '');
   return h;
 }
 /* ---------- F32 DISCOVERY: «الأقرب ليك الأول» (nearest-first) ----
@@ -25692,9 +25726,20 @@ function renderCatPage(){
   h += '<div class="cat-hero" style="--dn-accent:'+(c.color||'#4b3ca3')+'"><span class="cat-hero-ic">'+icon(c.icon)+'</span><div style="position:relative;z-index:1"><h1>'+esc(c.name)+'</h1><span class="cat-hero-sub">'+list.length+' نشاط</span></div></div>';
   if(!c.enabled) h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span>هذا القسم معطّل دلوقتي من لوحة الإدارة (المالك) — يظهر هنا للمراجعة بس، ولا يظهر في الصفحة الرئيسية للمستخدم.</span></div>';
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
-  if(c.id==='doctors' || c.id==='outings' || c.id==='homesvc' || c.id==='transport' || c.id==='edu' || c.id==='gov' || c.id==='estate' || c.id==='cars' || c.id==='classified'){ h += extras; }
+  /* T1-PATTERN6 (REVISE 2026-12-17): section landings are discovery
+     first (search / categories / listings), forms after. Extras stay
+     first only where the extras ARE the discovery (doctors directory,
+     outings venue-type filter, edu teacher search, estate/classified
+     published ads, cars listings). homesvc/transport request forms
+     and the gov steps card move below the business grid — EXCEPT a
+     directed request started from a business page (W8_HS_VENDOR /
+     W8_TRN_VENDOR), which must land straight on its form. */
+  var extrasFirst = ['doctors','outings','edu','estate','cars','classified'].indexOf(c.id) > -1
+    || (c.id==='homesvc' && typeof W8_HS_VENDOR !== 'undefined' && !!W8_HS_VENDOR)
+    || (c.id==='transport' && typeof W8_TRN_VENDOR !== 'undefined' && !!W8_TRN_VENDOR);
+  if(extrasFirst){ h += extras; }
   if(!dnCatalogReady() && !list.length){ h += dnCatalogStateHTML('جاري تحميل أنشطة هذا القسم…'); return h; }
-  if(!list.length && c.id!=='doctors' && c.id!=='outings' && !(c.id==='cars' && CARS_KIND_FILTER)){ h += '<div class="empty">لسه مفيش أنشطة ظاهرة في هذا القسم — جرّب قسمًا تاني أو ارجع بعد شوية.</div>'; if(['doctors','outings','homesvc','transport','edu','gov','estate','cars','classified'].indexOf(c.id)<0) h += extras; return h; }
+  if(!list.length && c.id!=='doctors' && c.id!=='outings' && !(c.id==='cars' && CARS_KIND_FILTER)){ h += '<div class="empty">لسه مفيش أنشطة ظاهرة في هذا القسم — جرّب قسمًا تاني أو ارجع بعد شوية.</div>'; if(!extrasFirst) h += extras; return h; }
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this, \'.biz-card\', \'.biz-grid\')" /></div>'
     /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
@@ -25709,7 +25754,7 @@ function renderCatPage(){
     h += '<div class="empty">لا توجد أنشطة «'+esc(carsKindLabel(CARS_KIND_FILTER))+'» مطابقة للفلتر الحالي — جرّب «الكل» أو نوعًا آخر من الفلتر أعلاه.</div>';
   }
   h += (typeof adsCatHTML==='function' ? adsCatHTML(c.id) : '');
-  if(['doctors','outings','homesvc','transport','edu','gov','estate','cars','classified'].indexOf(c.id)<0) h += extras;
+  if(!extrasFirst) h += extras;
   return h;
 }
 /* ---------- التسجيل برقم سري + تسجيل الدخول بالإيميل والرقم السري ---------- */
@@ -63149,7 +63194,7 @@ var DICT = {
 'التفعيل مقفول في الوضع التجريبي':'Activation is locked in test mode','لازم اختبار البديل ينجح الأول':'The alternative must pass its test first','لسه مفيش سابق محفوظ — فعّل بديل الأول والشغال الحالي هيتحفظ للرجوع':'No saved previous version yet — activate an alternative first and the current working one will be saved for rollback',
 'شارة توثيق من إدارة المنصة — تُمنح بعد استيفاء معايير التحقق بس، لا مقابل دفع':'Verification badge from the platform admin — granted only after meeting the verification criteria, never in exchange for payment','يُحمَّل النص المعتمد من المنصة…':'Loading the approved text from the platform…','من لوحة Kashier: Integrations، وانسخ Secret Key — بيبدأ بـ ksk_test_ للتجريبي أو ksk_live_ للحقيقي.':'From the Kashier panel: Integrations, copy the Secret Key — it starts with ksk_test_ for test or ksk_live_ for live.',
 'اختار الجهة من الدليل تحت وافتح بياناتها (العنوان ومواعيد العمل).':'Choose the entity from the directory below and open its details (address and working hours).','جهّز أوراقك المطلوبة للخدمة قبل ما تروح.':'Prepare the documents required for the service before you go.','الخدمة نفسها تتم في الجهة الرسمية — المنصة دليل إرشادي ومفيش دفع حكومي جواها.':'The service itself is done at the official entity — the platform is a guide only and there is no government payment inside it.',
-'لو بيانات جهة غلط أو ناقصة، بلّغنا من مركز المساعدة وهنراجعها.':'If an entity’s details are wrong or incomplete, report it from the help centre and we will review it.','بلّغ عن بيانات جهة':'Report entity details','بيانات الجهة وطلب الخدمة':'Entity details & service request',
+'لو بيانات جهة غلط أو ناقصة، بلّغنا من مركز المساعدة وهنراجعها.':'If an entity’s details are wrong or incomplete, report it from the help centre and we will review it.','بلّغ عن بيانات جهة':'Report entity details','الوظائف المتاحة والتقديم':'Available jobs & applying','كل الوظائف المتاحة':'All available jobs','لا توجد وظائف متاحة من هذا النشاط دلوقتي — شوف كل الوظائف المتاحة في قسم الوظائف.':'No jobs are open at this business right now — see all available jobs in the jobs section.','طلب خدمة حكومية من هذه الجهة':'Government service request at this entity','بيانات الجهة وطلب الخدمة':'Entity details & service request',
 'سجّل دخولك عشان تتابع تذاكرك':'Sign in to follow your tickets','التذكرة ترتبط بحسابك وتقدر تتابع رد الإدارة عليها.':'The ticket is linked to your account and you can follow the admin’s reply on it.','لا توجد تذاكر بعد — افتح تذكرة من النموذج وهيظهر رد الإدارة هنا.':'No tickets yet — open a ticket from the form and the admin’s reply will appear here.',
 'اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عند التاجر — راجع الإيصال قبل ما تأكد':'The recipient name/number on the receipt differs from the payment details registered with the merchant — check the receipt before confirming','مثال: بدون بصل، حار زيادة…':'Example: no onion, extra spicy…','مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب':'Example: ingredients, size, or any details that matter to the customer before ordering',
 'سطر أو سطران يصفان العرض…':'One or two lines describing the offer…','سبب المخالفة (مثال: شكوى مثبَتة بتضليل المستخدم)':'Violation reason (example: a proven complaint about misleading users)','سبب الرفض (إلزامي عند الرفض)':'Rejection reason (required when rejecting)',
