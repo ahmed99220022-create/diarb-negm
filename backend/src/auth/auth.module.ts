@@ -96,6 +96,8 @@ export interface SessionBinding {
     role: string; permissions: string[]; expiresAt: Date | null;
     effectivePermissions: string[]; effectiveStatus: 'active' | 'inactive';
     permissionWindows: unknown[];
+    resourceScopes: Record<string, string[]>;
+    emergencyDelegation: Record<string, unknown> | null;
   }>;
   /** Phase1A.2 (merchant scope): the ONE vendor this account serves
    *  as a scoped merchant employee (custom role + scopeVendorId),
@@ -500,6 +502,8 @@ export class AuthService {
         effectivePermissions: teamEffective.get(r.id) ?? [],
         effectiveStatus: teamRowEffectiveActive(r) ? 'active' as const : 'inactive' as const,
         permissionWindows: visibleTeamWindows(r),
+        resourceScopes: r.resourceScopes ?? {},
+        emergencyDelegation: (r.emergencyDelegation as Record<string, unknown> | null) ?? null,
         expiresAt: r.expiresAt ?? null,
       })),
       scopeVendorId, scopeVendorName,

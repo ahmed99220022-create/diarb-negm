@@ -56,6 +56,11 @@ import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing, teamRowGrants, teamRowEffectiveActive, effectiveTeamPermissions, visibleTeamWindows, buildTeamPermissionWindow, buildTeamPermissionWindows, mergeTeamPermissionWindow, teamPermissionOptionsForActivity, teamPermissionLabelAr, teamRowDenies, TEAM_GRANTABLE_PERMISSIONS, teamOptionEnabled, teamMembershipActive, isTeamSensitivePermission, } from '../rbac';
 import { parseGrantExpiry, grantExpiryLabelAr, userToggleAllowed } from '../grant-duration';
 import { normalizeResourceScopes } from '../clinic-scheduling';
+import {
+  buildEmergencyDelegation, normalizeEmergencyDelegation,
+  emergencyDelegationState, delegatedSchedulingGrantError,
+  DELEGATED_SCHEDULING_PERMISSIONS, type EmergencyDelegation,
+} from '../emergency-delegation';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { setOptionToggle, clearOptionToggle, listOptionToggles } from '../option-toggle-store';
 /** S3 — the owner-set default delivery fee, shared with the quote
@@ -348,6 +353,11 @@ export class UpdateTeamMemberDto {
   /** مدة المنح: غائبة = زي ما هي، فاضية = دائمة، تاريخ = لمدة. */
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
   @IsOptional() resourceScopes?: Record<string, string[]>;
+  /** Emergency delegation (R6): owner-only grant/revoke —
+   *  {resourceIds: string[], durationHours?: number} to grant
+   *  (max 72h), null to revoke immediately. A delegate can never
+   *  set this (self or others). */
+  @IsOptional() emergencyDelegation?: unknown;
 }
 /** Vendor employee option (Ahmed 2026-12-15): the activity owner
  *  enables/disables one team-grantable option for his whole team
@@ -1069,20 +1079,97 @@ export class OpsService {
   }
 
   // ---------------- VENDOR TEAM (§27.8) ----------------
+
+  /** Emergency delegation (R6): the caller's ACTIVE delegation at
+   *  this vendor, re-read fresh from the DB on every request — so
+   *  owner revocation, deactivation, a deny window, grant expiry or
+   *  the delegation's own 72h expiry all bite immediately on the
+   *  same token/session. An expired delegation writes its expiry
+   *  audit row exactly once (first denied attempt). */
+  private async activeEmergencyDelegate(vendorId: string, user: AuthedUser):
+    Promise<{ row: VendorTeamMember; delegation: EmergencyDelegation } | null> {
+    const row = await this.ds.getRepository(VendorTeamMember).findOne({
+      where: { vendorId, userId: user.id },
+    });
+    if (!row) return null;
+    const state = emergencyDelegationState(row.emergencyDelegation);
+    if (state === 'expired') {
+      const d = normalizeEmergencyDelegation(row.emergencyDelegation);
+      if (d?.id) {
+        try {
+          const seen = await this.ds.query(
+            `SELECT 1 FROM audit_log WHERE action = 'emergency_delegation.expired'
+              AND details->>'delegationId' = $1 LIMIT 1`, [d.id]);
+          if (!seen?.length) {
+            await this.audit.save(this.audit.create({
+              actorId: user.id, action: 'emergency_delegation.expired',
+              resourceType: 'vendor_team_member', resourceId: row.id,
+              details: {
+                vendorId, memberUserId: row.userId, delegationId: d.id,
+                grantedBy: d.grantedBy, grantedAt: d.grantedAt,
+                expiresAt: d.expiresAt, resourceIds: d.resourceIds,
+              },
+            }));
+          }
+        } catch { /* audit best-effort; the 403 below still stands */ }
+      }
+      return null;
+    }
+    if (state !== 'active') return null;
+    if (!teamMembershipActive(row) || teamRowDenies(row, 'vendor_team.manage')
+      || teamRowDenies(row, null)
+      || !await teamOptionEnabled(this.ds, vendorId, user.id,
+        'vendor_team.manage', teamRowGrants(row, 'vendor_team.manage'))) {
+      return null;
+    }
+    return { row, delegation: normalizeEmergencyDelegation(row.emergencyDelegation)! };
+  }
   async listTeam(vendorId: string, user: AuthedUser) {
     const vendor = await this.vendorOrAdmin(vendorId, user);
     let rows = await this.team.find({ where: { vendorId }, order: { createdAt: 'ASC' } });
     // B05: employee views never reveal colleagues — a team member
     // (not activity owner / platform admin) sees only his own row.
+    // R6 exception: an ACTIVE emergency delegate sees the team list
+    // he must manage, but redacted to his scope — scheduling codes +
+    // their resource scopes only, no phone, no money/admin grants,
+    // no permission windows, no delegation records of others.
     const me = await this.users.findOne({ where: { id: user.id } });
+    let delegateView = false;
     if (me?.role !== 'admin' && vendor.ownerId !== user.id) {
-      rows = rows.filter((r) => r.userId === user.id);
+      const delegate = await this.activeEmergencyDelegate(vendorId, user);
+      if (delegate) delegateView = true;
+      else rows = rows.filter((r) => r.userId === user.id);
     }
     // فكرة 1: اسم الموظف يتحل ويظهر في قائمة الفريق — مش UUID.
     const users = rows.length
       ? await this.users.find({ where: rows.map((r) => ({ id: r.userId })) })
       : [];
     const byId = new Map(users.map((u) => [u.id, u]));
+    if (delegateView) {
+      return rows.map((r) => {
+        const scopes: Record<string, string[]> = {};
+        for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
+          const entry = (r.resourceScopes ?? {})[code];
+          if (entry) scopes[code] = entry;
+        }
+        return {
+          id: r.id, vendorId: r.vendorId, userId: r.userId, role: r.role,
+          name: byId.get(r.userId)?.fullName ?? null,
+          fullName: byId.get(r.userId)?.fullName ?? null,
+          phone: null,
+          permissions: (r.permissions ?? []).filter(
+            (c) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
+          effectivePermissions: effectiveTeamPermissions(r).filter(
+            (c) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
+          resourceScopes: scopes,
+          status: r.status,
+          effectiveStatus: teamRowEffectiveActive(r) ? 'active' : 'inactive',
+          emergencyDelegation: r.userId === user.id
+            ? normalizeEmergencyDelegation(r.emergencyDelegation) : null,
+          delegateScopeView: true,
+        };
+      });
+    }
     return rows.map((r) => this.teamMemberView(
       r, byId.get(r.userId)?.fullName ?? null, byId.get(r.userId)?.phone ?? null));
   }
@@ -1103,14 +1190,41 @@ export class OpsService {
   async teamPermissionOptions(vendorId: string, user: AuthedUser) {
     const vendor = await this.vendorOrAdmin(vendorId, user);
     const cat = await this.categories.findOne({ where: { id: vendor.categoryId } });
+    const allResources = (await this.resources.find({ where: { vendorId } }))
+      .map((r) => ({ id: r.id, nameAr: r.nameAr, type: r.type, assignedUserId: r.assignedUserId ?? null }));
+    // R6: a team member who is not the owner gets this catalogue
+    // only as an ACTIVE emergency delegate, and then only the
+    // scheduling options + his delegation's named resources. Direct
+    // API calls outside that are 403 even if the UI hides them.
+    if (vendor.ownerId !== user.id && user.role !== 'admin') {
+      const teamRow = await this.ds.getRepository(VendorTeamMember).findOne({
+        where: { vendorId, userId: user.id },
+      });
+      if (teamRow) {
+        const delegate = await this.activeEmergencyDelegate(vendorId, user);
+        if (!delegate) {
+          throw new ForbiddenException('كتالوج صلاحيات الفريق لصاحب النشاط أو مفوَّض طوارئ ساري بس');
+        }
+        return {
+          vendorId: vendor.id,
+          categorySlug: cat?.slug ?? null,
+          categoryNameAr: cat?.nameAr ?? null,
+          carsKind: vendor.carsKind ?? null,
+          options: teamPermissionOptionsForActivity(cat?.slug ?? null, vendor.carsKind ?? null)
+            .filter((o) => DELEGATED_SCHEDULING_PERMISSIONS.includes(o.code)),
+          resources: allResources.filter(
+            (r) => delegate.delegation.resourceIds.includes(r.id)),
+          emergencyDelegation: delegate.delegation,
+        };
+      }
+    }
     return {
       vendorId: vendor.id,
       categorySlug: cat?.slug ?? null,
       categoryNameAr: cat?.nameAr ?? null,
       carsKind: vendor.carsKind ?? null,
       options: teamPermissionOptionsForActivity(cat?.slug ?? null, vendor.carsKind ?? null),
-      resources: (await this.resources.find({ where: { vendorId } }))
-        .map((r) => ({ id: r.id, nameAr: r.nameAr, type: r.type, assignedUserId: r.assignedUserId ?? null })),
+      resources: allResources,
     };
   }
   /** إشعار نافذة مؤقتة للموظف وصاحب النشاط معًا (نفس هوية الحدث
@@ -1418,11 +1532,49 @@ export class OpsService {
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
-    assertActivityOwnerOnly(teamVendor, user);
+    // Emergency delegation (R6): a non-owner may edit a member ONLY
+    // as an ACTIVE emergency delegate (owner-granted, named
+    // resources, <=72h, vendor_team.manage effective) and then only
+    // OTHER members' scheduling codes/scopes inside his scope —
+    // re-checked inside the transaction below. Everyone else keeps
+    // the owner-only rule; a plain employee editing his own (or any)
+    // permissions is 403 here even by direct API call.
+    let delegate: { row: VendorTeamMember; delegation: EmergencyDelegation } | null = null;
+    if (teamVendor.ownerId !== user.id && user.role !== 'admin') {
+      delegate = await this.activeEmergencyDelegate(vendorId, user);
+      if (!delegate) assertActivityOwnerOnly(teamVendor, user);
+    }
     await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team permission grant
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
-    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows', 'resourceScopes', 'expiresAt']);
+    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status', 'permissionWindows', 'resourceScopes', 'expiresAt', 'emergencyDelegation']);
+    // Owner grant/revoke of the delegation itself. Validate shape +
+    // resource ownership up front; the record is built inside the
+    // transaction so grantedAt is the commit-time truth.
+    let delegationGrant: EmergencyDelegation | null | undefined;
+    if (dto.emergencyDelegation !== undefined) {
+      if (delegate) {
+        throw new ForbiddenException('المفوَّض مايقدرش يمنح أو يلغي تفويض — ده لصاحب النشاط بس');
+      }
+      if (dto.emergencyDelegation === null) {
+        delegationGrant = null; // revoke marker
+      } else {
+        const raw = dto.emergencyDelegation as Record<string, unknown>;
+        try {
+          delegationGrant = buildEmergencyDelegation({
+            id: crypto.randomUUID(), grantedBy: user.id,
+            resourceIds: raw?.resourceIds, durationHours: raw?.durationHours,
+          });
+        } catch (e) { throw new BadRequestException((e as Error).message); }
+        const rows = await this.resources.find({
+          where: delegationGrant.resourceIds.map((id) => ({ id })),
+        });
+        if (rows.length !== delegationGrant.resourceIds.length
+          || rows.some((r) => r.vendorId !== vendorId)) {
+          throw new BadRequestException('نطاق التفويض فيه مورد مش تابع للنشاط ده');
+        }
+      }
+    }
     const newResourceScopes = dto.resourceScopes !== undefined
       ? await this.validateResourceScopes(vendorId, dto.resourceScopes) : undefined;
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
@@ -1443,7 +1595,73 @@ export class OpsService {
         role: m.role, permissions: [...(m.permissions ?? [])], status: m.status,
         permissionWindows: visibleTeamWindows(m),
         resourceScopes: m.resourceScopes ?? {},
+        emergencyDelegation: normalizeEmergencyDelegation(m.emergencyDelegation),
       };
+      if (delegate) {
+        // Re-read the delegate INSIDE the transaction: revocation /
+        // deactivation / deny / expiry landing after the pre-check
+        // must stop this write (immediate revocation, same token).
+        const fresh = await tx.findOne(VendorTeamMember, {
+          where: { id: delegate.row.id, vendorId },
+        });
+        const freshDelegation = fresh
+          ? normalizeEmergencyDelegation(fresh.emergencyDelegation) : null;
+        if (!fresh || fresh.userId !== user.id
+          || !teamMembershipActive(fresh)
+          || teamRowDenies(fresh, 'vendor_team.manage')
+          || teamRowDenies(fresh, null)
+          || !teamRowGrants(fresh, 'vendor_team.manage')
+          || emergencyDelegationState(fresh.emergencyDelegation) !== 'active'
+          || !freshDelegation
+          || freshDelegation.id !== delegate.delegation.id) {
+          throw new ForbiddenException('تفويض إدارة جدولة الطوارئ مش ساري دلوقتي');
+        }
+        if (m.userId === user.id) {
+          throw new ForbiddenException('ماينفعش تعدّل صلاحياتك أنت بالتفويض — التفويض الذاتي ممنوع');
+        }
+        if (dto.role !== undefined || dto.status !== undefined
+          || dto.permissionWindows !== undefined || dto.expiresAt !== undefined
+          || dto.emergencyDelegation !== undefined) {
+          throw new ForbiddenException('التفويض ده لصلاحيات الجدولة ونطاق مواردها بس — الدور والحالة والمدد والتفويض لصاحب النشاط');
+        }
+        let resulting: string[];
+        try {
+          if (dto.permissions !== undefined) {
+            const asked = validateTeamPermissions(dto.permissions);
+            // The delegate's view hides owner-set non-scheduling
+            // grants, so his payload cannot carry them: preserve
+            // them server-side instead of letting the save wipe or
+            // block on them. Adding a NEW non-scheduling code is
+            // still refused by the grant check below.
+            const preserved = (m.permissions ?? []).filter(
+              (c) => !DELEGATED_SCHEDULING_PERMISSIONS.includes(c));
+            resulting = [...new Set([...asked, ...preserved])];
+            dto.permissions = resulting;
+          } else resulting = [...(m.permissions ?? [])];
+        } catch (e) { throw new BadRequestException((e as Error).message); }
+        if (newResourceScopes !== undefined) {
+          for (const [code, entry] of Object.entries(m.resourceScopes ?? {})) {
+            if (!DELEGATED_SCHEDULING_PERMISSIONS.includes(code)
+              && newResourceScopes[code] === undefined) {
+              newResourceScopes[code] = entry;
+            }
+          }
+        }
+        const grantError = delegatedSchedulingGrantError({
+          actorPermissions: effectiveTeamPermissions(fresh),
+          actorScopes: fresh.resourceScopes ?? {},
+          delegationResourceIds: freshDelegation.resourceIds,
+          targetPermissions: resulting,
+          targetScopes: newResourceScopes ?? m.resourceScopes ?? {},
+          existingTargetPermissions: m.permissions ?? [],
+          existingTargetScopes: m.resourceScopes ?? {},
+        });
+        if (grantError) throw new ForbiddenException(grantError);
+      }
+      if (delegationGrant !== undefined && m.userId === user.id) {
+        // No self-delegation, even for the owner granting himself.
+        throw new ForbiddenException('التفويض الذاتي ممنوع — التفويض لعضو فريق غيرك');
+      }
       // R1of3 (جولة موظفي التاجر): الدور كان نصًا حرًا عند التعديل —
       // «garbage»/«owner» تتخزن، و«courier» عند نشاط غير شركة توصيل
       // تتخزن بلا بوابة الشركة ولا فحص انتماء/إيقاف الدعوة. الدور من
@@ -1488,20 +1706,76 @@ export class OpsService {
           throw new BadRequestException((e as Error).message);
         }
       }
+      // Delegation grant/revoke (owner only, checked above). Revoke
+      // stamps the record instead of erasing it, so the audit trail
+      // and the expiry-once check keep the delegation id.
+      let delegationAction: string | null = null;
+      if (delegationGrant !== undefined) {
+        if (delegationGrant === null) {
+          const prev = normalizeEmergencyDelegation(m.emergencyDelegation);
+          if (prev && !prev.revokedAt) {
+            m.emergencyDelegation = {
+              ...prev, revokedAt: new Date().toISOString(), revokedBy: user.id,
+            } as unknown as Record<string, unknown>;
+            delegationAction = 'emergency_delegation.revoked';
+          }
+        } else {
+          // Granting also ensures the delegate actually holds the
+          // codes the authority needs, scoped to the named resources
+          // for scheduling — never wider than the delegation.
+          const perms = new Set(m.permissions ?? []);
+          perms.add('vendor_team.manage');
+          for (const code of DELEGATED_SCHEDULING_PERMISSIONS) perms.add(code);
+          m.permissions = validateTeamPermissions([...perms]);
+          const scopes = { ...(m.resourceScopes ?? {}) };
+          for (const code of DELEGATED_SCHEDULING_PERMISSIONS) {
+            const cur = scopes[code];
+            scopes[code] = !cur || cur.includes('*')
+              ? [...delegationGrant.resourceIds]
+              : [...new Set([...cur.filter(
+                  (id) => delegationGrant!.resourceIds.includes(id)),
+                ...delegationGrant.resourceIds])];
+          }
+          m.resourceScopes = scopes;
+          m.emergencyDelegation = delegationGrant as unknown as Record<string, unknown>;
+          delegationAction = 'emergency_delegation.granted';
+        }
+      }
       const row = await tx.save(m);
       await tx.save(tx.create(AuditLog, {
         actorId: user.id, actorName: actor?.fullName ?? null,
-        action: 'vendor_team.member_updated', resourceType: 'vendor_team_member',
+        action: delegate ? 'emergency_delegation.applied' : 'vendor_team.member_updated',
+        resourceType: 'vendor_team_member',
         resourceId: row.id, resourceName: teamVendor.nameAr,
         details: {
           vendorId, memberUserId: row.userId, nameAr: teamVendor.nameAr, before,
+          ...(delegate ? {
+            delegationId: delegate.delegation.id,
+            delegationResourceIds: delegate.delegation.resourceIds,
+            delegationExpiresAt: delegate.delegation.expiresAt,
+          } : {}),
           after: {
             role: row.role, permissions: [...(row.permissions ?? [])],
             status: row.status, permissionWindows: visibleTeamWindows(row),
             resourceScopes: row.resourceScopes ?? {}, expiresAt: row.expiresAt ?? null,
+            emergencyDelegation: normalizeEmergencyDelegation(row.emergencyDelegation),
           },
         },
       }));
+      if (delegationAction) {
+        const d = normalizeEmergencyDelegation(row.emergencyDelegation);
+        await tx.save(tx.create(AuditLog, {
+          actorId: user.id, actorName: actor?.fullName ?? null,
+          action: delegationAction, resourceType: 'vendor_team_member',
+          resourceId: row.id, resourceName: teamVendor.nameAr,
+          details: {
+            vendorId, memberUserId: row.userId, delegationId: d?.id ?? null,
+            grantedBy: d?.grantedBy ?? null, grantedAt: d?.grantedAt ?? null,
+            expiresAt: d?.expiresAt ?? null, resourceIds: d?.resourceIds ?? [],
+            revokedAt: d?.revokedAt ?? null, revokedBy: d?.revokedBy ?? null,
+          },
+        }));
+      }
       return row;
     });
     // Permission/role/status change: force the member's open
@@ -1511,9 +1785,25 @@ export class OpsService {
     try { this.realtime?.closeUser(saved.userId, 'permissions-changed'); } catch { /* */ }
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
     await this.notify(saved.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
-      `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}، ${grantExpiryLabelAr(saved.expiresAt)}).`,
+      delegate
+        ? 'حدّث مفوَّض إدارة جدولة الطوارئ صلاحيات الجدولة ونطاق مواردك في النشاط.'
+        : `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}، ${grantExpiryLabelAr(saved.expiresAt)}).`,
       { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-update-${crypto.randomUUID()}` });
-    return this.teamMemberView(saved, memberUser?.fullName ?? null, memberUser?.phone ?? null);
+    if (delegate && teamVendor.ownerId !== user.id) {
+      await this.notify(teamVendor.ownerId, 'team', 'المفوَّض عدّل صلاحيات جدولة',
+        `مفوَّض إدارة جدولة الطوارئ عدّل صلاحيات جدولة عضو في نشاط «${teamVendor.nameAr}» ضمن نطاق تفويضه.`,
+        { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-delegate-${crypto.randomUUID()}` });
+    }
+    const view = this.teamMemberView(saved, memberUser?.fullName ?? null,
+      delegate ? null : (memberUser?.phone ?? null));
+    return delegate ? {
+      ...view,
+      permissions: view.permissions.filter(
+        (c: string) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
+      effectivePermissions: view.effectivePermissions.filter(
+        (c: string) => DELEGATED_SCHEDULING_PERMISSIONS.includes(c)),
+      emergencyDelegation: null,
+    } : view;
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);

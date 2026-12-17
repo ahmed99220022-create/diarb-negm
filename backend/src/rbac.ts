@@ -979,7 +979,7 @@ const TEAM_OPTION_LABELS: Record<string, [string, string, boolean]> = {
   'notifications.view': ['عرض إشعارات النشاط', 'النشاط', false],
   'badges.view': ['عرض شارات النشاط', 'النشاط', false],
   'tickets.view': ['عرض تذاكر الدعم', 'الدعم', false],
-  'vendor_team.manage': ['عرض فريق النشاط (المنح لصاحب النشاط بس)', 'الفريق', false],
+  'vendor_team.manage': ['تفويض إدارة جدولة الطوارئ ضمن نطاق موارد مسمّاة (72 ساعة، المنح لصاحب النشاط بس)', 'الفريق', true],
   'payments.view': ['عرض مدفوعات وتقارير النشاط المالية', 'الفلوس والتقارير', true],
   'subscriptions.view': ['عرض اشتراك وعمولة النشاط', 'الفلوس والتقارير', true],
   'wallet.view': ['عرض محفظة الاستردادات', 'الفلوس والتقارير', true],

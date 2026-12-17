@@ -583,6 +583,11 @@ export const SENSITIVE_TEAM_PERMISSIONS: ReadonlySet<string> = new Set([
   'bookings.confirm_payment', 'refunds.view', 'refunds.create',
   'refunds.cash_proof', 'subscriptions.view', 'wallet.view',
   'hall-pricing.manage',
+  // Emergency delegation (R6 2026-12-17): vendor_team.manage + an
+  // owner-granted <=72h resource-scoped delegation record lets a
+  // non-owner edit other members' scheduling grants inside scope —
+  // sensitive, explicit owner grant only, never a template default.
+  'vendor_team.manage',
   // Own-activity delegation (Ahmed 2026-12-15: a vendor may grant ANY
   // permission to his own employees, scoped to his activity): these
   // destructive/money codes are team-grantable ONLY through an

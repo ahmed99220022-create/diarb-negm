@@ -126,6 +126,7 @@ FILES=(
   card-gateway-transactions.sql
   emergency-recovery.sql
   translation-lifecycle.sql
+  emergency-delegation.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql
