@@ -309,3 +309,26 @@ implied-eval typing, unused-var omissions.
 - Remaining: prettier in 34 large production modules
   (>400 lines, refund-rules 435 up to commerce 17k) + spec
   files; full lint + gate on final merged SHA.
+
+## Batches 16-18 (continuation)
+- Prettier phased formatting of large production modules, two
+  files per batch, smallest first (34 files >400 lines remained
+  after batch 15): batch 16 refund-rules.ts (435) +
+  recurring/recurring.service.ts (438); batch 17
+  reviews/reviews.module.ts (488) + scale/queue.ts (494);
+  batch 18 backup/backup-math.ts (503) +
+  finance/finance-buckets.ts (523). Prettier --check clean on
+  all six; eslint exit 0 zero findings on all six. No rule
+  relaxed, no eslint-disable, no wholesale reformat.
+- Non-prettier findings in the six -> 0: reviews notify()
+  customerId/orderId/bookingId String(unknown) replaced with
+  scalarIdText guard (same as catalog; objects never
+  '[object Object]' in a comparison or push tag).
+- Tests: refund-rules + recurring.service + recurring-schedule
+  75/75; reviews-recompute + phase3-team-c-scale 25/25;
+  backup-math + finance-buckets 72/72 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: prettier in 28 large production modules
+  (>400 lines, mail/mailer.service 536 up to commerce 17k) +
+  spec files; full lint + gate on final merged SHA.

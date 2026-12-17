@@ -38,8 +38,12 @@ export interface CairoParts {
 export function cairoParts(now: Date): CairoParts {
   const fmt = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Cairo',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
     hourCycle: 'h23',
   });
   const parts: Record<string, string> = {};
@@ -81,7 +85,11 @@ export function cairoIso(now: Date): string {
 
 /** اسم ملف التنزيل: النوع والتوقيت القاهري بالثواني ومعرّف قصير —
  *  نسختان في الدقيقة نفسها لا تتصادمان. */
-export function backupFileName(kind: 'manual' | 'nightly', now: Date, id: string): string {
+export function backupFileName(
+  kind: 'manual' | 'nightly',
+  now: Date,
+  id: string,
+): string {
   const p = cairoParts(now);
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${p.date.replace(/-/g, '')}-${pad(p.hour)}${pad(p.minute)}${pad(p.second)}`;
@@ -108,7 +116,8 @@ export type NightlyDecision =
  *  والخادم متوقف ثم عاد في اليوم نفسه تُنشأ ليلية اليوم؛ لا تُختلق
  *  ليلية بتاريخ ماضٍ أبدًا. */
 export function nightlyDecision(
-  now: Date, state: NightlyState,
+  now: Date,
+  state: NightlyState,
   opts?: { hourCairo?: number; alertHourCairo?: number },
 ): NightlyDecision {
   const hour = opts?.hourCairo ?? NIGHTLY_HOUR_CAIRO;
@@ -127,8 +136,8 @@ export function nightlyDecision(
       : { action: 'wait', reason: 'quota-blocked' };
   }
   if (
-    state.lastFailedAtMs !== null
-    && now.getTime() - state.lastFailedAtMs < NIGHTLY_RETRY_GAP_MS
+    state.lastFailedAtMs !== null &&
+    now.getTime() - state.lastFailedAtMs < NIGHTLY_RETRY_GAP_MS
   ) {
     return { action: 'wait', reason: 'retry-gap' };
   }
@@ -162,15 +171,21 @@ export interface QuotaVerdict {
 /** حد الحصة الصلب قبل أي إنشاء: رفض عند 80% أو تجاوز المتوقع 85%؛
  *  تحذير عند 60% أو نسخ إجمالية 200MB. الرفض لا يحذف أقدم أبدًا. */
 export function quotaVerdict(input: QuotaInput): QuotaVerdict {
-  const quota = input.quotaBytes > 0 ? input.quotaBytes : DEFAULT_DB_QUOTA_BYTES;
-  const estimateBytes = input.lastReadyBytes !== null && input.lastReadyBytes > 0
-    ? Math.ceil(input.lastReadyBytes * 1.2)
-    : Math.ceil(input.dbBytes * 0.1);
+  const quota =
+    input.quotaBytes > 0 ? input.quotaBytes : DEFAULT_DB_QUOTA_BYTES;
+  const estimateBytes =
+    input.lastReadyBytes !== null && input.lastReadyBytes > 0
+      ? Math.ceil(input.lastReadyBytes * 1.2)
+      : Math.ceil(input.dbBytes * 0.1);
   const dbRatio = input.dbBytes / quota;
   const projectedRatio = (input.dbBytes + estimateBytes) / quota;
   return {
-    warn: dbRatio >= QUOTA_WARN_RATIO || input.backupsBytes >= QUOTA_WARN_BACKUPS_BYTES,
-    refuse: dbRatio >= QUOTA_REFUSE_RATIO || projectedRatio > QUOTA_REFUSE_PROJECTED_RATIO,
+    warn:
+      dbRatio >= QUOTA_WARN_RATIO ||
+      input.backupsBytes >= QUOTA_WARN_BACKUPS_BYTES,
+    refuse:
+      dbRatio >= QUOTA_REFUSE_RATIO ||
+      projectedRatio > QUOTA_REFUSE_PROJECTED_RATIO,
     estimateBytes,
     dbRatio,
   };
@@ -203,7 +218,9 @@ export function canonicalRow(row: Record<string, unknown>): string {
   return JSON.stringify(out);
 }
 
-export function normalizedRow(row: Record<string, unknown>): Record<string, unknown> {
+export function normalizedRow(
+  row: Record<string, unknown>,
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const k of Object.keys(row)) out[k] = normalizeValue(row[k]);
   return out;
@@ -214,7 +231,10 @@ export function normalizedRow(row: Record<string, unknown>): Record<string, unkn
  *  حملت admin.backup وصلت النسخة الكاملة لكل عميل/تاجر/مندوب
  *  (ثغرة D-BK1). الصلاحية لا تُحتسب منها أبدًا ولا تُكتب عليها. */
 export const BASE_ROLE_NAMES: readonly string[] = [
-  'admin', 'customer', 'vendor', 'courier',
+  'admin',
+  'customer',
+  'vendor',
+  'courier',
 ];
 export function isBaseRoleName(name: string | null | undefined): boolean {
   return !!name && BASE_ROLE_NAMES.includes(name.trim().toLowerCase());
@@ -239,8 +259,10 @@ export function backupAccessAllowed(
   if (input.userStatus !== 'active') return null;
   if (input.userRole === 'admin') return 'owner';
   if (input.scopeVendorId) return null;
-  if (!input.customRoleName || isBaseRoleName(input.customRoleName)) return null;
-  if (!(input.customRolePermissions ?? []).includes(BACKUP_PERMISSION)) return null;
+  if (!input.customRoleName || isBaseRoleName(input.customRoleName))
+    return null;
+  if (!(input.customRolePermissions ?? []).includes(BACKUP_PERMISSION))
+    return null;
   return 'granted';
 }
 
@@ -248,8 +270,16 @@ export function backupAccessAllowed(
  *  الليلة الثلاث (دلتا صغيرة 3) — إن تحررت مساحة تُعاد المحاولة
  *  في الليلة نفسها بدل انتظار الليلة التالية. */
 export function nightlyFailureStats(
-  failed: Array<{ error: string | null; finishedAt: unknown; createdAt: unknown }>,
-): { failedAttempts: number; lastFailedAtMs: number | null; quotaFailed: boolean } {
+  failed: Array<{
+    error: string | null;
+    finishedAt: unknown;
+    createdAt: unknown;
+  }>,
+): {
+  failedAttempts: number;
+  lastFailedAtMs: number | null;
+  quotaFailed: boolean;
+} {
   const isQuota = (e: string | null) => (e ?? '').includes('مساحة القاعدة');
   const nonQuota = failed.filter((r) => !isQuota(r.error));
   const last = nonQuota[0];
@@ -263,7 +293,10 @@ export function nightlyFailureStats(
 }
 
 // ---------- D-BK2: إلغاء البناء واستقراره ----------
-export interface BackupCancel { aborted: boolean; reason: string }
+export interface BackupCancel {
+  aborted: boolean;
+  reason: string;
+}
 
 export function throwIfBackupCancelled(cancel?: BackupCancel | null): void {
   if (cancel?.aborted) throw new Error(cancel.reason || 'backup-cancelled');
@@ -291,7 +324,8 @@ export async function runBackupBuild<T>(
     return await Promise.race([buildPromise, timeout]);
   } catch (e) {
     cancel.aborted = true;
-    if (!cancel.reason) cancel.reason = (e as Error).message || 'backup-cancelled';
+    if (!cancel.reason)
+      cancel.reason = (e as Error).message || 'backup-cancelled';
     // استقرار البناء قبل أي وسم/حذف: الـrunner يتحرر داخل build.
     await buildPromise.catch(() => undefined);
     throw e;
@@ -320,7 +354,10 @@ export async function streamGzipToChunks(opts: {
   const { cancel } = opts;
   const gzip = createGzip({ level: 6 });
   const enc = opts.encryptionKey
-    ? createBackupCipherStream(opts.encryptionKey, opts.encryptionContext ?? 'db-backup')
+    ? createBackupCipherStream(
+        opts.encryptionKey,
+        opts.encryptionContext ?? 'db-backup',
+      )
     : null;
   if (enc) gzip.pipe(enc.cipher);
   const output = enc ? enc.cipher : gzip;
@@ -374,12 +411,18 @@ export async function streamGzipToChunks(opts: {
         gzip.off('close', onClose);
         gzip.off('drain', onDrain);
       };
-      const onError = (e: Error) => { cleanup(); reject(e); };
+      const onError = (e: Error) => {
+        cleanup();
+        reject(e);
+      };
       const onClose = () => {
         cleanup();
         reject(new Error(cancel.reason || 'backup-cancelled'));
       };
-      const onDrain = () => { cleanup(); resolve(); };
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
       gzip.once('error', onError);
       gzip.once('close', onClose);
       if (gzip.write(s)) {
@@ -399,7 +442,8 @@ export async function streamGzipToChunks(opts: {
     await gzDone;
   } catch (e) {
     cancel.aborted = true;
-    if (!cancel.reason) cancel.reason = (e as Error).message || 'backup-cancelled';
+    if (!cancel.reason)
+      cancel.reason = (e as Error).message || 'backup-cancelled';
     gzip.destroy();
     if (enc) enc.cipher.destroy();
     await gzDone.catch(() => undefined);
@@ -442,14 +486,21 @@ export class ExternalMediaCollector {
   /** Feed every scanned row (any nested strings are inspected). */
   addValue(value: unknown, seen: WeakSet<object> = new WeakSet()): void {
     if (typeof value === 'string') {
-      if (value.startsWith('data:image/')) { this.dataUrls++; return; }
+      if (value.startsWith('data:image/')) {
+        this.dataUrls++;
+        return;
+      }
       if (!value.includes('/storage/v1/object/')) return;
       STORAGE_REF_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = STORAGE_REF_RE.exec(value)) !== null) {
         this.total++;
         let path = m[2];
-        try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+        try {
+          path = decodeURIComponent(path);
+        } catch {
+          /* keep raw */
+        }
         this.paths.add(`${m[1]}/${path}`);
       }
       return;
@@ -460,8 +511,12 @@ export class ExternalMediaCollector {
       for (const v of value) this.addValue(v, seen);
       return;
     }
-    if (value && typeof value === 'object' && !(value instanceof Date)
-      && !Buffer.isBuffer(value)) {
+    if (
+      value &&
+      typeof value === 'object' &&
+      !(value instanceof Date) &&
+      !Buffer.isBuffer(value)
+    ) {
       if (seen.has(value)) return;
       seen.add(value);
       for (const v of Object.values(value as Record<string, unknown>)) {
@@ -492,12 +547,14 @@ export class ExternalMediaCollector {
       storage_refs_distinct: sorted.length,
       by_bucket: byBucket,
       paths_sha256: createHash('sha256')
-        .update(sorted.join('\n')).digest('hex'),
+        .update(sorted.join('\n'))
+        .digest('hex'),
       data_url_images: this.dataUrls,
-      note: 'ملفات Storage (photos/photos-private) ليست داخل النسخة — '
-        + 'الروابط فقط. لازم استعادة الدلاء بنفس الأسماء والمسارات '
-        + 'والتحقق من هذا الجرد قبل فتح حركة المستخدمين، وإلا الصور '
-        + 'والإيصالات هتظهر مكسورة.',
+      note:
+        'ملفات Storage (photos/photos-private) ليست داخل النسخة — ' +
+        'الروابط فقط. لازم استعادة الدلاء بنفس الأسماء والمسارات ' +
+        'والتحقق من هذا الجرد قبل فتح حركة المستخدمين، وإلا الصور ' +
+        'والإيصالات هتظهر مكسورة.',
     };
   }
 }

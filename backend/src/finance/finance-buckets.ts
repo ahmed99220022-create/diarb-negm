@@ -19,7 +19,14 @@
 //    سالبة بعكس عمولة الجزء المسترد).
 
 /** حُزم التقرير: مباع / معلّق / مسترد / ملغي. */
-import { round2, commissionOf, sumMoney, subMoney, toPiasters, fromPiasters } from '../money';
+import {
+  round2,
+  commissionOf,
+  sumMoney,
+  subMoney,
+  toPiasters,
+  fromPiasters,
+} from '../money';
 import { orderCollectedAmount } from '../refund-rules';
 
 export { round2, commissionOf };
@@ -27,22 +34,37 @@ export { round2, commissionOf };
 export type FinanceBucket = 'sold' | 'pending' | 'refunded' | 'cancelled';
 
 /** حالات الطلب المباعة (وصلت للتوريد أو اكتملت). */
-export const SOLD_ORDER_STATUSES = ['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered'] as const;
+export const SOLD_ORDER_STATUSES = [
+  'confirmed',
+  'preparing',
+  'with_courier',
+  'on_way',
+  'delivered',
+] as const;
 /** حالات الحجز المباعة. */
 export const SOLD_BOOKING_STATUSES = ['confirmed', 'completed'] as const;
 
 export function isSoldOrderStatus(status: string | null | undefined): boolean {
-  return !!status && (SOLD_ORDER_STATUSES as readonly string[]).includes(status);
+  return (
+    !!status && (SOLD_ORDER_STATUSES as readonly string[]).includes(status)
+  );
 }
 // هل حالة الحجز هذه تُعد «مباعة» (مدفوعة ومؤكدة) في التقارير؟
-export function isSoldBookingStatus(status: string | null | undefined): boolean {
-  return !!status && (SOLD_BOOKING_STATUSES as readonly string[]).includes(status);
+export function isSoldBookingStatus(
+  status: string | null | undefined,
+): boolean {
+  return (
+    !!status && (SOLD_BOOKING_STATUSES as readonly string[]).includes(status)
+  );
 }
 
 /** حزمة الطلب: الاسترداد المعتمد (مبلغ > 0) يغلب أي حالة؛ الملغي
  *  بلا استرداد حزمته 'cancelled' (لا يُحسب مباعًا ولا معلّقًا)؛
  *  المباع بحالته؛ وما عداه معلّق (جديد / بانتظار تأكيد الدفع). */
-export function orderBucket(status: string, approvedRefundAmount: number): FinanceBucket {
+export function orderBucket(
+  status: string,
+  approvedRefundAmount: number,
+): FinanceBucket {
   if (Number(approvedRefundAmount) > 0) return 'refunded';
   if (isSoldOrderStatus(status)) return 'sold';
   if (status === 'cancelled') return 'cancelled';
@@ -50,7 +72,10 @@ export function orderBucket(status: string, approvedRefundAmount: number): Finan
 }
 
 /** حزمة الحجز: نفس قاعدة الطلب، بحالات الحجز. */
-export function bookingBucket(status: string, approvedRefundAmount: number): FinanceBucket {
+export function bookingBucket(
+  status: string,
+  approvedRefundAmount: number,
+): FinanceBucket {
   if (Number(approvedRefundAmount) > 0) return 'refunded';
   if (isSoldBookingStatus(status)) return 'sold';
   if (status === 'cancelled' || status === 'no_show') return 'cancelled';
@@ -58,8 +83,16 @@ export function bookingBucket(status: string, approvedRefundAmount: number): Fin
 }
 
 /** هل طريقة الدفع مباشرة (أونلاين)؟ COD والاستلام النقدي ليسا كذلك. */
-export function isDirectPaymentMethod(method: string | null | undefined): boolean {
-  return ['vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer'].includes(method ?? '');
+export function isDirectPaymentMethod(
+  method: string | null | undefined,
+): boolean {
+  return [
+    'vodafone_cash',
+    'etisalat_cash',
+    'orange_cash',
+    'instapay',
+    'bank_transfer',
+  ].includes(method ?? '');
 }
 
 /** هل طريقة الدفع نقدًا عند الاستلام؟ */
@@ -124,7 +157,7 @@ export interface LineMoney {
   paidOnline?: number;
   paidCash?: number;
   holdOnline?: number;
-  holdCash?: number;  /** صافي مبيعات السطر = مدفوع − مسترد (رصيد مبيعات التاجر لهذا
+  holdCash?: number; /** صافي مبيعات السطر = مدفوع − مسترد (رصيد مبيعات التاجر لهذا
    *  السطر؛ قد يكون سالبًا لو زادت المرتجعات عن المبيعات في الفترة). */
   netSales: number;
 }
@@ -148,47 +181,71 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const sold = isSoldOrderStatus(o.status);
   const cod = isCodPaymentMethod(o.paymentMethod);
   const grossReceived = round2(o.paidTotal ?? total);
-  const split = o.paymentModeSnapshot === 'split_cash'
-    || o.paymentModeSnapshot === 'split_online';
+  const split =
+    o.paymentModeSnapshot === 'split_cash' ||
+    o.paymentModeSnapshot === 'split_online';
   // المحصّل فعلًا: جزئي قبل التسليم = العربون فقط (orderCollectedAmount)،
   // وإلا المستلم الأصلي (لقطة الجزئي) كما كان.
-  const collectedCap = split
-    ? orderCollectedAmount(o) : grossReceived;
-  const paid = o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded'
-    ? Math.min(grossReceived, collectedCap)
-    : cod && o.status === 'delivered'
-      ? total
-      : 0;
-  const supplied = sold ? subtotal : 0;
-  const splitBalance = split && o.status !== 'delivered'
-    && (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded')
-    ? Math.max(0, round2(Number(o.balanceDue ?? round2(total - paid))))
-    : 0;
-  const hold = o.status === 'cancelled'
-    ? 0
-    : splitBalance > 0
-      ? splitBalance
-      : o.paymentStatus === 'receipt_submitted' || o.paymentStatus === 'awaiting_payment_confirmation'
+  const collectedCap = split ? orderCollectedAmount(o) : grossReceived;
+  const paid =
+    o.paymentStatus === 'paid' ||
+    o.paymentStatus === 'partially_paid' ||
+    o.paymentStatus === 'refunded'
+      ? Math.min(grossReceived, collectedCap)
+      : cod && o.status === 'delivered'
         ? total
-        : cod && o.status !== 'delivered'
+        : 0;
+  const supplied = sold ? subtotal : 0;
+  const splitBalance =
+    split &&
+    o.status !== 'delivered' &&
+    (o.paymentStatus === 'paid' ||
+      o.paymentStatus === 'partially_paid' ||
+      o.paymentStatus === 'refunded')
+      ? Math.max(0, round2(Number(o.balanceDue ?? round2(total - paid))))
+      : 0;
+  const hold =
+    o.status === 'cancelled'
+      ? 0
+      : splitBalance > 0
+        ? splitBalance
+        : o.paymentStatus === 'receipt_submitted' ||
+            o.paymentStatus === 'awaiting_payment_confirmation'
           ? total
-          : 0;
+          : cod && o.status !== 'delivered'
+            ? total
+            : 0;
   // تقسيمة الطلبات: الكاش أونلاين/كاش حسب طريقة الدفع (COD = كاش).
   // جزئي مسلَّم: العربون أونلاين والباقي حسب وسيلته (كاش/أونلاين).
-  const splitDeposit = split ? Math.min(paid, Math.max(0, round2(Number(o.amountDueNow ?? 0)))) : 0;
+  const splitDeposit = split
+    ? Math.min(paid, Math.max(0, round2(Number(o.amountDueNow ?? 0))))
+    : 0;
   const paidOnline = split
-    ? (o.status === 'delivered' && o.paymentModeSnapshot === 'split_online' ? paid : splitDeposit)
-    : paid > 0 && !cod ? paid : 0;
-  const paidCash = split ? round2(paid - paidOnline) : paid > 0 && cod ? paid : 0;
-  const holdOnline = splitBalance > 0
-    ? (o.paymentModeSnapshot === 'split_online' ? hold : 0)
-    : split && hold > 0
-      ? (o.paymentModeSnapshot === 'split_online'
+    ? o.status === 'delivered' && o.paymentModeSnapshot === 'split_online'
+      ? paid
+      : splitDeposit
+    : paid > 0 && !cod
+      ? paid
+      : 0;
+  const paidCash = split
+    ? round2(paid - paidOnline)
+    : paid > 0 && cod
+      ? paid
+      : 0;
+  const holdOnline =
+    splitBalance > 0
+      ? o.paymentModeSnapshot === 'split_online'
         ? hold
-        : Math.min(hold, Math.max(0, round2(Number(o.amountDueNow ?? 0)))))
-      : hold > 0 && !cod ? hold : 0;
-  const holdCash = split && hold > 0 ? round2(hold - holdOnline)
-    : hold > 0 && cod ? hold : 0;
+        : 0
+      : split && hold > 0
+        ? o.paymentModeSnapshot === 'split_online'
+          ? hold
+          : Math.min(hold, Math.max(0, round2(Number(o.amountDueNow ?? 0))))
+        : hold > 0 && !cod
+          ? hold
+          : 0;
+  const holdCash =
+    split && hold > 0 ? round2(hold - holdOnline) : hold > 0 && cod ? hold : 0;
   // قرار منتج 2 (Subs F2): عمولة الدفع عند الاستلام تستحق عند
   // التسليم لا عند الإنشاء — طلب COD ملغي لا عمولة عليه، والمسلَّم
   // عمولته كالمدفوع أونلاين تمامًا (نفس النسبة وعلى الإجمالي).
@@ -197,11 +254,25 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   // الإجمالي — طلب مباع لسه ما اتدفعش (paid=0) عمولته صفر،
   // والمدفوع كاملًا عمولته زي قبل بالظبط (paid=total).
   const collected = Math.max(0, round2(paid - refunded));
-  const commission = sold && o.commissionAccrues
-    && (!cod ? isDirectPaymentMethod(o.paymentMethod) : o.status === 'delivered')
-    ? commissionOf(collected, Number(o.commissionRate || 0))
-    : 0;
-  return { paid, supplied, hold, refunded, commission, gross: round2(total + fee), paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
+  const commission =
+    sold &&
+    o.commissionAccrues &&
+    (!cod ? isDirectPaymentMethod(o.paymentMethod) : o.status === 'delivered')
+      ? commissionOf(collected, Number(o.commissionRate || 0))
+      : 0;
+  return {
+    paid,
+    supplied,
+    hold,
+    refunded,
+    commission,
+    gross: round2(total + fee),
+    paidOnline,
+    paidCash,
+    holdOnline,
+    holdCash,
+    netSales: round2(paid - refunded),
+  };
 }
 
 /** أرقام المال لسطر حجز واحد.
@@ -263,26 +334,30 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
   // إيصال الباقي المقدَّم (receipt_submitted/awaiting) لا يصفّر
   // العربون المحصّل فعلًا: paid يبقى paidAmount حتى يُؤكَّد الباقي
   // (كان يصفر فيختفي العربون من المدفوع والمستحقات معًا).
-  const paid = b.paymentStatus === 'paid' || b.paymentStatus === 'refunded'
-    ? (paidSoFar > 0 ? paidSoFar : total)
-    : b.paymentStatus === 'partially_paid'
-      || b.paymentStatus === 'receipt_submitted'
-      || b.paymentStatus === 'awaiting_payment_confirmation'
-      ? paidSoFar
-      : 0;
+  const paid =
+    b.paymentStatus === 'paid' || b.paymentStatus === 'refunded'
+      ? paidSoFar > 0
+        ? paidSoFar
+        : total
+      : b.paymentStatus === 'partially_paid' ||
+          b.paymentStatus === 'receipt_submitted' ||
+          b.paymentStatus === 'awaiting_payment_confirmation'
+        ? paidSoFar
+        : 0;
   const supplied = sold ? total : 0;
   // المعلّق = الباقي المنتظر (الإجمالي − المدفوع): للحجز الجزئي
   // (عربون قاعة اتأكد والباقي لسه) وللإيصال المقدَّم/بانتظار التأكيد.
   // الملغي/no-show صفر. اسم الاختبار «holds the rest» هو السلوك
   // المقصود — القيمة كانت صفر غلط (2026-12-08).
-  const hold = b.status === 'cancelled' || b.status === 'no_show'
-    ? 0
-    : b.paymentStatus === 'partially_paid'
-      || b.paymentStatus === 'receipt_submitted'
-      || b.paymentStatus === 'awaiting_payment_confirmation'
-      || b.paymentStatus === 'pending_cod'
-      ? round2(total - paidSoFar)
-      : 0;
+  const hold =
+    b.status === 'cancelled' || b.status === 'no_show'
+      ? 0
+      : b.paymentStatus === 'partially_paid' ||
+          b.paymentStatus === 'receipt_submitted' ||
+          b.paymentStatus === 'awaiting_payment_confirmation' ||
+          b.paymentStatus === 'pending_cod'
+        ? round2(total - paidSoFar)
+        : 0;
   // تقسيمة المدفوع/المعلّق حسب طريقة التحصيل: المصدر الأول
   // المبالغ المتتبعة وقت الكتابة (paidOnlineAmount/paidCashAmount)
   // — مجموعها يساوي paid دايمًا. البديل لصفوف قديمة بلا تتبع:
@@ -312,7 +387,8 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
     holdOnline = 0;
     holdCash = hold;
   } else if (b.balanceMethod === 'cash_on_delivery') {
-    const depDue = b.paymentStatus === 'partially_paid' ? 0 : round2(b.depositAmount ?? 0);
+    const depDue =
+      b.paymentStatus === 'partially_paid' ? 0 : round2(b.depositAmount ?? 0);
     holdOnline = Math.min(depDue, hold);
     holdCash = round2(hold - holdOnline);
   } else {
@@ -335,15 +411,32 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
   // paidAmount فيبقى العربون حتى يُؤكَّد الباقي). صف قديم بلا
   // تتبع (paidAmount=0) وحالته paid/refunded يعود للإجمالي كما
   // يفعل `paid`. ناقص المسترد: عمولة الجزء المرتجع لا تستحق.
-  const paidForCommission = paidSoFar > 0
-    ? paidSoFar
-    : (b.paymentStatus === 'paid' || b.paymentStatus === 'refunded' ? total : 0);
+  const paidForCommission =
+    paidSoFar > 0
+      ? paidSoFar
+      : b.paymentStatus === 'paid' || b.paymentStatus === 'refunded'
+        ? total
+        : 0;
   const collected = Math.max(0, round2(paidForCommission - refunded));
-  const commission = sold && (b.commissionAccrues ?? false)
-    && (!cod ? isDirectPaymentMethod(b.paymentMethod) : b.status === 'completed')
-    ? commissionOf(collected, Number(b.commissionRate || 0))
-    : 0;
-  return { paid, supplied, hold, refunded, commission, gross: total, paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
+  const commission =
+    sold &&
+    (b.commissionAccrues ?? false) &&
+    (!cod ? isDirectPaymentMethod(b.paymentMethod) : b.status === 'completed')
+      ? commissionOf(collected, Number(b.commissionRate || 0))
+      : 0;
+  return {
+    paid,
+    supplied,
+    hold,
+    refunded,
+    commission,
+    gross: total,
+    paidOnline,
+    paidCash,
+    holdOnline,
+    holdCash,
+    netSales: round2(paid - refunded),
+  };
 }
 
 /** إجماليات التقرير من السطور + مبالغ الاشتراكات والإعلانات والتكاليف.
@@ -406,12 +499,15 @@ export interface FinanceTotals {
   holdCash: number;
 }
 
-export const PROFIT_FORMULA = 'commission + subscription + adRevenue - costs - employeeCommission';
+export const PROFIT_FORMULA =
+  'commission + subscription + adRevenue - costs - employeeCommission';
 
 // إجماليات الفترة: إيراد المنصة (عمولة + اشتراك + إعلانات) − تكاليف
 // − عمولة موظفين = الربح. المدفوع/المسترد أموال تجار — عرض وتصالح
 // فقط، لا إيراد ولا مصروف منصة.
-export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBucket[] }): FinanceTotals {
+export function computeTotals(
+  input: FinanceTotalsInput & { buckets: FinanceBucket[] },
+): FinanceTotals {
   // جمع exact بالقروش (ultimate-money): مجموع آلاف السطور لا ينزلق.
   const sum = (pick: (l: LineMoney) => number) =>
     sumMoney(input.lines.map(pick));
@@ -428,7 +524,9 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
   const employeeCommission = round2(input.employeeCommission ?? 0);
   return {
     count: input.lines.length,
-    soldCount, pendingCount, refundedCount,
+    soldCount,
+    pendingCount,
+    refundedCount,
     paid,
     supplied: sum((l) => l.supplied),
     hold: sum((l) => l.hold),
@@ -442,7 +540,10 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
     adRevenue,
     platformRevenue: sumMoney([commission, subscription, adRevenue]),
     costs,
-    profit: subMoney(sumMoney([commission, subscription, adRevenue]), sumMoney([costs, employeeCommission])),
+    profit: subMoney(
+      sumMoney([commission, subscription, adRevenue]),
+      sumMoney([costs, employeeCommission]),
+    ),
     profitFormula: PROFIT_FORMULA,
     paidOnline: sum((l) => l.paidOnline ?? 0),
     paidCash: sum((l) => l.paidCash ?? 0),
@@ -500,7 +601,10 @@ export function bookingPaymentParts(b: {
  *  مجموع الأصناف أو إجمالي قديم شامل رسم توصيل يفوقه. التوزيع
  *  السابق بـ float (netFactor × item × 100) كان ممكنًا أن يترك
  *  باقيًا لا يوزَّع كله أو يختلف قرشًا عن الإجمالي. */
-export function allocateProductAmounts(itemTotals: number[], orderTotal: number): number[] {
+export function allocateProductAmounts(
+  itemTotals: number[],
+  orderTotal: number,
+): number[] {
   const itemsP = itemTotals.map((t) => {
     const p = toPiasters(t);
     return p > 0n ? p : 0n;
@@ -512,7 +616,9 @@ export function allocateProductAmounts(itemTotals: number[], orderTotal: number)
   const floors = itemsP.map((p) => (targetP * p) / sumP);
   const remainders = itemsP.map((p, i) => ({ i, rem: (targetP * p) % sumP }));
   let leftover = targetP - floors.reduce((a, b) => a + b, 0n);
-  remainders.sort((a, b) => (a.rem === b.rem ? a.i - b.i : a.rem > b.rem ? -1 : 1));
+  remainders.sort((a, b) =>
+    a.rem === b.rem ? a.i - b.i : a.rem > b.rem ? -1 : 1,
+  );
   const allocated = [...floors];
   for (const { i } of remainders) {
     if (leftover <= 0n) break;
