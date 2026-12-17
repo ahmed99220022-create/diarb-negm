@@ -327,6 +327,50 @@
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .admin-picker-box select{color:#ddd6ff}}
       .admin-picker-box select:focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
       .admin-picker-arrow{position:absolute;inset-inline-end:15px;top:50%;transform:translateY(-50%);display:inline-flex;color:var(--link);pointer-events:none}
+      /* R3 owner-web (2026-12-17): لوحة المالك على الديسكتوب كانت
+         مضغوطة في عمود وسطي ضيق (المحتوى 1180px وكروت الإعدادات
+         760px inline ومحدد القسم 560px) فبان صغير على شاشة واسعة
+         في كل أقسام المالك عربي/إنجليزي. على الديسكتوب بس
+         (≥1024px) اللوحة تستغل عرض الشاشة لحد 1680px، الكروت
+         تتوزع على العرض كله، والخط وعناصر التحكم أكبر. النطاق
+         #app:has(>.admin-picker) = شاشات لوحة المالك بس؛ الموبايل
+         والتابلت وباقي الشاشات زي ما هي تمامًا. */
+      @media (min-width:1024px){
+        body:has(#app>.admin-picker) .wrap{max-width:min(1680px,calc(100vw - 48px))}
+        #app:has(>.admin-picker){max-width:min(1680px,calc(100vw - 48px));padding-inline:28px;font-size:1.08rem}
+        #app:has(>.admin-picker) .panel-head{padding:22px 26px}
+        #app:has(>.admin-picker) .panel-head h1{font-size:1.9rem}
+        #app:has(>.admin-picker) .sec-head h2{font-size:1.6rem}
+        #app:has(>.admin-picker) .admin-picker{max-width:760px}
+        #app:has(>.admin-picker) .admin-picker label{font-size:1rem}
+        #app:has(>.admin-picker) .admin-picker-box select{padding:14px 18px;padding-inline-end:52px;font-size:1.12rem;border-radius:14px}
+        #app:has(>.admin-picker) .admin-search label{font-size:1rem}
+        #app:has(>.admin-picker) .admin-search input{padding:13px 16px;font-size:1.05rem;border-radius:13px}
+        #app:has(>.admin-picker) .card[style*="max-width"]{max-width:none!important}
+        #app:has(>.admin-picker) .form-card{padding:26px 28px}
+        #app:has(>.admin-picker) .form-card h3{font-size:1.4rem}
+        #app:has(>.admin-picker) .grid{gap:18px}
+        #app:has(>.admin-picker) .stat-grid{grid-template-columns:repeat(auto-fill,minmax(235px,1fr))}
+        #app:has(>.admin-picker) .stat-card{padding:20px}
+        #app:has(>.admin-picker) .stat-card b{font-size:1.8rem}
+        #app:has(>.admin-picker) .stat-card span{font-size:.96rem}
+        #app:has(>.admin-picker) .form-grid{grid-template-columns:repeat(auto-fill,minmax(285px,1fr));gap:16px 20px}
+        #app:has(>.admin-picker) .field label{font-size:.98rem}
+        #app:has(>.admin-picker) .field input,#app:has(>.admin-picker) .field select,#app:has(>.admin-picker) .field textarea{padding:12px 14px;font-size:1.05rem;border-radius:13px}
+        #app:has(>.admin-picker) .btn{padding:12px 22px;font-size:1.02rem;min-height:3.2rem}
+        #app:has(>.admin-picker) .btn-sm{padding:8px 16px;font-size:.95rem;min-height:2.9rem}
+        #app:has(>.admin-picker) .tab-btn{padding:10px 20px;font-size:1rem;min-height:3.1rem}
+        #app:has(>.admin-picker) .row-card{padding:18px 20px}
+        #app:has(>.admin-picker) .small{font-size:.94rem}
+        #app:has(>.admin-picker) .kv{font-size:1.03rem;padding:9px 0}
+        #app:has(>.admin-picker) .log-item{font-size:1rem;padding:11px 2px}
+        #app:has(>.admin-picker) .notice{font-size:1.02rem;padding:15px 18px}
+        #app:has(>.admin-picker) .fin-table{font-size:1.02rem}
+        #app:has(>.admin-picker) .fin-table th,#app:has(>.admin-picker) .fin-table td{padding:12px 14px;text-align:start}
+        #app:has(>.admin-picker) .fin-table th{font-size:.94rem}
+        #app:has(>.admin-picker) details.card{padding:20px 22px!important}
+        #app:has(>.admin-picker) details.card summary{font-size:1.08rem}
+      }
       .stat-grid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
       .stat-card{padding:16px}
       .stat-card .ic{width:40px;height:40px;border-radius:12px;background:var(--green-50);color:var(--link);display:flex;align-items:center;justify-content:center;margin-bottom:8px}
@@ -10767,6 +10811,7 @@ function adminSettings(){
     + '<div class="field"><label for="pol-band-gf">الحجوزات العامة (دكتور/طاولة/قاعة/خدمة): استرداد كامل قبل (ساعة)</label><input id="pol-band-gf" type="number" min="0" step="1" value="'+__band('generalFullHours', 24)+'" /></div>'
     + '</div>'
     + '<h4 style="margin:14px 0 8px">النص المعتمد لكل حالة (يظهر في نافذة «سياسة الاسترجاع»)</h4>'
+    + '<p class="small muted" style="margin:0 0 8px">النص المعتمد مكتوب بالعربية ويظهر للمستخدم كما هو — عدّله بالعربية.</p>'
     + ['bookings_general','bookings_field','orders_preparing','orders_dispatched','orders_vendor_refused','cash_payout'].map(function(sc){
         var fb = {'bookings_general':'الحجوزات (دكتور، طاولة، قاعة، خدمة)','bookings_field':'حجوزات الملاعب','orders_preparing':'طلبات المنتجات — قبل الشحن','orders_dispatched':'طلبات المنتجات — بعد الشحن/الاستلام','orders_vendor_refused':'رفض صاحب النشاط للطلب','cash_payout':'الاسترداد كاش'}[sc];
         return '<div class="field" style="margin-top:10px"><label for="pol-txt-'+sc+'">'+esc(__rpTitle(sc, fb))+'</label><textarea id="pol-txt-'+sc+'" rows="2" placeholder="يُحمَّل النص المعتمد من المنصة…">'+esc(__rpText(sc))+'</textarea></div>';
@@ -53083,6 +53128,235 @@ var STATES = {
 /* AR -> EN dictionary. Exact whole-string match first, then longest-first
    word-boundary phrase replacement, so composite labels compose. */
 var DICT = {
+/* R3 owner-settings EN (2026-12-17): full translation of the owner
+   settings catalogs that arrive from the server as Arabic strings —
+   expansion centre services/fields/notes, owner options, card-gateway
+   and WhatsApp readiness checklists — plus the refund-policy chrome.
+   Canonical policy textarea contents stay Arabic by design (editable
+   server text, marked data-no-i18n); everything around them translates. */
+'جاهز وغير مفعّل':'Ready, not activated',
+'اسم المزود الجديد — مطلوب':'New provider name — required',
+'الحالة الأساسية: شغال':'base state: on',
+'الحالة الأساسية: موقوف':'base state: off',
+'وبعدها يرجع شغال':'then it returns to on',
+'وبعدها يرجع موقوف':'then it returns to off',
+'واقف لأن خيار تاني موقوف':'blocked because another option is off',
+'النص المعتمد مكتوب بالعربية ويظهر للمستخدم كما هو — عدّله بالعربية.':'The approved text is written in Arabic and shown to users as-is — edit it in Arabic.',
+'Aiven PostgreSQL — جاهزة وغير مفعلة':'Aiven PostgreSQL — ready, not activated',
+'GitHub Pages — لسه من غير دومين خاص':'GitHub Pages — no custom domain yet',
+'Gmail API — وSMTP بديل':'Gmail API — with SMTP as fallback',
+'Supabase Storage / داخل قاعدة البيانات':'Supabase Storage / inside the database',
+'Web Push بمفاتيح VAPID':'Web Push with VAPID keys',
+'WhatsApp Business — مبني ومقفول':'WhatsApp Business — built and switched off',
+'أكواد التفعيل واستعادة كلمة المرور والإشعارات':'Activation codes, password recovery and notifications',
+'أكواد ورسائل موبايل عند الحاجة':'Mobile codes and messages when needed',
+'إشعارات الموبايل والمتصفح':'Mobile and browser notifications',
+'إيميل الإرسال — اختياري':'Sending email — optional',
+'اسم الحاوية Bucket — اختياري':'Bucket name — optional',
+'اسم الحاوية أو المجلد — اختياري':'Bucket or folder name — optional',
+'اسم المرسل Sender ID — اختياري':'Sender ID — optional',
+'اكتب اسم الحاوية أو المجلد اللي النسخ هتروح له.':'Enter the bucket or folder name the backups will go to.',
+'اكتب اسم المرسل المعتمد عند المزود.':'Enter the sender name approved with the provider.',
+'اكتب اسم بوابة البطاقة، مثال Kashier.':'Enter the card gateway name, e.g. Kashier.',
+'اكتب اسم شركة الدومين أو الاستضافة، مثال Cloudflare أو Namecheap.':'Enter the domain or hosting company name, e.g. Cloudflare or Namecheap.',
+'اكتب الإيميل اللي الرسائل هتطلع منه لو المزود حدده.':'Enter the email messages will be sent from, if the provider specifies one.',
+'اكتب مزود الإشعارات الجديد.':'Enter the new notifications provider.',
+'اكتب مزود الإيميل الجديد.':'Enter the new email provider.',
+'اكتب مزود التحليلات أو المراقبة.':'Enter the analytics or monitoring provider.',
+'اكتب مزود التخزين الجديد.':'Enter the new storage provider.',
+'اكتب مزود الخادم الجديد، مثال Railway أو Render.':'Enter the new server provider, e.g. Railway or Render.',
+'اكتب مزود الخرائط الجديد.':'Enter the new maps provider.',
+'اكتب مزود الذكاء الاصطناعي الجديد.':'Enter the new AI provider.',
+'اكتب مزود القاعدة البديلة.':'Enter the fallback database provider.',
+'اكتب مزود الكود الجديد.':'Enter the new code provider.',
+'اكتب مزود المرآة الجديد.':'Enter the new mirror provider.',
+'اكتب مزود النسخ الاحتياطي الجديد.':'Enter the new backup provider.',
+'اكتب مزود رسائل SMS.':'Enter the SMS provider.',
+'اكتب مزود قاعدة البيانات الجديد، مثال Supabase أو Aiven.':'Enter the new database provider, e.g. Supabase or Aiven.',
+'اكتب مزود نشر الواجهة الجديد.':'Enter the new frontend hosting provider.',
+'اكتب مزود واتساب، غالبًا Meta WhatsApp Business.':'Enter the WhatsApp provider, usually Meta WhatsApp Business.',
+'التجميد يوقف إشعارات Push الجديدة ويخلي إشعارات داخل التطبيق شغالة.':'Freezing stops new push notifications and keeps in-app notifications working.',
+'التحليلات والمراقبة':'Analytics and monitoring',
+'التفعيل لا يتم إلا لو الخادم الجديد رد على فحص الصحة؛ تبديل حركة المستخدمين يتم في جولة نشر آمنة والسابق يفضل للرجوع.':'Activation only happens if the new server passes the health check; switching user traffic happens in a safe deployment round and the previous setup stays for rollback.',
+'التفعيل هنا يجهز بيانات واتساب؛ تشغيل الإرسال نفسه من خانة واتساب بعد ربط Meta، والتجميد يوقف الجديد.':'Activation here prepares the WhatsApp details; sending itself is switched on from the WhatsApp section after connecting Meta, and freezing stops new messages.',
+'التفعيل يبدل المرآة للرابط الجديد بعد نجاح فتحه، والتجميد يوقف الاعتماد عليها من غير مسحها.':'Activation switches the mirror to the new link after it opens successfully; freezing stops relying on it without deleting it.',
+'التفعيل يبدل رابط الخرائط الأساسي بعد نجاح فتحه؛ التجميد يخلي الخرائط الداخلية بس.':'Activation switches the main maps link after it opens successfully; freezing keeps only the built-in maps.',
+'التفعيل يثبت البديلة الجاهزة؛ نقل البيانات الفعلي يتم بخطة نقل ونسخة احتياطية قبل أي تبديل.':'Activation confirms the ready fallback; the actual data move follows a migration plan with a backup before any switch.',
+'التفعيل يثبت الدومين الجديد كعنوان أساسي بعد ما يرد بنجاح؛ ربط DNS وشهادة الأمان عند مزود الدومين لازم يكونوا جاهزين قبلها.':'Activation sets the new domain as the main address after it responds successfully; DNS and the security certificate at the domain provider must be ready first.',
+'التفعيل يثبت رابط الكود الجديد بعد نجاح فتحه؛ نقل المستودع نفسه يتم من مزود الكود.':'Activation confirms the new code link after it opens successfully; moving the repository itself is done at the code provider.',
+'التفعيل يثبت رابط الواجهة الجديد بعد نجاح فتحه؛ السابق يفضل محفوظ للرجوع.':'Activation confirms the new frontend link after it opens successfully; the previous one stays saved for rollback.',
+'التفعيل يجهز التحليلات من غير إرسال بيانات حساسة؛ التجميد يوقف القياس الجديد.':'Activation prepares analytics without sending sensitive data; freezing stops new measurement.',
+'التفعيل يجهز التخزين الجديد؛ نقل الصور القديمة يحتاج نسخ وفحص قبل إيقاف السابق.':'Activation prepares the new storage; moving old images needs copying and checking before switching the previous one off.',
+'التفعيل يجهز المزود؛ أي صورة مولدة تفضل مستنية موافقة التاجر قبل النشر.':'Activation prepares the provider; any generated image still waits for the vendor approval before publishing.',
+'التفعيل يجهز مزود SMS؛ الإرسال الفعلي يحتاج ربط واختبار ورصيد عند المزود.':'Activation prepares the SMS provider; actual sending needs connection, testing and provider credit.',
+'التفعيل يجهز مزود الإيميل الجديد بعد اكتمال بياناته؛ الإرسال الحقيقي يتبدل بعد اختبار وصول آمن.':'Activation prepares the new email provider once its details are complete; real sending switches after a safe delivery test.',
+'التفعيل يجهز وجهة النسخ الجديدة؛ لا تعتبر النسخة الخارجية كاملة إلا بعد نجاح نسخ واسترجاع تجريبي.':'Activation prepares the new backup destination; the external backup only counts as complete after a successful test backup and restore.',
+'الخادم والعمليات':'Server and operations',
+'الخرائط والموقع':'Maps and location',
+'الدومين أو الرابط الجديد — مطلوب':'New domain or link — required',
+'الدومين الأساسي':'Main domain',
+'الذكاء الاصطناعي':'Artificial intelligence',
+'الصق الدومين الجديد كاملًا ويبدأ بـ https، مثال https://example.com':'Paste the full new domain starting with https, e.g. https://example.com',
+'الصق رابط API أو اتركه فاضي لو المزود SMTP بس.':'Paste the API link, or leave it empty if the provider is SMTP only.',
+'الصق رابط API لو المزود له رابط خاص.':'Paste the API link if the provider has its own link.',
+'الصق رابط API من لوحة المزود لو موجود.':'Paste the API link from the provider dashboard if there is one.',
+'الصق رابط التخزين أو الخدمة ويبدأ بـ https.':'Paste the storage or service link starting with https.',
+'الصق رابط الخادم من غير مسار إضافي، مثال https://api.example.com':'Paste the server link with no extra path, e.g. https://api.example.com',
+'الصق رابط المرآة المنشورة ويبدأ بـ https.':'Paste the published mirror link starting with https.',
+'الصق رابط المستودع ويبدأ بـ https.':'Paste the repository link starting with https.',
+'الصق رابط الواجهة المنشورة ويبدأ بـ https.':'Paste the published frontend link starting with https.',
+'الصق رابط خدمة التخزين من لوحة المزود ويبدأ بـ https.':'Paste the storage service link from the provider dashboard, starting with https.',
+'الصق رابط خدمة الخرائط ويبدأ بـ https.':'Paste the maps service link starting with https.',
+'الصق رابط لوحة البوابة للرجوع السريع، من غير أي مفاتيح.':'Paste the gateway dashboard link for quick reference, without any keys.',
+'الصق رابط لوحة الخدمة أو API لو موجود.':'Paste the service dashboard or API link if there is one.',
+'الصقه بس لو المزود طلب مفتاح؛ هيتحفظ مشفر ومش هيظهر تاني.':'Paste it only if the provider requires a key; it is saved encrypted and never shown again.',
+'الصقه بس لو المزود طلبه؛ هيتحفظ مشفر ومش هيظهر تاني.':'Paste it only if the provider asks for it; it is saved encrypted and never shown again.',
+'العنوان اللي الناس تفتح منه التطبيق':'The address people open the app from',
+'الكود والنشر':'Code and deployment',
+'انسخ اسم حاوية الصور والملفات لو المزود طلبها.':'Copy the images and files bucket name if the provider asks for it.',
+'انسخ رقم الحساب أو اسم النموذج من لوحة المزود.':'Copy the account number or model name from the provider dashboard.',
+'انسخه من Meta. هيتحفظ مشفر ومش هيظهر تاني.':'Copy it from Meta. It is saved encrypted and never shown again.',
+'انسخه من WhatsApp Manager في Meta.':'Copy it from WhatsApp Manager in Meta.',
+'انسخه من لوحة المزود.':'Copy it from the provider dashboard.',
+'انسخه من لوحة المزود. هيتحفظ مشفر ومش هيظهر تاني.':'Copy it from the provider dashboard. It is saved encrypted and never shown again.',
+'انسخه من لوحة مزود الإشعارات لو موجود.':'Copy it from the notifications provider dashboard if there is one.',
+'انسخه من لوحة مزود قاعدة البيانات. هيتحفظ مشفر ومش هيظهر تاني.':'Copy it from the database provider dashboard. It is saved encrypted and never shown again.',
+'انسخها من لوحة مزود الإيميل. هتتحفظ مشفرة ومش هتظهر تاني.':'Copy it from the email provider dashboard. It is saved encrypted and never shown again.',
+'بديل جاهز لو الأساسية وقفت أو امتلأت':'A ready fallback if the main one stops or fills up',
+'بوابة دفع البطاقة لكل المعاملات بعد تفعيلك':'The card payment gateway for all transactions once you activate it',
+'بيانات البوابة وتفعيلها من خانة الدفع بالبطاقة نفسها؛ هنا تسجيل المزود والتجميد بس، ومش هيظهر للعملاء من هنا.':'Gateway details and activation live in the card payment section itself; here you only register the provider and freeze it — it never becomes visible to customers from here.',
+'تخزين الصور والملفات':'Image and file storage',
+'تشغيل الطلبات والحسابات والمدفوعات وكل العمليات':'Running orders, accounts, payments and all operations',
+'تنبيهات الطلبات والحجوزات والمدفوعات':'Order, booking and payment alerts',
+'توكن واتساب السري — مطلوب':'WhatsApp secret token — required',
+'حفظ الحسابات والطلبات والفلوس وكل البيانات':'Storing accounts, orders, money and all data',
+'حفظ الكود ومتابعة النسخ والنشر':'Keeping the code and tracking versions and deployments',
+'خرائط SVG وروابط Google Maps':'SVG maps and Google Maps links',
+'رابط الاتصال السري بالقاعدة البديلة — مطلوب':'Secret fallback database connection link — required',
+'رابط الاتصال السري بقاعدة البيانات — مطلوب':'Secret database connection link — required',
+'رابط التخزين — مطلوب':'Storage link — required',
+'رابط الخادم الجديد — مطلوب':'New server link — required',
+'رابط الخدمة — اختياري':'Service link — optional',
+'رابط الخرائط الجديد — مطلوب':'New maps link — required',
+'رابط المرآة الجديد — مطلوب':'New mirror link — required',
+'رابط الواجهة الجديد — مطلوب':'New frontend link — required',
+'رابط خدمة SMS — اختياري':'SMS service link — optional',
+'رابط خدمة الإيميل — اختياري':'Email service link — optional',
+'رابط خدمة الذكاء الاصطناعي — اختياري':'AI service link — optional',
+'رابط قاعدة البيانات سري ولا يظهر. التفعيل يجهز البديل المشفر؛ النقل الفعلي يتم في وقت هادي بعد نسخة احتياطية وفحص، ولا يوجد رجوع تلقائي للبيانات.':'The database link is secret and never shown. Activation prepares the encrypted fallback; the actual move happens at a quiet time after a backup and checks, and there is no automatic data rollback.',
+'رابط لوحة البوابة — اختياري':'Gateway dashboard link — optional',
+'رابط مستودع الكود — مطلوب':'Code repository link — required',
+'رابط وجهة النسخ — مطلوب':'Backup destination link — required',
+'رسائل SMS':'SMS messages',
+'رسائل واتساب للطلبات والتنبيهات':'WhatsApp messages for orders and alerts',
+'رقم الحساب أو النموذج — اختياري':'Account number or model — optional',
+'رقم المشروع Project ID — اختياري':'Project ID — optional',
+'رقم تعريف رقم الهاتف Phone Number ID — اختياري':'Phone Number ID — optional',
+'صور المنتجات والإيصالات والمستندات':'Product images, receipts and documents',
+'صور المنتجات والترجمة والمساعدة الذكية':'Product images, translation and smart assistance',
+'عرض العناوين وفتح الاتجاهات وتحديد المواقع':'Showing addresses, opening directions and locating places',
+'غير مربوطة':'Not connected',
+'غير مربوطة — مقفولة ومخفية':'Not connected — switched off and hidden',
+'غير مفعّلة':'Not activated',
+'قاعدة البيانات الأساسية':'Main database',
+'قاعدة البيانات البديلة':'Fallback database',
+'قياس الاستخدام واكتشاف الأعطال':'Usage measurement and fault detection',
+'مرآة الواجهة':'Frontend mirror',
+'مفتاح SMS السري — مطلوب':'SMS secret key — required',
+'مفتاح أو كلمة سر الإيميل — مطلوب':'Email key or password — required',
+'مفتاح الإشعارات السري — مطلوب':'Notifications secret key — required',
+'مفتاح التحليلات السري — اختياري':'Analytics secret key — optional',
+'مفتاح التخزين السري — مطلوب':'Storage secret key — required',
+'مفتاح الخرائط — اختياري':'Maps key — optional',
+'مفتاح الذكاء الاصطناعي السري — مطلوب':'AI secret key — required',
+'مفتاح النسخ الاحتياطي السري — مطلوب':'Backup secret key — required',
+'مكان نشر صفحات التطبيق اللي العميل يشوفها':'Where the app pages customers see are published',
+'نسخ البيانات والرجوع وقت الطوارئ':'Backing up data and recovering in emergencies',
+'نسخ داخل قاعدة البيانات — ليلي ويدوي':'Backups inside the database — nightly and manual',
+'نسخة احتياطية سريعة من الواجهة':'A fast backup copy of the frontend',
+'واجهة التطبيق':'App frontend',
+'البيانات المطلوبة ناقصة — راجع الخانات اللي جنبها مطلوب.':'Required details are missing — check the fields marked required.',
+'البيانات كاملة ومحفوظة مشفرة. ده اختبار إعداد، والتشغيل الفعلي يتبع ملحوظة الخدمة.':'Details are complete and saved encrypted. This is a setup test; actual operation follows the service note.',
+'الصق الرابط الجديد الأول وبعدها اختبر.':'Paste the new link first, then test.',
+'الخادم الجديد رد على فحص الصحة بنجاح.':'The new server passed the health check.',
+'الخادم الجديد ما ردش بصحة سليمة — الشغال الحالي ما اتغيرش.':'The new server did not respond healthily — the current setup is unchanged.',
+'الرابط الجديد فتح ورد بنجاح.':'The new link opened and responded successfully.',
+'الرابط الجديد ما ردش بنجاح — الشغال الحالي ما اتغيرش.':'The new link did not respond successfully — the current setup is unchanged.',
+'ماقدرناش نوصل للرابط الجديد — راجعه وحاول تاني، والشغال الحالي ما اتغيرش.':'We could not reach the new link — check it and try again; the current setup is unchanged.',
+'إرسال تقييمات جديدة للأنشطة والمناديب.':'Submitting new ratings for businesses and couriers.',
+'إعلانات جديدة':'New ads',
+'إنستاباي للطلبات والحجوزات الجديدة بس.':'InstaPay for new orders and bookings only.',
+'إنشاء حسابات عملاء جديدة (تسجيل الدخول للحسابات الحالية شغال دايمًا).':'Creating new customer accounts (sign-in for existing accounts always works).',
+'إيقافه يمنع إنشاء طلبات شراء جديدة من كل الأنشطة (الطلبات الحالية تكمل عادي).':'Switching it off prevents new purchase orders from all businesses (existing orders continue normally).',
+'استقبال الطلبات الجديدة موقوف مؤقتًا من إدارة المنصة — جرّب بعد شوية':'Receiving new orders is temporarily paused by the platform management — try again shortly',
+'استقبال طلبات جديدة':'Receiving new orders',
+'التحويل البنكي للطلبات والحجوزات الجديدة بس.':'Bank transfer for new orders and bookings only.',
+'التقييمات موقوفة مؤقتًا من إدارة المنصة':'Ratings are temporarily paused by the platform management',
+'الحجوزات الجديدة موقوفة مؤقتًا من إدارة المنصة — جرّب بعد شوية':'New bookings are temporarily paused by the platform management — try again shortly',
+'الحسابات':'Accounts',
+'الدفع إنستاباي (طلبات وحجوزات جديدة)':'Paying by InstaPay (new orders and bookings)',
+'الدفع إنستاباي موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'InstaPay payment is temporarily paused by the platform management — choose another payment method',
+'الدفع بالحساب البنكي (طلبات وحجوزات جديدة)':'Paying by bank account (new orders and bookings)',
+'الدفع بالحساب البنكي موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'Bank account payment is temporarily paused by the platform management — choose another payment method',
+'الدفع بالمحفظة (طلبات وحجوزات جديدة)':'Paying by wallet (new orders and bookings)',
+'الدفع بالمحفظة موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'Wallet payment is temporarily paused by the platform management — choose another payment method',
+'الدفع كاش (طلبات وحجوزات جديدة)':'Paying cash (new orders and bookings)',
+'الدفع كاش موقوف مؤقتًا من إدارة المنصة — اختر طريقة دفع تانية':'Cash payment is temporarily paused by the platform management — choose another payment method',
+'الطلبات المفتوحة اللي بيبعتها العميل لأي محل.':'Open requests a customer sends to any shop.',
+'الكاش عند الاستلام/في المكان للطلبات والحجوزات الجديدة بس — لا يمس أي فلوس أو استرداد قائم.':'Cash on delivery / on site for new orders and bookings only — it never touches existing money or refunds.',
+'المحتوى والمجتمع':'Content and community',
+'المدة أقصاها سنة':'The duration is at most one year',
+'المدة لازم تكون من دقيقة لحد سنة':'The duration must be between one minute and one year',
+'تسجيل حسابات جديدة':'Registering new accounts',
+'تسجيل حسابات جديدة موقوف مؤقتًا من إدارة المنصة — جرّب بعد شوية':'Registering new accounts is temporarily paused by the platform management — try again shortly',
+'تقييمات جديدة':'New ratings',
+'حجز الملاعب والدكاترة والقاعات والطاولات.':'Booking pitches, doctors, halls and tables.',
+'حجوزات جديدة':'New bookings',
+'حدّد الحالة: تشغيل أو إيقاف':'Choose the state: on or off',
+'حدّد مدة أو وقت نهاية':'Choose a duration or an end time',
+'خدمة «اطلب أي حاجة» موقوفة مؤقتًا من إدارة المنصة':'The “order anything” service is temporarily paused by the platform management',
+'خيار غير معروف':'Unknown option',
+'طرق الدفع للطلبات الجديدة':'Payment methods for new orders',
+'ظهور قسم الأخبار للزوار (نفس مفتاح ظهور الأخبار القديم — ده مكانه الموحّد).':'Showing the news section to visitors (the same old news-visibility switch — this is its unified place).',
+'فودافون/اتصالات/أورنج كاش للطلبات والحجوزات الجديدة بس.':'Vodafone / Etisalat / Orange Cash for new orders and bookings only.',
+'قسم الأخبار':'News section',
+'قسم الأخبار غير متاح حاليًا':'The news section is not available right now',
+'نشر إعلانات جديدة موقوف مؤقتًا من إدارة المنصة':'Publishing new ads is temporarily paused by the platform management',
+'نشر إعلانات/إعلانات مبوبة جديدة (الحالية تفضل ظاهرة).':'Publishing new ads / classifieds (existing ones stay visible).',
+'نوع التعديل غير معروف':'Unknown change type',
+'وقت البداية أقصاه سنة من دلوقتي':'The start time is at most one year from now',
+'وقت البداية غير صحيح':'The start time is invalid',
+'وقت البداية في الماضي — اختر وقت لسه جاي':'The start time is in the past — choose a future time',
+'وقت النهاية عدّى خلاص — اختر مدة لسه جاية':'The end time has already passed — choose a future duration',
+'وقت النهاية غير صحيح':'The end time is invalid',
+'وقت النهاية لازم يكون بعد وقت البداية':'The end time must be after the start time',
+'اختيار بوابة الدفع':'Choosing the payment gateway',
+'الوضع الحقيقي (Live) بمفاتيح حقيقية — التجريبي للاختبار بس ومش بيفتح التفعيل':'Live mode with real keys — test mode is for testing only and does not enable activation',
+'تشفير البيانات على الخادم':'Encrypting the details on the server',
+'ربط البطاقة بكل المعاملات':'Connecting the card to all transactions',
+'ربط البوابة المختارة بالدفع والإشعارات':'Connecting the chosen gateway to payments and notifications',
+'لصق بيانات البوابة في الخانات وحفظها مشفّرة':'Pasting the gateway details into the fields and saving them encrypted',
+'نجاح اختبار الاتصال بنفس البيانات':'A successful connection test with the same details',
+'قالب Utility بالعربية، بلا تسويق':'Utility templates in Arabic, no marketing',
+'WHATSAPP_APP_SECRET مش معرّف — التفعيل ممنوع من غيره (الـ webhook يرفض Meta)':'WHATSAPP_APP_SECRET is not set — activation is blocked without it (the webhook rejects Meta)',
+'WHATSAPP_APP_SECRET معرّف — توقيع Meta يتحقق':'WHATSAPP_APP_SECRET is set — Meta signatures are verified',
+'الربط مع Meta':'Connection with Meta',
+'الـ webhook':'The webhook',
+'رقم الإرسال':'Sending number',
+'رقم غير صالح — حدّثه من لوحة المالك':'Invalid number — update it from the owner panel',
+'سر الـ webhook':'Webhook secret',
+'قوالب المعاملات':'Transaction templates',
+'متربط — التوكن ورقم الهاتف معرّفان':'Connected — the token and phone number are set',
+'مش متربط بعد — افتح صفحة التفعيل وأكّد الربط مرة واحدة':'Not connected yet — open the activation page and confirm the connection once',
+'أُلغيت عملية الربط في Meta':'The connection process was cancelled in Meta',
+'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل مباشرة.':'The Meta connection is not done yet — open the activation page and confirm the connection once, then the Activate button enables it directly.',
+'تم استلام رمز التفعيل من Meta':'The activation code was received from Meta',
+'رابط العودة غير صحيح. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد.':'The return link is invalid. Go back to the owner panel on the platform and press Activate again.',
+'رابط غير صالح':'Invalid link',
+'رقم المُرسل لازم يكون موبايل مصري 11 رقم يبدأ بـ01':'The sender number must be an 11-digit Egyptian mobile starting with 01',
+'لم يكتمل الربط لأن العملية أُلغيت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.':'The connection did not complete because the process was cancelled in Meta. Go back to the owner panel on the platform and press Activate again to retry.',
+'ناقص سر التطبيق WHATSAPP_APP_SECRET في متغيرات البيئة — من غيره الـ webhook يرفض إشعارات Meta. ضيفه وبعدها زر «تفعيل» يفعّل مباشرة.':'The WHATSAPP_APP_SECRET app secret is missing from the environment variables — without it the webhook rejects Meta notifications. Add it, then the Activate button enables it directly.',
+'وصلنا رد Meta بنجاح. لإكمال الربط: (1) من WhatsApp Manager انسخ رقم الهاتف (phone_number_id) وتوكن الوصول (access token)، (2) ضعهما في متغيرات بيئة Railway (WHATSAPP_ACCESS_TOKEN وWHATSAPP_PHONE_NUMBER_ID)، (3) ارجع إلى لوحة المالك واضغط «تحقق من الربط» ثم «تفعيل». وأخيرًا وافق على قالب «diarbnegm_update» في WhatsApp Manager حتى تصل رسايل المعاملات.':'Meta responded successfully. To finish connecting: (1) in WhatsApp Manager copy the phone number (phone_number_id) and access token, (2) put them in the Railway environment variables (WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID), (3) return to the owner panel and press Check connection, then Activate. Finally, approve the diarbnegm_update template in WhatsApp Manager so transaction messages arrive.',
 'غير معروف':'Unknown',
 'بدون موعد':'No appointment',
 'إسناد مهام التوصيل':'Assign delivery tasks',
@@ -63823,14 +64097,21 @@ try{ var saved = localStorage.getItem('dn-lang') || localStorage.getItem('dn_lan
 var origText = new WeakMap(), origAttr = new WeakMap(), appliedAttr = new WeakMap(), tracked = [];
 var ATTRS = ['placeholder','title','aria-label','alt'];
 function skipped(el){
-  return !el || (el.closest && el.closest('[data-no-i18n],[data-user-content],script,style,textarea,[contenteditable="true"]'));
+  return !el || (el.closest && el.closest('[data-no-i18n],[data-user-content],script,style,[contenteditable="true"]'));
+}
+/* R3 owner-settings EN: a textarea's CONTENT is editable (often
+   canonical Arabic policy text) and must never be translated — saving
+   would persist English over it — but its placeholder/title/aria-label
+   are UI chrome and translate like any other field. */
+function skippedText(el){
+  return skipped(el) || !!(el && el.closest && el.closest('textarea'));
 }
 function translateNode(root){
   if(!root) return;
   var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   var n;
   while((n = walker.nextNode())){
-    if(skipped(n.parentElement)) continue;
+    if(skippedText(n.parentElement)) continue;
     if(!AR.test(n.nodeValue)) continue;
     /* Stale-value guard (5b2c698 equivalent): a live app update that
        differs from our applied translation is the NEW source. */
@@ -63873,7 +64154,7 @@ function startObserver(){
         var mu = muts[i];
         if(mu.type === 'characterData'){
           var n = mu.target;
-          if(skipped(n.parentElement)) continue;
+          if(skippedText(n.parentElement)) continue;
           if(AR.test(n.nodeValue) && n.nodeValue !== translateString(origText.get(n) || '')){
             origText.set(n, n.nodeValue); if(tracked.indexOf(n)===-1) tracked.push(n);
             n.nodeValue = translateString(n.nodeValue);
@@ -63892,7 +64173,7 @@ function startObserver(){
         } else {
           for(var k=0;k<mu.addedNodes.length;k++){
             var a = mu.addedNodes[k];
-            if(a.nodeType === 3){ if(!skipped(a.parentElement) && AR.test(a.nodeValue)){
+            if(a.nodeType === 3){ if(!skippedText(a.parentElement) && AR.test(a.nodeValue)){
               origText.set(a, a.nodeValue); tracked.push(a); a.nodeValue = translateString(a.nodeValue); } }
             else if(a.nodeType === 1) translateNode(a);
           }
