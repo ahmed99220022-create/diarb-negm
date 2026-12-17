@@ -1963,6 +1963,13 @@ export class SubscriptionPaymentReceipt {
   @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
   @Column({ type: 'varchar', nullable: true }) confirmedBy?: string | null;
   @Column({ type: 'timestamptz', nullable: true }) confirmedAt?: Date | null;
+  /** Gap ops F (2026-12-17) — 1-hour escalation claim stamp, same
+   *  guard as PaymentReceipt.escalationNotifiedAt: the sweep CAS-
+   *  claims (pending + stamp NULL) before notifying, so concurrent
+   *  sweeps escalate once and a receipt decided mid-sweep never
+   *  escalates. NULL = never escalated. Added by synchronize;
+   *  backstop migrations/gap-ops-f-escalation-stamps.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) escalationNotifiedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;}
 
@@ -2573,6 +2580,9 @@ export class AdCampaign {
   @Column({ type: 'date', nullable: true }) endsAt?: string | null;
   @Column({ default: 0 }) impressions!: number;
   @Column({ default: 0 }) clicks!: number;
+  /** Gap ops F (2026-12-17) — paid-ad receipt escalation claim
+   *  stamp (see SubscriptionPaymentReceipt.escalationNotifiedAt). */
+  @Column({ type: 'timestamptz', nullable: true }) escalationNotifiedAt?: Date | null;
   @Column({ nullable: true }) reviewedBy?: string;
   @Column({ nullable: true }) reviewNote?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

@@ -248,7 +248,12 @@ export class RecurringService {
     if (d.status === 'confirmed') throw new BadRequestException('المسودة مؤكدة بالفعل');
     if (d.status === 'cancelled') throw new BadRequestException('المسودة ملغاة — الاشتراك الدوري أُلغي');
     if (d.status === 'expired' || isDraftExpired(d.expiresAt)) {
-      if (d.status === 'pending') { d.status = 'expired'; await this.drafts.save(d); }
+      // Gap ops F: CAS, never a full save — a concurrent cancel
+      // must not be overwritten back to 'expired' (or vice versa).
+      if (d.status === 'pending') {
+        await this.drafts.update({ id: d.id, status: 'pending' }, { status: 'expired' });
+        d.status = 'expired';
+      }
       throw new BadRequestException('انتهت مهلة تأكيد المسودة (12 ساعة) — ستتجهز مسودة جديدة في الموعد الجاي');
     }
     const sub = await this.subs.findOne({ where: { id: d.recurringOrderId } });
@@ -329,9 +334,15 @@ export class RecurringService {
       const pending = await this.drafts.find({ where: { status: 'pending' } });
       for (const d of pending) {
         if (isDraftExpired(d.expiresAt, now)) {
-          d.status = 'expired';
-          await this.drafts.save(d);
-          report.expired.push({ draftId: d.id, subscriptionId: d.recurringOrderId });
+          // Gap ops F: claim pending -> expired atomically. The
+          // old full-row save resurrected a draft cancelled (or
+          // confirmed) during the sweep back to 'expired'.
+          const claim = await this.drafts.update(
+            { id: d.id, status: 'pending' }, { status: 'expired' });
+          if (claim.affected) {
+            d.status = 'expired';
+            report.expired.push({ draftId: d.id, subscriptionId: d.recurringOrderId });
+          }
         }
       }
       // (2) توليد مسودات الاشتراكات النشطة التي حان موعدها.
@@ -360,9 +371,21 @@ export class RecurringService {
    *  nextRunAt يحدث في كل مسار — حتى التخطي — حتى لا تعيد الجولة
    *  المحاولة كل 15 دقيقة لنفس الأسبوع. */
   private async generateOne(sub: RecurringOrder, now: Date, report: SweepReport) {
-    const advance = async () => {
-      sub.nextRunAt = nextWeeklyRun(sub.dayOfWeek, sub.timeOfDay, now);
-      await this.subs.save(sub);
+    // Gap ops F (2026-12-17): advancing nextRunAt is a CAS on the
+    // still-active subscription at the run time read by the sweep.
+    // The old full-row save resurrected a subscription cancelled
+    // during the sweep back to 'active' (and the draft generated
+    // below then confirmed into a real order). Returns false when
+    // the subscription was cancelled/changed concurrently — the
+    // caller must generate nothing and notify nobody.
+    const advance = async (extra: Record<string, unknown> = {}): Promise<boolean> => {
+      const nextRunAt = nextWeeklyRun(sub.dayOfWeek, sub.timeOfDay, now);
+      const claim = await this.subs.update(
+        { id: sub.id, status: 'active', nextRunAt: sub.nextRunAt },
+        { nextRunAt, ...extra } as never);
+      if (!claim.affected) return false;
+      sub.nextRunAt = nextRunAt;
+      return true;
     };
     // مسودة معلقة موجودة بالفعل: لا مسودة ثانية لنفس الأسبوع.
     const existing = await this.drafts.findOne({ where: { recurringOrderId: sub.id, status: 'pending' } });
@@ -370,17 +393,21 @@ export class RecurringService {
       await advance();
       return;
     }
-    if (existing) { existing.status = 'expired'; await this.drafts.save(existing); }
+    if (existing) {
+      await this.drafts.update(
+        { id: existing.id, status: 'pending' }, { status: 'expired' });
+    }
     const vendor = await this.vendors.findOne({ where: { id: sub.vendorId } });
     if (!vendor || vendor.status !== 'approved') {
-      await advance();
-      report.skipped.push({ subscriptionId: sub.id, reason: 'vendor-not-approved' });
+      if (await advance()) {
+        report.skipped.push({ subscriptionId: sub.id, reason: 'vendor-not-approved' });
+      }
       return;
     }
     if (sub.addressId) {
       const addr = await this.addresses.findOne({ where: { id: sub.addressId } });
       if (!addr) {
-        await advance();
+        if (!await advance()) return;
         report.skipped.push({ subscriptionId: sub.id, reason: 'address-missing' });
         await this.notify(sub.userId, 'recurring-order', 'تعذّر تجهيز طلبك الأسبوعي',
           `تعذّر تجهيز طلبك الأسبوعي «${sub.name}» لأن عنوان التوصيل المحفوظ لم يعد موجودًا — حدّث عنوان الاشتراك من «سلاتي المحفوظة».`,
@@ -394,7 +421,7 @@ export class RecurringService {
     const byId = new Map(products.map((p) => [p.id, p]));
     const missing = sub.items.find((it) => !byId.get(it.productId) || !byId.get(it.productId)!.isAvailable);
     if (missing) {
-      await advance();
+      if (!await advance()) return;
       report.skipped.push({ subscriptionId: sub.id, reason: 'items-unavailable' });
       await this.notify(sub.userId, 'recurring-order', 'تعذّر تجهيز طلبك الأسبوعي',
         `تعذّر تجهيز طلبك الأسبوعي «${sub.name}» من «${vendor.nameAr}» لأن صنفًا فيه غير متوفر حاليًا — سيُعاد تجهيزه في الموعد الجاي.`,
@@ -422,13 +449,18 @@ export class RecurringService {
         deliveryFee = 0; // لقطة عرض فقط — createOrder يعيد الحساب عند التأكيد.
       }
     }
+    // Claim the week first: if the subscription was cancelled
+    // while this sweep priced the draft, generate nothing. (A
+    // draft-save failure after the claim skips this week — the
+    // same advance-on-skip rule every other path here follows.)
+    const scheduledFor = sub.nextRunAt;
+    if (!await advance({ lastDraftAt: now })) return;
+    sub.lastDraftAt = now;
     const draft = await this.drafts.save(this.drafts.create({
       recurringOrderId: sub.id, userId: sub.userId, vendorId: sub.vendorId,
       items, subtotal, deliveryFee, total: subtotal, status: 'pending',
-      scheduledFor: sub.nextRunAt, expiresAt: draftExpiresAt(now),
+      scheduledFor, expiresAt: draftExpiresAt(now),
     }));
-    sub.lastDraftAt = now;
-    await advance();
     report.generated.push({ draftId: draft.id, subscriptionId: sub.id, userId: sub.userId });
     await this.notify(sub.userId, 'recurring-order', 'طلبك الأسبوعي جاهز للتأكيد',
       `طلبك الأسبوعي «${sub.name}» من «${vendor.nameAr}» جاهز — أكّده خلال ${RECURRING_DRAFT_CONFIRM_HOURS} ساعة ليتنفذ، وإلا تنتهي المسودة تلقائيًا من غير أي خصم.`,

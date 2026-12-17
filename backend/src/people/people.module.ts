@@ -10,7 +10,7 @@ import { redactLogString } from '../observability';
 import { prepareNotification, paymentMethodAr, roleAr, permissionsAr, walletProviderAr, nameOrAr, suspensionReasonAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, EntityManager, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
+import { Repository, DataSource, EntityManager, In, IsNull, Not, Brackets, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn, ArrayMaxSize, MaxLength } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
@@ -53,7 +53,7 @@ import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
 import { duesContext } from '../dues-context';
 import { cardGatewayEffectivelyActive } from '../card-gateway/card-gateway-state';
-import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
+import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, shouldSuspendVendorDaily, oldestUnpaidMonth, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import {
   vendorSubscriptionDueForMonth, vendorCommissionTermsAt, vendorInTrialAt,
@@ -5398,12 +5398,32 @@ export class PeopleService {
       state: v.activationState, trialEndsAt: v.trialEndsAt, pendingTerms: p, today,
     });
     if (!t) return v;
+    // Gap ops F (2026-12-17): claim the transition with a partial
+    // CAS update on the state read above. The old full-row save
+    // resurrected a concurrent suspension/cancellation (and lost
+    // newer pendingTerms) whenever the lazy transition raced one,
+    // and two concurrent transitions both notified. The loser
+    // re-reads and returns the fresh row with no side effects.
+    const claimTransition = async (patch: Record<string, unknown>): Promise<boolean> => {
+      if (typeof vendors.update !== 'function') {
+        Object.assign(v, patch);
+        await vendors.save(v);
+        return true;
+      }
+      const claim = await vendors.update(
+        { id: v.id, activationState: v.activationState, status: v.status },
+        patch as never);
+      if (!claim.affected) return false;
+      Object.assign(v, patch);
+      return true;
+    };
+    const freshRow = async (): Promise<Vendor> =>
+      (await vendors.findOne({ where: { id: v.id } }).catch(() => null)) ?? v;
     if (t === 'apply_fee_change' && p) {
+      if (!await claimTransition({ activationState: 'active', pendingTerms: null, trialEndsAt: null })) {
+        return freshRow();
+      }
       await this.applyPendingTerms(v, p, tx);
-      v.activationState = 'active';
-      v.pendingTerms = null;
-      v.trialEndsAt = null;
-      await vendors.save(v);
       // R4-D420: صفر/صفر إشعاره الإعلامي الواحد اتبعت عند إنشاء
       // التغيير (zeroFeeNotifiedAt) فالتطبيق صامت — لا إشعار
       // ثانٍ. شروط صفر قديمة من قبل الإصلاح بلا العلامة: صاحبها
@@ -5432,10 +5452,9 @@ export class PeopleService {
       return v;
     }
     if (t === 'trial_expired_active') {
-      v.activationState = 'active';
-      v.pendingTerms = null;
-      v.trialEndsAt = null;
-      await vendors.save(v);
+      if (!await claimTransition({ activationState: 'active', pendingTerms: null, trialEndsAt: null })) {
+        return freshRow();
+      }
       await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
         `خلصت فترة تجربة نشاط «${v.nameAr}» وحسابك شغال بصلاحيات التاجر كاملة.`,
         { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
@@ -5445,9 +5464,12 @@ export class PeopleService {
       return v;
     }
     // وقف مؤقت: تجربة خلصت أو تاريخ رسوم عدى بلا إكمال.
-    v.activationState = 'paused_terms';
-    if (p) v.pendingTerms = { ...p, pausedNotifiedAt: new Date().toISOString() } as unknown as Record<string, unknown>;
-    await vendors.save(v);
+    if (!await claimTransition({
+      activationState: 'paused_terms',
+      ...(p ? { pendingTerms: { ...p, pausedNotifiedAt: new Date().toISOString() } } : {}),
+    })) {
+      return freshRow();
+    }
     const why = t === 'trial_expired_paused'
       ? `خلصت فترة تجربة نشاط «${v.nameAr}»`
       : `جه تاريخ تنفيذ الرسوم الجديدة على نشاط «${v.nameAr}»`;
@@ -5556,13 +5578,32 @@ export class PeopleService {
     v.revenueModel = (isRevenueModel(p.revenueModel) ? p.revenueModel : v.revenueModel) as Vendor['revenueModel'];
     v.commissionPercent = p.commissionPercent;
     v.commissionExplicit = true;
-    await vendors.save(v);
+    // Gap ops F: partial write only — a full-row save here would
+    // resurrect whatever status/pendingTerms changed concurrently
+    // since the caller read the vendor.
+    if (typeof vendors.update === 'function') {
+      await vendors.update({ id: v.id }, {
+        revenueModel: v.revenueModel,
+        commissionPercent: v.commissionPercent,
+        commissionExplicit: true,
+      } as never);
+    } else {
+      await vendors.save(v);
+    }
     if (subscriptionAccrues(v.revenueModel)) {
       const plan = await this.planForCategoryAmount(v.categoryId, p.amountMonthly, tx);
       const existing = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
       if (existing) {
-        existing.planId = plan.id;
-        await subs.save(existing);
+        // A subscription cancelled concurrently stays cancelled —
+        // repointing its plan must never revive it.
+        if (typeof subs.update === 'function') {
+          await subs.update(
+            { id: existing.id, status: Not('cancelled' as never) },
+            { planId: plan.id } as never);
+        } else {
+          existing.planId = plan.id;
+          await subs.save(existing);
+        }
       } else {
         const now = new Date();
         // R4-D425: شهر مثبّت على آخر يوم (31 يناير -> 28 فبراير)،
@@ -7569,6 +7610,77 @@ export class PeopleService {
     return hash;
   }
 
+  /** Gap ops F (2026-12-17) — already-settled allocation. The
+   *  post-submit manual-payment pool was never consumed: one manual
+   *  payment closed EVERY pending receipt submitted before it as
+   *  already-settled (a second pending receipt can exist via a
+   *  multi-instance submit race or legacy rows — the one-pending
+   *  guard is check-then-insert with no DB unique). Each
+   *  already-settled confirm now records WHICH payment rows it
+   *  consumed (audit details.consumedAllocations, FIFO); a later
+   *  receipt's pool is reduced by those allocations. Legacy
+   *  already-settled audits without allocations consume their
+   *  amount from the pool only when they were decided after this
+   *  receipt was submitted (an earlier decision consumed money
+   *  that predates this receipt's pool). Returns the amount still
+   *  available to settle THIS receipt plus the FIFO allocation
+   *  that would consume it. Callers hold the sub-pay /
+   *  commission-pay lock, so allocation is serialised per vendor. */
+  private async alreadySettledPool(
+    r: SubscriptionPaymentReceipt,
+    poolPayments: { id: string; amount: number; paidAt: Date | string }[],
+  ): Promise<{ available: number; allocations: { paymentId: string; amount: number }[] }> {
+    const kind = (r as SubscriptionPaymentReceipt).kind === 'commission'
+      ? 'commission' : 'subscription';
+    const pool = [...poolPayments]
+      .sort((a, b) => new Date(a.paidAt).getTime() - new Date(b.paidAt).getTime())
+      .map((p) => ({ id: p.id, left: round2(Number(p.amount)) }));
+    let legacyConsumed = 0;
+    if (typeof this.audit?.find === 'function'
+      && typeof this.subReceipts?.find === 'function') {
+      const others = (await this.subReceipts.find({
+        where: { vendorId: r.vendorId, kind, status: 'confirmed' },
+      })).filter((o: any) => o.id !== r.id);
+      if (others.length) {
+        const audits = await this.audit.find({
+          where: others.map((o: any) => ({
+            action: `${kind}.receipt_already_settled`, resourceId: o.id,
+          })),
+        });
+        for (const a of audits as any[]) {
+          const allocs = (a.details as any)?.consumedAllocations;
+          if (Array.isArray(allocs) && allocs.length) {
+            for (const al of allocs) {
+              const row = pool.find((p) => p.id === al?.paymentId);
+              if (row) row.left = round2(row.left - Number(al.amount ?? 0));
+            }
+          } else if (new Date(a.createdAt) >= new Date(r.createdAt)) {
+            legacyConsumed = round2(legacyConsumed + Number((a.details as any)?.amount ?? 0));
+          }
+        }
+      }
+    }
+    // Legacy consumption has no payment identity: take it FIFO.
+    for (const row of pool) {
+      if (legacyConsumed <= 0.009) break;
+      const take = Math.min(Math.max(row.left, 0), legacyConsumed);
+      row.left = round2(row.left - take);
+      legacyConsumed = round2(legacyConsumed - take);
+    }
+    const available = round2(pool.reduce((a, p) => a + p.left, 0));
+    const allocations: { paymentId: string; amount: number }[] = [];
+    let need = round2(Number(r.amount));
+    for (const row of pool) {
+      if (need <= 0.009) break;
+      const take = Math.min(Math.max(row.left, 0), need);
+      if (take > 0.009) {
+        allocations.push({ paymentId: row.id, amount: round2(take) });
+        need = round2(need - take);
+      }
+    }
+    return { available, allocations };
+  }
+
   /** R3 F1a (D117/D204) — conditional claim on a pending
    *  subscription/commission receipt: exactly one confirm/reject
    *  flips pending → decided; every concurrent loser gets a clear
@@ -8040,10 +8152,14 @@ export class PeopleService {
         // remainder first. Note the check is money-arrived, not
         // owed-is-0: an owed of 0 caused by a model switch (or a
         // cancelled order) settles nothing and must still refuse.
-        const paidSinceSubmit = (await this.payments.find({ where: { vendorId: r.vendorId } }))
-          .filter((p) => p.kind === 'commission' && new Date(p.paidAt) >= new Date(r.createdAt))
+        const poolPayments = (await this.payments.find({ where: { vendorId: r.vendorId } }))
+          .filter((p) => p.kind === 'commission' && new Date(p.paidAt) >= new Date(r.createdAt));
+        const paidSinceSubmit = poolPayments
           .reduce((a, p) => a + Number(p.amount), 0);
-        if (Number(r.amount) > paidSinceSubmit + 0.009) {
+        // Gap ops F: money already allocated to an earlier
+        // already-settled receipt cannot settle this one too.
+        const pool = await this.alreadySettledPool(r, poolPayments);
+        if (Number(r.amount) > pool.available + 0.009) {
           throw new ConflictException(`مبلغ الإيصال ${Number(r.amount)} أكبر من العمولة المستحقة (${owed}) — يمكن جزء منها اتدفع أصلًا`);
         }
         await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
@@ -8059,6 +8175,7 @@ export class PeopleService {
           resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
             vendorId: r.vendorId, reason: reason ?? null, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
             settledVia: 'commission.cash_paid', paidSinceSubmit: round2(paidSinceSubmit),
+            consumedAllocations: pool.allocations,
           },
         }));
         // F32: via notify() — adds sender + best-effort push.
@@ -8115,11 +8232,16 @@ export class PeopleService {
     }
     const subPayments = (await this.payments.find({ where: { vendorId: r.vendorId } }))
       .filter((p) => p.kind === 'subscription');
-    const paidSinceSubmit = subPayments
-      .filter((p) => new Date(p.paidAt) >= new Date(r.createdAt))
-      .reduce((a, p) => a + Number(p.amount), 0);
+    const poolPayments = subPayments
+      .filter((p) => new Date(p.paidAt) >= new Date(r.createdAt));
+    // Gap ops F: only the UNALLOCATED part of the pool can settle
+    // this receipt — money an earlier already-settled receipt
+    // consumed is spent, so this receipt then confirms normally
+    // (its own ledger row) instead of closing free on the same
+    // manual payment.
+    const pool = await this.alreadySettledPool(r, poolPayments);
     const receiptMonth = this.monthOf(new Date(r.createdAt));
-    if (Number(r.amount) <= paidSinceSubmit + 0.009) {
+    if (Number(r.amount) <= pool.available + 0.009) {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
       // Revenue-followup-2 W2 (audit guidance) — same as the commission
@@ -8131,7 +8253,7 @@ export class PeopleService {
         action: 'subscription.receipt_already_settled', resourceType: 'subscription_payment_receipt',
         resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
           vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
-          receiptMonth, settledVia: 'manual',
+          receiptMonth, settledVia: 'manual', consumedAllocations: pool.allocations,
         },
       }));
       if (v) {
@@ -8481,23 +8603,150 @@ export class PeopleService {
    *  and automatic (daily job) suspensions go through the same path
    *  so they can never diverge. `actorId` is null for the system job.
    *  The vendor AND every active admin are notified. */
-  async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {
+  /** Gap ops F (2026-12-17) — fresh past-due re-check, run INSIDE
+   *  the sub-pay lock by the automatic suspension paths. The daily
+   *  job and the due-sweep both decide from a snapshot taken at the
+   *  start of the run; a vendor who paid (or was granted grace, or
+   *  was toggled off / cancelled) while the run worked through the
+   *  list was suspended anyway from that stale snapshot. This
+   *  re-reads vendor + subscription + ledger summary and re-runs
+   *  the SAME predicate the caller used ('daily' = scheduler rule,
+   *  'due-sweep' = owner-load sweep rule). */
+  private async freshPastDue(
+    vendorId: string, mode: 'daily' | 'due-sweep', today: string, graceDays: number,
+  ): Promise<{ pastDue: boolean; vendor: Vendor | null; sub: any; summary: any }> {
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) return { pastDue: false, vendor: null, sub: null, summary: null };
+    const sub = await this.subs.findOne({
+      where: { vendorId }, order: { createdAt: 'DESC' },
+    }).catch(() => null) ?? await this.vendorSubscription(vendorId).catch(() => null);
+    const summary: any = await this.subscriptionSummary(vendor, null, null);
+    const base = { vendor, sub, summary };
+    if (!sub || sub.status === 'cancelled' || sub.status === 'suspended') {
+      return { pastDue: false, ...base };
+    }
+    if (vendor.status === 'suspended' || vendor.manuallySuspended) {
+      return { pastDue: false, ...base };
+    }
+    if (mode === 'daily' && vendor.status !== 'approved') {
+      return { pastDue: false, ...base };
+    }
+    if ((vendor as Vendor).revenueModel === 'commission') {
+      return { pastDue: false, ...base };
+    }
+    if ((vendor as any).activationState === 'trial'
+      && (!(vendor as any).trialEndsAt
+        || String((vendor as any).trialEndsAt).slice(0, 10) >= today)) {
+      return { pastDue: false, ...base };
+    }
+    const owedMonths = Number(summary?.owedMonths ?? 0);
+    const owedAmount = Number(summary?.owedAmount ?? 0);
+    if (owedAmount <= 0) return { pastDue: false, ...base };
+    const graceActive = mode === 'daily'
+      ? sub.status === 'grace' && !!sub.graceUntil && String(sub.graceUntil) >= today
+      : !!(sub.graceUntil && String(sub.graceUntil) >= today);
+    const firstMonth = (summary?.startsAt as string | null)?.slice(0, 7) ?? null;
+    const paidMonths = (summary?.paidMonths ?? []) as string[];
+    const oldest = (summary?.oldestOwedMonth as string | null)
+      ?? oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
+    const lastPaidDay = summary?.lastPaidAt ? dayStr(new Date(summary.lastPaidAt)) : null;
+    const paidUntil = (summary as any)?.subscriptionPaidUntil as string | null;
+    let pastDue: boolean;
+    if (paidUntil) {
+      pastDue = shouldSuspendVendorRolling({
+        paidUntil, today, graceActive, lastPaidDay, graceDays, owedAmount,
+      });
+    } else if (mode === 'daily') {
+      pastDue = shouldSuspendVendorDaily({
+        owedMonths,
+        dayOfMonth: Number(today.slice(8, 10)),
+        graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay,
+        graceDays, owedAmount,
+        startsAt: (summary?.startsAt as string | null) ?? null,
+      });
+    } else {
+      const lastDayOfMonth = (ym: string) => {
+        const [y, m] = ym.split('-').map(Number);
+        return dayStr(new Date(y, m, 0))!;
+      };
+      const pastGraceWeek = !!oldest
+        && addCalendarDays(lastDayOfMonth(oldest), 7) < today;
+      pastDue = pastGraceWeek && !graceActive
+        && !paidWithinDays(lastPaidDay, today, 7);
+    }
+    return { pastDue, ...base };
+  }
+
+  async suspendVendorInternal(
+    vendorId: string, reason: string, actorId?: string | null,
+    opts: { recheck?: { mode: 'daily' | 'due-sweep'; today: string; graceDays: number }; quiet?: boolean } = {},
+  ) {
     // Phase4 workflow2: same sub-pay serialisation — the daily job
     // suspending while a payment/cancel lands must not overwrite a
     // terminal 'cancelled' back to revivable 'suspended' (the old
     // status check was check-then-plain-save).
     return runReceiptSerialized([`sub-pay:${vendorId}`], () =>
       this.withVendorMoneyLock(`sub-pay:${vendorId}`,
-        () => this.suspendVendorInternalLocked(vendorId, reason, actorId)));
+        () => this.suspendVendorInternalLocked(vendorId, reason, actorId, opts)));
   }
-  private async suspendVendorInternalLocked(vendorId: string, reason: string, actorId?: string | null) {
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('النشاط غير موجود');
-    v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
-    const s = await this.vendorSubscription(vendorId);
+  private async suspendVendorInternalLocked(
+    vendorId: string, reason: string, actorId?: string | null,
+    opts: { recheck?: { mode: 'daily' | 'due-sweep'; today: string; graceDays: number }; quiet?: boolean } = {},
+  ) {
+    let v: Vendor | null;
+    let s: any;
+    if (opts.recheck) {
+      // Gap ops F: the caller's decision came from a run-start
+      // snapshot — re-verify against fresh dues inside the lock
+      // (every payment door holds this same lock, so the re-check
+      // cannot race a payment). No longer past due = no write, no
+      // audit, no notification.
+      const fresh = await this.freshPastDue(
+        vendorId, opts.recheck.mode, opts.recheck.today, opts.recheck.graceDays);
+      if (!fresh.vendor) throw new NotFoundException('النشاط غير موجود');
+      if (!fresh.pastDue) {
+        return { skipped: true, vendorId, reason: 'no_longer_past_due' } as any;
+      }
+      v = fresh.vendor;
+      s = fresh.sub;
+    } else {
+      v = await this.vendors.findOne({ where: { id: vendorId } });
+      if (!v) throw new NotFoundException('النشاط غير موجود');
+      s = await this.vendorSubscription(vendorId);
+    }
+    // Partial CAS write: only the suspension fields, only while
+    // the vendor still stands in the status just read — a
+    // concurrent toggle/cancel is never overwritten wholesale.
+    if (typeof this.vendors.update === 'function') {
+      const claim = await this.vendors.update(
+        { id: vendorId, status: v.status },
+        { status: 'suspended', manuallySuspended: false } as never);
+      if (!claim.affected) {
+        if (opts.recheck) {
+          return { skipped: true, vendorId, reason: 'status_changed' } as any;
+        }
+        throw new ConflictException('حالة النشاط اتغيرت في نفس اللحظة — حدّث الصفحة وحاول تاني');
+      }
+      v.status = 'suspended'; v.manuallySuspended = false;
+    } else {
+      v.status = 'suspended'; v.manuallySuspended = false;
+      await this.vendors.save(v);
+    }
     // Ultimate-business audit: suspending must not overwrite a
     // terminal cancelled subscription back into a revivable state.
-    if (s && s.status !== 'cancelled') { s.status = 'suspended'; await this.subs.save(s); }
+    if (s && s.status !== 'cancelled') {
+      if (typeof this.subs.update === 'function' && s.id) {
+        await this.subs.update(
+          { id: s.id, status: Not('cancelled' as never) },
+          { status: 'suspended' } as never);
+        s.status = 'suspended';
+      } else {
+        s.status = 'suspended'; await this.subs.save(s);
+      }
+    }
+    // quiet: the due-sweep caller writes its own audit/notification
+    // wording (source 'due-sweep') — never both.
+    if (opts.quiet) return v;
     await this.audit.save(this.audit.create({
       actorId: actorId ?? undefined, action: 'vendor.suspended', resourceType: 'vendor', resourceId: vendorId,
       details: { reason },
@@ -8615,9 +8864,19 @@ export class PeopleService {
   async expireGrace(subscriptionId: string, today: string): Promise<boolean> {
     const s = await this.subs.findOne({ where: { id: subscriptionId } });
     if (!s || s.status !== 'grace' || !s.graceUntil || String(s.graceUntil) >= today) return false;
-    s.status = 'active';
-    s.graceUntil = null;
-    await this.subs.save(s);
+    // Gap ops F: CAS on the exact grace row read — a grace
+    // extension granted concurrently (new graceUntil, still
+    // 'grace') must not be expired away by this stale full save.
+    if (typeof this.subs.update === 'function') {
+      const claim = await this.subs.update(
+        { id: subscriptionId, status: 'grace', graceUntil: s.graceUntil },
+        { status: 'active', graceUntil: null } as never);
+      if (!claim.affected) return false;
+    } else {
+      s.status = 'active';
+      s.graceUntil = null;
+      await this.subs.save(s);
+    }
     await this.audit.save(this.audit.create({
       action: 'subscription.grace_expired', resourceType: 'subscription',
       resourceId: subscriptionId, details: { vendorId: s.vendorId },
@@ -8817,10 +9076,19 @@ export class PeopleService {
         ? shouldSuspendVendorRolling({ paidUntil, today, graceActive: graceRunning, lastPaidDay, graceDays, owedAmount })
         : (pastGraceWeek && !graceRunning && !paidRecently);
       if (suspendNow && v.status !== 'suspended' && sub.status !== 'suspended') {
-        v.status = 'suspended'; v.manuallySuspended = false;
-        await this.vendors.save(v);
-        sub.status = 'suspended';
-        await this.subs.save(sub);
+        // Gap ops F: this branch used to save the snapshot vendor/
+        // subscription rows directly — no lock, no CAS — so a
+        // vendor who paid during the sweep (or was granted grace /
+        // toggled off) was suspended from stale data and the
+        // payment's reactivation overwritten. Delegate to the
+        // shared locked writer with a fresh-dues re-check inside
+        // the sub-pay lock; quiet keeps this sweep's own audit/
+        // notification wording below, written only on a real
+        // suspension.
+        const out: any = await this.suspendVendorInternal(
+          v.id, `owed ${owedAmount} EGP (due-sweep)`, null,
+          { recheck: { mode: 'due-sweep', today, graceDays }, quiet: true });
+        if (out?.skipped) continue;
         await this.audit.save(this.audit.create({
           actorId: ownerAdmin?.id ?? v.ownerId, action: 'vendor.suspended', resourceType: 'vendor',
           resourceId: v.id, details: { vendorId: v.id, source: 'due-sweep', oldestUnpaidMonth: oldestUnpaid, owedAmount },
