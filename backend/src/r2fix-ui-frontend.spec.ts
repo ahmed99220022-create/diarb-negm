@@ -44,9 +44,7 @@ describe('R2-F3 frontend (D501/D502/D503)', () => {
   it('R2-D501: تبويب العروض وأفعال الكوبونات مربوطة بـ coupons.manage لا marketing', () => {
     expect(HTML).toContain("offers:'coupons'");
     expect(HTML).not.toContain("offers:'marketing'");
-    expect(HTML).toContain(
-      "if(tab === 'offers') return canNow('coupons','m')",
-    );
+    expect(HTML).toContain("if(tab === 'offers') return canNow('coupons','m')");
     expect(count("guardPerm('coupons','m'")).toBe(4);
     expect(HTML).not.toContain("guardPerm('marketing','w','إنشاء الكوبونات");
     expect(HTML).not.toContain("guardPerm('marketing','d','مسح الكوبونات')");
@@ -91,8 +89,8 @@ describe('R2-F3 frontend (D501/D502/D503)', () => {
   it('R2-D503: قوائم نشاط التاجر تستبعد المبوبة وتوجّه لإعلان الأهالي', () => {
     // كل قائمة انضمام/إعداد/اعتماد/منح/إضافة نشاط تمر بالمساعد الموحّد
     for (const sel of ['jrs-cat', 'adv-cat', 'ob-cat', 'mf-cat']) {
-      const line = HTML.split('\n').find(
-        (l) => l.includes(`<select id="${sel}"`),
+      const line = HTML.split('\n').find((l) =>
+        l.includes(`<select id="${sel}"`),
       );
       expect(line).toBeDefined();
       expect(line).toContain('vendorCatOptions(');
@@ -100,10 +98,12 @@ describe('R2-F3 frontend (D501/D502/D503)', () => {
     }
     expect(count("vendorCatOptions(r.cat||'')")).toBe(2);
     expect(count('vendorCatOptions(jrCatVal')).toBe(1);
-    expect(HTML).toContain("vendorCatOptions(cu.sellerCat||'', '— اختر قسم النشر —')");
-    expect(HTML).toContain('vendorCatOptions(b.cat||\'\')');
+    expect(HTML).toContain(
+      "vendorCatOptions(cu.sellerCat||'', '— اختر قسم النشر —')",
+    );
+    expect(HTML).toContain("vendorCatOptions(b.cat||'')");
     // توجيه واضح بزر لمسار إعلان الأهالي في قوائم العميل
-    expect(HTML).toContain("onclick=\"goCat(\\'classified\\')\"");
+    expect(HTML).toContain('onclick="goCat(\\\'classified\\\')"');
     expect(HTML).toContain('انشر إعلان أهالي من الإعلانات المبوبة');
     expect(HTML).toContain('مش نشاط تاجر');
     // حرّاس تنفيذ: قيمة مبوبة قديمة/مسودة لا تمر في أي مسار
@@ -130,18 +130,18 @@ describe('R2-F3 frontend (D501/D502/D503)', () => {
     };
     vm.createContext(sandbox);
     vm.runInContext(src, sandbox);
-    const opts = (sandbox.vendorCatOptions as Function)('food') as string;
+    const opts = (sandbox.vendorCatOptions as (id: string) => string)('food');
     expect(opts).toContain('value="food" selected');
     expect(opts).toContain('value="shops"');
     expect(opts).not.toContain('value="classified"');
     expect(opts).not.toContain('value="news"');
-    const legacy = (sandbox.vendorCatOptions as Function)(
+    const legacy = (sandbox.vendorCatOptions as (id: string) => string)(
       'classified',
-    ) as string;
+    );
     expect(legacy).toContain('disabled');
     expect(legacy).toContain('ليست نشاط تاجر');
     expect(legacy).not.toContain('value="classified"');
-    const hint = (sandbox.classifiedAdHintHTML as Function)(true) as string;
+    const hint = (sandbox.classifiedAdHintHTML as (b: boolean) => string)(true);
     expect(hint).toContain("goCat('classified')");
   });
 });
