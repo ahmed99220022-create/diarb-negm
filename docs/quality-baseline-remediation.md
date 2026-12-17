@@ -127,3 +127,29 @@ implied-eval typing, unused-var omissions.
   prio-roles-self-dealing + product-rules-audit 110/110;
   review-prompt + team-candidate-match 12/12 (single worker,
   --experimental-vm-modules); tsc full --noEmit exit 0. Zero fail.
+
+## Batch 7 (continuation)
+- Production unsafe (security-headers.ts): 17 -> 0 (member-access
+  10, call 7) + its 2 prettier. Typed minimal
+  SecurityHeadersReq/SecurityHeadersRes (headers string|string[],
+  secure?, optional setHeader) instead of req/res any; runtime
+  guard and header values unchanged. File lint-clean.
+- Production unsafe (single-flight.ts): 29 -> 0 (assignment 4,
+  call 11, member-access 14) + its 5 prettier. Root cause was
+  Function.call returning any for the query-runner factory; now a
+  typed method invocation on ds itself, preserving the factory's
+  this binding. File lint-clean.
+- Production base-to-string (dues-context.ts): 1 -> 0 + its 8
+  prettier. dayOf scalar guard (Date/string/number/bigint);
+  objects never matched the YYYY-MM-DD regex anyway. File
+  lint-clean.
+- Formatting small batch: booking-contact.ts (1) + stale-orders.ts
+  (2) prettier -> both lint-clean.
+- Next measured: rate-limit-window.ts 18 unsafe, owner-options
+  .module.ts 15 unsafe, commission-freeze.ts 2 base-to-string,
+  report-filters/payment-reference/order-idempotency/commission/
+  boot-leader 1 each — later phased batches.
+- Tests: ultimate-security + audit-api-edge + batchgaps-20261215
+  + booking-contact + stale-orders + scale/shared-limiter 93/93
+  (single worker, --experimental-vm-modules); tsc full --noEmit
+  exit 0. Zero fail.

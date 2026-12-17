@@ -5,7 +5,10 @@
 // الأخرى: إعادة التعيين ترفض 409 أثناء حذف مستخدم جارٍ، وحذف
 // المستخدم يرفض 409 أثناء إعادة تعيين جارية. كائن واحد مشترك
 // (resetFlight) بدل قيمة بدائية حتى يرى كل مستورِد التغيير.
-export const inflightUserDeletes = new Map<string, { fullName: string; startedAt: number }>();
+export const inflightUserDeletes = new Map<
+  string,
+  { fullName: string; startedAt: number }
+>();
 
 /** إعادة تعيين جارية الآن؟ (409 RESET_IN_PROGRESS لأي إعادة ثانية
  *  أو حذف مستخدم أثناءها). */
@@ -30,7 +33,10 @@ export const PLATFORM_DESTRUCTIVE_LOCK = 'dn-platform:destructive';
 
 interface LockRunner {
   connect(): Promise<void>;
-  query(sql: string, params?: unknown[]): Promise<Array<Record<string, unknown>>>;
+  query(
+    sql: string,
+    params?: unknown[],
+  ): Promise<Array<Record<string, unknown>>>;
   release(): Promise<void>;
 }
 
@@ -39,13 +45,19 @@ export async function tryPlatformDestructiveLock(
 ): Promise<(() => Promise<void>) | null | undefined> {
   const create = (ds as { createQueryRunner?: unknown })?.createQueryRunner;
   if (typeof create !== 'function') return undefined;
-  const runner = (create as () => LockRunner).call(ds);
+  // Method invocation on ds itself keeps the factory's `this` binding
+  // (TypeORM's createQueryRunner reads this.options) while the cast
+  // gives the runner a typed shape instead of Function.call's any.
+  const runner = (
+    ds as { createQueryRunner: () => LockRunner }
+  ).createQueryRunner();
   let locked = false;
   try {
     await runner.connect();
     const rows = await runner.query(
       'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
-      [PLATFORM_DESTRUCTIVE_LOCK]);
+      [PLATFORM_DESTRUCTIVE_LOCK],
+    );
     if (typeof rows?.[0]?.locked !== 'boolean') {
       throw new Error('malformed advisory-lock answer');
     }
@@ -65,13 +77,15 @@ export async function tryPlatformDestructiveLock(
     try {
       const rows = await runner.query(
         'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked',
-        [PLATFORM_DESTRUCTIVE_LOCK]);
+        [PLATFORM_DESTRUCTIVE_LOCK],
+      );
       if (rows?.[0]?.unlocked !== true) throw new Error('unlock refused');
     } catch {
       // A session lock left on a pooled connection would block every
       // other replica until it dies — terminate the session instead
       // of returning it to the pool (scheduler-lock pattern).
-      await runner.query('SELECT pg_terminate_backend(pg_backend_pid())')
+      await runner
+        .query('SELECT pg_terminate_backend(pg_backend_pid())')
         .catch(() => undefined);
     }
     await runner.release().catch(() => undefined);

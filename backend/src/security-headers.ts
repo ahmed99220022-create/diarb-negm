@@ -23,8 +23,20 @@
 //   header is ignored over HTTP anyway; sending it whenever TLS
 //   terminated at Railway/Cloudflare means the API no longer
 //   relies on unverified edge behaviour.
+interface SecurityHeadersReq {
+  headers?: Record<string, string | string[] | undefined>;
+  secure?: boolean;
+}
+interface SecurityHeadersRes {
+  setHeader?: (name: string, value: string) => void;
+}
+
 export function securityHeadersMiddleware() {
-  return function securityHeaders(req: any, res: any, next: () => void): void {
+  return function securityHeaders(
+    req: SecurityHeadersReq,
+    res: SecurityHeadersRes,
+    next: () => void,
+  ): void {
     if (typeof res?.setHeader === 'function') {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-Frame-Options', 'DENY');
@@ -39,9 +51,14 @@ export function securityHeadersMiddleware() {
       );
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
       const proto = String(req?.headers?.['x-forwarded-proto'] ?? '')
-        .split(',')[0].trim().toLowerCase();
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
       if (proto === 'https' || req?.secure === true) {
-        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        res.setHeader(
+          'Strict-Transport-Security',
+          'max-age=31536000; includeSubDomains',
+        );
       }
     }
     next();
