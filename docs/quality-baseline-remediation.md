@@ -89,3 +89,11 @@ implied-eval typing, unused-var omissions.
   product-excel.ts 4 — later phased batches.
 - Tests: report-filters + priorities-reports-money + activation +
   activation-method 36/36 PASS; tsc full --noEmit exit 0. Zero fail.
+
+## Batch 5 (continuation)
+- Production unsafe/base-to-string (catalog/product-excel.ts): 4 -> 0.
+  scalarText() guard for normalizeAr/parseArNumber (objects no longer
+  stringify to [object Object]); typed xmlDecode replace callbacks.
+  Remaining in file: prettier + 1 irregular-whitespace (Arabic regex
+  literal, intentional) + 1 unnecessary-assertion.
+- Tests: product-excel.spec 26/26 PASS; tsc full --noEmit exit 0.
