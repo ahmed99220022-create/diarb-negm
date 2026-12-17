@@ -386,3 +386,28 @@ implied-eval typing, unused-var omissions.
   backup.service, uploads, seed, card-gateway, push, reset,
   rbac, auth, entities, admin, ops, catalog, finance, people,
   commerce) + spec files; full lint + gate on final merged SHA.
+
+## Batches 25-27 (continuation)
+- Prettier phased formatting, two files per batch, smallest first
+  (16 unformatted non-spec production files remained after batch
+  24): batch 25 main.ts + backup/backup.service.ts; batch 26
+  uploads/uploads.module.ts + seed.ts; batch 27
+  card-gateway/card-gateway.module.ts + push/push.module.ts.
+  Prettier --check clean (main/uploads needed a second pass to
+  stabilise around Arabic string width) and eslint exit 0 zero
+  findings on all six. No rule relaxed, no eslint-disable, no
+  wholesale reformat.
+- Non-prettier findings in batch 25 -> 0: main 80 (pg Client
+  typed via BootClient interfaces on the boot-leader pattern,
+  NestExpressApplication typing for express set/disable + server
+  timeouts, require-await release); backup.service 121 (typed
+  query<T> rows for ds/em/runner queries, unknown guards).
+  Batches 26-27 were pure prettier findings.
+- Tests: backup-math + backup-encryption + backup-automation
+  60/60; uploads.service 49/49; card-gateway.service +
+  push.service + realtime-backpressure 58/58 (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: 10 unformatted non-spec production files (reset,
+  rbac, auth, entities, admin, ops, catalog, finance, people,
+  commerce) + spec files; full lint + gate on final merged SHA.
