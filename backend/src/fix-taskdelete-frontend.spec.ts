@@ -15,7 +15,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -26,10 +29,19 @@ function slice(from: string, to: string): string {
 }
 
 // كتل الكود الحقيقية المستخرجة من الصفحة (بالترتيب الذي تُنفَّذ به).
-const RESOLVER_SRC = slice('function w6ResolveDelRecord(kind, id){', '/* R9/D1: مقبرة الحذف');
+const RESOLVER_SRC = slice(
+  'function w6ResolveDelRecord(kind, id){',
+  '/* R9/D1: مقبرة الحذف',
+);
 const TOMBSTONE_SRC = slice('var __w9deleted = {};', 'function w6ConfirmDo(');
-const CONFIRM_SRC = slice('function w6ConfirmDo(title, textHtml, btnLabel, spec){', 'function w6AskDeleteVendor(id){');
-const DELETE_HANDLER_SRC = slice('function w6AskDeleteCompanyTask(taskId){', 'var editingNews = null;');
+const CONFIRM_SRC = slice(
+  'function w6ConfirmDo(title, textHtml, btnLabel, spec){',
+  'function w6AskDeleteVendor(id){',
+);
+const DELETE_HANDLER_SRC = slice(
+  'function w6AskDeleteCompanyTask(taskId){',
+  'var editingNews = null;',
+);
 // Delete handler now gates on the real guardCode/hasCode — extract both;
 // the owner sandbox below passes as a real owner session, as in the page.
 const GUARD_SRC = slice('function hasCode(code){', '/* أحمد (2026-12-15):');
@@ -37,7 +49,13 @@ const GUARD_SRC = slice('function hasCode(code){', '/* أحمد (2026-12-15):');
 const TASK_UUID = 'a96d16fe-1111-4222-8333-444455556666';
 
 function makeSandbox() {
-  const calls: { apiDelete: string[]; toasts: string[]; sticky: string[]; modals: string[]; renders: number } = {
+  const calls: {
+    apiDelete: string[];
+    toasts: string[];
+    sticky: string[];
+    modals: string[];
+    renders: number;
+  } = {
     apiDelete: [],
     toasts: [],
     sticky: [],
@@ -51,8 +69,18 @@ function makeSandbox() {
     S: {
       isOwner: true,
       internalTasks: [
-        { id: TASK_UUID, no: 'TSK-a96d16fe', title: 'Test task — delete check Dec 8 2026', status: 'new' },
-        { id: '0caa8319-7777-4888-9999-000011112222', no: 'TSK-0caa8319', title: 'اختبار مهمة داخلية جديدة', status: 'new' },
+        {
+          id: TASK_UUID,
+          no: 'TSK-a96d16fe',
+          title: 'Test task — delete check Dec 8 2026',
+          status: 'new',
+        },
+        {
+          id: '0caa8319-7777-4888-9999-000011112222',
+          no: 'TSK-0caa8319',
+          title: 'اختبار مهمة داخلية جديدة',
+          status: 'new',
+        },
         { id: 'tsk-local-1', no: 'TSK-101', title: '', status: 'new' },
       ],
       reports: [{ id: 'rp-1', no: 'RP-101' }],
@@ -62,28 +90,56 @@ function makeSandbox() {
     __w6confirmSeq: 0,
     __w6confirmRegistry: {},
     bizOf: () => null,
-    esc: (s: unknown) => String(s == null ? '' : s),
+    esc: (s: string | number | null | undefined) => String(s ?? ''),
     icon: () => '',
-    openModal: (html: string) => { calls.modals.push(html); },
+    openModal: (html: string) => {
+      calls.modals.push(html);
+    },
     closeModal: () => undefined,
-    toast: (msg: string) => { calls.toasts.push(String(msg)); },
-    toastSticky: (msg: string) => { calls.sticky.push(String(msg)); },
-    render: () => { calls.renders++; },
+    toast: (msg: string) => {
+      calls.toasts.push(String(msg));
+    },
+    toastSticky: (msg: string) => {
+      calls.sticky.push(String(msg));
+    },
+    render: () => {
+      calls.renders++;
+    },
     saveState: () => undefined,
-    apiDelete: (p: string) => { calls.apiDelete.push(p); return Promise.resolve({ deleted: true }); },
+    apiDelete: (p: string) => {
+      calls.apiDelete.push(p);
+      return Promise.resolve({ deleted: true });
+    },
     w4SyncTasks: () => Promise.resolve([]),
     w4IsOwner: () => true,
     w7EffectiveOwner: () => true,
   };
   const ctx = vm.createContext(sandbox);
-  vm.runInContext(GUARD_SRC + '\n' + RESOLVER_SRC + '\n' + TOMBSTONE_SRC + '\n' + CONFIRM_SRC + '\n' + DELETE_HANDLER_SRC, ctx);
+  vm.runInContext(
+    GUARD_SRC +
+      '\n' +
+      RESOLVER_SRC +
+      '\n' +
+      TOMBSTONE_SRC +
+      '\n' +
+      CONFIRM_SRC +
+      '\n' +
+      DELETE_HANDLER_SRC,
+    ctx,
+  );
   return { ctx, calls, sandbox };
 }
 
 function openDeleteDialog(ctx: vm.Context): string {
-  const fn = (ctx as unknown as { w6AskDeleteCompanyTask: (id: string) => void }).w6AskDeleteCompanyTask;
+  const fn = (
+    ctx as unknown as { w6AskDeleteCompanyTask: (id: string) => void }
+  ).w6AskDeleteCompanyTask;
   fn(TASK_UUID);
-  const registry = (ctx as unknown as { __w6confirmRegistry: Record<string, { run: () => void }> }).__w6confirmRegistry;
+  const registry = (
+    ctx as unknown as {
+      __w6confirmRegistry: Record<string, { run: () => void }>;
+    }
+  ).__w6confirmRegistry;
   const tokens = Object.keys(registry);
   expect(tokens).toHaveLength(1);
   return tokens[0];
@@ -93,7 +149,8 @@ function fakeConfirmButton(token: string, id: string) {
   return {
     disabled: false,
     innerHTML: '',
-    getAttribute: (a: string) => (a === 'data-del-token' ? token : a === 'data-del-id' ? id : null),
+    getAttribute: (a: string) =>
+      a === 'data-del-token' ? token : a === 'data-del-id' ? id : null,
   };
 }
 
@@ -108,71 +165,103 @@ describe('Company-task delete — confirm-time resolver (live re-check 2026-12-0
 
   it('source pin: the delete handler still opens the confirm with kind company-task', () => {
     expect(DELETE_HANDLER_SRC).toContain("kind: 'company-task'");
-    expect(DELETE_HANDLER_SRC).toContain("apiDelete('/admin/company-tasks/' + taskId)");
+    expect(DELETE_HANDLER_SRC).toContain(
+      "apiDelete('/admin/company-tasks/' + taskId)",
+    );
   });
 
   it('resolver: a listed company task resolves to {name: title}', () => {
     const { ctx } = makeSandbox();
-    const resolve = (ctx as unknown as { w6ResolveDelRecord: (k: string, id: string) => { name: string } | null }).w6ResolveDelRecord;
-    expect(resolve('company-task', TASK_UUID)).toEqual({ name: 'Test task — delete check Dec 8 2026' });
+    const resolve = (
+      ctx as unknown as {
+        w6ResolveDelRecord: (k: string, id: string) => { name: string } | null;
+      }
+    ).w6ResolveDelRecord;
+    expect(resolve('company-task', TASK_UUID)).toEqual({
+      name: 'Test task — delete check Dec 8 2026',
+    });
   });
 
   it('resolver: title-less task resolves to its number (no), matching entry.name', () => {
     const { ctx } = makeSandbox();
-    const resolve = (ctx as unknown as { w6ResolveDelRecord: (k: string, id: string) => { name: string } | null }).w6ResolveDelRecord;
+    const resolve = (
+      ctx as unknown as {
+        w6ResolveDelRecord: (k: string, id: string) => { name: string } | null;
+      }
+    ).w6ResolveDelRecord;
     expect(resolve('company-task', 'tsk-local-1')).toEqual({ name: 'TSK-101' });
   });
 
   it('resolver: a genuinely missing task still resolves to null (guard kept)', () => {
     const { ctx } = makeSandbox();
-    const resolve = (ctx as unknown as { w6ResolveDelRecord: (k: string, id: string) => unknown }).w6ResolveDelRecord;
+    const resolve = (
+      ctx as unknown as {
+        w6ResolveDelRecord: (k: string, id: string) => unknown;
+      }
+    ).w6ResolveDelRecord;
     expect(resolve('company-task', 'no-such-id')).toBeNull();
   });
 
   it('resolver: the sibling user-report kind still resolves (no regression)', () => {
     const { ctx } = makeSandbox();
-    const resolve = (ctx as unknown as { w6ResolveDelRecord: (k: string, id: string) => { name: string } | null }).w6ResolveDelRecord;
+    const resolve = (
+      ctx as unknown as {
+        w6ResolveDelRecord: (k: string, id: string) => { name: string } | null;
+      }
+    ).w6ResolveDelRecord;
     expect(resolve('user-report', 'rp-1')).toEqual({ name: 'RP-101' });
   });
 
   it('full flow: click delete → confirm → DELETE /admin/company-tasks/:uuid, success toast, task gone', async () => {
     const { ctx, calls, sandbox } = makeSandbox();
     const token = openDeleteDialog(ctx);
-    const run = (ctx as unknown as { w6ConfirmRun: (b: unknown) => void }).w6ConfirmRun;
+    const run = (ctx as unknown as { w6ConfirmRun: (b: unknown) => void })
+      .w6ConfirmRun;
     run(fakeConfirmButton(token, TASK_UUID));
     await tick();
     await tick();
     expect(calls.apiDelete).toEqual(['/admin/company-tasks/' + TASK_UUID]);
     expect(calls.toasts).toContain('اتمسح المهمة نهائي.'); // RTL wave: نفس الرسالة بالصياغة المصرية
     expect(calls.toasts.join(' ')).not.toContain('مبقاش هذا السجل موجودًا'); // RTL wave: نفس رسالة الحارس بالصياغة المصرية
-    const tasks = (sandbox.S as { internalTasks: { id: string }[] }).internalTasks;
+    const tasks = (sandbox.S as { internalTasks: { id: string }[] })
+      .internalTasks;
     expect(tasks.some((t) => t.id === TASK_UUID)).toBe(false);
-    expect(tasks.some((t) => t.id === '0caa8319-7777-4888-9999-000011112222')).toBe(true);
+    expect(
+      tasks.some((t) => t.id === '0caa8319-7777-4888-9999-000011112222'),
+    ).toBe(true);
   });
 
   it('full flow: task removed between open and confirm → guard cancels, no DELETE', async () => {
     const { ctx, calls, sandbox } = makeSandbox();
     const token = openDeleteDialog(ctx);
     // The record genuinely disappears while the dialog is open.
-    (sandbox.S as { internalTasks: { id: string }[] }).internalTasks = (sandbox.S as { internalTasks: { id: string }[] }).internalTasks.filter(
-      (t) => t.id !== TASK_UUID,
-    );
-    const run = (ctx as unknown as { w6ConfirmRun: (b: unknown) => void }).w6ConfirmRun;
+    (sandbox.S as { internalTasks: { id: string }[] }).internalTasks = (
+      sandbox.S as { internalTasks: { id: string }[] }
+    ).internalTasks.filter((t) => t.id !== TASK_UUID);
+    const run = (ctx as unknown as { w6ConfirmRun: (b: unknown) => void })
+      .w6ConfirmRun;
     run(fakeConfirmButton(token, TASK_UUID));
     await tick();
     expect(calls.apiDelete).toEqual([]);
-    expect(calls.toasts).toContain('مبقاش هذا السجل موجودًا — اتلغى المسح وستُحدَّث القائمة.'); // RTL wave
+    expect(calls.toasts).toContain(
+      'مبقاش هذا السجل موجودًا — اتلغى المسح وستُحدَّث القائمة.',
+    ); // RTL wave
   });
 
   it('full flow: title changed between open and confirm → name guard cancels, no DELETE', async () => {
     const { ctx, calls, sandbox } = makeSandbox();
     const token = openDeleteDialog(ctx);
-    const task = (sandbox.S as { internalTasks: { id: string; title: string }[] }).internalTasks.find((t) => t.id === TASK_UUID);
+    const task = (
+      sandbox.S as { internalTasks: { id: string; title: string }[] }
+    ).internalTasks.find((t) => t.id === TASK_UUID);
     if (task) task.title = 'عنوان مختلف تمامًا';
-    const run = (ctx as unknown as { w6ConfirmRun: (b: unknown) => void }).w6ConfirmRun;
+    const run = (ctx as unknown as { w6ConfirmRun: (b: unknown) => void })
+      .w6ConfirmRun;
     run(fakeConfirmButton(token, TASK_UUID));
     await tick();
     expect(calls.apiDelete).toEqual([]);
-    expect(calls.toasts.some((m) => m.indexOf('تغيّرت بيانات هذا السجل') > -1)).toBe(true);
+    expect(
+      calls.toasts.some((m) => m.indexOf('تغيّرت بيانات هذا السجل') > -1),
+    ).toBe(true);
   });
 });

@@ -29427,7 +29427,7 @@ function vendorSub(b, sub){
   if(_frozen){
     h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>نشاطك مجمّد دلوقتي</b> — قراءة بس لحد سداد المستحق وفك التجميد من الإدارة'+(amt!==null && amt<=0 ? '، حتى لو مبلغ اشتراكك الحالي صفر' : '')+'.</span></div>';
   } else if(standing==='suspended'){
-    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>اشتراكك موقوف لفترة مؤقتة</b>'+(amt!==null && amt<=0 ? ' — مبلغك الحالي صفر لكن الإيقاف قائم' : '')+' — تواصل مع الإدارة لاستئنافه.</span></div>';
+    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>اشتراكك موقوف لفترة مؤقتة</b>'+(amt!==null && amt<=0 ? ' — مبلغك الحالي صفر بس الإيقاف لسه قائم' : '')+' — كلّم الإدارة عشان يرجع يشتغل.</span></div>';
   } else if(_trial){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span><b>انت في فترة تجربة</b>'+(((vb && vb.trialEndsAt) || b.trialEndsAt) ? ' لحد '+w4ShortDate((vb && vb.trialEndsAt) || b.trialEndsAt) : '')+' — مفيش اشتراك مستحق عن أيام التجربة، وده مش «اشتراك مدفوع».</span></div>';
   } else if(amt===null){

@@ -10,27 +10,71 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { CommerceService } from './commerce.module';
+import type { EntityManager } from 'typeorm';
 
 const U = '11111111-1111-4111-8111-111111111111';
 const V = '22222222-2222-4222-8222-222222222222';
 const R = '33333333-3333-4333-8333-333333333333';
 
+type AuditRow = { action?: string; details?: unknown };
+type SvcApi = {
+  ds: unknown;
+  ledger: { find: jest.Mock };
+  audit: {
+    create: (o: AuditRow) => AuditRow;
+    save: (o: AuditRow) => Promise<unknown>;
+  };
+  notifyAdmins: (...args: unknown[]) => Promise<void>;
+  merchantNameOf: () => Promise<string>;
+  walletBalance: (userId: string, vendorId: string) => Promise<number>;
+  remainingForRequest: (
+    requestId: string,
+    em?: EntityManager,
+  ) => Promise<number>;
+  creditWalletForApproved: (
+    r: unknown,
+    user: unknown,
+    em: EntityManager,
+    opts: unknown,
+  ) => Promise<unknown>;
+  applyWalletCreditTx: (
+    tx: EntityManager,
+    userId: string,
+    vendorId: string,
+    orderId: string,
+    amount: number,
+  ) => Promise<number>;
+};
+
 function makeSvc(sumRows: Array<{ total: string | null; entries: string }>) {
-  const svc: any = Object.create(CommerceService.prototype);
-  const queries: Array<{ sql: string; params: any[] }> = [];
+  const svc = Object.create(CommerceService.prototype) as SvcApi;
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
   svc.ds = {
-    query: async (sql: string, params: any[]) => {
+    query: (sql: string, params: unknown[]) => {
       queries.push({ sql, params });
-      return sumRows;
+      return Promise.resolve(sumRows);
     },
   };
   // The old JS path read rows through this repo — it must stay unused.
-  svc.ledger = { find: jest.fn(async () => { throw new Error('ledger.find must not be used for sums'); }) };
-  const audits: any[] = [];
-  svc.audit = { create: (o: any) => o, save: async (o: any) => { audits.push(o); } };
-  const alerts: any[] = [];
-  svc.notifyAdmins = async (...args: any[]) => { alerts.push(args); };
-  svc.merchantNameOf = async () => 'نشاط الاختبار';
+  svc.ledger = {
+    find: jest.fn(() =>
+      Promise.reject(new Error('ledger.find must not be used for sums')),
+    ),
+  };
+  const audits: AuditRow[] = [];
+  svc.audit = {
+    create: (o: AuditRow) => o,
+    save: (o: AuditRow) => {
+      audits.push(o);
+      return Promise.resolve();
+    },
+  };
+  const alerts: unknown[][] = [];
+  svc.notifyAdmins = (...args: unknown[]) => {
+    alerts.push(args);
+    return Promise.resolve();
+  };
+  svc.merchantNameOf = () => Promise.resolve('نشاط الاختبار');
   return { svc, queries, audits, alerts };
 }
 
@@ -58,13 +102,13 @@ describe('D-3 SQL SUM + piastre exactness', () => {
 
   it('remainingForRequest reads inside the caller transaction (em.query)', async () => {
     const { svc, queries } = makeSvc([{ total: '999.99', entries: '3' }]);
-    const emQueries: Array<{ sql: string; params: any[] }> = [];
-    const em: any = {
-      query: async (sql: string, params: any[]) => {
+    const emQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const em = {
+      query: (sql: string, params: unknown[]) => {
         emQueries.push({ sql, params });
-        return [{ total: '42.07', entries: '2' }];
+        return Promise.resolve([{ total: '42.07', entries: '2' }]);
       },
-    };
+    } as unknown as EntityManager;
     await expect(svc.remainingForRequest(R, em)).resolves.toBe(42.07);
     expect(queries).toHaveLength(0); // never escapes the transaction
     expect(emQueries[0].sql).toContain('"refundRequestId" = $1');
@@ -74,18 +118,27 @@ describe('D-3 SQL SUM + piastre exactness', () => {
 
 describe('D-3 negative ledger: alarm + fail-safe, never masked', () => {
   let errSpy: jest.SpyInstance;
-  beforeEach(() => { errSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined); });
+  beforeEach(() => {
+    errSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
   afterEach(() => errSpy.mockRestore());
 
   it('negative remaining => 0 spendable + log + audit + admin alert, deduped', async () => {
-    const { svc, audits, alerts } = makeSvc([{ total: '-12.34', entries: '5' }]);
+    const { svc, audits, alerts } = makeSvc([
+      { total: '-12.34', entries: '5' },
+    ]);
     await expect(svc.remainingForRequest(R)).resolves.toBe(0);
     await expect(svc.remainingForRequest(R)).resolves.toBe(0);
-    expect(errSpy.mock.calls.flat().join(' ')).toContain('[wallet-ledger-negative]');
+    expect(errSpy.mock.calls.flat().join(' ')).toContain(
+      '[wallet-ledger-negative]',
+    );
     expect(audits).toHaveLength(1); // same scope+sum inside the window: once
     expect(audits[0].action).toBe('wallet.ledger_negative');
     expect(audits[0].details).toMatchObject({
-      scope: 'request', refundRequestId: R, sumPiasters: '-1234', entries: 5,
+      scope: 'request',
+      refundRequestId: R,
+      sumPiasters: '-1234',
+      entries: 5,
     });
     expect(alerts).toHaveLength(1);
     expect(JSON.stringify(alerts[0])).toContain(R);
@@ -96,37 +149,59 @@ describe('D-3 negative ledger: alarm + fail-safe, never masked', () => {
     await expect(svc.walletBalance(U, V)).resolves.toBe(0);
     expect(audits).toHaveLength(1);
     expect(audits[0].details).toMatchObject({
-      scope: 'wallet', userId: U, vendorId: V, sumPiasters: '-1',
+      scope: 'wallet',
+      userId: U,
+      vendorId: V,
+      sumPiasters: '-1',
     });
     expect(alerts).toHaveLength(1);
   });
 
   it('alarm failure never breaks the read (still fail-safe 0)', async () => {
     const { svc } = makeSvc([{ total: '-5.00', entries: '2' }]);
-    svc.audit = { create: (o: any) => o, save: async () => { throw new Error('audit down'); } };
-    svc.notifyAdmins = async () => { throw new Error('notify down'); };
+    svc.audit = {
+      create: (o: AuditRow) => o,
+      save: () => Promise.reject(new Error('audit down')),
+    };
+    svc.notifyAdmins = () => Promise.reject(new Error('notify down'));
     await expect(svc.walletBalance(U, V)).resolves.toBe(0);
   });
 
   it('credit on a negative ledger does not overstate balanceAfter', async () => {
     const { svc } = makeSvc([{ total: '-50.00', entries: '4' }]);
-    const saved: any[] = [];
-    const ledgerRepo: any = {
-      findOne: async () => null,
-      create: (o: any) => o,
-      save: async (o: any) => { saved.push(o); return o; },
-      find: async () => [{ amount: -50 }],
+    type SavedRow = { amount?: number; balanceAfter?: number };
+    const saved: SavedRow[] = [];
+    const ledgerRepo = {
+      findOne: () => Promise.resolve(null),
+      create: (o: SavedRow) => o,
+      save: (o: SavedRow) => {
+        saved.push(o);
+        return Promise.resolve(o);
+      },
+      find: () => Promise.resolve([{ amount: -50 }]),
     };
-    const em: any = {
-      query: async (sql: string) => (sql.includes('SUM(amount)')
-        ? [{ total: '-50.00', entries: '4' }] : []),
+    const em = {
+      query: (sql: string) =>
+        Promise.resolve(
+          sql.includes('SUM(amount)')
+            ? [{ total: '-50.00', entries: '4' }]
+            : [],
+        ),
       getRepository: () => ledgerRepo,
+    } as unknown as EntityManager;
+    const r = {
+      id: R,
+      userId: U,
+      vendorId: V,
+      kind: 'order',
+      orderId: null,
+      amount: 30,
+      requestNumber: 'RF-D3',
+      ruleLabelAr: 'استرداد',
     };
-    const r: any = {
-      id: R, userId: U, vendorId: V, kind: 'order', orderId: null,
-      amount: 30, requestNumber: 'RF-D3', ruleLabelAr: 'استرداد',
-    };
-    await svc.creditWalletForApproved(r, { id: U }, em, { markRefunded: false });
+    await svc.creditWalletForApproved(r, { id: U }, em, {
+      markRefunded: false,
+    });
     expect(saved).toHaveLength(1);
     expect(saved[0].amount).toBe(30); // the real credit still lands
     // Raw truth is -50 + 30 = -20; snapshot clamps to 0 for the CHECK,
@@ -136,12 +211,24 @@ describe('D-3 negative ledger: alarm + fail-safe, never masked', () => {
 
   it('applyWalletCreditTx spends nothing and alarms on a negative balance', async () => {
     const { svc, audits } = makeSvc([]);
-    const tx: any = {
-      query: async (sql: string) => (sql.includes('SUM(amount)')
-        ? [{ total: '-10.00', entries: '3' }] : []),
-      find: jest.fn(async () => { throw new Error('must not plan spends'); }),
+    const tx = {
+      query: (sql: string) =>
+        Promise.resolve(
+          sql.includes('SUM(amount)')
+            ? [{ total: '-10.00', entries: '3' }]
+            : [],
+        ),
+      find: jest.fn(() => Promise.reject(new Error('must not plan spends'))),
     };
-    await expect(svc.applyWalletCreditTx(tx, U, V, 'order-1', 100)).resolves.toBe(0);
+    await expect(
+      svc.applyWalletCreditTx(
+        tx as unknown as EntityManager,
+        U,
+        V,
+        'order-1',
+        100,
+      ),
+    ).resolves.toBe(0);
     expect(tx.find).not.toHaveBeenCalled();
     expect(audits).toHaveLength(1);
   });
@@ -151,20 +238,31 @@ describe('D-3 covering indexes: entity + migration + chain', () => {
   const backend = join(__dirname, '..', '..');
   it('entity declares both covering indexes', () => {
     const entities = readFileSync(join(backend, 'src', 'entities.ts'), 'utf8');
-    expect(entities).toContain("IDX_wallet_ledger_user_vendor_amount");
-    expect(entities).toContain("IDX_wallet_ledger_request_amount");
+    expect(entities).toContain('IDX_wallet_ledger_user_vendor_amount');
+    expect(entities).toContain('IDX_wallet_ledger_request_amount');
   });
   it('migration is idempotent, RLS-asserting, non-destructive, wired in run-all', () => {
     const sql = readFileSync(
-      join(backend, 'migrations', 'phase4-d3-ledger-sum-indexes.sql'), 'utf8');
-    expect(sql).toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS "IDX_wallet_ledger_user_vendor_amount"');
+      join(backend, 'migrations', 'phase4-d3-ledger-sum-indexes.sql'),
+      'utf8',
+    );
+    expect(sql).toContain(
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "IDX_wallet_ledger_user_vendor_amount"',
+    );
     expect(sql).toContain('("userId", "vendorId", amount)');
-    expect(sql).toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS "IDX_wallet_ledger_request_amount"');
+    expect(sql).toContain(
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS "IDX_wallet_ledger_request_amount"',
+    );
     expect(sql).toContain('("refundRequestId", amount)');
     // No new table; RLS re-asserted on the existing money table.
-    expect(sql).toContain('ALTER TABLE wallet_ledger ENABLE ROW LEVEL SECURITY');
+    expect(sql).toContain(
+      'ALTER TABLE wallet_ledger ENABLE ROW LEVEL SECURITY',
+    );
     expect(sql).not.toMatch(/DROP TABLE|DELETE FROM|TRUNCATE|CREATE TABLE/i);
-    const runAll = readFileSync(join(backend, 'migrations', 'run-all.sh'), 'utf8');
+    const runAll = readFileSync(
+      join(backend, 'migrations', 'run-all.sh'),
+      'utf8',
+    );
     expect(runAll).toContain('phase4-d3-ledger-sum-indexes.sql');
   });
 });

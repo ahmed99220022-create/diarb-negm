@@ -7,11 +7,30 @@
 // NOTE: people.module.ts cannot load under this jest setup (ESM
 // require error), so it is mocked — the service only needs the
 // PeopleService token for its forwardRef.
-jest.mock('./people.module', () => ({ PeopleService: class MockPeopleService {} }));
-import { SubscriptionSchedulerService, schedulerEnabledFromEnv } from './subscription-scheduler.service';
-import { RECEIPT_ESCALATION_HOURS, RECEIPT_ESCALATION_SWEEP_MINUTES } from '../receipt-antifraud';
+jest.mock('./people.module', () => ({
+  PeopleService: class MockPeopleService {},
+}));
+import {
+  SubscriptionSchedulerService,
+  schedulerEnabledFromEnv,
+} from './subscription-scheduler.service';
+import {
+  RECEIPT_ESCALATION_HOURS,
+  RECEIPT_ESCALATION_SWEEP_MINUTES,
+} from '../receipt-antifraud';
+import type { PeopleService } from './people.module';
+import type { DataSource } from 'typeorm';
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const notifyOwnersFailure = (svc: SubscriptionSchedulerService) => {
+  const target = svc as unknown as {
+    notifyOwnersFailure: (key: string, message: string) => Promise<void>;
+  };
+  return (key: string, message: string) =>
+    target.notifyOwnersFailure(key, message);
+};
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** S4-SIM (2026-12-08) — wait until a condition holds (or time out):
  *  the old fixed `sleep(180)` + `>= 3` assumed a quiet event loop,
@@ -39,9 +58,19 @@ describe('SubscriptionSchedulerService — interval tasks (G2)', () => {
   });
 
   it('registerIntervalTask runs immediately at start() and then on its cadence', async () => {
-    const svc = new SubscriptionSchedulerService(null as any);
+    const svc = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+    );
     let calls = 0;
-    svc.registerIntervalTask('t', async () => { calls++; }, 50);
+    svc.registerIntervalTask(
+      't',
+      () => {
+        calls++;
+
+        return Promise.resolve();
+      },
+      50,
+    );
     svc.start();
     // Boot run + at least two ticks (wait-for, not a fixed sleep —
     // a loaded event loop slips the 50 ms ticks).
@@ -53,10 +82,21 @@ describe('SubscriptionSchedulerService — interval tasks (G2)', () => {
   });
 
   it('a throwing interval task is logged, never fatal, and never stops the timer', async () => {
-    const svc = new SubscriptionSchedulerService(null as any);
+    const svc = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+    );
     let calls = 0;
-    svc.registerIntervalTask('boom', async () => { calls++; throw new Error('boom'); }, 50);
-    const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    svc.registerIntervalTask(
+      'boom',
+      () => {
+        calls++;
+        return Promise.reject(new Error('boom'));
+      },
+      50,
+    );
+    const err = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
     svc.start();
     expect(await waitFor(() => calls >= 3)).toBe(true);
     expect(err).toHaveBeenCalled();
@@ -65,9 +105,19 @@ describe('SubscriptionSchedulerService — interval tasks (G2)', () => {
   });
 
   it('unregisterIntervalTask stops the task', async () => {
-    const svc = new SubscriptionSchedulerService(null as any);
+    const svc = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+    );
     let calls = 0;
-    svc.registerIntervalTask('t', async () => { calls++; }, 50);
+    svc.registerIntervalTask(
+      't',
+      () => {
+        calls++;
+
+        return Promise.resolve();
+      },
+      50,
+    );
     svc.start();
     await sleep(80);
     expect(calls).toBeGreaterThanOrEqual(1);
@@ -89,34 +139,78 @@ describe('SubscriptionSchedulerService — owner-configurable grace + 0-EGP rule
     const suspended: string[] = [];
     return {
       suspended,
-      subscriptionGraceDays: async () => graceDays,
-      schedulerSnapshot: async () => [{
-        vendor: { id: 'v-grace', nameAr: 'نشاط اختبار المهلة', status: 'approved', manuallySuspended: false, revenueModel: 'subscription' },
-        summary: { owedMonths: 1, owedAmount, startsAt: '2026-12-01', paidMonths: [], lastPaidAt: null, endsAt: null },
-        subscription: { id: 's-grace', status: 'active', graceUntil: null },
-      }],
-      expireGrace: async () => false,
-      suspendVendorInternal: async (id: string) => { suspended.push(id); },
-      sendDueReminder: async () => ({ sent: false }),
+      subscriptionGraceDays: () => Promise.resolve(graceDays),
+      schedulerSnapshot: () =>
+        Promise.resolve([
+          {
+            vendor: {
+              id: 'v-grace',
+              nameAr: 'نشاط اختبار المهلة',
+              status: 'approved',
+              manuallySuspended: false,
+              revenueModel: 'subscription',
+            },
+            summary: {
+              owedMonths: 1,
+              owedAmount,
+              startsAt: '2026-12-01',
+              paidMonths: [],
+              lastPaidAt: null,
+              endsAt: null,
+            },
+            subscription: { id: 's-grace', status: 'active', graceUntil: null },
+          },
+        ]),
+      expireGrace: () => Promise.resolve(false),
+      suspendVendorInternal: (id: string) => {
+        suspended.push(id);
+
+        return Promise.resolve();
+      },
+      sendDueReminder: () => Promise.resolve({ sent: false }),
     };
   }
 
   it('day 10, current month only: grace 15 does NOT suspend, grace 7 does, grace 0 does', async () => {
     const dec10 = new Date('2026-12-10T12:00:00');
-    const s15 = new SubscriptionSchedulerService(fakePeople(15, 300) as any);
-    expect((await s15.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
-    const s7 = new SubscriptionSchedulerService(fakePeople(7, 300) as any);
-    expect((await s7.runDailyJob(dec10, { suspend: true })).suspended.map((s: any) => s.vendorId)).toEqual(['v-grace']);
-    const s0 = new SubscriptionSchedulerService(fakePeople(0, 300) as any);
-    expect((await s0.runDailyJob(dec10, { suspend: true })).suspended.map((s: any) => s.vendorId)).toEqual(['v-grace']);
+    const s15 = new SubscriptionSchedulerService(
+      fakePeople(15, 300) as unknown as PeopleService,
+    );
+    expect((await s15.runDailyJob(dec10, { suspend: true })).suspended).toEqual(
+      [],
+    );
+    const s7 = new SubscriptionSchedulerService(
+      fakePeople(7, 300) as unknown as PeopleService,
+    );
+    expect(
+      (await s7.runDailyJob(dec10, { suspend: true })).suspended.map(
+        (s) => s.vendorId,
+      ),
+    ).toEqual(['v-grace']);
+    const s0 = new SubscriptionSchedulerService(
+      fakePeople(0, 300) as unknown as PeopleService,
+    );
+    expect(
+      (await s0.runDailyJob(dec10, { suspend: true })).suspended.map(
+        (s) => s.vendorId,
+      ),
+    ).toEqual(['v-grace']);
   });
 
   it('a 0-EGP vendor stays active past the grace, even with grace 0', async () => {
     const dec10 = new Date('2026-12-10T12:00:00');
-    const s0 = new SubscriptionSchedulerService(fakePeople(0, 0) as any);
-    expect((await s0.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
-    const s7 = new SubscriptionSchedulerService(fakePeople(7, 0) as any);
-    expect((await s7.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
+    const s0 = new SubscriptionSchedulerService(
+      fakePeople(0, 0) as unknown as PeopleService,
+    );
+    expect((await s0.runDailyJob(dec10, { suspend: true })).suspended).toEqual(
+      [],
+    );
+    const s7 = new SubscriptionSchedulerService(
+      fakePeople(7, 0) as unknown as PeopleService,
+    );
+    expect((await s7.runDailyJob(dec10, { suspend: true })).suspended).toEqual(
+      [],
+    );
   });
 });
 
@@ -126,14 +220,17 @@ describe('final-security — distributed lock fails closed', () => {
     process.env = { ...OLD_ENV };
     jest.restoreAllMocks();
   });
-  function fakeDs(queryImpl: (sql: string) => Promise<any>) {
+  function fakeDs(queryImpl: (sql: string) => Promise<unknown>) {
     const queries: string[] = [];
     return {
       queries,
       createQueryRunner: () => ({
-        connect: async () => undefined,
-        query: async (sql: string) => { queries.push(sql); return queryImpl(sql); },
-        release: async () => undefined,
+        connect: () => Promise.resolve(undefined),
+        query: (sql: string) => {
+          queries.push(sql);
+          return Promise.resolve(queryImpl(sql));
+        },
+        release: () => Promise.resolve(undefined),
       }),
     };
   }
@@ -149,17 +246,41 @@ describe('final-security — distributed lock fails closed', () => {
 
   it('exclusive task does NOT run when lock infra errors; concurrent-safe may', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    const ds = fakeDs(async () => { throw new Error('pooler down'); });
-    const svc = new SubscriptionSchedulerService(null as any, ds as any);
+    const ds = fakeDs(() => {
+      return Promise.reject(new Error('pooler down'));
+    });
+    const svc = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+      ds as unknown as DataSource,
+    );
     let ran = 0;
-    const ex = await svc.withDistributedLock('x', async () => { ran++; }, { exclusive: true });
+    const ex = await svc.withDistributedLock(
+      'x',
+      () => {
+        ran++;
+
+        return Promise.resolve();
+      },
+      { exclusive: true },
+    );
     expect(ex).toMatchObject({ acquired: false, reason: 'lock-error' });
     expect(ran).toBe(0);
-    const safe = await svc.withDistributedLock('y', async () => { ran++; return 7; }, { exclusive: false });
+    const safe = await svc.withDistributedLock(
+      'y',
+      () => {
+        ran++;
+        return Promise.resolve(7);
+      },
+      { exclusive: false },
+    );
     expect(safe).toMatchObject({ acquired: true, result: 7 });
     expect(ran).toBe(1);
     // Default (no opts) is exclusive.
-    const dflt = await svc.withDistributedLock('z', async () => { ran++; });
+    const dflt = await svc.withDistributedLock('z', () => {
+      ran++;
+
+      return Promise.resolve();
+    });
     expect(dflt.acquired).toBe(false);
     expect(ran).toBe(1);
   });
@@ -167,14 +288,36 @@ describe('final-security — distributed lock fails closed', () => {
   it('held lock skips both classes; malformed answer fails closed for exclusive', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     let ran = 0;
-    const held = new SubscriptionSchedulerService(null as any,
-      fakeDs(async () => [{ locked: false }]) as any);
-    expect(await held.withDistributedLock('x', async () => { ran++; }, { exclusive: false }))
-      .toMatchObject({ acquired: false, reason: 'lock-held' });
-    const bad = new SubscriptionSchedulerService(null as any,
-      fakeDs(async () => [{ locked: 'yes' }]) as any);
-    expect(await bad.withDistributedLock('x', async () => { ran++; }))
-      .toMatchObject({ acquired: false, reason: 'lock-error' });
+    const held = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+      fakeDs(() =>
+        Promise.resolve([{ locked: false }]),
+      ) as unknown as DataSource,
+    );
+    expect(
+      await held.withDistributedLock(
+        'x',
+        () => {
+          ran++;
+
+          return Promise.resolve();
+        },
+        { exclusive: false },
+      ),
+    ).toMatchObject({ acquired: false, reason: 'lock-held' });
+    const bad = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+      fakeDs(() =>
+        Promise.resolve([{ locked: 'yes' }]),
+      ) as unknown as DataSource,
+    );
+    expect(
+      await bad.withDistributedLock('x', () => {
+        ran++;
+
+        return Promise.resolve();
+      }),
+    ).toMatchObject({ acquired: false, reason: 'lock-error' });
     expect(ran).toBe(0);
   });
 
@@ -182,40 +325,74 @@ describe('final-security — distributed lock fails closed', () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     process.env.NODE_ENV = 'production';
     let ran = 0;
-    const noDs = new SubscriptionSchedulerService(null as any);
-    expect(await noDs.withDistributedLock('x', async () => { ran++; }))
-      .toMatchObject({ acquired: false, reason: 'lock-unavailable' });
+    const noDs = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+    );
+    expect(
+      await noDs.withDistributedLock('x', () => {
+        ran++;
+
+        return Promise.resolve();
+      }),
+    ).toMatchObject({ acquired: false, reason: 'lock-unavailable' });
     process.env.SCHEDULER_LOCK = 'off';
-    const ds = fakeDs(async (sql) => sql.includes('unlock') ? [{ unlocked: true }] : [{ locked: true }]);
-    const withDs = new SubscriptionSchedulerService(null as any, ds as any);
-    const r = await withDs.withDistributedLock('x', async () => { ran++; return 1; });
+    const ds = fakeDs((sql) =>
+      Promise.resolve(
+        sql.includes('unlock') ? [{ unlocked: true }] : [{ locked: true }],
+      ),
+    );
+    const withDs = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+      ds as unknown as DataSource,
+    );
+    const r = await withDs.withDistributedLock('x', () => {
+      ran++;
+      return Promise.resolve(1);
+    });
     expect(r).toMatchObject({ acquired: true, result: 1 });
-    expect(ds.queries.some((q) => q.includes('pg_try_advisory_lock'))).toBe(true);
+    expect(ds.queries.some((q) => q.includes('pg_try_advisory_lock'))).toBe(
+      true,
+    );
     expect(ran).toBe(1); // only the properly locked run
   });
 
   it('failed unlock terminates the lock session instead of pooling it', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
-    const ds = fakeDs(async (sql) => {
-      if (sql.includes('pg_try_advisory_lock')) return [{ locked: true }];
-      if (sql.includes('pg_advisory_unlock')) return [{ unlocked: false }];
-      return [];
+    const ds = fakeDs((sql) => {
+      if (sql.includes('pg_try_advisory_lock'))
+        return Promise.resolve([{ locked: true }]);
+      if (sql.includes('pg_advisory_unlock'))
+        return Promise.resolve([{ unlocked: false }]);
+      return Promise.resolve([]);
     });
-    const svc = new SubscriptionSchedulerService(null as any, ds as any);
-    const r = await svc.withDistributedLock('x', async () => 'done');
+    const svc = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+      ds as unknown as DataSource,
+    );
+    const r = await svc.withDistributedLock('x', () => Promise.resolve('done'));
     expect(r).toMatchObject({ acquired: true, result: 'done' });
-    expect(ds.queries.some((q) => q.includes('pg_terminate_backend'))).toBe(true);
+    expect(ds.queries.some((q) => q.includes('pg_terminate_backend'))).toBe(
+      true,
+    );
   });
 
   it('daily job report carries skippedReason and does not execute on lock error', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     let snapshotCalls = 0;
     const people = {
-      subscriptionGraceDays: async () => 7,
-      schedulerSnapshot: async () => { snapshotCalls++; return []; },
+      subscriptionGraceDays: () => Promise.resolve(7),
+      schedulerSnapshot: () => {
+        snapshotCalls++;
+        return Promise.resolve([]);
+      },
     };
-    const ds = fakeDs(async () => { throw new Error('db down'); });
-    const svc = new SubscriptionSchedulerService(people as any, ds as any);
+    const ds = fakeDs(() => {
+      return Promise.reject(new Error('db down'));
+    });
+    const svc = new SubscriptionSchedulerService(
+      people as unknown as PeopleService,
+      ds as unknown as DataSource,
+    );
     const report = await svc.runDailyJob(new Date('2026-12-10T12:00:00'));
     expect(report.skippedLocked).toBe(true);
     expect(report.skippedReason).toBe('lock-error');
@@ -225,26 +402,40 @@ describe('final-security — distributed lock fails closed', () => {
 
 describe('final gate — scheduler failure owner alert', () => {
   it('inserts one deduped scheduler_failure notification per owner', async () => {
-    const inserts: any[] = [];
+    const inserts: unknown[][] = [];
     const seen = new Set<string>();
-    const ds = { query: async (sql: string, params?: any[]) => {
-      if (sql.includes("role = 'admin'")) return [{ id: 'owner-1' }];
-      if (sql.includes('SELECT 1 FROM notifications')) {
-        return seen.has(params![1]) ? [{ '?column?': 1 }] : [];
-      }
-      if (sql.includes('INSERT INTO notifications')) {
-        inserts.push(params); seen.add(JSON.parse(params![3]).dedupeKey); return [];
-      }
-      return [];
-    } };
-    const svc = new SubscriptionSchedulerService(null as any, ds as any);
-    await (svc as any).notifyOwnersFailure('daily-job-2026-12-13', 'x');
-    await (svc as any).notifyOwnersFailure('daily-job-2026-12-13', 'x');
+    const ds = {
+      query: (sql: string, params?: unknown[]) => {
+        if (sql.includes("role = 'admin'"))
+          return Promise.resolve([{ id: 'owner-1' }]);
+        if (sql.includes('SELECT 1 FROM notifications')) {
+          return Promise.resolve(
+            seen.has(String(params![1])) ? [{ '?column?': 1 }] : [],
+          );
+        }
+        if (sql.includes('INSERT INTO notifications')) {
+          inserts.push(params ?? []);
+          seen.add(
+            (JSON.parse(String(params![3])) as { dedupeKey: string }).dedupeKey,
+          );
+          return Promise.resolve([]);
+        }
+        return Promise.resolve([]);
+      },
+    };
+    const svc = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+      ds as unknown as DataSource,
+    );
+    await notifyOwnersFailure(svc)('daily-job-2026-12-13', 'x');
+    await notifyOwnersFailure(svc)('daily-job-2026-12-13', 'x');
     expect(inserts).toHaveLength(1);
     expect(inserts[0][0]).toBe('owner-1');
   });
   it('no DataSource = silent no-op (unit/single-instance)', async () => {
-    const svc = new SubscriptionSchedulerService(null as any);
-    await expect((svc as any).notifyOwnersFailure('k', 'x')).resolves.toBeUndefined();
+    const svc = new SubscriptionSchedulerService(
+      null as unknown as PeopleService,
+    );
+    await expect(notifyOwnersFailure(svc)('k', 'x')).resolves.toBeUndefined();
   });
 });

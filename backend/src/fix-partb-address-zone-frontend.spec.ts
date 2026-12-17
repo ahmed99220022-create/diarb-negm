@@ -28,7 +28,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -40,9 +43,13 @@ function slice(from: string, to: string): string {
 
 // Zone options now label via the real dnPlaceName (EN placeNameEn) — extract
 // dnIsEn + dnPlaceName with the address block, as executed in the page.
-const ADDR_SRC = slice('function dnIsEn(){', 'function zoneName(id){') +
+const ADDR_SRC =
+  slice('function dnIsEn(){', 'function zoneName(id){') +
   slice('function dnPlaceName(f){', '/* R14:') +
-  slice('function w3AddressZoneOptionsHTML(selectedPlace){', 'function srvAddressToLocal(a){');
+  slice(
+    'function w3AddressZoneOptionsHTML(selectedPlace){',
+    'function srvAddressToLocal(a){',
+  );
 
 // Live-check fee table (fees are owner-configurable; the mechanism
 // is fee-agnostic, the values just make the two zones distinct).
@@ -57,16 +64,18 @@ function makeCtx() {
   const zoneEl: { value: string } = { value: '' };
   const sandbox: Record<string, unknown> = {
     console,
-    esc: (s: unknown) =>
+    esc: (s: string | number | null | undefined) =>
       String(s ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;'),
     egp: (n: unknown) => `${Number(n || 0)} ج.م`,
-    w3NormPlaceName: (s: unknown) => String(s || '').trim(),
+    w3NormPlaceName: (s: string | number | null | undefined) =>
+      String(s || '').trim(),
     defaultDeliveryFee: () => 15,
-    w3FeeRowForPlace: (place: string) => FEES.find((f) => f.placeName === place) ?? null,
+    w3FeeRowForPlace: (place: string) =>
+      FEES.find((f) => f.placeName === place) ?? null,
     bizZoneId: ({ area }: { area?: string }) => {
       if (area === 'وسط البلد') return 'z-city';
       if (area === 'صفط زريق') return 'z-near';
@@ -78,9 +87,17 @@ function makeCtx() {
     cityName: () => 'ديرب نجم',
     addressById: (id: string) =>
       id === 'a1'
-        ? { id: 'a1', placeName: 'صفط زريق', zoneId: 'z-near', district: 'صفط زريق', label: 'البيت' }
+        ? {
+            id: 'a1',
+            placeName: 'صفط زريق',
+            zoneId: 'z-near',
+            district: 'صفط زريق',
+            label: 'البيت',
+          }
         : null,
-    openModal: (html: string) => { modal.html = html; },
+    openModal: (html: string) => {
+      modal.html = html;
+    },
     w3LoadFees: () => Promise.resolve(),
     S: {
       zones: FEES.map((f) => ({ id: f.zoneId, name: f.placeName, fee: f.fee })),
@@ -111,14 +128,16 @@ function runHandler(ctx: vm.Context, code: string, thisArg: unknown) {
 
 describe('Part-B D6 — manual zone pick survives the district auto-pick', () => {
   it('source pin: the zone select records a manual pick; the district handler respects it', () => {
-    expect(ADDR_SRC).toContain("onchange=\"window.__afZoneManual=true;\"");
+    expect(ADDR_SRC).toContain('onchange="window.__afZoneManual=true;"');
     expect(ADDR_SRC).toContain('if(pn && !window.__afZoneManual)');
     expect(ADDR_SRC).toContain('window.__afZoneManual = !!a;');
   });
 
   it('zone picked FIRST, then district typed: the pick survives', () => {
     const { ctx, modal, zoneEl } = makeCtx();
-    const api = ctx as unknown as { openAddressForm: (id?: string | null) => void };
+    const api = ctx as unknown as {
+      openAddressForm: (id?: string | null) => void;
+    };
     api.openAddressForm(null);
     const zoneHandler = extractOnchange(modal.html, 'af-zone');
     const districtHandler = extractOnchange(modal.html, 'af-district');
@@ -132,7 +151,9 @@ describe('Part-B D6 — manual zone pick survives the district auto-pick', () =>
 
   it('district typed FIRST, then zone picked: the pick survives', () => {
     const { ctx, modal, zoneEl } = makeCtx();
-    const api = ctx as unknown as { openAddressForm: (id?: string | null) => void };
+    const api = ctx as unknown as {
+      openAddressForm: (id?: string | null) => void;
+    };
     api.openAddressForm(null);
     const zoneHandler = extractOnchange(modal.html, 'af-zone');
     const districtHandler = extractOnchange(modal.html, 'af-district');
@@ -149,7 +170,9 @@ describe('Part-B D6 — manual zone pick survives the district auto-pick', () =>
 
   it('no manual pick: the district auto-pick still works (regression)', () => {
     const { ctx, modal, zoneEl } = makeCtx();
-    const api = ctx as unknown as { openAddressForm: (id?: string | null) => void };
+    const api = ctx as unknown as {
+      openAddressForm: (id?: string | null) => void;
+    };
     api.openAddressForm(null);
     const districtHandler = extractOnchange(modal.html, 'af-district');
     runHandler(ctx, districtHandler, { value: 'وسط البلد' });
@@ -158,7 +181,9 @@ describe('Part-B D6 — manual zone pick survives the district auto-pick', () =>
 
   it('edit mode: the stored zone is an explicit choice and is not overwritten', () => {
     const { ctx, modal, zoneEl } = makeCtx();
-    const api = ctx as unknown as { openAddressForm: (id?: string | null) => void };
+    const api = ctx as unknown as {
+      openAddressForm: (id?: string | null) => void;
+    };
     api.openAddressForm('a1');
     const districtHandler = extractOnchange(modal.html, 'af-district');
     // The stored place is pre-selected in the form.

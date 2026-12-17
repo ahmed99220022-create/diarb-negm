@@ -37,17 +37,34 @@ function extractFn(name: string): string {
       continue;
     }
     if (inBlock) {
-      if (c === '*' && n === '/') { inBlock = false; i++; }
+      if (c === '*' && n === '/') {
+        inBlock = false;
+        i++;
+      }
       continue;
     }
-    if (c === '/' && n === '/') { inLine = true; i++; continue; }
-    if (c === '/' && n === '*') { inBlock = true; i++; continue; }
+    if (c === '/' && n === '/') {
+      inLine = true;
+      i++;
+      continue;
+    }
+    if (c === '/' && n === '*') {
+      inBlock = true;
+      i++;
+      continue;
+    }
     if (inStr) {
-      if (c === '\\') { i++; continue; }
+      if (c === '\\') {
+        i++;
+        continue;
+      }
       if (c === inStr) inStr = null;
       continue;
     }
-    if (c === "'" || c === '"' || c === '`') { inStr = c; continue; }
+    if (c === "'" || c === '"' || c === '`') {
+      inStr = c;
+      continue;
+    }
     if (c === '{') depth++;
     else if (c === '}') {
       depth--;
@@ -59,7 +76,7 @@ function extractFn(name: string): string {
 
 describe('blocker-privacy — W6 drafts sensitive exclusion', () => {
   it('sensitive ids/autocomplete are never drafted; normal fields are', () => {
-    const sandbox: any = {
+    const sandbox: Record<string, unknown> = {
       W6_DRAFTS: {},
       W6_DRAFT_EXCLUDE: { 'mine-f-type': true, 'mine-f-status': true },
       console,
@@ -78,8 +95,13 @@ describe('blocker-privacy — W6 drafts sensitive exclusion', () => {
         extractFn('w6DraftSave'),
       sandbox,
     );
+    const api = sandbox as unknown as {
+      W6_DRAFTS: Record<string, string | undefined>;
+      w6DraftSave: (e: unknown) => void;
+      w6ClearAllDrafts: () => void;
+    };
     const save = (id: string, value: string, ac = '') =>
-      sandbox.w6DraftSave({
+      api.w6DraftSave({
         target: {
           id,
           name: '',
@@ -90,35 +112,47 @@ describe('blocker-privacy — W6 drafts sensitive exclusion', () => {
         },
       });
     for (const id of [
-      'rg-code', 'w3code-abc', 'ob-bank', 'ob-wallet', 'ob-instapay',
-      'mf-instapay', 'w11-jr-license', 'w3-receipt-no', 'cp-code',
-      'opd-bank', 'x-otp', 'user-pin',
+      'rg-code',
+      'w3code-abc',
+      'ob-bank',
+      'ob-wallet',
+      'ob-instapay',
+      'mf-instapay',
+      'w11-jr-license',
+      'w3-receipt-no',
+      'cp-code',
+      'opd-bank',
+      'x-otp',
+      'user-pin',
     ]) {
       save(id, 'secret-value');
-      expect(sandbox.W6_DRAFTS[id]).toBeUndefined();
+      expect(api.W6_DRAFTS[id]).toBeUndefined();
     }
     save('plain-field', 'x', 'one-time-code');
-    expect(sandbox.W6_DRAFTS['plain-field']).toBeUndefined();
+    expect(api.W6_DRAFTS['plain-field']).toBeUndefined();
     save('jrs-biz', 'محل');
-    expect(sandbox.W6_DRAFTS['jrs-biz']).toBe('محل');
-    sandbox.w6ClearAllDrafts();
-    expect(Object.keys(sandbox.W6_DRAFTS)).toHaveLength(0);
+    expect(api.W6_DRAFTS['jrs-biz']).toBe('محل');
+    api.w6ClearAllDrafts();
+    expect(Object.keys(api.W6_DRAFTS)).toHaveLength(0);
   });
 
   it('logout / account switch / impersonation clear drafts', () => {
     expect(HTML).toContain('dnClearAccountDrafts(prevCid)');
     // doLogout + empLogout both clear before session teardown
     expect(
-      HTML.split("dnClearAccountDrafts((S.account && S.account.customerId)").length - 1,
+      HTML.split('dnClearAccountDrafts((S.account && S.account.customerId)')
+        .length - 1,
     ).toBe(2);
-    expect(HTML.split('w6ClearAllDrafts()').length - 1).toBeGreaterThanOrEqual(3);
+    expect(HTML.split('w6ClearAllDrafts()').length - 1).toBeGreaterThanOrEqual(
+      3,
+    );
   });
 });
 
 describe('blocker-privacy — stored draft expiry + payment strip', () => {
   it('dnDraftFresh: 7-day TTL, legacy/no-stamp deleted', () => {
     const removed: string[] = [];
-    const sandbox: any = {
+    const sandbox: Record<string, unknown> = {
       localStorage: { removeItem: (k: string) => removed.push(k) },
       console,
     };
@@ -128,22 +162,30 @@ describe('blocker-privacy — stored draft expiry + payment strip', () => {
         extractFn('dnDraftFresh'),
       sandbox,
     );
+    const api = sandbox as unknown as {
+      dnDraftFresh: (d: unknown, k: string) => boolean;
+    };
     const now = Date.now();
-    expect(sandbox.dnDraftFresh({ savedAt: now - 1000 }, 'k1')).toBe(true);
-    expect(sandbox.dnDraftFresh({ savedAt: now - 8 * 864e5 }, 'k2')).toBe(false);
-    expect(sandbox.dnDraftFresh({ biz: 'x' }, 'k3')).toBe(false);
-    expect(sandbox.dnDraftFresh(null, 'k4')).toBe(false);
+    expect(api.dnDraftFresh({ savedAt: now - 1000 }, 'k1')).toBe(true);
+    expect(api.dnDraftFresh({ savedAt: now - 8 * 864e5 }, 'k2')).toBe(false);
+    expect(api.dnDraftFresh({ biz: 'x' }, 'k3')).toBe(false);
+    expect(api.dnDraftFresh(null, 'k4')).toBe(false);
     expect(removed).toEqual(['k2', 'k3', 'k4']);
   });
 
   it('all four stored drafts stamp savedAt and check freshness', () => {
     expect(HTML.split('savedAt: Date.now()').length - 1).toBe(4); // + product quick-add draft (Ahmed ease 2026-12-15)
-    expect(HTML.split('if(!dnDraftFresh(dd, key)) return null;').length - 1).toBe(3);
+    expect(
+      HTML.split('if(!dnDraftFresh(dd, key)) return null;').length - 1,
+    ).toBe(3);
   });
 
   it('wizard draft does not persist or restore payment fields', () => {
     const saveStart = HTML.indexOf('function obSaveDraft()');
-    const saveBody = HTML.slice(saveStart, HTML.indexOf('function obLoadDraft()', saveStart));
+    const saveBody = HTML.slice(
+      saveStart,
+      HTML.indexOf('function obLoadDraft()', saveStart),
+    );
     expect(saveBody).not.toContain('bank: d.bank');
     expect(saveBody).not.toContain('wallet: d.wallet');
     expect(saveBody).not.toContain('insta: d.insta');
@@ -175,7 +217,9 @@ describe('blocker-privacy — SRI + headers', () => {
     expect(HEADERS).toContain('Referrer-Policy: no-referrer');
     expect(HEADERS).toContain('Cross-Origin-Opener-Policy: same-origin');
     expect(HEADERS).toContain('microphone=(self)');
-    const perm = HEADERS.split('\n').find((l) => l.includes('Permissions-Policy'));
+    const perm = HEADERS.split('\n').find((l) =>
+      l.includes('Permissions-Policy'),
+    );
     expect(perm).not.toContain('microphone=()');
   });
 });

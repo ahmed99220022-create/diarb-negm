@@ -17,21 +17,34 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 const esc = (s: any) =>
-  String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/"/g, '&quot;');
 const egp = (n: any) => Number(n || 0).toFixed(2) + ' ج.م';
 
 function ctxFor(lang: 'ar' | 'en') {
   const ctx: any = vm.createContext({
-    console, egp, esc,
+    console,
+    egp,
+    esc,
     // dnPayPlanLineHTML's pay button escapes ids with the page's
     // escJs (gap-security merge) — provide it like the page does.
-    escJs: (s: any) => esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")),
+    escJs: (s: any) =>
+      esc(
+        String(s ?? '')
+          .replace(/\\/g, '\\\\')
+          .replace(/'/g, "\\'"),
+      ),
     dnPick: (ar: string, en: string) => (lang === 'en' ? en || ar : ar || en),
   });
   vm.runInContext(
     // Display audit 2026-12-17: dnPayPlanLineHTML reads the shared
     // dn* payment-truth helpers defined earlier in the page.
-    slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') +
+    slice(
+      'function dnPayTotalOf(ent, hint){',
+      'function dnTrackModel(o, t, d){',
+    ) +
       slice('function dnPayPlanLineHTML(e)', '/* سطر الدفع المناسب') +
       slice('function dnPayPlanCardHTML(', 'function dnPayWhenLabel'),
     ctx,
@@ -43,10 +56,18 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   const ar = ctxFor('ar');
   it('split order awaiting deposit: partial chosen, full unavailable, amounts + balance when + pay action', () => {
     const h = ar.dnPayPlanLineHTML({
-      kind: 'order', amount: 200, status: 'pending_payment',
-      ent: { total: 200, serverId: 'ord-1', paymentModeSnapshot: 'split_online',
-        amountDueNow: 50, balanceDue: 150, balanceMethod: 'online',
-        paymentStatus: 'pending_payment' },
+      kind: 'order',
+      amount: 200,
+      status: 'pending_payment',
+      ent: {
+        total: 200,
+        serverId: 'ord-1',
+        paymentModeSnapshot: 'split_online',
+        amountDueNow: 50,
+        balanceDue: 150,
+        balanceMethod: 'online',
+        paymentStatus: 'pending_payment',
+      },
     });
     expect(h).toContain('data-pay-plan="mine"');
     expect(h).toContain('خطة الدفع — كامل ولا جزئي؟');
@@ -65,10 +86,18 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   });
   it('split partially paid, balance online: pay-balance action with amount', () => {
     const h = ar.dnPayPlanLineHTML({
-      kind: 'field', amount: 200, status: 'confirmed',
-      ent: { total: 200, serverId: 'bk-1', paymentMode: 'split_online',
-        vendorDepositAmount: 50, balanceDue: 150, balanceMethod: 'online',
-        paymentStatus: 'partially_paid' },
+      kind: 'field',
+      amount: 200,
+      status: 'confirmed',
+      ent: {
+        total: 200,
+        serverId: 'bk-1',
+        paymentMode: 'split_online',
+        vendorDepositAmount: 50,
+        balanceDue: 150,
+        balanceMethod: 'online',
+        paymentStatus: 'partially_paid',
+      },
     });
     expect(h).toContain('ادفع الباقي دلوقتي');
     expect(h).toContain('150.00');
@@ -76,10 +105,18 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   });
   it('split_cash partially paid: balance cash on arrival, no receipt button', () => {
     const h = ar.dnPayPlanLineHTML({
-      kind: 'field', amount: 200, status: 'confirmed',
-      ent: { total: 200, serverId: 'bk-2', paymentMode: 'split_cash',
-        vendorDepositAmount: 50, balanceDue: 150, balanceMethod: 'cash_on_delivery',
-        paymentStatus: 'partially_paid' },
+      kind: 'field',
+      amount: 200,
+      status: 'confirmed',
+      ent: {
+        total: 200,
+        serverId: 'bk-2',
+        paymentMode: 'split_cash',
+        vendorDepositAmount: 50,
+        balanceDue: 150,
+        balanceMethod: 'cash_on_delivery',
+        paymentStatus: 'partially_paid',
+      },
     });
     expect(h).toContain('العربون مؤكد');
     expect(h).toContain('الباقي المستحق');
@@ -88,9 +125,17 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   });
   it('online_full: full chosen with amount, partial unavailable, pay-now action', () => {
     const h = ar.dnPayPlanLineHTML({
-      kind: 'order', amount: 120, status: 'pending_payment',
-      ent: { total: 120, serverId: 'ord-2', paymentModeSnapshot: 'online_full',
-        amountDueNow: 120, balanceDue: 0, paymentStatus: 'pending_payment' },
+      kind: 'order',
+      amount: 120,
+      status: 'pending_payment',
+      ent: {
+        total: 120,
+        serverId: 'ord-2',
+        paymentModeSnapshot: 'online_full',
+        amountDueNow: 120,
+        balanceDue: 0,
+        paymentStatus: 'pending_payment',
+      },
     });
     expect(h).toContain('دفع كامل');
     expect(h).toContain('120.00');
@@ -100,9 +145,15 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   });
   it('cash_full: full cash on arrival, no advance receipt action', () => {
     const h = ar.dnPayPlanLineHTML({
-      kind: 'field', amount: 200, status: 'pending_cod',
-      ent: { total: 200, serverId: 'bk-3', paymentMode: 'cash_full',
-        paymentStatus: 'pending_cod' },
+      kind: 'field',
+      amount: 200,
+      status: 'pending_cod',
+      ent: {
+        total: 200,
+        serverId: 'bk-3',
+        paymentMode: 'cash_full',
+        paymentStatus: 'pending_cod',
+      },
     });
     expect(h).toContain('دفع كامل كاش عند الحضور');
     expect(h).toContain('الإجراء: ادفع');
@@ -110,23 +161,41 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   });
   it('receipt pending: view-receipt action, plan still explicit', () => {
     const h = ar.dnPayPlanLineHTML({
-      kind: 'order', amount: 120, status: 'awaiting_payment_confirmation',
-      ent: { total: 120, serverId: 'ord-3', paymentModeSnapshot: 'online_full',
-        paymentStatus: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
+      kind: 'order',
+      amount: 120,
+      status: 'awaiting_payment_confirmation',
+      ent: {
+        total: 120,
+        serverId: 'ord-3',
+        paymentModeSnapshot: 'online_full',
+        paymentStatus: 'awaiting_payment_confirmation',
+        receiptStatus: 'pending',
+      },
     });
     expect(h).toContain('عرض الإيصال المُرسل');
     expect(h).toContain('data-pay-option="chosen"');
   });
   it('paid and cancelled: no pay action', () => {
     const paid = ar.dnPayPlanLineHTML({
-      kind: 'order', amount: 120, status: 'confirmed',
+      kind: 'order',
+      amount: 120,
+      status: 'confirmed',
       // R1 proof: 'paid' alone is unproven — confirmed receipt proves it.
-      ent: { total: 120, serverId: 'ord-4', paid: true, paymentStatus: 'paid', receiptStatus: 'confirmed', paidAmount: 120 },
+      ent: {
+        total: 120,
+        serverId: 'ord-4',
+        paid: true,
+        paymentStatus: 'paid',
+        receiptStatus: 'confirmed',
+        paidAmount: 120,
+      },
     });
     expect(paid).toContain('الدفع مكتمل');
     expect(paid).not.toContain('data-pay-action');
     const cx = ar.dnPayPlanLineHTML({
-      kind: 'order', amount: 120, status: 'cancelled',
+      kind: 'order',
+      amount: 120,
+      status: 'cancelled',
       ent: { total: 120, serverId: 'ord-5', paymentStatus: 'pending_payment' },
     });
     expect(cx).toContain('مفيش دفع مطلوب');
@@ -135,10 +204,18 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   it('EN: both options, amounts in EGP, action in English, no Arabic plan text', () => {
     const en = ctxFor('en');
     const h = en.dnPayPlanLineHTML({
-      kind: 'order', amount: 200, status: 'pending_payment',
-      ent: { total: 200, serverId: 'ord-6', paymentModeSnapshot: 'split_cash',
-        amountDueNow: 50, balanceDue: 150, balanceMethod: 'cash_on_delivery',
-        paymentStatus: 'pending_payment' },
+      kind: 'order',
+      amount: 200,
+      status: 'pending_payment',
+      ent: {
+        total: 200,
+        serverId: 'ord-6',
+        paymentModeSnapshot: 'split_cash',
+        amountDueNow: 50,
+        balanceDue: 150,
+        balanceMethod: 'cash_on_delivery',
+        paymentStatus: 'pending_payment',
+      },
     });
     expect(h).toContain('Payment plan — full or partial?');
     expect(h).toContain('Partial payment — this is the business plan');
@@ -151,7 +228,11 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
     expect(h).not.toContain('ج.م');
   });
   it('pre-payment card keeps both options with markers (checkout/booking)', () => {
-    const h = ar.dnPayPlanCardHTML({ paymentMode: 'split_online', depositAmount: 50 }, 200, 'التسليم');
+    const h = ar.dnPayPlanCardHTML(
+      { paymentMode: 'split_online', depositAmount: 50 },
+      200,
+      'التسليم',
+    );
     expect(h).toContain('data-pay-plan="1"');
     expect(h).toContain('data-pay-option="chosen"');
     expect(h).toContain('data-pay-option="unavailable"');
@@ -160,22 +241,51 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   });
 
   it('pay-now line never contradicts the plan: split shows deposit, full shows total', () => {
-    const ctx: any = vm.createContext({ console, egp, esc, methodLabel: (m: string) => m,
-      paidBadge: () => '', refundBtnHTML: () => '' });
+    const ctx: any = vm.createContext({
+      console,
+      egp,
+      esc,
+      methodLabel: (m: string) => m,
+      paidBadge: () => '',
+      refundBtnHTML: () => '',
+    });
     vm.runInContext(
-      slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') +
-        slice('function payLineOrder(o)', 'function payLineTable'), ctx);
-    const split = ctx.payLineOrder({ id: 'o1', total: 200, fee: 0, payMethod: 'instapay',
-      status: 'pending_payment', paymentModeSnapshot: 'split_cash', amountDueNow: 50 });
+      slice(
+        'function dnPayTotalOf(ent, hint){',
+        'function dnTrackModel(o, t, d){',
+      ) + slice('function payLineOrder(o)', 'function payLineTable'),
+      ctx,
+    );
+    const split = ctx.payLineOrder({
+      id: 'o1',
+      total: 200,
+      fee: 0,
+      payMethod: 'instapay',
+      status: 'pending_payment',
+      paymentModeSnapshot: 'split_cash',
+      amountDueNow: 50,
+    });
     expect(split).toContain('ادفع العربون الآن');
     expect(split).toContain('50.00');
     expect(split).not.toContain('200.00');
-    const full = ctx.payLineOrder({ id: 'o2', total: 200, fee: 0, payMethod: 'instapay',
-      status: 'pending_payment', paymentModeSnapshot: 'online_full', amountDueNow: 200 });
+    const full = ctx.payLineOrder({
+      id: 'o2',
+      total: 200,
+      fee: 0,
+      payMethod: 'instapay',
+      status: 'pending_payment',
+      paymentModeSnapshot: 'online_full',
+      amountDueNow: 200,
+    });
     expect(full).toContain('ادفع الآن');
     expect(full).toContain('200.00');
-    const bk = ctx.payLineBooking({ id: 'b1', total: 200, status: 'pending_payment',
-      paymentMode: 'split_online', vendorDepositAmount: 50 });
+    const bk = ctx.payLineBooking({
+      id: 'b1',
+      total: 200,
+      status: 'pending_payment',
+      paymentMode: 'split_online',
+      vendorDepositAmount: 50,
+    });
     expect(bk).toContain('ادفع العربون الآن');
     expect(bk).toContain('50.00');
   });
@@ -196,8 +306,15 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
 describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
   function mapperCtx(mirror: any) {
     const ctx: any = vm.createContext({
-      console, egp, esc,
-      escJs: (s: any) => esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")),
+      console,
+      egp,
+      esc,
+      escJs: (s: any) =>
+        esc(
+          String(s ?? '')
+            .replace(/\\/g, '\\\\')
+            .replace(/'/g, "\\'"),
+        ),
       S: { catByUuid: { 'cat-1': 'food' } },
       bizOf: (id: string) => (mirror && mirror.id === id ? mirror : null),
       dnPick: (ar: string) => ar,
@@ -210,8 +327,12 @@ describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
     return ctx;
   }
   const srvSplit = {
-    id: 'v-split', categoryId: 'cat-1', nameAr: 'مطعم تجريبي', status: 'approved',
-    paymentMode: 'split_cash', depositAmount: '50.00',
+    id: 'v-split',
+    categoryId: 'cat-1',
+    nameAr: 'مطعم تجريبي',
+    status: 'approved',
+    paymentMode: 'split_cash',
+    depositAmount: '50.00',
     paymentMethods: ['instapay', 'cash_on_delivery'],
     enabledPaymentMethods: ['instapay', 'cash_on_delivery'],
     paymentDetails: { instapay: '01000000000' },
@@ -237,15 +358,29 @@ describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
     expect(h).not.toContain('غير متاح من النشاط ده');
     expect(h).not.toContain('دفع كامل — اختر طريقته تحت');
     const plan = ctx.dnOrderPayPlan(biz, 'instapay', 200);
-    expect(plan).toEqual({ mode: 'split_cash', dueNow: 50, balance: 150, balanceMethod: 'cash_on_delivery' });
+    expect(plan).toEqual({
+      mode: 'split_cash',
+      dueNow: 50,
+      balance: 150,
+      balanceMethod: 'cash_on_delivery',
+    });
   });
 
   it('PATCH reply omitting policy fields keeps the mirror policy', () => {
-    const mirror = { id: 'v-split', paymentMode: 'split_cash', depositAmount: 50,
-      paymentMethods: ['instapay'], enabledPaymentMethods: ['instapay'],
-      paymentDetails: { instapay: '01000000000' } };
-    const biz = mapperCtx(mirror).srvVendorToBiz(
-      { id: 'v-split', categoryId: 'cat-1', nameAr: 'مطعم تجريبي', status: 'approved' });
+    const mirror = {
+      id: 'v-split',
+      paymentMode: 'split_cash',
+      depositAmount: 50,
+      paymentMethods: ['instapay'],
+      enabledPaymentMethods: ['instapay'],
+      paymentDetails: { instapay: '01000000000' },
+    };
+    const biz = mapperCtx(mirror).srvVendorToBiz({
+      id: 'v-split',
+      categoryId: 'cat-1',
+      nameAr: 'مطعم تجريبي',
+      status: 'approved',
+    });
     expect(biz.paymentMode).toBe('split_cash');
     expect(biz.depositAmount).toBe(50);
     expect(biz.paymentMethods).toEqual(['instapay']);
@@ -253,11 +388,21 @@ describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
   });
 
   it('explicit null policy / empty methods from server clears (legacy)', () => {
-    const mirror = { id: 'v-split', paymentMode: 'split_cash', depositAmount: 50,
-      paymentMethods: ['instapay'], enabledPaymentMethods: ['instapay'] };
+    const mirror = {
+      id: 'v-split',
+      paymentMode: 'split_cash',
+      depositAmount: 50,
+      paymentMethods: ['instapay'],
+      enabledPaymentMethods: ['instapay'],
+    };
     const ctx = mapperCtx(mirror);
-    const biz = ctx.srvVendorToBiz({ ...srvSplit, paymentMode: null, depositAmount: null,
-      paymentMethods: [], enabledPaymentMethods: null });
+    const biz = ctx.srvVendorToBiz({
+      ...srvSplit,
+      paymentMode: null,
+      depositAmount: null,
+      paymentMethods: [],
+      enabledPaymentMethods: null,
+    });
     expect(biz.paymentMode).toBeNull();
     expect(biz.depositAmount).toBeNull();
     expect(biz.paymentMethods).toEqual([]);

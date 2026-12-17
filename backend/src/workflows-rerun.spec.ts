@@ -42,10 +42,19 @@ function svcReqSvc() {
   svc.notify = jest.fn(async () => undefined);
   svc.notifyAdmins = jest.fn(async () => undefined);
   svc.presentQuotes = jest.fn(async () => [{ id: 'q1' }]);
-  svc.myServiceVendors = jest.fn(async () => [{ id: VID, ownerId: VOWNER, nameAr: 'نشاط' }]);
+  svc.myServiceVendors = jest.fn(async () => [
+    { id: VID, ownerId: VOWNER, nameAr: 'نشاط' },
+  ]);
   svc.vendorServiceTypes = jest.fn(() => ['سباكة']);
   svc.requests = {
-    findOne: async () => ({ id: RID, userId: CUST, type: 'سباكة', status: 'open', requestNumber: 'SR-1', vendorId: null }),
+    findOne: async () => ({
+      id: RID,
+      userId: CUST,
+      type: 'سباكة',
+      status: 'open',
+      requestNumber: 'SR-1',
+      vendorId: null,
+    }),
     update: jest.fn(async () => ({ affected: 1 })),
   };
   svc.users = { findOne: async () => ({ id: VOWNER, role: 'vendor' }) };
@@ -53,7 +62,9 @@ function svcReqSvc() {
     findOne: async () => ({ id: PID, kind: 'service', vendorId: VID }),
     find: async () => [{ id: PID, kind: 'service', vendorId: VID }],
   };
-  svc.vendors = { findOne: async () => ({ id: VID, ownerId: VOWNER, nameAr: 'نشاط السباكة' }) };
+  svc.vendors = {
+    findOne: async () => ({ id: VID, ownerId: VOWNER, nameAr: 'نشاط السباكة' }),
+  };
   return svc;
 }
 
@@ -61,56 +72,81 @@ describe('workflows rerun — service quote notify + duplicate', () => {
   it('new quote notifies the customer and the owner', async () => {
     const svc = svcReqSvc();
     svc.ds = {
-      transaction: async (fn: any) => fn({
-        query: jest.fn(async () => []),
-        findOne: async (entity: any) => entity.name === 'ServiceRequest'
-          ? { id: RID, status: 'open' } : null,
-        create: (_e: any, x: any) => x,
-        save: async (x: any) => ({ ...x, id: 'q1' }),
-      }),
+      transaction: async (fn: any) =>
+        fn({
+          query: jest.fn(async () => []),
+          findOne: async (entity: any) =>
+            entity.name === 'ServiceRequest'
+              ? { id: RID, status: 'open' }
+              : null,
+          create: (_e: any, x: any) => x,
+          save: async (x: any) => ({ ...x, id: 'q1' }),
+        }),
     };
-    const out = await svc.submitQuote(
-      { id: VOWNER, role: 'vendor' }, RID, { productId: PID, price: 300 });
+    const out = await svc.submitQuote({ id: VOWNER, role: 'vendor' }, RID, {
+      productId: PID,
+      price: 300,
+    });
     expect(out.id).toBe('q1');
-    expect(svc.notify).toHaveBeenCalledWith(CUST, 'service_request',
-      expect.stringContaining('عرض سعر'), expect.stringContaining('300'),
-      expect.objectContaining({ quoteId: 'q1', vendorId: VID }));
-    expect(svc.notifyAdmins).toHaveBeenCalledWith('service_request',
-      expect.stringContaining('عرض سعر'), expect.any(String),
-      expect.objectContaining({ quoteId: 'q1' }), [VOWNER]);
+    expect(svc.notify).toHaveBeenCalledWith(
+      CUST,
+      'service_request',
+      expect.stringContaining('عرض سعر'),
+      expect.stringContaining('300'),
+      expect.objectContaining({ quoteId: 'q1', vendorId: VID }),
+    );
+    expect(svc.notifyAdmins).toHaveBeenCalledWith(
+      'service_request',
+      expect.stringContaining('عرض سعر'),
+      expect.any(String),
+      expect.objectContaining({ quoteId: 'q1' }),
+      [VOWNER],
+    );
   });
 
   it('duplicate open quote inside the lock is an Arabic 409', async () => {
     const svc = svcReqSvc();
     svc.ds = {
-      transaction: async (fn: any) => fn({
-        query: jest.fn(async () => []),
-        findOne: async (entity: any) => entity.name === 'ServiceRequest'
-          ? { id: RID, status: 'open' } : { id: 'q-old', status: 'open' },
-        create: (_e: any, x: any) => x,
-        save: async (x: any) => x,
-      }),
+      transaction: async (fn: any) =>
+        fn({
+          query: jest.fn(async () => []),
+          findOne: async (entity: any) =>
+            entity.name === 'ServiceRequest'
+              ? { id: RID, status: 'open' }
+              : { id: 'q-old', status: 'open' },
+          create: (_e: any, x: any) => x,
+          save: async (x: any) => x,
+        }),
     };
-    await expect(svc.submitQuote(
-      { id: VOWNER, role: 'vendor' }, RID, { productId: PID, price: 300 }))
-      .rejects.toThrow(/عرض سعر مفتوح/);
+    await expect(
+      svc.submitQuote({ id: VOWNER, role: 'vendor' }, RID, {
+        productId: PID,
+        price: 300,
+      }),
+    ).rejects.toThrow(/عرض سعر مفتوح/);
     expect(svc.notify).not.toHaveBeenCalled();
   });
 
   it('quote on a request cancelled meanwhile is rejected under the lock', async () => {
     const svc = svcReqSvc();
     svc.ds = {
-      transaction: async (fn: any) => fn({
-        query: jest.fn(async () => []),
-        findOne: async (entity: any) => entity.name === 'ServiceRequest'
-          ? { id: RID, status: 'cancelled' } : null,
-        create: (_e: any, x: any) => x,
-        save: async (x: any) => x,
-      }),
+      transaction: async (fn: any) =>
+        fn({
+          query: jest.fn(async () => []),
+          findOne: async (entity: any) =>
+            entity.name === 'ServiceRequest'
+              ? { id: RID, status: 'cancelled' }
+              : null,
+          create: (_e: any, x: any) => x,
+          save: async (x: any) => x,
+        }),
     };
-    await expect(svc.submitQuote(
-      { id: VOWNER, role: 'vendor' }, RID, { productId: PID, price: 300 }))
-      .rejects.toThrow(/عرض سعر/);
+    await expect(
+      svc.submitQuote({ id: VOWNER, role: 'vendor' }, RID, {
+        productId: PID,
+        price: 300,
+      }),
+    ).rejects.toThrow(/عرض سعر/);
   });
 });
 
@@ -118,13 +154,27 @@ describe('workflows rerun — service-request transition claim', () => {
   it('losing a concurrent transition is an Arabic 409 with no notifications', async () => {
     const svc = svcReqSvc();
     svc.requests.update = jest.fn(async () => ({ affected: 0 }));
-    svc.requests.findOne = jest.fn()
-      .mockResolvedValueOnce({ id: RID, userId: CUST, type: 'سباكة', status: 'open', vendorId: null })
-      .mockResolvedValue({ id: RID, userId: CUST, type: 'سباكة', status: 'cancelled', vendorId: null });
+    svc.requests.findOne = jest
+      .fn()
+      .mockResolvedValueOnce({
+        id: RID,
+        userId: CUST,
+        type: 'سباكة',
+        status: 'open',
+        vendorId: null,
+      })
+      .mockResolvedValue({
+        id: RID,
+        userId: CUST,
+        type: 'سباكة',
+        status: 'cancelled',
+        vendorId: null,
+      });
     svc.users = { findOne: async () => ({ id: CUST, role: 'customer' }) };
     svc.present = (x: any) => x;
-    await expect(svc.update({ id: CUST, role: 'customer' }, RID, { status: 'cancelled' }))
-      .rejects.toThrow(/تغيّرت حالة الطلب/);
+    await expect(
+      svc.update({ id: CUST, role: 'customer' }, RID, { status: 'cancelled' }),
+    ).rejects.toThrow(/تغيّرت حالة الطلب/);
     expect(svc.notify).not.toHaveBeenCalled();
     expect(svc.notifyAdmins).not.toHaveBeenCalled();
   });
@@ -133,10 +183,12 @@ describe('workflows rerun — service-request transition claim', () => {
     const svc = svcReqSvc();
     svc.users = { findOne: async () => ({ id: CUST, role: 'customer' }) };
     svc.ds = { query: async () => [{ userId: 'someone-else' }] };
-    await expect(svc.update(
-      { id: CUST, role: 'customer' }, RID,
-      { status: 'confirmed', bookingId: '77777777-7777-4777-8777-777777777777' }))
-      .rejects.toThrow(/حجز صاحب الطلب نفسه/);
+    await expect(
+      svc.update({ id: CUST, role: 'customer' }, RID, {
+        status: 'confirmed',
+        bookingId: '77777777-7777-4777-8777-777777777777',
+      }),
+    ).rejects.toThrow(/حجز صاحب الطلب نفسه/);
     expect(svc.requests.update).not.toHaveBeenCalled();
   });
 });
@@ -147,17 +199,38 @@ describe('workflows rerun — viewing transition claim', () => {
     svc.notify = jest.fn(async () => undefined);
     svc.notifyOwnerAndTeam = jest.fn(async () => undefined);
     svc.enrichViewingRequests = jest.fn(async (x: any) => x);
-    svc.vendors = { findOne: async () => ({ id: VID, ownerId: VOWNER, nameAr: 'نشاط' }) };
+    svc.vendors = {
+      findOne: async () => ({ id: VID, ownerId: VOWNER, nameAr: 'نشاط' }),
+    };
     svc.viewingRequests = {
-      findOne: jest.fn()
-        .mockResolvedValueOnce({ id: RID, userId: CUST, vendorId: VID, status: 'pending', date: '2026-12-20', startTime: '10:00' })
-        .mockResolvedValue({ id: RID, userId: CUST, vendorId: VID, status: 'cancelled', date: '2026-12-20', startTime: '10:00' }),
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce({
+          id: RID,
+          userId: CUST,
+          vendorId: VID,
+          status: 'pending',
+          date: '2026-12-20',
+          startTime: '10:00',
+        })
+        .mockResolvedValue({
+          id: RID,
+          userId: CUST,
+          vendorId: VID,
+          status: 'cancelled',
+          date: '2026-12-20',
+          startTime: '10:00',
+        }),
       update: jest.fn(async () => ({ affected: 0 })),
       save: jest.fn(async (x: any) => x),
     };
-    await expect(svc.setViewingRequestStatus(
-      { id: VOWNER, role: 'vendor' }, RID, 'confirmed'))
-      .rejects.toThrow(/تغيّرت حالة طلب المعاينة/);
+    await expect(
+      svc.setViewingRequestStatus(
+        { id: VOWNER, role: 'vendor' },
+        RID,
+        'confirmed',
+      ),
+    ).rejects.toThrow(/تغيّرت حالة طلب المعاينة/);
     expect(svc.viewingRequests.save).not.toHaveBeenCalled();
     expect(svc.notify).not.toHaveBeenCalled();
   });
@@ -167,7 +240,9 @@ describe('workflows rerun — source pins (tx claims)', () => {
   it('chosen quote is claimed inside the booking transaction, never plain-saved after', () => {
     const commerce = SRC('commerce/commerce.module.ts');
     expect(commerce).toMatch(/tx\.update\(\s*ServiceRequestQuote,/);
-    expect(commerce).toMatch(/\{ id: quote\.id, status: 'open' \},\s*\{ status: 'chosen' \}/);
+    expect(commerce).toMatch(
+      /\{ id: quote\.id, status: 'open' \},\s*\{ status: 'chosen' \}/,
+    );
     expect(commerce).not.toContain('await this.svcQuotes.save(quote)');
     expect(commerce).not.toContain('await this.svcRequests.save(quoteRequest)');
   });
@@ -186,6 +261,8 @@ describe('workflows rerun — source pins (tx claims)', () => {
     const svcReq = SRC('service-requests/service-requests.module.ts');
     expect(svcReq).toContain("lock: { mode: 'pessimistic_write' }");
     const commerce = SRC('commerce/commerce.module.ts');
-    expect(commerce).toContain('const zeroTotalService = (quotedPrice ?? Number(product.price)) === 0;');
+    expect(commerce).toContain(
+      'const zeroTotalService = (quotedPrice ?? Number(product.price)) === 0;',
+    );
   });
 });

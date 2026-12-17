@@ -5,19 +5,29 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
-  acquireBootLeaderLock, bootLeaderGateEnabled, bootLockClientConfig,
+  acquireBootLeaderLock,
+  bootLeaderGateEnabled,
+  bootLockClientConfig,
   BOOT_LEADER_LOCK_NAME,
 } from './boot-leader';
 
-function fakeClient(opts: {
-  locked?: unknown; connectFail?: boolean; unlockOk?: boolean;
-} = {}) {
+function fakeClient(
+  opts: {
+    locked?: unknown;
+    connectFail?: boolean;
+    unlockOk?: boolean;
+  } = {},
+) {
   const queries: string[] = [];
   let ended = 0;
   const client = {
     queries,
-    get ended() { return ended; },
-    connect: async () => { if (opts.connectFail) throw new Error('db down'); },
+    get ended() {
+      return ended;
+    },
+    connect: async () => {
+      if (opts.connectFail) throw new Error('db down');
+    },
     query: async (sql: string) => {
       queries.push(sql);
       if (sql.includes('pg_try_advisory_lock')) {
@@ -28,7 +38,9 @@ function fakeClient(opts: {
       }
       return { rows: [] };
     },
-    end: async () => { ended++; },
+    end: async () => {
+      ended++;
+    },
   };
   return client;
 }
@@ -52,7 +64,10 @@ describe('D2 boot leader gate', () => {
     let created = 0;
     const gate = await acquireBootLeaderLock({
       env: { BOOT_LEADER_GATE: 'off' },
-      factory: () => { created++; return fakeClient() as any; },
+      factory: () => {
+        created++;
+        return fakeClient() as any;
+      },
     });
     expect(gate).toMatchObject({ runBootWork: true, reason: 'gate-off' });
     expect(created).toBe(0);
@@ -68,8 +83,9 @@ describe('D2 boot leader gate', () => {
     expect(gate).toMatchObject({ runBootWork: true, reason: 'acquired' });
     await gate.release();
     await gate.release(); // idempotent
-    expect(client.queries.filter((q) => q.includes('pg_advisory_unlock')))
-      .toHaveLength(1);
+    expect(
+      client.queries.filter((q) => q.includes('pg_advisory_unlock')),
+    ).toHaveLength(1);
     expect(client.ended).toBe(1);
     expect(BOOT_LEADER_LOCK_NAME).toBe('dn-boot:heals');
   });
@@ -82,8 +98,9 @@ describe('D2 boot leader gate', () => {
     });
     expect(gate).toMatchObject({ runBootWork: false, reason: 'held-by-other' });
     expect(client.ended).toBe(1);
-    expect(client.queries.some((q) => q.includes('pg_advisory_unlock')))
-      .toBe(false);
+    expect(client.queries.some((q) => q.includes('pg_advisory_unlock'))).toBe(
+      false,
+    );
     await gate.release();
   });
 
@@ -110,10 +127,14 @@ describe('D2 boot leader gate', () => {
         DB_POOL_MODE: 'transaction',
         DATABASE_URL: 'postgres://u:p@pooler.example.com:6543/app',
       },
-      factory: () => { created++; return fakeClient() as any; },
+      factory: () => {
+        created++;
+        return fakeClient() as any;
+      },
     });
     expect(gate).toMatchObject({
-      runBootWork: true, reason: 'transaction-pooler-no-dedicated-lock',
+      runBootWork: true,
+      reason: 'transaction-pooler-no-dedicated-lock',
     });
     expect(created).toBe(0);
   });
@@ -124,13 +145,18 @@ describe('D2 boot leader gate', () => {
       env: {
         DB_POOL_MODE: 'transaction',
         DATABASE_URL: 'postgres://u:p@pooler.example.com:6543/app',
-        SCHEDULER_LOCK_DATABASE_URL: 'postgres://u:p@direct.example.com:5432/app',
+        SCHEDULER_LOCK_DATABASE_URL:
+          'postgres://u:p@direct.example.com:5432/app',
       },
-      factory: (config) => { seen = config; return fakeClient() as any; },
+      factory: (config) => {
+        seen = config;
+        return fakeClient() as any;
+      },
     });
     expect(gate).toMatchObject({ runBootWork: true, reason: 'acquired' });
-    expect(seen.connectionString)
-      .toBe('postgres://u:p@direct.example.com:5432/app');
+    expect(seen.connectionString).toBe(
+      'postgres://u:p@direct.example.com:5432/app',
+    );
     await gate.release();
   });
 
@@ -141,21 +167,28 @@ describe('D2 boot leader gate', () => {
       factory: () => client as any,
     });
     await gate.release();
-    expect(client.queries.some((q) => q.includes('pg_terminate_backend')))
-      .toBe(true);
+    expect(client.queries.some((q) => q.includes('pg_terminate_backend'))).toBe(
+      true,
+    );
     expect(client.ended).toBe(1);
   });
 
   it('lock config: remote DATABASE_URL gets SSL, loopback/discrete do not', () => {
-    expect(bootLockClientConfig({
-      DATABASE_URL: 'postgres://u:p@db.example.com:5432/app',
-    }).ssl).toEqual({ rejectUnauthorized: true });
-    expect(bootLockClientConfig({
-      DATABASE_URL: 'postgres://u:p@localhost:5432/app',
-    }).ssl).toBeUndefined();
-    expect(bootLockClientConfig({
-      DATABASE_URL: 'postgres://u:p@db.example.com:5432/app?sslmode=disable',
-    }).ssl).toBeUndefined();
+    expect(
+      bootLockClientConfig({
+        DATABASE_URL: 'postgres://u:p@db.example.com:5432/app',
+      }).ssl,
+    ).toEqual({ rejectUnauthorized: true });
+    expect(
+      bootLockClientConfig({
+        DATABASE_URL: 'postgres://u:p@localhost:5432/app',
+      }).ssl,
+    ).toBeUndefined();
+    expect(
+      bootLockClientConfig({
+        DATABASE_URL: 'postgres://u:p@db.example.com:5432/app?sslmode=disable',
+      }).ssl,
+    ).toBeUndefined();
     const discrete = bootLockClientConfig({ DB_HOST: 'db.internal' });
     expect(discrete).toMatchObject({ host: 'db.internal', port: 5432 });
     expect(discrete.connectionTimeoutMillis).toBe(5000);
@@ -173,19 +206,30 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     // slots, doctor follow-up. A new boot heal must be guarded too
     // and this count updated consciously.
     expect(main.match(/if \(runBootWork\)\s*try \{/g)).toHaveLength(21);
-    expect(main).toContain(
-      "if (runBootWork && process.env.SEED !== 'false')");
+    expect(main).toContain("if (runBootWork && process.env.SEED !== 'false')");
     for (const step of [
-      'seed(ds)', 'enforceRlsOnAllTables(ds)', 'applyOwnerPassword(ds)',
-      'seedDefaultDepartments(ds)', 'healMergedAdsActivity(ds',
-      'healCategories(ds)', 'backfillRevenueModels(ds)',
-      'healVendorPaymentModes(ds)', 'backfillDeliveryFeeMatrix(ds)',
-      'ensureSubscriptionTerms()', 'backfillSubscriptionPayments()',
-      'resetSeedVendorArrears()', 'healGraceUntilKuwaitMidnight()',
-      'ensureVendorReceptionistRole()', 'cleanupOrphanSubscriptions()',
-      'cleanTrialUserNames()', 'healRound8Catalog()',
-      'cleanTrialWording()', 'healJobsSeed()', 'healCouponsSeed()',
-      'healAdLedger()', 'healDoctorSlotMinutes()',
+      'seed(ds)',
+      'enforceRlsOnAllTables(ds)',
+      'applyOwnerPassword(ds)',
+      'seedDefaultDepartments(ds)',
+      'healMergedAdsActivity(ds',
+      'healCategories(ds)',
+      'backfillRevenueModels(ds)',
+      'healVendorPaymentModes(ds)',
+      'backfillDeliveryFeeMatrix(ds)',
+      'ensureSubscriptionTerms()',
+      'backfillSubscriptionPayments()',
+      'resetSeedVendorArrears()',
+      'healGraceUntilKuwaitMidnight()',
+      'ensureVendorReceptionistRole()',
+      'cleanupOrphanSubscriptions()',
+      'cleanTrialUserNames()',
+      'healRound8Catalog()',
+      'cleanTrialWording()',
+      'healJobsSeed()',
+      'healCouponsSeed()',
+      'healAdLedger()',
+      'healDoctorSlotMinutes()',
       'healDoctorFollowUpDefaults()',
     ]) {
       expect(main).toContain(step);
@@ -197,7 +241,8 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
     const dedupeAt = main.indexOf('await dedupeDuplicateEmails();');
     const convertAt = main.indexOf('await convertLegacyTimestamps();');
     const detectorAt = main.indexOf(
-      'await assertNoDuplicateLiveReceipts(runBootWork);');
+      'await assertNoDuplicateLiveReceipts(runBootWork);',
+    );
     expect(gateAt).toBeGreaterThan(-1);
     expect(dedupeAt).toBeGreaterThan(gateAt);
     expect(convertAt).toBeGreaterThan(gateAt);
@@ -205,8 +250,9 @@ describe('D2 boot leader gate — main.ts wiring inventory', () => {
   });
 
   it('lock is released before listen; synchronize-on bypasses the gate', () => {
-    expect(main.indexOf('await bootGate.release();'))
-      .toBeLessThan(main.indexOf('await app.listen(port)'));
+    expect(main.indexOf('await bootGate.release();')).toBeLessThan(
+      main.indexOf('await app.listen(port)'),
+    );
     expect(main).toContain("reason: 'synchronize-on'");
     expect(main).toContain('acquireBootLeaderLock()');
   });

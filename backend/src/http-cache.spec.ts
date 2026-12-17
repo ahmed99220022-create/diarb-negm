@@ -3,22 +3,43 @@
 // نشوف البايتات المضغوطة زي ما هي على السلك.
 import * as http from 'http';
 import { gunzipSync } from 'zlib';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const express = require('express');
+import express from 'express';
 import {
-  httpPerfMiddleware, PublicResponseCache,
-  acceptsGzip, etagFor, ifNoneMatchMatches, publicCacheRule,
+  httpPerfMiddleware,
+  PublicResponseCache,
+  acceptsGzip,
+  etagFor,
+  ifNoneMatchMatches,
+  publicCacheRule,
 } from './http-cache';
 
-interface RawRes { status: number; headers: http.IncomingHttpHeaders; body: Buffer }
+interface RawRes {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
 
-function raw(port: number, path: string, headers: Record<string, string> = {}, method = 'GET'): Promise<RawRes> {
+function raw(
+  port: number,
+  path: string,
+  headers: Record<string, string> = {},
+  method = 'GET',
+): Promise<RawRes> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path, method, headers }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c) => chunks.push(c as Buffer));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
-    });
+    const req = http.request(
+      { host: '127.0.0.1', port, path, method, headers },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c as Buffer));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          }),
+        );
+      },
+    );
     req.on('error', reject);
     req.end();
   });
@@ -59,13 +80,29 @@ describe('http-cache: helpers', () => {
   it('PublicResponseCache: TTL وسقف الحجم والمسح', () => {
     let now = 1_000_000;
     const cache = new PublicResponseCache(2, 10_000, () => now);
-    cache.set('a', { body: Buffer.alloc(100), contentType: 'application/json', maxAgeSec: 30 });
+    cache.set('a', {
+      body: Buffer.alloc(100),
+      contentType: 'application/json',
+      maxAgeSec: 30,
+    });
     expect(cache.get('a')?.ageSec).toBe(0);
     now += 31_000;
     expect(cache.get('a')).toBeUndefined();
-    cache.set('a', { body: Buffer.alloc(100), contentType: 'application/json', maxAgeSec: 30 });
-    cache.set('b', { body: Buffer.alloc(100), contentType: 'application/json', maxAgeSec: 30 });
-    cache.set('c', { body: Buffer.alloc(100), contentType: 'application/json', maxAgeSec: 30 });
+    cache.set('a', {
+      body: Buffer.alloc(100),
+      contentType: 'application/json',
+      maxAgeSec: 30,
+    });
+    cache.set('b', {
+      body: Buffer.alloc(100),
+      contentType: 'application/json',
+      maxAgeSec: 30,
+    });
+    cache.set('c', {
+      body: Buffer.alloc(100),
+      contentType: 'application/json',
+      maxAgeSec: 30,
+    });
     expect(cache.size).toBe(2);
     expect(cache.get('a')).toBeUndefined();
     cache.clear();
@@ -79,7 +116,9 @@ describe('http-cache: middleware على Express حقيقي', () => {
   let vendorCalls = 0;
   let privateCalls = 0;
   const bigList = Array.from({ length: 200 }, (_, i) => ({
-    id: i, nameAr: `منتج رقم ${i} من سوق ديرب نجم`, price: 100 + i,
+    id: i,
+    nameAr: `منتج رقم ${i} من سوق ديرب نجم`,
+    price: 100 + i,
     description: 'وصف عربي طويل بيتكرر عشان الضغط يبان في القياس',
   }));
 
@@ -87,25 +126,35 @@ describe('http-cache: middleware على Express حقيقي', () => {
     const app = express();
     app.set('etag', false);
     app.use(httpPerfMiddleware());
-    app.get('/products', (_req: any, res: any) => { vendorCalls += 1; res.json(bigList); });
-    app.get('/vendors', (req: any, res: any) => {
+    app.get('/products', (_req, res) => {
+      vendorCalls += 1;
+      res.json(bigList);
+    });
+    app.get('/vendors', (req, res) => {
       vendorCalls += 1;
       // الضيف مبيشوفش تليفون، المسجل بيشوف — زي التطبيق الحقيقي.
-      res.json(req.headers.authorization ? [{ id: 1, phone: '01000000000' }] : [{ id: 1 }]);
+      res.json(
+        req.headers.authorization
+          ? [{ id: 1, phone: '01000000000' }]
+          : [{ id: 1 }],
+      );
     });
-    app.get('/orders/mine', (_req: any, res: any) => { privateCalls += 1; res.json(bigList); });
-    app.get('/health', (_req: any, res: any) => res.json({ ok: true }));
-    app.get('/boom', (_req: any, res: any) => res.status(500).json({ message: 'خطأ' }));
-    app.get('/download', (_req: any, res: any) => {
+    app.get('/orders/mine', (_req, res) => {
+      privateCalls += 1;
+      res.json(bigList);
+    });
+    app.get('/health', (_req, res) => res.json({ ok: true }));
+    app.get('/boom', (_req, res) => res.status(500).json({ message: 'خطأ' }));
+    app.get('/download', (_req, res) => {
       res.setHeader('Content-Disposition', 'attachment; filename="x.json"');
       res.setHeader('Cache-Control', 'no-store');
       res.json(bigList);
     });
-    app.post('/products', (_req: any, res: any) => res.status(201).json({ id: 999 }));
-    app.post('/auth/login', (_req: any, res: any) => res.json({ token: 'x' }));
+    app.post('/products', (_req, res) => res.status(201).json({ id: 999 }));
+    app.post('/auth/login', (_req, res) => res.json({ token: 'x' }));
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((r) => server.on('listening', r));
-    port = (server.address() as any).port;
+    port = (server.address() as import('net').AddressInfo).port;
   });
 
   afterAll(async () => {
@@ -128,18 +177,27 @@ describe('http-cache: middleware على Express حقيقي', () => {
   it('الرد الصغير مبيتضغطش، وgzip;q=0 بيتمنع', async () => {
     const small = await raw(port, '/health', { 'Accept-Encoding': 'gzip' });
     expect(small.headers['content-encoding']).toBeUndefined();
-    const refused = await raw(port, '/orders/mine', { 'Accept-Encoding': 'gzip;q=0' });
+    const refused = await raw(port, '/orders/mine', {
+      'Accept-Encoding': 'gzip;q=0',
+    });
     expect(refused.headers['content-encoding']).toBeUndefined();
   });
 
   it('ETag/304: إعادة التحقق بترد فاضية، والغلط بيرد 200', async () => {
-    const first = await raw(port, '/orders/mine', { 'Accept-Encoding': 'gzip' });
+    const first = await raw(port, '/orders/mine', {
+      'Accept-Encoding': 'gzip',
+    });
     const etag = first.headers.etag as string;
-    const reval = await raw(port, '/orders/mine', { 'Accept-Encoding': 'gzip', 'If-None-Match': etag });
+    const reval = await raw(port, '/orders/mine', {
+      'Accept-Encoding': 'gzip',
+      'If-None-Match': etag,
+    });
     expect(reval.status).toBe(304);
     expect(reval.body.length).toBe(0);
     expect(reval.headers.etag).toBe(etag);
-    const wrong = await raw(port, '/orders/mine', { 'If-None-Match': '"nope"' });
+    const wrong = await raw(port, '/orders/mine', {
+      'If-None-Match': '"nope"',
+    });
     expect(wrong.status).toBe(200);
     expect(wrong.body.length).toBeGreaterThan(0);
   });
@@ -163,7 +221,8 @@ describe('http-cache: middleware على Express حقيقي', () => {
     expect(vendorCalls).toBe(before + 1);
     // إعادة تحقق على الـHIT: 304 من الكاش نفسه.
     const reval = await raw(port, '/products', {
-      'Accept-Encoding': 'gzip', 'If-None-Match': second.headers.etag as string,
+      'Accept-Encoding': 'gzip',
+      'If-None-Match': second.headers.etag as string,
     });
     expect(reval.status).toBe(304);
     expect(vendorCalls).toBe(before + 1);
@@ -203,7 +262,7 @@ describe('http-cache: middleware على Express حقيقي', () => {
     const dl = await raw(port, '/download', { 'Accept-Encoding': 'gzip' });
     expect(dl.headers['content-encoding']).toBeUndefined();
     expect(dl.headers['cache-control']).toBe('no-store');
-    expect(JSON.parse(dl.body.toString()).length).toBe(200);
+    expect((JSON.parse(dl.body.toString()) as unknown[]).length).toBe(200);
   });
 
   it('HEAD: هيدرز بس، وContent-Length بيطابق GET (الجسم بيتحذف قبلنا)', async () => {
