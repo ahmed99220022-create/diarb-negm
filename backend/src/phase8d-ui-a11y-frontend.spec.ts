@@ -22,9 +22,7 @@ describe('phase8d ui a11y — explicit accessible names', () => {
   ];
 
   it.each(cases)('#%s has aria-label "%s"', (id, label) => {
-    const re = new RegExp(
-      `<(?:select|input) id="${id}" aria-label="${label}"`,
-    );
+    const re = new RegExp(`<(?:select|input) id="${id}" aria-label="${label}"`);
     expect(html).toMatch(re);
   });
 

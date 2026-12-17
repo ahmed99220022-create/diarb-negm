@@ -6,7 +6,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const html = fs.readFileSync(
-  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf8',
+);
 
 describe('prio final duration-picker UI wiring', () => {
   it('helper converts datetime-local to ISO, empty = null', () => {
@@ -26,7 +28,9 @@ describe('prio final duration-picker UI wiring', () => {
     expect(html).toContain('body.expiresAt = teamExp');
   });
   it('suspension carries per-user expiry input, sent only when suspending', () => {
-    expect(html).toContain("id=\"gr-suspend-exp-'+cu.id+'\" type=\"datetime-local\"");
+    expect(html).toContain(
+      'id="gr-suspend-exp-\'+cu.id+\'" type="datetime-local"',
+    );
     expect(html).toContain("if(next === 'suspended')");
     expect(html).toContain('statusBody.expiresAt = suspendExp');
   });

@@ -35,7 +35,9 @@ describe('coupons (fix round 2, D7)', () => {
   it('ultimate-money exact: pct half-boundary and fixed piastre rounding', () => {
     // Math.round((36.8 * 93.75) / 100) === 34 in float; exact 34.5 -> 35.
     expect(computeCouponDiscount({ type: 'pct', value: 93.75 }, 36.8)).toBe(35);
-    expect(computeCouponDiscount({ type: 'fixed', value: '50.005' }, 240)).toBe(50.01);
+    expect(computeCouponDiscount({ type: 'fixed', value: '50.005' }, 240)).toBe(
+      50.01,
+    );
     expect(computeCouponDiscount({ type: 'pct', value: 100 }, 30.5)).toBe(30.5);
   });
 

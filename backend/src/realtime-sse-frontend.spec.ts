@@ -3,7 +3,10 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-const html = readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+const html = readFileSync(
+  join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf8',
+);
 
 describe('realtime SSE frontend', () => {
   it('يتصل بـ/push/events بتوكن Bearer ويقرأ التدفق', () => {
@@ -23,16 +26,22 @@ describe('realtime SSE frontend', () => {
   });
   it('401/403 يوقف إعادة الاتصال لحد ما التوكن يتغير', () => {
     expect(html).toContain('__dnRt.deadToken = tok');
-    expect(html).toContain('if(__dnRt.deadToken && __dnRt.deadToken === tok) return;');
+    expect(html).toContain(
+      'if(__dnRt.deadToken && __dnRt.deadToken === tok) return;',
+    );
   });
   it('التبويب المطرود (evicted) يقف 5 دقائق بلا دوران طرد', () => {
     expect(html).toContain("block.indexOf('event: evicted')");
     expect(html).toContain('__dnRt.evictedUntil = Date.now() + 300000');
-    expect(html).toContain('if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return;');
+    expect(html).toContain(
+      'if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return;',
+    );
   });
   it('revoked من الخادم يوقف إعادة الاتصال بنفس التوكن', () => {
     expect(html).toContain("block.indexOf('event: revoked')");
-    expect(html).toContain('if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; }');
+    expect(html).toContain(
+      'if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; }',
+    );
   });
   it('permissions-changed يعيد الاتصال (مش توكن ميت) عشان الصلاحيات تتقرأ من جديد', () => {
     expect(html).toContain("block.indexOf('permissions-changed') >= 0");
