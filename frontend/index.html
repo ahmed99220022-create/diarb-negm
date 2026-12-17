@@ -350,6 +350,19 @@
       .row-card b.t{font-size:1.02rem}
       .row-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
       .form-card{padding:18px}
+      /* T2 REVISE 2026-12-17 (receivables): filter labels above their
+         fields in a wrapping grid — the inline label+input flex row
+         clipped Arabic labels (بحث / من تاريخ الاستحقاق) at the RTL
+         edge and squeezed the selects on web and mobile. */
+      .wrc-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:0 0 12px}
+      .wrc-filters label{display:flex;flex-direction:column;gap:4px;font-weight:700;min-width:0}
+      .wrc-filters input,.wrc-filters select{width:100%;min-width:0;box-sizing:border-box}
+      .wrc-filters .wrc-filter-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:end;grid-column:1/-1}
+      /* T2 REVISE: identity banner + anchored sections (vendor
+         products/Excel, vendor support) keep clear of sticky header. */
+      .dn-identity{padding:14px 16px;margin-bottom:14px;border-inline-start:4px solid var(--link)}
+      .dn-identity h2{margin:0 0 4px;font-size:1.15rem}
+      .dn-anchor{scroll-margin-top:var(--dn-header-clearance)}
       /* VEN-036: نموذج تذكرة الدعم له منطقة أمان سفلية محجوزة بارتفاع
          زر المساعد الذكي العائم (+ شريط الموبايل السفلي)، فآخر حقل
          وزرار الإرسال يفضلوا فوق الزر تمامًا عند نهاية تمرير النموذج
@@ -6745,7 +6758,11 @@ function mineHead(){
      (PWA مثبّت على أندرويد/آيفون)، مش لمتصفح على كمبيوتر: النص يتبدّل
      حسب المنصة (pushPlatformInfo) — انظر pushDeniedHTML /
      pushUnsupportedHTML / pushPromptHTML أدناه. */
-  if(typeof accountActive==='function' && accountActive() && S.account){
+  /* T2 REVISE: the app-notifications card belongs to the account
+     landing (orders tab) like the other account cards above — it was
+     rendered on every mine tab and buried the tickets/support screen
+     identity under an unrelated card. */
+  if(mineTab==='orders' && typeof accountActive==='function' && accountActive() && S.account){
     h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>إشعارات التطبيق</b><br />'
       + '<span class="small">استلم تنبيهًا على جهازك عند تحديث طلبك أو حجزك — حتى لو قفلت التطبيق.</span>'
       + '<div id="pushCardBody" class="small" style="margin-top:8px">جاري فحص دعم الإشعارات…</div>'
@@ -9794,9 +9811,20 @@ function vendorProducts(b){
   var _canCreateProd = teamCan('createProducts');
   var _canUpdateProd = teamCan('updateProducts');
   var _canDeleteProd = teamCan('deleteProducts');
-  if(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending'))){ h += '<section class="card form-card"><div class="notice notice-red">نشاطك موقوف دلوقتي — إضافة المنتجات وتعديلها متوقفة حتى يعيد مالك المنصة تفعيله.</div></section>'; }
-  else if(ep ? !_canUpdateProd : !_canCreateProd){ h += '<section class="card form-card"><div class="notice notice-gold">ماعندكش صلاحية '+(ep?'تعديل':'إضافة')+' المنتجات في هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div></section>'; } else {
-  h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل المنتج / الخدمة':'إضافة منتج أو خدمة جديدة')+'</h3>'
+  /* T2 REVISE 2026-12-17 (vendor products/Excel identity): the tab
+     opened straight into the add-product form, so the screen read as
+     a generic form and the Excel import below the fold had no
+     identity of its own. Lead with the business + product count and
+     jump links to the three parts (list / add one / Excel import). */
+  var _vpBiz = (typeof bizOf === 'function') ? bizOf(VENDOR_BIZ) : null;
+  h += '<section class="card dn-identity"><h2>' + dnPick('منتجات نشاطك','Your business products') + (_vpBiz && _vpBiz.name ? ' — ' + esc(_vpBiz.name) : '') + ' (' + fmt(prods.length) + ')</h2>'
+    + '<p class="small muted" style="margin:0 0 10px">' + dnPick('دي منتجاتك وخدماتك المعروضة للعملاء. تقدر تضيف منتج واحد من النموذج، أو تستورد منتجاتك كلها مرة واحدة من ملف Excel.','These are the products and services shown to your customers. Add one product with the form, or import all your products at once from an Excel file.') + '</p>'
+    + '<div class="row-actions"><button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById(\'vendor-product-list\').scrollIntoView()">' + dnPick('منتجاتي الحالية','My current products') + ' (' + fmt(prods.length) + ')</button>'
+    + '<button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById(\'vendor-add-product\').scrollIntoView()">' + dnPick('إضافة منتج واحد','Add one product') + '</button>'
+    + ((_canCreateProd && !(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending')))) ? '<button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById(\'vendor-excel-import\').scrollIntoView()">' + dnPick('استيراد من Excel','Import from Excel') + '</button>' : '') + '</div></section>';
+  if(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending'))){ h += '<section class="card form-card dn-anchor" id="vendor-add-product"><div class="notice notice-red">نشاطك موقوف دلوقتي — إضافة المنتجات وتعديلها متوقفة حتى يعيد مالك المنصة تفعيله.</div></section>'; }
+  else if(ep ? !_canUpdateProd : !_canCreateProd){ h += '<section class="card form-card dn-anchor" id="vendor-add-product"><div class="notice notice-gold">ماعندكش صلاحية '+(ep?'تعديل':'إضافة')+' المنتجات في هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div></section>'; } else {
+  h += '<section class="card form-card dn-anchor" id="vendor-add-product"><h3 style="margin:0 0 4px">'+(ep?'تعديل المنتج / الخدمة':'إضافة منتج أو خدمة جديدة')+'</h3>'
     + (ep ? '<p class="small muted" style="margin:0 0 12px">الحقول اللي جنبها * إلزامية، والباقي اختياري ويُكمل بعدين.</p>'
       : '<p class="small muted" style="margin:0 0 12px"><b>إضافة سريعة في 3 خطوات:</b> 1) الاسم 2) السعر 3) صورة (اختياري — بلا صورة هنحط افتراضية مناسبة). الباقي كله اختياري وتقدر تكمّله بعدين من «تفاصيل أكتر». مسودتك بتتحفظ لوحدها وانت بتكتب.</p>')
     + (_pfDraft && (_pfDraft.name || _pfDraft.price || _pfDraft.img) ? '<div class="notice notice-gold" style="margin-bottom:12px"><span>رجعنا مسودتك المحفوظة — كمّل من مكان ما وقفت، أو <button type="button" class="btn btn-ghost btn-sm" onclick="pfDraftDiscard()">امسح المسودة وابدأ من جديد</button></span></div>' : '')
@@ -9829,7 +9857,7 @@ function vendorProducts(b){
      أو ملف واحد فيه الكل. النتيجة (ناجح/فاشل لكل صف) تفضل ظاهرة
      بعد إعادة الرسم من window.__prodImportResult. */
   if(_canCreateProd && !(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending')))){
-    h += '<section class="card form-card"><h3 style="margin:0 0 4px">أو ضيف منتجاتك كلها مرة واحدة من ملف Excel</h3>'
+    h += '<section class="card form-card dn-anchor" id="vendor-excel-import"><h3 style="margin:0 0 4px">أو ضيف منتجاتك كلها مرة واحدة من ملف Excel</h3>'
       + '<p class="small muted" style="margin:0 0 8px">عندك طريقتين تضيف بيهم منتجات: <b>منتج منتج</b> من النموذج اللي فوق، أو <b>الكل مع بعض</b> من ملف Excel: نزّل القالب الجاهز، اكتب كل منتج في صف (الاسم والسعر بس إجباريان والسعر أكبر من صفر، والباقي اختياري ومنه الوصف ومنه الصورة — بلا صورة هنحط افتراضية مناسبة — ومنه نوع الكمية: «محدودة» بمخزون ينقص مع البيع، أو «مفتوحة» بلا حد وتُجهَّز عند الطلب، والوصف اللي يظهر للعميل)، وبعدين ارفع الملف هنا. هنقولك كل صف نجح ولا فشل وليه — الصفوف السليمة تدخل حتى لو غيرها فشل، وصلّح الفاشل وارفعه لوحده. تقدر تضيف على دفعات متكررة حتى لو الاسم موجود عندك من قبل؛ الممنوع بس تكرار نفس الاسم جوه نفس الملف.</p>'
       + '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
       + '<button class="btn btn-soft" type="button" onclick="downloadProductTemplate()">تنزيل قالب Excel الجاهز</button>'
@@ -9844,7 +9872,7 @@ function vendorProducts(b){
   /* F32 (search-export) مسترجعة: بحث داخل منتجات النشاط — ضاع في الدمجات؛
      النطاق شبكة المنتجات وحدها حتى لا يصفّي بطاقات أقسام أخرى. */
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-vendor-prod-q">بحث داخل المنتجات</label><input id="w45-vendor-prod-q" placeholder="ابحث باسم المنتج أو وصفه…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-vendor-prod-grid\')" /></div></section>';
-  h += '<section><div class="grid" id="w45-vendor-prod-grid" style="gap:10px">';
+  h += '<section class="dn-anchor" id="vendor-product-list"><div class="sec-head"><h2>' + dnPick('منتجاتي الحالية','My current products') + '</h2><span class="line"></span><p>' + fmt(prods.length) + '</p></div><div class="grid" id="w45-vendor-prod-grid" style="gap:10px">';
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد — أضف أول منتج من النموذج بالأعلى.</div>';
   /* Fix round 2 (F9) — «مبيعات سابقة» (قرار منتج 1) كانت عدادًا محلي (p.orders)
      يُبنى من الخادم بصفر دائمًا، فأظهر 0 رغم وجود طلبات. العدد
@@ -12999,7 +13027,7 @@ function adminPendingReceipts(){
         /* R64: مسح الإيصال — التبويب payments لا __owner__، فالزر خلف
            بوابة مالك inline والمعالج يفحص المالك الأول. معرّف الإيصال
            r.id (صف GET /payments/pending-receipts) لا معرّف الطلب. */
-        + '<div class="row-actions">' + (hasCode(r.kind==='order' ? 'orders.confirm_payment' : 'bookings.confirm_payment') ? '<button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+escJs(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteReceipt === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteReceipt(\''+esc(r.id)+'\')">امسح نهائي</button>' : '') + '</div>'
+        + '<div class="row-actions">' + (hasCode(r.kind==='order' ? 'orders.confirm_payment' : 'bookings.confirm_payment') ? '<button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+escJs(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteReceipt === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteReceipt(\''+esc(r.id)+'\')" aria-haspopup="dialog">امسح نهائي…</button>' : '') + '</div>'
         + '</div>';
     });
     h += '</div>';
@@ -17358,7 +17386,20 @@ function dnTicketsTabHTML(){
     return '<section class="card" style="padding:22px;text-align:center;max-width:560px;margin:24px auto"><h2 style="margin:0 0 8px">سجّل دخولك عشان تتابع تذاكرك</h2><p class="muted">التذكرة ترتبط بحسابك وتقدر تتابع رد الإدارة عليها.</p><div class="form-actions" style="justify-content:center"><button class="btn btn-green" onclick="openLogin()">تسجيل الدخول</button><button class="btn btn-gold" onclick="openRegister()">إنشاء حساب جديد</button></div></section>';
   }
   var mine = (S.complaints||[]).filter(function(c){ return c.mine && !(typeof w4IsViewingTicket==='function' && w4IsViewingTicket(c)); });
-  var list = '<div class="sec-head"><h2>تذاكري — شكاواي واقتراحاتي</h2><span class="line"></span><p>'+mine.length+'</p></div>';
+  /* T2 REVISE 2026-12-17 (vendor support identity): a vendor landing
+     here saw the generic customer tickets screen with no sign this is
+     his support channel with platform management. Name it, name the
+     business, and offer the way back to his panel. */
+  var _vsBanner = '';
+  try{
+    if(typeof sessionOwnsVendor === 'function' && sessionOwnsVendor()){
+      var _vsBiz = (typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof bizOf === 'function') ? bizOf(VENDOR_BIZ) : null;
+      _vsBanner = '<section class="card dn-identity"><h2>' + dnPick('دعم التاجر — تذاكرك مع إدارة المنصة','Vendor support — your tickets with platform management') + '</h2>'
+        + '<p class="small muted" style="margin:0 0 10px">' + dnPick('هنا تتابع تذاكر الدعم الخاصة بنشاطك','Here you follow the support tickets for your business') + (_vsBiz && _vsBiz.name ? ' «' + esc(_vsBiz.name) + '»' : '') + dnPick(' وتفتح تذكرة جديدة، ورد إدارة المنصة يظهر هنا.',' and open a new ticket; the platform management reply appears here.') + '</p>'
+        + '<div class="row-actions"><button type="button" class="btn btn-soft btn-sm" onclick="backToVendorPanel()">' + dnPick('عودة إلى إدارة نشاطي','Back to managing my business') + '</button></div></section>';
+    }
+  }catch(e){}
+  var list = _vsBanner + '<div class="sec-head"><h2>تذاكري — شكاواي واقتراحاتي</h2><span class="line"></span><p>'+mine.length+'</p></div>';
   if(!mine.length) list += '<div class="empty">لا توجد تذاكر بعد — افتح تذكرة من النموذج وهيظهر رد الإدارة هنا.</div>';
   else{
     list += '<div class="grid" style="gap:10px">';
@@ -18929,7 +18970,7 @@ function w6AskDeleteUserReport(reportId){
   /* الصفوف المحلية (معرّف غير UUID مثل 'rep…') لا وجود لها على
      الخادم — تُمسح محلي بعض بس، مثلما يفعل actionReport للتجريبي. */
   var isSrvReport = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reportId);
-  w6ConfirmDo('مسح البلاغ نهائي', 'هيتمسح البلاغ «<b>' + esc(nm) + '</b>»' + rpLine + ' نهائي من قائمة البلاغات. قرار المراجعة نفسه يبقى مسجلًا في سجل التدقيق. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'user-report', id: reportId, name: nm, run: function(){
+  w6ConfirmDo('مسح البلاغ نهائي', 'هيتمسح البلاغ «<b>' + esc(nm) + '</b>»' + rpLine + ' نهائي من قائمة البلاغات. قرار المراجعة نفسه يبقى مسجلًا في سجل التدقيق. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'user-report', id: reportId, name: nm, run: function(){
     var snap = Array.isArray(S.reports) ? S.reports.slice() : null;
     try{ if(snap) S.reports = S.reports.filter(function(x){ return x.id !== reportId; }); }catch(e){}
     w9Tombstone('user-report', reportId);
@@ -18969,7 +19010,7 @@ function w6AskDeleteCompanyTask(taskId){
   var rec = null; try{ (S.internalTasks||[]).forEach(function(x){ if(x.id===taskId) rec=x; }); }catch(e){}
   if(!rec){ toast('لم تعد هذه المهمة موجودة — اتلغى المسح وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
   var isSrv = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId);
-  w6ConfirmDo('مسح المهمة نهائي', 'هيتمسح «<b>' + esc(rec.title || rec.no || '') + '</b>» نهائي من المهام الداخلية. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'company-task', id: taskId, name: (rec.title || rec.no || ''), run: function(){
+  w6ConfirmDo('مسح المهمة نهائي', 'هيتمسح «<b>' + esc(rec.title || rec.no || '') + '</b>» نهائي من المهام الداخلية. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'company-task', id: taskId, name: (rec.title || rec.no || ''), run: function(){
     var snap = Array.isArray(S.internalTasks) ? S.internalTasks.slice() : null;
     try{ if(snap) S.internalTasks = S.internalTasks.filter(function(x){ return x.id !== taskId; }); }catch(e){}
     w9Tombstone('company-task', taskId);
@@ -36848,8 +36889,8 @@ adminLog = function(){
     /* F32 (search-export) مسترجعة: بحث الخادم (الإجراء/الفاعل/المورد) +
        ترقيم — كان السجل بلا بحث ويُقطع صامتًا. */
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-audit-q">بحث داخل سجل التدقيق</label><input id="w45-audit-q" value="' + esc((typeof W4 !== 'undefined' && W4 && W4._auditQ) || '') + '" placeholder="ابحث بالإجراء أو اسم الفاعل أو المورد…" oninput="w4AuditSearch(this)" /></div></section>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green btn-sm" onclick="w4SyncAudit().then(function(){render();})">تحديث السجل</button>' + ((typeof W4 !== 'undefined' && W4 && W4._auditHasMore) ? ' <button class="btn btn-ghost btn-sm" onclick="w4LoadMoreAudit()">عرض سجلات أقدم</button>' : '') + '</div>'
-    + '<p class="small muted" style="margin:0 0 10px">المعروض: ' + fmt(W4.audit.length) + ' سجل' + (W4._auditQ ? ' — بحث: «' + esc(W4._auditQ) + '»' : '') + (W4._auditHasMore ? ' — توجد سجلات أقدم' : '') + '</p>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green btn-sm" onclick="w4SyncAudit().then(function(){render();})">'+dnPick('إعادة تحميل السجل','Reload log')+'</button>' + ((typeof W4 !== 'undefined' && W4 && W4._auditHasMore) ? ' <button class="btn btn-ghost btn-sm" onclick="w4LoadMoreAudit()">عرض سجلات أقدم</button>' : '') + '</div>'
+    + '<p class="small muted" style="margin:0 0 10px">المعروض: ' + fmt(W4.audit.length) + dnPick(' سجل',' records') + (W4._auditQ ? ' — بحث: «' + esc(W4._auditQ) + '»' : '') + (W4._auditHasMore ? ' — توجد سجلات أقدم' : '') + '</p>'
     + '<section class="card" style="padding:8px 18px"><div class="log-list">';
   if(!W4.audit.length) h += '<div class="empty" style="border:0">لا توجد عمليات مسجلة بعد.</div>';
   W4.audit.forEach(function(a){
@@ -43549,7 +43590,7 @@ function w6AskDeleteVendor(id){
   if(guardCode('vendors.manage','مسح الأنشطة')) return;
   var b = null;
   try{ b = bizOf(id); }catch(e){}
-  w6ConfirmDo('مسح النشاط نهائي', 'هيتمسح النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائي من المنصة. هذا الإجراء ترجّعها.', 'امسح نهائي', function(){
+  w6ConfirmDo('مسح النشاط نهائي', 'هيتمسح النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', function(){
     apiDelete('/vendors/' + id).then(function(){
       /* R23 (X5): إبطال مرآة المنتجات عند نجاح المسح — منتجات النشاط
          المحذوف تختفي من «الأكثر طلبًا» على طول بلا إعادة تحميل. */
@@ -43570,7 +43611,7 @@ function w6AskDeleteCourier(id){
      والإيميل ظاهران في صف فريق التوصيل نفسه. الخادم هو الحكم
      النهائي (deleteCourier يفحص المستخدم المرتبط). */
   if(c && ((c.phone && String(c.phone).trim() === '01000000004') || (c.email && String(c.email).trim().toLowerCase() === 'aaa@aaa.com'))){ toast('هذا الحساب محمي وماينفعش مسحه.', true); return; }
-  w6ConfirmDo('مسح مسؤول التوصيل نهائي', 'هيتمسح «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائي من فريق التوصيل. هذا الإجراء ترجّعها.', 'امسح نهائي', function(){
+  w6ConfirmDo('مسح مسؤول التوصيل نهائي', 'هيتمسح «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائي من فريق التوصيل. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', function(){
     apiDelete('/couriers/' + id).then(function(){
       toast('اتمسح مسؤول التوصيل نهائي.');
       if(typeof w3RefreshCouriers === 'function') w3RefreshCouriers().then(function(){ return w8Invalidate('ops'); }).then(function(){ render(); });
@@ -43580,7 +43621,7 @@ function w6AskDeleteCourier(id){
 }
 function w6AskDeleteAd(id){
   if(guardCode('ads.manage','مسح الإعلانات')) return;
-  w6ConfirmDo('مسح الإعلان نهائي', 'هيتمسح هذا الإعلان نهائي من المنصة ولن يظهر لأي زائر بعدها. هذا الإجراء ترجّعها.', 'امسح نهائي', function(){
+  w6ConfirmDo('مسح الإعلان نهائي', 'هيتمسح هذا الإعلان نهائي من المنصة ولن يظهر لأي زائر بعدها. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', function(){
     /* R8/D1: تصفير تقرير الإعلانات من بداية المسح حتى تعرض بطاقات الإيرادات
        حالة تحميل '…' بدل أرقام الحملة المحذوفة القديمة */
     try{ if(typeof W4 !== 'undefined' && W4) W4.adReport = null; }catch(e){}
@@ -43599,7 +43640,7 @@ function w6DeleteLocalListing(id){
      (DELETE /ads/:id via w6AskDeleteAd) — the old local-only delete
      left the ad visible to every other device. */
   if(l && l.serverAdId && typeof w6AskDeleteAd === 'function'){ w6AskDeleteAd(l.serverAdId); return; }
-  w6ConfirmDo('مسح الإعلان نهائي', 'هيتمسح الإعلان «<b>' + esc(l ? l.title : id) + '</b>» نهائي. الإجراء ترجّعها.', 'امسح نهائي', {kind: 'listing', id: id, name: l ? (l.title || '') : '', run: function(){
+  w6ConfirmDo('مسح الإعلان نهائي', 'هيتمسح الإعلان «<b>' + esc(l ? l.title : id) + '</b>» نهائي. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'listing', id: id, name: l ? (l.title || '') : '', run: function(){
     S.listings = (S.listings || []).filter(function(x){ return x.id !== id; });
     try{ saveState(); }catch(e){}
     closeModal();
@@ -43696,7 +43737,7 @@ function w6AskDeleteDelivery(deliveryId){
   var nm = rec.name || '';
   var dv = null; try{ (W4.ownerDeliveries || []).forEach(function(x){ if(x.id === deliveryId) dv = x; }); }catch(e){}
   var dvWho = dv ? ((dv.courierName || '') ? ' — مسؤول التوصيل: <b>' + esc(dv.courierName) + '</b>' : ' — غير مسندة بعد') : '';
-  w6ConfirmDo('مسح مهمة التوصيل نهائي', 'هيتمسح مهمة التوصيل لطلب «<b>' + esc(nm) + '</b>»' + dvWho + ' نهائي من المنصة. إن كانت المهمة جارية الآن أو مجمّعة مع طلبات أخرى، هيرفض الخادم المسح. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'delivery', id: deliveryId, name: nm, run: function(){
+  w6ConfirmDo('مسح مهمة التوصيل نهائي', 'هيتمسح مهمة التوصيل لطلب «<b>' + esc(nm) + '</b>»' + dvWho + ' نهائي من المنصة. إن كانت المهمة جارية الآن أو مجمّعة مع طلبات أخرى، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'delivery', id: deliveryId, name: nm, run: function(){
     var snap = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.ownerDeliveries)) ? W4.ownerDeliveries.slice() : null;
     try{ if(snap) W4.ownerDeliveries = W4.ownerDeliveries.filter(function(x){ return x.id !== deliveryId; }); }catch(e){}
     w9Tombstone('delivery', deliveryId);
@@ -43724,7 +43765,7 @@ function w6AskDeleteRefund(refundId){
   var nm = rec.name || '';
   var rf = null; try{ (W4.refundsSrv || []).forEach(function(x){ if(x.id === refundId) rf = x; }); }catch(e){}
   var rfLine = rf ? ' — ' + esc(rf.customerName || '') + ' — ' + egp(rf.amount || 0) : '';
-  w6ConfirmDo('مسح طلب الاسترداد نهائي', 'هيتمسح طلب الاسترداد «<b>' + esc(nm) + '</b>»' + rfLine + ' نهائي من المنصة. إن كان الطلب لم يُحسم بعد، هيرفض الخادم المسح. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'refund', id: refundId, name: nm, run: function(){
+  w6ConfirmDo('مسح طلب الاسترداد نهائي', 'هيتمسح طلب الاسترداد «<b>' + esc(nm) + '</b>»' + rfLine + ' نهائي من المنصة. إن كان الطلب لم يُحسم بعد، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'refund', id: refundId, name: nm, run: function(){
     var snap = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.refundsSrv)) ? W4.refundsSrv.slice() : null;
     try{ if(snap) W4.refundsSrv = W4.refundsSrv.filter(function(x){ return x.id !== refundId; }); }catch(e){}
     w9Tombstone('refund', refundId);
@@ -43752,7 +43793,7 @@ function w6AskDeleteReceipt(receiptId){
   var nm = rec.name || '';
   var rc = null; try{ (W4.pendingReceipts || []).forEach(function(x){ if(x.id === receiptId) rc = x; }); }catch(e){}
   var rcLine = rc ? ' — ' + esc(rc.customerName || '') + ' — ' + egp(rc.amount || 0) : '';
-  w6ConfirmDo('مسح الإيصال نهائي', 'هيتمسح إيصال ' + (rc && rc.kind === 'booking' ? 'الحجز' : 'الطلب') + ' «<b>' + esc(nm) + '</b>»' + rcLine + ' نهائي من المنصة. إن كان الإيصال دليلًا على دفع ما زال جاريًا، هيرفض الخادم المسح. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'receipt', id: receiptId, name: nm, run: function(){
+  w6ConfirmDo('مسح الإيصال نهائي', 'هيتمسح إيصال ' + (rc && rc.kind === 'booking' ? 'الحجز' : 'الطلب') + ' «<b>' + esc(nm) + '</b>»' + rcLine + ' نهائي من المنصة. إن كان الإيصال دليلًا على دفع ما زال جاريًا، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'receipt', id: receiptId, name: nm, run: function(){
     var snap = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.pendingReceipts)) ? W4.pendingReceipts.slice() : null;
     try{ if(snap) W4.pendingReceipts = W4.pendingReceipts.filter(function(x){ return x.id !== receiptId; }); }catch(e){}
     w9Tombstone('receipt', receiptId);
@@ -43781,7 +43822,7 @@ function w6AskDeleteSettlement(settlementId){
   var st = null; (S.settlements || []).forEach(function(x){ if(x.id === settlementId) st = x; });
   var stBiz = st ? bizOf(st.biz) : null;
   var stLine = st ? ' — ' + esc(stBiz ? stBiz.name : '') + ' — الفترة: ' + esc(st.period || '') + ' — الصافي: ' + egp(st.net || 0) : '';
-  w6ConfirmDo('مسح التسوية نهائي', 'هيتمسح التسوية «<b>' + esc(nm) + '</b>»' + stLine + ' نهائي من المنصة. إن كانت التسوية مسجَّلة كمدفوعة، هيرفض الخادم المسح. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'settlement', id: settlementId, name: nm, run: function(){
+  w6ConfirmDo('مسح التسوية نهائي', 'هيتمسح التسوية «<b>' + esc(nm) + '</b>»' + stLine + ' نهائي من المنصة. إن كانت التسوية مسجَّلة كمدفوعة، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'settlement', id: settlementId, name: nm, run: function(){
     var snap = Array.isArray(S.settlements) ? S.settlements.slice() : null;
     if(snap) S.settlements = S.settlements.filter(function(x){ return x.id !== settlementId; });
     w9Tombstone('settlement', settlementId);
@@ -43812,7 +43853,7 @@ function w6AskDeleteCourierCompany(company){
   var nm = rec.name || '';
   var count = 0;
   try{ (W3.srvCouriers || []).forEach(function(x){ var v = String((x && (x.companyName || x.company)) || '').trim(); if(v && v === company) count++; }); }catch(e){}
-  w6ConfirmDo('مسح شركة التوصيل نهائي', 'هيتمسح شركة التوصيل «<b>' + esc(nm) + '</b>» نهائي من المنصة — سيصبح مسؤولو التوصيل التابعون لها (' + count + ') «حر» (بلا انتماء)، ولا يُمسح أي حساب مسؤول. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'courier-company', id: company, name: nm, run: function(){
+  w6ConfirmDo('مسح شركة التوصيل نهائي', 'هيتمسح شركة التوصيل «<b>' + esc(nm) + '</b>» نهائي من المنصة — سيصبح مسؤولو التوصيل التابعون لها (' + count + ') «حر» (بلا انتماء)، ولا يُمسح أي حساب مسؤول. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'courier-company', id: company, name: nm, run: function(){
     /* اللقطة حقول لا مراجع: التقليم يعدّل حقول الانتماء في كائنات
        المرآة نفسها، فتُحفظ القيم القديمة حقلًا حقلًا لا نسخة مصفوفة. */
     var snapSrv = null, snapLocal = null;
@@ -43848,7 +43889,7 @@ function w45AskDeleteServiceRequest(reqId){
   var nm = rec.name || '';
   var rq = null; try{ ((typeof window !== 'undefined' && window.__w45 && window.__w45.svcReq) || []).forEach(function(x){ if(x.id === reqId) rq = x; }); }catch(e){}
   var rqLine = rq ? ' — ' + esc(kindLabelAr(rq.kind || rq.type)) + ' — ' + esc(rq.area || '') : '';
-  w6ConfirmDo('مسح طلب الخدمة نهائي', 'هيتمسح طلب الخدمة من «<b>' + esc(nm) + '</b>»' + rqLine + ' نهائي من المنصة مع عروض الأسعار المرتبطة به. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'service-request', id: reqId, name: nm, run: function(){
+  w6ConfirmDo('مسح طلب الخدمة نهائي', 'هيتمسح طلب الخدمة من «<b>' + esc(nm) + '</b>»' + rqLine + ' نهائي من المنصة مع عروض الأسعار المرتبطة به. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'service-request', id: reqId, name: nm, run: function(){
     var snap = null;
     try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.svcReq)) snap = window.__w45.svcReq.slice(); }catch(e){}
     try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.svcReq)) window.__w45.svcReq = window.__w45.svcReq.filter(function(x){ return x.id !== reqId; }); }catch(e){}
@@ -45604,7 +45645,7 @@ function w7AskDeleteUser(userId){
   if(!meId && u && u.role === 'admin'){ toast('ماينفعش مسح حساب مالك المنصة.', true); return; }
   if(u && u.role === 'admin'){ toast('ماينفعش مسح حساب مالك المنصة.', true); return; }
   if(meId && String(userId) === String(meId)){ toast('ماينفعش مسح حساب مالك المنصة.', true); return; }
-  w6ConfirmDo('مسح الحساب نهائي', 'هيتمسح حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>» نهائي من المنصة بكل بياناته. هذا الإجراء ترجّعها.', 'امسح نهائي', function(){
+  w6ConfirmDo('مسح الحساب نهائي', 'هيتمسح حساب «<b>' + esc(u ? (u.fullName || '') : userId) + '</b>» نهائي من المنصة بكل بياناته. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', function(){
     apiDelete('/admin/users/' + userId).then(function(){
       if(typeof W4 !== 'undefined' && W4 && W4.users) delete W4.users[userId];
       toast('اتمسح الحساب نهائي.');
@@ -46952,7 +46993,7 @@ w6AskDeleteVendor = function(id){
   /* R64 (F2): الحوار يسمّي ما هيتمسح مع النشاط — GET /vendors/:id لا
      يحمل أعدادًا، فتُذكر التبعيات العلى طول بالاسم بدل اختراع أعداد
      من مرآة قد تكون ناقصة (قاعدة التصميم F2). */
-  w6ConfirmDo('مسح النشاط نهائي', 'هيتمسح النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائي من المنصة — هيتمسح معه: منتجاته وحجوزاته وطلباته واشتراكاته ودفعاتها وحملاته الإعلانية وفريق عمله. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'vendor', id: id, name: b ? (b.name || '') : '', run: function(){
+  w6ConfirmDo('مسح النشاط نهائي', 'هيتمسح النشاط «<b>' + esc(b ? b.name : id) + '</b>» نهائي من المنصة — هيتمسح معه: منتجاته وحجوزاته وطلباته واشتراكاته ودفعاتها وحملاته الإعلانية وفريق عمله. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'vendor', id: id, name: b ? (b.name || '') : '', run: function(){
     w9Tombstone('vendor', id);
     /* مسح فوري من المرآة المحلية + عرض الآن — لا انتظار لرحلة الخادم؛
        طلب المسح يعمل في الخلفية، وإن فشل يُعاد الصف مع رسالة خطأ */
@@ -47040,7 +47081,7 @@ w6AskDeleteCourier = function(id){
      والإيميل ظاهران في صف فريق التوصيل نفسه. الخادم هو الحكم
      النهائي (deleteCourier يفحص المستخدم المرتبط). */
   if((c.phone && String(c.phone).trim() === '01000000004') || (c.email && String(c.email).trim().toLowerCase() === 'aaa@aaa.com')){ toast('هذا الحساب محمي وماينفعش مسحه.', true); return; }
-  w6ConfirmDo('مسح مسؤول التوصيل نهائي', 'هيتمسح «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائي من فريق التوصيل. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'courier', id: id, name: c ? (c.name || '') : '', run: function(){
+  w6ConfirmDo('مسح مسؤول التوصيل نهائي', 'هيتمسح «<b>' + esc(c ? (c.name || '') : id) + '</b>» نهائي من فريق التوصيل. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'courier', id: id, name: c ? (c.name || '') : '', run: function(){
     w9Tombstone('courier', id);
     var snapSrv = (typeof W3 !== 'undefined' && W3 && Array.isArray(W3.srvCouriers)) ? W3.srvCouriers.slice() : null;
     var snapLocal = Array.isArray(S.couriers) ? S.couriers.slice() : null;
@@ -47072,7 +47113,7 @@ w6AskDeleteAd = function(id){
   if(guardCode('ads.manage','مسح الإعلانات')) return;
   var adRec = w6ResolveDelRecord('ad', id);
   if(!adRec){ toast('مبقاش هذا الإعلان موجودًا — اتلغى المسح وستُحدَّث القائمة.', true); try{ render(); }catch(e){} return; }
-  w6ConfirmDo('مسح الإعلان نهائي', 'هيتمسح هذا الإعلان' + (adRec && adRec.name ? ' «<b>' + esc(adRec.name) + '</b>»' : '') + ' نهائي من المنصة ولن يظهر لأي زائر بعدها. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'ad', id: id, name: adRec ? adRec.name : '', run: function(){
+  w6ConfirmDo('مسح الإعلان نهائي', 'هيتمسح هذا الإعلان' + (adRec && adRec.name ? ' «<b>' + esc(adRec.name) + '</b>»' : '') + ' نهائي من المنصة ولن يظهر لأي زائر بعدها. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'ad', id: id, name: adRec ? adRec.name : '', run: function(){
     w9Tombstone('ad', id);
     /* تصفير تقرير الإعلانات عند بدء المسح: البطاقات الثلاث تعرض حالة تحميل
        ولا تُظهر إجماليات قديمة حتى يصل /ads/report المعاد جلبه بالمزامنة */
@@ -48532,7 +48573,7 @@ function w11AskDeleteTicket(id){
   /* R56 F7: lookup + removal cover the union (a viewing ticket deleted
      from the Support tab must vanish from W4.viewingTickets too). */
   var c = (typeof w4FindTicket === 'function') ? w4FindTicket(id) : null;
-  w6ConfirmDo('مسح التذكرة نهائي', 'هيتمسح تذكرة الدعم' + (c ? ' «<b>' + esc(c.subject || '') + '</b>» (' + esc(c.no || '') + ')' : '') + ' نهائي من المنصة بكل ردودها وملاحظاتها. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'ticket', id: id, name: c ? (c.subject || '') : '', no: c ? (c.no || '') : '', run: function(){
+  w6ConfirmDo('مسح التذكرة نهائي', 'هيتمسح تذكرة الدعم' + (c ? ' «<b>' + esc(c.subject || '') + '</b>» (' + esc(c.no || '') + ')' : '') + ' نهائي من المنصة بكل ردودها وملاحظاتها. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'ticket', id: id, name: c ? (c.subject || '') : '', no: c ? (c.no || '') : '', run: function(){
     var snapComplaints = (S.complaints || []).slice();
     var snapViewingTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.viewingTickets)) ? W4.viewingTickets.slice() : null;
     var snapTickets = (typeof W4 !== 'undefined' && W4 && Array.isArray(W4.tickets)) ? W4.tickets.slice() : null;
@@ -48828,7 +48869,7 @@ function w17AskDeletePlan(planId){
   var planPrice = (p.priceMonthly === undefined || p.priceMonthly === null) ? 0 : Number(p.priceMonthly) || 0;
   var planCat = '';
   try{ planCat = w4CatName(w4LocalCat((p.features && p.features.category) || p.categoryId || '')); }catch(e){}
-  w6ConfirmDo('مسح الباقة نهائي', 'هيتمسح «<b>' + esc(planName) + '</b>»' + (planCat ? ' — ' + esc(planCat) : '') + ' (' + egp(planPrice) + '/شهر) نهائي من المنصة. إن كان أي اشتراك — نشط أو سابق — يشير إلى هذه الباقة، هيرفض الخادم المسح حتى يُنقل المشتركون إلى باقة أخرى الأول. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'plan', id: planId, name: planName, run: function(){
+  w6ConfirmDo('مسح الباقة نهائي', 'هيتمسح «<b>' + esc(planName) + '</b>»' + (planCat ? ' — ' + esc(planCat) : '') + ' (' + egp(planPrice) + '/شهر) نهائي من المنصة. إن كان أي اشتراك — نشط أو سابق — يشير إلى هذه الباقة، هيرفض الخادم المسح حتى يُنقل المشتركون إلى باقة أخرى الأول. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'plan', id: planId, name: planName, run: function(){
     window.__w7deletingPlan = planId;
     apiDelete('/subscriptions/plans/' + planId).then(function(res){
       try{
@@ -50205,7 +50246,7 @@ function w45AskDeleteProduct(pid){
   /* R64: صيغة الكائن {kind, id, name, run} بدل الدالة العارية — يتحقق
      w6ConfirmRun وقت التأكيد من وجود المنتج واسمه (نوع product مسجَّل
      في w6ResolveDelRecord). */
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح المنتج', 'هيتمسح المنتج «<b>' + esc(nm) + '</b>» نهائي من المنصة. هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'product', id: pid, name: nm, run: doDelete});
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح المنتج', 'هيتمسح المنتج «<b>' + esc(nm) + '</b>» نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'product', id: pid, name: nm, run: doDelete});
   else doDelete();
 }
 
@@ -50270,7 +50311,7 @@ function w45AskDeleteAd(lid){
     try{ saveState(); }catch(e){}
     toast('اتمسح الإعلان «' + nm + '».'); render();
   };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح الإعلان', 'هيتمسح الإعلان «<b>' + esc(nm) + '</b>» نهائي من المنصة. هذا الإجراء ترجّعها.', 'امسح نهائي', doDelete);
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح الإعلان', 'هيتمسح الإعلان «<b>' + esc(nm) + '</b>» نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', doDelete);
   else doDelete();
 }
 
@@ -50384,7 +50425,7 @@ function w45ClearNotifs(){
       toast('تم مسح كل الإشعارات.');
     }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نمسح الإشعارات.') : ((e && e.message) || 'ماقدرناش نمسح الإشعارات.')), true); });
   };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح كل الإشعارات', 'هنمسح كل الإشعارات نهائي من حسابك. هذا الإجراء ترجّعها.', 'مسح الكل', doClear);
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح كل الإشعارات', 'هنمسح كل الإشعارات نهائي من حسابك. الإجراء ده ماينفعش ترجع فيه.', 'مسح الكل', doClear);
   else doClear();
 }
 
@@ -50609,7 +50650,7 @@ function w45AskDeleteJob(id){
       toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نمسح الوظيفة.') : ((e && e.message) || 'ماقدرناش نمسح الوظيفة.')), true);
     });
   };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح الوظيفة', 'هيتمسح إعلان الوظيفة نهائي من المنصة. هذا الإجراء ترجّعها.', 'امسح نهائي', doDelete);
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح الوظيفة', 'هيتمسح إعلان الوظيفة نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', doDelete);
   else doDelete();
 }
 function w45DeleteApp(id){
@@ -50619,7 +50660,7 @@ function w45DeleteApp(id){
       toast('اتمسح طلب التوظيف.'); render();
     }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نمسح طلب التوظيف.') : ((e && e.message) || 'ماقدرناش نمسح طلب التوظيف.')), true); });
   };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح طلب التوظيف', 'هيتمسح طلب التوظيف نهائي. الإجراء ترجّعها.', 'امسح نهائي', doDelete);
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح طلب التوظيف', 'هيتمسح طلب التوظيف نهائي. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', doDelete);
   else doDelete();
 }
 function w45DeleteSeeker(id){
@@ -50629,7 +50670,7 @@ function w45DeleteSeeker(id){
       toast('اتمسح ملف الباحث عن عمل.'); render();
     }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نمسح الملف.') : ((e && e.message) || 'ماقدرناش نمسح الملف.')), true); });
   };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح ملف الباحث', 'هيتمسح ملف الباحث عن عمل نهائي. الإجراء ترجّعها.', 'امسح نهائي', doDelete);
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح ملف الباحث', 'هيتمسح ملف الباحث عن عمل نهائي. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', doDelete);
   else doDelete();
 }
 function w45SetSvcReqStatus(id, st){
@@ -50704,7 +50745,7 @@ function w45AskDeleteViewing(id){
     : (mirror ? ' من «' + esc(mirror.customer || '') + '» — ' + esc(mirror.date || '') + ' ' + esc(mirror.startTime || '') : '');
   var _st = (rq && rq.status) || (mirror && mirror.status);
   var frees = (_st === 'pending' || _st === 'confirmed') ? ' وسيُحرَّر الموعد المحجوز.' : '';
-  w6ConfirmDo('مسح طلب المعاينة نهائي', 'هيتمسح طلب المعاينة <b>' + esc(nm) + '</b>' + rqLine + ' نهائي من المنصة.' + frees + ' هذا الإجراء ترجّعها.', 'امسح نهائي', {kind: 'viewing-request', id: id, name: nm, run: function(){
+  w6ConfirmDo('مسح طلب المعاينة نهائي', 'هيتمسح طلب المعاينة <b>' + esc(nm) + '</b>' + rqLine + ' نهائي من المنصة.' + frees + ' الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', {kind: 'viewing-request', id: id, name: nm, run: function(){
     var snap = null, snapMirror = null;
     try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.viewing)) snap = window.__w45.viewing.slice(); }catch(e){}
     try{ if(typeof window !== 'undefined' && window.__w45 && Array.isArray(window.__w45.viewing)) window.__w45.viewing = window.__w45.viewing.filter(function(x){ return x.id !== id; }); }catch(e){}
@@ -50760,7 +50801,7 @@ function w45DeleteDoctor(id){
       toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نمسح الطبيب.') : ((e && e.message) || 'ماقدرناش نمسح الطبيب.')), true);
     });
   };
-  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح الطبيب', 'هيتمسح الطبيب نهائي من المنصة. هذا الإجراء ترجّعها.', 'امسح نهائي', doDelete);
+  if(typeof w6ConfirmDo === 'function') w6ConfirmDo('مسح الطبيب', 'هيتمسح الطبيب نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', doDelete);
   else doDelete();
 }
 
@@ -50875,16 +50916,16 @@ function wrcFiltersHTML(){
     opts.forEach(function(o){ h += '<option value="' + esc(o[0]) + '"' + (WRC[field] === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; });
     return h + '</select></label>';
   };
-  return '<div class="form-actions" style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px">'
+  return '<div class="wrc-filters">'
     + inp('from', 'من تاريخ الاستحقاق', 'date') + inp('to', 'إلى', 'date')
     + sel('side', 'الاتجاه', [['due_to_us','ليه'],['due_from_us','وعليه']])
     + sel('kind', 'النوع', [['subscription','اشتراك متأخر'],['installment','باقي قسط'],['delivery_company','نقدية توصيل'],['employee_commission','عمولة موظف'],['refund','مسترد معلّق'],['salary_rent','راتب/إيجار'],['settlement','تسوية تاجر']])
     + sel('status', 'الحالة', [['overdue','متأخر'],['due','مستحق'],['due_soon','قرب موعده']])
     + inp('q', 'بحث') + inp('vendorName', 'اسم التاجر') + inp('activity', 'النشاط')
     + inp('customerName', 'العميل') + inp('courierName', 'المندوب') + inp('companyName', 'الشركة')
-    + '<button class="btn btn-ghost btn-sm" onclick="wrcResetFilters()">إعادة تعيين الفلاتر</button>'
+    + '<div class="wrc-filter-actions"><button class="btn btn-ghost btn-sm" onclick="wrcResetFilters()">إعادة تعيين الفلاتر</button>'
     + '<button class="btn btn-green btn-sm" onclick="wrcExport(\'csv\')">تصدير المستحقات CSV</button>'
-    + '<button class="btn btn-soft btn-sm" onclick="wrcExport(\'xlsx\')">تصدير المستحقات Excel (.xlsx)</button>'
+    + '<button class="btn btn-soft btn-sm" onclick="wrcExport(\'xlsx\')">تصدير المستحقات Excel (.xlsx)</button></div>'
     + '</div>';
 }
 function wrcLoad(force){
@@ -56047,7 +56088,7 @@ var DICT = {
 'رقم موبايلك':'Your mobile number',
 'اسم المنطقة':'Area name',
 'عزبة / تجمع':'Hamlet / settlement',
-'تحديث السجل':'Update record',
+'إعادة تحميل السجل':'Reload log',
 'حفظ العمولة':'Save commission',
 'النقل مهيأ:':'Transport configured:',
 'إعادة الفحص':'Recheck',
@@ -60363,7 +60404,7 @@ var DICT = {
 'مبقاش هذا السجل موجودًا — اتلغى المسح وستُحدَّث القائمة.':'This record no longer exists — deletion cancelled and the list will be refreshed.',
 'تغيّرت بيانات هذه التذكرة منذ فتح الحوار — اتلغى المسح. راجع القائمة وحاول تاني.':'This ticket\'s data has changed since the dialog opened — deletion cancelled. Review the list and try again.',
 'عدم تطابق بين الحوار والسجل — اتلغى المسح حفاظًا على السجل الصحيح.':'Mismatch between the dialog and the record — deletion cancelled to protect the correct record.',
-'هيتمسح هذا الإعلان نهائي من المنصة ولن يظهر لأي زائر بعدها. هذا الإجراء ترجّعها.':'This ad will be permanently deleted from the platform and won\'t appear to any visitor afterwards. This action cannot be undone.',
+'هيتمسح هذا الإعلان نهائي من المنصة ولن يظهر لأي زائر بعدها. الإجراء ده ماينفعش ترجع فيه.':'This ad will be permanently deleted from the platform and won\'t appear to any visitor afterwards. This action cannot be undone.',
 'مبقاش هذا الاشتراك موجودًا — اتلغى المسح وستُحدَّث القائمة.':'This subscription no longer exists — deletion cancelled and the list will be refreshed.',
 'تم مسح الاشتراك نهائي.':'Subscription permanently deleted.',
 'مسح مهام التوصيل':'Delete delivery tasks',
@@ -60373,7 +60414,7 @@ var DICT = {
 'مسح الاستردادات':'Delete refunds',
 'مبقاش طلب الاسترداد هذا موجودًا — اتلغى المسح وستُحدَّث القائمة.':'This refund request no longer exists — deletion cancelled and the list will be refreshed.',
 'مسح طلب الاسترداد نهائي':'Permanently delete the refund request',
-'نهائي من المنصة. إن كان الطلب لم يُحسم بعد، هيرفض الخادم المسح. هذا الإجراء ترجّعها.':'permanently from the platform. If the request hasn\'t been settled yet, the server will refuse the deletion. This action cannot be undone.',
+'نهائي من المنصة. إن كان الطلب لم يُحسم بعد، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.':'permanently from the platform. If the request hasn\'t been settled yet, the server will refuse the deletion. This action cannot be undone.',
 'اتمسح طلب الاسترداد نهائي.':'Refund request permanently deleted.',
 'مبقاش هذا الإيصال موجودًا — اتلغى المسح وستُحدَّث القائمة.':'This receipt no longer exists — deletion cancelled and the list will be refreshed.',
 'مسح الإيصال نهائي':'Permanently delete the receipt',
@@ -60383,12 +60424,12 @@ var DICT = {
 'تم مسح التسوية نهائي.':'Settlement permanently deleted.',
 'لم تعد شركة التوصيل هذه موجودة — اتلغى المسح وستُحدَّث القائمة.':'This delivery company no longer exists — deletion cancelled and the list will be refreshed.',
 'مسح شركة التوصيل نهائي':'Permanently delete the delivery company',
-') «حر» (بلا انتماء)، ولا يُمسح أي حساب مسؤول. هذا الإجراء ترجّعها.':') \'independent\' (no affiliation), and no courier account will be deleted. This action cannot be undone.',
+') «حر» (بلا انتماء)، ولا يُمسح أي حساب مسؤول. الإجراء ده ماينفعش ترجع فيه.':') \'independent\' (no affiliation), and no courier account will be deleted. This action cannot be undone.',
 '» نهائي — بقى مسؤولوها «حر».':'\' permanently — its couriers are now \'independent\'.',
 'مسح طلبات الخدمة':'Delete service requests',
 'مبقاش طلب الخدمة هذا موجودًا — اتلغى المسح وستُحدَّث القائمة.':'This service request no longer exists — deletion cancelled and the list will be refreshed.',
 'مسح طلب الخدمة نهائي':'Permanently delete the service request',
-'نهائي من المنصة مع عروض الأسعار المرتبطة به. هذا الإجراء ترجّعها.':'permanently from the platform along with its related price quotes. This action cannot be undone.',
+'نهائي من المنصة مع عروض الأسعار المرتبطة به. الإجراء ده ماينفعش ترجع فيه.':'permanently from the platform along with its related price quotes. This action cannot be undone.',
 'تم مسح طلب الخدمة نهائي.':'Service request permanently deleted.',
 'اشتراكات الإشعارات':'Notification subscriptions',
 'تُمسح في وضع المسح الشامل.':'Deleted in full-wipe mode.',
@@ -60578,7 +60619,7 @@ var DICT = {
 'يلزم الاتصال بالمنصة لإعادة تسمية الدور.':'A connection to the platform is required to rename the role.',
 'تم حفظ اسم الدور.':'Role name saved.',
 'تم مسح كل الإشعارات.':'All notifications deleted.',
-'هنمسح كل الإشعارات نهائي من حسابك. هذا الإجراء ترجّعها.':'We will permanently delete all notifications from your account. This action cannot be undone.',
+'هنمسح كل الإشعارات نهائي من حسابك. الإجراء ده ماينفعش ترجع فيه.':'We will permanently delete all notifications from your account. This action cannot be undone.',
 'اكتب الرد الأول.':'Write the reply first.',
 'يلزم الاتصال بالمنصة لإرسال الرد.':'A connection to the platform is required to send the reply.',
 'تم إرسال الرد للمستخدم.':'Reply sent to the user.',
@@ -60597,12 +60638,12 @@ var DICT = {
 'الوظيفة غير موجودة.':'Job not found.',
 'تم حفظ تعديل الوظيفة.':'Job edit saved.',
 'ماينفعش مسح وظيفة بها طلبات توظيف — امسح الطلبات أو ارفضها الأول.':'You can\'t delete a job that has job applications — delete or reject the applications first.',
-'هيتمسح إعلان الوظيفة نهائي من المنصة. هذا الإجراء ترجّعها.':'The job posting will be permanently deleted from the platform. This action cannot be undone.',
+'هيتمسح إعلان الوظيفة نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.':'The job posting will be permanently deleted from the platform. This action cannot be undone.',
 'اتمسح طلب التوظيف.':'Job application deleted.',
 'مسح طلب التوظيف':'Delete the job application',
-'هيتمسح طلب التوظيف نهائي. الإجراء ترجّعها.':'The job application will be permanently deleted. This action cannot be undone.',
+'هيتمسح طلب التوظيف نهائي. الإجراء ده ماينفعش ترجع فيه.':'The job application will be permanently deleted. This action cannot be undone.',
 'اتمسح ملف الباحث عن عمل.':'Job seeker profile deleted.',
-'هيتمسح ملف الباحث عن عمل نهائي. الإجراء ترجّعها.':'The job seeker profile will be permanently deleted. This action cannot be undone.',
+'هيتمسح ملف الباحث عن عمل نهائي. الإجراء ده ماينفعش ترجع فيه.':'The job seeker profile will be permanently deleted. This action cannot be undone.',
 'تم تغيير حالة طلب الخدمة.':'Service request status changed.',
 'ماينفعش تغيّر معاد طلب ملغي أو مرفوض.':'You can\'t change the appointment of a cancelled or rejected request.',
 'تم تغيير موعد المعاينة إلى':'Viewing appointment changed to',
@@ -60612,13 +60653,13 @@ var DICT = {
 'وسيُحرَّر الموعد المحجوز.':'and the booked appointment will be freed.',
 'مسح طلب المعاينة نهائي':'Permanently delete the viewing request',
 'نهائي من المنصة.':'permanently from the platform.',
-'هذا الإجراء ترجّعها.':'This action cannot be undone.',
+'الإجراء ده ماينفعش ترجع فيه.':'This action cannot be undone.',
 'تم مسح طلب المعاينة نهائي.':'Viewing request permanently deleted.',
 'الطبيب غير موجود.':'Doctor not found.',
 'اسم الطبيب مطلوب.':'Doctor name is required.',
 'تم حفظ تعديل الطبيب.':'Doctor edit saved.',
 'ماينفعش مسح طبيب عنده حجوزات قائمة — ألغِ الحجوزات الأول.':'You can\'t delete a doctor who has existing bookings — cancel the bookings first.',
-'هيتمسح الطبيب نهائي من المنصة. هذا الإجراء ترجّعها.':'The doctor will be permanently deleted from the platform. This action cannot be undone.',
+'هيتمسح الطبيب نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.':'The doctor will be permanently deleted from the platform. This action cannot be undone.',
 'ماقدرناش نحمّل المستحقات':'We couldn\'t load the amounts due',
 'ماقدرناش نحمّل القائمة':'We couldn\'t load the list',
 'ماقدرناش نفحص إشعارات المستحقات.':'We couldn\'t check the dues notifications.',
@@ -61231,7 +61272,7 @@ var DICT = {
 'إلى هذا الرقم، وبعدين اكتب رقم الإيصال الذي ظهر لك في تطبيق الدفع واضغط «أرسل رقم الإيصال». هذه البيانات تظهر لك أنت بس في سياق الدفع لطلبك، ولا تظهر للعامة.':'To this number, then write the receipt number shown to you in the payment app and tap «Send receipt number». These details appear only to you in the context of paying for your order, and do not appear to the public.',
 'إدارة التوصيل: أسند أي مهمة لمسؤول توصيل من القائمة، أو اتركها غير مسندة ليقبلها مسؤول التوصيل من واجهته. مناطق التغطية ورسومها تظهر على طول في سلة المستخدم.':'Delivery management: assign any task to a delivery officer from the list, or leave it unassigned for a delivery officer to accept from their interface. Coverage areas and their fees appear right away in the user\'s cart.',
 '— مالك منصة ديرب نجم، وهو اللي بيراجع الإعلانات والطلبات ويعتمد الأنشطة بنفسه. لو عندك طلب أو اقتراح يخص المنصة، تقدر تبعته من مركز المساعدة وهيوصله على طول.':'— owner of the Diarb Negm platform, who reviews ads and requests and approves businesses personally. If you have a request or suggestion concerning the platform, you can send it from the Help Center and it will reach them right away.',
-'/شهر) نهائي من المنصة. إن كان أي اشتراك — نشط أو سابق — يشير إلى هذه الباقة، هيرفض الخادم المسح حتى يُنقل المشتركون إلى باقة أخرى الأول. هذا الإجراء ترجّعها.':'/month) permanently from the platform. If any subscription — active or previous — refers to this package, the server will reject the deletion until subscribers are moved to another package first. This action cannot be undone.',
+'/شهر) نهائي من المنصة. إن كان أي اشتراك — نشط أو سابق — يشير إلى هذه الباقة، هيرفض الخادم المسح حتى يُنقل المشتركون إلى باقة أخرى الأول. الإجراء ده ماينفعش ترجع فيه.':'/month) permanently from the platform. If any subscription — active or previous — refers to this package, the server will reject the deletion until subscribers are moved to another package first. This action cannot be undone.',
 '— حتى لو النسبة صفر، الاعتماد ييجي منك هنا ويتسجل باسمك ووقته. نموذج الإيراد مفتوح لكل تاجر بقرارك، والعمولة بتتراكم على المدفوعات اللي بتتم جوه التطبيق بس.':'— Even if the percentage is zero, approval comes from you here and is recorded with your name and time. The revenue model is open for each merchant by your decision, and commission accrues only on payments made inside the app.',
 'دالة الفرض can(role, domain, action) تُستدعى عند كل فعل إداري حساس، وجرّبها بنفسك من شريط «تصرّف كموظف» أعلى لوحة الإدارة. (بيانات تجريبية داخل هذا النموذج.':'The enforcement function can(role, domain, action) is called for every sensitive administrative action, and try it yourself from the «Act as employee» bar at the top of the admin panel. (Test data inside this model.',
 '— الإعلان يُنشر باسم نشاط معتمَد على المنصة باسم حسابك. إن ماعندكش نشاط معتمَد، سجّل نشاطك الأول من «أنا صاحب نشاط» في حسابك، وسيُرفض النشر هنا حتى اعتماده.':'— The ad is published under an approved activity on the platform in your account name. If you do not have an approved activity, register your activity first from «I am a business owner» in your account, and publishing here will be refused until it is approved.',
@@ -61355,7 +61396,7 @@ var DICT = {
 'اتسجّل التحويل إلى مهمة في سجل العمليات، وحوّلت الشكوى إلى «قيد المعالجة» — وحدة المهام الداخلية نفسها لم تُنشأ بعد في النموذج.':'The conversion to a task was recorded in the activity log, and the complaint was converted to “In progress” — the internal tasks module itself has not been created yet in the model.',
 'فاهم إن الموقع (GPS) لازم يفضل شغّال معايا طول فترة عملي، عشان أظهر عند أصحاب الأنشطة كأقرب مسؤول توصيل لما ييجي طلب أونلاين. *':'I understand that location (GPS) must stay on throughout my working period, so I appear to business owners as the nearest delivery courier when an online order comes in. *',
 'على المنصة — لا توجد كلمة مرور مؤقتة يمنحها صاحب النشاط. إن نسي العضو كلمة مروره، يغيّرها بنفسه من «حسابي ← تغيير الرقم السري».':'On the platform — there is no temporary password granted by the business owner. If the member forgets their password, they change it themselves from «My account ← Change password».',
-'» نهائي من المنصة — هيتمسح معه: منتجاته وحجوزاته وطلباته واشتراكاته ودفعاتها وحملاته الإعلانية وفريق عمله. هذا الإجراء ترجّعها.':'» permanently from the platform — deleted with it will be: its products, bookings, orders, subscriptions and their payments, advertising campaigns, and team. This action cannot be undone.',
+'» نهائي من المنصة — هيتمسح معه: منتجاته وحجوزاته وطلباته واشتراكاته ودفعاتها وحملاته الإعلانية وفريق عمله. الإجراء ده ماينفعش ترجع فيه.':'» permanently from the platform — deleted with it will be: its products, bookings, orders, subscriptions and their payments, advertising campaigns, and team. This action cannot be undone.',
 'حجوزات الخدمات الواردة لنشاطك (تحاليل وأشعة، حصص ودورات، صيانة، مناسبات، خدمات منزلية) كما حجزها المستخدمين من واجهة المستخدم.':'Service bookings received for your business (lab tests and X-rays, classes and courses, maintenance, events, home services) as users booked them from the user interface.',
 'حدّد موقع نشاطك على الخريطة: اضغط «حدّد موقعي الحالي (GPS)» أو اكتب خط العرض وخط الطول من جوجل مابس — بلا موقع لن يُقبل الطلب.':'Set your business location on the map: press “Set my current location (GPS)” or enter latitude and longitude from Google Maps — without a location the request will not be accepted.',
 'مسؤول التوصيل يقبل المهمة أونلاين بنفسه؛ إن رفضها يعود الطلب للمجمّع وتختار مسؤول توصيلًا آخر (نفس قاعدة vendorAssignCourier).':'The delivery courier accepts the task online themselves; if they reject it, the order returns to the pool and you choose another delivery courier (same rule as vendorAssignCourier).',
@@ -61485,7 +61526,7 @@ var DICT = {
 'الحجز بفترات زمنية (من ساعة إلى ساعة) داخل ساعات عمل الطبيب — ولا فترتان متداخلتان لنفس الطبيب في نفس اليوم.':'Booking is in time slots (from one hour to one hour) within the doctor\'s working hours — and no two overlapping slots for the same doctor on the same day.',
 'اضغط زر «ابعت طلب إنك تكون تاجر» اللي تحت الشرح ده (أو من حسابك: «أنا صاحب نشاط — أريد الإعلان عن منتجاتي»).':'Tap the «Send a request to be a merchant» button below this explanation (or from your account: «I am a business owner — I want to advertise my products»).',
 'اكتب اسم البنك لـ «التحويل البنكي» (مثال: البنك الأهلي المصري) — من غيره العميل مش هيعرف يحوّل على أنهو بنك.':'Enter the bank name for «Bank transfer» (example: National Bank of Egypt) — without it, the customer will not know which bank to transfer to.',
-'نهائي من المنصة. إن كانت المهمة جارية الآن أو مجمّعة مع طلبات أخرى، هيرفض الخادم المسح. هذا الإجراء ترجّعها.':'Permanently from the platform. If the task is currently in progress or pooled with other orders, the server will refuse deletion. This action cannot be undone.',
+'نهائي من المنصة. إن كانت المهمة جارية الآن أو مجمّعة مع طلبات أخرى، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.':'Permanently from the platform. If the task is currently in progress or pooled with other orders, the server will refuse deletion. This action cannot be undone.',
 'حوّلتَ المبلغ على طول إلى صاحب الملعب — سيُؤكد الحجز فور تأكيد استلام الدفع، والفترة غير محجوبة حتى التأكيد.':'You transferred the amount directly to the pitch owner — the booking will be confirmed immediately once receipt of payment is confirmed, and the slot is not held until confirmation.',
 '. «ليه» ما تستحقه المنصة/التجار، و«عليه» ما تستحقه المنصة للغير. البيانات قراءة بس — بلا أي زر تعديل للبنود.':'. “Credit” is what the platform/traders are owed, and “Debit” is what the platform owes others. The data is read-only — with no button to edit the items.',
 'طلب روشتة — راجع الأدوية وحدّد السعر مع المستخدم قبل الصرف (لا تُصرف أدوية الروشتات المقيدة إلا بوصفة سارية':'Prescription request — review the medicines and set the price with the user before dispensing (restricted prescription medicines are dispensed only with a valid prescription',
@@ -61539,7 +61580,7 @@ var DICT = {
 'لا يوجد مورد طبيب على المنصة لهذا النشاط بعد — حُفظت البيانات محلي بس، وهتتبعت للمنصة عند توفر المورد.':'There is no doctor resource on the platform for this activity yet — the data was saved locally only, and will be sent to the platform when the resource is available.',
 'تغيّرت بيانات هذا السجل منذ فتح الحوار — اتلغى المسح حفاظًا على السجل الصحيح. راجع القائمة وحاول تاني.':'This record\'s data changed since the dialog was opened — deletion was cancelled to protect the correct record. Review the list and try again.',
 '— الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع، وهيتأكد الحجز أول ما يتأكد صاحب النشاط من استلام الدفع.':'— payment is direct to the business owner by one of the four methods, and the booking will be confirmed as soon as the business owner confirms receipt of payment.',
-'نهائي من المنصة. إن كان الإيصال دليلًا على دفع ما زال جاريًا، هيرفض الخادم المسح. هذا الإجراء ترجّعها.':'Permanently from the platform. If the receipt is proof of a payment still in progress, the server will refuse deletion. This action cannot be undone.',
+'نهائي من المنصة. إن كان الإيصال دليلًا على دفع ما زال جاريًا، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.':'Permanently from the platform. If the receipt is proof of a payment still in progress, the server will refuse deletion. This action cannot be undone.',
 'سجّل رقم موبايلك الأول من خطوة «رقم الموبايل للتواصل عند التوصيل» فوق — من غيره مش هنقدر نوصّلك الطلب.':'Register your mobile number first in the “Mobile number for delivery contact” step above — without it we cannot deliver the order to you.',
 'مناطق التغطية التي تخدمها * — اكتب أسماء القرى أو العزب أو المدن التي تكون فيها دائمًا، كل اسم في سطر':'Coverage areas you serve * — write the names of the villages, hamlets or cities where you are always present, each name on a line',
 'لم يُهيَّأ أي نقل بريد بعد — أكواد التفعيل لن تُرسَل حتى يُهيَّأ Gmail API أو SMTP في إعدادات المنصة.':'No mail transport has been configured yet — activation codes will not be sent until Gmail API or SMTP is configured in platform settings.',
@@ -61635,7 +61676,7 @@ var DICT = {
 'على الإيميل، أدخله مرة واحدة ويعمل حسابك على طول. بعد كده دخولك بيبقى بالإيميل والرقم السري.':'To your email; enter it once and your account works right away. After that, you sign in with your email and password.',
 'اتعادت جلسة مالك المنصة إلى وضع المالك — سجل الموظف المرتبط بحسابه لا يحوّلها إلى جلسة موظف.':'The platform owner\'s session was restored to owner mode — the employee record linked to their account does not turn it into an employee session.',
 'هذه منتجات حفظتها قبل التسجيل — سجّل حسابك لإتمام الطلب، وستنتقل إلى سلتك لوحده بعد التفعيل.':'These are products you saved before registering — register your account to complete the order, and they will move to your cart automatically after activation.',
-'نهائي من قائمة البلاغات. قرار المراجعة نفسه يبقى مسجلًا في سجل التدقيق. هذا الإجراء ترجّعها.':'permanently from the reports list. The review decision itself remains recorded in the audit log. This action cannot be undone.',
+'نهائي من قائمة البلاغات. قرار المراجعة نفسه يبقى مسجلًا في سجل التدقيق. الإجراء ده ماينفعش ترجع فيه.':'permanently from the reports list. The review decision itself remains recorded in the audit log. This action cannot be undone.',
 '«الدفع» معناه طلب ترقية لخطة Hobby (5 دولار/شهر) + فتح صفحة فوترة Railway لإتمام الدفع هناك.':'“Payment” means requesting an upgrade to the Hobby plan ($5/month) + opening the Railway billing page to complete payment there.',
 'هذه الأرقام تظهر للتجار عند دفع الاشتراك — سجّل أرقامك الحقيقية بس. لا تسجّل رقمًا لا تملكه.':'These numbers are shown to traders when paying the subscription — register only your real numbers. Do not register a number you do not own.',
 'نسبة عمولة التجار اللي جابهم (%) — يحددها المالك (تتغير براحتك وتسري من تاريخ التغيير لقدام':'Commission percentage for merchants he brought (%) — set by the owner (change it as you like and it applies from the change date onwards',
@@ -61650,7 +61691,7 @@ var DICT = {
 '» اتحفظ وهيتبعت لوحده أول ما الاتصال يرجع. الحالة لسه مش مدفوع لحد ما المنصة تأكد الاستلام.':'” was saved and will be sent automatically once the connection returns. The status is still unpaid until the platform confirms receipt.',
 'ادفع الاشتراك وابعت رقم الإيصال أو صورته، وبعد ما المالك يضغط «تم الاستلام» تتفتح صلاحياتك.':'Pay the subscription and send the receipt number or its photo, and after the owner taps “Received” your permissions will open.',
 '— إدارة الأدوار والصلاحيات والإعدادات العامة لا تُمنح لأي دور موظفين، ولم يُنفَّذ الإجراء.':'— Managing roles, permissions, and general settings is not granted to any employee role, and the action was not carried out.',
-'نهائي من المنصة. إن كانت التسوية مسجَّلة كمدفوعة، هيرفض الخادم المسح. هذا الإجراء ترجّعها.':'Permanently from the platform. If the settlement is recorded as paid, the server will refuse deletion. This action cannot be undone.',
+'نهائي من المنصة. إن كانت التسوية مسجَّلة كمدفوعة، هيرفض الخادم المسح. الإجراء ده ماينفعش ترجع فيه.':'Permanently from the platform. If the settlement is recorded as paid, the server will refuse deletion. This action cannot be undone.',
 'سجّل وسيلة النقل ومناطق التغطية من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل في المجمّع.':'Register your vehicle and coverage areas from the “Delivery Details” page so delivery tasks appear for you in the pool.',
 '» بعت لك طلب توصيل طلبات — محتاج قرارك: الاعتماد من قسم «التوصيل» أو من «طلبات الانضمام».':'” sent you a request to deliver orders — it needs your decision: approval from the “Delivery” section or from “Join requests”.',
 'msT(\'تأكيد كلمة المرور قبل الإجراءات الحساسة يفضل صالح\',\'Password step-up stays fresh for':'msT(\'Password step-up stays fresh\',\'Password step-up stays fresh for',
@@ -61734,7 +61775,7 @@ var DICT = {
 'الاسترداد بيكون على قد اللي دفعته فعلًا، وبيوصلك إشعار بكل خطوة.':'Refund is for what you actually paid, and a notification reaches you at every step.',
 'اختار الطرق اللي تقبلها: كاش أو محفظة أو إنستا باي أو حساب بنكي.':'Choose the methods you accept: cash, wallet, InstaPay, or bank account.',
 'مكان التوصيل — من عنوانك المختار (رسوم التوصيل ثابتة من المنصة —':'Delivery place — from your chosen address (delivery fee is fixed by the platform —',
-'«حر» (بلا انتماء)، ولا يُمسح أي حساب مسؤول. هذا الإجراء ترجّعها.':'«Freelance» (no affiliation), and no delivery person account is deleted. This action cannot be undone.',
+'«حر» (بلا انتماء)، ولا يُمسح أي حساب مسؤول. الإجراء ده ماينفعش ترجع فيه.':'«Freelance» (no affiliation), and no delivery person account is deleted. This action cannot be undone.',
 '. مش محتاج تضغط «موافق» ولا تدفع حاجة، والرسوم دي هتسري على طول.':'. You do not need to tap “Agree” or pay anything, and these fees will apply immediately.',
 'الجميع مسددون — لا توجد مبالغ اشتراك مستحقة غير مسددة حسب المنصة':'Everyone is paid up — there are no unpaid subscription amounts due according to the platform',
 'الإلغاء قبل أكثر من 24 ساعة من الموعد — سيُسترد العربون كاملًا:':'Cancellation more than 24 hours before the appointment — the deposit will be refunded in full:',
@@ -61753,7 +61794,7 @@ var DICT = {
 'النوع (اختياري — يحدد اللقب: أستاذ/دكتور/التاجر… والسيد/السيدة':'Type (optional — determines the title: Mr./Dr./Merchant… and Mr./Mrs.',
 'msT(\'البريد الإلكتروني (هوية الدخول)\',\'Email (sign-in identity':'msT(\'Email (sign-in identity)\',\'Email (sign-in identity',
 'امشِ بالترتيب: «تم الاستلام» وبعدين «على الطريق» وبعدين «تم التسليم».':'Follow the order: “Received” then “On the way” then “Delivered”.',
-'نهائي من المنصة ولن يظهر لأي زائر بعدها. هذا الإجراء ترجّعها.':'permanently from the platform and will not appear to any visitor after that. This action cannot be undone.',
+'نهائي من المنصة ولن يظهر لأي زائر بعدها. الإجراء ده ماينفعش ترجع فيه.':'permanently from the platform and will not appear to any visitor after that. This action cannot be undone.',
 'أثناء إنشائه — الإعلان بانتظار موافقة مالك المنصة قبل الظهور.':'While it is being created — the ad is awaiting platform owner approval before appearing.',
 'أموال تجار لا إيراد/مصروف منصة؛ إجمالي المبالغ (قبل التصفية):':'Merchants\' funds, not platform revenue/expense; total amounts (before settlement):',
 '— يدخل «قيد المراجعة» الأول ولا يُنشر إلا بعد اعتماد الإدارة.':'— It enters «Under review» first and is not published until approved by the administration.',
@@ -61763,7 +61804,7 @@ var DICT = {
 'تم تفعيل الدفع بالبطاقة — هيظهر للتجار يختاروه في طرق دفعهم.':'Card payment has been enabled — it will appear for merchants to choose in their payment methods.',
 '» وظهر في قسمه من دلوقتي؛ منتجاته هتمر بمراجعتك قبل ما تظهر.':'» and is now visible in its section; its products will go through your review before appearing.',
 'صورة الإعلان (اختياري — نفس آلية صور المنتجات: ارفع من جهازك':'Ad photo (optional — the same mechanism as product photos: upload from your device',
-'نهائي من المنصة بكل ردودها وملاحظاتها. هذا الإجراء ترجّعها.':'permanently from the platform with all its replies and notes. This action cannot be undone.',
+'نهائي من المنصة بكل ردودها وملاحظاتها. الإجراء ده ماينفعش ترجع فيه.':'permanently from the platform with all its replies and notes. This action cannot be undone.',
 'اتنسخ رابط المنتج — ابعته لأي حد وهيفتح على المنتج على طول.':'The product link was copied — send it to anyone and it will open directly on the product.',
 't.criteria.phoneVerified?\'إلغاء توثيق الهاتف\':\'توثيق الهاتف':'t.criteria.phoneVerified?\'Unverify phone\':\'Verify phone',
 '» — الوقت المتوقع من بيانات المنطقة، وبلا مسافة بالكيلومتر.':'» — the expected time is from the area data, with no distance in kilometers.',
@@ -61837,7 +61878,7 @@ var DICT = {
 'اضغط «طلب استرداد» بجواره وسيُراجع في لوحة الإدارة.':'Tap «Request refund» next to it and it will be reviewed in the management dashboard.',
 'تنبيه: عناصر كان يُفترض بقاؤها لم تُوجد على الخادم:':'Alert: items that were supposed to remain were not found on the server:',
 'الشارع الرئيسي، عمارة 3، الدور 1، شقة 1 — صفط زريق،':'Main Street, Building 3, Floor 1, Apartment 1 — Saft Zureik,',
-'» نهائي من المنصة بكل بياناته. هذا الإجراء ترجّعها.':'” permanently from the platform with all its data. This action cannot be undone.',
+'» نهائي من المنصة بكل بياناته. الإجراء ده ماينفعش ترجع فيه.':'” permanently from the platform with all its data. This action cannot be undone.',
 '— منها رسوم توصيل (كاش لمسؤول التوصيل عند الاستلام':'— including delivery fees (cash to the delivery manager on receipt',
 '— راجع قسم «المشتركين» لتفاصيل كل مشترك ومستحقاته.':'— Check the “Subscribers” section for each subscriber\'s details and dues.',
 '. اقبل المهام وحدّث حالتها خطوة بخطوة حتى التسليم.':'. Accept tasks and update their status step by step until delivery.',
@@ -61862,7 +61903,7 @@ var DICT = {
 '— لا تطلب أو الحجز حتى رفع الإجراء. السبب المسجل:':'— do not order or book until the measure is lifted. The recorded reason:',
 '— شارة من إدارة المنصة بعد التحقق، لا مقابل دفع.':'— A badge from platform admin after verification, not for payment.',
 'لم يُرسَل طلب لأقسام عندك فيها طلب معلّق بالفعل:':'No request was sent to sections where you already have a pending request:',
-'» نهائي من المهام الداخلية. هذا الإجراء ترجّعها.':'» permanently from internal tasks. This action restores it.',
+'» نهائي من المهام الداخلية. الإجراء ده ماينفعش ترجع فيه.':'» permanently from internal tasks. This action restores it.',
 '— المعروض أعلاه ربح الخادم، والفرق يحتاج مراجعة.':'— what is shown above is the server profit, and the difference needs review.',
 'بيجاوب من بيانات التطبيق بس ولا يختلق أي بيانات.':'It answers from app data only and does not invent any data.',
 'msT(\'حفظ كلمة المرور الجديدة\',\'Save new password':'msT(\'Save new password\',\'Save new password',
@@ -61908,7 +61949,7 @@ var DICT = {
 'perDoc[docId]+\' حجز (عدد بس — بلا تفاصيل مرضى':'perDoc[docId]+\' bookings (count only — no patient details',
 'أكّد أي إيصال تحويل مستني في «مدفوعات نشاطي».':'Confirm any transfer receipt waiting in «My business payments».',
 '— بانتظار مراجعتك واعتمادك قبل ما يظهر للناس.':'— awaiting your review and approval before appearing to people.',
-'» نهائي من فريق التوصيل. هذا الإجراء ترجّعها.':'» permanently from the delivery team. This action restores it.',
+'» نهائي من فريق التوصيل. الإجراء ده ماينفعش ترجع فيه.':'» permanently from the delivery team. This action restores it.',
 'اختار القسم أو اكتب اللي بتدور عليه في البحث.':'Choose the section or type what you are looking for in search.',
 'مبلغ التأكيد هو العربون الذي حدده صاحب النشاط':'The confirmation amount is the deposit set by the business owner',
 'مستخدمين محددون (عند اختيار «مستخدمين محددون»':'Specific users (when «Specific users» is selected',
@@ -62373,7 +62414,7 @@ var DICT = {
 '— تابع حالته من «طلباتي».':'— track its status from «My Orders».',
 'استئناف الحملات الإعلانية':'Resuming advertising campaigns',
 'حسابًا مسجلًا على المنصة.':'registered account on the platform.',
-'» نهائي. الإجراء ترجّعها.':'» final. The procedure returns it.',
+'» نهائي. الإجراء ده ماينفعش ترجع فيه.':'» final. The procedure returns it.',
 'حساب بالسالب يحتاج مراجعة':'Negative account needs review',
 'أضف يوم إجازة (لا حجز فيه':'Add a holiday (no booking on it',
 'مسؤول توصيل (الأقرب الأول':'Delivery manager (nearest first',

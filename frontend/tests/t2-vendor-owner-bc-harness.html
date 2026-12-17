@@ -1,0 +1,74 @@
+<!doctype html><meta charset="utf-8"><title>t2 vendor/owner BC harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="m" src="../index.html" width="390" height="844"></iframe>
+<script>
+var out=[];function log(n,ok,x){out.push((ok?'PASS':'FAIL')+' '+n+(x?' :: '+x:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var m=document.getElementById('m');
+ await new Promise(function(r){m.onload=r;});
+ await sleep(2500);
+ var w=m.contentWindow,d=m.contentDocument;
+ try{ d.getElementById('splash').classList.add('hide'); }catch(e){}
+ /* (8) owner-log: read-only log must offer reload, never "update" */
+ try{
+   w.W4.audit=[{action:'auth.login',resourceType:'user',resourceId:'u1',actorName:'Ahmed',createdAtCairo:'2026-12-17 03:07'}];
+   w.W4._auditQ=''; w.W4._auditHasMore=false;
+   var logHtml=w.adminLog();
+   log('owner-log-reload-not-update', logHtml.indexOf('إعادة تحميل السجل')>-1 && logHtml.indexOf('تحديث السجل')===-1);
+   log('owner-log-readonly-note-kept', logHtml.indexOf('ماينفعش تعديله أو مسحه')>-1);
+ }catch(e){ log('owner-log-exception',false,e.message); }
+ /* (9) pendreceipts: delete opens a confirmation modal first */
+ try{
+   w.S.isOwner=true; w.actingAs=null;
+   w.W4.pendingReceipts=[{id:'rcpt-t2-1',kind:'order',orderId:'ord-t2-1',orderNumber:'DN-T2-1',customerName:'عميل تجريبي',vendorName:'مطعم تجريبي',amount:50,method:'instapay',submittedAt:new Date().toISOString()}];
+   var prHtml=w.adminPendingReceipts();
+   log('pendreceipts-delete-ellipsis', prHtml.indexOf('امسح نهائي…')>-1 && prHtml.indexOf('w6AskDeleteReceipt')>-1);
+   var before=d.body.innerHTML.length;
+   w.w6AskDeleteReceipt('rcpt-t2-1');
+   await sleep(300);
+   var modalText=d.body.textContent||'';
+   log('pendreceipts-delete-confirmation-modal', modalText.indexOf('مسح الإيصال نهائي')>-1 && modalText.indexOf('ماينفعش ترجع فيه')>-1 && modalText.indexOf('تراجع')>-1, 'bodyGrew='+(d.body.innerHTML.length>before));
+   log('pendreceipts-not-deleted-before-confirm', (w.W4.pendingReceipts||[]).length===1);
+   try{ w.closeModal(); }catch(e){}
+ }catch(e){ log('pendreceipts-exception',false,e.message); }
+ /* (10) receivables Arabic filters: label above field, no clipping */
+ try{
+   var probe=d.createElement('div'); probe.className='wrap'; probe.style.width='360px';
+   probe.innerHTML=w.wrcFiltersHTML();
+   d.body.appendChild(probe);
+   await sleep(150);
+   var labels=probe.querySelectorAll('.wrc-filters label');
+   var first=labels[0], input=first.querySelector('input');
+   var lr=first.getBoundingClientRect(), ir=input.getBoundingClientRect();
+   log('receivables-filters-grid', !!probe.querySelector('.wrc-filters') && labels.length===11, 'labels='+labels.length);
+   log('receivables-filter-label-above-input', ir.top>=lr.top+10 && Math.abs(ir.width-lr.width)<2, 'labelW='+Math.round(lr.width)+' inputW='+Math.round(ir.width));
+   log('receivables-filters-no-overflow', probe.scrollWidth<=probe.clientWidth+1, 'scrollW='+probe.scrollWidth+' clientW='+probe.clientWidth);
+   log('receivables-filter-arabic-labels', probe.textContent.indexOf('من تاريخ الاستحقاق')>-1 && probe.textContent.indexOf('بحث')>-1 && probe.textContent.indexOf('اسم التاجر')>-1);
+   probe.remove();
+ }catch(e){ log('receivables-exception',false,e.message); }
+ /* (11) vendor products / Excel identity */
+ try{
+   w.S.businesses=[{id:'b-t2',name:'مطعم تجريبي',cat:'food',status:'approved',active:true}];
+   w.S.products=[{id:'p-t2',biz:'b-t2',name:'منتج تجريبي',price:10,stock:3,desc:'',active:true}];
+   w.VENDOR_BIZ='b-t2';
+   var vp=w.vendorProducts(w.S.businesses[0]);
+   log('vendor-products-identity-banner', vp.indexOf('منتجات نشاطك')>-1 && vp.indexOf('مطعم تجريبي')>-1);
+   log('vendor-products-anchors', vp.indexOf('id="vendor-product-list"')>-1 && vp.indexOf('id="vendor-excel-import"')>-1 || vp.indexOf('استيراد من Excel')>-1);
+   log('vendor-products-list-heading', vp.indexOf('منتجاتي الحالية')>-1);
+ }catch(e){ log('vendor-products-exception',false,e.message); }
+ /* (12) vendor support identity + push card off the tickets tab */
+ try{
+   w.S.account={name:'تاجر تجريبي',email:'vendor@example.test',status:'active'};
+   w.S.meRole='vendor'; w.S.complaints=[];
+   var tk=w.dnTicketsTabHTML();
+   log('vendor-support-identity-banner', tk.indexOf('دعم التاجر — تذاكرك مع إدارة المنصة')>-1 && tk.indexOf('عودة إلى إدارة نشاطي')>-1);
+   w.mineTab='tickets';
+   var head=w.mineHead();
+   log('tickets-tab-no-push-card', head.indexOf('إشعارات التطبيق')===-1);
+ }catch(e){ log('vendor-support-exception',false,e.message); }
+ document.getElementById('out').textContent=out.join('\n')+'\nDONE';
+ document.title='HARNESS-DONE';
+})();
+</script>
+</body>
