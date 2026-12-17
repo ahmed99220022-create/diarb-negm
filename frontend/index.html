@@ -4058,7 +4058,7 @@ function enumLabelAr(map, v, fallback){
   if(arHasArabic(key)) return key;
   return fallback || '—';
 }
-var STATUS_AR = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', on_way:'في الطريق', onway:'في الطريق', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'مفتوح', pending:'قيد الانتظار', pending_payment:'بانتظار الدفع', pending_cod:'الدفع عند الاستلام', pending_approval:'بانتظار الاعتماد', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', receipt_submitted:'تم إرسال الإيصال', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', approved:'معتمد', accepted:'مقبول', assigned:'مُسند', chosen:'تم الاختيار', withdrawn:'مسحوب', void:'لاغي', no_show:'لم يحضر', paid:'مدفوع', partially_paid:'مدفوع جزئيًا', partial:'جزئي', unpaid:'غير مدفوع', picked:'المندوب استلم طلبك', picked_up:'المندوب استلم طلبك', active:'نشط', inactive:'غير نشط', suspended:'موقوف', blocked:'محظور', banned:'محظور', stopped:'موقوف', expired:'منتهي', terminated:'منتهي', onleave:'إجازة', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', due:'مستحق', overdue:'متأخر', due_soon:'يستحق قريبًا', none:'لا يوجد', review:'قيد المراجعة', reviewing:'قيد المراجعة', under_review:'قيد المراجعة', processing:'قيد المعالجة', in_progress:'قيد التنفيذ', waiting:'بانتظار', waiting_customer:'بانتظار العميل', resolved:'تم الحل', closed:'مغلق', done:'مكتمل', doing:'قيد التنفيذ', actioned:'تم اتخاذ إجراء', dismissed:'تم التجاهل', unverified:'غير موثّق', docs_pending:'بانتظار المستندات', verified:'موثّق', trusted:'موثوق', premium_partner:'شريك مميز', success:'ناجحة', failed:'فاشلة', ok:'يعمل', error:'خطأ', down:'متوقف', available:'متاح', busy:'مشغول', offline:'غير متاح', online:'متاح', cash_pending_admin:'بانتظار صرف الإدارة', settled_cash:'تم الصرف كاش', settled_wallet:'تم التسوية في المحفظة', settled_customer:'تم التسليم للعميل', disputed:'متنازع عليه', recorded:'مسجل', warning:'تحذير', over:'تجاوز الحد'};
+var STATUS_AR = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', on_way:'في الطريق', onway:'في الطريق', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'مفتوح', pending:'قيد الانتظار', pending_payment:'بانتظار الدفع', pending_cod:'الدفع عند الاستلام', pending_approval:'بانتظار الاعتماد', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', receipt_submitted:'تم إرسال الإيصال', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', approved:'معتمد', accepted:'مقبول', assigned:'مُسند', chosen:'تم الاختيار', withdrawn:'مسحوب', void:'لاغي', no_show:'لم يحضر', paid:'مدفوع', partially_paid:'مدفوع جزئيًا', partial:'جزئي', unpaid:'غير مدفوع', picked:'المندوب استلم طلبك', picked_up:'المندوب استلم طلبك', active:'نشط', inactive:'غير نشط', suspended:'موقوف', blocked:'محظور', banned:'محظور', stopped:'موقوف', expired:'منتهي', terminated:'منتهي', onleave:'إجازة', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', due:'مستحق', overdue:'متأخر', due_soon:'يستحق قريبًا', none:'لا يوجد', review:'قيد المراجعة', reviewing:'قيد المراجعة', under_review:'قيد المراجعة', processing:'قيد المعالجة', in_progress:'قيد التنفيذ', waiting:'بانتظار', waiting_customer:'بانتظار العميل', resolved:'تم الحل', closed:'مغلق', done:'مكتمل', doing:'قيد التنفيذ', actioned:'تم اتخاذ إجراء', dismissed:'تم التجاهل', unverified:'غير موثّق', docs_pending:'بانتظار المستندات', verified:'موثّق', trusted:'موثوق', premium_partner:'شريك مميز', success:'ناجحة', failed:'فاشلة', ok:'يعمل', error:'خطأ', down:'متوقف', available:'متاح', busy:'مشغول', offline:'غير متاح', online:'متاح', cash_pending_admin:'بانتظار صرف الإدارة', settled_cash:'تم الصرف كاش', settled_wallet:'تم التسوية في المحفظة', settled_customer:'تم التسليم للعميل', disputed:'متنازع عليه', recorded:'مسجل', warning:'تحذير', over:'تجاوز الحد', awaiting_vendor_payment:'بانتظار دفع صاحب النشاط', awaiting_customer_confirmation:'بانتظار تأكيد العميل', awaiting_admin_proof_review:'بانتظار مراجعة الإدارة للإثبات', settled:'تمت التسوية', not_paid:'غير مدفوع', waitlisted:'في قائمة الانتظار', on_leave:'إجازة', blocked_user:'محظور'};
 function statusLabelAr(v){ return enumLabelAr(STATUS_AR, v); }
 var ROLE_AR = {staff:'موظف', manager:'مدير', supervisor:'مشرف', sales:'موظف مبيعات', cashier:'كاشير', accountant:'محاسب', receptionist:'موظف استقبال', courier:'مسؤول توصيل', customer:'عميل', vendor:'صاحب نشاط', admin:'مالك المنصة', owner:'مالك المنصة', employee:'موظف', delivery_company:'شركة توصيل', company:'شركة توصيل', guest:'زائر', user:'مستخدم'};
 function roleLabelAr(v){ return enumLabelAr(ROLE_AR, v); }
@@ -4173,7 +4173,7 @@ function orderPill(st){
   if(st==='new') return '<span class="pill pill-new">جديد</span>';
   if(st==='received') return '<span class="pill pill-new">جديد</span>';
   if(st==='confirmed') return '<span class="pill pill-conf">مؤكد</span>';
-  if(st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>';
+  if(st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار الدفع وتأكيده</span>';
   if(st==='preparing') return '<span class="pill pill-prep">قيد التحضير</span>';
   if(st==='with_courier') return '<span class="pill pill-conf">مع مسؤول التوصيل</span>';
   if(st==='rejected' || st==='cancelled') return '<span class="pill pill-late">'+orderStatusLabel(st)+'</span>';
@@ -6380,14 +6380,15 @@ function showBookingReceipt(bk){
   var b = bizOf(bk.biz);
   var _isOut = !!(b && b.cat==='outings');
   var _placeWord = _isOut ? 'مكان ألعاب' : 'ملعب';
-  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم الحجز بنجاح</h3>'
+  var _bkTitle = (bk.status==='confirmed' || bk.status==='completed' || bk.paid || bk.paymentStatus==='paid') ? 'تم الحجز بنجاح' : ((bk.paymentStatus==='receipt_submitted' || bk.receiptStatus==='pending' || bk.status==='awaiting_payment_confirmation') ? 'اتسجّل حجزك — بانتظار تأكيد الدفع' : 'اتسجّل حجزك — أكمل الدفع لتأكيده');
+  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+_bkTitle+'</h3>'
     + '<div class="receipt"><h4>إيصال حجز '+_placeWord+' — '+ltr(bk.no)+'</h4>'
     + '<div class="kv"><span>'+(_isOut ? 'المكان' : 'الملعب')+'</span><b>'+esc(b.name)+'</b></div>'
     + '<div class="kv"><span>التاريخ</span><b>'+esc(bk.date)+'</b></div>'
     + '<div class="kv"><span>الوقت</span><b>من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة)</b></div>'
     + '<div class="kv"><span>المبلغ</span><b class="price">'+egp(bk.total)+'</b></div>'
     + '<div class="kv"><span>وسيلة الدفع</span><b>'+(bk.payMethod? methodLabel(bk.payMethod) : '—')+'</b></div>'
-    + '<div class="kv"><span>حالة الدفع</span><b>'+w3PayStatusLabel(bk)+'</b></div>'
+    + '<div class="kv"><span>حالة الدفع</span><b>'+dnPaymentStateHTML(bk)+'</b></div>'
     + '<div class="kv"><span>حالة الحجز</span><b>'+esc(orderStatusLabel(bk.serverStatus||bk.status))+'</b></div>'
     + '<p style="margin:8px 0 0">يظهر هذا الحجز في «حجوزاتي» عندك وفي لوحة '+(_isOut ? 'صاحب مكان الألعاب' : 'صاحب الملعب')+'. سياسة الإلغاء: استرداد كامل قبل أكثر من 48 ساعة، 50% قبل 48 ساعة وأكثر من 24 ساعة، ولا استرداد قبل 24 ساعة أو أقل.</p>'+nextStepLine('booking')
     + w3SentReceiptKV(bk) +'</div>'
@@ -6497,13 +6498,14 @@ function confirmTableBooking(bizId, date, time, guests){
   openPayment({refType:'table', refIds:[tb.id], amount:tb.deposit, prepaid:true, label:'عربون حجز طاولة «'+bizOf(bizId).name+'» — '+tb.no, biz:bizId, mine:true, customer:((S.account&&S.account.name)||'أنت'), onSuccess:function(){ showTableReceipt(tb); }});
 }
 function showTableReceipt(tb){
-  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم حجز طاولتك بنجاح</h3>'
+  var _tbTitle = (tb.status==='confirmed' || tb.status==='attended' || tb.paid || tb.paymentStatus==='paid') ? 'تم حجز طاولتك بنجاح' : ((tb.paymentStatus==='receipt_submitted' || tb.receiptStatus==='pending' || tb.status==='awaiting_payment_confirmation') ? 'اتسجّل حجز طاولتك — بانتظار تأكيد الدفع' : 'اتسجّل حجز طاولتك — أكمل دفع العربون لتأكيده');
+  var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+_tbTitle+'</h3>'
     + '<div class="receipt"><h4>إيصال حجز طاولة — '+ltr(tb.no)+'</h4>'
     + '<div class="kv"><span>المطعم</span><b>'+esc(bizOf(tb.biz).name)+'</b></div>'
     + '<div class="kv"><span>الموعد</span><b>'+esc(tb.date)+' — من '+fmtHour((tb.time!==undefined && tb.time!==null && tb.time!=='') ? tb.time : parseHHMM(tb.startTime))+' إلى '+fmtHour(bkEndHour(tb))+'</b></div>'
     + '<div class="kv"><span>عدد الأشخاص</span><b>'+tb.guests+'</b></div>'
     + '<div class="kv"><span>العربون</span><b class="price">'+egp(tb.deposit)+'</b></div>'
-    + '<div class="kv"><span>حالة الدفع</span><b>'+w3PayStatusLabel(tb)+'</b></div>'
+    + '<div class="kv"><span>حالة الدفع</span><b>'+dnPaymentStateHTML(tb)+'</b></div>'
     + '<div class="kv"><span>حالة الحجز</span><b>'+esc(orderStatusLabel(tb.serverStatus||tb.status))+'</b></div>'
     + '<p class="small muted" style="margin:8px 0 0">يُخصم العربون من فاتورتك عند الحضور، ويظهر الحجز في «حجوزاتي» وفي لوحة المطعم.</p>'+nextStepLine('table')
     + w3SentReceiptKV(tb) +'</div>'
@@ -7448,7 +7450,7 @@ async function sendPushTest(){
    المنزلية (S.svcRequests). كل عنصر يعرض رقمه الفريد ونوعه ومقدم الخدمة
    والتفاصيل والمبلغ ورسوم التوصيل ووسيلة الدفع والحالة ووقت الإنشاء وسجله
    الزمني الكامل، مع تفاصيل الإلغاء/الاسترداد عند وجودها. */
-var ORDER_STATUS_LABELS = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'بانتظار اختيار عرض', pending_payment:'بانتظار الدفع', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', on_way:'في الطريق', no_show:'لم يحضر', pending_cod:'دفع عند الاستلام', paid:'مدفوع', picked_up:'المندوب استلم طلبك', accepted:'مقبولة', pending:'بانتظار القبول', approved:'معتمد', suspended:'موقوف', expired:'منتهية', stopped:'موقوف', reviewing:'قيد المراجعة', processing:'قيد المعالجة', waiting_customer:'بانتظار المستخدم', resolved:'تم الحل', closed:'مغلقة', active:'نشط', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', none:'لا يوجد اشتراك', terminated:'منتهي', onleave:'إجازة', doing:'قيد التنفيذ', waiting:'بانتظار', done:'مكتملة'};
+var ORDER_STATUS_LABELS = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'بانتظار اختيار عرض', pending_payment:'بانتظار الدفع', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', on_way:'في الطريق', no_show:'لم يحضر', pending_cod:'دفع عند الاستلام', paid:'مدفوع', picked_up:'المندوب استلم طلبك', accepted:'مقبولة', pending:'بانتظار القبول', approved:'معتمد', suspended:'موقوف', expired:'منتهية', stopped:'موقوف', reviewing:'قيد المراجعة', processing:'قيد المعالجة', waiting_customer:'بانتظار المستخدم', resolved:'تم الحل', closed:'مغلقة', active:'نشط', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', none:'لا يوجد اشتراك', terminated:'منتهي', onleave:'إجازة', doing:'قيد التنفيذ', waiting:'بانتظار', done:'مكتملة', awaiting_vendor_payment:'بانتظار دفع صاحب النشاط', awaiting_customer_confirmation:'بانتظار تأكيد العميل', awaiting_admin_proof_review:'بانتظار مراجعة الإدارة للإثبات', settled:'تمت التسوية', not_paid:'غير مدفوع', waitlisted:'في قائمة الانتظار', receipt_submitted:'إيصال مُرسل بانتظار التأكيد', partially_paid:'مدفوع جزئيًا', on_leave:'إجازة', under_review:'قيد المراجعة', in_progress:'قيد المعالجة', banned:'محظور', blocked:'محظور'};
 function orderStatusLabel(st){ if(!st) return '—'; return ORDER_STATUS_LABELS[st] || ORDER_LABELS[st] || '—'; }
 /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: تسمية سبب الإلغاء
    للعرض جنب الطلب (vendor_refused يعني رفضه صاحب النشاط). */
@@ -7497,7 +7499,7 @@ function mineStatusGroup(e){
   if(!rr && e._w4 && typeof w8RefundForServerId === 'function') rr = w8RefundForServerId(e.id);
   if(rr && rr.status !== 'rejected') return 'refund';
   if(e.status==='cancelled' || e.status==='rejected') return 'cancelled';
-  if(e.status==='delivered' || e.status==='completed' || e.status==='attended' || e.status==='refunded') return 'done';
+  if(e.status==='delivered' || e.status==='completed' || e.status==='attended' || e.status==='done' || e.status==='no_show' || e.status==='refunded') return 'done';
   return 'active';
 }
 /* القائمة الموحّدة: كل عناصر المستخدم (mine:true) من كل الأنواع، مرتبة بالأحدث الأول. */
@@ -7667,13 +7669,14 @@ function openOrderTimeline(kind, id){
     + '<div class="kv"><span>'+esc(w4ProviderLabel(found))+'</span><b>'+esc(found.provider)+'</b></div>'
     + (found.items && found.items.length ? '<div class="kv"><span>الأصناف</span><b>'+found.items.map(function(x){ return esc(x.name)+' ×'+x.qty+' — '+egp(x.lineTotal); }).join('<br />')+'</b></div>' : '<div class="kv"><span>التفاصيل</span><b>'+esc(found.details)+'</b></div>')
     + (found.status==='delivered' ? '<div class="kv"><span>الاستلام</span><b>✓ استلمتها — تم التسليم</b></div>' : '')
-    + '<div class="kv"><span>قيمة الطلب (أونلاين)</span><b class="price">'+egp(found.amount)+'</b></div>'
+    + '<div class="kv"><span>'+((found.ent && (found.ent.paymentModeSnapshot==='cash_full' || found.ent.paymentStatus==='pending_cod')) ? 'قيمة الطلب — كاش عند الاستلام' : ((found.ent && found.ent.paymentModeSnapshot==='online_full') ? 'قيمة الطلب (أونلاين)' : 'قيمة الطلب'))+'</span><b class="price">'+egp(found.amount)+'</b></div>'
+    + ((found.ent && (found.ent.paymentModeSnapshot==='split_cash' || found.ent.paymentModeSnapshot==='split_online')) ? '<div class="kv"><span>المبلغ المستحق الآن</span><b class="price">'+egp(found.ent.amountDueNow!=null ? found.ent.amountDueNow : 0)+'</b></div>' + (Number(found.ent.balanceDue)>0 ? '<div class="kv"><span>الباقي</span><b class="price">'+egp(found.ent.balanceDue)+'</b></div>' : '') : '')
     + (found.fee ? '<div class="kv"><span>رسوم التوصيل — كاش عند الاستلام</span><b class="price">'+egp(found.fee)+'</b></div>' : '')
     + '<div class="kv"><span>الإجمالي المستحق (شامل التوصيل)</span><b class="price">'+egp(typeof orderPayable==='function' ? orderPayable(found.ent) : ((found.amount||0)+(found.fee||0)))+'</b></div>'
     + ((found.ent && found.ent.discount) ? '<div class="kv"><span>الخصم (كوبون'+(found.ent.couponCode ? ' '+esc(found.ent.couponCode) : '')+')</span><b class="price">− '+egp(found.ent.discount)+'</b></div>' : '')
     + '<div class="kv"><span>وسيلة الدفع</span><b>'+esc(found.payMethod ? methodLabel(found.payMethod) : 'لم تُختَر بعد')+'</b></div>'
     + '<div class="kv"><span>الدفع</span><b>'+w3PayStatusLabel(found)+'</b></div>'
-    + (found.ent && w3HasReceipt(found.ent) ? w3SentReceiptKV(found.ent)+'<div class="kv"><span>حالة الإيصال</span><b>'+(found.ent.receiptStatus==='confirmed' ? 'مؤكد — تم تأكيد استلام الدفع' : (found.ent.receiptStatus==='rejected' ? 'مرفوض — أرسل رقمًا صحيحًا من «طلباتي»' : 'بانتظار تأكيد صاحب النشاط'))+'</b></div>' : '')
+    + (found.ent && w3HasReceipt(found.ent) ? w3SentReceiptKV(found.ent)+'<div class="kv"><span>حالة الإيصال</span><b>'+(found.ent.receiptStatus==='confirmed' ? 'مؤكد — تم تأكيد استلام الدفع' : (found.ent.receiptStatus==='rejected' ? 'مرفوض — أرسل رقمًا صحيحًا من «طلباتي»' : (found.ent.receiptStatus==='pending' ? 'بانتظار تأكيد صاحب النشاط' : '—')))+'</b></div>' : '')
     + '<div class="kv"><span>الحالة الحالية</span><b>'+esc(orderStatusLabel(found.status))+'</b></div>'
     /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
        يُكتب جنبه مين اللي لغاه والسبب ووقت الإلغاء. */
@@ -10552,7 +10555,7 @@ function orderActions(o){
     else if(o.status==='received') btns = (_up ? '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'preparing\')">قبول وبدء التحضير</button>' : '')+(_cx ? '<button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>' : '');
     else if(o.status==='preparing') btns = _up ? '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'with_courier\')">تسليم الطلب لمسؤول التوصيل</button>' : '';
     else if(o.status==='with_courier') btns = _up ? '<button class="btn btn-gold btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'delivered\')">تأكيد التسليم للمستخدم</button>' : '';
-    else btns = '<span class="pill '+(o.status==='rejected'?'pill-late':'pill-done')+'">'+orderStatusLabel(o.status)+'</span>';
+    else btns = '<span class="pill '+(o.status==='delivered' ? 'pill-done' : ((o.status==='cancelled' || o.status==='rejected') ? 'pill-late' : 'pill-new'))+'">'+orderStatusLabel(o.status)+'</span>';
     /* التوفير الجزئي §7 — التاجر يبلّغ العميل بأصناف غير متوفرة قبل
        التجهيز (المتوفر + غير المتوفر + المبلغ المسترد المقترح). */
     if(_up && o.serverId && (o.status==='new' || o.status==='confirmed' || o.status==='received')) btns += '<button class="btn btn-gold btn-sm" onclick="w8OpenPartialOfferModal(\''+o.serverId+'\')">أصناف غير متوفرة</button>';
@@ -10564,7 +10567,7 @@ function orderActions(o){
   var next = {new:'confirmed', confirmed:'preparing', preparing:'delivered'}[o.status];
   var nextLabel = {confirmed:'تأكيد الطلب', preparing:'بدء التجهيز', delivered:'تم التسليم'}[next];
   var h = (next ? (_up ? '<button class="btn btn-green btn-sm" onclick="setOrderStatus(\''+o.id+'\',\''+next+'\')">'+nextLabel+'</button>' : '')
-            : '<span class="pill pill-done">مكتمل</span>')
+            : '<span class="pill '+(o.status==='delivered' ? 'pill-done' : ((o.status==='cancelled' || o.status==='rejected') ? 'pill-late' : 'pill-new'))+'">'+orderStatusLabel(o.status)+'</span>')
     + ((_cx && (o.status==='new' || o.status==='confirmed')) ? '<button class="btn btn-danger btn-sm" onclick="setOrderStatus(\''+o.id+'\',\'rejected\')">رفض الطلب</button>' : '')
     /* التوفير الجزئي §7 — التاجر يبلّغ العميل بأصناف غير متوفرة قبل التجهيز. */
     + ((_up && (o.status==='new' || o.status==='confirmed')) && o.serverId ? '<button class="btn btn-gold btn-sm" onclick="w8OpenPartialOfferModal(\''+o.serverId+'\')">أصناف غير متوفرة</button>' : '')
@@ -11056,11 +11059,11 @@ function adminSettings(){
     + '<div class="field" style="margin-top:10px"><label for="pol-order">سياسة استرداد الطلبات المرفوضة</label><textarea id="pol-order" rows="3">'+esc(s2pol('orderRefund'))+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="savePolicies()">حفظ سياسة الاسترجاع ونصوصها</button></div></section>';
   h += '<div class="grid stat-grid" style="margin-top:16px">'
-    + statCard('ball','حجوزات ملاعب', dnDashMirror(S.bookings.filter(function(b){return b.status!=='cancelled';}).length), 'حجوزات مؤكدة مسجلة على المنصة')
+    + statCard('ball','حجوزات ملاعب', dnDashMirror(S.bookings.filter(function(b){return b.status==='confirmed';}).length), 'حجوزات مؤكدة مسجلة على المنصة')
     /* قسم الخروجات والألعاب (2026-12-09): عدّاد منفصل لحجوزات القسم —
        حجوزات أماكن الألعاب بس (حسب قسم النشاط)، لا كل S.bookings. */
-    + statCard('games','حجوزات الخروجات والألعاب', dnDashMirror(S.bookings.filter(function(b){ var _bb = bizOf(b.biz); return b.status!=='cancelled' && _bb && _bb.cat==='outings'; }).length), 'حجوزات أماكن ألعاب مؤكدة مسجلة على المنصة')
-    + statCard('food','حجوزات طاولات', dnDashMirror(S.tableBookings.filter(function(t){return t.status!=='cancelled';}).length), 'إجمالي العربونات: '+(dnDashMirror(0)==='…' ? '…' : (dnDashEgp(dnDashSum(S.tableBookings.filter(function(t){return t.status!=='cancelled';}), function(t){ return t.deposit; })) || 'غير متاح')))
+    + statCard('games','حجوزات الخروجات والألعاب', dnDashMirror(S.bookings.filter(function(b){ var _bb = bizOf(b.biz); return b.status==='confirmed' && _bb && _bb.cat==='outings'; }).length), 'حجوزات أماكن ألعاب مؤكدة مسجلة على المنصة')
+    + statCard('food','حجوزات طاولات', dnDashMirror(S.tableBookings.filter(function(t){return t.status!=='cancelled';}).length), 'إجمالي العربونات المدفوعة: '+(dnDashMirror(0)==='…' ? '…' : (dnDashEgp(dnDashSum(S.tableBookings.filter(function(t){return t.status!=='cancelled' && (t.paid || t.paymentStatus==='paid' || t.receiptStatus==='confirmed');}), function(t){ return t.deposit; })) || 'غير متاح')))
     + statCard('box','طلبات بتدفق التتبع الجديد', dnDashMirror(S.orders.filter(function(o){return o.flow==='v2';}).length), 'تم الاستلام ← تحضير ← مسؤول توصيل ← تسليم')
     + '</div>';
   /* تنبيهات واتساب — زرّا تفعيل/عدم تفعيل (Ahmed 2026-12-08 22:33):
@@ -12565,11 +12568,47 @@ var PAY_METHODS = [
 ];
 function methodLabel(id){ for(var i=0;i<PAY_METHODS.length;i++) if(PAY_METHODS[i].id===id) return PAY_METHODS[i].name; var srv = {vodafone_cash:'فودافون كاش', etisalat_cash:'اتصالات كاش', orange_cash:'أورانج كاش', instapay:'إنستا باي', bank_transfer:'تحويل بنكي', cash_on_delivery:'الدفع عند الاستلام', cash_on_site:'كاش في الموقع', card_gateway:'الدفع بالبطاقة', cash:'نقدي', wallet:'محفظة'}; return srv[id] || '—'; }
 function payStatusPill(st){
-  if(st==='success') return '<span class="pill pill-paid">ناجحة</span>';
+  /* PaymentStatus = awaiting_payment_confirmation|receipt_submitted|
+     paid|partially_paid|pending_cod|refunded (+ legacy payment-row
+     values success|pending|awaiting_confirmation|failed) — a real
+     paid/partial/cash state must never read «فاشلة». */
+  if(st==='success' || st==='paid') return '<span class="pill pill-paid">مدفوعة</span>';
+  if(st==='partially_paid') return '<span class="pill pill-conf">مدفوعة جزئيًا</span>';
+  if(st==='receipt_submitted') return '<span class="pill pill-conf">إيصال مُرسل بانتظار التأكيد</span>';
+  if(st==='pending_cod') return '<span class="pill pill-conf">كاش عند الاستلام</span>';
   if(st==='pending') return '<span class="pill pill-conf">معلّقة</span>';
-  if(st==='awaiting_confirmation') return '<span class="pill pill-conf">بانتظار تأكيد صاحب النشاط</span>';
+  if(st==='awaiting_confirmation' || st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار تأكيد صاحب النشاط</span>';
   if(st==='refunded') return '<span class="pill pill-grace">مُسترد</span>';
-  return '<span class="pill pill-late">فاشلة</span>';
+  if(st==='failed') return '<span class="pill pill-late">فاشلة</span>';
+  return '<span class="pill">—</span>';
+}
+/* display-audit: ONE truthful payment-state line for owner cards,
+   ops details and owner search — confirmed / partial (with the real
+   remaining balance) / receipt pending / receipt rejected / cash /
+   unpaid, from the entity's real paymentStatus + receiptStatus.
+   Unknown data is the neutral «—», never a guessed paid/unpaid. */
+function dnPaymentStateHTML(ent){
+  if(!ent) return '<span class="pill">—</span>';
+  var ps = ent.paymentStatus || null, rs = ent.receiptStatus || null;
+  var bal = (ent.balanceDue != null && Number(ent.balanceDue) > 0) ? Number(ent.balanceDue) : null;
+  var h = '';
+  if(rs === 'rejected' && ps !== 'paid') h = '<span class="pill pill-late">إيصال مرفوض</span>';
+  else if(ps === 'paid' || rs === 'confirmed') h = '<span class="pill pill-paid">دفع مؤكد</span>';
+  else if(ps === 'partially_paid') h = '<span class="pill pill-conf">مدفوع جزئيًا'+(bal ? ' — المتبقي '+egp(bal) : '')+'</span>';
+  else if(ps === 'receipt_submitted' || rs === 'pending') h = '<span class="pill pill-conf">إيصال مُرسل بانتظار التأكيد</span>';
+  else if(ps === 'pending_cod') h = '<span class="pill pill-conf">كاش عند الاستلام — لم يُحصَّل بعد</span>';
+  else if(ps === 'awaiting_payment_confirmation') h = '<span class="pill pill-conf">بانتظار الدفع وتأكيده</span>';
+  else if(ps === 'pending_payment' || ps === 'unpaid' || ps === 'not_paid') h = '<span class="pill pill-conf">غير مدفوع بعد</span>';
+  else if(ps === 'refunded') h = '<span class="pill pill-grace">مُسترد</span>';
+  else if(ps) h = '<span class="pill">—</span>';
+  else if(ent.paid === true) h = '<span class="pill pill-paid">دفع مؤكد</span>';
+  else if(ent.paid === false) h = '<span class="pill pill-conf">غير مدفوع بعد</span>';
+  else h = '<span class="pill">—</span>';
+  if(ent.receiptNumber) h += ' <span class="small muted">إيصال رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b></span>';
+  if(typeof safeUrl === 'function' && safeUrl(ent.receiptPhotoUrl, {image:true})) h += ' <a href="'+safeHref(ent.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>';
+  else if(ent.hasReceiptPhoto) h += ' <span class="small muted">صورة إيصال مرفقة</span>';
+  if(bal && ps !== 'partially_paid') h += ' <span class="small muted">المتبقي '+egp(bal)+'</span>';
+  return h;
 }
 function notify(to, text, biz, userId){
   /* userId: صاحب الإشعار تحديدًا — إشعار موافقة/رفض لا يظهر إلا لصاحبه */
@@ -15400,11 +15439,15 @@ function assignRole(empId){
    يُصفّى نصيًا على اسمه — الخادم الحقيقي يجب أن يسجّل employeeId. */
 function employeeById(id){ if(!id) return null; for(var i=0;i<S.employees.length;i++) if(S.employees[i].id===id) return S.employees[i]; return null; }
 function deptName(id){ if(!id) return '—'; var d = null; (S.departments||[]).forEach(function(x){ if(x.id===id) d=x; }); return d ? d.name : 'قسم محذوف'; }
-function empStatusLabel(st){ return {active:'نشط', suspended:'موقوف', onleave:'إجازة', terminated:'منتهٍ'}[st] || '—'; }
+function empStatusLabel(st){ return {active:'نشط', suspended:'موقوف', on_leave:'إجازة', onleave:'إجازة', terminated:'منتهٍ'}[st] || '—'; }
 function empStatusPill(st){
+  /* EmployeeAccountStatus = active|suspended|on_leave|terminated
+     (legacy local rows may carry 'onleave'). */
   if(st==='active') return '<span class="pill pill-paid">نشط</span>';
-  if(st==='onleave') return '<span class="pill pill-grace">إجازة</span>';
-  return '<span class="pill pill-late">موقوف</span>';
+  if(st==='on_leave' || st==='onleave') return '<span class="pill pill-grace">إجازة</span>';
+  if(st==='suspended') return '<span class="pill pill-late">موقوف</span>';
+  if(st==='terminated') return '<span class="pill pill-late">منتهٍ</span>';
+  return '<span class="pill">—</span>';
 }
 /* سجل نشاط الموظف: كل بنود سجل العمليات التي يرد فيها اسمه (إسناد دور، منح/
    سحب صلاحية تخصه، دخوله وضع «تصرّف كموظف»، إعادة تعيين كلمته…). */
@@ -16234,14 +16277,17 @@ function payMedNow(id){
 }
 function showMedReceipt(a){
   var d = doctorOf(a.doctorId); var b = bizOf(a.biz);
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تم تأكيد موعد الكشف</h3>'
+  var _medTitle = (a.status==='confirmed' || a.status==='completed' || a.paid || a.paymentStatus==='paid') ? 'تم تأكيد موعد الكشف' : ((a.paymentStatus==='receipt_submitted' || a.receiptStatus==='pending' || a.status==='awaiting_payment_confirmation') ? 'اتسجّل موعدك — بانتظار تأكيد الدفع' : 'اتسجّل موعدك — أكمل الدفع لتأكيده');
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+_medTitle+'</h3>'
     + '<div class="receipt"><h4>إيصال حجز موعد طبي — '+ltr(a.no)+'</h4>'
     + '<div class="kv"><span>الطبيب</span><b>'+esc(d?d.name:'')+' — '+esc(d?d.spec:'')+'</b></div>'
     + '<div class="kv"><span>العيادة</span><b>'+esc(b?b.name:'')+'</b></div>'
     + '<div class="kv"><span>الموعد</span><b>'+esc(a.date)+' — من '+fmtHour(medSlotFrom(a))+' إلى '+fmtHour(medSlotTo(a))+'</b></div>'
     + '<div class="kv"><span>اسم المريض</span><b>'+esc(a.patient)+'</b></div>'
     + '<div class="kv"><span>سبب الزيارة</span><b>'+esc(visitReasonLabel(a))+'</b></div>'
-    + '<div class="kv"><span>'+(a.visitReason==='followup' ? 'قيمة الإعادة المدفوعة' : 'قيمة الكشف المدفوعة')+'</span><b class="price">'+egp(a.fee)+'</b></div>'
+    + '<div class="kv"><span>'+((a.paid || a.paymentStatus==='paid') ? (a.visitReason==='followup' ? 'قيمة الإعادة المدفوعة' : 'قيمة الكشف المدفوعة') : (a.visitReason==='followup' ? 'قيمة الإعادة' : 'قيمة الكشف'))+'</span><b class="price">'+egp(a.fee)+'</b></div>'
+    + '<div class="kv"><span>حالة الدفع</span><b>'+dnPaymentStateHTML(a)+'</b></div>'
+    + '<div class="kv"><span>حالة الموعد</span><b>'+esc(orderStatusLabel(a.serverStatus||a.status))+'</b></div>'
     + ((a.visitReason==='followup' && a.followupAllowed!=null) ? '<div class="kv"><span>الإعادات المتبقية بعد هذه الزيارة</span><b>'+Math.max(0, a.followupAllowed - (a.followupUsed||0))+' من '+a.followupAllowed+'</b></div>' : '')
     + '<p class="small muted" style="margin:8px 0 0">بيانات المريض وسبب الزيارة تظهر للطبيب المعني بس؛ والإدارة ترى أعداد الحجوزات بس من غير أسماء. يظهر الموعد في «حجوزاتي» وفي لوحة الطبيب.</p>'+nextStepLine('med')+'</div>'
     + w3SentReceiptKV(a)
@@ -17209,10 +17255,14 @@ function confirmSvcBooking(pid){
 }
 /* ---------- 3 & 8. Listings (estate + classified) with admin review ---------- */
 function listingStatusPill(l){
+  /* AdStatus = pending|approved|rejected|stopped|banned — «stopped»
+     (موقوف) is not «مرفوض», and anything unknown is neutral. */
   if(l.status==='approved') return '<span class="pill pill-paid">منشور</span>';
   if(l.status==='pending') return '<span class="pill pill-conf">قيد المراجعة</span>';
+  if(l.status==='rejected') return '<span class="pill pill-late">مرفوض</span>';
+  if(l.status==='stopped') return '<span class="pill pill-conf">موقوف</span>';
   if(l.status==='banned') return '<span class="pill pill-late">محظور من الإدارة</span>';
-  return '<span class="pill pill-late">مرفوض</span>';
+  return '<span class="pill">—</span>';
 }
 /* أحمد 2026-12-09 (أرقام للمسجلين بس): النسخة الأولى من listingCard
    اتمسحت — كانت بتطبع رقم التواصل على طول (l.contact) من غير أي
@@ -19704,15 +19754,16 @@ function adminReports(){
   /* QA-fix M26/M14: admin reports show COUNTS only for medical appointments — never
      patient names or visit reasons (those are visible only to the treating doctor). */
   var medTotal = S.medAppts.length;
-  var medPaid = S.medAppts.filter(function(a){ return a.paid; }).length;
+  var medPaid = S.medAppts.filter(function(a){ return a.paid || a.paymentStatus==='paid'; }).length;
+  var medPartial = S.medAppts.filter(function(a){ return a.paymentStatus==='partially_paid'; }).length;
   var medConf = S.medAppts.filter(function(a){ return a.status==='confirmed'; }).length;
-  var medPend = S.medAppts.filter(function(a){ return a.status==='pending_payment' || a.status==='awaiting_payment_confirmation'; }).length;
+  var medPend = S.medAppts.filter(function(a){ return a.status==='pending_payment' || a.status==='awaiting_payment_confirmation' || a.status==='pending'; }).length;
   var medCanc = S.medAppts.filter(function(a){ return a.status==='cancelled'; }).length;
   h += '<div class="sec-head"><h2>حجوزات الأطباء — إحصاءات بس (بلا أسماء مرضى)</h2><span class="demo-badge">بيانات مرضى — سرية</span><span class="line"></span><p>'+medTotal+' حجز</p></div>'
     + '<p class="small muted" style="margin-top:0">حمايةً لخصوصية المرضى: تظهر هنا الأعداد بس. أسماء المرضى وأسباب الزيارة لا تظهر إلا للطبيب المعالج نفسه في لوحته.</p>'
     + '<div class="grid stat-grid">'
     + statCard('doc','إجمالي حجوزات الأطباء', dnDashMirror(medTotal), 'كل الحجوزات الطبية المسجلة')
-    + statCard('check','مؤكدة', dnDashMirror(medConf), 'منها '+(dnDashMirror(0)==='…' ? '…' : fmt(medPaid))+' مدفوعة')
+    + statCard('check','مؤكدة', dnDashMirror(medConf), 'منها '+(dnDashMirror(0)==='…' ? '…' : fmt(medPaid))+' مدفوعة بالكامل'+(medPartial ? ' و'+fmt(medPartial)+' مدفوعة جزئيًا' : ''))
     + statCard('clock','بانتظار الدفع / تأكيد الاستلام', dnDashMirror(medPend), 'لا تحجب الفترة حتى الدفع وتأكيد صاحب النشاط')
     + statCard('x','ملغاة', dnDashMirror(medCanc), 'حجوزات اتلغت')
     + '</div>';
@@ -20001,12 +20052,16 @@ var TICKET_KINDS = {order:'طلب', booking:'حجز', payment:'دفع', technica
 var TICKET_REOPEN_DAYS = 7;
 /* شارة حالة التذكرة (نفس أصناف pill المستعملة في الملف) */
 function ticketPill(st){
+  /* TicketStatus = new|under_review|in_progress|waiting_customer|
+     resolved|closed (reviewing/processing are legacy local values) —
+     an open ticket must never read «مغلقة». */
   if(st==='new') return '<span class="pill pill-new">جديدة</span>';
-  if(st==='reviewing') return '<span class="pill pill-conf">قيد المراجعة</span>';
-  if(st==='processing') return '<span class="pill pill-conf">قيد المعالجة</span>';
+  if(st==='under_review' || st==='reviewing') return '<span class="pill pill-conf">قيد المراجعة</span>';
+  if(st==='in_progress' || st==='processing') return '<span class="pill pill-conf">قيد المعالجة</span>';
   if(st==='waiting_customer') return '<span class="pill pill-grace">بانتظار المستخدم</span>';
   if(st==='resolved') return '<span class="pill pill-paid">تم الحل</span>';
-  return '<span class="pill pill-late">مغلقة</span>';
+  if(st==='closed') return '<span class="pill pill-late">مغلقة</span>';
+  return '<span class="pill">—</span>';
 }
 /* شارة أولوية التذكرة */
 function ticketPriorityPill(p){
@@ -20645,7 +20700,7 @@ function opsOpenBooking(refKind, refId){
   else{ var b = bizOf(r.biz); who = b ? b.name : ''; }
   var when = (r.date||'') + (r.start!==undefined ? ' — من '+fmtHour(r.start)+' إلى '+fmtHour(bkEndHour(r)) : '') + (r.time!==undefined && r.from===undefined ? ' — الساعة '+fmtHour(r.time) : '') + (r.from!==undefined ? ' — من '+fmtHour(r.from)+' إلى '+fmtHour(bkEndHour(r)) : '');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز '+(esc(r.no)||esc(r.id))+'</h3>'
-    + '<p><b>'+esc(who)+'</b> — الحالة: '+esc(orderStatusLabel(r.status))+' — '+(r.paid ? 'مدفوع' : 'غير مدفوع')+'</p>'
+    + '<p><b>'+esc(who)+'</b> — الحالة: '+esc(orderStatusLabel(r.status))+' — حالة الدفع: '+dnPaymentStateHTML(r)+'</p>'
     /* R64-followup-4 — نفس فجوة حوار المالك: حجز الخدمة/الدرس بلا
        عنوان وبلا نوع هنا أيضًا (يُفتح من قفزة البحث برقم الحجز). */
     + (r.title ? '<p><b>'+esc(r.title)+'</b>'+(r.type ? ' — '+esc(svcTypeLabel(r.type)) : '')+'</p>' : '')
@@ -27454,7 +27509,8 @@ function saveProduct(ev){
 function reviewPill(p){
   if(p.reviewStatus==='pending') return '<span class="pill pill-conf">قيد مراجعة الإدارة — لا يظهر للمستخدمين بعد</span>';
   if(p.reviewStatus==='rejected') return '<span class="pill pill-late">رفضته الإدارة — عدّله وأعد إرساله</span>';
-  return '<span class="pill pill-paid">معتمد ومنشور</span>';
+  if(p.reviewStatus==='approved') return '<span class="pill pill-paid">معتمد ومنشور</span>';
+  return '<span class="pill">—</span>';
 }
 
 /* ---------- تبويب المالك: مراجعة المنتجات والأنشطة الجديدة قبل ظهورها ---------- */
@@ -40235,6 +40291,7 @@ function w4OpsShowOrder(orderId){
        يُكتب جنبه مين اللي لغاه والسبب. */
     + (((o.status==='cancelled') && (o.cancelledByName || o.cancelReason)) ? '<div class="kv"><span>ألغاه</span><b>' + esc(o.cancelledByName || '—') + '</b></div>' + (o.cancelReason ? '<div class="kv"><span>سبب الإلغاء</span><b>' + esc(cancelReasonLabel(o.cancelReason)) + '</b></div>' : '') : '')
     + '<div class="kv"><span>الإجمالي</span><b class="price">' + egp(o.total || 0) + '</b></div>'
+    + '<div class="kv"><span>حالة الدفع</span><b>' + dnPaymentStateHTML(o) + '</b></div>'
     + '<div class="kv"><span>وقت الإنشاء</span><b>' + esc(o.time || '') + '</b></div>'
     + (function(){ var _tl = ''; try{ _tl = w4OrderTicketLinkHTML(o.serverId || o.id, o.no); }catch(e){} return _tl ? '<div class="kv"><span>تذكرة الدعم</span><b>' + _tl + '</b></div>' : ''; })()
     + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
@@ -40263,7 +40320,8 @@ function w4OpsShowBooking(bookingId){
     + '<div class="kv"><span>التاريخ</span><b>' + esc(bk.date || '') + '</b></div>'
     + (bkFromH !== undefined ? '<div class="kv"><span>الوقت</span><b>من ' + fmtHour(bkFromH) + (bkToH !== undefined && bkToH !== null && !isNaN(bkToH) ? ' إلى ' + fmtHour(bkToH) : '') + '</b></div>' : '')
     + '<div class="kv"><span>الحالة</span><b>' + esc(orderStatusLabel(bk.status)) + '</b></div>'
-    + '<div class="kv"><span>المبلغ</span><b class="price">' + egp(bk.total || bk.fee || 0) + '</b></div>'
+    + '<div class="kv"><span>المبلغ</span><b class="price">' + egp(bk.total || bk.fee || bk.deposit || bk.price || 0) + '</b></div>'
+    + '<div class="kv"><span>حالة الدفع</span><b>' + dnPaymentStateHTML(bk) + '</b></div>'
     + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
 function w4OpsOpenTicket(ticketId){
@@ -42282,10 +42340,16 @@ function w4DirRolePill(u){
    pending account can never again read as simply «نشط», and a suspended
    but activated account can never again read as merely «مفعّل». */
 function w4StatusLabelAr(st){
-  return st === 'suspended' ? 'موقوف مؤقت' : (st === 'banned' ? 'محظور' : 'نشط');
+  /* display-audit: UserStatus = active|blocked|suspended|banned — a
+     blocked user must never read «نشط», and an unknown value is the
+     neutral «—», never a green success. */
+  return ({active:'نشط', suspended:'موقوف مؤقت', blocked:'محظور', banned:'محظور'})[st] || '—';
 }
 function w4StatusPill(st){
-  return st === 'suspended' ? '<span class="pill pill-conf">موقوف مؤقت</span>' : (st === 'banned' ? '<span class="pill pill-late">محظور</span>' : '<span class="pill pill-paid">نشط</span>');
+  if(st === 'active') return '<span class="pill pill-paid">نشط</span>';
+  if(st === 'suspended') return '<span class="pill pill-conf">موقوف مؤقت</span>';
+  if(st === 'blocked' || st === 'banned') return '<span class="pill pill-late">محظور</span>';
+  return '<span class="pill">—</span>';
 }
 function w4ActivationLabel(u){
   /* R44: activation is NOT the account status. 'pending' iff NEITHER
@@ -42294,7 +42358,11 @@ function w4ActivationLabel(u){
      activationStatus. null when the record carries no activation info
      at all: render nothing rather than guess. */
   if(!u) return null;
-  if(u.activationStatus) return u.activationStatus === 'pending' ? 'بانتظار التفعيل' : 'مفعّل';
+  if(u.activationStatus){
+    if(u.activationStatus === 'pending') return 'بانتظار التفعيل';
+    if(u.activationStatus === 'active') return 'مفعّل';
+    return null; /* unknown activation value: render nothing, never guess «مفعّل» */
+  }
   if(u.emailVerified === false && u.phoneVerified === false) return 'بانتظار التفعيل';
   if(u.emailVerified === true || u.phoneVerified === true) return 'مفعّل';
   return null;
@@ -42302,7 +42370,9 @@ function w4ActivationLabel(u){
 function w4ActivationPill(u){
   var label = w4ActivationLabel(u);
   if(!label) return '';
-  return label === 'بانتظار التفعيل' ? '<span class="pill pill-late">بانتظار التفعيل</span>' : '<span class="pill pill-paid">مفعّل</span>';
+  if(label === 'بانتظار التفعيل') return '<span class="pill pill-late">بانتظار التفعيل</span>';
+  if(label === 'مفعّل') return '<span class="pill pill-paid">مفعّل</span>';
+  return '<span class="pill">—</span>';
 }
 function w4DirRowHTML(u){
   var uid = (u && (u.id || u.userId || u.user_id)) || '';
@@ -48589,8 +48659,11 @@ function adminOrdersBookings(){
         /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب
            ملغي يُكتب جنبه مين اللي لغاه والسبب. */
         + ((o.status==='cancelled' && (o.cancelledByName || o.cancelReason)) ? '<span class="small muted">ألغاه ' + esc(o.cancelledByName || '—') + (o.cancelReason ? ' — السبب: ' + esc(cancelReasonLabel(o.cancelReason)) : '') + '</span><br />' : '')
-        + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '')
-        + '</div><div class="row-actions">' + (hasCode('orders.update_status') ? w45OrderStatusSelect(o, sid) : '') + (hasCode('orders.cancel') ? '<button class="btn btn-soft btn-sm" onclick="w45AskCancelOrder(\'' + sid + '\')">إلغاء الطلب</button>' : '') + ((S.isOwner && !actingAs) ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">امسح نهائي</button>' : '') + '</div></div>';
+        + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '') + '<br />'
+        + '<span class="small muted">حالة الدفع: </span>' + dnPaymentStateHTML(o)
+        /* display-audit: cancel only where the server accepts it
+           (never for a delivered/cancelled order). */
+        + '</div><div class="row-actions">' + (hasCode('orders.update_status') ? w45OrderStatusSelect(o, sid) : '') + ((hasCode('orders.cancel') && o.status!=='delivered' && o.status!=='cancelled') ? '<button class="btn btn-soft btn-sm" onclick="w45AskCancelOrder(\'' + sid + '\')">إلغاء الطلب</button>' : '') + ((S.isOwner && !actingAs) ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">امسح نهائي</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }
@@ -48626,11 +48699,17 @@ function adminOrdersBookings(){
       }
       var when = (x.date || '') + (bkStartH !== undefined ? ' — من ' + fmtHour(bkStartH) + (bkEndH !== undefined && !isNaN(bkEndH) ? ' إلى ' + fmtHour(bkEndH) : '') : '');
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('booking', x.id) : (x.serverId || x.id);
-      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + ((g.kind==='svc' || g.kind==='orphan') && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill pill-new">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : '—') + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
+      var _stCls = x.status==='confirmed' ? 'pill-paid' : ((x.status==='cancelled' || x.status==='rejected') ? 'pill-late' : ((x.status==='completed' || x.status==='attended' || x.status==='done') ? 'pill-done' : ((x.status==='pending_payment' || x.status==='awaiting_payment_confirmation' || x.status==='pending') ? 'pill-conf' : 'pill-new')));
+      h += '<div class="card row-card" style="cursor:pointer" onclick="w4OpsShowBooking(\'' + sid + '\')"><div class="grow"><b class="t">' + esc(g.label) + (g.kind==='svc' && x.type ? ' — ' + esc(svcTypeLabel(x.type)) : '') + ((g.kind==='svc' || g.kind==='orphan') && x.title ? ' — «' + esc(x.title) + '»' : '') + ' — ' + esc(x.customer || x.patient || 'غير معروف') + (who ? ' — «' + esc(who) + '»' : '') + '</b> <span class="pill ' + _stCls + '">' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(x.status) : '—') + '</span> <span class="demo-badge">' + esc(x.no || x.id) + '</span><br />'
         + '<span class="small muted">' + esc(x.customer || x.patient || '—') + (who ? ' — ' + esc(who) : '') + (when ? ' — ' + esc(when) : '') + '</span><br />'
         + w47BookingContactHTML(x)
-        + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b>'
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w4OpsShowBooking(\'' + sid + '\')">فتح الحجز</button>' + (hasCode('bookings.cancel') ? '<button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45AskCancelBooking(\'' + sid + '\')">إلغاء الحجز</button>' : '') + (hasCode('bookings.confirm_payment') ? '<button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45CompleteBooking(\'' + sid + '\')">تأكيد إتمام الحجز</button>' : '') + ((S.isOwner && !actingAs) ? '<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();w7AskDeleteBooking(\'' + sid + '\')">امسح نهائي</button>' : '') + '</div></div>';
+        + '<span class="small">القيمة: </span><b class="price">' + egp(val || 0) + '</b><br />'
+        + '<span class="small muted">حالة الدفع: </span>' + dnPaymentStateHTML(x)
+        /* display-audit: complete only a confirmed booking (the only
+           state POST /bookings/:id/complete accepts); cancel never
+           for a terminal booking (cancelled/completed/no_show and
+           their local attended/done translations). */
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w4OpsShowBooking(\'' + sid + '\')">فتح الحجز</button>' + ((hasCode('bookings.cancel') && ['cancelled','completed','no_show','attended','done'].indexOf(x.status)===-1) ? '<button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45AskCancelBooking(\'' + sid + '\')">إلغاء الحجز</button>' : '') + ((hasCode('bookings.confirm_payment') && x.status==='confirmed') ? '<button class="btn btn-soft btn-sm" onclick="event.stopPropagation();w45CompleteBooking(\'' + sid + '\')">تأكيد إتمام الحجز</button>' : '') + ((S.isOwner && !actingAs) ? '<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();w7AskDeleteBooking(\'' + sid + '\')">امسح نهائي</button>' : '') + '</div></div>';
     });
     h += '</div>';
   });
@@ -51130,9 +51209,13 @@ function w45SaveVendor(bizId){
 /* --- F3: owner cancel + status control (orders / bookings) --- */
 function w45OrderStatusSelect(o, sid){
   var labels = (typeof ORDER_STATUS_LABELS !== 'undefined' && ORDER_STATUS_LABELS) ? ORDER_STATUS_LABELS : {awaiting_payment_confirmation: 'بانتظار تأكيد الدفع', new: 'جديد', confirmed: 'مؤكد', preparing: 'قيد التجهيز', with_courier: 'مع المندوب', on_way: 'في الطريق', delivered: 'تم التوصيل', cancelled: 'ملغي'};
-  var cur = o.status || 'new';
+  var cur = o.serverStatus || o.status || 'new';
+  /* display-audit: offer ONLY the transitions the server accepts
+     (order-workflow ORDER_TRANSITIONS) — never every label key. */
+  var TRANS = {awaiting_payment_confirmation:['awaiting_payment_confirmation','confirmed','cancelled'], new:['new','confirmed','preparing','cancelled'], confirmed:['confirmed','preparing','with_courier','on_way','delivered','cancelled'], preparing:['preparing','with_courier','on_way','delivered'], with_courier:['with_courier','on_way','delivered'], on_way:['on_way','delivered'], delivered:['delivered'], cancelled:['cancelled']};
+  var opts = TRANS[cur] || [cur];
   var h = '<select onchange="w45SetOrderStatus(\'' + sid + '\', this.value, this)" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 7px;background:var(--surface);font-size:12px" aria-label="حالة الطلب">';
-  Object.keys(labels).forEach(function(k){ h += '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + labels[k] + '</option>'; });
+  opts.forEach(function(k){ h += '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + (labels[k] || '—') + '</option>'; });
   return h + '</select>';
 }
 function w45SetOrderStatus(sid, st, el){
@@ -52046,7 +52129,8 @@ function adminReceiptReview(){
 function wrcStatusBadge(st){
   if(st === 'overdue') return '<span class="badge badge-red">متأخر</span>';
   if(st === 'due_soon') return '<span class="badge badge-amber">قرب موعده</span>';
-  return '<span class="badge badge-green">مستحق</span>';
+  if(st === 'due') return '<span class="badge badge-green">مستحق</span>';
+  return '<span class="badge">—</span>';
 }
 /* فحص إشعارات المستحقات (متابعة الشريحة — قاعدة الإشعارات العامة
    Ahmed 2026-12-08 22:26): زر إدارة بس (الدالة نفسها ترفض بلا
@@ -54142,6 +54226,19 @@ var DICT = {
     'مؤكد':'Confirmed','ملغي':'Cancelled','مرفوض':'Rejected','نشط':'Active','موقوف':'Suspended','محظور':'Blocked',
     'قيد المراجعة':'Under review','مدفوع':'Paid','غير مدفوع':'Unpaid','بانتظار الدفع':'Awaiting payment',
     'بانتظار الاعتماد':'Awaiting approval','بانتظار تأكيد استلام الدفع':'Awaiting payment confirmation',
+    'بانتظار الدفع وتأكيده':'Awaiting payment and its confirmation','إيصال مُرسل بانتظار التأكيد':'Receipt sent — awaiting confirmation',
+    'كاش عند الاستلام':'Cash on delivery','كاش عند الاستلام — لم يُحصَّل بعد':'Cash on delivery — not collected yet',
+    'دفع مؤكد':'Payment confirmed','إيصال مرفوض':'Receipt rejected','صورة إيصال مرفقة':'Receipt photo attached',
+    'بانتظار دفع صاحب النشاط':'Awaiting vendor payment','بانتظار تأكيد العميل':'Awaiting customer confirmation',
+    'بانتظار مراجعة الإدارة للإثبات':'Awaiting admin proof review','تمت التسوية':'Settled','في قائمة الانتظار':'Waitlisted',
+    'إجمالي العربونات المدفوعة:':'Total deposits paid:','قيمة الطلب — كاش عند الاستلام':'Order value — cash on delivery',
+    'المبلغ المستحق الآن':'Amount due now','الباقي':'Balance','قيمة الكشف':'Consultation fee','قيمة الإعادة':'Follow-up fee',
+    'حالة الموعد':'Appointment status','اتسجّل حجزك — بانتظار تأكيد الدفع':'Your booking is recorded — awaiting payment confirmation',
+    'اتسجّل حجزك — أكمل الدفع لتأكيده':'Your booking is recorded — complete payment to confirm it',
+    'اتسجّل حجز طاولتك — بانتظار تأكيد الدفع':'Your table booking is recorded — awaiting payment confirmation',
+    'اتسجّل حجز طاولتك — أكمل دفع العربون لتأكيده':'Your table booking is recorded — pay the deposit to confirm it',
+    'اتسجّل موعدك — بانتظار تأكيد الدفع':'Your appointment is recorded — awaiting payment confirmation',
+    'اتسجّل موعدك — أكمل الدفع لتأكيده':'Your appointment is recorded — complete payment to confirm it',
     'تم الاستلام':'Received','في الطريق':'On the way','خرج للتوصيل':'Out for delivery','تم التسليم':'Delivered',
     'مكتمل':'Completed','قيد التحضير':'Preparing','قيد التنفيذ':'In progress','مفتوح':'Open','مغلق':'Closed',
     'متاح':'Available','متاحة':'Available','غير متاح':'Unavailable','معتمد':'Approved','مقبول':'Accepted',
