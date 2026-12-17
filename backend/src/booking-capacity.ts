@@ -29,8 +29,19 @@ export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
  *  Vendor.paymentMode في entities.ts). الوضع الافتراضي لتاجر لسه
  *  محددش: كله أونلاين. stagedReceiptExpectation وstageConfirmedReceipt
  *  بيقروا الوضع من التاجر (أو من لقطة الحجز)، مش من نوع المورد. */
-export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | string | null }): boolean {
+export function isStaleAwaitingBooking(b: {
+  status: string; createdAt?: Date | string | null;
+  receiptStatus?: string | null; paymentStatus?: string | null;
+}): boolean {
   if (b.status !== 'awaiting_payment_confirmation') return false;
+  // Gap-ops B (2026-12-17): a PENDING receipt means the customer HAS
+  // paid and the vendor may still confirm — the slot must NOT be
+  // freed at 24h (expireStaleAwaitingBookings already excludes such
+  // rows; the capacity/availability checks freeing them let a second
+  // booking take the slot, then the late receipt confirmation
+  // double-booked it). The hold ends when the vendor confirms or
+  // rejects the receipt, not on the 24h clock.
+  if (b.receiptStatus === 'pending' || b.paymentStatus === 'receipt_submitted') return false;
   if (!b.createdAt) return false;
   const t = b.createdAt instanceof Date ? b.createdAt.getTime() : Date.parse(String(b.createdAt));
   if (Number.isNaN(t)) return false;
@@ -79,7 +90,7 @@ export function shiftDateStr(date: string, days: number): string {
 }
 
 export function capacityAllows(
-  live: Array<{ startTime: string; endTime?: string | null; hoursCount?: number | null; createdAt?: Date | string | null; status: string; startMin?: number; endMin?: number }>,
+  live: Array<{ startTime: string; endTime?: string | null; hoursCount?: number | null; createdAt?: Date | string | null; status: string; receiptStatus?: string | null; paymentStatus?: string | null; startMin?: number; endMin?: number }>,
   startMin: number, endMin: number, capHalf: number, capHour: number,
 ): boolean {
   const countIn = (wStart: number, wEnd: number): number => {
@@ -110,7 +121,7 @@ export function capacityAllows(
  *  الإنشاء وإعادة الجدولة، وإلا حجزين متزامنين في نفس الفترة
  *  بأوقات مختلفة يعدّوا مع بعض (فحص السعة بالساعة لا يراهما). */
 export function hallPeriodClash(
-  live: Array<{ id?: string; startTime: string; status: string; createdAt?: Date | string | null }>,
+  live: Array<{ id?: string; startTime: string; status: string; createdAt?: Date | string | null; receiptStatus?: string | null; paymentStatus?: string | null }>,
   startTime: string,
   nightFromHour?: number | null,
   excludeId?: string,

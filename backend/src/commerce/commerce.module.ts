@@ -2237,7 +2237,9 @@ export class CommerceService {
     // fake number is never stored on the delivery job.
     const deliveryPhone = realPhone(o.deliveryPhone)
       ?? realPhone(addr?.phone)
-      ?? realPhone((await this.users.findOne({ where: { id: o.userId } }))?.phone) ?? undefined;    if (o.deliveryGroupId) {
+      ?? realPhone((await this.users.findOne({ where: { id: o.userId } }))?.phone) ?? undefined;
+    let missedNearJoin = false;
+    if (o.deliveryGroupId) {
       const siblings = await this.orders.find({
         where: { deliveryGroupId: o.deliveryGroupId, userId: o.userId },
       });
@@ -2245,26 +2247,69 @@ export class CommerceService {
       if (sibIds.length) {
         const candidates = await this.deliveries.find({ where: sibIds.map((id) => ({ orderId: id })) });
         for (const d of candidates) {
-          if (!['pending', 'accepted', 'picked_up', 'on_way'].includes(d.status)) continue;
           const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
           if (groupIds.includes(o.id)) return d; // already riding this job
           const groupOrders = await this.orders.find({ where: groupIds.map((id) => ({ id })) });
           const groupVendors = await this.vendors.find({ where: groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x).map((id) => ({ id })) });
           const points = [...groupVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
           // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
-          if (allMerchantsNear(points, await this.zoneKeywords())) {
-            d.groupOrderIds = [...new Set([...groupIds, o.id])];
-            await this.deliveries.save(d);
+          if (!allMerchantsNear(points, await this.zoneKeywords())) continue;
+          // Gap-ops A (2026-12-17): a NEW joiner may only board a job
+          // that has not picked anything up yet (pending/accepted).
+          // Joining a picked_up/on_way job would add an order the
+          // courier never collected to a trip already under way (and
+          // zero its fee) — it gets its own independent job below,
+          // with its own leg fee restored (missedNearJoin).
+          if (!['pending', 'accepted'].includes(d.status)) {
+            if (['picked_up', 'on_way', 'delivered'].includes(d.status)) missedNearJoin = true;
+            continue;
+          }
+          {
+            // Atomic append guarded on the joinable status: a full
+            // save(d) from this stale read could revert a courier
+            // stage that landed meanwhile (accepted -> picked_up)
+            // or drop a member another joiner just appended. The
+            // CAS loser (job picked up in between) falls through
+            // and creates its own job instead of boarding.
+            const joined: Array<{ groupOrderIds: string[]; status: string }> =
+              await this.deliveries.query(
+                `UPDATE deliveries
+                    SET "groupOrderIds" = CASE
+                          WHEN "groupOrderIds" @> $2::jsonb THEN "groupOrderIds"
+                          ELSE "groupOrderIds" || $2::jsonb END,
+                        "updatedAt" = now()
+                  WHERE id = $1 AND status IN ('pending', 'accepted')
+                  RETURNING "groupOrderIds", status`,
+                [d.id, JSON.stringify([o.id])],
+              );
+            if (!joined.length) { missedNearJoin = true; continue; }
+            d.groupOrderIds = joined[0].groupOrderIds;
+            d.status = joined[0].status as Delivery['status'];
             // Fix round 15 follow-up (B-R12): the joiner stores no fee
             // at all in a NEAR group — the anchor carries the group's
             // single fee (cashOnDeliveryFee was already zeroed here;
             // deliveryFee now too, so the two fields never disagree).
+            // Partial update only: save(o) would write this stale
+            // copy's status over a transition that landed meanwhile.
             o.cashOnDeliveryFee = 0;
             o.deliveryFee = 0;
-            await this.orders.save(o);
+            await this.orders.update({ id: o.id }, { cashOnDeliveryFee: 0, deliveryFee: 0 });
             return d;
           }
         }
+      }
+    }
+    // Gap-ops A: the near-group trip this order was priced into
+    // (fee 0 — the anchor carried the single fee) has already left,
+    // so its independent job needs its own leg fee restored, like a
+    // FAR leg (repriceGroupLegs). Partial update — never save(o)
+    // over a status that may have moved meanwhile.
+    if (missedNearJoin && Number(o.cashOnDeliveryFee ?? 0) <= 0 && Number(o.deliveryFee ?? 0) <= 0) {
+      const leg = await this.deliveryFeeForRoute(vendor.area ?? vendor.city ?? null, o.place);
+      if (leg.fee > 0) {
+        o.cashOnDeliveryFee = leg.fee;
+        o.deliveryFee = leg.fee;
+        await this.orders.update({ id: o.id }, { cashOnDeliveryFee: leg.fee, deliveryFee: leg.fee });
       }
     }
     // بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): لحظة الجاهزية
@@ -4405,6 +4450,32 @@ export class CommerceService {
     if (!(ORDER_STATUSES as readonly string[]).includes(status)) {
       throw new BadRequestException(`حالة طلب غير معروفة: ${status}`);
     }
+    // Gap-ops A (2026-12-17): an invalid prepMinutes is rejected
+    // BEFORE any change. It used to be validated only after the
+    // status claim, history, delivery creation and notifications —
+    // the vendor got a 400 for a confirmation that had already
+    // happened. Validated here, applied below as before.
+    let prepMinutesOverride: number | null = null;
+    if ((status === 'confirmed' || status === 'preparing')
+      && opts.prepMinutes !== undefined && opts.prepMinutes !== null) {
+      prepMinutesOverride = clampPrepMinutes(opts.prepMinutes);
+      if (prepMinutesOverride == null) {
+        throw new BadRequestException('وقت التحضير لازم يكون عددًا صحيحًا بين 0 و480 دقيقة');
+      }
+    }
+    // Gap-ops A (2026-12-17): PATCH delivered on an already-delivered
+    // order is idempotent — return it as-is with NO second history
+    // row, deliveredAt rewrite, or delivered notification (the old
+    // path re-ran the whole delivered branch on every repeat).
+    if (status === 'delivered' && o.status === 'delivered') {
+      // …unless a live delivery row still needs completing (an
+      // inconsistent state another path left behind) — then the
+      // normal branch below finishes it instead of trapping it.
+      const liveJob = await this.findDeliveryForOrder(o);
+      if (!liveJob || ['delivered', 'cancelled'].includes(liveJob.status)) {
+        return this.presentOrderLoaded(o);
+      }
+    }
     if (['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered'].includes(status)
       && ['awaiting_payment_confirmation', 'receipt_submitted'].includes(o.paymentStatus)) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
@@ -4495,6 +4566,42 @@ export class CommerceService {
     // ممنوع كما في doCancelOrder (الطلب اتجهز فعلًا).
     if (status === 'cancelled' && ['preparing', 'with_courier', 'on_way'].includes(statusBefore)) {
       throw new BadRequestException('لا يمكن إلغاء الطلب بعد بدء التجهيز — الطلب قيد التجهيز أو التوصيل');
+    }
+    // Gap-ops A (2026-12-17): the order status can lag the delivery
+    // job (courier picked up / is on his way while the order still
+    // reads confirmed/preparing) — the job is the truth about who
+    // holds the goods, so PATCH-cancel checks it too, exactly like
+    // doCancelOrder now does.
+    if (status === 'cancelled' && statusBefore !== 'cancelled') {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way'].includes(dj.status)) {
+        throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم مسؤول التوصيل أو الدعم');
+      }
+    }
+    // Gap-ops A (2026-12-17): the vendor may not PATCH 'delivered'
+    // over a courier who is on his way carrying the goods — least
+    // of all while the delivery code is locked after wrong attempts
+    // (that escalation is the owner's to unlock; a vendor-side
+    // delivered mark silently bypassed it and completed the job).
+    // Delivery completes through the customer's code confirmation.
+    // Pickup orders and jobs with no active courier keep the old
+    // vendor hand-over path. The owner may still force it with an
+    // explicit {force: true} (audited, same contract as above).
+    if (status === 'delivered' && statusBefore !== 'delivered' && o.deliveryType !== 'pickup') {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && dj.status === 'on_way' && (dj.courierId || dj.deliveryCodeLockedAt)) {
+        const dbUser = statusActorKind === 'admin'
+          ? await this.users.findOne({ where: { id: user.id } }) : null;
+        if (!opts.force || !dbUser || dbUser.role !== 'admin') {
+          throw new ConflictException(dj.deliveryCodeLockedAt
+            ? 'كود التسليم مقفل والمندوب في الطريق بالطلب — التسليم بيتم بكود العميل بعد فك القفل من الإدارة، مش بعلامة تسليم من النشاط'
+            : 'المندوب في الطريق بالطلب دلوقتي — التسليم بيتم بتأكيد كود العميل عند الوصول، مش بعلامة تسليم من النشاط');
+        }
+        await this.audit.save(this.audit.create({
+          actorId: user.id, action: 'order.delivered_over_courier_forced', resourceType: 'order',
+          resourceId: o.id, details: { orderNumber: o.orderNumber, deliveryId: dj.id, codeLocked: !!dj.deliveryCodeLockedAt },
+        }));
+      }
     }
     // Finance audit #16: delivered is terminal — PATCH must not flip
     // it to cancelled (sale erased + stock restored after receipt).
@@ -4646,9 +4753,8 @@ export class CommerceService {
     // الطلب عند التأكيد/التجهيز — يُعيد حساب جاهزية المهمة. يسري فقط
     // والمهمة لسه pending (لم يقبلها مندوب بعد)؛ بعد القبول لا يتغير
     // وقت الجاهزية الذي قبله المندوب على أساسه. قيمة غير صالحة = 400.
-    if ((status === 'confirmed' || status === 'preparing') && opts.prepMinutes !== undefined && opts.prepMinutes !== null) {
-      const pm = clampPrepMinutes(opts.prepMinutes);
-      if (pm == null) throw new BadRequestException('وقت التحضير لازم يكون عددًا صحيحًا بين 0 و480 دقيقة');
+    if (prepMinutesOverride != null) {
+      const pm = prepMinutesOverride;
       const dj = await this.findDeliveryForOrder(o);
       if (dj && dj.status === 'pending') {
         dj.prepMinutes = pm;
@@ -5182,6 +5288,19 @@ export class CommerceService {
     if (!opts.autoApprove && o.userId === user.id && !o.isOpenRequest
       && ['with_courier', 'on_way'].includes(o.status)) {
       throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم النشاط أو الدعم');
+    }
+    // Gap-ops A (2026-12-17): both guards above read only the ORDER
+    // status, which can lag the delivery job — a courier who has
+    // picked the goods up (picked_up/on_way) while the order still
+    // reads confirmed/preparing left customer-cancel and vendor-
+    // refuse wide open: full refund + restock while the courier
+    // carries the goods. The job's stage is the truth; once he
+    // holds the goods, neither side cancels/refuses here.
+    {
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && ['picked_up', 'on_way'].includes(dj.status)) {
+        throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم النشاط أو الدعم');
+      }
     }
     const statusBefore = o.status;
     const dispatched = await this.orderWasDispatched(o);
@@ -6869,6 +6988,84 @@ export class CommerceService {
     };
   }
 
+
+  /** Gap-ops B (2026-12-17) — re-validate an AWAITING booking's slot
+   *  before a receipt confirmation flips it to confirmed. The 24h
+   *  hold used to free the slot even with a pending receipt
+   *  (isStaleAwaitingBooking ignored receiptStatus), so a second
+   *  booking could take it and the late confirmation double-booked
+   *  the resource; a confirmation after the appointment time had
+   *  passed was likewise accepted. The stale rule now keeps a
+   *  pending-receipt hold, and this recheck is the second line:
+   *  past appointment or a slot that no longer fits the resource
+   *  capacity (field overlap / hall period / rental day / capacity
+   *  windows / lesson capacity — the same rules createBooking
+   *  applies) is a 409 and the receipt stays pending for the vendor
+   *  to reject/refund. Already-confirmed bookings (staged balance)
+   *  skip it: their slot is already theirs. */
+  private async assertAwaitingBookingSlotStillFree(b: Booking, vendor: Vendor | null) {
+    if (b.status !== 'awaiting_payment_confirmation') return;
+    const date = String(b.date).slice(0, 10);
+    if (bookingPastError(date, b.startTime, cairoTodayStr(), cairoNowMinutes())) {
+      throw new ConflictException('موعد الحجز ده فات خلاص — مينفعش تأكيد الإيصال، ارفضه وسوِّ المبلغ مع العميل');
+    }
+    // Doctor emergency regroup/insert deliberately exceeds the
+    // hour capacity at the doctor's discretion (Ahmed 2026-12-16) —
+    // such a booking's receipt must still confirm; only the past
+    // check above applies to it.
+    if ((b as Booking).emergencyRecovery) return;
+    const clash = 'الفترة دي اتحجزت خلاص لحجز تاني — مينفعش تأكيد الإيصال، ارفضه وسوِّ المبلغ مع العميل';
+    const { startMin, endMin } = bookingInterval(b, 0);
+    if (!b.resourceId) {
+      // Service booking: only lessons carry a capacity rule.
+      if (!vendor || !(await this.isLessonBooking(vendor))) return;
+      const lessonRes = await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } });
+      const cap = lessonRes ? resourceCapacity(lessonRes) : { half: 1, hour: 1 };
+      const live: Array<Booking & { startMin: number; endMin: number }> = [];
+      for (const off of [-1, 0, 1]) {
+        const rows = await this.bookings.find({
+          where: { vendorId: vendor.id, date: shiftDateStr(date, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+        });
+        live.push(...rows.filter((x) => x.id !== b.id).map((x) => ({ ...x, ...bookingInterval(x, off) })));
+      }
+      if (!capacityAllows(live, startMin, endMin, cap.half, cap.hour)) {
+        throw new ConflictException(clash);
+      }
+      return;
+    }
+    const r = await this.resources.findOne({ where: { id: b.resourceId } });
+    if (!r) return;
+    const live = (await this.bookings.find({
+      where: { resourceId: r.id, date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
+    })).filter((x) => x.id !== b.id);
+    if (r.type === 'hall' && hallPeriodClash(live, b.startTime, r.nightFromHour, b.id)) {
+      throw new ConflictException(clash);
+    }
+    if (r.type === 'rental') {
+      if (live.some((x) => !isStaleAwaitingBooking(x))) throw new ConflictException(clash);
+      return;
+    }
+    const liveShifted = [...live.map((x) => ({ ...x, ...bookingInterval(x, 0) }))];
+    for (const off of [-1, 1]) {
+      const rows = await this.bookings.find({
+        where: { resourceId: r.id, date: shiftDateStr(date, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+      });
+      liveShifted.push(...rows.filter((x) => x.id !== b.id)
+        .map((x) => ({ ...x, ...bookingInterval(x, off) })));
+    }
+    if (r.type === 'field') {
+      for (const ex of liveShifted) {
+        if (isStaleAwaitingBooking(ex)) continue;
+        if (startMin < ex.endMin && ex.startMin < endMin) throw new ConflictException(clash);
+      }
+      return;
+    }
+    const cap = resourceCapacity(r);
+    if (!capacityAllows(liveShifted, startMin, endMin, cap.half, cap.hour)) {
+      throw new ConflictException(clash);
+    }
+  }
+
   /** Vendor confirms he RECEIVED the payment for a submitted booking
    *  receipt — the booking becomes confirmed (preparation / the
    *  appointment starts). Idempotent replay returns as-is. */
@@ -6947,11 +7144,12 @@ export class CommerceService {
     const crResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const crVendorId = await this.vendorIdForBooking(b);
     const crVendor = crVendorId ? await this.vendors.findOne({ where: { id: crVendorId } }) : null;
+    await this.assertAwaitingBookingSlotStillFree(b, crVendor);
     this.stageConfirmedReceipt(b, crResource, crVendor);
     // R3 F1a — conditional claim on the pending receipt: the staged
     // money moves exactly once even across processes.
     const claim = await this.bookings.update(
-      { id: b.id, receiptStatus: 'pending' },
+      { id: b.id, receiptStatus: 'pending', status: In(['awaiting_payment_confirmation', 'confirmed']) },
       { status: b.status, paymentStatus: b.paymentStatus, receiptStatus: b.receiptStatus,
         receiptConfirmedAt: b.receiptConfirmedAt ?? undefined, paidAt: b.paidAt ?? undefined,
         paidAmount: b.paidAmount, paidOnlineAmount: b.paidOnlineAmount, depositPaid: b.depositPaid,
@@ -7030,7 +7228,7 @@ export class CommerceService {
     b.paymentStatus = Number(b.paidAmount ?? 0) > 0
       ? 'partially_paid' : 'awaiting_payment_confirmation';
     const claim = await this.bookings.update(
-      { id: b.id, receiptStatus: 'pending' },
+      { id: b.id, receiptStatus: 'pending', status: In(['awaiting_payment_confirmation', 'confirmed', 'cancelled']) },
       { receiptStatus: 'rejected', paymentStatus: b.paymentStatus });
     if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     await this.receipts.update(
@@ -7390,9 +7588,25 @@ export class CommerceService {
         await this.notifyAdmins('order', 'طلب متأخر بدون دفع — تذكير',
           `طلب متأخر بدون دفع: ${o.orderNumber} — العميل «${customer ?? ''}» — النشاط «${merchant ?? ''}» — اتعمل يوم ${due} ولسه بدون دفع ولا إلغاء — ده التذكير رقم ${count}.`,
           data, [...notified]);
+        // Gap-ops B (2026-12-17): conditional stamp, never a
+        // full-entity save of the row read before the notifications
+        // — a confirm/cancel/receipt landing while we notified was
+        // overwritten back to awaiting by save(o). The CAS re-checks
+        // the stale shape (status + paymentStatus + no pending
+        // receipt + the reminder count we read); losing it means
+        // the order was resolved meanwhile: skip the audit/count.
+        const stamp = await this.orders.createQueryBuilder()
+          .update(Order)
+          .set({ staleRemindedAt: now, staleReminderCount: count })
+          .where('id = :id', { id: o.id })
+          .andWhere(`status = 'awaiting_payment_confirmation'`)
+          .andWhere(`"paymentStatus" = 'awaiting_payment_confirmation'`)
+          .andWhere(`("receiptStatus" IS NULL OR "receiptStatus" <> 'pending')`)
+          .andWhere(`"staleReminderCount" = :prevCount`, { prevCount: Number(o.staleReminderCount ?? 0) })
+          .execute();
+        if (!stamp.affected) { out.skipped++; continue; }
         o.staleRemindedAt = now;
         o.staleReminderCount = count;
-        await this.orders.save(o);
         await this.audit.save(this.audit.create({
           action: 'order.stale_reminder', resourceType: 'order', resourceId: o.id,
           details: { orderNumber: o.orderNumber, vendorId: o.vendorId, customerId: o.userId, reminderCount: count, dueAt: due, actor: 'system' },
@@ -7632,6 +7846,7 @@ export class CommerceService {
             const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
             const rVendorId = await this.vendorIdForBooking(b);
             const rVendor = rVendorId ? await this.vendors.findOne({ where: { id: rVendorId } }) : null;
+            await this.assertAwaitingBookingSlotStillFree(b, rVendor);
             this.stageConfirmedReceipt(b, r, rVendor);
             await this.bookings.save(b);
             await this.receipts.update({ id: receipt.id }, { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() });
@@ -13060,6 +13275,12 @@ export class CommerceService {
       if (!['open', 'accepted', 'assigned'].includes(quoteRequest.status)) {
         throw new BadRequestException(`ماينفعش تختار عرض سعر وطلبك حالته «${quoteRequest.status}»`);
       }
+      // Gap-ops B (2026-12-17): once a vendor accepted/assigned the
+      // broadcast request it is PINNED to his activity — choosing
+      // another vendor's quote would double-assign the job.
+      if (quoteRequest.vendorId && quoteRequest.vendorId !== quote.vendorId) {
+        throw new BadRequestException('الطلب ده اتقبل خلاص من نشاط تاني — عروض الأسعار اتقفلت');
+      }
       quotedPrice = Number(quote.price);
     }
     await assertCreationMethod(this.config, dto.paymentMethod);
@@ -13227,11 +13448,21 @@ export class CommerceService {
               throw new ConflictException('عرض السعر ده اتختار أو اتقفل خلاص — حدّث الصفحة وحاول مرة أخرى');
             }
             const rClaim = await tx.update(ServiceRequest,
-              { id: quoteRequest.id, status: In(['open', 'accepted', 'assigned']) },
+              [
+                { id: quoteRequest.id, status: 'open' as const },
+                { id: quoteRequest.id, status: In(['accepted', 'assigned']), vendorId: quote.vendorId },
+                { id: quoteRequest.id, status: In(['accepted', 'assigned']), vendorId: IsNull() },
+              ],
               { status: 'confirmed' });
             if (!rClaim.affected) {
               throw new ConflictException('طلب الخدمة ده اتحسم خلاص — حدّث الصفحة وحاول مرة أخرى');
             }
+          }
+          if (quote && quoteRequest) {
+            // The competition is over: no other quote stays open on
+            // a confirmed request.
+            await tx.update(ServiceRequestQuote,
+              { requestId: quoteRequest.id, status: 'open' }, { status: 'withdrawn' });
           }
           const b = tx.create(Booking, isLesson ? { ...row, resourceType: 'lesson' } : row);
           await tx.save(b);
@@ -14213,6 +14444,7 @@ export class CommerceService {
     // table is updated unconditionally below (the gate above proved
     // a pending receipt existed).
     const cbResource = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    await this.assertAwaitingBookingSlotStillFree(b, v);
     this.stageConfirmedReceipt(b, cbResource, v);
     // Fix round 14 — a direct confirm also confirms a pending receipt
     // (same rule as confirmPayment: the receipt path is canonical,
@@ -14220,7 +14452,7 @@ export class CommerceService {
     // fix round 15, R-30).
     // R3 F1a — conditional claim before any side effect.
     const claim = await this.bookings.update(
-      { id: b.id, receiptStatus: 'pending' },
+      { id: b.id, receiptStatus: 'pending', status: In(['awaiting_payment_confirmation', 'confirmed']) },
       { status: b.status, paymentStatus: b.paymentStatus, receiptStatus: b.receiptStatus,
         receiptConfirmedAt: b.receiptConfirmedAt ?? undefined, paidAt: b.paidAt ?? undefined,
         paidAmount: b.paidAmount, paidOnlineAmount: b.paidOnlineAmount, depositPaid: b.depositPaid,
@@ -14294,6 +14526,17 @@ export class CommerceService {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyConfirmed);
       throw new BadRequestException('الحجز ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.');
     }
+    // Gap-ops B (2026-12-17): cash confirmation is for a CONFIRMED
+    // booking collecting at attendance (cash_full pending_cod, or
+    // split_cash balance after the deposit). It used to accept
+    // awaiting / no_show / completed rows too — a completed booking
+    // could be flipped to paid by a full-entity save, overwriting
+    // its terminal state (and any concurrent cancel/complete).
+    if (b.status !== 'confirmed') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
+      throw new BadRequestException('تأكيد استلام الكاش لحجز مؤكد بس — راجع حالة الحجز.');
+    }
+    const paymentStatusBefore = b.paymentStatus;
     const mode = this.bookingPaymentMode(b, v);
     const total = Number(b.totalPrice);
     const paidSoFar = Number(b.paidAmount ?? 0);
@@ -14318,7 +14561,16 @@ export class CommerceService {
       throw new BadRequestException('الحجز ده مش كاش — الباقي الأونلاين بيتأكد بالإيصال (confirm-receipt)');
     }
     if (!b.paidAt) b.paidAt = new Date();
-    await this.bookings.save(b);
+    // Conditional claim (never a full-entity save): a cancel/complete
+    // landing between the read and here wins; this confirm 409s
+    // instead of overwriting the terminal row.
+    const cashClaim = await this.bookings.update(
+      { id: b.id, status: 'confirmed', paymentStatus: paymentStatusBefore },
+      { paymentStatus: b.paymentStatus, paidAmount: b.paidAmount,
+        paidCashAmount: b.paidCashAmount, paidAt: b.paidAt,
+        ...(b.balancePaidMethod ? { balancePaidMethod: b.balancePaidMethod } : {}),
+        ...(b.balancePaidAt ? { balancePaidAt: b.balancePaidAt } : {}) });
+    if (!cashClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'booking.cash_confirmed', resourceType: 'booking',
@@ -14585,7 +14837,7 @@ export class CommerceService {
    *  POST /bookings/expire-stale below is the owner-only manual
    *  trigger (same rule, same method) for tests and the owner panel.
    */
-  async expireStaleAwaitingBookings(): Promise<{ expired: number; bookingIds: string[]; expiredAt: string }> {
+  async expireStaleAwaitingBookings(): Promise<{ expired: number; bookingIds: string[]; expiredAt: string; errors: number }> {
     const cutoff = new Date(Date.now() - BOOKING_HOLD_MS);
     // TypeORM quirk: ds.query() for UPDATE/DELETE returns
     // [rows, affectedCount], NOT the rows array — destructuring [0]
@@ -14604,7 +14856,13 @@ export class CommerceService {
         [cutoff],
       );
     const claimed = claimedRows ?? [];
+    let errors = 0;
     for (const row of claimed) {
+      // Gap-ops B (2026-12-17): per-row isolation — one row's audit/
+      // notify failure used to abort the loop and silence every
+      // remaining expiry notice (the UPDATE already committed, so
+      // those customers/vendors/owner were never told).
+      try {
       await this.audit.save(this.audit.create({
         // No actorId: this is a SYSTEM action (the daily expiry), not
         // a user action — the column stays NULL; 'system' in details
@@ -14630,8 +14888,12 @@ export class CommerceService {
           `انتهت مهلة الدفع للحجز ${row.bookingNumber} دون تأكيد، فأُلغي الحجز وتحرّرت فترته في نشاط «${_exV.nameAr}»`,
           { ..._exData, customerId: row.userId });
       }
+      } catch (e) {
+        errors++;
+        console.error(`[expire-stale-bookings] ${row.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
+      }
     }
-    return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString() };
+    return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString(), errors };
   }
 
   /** Owner-only manual trigger for the expiry rule above (tests +
@@ -15650,6 +15912,38 @@ export class CommerceService {
     return this.enrichDelivery(d);
   }
 
+  /** Gap-ops A (2026-12-17): apologize/reassign returned the job to
+   *  'pending' but left its orders reading 'with_courier' — a state
+   *  that blocks customer-cancel AND vendor-cancel/refuse, so an
+   *  order whose courier had just walked away could neither move
+   *  nor be cancelled. Put every riding order back to the status it
+   *  had before the courier assignment (from its status history:
+   *  new for an open request, else confirmed/preparing; preparing
+   *  when history has nothing to say, so the staff no-cancel-after-
+   *  preparing rule is never silently relaxed). Runs inside the
+   *  caller's transaction, orders locked in id order. */
+  private async revertOrdersAfterCourierRelease(
+    tx: EntityManager, d: Delivery, actorId: string,
+  ): Promise<void> {
+    const ids = [...new Set(d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])].sort();
+    for (const oid of ids) {
+      const o = await tx.findOne(Order, { where: { id: oid }, lock: { mode: 'pessimistic_write' } });
+      if (!o || !['with_courier', 'on_way'].includes(o.status)) continue;
+      const history = await tx.find(OrderStatusHistory, {
+        where: { orderId: oid }, order: { createdAt: 'DESC' },
+      });
+      const prior = history.find((h) => ['new', 'confirmed', 'preparing'].includes(h.status))?.status;
+      const target = (prior ?? (o.isOpenRequest ? 'new' : 'preparing')) as Order['status'];
+      const claim = await tx.update(Order,
+        { id: oid, status: o.status }, { status: target });
+      if (!claim.affected) continue;
+      await tx.save(OrderStatusHistory, {
+        orderId: oid, status: target, changedBy: actorId,
+        note: 'رجع الطلب لحالته قبل إسناد مسؤول التوصيل — المهمة رجعت للمجمّع',
+      });
+    }
+  }
+
   /** بطاقة مهمة المندوب (أحمد 2026-12-08 §4أ): اعتذار المندوب عن
    *  مشوار قبله — يلغي قبوله من السيستم ويرجع الطلب للمجمّع فورًا.
    *  يختلف عن reject() (رفض عرض قبل القبول): هنا الحالة 'accepted'
@@ -15674,6 +15968,7 @@ export class CommerceService {
       row.courierId = null; // back to the pool — must be null, not undefined (see reject())
       row.handoverRequestedAt = null;
       await tx.save(row);
+      await this.revertOrdersAfterCourierRelease(tx, row, user.id);
       return row;
     });
     await this.freeCourierIfIdle(c.id);
@@ -15776,6 +16071,7 @@ export class CommerceService {
       row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
       row.handoverRequestedAt = null;
       await tx.save(row);
+      await this.revertOrdersAfterCourierRelease(tx, row, user.id);
       return row;
     });
     // AFTER commit: فرّغ القديم، وأشعر الأطراف، وسجّل التدقيق.

@@ -2819,6 +2819,18 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Gap ops C (2026-12-17): the toggle is for an already-approved
+    // business (approved <-> suspended). Flipping a pending/rejected
+    // vendor to 'approved' here bypassed the whole join-approval
+    // flow (terms/trial choice, activation state) — and flipping it
+    // OFF first parked it in 'suspended', from where ON approved it
+    // just the same. Both directions 409; approval goes through
+    // approveVendorJoin / the status endpoint.
+    if (v.status === 'pending' || v.status === 'rejected') {
+      throw new ConflictException(v.status === 'pending'
+        ? 'النشاط ده لسه قيد مراجعة طلب الانضمام — اعتمده من تدفق الموافقة (موافق + الشروط أو التجربة)، مش من زرار التفعيل'
+        : 'النشاط ده مرفوض — إعادة قبوله من تدفق موافقة الانضمام، مش من زرار التفعيل');
+    }
     if (active) {
       return this.setVendorStatus(id, 'approved', admin.id, undefined, undefined, { sid: admin.sid ?? null });
     }
