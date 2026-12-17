@@ -6744,8 +6744,23 @@ function renderOffersPage(){
 }
 /* ---- CUS-043: estate inquiry only ---- */
 function dnEstateListing(id){
+  /* R4-TX (cus-043): server ads merge into S.listings only when the
+     estate category page renders (w6MergeServerListings wrapper on
+     listingsExtraHTML) — a direct #estate-inquiry/<serverAdId> deep
+     link therefore found nothing and showed «مش متاح» for a live
+     approved listing. Merge here too, and fall back to the raw
+     active-ads list for an estate listing whose section mapping is
+     missing, so the inquiry form is what a valid link opens. */
+  try{ if(typeof w6MergeServerListings === 'function') w6MergeServerListings(); }catch(e){}
   var found = null;
   (S.listings || []).forEach(function(l){ if(l && (l.id === id || (l.serverAdId && l.serverAdId === id))) found = l; });
+  if(!found && typeof w6AdToListing === 'function'){
+    (S.adCampaigns || []).forEach(function(a){
+      if(found || !a || a.id !== id) return;
+      if(a.status && a.status !== 'active') return;
+      if(a.cat === 'estate' || (!a.cat && a.kind === 'listing')) found = w6AdToListing(a);
+    });
+  }
   return found;
 }
 function dnEstateInquiryDraft(id){
@@ -6797,10 +6812,17 @@ function renderEstateInquiryPage(){
     + '<b style="font-size:1.15rem">' + dnContentSpan(l.title, l.titleEn) + '</b>'
     + '<div class="biz-meta" style="margin-top:6px"><span class="pill pill-new">' + dnContentSpan(l.type || '', l.typeEn) + '</span><span>' + icon('pin') + dnContentSpan(l.areaName || '', l.areaNameEn) + '</span>'
     + (l.size ? '<span>' + dnPick('المساحة: ', 'Area: ') + esc(l.size) + dnPick(' م²', ' m²') + '</span>' : '') + '</div>'
-    + '<p>' + dnContentSpan(l.desc || '', l.descEn) + '</p>'
-    + (l.features ? '<p class="small"><b>' + dnPick('المميزات:', 'Features:') + '</b> ' + dnContentSpan(l.features, l.featuresEn) + '</p>' : '')
     + '<div class="kv"><span>' + dnPick('المعلن', 'Advertiser') + '</span><b>' + dnContentSpan(adPublicOwnerName(l.owner), l.ownerEn || adPublicOwnerName(l.owner)) + '</b></div>'
     + (l.hidePrice ? '' : '<div class="kv"><span>' + dnPick('السعر المعلن', 'Listed price') + '</span><b class="price">' + egp(l.price) + '</b></div>')
+    + '</section>';
+  /* R4-TX (cus-043): the inquiry form itself is the transaction — it
+     renders right under the compact summary, before the long
+     description/features/terms, so it is visible on open (mobile
+     included) instead of buried under the details. */
+  var details = '<section class="card" style="padding:16px 18px;margin-top:14px">'
+    + '<h2 style="margin:0 0 8px;font-size:1.05rem">' + dnPick('تفاصيل العقار وشروط التعامل', 'Property details & deal terms') + '</h2>'
+    + '<p>' + dnContentSpan(l.desc || '', l.descEn) + '</p>'
+    + (l.features ? '<p class="small"><b>' + dnPick('المميزات:', 'Features:') + '</b> ' + dnContentSpan(l.features, l.featuresEn) + '</p>' : '')
     + '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span>'
     + dnPick('دي شاشة استفسار بس: الاتفاق والدفع على طول بينك وبين المعلن — مفيش حجز ولا دفع ولا عمولة على الصفقة عبر المنصة، والمنصة مش طرف في الاتفاق. اتأكد من الأوراق والمعاينة بنفسك قبل أي دفع.',
              'This is an inquiry screen only: agreement and payment are directly between you and the advertiser — there is no booking, payment, or deal commission through the platform, and the platform is not a party to the deal. Check the paperwork and view the property yourself before paying anything.')
@@ -6809,10 +6831,10 @@ function renderEstateInquiryPage(){
     return h + '<div class="notice notice-green" role="status">' + icon('check') + '<span><b>'
       + dnPick('تم إرسال استفسارك للمعلن.', 'Your inquiry was sent to the advertiser.') + '</b> '
       + dnPick('هيجيله إشعار بيه، والرد والاتفاق بينكم على طول.', 'They will get a notification; the reply and any agreement are directly between you.')
-      + '</span></div><div class="form-actions"><button class="btn btn-soft" onclick="goCat(\'estate\')">' + dnPick('رجوع لإعلانات العقارات', 'Back to property listings') + '</button></div>';
+      + '</span></div><div class="form-actions"><button class="btn btn-soft" onclick="goCat(\'estate\')">' + dnPick('رجوع لإعلانات العقارات', 'Back to property listings') + '</button></div>' + details;
   }
   if(l.mine){
-    return h + '<div class="empty">' + dnPick('ده إعلانك أنت — الاستفسارات اللي توصلك بتظهر لك إشعارات.', 'This is your own listing — inquiries you receive arrive as notifications.') + '</div>';
+    return h + '<div class="empty">' + dnPick('ده إعلانك أنت — الاستفسارات اللي توصلك بتظهر لك إشعارات.', 'This is your own listing — inquiries you receive arrive as notifications.') + '</div>' + details;
   }
   h += '<section class="card form-card"><h2 style="margin:0 0 10px;font-size:1.1rem">' + dnPick('ابعت استفسارك للمعلن', 'Send your inquiry to the advertiser') + '</h2>'
     + '<div class="field"><label for="estate-inquiry-msg">' + dnPick('استفسارك', 'Your inquiry') + ' *</label>'
@@ -6842,7 +6864,7 @@ function renderEstateInquiryPage(){
       + '</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="trackContact(\'lst\',\'' + escJs(l.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button></div>';
   }
-  return h + '</section>';
+  return h + '</section>' + details;
 }
 
 /* ================= «سلاتي المحفوظة» — الطلب الدوري المتكرر =================
@@ -26141,6 +26163,103 @@ function tryAlsoRowHTML(bizId){
 }
 
 /* ---------- صفحة النشاط: منتجات معتمدة بس + زر حجز للأطباء + رقم تواصل مُتتبَّع ---------- */
+/* R4-TX (cus-046/052/076): the product page was a dead end for
+   non-orderable sections — details + price + «view all products»,
+   with the actual transaction (contact / enrol / slot booking)
+   only reachable by leaving to the category or business page, so
+   the capture showed no transaction journey. The transaction panel
+   now renders FIRST on the product page, per section rules:
+   cars sale/workshop = contact-only (no in-app payment, ever);
+   cars rental = daily booking with pickup day/time; education =
+   enrol with lesson day/time into the existing prepaid service
+   booking; outings = the venue slot grid (bookingHTML) inline.
+   No payment rule changes: every CTA reuses the existing flow. */
+function dnProdEduBook(pid){
+  var p = prodOf(pid); if(!p) return;
+  if(guardCustomerAction('حجز حصة')) return;
+  var dateEl = document.getElementById('prod-edu-date'), timeEl = document.getElementById('prod-edu-time');
+  var date = dateEl ? dateEl.value : '';
+  var time = timeEl ? parseInt(timeEl.value, 10) : NaN;
+  if(!date){ toast(dnPick('اختر اليوم الأول.', 'Choose the day first.'), true); return; }
+  w8OpenServiceBooking({vendorId:p.biz, productId:p.id, title:p.name, price:p.price, date:date, timeHour:time, note:''});
+}
+function dnProdRentalBook(){
+  var sel = document.getElementById('prod-rent-car');
+  var rid = sel ? sel.value : '';
+  var r = null; carsRentalResources().forEach(function(x){ if(x.id===rid) r = x; });
+  if(!r){ toast(dnPick('اختر العربية الأول.', 'Choose the car first.'), true); return; }
+  if(guardCustomerAction('حجز سيارة للإيجار')) return;
+  var b = bizOf(r.vendorId);
+  if(!b){ toast(dnPick('ماقدرناش نلاقي مكتب التأجير.', 'We could not find the rental office.'), true); return; }
+  var dEl = document.getElementById('prod-rent-date'), tEl = document.getElementById('prod-rent-time');
+  w3BookResource(b, 'rental', (dEl && dEl.value) || dateISO(0), (tEl && tEl.value) || '10:00', 1, 'rental', null, {resourceId: r.id});
+}
+function dnProductTxHTML(p, b){
+  if(!p || !b || !b.active) return '';
+  if(typeof dnIsOwnBiz === 'function' && dnIsOwnBiz(b)) return '';
+  if(b.closedStatus && b.closedStatus.closed) return '';
+  var hero = function(key, title, steps, body){
+    return (typeof dnTxHeroHTML === 'function')
+      ? dnTxHeroHTML(key, title, steps, 0, body)
+      : '<section class="card form-card" data-tx-hero="' + key + '" style="margin-bottom:14px"><h2 style="margin:0 0 8px;font-size:1.25rem">' + esc(title) + '</h2>' + body + '</section>';
+  };
+  var contactBody = function(noteAr, noteEn){
+    return '<div class="kv"><span>' + dnPick('النشاط والسعر المعلن', 'Business & listed price') + '</span><b>' + escU(b.name) + ' — <span class="price">' + egp(p.price) + '</span></b></div>'
+      + '<p class="small muted" style="margin:6px 0 0">' + dnPick(noteAr, noteEn) + '</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="trackContact(\'biz\',\'' + escJs(b.id) + '\')">' + icon('tel') + ' ' + dnPick('إظهار رقم التواصل', 'Show contact number') + '</button>'
+      + '<button class="btn btn-soft" onclick="goBiz(\'' + escJs(b.id) + '\')">' + dnPick('صفحة النشاط', 'Business page') + '</button></div>';
+  };
+  if(b.cat === 'cars'){
+    var kind = (typeof carsKindOf === 'function') ? carsKindOf(b) : 'used';
+    var rentals = (kind === 'rental' && typeof carsRentalResources === 'function')
+      ? carsRentalResources().filter(function(r){ return r.vendorId === b.id; }) : [];
+    if(rentals.length){
+      var times = ''; for(var hr=9; hr<=20; hr++) times += '<option value="' + String(hr).padStart(2,'0') + ':00">' + fmtHour(hr) + '</option>';
+      var body = '<div class="form-grid">'
+        + '<div class="field"><label for="prod-rent-car">' + dnPick('عربية للإيجار باليوم', 'Car for daily rental') + '</label><select id="prod-rent-car">'
+        + rentals.map(function(r){ return '<option value="' + esc(r.id) + '">' + esc(r.nameAr) + ' — ' + egp(r.pricePerUnit) + ' / ' + dnPick('يوم', 'day') + '</option>'; }).join('') + '</select></div>'
+        + '<div class="field"><label for="prod-rent-date">' + dnPick('يوم الاستلام', 'Pickup day') + '</label><input id="prod-rent-date" type="date" min="' + dateISO(0) + '" max="' + dateISO(30) + '" value="' + dateISO(0) + '" /></div>'
+        + '<div class="field"><label for="prod-rent-time">' + dnPick('وقت الاستلام', 'Pickup time') + '</label><select id="prod-rent-time">' + times + '</select></div></div>'
+        + '<p class="small muted" style="margin:6px 0 0">' + dnPick('الخطوة الجاية: خطة الدفع (كامل أو جزئي بعربون حسب سياسة المكتب) بالمبالغ، وبعدين التأكيد.', 'Next: the payment plan (full, or partial with a deposit per office policy) with amounts, then confirmation.') + '</p>'
+        + '<div class="form-actions"><button class="btn btn-green" onclick="dnProdRentalBook()">' + dnPick('احجز العربية باليوم — متابعة لخطة الدفع', 'Book the car by the day — continue to payment plan') + '</button></div>';
+      return hero('cars-product', dnPick('احجز عربية للإيجار — ابدأ الحجز', 'Book a rental car — start booking'),
+        [dnPick('العربية واليوم', 'Car & day'), dnPick('خطة الدفع كامل/جزئي', 'Full/partial payment plan'), dnPick('التأكيد', 'Confirmation')], body);
+    }
+    return hero('cars-product', dnPick('تواصل مع النشاط — ابدأ من هنا', 'Contact the business — start here'),
+      [dnPick('أظهر رقم التواصل', 'Reveal the number'), dnPick('اتفق على المعاينة والسعر', 'Agree inspection & price'), dnPick('الاتفاق على طول بينكم', 'Deal directly between you')],
+      contactBody('بيع السيارات والصيانة تواصل مباشر بلا دفع جوه التطبيق — أظهر الرقم واتفق على المعاينة والسعر النهائي على طول مع النشاط.',
+                  'Car sales and maintenance are direct contact with no in-app payment — reveal the number and agree inspection and final price directly with the business.'));
+  }
+  if(b.cat === 'edu'){
+    var etimes = ''; for(var ehr=12; ehr<=20; ehr++) etimes += '<option value="' + ehr + '">' + fmtHour(ehr) + '</option>';
+    var ebody = '<div class="form-grid">'
+      + '<div class="field"><label for="prod-edu-date">' + dnPick('يوم الحصة', 'Lesson day') + '</label><input id="prod-edu-date" type="date" min="' + dateISO(0) + '" max="' + dateISO(30) + '" value="' + dateISO(1) + '" /></div>'
+      + '<div class="field"><label for="prod-edu-time">' + dnPick('الوقت', 'Time') + '</label><select id="prod-edu-time">' + etimes + '</select></div></div>'
+      + '<div class="kv" style="margin-top:8px"><span>' + dnPick('المركز والسعر', 'Centre & price') + '</span><b>' + escU(b.name) + ' — <span class="price">' + egp(p.price) + '</span></b></div>'
+      + '<p class="small muted" style="margin:6px 0 0">' + dnPick('التسجيل مدفوع مقدّم كاملًا أونلاين لصاحب النشاط (محفظة، إنستا باي، حساب بنكي) — ويتأكد الحجز عند تأكيد استلام الدفع.', 'Enrolment is prepaid in full online to the provider (wallet, InstaPay, bank account) and confirms once payment receipt is confirmed.') + '</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="dnProdEduBook(\'' + escJs(p.id) + '\')">' + dnPick('سجّل واحجز — متابعة للدفع والتأكيد', 'Enrol & book — continue to payment') + '</button></div>';
+    return hero('education-product', dnPick('سجّل في الحصة أو الدورة — اختر الموعد', 'Enrol in this lesson or course — pick a time'),
+      [dnPick('الموعد', 'Day & time'), dnPick('الدفع الكامل مقدّمًا', 'Full prepayment'), dnPick('التأكيد', 'Confirmation')], ebody);
+  }
+  if(b.cat === 'outings' && S.outings && S.outings[b.id] && typeof bookingHTML === 'function'){
+    if(BK.biz !== b.id){ BK = {biz:b.id, date:dateISO(0), start:null, hours:1}; }
+    return '<div class="sec-head"><h2>' + dnPick('حجز مكان الألعاب — اختر اليوم والفترة', 'Book this games venue — pick day & slot') + '</h2><span class="line"></span><p>' + dnPick('اختر التاريخ وبعدين الفترة المتاحة', 'Pick the date, then an available slot') + '</p></div>'
+      + '<section class="card form-card" id="bkZone" data-tx-hero="outings-product">' + bookingHTML(b) + '</section>';
+  }
+  if(typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1){
+    return hero('contact-product', dnPick('تواصل مع النشاط — ابدأ من هنا', 'Contact the business — start here'),
+      [dnPick('أظهر رقم التواصل', 'Reveal the number'), dnPick('اتفق على التفاصيل', 'Agree the details'), dnPick('الاتفاق على طول بينكم', 'Deal directly between you')],
+      contactBody('هذا القسم تواصل مباشر بلا دفع جوه التطبيق — أظهر الرقم واتفق على كل التفاصيل على طول مع النشاط.',
+                  'This section is direct contact with no in-app payment — reveal the number and agree all details directly with the business.'));
+  }
+  if(b.cat === 'outings'){
+    return hero('outings-product', dnPick('تواصل مع المكان — ابدأ من هنا', 'Contact the venue — start here'),
+      [dnPick('أظهر رقم التواصل', 'Reveal the number'), dnPick('اتفق على اليوم والفترة', 'Agree day & slot'), dnPick('الاتفاق على طول بينكم', 'Deal directly between you')],
+      contactBody('المكان ده لسه ما فعّلش الحجز بالساعة على المنصة — أظهر الرقم واتفق على اليوم والفترة على طول مع المكان.',
+                  'This venue has not enabled hourly booking on the platform yet — reveal the number and agree the day and slot directly with the venue.'));
+  }
+  return '';
+}
 function renderProductPage(){
   var p = prodOf(view.prod);
   if(!p || !prodVisible(p)){
@@ -26162,11 +26281,15 @@ function renderProductPage(){
   if(b && b.closedStatus && b.closedStatus.closed) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>';
   if(b && !b.active) h += '<div class="notice notice-red" style="margin-bottom:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة — ماينفعش الطلب منه دلوقتي.</span></div>';
   if(b) h += dnSelfOrderBlockedHTML(b);
+  /* R4-TX: transaction first, details below it. */
+  var _txHtml = (typeof dnProductTxHTML === 'function') ? dnProductTxHTML(p, b) : '';
+  if(_txHtml) h += _txHtml + '<div class="sec-head"><h2>' + dnPick('تفاصيل المنتج', 'Product details') + '</h2><span class="line"></span></div>';
   h += '<div class="dn-product-detail">' + prodCard(p, true) + '</div>';
+  var _orderable = !!(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1);
   h += '<div class="form-actions" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">'
-    + (b ? '<button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">عرض كل منتجات '+escU(b.name)+'</button>' : '')
+    + (b ? '<button class="btn btn-soft" onclick="goBiz(\''+b.id+'\')">عرض كل منتجات '+escU(b.name)+'</button>' : '')
     + '<button class="btn btn-soft" onclick="dnCopyProductLink(\''+p.id+'\')">نسخ رابط المنتج</button>'
-    + '<button class="btn btn-ghost" onclick="openCart()">فتح السلة</button></div>';
+    + (_orderable ? '<button class="btn btn-ghost" onclick="openCart()">فتح السلة</button>' : '') + '</div>';
   var sibs = S.products.filter(function(x){ return x.biz===p.biz && x.id!==p.id && prodVisible(x); }).slice(0,8);
   if(sibs.length){ h += '<div class="sec-head"><h2>منتجات تانية من نفس النشاط</h2><span class="line"></span></div><div class="grid prod-grid">'; sibs.forEach(function(x){ h += prodCard(x,false); }); h += '</div>'; }
   return h;
