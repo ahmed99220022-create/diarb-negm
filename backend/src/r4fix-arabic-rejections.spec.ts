@@ -9,9 +9,11 @@
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import {
-  arabicUserMessage, arabicDiagnosticError, LoggingExceptionFilter,
+  arabicUserMessage,
+  arabicDiagnosticError,
+  LoggingExceptionFilter,
 } from './http-exception-filter';
-import { HttpException } from '@nestjs/common';
+import { HttpException, type ArgumentsHost } from '@nestjs/common';
 
 function srcFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -36,7 +38,11 @@ function exceptionMessages(src: string): string[] {
     let buf = '';
     while (i < src.length) {
       const c = src[i];
-      if (c === '\\') { buf += src.slice(i, i + 2); i += 2; continue; }
+      if (c === '\\') {
+        buf += src.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
       if (q === '`' && src.startsWith('${', i)) {
         let depth = 1;
         let j = i + 2;
@@ -59,8 +65,6 @@ function exceptionMessages(src: string): string[] {
   return out;
 }
 
-
-
 /** All string/template literals in a code fragment. A template's
  *  static chunks form ONE literal; literals inside its ${...}
  *  interpolations (ternary branches) are extracted recursively. */
@@ -73,8 +77,13 @@ function extractLiterals(text: string): string[] {
       let j = i + 1;
       let buf = '';
       while (j < text.length && text[j] !== c && text[j] !== '\n') {
-        if (text[j] === '\\') { buf += text.slice(j, j + 2); j += 2; continue; }
-        buf += text[j]; j++;
+        if (text[j] === '\\') {
+          buf += text.slice(j, j + 2);
+          j += 2;
+          continue;
+        }
+        buf += text[j];
+        j++;
       }
       out.push(buf);
       i = j + 1;
@@ -84,7 +93,11 @@ function extractLiterals(text: string): string[] {
       let j = i + 1;
       let buf = '';
       while (j < text.length) {
-        if (text[j] === '\\') { buf += text.slice(j, j + 2); j += 2; continue; }
+        if (text[j] === '\\') {
+          buf += text.slice(j, j + 2);
+          j += 2;
+          continue;
+        }
         if (text.startsWith('${', j)) {
           let d = 1;
           let k = j + 2;
@@ -98,8 +111,12 @@ function extractLiterals(text: string): string[] {
           j = k;
           continue;
         }
-        if (text[j] === '`') { j++; break; }
-        buf += text[j]; j++;
+        if (text[j] === '`') {
+          j++;
+          break;
+        }
+        buf += text[j];
+        j++;
       }
       out.push(buf);
       i = j;
@@ -119,9 +136,8 @@ function extractLiterals(text: string): string[] {
  *  filter net arabises pure-English throws at response time. */
 function argLiterals(src: string, callee: RegExp): string[] {
   const out: string[] = [];
-  let m: RegExpExecArray | null;
   const re = new RegExp(callee.source, 'g');
-  while ((m = re.exec(src))) {
+  while (re.exec(src)) {
     let i = re.lastIndex; // just after '('
     let depth = 1;
     let arg = '';
@@ -131,9 +147,13 @@ function argLiterals(src: string, callee: RegExp): string[] {
         // copy the literal verbatim (templates: keep ${...} raw)
         let j = i + 1;
         while (j < src.length) {
-          if (src[j] === '\\') { j += 2; continue; }
+          if (src[j] === '\\') {
+            j += 2;
+            continue;
+          }
           if (c === '`' && src.startsWith('${', j)) {
-            let d = 1; j += 2;
+            let d = 1;
+            j += 2;
             while (j < src.length && d) {
               if (src[j] === '{') d++;
               else if (src[j] === '}') d--;
@@ -141,7 +161,10 @@ function argLiterals(src: string, callee: RegExp): string[] {
             }
             continue;
           }
-          if (src[j] === c) { j++; break; }
+          if (src[j] === c) {
+            j++;
+            break;
+          }
           if (c !== '`' && src[j] === '\n') break;
           j++;
         }
@@ -158,7 +181,9 @@ function argLiterals(src: string, callee: RegExp): string[] {
       i++;
     }
     const cleaned = arg.replace(
-      /\b(code|error|reason)\s*:\s*(['`"])(?:(?!\2).)*\2/g, ' ');
+      /\b(code|error|reason)\s*:\s*(['`"])(?:(?!\2).)*\2/g,
+      ' ',
+    );
     out.push(...extractLiterals(cleaned));
   }
   return out;
@@ -223,25 +248,33 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
   it('لا أسماء متغيرات بيئة في أي رسالة ظاهرة', () => {
     const all = files.map((f) => readFileSync(f, 'utf8')).join('\n');
     for (const name of [
-      'SUPABASE_SERVICE_ROLE_KEY', 'VAPID_PRIVATE_KEY', 'GMAIL_REFRESH_TOKEN',
+      'SUPABASE_SERVICE_ROLE_KEY',
+      'VAPID_PRIVATE_KEY',
+      'GMAIL_REFRESH_TOKEN',
     ]) {
       // The names may exist in config code, never inside a
       // quoted user message.
-      expect(all).not.toMatch(new RegExp(`(Exception\\(|message:)\\s*['\`][^'\`]*${name}`));
+      expect(all).not.toMatch(
+        new RegExp(`(Exception\\(|message:)\\s*['\`][^'\`]*${name}`),
+      );
     }
   });
 
   it('عائلات حاسمة عربية (NotFound/موقوف/نموذج إيراد/D101/مخزون/حجز)', () => {
     const all = files.map((f) => readFileSync(f, 'utf8')).join('\n');
     for (const ar of [
-      'النشاط غير موجود', 'الطلب غير موجود', 'المستخدم غير موجود',
-      'النشاط موقوف مؤقتًا', 'النشاط لسه مش معتمد',
+      'النشاط غير موجود',
+      'الطلب غير موجود',
+      'المستخدم غير موجود',
+      'النشاط موقوف مؤقتًا',
+      'النشاط لسه مش معتمد',
       'نموذج الإيراد لازم يكون واحد من',
       'سعر بيع السلعة إجباري للإعلان المبوب',
       'المخزون مش كافي من',
       'طلبات الصيدليات دفع مقدّم بس',
       'النشاط ده مش بيوفّر طريقة الدفع دي',
-      'الطلب ده مش بتاعك', 'الحجز ده مش بتاعك',
+      'الطلب ده مش بتاعك',
+      'الحجز ده مش بتاعك',
       'الموعد ده محجوز أصلًا',
       'خارج مواعيد العمل',
       'ماعندكش صلاحية تنفيذ هذا الإجراء (الصلاحية المطلوبة:',
@@ -252,20 +285,31 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
   });
 
   it('شبكة الفلتر المركزية: افتراضيات الإطار عربية والعربي يمر كما هو', () => {
-    expect(arabicUserMessage(404, 'Cannot GET /nope')).toBe('المسار المطلوب غير موجود');
+    expect(arabicUserMessage(404, 'Cannot GET /nope')).toBe(
+      'المسار المطلوب غير موجود',
+    );
     expect(arabicUserMessage(404, 'Not Found')).toBe('المطلوب غير موجود');
-    expect(arabicUserMessage(401, 'Unauthorized')).toBe('لازم تسجّل دخولك الأول');
-    expect(arabicUserMessage(500, 'Internal server error'))
-      .toBe('حدث خطأ داخلي في الخادم — حاول مرة أخرى');
+    expect(arabicUserMessage(401, 'Unauthorized')).toBe(
+      'لازم تسجّل دخولك الأول',
+    );
+    expect(arabicUserMessage(500, 'Internal server error')).toBe(
+      'حدث خطأ داخلي في الخادم — حاول مرة أخرى',
+    );
     // Any future English throw is caught by status class.
-    expect(arabicUserMessage(400, 'Some future English rejection'))
-      .toContain('الطلب غير صحيح');
-    expect(arabicUserMessage(403, 'Missing permission(s): x.y'))
-      .toBe('ماعندكش صلاحية تنفيذ هذا الإجراء');
+    expect(arabicUserMessage(400, 'Some future English rejection')).toContain(
+      'الطلب غير صحيح',
+    );
+    expect(arabicUserMessage(403, 'Missing permission(s): x.y')).toBe(
+      'ماعندكش صلاحية تنفيذ هذا الإجراء',
+    );
     // Arabic source messages and codes pass through untouched.
-    expect(arabicUserMessage(400, 'النشاط موقوف مؤقتًا')).toBe('النشاط موقوف مؤقتًا');
-    expect(arabicUserMessage(409, ['English one', 'رسالة عربية']))
-      .toEqual(['في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى', 'رسالة عربية']);
+    expect(arabicUserMessage(400, 'النشاط موقوف مؤقتًا')).toBe(
+      'النشاط موقوف مؤقتًا',
+    );
+    expect(arabicUserMessage(409, ['English one', 'رسالة عربية'])).toEqual([
+      'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى',
+      'رسالة عربية',
+    ]);
   });
 
   it('مسح موسّع: ternary/fallback داخل Exception ووسائط bad() عربية', () => {
@@ -292,8 +336,9 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
       const lits = [
         ...argLiterals(src, /\w+Exception\(/),
         ...argLiterals(src, /\bbad\(/),
-        ...[...src.matchAll(/message:\s*(['`"])((?:(?!\1).)*)\1/g)]
-          .map((x) => x[2]),
+        ...[...src.matchAll(/message:\s*(['`"])((?:(?!\1).)*)\1/g)].map(
+          (x) => x[2],
+        ),
       ];
       for (const lit of lits) {
         if (mixedEnglish(lit)) {
@@ -315,36 +360,58 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
 
   it('الفلتر يعرّب error الحر في 5xx وerrors[] ويحفظ الأكواد', () => {
     const run = (status: number, body: Record<string, unknown>) => {
-      let out: any = null;
-      const host: any = {
+      type FilterBody = {
+        error?: string;
+        errors?: string[];
+        dbRolledBack?: boolean;
+      };
+      let out: FilterBody = {};
+      const host = {
         switchToHttp: () => ({
           getResponse: () => ({
-            status: () => ({ json: (b: unknown) => { out = b; } }),
+            status: () => ({
+              json: (b: FilterBody) => {
+                out = b;
+              },
+            }),
           }),
           getRequest: () => ({ method: 'POST', url: '/admin/reset' }),
         }),
       };
-      const spy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const spy = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
       try {
-        new LoggingExceptionFilter().catch(new HttpException(body, status), host);
-      } finally { spy.mockRestore(); }
+        new LoggingExceptionFilter().catch(
+          new HttpException(body, status),
+          host as unknown as ArgumentsHost,
+        );
+      } finally {
+        spy.mockRestore();
+      }
       return out;
     };
     // Reset 500 shape: raw English reason in `error`, no message.
     const reset = run(500, {
-      reset: false, mode: 'demo', error: 'duplicate key value violates unique constraint',
+      reset: false,
+      mode: 'demo',
+      error: 'duplicate key value violates unique constraint',
       dbRolledBack: true,
     });
     expect(reset.error).toContain('حدث خطأ داخلي');
     expect(reset.dbRolledBack).toBe(true);
     // Code-like error and <500 contract untouched.
-    expect(run(409, { error: 'DUPLICATE_RECEIPT_NUMBER', message: 'إيصال مكرر' }).error)
-      .toBe('DUPLICATE_RECEIPT_NUMBER');
-    expect(run(400, { error: 'Bad Request', message: 'الطلب غير صحيح' }).error)
-      .toBe('Bad Request');
+    expect(
+      run(409, { error: 'DUPLICATE_RECEIPT_NUMBER', message: 'إيصال مكرر' })
+        .error,
+    ).toBe('DUPLICATE_RECEIPT_NUMBER');
+    expect(
+      run(400, { error: 'Bad Request', message: 'الطلب غير صحيح' }).error,
+    ).toBe('Bad Request');
     // errors[] strings arabised, Arabic entries pass.
-    expect(run(400, { errors: ['English diagnostic', 'خطأ عربي'] }).errors)
-      .toEqual(['الطلب غير صحيح — راجع البيانات وحاول مرة أخرى', 'خطأ عربي']);
+    expect(
+      run(400, { errors: ['English diagnostic', 'خطأ عربي'] }).errors,
+    ).toEqual(['الطلب غير صحيح — راجع البيانات وحاول مرة أخرى', 'خطأ عربي']);
     // 200-report diagnostic helper is Arabic and names the context.
     expect(arabicDiagnosticError('المهمة اليومية')).toContain('المهمة اليومية');
     expect(arabicDiagnosticError('x')).toMatch(/[؀-ۿ]/);
@@ -361,23 +428,30 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
     // and whether the push is single- or multi-line (the field
     // line itself is caught). Log lines (console./logger.) are
     // where the raw text belongs, so they are exempt.
-    const rawField = /\b(reason|error|message|note|seedError)\s*:\s*[^,\n]*\.message\b/;
+    const rawField =
+      /\b(reason|error|message|note|seedError)\s*:\s*[^,\n]*\.message\b/;
     const rawPushObject = /\.push\(\s*\{[^}]*\.message\b/;
     const offenders: string[] = [];
     for (const f of files) {
-      readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
-        if (/console\.|logger\.|Logger/.test(line)) return;
-        if (rawField.test(line) || rawPushObject.test(line)) {
-          offenders.push(`${f.split('/').slice(-2).join('/')}:${i + 1}: ${line.trim()}`);
-        }
-      });
+      readFileSync(f, 'utf8')
+        .split('\n')
+        .forEach((line, i) => {
+          if (/console\.|logger\.|Logger/.test(line)) return;
+          if (rawField.test(line) || rawPushObject.test(line)) {
+            offenders.push(
+              `${f.split('/').slice(-2).join('/')}:${i + 1}: ${line.trim()}`,
+            );
+          }
+        });
     }
     expect(offenders).toEqual([]);
   });
 
   it('الواجهة تطابق الرسائل العربية الجديدة (لا كسر كتم/ترجمة)', () => {
     const html = readFileSync(
-      join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+      join(__dirname, '..', '..', 'frontend', 'index.html'),
+      'utf8',
+    );
     expect(html).toContain("m === 'النشاط غير موجود'");
     expect(html).toContain("msg === 'المستخدم غير موجود'");
     expect(html).toContain('انتهت صلاحيته');
