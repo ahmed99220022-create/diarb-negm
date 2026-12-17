@@ -73,13 +73,76 @@ by reindex; it cannot be blocked by duplicate data.
    0 invalid indexes, fingerprint back to the clean value after
    scratch cleanup.
 
-`verify-chain.sh` re-run: NOT RUN to completion — the throwaway PG
-crashed mid-run with an environment write-permission failure
-(`could not write to file "base/…/PG_VERSION": Operation not
-permitted`, then postmaster crash) after 141 PASS lines; unrelated
-to this change (clean/no-op runs above exercise the modified
-`run-all.sh` end-to-end). It previously passed 266/0 on the base
-SHA `4d9136c`.
+`verify-chain.sh` re-run: **PASS 266/0, exit 0** (`VERIFY-CHAIN:
+ALL PASS`), completed 2026-12-17 on a fresh healthy private
+throwaway PostgreSQL 16.4 (own port 5637 and data dir under
+`/var/tmp`, user `nobody`; no shared cluster, no production, gate
+`4085475` untouched). An earlier attempt on a different throwaway
+PG had crashed mid-run with an environment write-permission
+failure after 141 PASS lines; that was environmental, and the
+full re-run on the healthy cluster closes it.
+
+## Completion proof — unique index with duplicates (25 PASS / 0 FAIL)
+
+Scratch copy of the chain plus one appended test file
+(`r4final-unique-dup-test.sql`, scratch only, never in the real
+chain) creating a table with duplicate codes and then
+`CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, on the same
+private PG:
+
+1. **Duplicates present**: runner exit 1, explicit
+   `FAILED r4final-unique-dup-test.sql`, duplicate cause visible
+   in the log, test file **not recorded** in `schema_migrations`
+   (66 prior chain rows, convergent not reached), index left
+   `indisvalid=false, indisready=false, indisunique=true`.
+2. **Re-run, duplicates still present**: repair pass exit 1 with
+   explicit `FAILED reindex public.r4final_dup_code_uniq`, test
+   file still not recorded, registry unchanged at 66 rows, index
+   still invalid. No false success is ever recorded.
+3. **Duplicate removed, re-run**: `REINDEX
+   public.r4final_dup_code_uniq`, exit 0, `MIGRATIONS DONE`, test
+   file recorded only now (69 rows = 67 chain incl. test file +
+   2 convergent), index state
+   `indisvalid=true, indisready=true, indisunique=true`, and all
+   341 public indexes valid and ready (0 invalid, 0 not-ready).
+4. **No-op re-run**: exit 0, `SKIP` 67, index still
+   valid+ready.
+
+## Scope of the fix — what it does and does not cover
+
+Does:
+
+- Repair invalid indexes in the **`public` schema only**, before
+  the chain and again after it, via `REINDEX INDEX CONCURRENTLY`
+  per index (quoted `schema.index` names via `format('%I.%I')`).
+- Fail explicitly (non-zero exit, `FAILED …` line, no
+  `MIGRATIONS DONE`) when a reindex fails or any invalid public
+  index remains — e.g. a unique index whose duplicates still
+  exist blocks until a human removes them.
+- Preserve the registry rule: a chain file is recorded in
+  `schema_migrations` only after it exits 0, so a file that
+  failed on a unique-index build is never recorded as success
+  (proven above).
+
+Does not:
+
+- Make migration files atomic. Per-file partial DDL still
+  persists by design (`CREATE INDEX CONCURRENTLY` cannot run in
+  a transaction block); convergence relies on idempotent DDL,
+  proven by fingerprint equality.
+- Fix duplicate data, drop/recreate indexes, or repair indexes
+  outside `public`. It also keys on `indisvalid=false`; the
+  completion proof verifies `indisready` returns to `true`
+  alongside validity after repair.
+- Support two `run-all.sh` invocations racing each other: an
+  index still being built concurrently by another runner also
+  reads `indisvalid=false`. Run one migration runner at a time
+  (the existing operating assumption).
+- Change any chain file. All 8 chain `CREATE INDEX CONCURRENTLY`
+  files are non-unique, so their invalid indexes are always
+  reindex-repairable; the unique-index path above is the
+  future/manual case and blocks loudly instead of succeeding
+  falsely.
 
 ## Irreversible DDL & recovery plan
 
