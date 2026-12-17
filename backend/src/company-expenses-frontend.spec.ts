@@ -8,7 +8,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function expenseSlice(): string {
   const start = HTML.indexOf('var EXPENSES = {');
@@ -18,16 +21,63 @@ function expenseSlice(): string {
   return HTML.slice(start, end);
 }
 
-function runExpenses(canManage: boolean, data: any) {
-  const sandbox: any = {
+interface ExpensesState {
+  data: unknown;
+  from: string;
+  to: string;
+  loading: boolean;
+  error: string | null;
+}
+
+interface ExpensesSandbox {
+  console: Console;
+  escJs: (s: unknown) => string;
+  esc: (s: unknown) => string;
+  egp: (n: unknown) => string;
+  fmt: (n: unknown) => string;
+  dateISO: () => string;
+  cairoToday: () => string;
+  canNow: (domain: string, action: string) => boolean;
+  apiGet: () => Promise<Record<string, never>>;
+  render: () => undefined;
+  guardPerm: () => boolean;
+  srvErrMsg: () => string;
+  uploadPhotoFile: () => Promise<string>;
+  w6ConfirmDo: () => undefined;
+  toast: () => undefined;
+  safeUrl: (u: unknown, opts?: { image?: boolean }) => string;
+  safeHref: (u: unknown, opts?: { image?: boolean }) => string;
+  EXPENSES: ExpensesState;
+  adminExpenses: () => string;
+}
+
+const textOf = (v: unknown): string =>
+  typeof v === 'string' ||
+  typeof v === 'number' ||
+  typeof v === 'boolean' ||
+  typeof v === 'bigint'
+    ? String(v)
+    : '';
+
+function runExpenses(canManage: boolean, data: unknown): string {
+  const sandbox = {
     console,
-    escJs: (s: any) => String(s ?? '').replace(/\\/g,'\\\\').replace(/'/g,"\\'"),
-    esc: (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-    egp: (n: any) => `${Number(n || 0)} ج.م`,
-    fmt: (n: any) => String(Number(n || 0)),
+    escJs: (s: unknown) =>
+      textOf(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'"),
+    esc: (s: unknown) =>
+      textOf(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
+    egp: (n: unknown) => `${Number(n || 0)} ج.م`,
+    fmt: (n: unknown) => String(Number(n || 0)),
     dateISO: () => '2026-12-08',
     cairoToday: () => '2026-12-08',
-    canNow: (domain: string, action: string) => domain === 'expenses' && action === 'm' ? canManage : (domain === 'expenses' && action === 'r'),
+    canNow: (domain: string, action: string) =>
+      domain === 'expenses' && action === 'm'
+        ? canManage
+        : domain === 'expenses' && action === 'r',
     apiGet: () => Promise.resolve({}),
     render: () => undefined,
     guardPerm: () => false,
@@ -40,14 +90,16 @@ function runExpenses(canManage: boolean, data: any) {
     // page). Stub them with the same allowlist semantics — https, plus
     // data:image/(png|jpeg|webp|gif) for {image:true} — not a pass-through,
     // so a poisoned receiptUrl stays unlinked here exactly as live.
-    safeUrl: (u: any, opts?: any) => {
-      const v = String(u == null ? '' : u).trim();
+    safeUrl: (u: unknown, opts?: { image?: boolean }) => {
+      const v = textOf(u).trim();
       if (/^https:\/\/[^\s"'<>]+$/i.test(v)) return v;
-      if (opts && opts.image && /^data:image\/(png|jpe?g|webp|gif);/i.test(v)) return v;
+      if (opts?.image && /^data:image\/(png|jpe?g|webp|gif);/i.test(v))
+        return v;
       return '';
     },
-  };
-  sandbox.safeHref = (u: any, opts?: any) => sandbox.esc(sandbox.safeUrl(u, opts));
+  } as unknown as ExpensesSandbox;
+  sandbox.safeHref = (u: unknown, opts?: { image?: boolean }) =>
+    sandbox.esc(sandbox.safeUrl(u, opts));
   vm.createContext(sandbox);
   vm.runInContext(expenseSlice(), sandbox);
   sandbox.EXPENSES.data = data;
@@ -55,20 +107,38 @@ function runExpenses(canManage: boolean, data: any) {
   sandbox.EXPENSES.to = '2026-12-31';
   sandbox.EXPENSES.loading = false;
   sandbox.EXPENSES.error = null;
-  return sandbox.adminExpenses() as string;
+  return sandbox.adminExpenses();
 }
 
 const FIXTURE = {
-  from: '2026-12-01', to: '2026-12-31',
+  from: '2026-12-01',
+  to: '2026-12-31',
   categories: [{ id: 'c1', name: 'رواتب الموظفين', isDefault: true }],
-  items: [{
-    id: 'e1', date: '2026-12-01', label: 'راتب موظف أ', amount: 5000,
-    categoryId: 'c1', categoryName: 'رواتب الموظفين', receiptUrl: null,
-    createdById: 'u1', createdByName: 'أحمد', createdAt: '2026-12-01T00:00:00Z',
-  }],
+  items: [
+    {
+      id: 'e1',
+      date: '2026-12-01',
+      label: 'راتب موظف أ',
+      amount: 5000,
+      categoryId: 'c1',
+      categoryName: 'رواتب الموظفين',
+      receiptUrl: null,
+      createdById: 'u1',
+      createdByName: 'أحمد',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ],
   totals: {
-    byCategory: [{ categoryId: 'c1', categoryName: 'رواتب الموظفين', count: 1, total: 5000 }],
-    total: 5000, count: 1,
+    byCategory: [
+      {
+        categoryId: 'c1',
+        categoryName: 'رواتب الموظفين',
+        count: 1,
+        total: 5000,
+      },
+    ],
+    total: 5000,
+    count: 1,
   },
 };
 
@@ -81,13 +151,19 @@ describe('company-expenses — frontend pins', () => {
     expect(HTML).toContain("['admin.reports','التقارير المالية']");
     expect(HTML).toContain("['expenses','مصروفات الشركة']");
     expect(HTML).toContain("['recurring','مصروفات متكررة']");
-    expect(HTML).toContain("else if(adminTab==='expenses') h += adminExpenses();");
+    expect(HTML).toContain(
+      "else if(adminTab==='expenses') h += adminExpenses();",
+    );
   });
 
   it('تفصيلة التكاليف بالفئة معروضة في التقرير المالي', () => {
     expect(HTML).toContain('function wfinCostsByCategoryHTML(rows)');
-    expect(HTML).toContain('if(d.costsByCategory && d.costsByCategory.length) h += wfinCostsByCategoryHTML(d.costsByCategory);');
-    expect(HTML).toContain('<th scope="col">الفئة</th><th scope="col">البيان</th>');
+    expect(HTML).toContain(
+      'if(d.costsByCategory && d.costsByCategory.length) h += wfinCostsByCategoryHTML(d.costsByCategory);',
+    );
+    expect(HTML).toContain(
+      '<th scope="col">الفئة</th><th scope="col">البيان</th>',
+    );
   });
 
   it('الإدارة ترى أزرار الإضافة/التعديل/المسح وإدارة الفئات', () => {
