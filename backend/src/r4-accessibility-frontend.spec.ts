@@ -4,6 +4,7 @@
 // frontend/index.html فقط، ويحافظ على كتل السكربت 40 وRTL.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 
 const html = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -81,7 +82,9 @@ describe('R4 accessibility A4 — contrast >= 4.5:1 for status/link text', () =>
   });
   it('links use the theme-aware --link colour', () => {
     expect(html).toContain('a{color:var(--link)}');
-    expect(html).toContain('.btn-soft{background:var(--green-50);color:var(--link)');
+    expect(html).toContain(
+      '.btn-soft{background:var(--green-50);color:var(--link)',
+    );
   });
 });
 
@@ -121,7 +124,9 @@ describe('R4 accessibility A3 — focus trap, Escape, focus restore', () => {
     expect(html).toContain('dnSetBackgroundInert(true)');
     expect(html).toContain('dnRefreshBackgroundInert()');
     expect(html).toContain("if(ev.key === 'Tab' && mz && mz.innerHTML)");
-    expect(html).toContain('dnFocusableIn(document.getElementById(\'toastZone\'))');
+    expect(html).toContain(
+      "dnFocusableIn(document.getElementById('toastZone'))",
+    );
     // إعادة فتح حوار من داخل حوار لا تسرق عنصر الفتح الأصلي
     expect(html).toContain('!(__mz0 && __mz0.contains(__ae))');
   });
@@ -147,11 +152,18 @@ describe('R4 accessibility A3 — focus trap, Escape, focus restore', () => {
     const list = [mk('a'), mk('b'), mk('c')];
     const run = (active: unknown, shiftKey: boolean) => {
       let prevented = false;
-      const dnTrapTab = new Function(
+      type Focusable = { id: string; focus: () => void };
+      const factory = vm.compileFunction(`${src}; return dnTrapTab;`, [
         'document',
         'dnFocusableIn',
-        `${src}; return dnTrapTab;`,
-      )({ activeElement: active }, () => list);
+      ]) as unknown as (
+        doc: { activeElement: unknown },
+        focusableIn: () => Focusable[],
+      ) => (
+        ev: { shiftKey: boolean; preventDefault: () => void },
+        container: Focusable[],
+      ) => void;
+      const dnTrapTab = factory({ activeElement: active }, () => list);
       dnTrapTab({ shiftKey, preventDefault: () => (prevented = true) }, list);
       return prevented;
     };
@@ -171,19 +183,30 @@ describe('R4 accessibility A5 — switch focus ring + 44px target', () => {
     expect(html).toContain(
       '.switch input:focus-visible + .tr{outline:3px solid var(--green-600);outline-offset:2px}',
     );
-    expect(html).toContain('.switch .tr{position:absolute;inset-inline:0;top:50%;height:27px;');
+    expect(html).toContain(
+      '.switch .tr{position:absolute;inset-inline:0;top:50%;height:27px;',
+    );
   });
 });
 
 describe('R4 accessibility A6 — field errors linked, required where starred', () => {
   it('register/login/change-password/ad-pay fields are required + described', () => {
     for (const id of [
-      'rg-name', 'rg-email', 'rg-phone', 'rg-pass',
-      'lg-email', 'lg-pass',
-      'cp-old', 'cp-new', 'cp-new2',
-      'ar-title', 'ca-title',
+      'rg-name',
+      'rg-email',
+      'rg-phone',
+      'rg-pass',
+      'lg-email',
+      'lg-pass',
+      'cp-old',
+      'cp-new',
+      'cp-new2',
+      'ar-title',
+      'ca-title',
     ]) {
-      expect(html).toContain(`id="${id}" required aria-describedby="${id}-err"`);
+      expect(html).toContain(
+        `id="${id}" required aria-describedby="${id}-err"`,
+      );
       expect(html).toContain(`id="${id}-err"`);
     }
     expect(html).toContain(
@@ -198,16 +221,23 @@ describe('R4 accessibility A6 — field errors linked, required where starred', 
   });
   it('validation routes through dnFieldError (focus + aria-invalid)', () => {
     for (const call of [
-      "dnFieldError('rg-name'", "dnFieldError('rg-email'",
-      "dnFieldError('rg-phone'", "dnFieldError('rg-pass'",
-      "dnFieldError('lg-email'", "dnFieldError('lg-pass'",
-      "dnFieldError(pfx+'-method'", "dnFieldError(pfx+'-receipt'",
-      "dnFieldError('ar-title'", "dnFieldError('ca-title'",
+      "dnFieldError('rg-name'",
+      "dnFieldError('rg-email'",
+      "dnFieldError('rg-phone'",
+      "dnFieldError('rg-pass'",
+      "dnFieldError('lg-email'",
+      "dnFieldError('lg-pass'",
+      "dnFieldError(pfx+'-method'",
+      "dnFieldError(pfx+'-receipt'",
+      "dnFieldError('ar-title'",
+      "dnFieldError('ca-title'",
     ]) {
       expect(html).toContain(call);
     }
     expect(html).toContain("el.setAttribute('aria-invalid','true')");
-    expect(html).toContain("t.getAttribute('aria-invalid') === 'true') dnClearFieldError(t)");
+    expect(html).toContain(
+      "t.getAttribute('aria-invalid') === 'true') dnClearFieldError(t)",
+    );
   });
 
   it('dnFieldError sets invalid + describedby + message + focus', () => {
@@ -223,11 +253,17 @@ describe('R4 accessibility A6 — field errors linked, required where starred', 
       focus: () => (focused = true),
     };
     const toasts: unknown[] = [];
-    const dnFieldError = new Function(
+    const factory = vm.compileFunction(`${src}; return dnFieldError;`, [
       'document',
       'toast',
-      `${src}; return dnFieldError;`,
-    )(
+    ]) as unknown as (
+      doc: {
+        getElementById: (id: string) => unknown;
+        createElement: () => unknown;
+      },
+      toast: (msg: string, isErr: boolean) => number,
+    ) => (id: string, msg: string) => boolean;
+    const dnFieldError = factory(
       {
         getElementById: (id: string) =>
           id === 'rg-email' ? el : id === 'rg-email-err' ? err : null,
@@ -254,8 +290,13 @@ describe('R4 accessibility A7 — programmatic labels on money/recurring/code/ch
   });
   it('recurring-order labels are bound with for=', () => {
     for (const id of [
-      'rec-name', 'rec-vendor', 'rec-day', 'rec-time',
-      'rec-addr', 'rec-dtype', 'rec-pay',
+      'rec-name',
+      'rec-vendor',
+      'rec-day',
+      'rec-time',
+      'rec-addr',
+      'rec-dtype',
+      'rec-pay',
     ]) {
       expect(html).toContain(`<label for="${id}">`);
     }
@@ -302,20 +343,36 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
   });
   it('modal above splash owns Escape; only the real start button hides splash on click', () => {
     expect(html).toContain('if(mzE && mzE.innerHTML) return;');
-    expect(html).toContain("if(!startBtn && n.id === 'splashStartBtn') startBtn = n;");
-    expect(html).not.toContain("n.classList.contains('splash-btn')) startBtn = n");
+    expect(html).toContain(
+      "if(!startBtn && n.id === 'splashStartBtn') startBtn = n;",
+    );
+    expect(html).not.toContain(
+      "n.classList.contains('splash-btn')) startBtn = n",
+    );
   });
   it('recovery and retry buttons receive focus when injected', () => {
-    expect(html).toContain('splashBgInert(true);\n      var hb = document.getElementById(\'dnHealBtn\');');
+    expect(html).toContain(
+      "splashBgInert(true);\n      var hb = document.getElementById('dnHealBtn');",
+    );
     expect(html).toContain('if(hb) try{ hb.focus({preventScroll:true}); }');
-    expect(html).toContain("var rb = box ? box.querySelector('button') : null;");
+    expect(html).toContain(
+      "var rb = box ? box.querySelector('button') : null;",
+    );
     expect(html).toContain('rb.focus({preventScroll:true})');
   });
   it('inert is recomputed from splash/modal state, never blindly cleared', () => {
     const src = extract(/function dnRefreshBackgroundInert\(\)\{[\s\S]*?\n\}/);
     const calls: boolean[] = [];
     const mk = (splashHide: boolean, modalHtml: string) =>
-      new Function('document', 'dnSetBackgroundInert', `${src}; return dnRefreshBackgroundInert;`)(
+      (
+        vm.compileFunction(`${src}; return dnRefreshBackgroundInert;`, [
+          'document',
+          'dnSetBackgroundInert',
+        ]) as unknown as (
+          doc: { getElementById: (id: string) => unknown },
+          setInert: (on: boolean) => number,
+        ) => () => void
+      )(
         {
           getElementById: (id: string) =>
             id === 'splash'
@@ -328,7 +385,7 @@ describe('R4-D434 delta — splash Escape respects the boot gate', () => {
     mk(true, '<div class="overlay"></div>'); // حوار مفتوح
     mk(true, ''); // لا شيء
     expect(calls).toEqual([true, true, false]);
-    expect(html).toContain("splashBgInert(!!(mz0 && mz0.innerHTML));");
+    expect(html).toContain('splashBgInert(!!(mz0 && mz0.innerHTML));');
   });
 });
 
@@ -341,9 +398,13 @@ describe('R4-D439-1/9 — qty and star buttons have programmatic names', () => {
     expect(html).toContain('aria-label="زيادة كمية \'+esc(l.name)+\'"');
   });
   it('favourite stars (vendor/category/product) carry aria-label with the name', () => {
-    expect(html).toContain("aria-label=\"'+(_fav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(b.name)+'\"");
-    expect(html).toContain("esc(c.name)+'\" onclick=\"toggleFavCat(");
-    expect(html).toContain("aria-label=\"'+(_pfav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(p.name)+'\"");
+    expect(html).toContain(
+      "aria-label=\"'+(_fav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(b.name)+'\"",
+    );
+    expect(html).toContain('esc(c.name)+\'" onclick="toggleFavCat(');
+    expect(html).toContain(
+      "aria-label=\"'+(_pfav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(p.name)+'\"",
+    );
   });
 });
 
@@ -368,15 +429,23 @@ describe('R4-D439-2 + D436 fold — focus indicators >= 3:1', () => {
     // صريح ونظام) وعلى سطح الصندوق الأبيض/الداكن
     for (const vars of [rootVars, lightOverDarkSystem]) {
       expect(contrast(vars['green-600'], vars['bg'])).toBeGreaterThanOrEqual(3);
-      expect(contrast(vars['green-600'], vars['surface'])).toBeGreaterThanOrEqual(3);
+      expect(
+        contrast(vars['green-600'], vars['surface']),
+      ).toBeGreaterThanOrEqual(3);
     }
     for (const vars of [darkEffective, darkExplicitEffective]) {
       expect(contrast(vars['green-600'], vars['bg'])).toBeGreaterThanOrEqual(3);
-      expect(contrast(vars['green-600'], vars['surface'])).toBeGreaterThanOrEqual(3);
+      expect(
+        contrast(vars['green-600'], vars['surface']),
+      ).toBeGreaterThanOrEqual(3);
     }
     // الذهبي داخل hero ≥3:1 على طرفي تدرّجها (green-800 إلى green-950)
-    expect(contrast(rootVars['gold'], rootVars['green-950'])).toBeGreaterThanOrEqual(3);
-    expect(contrast(rootVars['gold'], rootVars['green-800'])).toBeGreaterThanOrEqual(3);
+    expect(
+      contrast(rootVars['gold'], rootVars['green-950']),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrast(rootVars['gold'], rootVars['green-800']),
+    ).toBeGreaterThanOrEqual(3);
   });
 });
 
@@ -384,7 +453,10 @@ describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => 
   it('every tab-btn template (40) marks the active one and is focus-restorable', () => {
     expect((html.match(/class="tab-btn/g) || []).length).toBe(40); // +profile/settings (CUS-098)
     expect((html.match(/aria-current="true"/g) || []).length).toBe(40);
-    expect((html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || []).length).toBe(40);
+    expect(
+      (html.match(/data-focus-key="(?:mine|vendor|job|wfin|admin)-/g) || [])
+        .length,
+    ).toBe(40);
     expect(html).not.toContain('role="tab"'); // لا دلالة تبويب كاملة بلا tabpanel
   });
 });
@@ -392,28 +464,50 @@ describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => 
 describe('R4-D439-4 — render focus: aria-live off #app, staged restore', () => {
   it('#app no longer announces whole re-renders; toast live region stays', () => {
     // audit-ui: tabindex=-1 + aria-label (skip-link target); still NO aria-live on #app.
-    expect(html).toContain('<main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>');
+    expect(html).toContain(
+      '<main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>',
+    );
     expect(html).not.toContain('id="app" aria-live');
     expect(html).toContain('id="toastZone" aria-live="polite"');
   });
   it('capture/restore: key restore, h1 on page change, never while typing/modal/splash', () => {
     const cap = extract(/function dnCaptureRenderFocus\(app\)\{[\s\S]*?\n\}/);
-    const res = extract(/function dnRestoreRenderFocus\(app, saved, pageChanged\)\{[\s\S]*?\n\}/);
+    const res = extract(
+      /function dnRestoreRenderFocus\(app, saved, pageChanged\)\{[\s\S]*?\n\}/,
+    );
     const focused: string[] = [];
     const tabEl = { focus: () => focused.push('tab') };
     const h1El = {
       attrs: {} as Record<string, string>,
-      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+      setAttribute(
+        this: { attrs: Record<string, string> },
+        k: string,
+        v: string,
+      ) {
+        this.attrs[k] = v;
+      },
       focus: () => focused.push('h1'),
     };
     const app = {
       contains: (el: unknown) => !!(el as { inside?: boolean })?.inside,
-      querySelector: (sel: string) => (sel.includes('data-focus-key') ? tabEl : h1El),
+      querySelector: (sel: string) =>
+        sel.includes('data-focus-key') ? tabEl : h1El,
+    };
+    type FocusFns = {
+      dnCaptureRenderFocus: (app: unknown) => unknown;
+      dnRestoreRenderFocus: (
+        app: unknown,
+        saved: unknown,
+        pageChanged: boolean,
+      ) => void;
     };
     const run = (doc: unknown, saved: unknown, pageChanged: boolean) =>
-      new Function('document', `${cap}\n${res}; return {dnCaptureRenderFocus, dnRestoreRenderFocus};`)(
-        doc,
-      ).dnRestoreRenderFocus(app, saved, pageChanged);
+      (
+        vm.compileFunction(
+          `${cap}\n${res}; return {dnCaptureRenderFocus, dnRestoreRenderFocus};`,
+          ['document'],
+        ) as unknown as (doc: unknown) => FocusFns
+      )(doc).dnRestoreRenderFocus(app, saved, pageChanged);
     const clearDoc = {
       activeElement: { tagName: 'BODY' },
       getElementById: (id: string) =>
@@ -441,11 +535,19 @@ describe('R4-D439-4 — render focus: aria-live off #app, staged restore', () =>
     expect(focused).toEqual(['tab', 'h1']); // حوار مفتوح: التركيز له
     // capture: داخل #app بمفتاح أو أثناء كتابة بس
     const capture = (ae: unknown) =>
-      new Function('document', `${cap}; return dnCaptureRenderFocus;`)({
-        activeElement: ae,
-      })(app);
+      (
+        vm.compileFunction(`${cap}; return dnCaptureRenderFocus;`, [
+          'document',
+        ]) as unknown as (doc: {
+          activeElement: unknown;
+        }) => (app: unknown) => unknown
+      )({ activeElement: ae })(app);
     expect(
-      capture({ inside: true, tagName: 'BUTTON', getAttribute: () => 'vendor-orders' }),
+      capture({
+        inside: true,
+        tagName: 'BUTTON',
+        getAttribute: () => 'vendor-orders',
+      }),
     ).toEqual({ key: 'vendor-orders', typing: false });
     expect(
       capture({ inside: true, tagName: 'INPUT', getAttribute: () => null }),
@@ -461,18 +563,27 @@ describe('R4-D439-4 — render focus: aria-live off #app, staged restore', () =>
 
 describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
   it('same handler bound to #app and #modalZone', () => {
-    expect(html).toContain("document.getElementById('app').addEventListener('keydown', w14EnterHandler);");
-    expect(html).toContain("__mzEnter.addEventListener('keydown', w14EnterHandler);");
+    expect(html).toContain(
+      "document.getElementById('app').addEventListener('keydown', w14EnterHandler);",
+    );
+    expect(html).toContain(
+      "__mzEnter.addEventListener('keydown', w14EnterHandler);",
+    );
     expect(html).toContain('if(inModal && cands.length !== 1) return;');
   });
   it('handler behaviour: modal single action fires once, ambiguity/inline/checkbox skip', () => {
-    const src = extract(/var w14EnterHandler = function\(ev\)\{[\s\S]*?\n    \};/);
+    const src = extract(
+      /var w14EnterHandler = function\(ev\)\{[\s\S]*?\n {4}\};/,
+    );
     const mkBtn = (enterAction = false) => ({
       disabled: false,
       clicks: 0,
       getClientRects: () => [1],
-      getAttribute: (k: string) => (k === 'data-enter-action' && enterAction ? '' : null),
-      click() { this.clicks++; },
+      getAttribute: (k: string) =>
+        k === 'data-enter-action' && enterAction ? '' : null,
+      click(this: { clicks: number }) {
+        this.clicks++;
+      },
     });
     const run = (opts: {
       inModal: boolean;
@@ -485,16 +596,25 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
         tagName: 'INPUT',
         type: opts.type || 'text',
         form: null,
-        getAttribute: (k: string) => (k === 'onkeydown' ? opts.onkeydown ?? null : null),
+        getAttribute: (k: string) =>
+          k === 'onkeydown' ? (opts.onkeydown ?? null) : null,
         closest: (sel: string) =>
           sel === '#modalZone' ? (opts.inModal ? {} : null) : scope,
       };
       let prevented = false;
-      const handler = new Function(
-        'document',
-        `${src}; return w14EnterHandler;`,
+      const handler = (
+        vm.compileFunction(`${src}; return w14EnterHandler;`, [
+          'document',
+        ]) as unknown as (doc: {
+          getElementById: () => unknown;
+        }) => (ev: unknown) => void
       )({ getElementById: () => scope });
-      handler({ key: 'Enter', defaultPrevented: false, target, preventDefault: () => (prevented = true) });
+      handler({
+        key: 'Enter',
+        defaultPrevented: false,
+        target,
+        preventDefault: () => (prevented = true),
+      });
       return prevented;
     };
     const one = [mkBtn()];
@@ -508,7 +628,13 @@ describe('R4-D439-5 — Enter inside dialogs, ambiguity-guarded', () => {
     expect(appTwo[1].clicks).toBe(1); // #app: data-enter-action أولًا كما كان
     expect(appTwo[0].clicks).toBe(0);
     const inline = [mkBtn()];
-    expect(run({ inModal: true, cands: inline, onkeydown: "if(event.key==='Enter')asstSend()" })).toBe(false);
+    expect(
+      run({
+        inModal: true,
+        cands: inline,
+        onkeydown: "if(event.key==='Enter')asstSend()",
+      }),
+    ).toBe(false);
     expect(inline[0].clicks).toBe(0); // المساعد/البحث بمعالج مضمّن يُتخطى
     const cb = [mkBtn()];
     expect(run({ inModal: true, cands: cb, type: 'checkbox' })).toBe(false);
@@ -530,16 +656,27 @@ describe('R4-D439-6 — data tables captioned, column headers scoped', () => {
 describe('R4-D439-7 — standalone perm checkboxes enlarged, label-wrapped untouched', () => {
   it('table-cell checkboxes 22px + cell padding; wrapped ones keep 17px', () => {
     expect(
-      (html.match(/width:22px;height:22px;accent-color:var\(--link\);min-height:0;cursor:pointer/g) || []).length,
+      (
+        html.match(
+          /width:22px;height:22px;accent-color:var\(--link\);min-height:0;cursor:pointer/g,
+        ) || []
+      ).length,
     ).toBe(2);
-    expect((html.match(/<td style="padding:10px"><input type="checkbox"/g) || []).length).toBe(1); // batch1: second renderer label-wraps 44px target
-    expect(html).toContain('style="width:17px;height:17px;accent-color:var(--link)"');
+    expect(
+      (html.match(/<td style="padding:10px"><input type="checkbox"/g) || [])
+        .length,
+    ).toBe(1); // batch1: second renderer label-wraps 44px target
+    expect(html).toContain(
+      'style="width:17px;height:17px;accent-color:var(--link)"',
+    );
   });
 });
 
 describe('R4-D439-8 — phone display LTR-isolated', () => {
   it('remaining esc(phone) sites are option/value/href/already-isolated only', () => {
-    const lines = html.split('\n').filter((l) => /esc\([^)]*(phone|contact)/.test(l));
+    const lines = html
+      .split('\n')
+      .filter((l) => /esc\([^)]*(phone|contact)/.test(l));
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) {
       expect(l).toMatch(/<option|value=|dir="ltr"|contactTitle|href="tel:/);
@@ -553,13 +690,23 @@ describe('R4 folds — D435 ad pill contrast, D437 rg-code', () => {
   it('sponsored/ad-type pill uses theme warn pair (>= 4.5 both themes)', () => {
     expect(html).not.toContain('background:#f3e5b8;color:#8a6d1f');
     expect(
-      (html.match(/class="pill" style="background:var\(--warn-bg\);color:var\(--warn\)"/g) || []).length,
+      (
+        html.match(
+          /class="pill" style="background:var\(--warn-bg\);color:var\(--warn\)"/g,
+        ) || []
+      ).length,
     ).toBe(3);
-    expect(contrast(rootVars['warn'], rootVars['warn-bg'])).toBeGreaterThanOrEqual(4.5);
-    expect(contrast(darkEffective['warn'], darkEffective['warn-bg'])).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrast(rootVars['warn'], rootVars['warn-bg']),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrast(darkEffective['warn'], darkEffective['warn-bg']),
+    ).toBeGreaterThanOrEqual(4.5);
   });
   it('rg-code required + described + field-error focus like other starred fields', () => {
-    expect(html).toContain('id="rg-code" required aria-describedby="rg-code-err"');
+    expect(html).toContain(
+      'id="rg-code" required aria-describedby="rg-code-err"',
+    );
     expect(html).toContain('id="rg-code-err"');
     expect(html).toContain("dnFieldError('rg-code', 'أدخل كود التفعيل.');");
   });
@@ -607,23 +754,41 @@ describe('BATCH4-OUTLINE — programmatic heading focus paints no outline', () =
 
   it('non-interactive tabindex="-1" targets get outline:none, interactive ones excluded', () => {
     expect(html).toContain(SUPPRESS_RULE);
-    for (const tag of ['a', 'button', 'input', 'select', 'textarea', 'summary']) {
+    for (const tag of [
+      'a',
+      'button',
+      'input',
+      'select',
+      'textarea',
+      'summary',
+    ]) {
       expect(SUPPRESS_RULE).toContain(`:not(${tag})`);
     }
     expect(SUPPRESS_RULE).toContain(':not([role="button"])');
     // قاعدة الإلغاء بعد قاعدتي الحلقة حتى تتغلّب على أي outline افتراضي
-    expect(html.indexOf(SUPPRESS_RULE)).toBeGreaterThan(html.indexOf(GREEN_RULE));
-    expect(html.indexOf(SUPPRESS_RULE)).toBeGreaterThan(html.indexOf(GOLD_RULE));
+    expect(html.indexOf(SUPPRESS_RULE)).toBeGreaterThan(
+      html.indexOf(GREEN_RULE),
+    );
+    expect(html.indexOf(SUPPRESS_RULE)).toBeGreaterThan(
+      html.indexOf(GOLD_RULE),
+    );
   });
 
   it('the programmatic focus sites the rule protects still exist (h1 + #app)', () => {
     // تنقّل كبير -> تركيز عنوان القسم h1 بـtabindex="-1"
-    expect(html).toContain("hd.setAttribute('tabindex','-1'); hd.focus({preventScroll:true});");
+    expect(html).toContain(
+      "hd.setAttribute('tabindex','-1'); hd.focus({preventScroll:true});",
+    );
     // skip-link / ما بعد الافتتاح -> تركيز #app بـtabindex="-1"
-    expect(html).toContain('<main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>');
+    expect(html).toContain(
+      '<main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>',
+    );
     // لا قاعدة أخرى ترسم outline على h1 أو #app نفسه (داخل <style> بس،
     // بلا التعليقات — نصوص JS فيها h1/outline لأغراض أخرى)
-    const css = extract(/<style>[\s\S]*?<\/style>/).replace(/\/\*[\s\S]*?\*\//g, '');
+    const css = extract(/<style>[\s\S]*?<\/style>/).replace(
+      /\/\*[\s\S]*?\*\//g,
+      '',
+    );
     expect(css).not.toMatch(/h1[^{]*\{[^}]*outline\s*:\s*(?!none)/);
     expect(css).not.toMatch(/#app:focus[^{]*\{[^}]*outline\s*:\s*(?!none)/);
   });

@@ -9,9 +9,12 @@
 // بلا DB/HTTP — يقرأ frontend/index.html فقط ويشغّل دواله الفعلية.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 
 const html = fs.readFileSync(
-  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 // AR/EN in-place switch (2026-12-15): the embedded i18n dictionary
 // legitimately holds English VALUES (e.g. 'فودافون كاش':'Vodafone Cash')
 // shown only after the user switches to English. The Arabic-default
@@ -19,12 +22,6 @@ const html = fs.readFileSync(
 // file with the DICT block removed, never weakened for the rest.
 const htmlNoDict = html.replace(/var DICT = \{[\s\S]*?\n\};/, 'var DICT = {};');
 if (htmlNoDict === html) throw new Error('i18n DICT block not found');
-
-// i18n (2026-12-15): the ar/en dictionary block legitimately contains
-// English payment names for English mode; the Arabic-first guard below
-// scans everything EXCEPT that final dictionary script.
-const __i18nAt = html.indexOf('i18n: عربي/English in-place');
-const htmlAr = __i18nAt > 0 ? html.slice(0, html.lastIndexOf('<script>', __i18nAt)) : html;
 
 function extract(re: RegExp): string {
   const m = html.match(re);
@@ -35,18 +32,37 @@ function extract(re: RegExp): string {
 // استخراج كتلة الحارس الفعلية (من arHasArabic حتى auditDetailsLabelAr)
 // وتشغيلها كما هي — لا نسخ منطق.
 const guardSrc = extract(
-  /function arHasArabic\(v\)\{[\s\S]*?\n\}\n\/\* F32 RTL:/)
-  .replace(/\n\/\* F32 RTL:$/, '');
+  /function arHasArabic\(v\)\{[\s\S]*?\n\}\n\/\* F32 RTL:/,
+).replace(/\n\/\* F32 RTL:$/, '');
 const escSrc = extract(/function esc\(s\)\{[^\n]*\}/);
-const fns: any = new Function(
-  `${escSrc}\n${guardSrc}\n`
-  + 'return {statusLabelAr, roleLabelAr, severityLabelAr, kindLabelAr,'
-  + ' actionLabelAr, auditDetailsLabelAr, enumLabelAr, docTypeLabelAr};')();
+type LabelFn = (v: unknown) => string;
+const fns = (
+  vm.compileFunction(
+    `${escSrc}\n${guardSrc}\n` +
+      'return {statusLabelAr, roleLabelAr, severityLabelAr, kindLabelAr,' +
+      ' actionLabelAr, auditDetailsLabelAr, enumLabelAr, docTypeLabelAr};',
+  ) as unknown as () => {
+    statusLabelAr: LabelFn;
+    roleLabelAr: LabelFn;
+    severityLabelAr: LabelFn;
+    kindLabelAr: LabelFn;
+    actionLabelAr: LabelFn;
+    auditDetailsLabelAr: LabelFn;
+    enumLabelAr: LabelFn;
+    docTypeLabelAr: LabelFn;
+  }
+)();
 
 describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قوسين', () => {
   it('المرشحات الستة غائبة من النص الظاهر', () => {
-    for (const gone of ['(TOTAL)', '(No-Show)', '(Latitude)',
-      '(Longitude)', 'قبول COD', 'بس (coupons.manage)']) {
+    for (const gone of [
+      '(TOTAL)',
+      '(No-Show)',
+      '(Latitude)',
+      '(Longitude)',
+      'قبول COD',
+      'بس (coupons.manage)',
+    ]) {
       expect(htmlNoDict).not.toContain(gone);
     }
     expect(html).toContain('<b>الإجمالي</b>');
@@ -54,12 +70,16 @@ describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قو�
     expect(html).toContain('خط العرض');
     expect(html).toContain('خط الطول');
     expect(html).toContain('(أو قبول الدفع عند الاستلام)');
-    expect(html).toContain(
-      'title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"');
+    expect(html).toContain('title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"');
   });
   it('أسماء طرق الدفع عربية بصياغة W3_METHOD_AR في كل الأسطح', () => {
-    for (const gone of ['Vodafone Cash', 'Etisalat Cash',
-      'Orange Cash', '>InstaPay<', "name:'InstaPay'"]) {
+    for (const gone of [
+      'Vodafone Cash',
+      'Etisalat Cash',
+      'Orange Cash',
+      '>InstaPay<',
+      "name:'InstaPay'",
+    ]) {
       expect(htmlNoDict).not.toContain(gone);
     }
     // PAY_METHODS + خريطة الاسترداد + خيارات وسيلة الاسترداد
@@ -67,7 +87,8 @@ describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قو�
     expect(html).toContain("{id:'orange',     name:'أورانج كاش',");
     expect(html).toContain("vodafone_cash:'فودافون كاش'");
     expect(html).toContain(
-      '<option value="vodafone_cash">فودافون كاش</option>');
+      '<option value="vodafone_cash">فودافون كاش</option>',
+    );
     expect(html).toContain('<option value="instapay">إنستا باي</option>');
     // أكواد الخادم/القيم كما هي — العرض فقط تغيّر
     expect(html).toContain("var W3_METHOD_AR = {vodafone_cash:'فودافون كاش'");
@@ -102,8 +123,8 @@ describe('R4 frontend-arabic — حارس enum: عربي أو «—» لا كو�
     expect(fns.roleLabelAr('موظفة استقبال')).toBe('موظفة استقبال');
     // مواضع الدعوة الثلاثة تمر عبر الحارس
     expect(html.split('esc(roleLabelAr(inv.role))').length - 1).toBe(2);
-    expect(html).toContain('esc(roleLabelAr(inv.role || \'staff\'))');
-    expect(html).toContain('esc(roleLabelAr(m.role || \'staff\'))');
+    expect(html).toContain("esc(roleLabelAr(inv.role || 'staff'))");
+    expect(html).toContain("esc(roleLabelAr(m.role || 'staff'))");
     expect(html).toContain('esc(roleLabelAr(a.actorRole))');
   });
   it('severity/kind: مخالفات ودفتر مالي ومستحقات بلا كود خام', () => {
@@ -125,10 +146,12 @@ describe('R4 frontend-arabic — حارس enum: عربي أو «—» لا كو�
   it('action: أكواد التدقيق تُركَّب عربيًا والمجهول «إجراء مسجل»', () => {
     expect(fns.actionLabelAr('user.login')).toBe('تسجيل دخول — مستخدم');
     expect(fns.actionLabelAr('vendor.violation')).toBe('مخالفة — نشاط');
-    expect(fns.actionLabelAr('booking.receipt_confirmed'))
-      .toBe('تأكيد إيصال الدفع — حجز');
-    expect(fns.actionLabelAr('employee.password_reset'))
-      .toBe('إعادة تعيين كلمة المرور — موظف');
+    expect(fns.actionLabelAr('booking.receipt_confirmed')).toBe(
+      'تأكيد إيصال الدفع — حجز',
+    );
+    expect(fns.actionLabelAr('employee.password_reset')).toBe(
+      'إعادة تعيين كلمة المرور — موظف',
+    );
     expect(fns.actionLabelAr('future.thing')).toBe('إجراء مسجل');
     expect(fns.actionLabelAr('')).toBe('—');
     // نشاط عربي حر يمر كما هو
@@ -137,8 +160,11 @@ describe('R4 frontend-arabic — حارس enum: عربي أو «—» لا كو�
   });
   it('تفاصيل التدقيق: بلا مفاتيح/JSON إنجليزي خام', () => {
     const out = fns.auditDetailsLabelAr({
-      severity: 'major', reason: 'تأخير متكرر', vendorId: 'uuid-123',
-      permissions: ['products.create'], amount: 150,
+      severity: 'major',
+      reason: 'تأخير متكرر',
+      vendorId: 'uuid-123',
+      permissions: ['products.create'],
+      amount: 150,
     });
     expect(out).toContain('الخطورة: كبيرة');
     expect(out).toContain('السبب: تأخير متكرر');
@@ -157,9 +183,15 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
     const methodSrc = extract(/function methodLabel\(id\)\{[^\n]*\}/);
     const subSrc = extract(/var SUB_PAY_METHODS = \[[\s\S]*?\n\];/);
     const subLabelSrc = extract(/function subPayMethodLabel\(id\)\{[^\n]*\}/);
-    const m: any = new Function(
-      `${paySrc}\n${methodSrc}\n${subSrc}\n${subLabelSrc}\n`
-      + 'return {methodLabel, subPayMethodLabel};')();
+    const m = (
+      vm.compileFunction(
+        `${paySrc}\n${methodSrc}\n${subSrc}\n${subLabelSrc}\n` +
+          'return {methodLabel, subPayMethodLabel};',
+      ) as unknown as () => {
+        methodLabel: LabelFn;
+        subPayMethodLabel: LabelFn;
+      }
+    )();
     expect(m.methodLabel('vodafone')).toBe('فودافون كاش');
     expect(m.methodLabel('vodafone_cash')).toBe('فودافون كاش');
     expect(m.methodLabel('cash_on_delivery')).toBe('الدفع عند الاستلام');
@@ -168,37 +200,55 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
     expect(m.subPayMethodLabel('instapay')).toBe('إنستا باي');
     expect(m.subPayMethodLabel('mystery')).toBe('—');
     // بدائل خام سابقة غائبة حرفيًا
-    for (const gone of ["return id||'—'", 'return local || code;',
-      'return esc(String(v));', 'W3_ZONE_AR_FALLBACK[id] || id',
+    for (const gone of [
+      "return id||'—'",
+      'return local || code;',
+      'return esc(String(v));',
+      'W3_ZONE_AR_FALLBACK[id] || id',
       'w45ResetKindLabels[k] || String(k)',
-      "|| (b || '—')", '(ORDER_LABELS[st]||st)',
+      "|| (b || '—')",
+      '(ORDER_LABELS[st]||st)',
       '(TASK_LABELS[t.status]||t.status)',
       'W3_METHOD_AR[d.method]||d.method',
-      'esc(inv.role)', "esc(m.role || 'staff')",
-      'esc(x.severity', 'esc(a.actorRole', 'esc(e.kind',
-      'esc(cr.status)', 'esc(sub.paymentMethod']) {
+      'esc(inv.role)',
+      "esc(m.role || 'staff')",
+      'esc(x.severity',
+      'esc(a.actorRole',
+      'esc(e.kind',
+      'esc(cr.status)',
+      'esc(sub.paymentMethod',
+    ]) {
       expect(html).not.toContain(gone);
     }
   });
   it('cancelReasonLabel: كود معروف/نص حر/كود مجهول', () => {
-    const fn: any = new Function(
-      `${extract(/function cancelReasonLabel\(r\)\{[^\n]*\}/)};`
-      + ' return cancelReasonLabel;')();
+    const fn = (
+      vm.compileFunction(
+        `${extract(/function cancelReasonLabel\(r\)\{[^\n]*\}/)};` +
+          ' return cancelReasonLabel;',
+      ) as unknown as () => LabelFn
+    )();
     expect(fn('vendor_refused')).toBe('رفضه صاحب النشاط');
     expect(fn('العميل طلب الإلغاء')).toBe('العميل طلب الإلغاء');
     expect(fn('some_new_code')).toBe('سبب غير مذكور');
     expect(fn('')).toBe('');
   });
   it('مواضع status المباشرة المؤكدة تمر عبر الحارس', () => {
-    for (const site of ['esc(statusLabelAr(it.status))',
-      'esc(statusLabelAr(r.status))', 'esc(statusLabelAr(cr.status))',
+    for (const site of [
+      'esc(statusLabelAr(it.status))',
+      'esc(statusLabelAr(r.status))',
+      'esc(statusLabelAr(cr.status))',
       'esc(statusLabelAr(v.status))',
       'esc(statusLabelAr(v.subscription.status))',
       'esc(statusLabelAr(d.courier.availability))',
-      'esc(statusLabelAr(t.status))', 'esc(statusLabelAr(ad.status))',
-      'esc(statusLabelAr(a.status))', 'esc(statusLabelAr(l.status))',
-      'esc(orderStatusLabel(o.status))', 'esc(orderStatusLabel(e.status))',
-      'esc(w3MethodLabelAr(sub.paymentMethod))']) {
+      'esc(statusLabelAr(t.status))',
+      'esc(statusLabelAr(ad.status))',
+      'esc(statusLabelAr(a.status))',
+      'esc(statusLabelAr(l.status))',
+      'esc(orderStatusLabel(o.status))',
+      'esc(orderStatusLabel(e.status))',
+      'esc(w3MethodLabelAr(sub.paymentMethod))',
+    ]) {
       expect(html).toContain(site);
     }
   });
@@ -208,8 +258,9 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
-    const inline = (html.includes('<script>try{var _t') ? 1 : 0)
-      + (html.includes('<script>try{var _l') ? 1 : 0);
+    const inline =
+      (html.includes('<script>try{var _t') ? 1 : 0) +
+      (html.includes('<script>try{var _l') ? 1 : 0);
     const opens = lines.filter((l) => l === '<script>').length + inline;
     const closes = lines.filter((l) => l === '</script>').length + inline;
     expect(opens).toBe(45); // + batchgaps wallet-accounts/permissions-import block
@@ -220,18 +271,26 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
 describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط مضمّنة/تدقيق', () => {
   it('اسم الدور الخام لا يظهر بين قوسين ولا كتسمية', () => {
     const src = extract(/function wfinRoleLabel\(r\)\{[\s\S]*?\n\}/);
-    const fn: any = new Function(
-      `${extract(/function arHasArabic\(v\)\{[^\n]*\}/)}\n${src}\n`
-      + 'return wfinRoleLabel;')();
+    const fn = (
+      vm.compileFunction(
+        `${extract(/function arHasArabic\(v\)\{[^\n]*\}/)}\n${src}\n` +
+          'return wfinRoleLabel;',
+      ) as unknown as () => (
+        r: { name: string; description?: string } | null,
+      ) => string
+    )();
     expect(fn({ name: 'vendor_receptionist' })).toBe('موظف استقبال');
     expect(fn({ name: 'role-content' })).toBe('مدير محتوى');
     expect(fn({ name: 'role-accountant' })).toBe('محاسب');
     expect(fn({ name: 'role-support' })).toBe('موظف دعم فني');
     expect(fn({ name: 'some_custom_code' })).toBe('دور مخصص');
     expect(fn({ name: 'مسؤول مخزون' })).toBe('مسؤول مخزون');
-    expect(fn({
-      name: 'role-x', description: 'مدير فرع: صلاحيات الفرع',
-    })).toBe('مدير فرع');
+    expect(
+      fn({
+        name: 'role-x',
+        description: 'مدير فرع: صلاحيات الفرع',
+      }),
+    ).toBe('مدير فرع');
     expect(fn(null)).toBe('—');
     // لا قوسين باسم خام في صفحة الأدوار ولا شريط الفحص الحي
     expect(html).not.toContain("esc(wfinRoleLabel(r)) + ' <span");
@@ -240,35 +299,48 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     expect(html).not.toContain('return rr.name;');
     // حقل إعادة التسمية يبقى يعرض الاسم المخزّن للتحرير عمدًا،
     // والإرسال كما هو {name} — الكود المخزّن لم يتغير
-    expect(html).toContain('id="w45-role-name-\' + r.id + \'" data-no-i18n value="\' + esc(r.name)');
+    expect(html).toContain(
+      'id="w45-role-name-\' + r.id + \'" data-no-i18n value="\' + esc(r.name)',
+    );
     expect(html).toContain("apiPatch('/admin/roles/' + roleId, {name: name})");
   });
 
   it('w3PlaceTypeAr/w4CatName/outings/docType: عربي آمن لا slug خام', () => {
     const ar = extract(/function arHasArabic\(v\)\{[^\n]*\}/);
-    const enumFn = extract(/function enumLabelAr\(map, v, fallback\)\{[\s\S]*?\n\}/);
-    const place: any = new Function(
-      `${ar}\n${enumFn}\n${extract(/function w3PlaceTypeAr\(t\)\{[\s\S]*?\n\}/)}\n`
-      + 'return w3PlaceTypeAr;')();
+    const enumFn = extract(
+      /function enumLabelAr\(map, v, fallback\)\{[\s\S]*?\n\}/,
+    );
+    const place = (
+      vm.compileFunction(
+        `${ar}\n${enumFn}\n${extract(/function w3PlaceTypeAr\(t\)\{[\s\S]*?\n\}/)}\n` +
+          'return w3PlaceTypeAr;',
+      ) as unknown as () => LabelFn
+    )();
     expect(place('center')).toBe('مدينة');
     expect(place('hamlet')).toBe('عزبة');
     expect(place('future_type')).toBe('—');
     expect(place('')).toBe('—');
     expect(place('قرية جديدة')).toBe('قرية جديدة');
 
-    const cat: any = new Function(
-      `${ar}\nvar S = {cats: [{id: 'food', name: 'مطاعم'}]};\n`
-      + 'function catOf(id){ return S.cats.filter((c) => c.id === id)[0] || null; }\n'
-      + `${extract(/function w4CatName\(localId\)\{[^\n]*\}/)}\nreturn w4CatName;`)();
+    const cat = (
+      vm.compileFunction(
+        `${ar}\nvar S = {cats: [{id: 'food', name: 'مطاعم'}]};\n` +
+          'function catOf(id){ return S.cats.filter((c) => c.id === id)[0] || null; }\n' +
+          `${extract(/function w4CatName\(localId\)\{[^\n]*\}/)}\nreturn w4CatName;`,
+      ) as unknown as () => LabelFn
+    )();
     expect(cat('food')).toBe('مطاعم');
     expect(cat('unknown-slug')).toBe('قسم غير مصنّف');
     expect(cat('')).toBe('قسم غير مصنّف');
     expect(cat('قسم مكتوب')).toBe('قسم مكتوب');
 
-    const out: any = new Function(
-      `${ar}\n${extract(/var OUTINGS_SUBTYPES = \[[^\n]*\];/)}\n`
-      + `${extract(/function outingsSubtypeLabel\(s\)\{[\s\S]*?\n\}/)}\n`
-      + 'return outingsSubtypeLabel;')();
+    const out = (
+      vm.compileFunction(
+        `${ar}\n${extract(/var OUTINGS_SUBTYPES = \[[^\n]*\];/)}\n` +
+          `${extract(/function outingsSubtypeLabel\(s\)\{[\s\S]*?\n\}/)}\n` +
+          'return outingsSubtypeLabel;',
+      ) as unknown as () => LabelFn
+    )();
     expect(out('kids_play')).toBe('ملاهي أطفال');
     expect(out('new_code')).toBe('مكان ألعاب');
     expect(out('حديقة مائية')).toBe('حديقة مائية');
@@ -279,28 +351,31 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     expect(fns.docTypeLabelAr('السجل التجاري')).toBe('السجل التجاري');
     expect(html).not.toContain('esc(d.docType)');
     expect(html).not.toContain("|| (t||'—')");
-    expect(html).not.toContain('localId || \'—\'');
+    expect(html).not.toContain("localId || '—'");
   });
 
   it('خرائط الحالة المضمّنة لها fallback — لا undefined', () => {
     for (const site of [
-      "[found.refundRec.status] || statusLabelAr(found.refundRec.status)",
+      '[found.refundRec.status] || statusLabelAr(found.refundRec.status)',
       "[d.status] || '—')",
       "(ITASK_LABELS[t.status] || '—')",
       "(ITASK_PRIORITIES[t.priority||'normal'] || '—')",
       "(TICKET_LABELS[st] || '—')",
-      "[newStatus] || statusLabelAr(newStatus)",
-      "[cu.status] || statusLabelAr(cu.status)",
+      '[newStatus] || statusLabelAr(newStatus)',
+      '[cu.status] || statusLabelAr(cu.status)',
       ': statusLabelAr(st))',
     ]) {
       expect(html).toContain(site);
     }
     // لا خريطة مضمّنة بقيمة بيانات بلا fallback (القائمة الحرفية
     // المغلقة في خيارات حالة الطلب مستثناة — قيمها من نفس القائمة)
-    const embedded = html.match(
-      /\(\{[a-z_]+:'[^']*'(,[a-z_]+:'[^']*')+\}\)\[[^\]]+\](\s*\|\|)?/g) || [];
-    const unguarded = embedded.filter((m) => !m.includes('||')
-      && !m.endsWith('[s]'));
+    const embedded =
+      html.match(
+        /\(\{[a-z_]+:'[^']*'(,[a-z_]+:'[^']*')+\}\)\[[^\]]+\](\s*\|\|)?/g,
+      ) || [];
+    const unguarded = embedded.filter(
+      (m) => !m.includes('||') && !m.endsWith('[s]'),
+    );
     expect(unguarded).toEqual([]);
   });
 
@@ -321,16 +396,31 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // (approved/rejected/stopped/banned).
     const root = path.join(__dirname);
     const codes = new Set<string>([
-      'vendor.pending', 'vendor.approved', 'vendor.rejected',
-      'vendor.suspended', 'user.login',
-      'user.active', 'user.suspended', 'user.banned',
-      'user.canReview.allow', 'user.canReview.deny',
-      'user.canAds.allow', 'user.canAds.deny',
-      'report.ban', 'report.disable', 'report.dismiss',
-      'courier.pending_approval', 'courier.approved',
-      'courier.rejected', 'courier.suspended',
-      'verification_document.approved', 'verification_document.rejected',
-      'ad.approved', 'ad.rejected', 'ad.stopped', 'ad.banned',
+      'vendor.pending',
+      'vendor.approved',
+      'vendor.rejected',
+      'vendor.suspended',
+      'user.login',
+      'user.active',
+      'user.suspended',
+      'user.banned',
+      'user.canReview.allow',
+      'user.canReview.deny',
+      'user.canAds.allow',
+      'user.canAds.deny',
+      'report.ban',
+      'report.disable',
+      'report.dismiss',
+      'courier.pending_approval',
+      'courier.approved',
+      'courier.rejected',
+      'courier.suspended',
+      'verification_document.approved',
+      'verification_document.rejected',
+      'ad.approved',
+      'ad.rejected',
+      'ad.stopped',
+      'ad.banned',
     ]);
     const templates = new Set<string>();
     const concats = new Set<string>();
@@ -400,14 +490,17 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       'courier.${status}',
       'report.${dto.action}',
       'user.${status}',
-      'user.canAds.${canAds ? \'allow\' : \'deny\'}',
-      'user.canReview.${canReview ? \'allow\' : \'deny\'}',
+      "user.canAds.${canAds ? 'allow' : 'deny'}",
+      "user.canReview.${canReview ? 'allow' : 'deny'}",
       'vendor.${status}',
       'verification_document.${status}',
     ]);
     expect([...concats]).toEqual([]);
     expect([...varActions].sort()).toEqual([
-      'LOGIN_AUDIT_ACTION', 'opts.auditAction', 'q.action', 'r.action',
+      'LOGIN_AUDIT_ACTION',
+      'opts.auditAction',
+      'q.action',
+      'r.action',
     ]);
     // D451 دلتا3: الكون الفعلي 223 كودًا محروسًا بالضبط (222
     // قابلًا للوصول + courier.pending_approval الكامنة): 199 من
@@ -424,7 +517,8 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
     expect(codes.size).toBe(270); // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* (batchgaps, ternary literals) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
     const generic = [...codes].filter(
-      (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
+      (c) => fns.actionLabelAr(c) === 'إجراء مسجل',
+    );
     expect(generic).toEqual([]);
     for (const c of codes) {
       expect(fns.actionLabelAr(c)).toMatch(/[\u0600-\u06FF]/);
@@ -432,64 +526,86 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     }
     // أمثلة كانت تسقط إلى generic في المراجعة
     expect(fns.actionLabelAr('vendor.suspended')).toBe('إيقاف — نشاط');
-    expect(fns.actionLabelAr('vendor.terms_agreed'))
-      .toBe('الموافقة على الشروط — نشاط');
+    expect(fns.actionLabelAr('vendor.terms_agreed')).toBe(
+      'الموافقة على الشروط — نشاط',
+    );
     expect(fns.actionLabelAr('subscription.paid')).toBe('دفع — اشتراك');
-    expect(fns.actionLabelAr('admin.reset'))
-      .toBe('إعادة تعيين المنصة — إدارة المنصة');
-    expect(fns.actionLabelAr('refund.cash_hold_set'))
-      .toBe('حجز مبلغ كاش — استرداد');
-    expect(fns.actionLabelAr('vendor_team.invitation_sent'))
-      .toBe('إرسال دعوة — فريق النشاط');
+    expect(fns.actionLabelAr('admin.reset')).toBe(
+      'إعادة تعيين المنصة — إدارة المنصة',
+    );
+    expect(fns.actionLabelAr('refund.cash_hold_set')).toBe(
+      'حجز مبلغ كاش — استرداد',
+    );
+    expect(fns.actionLabelAr('vendor_team.invitation_sent')).toBe(
+      'إرسال دعوة — فريق النشاط',
+    );
     // أكواد القوالب الديناميكية التي سقطت generic في مراجعة دلتا D451
     expect(fns.actionLabelAr('user.active')).toBe('تفعيل الحساب — مستخدم');
     // banned فعل محايد (دلتا3): يخدم user.banned وad.banned معًا
     // بلا تصادم — «حظر — مستخدم»/«حظر — إعلان» لا «حظر الحساب — إعلان»
     expect(fns.actionLabelAr('user.banned')).toBe('حظر — مستخدم');
-    expect(fns.actionLabelAr('user.canReview.allow'))
-      .toBe('السماح بالتقييمات — مستخدم');
-    expect(fns.actionLabelAr('user.canReview.deny'))
-      .toBe('منع التقييمات — مستخدم');
-    expect(fns.actionLabelAr('user.canAds.allow'))
-      .toBe('السماح بنشر الإعلانات — مستخدم');
-    expect(fns.actionLabelAr('user.canAds.deny'))
-      .toBe('منع نشر الإعلانات — مستخدم');
-    expect(fns.actionLabelAr('report.ban'))
-      .toBe('حظر الإعلان المُبلَّغ عنه — بلاغ');
-    expect(fns.actionLabelAr('report.disable'))
-      .toBe('تعطيل النشاط المُبلَّغ عنه — بلاغ');
-    expect(fns.actionLabelAr('report.dismiss'))
-      .toBe('تجاهل البلاغ دون إجراء — بلاغ');
-    expect(fns.actionLabelAr('courier.pending_approval'))
-      .toBe('بانتظار الاعتماد — مسؤول توصيل');
+    expect(fns.actionLabelAr('user.canReview.allow')).toBe(
+      'السماح بالتقييمات — مستخدم',
+    );
+    expect(fns.actionLabelAr('user.canReview.deny')).toBe(
+      'منع التقييمات — مستخدم',
+    );
+    expect(fns.actionLabelAr('user.canAds.allow')).toBe(
+      'السماح بنشر الإعلانات — مستخدم',
+    );
+    expect(fns.actionLabelAr('user.canAds.deny')).toBe(
+      'منع نشر الإعلانات — مستخدم',
+    );
+    expect(fns.actionLabelAr('report.ban')).toBe(
+      'حظر الإعلان المُبلَّغ عنه — بلاغ',
+    );
+    expect(fns.actionLabelAr('report.disable')).toBe(
+      'تعطيل النشاط المُبلَّغ عنه — بلاغ',
+    );
+    expect(fns.actionLabelAr('report.dismiss')).toBe(
+      'تجاهل البلاغ دون إجراء — بلاغ',
+    );
+    expect(fns.actionLabelAr('courier.pending_approval')).toBe(
+      'بانتظار الاعتماد — مسؤول توصيل',
+    );
     // أكواد قالبَي this.log في ops (دلتا3) بتسميات دقيقة
-    expect(fns.actionLabelAr('verification_document.approved'))
-      .toBe('اعتماد — مستند توثيق');
-    expect(fns.actionLabelAr('verification_document.rejected'))
-      .toBe('رفض — مستند توثيق');
+    expect(fns.actionLabelAr('verification_document.approved')).toBe(
+      'اعتماد — مستند توثيق',
+    );
+    expect(fns.actionLabelAr('verification_document.rejected')).toBe(
+      'رفض — مستند توثيق',
+    );
     expect(fns.actionLabelAr('ad.approved')).toBe('اعتماد — إعلان');
     expect(fns.actionLabelAr('ad.rejected')).toBe('رفض — إعلان');
     expect(fns.actionLabelAr('ad.stopped')).toBe('إيقاف — إعلان');
     expect(fns.actionLabelAr('ad.banned')).toBe('حظر — إعلان');
     // إصابات rtl-i18n التسع الخاصة بالفرع (سطر ACTION_VERB_AR)
     // أُصلحت بصياغة مصرية: تعذّر×3 ومؤقتًا وحذف×5
-    expect(fns.actionLabelAr('booking.refund_unresolvable'))
-      .toBe('استرداد ماقدرناش نحلّه — حجز');
-    expect(fns.actionLabelAr('receipt.photo_unfetchable'))
-      .toBe('ماقدرناش نجيب صورة الإيصال — إيصال');
-    expect(fns.actionLabelAr('refund.payout_photo_unfetchable'))
-      .toBe('ماقدرناش نجيب صورة إثبات الصرف — استرداد');
-    expect(fns.actionLabelAr('vendor.activation_paused'))
-      .toBe('إيقاف التفعيل لفترة مؤقتة — نشاط');
+    expect(fns.actionLabelAr('booking.refund_unresolvable')).toBe(
+      'استرداد ماقدرناش نحلّه — حجز',
+    );
+    expect(fns.actionLabelAr('receipt.photo_unfetchable')).toBe(
+      'ماقدرناش نجيب صورة الإيصال — إيصال',
+    );
+    expect(fns.actionLabelAr('refund.payout_photo_unfetchable')).toBe(
+      'ماقدرناش نجيب صورة إثبات الصرف — استرداد',
+    );
+    expect(fns.actionLabelAr('vendor.activation_paused')).toBe(
+      'إيقاف التفعيل لفترة مؤقتة — نشاط',
+    );
     expect(fns.actionLabelAr('product.deleted')).toBe('مسح — منتج');
-    expect(fns.actionLabelAr('expense.category_deleted'))
-      .toBe('مسح فئة — مصروف');
-    expect(fns.actionLabelAr('admin.reset_deleted'))
-      .toBe('مسح بيانات إعادة التعيين — إدارة المنصة');
-    expect(fns.actionLabelAr('admin.storage_deleted'))
-      .toBe('مسح ملف من التخزين — إدارة المنصة');
-    expect(fns.actionLabelAr('budget.recurring_rule_deleted'))
-      .toBe('مسح قاعدة مصروف متكرر — ميزانية');
+    expect(fns.actionLabelAr('expense.category_deleted')).toBe(
+      'مسح فئة — مصروف',
+    );
+    expect(fns.actionLabelAr('admin.reset_deleted')).toBe(
+      'مسح بيانات إعادة التعيين — إدارة المنصة',
+    );
+    expect(fns.actionLabelAr('admin.storage_deleted')).toBe(
+      'مسح ملف من التخزين — إدارة المنصة',
+    );
+    expect(fns.actionLabelAr('budget.recurring_rule_deleted')).toBe(
+      'مسح قاعدة مصروف متكرر — ميزانية',
+    );
     // المجهول وحده يبقى generic آمنًا بلا كود خام
     expect(fns.actionLabelAr('future.thing')).toBe('إجراء مسجل');
     expect(fns.statusLabelAr('receipt_submitted')).toBe('تم إرسال الإيصال');
