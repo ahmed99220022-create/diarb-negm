@@ -30176,7 +30176,18 @@ function srvVendorToBiz(v){
     carsKind: v.carsKind || null,
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
     hasSubscription: (v.hasSubscription === true ? true : (v.hasSubscription === false ? false : ((bizOf(v.id) || {}).hasSubscription))),
-    paymentMethods: v.paymentMethods || [],
+    /* R4-PAYMODE (cus-085): carry the vendor payment policy like
+       buildServerState does — dropping paymentMode/depositAmount here
+       made every catalog refresh (boot vendors=[] then
+       refreshServerVendors/upsertBizFromServer) rebuild the biz with
+       no policy, so the cart/checkout/booking pay-plan card fell back
+       to legacy «دفع كامل ✓ / دفع جزئي غير متاح» for a split vendor.
+       Explicit null from the server clears the policy (legacy);
+       only an absent field (some PATCH replies) keeps the mirror's
+       last value, same as enabledPaymentMethods/paymentDetails. */
+    paymentMode: (v.paymentMode !== undefined ? (v.paymentMode || null) : (((bizOf(v.id) || {}).paymentMode) || null)),
+    depositAmount: (v.depositAmount !== undefined ? (v.depositAmount == null ? null : (parseFloat(v.depositAmount) || 0)) : (((bizOf(v.id) || {}).depositAmount) ?? null)),
+    paymentMethods: Array.isArray(v.paymentMethods) ? v.paymentMethods.slice() : (((bizOf(v.id) || {}).paymentMethods) || []),
     /* R63: القائمة الصريحة — إن غابت من الرد يُحفَظ ما في المرآة (ردود PATCH لا تحملها دائمًا). */
     enabledPaymentMethods: Array.isArray(v.enabledPaymentMethods) ? v.enabledPaymentMethods.slice() : (((bizOf(v.id) || {}).enabledPaymentMethods) || null),
     paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : ((bizOf(v.id) || {}).paymentDetails || {}),

@@ -175,3 +175,87 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
     expect(row).toContain('dnPayPlanLineHTML(e)');
   });
 });
+
+// R4-PAYMODE (cus-085, real capture): the vendor was split_cash /
+// deposit 50 in DB/API, but the cart pay-plan card showed legacy
+// «دفع كامل ✓ / دفع جزئي غير متاح». srvVendorToBiz dropped
+// paymentMode/depositAmount, so every catalog refresh rebuilt the
+// biz with no policy. The mapper must carry the whole payment
+// policy (mode, deposit, paymentMethods, enabledPaymentMethods,
+// paymentDetails); an absent field in a PATCH reply keeps the
+// mirror, an explicit null/[] clears it.
+describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
+  function mapperCtx(mirror: any) {
+    const ctx: any = vm.createContext({
+      console, egp, esc,
+      S: { catByUuid: { 'cat-1': 'food' } },
+      bizOf: (id: string) => (mirror && mirror.id === id ? mirror : null),
+      dnPick: (ar: string) => ar,
+    });
+    vm.runInContext(
+      slice('function srvVendorToBiz(v)', '/* R35 (D-MOB-1)') +
+        slice('function dnOrderPayPlan(', 'function dnPayWhenLabel'),
+      ctx,
+    );
+    return ctx;
+  }
+  const srvSplit = {
+    id: 'v-split', categoryId: 'cat-1', nameAr: 'مطعم تجريبي', status: 'approved',
+    paymentMode: 'split_cash', depositAmount: '50.00',
+    paymentMethods: ['instapay', 'cash_on_delivery'],
+    enabledPaymentMethods: ['instapay', 'cash_on_delivery'],
+    paymentDetails: { instapay: '01000000000' },
+  };
+
+  it('catalog refresh: split_cash + deposit 50 survive the mapper', () => {
+    const biz = mapperCtx(null).srvVendorToBiz(srvSplit);
+    expect(biz.paymentMode).toBe('split_cash');
+    expect(biz.depositAmount).toBe(50);
+    expect(biz.paymentMethods).toEqual(['instapay', 'cash_on_delivery']);
+    expect(biz.enabledPaymentMethods).toEqual(['instapay', 'cash_on_delivery']);
+    expect(biz.paymentDetails).toEqual({ instapay: '01000000000' });
+  });
+
+  it('card from the mapped biz: partial chosen with deposit, not legacy', () => {
+    const ctx = mapperCtx(null);
+    const biz = ctx.srvVendorToBiz(srvSplit);
+    const h = ctx.dnPayPlanCardHTML(biz, 200, 'التسليم/الاستلام');
+    expect(h).toContain('دفع جزئي — دي خطة النشاط');
+    expect(h).toContain('50.00');
+    expect(h).toContain('150.00');
+    expect(h).toContain('غير متاح هنا لأن النشاط حدد الدفع الجزئي');
+    expect(h).not.toContain('غير متاح من النشاط ده');
+    expect(h).not.toContain('دفع كامل — اختر طريقته تحت');
+    const plan = ctx.dnOrderPayPlan(biz, 'instapay', 200);
+    expect(plan).toEqual({ mode: 'split_cash', dueNow: 50, balance: 150, balanceMethod: 'cash_on_delivery' });
+  });
+
+  it('PATCH reply omitting policy fields keeps the mirror policy', () => {
+    const mirror = { id: 'v-split', paymentMode: 'split_cash', depositAmount: 50,
+      paymentMethods: ['instapay'], enabledPaymentMethods: ['instapay'],
+      paymentDetails: { instapay: '01000000000' } };
+    const biz = mapperCtx(mirror).srvVendorToBiz(
+      { id: 'v-split', categoryId: 'cat-1', nameAr: 'مطعم تجريبي', status: 'approved' });
+    expect(biz.paymentMode).toBe('split_cash');
+    expect(biz.depositAmount).toBe(50);
+    expect(biz.paymentMethods).toEqual(['instapay']);
+    expect(biz.enabledPaymentMethods).toEqual(['instapay']);
+  });
+
+  it('explicit null policy / empty methods from server clears (legacy)', () => {
+    const mirror = { id: 'v-split', paymentMode: 'split_cash', depositAmount: 50,
+      paymentMethods: ['instapay'], enabledPaymentMethods: ['instapay'] };
+    const ctx = mapperCtx(mirror);
+    const biz = ctx.srvVendorToBiz({ ...srvSplit, paymentMode: null, depositAmount: null,
+      paymentMethods: [], enabledPaymentMethods: null });
+    expect(biz.paymentMode).toBeNull();
+    expect(biz.depositAmount).toBeNull();
+    expect(biz.paymentMethods).toEqual([]);
+    const h = ctx.dnPayPlanCardHTML(biz, 200, 'التسليم/الاستلام');
+    expect(h).toContain('غير متاح من النشاط ده');
+  });
+
+  it('no depositPercent anywhere in the policy path (amount only)', () => {
+    expect(HTML).not.toContain('depositPercent');
+  });
+});

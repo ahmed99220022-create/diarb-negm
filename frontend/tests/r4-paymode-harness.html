@@ -1,0 +1,56 @@
+<!doctype html><meta charset="utf-8"><title>R4-PAYMODE cus-085 harness</title>
+<body style="margin:0"><pre id="out" style="font:12px monospace;white-space:pre-wrap">RUNNING</pre>
+<iframe id="f" src="../index.html" style="border:0;width:100vw;height:calc(100vh - 90px)"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+/* R4-PAYMODE: the biz MUST arrive through the real catalog path
+   (upsertBizFromServer -> srvVendorToBiz), never a hand-pushed
+   literal with paymentMode — that bypass is how the old harness
+   missed the dropped-policy bug. Synthetic data only. */
+(async function(){
+ var lang=(location.search.match(/lang=(en|ar)/)||[])[1]||'ar';
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true;
+  var srv={id:'b-r4-paymode',categoryId:'',nameAr:'مطعم تجريبي',nameEn:'Test Restaurant',
+    areaAr:'ديرب نجم',areaEn:'Diarb Negm',status:'approved',active:true,
+    hoursAr:'9-5',descriptionAr:'تجريبي',phone:'01000000000',
+    paymentMode:'split_cash',depositAmount:'50.00',
+    paymentMethods:['instapay','cash_on_delivery'],
+    enabledPaymentMethods:['instapay','cash_on_delivery'],
+    paymentDetails:{instapay:'01000000000'}};
+  w.upsertBizFromServer(srv);
+  var biz=w.bizOf('b-r4-paymode');
+  log('mapper-carries-mode',!!biz&&biz.paymentMode==='split_cash','mode='+(biz&&biz.paymentMode));
+  log('mapper-carries-deposit',!!biz&&biz.depositAmount===50,'dep='+(biz&&biz.depositAmount));
+  log('mapper-carries-methods',!!biz&&biz.paymentMethods.length===2&&biz.enabledPaymentMethods.length===2);
+  /* PATCH-style reply omitting the policy must not wipe it */
+  w.upsertBizFromServer({id:'b-r4-paymode',categoryId:'',nameAr:'مطعم تجريبي',status:'approved',active:true});
+  biz=w.bizOf('b-r4-paymode');
+  log('patch-omission-keeps-policy',biz.paymentMode==='split_cash'&&biz.depositAmount===50&&biz.paymentMethods.length===2);
+  if(lang==='en'&&w.dnI18n&&w.dnI18n.setLang){w.dnI18n.setLang('en');await sleep(400);}
+  w.render=function(){}; /* freeze boot repaint */
+  d.getElementById('app').innerHTML='<main style="max-width:640px;margin:16px auto;padding:0 12px">'
+    + w.dnPayPlanCardHTML(biz,200) + '</main>';
+  await sleep(400);
+  var text=d.getElementById('app').textContent;
+  log('plan-card',!!d.querySelector('[data-pay-plan="1"]'));
+  log('both-options',d.querySelectorAll('[data-pay-option="chosen"]').length===1&&d.querySelectorAll('[data-pay-option="unavailable"]').length===1);
+  if(lang==='ar'){
+    log('ar-partial-chosen',text.indexOf('دفع جزئي — دي خطة النشاط')>-1&&text.indexOf('50.00')>-1&&text.indexOf('150.00')>-1);
+    log('ar-not-legacy',text.indexOf('غير متاح من النشاط ده')===-1&&text.indexOf('دفع كامل — اختر طريقته تحت')===-1);
+  }else{
+    log('en-partial-chosen',text.indexOf('Partial payment — this is the business plan')>-1&&text.indexOf('50.00 EGP')>-1&&text.indexOf('150.00 EGP')>-1);
+    log('en-not-legacy',text.indexOf('Unavailable from this business')===-1);
+  }
+  var sp2=d.getElementById('splash'); if(sp2)sp2.remove();
+ }catch(e){log('exception',false,String(e&&e.stack||e));}
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>
