@@ -110,6 +110,7 @@ FILES=(
   emergency-recovery.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
+  translation-lifecycle.sql
 )
 
 CONVERGENT=(

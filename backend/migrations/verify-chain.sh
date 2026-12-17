@@ -127,6 +127,7 @@ FILES=(
   emergency-recovery.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
+  translation-lifecycle.sql
   ultimate-db-hardening.sql
   audit-append-only.sql
 )

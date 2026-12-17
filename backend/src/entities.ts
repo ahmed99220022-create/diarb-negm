@@ -4225,6 +4225,38 @@ export class CardGatewayWebhookEvent {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** دورة حياة ترجمة المحتوى (قرار حسن وسيد 2026-12-17): حالة
+ *  صريحة pending/completed/failed/stale لكل ترجمة، الأصل حرفيًا،
+ *  لغة المصدر والهدف، بصمة نسخة الأصل، وقت المحاولة وسبب الفشل،
+ *  وعلامة التعديل اليدوي من صاحب المحتوى. سياسة العرض عند غياب
+ *  الترجمة قرار الباشمهندس أحمد (قابلة للضبط، الافتراضي الحالي).
+ *  هجرة translation-lifecycle.sql مع RLS في نفس الملف. */
+@Entity('content_translations')
+@Check('CHK_content_translation_status', `"status" IN ('pending','completed','failed','stale')`)
+@Check('CHK_content_translation_langs', `"sourceLang" IN ('ar','en') AND "targetLang" IN ('ar','en') AND "sourceLang" <> "targetLang"`)
+@Unique('UQ_content_translation_field', ['entityTable', 'entityId', 'field', 'targetLang'])
+@Index('IDX_content_translation_status', ['status', 'attemptAt'])
+export class ContentTranslation {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar', length: 128 }) entityTable!: string;
+  @Column({ type: 'uuid', nullable: true }) entityId?: string | null;
+  @Column({ type: 'varchar', length: 128 }) field!: string;
+  @Column({ type: 'text' }) sourceText!: string;
+  @Column({ type: 'varchar', length: 2 }) sourceLang!: 'ar' | 'en';
+  @Column({ type: 'varchar', length: 2 }) targetLang!: 'ar' | 'en';
+  @Column({ type: 'text', nullable: true }) translatedText?: string | null;
+  @Column({ type: 'varchar', length: 64 }) sourceVersion!: string;
+  @Column({ type: 'varchar', length: 16, default: 'pending' })
+  status!: 'pending' | 'completed' | 'failed' | 'stale';
+  @Column({ type: 'boolean', default: false }) manual!: boolean;
+  @Column({ type: 'timestamptz' }) attemptAt!: Date;
+  @Column({ type: 'varchar', length: 500, nullable: true }) failureReason?: string | null;
+  @Column({ type: 'uuid', nullable: true }) reviewedBy?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -4247,4 +4279,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant, CardGatewayCheckoutSession, CardGatewayWebhookEvent, CardGatewayRefund, CardGatewayDispute,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken, LogoutNonce, AuthLockoutCounter, OptionToggle, PointsLedgerEntry, AiProductImageVariant, CardGatewayCheckoutSession, CardGatewayWebhookEvent, CardGatewayRefund, CardGatewayDispute, ContentTranslation,];
