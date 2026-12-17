@@ -1,0 +1,83 @@
+<!doctype html><meta charset="utf-8"><title>checkout steps harness</title>
+<body><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" width="390" height="844"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  log('helper-exists', typeof w.dnCheckoutStepsHTML==='function');
+  /* unit: every real screen index marks exactly one current step,
+     earlier steps done with a check, four steps always */
+  var labels=['المنتج والسلة','بيانات التوصيل','الدفع','التأكيد'];
+  for(var idx=0;idx<4;idx++){
+    var host=d.createElement('div');host.innerHTML=w.dnCheckoutStepsHTML(idx);
+    var lis=host.querySelectorAll('.track-step');
+    var cur=host.querySelectorAll('[aria-current="step"]');
+    var ok=lis.length===4&&cur.length===1&&cur[0]===lis[idx]
+      &&lis[idx].classList.contains('on')
+      &&lis[idx].textContent.indexOf(labels[idx])>-1;
+    for(var i=0;i<idx;i++) ok=ok&&lis[i].classList.contains('done')&&lis[i].textContent.indexOf('✓')>-1;
+    for(var j=idx+1;j<4;j++) ok=ok&&!lis[j].classList.contains('done')&&!lis[j].classList.contains('on');
+    log('stepper-idx-'+idx,ok,host.textContent.replace(/\s+/g,' ').trim());
+  }
+  log('stepper-aria-label', (function(){var h=d.createElement('div');h.innerHTML=w.dnCheckoutStepsHTML(0);
+    return h.querySelector('ol').getAttribute('aria-label')==='خطوات إتمام الطلب';})());
+  /* integration: synthetic orderable (food) product page shows step 0;
+     a no-pay (estate) product page shows no stepper */
+  w.S.businesses.push({id:'b-harness-food',cat:'food',name:'مطعم اختبار',active:true,area:'ديرب نجم',hours:'',desc:'',phone:'—'});
+  w.S.businesses.push({id:'b-harness-estate',cat:'estate',name:'مكتب اختبار',active:true,area:'ديرب نجم',hours:'',desc:'',phone:'—'});
+  w.S.products.push({id:'p-harness-food',biz:'b-harness-food',name:'منتج اختبار',price:50,stock:5,desc:'وصف'});
+  w.S.products.push({id:'p-harness-estate',biz:'b-harness-estate',name:'شقة اختبار',price:1000,stock:1,desc:'وصف'});
+  w.goProduct('p-harness-food'); await sleep(300);
+  var steps=d.querySelector('#app .dn-checkout-steps');
+  log('product-page-stepper-ar', !!steps&&steps.querySelectorAll('.track-step').length===4
+    &&steps.querySelector('[aria-current="step"]').textContent.indexOf('المنتج والسلة')>-1,
+    steps?steps.textContent.replace(/\s+/g,' ').trim():'missing');
+  log('product-page-rtl', d.documentElement.dir==='rtl');
+  /* mobile 390px: stepper fits without horizontal overflow */
+  log('mobile-no-overflow', !!steps&&steps.scrollWidth<=steps.clientWidth+1,
+    steps?(steps.scrollWidth+'/'+steps.clientWidth):'missing');
+  w.goProduct('p-harness-estate'); await sleep(300);
+  log('nopay-product-no-stepper', !d.querySelector('#app .dn-checkout-steps'));
+  /* cart modal carries the stepper (guest/empty cart = step 0) */
+  w.goProduct('p-harness-food'); await sleep(200);
+  w.openCart(); await sleep(300);
+  var cartSteps=d.querySelector('#modalZone .dn-checkout-steps');
+  log('cart-stepper', !!cartSteps&&cartSteps.querySelectorAll('.track-step').length===4
+    &&!!cartSteps.querySelector('[aria-current="step"]'),
+    cartSteps?cartSteps.textContent.replace(/\s+/g,' ').trim():'missing');
+  w.closeModal();
+  /* English: same screen, LTR, every label from the dictionary */
+  w.dnI18n.setLang('en'); await sleep(400);
+  w.goProduct('p-harness-food'); await sleep(300);
+  var enSteps=d.querySelector('#app .dn-checkout-steps');
+  var enText=enSteps?enSteps.textContent.replace(/\s+/g,' ').trim():'missing';
+  log('product-page-stepper-en', !!enSteps&&d.documentElement.dir==='ltr'
+    &&enText.indexOf('Product & cart')>-1&&enText.indexOf('Delivery details')>-1
+    &&enText.indexOf('Payment')>-1&&enText.indexOf('Confirmation')>-1
+    &&!/[\u0600-\u06FF]/.test(enText), enText);
+  log('stepper-aria-label-en', !!enSteps
+    &&enSteps.querySelector('ol').getAttribute('aria-label')==='Checkout steps',
+    enSteps?enSteps.querySelector('ol').getAttribute('aria-label'):'missing');
+  log('dict-entries', w.dnI18n.t('المنتج والسلة')==='Product & cart'
+    &&w.dnI18n.t('بيانات التوصيل')==='Delivery details'
+    &&w.dnI18n.t('الدفع')==='Payment'
+    &&w.dnI18n.t('التأكيد')==='Confirmation'
+    &&w.dnI18n.t('خطوات إتمام الطلب')==='Checkout steps');
+  /* back to Arabic restores the Arabic labels */
+  w.dnI18n.setLang('ar'); await sleep(400);
+  w.goProduct('p-harness-food'); await sleep(300);
+  var arSteps=d.querySelector('#app .dn-checkout-steps');
+  log('back-to-arabic', d.documentElement.dir==='rtl'&&!!arSteps
+    &&arSteps.textContent.indexOf('المنتج والسلة')>-1);
+ }catch(e){ log('exception',false,String(e&&e.stack||e)); }
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>
