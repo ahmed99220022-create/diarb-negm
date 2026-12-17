@@ -27,9 +27,12 @@ describe('R4-D456 — seven loaders pin a failure state (no stuck spinner)', () 
     ['vendor settlement', 'W4.settlementErrByVendor[vendorId] = true'],
     ['my payments/receipts', 'W8_MY_PAYMENTS_ERR = true'],
     ['coupons', 'W9_COUPONS_ERR = true'],
-  ])('%s loader records failure instead of returning a bare fallback', (_n, pin) => {
-    expect(HTML).toContain(pin);
-  });
+  ])(
+    '%s loader records failure instead of returning a bare fallback',
+    (_n, pin) => {
+      expect(HTML).toContain(pin);
+    },
+  );
 
   it.each([
     ['wallet', 'W4.walletErr = false'],
@@ -84,8 +87,12 @@ describe('R4-D456 — seven loaders pin a failure state (no stuck spinner)', () 
       expect(HTML).toContain(`dnLoadErrHTML(`);
       expect(HTML).toContain(`'${key}'`);
     }
-    expect(sliceFrom('function dnLoadErrHTML', 500)).toContain('إعادة المحاولة');
-    expect(sliceFrom('function dnRetryLoad', 200)).toContain('function dnRetryLoad(key, arg)');
+    expect(sliceFrom('function dnLoadErrHTML', 500)).toContain(
+      'إعادة المحاولة',
+    );
+    expect(sliceFrom('function dnRetryLoad', 200)).toContain(
+      'function dnRetryLoad(key, arg)',
+    );
   });
 
   it('stale data stays visible with a stale note when a refresh fails', () => {
@@ -103,14 +110,16 @@ describe('R4-D456 — failure is never shown as empty (financial screens)', () =
   it('pending transfers: failure is an error, not «لا توجد تحويلات»', () => {
     expect(HTML).toContain('W4.pendingReceiptsErr = true');
     // The old F10 pin that fabricated an empty list on failure is gone.
-    expect(HTML).not.toContain('W4.pendingReceipts = W4.pendingReceipts || [];');
+    expect(HTML).not.toContain(
+      'W4.pendingReceipts = W4.pendingReceipts || [];',
+    );
     expect(HTML).toContain('ممكن يكون فيه تحويل مدفوع مستني تأكيدك');
   });
 
   it('incoming service requests: failure is an error, not «لا طلبات واردة»', () => {
     expect(HTML).toContain('W8_VENDOR_SVC_REQS_ERR = true');
     expect(HTML).not.toContain(
-      ".catch(function(){ W8_VENDOR_SVC_REQS = []; });",
+      '.catch(function(){ W8_VENDOR_SVC_REQS = []; });',
     );
     expect(HTML).toContain('ممكن يكون فيه طلبات جديدة مستنياك');
     // The unconditional panel-head call is throttled / failure-pinned;
@@ -124,7 +133,9 @@ describe('R4-D456 — failure is never shown as empty (financial screens)', () =
 describe('R4-D459 — global error handler + stale indicator on 5xx refresh', () => {
   it('registers onerror + unhandledrejection once, throttled, Arabic', () => {
     expect(HTML).toContain("window.addEventListener('error', function(ev){");
-    expect(HTML).toContain("window.addEventListener('unhandledrejection', function(ev){");
+    expect(HTML).toContain(
+      "window.addEventListener('unhandledrejection', function(ev){",
+    );
     expect(HTML).toContain('window.__dnGlobalErrHandler');
     expect(HTML).toContain('now - window.__dnGlobalErrAt < 30000');
     expect(HTML).toContain('حصل خطأ غير متوقع في الصفحة');
@@ -146,7 +157,9 @@ describe('R4-D459 — global error handler + stale indicator on 5xx refresh', ()
   });
 
   it('F6: apiAttempt no longer shadows caller opts on retry', () => {
-    expect(HTML).toContain("var fetchOpts = {method: method || 'GET', headers: headers, credentials: 'include'};");
+    expect(HTML).toContain(
+      "var fetchOpts = {method: method || 'GET', headers: headers, credentials: 'include'};",
+    );
     expect(HTML).toContain('fetch(API_BASE + path, fetchOpts)');
     expect(HTML).not.toContain('var opts = {method: method');
   });

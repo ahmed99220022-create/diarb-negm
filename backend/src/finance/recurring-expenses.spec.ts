@@ -1,17 +1,34 @@
 // مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8) — وحدة الرياضيات النقية.
 import {
-  isValidMonth, monthOf, daysInMonth, dueDateForMonth, dayDiff,
-  classifyReminder, buildReminders, planGeneration, generatedCostLabel,
+  isValidMonth,
+  monthOf,
+  daysInMonth,
+  dueDateForMonth,
+  dayDiff,
+  classifyReminder,
+  buildReminders,
+  planGeneration,
+  generatedCostLabel,
   REMINDER_WINDOW_DAYS,
 } from './recurring-expenses';
 
 const RENT = {
-  id: 'r1', categoryId: 'c-rent', categoryName: 'إيجارات',
-  label: 'إيجار المقر', amount: 2000, dayOfMonth: 1, isActive: true,
+  id: 'r1',
+  categoryId: 'c-rent',
+  categoryName: 'إيجارات',
+  label: 'إيجار المقر',
+  amount: 2000,
+  dayOfMonth: 1,
+  isActive: true,
 };
 const SALARIES = {
-  id: 'r2', categoryId: 'c-sal', categoryName: 'رواتب الموظفين',
-  label: 'رواتب الموظفين', amount: 5000, dayOfMonth: 30, isActive: true,
+  id: 'r2',
+  categoryId: 'c-sal',
+  categoryName: 'رواتب الموظفين',
+  label: 'رواتب الموظفين',
+  amount: 5000,
+  dayOfMonth: 30,
+  isActive: true,
 };
 
 describe('recurring-expenses (pure)', () => {
@@ -81,7 +98,11 @@ describe('recurring-expenses (pure)', () => {
 
   it('قائمة المستحقات: المتأخر أولًا ثم قرب الموعد، مرتبة بالاستحقاق', () => {
     const items = buildReminders(
-      [SALARIES, RENT, { ...RENT, id: 'r3', label: 'إيجار المخزن', dayOfMonth: 5 }],
+      [
+        SALARIES,
+        RENT,
+        { ...RENT, id: 'r3', label: 'إيجار المخزن', dayOfMonth: 5 },
+      ],
       '2026-12-08',
       new Set(),
     );
@@ -93,24 +114,42 @@ describe('recurring-expenses (pure)', () => {
 
   it('خطة التوليد: الشهر الحالي يولّد الحالّ فقط؛ الماضي يولّد الكل', () => {
     // 8 ديسمبر: الإيجار (يوم 1) يُولَّد، الرواتب (يوم 30) لم يحلّ يومها.
-    const plan = planGeneration([RENT, SALARIES], '2026-12', '2026-12-08', new Set());
+    const plan = planGeneration(
+      [RENT, SALARIES],
+      '2026-12',
+      '2026-12-08',
+      new Set(),
+    );
     expect(plan.map((p) => p.action)).toEqual(['generate', 'not_due_yet']);
     expect(plan[0].dueDate).toBe('2026-12-01');
     expect(plan[1].dueDate).toBe('2026-12-30');
     // الشهر الماضي (نوفمبر): الكل حلّ — يُولَّد الكل.
-    const past = planGeneration([RENT, SALARIES], '2026-11', '2026-12-08', new Set());
+    const past = planGeneration(
+      [RENT, SALARIES],
+      '2026-11',
+      '2026-12-08',
+      new Set(),
+    );
     expect(past.map((p) => p.action)).toEqual(['generate', 'generate']);
     expect(past[1].dueDate).toBe('2026-11-30');
     // المولَّدة لا تتكرر؛ المتوقفة لا توليد لها.
     const again = planGeneration(
       [RENT, SALARIES, { ...RENT, id: 'r9', isActive: false }],
-      '2026-12', '2026-12-08', new Set(['r1']),
+      '2026-12',
+      '2026-12-08',
+      new Set(['r1']),
     );
-    expect(again.map((p) => p.action)).toEqual(['already_generated', 'not_due_yet', 'inactive']);
+    expect(again.map((p) => p.action)).toEqual([
+      'already_generated',
+      'not_due_yet',
+      'inactive',
+    ]);
   });
 
   it('بيان المصروف المولَّد يحمل شهر التوليد', () => {
-    expect(generatedCostLabel('إيجار المقر', '2026-12')).toBe('إيجار المقر — 2026-12');
+    expect(generatedCostLabel('إيجار المقر', '2026-12')).toBe(
+      'إيجار المقر — 2026-12',
+    );
     expect(REMINDER_WINDOW_DAYS).toBe(7);
   });
 });

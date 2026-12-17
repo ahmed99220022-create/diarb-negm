@@ -50,21 +50,28 @@ describe('R3 content translator: seed/demo text becomes real English', () => {
       expect(en).not.toMatch(/[؀-ۿ]/);
       expect(en.length).toBeGreaterThan(3);
     }
-    expect(bilingualPair('عزل ضوضاء وبطارية 30 ساعة.', null).en)
-      .toContain('30 hours');
-    expect(bilingualPair('شقة 120م — وسط البلد', null).en)
-      .toBe('Apartment 120 m — Downtown');
+    expect(bilingualPair('عزل ضوضاء وبطارية 30 ساعة.', null).en).toContain(
+      '30 hours',
+    );
+    expect(bilingualPair('شقة 120م — وسط البلد', null).en).toBe(
+      'Apartment 120 m — Downtown',
+    );
   });
 });
 
 describe('R3 fillContentI18nOnRead: legacy rows filled, originals untouched', () => {
   it('fills missing nameEn/descriptionEn on a copy, stored row unchanged', () => {
     const row = {
-      id: 'p1', nameAr: 'مشويات مشكلة (1 كجم)', nameEn: null,
+      id: 'p1',
+      nameAr: 'مشويات مشكلة (1 كجم)',
+      nameEn: null,
       description: 'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.',
-      descriptionEn: null, price: 250,
+      descriptionEn: null,
+      price: 250,
     };
-    const out = fillContentI18nOnRead(row as unknown as Record<string, unknown>);
+    const out = fillContentI18nOnRead(
+      row as unknown as Record<string, unknown>,
+    );
     expect(out.nameEn).toBe('Mixed Grill (1 kg)');
     expect(String(out.descriptionEn)).not.toMatch(/[؀-ۿ]/);
     expect(row.nameEn).toBeNull();
@@ -75,20 +82,25 @@ describe('R3 fillContentI18nOnRead: legacy rows filled, originals untouched', ()
 
   it('never overwrites a manual translation', () => {
     const out = fillContentI18nOnRead({
-      nameAr: 'كنافة نابلسية', nameEn: 'My Own Kunafa',
-    } as Record<string, unknown>);
+      nameAr: 'كنافة نابلسية',
+      nameEn: 'My Own Kunafa',
+    });
     expect(out.nameEn).toBe('My Own Kunafa');
   });
 
   it('fills coupon descriptionEn and listing title/features En', () => {
     const coupon = fillContentI18nOnRead({
-      code: 'WELCOME10', description: 'خصم ترحيبي على أول طلب', descriptionEn: null,
-    } as Record<string, unknown>);
+      code: 'WELCOME10',
+      description: 'خصم ترحيبي على أول طلب',
+      descriptionEn: null,
+    });
     expect(coupon.descriptionEn).toBe('Welcome discount on first order');
     const ad = fillContentI18nOnRead({
-      titleAr: 'شقة 120م — وسط البلد', titleEn: null,
-      features: 'قريبة من المدارس والسوق', featuresEn: null,
-    } as Record<string, unknown>);
+      titleAr: 'شقة 120م — وسط البلد',
+      titleEn: null,
+      features: 'قريبة من المدارس والسوق',
+      featuresEn: null,
+    });
     expect(String(ad.titleEn)).not.toMatch(/[؀-ۿ]/);
     expect(ad.featuresEn).toBe('Close to schools and the market');
   });
@@ -119,7 +131,9 @@ describe('R3 frontend pins: target screens render bilingually', () => {
   });
 
   it('roles banner ممنوع/مسموح is bilingual', () => {
-    expect(html).toContain("dnT(v ? 'مسموح' : 'ممنوع', v ? 'Allowed' : 'Not allowed')");
+    expect(html).toContain(
+      "dnT(v ? 'مسموح' : 'ممنوع', v ? 'Allowed' : 'Not allowed')",
+    );
   });
 
   it('offers business name and DICT composites are translated', () => {

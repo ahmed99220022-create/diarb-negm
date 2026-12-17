@@ -6,6 +6,7 @@
 // in place preserving scroll/modal/drafts.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 
 const html = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -16,16 +17,51 @@ const commerce = fs.readFileSync(
   'utf-8',
 );
 
-function evalSegment(startMarker: string, endMarker: string, stubs: string) {
+type TrackOrder = {
+  status?: string;
+  deliveryType?: string;
+  total?: number;
+  fee?: number;
+  paid?: boolean;
+  payMethod?: string;
+  paymentStatus?: string;
+  receiptStatus?: string;
+};
+type TrackDelivery = {
+  status?: string;
+  courierId?: string;
+  courierName?: string;
+  courierAffiliationLabel?: string;
+};
+type TrackApi = {
+  dnTrackModel: (
+    order: TrackOrder,
+    task: { status: string } | null,
+    delivery: { status: string } | null,
+  ) => { stages: string[]; idx: number; next: string };
+  dnTrackMoneyHTML: (order: TrackOrder, task: null, pickup: boolean) => string;
+  dnTrackFreshnessHTML: () => string;
+  dnTrackAffiliationHTML: (
+    order: Record<string, never>,
+    task: null,
+    delivery: TrackDelivery | null,
+  ) => string;
+  dnStepperHTML: (stages: string[], idx: number, label: string) => string;
+};
+
+function evalSegment(
+  startMarker: string,
+  endMarker: string,
+  stubs: string,
+): TrackApi {
   const a = html.indexOf(startMarker);
   const b = html.indexOf(endMarker, a);
   expect(a).toBeGreaterThan(-1);
   expect(b).toBeGreaterThan(a);
   const body = html.slice(a, b);
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  return new Function(
-    `${stubs}\n${body}\nreturn { dnTrackModel, dnTrackMoneyHTML, dnTrackFreshnessHTML, dnTrackAffiliationHTML, dnStepperHTML };`,
-  )();
+  return vm.runInNewContext(
+    `${stubs}\n${body}\n({ dnTrackModel, dnTrackMoneyHTML, dnTrackFreshnessHTML, dnTrackAffiliationHTML, dnStepperHTML });`,
+  ) as TrackApi;
 }
 
 const stubs = `
@@ -43,18 +79,37 @@ const T = evalSegment('function dnStepperHTML(', 'function taskPill(', stubs);
 
 describe('design216 unified tracking timeline', () => {
   it('one 4-stage system; courier stages are sub-status, not a stepper', () => {
-    const m = T.dnTrackModel({ status: 'preparing' }, { status: 'onway' }, { status: 'on_way' });
+    const m = T.dnTrackModel(
+      { status: 'preparing' },
+      { status: 'onway' },
+      { status: 'on_way' },
+    );
     expect(m.stages).toHaveLength(4);
     expect(m.idx).toBe(2);
     expect(m.next).toContain('في الطريق إليك');
-    expect(T.dnTrackModel({ status: 'awaiting_payment_confirmation' }, null, null).idx).toBe(0);
+    expect(
+      T.dnTrackModel({ status: 'awaiting_payment_confirmation' }, null, null)
+        .idx,
+    ).toBe(0);
     expect(T.dnTrackModel({ status: 'confirmed' }, null, null).idx).toBe(1);
-    expect(T.dnTrackModel({ status: 'preparing' }, null, { status: 'delivered' }).idx).toBe(3);
-    expect(T.dnTrackModel({ status: 'with_courier', deliveryType: 'pickup' }, null, null).stages[2]).toBe('جاهز للاستلام');
+    expect(
+      T.dnTrackModel({ status: 'preparing' }, null, { status: 'delivered' })
+        .idx,
+    ).toBe(3);
+    expect(
+      T.dnTrackModel(
+        { status: 'with_courier', deliveryType: 'pickup' },
+        null,
+        null,
+      ).stages[2],
+    ).toBe('جاهز للاستلام');
     // competing systems gone from the card
     expect(html).not.toContain('route-nodes');
-    expect(html).not.toContain("cls(1)");
-    const card = html.slice(html.indexOf('function renderTrackingTab('), html.indexOf('function vendorPaymentsTab('));
+    expect(html).not.toContain('cls(1)');
+    const card = html.slice(
+      html.indexOf('function renderTrackingTab('),
+      html.indexOf('function vendorPaymentsTab('),
+    );
     expect(card).toContain('dnTrackTimelineHTML(o, t, _srvD)');
     expect(card).not.toContain('deliveryStepsHTML(t) +');
     expect(card).not.toContain('trackSteps(o.status)');
@@ -75,11 +130,23 @@ describe('design216 unified tracking timeline', () => {
   });
 
   it('affiliation: company name escU, «حر», unknown never guessed', () => {
-    const co = T.dnTrackAffiliationHTML({}, null, { courierId: 'c1', courierName: 'أحمد منتجات', courierAffiliationLabel: 'شركة النور' });
+    const co = T.dnTrackAffiliationHTML({}, null, {
+      courierId: 'c1',
+      courierName: 'أحمد منتجات',
+      courierAffiliationLabel: 'شركة النور',
+    });
     expect(co).toContain('data-no-i18n');
     expect(co).toContain('النور');
-    expect(T.dnTrackAffiliationHTML({}, null, { courierId: 'c1', courierName: 'س', courierAffiliationLabel: 'حر' })).toContain('حر — لا ينتمي لشركة توصيل');
-    expect(T.dnTrackAffiliationHTML({}, null, { courierId: 'c1', courierName: 'س' })).toContain('الانتماء غير مُبلَّغ بعد');
+    expect(
+      T.dnTrackAffiliationHTML({}, null, {
+        courierId: 'c1',
+        courierName: 'س',
+        courierAffiliationLabel: 'حر',
+      }),
+    ).toContain('حر — لا ينتمي لشركة توصيل');
+    expect(
+      T.dnTrackAffiliationHTML({}, null, { courierId: 'c1', courierName: 'س' }),
+    ).toContain('الانتماء غير مُبلَّغ بعد');
     expect(T.dnTrackAffiliationHTML({}, null, null)).toContain('لسه ما اتسندش');
     // backend sends it on the customer's own delivery row
     expect(commerce).toContain('courierAffiliationLabel:');
@@ -87,18 +154,56 @@ describe('design216 unified tracking timeline', () => {
   });
 
   it('money split / pay-when: paid, COD, awaiting, unpaid, pickup', () => {
-    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, paid: true, payMethod: 'instapay' }, null, false)).toContain('مدفوعة');
-    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, paid: true, payMethod: 'instapay' }, null, false)).toContain('15.00');
-    const cod = T.dnTrackMoneyHTML({ total: 100, fee: 15, payMethod: 'cod' }, null, false);
+    expect(
+      T.dnTrackMoneyHTML(
+        { total: 100, fee: 15, paid: true, payMethod: 'instapay' },
+        null,
+        false,
+      ),
+    ).toContain('مدفوعة');
+    expect(
+      T.dnTrackMoneyHTML(
+        { total: 100, fee: 15, paid: true, payMethod: 'instapay' },
+        null,
+        false,
+      ),
+    ).toContain('15.00');
+    const cod = T.dnTrackMoneyHTML(
+      { total: 100, fee: 15, payMethod: 'cod' },
+      null,
+      false,
+    );
     expect(cod).toContain('115.00');
     expect(cod).toContain('مش محتاج تدفع حاجة دلوقتي');
     // Display audit 2026-12-17: awaiting_payment_confirmation alone
     // (written at creation, no receipt yet) is NOT transferred —
     // only a sent receipt (pending) awaits the business confirmation.
-    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, status: 'awaiting_payment_confirmation' }, null, false)).toContain('لسه ما اتدفعتش');
-    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', receiptStatus: 'pending' }, null, false)).toContain('بانتظار تأكيد النشاط');
-    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15 }, null, false)).toContain('لسه ما اتدفعتش');
-    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15, payMethod: 'cod' }, null, true)).not.toContain('رسوم توصيل 15');
+    expect(
+      T.dnTrackMoneyHTML(
+        { total: 100, fee: 15, status: 'awaiting_payment_confirmation' },
+        null,
+        false,
+      ),
+    ).toContain('لسه ما اتدفعتش');
+    expect(
+      T.dnTrackMoneyHTML(
+        {
+          total: 100,
+          fee: 15,
+          status: 'awaiting_payment_confirmation',
+          paymentStatus: 'receipt_submitted',
+          receiptStatus: 'pending',
+        },
+        null,
+        false,
+      ),
+    ).toContain('بانتظار تأكيد النشاط');
+    expect(T.dnTrackMoneyHTML({ total: 100, fee: 15 }, null, false)).toContain(
+      'لسه ما اتدفعتش',
+    );
+    expect(
+      T.dnTrackMoneyHTML({ total: 100, fee: 15, payMethod: 'cod' }, null, true),
+    ).not.toContain('رسوم توصيل 15');
   });
 
   it('freshness: timestamp + 120s honesty, stale labelled, never live', () => {
@@ -114,13 +219,23 @@ describe('design216 unified tracking timeline', () => {
 describe('design216 EN residue', () => {
   const a = html.indexOf('var DICT = {');
   const b = html.indexOf("var lang = 'ar';", a);
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const i18n = new Function(`${html.slice(a, b)}\nreturn { translateString };`)();
+  const i18n = vm.runInNewContext(
+    `${html.slice(a, b)}\n({ translateString });`,
+  ) as { translateString: (s: string) => string };
 
   it('panel/tracking labels translate fully', () => {
-    for (const s of ['تتبع طلبي', 'مدفوعاتي', 'محفظتي', 'عناويني', 'سلاتي المحفوظة',
-      'طلباتي — تتبع التوصيل', 'تفاصيل التوصيل', 'انتماء مسؤول التوصيل',
-      'الخطوة الجاية: النشاط بيراجع طلبك ويأكده.', 'حسابي — طلباتي وحجوزاتي ومدفوعاتي']) {
+    for (const s of [
+      'تتبع طلبي',
+      'مدفوعاتي',
+      'محفظتي',
+      'عناويني',
+      'سلاتي المحفوظة',
+      'طلباتي — تتبع التوصيل',
+      'تفاصيل التوصيل',
+      'انتماء مسؤول التوصيل',
+      'الخطوة الجاية: النشاط بيراجع طلبك ويأكده.',
+      'حسابي — طلباتي وحجوزاتي ومدفوعاتي',
+    ]) {
       expect(i18n.translateString(s)).not.toMatch(/[؀-ۿ]/);
     }
   });
@@ -128,7 +243,9 @@ describe('design216 EN residue', () => {
   it('counted labels translate; user content patterns untouched', () => {
     expect(i18n.translateString('مدفوعاتي (3)')).toBe('My payments (3)');
     expect(i18n.translateString('عناويني (1)')).toBe('My addresses (1)');
-    expect(i18n.translateString('الانضمام للمنصة (2 قيد المراجعة)')).toBe('Join the platform (2 under review)');
+    expect(i18n.translateString('الانضمام للمنصة (2 قيد المراجعة)')).toBe(
+      'Join the platform (2 under review)',
+    );
     expect(i18n.translateString('3 طلب')).toBe('3 orders');
     expect(i18n.translateString('1 حجز')).toBe('1 booking');
     expect(i18n.translateString('2 نشاط')).toBe('2 businesses');
@@ -139,7 +256,13 @@ describe('design216 EN residue', () => {
 
   it('escU expanded on tracking/panel/chat user content', () => {
     expect((html.match(/escU\(/g) || []).length).toBeGreaterThanOrEqual(40);
-    for (const frag of ['escU(b?b.name:', 'escU(o.items)', 'escU(m.body)', 'escU(e.provider)', 'escU(S.account.name']) {
+    for (const frag of [
+      'escU(b?b.name:',
+      'escU(o.items)',
+      'escU(m.body)',
+      'escU(e.provider)',
+      'escU(S.account.name',
+    ]) {
       expect(html).toContain(frag);
     }
   });

@@ -10,7 +10,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -41,9 +44,13 @@ describe('D-5 dead temp-password generators / local-demo paths', () => {
   });
 
   it('keeps the server-mode team/employee paths as the only definitions', () => {
-    expect(HTML).toContain("dnCreatePost('/vendors/' + bizId + '/team-invitations'");
+    expect(HTML).toContain(
+      "dnCreatePost('/vendors/' + bizId + '/team-invitations'",
+    );
     expect(HTML).toContain("dnCreatePost('/admin/employees/with-user'");
-    expect(HTML).toContain("apiPost('/admin/employees/' + id + '/temp-password'");
+    expect(HTML).toContain(
+      "apiPost('/admin/employees/' + id + '/temp-password'",
+    );
     expect(HTML).toContain('addTeamMember = function(){');
     expect(HTML).toContain('resetTeamPass = function(memberId){');
     expect(HTML).toContain('vendorTeamTab = function(b){');
@@ -58,7 +65,10 @@ describe('D-5 dead temp-password generators / local-demo paths', () => {
   });
 
   it('migrateVendorTeam scrubs persisted demo seeds + tempPass, keeps real members', () => {
-    const src = slice('function migrateVendorTeam(){', '/* ================= R63');
+    const src = slice(
+      'function migrateVendorTeam(){',
+      '/* ================= R63',
+    );
     const sandbox: Record<string, unknown> = {
       S: {
         vendorTeams: {
@@ -74,28 +84,42 @@ describe('D-5 dead temp-password generators / local-demo paths', () => {
     const ctx = vm.createContext(sandbox);
     vm.runInContext(src, ctx);
     (ctx as unknown as { migrateVendorTeam: () => void }).migrateVendorTeam();
-    const teams = (sandbox.S as { vendorTeams: Record<string, Record<string, unknown>[]> }).vendorTeams;
+    const teams = (
+      sandbox.S as { vendorTeams: Record<string, Record<string, unknown>[]> }
+    ).vendorTeams;
     expect(teams['b-food1'].map((m) => m.id)).toEqual(['real-1']);
     expect(teams['b-food1'][0]).not.toHaveProperty('tempPass');
     expect(teams['b-other'].map((m) => m.id)).toEqual(['real-2']);
   });
 
   it('migrateEmployees nulls any persisted local tempPassword', () => {
-    const src = slice('function migrateEmployees(){', 'function migratePhase7(){');
+    const src = slice(
+      'function migrateEmployees(){',
+      'function migratePhase7(){',
+    );
     const sandbox: Record<string, unknown> = {
       S: {
         departments: [{ id: 'dept-review', name: 'x' }],
-        employees: [{
-          id: 'e9', name: 'x', title: 't', deptId: 'dept-review', managerId: null,
-          hireDate: '', status: 'active', tempPassword: 'Diarb-Temp-1234',
-          mustChangePassword: true,
-        }],
+        employees: [
+          {
+            id: 'e9',
+            name: 'x',
+            title: 't',
+            deptId: 'dept-review',
+            managerId: null,
+            hireDate: '',
+            status: 'active',
+            tempPassword: 'Diarb-Temp-1234',
+            mustChangePassword: true,
+          },
+        ],
       },
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(src, ctx);
     (ctx as unknown as { migrateEmployees: () => void }).migrateEmployees();
-    const emps = (sandbox.S as { employees: { tempPassword: unknown }[] }).employees;
+    const emps = (sandbox.S as { employees: { tempPassword: unknown }[] })
+      .employees;
     expect(emps[0].tempPassword).toBeNull();
   });
 });

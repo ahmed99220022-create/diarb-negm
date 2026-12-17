@@ -9,12 +9,19 @@ import { DELIVERY_ZONE_EN } from './delivery-math';
 describe('place-name-en — توليد اسم المنطقة بالإنجليزي', () => {
   it('الأماكن المعروفة من القاموس بنطق الخرائط المستقر', () => {
     expect(autoPlaceNameEn('ديرب نجم')).toBe('Diarb Negm');
-    expect(autoPlaceNameEn('داخل مدينة ديرب نجم')).toBe('Inside Diarb Negm City');
-    expect(autoPlaceNameEn('صفط زريق والقرى القريبة')).toBe('Saft Zureiq and Nearby Villages');
+    expect(autoPlaceNameEn('داخل مدينة ديرب نجم')).toBe(
+      'Inside Diarb Negm City',
+    );
+    expect(autoPlaceNameEn('صفط زريق والقرى القريبة')).toBe(
+      'Saft Zureiq and Nearby Villages',
+    );
     expect(autoPlaceNameEn('بهنيا')).toBe('Bahnia');
     expect(autoPlaceNameEn('طحا المرج')).toBe('Taha Al-Marj');
-    expect(autoPlaceNameEn('القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)'))
-      .toBe('Far Villages (Bahnia — Al-Manahrit — Taha Al-Marj — Al-Asayed)');
+    expect(
+      autoPlaceNameEn(
+        'القرى البعيدة (بهنيا — المناحريت — طحا المرج — العصايد)',
+      ),
+    ).toBe('Far Villages (Bahnia — Al-Manahrit — Taha Al-Marj — Al-Asayed)');
   });
 
   it('منطقة جديدة: العام يُترجم واسم العلم يُنطق', () => {
@@ -37,18 +44,33 @@ describe('place-name-en — توليد اسم المنطقة بالإنجليز�
   });
 
   it('مناطق المصفوفة الأربع لها إنجليزي', () => {
-    expect(Object.keys(DELIVERY_ZONE_EN).sort())
-      .toEqual(['z-city', 'z-far', 'z-hamlet', 'z-near']);
+    expect(Object.keys(DELIVERY_ZONE_EN).sort()).toEqual([
+      'z-city',
+      'z-far',
+      'z-hamlet',
+      'z-near',
+    ]);
     expect(DELIVERY_ZONE_EN['z-city']).toBe('Inside Diarb Negm City');
   });
 });
 
 describe('place-name-en — الحفظ والعرض (فحص ثابت)', () => {
-  const admin = fs.readFileSync(path.join(__dirname, 'admin', 'admin.module.ts'), 'utf-8');
-  const entities = fs.readFileSync(path.join(__dirname, 'entities.ts'), 'utf-8');
-  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  const admin = fs.readFileSync(
+    path.join(__dirname, 'admin', 'admin.module.ts'),
+    'utf-8',
+  );
+  const entities = fs.readFileSync(
+    path.join(__dirname, 'entities.ts'),
+    'utf-8',
+  );
+  const html = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+    'utf-8',
+  );
   const migration = fs.readFileSync(
-    path.join(__dirname, '..', 'migrations', 'delivery-fee-place-name-en.sql'), 'utf-8');
+    path.join(__dirname, '..', 'migrations', 'delivery-fee-place-name-en.sql'),
+    'utf-8',
+  );
 
   it('عمود placeNameEn + هجرة إضافية بـRLS وبلا جدول جديد', () => {
     expect(entities).toContain('placeNameEn');
@@ -58,10 +80,14 @@ describe('place-name-en — الحفظ والعرض (فحص ثابت)', () => {
   });
 
   it('الحفظ يولّد، وتعديل المالك يكسب، وتغيير السعر لا يمسّه', () => {
-    expect(admin).toContain('row.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(dto.placeName)');
-    expect(admin).toContain('dto.placeNameEn?.trim() || autoPlaceNameEn(existing.placeName)');
+    expect(admin).toContain(
+      'row.placeNameEn = dto.placeNameEn?.trim() || autoPlaceNameEn(dto.placeName)',
+    );
+    expect(admin).toContain(
+      'dto.placeNameEn?.trim() || autoPlaceNameEn(existing.placeName)',
+    );
     expect(admin).toContain('nameChanged || !f.placeNameEn');
-    expect(admin).toMatch(/'placeName',\s*'placeNameEn',\s*'placeType',/);
+    expect(admin).toMatch(/'placeName',\s*'placeNameEn',\s*'placeType'/);
   });
 
   it('الواجهة تعرض الإنجليزي في النسخة الإنجليزية والقيمة تبقى عربية', () => {

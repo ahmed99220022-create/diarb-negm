@@ -3,7 +3,10 @@
 // receipt/proof field must never be re-signed for another user —
 // including the `document/` kind (verification docs) and encoded /
 // double-slash path forms the storage layer may normalize.
-import { isOwnSensitivePhotoUrl, sensitivePhotoOwnerId } from './product-contract';
+import {
+  isOwnSensitivePhotoUrl,
+  sensitivePhotoOwnerId,
+} from './product-contract';
 import { rewriteSensitivePhotoUrls } from './uploads/uploads.module';
 import { isPrivateOrReservedIp, resolvePublicHost } from './ssrf-guard';
 
@@ -13,19 +16,31 @@ const FILE = '33333333-3333-4333-8333-333333333333.jpg';
 const base = 'https://proj.supabase.co/storage/v1/object/photos-private';
 
 describe('phase3-team-b: sensitive-photo signer oracle', () => {
-  beforeAll(() => { process.env.JWT_SECRET = 'phase3-team-b-test-secret'; });
+  beforeAll(() => {
+    process.env.JWT_SECRET = 'phase3-team-b-test-secret';
+  });
 
   it('document/ kind is owner-checked like rx/receipt', () => {
-    expect(sensitivePhotoOwnerId(`${base}/document/${VICTIM}/${FILE}`)).toBe(VICTIM);
-    expect(isOwnSensitivePhotoUrl(`${base}/document/${VICTIM}/${FILE}`, ATTACKER)).toBe(false);
-    expect(isOwnSensitivePhotoUrl(`${base}/document/${ATTACKER}/${FILE}`, ATTACKER)).toBe(true);
+    expect(sensitivePhotoOwnerId(`${base}/document/${VICTIM}/${FILE}`)).toBe(
+      VICTIM,
+    );
+    expect(
+      isOwnSensitivePhotoUrl(`${base}/document/${VICTIM}/${FILE}`, ATTACKER),
+    ).toBe(false);
+    expect(
+      isOwnSensitivePhotoUrl(`${base}/document/${ATTACKER}/${FILE}`, ATTACKER),
+    ).toBe(true);
   });
 
   it('encoded / empty owner segments fail closed', () => {
     const enc = `${base}/receipt/%32${VICTIM.slice(1)}/${FILE}`; // %32 = '2'
     expect(isOwnSensitivePhotoUrl(enc, ATTACKER)).toBe(false);
-    expect(isOwnSensitivePhotoUrl(`${base}/receipt//${VICTIM}/${FILE}`, ATTACKER)).toBe(false);
-    expect(isOwnSensitivePhotoUrl(`${base}/receipt/./${FILE}`, ATTACKER)).toBe(false);
+    expect(
+      isOwnSensitivePhotoUrl(`${base}/receipt//${VICTIM}/${FILE}`, ATTACKER),
+    ).toBe(false);
+    expect(isOwnSensitivePhotoUrl(`${base}/receipt/./${FILE}`, ATTACKER)).toBe(
+      false,
+    );
   });
 
   it('signer refuses non-canonical sensitive paths even in a sensitive field', () => {
@@ -36,8 +51,11 @@ describe('phase3-team-b: sensitive-photo signer oracle', () => {
       `receipt/${VICTIM}/sub/${FILE}`,
     ]) {
       const out = rewriteSensitivePhotoUrls(
-        { receiptPhotoUrl: `${base}/${p}` }, 'https://api.example.com',
-        new WeakSet(), true, { userId: ATTACKER },
+        { receiptPhotoUrl: `${base}/${p}` },
+        'https://api.example.com',
+        new WeakSet(),
+        true,
+        { userId: ATTACKER },
       ) as { receiptPhotoUrl: string };
       expect(out.receiptPhotoUrl).toBe('');
     }
@@ -46,7 +64,10 @@ describe('phase3-team-b: sensitive-photo signer oracle', () => {
   it('signer still signs a canonical own receipt in a sensitive field', () => {
     const out = rewriteSensitivePhotoUrls(
       { receiptPhotoUrl: `${base}/receipt/${ATTACKER}/${FILE}` },
-      'https://api.example.com', new WeakSet(), true, { userId: ATTACKER },
+      'https://api.example.com',
+      new WeakSet(),
+      true,
+      { userId: ATTACKER },
     ) as { receiptPhotoUrl: string };
     expect(out.receiptPhotoUrl).toContain('/uploads/private/receipt/');
     expect(out.receiptPhotoUrl).toContain('sig=');
@@ -55,8 +76,15 @@ describe('phase3-team-b: sensitive-photo signer oracle', () => {
 
 describe('phase3-team-b: SSRF guard spot checks', () => {
   it('reserved ranges blocked incl. metadata/CGNAT/mapped-v6', () => {
-    for (const ip of ['169.254.169.254', '100.64.1.1', '::ffff:127.0.0.1',
-      '0.0.0.0', '198.18.0.1', 'fd00::1', 'fe80::1']) {
+    for (const ip of [
+      '169.254.169.254',
+      '100.64.1.1',
+      '::ffff:127.0.0.1',
+      '0.0.0.0',
+      '198.18.0.1',
+      'fd00::1',
+      'fe80::1',
+    ]) {
       expect(isPrivateOrReservedIp(ip)).toBe(true);
     }
     expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
@@ -68,10 +96,14 @@ describe('phase3-team-b: SSRF guard spot checks', () => {
     await expect(resolvePublicHost('x.local')).rejects.toThrow();
   });
   it('mixed public+private DNS answers rejected (rebinding set)', async () => {
-    await expect(resolvePublicHost('evil.example.com', {
-      lookupFn: async () => [
-        { address: '8.8.8.8', family: 4 }, { address: '10.0.0.5', family: 4 },
-      ],
-    })).rejects.toThrow();
+    await expect(
+      resolvePublicHost('evil.example.com', {
+        lookupFn: () =>
+          Promise.resolve([
+            { address: '8.8.8.8', family: 4 },
+            { address: '10.0.0.5', family: 4 },
+          ]),
+      }),
+    ).rejects.toThrow();
   });
 });

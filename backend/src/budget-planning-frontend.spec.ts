@@ -9,7 +9,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function budgetSlice(): string {
   const start = HTML.indexOf('var BUDGET = {');
@@ -19,13 +22,45 @@ function budgetSlice(): string {
   return HTML.slice(start, end);
 }
 
-function runBudget(canManage: boolean, canView: boolean, data: any) {
-  const sandbox: any = {
+type BudgetSandbox = {
+  console: Console;
+  escJs: (s: string | number | null | undefined) => string;
+  esc: (s: string | number | null | undefined) => string;
+  egp: (n: number | null | undefined) => string;
+  fmt: (n: number | null | undefined) => string;
+  dateISO: () => string;
+  cairoToday: () => string;
+  canNow: (domain: string, action: string) => boolean;
+  apiGet: () => Promise<Record<string, never>>;
+  render: () => undefined;
+  guardPerm: () => boolean;
+  srvErrMsg: () => string;
+  w6ConfirmDo: () => undefined;
+  toast: () => undefined;
+  BUDGET?: {
+    data: unknown;
+    month: string;
+    loading: boolean;
+    error: string | null;
+  };
+  adminBudgetPlanning?: () => string;
+};
+
+function runBudget(canManage: boolean, canView: boolean, data: unknown) {
+  const sandbox: BudgetSandbox = {
     console,
-    escJs: (s: any) => String(s ?? '').replace(/\\/g,'\\\\').replace(/'/g,"\\'"),
-    esc: (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-    egp: (n: any) => `${Number(n || 0)} ج.م`,
-    fmt: (n: any) => String(Number(n || 0)),
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'"),
+    esc: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
+    egp: (n: number | null | undefined) => `${Number(n || 0)} ج.م`,
+    fmt: (n: number | null | undefined) => String(Number(n || 0)),
     dateISO: () => '2026-12-08',
     cairoToday: () => '2026-12-08',
     canNow: (domain: string, action: string) => {
@@ -42,28 +77,91 @@ function runBudget(canManage: boolean, canView: boolean, data: any) {
   };
   vm.createContext(sandbox);
   vm.runInContext(budgetSlice(), sandbox);
+  if (!sandbox.BUDGET || !sandbox.adminBudgetPlanning) {
+    throw new Error(
+      'BUDGET/adminBudgetPlanning was not defined by the frontend slice',
+    );
+  }
   sandbox.BUDGET.data = data;
   sandbox.BUDGET.month = '2026-12';
   sandbox.BUDGET.loading = false;
   sandbox.BUDGET.error = null;
-  return sandbox.adminBudgetPlanning() as string;
+  return sandbox.adminBudgetPlanning();
 }
 
 const FIXTURE = {
-  month: '2026-12', from: '2026-12-01', to: '2026-12-31',
+  month: '2026-12',
+  from: '2026-12-01',
+  to: '2026-12-31',
   rows: [
-    { categoryId: 'c1', categoryName: 'رواتب الموظفين', planned: 10000, actual: 11000, remaining: -1000, usedPercent: 110, overBudget: true },
-    { categoryId: 'c2', categoryName: 'إيجارات', planned: 5000, actual: 2000, remaining: 3000, usedPercent: 40, overBudget: false },
-    { categoryId: 'c3', categoryName: 'استضافات', planned: 0, actual: 300, remaining: -300, usedPercent: null, overBudget: true },
-    { categoryId: null, categoryName: 'غير مصنّف', planned: 0, actual: 500, remaining: -500, usedPercent: null, overBudget: true },
+    {
+      categoryId: 'c1',
+      categoryName: 'رواتب الموظفين',
+      planned: 10000,
+      actual: 11000,
+      remaining: -1000,
+      usedPercent: 110,
+      overBudget: true,
+    },
+    {
+      categoryId: 'c2',
+      categoryName: 'إيجارات',
+      planned: 5000,
+      actual: 2000,
+      remaining: 3000,
+      usedPercent: 40,
+      overBudget: false,
+    },
+    {
+      categoryId: 'c3',
+      categoryName: 'استضافات',
+      planned: 0,
+      actual: 300,
+      remaining: -300,
+      usedPercent: null,
+      overBudget: true,
+    },
+    {
+      categoryId: null,
+      categoryName: 'غير مصنّف',
+      planned: 0,
+      actual: 500,
+      remaining: -500,
+      usedPercent: null,
+      overBudget: true,
+    },
   ],
   totals: {
-    planned: 15000, actual: 13800, remaining: 1200,
-    usedPercent: 92, overBudgetCount: 3, categoriesCount: 4,
+    planned: 15000,
+    actual: 13800,
+    remaining: 1200,
+    usedPercent: 92,
+    overBudgetCount: 3,
+    categoriesCount: 4,
   },
   budgets: [
-    { id: 'b1', categoryId: 'c1', categoryName: 'رواتب الموظفين', month: '2026-12', amount: 10000, setById: 'u1', setByName: 'أحمد', setAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z' },
-    { id: 'b2', categoryId: 'c2', categoryName: 'إيجارات', month: '2026-12', amount: 5000, setById: 'u1', setByName: 'أحمد', setAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z' },
+    {
+      id: 'b1',
+      categoryId: 'c1',
+      categoryName: 'رواتب الموظفين',
+      month: '2026-12',
+      amount: 10000,
+      setById: 'u1',
+      setByName: 'أحمد',
+      setAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    },
+    {
+      id: 'b2',
+      categoryId: 'c2',
+      categoryName: 'إيجارات',
+      month: '2026-12',
+      amount: 5000,
+      setById: 'u1',
+      setByName: 'أحمد',
+      setAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-01T10:00:00.000Z',
+    },
   ],
   categories: [
     { id: 'c1', name: 'رواتب الموظفين', isDefault: true },
@@ -83,7 +181,9 @@ describe('budget-planning — frontend pins', () => {
     expect(HTML).toContain("['budget','قائمة الدخل (الميزانية)']");
     expect(HTML).toContain("['admin.reports','التقارير المالية']");
     expect(HTML).toContain("['expenses','مصروفات الشركة']");
-    expect(HTML).toContain("else if(adminTab==='budget-planning') h += adminBudgetPlanning();");
+    expect(HTML).toContain(
+      "else if(adminTab==='budget-planning') h += adminBudgetPlanning();",
+    );
   });
 
   it('الإدارة ترى نموذج التحديد وزر النسخ وأزرار التعديل/المسح', () => {

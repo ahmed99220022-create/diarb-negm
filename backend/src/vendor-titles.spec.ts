@@ -2,9 +2,15 @@
 // No DB, no HTTP. Covers the title map (all 18 category slugs ×
 /// gender), the neutral fallback, and the customer honorifics.
 import {
-  VENDOR_TITLES, vendorTitleFor, vendorTitleOrFallback,
-  customerHonorific, titledCustomerName, titledCustomerNameStandalone,
-  normalizeGender, isValidGender, NEUTRAL_VENDOR_TITLE,
+  VENDOR_TITLES,
+  vendorTitleFor,
+  vendorTitleOrFallback,
+  customerHonorific,
+  titledCustomerName,
+  titledCustomerNameStandalone,
+  normalizeGender,
+  isValidGender,
+  NEUTRAL_VENDOR_TITLE,
 } from './vendor-titles';
 
 describe('vendorTitleFor — all 18 slugs', () => {
@@ -58,9 +64,15 @@ describe('vendorTitleFor — all 18 slugs', () => {
     expect(vendorTitleFor('unknown-slug', 'male')).toBeNull();
     expect(vendorTitleFor(null, 'male')).toBeNull();
     expect(vendorTitleOrFallback('doctors', null)).toBe(NEUTRAL_VENDOR_TITLE);
-    expect(vendorTitleOrFallback('unknown-slug', 'female')).toBe(NEUTRAL_VENDOR_TITLE);
-    expect(vendorTitleOrFallback('government', 'male')).toBe(NEUTRAL_VENDOR_TITLE);
-    expect(vendorTitleOrFallback('home-services', 'female')).toBe(NEUTRAL_VENDOR_TITLE);
+    expect(vendorTitleOrFallback('unknown-slug', 'female')).toBe(
+      NEUTRAL_VENDOR_TITLE,
+    );
+    expect(vendorTitleOrFallback('government', 'male')).toBe(
+      NEUTRAL_VENDOR_TITLE,
+    );
+    expect(vendorTitleOrFallback('home-services', 'female')).toBe(
+      NEUTRAL_VENDOR_TITLE,
+    );
     expect(vendorTitleOrFallback('doctors', 'female')).toBe('دكتورة');
   });
 });
@@ -72,16 +84,28 @@ describe('customer honorifics', () => {
     expect(customerHonorific(null)).toBeNull();
   });
   it('titledCustomerName (next to a label): unknown gender -> bare name, never «السيد» guessed', () => {
-    expect(titledCustomerName('male', 'أحمد محمد علي حسن')).toBe('السيد أحمد محمد علي حسن');
-    expect(titledCustomerName('female', 'منى أحمد علي حسن')).toBe('السيدة منى أحمد علي حسن');
-    expect(titledCustomerName(null, 'أحمد محمد علي حسن')).toBe('أحمد محمد علي حسن');
+    expect(titledCustomerName('male', 'أحمد محمد علي حسن')).toBe(
+      'السيد أحمد محمد علي حسن',
+    );
+    expect(titledCustomerName('female', 'منى أحمد علي حسن')).toBe(
+      'السيدة منى أحمد علي حسن',
+    );
+    expect(titledCustomerName(null, 'أحمد محمد علي حسن')).toBe(
+      'أحمد محمد علي حسن',
+    );
     expect(titledCustomerName(null, null)).toBe('');
     expect(titledCustomerName('male', null)).toBe('');
   });
   it('standalone (notification sentence): unknown named -> العميل, unnamed -> عميل', () => {
-    expect(titledCustomerNameStandalone('male', 'أحمد محمد علي حسن')).toBe('السيد أحمد محمد علي حسن');
-    expect(titledCustomerNameStandalone('female', 'منى أحمد علي حسن')).toBe('السيدة منى أحمد علي حسن');
-    expect(titledCustomerNameStandalone(null, 'أحمد محمد علي حسن')).toBe('العميل أحمد محمد علي حسن');
+    expect(titledCustomerNameStandalone('male', 'أحمد محمد علي حسن')).toBe(
+      'السيد أحمد محمد علي حسن',
+    );
+    expect(titledCustomerNameStandalone('female', 'منى أحمد علي حسن')).toBe(
+      'السيدة منى أحمد علي حسن',
+    );
+    expect(titledCustomerNameStandalone(null, 'أحمد محمد علي حسن')).toBe(
+      'العميل أحمد محمد علي حسن',
+    );
     expect(titledCustomerNameStandalone(null, null)).toBe('عميل');
     expect(titledCustomerNameStandalone(null, '  ')).toBe('عميل');
   });
@@ -89,7 +113,9 @@ describe('customer honorifics', () => {
     // A customer literally named «محمد السيد» with unknown gender gets
     // no honorific invented in front of his name.
     expect(titledCustomerName(null, 'محمد السيد')).toBe('محمد السيد');
-    expect(titledCustomerNameStandalone(null, 'محمد السيد')).toBe('العميل محمد السيد');
+    expect(titledCustomerNameStandalone(null, 'محمد السيد')).toBe(
+      'العميل محمد السيد',
+    );
   });
 });
 

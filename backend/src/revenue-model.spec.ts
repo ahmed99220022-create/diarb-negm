@@ -19,7 +19,15 @@ describe('isRevenueModel', () => {
     for (const m of REVENUE_MODELS) expect(isRevenueModel(m)).toBe(true);
   });
   it('rejects anything else', () => {
-    for (const bad of ['Subscription', 'COMMISSION', '', 'subscription+commission', null, undefined, 0]) {
+    for (const bad of [
+      'Subscription',
+      'COMMISSION',
+      '',
+      'subscription+commission',
+      null,
+      undefined,
+      0,
+    ]) {
       expect(isRevenueModel(bad)).toBe(false);
     }
   });
@@ -31,14 +39,29 @@ describe('accrual matrix: 3 models x order/booking categories', () => {
   // subscription; both -> both accrue. Booking sections (non-order
   // categories) never accrue commission under any model.
   const orderSlugs = [...ORDER_CATEGORY_SLUGS];
-  const bookingSlugs = ['doctors', 'sports', 'estate', 'cars', 'education', 'events', 'jobs', 'services', 'government', 'classifieds', 'news', 'halls'];
+  const bookingSlugs = [
+    'doctors',
+    'sports',
+    'estate',
+    'cars',
+    'education',
+    'events',
+    'jobs',
+    'services',
+    'government',
+    'classifieds',
+    'news',
+    'halls',
+  ];
   for (const slug of bookingSlugs) {
     expect(isOrderCategorySlug(slug)).toBe(false);
   }
 
   const cases: Array<{
     model: 'subscription' | 'commission' | 'both';
-    sub: boolean; commOrder: boolean; commBooking: boolean;
+    sub: boolean;
+    commOrder: boolean;
+    commBooking: boolean;
   }> = [
     { model: 'subscription', sub: true, commOrder: false, commBooking: false },
     { model: 'commission', sub: false, commOrder: true, commBooking: false },
@@ -50,12 +73,16 @@ describe('accrual matrix: 3 models x order/booking categories', () => {
     });
     it(`${c.model}: commission accrues on order categories=${c.commOrder}`, () => {
       for (const slug of orderSlugs) {
-        expect(commissionAccrues(c.model) && isOrderCategorySlug(slug)).toBe(c.commOrder);
+        expect(commissionAccrues(c.model) && isOrderCategorySlug(slug)).toBe(
+          c.commOrder,
+        );
       }
     });
     it(`${c.model}: commission never accrues on booking categories`, () => {
       for (const slug of bookingSlugs) {
-        expect(commissionAccrues(c.model) && isOrderCategorySlug(slug)).toBe(c.commBooking);
+        expect(commissionAccrues(c.model) && isOrderCategorySlug(slug)).toBe(
+          c.commBooking,
+        );
       }
     });
   }
@@ -71,23 +98,39 @@ describe('accrual matrix: 3 models x order/booking categories', () => {
 describe('effectiveCommissionPercentForModel', () => {
   // Stored % + explicit flag + global % -> the % commission accrues at.
   it('subscription-only is always 0, whatever is stored', () => {
-    expect(effectiveCommissionPercentForModel('subscription', 10, true, 10)).toBe(0);
-    expect(effectiveCommissionPercentForModel('subscription', 25, false, 10)).toBe(0);
-    expect(effectiveCommissionPercentForModel('subscription', 0, false, 10)).toBe(0);
+    expect(
+      effectiveCommissionPercentForModel('subscription', 10, true, 10),
+    ).toBe(0);
+    expect(
+      effectiveCommissionPercentForModel('subscription', 25, false, 10),
+    ).toBe(0);
+    expect(
+      effectiveCommissionPercentForModel('subscription', 0, false, 10),
+    ).toBe(0);
     expect(effectiveCommissionPercentForModel(null, 10, true, 10)).toBe(0);
   });
   it('commission/both: an explicit per-vendor % wins (any value incl. 0%)', () => {
-    expect(effectiveCommissionPercentForModel('commission', 10, true, 10)).toBe(10);
-    expect(effectiveCommissionPercentForModel('commission', 0, true, 10)).toBe(0);
+    expect(effectiveCommissionPercentForModel('commission', 10, true, 10)).toBe(
+      10,
+    );
+    expect(effectiveCommissionPercentForModel('commission', 0, true, 10)).toBe(
+      0,
+    );
     expect(effectiveCommissionPercentForModel('both', 5, true, 10)).toBe(5);
     expect(effectiveCommissionPercentForModel('both', 0, true, 7)).toBe(0);
   });
   it('commission/both: no explicit rate falls back to the global %', () => {
-    expect(effectiveCommissionPercentForModel('commission', 0, false, 10)).toBe(10);
+    expect(effectiveCommissionPercentForModel('commission', 0, false, 10)).toBe(
+      10,
+    );
     expect(effectiveCommissionPercentForModel('both', 0, false, 7)).toBe(7);
   });
   it('commission/both: a stored % above 0 counts as explicit (legacy rows)', () => {
-    expect(effectiveCommissionPercentForModel('commission', 25, false, 10)).toBe(25);
-    expect(effectiveCommissionPercentForModel('both', 12.5, false, 10)).toBe(12.5);
+    expect(
+      effectiveCommissionPercentForModel('commission', 25, false, 10),
+    ).toBe(25);
+    expect(effectiveCommissionPercentForModel('both', 12.5, false, 10)).toBe(
+      12.5,
+    );
   });
 });

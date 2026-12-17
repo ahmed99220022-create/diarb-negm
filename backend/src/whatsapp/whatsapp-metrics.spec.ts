@@ -1,7 +1,10 @@
 // تنبيهات واتساب — اختبارات الدوال النقية (بلا شبكة وبلا قاعدة بيانات).
 import {
-  toE164Egyptian, isEgyptianMobile, buildActivationPackage,
-  WHATSAPP_TEMPLATES, WHATSAPP_DEFAULT_SENDER,
+  toE164Egyptian,
+  isEgyptianMobile,
+  buildActivationPackage,
+  WHATSAPP_TEMPLATES,
+  WHATSAPP_DEFAULT_SENDER,
 } from './whatsapp-metrics';
 
 describe('whatsapp-metrics — E.164 مصري', () => {
@@ -45,11 +48,15 @@ describe('whatsapp-metrics — كتالوج القوالب', () => {
 
 describe('whatsapp-metrics — حزمة التفعيل', () => {
   const base = {
-    senderNumber: WHATSAPP_DEFAULT_SENDER, verifyToken: 'wa-verify-test',
+    senderNumber: WHATSAPP_DEFAULT_SENDER,
+    verifyToken: 'wa-verify-test',
     connected: false,
   };
   it('بلا APP_ID: مدير واتساب + webhook من PUBLIC_BACKEND_URL', () => {
-    const p = buildActivationPackage({ ...base, publicBackendUrl: 'https://api.example.test/' });
+    const p = buildActivationPackage({
+      ...base,
+      publicBackendUrl: 'https://api.example.test/',
+    });
     expect(p.activationKind).toBe('manager');
     expect(p.activationUrl).toBe('https://business.facebook.com/wa/manage');
     expect(p.webhookUrl).toBe('https://api.example.test/whatsapp/webhook');
@@ -60,16 +67,27 @@ describe('whatsapp-metrics — حزمة التفعيل', () => {
   });
   it('بلا PUBLIC_BACKEND_URL: احتياطي رابط Railway الحيّ', () => {
     const p = buildActivationPackage(base);
-    expect(p.webhookUrl).toBe('https://diarb-negm-production.up.railway.app/whatsapp/webhook');
+    expect(p.webhookUrl).toBe(
+      'https://diarb-negm-production.up.railway.app/whatsapp/webhook',
+    );
   });
   it('مع APP_ID: Embedded Signup بكل البارامترات', () => {
-    const p = buildActivationPackage({ ...base, connected: true, appId: '123456789' });
+    const p = buildActivationPackage({
+      ...base,
+      connected: true,
+      appId: '123456789',
+    });
     expect(p.activationKind).toBe('embedded-signup');
     expect(p.activationUrl).toContain('facebook.com/v21.0/dialog/oauth');
     expect(p.activationUrl).toContain('client_id=123456789');
     expect(p.activationUrl).toContain('whatsapp_business_messaging');
     // العودة لمسار عام في وحدة الـ webhook (بلا حراس) — لا 404.
-    expect(p.activationUrl).toContain('redirect_uri=' + encodeURIComponent('https://diarb-negm-production.up.railway.app/whatsapp/embedded-signup-return'));
+    expect(p.activationUrl).toContain(
+      'redirect_uri=' +
+        encodeURIComponent(
+          'https://diarb-negm-production.up.railway.app/whatsapp/embedded-signup-return',
+        ),
+    );
     expect(p.checklist.find((c) => c.key === 'connection')?.ready).toBe(true);
   });
   it('رقم غير صالح يعلّم خانة الرقم غير جاهزة', () => {

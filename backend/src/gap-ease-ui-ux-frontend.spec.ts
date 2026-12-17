@@ -11,6 +11,45 @@ const HTML = fs.readFileSync(
   'utf-8',
 );
 
+type NavSandbox = {
+  console: Console;
+  role: string;
+  view: {
+    page: string;
+    prod: string | null;
+    cat: string | null;
+    biz: string | null;
+    q: string;
+  };
+  vendorTab: string;
+  adminTab: string;
+  mineTab: string;
+  VENDOR_BIZ: string;
+  VENDOR_AS_CUSTOMER: boolean;
+  COURIER_AS_CUSTOMER: boolean;
+  actingAs: null;
+  S: {
+    isOwner: boolean;
+    currentCustomerId: string;
+    account: { customerId: string };
+    meTeamMemberships: unknown[];
+  };
+  location: { hash: string };
+  history: { replaceState: () => void; pushState: () => void };
+  sessionStorage: {
+    getItem: () => string | null;
+    setItem: () => void;
+    removeItem: () => void;
+  };
+  render: () => void;
+  window: {
+    addEventListener: () => void;
+    scrollTo: () => void;
+    __dnEntered: boolean;
+    __sessionRestoreDone: boolean;
+  };
+};
+
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
   expect(a).toBeGreaterThan(-1);
@@ -21,25 +60,48 @@ function slice(from: string, to: string): string {
 
 describe('product detail + deep-link', () => {
   it('navHash/parseNavHash round-trip #product/<id>', () => {
-    const src = slice('function navHash(){', "window.addEventListener('popstate'");
-    const sandbox: any = {
+    const src = slice(
+      'function navHash(){',
+      "window.addEventListener('popstate'",
+    );
+    const sandbox: NavSandbox = {
       console,
       role: 'customer',
       view: { page: 'product', prod: 'p 1', cat: null, biz: null, q: '' },
-      vendorTab: 'products', adminTab: 'dash', mineTab: 'orders',
-      VENDOR_BIZ: '', VENDOR_AS_CUSTOMER: false, COURIER_AS_CUSTOMER: false,
+      vendorTab: 'products',
+      adminTab: 'dash',
+      mineTab: 'orders',
+      VENDOR_BIZ: '',
+      VENDOR_AS_CUSTOMER: false,
+      COURIER_AS_CUSTOMER: false,
       actingAs: null,
-      S: { isOwner: false, currentCustomerId: '', account: { customerId: '' }, meTeamMemberships: [] },
+      S: {
+        isOwner: false,
+        currentCustomerId: '',
+        account: { customerId: '' },
+        meTeamMemberships: [],
+      },
       location: { hash: '' },
       history: { replaceState: () => {}, pushState: () => {} },
-      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      sessionStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
       render: () => {},
-      window: { addEventListener: () => {}, scrollTo: () => {}, __dnEntered: true, __sessionRestoreDone: true },
+      window: {
+        addEventListener: () => {},
+        scrollTo: () => {},
+        __dnEntered: true,
+        __sessionRestoreDone: true,
+      },
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(src, ctx);
     expect(vm.runInContext('navHash()', ctx)).toBe('#product/p%201');
-    expect(vm.runInContext(`parseNavHash('#product/p%201')`, ctx)).toMatchObject({ page: 'product', prod: 'p 1' });
+    expect(
+      vm.runInContext(`parseNavHash('#product/p%201')`, ctx),
+    ).toMatchObject({ page: 'product', prod: 'p 1' });
     // applyNavHash keeps prod in view (refresh stays on the product)
     sandbox.location.hash = '#product/p9';
     expect(vm.runInContext('applyNavHash(true)', ctx)).toBe(true);
@@ -49,22 +111,30 @@ describe('product detail + deep-link', () => {
   it('card image + name open detail; detail reuses prodCard actions (guest cart gate unchanged)', () => {
     expect(HTML).toContain('aria-label="عرض تفاصيل: ');
     expect(HTML).toContain("onclick=\"goProduct(\\''+p.id+'\\')\"");
-    const detail = slice('function renderProductPage(){', 'function renderBizPage(){');
+    const detail = slice(
+      'function renderProductPage(){',
+      'function renderBizPage(){',
+    );
     expect(detail).toContain('prodCard(p, true)');
     expect(detail).toContain('dnCopyProductLink');
     expect(detail).not.toContain('openRegister');
-    expect(HTML).toContain("if(view.page==='product') return (typeof renderProductPage==='function'");
+    expect(HTML).toContain(
+      "if(view.page==='product') return (typeof renderProductPage==='function'",
+    );
     // catalog must load on the product screen or a deep link spins forever
     expect(HTML).toContain("['home','cat','biz','product','search','map']");
   });
 
   it('detail/biz/cat show loading or error-retry, never false-empty/dead-end', () => {
-    const detail = slice('function renderProductPage(){', 'function renderBizPage(){');
+    const detail = slice(
+      'function renderProductPage(){',
+      'function renderBizPage(){',
+    );
     expect(detail).toContain('dnCatalogStateHTML');
     expect(detail).toContain('المنتج ده مش متاح دلوقتي');
-    expect(HTML).toContain("if(!b){ if(!dnCatalogReady())");
-    expect(HTML).toContain("if(!c){ if(!dnCatalogReady())");
-    expect(HTML).toContain("if(!prods.length && !dnCatalogReady())");
+    expect(HTML).toContain('if(!b){ if(!dnCatalogReady())');
+    expect(HTML).toContain('if(!c){ if(!dnCatalogReady())');
+    expect(HTML).toContain('if(!prods.length && !dnCatalogReady())');
   });
 });
 
@@ -77,7 +147,9 @@ describe('offline + touch targets', () => {
   });
   it('every button is at least 44px wide and tall', () => {
     expect(HTML).toContain('button{min-width:2.75rem}');
-    expect(HTML).toMatch(/button,\[role="button"\][^{]*\{min-height:2\.75rem\}/);
+    expect(HTML).toMatch(
+      /button,\[role="button"\][^{]*\{min-height:2\.75rem\}/,
+    );
   });
   it('new strings have EN dict entries (no new residue)', () => {
     expect(HTML).toContain("'تفاصيل المنتج':'Product details'");

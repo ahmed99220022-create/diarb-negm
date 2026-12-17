@@ -1,8 +1,13 @@
 // R64 Path A (D16/D18/D20) — spare-set + demo-phone unit tests
 // (pure helpers only; no DB, no network).
 import {
-  RESET_SPARE, SPARED_PHONES, SPARED_EMAILS, isSparedUserRow,
-  demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST,
+  RESET_SPARE,
+  SPARED_PHONES,
+  SPARED_EMAILS,
+  isSparedUserRow,
+  demoPhone,
+  DEMO_PHONE_FIRST,
+  DEMO_PHONE_LAST,
 } from './reset-spare';
 
 describe('RESET_SPARE (R64 Path A D16/D18)', () => {
@@ -11,31 +16,64 @@ describe('RESET_SPARE (R64 Path A D16/D18)', () => {
     expect(RESET_SPARE.orderNumbers).not.toContain('DN-MXBQ22B4JM-BM0R');
   });
 
-  it('spares Ahmed\'s booking, the three whole vendors + classifieds', () => {
+  it("spares Ahmed's booking, the three whole vendors + classifieds", () => {
     expect(RESET_SPARE.bookingNumbers).toEqual(['BK-MX24JDYP-7ZVQ']);
     expect(RESET_SPARE.vendorNames).toEqual(
-      expect.arrayContaining(['عربيات', 'سوبر ماركت الخير', 'ملعب النجوم الخماسي', 'الإعلانات المبوبة']),
+      expect.arrayContaining([
+        'عربيات',
+        'سوبر ماركت الخير',
+        'ملعب النجوم الخماسي',
+        'الإعلانات المبوبة',
+      ]),
     );
   });
 
   it('isSparedUserRow(): admin / seed phones / protected phones+email / fixtures / employee ⇒ spared; ordinary ⇒ not', () => {
     expect(isSparedUserRow({ role: 'admin' })).toBe(true);
-    expect(isSparedUserRow({ phone: '01000000000', role: 'customer' })).toBe(true);
-    expect(isSparedUserRow({ phone: '01000000004', role: 'courier' })).toBe(true); // Ahmed's courier
+    expect(isSparedUserRow({ phone: '01000000000', role: 'customer' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ phone: '01000000004', role: 'courier' })).toBe(
+      true,
+    ); // Ahmed's courier
     // R64-followup W1: 01000000007 never existed as a live account —
     // it is NOT spared by the reset (an ordinary phone, deletable).
-    expect(isSparedUserRow({ phone: '01000000007', role: 'customer' })).toBe(false);
-    expect(isSparedUserRow({ email: 'aaa@aaa.com', role: 'customer' })).toBe(true);
-    expect(isSparedUserRow({ email: 'AAA@AAA.COM', role: 'customer' })).toBe(true); // case-insensitive
-    expect(isSparedUserRow({ email: 'ahmed99220022+r50live@gmail.com' })).toBe(true);
-    expect(isSparedUserRow({ email: 'ahmed99220022+r52live@gmail.com' })).toBe(true);
-    expect(isSparedUserRow({ email: 'ahmed99220022+r47cust@gmail.com' })).toBe(true);
-    expect(isSparedUserRow({ email: 'ahmed99220022+r48reset@gmail.com' })).toBe(true);
-    expect(isSparedUserRow({ phone: '01000000200', role: 'customer' })).toBe(true); // منى عبد الله
-    expect(isSparedUserRow({ phone: '01000000010', role: 'vendor' })).toBe(true);
-    expect(isSparedUserRow({ phone: '01000000012', role: 'vendor' })).toBe(true);
-    expect(isSparedUserRow({ phone: '01012345678', role: 'customer' })).toBe(false);
-    expect(isSparedUserRow({ email: 'someone@example.com', role: 'customer' })).toBe(false);
+    expect(isSparedUserRow({ phone: '01000000007', role: 'customer' })).toBe(
+      false,
+    );
+    expect(isSparedUserRow({ email: 'aaa@aaa.com', role: 'customer' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ email: 'AAA@AAA.COM', role: 'customer' })).toBe(
+      true,
+    ); // case-insensitive
+    expect(isSparedUserRow({ email: 'ahmed99220022+r50live@gmail.com' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ email: 'ahmed99220022+r52live@gmail.com' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ email: 'ahmed99220022+r47cust@gmail.com' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ email: 'ahmed99220022+r48reset@gmail.com' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ phone: '01000000200', role: 'customer' })).toBe(
+      true,
+    ); // منى عبد الله
+    expect(isSparedUserRow({ phone: '01000000010', role: 'vendor' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ phone: '01000000012', role: 'vendor' })).toBe(
+      true,
+    );
+    expect(isSparedUserRow({ phone: '01012345678', role: 'customer' })).toBe(
+      false,
+    );
+    expect(
+      isSparedUserRow({ email: 'someone@example.com', role: 'customer' }),
+    ).toBe(false);
     expect(isSparedUserRow({ role: 'customer' })).toBe(false);
     expect(isSparedUserRow({})).toBe(false);
   });

@@ -3,34 +3,101 @@
 // admin + vendor whole-team UI wiring exists in the real frontend.
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { effectiveToggleValue, resolveOptionToggle } from './option-toggles';
+import {
+  effectiveToggleValue,
+  resolveOptionToggle,
+  type OptionToggleRow,
+} from './option-toggles';
 import { isTeamSensitivePermission, TEAM_SENSITIVE_PERMISSIONS } from './rbac';
 
 const NOW = new Date('2026-12-15T12:00:00Z');
+
+/** A toggle row as read back from corrupt storage: the boolean fields
+ *  may hold anything, which effectiveToggleValue must fail safe on. */
+type CorruptToggleRow = Omit<OptionToggleRow, 'enabled' | 'revertTo'> & {
+  enabled: unknown;
+  revertTo?: unknown;
+};
+
+function asToggleRow(row: CorruptToggleRow): OptionToggleRow {
+  return row as OptionToggleRow;
+}
 const html = readFileSync(
-  join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 const ops = readFileSync(join(__dirname, 'ops', 'ops.module.ts'), 'utf-8');
-const admin = readFileSync(join(__dirname, 'admin', 'admin.module.ts'), 'utf-8');
+const admin = readFileSync(
+  join(__dirname, 'admin', 'admin.module.ts'),
+  'utf-8',
+);
 
 describe('team F — corrupt toggle rows grant/veto nothing', () => {
   it('unparseable expiry is silent, never a permanent enable', () => {
-    expect(effectiveToggleValue(
-      { optionKey: 'orders.view', scope: 'global', scopeId: '', enabled: true, expiresAt: 'not-a-date' },
-      NOW)).toBeNull();
+    expect(
+      effectiveToggleValue(
+        {
+          optionKey: 'orders.view',
+          scope: 'global',
+          scopeId: '',
+          enabled: true,
+          expiresAt: 'not-a-date',
+        },
+        NOW,
+      ),
+    ).toBeNull();
   });
   it('non-boolean enabled / revertTo are silent', () => {
-    expect(effectiveToggleValue(
-      { optionKey: 'orders.view', scope: 'global', scopeId: '', enabled: 'yes' as any }, NOW)).toBeNull();
-    expect(effectiveToggleValue(
-      { optionKey: 'orders.view', scope: 'global', scopeId: '', enabled: false, revertTo: 'yes' as any, expiresAt: new Date(NOW.getTime() - 1) },
-      NOW)).toBeNull();
+    expect(
+      effectiveToggleValue(
+        asToggleRow({
+          optionKey: 'orders.view',
+          scope: 'global',
+          scopeId: '',
+          enabled: 'yes',
+        }),
+        NOW,
+      ),
+    ).toBeNull();
+    expect(
+      effectiveToggleValue(
+        asToggleRow({
+          optionKey: 'orders.view',
+          scope: 'global',
+          scopeId: '',
+          enabled: false,
+          revertTo: 'yes',
+          expiresAt: new Date(NOW.getTime() - 1),
+        }),
+        NOW,
+      ),
+    ).toBeNull();
   });
   it('hierarchy global > vendor > employee still vetoes', () => {
-    const r = resolveOptionToggle([
-      { optionKey: 'orders.view', scope: 'employee', scopeId: 'v:u', enabled: true },
-      { optionKey: 'orders.view', scope: 'vendor', scopeId: 'v', enabled: false },
-      { optionKey: 'orders.view', scope: 'global', scopeId: '', enabled: true },
-    ], false, NOW);
+    const r = resolveOptionToggle(
+      [
+        {
+          optionKey: 'orders.view',
+          scope: 'employee',
+          scopeId: 'v:u',
+          enabled: true,
+        },
+        {
+          optionKey: 'orders.view',
+          scope: 'vendor',
+          scopeId: 'v',
+          enabled: false,
+        },
+        {
+          optionKey: 'orders.view',
+          scope: 'global',
+          scopeId: '',
+          enabled: true,
+        },
+      ],
+      false,
+      NOW,
+    );
     expect(r).toEqual({ enabled: false, source: 'vendor', vetoed: true });
   });
 });

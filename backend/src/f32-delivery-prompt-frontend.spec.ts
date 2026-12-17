@@ -9,11 +9,16 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 describe('F32 delivery rating prompt (frontend)', () => {
   it('delivered non-open orders show the rate-the-business button', () => {
-    expect(HTML).toContain("!o.isOpenRequest && o.status==='delivered' && o.serverId");
+    expect(HTML).toContain(
+      "!o.isOpenRequest && o.status==='delivered' && o.serverId",
+    );
     expect(HTML).toContain('openOrderReviewPrompt');
     expect(HTML).toContain('★ قيّم النشاط');
   });

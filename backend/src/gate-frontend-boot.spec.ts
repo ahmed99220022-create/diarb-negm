@@ -23,8 +23,12 @@ describe('gate-fix frontend — guest catalog / boot / receipt / dues', () => {
   it('P1: enterApp يرسم ويضمن الكتالوج عند غياب شاشة مستعادة', () => {
     const body = sliceBetween('function enterApp(){', 'function setRole(r){');
     expect(body).toContain('__restored = !!dnRestoreScreen()');
-    expect(body).toContain('if(!__restored){ try{ if(typeof render === \'function\') render(); }catch(e){} }');
-    expect(body).toContain("if(typeof dnEnsureCatalog === 'function') dnEnsureCatalog();");
+    expect(body).toContain(
+      "if(!__restored){ try{ if(typeof render === 'function') render(); }catch(e){} }",
+    );
+    expect(body).toContain(
+      "if(typeof dnEnsureCatalog === 'function') dnEnsureCatalog();",
+    );
     // الدخول قبل تركيب غلاف الكتالوج الكسول يُضمن عند التركيب نفسه
     expect(HTML).toContain('if(window.__dnEntered) dnEnsureCatalog();');
   });
@@ -40,7 +44,10 @@ describe('gate-fix frontend — guest catalog / boot / receipt / dues', () => {
   });
 
   it('receipt: زر الإرسال يُعاد تقييمه بعد وصول الصورة فعليًا', () => {
-    const body = sliceBetween('function onImgPicked(key, input){', 'function clearImg(key){');
+    const body = sliceBetween(
+      'function onImgPicked(key, input){',
+      'function clearImg(key){',
+    );
     const stored = body.indexOf('IMG_TMP[key] = cv.toDataURL');
     const refresh = body.indexOf('w3RefreshReceiptSubmit()');
     expect(stored).toBeGreaterThan(-1);
@@ -49,7 +56,10 @@ describe('gate-fix frontend — guest catalog / boot / receipt / dues', () => {
   });
 
   it('dues: لا طلب /admin/reports/dues بلا صلاحية admin.reports', () => {
-    const body = sliceBetween('function w11LoadDues(){', 'function w11RefreshDues(){');
+    const body = sliceBetween(
+      'function w11LoadDues(){',
+      'function w11RefreshDues(){',
+    );
     const gate = body.indexOf("!hasCode('admin.reports')");
     const call = body.indexOf("apiGet('/admin/reports/dues'");
     expect(gate).toBeGreaterThan(-1);

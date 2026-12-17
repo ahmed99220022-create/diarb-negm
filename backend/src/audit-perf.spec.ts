@@ -9,19 +9,33 @@
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const express = require('express');
+import express from 'express';
 import { httpPerfMiddleware } from './http-cache';
 
-function raw(port: number, p: string, headers: Record<string, string> = {}): Promise<{
-  status: number; headers: http.IncomingHttpHeaders; body: Buffer;
+function raw(
+  port: number,
+  p: string,
+  headers: Record<string, string> = {},
+): Promise<{
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
 }> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port, path: p, headers }, (res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c) => chunks.push(c as Buffer));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
-    });
+    const req = http.request(
+      { host: '127.0.0.1', port, path: p, headers },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c) => chunks.push(c as Buffer));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          }),
+        );
+      },
+    );
     req.on('error', reject);
     req.end();
   });
@@ -36,7 +50,9 @@ describe('audit-perf: تركيب الـmiddleware في main', () => {
     expect(MAIN).toMatch(/app\.use\(\s*httpPerfMiddleware\(/);
     expect(MAIN.match(/app\.use\(\s*httpPerfMiddleware\(/g)).toHaveLength(1);
     expect(MAIN).not.toContain('app.use(httpCompression)');
-    expect(fs.existsSync(path.join(__dirname, 'http-compression.ts'))).toBe(false);
+    expect(fs.existsSync(path.join(__dirname, 'http-compression.ts'))).toBe(
+      false,
+    );
   });
 });
 
@@ -49,18 +65,24 @@ describe('audit-perf: كاش عام لعميل gzip + SSE streaming', () => {
     const app = express();
     app.set('etag', false);
     app.use(httpPerfMiddleware());
-    app.get('/vendors', (_req: any, res: any) => {
+    app.get('/vendors', (_req, res) => {
       vendorCalls += 1;
-      res.json(Array.from({ length: 50 }, (_, i) => ({ id: i, nameAr: 'نشاط تجاري في ديرب نجم '.repeat(4) })));
+      res.json(
+        Array.from({ length: 50 }, (_, i) => ({
+          id: i,
+          nameAr: 'نشاط تجاري في ديرب نجم '.repeat(4),
+        })),
+      );
     });
-    app.get('/push/events', (_req: any, res: any) => {
+    app.get('/push/events', (_req, res) => {
       res.setHeader('Content-Type', 'text/event-stream');
       res.write('event: dn\ndata: {"kind":"notification"}\n\n');
       setTimeout(() => res.end(), 400);
     });
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((r) => server.on('listening', r));
-    port = (server.address() as any).port;
+    const addr = server.address();
+    port = typeof addr === 'object' && addr ? addr.port : 0;
   });
 
   afterAll(async () => {
@@ -84,9 +106,17 @@ describe('audit-perf: كاش عام لعميل gzip + SSE streaming', () => {
     const t0 = Date.now();
     const firstChunkMs = await new Promise<number>((resolve, reject) => {
       const req = http.request(
-        { host: '127.0.0.1', port, path: '/push/events', headers: { accept: 'text/event-stream' } },
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/push/events',
+          headers: { accept: 'text/event-stream' },
+        },
         (res) => {
-          res.once('data', () => { resolve(Date.now() - t0); req.destroy(); });
+          res.once('data', () => {
+            resolve(Date.now() - t0);
+            req.destroy();
+          });
           res.on('error', () => undefined);
         },
       );
@@ -99,10 +129,16 @@ describe('audit-perf: كاش عام لعميل gzip + SSE streaming', () => {
   it('SSE من غير Accept مطابق برضه streaming (Content-Type بيكفي)', async () => {
     const t0 = Date.now();
     const firstChunkMs = await new Promise<number>((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, path: '/push/events' }, (res) => {
-        res.once('data', () => { resolve(Date.now() - t0); req.destroy(); });
-        res.on('error', () => undefined);
-      });
+      const req = http.request(
+        { host: '127.0.0.1', port, path: '/push/events' },
+        (res) => {
+          res.once('data', () => {
+            resolve(Date.now() - t0);
+            req.destroy();
+          });
+          res.on('error', () => undefined);
+        },
+      );
       req.on('error', reject);
       req.end();
     });

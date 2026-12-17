@@ -7,24 +7,35 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 describe('Fix round 2 — frontend pins (D3/D4/D10)', () => {
   it('D3: top-level render() intercepts courier-setup for non-customer roles', () => {
     expect(HTML).toContain("view.page==='courier-setup' && role!=='customer'");
-    expect(HTML).toContain("typeof renderCourierSetup==='function' ? renderCourierSetup() : renderHome()");
+    expect(HTML).toContain(
+      "typeof renderCourierSetup==='function' ? renderCourierSetup() : renderHome()",
+    );
   });
 
   it('D3: the W3 courier-panel override honours courier-setup', () => {
-    const w3 = HTML.indexOf('renderCourier = function(){\n  /* Fix round 2 (D3)');
+    const w3 = HTML.indexOf(
+      'renderCourier = function(){\n  /* Fix round 2 (D3)',
+    );
     expect(w3).toBeGreaterThan(-1);
     expect(HTML.slice(w3, w3 + 600)).toContain("view.page==='courier-setup'");
   });
 
   it('D3: the F33 wrapper never appends panel sections under the setup page', () => {
-    const wrap = HTML.indexOf('/* Fix round 2 (D3): when the inner render returned the setup page');
+    const wrap = HTML.indexOf(
+      '/* Fix round 2 (D3): when the inner render returned the setup page',
+    );
     expect(wrap).toBeGreaterThan(-1);
-    expect(HTML.slice(wrap, wrap + 400)).toContain("if(typeof view !== 'undefined' && view && view.page==='courier-setup') return h;");
+    expect(HTML.slice(wrap, wrap + 400)).toContain(
+      "if(typeof view !== 'undefined' && view && view.page==='courier-setup') return h;",
+    );
   });
 
   it('D4: the ticket placeholder shows DN- (not ORD-)', () => {
@@ -44,7 +55,9 @@ describe('Fix round 2 — frontend pins (D3/D4/D10)', () => {
   });
 
   it('D10: the sign-in identifier field no longer claims to be an email field', () => {
-    expect(HTML).toContain('id="lg-email" required aria-describedby="lg-email-err" type="text"');
+    expect(HTML).toContain(
+      'id="lg-email" required aria-describedby="lg-email-err" type="text"',
+    );
     expect(HTML).toContain('id="lg-email-err"');
     expect(HTML).toContain('autocomplete="username"');
   });

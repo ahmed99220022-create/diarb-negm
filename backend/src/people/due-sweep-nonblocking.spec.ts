@@ -23,7 +23,10 @@ describe('due-sweep never blocks owner reads', () => {
   it('the kick is fire-and-forget with logged failures', () => {
     const start = SRC.indexOf('private kickDueSubscriptionSweep()');
     expect(start).toBeGreaterThan(-1);
-    const body = SRC.slice(start, SRC.indexOf('async runDueSubscriptionSweep', start));
+    const body = SRC.slice(
+      start,
+      SRC.indexOf('async runDueSubscriptionSweep', start),
+    );
     expect(body).toContain('void this.runDueSubscriptionSweep()');
     expect(body).toContain('.catch(');
     expect(body).toContain('[due-sweep] background sweep failed:');

@@ -6,7 +6,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 describe('WhatsApp toggle — frontend pins', () => {
   it('قسم «تنبيهات واتساب» في إعدادات المالك (للمالك فقط)', () => {
@@ -34,7 +37,7 @@ describe('WhatsApp toggle — frontend pins', () => {
     // allowlist + noopener,noreferrer); a refused URL shows an honest
     // toast instead of opening anything.
     expect(HTML).toContain('openSafeUrl(res.activationUrl)');
-    expect(HTML).not.toContain("window.open(res.activationUrl");
+    expect(HTML).not.toContain('window.open(res.activationUrl');
     expect(HTML).toContain('رابط التفعيل اللي رجع من المنصة غير صالح');
     expect(HTML).toContain('needsConnection');
   });
@@ -45,8 +48,12 @@ describe('WhatsApp toggle — frontend pins', () => {
 
   it('أفعال واتساب محروسة بـ admin.config', () => {
     expect(HTML).toContain("guardCode('admin.config','تفعيل تنبيهات واتساب')");
-    expect(HTML).toContain("guardCode('admin.config','عدم تفعيل تنبيهات واتساب')");
-    expect(HTML).toContain("guardCode('admin.config','تغيير رقم إرسال واتساب')");
+    expect(HTML).toContain(
+      "guardCode('admin.config','عدم تفعيل تنبيهات واتساب')",
+    );
+    expect(HTML).toContain(
+      "guardCode('admin.config','تغيير رقم إرسال واتساب')",
+    );
   });
 
   it('لما يكون غير مفعّل: صفر رسايل واتساب، وإشعارات التطبيق تكمل', () => {

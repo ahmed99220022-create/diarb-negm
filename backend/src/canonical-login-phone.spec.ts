@@ -20,7 +20,9 @@ describe('canonicalLoginPhone (fix round 2, D10)', () => {
   });
 
   it('agrees with normalizeEgyptianPhone on plain inputs', () => {
-    expect(canonicalLoginPhone('0100 000 0004')).toBe(normalizeEgyptianPhone('0100 000 0004'));
+    expect(canonicalLoginPhone('0100 000 0004')).toBe(
+      normalizeEgyptianPhone('0100 000 0004'),
+    );
   });
 
   it('returns empty for non-string input', () => {

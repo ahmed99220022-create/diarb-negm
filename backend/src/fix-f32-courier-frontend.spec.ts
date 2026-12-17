@@ -17,7 +17,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function liveCourierPanel(): string {
   // The live W3 server-backed override: the `renderCourier =
@@ -36,14 +39,16 @@ function liveCourierPanel(): string {
 }
 
 describe('F32 courier-deep — frontend pins (earnings card + my-tasks filter)', () => {
-  it('F32-1: the live panel counts TODAY\'s delivered tasks in the «مستحقات اليوم» subtitle', () => {
+  it("F32-1: the live panel counts TODAY's delivered tasks in the «مستحقات اليوم» subtitle", () => {
     const panel = liveCourierPanel();
     expect(panel).toContain('var doneToday = done.filter');
     expect(panel).toContain('var earnedToday = dnDashSum(doneToday');
     expect(panel).toContain("'من '+doneToday.length+' توصيلة مكتملة'");
     expect(panel).not.toContain("'من '+done.length+' توصيلة مكتملة'");
     // The lifetime count keeps its own card («توصيلات مكتملة»).
-    expect(panel).toContain("statCard('check','توصيلات مكتملة', _mineErr ? null : done.length, 'في سجلك')");
+    expect(panel).toContain(
+      "statCard('check','توصيلات مكتملة', _mineErr ? null : done.length, 'في سجلك')",
+    );
   });
 
   it('F32-1: the legacy demo panel is untouched (still sums all delivered, demo-only)', () => {
@@ -59,7 +64,10 @@ describe('F32 courier-deep — frontend pins (earnings card + my-tasks filter)',
     expect(start).toBeGreaterThan(-1);
     const end = HTML.indexOf('function wfinCourierProfileHTML', start);
     const fn = HTML.slice(start, end);
-    expect(fn).not.toContain("'rejected'");
+    // No dead rejected FILTER/tab (a cancelled/rejected fee label
+    // on the card itself is legitimate and stays).
+    expect(fn).not.toContain("f === 'rejected'");
+    expect(fn).not.toContain("WFIN_COURIER_FILTER=\\'rejected\\'");
     expect(fn).not.toContain('مرفوضة');
     // Tabs that remain: all / active / done (the variable is
     // WFIN_COURIER_FILTER — with an I; the onclick assigns it).

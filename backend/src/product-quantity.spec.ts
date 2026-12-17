@@ -1,13 +1,17 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
-  normalizeQuantityType, canFulfillQuantity, applyStockDelta, isQuantityOut,
+  normalizeQuantityType,
+  canFulfillQuantity,
+  applyStockDelta,
+  isQuantityOut,
 } from './product-quantity';
 import { isOutOfStock } from './stock-watch/stock-watch.module';
 import { isSuggestibleProduct } from './try-also';
 
 const src = (p: string) => readFileSync(join(__dirname, p), 'utf8');
-const frontend = () => readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+const frontend = () =>
+  readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
 
 describe('نوع كمية المنتج — محدودة/مفتوحة (مرحلة أ-2)', () => {
   it('الافتراضي الآمن للقديم/الغياب = limited، والخدمة = open دائمًا', () => {
@@ -40,15 +44,29 @@ describe('نوع كمية المنتج — محدودة/مفتوحة (مرحلة
 
   it('لقطة البند تحكم الإرجاع: مفتوح وقت الطلب لا يرجّع، ومحدود يرجّع حتى لو بقى مفتوح', () => {
     // اتطلب مفتوحًا ثم بقى محدودًا: الإلغاء لا يضخّم المخزون
-    expect(applyStockDelta({ quantityType: 'limited', stock: 5 }, -2, 'open')).toBe(5);
+    expect(
+      applyStockDelta({ quantityType: 'limited', stock: 5 }, -2, 'open'),
+    ).toBe(5);
     // اتطلب محدودًا ثم بقى مفتوحًا: الإلغاء يرجّع الحجز
-    expect(applyStockDelta({ quantityType: 'open', stock: 5 }, -2, 'limited')).toBe(7);
+    expect(
+      applyStockDelta({ quantityType: 'open', stock: 5 }, -2, 'limited'),
+    ).toBe(7);
   });
 
   it('«جرّب كمان» يقترح المفتوح بمخزون صفر ولا يقترح المحدود النافد', () => {
     const base = { isAvailable: true, kind: 'product', stock: 0 } as never;
-    expect(isSuggestibleProduct({ ...(base as object), quantityType: 'open' } as never)).toBe(true);
-    expect(isSuggestibleProduct({ ...(base as object), quantityType: 'limited' } as never)).toBe(false);
+    expect(
+      isSuggestibleProduct({
+        ...(base as object),
+        quantityType: 'open',
+      } as never),
+    ).toBe(true);
+    expect(
+      isSuggestibleProduct({
+        ...(base as object),
+        quantityType: 'limited',
+      } as never),
+    ).toBe(false);
   });
 
   it('إنشاء الطلب يقفل صف المنتج (سباق آخر قطعة) ويسجّل لقطة النوع', () => {
@@ -63,22 +81,36 @@ describe('نوع كمية المنتج — محدودة/مفتوحة (مرحلة
     const catalog = src('catalog/catalog.module.ts');
     expect(catalog).toContain('@IsIn(QUANTITY_TYPES) quantityType');
     expect(catalog).toMatch(/@IsInt\(\)\s*@Min\(0\)\s*@Max\(MAX_QUANTITY/);
-    expect(catalog).toContain('@MaxLength(PRODUCT_DESCRIPTION_MAX) description');
+    expect(catalog).toContain(
+      '@MaxLength(PRODUCT_DESCRIPTION_MAX) description',
+    );
     // صلاحيات الموظف: نفس بوابتي products.create/update القائمتين
-    expect(catalog).toContain("teamHasProductPerm(ownerId, vendorId, 'products.create')");
-    expect(catalog).toContain("teamHasProductPerm(ownerId, v.id, 'products.update')");
+    expect(catalog).toContain(
+      "teamHasProductPerm(ownerId, vendorId, 'products.create')",
+    );
+    expect(catalog).toContain(
+      "teamHasProductPerm(ownerId, v.id, 'products.update')",
+    );
   });
 
   it('الواجهة: اختيار النوع في نموذج التاجر والإعداد والمالك، والبطاقة تعرض الوصف والكمية/النفاد', () => {
     const html = frontend();
-    for (const id of ['pf-quantity-type', 'obp-quantity-type', 'w45-p-quantity-type']) {
+    for (const id of [
+      'pf-quantity-type',
+      'obp-quantity-type',
+      'w45-p-quantity-type',
+    ]) {
       expect(html).toContain(id);
     }
-    expect(html).toContain('وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)'); // Ahmed ease: description optional
+    expect(html).toContain(
+      'وصف المنتج (اختياري — يظهر للعميل وتقدر تكمّله بعدين)',
+    ); // Ahmed ease: description optional
     expect(html).toContain('كمية مفتوحة — يُجهَّز عند الطلب');
     expect(html).toContain('المخزون المتاح: ');
     expect(html).toContain('نفد المخزون');
     expect(html).toContain('quantityType: quantityType');
-    expect(html).toContain("quantityType: (p.quantityType==='open'?'open':'limited')");
+    expect(html).toContain(
+      "quantityType: (p.quantityType==='open'?'open':'limited')",
+    );
   });
 });

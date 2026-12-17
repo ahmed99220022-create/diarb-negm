@@ -10,8 +10,16 @@ describe('automatic review prompt after receipt (F32-DELIVERY)', () => {
 
   it('no other order status is review-complete', () => {
     for (const status of [
-      'awaiting_payment_confirmation', 'new', 'confirmed', 'preparing',
-      'with_courier', 'on_way', 'cancelled', 'picked_up', 'completed', '',
+      'awaiting_payment_confirmation',
+      'new',
+      'confirmed',
+      'preparing',
+      'with_courier',
+      'on_way',
+      'cancelled',
+      'picked_up',
+      'completed',
+      '',
     ]) {
       expect(isOrderReviewComplete({ status })).toBe(false);
     }
@@ -19,11 +27,16 @@ describe('automatic review prompt after receipt (F32-DELIVERY)', () => {
   });
 
   it('the prompt shows for a delivered order not yet reviewed for it', () => {
-    expect(isReviewPromptEligible(
-      { status: 'delivered', reviewSubmittedAt: null }, true,
-    )).toBe(true);
+    expect(
+      isReviewPromptEligible(
+        { status: 'delivered', reviewSubmittedAt: null },
+        true,
+      ),
+    ).toBe(true);
     // canReview default (true / unset) also prompts.
-    expect(isReviewPromptEligible({ status: 'delivered' }, undefined)).toBe(true);
+    expect(isReviewPromptEligible({ status: 'delivered' }, undefined)).toBe(
+      true,
+    );
   });
 
   it('the prompt does NOT show before delivery', () => {
@@ -33,12 +46,18 @@ describe('automatic review prompt after receipt (F32-DELIVERY)', () => {
   });
 
   it('the prompt does NOT repeat for the same order once reviewed', () => {
-    expect(isReviewPromptEligible(
-      { status: 'delivered', reviewSubmittedAt: new Date() }, true,
-    )).toBe(false);
-    expect(isReviewPromptEligible(
-      { status: 'delivered', reviewSubmittedAt: '2026-12-08T09:00:00.000Z' }, true,
-    )).toBe(false);
+    expect(
+      isReviewPromptEligible(
+        { status: 'delivered', reviewSubmittedAt: new Date() },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      isReviewPromptEligible(
+        { status: 'delivered', reviewSubmittedAt: '2026-12-08T09:00:00.000Z' },
+        true,
+      ),
+    ).toBe(false);
   });
 
   it('the prompt does NOT show when reviews are disabled for the account', () => {

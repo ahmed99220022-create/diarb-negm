@@ -25,13 +25,40 @@ describe('rateAt', () => {
 });
 
 describe('computeEmployeeCommission', () => {
-  const rates = [{ ratePercent: 2, effectiveFrom: new Date('2026-01-01T00:00:00Z') }];
+  const rates = [
+    { ratePercent: 2, effectiveFrom: new Date('2026-01-01T00:00:00Z') },
+  ];
   const orders = [
-    { vendorId: 'v1', total: 1000, status: 'delivered', createdAt: new Date('2026-01-10T10:00:00Z') },
-    { vendorId: 'v1', total: 500, status: 'confirmed', createdAt: new Date('2026-01-11T10:00:00Z') },
-    { vendorId: 'v1', total: 300, status: 'awaiting_payment_confirmation', createdAt: new Date('2026-01-12T10:00:00Z') },
-    { vendorId: 'v1', total: 700, status: 'cancelled', createdAt: new Date('2026-01-12T10:00:00Z') },
-    { vendorId: 'v2', total: 200, status: 'new', createdAt: new Date('2026-01-13T10:00:00Z') },
+    {
+      vendorId: 'v1',
+      total: 1000,
+      status: 'delivered',
+      createdAt: new Date('2026-01-10T10:00:00Z'),
+    },
+    {
+      vendorId: 'v1',
+      total: 500,
+      status: 'confirmed',
+      createdAt: new Date('2026-01-11T10:00:00Z'),
+    },
+    {
+      vendorId: 'v1',
+      total: 300,
+      status: 'awaiting_payment_confirmation',
+      createdAt: new Date('2026-01-12T10:00:00Z'),
+    },
+    {
+      vendorId: 'v1',
+      total: 700,
+      status: 'cancelled',
+      createdAt: new Date('2026-01-12T10:00:00Z'),
+    },
+    {
+      vendorId: 'v2',
+      total: 200,
+      status: 'new',
+      createdAt: new Date('2026-01-13T10:00:00Z'),
+    },
   ];
   it('يقسّم المنفذ/المعلّق ويتجاهل الملغي', () => {
     const r = computeEmployeeCommission(orders, [], rates);
@@ -41,7 +68,9 @@ describe('computeEmployeeCommission', () => {
     expect(r.pendingTotal).toBe(500);
   });
   it('الصافي = المنفذ − المسترد، والمعلّق برّه الصافي', () => {
-    const refunds = [{ vendorId: 'v1', amount: 400, at: new Date('2026-01-15T10:00:00Z') }];
+    const refunds = [
+      { vendorId: 'v1', amount: 400, at: new Date('2026-01-15T10:00:00Z') },
+    ];
     const r = computeEmployeeCommission(orders, refunds, rates);
     expect(r.refundedCount).toBe(1);
     expect(r.refundedTotal).toBe(400);
@@ -55,8 +84,18 @@ describe('computeEmployeeCommission', () => {
       { ratePercent: 2, effectiveFrom: new Date('2026-01-20T00:00:00Z') },
     ];
     const os = [
-      { vendorId: 'v1', total: 1000, status: 'delivered', createdAt: new Date('2026-01-10T10:00:00Z') },
-      { vendorId: 'v1', total: 1000, status: 'delivered', createdAt: new Date('2026-01-25T10:00:00Z') },
+      {
+        vendorId: 'v1',
+        total: 1000,
+        status: 'delivered',
+        createdAt: new Date('2026-01-10T10:00:00Z'),
+      },
+      {
+        vendorId: 'v1',
+        total: 1000,
+        status: 'delivered',
+        createdAt: new Date('2026-01-25T10:00:00Z'),
+      },
     ];
     const r = computeEmployeeCommission(os, [], changing);
     // 1000×1% + 1000×2% = 10 + 20 = 30
@@ -69,7 +108,9 @@ describe('computeEmployeeCommission', () => {
     expect(r.commission).toBe(0);
   });
   it('الصافي والعمولة لا ينزلان تحت الصفر لو المسترد أكبر من المنفذ', () => {
-    const refunds = [{ vendorId: 'v1', amount: 99999, at: new Date('2026-01-15T10:00:00Z') }];
+    const refunds = [
+      { vendorId: 'v1', amount: 99999, at: new Date('2026-01-15T10:00:00Z') },
+    ];
     const r = computeEmployeeCommission(orders, refunds, rates);
     expect(r.net).toBe(0);
     expect(r.commission).toBe(0);

@@ -9,7 +9,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const start = HTML.indexOf(from);
@@ -19,11 +22,33 @@ function slice(from: string, to: string): string {
   return HTML.slice(start, end);
 }
 
-function load() {
-  const sandbox: any = {
+type Biz = {
+  id: string;
+  subscriptionAmount: number | null;
+  hasSubscription?: boolean;
+};
+
+type GovSandbox = {
+  console: Console;
+  S: { subs: Record<string, unknown> };
+  egp: (n: number | null | undefined) => string;
+  revHasSub: (b: Biz) => boolean;
+  revHasComm: (b: Biz) => boolean;
+  bizCommRate: (b: Biz) => number;
+  bizSubAmountText?: (b: Biz) => string;
+  revTermsText?: (b: Biz) => string;
+};
+
+type GovFrontend = GovSandbox & {
+  bizSubAmountText: (b: Biz) => string;
+  revTermsText: (b: Biz) => string;
+};
+
+function load(): GovFrontend {
+  const sandbox: GovSandbox = {
     console,
     S: { subs: {} },
-    egp: (n: any) => `${Number(n || 0)} ج.م`,
+    egp: (n: number | null | undefined) => `${Number(n || 0)} ج.م`,
     revHasSub: () => true,
     revHasComm: () => false,
     bizCommRate: () => 0,
@@ -34,7 +59,7 @@ function load() {
       slice('function revTermsText(b){', 'function revApprovedTitle(b){'),
     sandbox,
   );
-  return sandbox;
+  return sandbox as GovFrontend;
 }
 
 describe('نشاط بلا اشتراك (حكومي/أخبار) في عرض الشروط', () => {
@@ -54,14 +79,26 @@ describe('نشاط بلا اشتراك (حكومي/أخبار) في عرض ال�
 
   it('مبلغ معتمد (حتى صفر) يتعرض زي ما هو — مفيش تغيير أرقام', () => {
     const sb = load();
-    expect(sb.revTermsText({ id: 'a', subscriptionAmount: 300, hasSubscription: true }))
-      .toBe('اشتراك 300 ج.م/شهر');
-    expect(sb.revTermsText({ id: 'b', subscriptionAmount: 0, hasSubscription: true }))
-      .toBe('اشتراك 0 ج.م/شهر');
+    expect(
+      sb.revTermsText({
+        id: 'a',
+        subscriptionAmount: 300,
+        hasSubscription: true,
+      }),
+    ).toBe('اشتراك 300 ج.م/شهر');
+    expect(
+      sb.revTermsText({
+        id: 'b',
+        subscriptionAmount: 0,
+        hasSubscription: true,
+      }),
+    ).toBe('اشتراك 0 ج.م/شهر');
   });
 
   it('حقل اشتراك صف العمولات يتملى صفر لنشاط بلا اشتراك، وفاضي أثناء التحميل', () => {
     // عقد الحقل في adminComm: null+لا-اشتراك = '0'، null+تحميل = ''.
-    expect(HTML).toContain("bizSubAmount(b)===null?(b.hasSubscription===false?'0':'')");
+    expect(HTML).toContain(
+      "bizSubAmount(b)===null?(b.hasSubscription===false?'0':'')",
+    );
   });
 });

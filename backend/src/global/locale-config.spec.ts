@@ -1,8 +1,15 @@
 // Global-readiness foundations: flags OFF by default (2026-12-15).
 import {
-  resolveGlobalConfig, resolveBranchLocale, toE164, isValidE164,
-  isValidIanaTimezone, normalizeLanguageTag, currencyMinorUnits,
-  toMinorUnits, formatInstantInZone, GLOBAL_DEFAULTS,
+  resolveGlobalConfig,
+  resolveBranchLocale,
+  toE164,
+  isValidE164,
+  isValidIanaTimezone,
+  normalizeLanguageTag,
+  currencyMinorUnits,
+  toMinorUnits,
+  formatInstantInZone,
+  GLOBAL_DEFAULTS,
 } from './locale-config';
 
 describe('resolveGlobalConfig defaults = today (Egypt only)', () => {
@@ -23,19 +30,27 @@ describe('resolveGlobalConfig defaults = today (Egypt only)', () => {
     const c = resolveGlobalConfig({ GLOBAL_COUNTRY: 'KW' });
     expect(c.country).toBe('EG');
     expect(c.currency).toBe('EGP');
-    expect(c.warnings.join(' ')).toContain('GLOBAL_MULTI_COUNTRY_ENABLED is off');
+    expect(c.warnings.join(' ')).toContain(
+      'GLOBAL_MULTI_COUNTRY_ENABLED is off',
+    );
   });
   it('flag on + supported country adopts its currency/zone', () => {
-    const c = resolveGlobalConfig({ GLOBAL_COUNTRY: 'KW', GLOBAL_MULTI_COUNTRY_ENABLED: 'true' });
+    const c = resolveGlobalConfig({
+      GLOBAL_COUNTRY: 'KW',
+      GLOBAL_MULTI_COUNTRY_ENABLED: 'true',
+    });
     expect(c.country).toBe('KW');
     expect(c.currency).toBe('KWD');
     expect(c.timezone).toBe('Asia/Kuwait');
   });
   it('unsupported country/currency/language/timezone never take effect', () => {
     const c = resolveGlobalConfig({
-      GLOBAL_COUNTRY: 'XX', GLOBAL_MULTI_COUNTRY_ENABLED: 'true',
-      GLOBAL_CURRENCY: 'XXX', GLOBAL_MULTI_CURRENCY_ENABLED: 'true',
-      GLOBAL_LANGUAGE: 'not a tag!!', GLOBAL_TIMEZONE: 'Mars/Olympus',
+      GLOBAL_COUNTRY: 'XX',
+      GLOBAL_MULTI_COUNTRY_ENABLED: 'true',
+      GLOBAL_CURRENCY: 'XXX',
+      GLOBAL_MULTI_CURRENCY_ENABLED: 'true',
+      GLOBAL_LANGUAGE: 'not a tag!!',
+      GLOBAL_TIMEZONE: 'Mars/Olympus',
     });
     expect(c.country).toBe(GLOBAL_DEFAULTS.country);
     expect(c.currency).toBe('EGP');
@@ -44,10 +59,15 @@ describe('resolveGlobalConfig defaults = today (Egypt only)', () => {
     expect(c.warnings.length).toBe(4);
   });
   it('currency override needs its own flag', () => {
-    expect(resolveGlobalConfig({ GLOBAL_CURRENCY: 'USD' }).currency).toBe('EGP');
-    expect(resolveGlobalConfig({
-      GLOBAL_CURRENCY: 'USD', GLOBAL_MULTI_CURRENCY_ENABLED: '1',
-    }).currency).toBe('USD');
+    expect(resolveGlobalConfig({ GLOBAL_CURRENCY: 'USD' }).currency).toBe(
+      'EGP',
+    );
+    expect(
+      resolveGlobalConfig({
+        GLOBAL_CURRENCY: 'USD',
+        GLOBAL_MULTI_CURRENCY_ENABLED: '1',
+      }).currency,
+    ).toBe('USD');
   });
   it('P2 flag on warns it has no caller (no silent activation)', () => {
     const c = resolveGlobalConfig({ GLOBAL_AI_FORECASTING_ENABLED: 'true' });
@@ -115,7 +135,10 @@ describe('timezone / language validation + UTC display', () => {
 describe('branch locale inheritance', () => {
   it('flags off: branch cannot diverge in country/currency', () => {
     const cfg = resolveGlobalConfig({});
-    const { locale, warnings } = resolveBranchLocale(cfg, { country: 'KW', currency: 'KWD' });
+    const { locale, warnings } = resolveBranchLocale(cfg, {
+      country: 'KW',
+      currency: 'KWD',
+    });
     expect(locale.country).toBe('EG');
     expect(locale.currency).toBe('EGP');
     expect(warnings.length).toBe(2);
@@ -127,7 +150,10 @@ describe('branch locale inheritance', () => {
       GLOBAL_MULTI_CURRENCY_ENABLED: 'true',
     });
     const { locale, warnings } = resolveBranchLocale(cfg, {
-      country: 'KW', currency: 'KWD', timezone: 'Bad/Zone', language: '!!',
+      country: 'KW',
+      currency: 'KWD',
+      timezone: 'Bad/Zone',
+      language: '!!',
     });
     expect(locale.country).toBe('KW');
     expect(locale.currency).toBe('KWD');

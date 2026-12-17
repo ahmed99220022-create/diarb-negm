@@ -14,26 +14,44 @@ import { ALL_ENTITIES } from './entities';
 
 describe('R-17 timestamptz rule (fix round 15)', () => {
   it('no instant column is a naive timestamp', async () => {
-    const ds = new DataSource({ type: 'postgres', entities: ALL_ENTITIES, synchronize: false });
+    const ds = new DataSource({
+      type: 'postgres',
+      entities: ALL_ENTITIES,
+      synchronize: false,
+    });
     // buildMetadatas is protected on the type: reach it through a cast.
     // It needs no connection — it only resolves the decorator metadata
     // against the Postgres driver.
-    await (ds as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas();
+    await (
+      ds as unknown as { buildMetadatas(): Promise<void> }
+    ).buildMetadatas();
     const naive: string[] = [];
     const wrongAudit: string[] = [];
     let timestamptz = 0;
     for (const meta of ds.entityMetadatas) {
       for (const col of meta.columns) {
-        if (col.type === 'timestamp') naive.push(`${meta.name}.${col.propertyName}`);
+        if (col.type === 'timestamp')
+          naive.push(`${meta.name}.${col.propertyName}`);
         if (col.type === 'timestamptz') timestamptz += 1;
-        if ((col.isCreateDate || col.isUpdateDate) && col.type !== 'timestamptz') {
-          wrongAudit.push(`${meta.name}.${col.propertyName} is ${col.type}`);
+        if (
+          (col.isCreateDate || col.isUpdateDate) &&
+          col.type !== 'timestamptz'
+        ) {
+          wrongAudit.push(
+            `${meta.name}.${col.propertyName} is ${typeof col.type === 'string' ? col.type : '(non-string)'}`,
+          );
         }
         // Instant-valued columns end in "At" (paidAt, confirmedAt, …).
         // Calendar days (type 'date': startsAt/endsAt/hireDate/…) are
         // strings, not instants, and are excluded by the type check.
-        if (col.propertyName.endsWith('At') && col.type !== 'date' && col.type !== 'timestamptz') {
-          wrongAudit.push(`${meta.name}.${col.propertyName} is ${col.type}`);
+        if (
+          col.propertyName.endsWith('At') &&
+          col.type !== 'date' &&
+          col.type !== 'timestamptz'
+        ) {
+          wrongAudit.push(
+            `${meta.name}.${col.propertyName} is ${typeof col.type === 'string' ? col.type : '(non-string)'}`,
+          );
         }
       }
     }

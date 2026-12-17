@@ -24,7 +24,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -34,36 +37,69 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const TICKET_SRC = slice('function w4MapTicket(t){', 'function w4SupportTickets(){');
+const TICKET_SRC = slice(
+  'function w4MapTicket(t){',
+  'function w4SupportTickets(){',
+);
 
-function makeCtx(complaints: any[]) {
+type TicketRow = {
+  refCode: string;
+  refId: string;
+  [key: string]: unknown;
+};
+
+function makeCtx(complaints: TicketRow[]) {
   const sandbox: Record<string, unknown> = {
     console,
-    esc: (s: unknown) =>
+    esc: (s: string | number | null | undefined) =>
       String(s ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;'),
     w3FmtCairo: (s: string) => s,
-    w4IsUuid: (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '')),
+    w4IsUuid: (s: string) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        String(s || ''),
+      ),
     w4OpenTicketInSupport: () => undefined,
     w4OpsShowOrder: () => undefined,
     w4OpsShowBooking: () => undefined,
-    W4_TICKET_SRV_TO_LOCAL: { new: 'new', in_progress: 'processing', resolved: 'resolved', closed: 'closed' },
-    W4_TICKET_PRI_LOCAL: { low: 'low', medium: 'normal', high: 'high', urgent: 'urgent' },
-    W4_TICKET_KIND_LOCAL: { order_issue: 'order', booking_issue: 'booking', payment: 'payment', delivery: 'delivery', account: 'account', other: 'other' },
-    W4_TICKET_CAT_LABEL: { complaint: 'شكوى', suggestion: 'اقتراح', inquiry: 'استفسار' },
+    W4_TICKET_SRV_TO_LOCAL: {
+      new: 'new',
+      in_progress: 'processing',
+      resolved: 'resolved',
+      closed: 'closed',
+    },
+    W4_TICKET_PRI_LOCAL: {
+      low: 'low',
+      medium: 'normal',
+      high: 'high',
+      urgent: 'urgent',
+    },
+    W4_TICKET_KIND_LOCAL: {
+      order_issue: 'order',
+      booking_issue: 'booking',
+      payment: 'payment',
+      delivery: 'delivery',
+      account: 'account',
+      other: 'other',
+    },
+    W4_TICKET_CAT_LABEL: {
+      complaint: 'شكوى',
+      suggestion: 'اقتراح',
+      inquiry: 'استفسار',
+    },
     W4: { ticketMeta: {}, viewingTickets: [] },
     S: { account: { customerId: 'cu-1' }, complaints },
   };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(TICKET_SRC, ctx);
   return ctx as unknown as {
-    w4MapTicket: (t: any) => any;
-    w4TicketForOrder: (id?: string, no?: string) => any;
+    w4MapTicket: (t: Record<string, unknown>) => TicketRow;
+    w4TicketForOrder: (id?: string, no?: string) => TicketRow | null;
     w4OrderTicketLinkHTML: (id?: string, no?: string) => string;
-    w4TicketRefLinkHTML: (c: any) => string;
+    w4TicketRefLinkHTML: (c: { refCode: string; refId: string }) => string;
   };
 }
 
@@ -116,29 +152,45 @@ describe('Part-B D4 — order number links its ticket', () => {
     const api = makeCtx([]);
     const mapped = api.w4MapTicket(ORDER_TICKET);
     const ctx2 = makeCtx([mapped]);
-    expect(ctx2.w4TicketForOrder('22222222-2222-2222-2222-222222222222')).toBeTruthy();
+    expect(
+      ctx2.w4TicketForOrder('22222222-2222-2222-2222-222222222222'),
+    ).toBeTruthy();
     expect(ctx2.w4TicketForOrder(undefined, 'DN-TEST123')).toBeTruthy();
-    expect(ctx2.w4TicketForOrder('99999999-9999-9999-9999-999999999999')).toBeNull();
+    expect(
+      ctx2.w4TicketForOrder('99999999-9999-9999-9999-999999999999'),
+    ).toBeNull();
     expect(ctx2.w4TicketForOrder(undefined, 'DN-NOPE')).toBeNull();
   });
 
   it('w4OrderTicketLinkHTML links to the ticket in Support; empty when unlinked', () => {
     const mapped = makeCtx([]).w4MapTicket(ORDER_TICKET);
     const api = makeCtx([mapped]);
-    const link = api.w4OrderTicketLinkHTML('22222222-2222-2222-2222-222222222222', 'DN-TEST123');
+    const link = api.w4OrderTicketLinkHTML(
+      '22222222-2222-2222-2222-222222222222',
+      'DN-TEST123',
+    );
     expect(link).toContain('w4OpenTicketInSupport');
     expect(link).toContain('11111111-1111-1111-1111-111111111111');
     expect(link).toContain('TK-TEST-1');
-    expect(makeCtx([]).w4OrderTicketLinkHTML('22222222-2222-2222-2222-222222222222', 'DN-TEST123')).toBe('');
+    expect(
+      makeCtx([]).w4OrderTicketLinkHTML(
+        '22222222-2222-2222-2222-222222222222',
+        'DN-TEST123',
+      ),
+    ).toBe('');
   });
 
   it('w4TicketRefLinkHTML links the DN- number to the order dialog, BK- to the booking dialog', () => {
     const api = makeCtx([]);
     const orderRow = api.w4MapTicket(ORDER_TICKET);
-    expect(api.w4TicketRefLinkHTML(orderRow)).toContain("w4OpsShowOrder('22222222-2222-2222-2222-222222222222')");
+    expect(api.w4TicketRefLinkHTML(orderRow)).toContain(
+      "w4OpsShowOrder('22222222-2222-2222-2222-222222222222')",
+    );
     expect(api.w4TicketRefLinkHTML(orderRow)).toContain('DN-TEST123');
     const bookingRow = api.w4MapTicket(BOOKING_TICKET);
-    expect(api.w4TicketRefLinkHTML(bookingRow)).toContain("w4OpsShowBooking('44444444-4444-4444-4444-444444444444')");
+    expect(api.w4TicketRefLinkHTML(bookingRow)).toContain(
+      "w4OpsShowBooking('44444444-4444-4444-4444-444444444444')",
+    );
     expect(api.w4TicketRefLinkHTML(bookingRow)).toContain('BK-TEST456');
     expect(api.w4TicketRefLinkHTML({ refCode: '', refId: '' })).toBe('');
   });
@@ -146,13 +198,23 @@ describe('Part-B D4 — order number links its ticket', () => {
   it('source pins: order dialogs show the ticket link; owner orders badge is clickable', () => {
     // Both order-dialog paths (local mirror + server fetch) render the
     // ticket link row when a ticket is linked.
-    const dialogLocal = slice('function w4OpsShowOrder(orderId){', 'function w4OpsShowBooking(bookingId){');
-    expect(dialogLocal).toContain('w4OrderTicketLinkHTML(o.serverId || o.id, o.no)');
+    const dialogLocal = slice(
+      'function w4OpsShowOrder(orderId){',
+      'function w4OpsShowBooking(bookingId){',
+    );
+    expect(dialogLocal).toContain(
+      'w4OrderTicketLinkHTML(o.serverId || o.id, o.no)',
+    );
     expect(dialogLocal).toContain('تذكرة الدعم');
     expect(HTML).toContain('w4OrderTicketLinkHTML(srv.id, srv.orderNumber)');
     // Owner orders list: the DN- badge opens the order dialog.
-    const ordersList = slice('function adminOrdersBookings(){', 'try{ window.adminOrdersBookings');
-    expect(ordersList).toContain("onclick=\"w4OpsShowOrder(\\'' + sid + '\\')\"");
+    const ordersList = slice(
+      'function adminOrdersBookings(){',
+      'try{ window.adminOrdersBookings',
+    );
+    expect(ordersList).toContain(
+      "onclick=\"w4OpsShowOrder(\\'' + sid + '\\')\"",
+    );
     expect(ordersList).toContain('title="فتح الطلب"');
     // Ticket rows (staff list + customer «تذاكري») use the link helper.
     expect(HTML).toContain('w4TicketRefLinkHTML(c)');
