@@ -31,12 +31,23 @@
 // after listen (boot run + Cairo-midnight ticks, R4-D422), and the
 // owner can trigger it
 // from POST /subscriptions/admin/run-daily-job.
-import { Injectable, Inject, Optional, forwardRef, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Inject,
+  Optional,
+  forwardRef,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { DataSource } from 'typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { PeopleService } from './people.module';
-import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
+import {
+  shouldSuspendVendorDaily,
+  shouldSuspendVendorRolling,
+  oldestUnpaidMonth,
+  DEFAULT_SUBSCRIPTION_GRACE_DAYS,
+} from './subscription-math';
 import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
@@ -53,8 +64,14 @@ export type DailyTask = () => Promise<unknown>;
  *  than stall. Default for any new task: exclusive (fail closed). */
 export type SchedulerTaskOptions = { exclusive?: boolean };
 export type DistributedLockResult<T> = {
-  acquired: boolean; result?: T;
-  reason?: 'lock-held' | 'lock-error' | 'lock-unavailable' | 'unlocked-concurrent-safe' | 'unlocked-non-production';
+  acquired: boolean;
+  result?: T;
+  reason?:
+    | 'lock-held'
+    | 'lock-error'
+    | 'lock-unavailable'
+    | 'unlocked-concurrent-safe'
+    | 'unlocked-non-production';
 };
 /** SCHEDULER_ENABLED parsing, fail closed: only an explicit true-ish
  *  value (or unset, the documented single-instance default) starts
@@ -64,7 +81,8 @@ export type DistributedLockResult<T> = {
 export function schedulerEnabledFromEnv(raw: string | undefined): boolean {
   if (raw === undefined) return true;
   const v = raw.trim().toLowerCase();
-  if (v === '' || v === 'true' || v === '1' || v === 'yes' || v === 'on') return true;
+  if (v === '' || v === 'true' || v === '1' || v === 'yes' || v === 'on')
+    return true;
   return false; // false/0/no/off and every unrecognised value
 }
 /** R4-D422 — حد التأخر الموثق للانتقالات اليومية: التشغيل
@@ -93,7 +111,11 @@ export type DailyJobReport = {
   suspended: { vendorId: string; businessName: string; reason: string }[];
   /** R43 — vendors the run WOULD have suspended if suspension had
    *  been enabled (boot run): visible in the report, never acted on. */
-  suspensionSkipped: { vendorId: string; businessName: string; reason: string }[];
+  suspensionSkipped: {
+    vendorId: string;
+    businessName: string;
+    reason: string;
+  }[];
   /** R45 (follow-up 4) — vendors ALREADY payment-suspended when this
    *  run started (suspended by an earlier run, or by the due-sweep
    *  that rides the owner-load reads). `suspended` alone lists only
@@ -102,15 +124,32 @@ export type DailyJobReport = {
    *  under-reported the true state. `suspendedTotal` is the true
    *  count of arrears-suspended vendors after the run. Owner-toggled
    *  vendors (manuallySuspended) are never in either list. */
-  alreadySuspended: { vendorId: string; businessName: string; reason: string }[];
+  alreadySuspended: {
+    vendorId: string;
+    businessName: string;
+    reason: string;
+  }[];
   suspendedTotal: number;
   remindersSent: number;
   remindersSkipped: number;
   /** كشف العمولة الشهري (أحمد 2026-12-09): نتيجة تسوية أول الشهر
    *  (تُملأ في أول يوم من الشهر فقط) + سويب تذكيرات/تصعيد تأخير
    *  العمولة اليومي (الحالة ج من مصفوفة الدفع). */
-  commissionSettlement?: { period: string; created: number; notified: number; skippedZero: number; skippedExisting: number; alreadySettled?: boolean; markerInitialized?: boolean } | null;
-  commissionReminders?: { date: string; reminded: number; escalated: number; skipped: number } | null;
+  commissionSettlement?: {
+    period: string;
+    created: number;
+    notified: number;
+    skippedZero: number;
+    skippedExisting: number;
+    alreadySettled?: boolean;
+    markerInitialized?: boolean;
+  } | null;
+  commissionReminders?: {
+    date: string;
+    reminded: number;
+    escalated: number;
+    skipped: number;
+  } | null;
   /** تدفق التفعيل (2026-12-10): انتقالات تجربة/رسوم مستحقة اليوم. */
   activationTransitions?: number;
   /** Scale-storage: true when another instance held the distributed
@@ -134,7 +173,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  on their own timers, immediately at start() and then every
    *  intervalMs; each is idempotent by construction (the escalation
    *  sweep has its escalationNotifiedAt guard). */
-  private intervalTasks = new Map<string, { fn: DailyTask; ms: number; exclusive: boolean }>();
+  private intervalTasks = new Map<
+    string,
+    { fn: DailyTask; ms: number; exclusive: boolean }
+  >();
   private intervalTimers = new Map<string, ReturnType<typeof setInterval>>();
   /** Audit-arch: per-task in-flight guard — a sweep slower than its
    *  interval must never overlap itself (duplicate notifications /
@@ -162,25 +204,38 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  service: one deduped in-app notification per owner per dedupe
    *  key. Best-effort: a notify failure is logged, never thrown into
    *  the job. No error text/PII in the notification body. */
-  private async notifyOwnersFailure(dedupeKey: string, bodyAr: string): Promise<void> {
+  private async notifyOwnersFailure(
+    dedupeKey: string,
+    bodyAr: string,
+  ): Promise<void> {
     if (!this.ds) return;
     try {
-      const owners = await this.ds.query(
-        `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`);
+      const owners = await this.ds.query<Array<{ id: string }>>(
+        `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`,
+      );
       for (const o of owners) {
-        const dup = await this.ds.query(
+        const dup = await this.ds.query<unknown[]>(
           `SELECT 1 FROM notifications
             WHERE "userId" = $1 AND type = 'scheduler_failure' AND data->>'dedupeKey' = $2 LIMIT 1`,
-          [o.id, dedupeKey]);
+          [o.id, dedupeKey],
+        );
         if (dup.length) continue;
         await this.ds.query(
           `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
            VALUES ($1, 'scheduler_failure', $2, $3, $4::jsonb)`,
-          [o.id, 'مهمة مجدولة فشلت — محتاجة متابعة', bodyAr,
-           JSON.stringify({ dedupeKey })]);
+          [
+            o.id,
+            'مهمة مجدولة فشلت — محتاجة متابعة',
+            bodyAr,
+            JSON.stringify({ dedupeKey }),
+          ],
+        );
       }
     } catch (e) {
-      console.error('[scheduler] owner failure-notify failed:', redactLogString((e as Error).message));
+      console.error(
+        '[scheduler] owner failure-notify failed:',
+        redactLogString((e as Error).message),
+      );
     }
   }
 
@@ -209,15 +264,20 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  markers included) and bare boots now fail closed, matching
    *  every other gate in prod-env.ts. */
   async withDistributedLock<T>(
-    name: string, fn: () => Promise<T>, opts: SchedulerTaskOptions = {},
+    name: string,
+    fn: () => Promise<T>,
+    opts: SchedulerTaskOptions = {},
   ): Promise<DistributedLockResult<T>> {
     const exclusive = opts.exclusive !== false;
     // D2: fail closed unless explicit local dev/test (see above) —
     // never raw NODE_ENV, which misses Railway-marker and bare boots.
     const lockRequired = !isLocalDevEnv();
-    const lockOff = (process.env.SCHEDULER_LOCK ?? '').trim().toLowerCase() === 'off';
+    const lockOff =
+      (process.env.SCHEDULER_LOCK ?? '').trim().toLowerCase() === 'off';
     if (lockOff && lockRequired) {
-      console.error(`[scheduler-lock ${name}] SCHEDULER_LOCK=off ignored outside local dev/test`);
+      console.error(
+        `[scheduler-lock ${name}] SCHEDULER_LOCK=off ignored outside local dev/test`,
+      );
     }
     // Global-scale: PgBouncer transaction pooling makes the pooled
     // session lock below unsafe; when a dedicated direct lock
@@ -226,35 +286,58 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     if (leaderLockConfigured() && !(lockOff && !lockRequired)) {
       const r = await withLeaderLock(name, fn);
       if (r.acquired) return { acquired: true, result: r.result };
-      if (r.reason === 'lock-held') return { acquired: false, reason: 'lock-held' };
+      if (r.reason === 'lock-held')
+        return { acquired: false, reason: 'lock-held' };
       if (exclusive) return { acquired: false, reason: 'lock-error' };
-      console.error(`[scheduler-lock ${name}] concurrent-safe task running unlocked`);
-      return { acquired: true, reason: 'unlocked-concurrent-safe', result: await fn() };
+      console.error(
+        `[scheduler-lock ${name}] concurrent-safe task running unlocked`,
+      );
+      return {
+        acquired: true,
+        reason: 'unlocked-concurrent-safe',
+        result: await fn(),
+      };
     }
     if (!this.ds || (lockOff && !lockRequired)) {
       if (exclusive && lockRequired) {
-        console.error(`[scheduler-lock ${name}] no lock available outside local dev/test — exclusive task skipped (fail closed)`);
+        console.error(
+          `[scheduler-lock ${name}] no lock available outside local dev/test — exclusive task skipped (fail closed)`,
+        );
         return { acquired: false, reason: 'lock-unavailable' };
       }
-      return { acquired: true, reason: 'unlocked-non-production', result: await fn() };
+      return {
+        acquired: true,
+        reason: 'unlocked-non-production',
+        result: await fn(),
+      };
     }
     const runner = this.ds.createQueryRunner();
     let locked = false;
     try {
       await runner.connect();
-      const rows = await runner.query(
-        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`dn-sched:${name}`]);
+      const rows = (await runner.query(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+        [`dn-sched:${name}`],
+      )) as Array<{ locked?: unknown }>;
       if (typeof rows?.[0]?.locked !== 'boolean') {
         throw new Error('malformed advisory-lock answer');
       }
       locked = rows[0].locked;
     } catch (e) {
-      console.error(`[scheduler-lock ${name}] lock check failed:`,
-        redactLogString(e instanceof Error ? e.message : String(e)));
+      console.error(
+        `[scheduler-lock ${name}] lock check failed:`,
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
       await runner.release().catch(() => undefined);
       if (exclusive) return { acquired: false, reason: 'lock-error' };
-      console.error(`[scheduler-lock ${name}] concurrent-safe task running unlocked`);
-      return { acquired: true, reason: 'unlocked-concurrent-safe', result: await fn() };
+      console.error(
+        `[scheduler-lock ${name}] concurrent-safe task running unlocked`,
+      );
+      return {
+        acquired: true,
+        reason: 'unlocked-concurrent-safe',
+        result: await fn(),
+      };
     }
     if (!locked) {
       await runner.release().catch(() => undefined);
@@ -265,16 +348,23 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     } finally {
       let unlocked = false;
       try {
-        const rows = await runner.query(
-          'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked', [`dn-sched:${name}`]);
+        const rows = (await runner.query(
+          'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked',
+          [`dn-sched:${name}`],
+        )) as Array<{ unlocked?: unknown }>;
         unlocked = rows?.[0]?.unlocked === true;
-      } catch { unlocked = false; }
+      } catch {
+        unlocked = false;
+      }
       if (!unlocked) {
         // A session lock left on a pooled connection would block
         // every other instance until that connection dies. Destroy
         // the session instead of returning it to the pool.
-        console.error(`[scheduler-lock ${name}] unlock failed — terminating lock session`);
-        await runner.query('SELECT pg_terminate_backend(pg_backend_pid())')
+        console.error(
+          `[scheduler-lock ${name}] unlock failed — terminating lock session`,
+        );
+        await runner
+          .query('SELECT pg_terminate_backend(pg_backend_pid())')
           .catch(() => undefined);
       }
       await runner.release().catch(() => undefined);
@@ -296,7 +386,12 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  minutes). `start()` runs it immediately and then on its own
    *  timer; a failure is logged, never fatal, and never stops the
    *  other timers. */
-  registerIntervalTask(name: string, fn: DailyTask, intervalMs: number, opts: SchedulerTaskOptions = {}) {
+  registerIntervalTask(
+    name: string,
+    fn: DailyTask,
+    intervalMs: number,
+    opts: SchedulerTaskOptions = {},
+  ) {
     const exclusive = opts.exclusive !== false;
     this.intervalTasks.set(name, { fn, ms: intervalMs, exclusive });
     // Audit-arch: registering after start() used to be a silent
@@ -305,24 +400,40 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       this.startIntervalTask(name, fn, intervalMs, exclusive);
     }
   }
-  private startIntervalTask(name: string, fn: DailyTask, ms: number, exclusive = true) {
+  private startIntervalTask(
+    name: string,
+    fn: DailyTask,
+    ms: number,
+    exclusive = true,
+  ) {
     const runOnce = () => {
       if (this.intervalRunning.has(name)) {
-        console.error(`[interval-task ${name}] previous run still in flight — tick skipped`);
+        console.error(
+          `[interval-task ${name}] previous run still in flight — tick skipped`,
+        );
         return;
       }
       this.intervalRunning.add(name);
       this.withDistributedLock(name, fn, { exclusive })
         .then(({ acquired, reason }) => {
-          if (!acquired) console.error(`[interval-task ${name}] tick skipped (${reason ?? 'lock-held'}) — exclusive task fails closed`);
+          if (!acquired)
+            console.error(
+              `[interval-task ${name}] tick skipped (${reason ?? 'lock-held'}) — exclusive task fails closed`,
+            );
         })
         .catch((e: unknown) => {
-          console.error(`[interval-task ${name}] run failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
+          console.error(
+            `[interval-task ${name}] run failed:`,
+            redactLogString(e instanceof Error ? e.message : String(e)),
+          );
           void this.notifyOwnersFailure(
             `interval-${name}-${dayStr(new Date())}`,
-            'مهمة دورية فشلت أثناء التشغيل — راجع سجلات الخادم أو شغّل المهمة اليومية يدويًا من لوحتك.');
+            'مهمة دورية فشلت أثناء التشغيل — راجع سجلات الخادم أو شغّل المهمة اليومية يدويًا من لوحتك.',
+          );
         })
-        .finally(() => { this.intervalRunning.delete(name); });
+        .finally(() => {
+          this.intervalRunning.delete(name);
+        });
     };
     runOnce();
     const t = setInterval(runOnce, ms);
@@ -354,7 +465,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     if (this.timer) return;
     this.started = true;
     this.runDailyJob(new Date(), { suspend: false }).catch((e: unknown) => {
-      console.error('[daily-job] boot run failed:', redactLogString(e instanceof Error ? e.message : String(e)));
+      console.error(
+        '[daily-job] boot run failed:',
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
     });
     // R4-D422: لا boot+24h بعد دلوقتي — سلسلة setTimeout يعاد
     // حسابها كل مرة لمنتصف ليل القاهرة التالي (صح عبر DST:
@@ -377,7 +491,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // منتصف الليل اللي بعده ولا يوقف السلسلة.
       this.scheduleNextDaily(false);
       this.runDailyJob().catch((e: unknown) => {
-        console.error('[daily-job] run failed:', redactLogString(e instanceof Error ? e.message : String(e)));
+        console.error(
+          '[daily-job] run failed:',
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
       });
     }, delay);
     // Don't keep the process alive for the timer alone in tests.
@@ -393,14 +510,19 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
   }
   /** Graceful shutdown (enableShutdownHooks in main.ts): timers stop
    *  with the module instead of firing into a closing DataSource. */
-  onModuleDestroy() { this.stop(); }
+  onModuleDestroy() {
+    this.stop();
+  }
 
   /** One full daily run. Concurrent callers share the in-flight run.
    *  `opts.suspend` (default true) gates the suspension step only:
    *  the boot run passes false. The manual owner trigger
    *  (POST /subscriptions/admin/run-daily-job) and the midnight timer use
    *  the default, so a deliberate run still suspends per the rule. */
-  async runDailyJob(now = new Date(), opts: { suspend?: boolean } = {}): Promise<DailyJobReport> {
+  async runDailyJob(
+    now = new Date(),
+    opts: { suspend?: boolean } = {},
+  ): Promise<DailyJobReport> {
     const suspendEnabled = opts.suspend !== false;
     if (this.currentRun) {
       // Audit-arch: a suspend-enabled caller (manual owner trigger /
@@ -417,18 +539,40 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     const dayOfMonth = now.getDate();
     const dueSoonUntil = addCalendarDays(today, 7); // R4-D426: أيام تقويمية لا 7×86400000 عبر DST
     const report: DailyJobReport = {
-      date: today, startedAt, finishedAt: startedAt,
+      date: today,
+      startedAt,
+      finishedAt: startedAt,
       suspendEnabled,
-      graceExpired: [], suspended: [], suspensionSkipped: [], alreadySuspended: [], suspendedTotal: 0, remindersSent: 0, remindersSkipped: 0,
-      tasks: {}, errors: [],
+      graceExpired: [],
+      suspended: [],
+      suspensionSkipped: [],
+      alreadySuspended: [],
+      suspendedTotal: 0,
+      remindersSent: 0,
+      remindersSkipped: 0,
+      tasks: {},
+      errors: [],
     };
     const run = (async (): Promise<DailyJobReport> => {
-      const { acquired, result, reason } = await this.withDistributedLock('daily-job', () => this.executeDailyJob(report, today, dayOfMonth, dueSoonUntil, suspendEnabled), { exclusive: true });
+      const { acquired, result, reason } = await this.withDistributedLock(
+        'daily-job',
+        () =>
+          this.executeDailyJob(
+            report,
+            today,
+            dayOfMonth,
+            dueSoonUntil,
+            suspendEnabled,
+          ),
+        { exclusive: true },
+      );
       if (!acquired || !result) {
         report.skippedLocked = true;
         report.skippedReason = reason ?? 'lock-held';
         report.finishedAt = new Date().toISOString();
-        console.error(`[daily-job] run skipped (${report.skippedReason}) — exclusive job fails closed`);
+        console.error(
+          `[daily-job] run skipped (${report.skippedReason}) — exclusive job fails closed`,
+        );
         return report;
       }
       return result;
@@ -443,185 +587,287 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
   }
 
   private async executeDailyJob(
-    report: DailyJobReport, today: string, dayOfMonth: number,
-    dueSoonUntil: string, suspendEnabled: boolean,
+    report: DailyJobReport,
+    today: string,
+    dayOfMonth: number,
+    dueSoonUntil: string,
+    suspendEnabled: boolean,
   ): Promise<DailyJobReport> {
+    try {
+      // Owner-configurable grace period (2026-12-08): read once per
+      // run so a mid-run panel edit cannot suspend half the vendors
+      // under one rule and the rest under another. A failed read
+      // degrades to the 7-day default — the job never dies over a
+      // settings read.
+      let graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
       try {
-        // Owner-configurable grace period (2026-12-08): read once per
-        // run so a mid-run panel edit cannot suspend half the vendors
-        // under one rule and the rest under another. A failed read
-        // degrades to the 7-day default — the job never dies over a
-        // settings read.
-        let graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
-        try { graceDays = await this.people.subscriptionGraceDays(); } catch { graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
-        const snapshot = await this.people.schedulerSnapshot();
-        const suspendedNow = new Set<string>();
-        // R45 (follow-up 4) — vendors already payment-suspended when
-        // the run started: the snapshot is taken before the loop, so
-        // this set is exactly "suspended before this run did anything".
-        for (const { vendor, summary } of snapshot) {
-          // R65 — a commission-only vendor is never an arrears
-          // suspension (no subscription dues exist for him).
-          if (vendor.status === 'suspended' && !vendor.manuallySuspended && vendor.revenueModel !== 'commission') {
-            report.alreadySuspended.push({
-              vendorId: vendor.id, businessName: vendor.nameAr,
-              reason: `owed ${Number(summary?.owedMonths ?? 0)} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`,
-            });
-          }
+        graceDays = await this.people.subscriptionGraceDays();
+      } catch {
+        graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
+      }
+      const snapshot = await this.people.schedulerSnapshot();
+      const suspendedNow = new Set<string>();
+      // R45 (follow-up 4) — vendors already payment-suspended when
+      // the run started: the snapshot is taken before the loop, so
+      // this set is exactly "suspended before this run did anything".
+      for (const { vendor, summary } of snapshot) {
+        // R65 — a commission-only vendor is never an arrears
+        // suspension (no subscription dues exist for him).
+        if (
+          vendor.status === 'suspended' &&
+          !vendor.manuallySuspended &&
+          vendor.revenueModel !== 'commission'
+        ) {
+          report.alreadySuspended.push({
+            vendorId: vendor.id,
+            businessName: vendor.nameAr,
+            reason: `owed ${Number(summary?.owedMonths ?? 0)} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`,
+          });
         }
-        for (const { vendor, summary, subscription } of snapshot) {
-          try {
-            if (!subscription) continue;
-            if (vendor.status === 'pending' || vendor.status === 'rejected') continue;
-            // R65 — commission-only vendors are skipped entirely: no
-            // subscription dues, reminders or suspension exist for them.
-            // (متأخرات تاريخية قبل التبديل لعمولة-فقط تفضل في
-            // الملخص للتحصيل، بلا إيقاف اشتراك على نموذج عمولة.)
-            if (vendor.revenueModel === 'commission') continue;
-            // فترة تجربة سارية: النشاط شغال بصلاحيات كاملة وبلا
-            // رسوم على أيامها — لا إيقاف ولا تذكير اشتراك أثناءها
-            // (إصلاح فلوس 2026-12-11؛ كان بيتحسب شهرها دينًا
-            // ويتوقف النشاط بعد يوم السماح).
-            if (vendor.activationState === 'trial'
-              && (!vendor.trialEndsAt || String(vendor.trialEndsAt).slice(0, 10) >= today)) continue;
-            // A business the owner switched OFF himself is never
-            // touched by the payment job (same rule as markCashPaid).
-            if (vendor.status === 'suspended' && vendor.manuallySuspended) continue;
-            const owedMonths = Number(summary?.owedMonths ?? 0);
-            // (1) Expire graces whose time is up.
-            let graceActive = subscription.status === 'grace'
-              && !!subscription.graceUntil
-              && String(subscription.graceUntil) >= today;
-            if (subscription.status === 'grace' && !graceActive) {
-              const expired = await this.people.expireGrace(subscription.id, today);
-              if (expired) {
-                graceActive = false;
-                report.graceExpired.push({ vendorId: vendor.id, businessName: vendor.nameAr });
-              }
-            }
-            // (2) Suspend past-due vendors whose grace expired.
-            // R43 — the spec-aligned predicate: the bare "a whole
-            // month unpaid suspends any day" rule assumes the
-            // reminder week already happened, which is false for
-            // arrears that predate the job (live 2026-12-03). The
-            // oldest unpaid month and the last payment day come from
-            // the same summary the snapshot already carries.
-            const firstMonth = (summary?.startsAt)?.slice(0, 7) ?? null;
-            const paidMonths = (summary?.paidMonths ?? []);
-            // أقدم شهر مستحق فعلًا (مبلغه > 0) — شهور التجربة/
-            // العمولة-فقط صفرية لا تبدأ ساعة الإيقاف.
-            const oldest = (summary?.oldestOwedMonth)
-              ?? oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
-            const lastPaidDay = summary?.lastPaidAt ? dayStr(new Date(summary.lastPaidAt)) : null;
-            // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي له شهر
-            // مفعّل (paidUntil) يُقاس إيقافه بنهاية ذلك الشهر + فترة
-            // السماح — فلا يُوقف أبدًا وشهره المدفوع لسه مخلصش، حتى
-            // لو قال التقويم «عليه الشهر الحالي». بلا paidUntil (لم
-            // يدفع أي اشتراك بعد) تبقى القاعدة التقويمية كما كانت.
-            const paidUntil = summary?.subscriptionPaidUntil ?? null;
-            const pastDue = paidUntil
-              ? shouldSuspendVendorRolling({ paidUntil, today, graceActive, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) })
-              : shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0), startsAt: (summary?.startsAt) ?? null });
-            if (vendor.status === 'approved' && !vendor.manuallySuspended && pastDue) {
-              const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
-              if (!suspendEnabled) {
-                // Boot run: record what would have happened, do not act.
-                report.suspensionSkipped.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
-              } else {
-                await this.people.suspendVendorInternal(vendor.id, reason, null);
-                suspendedNow.add(vendor.id);
-                report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
-              }
-            }
-            // (3) Remind vendors who owe or whose period ends within
-            // 7 days — unless they were just suspended above (they
-            // already got the suspension notice).
-            if (!suspendedNow.has(vendor.id) && vendor.status !== 'suspended') {
-              const endsAt = (summary?.endsAt) ?? null;
-              const dueSoon = !!endsAt && endsAt <= dueSoonUntil;
-              if (owedMonths > 0 || dueSoon) {
-                const r = await this.people.sendDueReminder(vendor.id);
-                if (r.sent) report.remindersSent++;
-                else report.remindersSkipped++;
-              }
-            }
-          } catch (e: unknown) {
-            console.error(`[daily-job] vendor ${vendor.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
-            report.errors.push(arabicDiagnosticError(`نشاط ${vendor.id}`));
-          }
-        }
-      } catch (e: unknown) {
-        console.error('[daily-job] snapshot failed:', redactLogString(e instanceof Error ? e.message : String(e)));
-        report.errors.push(arabicDiagnosticError('لقطة الاشتراكات'));
       }
-      // كشف العمولة الشهري (أحمد 2026-12-09): في أول يوم من الشهر
-      // تُسوَّى عمولة الشهر المنتهي (كشف + إشعار لكل تاجر عليه
-      // عمولة > 0 — والصفر سكوت). وسويب تذكيرات/تصعيد تأخير العمولة
-      // (الحالة ج) يعمل كل يوم. أي فشل هنا يُسجَّل ولا يوقف باقي
-      // المهمة أبدًا.
-      try {
-        // R4-D423: التسوية ما عادتش مشروطة بيوم 1 — أي تشغيل
-        // يومي يسوّي الفترة السابقة لو لسه ما اتسوّتش (تعويض
-        // فوات يوم 1). البوابة (علامة آخر فترة + فحص
-        // (vendorId, period) الفريد) جوه الخدمة، فالتشغيل
-        // اليومي المتكرر بعد التسوية لا يكرر كشفًا ولا إشعارًا.
-        const s = await this.people.runMonthlyCommissionSettlement();
-        report.commissionSettlement = {
-          period: s.period, created: s.created, notified: s.notified,
-          skippedZero: s.skippedZero, skippedExisting: s.skippedExisting,
-          alreadySettled: s.alreadySettled ?? false,
-          markerInitialized: ('markerInitialized' in s ? s.markerInitialized : undefined) ?? false,
-        };
-      } catch (e: unknown) {
-        console.error('[daily-job] commission-settlement failed:', redactLogString(e instanceof Error ? e.message : String(e)));
-        report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));
-      }
-      try {
-        const r = await this.people.runCommissionReminderSweep(today);
-        report.commissionReminders = { date: r.date, reminded: r.reminded, escalated: r.escalated, skipped: r.skipped };
-      } catch (e: unknown) {
-        console.error('[daily-job] commission-reminders failed:', redactLogString(e instanceof Error ? e.message : String(e)));
-        report.errors.push(arabicDiagnosticError('تذكيرات العمولة'));
-      }
-      try {
-        const a = await this.people.runActivationSweep(today);
-        report.activationTransitions = a.transitioned;
-      } catch (e: unknown) {
-        console.error('[daily-job] activation-sweep failed:', redactLogString(e instanceof Error ? e.message : String(e)));
-        report.errors.push(arabicDiagnosticError('فحص تفعيل الأنشطة'));
-      }
-      // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
-      for (const [name, fn] of this.tasks) {
+      for (const { vendor, summary, subscription } of snapshot) {
         try {
-          const result = await fn();
-          report.tasks[name] = { ok: true, result: result ?? null };
+          if (!subscription) continue;
+          if (vendor.status === 'pending' || vendor.status === 'rejected')
+            continue;
+          // R65 — commission-only vendors are skipped entirely: no
+          // subscription dues, reminders or suspension exist for them.
+          // (متأخرات تاريخية قبل التبديل لعمولة-فقط تفضل في
+          // الملخص للتحصيل، بلا إيقاف اشتراك على نموذج عمولة.)
+          if (vendor.revenueModel === 'commission') continue;
+          // فترة تجربة سارية: النشاط شغال بصلاحيات كاملة وبلا
+          // رسوم على أيامها — لا إيقاف ولا تذكير اشتراك أثناءها
+          // (إصلاح فلوس 2026-12-11؛ كان بيتحسب شهرها دينًا
+          // ويتوقف النشاط بعد يوم السماح).
+          if (
+            vendor.activationState === 'trial' &&
+            (!vendor.trialEndsAt ||
+              String(vendor.trialEndsAt).slice(0, 10) >= today)
+          )
+            continue;
+          // A business the owner switched OFF himself is never
+          // touched by the payment job (same rule as markCashPaid).
+          if (vendor.status === 'suspended' && vendor.manuallySuspended)
+            continue;
+          const owedMonths = Number(summary?.owedMonths ?? 0);
+          // (1) Expire graces whose time is up.
+          let graceActive =
+            subscription.status === 'grace' &&
+            !!subscription.graceUntil &&
+            String(subscription.graceUntil) >= today;
+          if (subscription.status === 'grace' && !graceActive) {
+            const expired = await this.people.expireGrace(
+              subscription.id,
+              today,
+            );
+            if (expired) {
+              graceActive = false;
+              report.graceExpired.push({
+                vendorId: vendor.id,
+                businessName: vendor.nameAr,
+              });
+            }
+          }
+          // (2) Suspend past-due vendors whose grace expired.
+          // R43 — the spec-aligned predicate: the bare "a whole
+          // month unpaid suspends any day" rule assumes the
+          // reminder week already happened, which is false for
+          // arrears that predate the job (live 2026-12-03). The
+          // oldest unpaid month and the last payment day come from
+          // the same summary the snapshot already carries.
+          const firstMonth = summary?.startsAt?.slice(0, 7) ?? null;
+          const paidMonths = summary?.paidMonths ?? [];
+          // أقدم شهر مستحق فعلًا (مبلغه > 0) — شهور التجربة/
+          // العمولة-فقط صفرية لا تبدأ ساعة الإيقاف.
+          const oldest =
+            summary?.oldestOwedMonth ??
+            oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
+          const lastPaidDay = summary?.lastPaidAt
+            ? dayStr(new Date(summary.lastPaidAt))
+            : null;
+          // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي له شهر
+          // مفعّل (paidUntil) يُقاس إيقافه بنهاية ذلك الشهر + فترة
+          // السماح — فلا يُوقف أبدًا وشهره المدفوع لسه مخلصش، حتى
+          // لو قال التقويم «عليه الشهر الحالي». بلا paidUntil (لم
+          // يدفع أي اشتراك بعد) تبقى القاعدة التقويمية كما كانت.
+          const paidUntil = summary?.subscriptionPaidUntil ?? null;
+          const pastDue = paidUntil
+            ? shouldSuspendVendorRolling({
+                paidUntil,
+                today,
+                graceActive,
+                lastPaidDay,
+                graceDays,
+                owedAmount: Number(summary?.owedAmount ?? 0),
+              })
+            : shouldSuspendVendorDaily({
+                owedMonths,
+                dayOfMonth,
+                graceActive,
+                oldestUnpaidMonth: oldest,
+                today,
+                lastPaidDay,
+                graceDays,
+                owedAmount: Number(summary?.owedAmount ?? 0),
+                startsAt: summary?.startsAt ?? null,
+              });
+          if (
+            vendor.status === 'approved' &&
+            !vendor.manuallySuspended &&
+            pastDue
+          ) {
+            const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
+            if (!suspendEnabled) {
+              // Boot run: record what would have happened, do not act.
+              report.suspensionSkipped.push({
+                vendorId: vendor.id,
+                businessName: vendor.nameAr,
+                reason,
+              });
+            } else {
+              await this.people.suspendVendorInternal(vendor.id, reason, null);
+              suspendedNow.add(vendor.id);
+              report.suspended.push({
+                vendorId: vendor.id,
+                businessName: vendor.nameAr,
+                reason,
+              });
+            }
+          }
+          // (3) Remind vendors who owe or whose period ends within
+          // 7 days — unless they were just suspended above (they
+          // already got the suspension notice).
+          if (!suspendedNow.has(vendor.id) && vendor.status !== 'suspended') {
+            const endsAt = summary?.endsAt ?? null;
+            const dueSoon = !!endsAt && endsAt <= dueSoonUntil;
+            if (owedMonths > 0 || dueSoon) {
+              const r = await this.people.sendDueReminder(vendor.id);
+              if (r.sent) report.remindersSent++;
+              else report.remindersSkipped++;
+            }
+          }
         } catch (e: unknown) {
-          console.error(`[daily-job] task ${name} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
-          report.tasks[name] = { ok: false, error: arabicDiagnosticError(`مهمة ${name}`) };
-          report.errors.push(arabicDiagnosticError(`مهمة ${name}`));
+          console.error(
+            `[daily-job] vendor ${vendor.id} failed:`,
+            redactLogString(e instanceof Error ? e.message : String(e)),
+          );
+          report.errors.push(arabicDiagnosticError(`نشاط ${vendor.id}`));
         }
       }
-      report.finishedAt = new Date().toISOString();
-      // R45 (follow-up 4) — the TRUE count of arrears-suspended
-      // vendors after the run: suspended by this run + already
-      // suspended when it started.
-      report.suspendedTotal = report.suspended.length + report.alreadySuspended.length;
-      this.lastRun = report;
-      if (report.errors.length) {
-        void this.notifyOwnersFailure(
-          `daily-job-${report.date}`,
-          'المهمة اليومية خلصت بأخطاء — افتح تقرير المهمة اليومية في لوحتك وشوف التفاصيل.');
+    } catch (e: unknown) {
+      console.error(
+        '[daily-job] snapshot failed:',
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
+      report.errors.push(arabicDiagnosticError('لقطة الاشتراكات'));
+    }
+    // كشف العمولة الشهري (أحمد 2026-12-09): في أول يوم من الشهر
+    // تُسوَّى عمولة الشهر المنتهي (كشف + إشعار لكل تاجر عليه
+    // عمولة > 0 — والصفر سكوت). وسويب تذكيرات/تصعيد تأخير العمولة
+    // (الحالة ج) يعمل كل يوم. أي فشل هنا يُسجَّل ولا يوقف باقي
+    // المهمة أبدًا.
+    try {
+      // R4-D423: التسوية ما عادتش مشروطة بيوم 1 — أي تشغيل
+      // يومي يسوّي الفترة السابقة لو لسه ما اتسوّتش (تعويض
+      // فوات يوم 1). البوابة (علامة آخر فترة + فحص
+      // (vendorId, period) الفريد) جوه الخدمة، فالتشغيل
+      // اليومي المتكرر بعد التسوية لا يكرر كشفًا ولا إشعارًا.
+      const s = await this.people.runMonthlyCommissionSettlement();
+      report.commissionSettlement = {
+        period: s.period,
+        created: s.created,
+        notified: s.notified,
+        skippedZero: s.skippedZero,
+        skippedExisting: s.skippedExisting,
+        alreadySettled: s.alreadySettled ?? false,
+        markerInitialized:
+          ('markerInitialized' in s ? s.markerInitialized : undefined) ?? false,
+      };
+    } catch (e: unknown) {
+      console.error(
+        '[daily-job] commission-settlement failed:',
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
+      report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));
+    }
+    try {
+      const r = await this.people.runCommissionReminderSweep(today);
+      report.commissionReminders = {
+        date: r.date,
+        reminded: r.reminded,
+        escalated: r.escalated,
+        skipped: r.skipped,
+      };
+    } catch (e: unknown) {
+      console.error(
+        '[daily-job] commission-reminders failed:',
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
+      report.errors.push(arabicDiagnosticError('تذكيرات العمولة'));
+    }
+    try {
+      const a = await this.people.runActivationSweep(today);
+      report.activationTransitions = a.transitioned;
+    } catch (e: unknown) {
+      console.error(
+        '[daily-job] activation-sweep failed:',
+        redactLogString(e instanceof Error ? e.message : String(e)),
+      );
+      report.errors.push(arabicDiagnosticError('فحص تفعيل الأنشطة'));
+    }
+    // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
+    for (const [name, fn] of this.tasks) {
+      try {
+        const result = await fn();
+        report.tasks[name] = { ok: true, result: result ?? null };
+      } catch (e: unknown) {
+        console.error(
+          `[daily-job] task ${name} failed:`,
+          redactLogString(e instanceof Error ? e.message : String(e)),
+        );
+        report.tasks[name] = {
+          ok: false,
+          error: arabicDiagnosticError(`مهمة ${name}`),
+        };
+        report.errors.push(arabicDiagnosticError(`مهمة ${name}`));
       }
-      if (report.suspended.length || report.suspensionSkipped.length || report.graceExpired.length || report.remindersSent) {
-        console.log('[daily-job]', redactLogString(JSON.stringify({
-          date: report.date, suspended: report.suspended.length,
-          alreadySuspended: report.alreadySuspended.length,
-          suspendedTotal: report.suspendedTotal,
-          suspensionSkipped: report.suspensionSkipped.length,
-          graceExpired: report.graceExpired.length, remindersSent: report.remindersSent,
-          errors: report.errors.length,
-        }), 2000));
-      }
-      return report;
+    }
+    report.finishedAt = new Date().toISOString();
+    // R45 (follow-up 4) — the TRUE count of arrears-suspended
+    // vendors after the run: suspended by this run + already
+    // suspended when it started.
+    report.suspendedTotal =
+      report.suspended.length + report.alreadySuspended.length;
+    this.lastRun = report;
+    if (report.errors.length) {
+      void this.notifyOwnersFailure(
+        `daily-job-${report.date}`,
+        'المهمة اليومية خلصت بأخطاء — افتح تقرير المهمة اليومية في لوحتك وشوف التفاصيل.',
+      );
+    }
+    if (
+      report.suspended.length ||
+      report.suspensionSkipped.length ||
+      report.graceExpired.length ||
+      report.remindersSent
+    ) {
+      console.log(
+        '[daily-job]',
+        redactLogString(
+          JSON.stringify({
+            date: report.date,
+            suspended: report.suspended.length,
+            alreadySuspended: report.alreadySuspended.length,
+            suspendedTotal: report.suspendedTotal,
+            suspensionSkipped: report.suspensionSkipped.length,
+            graceExpired: report.graceExpired.length,
+            remindersSent: report.remindersSent,
+            errors: report.errors.length,
+          }),
+          2000,
+        ),
+      );
+    }
+    return report;
   }
 }

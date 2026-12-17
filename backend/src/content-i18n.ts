@@ -18,270 +18,804 @@
 // للجمل الحرة — صاحب المحتوى يقدر يعدّل الترجمة بنفسه وتعديله
 // لا يُمسح إلا لو غيّر الأصل أو مسح الترجمة (فترجع تتولد).
 
+const scalarText = (v: unknown): string =>
+  typeof v === 'string' ||
+  typeof v === 'number' ||
+  typeof v === 'bigint' ||
+  typeof v === 'boolean'
+    ? String(v)
+    : '';
+// علامات خانات داخلية (حروف تحكم لا تظهر في نص حقيقي) لحماية
+// العبارات/الماركات أثناء الترجمة كلمة-كلمة.
+const SLOT_A = String.fromCharCode(1);
+const SLOT_B = String.fromCharCode(2);
+const SLOT_C = String.fromCharCode(3);
+const SLOT_D = String.fromCharCode(4);
+const SLOT_AB_RE = new RegExp(`^${SLOT_A}(\\d+)${SLOT_B}([.,،:;!?؟()\\-/]*)$`);
+const SLOT_AB_EN_RE = new RegExp(`^${SLOT_A}(\\d+)${SLOT_B}([.,:;!?()\\-/]*)$`);
+const SLOT_CD_RE = new RegExp(`${SLOT_C}(\\d+)${SLOT_D}`, 'g');
+
 /** عبارات متعددة الكلمات أولًا (قبل كلمة-كلمة). */
 const PHRASES: Array<[string, string]> = [
-  ['زيت زيتون', 'Olive Oil'], ['زيت عباد الشمس', 'Sunflower Oil'],
-  ['صدور فراخ', 'Chicken Breast'], ['صدور دجاج', 'Chicken Breast'],
-  ['لحم بقري', 'Beef'], ['لحم ضأن', 'Lamb'], ['كبدة بلدي', 'Local Liver'],
-  ['جبنة قريش', 'Cottage Cheese'], ['جبنة رومي', 'Rumi Cheese'],
-  ['جبنة بيضاء', 'White Cheese'], ['لبن رايب', 'Rayeb Milk'],
-  ['عصير برتقال', 'Orange Juice'], ['عصير مانجو', 'Mango Juice'],
-  ['مياه معدنية', 'Mineral Water'], ['سكر أبيض', 'White Sugar'],
-  ['دقيق فاخر', 'Premium Flour'], ['أرز بسمتي', 'Basmati Rice'],
-  ['أرز مصري', 'Egyptian Rice'], ['مكرونة اسباجتي', 'Spaghetti Pasta'],
-  ['صلصة طماطم', 'Tomato Sauce'], ['فول مدمس', 'Fava Beans'],
-  ['طعمية سخنة', 'Hot Falafel'], ['عيش بلدي', 'Baladi Bread'],
-  ['عيش فينو', 'Fino Bread'], ['حلاوة طحينية', 'Halawa Tahini'],
-  ['عسل نحل', 'Honey'], ['عسل أسود', 'Black Honey'],
-  ['شاي أحمر', 'Black Tea'], ['قهوة تركي', 'Turkish Coffee'],
-  ['قهوة عربي', 'Arabic Coffee'], ['نسكافيه جولد', 'Nescafe Gold'],
-  ['فراخ مشوية', 'Grilled Chicken'], ['فراخ محمرة', 'Fried Chicken'],
-  ['كفتة مشوية', 'Grilled Kofta'], ['مشويات مشكلة', 'Mixed Grill'],
-  ['بيتزا مارجريتا', 'Margherita Pizza'], ['بيتزا خضار', 'Vegetable Pizza'],
-  ['ساندويتش فراخ', 'Chicken Sandwich'], ['برجر لحم', 'Beef Burger'],
-  ['برجر فراخ', 'Chicken Burger'], ['بطاطس محمرة', 'French Fries'],
-  ['سلطة خضراء', 'Green Salad'], ['سلطة طحينة', 'Tahini Salad'],
-  ['شوربة عدس', 'Lentil Soup'], ['محشي ورق عنب', 'Stuffed Vine Leaves'],
-  ['أم علي', 'Om Ali'], ['رز بلبن', 'Rice Pudding'],
-  ['كنافة نابلسية', 'Nabulsi Kunafa'], ['بسبوسة سادة', 'Plain Basbousa'],
-  ['تيشيرت قطن', 'Cotton T-Shirt'], ['قميص رجالي', 'Men Shirt'],
-  ['بنطلون جينز', 'Jeans Pants'], ['فستان سهرة', 'Evening Dress'],
-  ['عباية سوداء', 'Black Abaya'], ['حذاء رياضي', 'Sports Shoes'],
-  ['شنطة يد', 'Handbag'], ['ساعة يد', 'Wrist Watch'],
-  ['نظارة شمس', 'Sunglasses'], ['عطر رجالي', 'Men Perfume'],
-  ['عطر حريمي', 'Women Perfume'], ['كريم مرطب', 'Moisturizing Cream'],
-  ['شامبو شعر', 'Hair Shampoo'], ['صابون طبيعي', 'Natural Soap'],
-  ['معجون أسنان', 'Toothpaste'], ['فرشاة أسنان', 'Toothbrush'],
-  ['حفاضات أطفال', 'Baby Diapers'], ['لبن أطفال', 'Baby Milk'],
-  ['موبايل سامسونج', 'Samsung Mobile'], ['سماعات بلوتوث', 'Bluetooth Headphones'],
-  ['شاحن سريع', 'Fast Charger'], ['كابل شحن', 'Charging Cable'],
-  ['جراب موبايل', 'Mobile Case'], ['شاشة حماية', 'Screen Protector'],
-  ['لابتوب مستعمل', 'Used Laptop'], ['ثلاجة بابين', 'Two-Door Refrigerator'],
-  ['غسالة أوتوماتيك', 'Automatic Washing Machine'], ['تكييف سبليت', 'Split Air Conditioner'],
-  ['مروحة سقف', 'Ceiling Fan'], ['سخان مياه', 'Water Heater'],
-  ['شقة للبيع', 'Apartment for Sale'], ['شقة للإيجار', 'Apartment for Rent'],
-  ['أرض للبيع', 'Land for Sale'], ['محل تجاري', 'Commercial Shop'],
-  ['سيارة مستعملة', 'Used Car'], ['سيارة جديدة', 'New Car'],
-  ['تأجير سيارات', 'Car Rental'], ['صيانة سيارات', 'Car Maintenance'],
-  ['غسيل سيارات', 'Car Wash'], ['قطع غيار', 'Spare Parts'],
-  ['كشف طبي', 'Medical Checkup'], ['تحاليل طبية', 'Medical Tests'],
-  ['أشعة سينية', 'X-Ray'], ['دواء ضغط', 'Blood Pressure Medicine'],
-  ['فيتامين سي', 'Vitamin C'], ['مسكن ألم', 'Painkiller'],
-  ['خدمة تنظيف', 'Cleaning Service'], ['خدمة صيانة', 'Maintenance Service'],
-  ['سباكة وصيانة', 'Plumbing and Maintenance'], ['نقل عفش', 'Furniture Moving'],
-  ['توصيل طلبات', 'Order Delivery'], ['حجز ملعب', 'Field Booking'],
-  ['ملعب كرة قدم', 'Football Field'], ['قاعة أفراح', 'Wedding Hall'],
-  ['تصوير أفراح', 'Wedding Photography'], ['دروس خصوصية', 'Private Lessons'],
-  ['كورس إنجليزي', 'English Course'], ['تعليم قيادة', 'Driving Lessons'],
-  ['وظيفة شاغرة', 'Job Vacancy'], ['مطلوب موظف', 'Employee Wanted'],
-  ['مطلوب مندوب', 'Courier Wanted'], ['دوام كامل', 'Full Time'],
-  ['دوام جزئي', 'Part Time'], ['خبرة سابقة', 'Previous Experience'],
-  ['إيصال مكرر', 'Duplicate receipt'], ['الطلب غير صحيح', 'Invalid request'],
+  ['زيت زيتون', 'Olive Oil'],
+  ['زيت عباد الشمس', 'Sunflower Oil'],
+  ['صدور فراخ', 'Chicken Breast'],
+  ['صدور دجاج', 'Chicken Breast'],
+  ['لحم بقري', 'Beef'],
+  ['لحم ضأن', 'Lamb'],
+  ['كبدة بلدي', 'Local Liver'],
+  ['جبنة قريش', 'Cottage Cheese'],
+  ['جبنة رومي', 'Rumi Cheese'],
+  ['جبنة بيضاء', 'White Cheese'],
+  ['لبن رايب', 'Rayeb Milk'],
+  ['عصير برتقال', 'Orange Juice'],
+  ['عصير مانجو', 'Mango Juice'],
+  ['مياه معدنية', 'Mineral Water'],
+  ['سكر أبيض', 'White Sugar'],
+  ['دقيق فاخر', 'Premium Flour'],
+  ['أرز بسمتي', 'Basmati Rice'],
+  ['أرز مصري', 'Egyptian Rice'],
+  ['مكرونة اسباجتي', 'Spaghetti Pasta'],
+  ['صلصة طماطم', 'Tomato Sauce'],
+  ['فول مدمس', 'Fava Beans'],
+  ['طعمية سخنة', 'Hot Falafel'],
+  ['عيش بلدي', 'Baladi Bread'],
+  ['عيش فينو', 'Fino Bread'],
+  ['حلاوة طحينية', 'Halawa Tahini'],
+  ['عسل نحل', 'Honey'],
+  ['عسل أسود', 'Black Honey'],
+  ['شاي أحمر', 'Black Tea'],
+  ['قهوة تركي', 'Turkish Coffee'],
+  ['قهوة عربي', 'Arabic Coffee'],
+  ['نسكافيه جولد', 'Nescafe Gold'],
+  ['فراخ مشوية', 'Grilled Chicken'],
+  ['فراخ محمرة', 'Fried Chicken'],
+  ['كفتة مشوية', 'Grilled Kofta'],
+  ['مشويات مشكلة', 'Mixed Grill'],
+  ['بيتزا مارجريتا', 'Margherita Pizza'],
+  ['بيتزا خضار', 'Vegetable Pizza'],
+  ['ساندويتش فراخ', 'Chicken Sandwich'],
+  ['برجر لحم', 'Beef Burger'],
+  ['برجر فراخ', 'Chicken Burger'],
+  ['بطاطس محمرة', 'French Fries'],
+  ['سلطة خضراء', 'Green Salad'],
+  ['سلطة طحينة', 'Tahini Salad'],
+  ['شوربة عدس', 'Lentil Soup'],
+  ['محشي ورق عنب', 'Stuffed Vine Leaves'],
+  ['أم علي', 'Om Ali'],
+  ['رز بلبن', 'Rice Pudding'],
+  ['كنافة نابلسية', 'Nabulsi Kunafa'],
+  ['بسبوسة سادة', 'Plain Basbousa'],
+  ['تيشيرت قطن', 'Cotton T-Shirt'],
+  ['قميص رجالي', 'Men Shirt'],
+  ['بنطلون جينز', 'Jeans Pants'],
+  ['فستان سهرة', 'Evening Dress'],
+  ['عباية سوداء', 'Black Abaya'],
+  ['حذاء رياضي', 'Sports Shoes'],
+  ['شنطة يد', 'Handbag'],
+  ['ساعة يد', 'Wrist Watch'],
+  ['نظارة شمس', 'Sunglasses'],
+  ['عطر رجالي', 'Men Perfume'],
+  ['عطر حريمي', 'Women Perfume'],
+  ['كريم مرطب', 'Moisturizing Cream'],
+  ['شامبو شعر', 'Hair Shampoo'],
+  ['صابون طبيعي', 'Natural Soap'],
+  ['معجون أسنان', 'Toothpaste'],
+  ['فرشاة أسنان', 'Toothbrush'],
+  ['حفاضات أطفال', 'Baby Diapers'],
+  ['لبن أطفال', 'Baby Milk'],
+  ['موبايل سامسونج', 'Samsung Mobile'],
+  ['سماعات بلوتوث', 'Bluetooth Headphones'],
+  ['شاحن سريع', 'Fast Charger'],
+  ['كابل شحن', 'Charging Cable'],
+  ['جراب موبايل', 'Mobile Case'],
+  ['شاشة حماية', 'Screen Protector'],
+  ['لابتوب مستعمل', 'Used Laptop'],
+  ['ثلاجة بابين', 'Two-Door Refrigerator'],
+  ['غسالة أوتوماتيك', 'Automatic Washing Machine'],
+  ['تكييف سبليت', 'Split Air Conditioner'],
+  ['مروحة سقف', 'Ceiling Fan'],
+  ['سخان مياه', 'Water Heater'],
+  ['شقة للبيع', 'Apartment for Sale'],
+  ['شقة للإيجار', 'Apartment for Rent'],
+  ['أرض للبيع', 'Land for Sale'],
+  ['محل تجاري', 'Commercial Shop'],
+  ['سيارة مستعملة', 'Used Car'],
+  ['سيارة جديدة', 'New Car'],
+  ['تأجير سيارات', 'Car Rental'],
+  ['صيانة سيارات', 'Car Maintenance'],
+  ['غسيل سيارات', 'Car Wash'],
+  ['قطع غيار', 'Spare Parts'],
+  ['كشف طبي', 'Medical Checkup'],
+  ['تحاليل طبية', 'Medical Tests'],
+  ['أشعة سينية', 'X-Ray'],
+  ['دواء ضغط', 'Blood Pressure Medicine'],
+  ['فيتامين سي', 'Vitamin C'],
+  ['مسكن ألم', 'Painkiller'],
+  ['خدمة تنظيف', 'Cleaning Service'],
+  ['خدمة صيانة', 'Maintenance Service'],
+  ['سباكة وصيانة', 'Plumbing and Maintenance'],
+  ['نقل عفش', 'Furniture Moving'],
+  ['توصيل طلبات', 'Order Delivery'],
+  ['حجز ملعب', 'Field Booking'],
+  ['ملعب كرة قدم', 'Football Field'],
+  ['قاعة أفراح', 'Wedding Hall'],
+  ['تصوير أفراح', 'Wedding Photography'],
+  ['دروس خصوصية', 'Private Lessons'],
+  ['كورس إنجليزي', 'English Course'],
+  ['تعليم قيادة', 'Driving Lessons'],
+  ['وظيفة شاغرة', 'Job Vacancy'],
+  ['مطلوب موظف', 'Employee Wanted'],
+  ['مطلوب مندوب', 'Courier Wanted'],
+  ['دوام كامل', 'Full Time'],
+  ['دوام جزئي', 'Part Time'],
+  ['خبرة سابقة', 'Previous Experience'],
+  ['إيصال مكرر', 'Duplicate receipt'],
+  ['الطلب غير صحيح', 'Invalid request'],
   // R3 EN residue (2026-12-17): demo/seed names + estate phrases that
   // reached the EN screen as transliteration gibberish or raw Arabic.
-  ['مطعم الشيف', 'Al-Chef Restaurant'], ['سوبر ماركت الخير', 'Al-Khair Supermarket'],
-  ['مول ديرب للأزياء', 'Diarb Fashion Mall'], ['محل النور للموبايلات', 'Al-Nour Mobile Shop'],
-  ['وسط البلد', 'Downtown'], ['شارع النصر', 'Al-Nasr Street'],
-  ['تشطيب سوبر لوكس', 'super-lux finishing'], ['الدور الثالث', 'third floor'],
+  ['مطعم الشيف', 'Al-Chef Restaurant'],
+  ['سوبر ماركت الخير', 'Al-Khair Supermarket'],
+  ['مول ديرب للأزياء', 'Diarb Fashion Mall'],
+  ['محل النور للموبايلات', 'Al-Nour Mobile Shop'],
+  ['وسط البلد', 'Downtown'],
+  ['شارع النصر', 'Al-Nasr Street'],
+  ['تشطيب سوبر لوكس', 'super-lux finishing'],
+  ['الدور الثالث', 'third floor'],
   ['قريبة من كل الخدمات', 'close to all services'],
   ['قريبة من المدارس والسوق', 'Close to schools and the market'],
-  ['معلن تجريبي', 'Demo advertiser'], ['خصم ترحيبي', 'Welcome discount'],
-  ['أول طلب', 'first order'], ['على الفحم', 'on charcoal'],
-  ['عزل ضوضاء', 'Noise isolation'], ['قصّة عصرية', 'modern cut'],
-  ['قصة عصرية', 'modern cut'], ['جبن عكاوي', 'Akkawi cheese'],
-  ['قطر خفيف', 'light syrup'], ['زيت نقي', 'Pure oil'],
-  ['مواد غذائية', 'Groceries'], ['أبو أحمد', 'Abu Ahmed'],
+  ['معلن تجريبي', 'Demo advertiser'],
+  ['خصم ترحيبي', 'Welcome discount'],
+  ['أول طلب', 'first order'],
+  ['على الفحم', 'on charcoal'],
+  ['عزل ضوضاء', 'Noise isolation'],
+  ['قصّة عصرية', 'modern cut'],
+  ['قصة عصرية', 'modern cut'],
+  ['جبن عكاوي', 'Akkawi cheese'],
+  ['قطر خفيف', 'light syrup'],
+  ['زيت نقي', 'Pure oil'],
+  ['مواد غذائية', 'Groceries'],
+  ['أبو أحمد', 'Abu Ahmed'],
   ['زيت زيتون بكر', 'Extra Virgin Olive Oil'],
-  ['صلاحية طويلة', 'long shelf life'], ['وصلاحية طويلة', 'and long shelf life'], ['مدة الصلاحية', 'shelf life'],
-  ['نفس اليوم', 'the same day'], ['كل يوم', 'every day'],
-  ['توصيل مجاني', 'Free Delivery'], ['شحن مجاني', 'Free Shipping'],
+  ['صلاحية طويلة', 'long shelf life'],
+  ['وصلاحية طويلة', 'and long shelf life'],
+  ['مدة الصلاحية', 'shelf life'],
+  ['نفس اليوم', 'the same day'],
+  ['كل يوم', 'every day'],
+  ['توصيل مجاني', 'Free Delivery'],
+  ['شحن مجاني', 'Free Shipping'],
   ['الدفع عند الاستلام', 'Cash on Delivery'],
-  ['اطلب الآن', 'Order Now'], ['احجز الآن', 'Book Now'],
+  ['اطلب الآن', 'Order Now'],
+  ['احجز الآن', 'Book Now'],
   ['لفترة محدودة', 'for a limited time'],
-  ['صناعة مصرية', 'Egyptian Made'], ['غرفة نوم', 'Bedroom'],
-  ['متر مربع', 'Square Meters'], ['قريب من الخدمات', 'close to services'],
+  ['صناعة مصرية', 'Egyptian Made'],
+  ['غرفة نوم', 'Bedroom'],
+  ['متر مربع', 'Square Meters'],
+  ['قريب من الخدمات', 'close to services'],
   ['بضمان سنة', 'with one-year warranty'],
 ];
 
 /** قاموس كلمات مفردة عربي -> إنجليزي (منتجات/خدمات/محتوى عام). */
 const WORDS: Record<string, string> = {
   // أكل وشرب
-  فراخ: 'Chicken', دجاج: 'Chicken', لحم: 'Meat', لحمة: 'Meat', كفتة: 'Kofta',
-  كباب: 'Kebab', سمك: 'Fish', جمبري: 'Shrimp', كبدة: 'Liver', سجق: 'Sausage',
-  بسطرمة: 'Pastrami', لانشون: 'Luncheon', جبنة: 'Cheese', لبن: 'Milk', حليب: 'Milk',
-  زبادي: 'Yogurt', قشطة: 'Cream', زبدة: 'Butter', سمن: 'Ghee', بيض: 'Eggs',
-  خبز: 'Bread', عيش: 'Bread', أرز: 'Rice', رز: 'Rice', مكرونة: 'Pasta',
-  دقيق: 'Flour', سكر: 'Sugar', ملح: 'Salt', زيت: 'Oil', خل: 'Vinegar',
-  صلصة: 'Sauce', طماطم: 'Tomato', بطاطس: 'Potato', بصل: 'Onion', ثوم: 'Garlic',
-  خيار: 'Cucumber', جزر: 'Carrot', فلفل: 'Pepper', باذنجان: 'Eggplant',
-  كوسة: 'Zucchini', ملوخية: 'Molokhia', بامية: 'Okra', سبانخ: 'Spinach',
-  خس: 'Lettuce', جرجير: 'Arugula', بقدونس: 'Parsley', ليمون: 'Lemon',
-  برتقال: 'Orange', تفاح: 'Apple', موز: 'Banana', مانجو: 'Mango', عنب: 'Grapes',
-  بطيخ: 'Watermelon', فراولة: 'Strawberry', خوخ: 'Peach', كمثرى: 'Pear',
-  تمر: 'Dates', بلح: 'Dates', عسل: 'Honey', شاي: 'Tea', قهوة: 'Coffee',
-  عصير: 'Juice', مياه: 'Water', ماء: 'Water', كولا: 'Cola', مشروب: 'Drink',
-  بيتزا: 'Pizza', برجر: 'Burger', ساندويتش: 'Sandwich', شاورما: 'Shawarma',
-  طعمية: 'Falafel', فول: 'Fava Beans', عدس: 'Lentils', حمص: 'Chickpeas',
-  محشي: 'Stuffed', مشويات: 'Grill', مشوي: 'Grilled', مشوية: 'Grilled',
-  مقلي: 'Fried', مقلية: 'Fried', محمر: 'Fried', محمرة: 'Fried',
-  مسلوق: 'Boiled', مطبوخ: 'Cooked', طازج: 'Fresh', طازجة: 'Fresh',
-  بلدي: 'Local', فاخر: 'Premium', فاخرة: 'Premium', طبيعي: 'Natural',
-  طبيعية: 'Natural', عضوي: 'Organic', مجمد: 'Frozen', مجمدة: 'Frozen',
-  معلب: 'Canned', معلبة: 'Canned', حار: 'Spicy', حارة: 'Spicy',
-  حلو: 'Sweet', حلوة: 'Sweet', سادة: 'Plain', بالشوكولاتة: 'Chocolate',
-  شوكولاتة: 'Chocolate', فانيليا: 'Vanilla', كراميل: 'Caramel',
-  كنافة: 'Kunafa', بسبوسة: 'Basbousa', بقلاوة: 'Baklava', جلاش: 'Goulash',
-  كيك: 'Cake', تورتة: 'Cake', بسكويت: 'Biscuit', كوكيز: 'Cookies',
-  آيس: 'Ice', كريم: 'Cream', سلطة: 'Salad', شوربة: 'Soup', طحينة: 'Tahini',
-  مخلل: 'Pickles', زيتون: 'Olives', مكسرات: 'Nuts', لوز: 'Almonds',
-  كاجو: 'Cashew', فستق: 'Pistachio', سوداني: 'Peanuts', سمسم: 'Sesame',
+  فراخ: 'Chicken',
+  دجاج: 'Chicken',
+  لحم: 'Meat',
+  لحمة: 'Meat',
+  كفتة: 'Kofta',
+  كباب: 'Kebab',
+  سمك: 'Fish',
+  جمبري: 'Shrimp',
+  كبدة: 'Liver',
+  سجق: 'Sausage',
+  بسطرمة: 'Pastrami',
+  لانشون: 'Luncheon',
+  جبنة: 'Cheese',
+  لبن: 'Milk',
+  حليب: 'Milk',
+  زبادي: 'Yogurt',
+  قشطة: 'Cream',
+  زبدة: 'Butter',
+  سمن: 'Ghee',
+  بيض: 'Eggs',
+  خبز: 'Bread',
+  عيش: 'Bread',
+  أرز: 'Rice',
+  رز: 'Rice',
+  مكرونة: 'Pasta',
+  دقيق: 'Flour',
+  سكر: 'Sugar',
+  ملح: 'Salt',
+  زيت: 'Oil',
+  خل: 'Vinegar',
+  صلصة: 'Sauce',
+  طماطم: 'Tomato',
+  بطاطس: 'Potato',
+  بصل: 'Onion',
+  ثوم: 'Garlic',
+  خيار: 'Cucumber',
+  جزر: 'Carrot',
+  فلفل: 'Pepper',
+  باذنجان: 'Eggplant',
+  كوسة: 'Zucchini',
+  ملوخية: 'Molokhia',
+  بامية: 'Okra',
+  سبانخ: 'Spinach',
+  خس: 'Lettuce',
+  جرجير: 'Arugula',
+  بقدونس: 'Parsley',
+  ليمون: 'Lemon',
+  برتقال: 'Orange',
+  تفاح: 'Apple',
+  موز: 'Banana',
+  مانجو: 'Mango',
+  عنب: 'Grapes',
+  بطيخ: 'Watermelon',
+  فراولة: 'Strawberry',
+  خوخ: 'Peach',
+  كمثرى: 'Pear',
+  تمر: 'Dates',
+  بلح: 'Dates',
+  عسل: 'Honey',
+  شاي: 'Tea',
+  قهوة: 'Coffee',
+  عصير: 'Juice',
+  مياه: 'Water',
+  ماء: 'Water',
+  كولا: 'Cola',
+  مشروب: 'Drink',
+  بيتزا: 'Pizza',
+  برجر: 'Burger',
+  ساندويتش: 'Sandwich',
+  شاورما: 'Shawarma',
+  طعمية: 'Falafel',
+  فول: 'Fava Beans',
+  عدس: 'Lentils',
+  حمص: 'Chickpeas',
+  محشي: 'Stuffed',
+  مشويات: 'Grill',
+  مشوي: 'Grilled',
+  مشوية: 'Grilled',
+  مقلي: 'Fried',
+  مقلية: 'Fried',
+  محمر: 'Fried',
+  محمرة: 'Fried',
+  مسلوق: 'Boiled',
+  مطبوخ: 'Cooked',
+  طازج: 'Fresh',
+  طازجة: 'Fresh',
+  بلدي: 'Local',
+  فاخر: 'Premium',
+  فاخرة: 'Premium',
+  طبيعي: 'Natural',
+  طبيعية: 'Natural',
+  عضوي: 'Organic',
+  مجمد: 'Frozen',
+  مجمدة: 'Frozen',
+  معلب: 'Canned',
+  معلبة: 'Canned',
+  حار: 'Spicy',
+  حارة: 'Spicy',
+  حلو: 'Sweet',
+  حلوة: 'Sweet',
+  سادة: 'Plain',
+  بالشوكولاتة: 'Chocolate',
+  شوكولاتة: 'Chocolate',
+  فانيليا: 'Vanilla',
+  كراميل: 'Caramel',
+  كنافة: 'Kunafa',
+  بسبوسة: 'Basbousa',
+  بقلاوة: 'Baklava',
+  جلاش: 'Goulash',
+  كيك: 'Cake',
+  تورتة: 'Cake',
+  بسكويت: 'Biscuit',
+  كوكيز: 'Cookies',
+  آيس: 'Ice',
+  كريم: 'Cream',
+  سلطة: 'Salad',
+  شوربة: 'Soup',
+  طحينة: 'Tahini',
+  مخلل: 'Pickles',
+  زيتون: 'Olives',
+  مكسرات: 'Nuts',
+  لوز: 'Almonds',
+  كاجو: 'Cashew',
+  فستق: 'Pistachio',
+  سوداني: 'Peanuts',
+  سمسم: 'Sesame',
   // ملابس وعناية
-  تيشيرت: 'T-Shirt', قميص: 'Shirt', بنطلون: 'Pants', فستان: 'Dress',
-  عباية: 'Abaya', حجاب: 'Hijab', طرحة: 'Scarf', جاكيت: 'Jacket',
-  معطف: 'Coat', بلوفر: 'Sweater', شورت: 'Shorts', جيبة: 'Skirt',
-  حذاء: 'Shoes', كوتشي: 'Sneakers', صندل: 'Sandals', شبشب: 'Slippers',
-  شراب: 'Socks', شنطة: 'Bag', محفظة: 'Wallet', حزام: 'Belt',
-  ساعة: 'Watch', نظارة: 'Glasses', خاتم: 'Ring', سلسلة: 'Necklace',
-  عطر: 'Perfume', برفان: 'Perfume', شامبو: 'Shampoo', صابون: 'Soap',
-  مرطب: 'Moisturizer', واقي: 'Protector', مكياج: 'Makeup', أحمر: 'Red',
-  أسود: 'Black', أبيض: 'White', أزرق: 'Blue', أخضر: 'Green',
-  أصفر: 'Yellow', وردي: 'Pink', بني: 'Brown', رمادي: 'Gray',
-  قطن: 'Cotton', جلد: 'Leather', صوف: 'Wool', حرير: 'Silk',
-  رجالي: 'Men', حريمي: 'Women', نسائي: 'Women', أطفال: 'Kids',
-  بناتي: 'Girls', ولادي: 'Boys', كبير: 'Large', صغير: 'Small',
-  متوسط: 'Medium', طويل: 'Long', قصير: 'Short', جديد: 'New',
-  جديدة: 'New', مستعمل: 'Used', مستعملة: 'Used',
+  تيشيرت: 'T-Shirt',
+  قميص: 'Shirt',
+  بنطلون: 'Pants',
+  فستان: 'Dress',
+  عباية: 'Abaya',
+  حجاب: 'Hijab',
+  طرحة: 'Scarf',
+  جاكيت: 'Jacket',
+  معطف: 'Coat',
+  بلوفر: 'Sweater',
+  شورت: 'Shorts',
+  جيبة: 'Skirt',
+  حذاء: 'Shoes',
+  كوتشي: 'Sneakers',
+  صندل: 'Sandals',
+  شبشب: 'Slippers',
+  شراب: 'Socks',
+  شنطة: 'Bag',
+  محفظة: 'Wallet',
+  حزام: 'Belt',
+  ساعة: 'Watch',
+  نظارة: 'Glasses',
+  خاتم: 'Ring',
+  سلسلة: 'Necklace',
+  عطر: 'Perfume',
+  برفان: 'Perfume',
+  شامبو: 'Shampoo',
+  صابون: 'Soap',
+  مرطب: 'Moisturizer',
+  واقي: 'Protector',
+  مكياج: 'Makeup',
+  أحمر: 'Red',
+  أسود: 'Black',
+  أبيض: 'White',
+  أزرق: 'Blue',
+  أخضر: 'Green',
+  أصفر: 'Yellow',
+  وردي: 'Pink',
+  بني: 'Brown',
+  رمادي: 'Gray',
+  قطن: 'Cotton',
+  جلد: 'Leather',
+  صوف: 'Wool',
+  حرير: 'Silk',
+  رجالي: 'Men',
+  حريمي: 'Women',
+  نسائي: 'Women',
+  أطفال: 'Kids',
+  بناتي: 'Girls',
+  ولادي: 'Boys',
+  كبير: 'Large',
+  صغير: 'Small',
+  متوسط: 'Medium',
+  طويل: 'Long',
+  قصير: 'Short',
+  جديد: 'New',
+  جديدة: 'New',
+  مستعمل: 'Used',
+  مستعملة: 'Used',
   // إلكترونيات وأجهزة
-  موبايل: 'Mobile', هاتف: 'Phone', تليفون: 'Phone', لابتوب: 'Laptop',
-  كمبيوتر: 'Computer', شاشة: 'Screen', تلفزيون: 'TV', سماعات: 'Headphones',
-  سماعة: 'Headphone', شاحن: 'Charger', كابل: 'Cable', بطارية: 'Battery',
-  ثلاجة: 'Refrigerator', غسالة: 'Washing Machine', تكييف: 'Air Conditioner',
-  مروحة: 'Fan', سخان: 'Heater', بوتاجاز: 'Stove', فرن: 'Oven',
-  ميكروويف: 'Microwave', خلاط: 'Blender', مكواة: 'Iron', مكنسة: 'Vacuum',
-  لمبة: 'Lamp', كشاف: 'Flashlight', راوتر: 'Router', طابعة: 'Printer',
-  كاميرا: 'Camera', ذاكرة: 'Memory', قرص: 'Disk', لوحة: 'Board',
+  موبايل: 'Mobile',
+  هاتف: 'Phone',
+  تليفون: 'Phone',
+  لابتوب: 'Laptop',
+  كمبيوتر: 'Computer',
+  شاشة: 'Screen',
+  تلفزيون: 'TV',
+  سماعات: 'Headphones',
+  سماعة: 'Headphone',
+  شاحن: 'Charger',
+  كابل: 'Cable',
+  بطارية: 'Battery',
+  ثلاجة: 'Refrigerator',
+  غسالة: 'Washing Machine',
+  تكييف: 'Air Conditioner',
+  مروحة: 'Fan',
+  سخان: 'Heater',
+  بوتاجاز: 'Stove',
+  فرن: 'Oven',
+  ميكروويف: 'Microwave',
+  خلاط: 'Blender',
+  مكواة: 'Iron',
+  مكنسة: 'Vacuum',
+  لمبة: 'Lamp',
+  كشاف: 'Flashlight',
+  راوتر: 'Router',
+  طابعة: 'Printer',
+  كاميرا: 'Camera',
+  ذاكرة: 'Memory',
+  قرص: 'Disk',
+  لوحة: 'Board',
   // صحة
-  دواء: 'Medicine', فيتامين: 'Vitamin', مسكن: 'Painkiller', مضاد: 'Antibiotic',
-  كشف: 'Checkup', تحليل: 'Test', تحاليل: 'Tests', أشعة: 'X-Ray',
-  دكتور: 'Doctor', طبيب: 'Doctor', عيادة: 'Clinic', صيدلية: 'Pharmacy',
-  مستشفى: 'Hospital', أسنان: 'Dental', عيون: 'Eye', جلدية: 'Dermatology',
-  أطفال_تخصص: 'Pediatrics', باطنة: 'Internal Medicine', عظام: 'Orthopedics',
+  دواء: 'Medicine',
+  فيتامين: 'Vitamin',
+  مسكن: 'Painkiller',
+  مضاد: 'Antibiotic',
+  كشف: 'Checkup',
+  تحليل: 'Test',
+  تحاليل: 'Tests',
+  أشعة: 'X-Ray',
+  دكتور: 'Doctor',
+  طبيب: 'Doctor',
+  عيادة: 'Clinic',
+  صيدلية: 'Pharmacy',
+  مستشفى: 'Hospital',
+  أسنان: 'Dental',
+  عيون: 'Eye',
+  جلدية: 'Dermatology',
+  أطفال_تخصص: 'Pediatrics',
+  باطنة: 'Internal Medicine',
+  عظام: 'Orthopedics',
   // عقارات وسيارات ووظائف وخدمات
-  شقة: 'Apartment', فيلا: 'Villa', أرض: 'Land', محل: 'Shop',
-  مكتب: 'Office', مخزن: 'Warehouse', غرفة: 'Room', غرف: 'Rooms',
-  حمام: 'Bathroom', مطبخ: 'Kitchen', بلكونة: 'Balcony', دور: 'Floor',
-  للبيع: 'for Sale', للإيجار: 'for Rent', إيجار: 'Rent', بيع: 'Sale',
-  سيارة: 'Car', عربية: 'Car', موتوسيكل: 'Motorcycle', دراجة: 'Bicycle',
-  تأجير: 'Rental', صيانة: 'Maintenance', غسيل: 'Wash', إصلاح: 'Repair',
-  وظيفة: 'Job', وظائف: 'Jobs', مطلوب: 'Wanted', موظف: 'Employee',
-  موظفة: 'Employee', عامل: 'Worker', سائق: 'Driver', مندوب: 'Courier',
-  محاسب: 'Accountant', مهندس: 'Engineer', مدرس: 'Teacher', ممرض: 'Nurse',
-  راتب: 'Salary', خبرة: 'Experience', دوام: 'Shift', عمل: 'Work',
-  خدمة: 'Service', خدمات: 'Services', تنظيف: 'Cleaning', نقل: 'Moving',
-  توصيل: 'Delivery', شحن: 'Shipping', حجز: 'Booking', ملعب: 'Field',
-  قاعة: 'Hall', فرح: 'Wedding', أفراح: 'Weddings', تصوير: 'Photography',
-  دروس: 'Lessons', كورس: 'Course', تعليم: 'Education', تدريب: 'Training',
+  شقة: 'Apartment',
+  فيلا: 'Villa',
+  أرض: 'Land',
+  محل: 'Shop',
+  مكتب: 'Office',
+  مخزن: 'Warehouse',
+  غرفة: 'Room',
+  غرف: 'Rooms',
+  حمام: 'Bathroom',
+  مطبخ: 'Kitchen',
+  بلكونة: 'Balcony',
+  دور: 'Floor',
+  للبيع: 'for Sale',
+  للإيجار: 'for Rent',
+  إيجار: 'Rent',
+  بيع: 'Sale',
+  سيارة: 'Car',
+  عربية: 'Car',
+  موتوسيكل: 'Motorcycle',
+  دراجة: 'Bicycle',
+  تأجير: 'Rental',
+  صيانة: 'Maintenance',
+  غسيل: 'Wash',
+  إصلاح: 'Repair',
+  وظيفة: 'Job',
+  وظائف: 'Jobs',
+  مطلوب: 'Wanted',
+  موظف: 'Employee',
+  موظفة: 'Employee',
+  عامل: 'Worker',
+  سائق: 'Driver',
+  مندوب: 'Courier',
+  محاسب: 'Accountant',
+  مهندس: 'Engineer',
+  مدرس: 'Teacher',
+  ممرض: 'Nurse',
+  راتب: 'Salary',
+  خبرة: 'Experience',
+  دوام: 'Shift',
+  عمل: 'Work',
+  خدمة: 'Service',
+  خدمات: 'Services',
+  تنظيف: 'Cleaning',
+  نقل: 'Moving',
+  توصيل: 'Delivery',
+  شحن: 'Shipping',
+  حجز: 'Booking',
+  ملعب: 'Field',
+  قاعة: 'Hall',
+  فرح: 'Wedding',
+  أفراح: 'Weddings',
+  تصوير: 'Photography',
+  دروس: 'Lessons',
+  كورس: 'Course',
+  تعليم: 'Education',
+  تدريب: 'Training',
   // عام
-  عرض: 'Offer', عروض: 'Offers', خصم: 'Discount', تخفيض: 'Discount',
-  سعر: 'Price', مجاني: 'Free', مجانا: 'Free', توصيل_سريع: 'Fast Delivery',
-  سريع: 'Fast', سريعة: 'Fast', جودة: 'Quality', عالية: 'High',
-  أفضل: 'Best', أحسن: 'Best', ممتاز: 'Excellent', رائع: 'Great',
-  كيلو: 'Kilo', جرام: 'Gram', لتر: 'Liter', متر: 'Meter',
-  قطعة: 'Piece', عبوة: 'Pack', علبة: 'Box', كرتونة: 'Carton',
-  يوم: 'Day', شهر: 'Month', سنة: 'Year', ساعة_وقت: 'Hour',
-  من: 'from', إلى: 'to', في: 'in', على: 'on', مع: 'with',
-  و: 'and', أو: 'or', بدون: 'without', عند: 'at', قبل: 'before',
-  بعد: 'after', كل: 'every', جميع: 'all', هذا: 'this', هذه: 'this',
-  منتج: 'Product', منتجات: 'Products', قسم: 'Section', نشاط: 'Activity',
-  شركة: 'Company', مطعم: 'Restaurant', كافيه: 'Cafe', سوبر: 'Super',
-  ماركت: 'Market', مول: 'Mall', سوق: 'Market', مركز: 'Center',
-  مدينة: 'City', قرية: 'Village', منطقة: 'Area', شارع: 'Street',
-  طريق: 'Road', حي: 'District', منزل: 'Home', بيت: 'House',
-  حديقة: 'Garden', مدرسة: 'School', جامعة: 'University', مسجد: 'Mosque',
-  كنيسة: 'Church', بنك: 'Bank', مكتبة: 'Library', صالون: 'Salon',
-  حلاق: 'Barber', كوافير: 'Hairdresser', خياط: 'Tailor', نجار: 'Carpenter',
-  سباك: 'Plumber', كهربائي: 'Electrician', دهان: 'Painter', حداد: 'Blacksmith',
+  عرض: 'Offer',
+  عروض: 'Offers',
+  خصم: 'Discount',
+  تخفيض: 'Discount',
+  سعر: 'Price',
+  مجاني: 'Free',
+  مجانا: 'Free',
+  توصيل_سريع: 'Fast Delivery',
+  سريع: 'Fast',
+  سريعة: 'Fast',
+  جودة: 'Quality',
+  عالية: 'High',
+  أفضل: 'Best',
+  أحسن: 'Best',
+  ممتاز: 'Excellent',
+  رائع: 'Great',
+  كيلو: 'Kilo',
+  جرام: 'Gram',
+  لتر: 'Liter',
+  متر: 'Meter',
+  قطعة: 'Piece',
+  عبوة: 'Pack',
+  علبة: 'Box',
+  كرتونة: 'Carton',
+  يوم: 'Day',
+  شهر: 'Month',
+  سنة: 'Year',
+  ساعة_وقت: 'Hour',
+  من: 'from',
+  إلى: 'to',
+  في: 'in',
+  على: 'on',
+  مع: 'with',
+  و: 'and',
+  أو: 'or',
+  بدون: 'without',
+  عند: 'at',
+  قبل: 'before',
+  بعد: 'after',
+  كل: 'every',
+  جميع: 'all',
+  هذا: 'this',
+  هذه: 'this',
+  منتج: 'Product',
+  منتجات: 'Products',
+  قسم: 'Section',
+  نشاط: 'Activity',
+  شركة: 'Company',
+  مطعم: 'Restaurant',
+  كافيه: 'Cafe',
+  سوبر: 'Super',
+  ماركت: 'Market',
+  مول: 'Mall',
+  سوق: 'Market',
+  مركز: 'Center',
+  مدينة: 'City',
+  قرية: 'Village',
+  منطقة: 'Area',
+  شارع: 'Street',
+  طريق: 'Road',
+  حي: 'District',
+  منزل: 'Home',
+  بيت: 'House',
+  حديقة: 'Garden',
+  مدرسة: 'School',
+  جامعة: 'University',
+  مسجد: 'Mosque',
+  كنيسة: 'Church',
+  بنك: 'Bank',
+  مكتبة: 'Library',
+  صالون: 'Salon',
+  حلاق: 'Barber',
+  كوافير: 'Hairdresser',
+  خياط: 'Tailor',
+  نجار: 'Carpenter',
+  سباك: 'Plumber',
+  كهربائي: 'Electrician',
+  دهان: 'Painter',
+  حداد: 'Blacksmith',
   // إشعارات/أخطاء نظام (EN residue 2026-12-15)
-  تم: 'Done', إشعار: 'Notification', إشعارات: 'Notifications',
-  طلب: 'Order', طلبات: 'Orders', حجوزات: 'Bookings',
-  تأكيد: 'Confirmation', مؤكد: 'Confirmed', إلغاء: 'Cancellation',
-  ملغي: 'Cancelled', رفض: 'Rejection', مرفوض: 'Rejected',
-  قبول: 'Acceptance', مقبول: 'Accepted', اعتماد: 'Approval',
-  معتمد: 'Approved', دفع: 'Payment', مدفوع: 'Paid', استرداد: 'Refund',
-  إيصال: 'Receipt', مبلغ: 'Amount', جنيه: 'EGP', عمولة: 'Commission',
-  اشتراك: 'Subscription', مستحقات: 'Dues',
-  مندوب_توصيل: 'Courier', مهمة: 'Task',
-  مهام: 'Tasks', تذكرة: 'Ticket', بلاغ: 'Report', إعلان: 'Ad',
-  إعلانات: 'Ads', صلاحية: 'Permission', صلاحيات: 'Permissions',
-  فريق: 'Team', حساب: 'Account', حسابك: 'Your account',
-  كلمة: 'Word', المرور: 'Password', تسجيل: 'Registration',
-  دخول: 'Sign-in', خروج: 'Sign-out', جلسة: 'Session',
-  خطأ: 'Error', صحيح: 'Valid', غير: 'Not', موجود: 'Found',
-  متاح: 'Available', منصة: 'Platform', إدارة: 'Management',
-  مالك: 'Owner', عميل: 'Customer', تاجر: 'Vendor',
-  نشاطك: 'Your business', طلبك: 'Your order', حجزك: 'Your booking',
-  حاول: 'Try', مرة: 'Time', أخرى: 'Again',
+  تم: 'Done',
+  إشعار: 'Notification',
+  إشعارات: 'Notifications',
+  طلب: 'Order',
+  طلبات: 'Orders',
+  حجوزات: 'Bookings',
+  تأكيد: 'Confirmation',
+  مؤكد: 'Confirmed',
+  إلغاء: 'Cancellation',
+  ملغي: 'Cancelled',
+  رفض: 'Rejection',
+  مرفوض: 'Rejected',
+  قبول: 'Acceptance',
+  مقبول: 'Accepted',
+  اعتماد: 'Approval',
+  معتمد: 'Approved',
+  دفع: 'Payment',
+  مدفوع: 'Paid',
+  استرداد: 'Refund',
+  إيصال: 'Receipt',
+  مبلغ: 'Amount',
+  جنيه: 'EGP',
+  عمولة: 'Commission',
+  اشتراك: 'Subscription',
+  مستحقات: 'Dues',
+  مندوب_توصيل: 'Courier',
+  مهمة: 'Task',
+  مهام: 'Tasks',
+  تذكرة: 'Ticket',
+  بلاغ: 'Report',
+  إعلان: 'Ad',
+  إعلانات: 'Ads',
+  صلاحية: 'Permission',
+  صلاحيات: 'Permissions',
+  فريق: 'Team',
+  حساب: 'Account',
+  حسابك: 'Your account',
+  كلمة: 'Word',
+  المرور: 'Password',
+  تسجيل: 'Registration',
+  دخول: 'Sign-in',
+  خروج: 'Sign-out',
+  جلسة: 'Session',
+  خطأ: 'Error',
+  صحيح: 'Valid',
+  غير: 'Not',
+  موجود: 'Found',
+  متاح: 'Available',
+  منصة: 'Platform',
+  إدارة: 'Management',
+  مالك: 'Owner',
+  عميل: 'Customer',
+  تاجر: 'Vendor',
+  نشاطك: 'Your business',
+  طلبك: 'Your order',
+  حجزك: 'Your booking',
+  حاول: 'Try',
+  مرة: 'Time',
+  أخرى: 'Again',
   // R3 EN residue: units + seed/estate vocabulary
-  كجم: 'kg', جم: 'g', مل: 'ml', م٢: 'm²', 'م²': 'm²', سم: 'cm',
-  ريش: 'chops', فحم: 'charcoal', سلطات: 'salads', جبن: 'cheese',
-  عكاوي: 'Akkawi', قطر: 'syrup', خفيف: 'light', خفيفة: 'light',
-  نقي: 'pure', نقية: 'pure', طهي: 'cooking', قلي: 'frying',
-  عصرية: 'modern', عصري: 'modern', مقاسات: 'sizes', مقاس: 'size',
-  لاسلكية: 'wireless', لاسلكي: 'wireless', عزل: 'isolation',
-  ضوضاء: 'noise', صالة: 'living room', تشطيب: 'finishing',
-  لوكس: 'lux', ثالث: 'third', قريبة: 'close', قريب: 'close',
-  مدارس: 'schools', معلن: 'advertiser', تجريبي: 'demo',
-  ترحيبي: 'welcome', أول: 'first', أزياء: 'fashion',
-  موبايلات: 'mobiles', خير: 'khair', نور: 'nour',
-  نصر: 'nasr', بلد: 'town', وسط: 'center', كبيرة: 'large',
-  وجبة: 'meal', وجبات: 'meals', قصة: 'cut', أبو: 'Abu', أحمد: 'Ahmed', غذائية: 'food', غذائي: 'food',
-  لحظات: 'Moments', انتظر: 'Wait', راجع: 'Review',
-  البيانات: 'Data', بيانات: 'Data', صفحة: 'Page',
-  حدث: 'Occurred', داخلي: 'Internal', خادم: 'Server',
-  مشغولة: 'Busy', الآن: 'Now', دلوقتي: 'Now',
-  لازم: 'Must', أولا: 'First', أولًا: 'First',
+  كجم: 'kg',
+  جم: 'g',
+  مل: 'ml',
+  م٢: 'm²',
+  'م²': 'm²',
+  سم: 'cm',
+  ريش: 'chops',
+  فحم: 'charcoal',
+  سلطات: 'salads',
+  جبن: 'cheese',
+  عكاوي: 'Akkawi',
+  قطر: 'syrup',
+  خفيف: 'light',
+  خفيفة: 'light',
+  نقي: 'pure',
+  نقية: 'pure',
+  طهي: 'cooking',
+  قلي: 'frying',
+  عصرية: 'modern',
+  عصري: 'modern',
+  مقاسات: 'sizes',
+  مقاس: 'size',
+  لاسلكية: 'wireless',
+  لاسلكي: 'wireless',
+  عزل: 'isolation',
+  ضوضاء: 'noise',
+  صالة: 'living room',
+  تشطيب: 'finishing',
+  لوكس: 'lux',
+  ثالث: 'third',
+  قريبة: 'close',
+  قريب: 'close',
+  مدارس: 'schools',
+  معلن: 'advertiser',
+  تجريبي: 'demo',
+  ترحيبي: 'welcome',
+  أول: 'first',
+  أزياء: 'fashion',
+  موبايلات: 'mobiles',
+  خير: 'khair',
+  نور: 'nour',
+  نصر: 'nasr',
+  بلد: 'town',
+  وسط: 'center',
+  كبيرة: 'large',
+  وجبة: 'meal',
+  وجبات: 'meals',
+  قصة: 'cut',
+  أبو: 'Abu',
+  أحمد: 'Ahmed',
+  غذائية: 'food',
+  غذائي: 'food',
+  لحظات: 'Moments',
+  انتظر: 'Wait',
+  راجع: 'Review',
+  البيانات: 'Data',
+  بيانات: 'Data',
+  صفحة: 'Page',
+  حدث: 'Occurred',
+  داخلي: 'Internal',
+  خادم: 'Server',
+  مشغولة: 'Busy',
+  الآن: 'Now',
+  دلوقتي: 'Now',
+  لازم: 'Must',
+  أولا: 'First',
+  أولًا: 'First',
   // أفعال شائعة في الإشعارات
-  استلم: 'Received', وصل: 'Arrived', أرسل: 'Sent', تم_إرسال: 'Sent',
-  حدث_تغيير: 'Changed', تغير: 'Changed', تغيّر: 'Changed',
-  انتهى: 'Ended', بدأ: 'Started', جاري: 'In progress',
-  قيد: 'Under', مراجعة: 'Review', تنفيذ: 'Execution',
-  تسليم: 'Delivery', استلام: 'Pickup',
+  استلم: 'Received',
+  وصل: 'Arrived',
+  أرسل: 'Sent',
+  تم_إرسال: 'Sent',
+  حدث_تغيير: 'Changed',
+  تغير: 'Changed',
+  تغيّر: 'Changed',
+  انتهى: 'Ended',
+  بدأ: 'Started',
+  جاري: 'In progress',
+  قيد: 'Under',
+  مراجعة: 'Review',
+  تنفيذ: 'Execution',
+  تسليم: 'Delivery',
+  استلام: 'Pickup',
   // تغطية أوسع (أحمد 2026-12-17: مش عاوزين فشل في الترجمة)
-  داخل: 'Inside', قرى: 'Villages', بكر: 'Virgin', إنتاج: 'Production',
-  طويلة: 'Long', تدوم: 'Lasts', سباكة: 'Plumbing',
-  كهرباء: 'Electricity', نفس: 'Same', ضمان: 'Warranty', هيل: 'Cardamom',
-  اسم: 'Name', غريب: 'Unusual', جدا: 'Very', سنتين: 'Two Years',
-  اليوم: 'Today', بالقرب: 'Near', بجوار: 'Next to', أمام: 'In front of',
-  خلف: 'Behind', متوفر: 'Available', مستورد: 'Imported', أصلي: 'Original',
-  مضمون: 'Guaranteed', سهل: 'Easy', آمن: 'Safe', صحي: 'Healthy',
-  لذيذ: 'Delicious', شهي: 'Delicious', مغذي: 'Nutritious', ثقيل: 'Heavy',
-  واسع: 'Spacious', واسعة: 'Spacious', مشمس: 'Sunny', مشمسة: 'Sunny',
-  هادئ: 'Quiet', هادئة: 'Quiet', مفروش: 'Furnished', مفروشة: 'Furnished',
-  شمال: 'North', جنوب: 'South', شرق: 'East', غرب: 'West',
-  واحد: 'One', اثنين: 'Two', ثلاثة: 'Three', أربعة: 'Four', خمسة: 'Five',
-  ستة: 'Six', سبعة: 'Seven', ثمانية: 'Eight', تسعة: 'Nine', عشرة: 'Ten',
-  مائة: 'Hundred', ألف: 'Thousand', مليون: 'Million',
-  اطلب: 'Order', احجز: 'Book', محدودة: 'Limited',
-  مصرية: 'Egyptian', مصري: 'Egyptian', تجربة: 'Experience',
-  نظيف: 'Clean', نظيفة: 'Clean', مرتب: 'Tidy', جميل: 'Beautiful',
-  جميلة: 'Beautiful', مريح: 'Comfortable', مريحة: 'Comfortable',
-  قوي: 'Strong', قوية: 'Strong', خفيفة_وزن: 'Lightweight',
-  ضد: 'Against', مقاوم: 'Resistant', قابل: 'Suitable',
-  شحن_مجاني: 'Free Shipping', استبدال: 'Exchange', إرجاع: 'Return',
+  داخل: 'Inside',
+  قرى: 'Villages',
+  بكر: 'Virgin',
+  إنتاج: 'Production',
+  طويلة: 'Long',
+  تدوم: 'Lasts',
+  سباكة: 'Plumbing',
+  كهرباء: 'Electricity',
+  نفس: 'Same',
+  ضمان: 'Warranty',
+  هيل: 'Cardamom',
+  اسم: 'Name',
+  غريب: 'Unusual',
+  جدا: 'Very',
+  سنتين: 'Two Years',
+  اليوم: 'Today',
+  بالقرب: 'Near',
+  بجوار: 'Next to',
+  أمام: 'In front of',
+  خلف: 'Behind',
+  متوفر: 'Available',
+  مستورد: 'Imported',
+  أصلي: 'Original',
+  مضمون: 'Guaranteed',
+  سهل: 'Easy',
+  آمن: 'Safe',
+  صحي: 'Healthy',
+  لذيذ: 'Delicious',
+  شهي: 'Delicious',
+  مغذي: 'Nutritious',
+  ثقيل: 'Heavy',
+  واسع: 'Spacious',
+  واسعة: 'Spacious',
+  مشمس: 'Sunny',
+  مشمسة: 'Sunny',
+  هادئ: 'Quiet',
+  هادئة: 'Quiet',
+  مفروش: 'Furnished',
+  مفروشة: 'Furnished',
+  شمال: 'North',
+  جنوب: 'South',
+  شرق: 'East',
+  غرب: 'West',
+  واحد: 'One',
+  اثنين: 'Two',
+  ثلاثة: 'Three',
+  أربعة: 'Four',
+  خمسة: 'Five',
+  ستة: 'Six',
+  سبعة: 'Seven',
+  ثمانية: 'Eight',
+  تسعة: 'Nine',
+  عشرة: 'Ten',
+  مائة: 'Hundred',
+  ألف: 'Thousand',
+  مليون: 'Million',
+  اطلب: 'Order',
+  احجز: 'Book',
+  محدودة: 'Limited',
+  مصرية: 'Egyptian',
+  مصري: 'Egyptian',
+  تجربة: 'Experience',
+  نظيف: 'Clean',
+  نظيفة: 'Clean',
+  مرتب: 'Tidy',
+  جميل: 'Beautiful',
+  جميلة: 'Beautiful',
+  مريح: 'Comfortable',
+  مريحة: 'Comfortable',
+  قوي: 'Strong',
+  قوية: 'Strong',
+  خفيفة_وزن: 'Lightweight',
+  ضد: 'Against',
+  مقاوم: 'Resistant',
+  قابل: 'Suitable',
+  شحن_مجاني: 'Free Shipping',
+  استبدال: 'Exchange',
+  إرجاع: 'Return',
   مقاسات_متعددة: 'Multiple Sizes',
 };
 
 function normKey(s: string): string {
-  return s.replace(/[ً-ٰٟـ]/g, '')
-    .replace(/[إأآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
-    .replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').toLowerCase().trim();
+  return s
+    .replace(/[ً-ٰٟـ]/g, '')
+    .replace(/[إأآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .toLowerCase()
+    .trim();
 }
 
 const WORDS_NORM = new Map<string, string>();
 for (const [ar, en] of Object.entries(WORDS)) WORDS_NORM.set(normKey(ar), en);
-const PHRASES_NORM = PHRASES
-  .map(([ar, en]) => [normKey(ar), en] as [string, string])
-  .sort((a, b) => b[0].length - a[0].length);
+const PHRASES_NORM = PHRASES.map(
+  ([ar, en]) => [normKey(ar), en] as [string, string],
+).sort((a, b) => b[0].length - a[0].length);
 const EN_TO_AR = new Map<string, string>();
 for (const [ar, en] of [...PHRASES, ...Object.entries(WORDS)]) {
   const k = en.toLowerCase();
@@ -292,12 +826,50 @@ const EN_PHRASES = [...EN_TO_AR.entries()]
   .sort((a, b) => b[0].length - a[0].length);
 
 const CHAR_EN: Record<string, string> = {
-  ا: 'a', أ: 'a', إ: 'i', آ: 'a', ب: 'b', ت: 't', ث: 'th', ج: 'j',
-  ح: 'h', خ: 'kh', د: 'd', ذ: 'z', ر: 'r', ز: 'z', س: 's', ش: 'sh',
-  ص: 's', ض: 'd', ط: 't', ظ: 'z', ع: "'", غ: 'gh', ف: 'f', ق: 'q',
-  ك: 'k', ل: 'l', م: 'm', ن: 'n', ه: 'h', ة: 'a', و: 'w', ؤ: 'w',
-  ي: 'y', ى: 'a', ئ: 'y', ء: "'", 'َ': 'a', 'ُ': 'u', 'ِ': 'i',
-  'ْ': '', 'ً': 'an', 'ٌ': 'un', 'ٍ': 'in', 'ـ': '',
+  ا: 'a',
+  أ: 'a',
+  إ: 'i',
+  آ: 'a',
+  ب: 'b',
+  ت: 't',
+  ث: 'th',
+  ج: 'j',
+  ح: 'h',
+  خ: 'kh',
+  د: 'd',
+  ذ: 'z',
+  ر: 'r',
+  ز: 'z',
+  س: 's',
+  ش: 'sh',
+  ص: 's',
+  ض: 'd',
+  ط: 't',
+  ظ: 'z',
+  ع: "'",
+  غ: 'gh',
+  ف: 'f',
+  ق: 'q',
+  ك: 'k',
+  ل: 'l',
+  م: 'm',
+  ن: 'n',
+  ه: 'h',
+  ة: 'a',
+  و: 'w',
+  ؤ: 'w',
+  ي: 'y',
+  ى: 'a',
+  ئ: 'y',
+  ء: "'",
+  'َ': 'a',
+  'ُ': 'u',
+  'ِ': 'i',
+  'ْ': '',
+  'ً': 'an',
+  'ٌ': 'un',
+  'ٍ': 'in',
+  ـ: '',
 };
 
 /** نطق كلمة عربية بحروف لاتينية (أسماء/ماركات — لا ترجمة معنى). */
@@ -305,13 +877,25 @@ export function transliterateArWord(word: string): string {
   let w = word.trim();
   if (!w || !/[؀-ۿ]/.test(w)) return w;
   let prefix = '';
-  if (w.startsWith('ال') && w.length > 3) { prefix = 'Al-'; w = w.slice(2); }
-  else if (w.startsWith('وال') && w.length > 4) { prefix = 'Wal-'; w = w.slice(3); }
+  if (w.startsWith('ال') && w.length > 3) {
+    prefix = 'Al-';
+    w = w.slice(2);
+  } else if (w.startsWith('وال') && w.length > 4) {
+    prefix = 'Wal-';
+    w = w.slice(3);
+  }
   let out = '';
   for (let i = 0; i < w.length; i++) {
     const ch = w[i];
-    if (ch === 'ّ') { if (out) out += out[out.length - 1]; continue; }
-    if (ch === 'ي' && w[i + 1] === 'ة' && i === w.length - 2) { out += 'ya'; i++; continue; }
+    if (ch === 'ّ') {
+      if (out) out += out[out.length - 1];
+      continue;
+    }
+    if (ch === 'ي' && w[i + 1] === 'ة' && i === w.length - 2) {
+      out += 'ya';
+      i++;
+      continue;
+    }
     out += CHAR_EN[ch] ?? ch;
   }
   out = out.replace(/''/g, "'").replace(/^'+/, '').replace(/'+$/, '');
@@ -329,7 +913,8 @@ export function detectContentLang(text?: string | null): 'ar' | 'en' | 'none' {
 
 /** أرقام عربية مشرقية -> غربية (القيمة نفسها، الشكل بس). */
 function westernDigits(s: string): string {
-  return s.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+  return s
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
     .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
 }
 
@@ -341,7 +926,8 @@ export function translateArToEn(text?: string | null): string {
   // تبقى iphone) قبل التطبيع اللي بيصغّر الحروف.
   const latinSlots: string[] = [];
   const protectedSrc = src.replace(/[A-Za-z][A-Za-z0-9+.-]*/g, (m) => {
-    const idx = latinSlots.length; latinSlots.push(m);
+    const idx = latinSlots.length;
+    latinSlots.push(m);
     return `\u0003${idx}\u0004`;
   });
   // عبارات أولًا على النص المطبع، مع الحفاظ على الفواصل والأرقام.
@@ -352,58 +938,85 @@ export function translateArToEn(text?: string | null): string {
     while (work.includes(needle)) {
       const idx = slots.length;
       slots.push(en);
-      work = work.replace(needle, ` \u0001${idx}\u0002 `);
+      work = work.replace(needle, ` ${SLOT_A}${idx}${SLOT_B} `);
     }
   }
   const toks = work.trim().split(/\s+/);
-  const out = toks.map((tok, ti) => {
-    const m = tok.match(/^\u0001(\d+)\u0002([.,،:;!?؟()\-/]*)$/);
-    if (m) return slots[Number(m[1])] + m[2].replace(/،/g, ',').replace(/؟/g, '?');
-    // فصل علامات الترقيم عن الكلمة
-    const pm = tok.match(/^([("«]*)(.*?)([)"».,،:;!?؟\-/]*)$/);
-    const lead = pm?.[1] ?? ''; const core = pm?.[2] ?? tok;
-    const trail = (pm?.[3] ?? '').replace(/،/g, ',').replace(/؟/g, '?');
-    if (!core) return lead + trail;
-    if (core.includes('\u0003')) return lead + core + trail;
-    if (!/[؀-ۿ]/.test(core)) return lead + westernDigits(core) + trail;
-    // R3: number glued to a unit («120م», «5كجم») keeps its value.
-    const glued = core.match(/^([\d٠-٩]+)(م²|م٢|كجم|جم|مل|سم|م|لتر|كيلو)$/);
-    if (glued) {
-      const unit = { 'م': 'm', 'م²': 'm²', 'م٢': 'm²', 'كجم': 'kg', 'جم': 'g', 'مل': 'ml', 'سم': 'cm', 'لتر': 'liter', 'كيلو': 'kilo' }[glued[2]];
-      return lead + westernDigits(glued[1]) + ' ' + unit + trail;
-    }
-    // «30 ساعة» is hours, not a wrist watch (ساعة يد stays a phrase).
-    if (normKey(core) === 'ساعه' && ti > 0 && /^[\d٠-٩]/.test(toks[ti - 1])) {
-      return lead + 'hours' + trail;
-    }
-    const bare = core.startsWith('ال') && core.length > 3 ? core.slice(2) : core;
-    const hit = WORDS_NORM.get(normKey(core)) ?? WORDS_NORM.get(normKey(bare));
-    if (hit) return lead + hit + trail;
-    // «بالـ/للـ/والـ» + كلمة معروفة (والباقي قد يحمل «ال» بنفسه)
-    const pref = core.match(/^(بال|لل|وال|فال)(.+)$/);
-    if (pref) {
-      const rest = pref[2].startsWith('ال') && pref[2].length > 3 ? pref[2].slice(2) : pref[2];
-      const h2 = WORDS_NORM.get(normKey(pref[2])) ?? WORDS_NORM.get(normKey(rest));
-      if (h2) return lead + h2 + trail;
-    }
-    // R3: conjunction و glued to a known word («وكفتة وريش وسلطات»)
-    // and ب/ل glued to a known word («بقصّة», «للطهي» via لل above).
-    if (core.length > 2 && core.startsWith('و')) {
-      const rest = core.slice(1);
-      const restBare = rest.startsWith('ال') && rest.length > 3 ? rest.slice(2) : rest;
-      const h3 = WORDS_NORM.get(normKey(rest)) ?? WORDS_NORM.get(normKey(restBare));
-      if (h3) return lead + 'and ' + h3 + trail;
-    }
-    if (core.length > 2 && (core.startsWith('ب') || core.startsWith('ل'))) {
-      const rest = core.slice(1);
-      const restBare = rest.startsWith('ال') && rest.length > 3 ? rest.slice(2) : rest;
-      const h4 = WORDS_NORM.get(normKey(rest)) ?? WORDS_NORM.get(normKey(restBare));
-      if (h4) return lead + (core.startsWith('ب') ? 'with ' : 'for ') + h4 + trail;
-    }
-    return lead + transliterateArWord(core) + trail;
-  }).join(' ');
-  return westernDigits(out).replace(/\s+/g, ' ').trim()
-    .replace(/\u0003(\d+)\u0004/g, (_m, i) => latinSlots[Number(i)] ?? '');
+  const out = toks
+    .map((tok, ti) => {
+      const m = tok.match(SLOT_AB_RE);
+      if (m)
+        return slots[Number(m[1])] + m[2].replace(/،/g, ',').replace(/؟/g, '?');
+      // فصل علامات الترقيم عن الكلمة
+      const pm = tok.match(/^([("«]*)(.*?)([)"».,،:;!?؟\-/]*)$/);
+      const lead = pm?.[1] ?? '';
+      const core = pm?.[2] ?? tok;
+      const trail = (pm?.[3] ?? '').replace(/،/g, ',').replace(/؟/g, '?');
+      if (!core) return lead + trail;
+      if (core.includes(SLOT_C)) return lead + core + trail;
+      if (!/[؀-ۿ]/.test(core)) return lead + westernDigits(core) + trail;
+      // R3: number glued to a unit («120م», «5كجم») keeps its value.
+      const glued = core.match(/^([\d٠-٩]+)(م²|م٢|كجم|جم|مل|سم|م|لتر|كيلو)$/);
+      if (glued) {
+        const unit = {
+          م: 'm',
+          'م²': 'm²',
+          م٢: 'm²',
+          كجم: 'kg',
+          جم: 'g',
+          مل: 'ml',
+          سم: 'cm',
+          لتر: 'liter',
+          كيلو: 'kilo',
+        }[glued[2]];
+        return lead + westernDigits(glued[1]) + ' ' + unit + trail;
+      }
+      // «30 ساعة» is hours, not a wrist watch (ساعة يد stays a phrase).
+      if (normKey(core) === 'ساعه' && ti > 0 && /^[\d٠-٩]/.test(toks[ti - 1])) {
+        return lead + 'hours' + trail;
+      }
+      const bare =
+        core.startsWith('ال') && core.length > 3 ? core.slice(2) : core;
+      const hit =
+        WORDS_NORM.get(normKey(core)) ?? WORDS_NORM.get(normKey(bare));
+      if (hit) return lead + hit + trail;
+      // «بالـ/للـ/والـ» + كلمة معروفة (والباقي قد يحمل «ال» بنفسه)
+      const pref = core.match(/^(بال|لل|وال|فال)(.+)$/);
+      if (pref) {
+        const rest =
+          pref[2].startsWith('ال') && pref[2].length > 3
+            ? pref[2].slice(2)
+            : pref[2];
+        const h2 =
+          WORDS_NORM.get(normKey(pref[2])) ?? WORDS_NORM.get(normKey(rest));
+        if (h2) return lead + h2 + trail;
+      }
+      // R3: conjunction و glued to a known word («وكفتة وريش وسلطات»)
+      // and ب/ل glued to a known word («بقصّة», «للطهي» via لل above).
+      if (core.length > 2 && core.startsWith('و')) {
+        const rest = core.slice(1);
+        const restBare =
+          rest.startsWith('ال') && rest.length > 3 ? rest.slice(2) : rest;
+        const h3 =
+          WORDS_NORM.get(normKey(rest)) ?? WORDS_NORM.get(normKey(restBare));
+        if (h3) return lead + 'and ' + h3 + trail;
+      }
+      if (core.length > 2 && (core.startsWith('ب') || core.startsWith('ل'))) {
+        const rest = core.slice(1);
+        const restBare =
+          rest.startsWith('ال') && rest.length > 3 ? rest.slice(2) : rest;
+        const h4 =
+          WORDS_NORM.get(normKey(rest)) ?? WORDS_NORM.get(normKey(restBare));
+        if (h4)
+          return lead + (core.startsWith('ب') ? 'with ' : 'for ') + h4 + trail;
+      }
+      return lead + transliterateArWord(core) + trail;
+    })
+    .join(' ');
+  return westernDigits(out)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(SLOT_CD_RE, (_m, i) => latinSlots[Number(i)] ?? '');
 }
 
 export function translateEnToAr(text?: string | null): string {
@@ -413,7 +1026,8 @@ export function translateEnToAr(text?: string | null): string {
   // نص مخلوط: الكلمات العربية تفضل كما هي لا تُعاد ترجمتها/تتكسر.
   const arabicSlots: string[] = [];
   const protectedSrc = src.replace(/[\u0600-\u06FF]+/g, (m) => {
-    const idx = arabicSlots.length; arabicSlots.push(m);
+    const idx = arabicSlots.length;
+    arabicSlots.push(m);
     return `\u0003${idx}\u0004`;
   });
   let work = ` ${protectedSrc.toLowerCase()} `;
@@ -423,28 +1037,44 @@ export function translateEnToAr(text?: string | null): string {
     while (work.includes(needle)) {
       const idx = slots.length;
       slots.push(ar);
-      work = work.replace(needle, ` \u0001${idx}\u0002 `);
+      work = work.replace(needle, ` ${SLOT_A}${idx}${SLOT_B} `);
     }
   }
-  const out = work.trim().split(/\s+/).map((tok) => {
-    const m = tok.match(/^\u0001(\d+)\u0002([.,:;!?()\-/]*)$/);
-    if (m) return slots[Number(m[1])] + m[2];
-    const pm = tok.match(/^([("]*)(.*?)([)".,:;!?\-/]*)$/);
-    const lead = pm?.[1] ?? ''; const core = pm?.[2] ?? tok; const trail = pm?.[3] ?? '';
-    if (!core) return lead + trail;
-    if (core.includes('\u0003')) return lead + core + trail;
-    const hit = EN_TO_AR.get(core.toLowerCase());
-    // مجهول = ماركة/اسم علم: يفضل كما كتبه صاحبه بحروفه الأصلية.
-    if (!hit) {
-      const orig = src.split(/\s+/).find(
-        (w) => w.replace(/[^A-Za-z0-9]/g, '').toLowerCase()
-          === core.replace(/[^A-Za-z0-9]/g, '').toLowerCase());
-      return lead + (orig ? orig.replace(/^[("]+|[)".,:;!?\-/]+$/g, '') : core) + trail;
-    }
-    return lead + hit + trail;
-  }).join(' ');
-  return out.replace(/\s+/g, ' ').trim()
-    .replace(/\u0003(\d+)\u0004/g, (_m, i) => arabicSlots[Number(i)] ?? '');
+  const out = work
+    .trim()
+    .split(/\s+/)
+    .map((tok) => {
+      const m = tok.match(SLOT_AB_EN_RE);
+      if (m) return slots[Number(m[1])] + m[2];
+      const pm = tok.match(/^([("]*)(.*?)([)".,:;!?\-/]*)$/);
+      const lead = pm?.[1] ?? '';
+      const core = pm?.[2] ?? tok;
+      const trail = pm?.[3] ?? '';
+      if (!core) return lead + trail;
+      if (core.includes(SLOT_C)) return lead + core + trail;
+      const hit = EN_TO_AR.get(core.toLowerCase());
+      // مجهول = ماركة/اسم علم: يفضل كما كتبه صاحبه بحروفه الأصلية.
+      if (!hit) {
+        const orig = src
+          .split(/\s+/)
+          .find(
+            (w) =>
+              w.replace(/[^A-Za-z0-9]/g, '').toLowerCase() ===
+              core.replace(/[^A-Za-z0-9]/g, '').toLowerCase(),
+          );
+        return (
+          lead +
+          (orig ? orig.replace(/^[("]+|[)".,:;!?\-/]+$/g, '') : core) +
+          trail
+        );
+      }
+      return lead + hit + trail;
+    })
+    .join(' ');
+  return out
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(SLOT_CD_RE, (_m, i) => arabicSlots[Number(i)] ?? '');
 }
 
 /**
@@ -456,26 +1086,32 @@ export function translateEnToAr(text?: string | null): string {
  * تقنيًا في دورة الحياة لو حصل المستحيل، بس عمليًا صفر.
  */
 export function ensureLocalTranslation(
-  text: string | null | undefined, targetLang: 'ar' | 'en',
+  text: string | null | undefined,
+  targetLang: 'ar' | 'en',
 ): string {
   const src = String(text ?? '').trim();
   if (!src) return '';
-  const attempts: Array<() => string> = targetLang === 'en'
-    ? [
-      () => translateArToEn(src),
-      () => src.split(/\s+/).map((tok) =>
-        /[\u0600-\u06FF]/.test(tok) ? transliterateArWord(tok) : tok).join(' '),
-      () => src,
-    ]
-    : [
-      () => translateEnToAr(src),
-      () => src,
-    ];
+  const attempts: Array<() => string> =
+    targetLang === 'en'
+      ? [
+          () => translateArToEn(src),
+          () =>
+            src
+              .split(/\s+/)
+              .map((tok) =>
+                /[\u0600-\u06FF]/.test(tok) ? transliterateArWord(tok) : tok,
+              )
+              .join(' '),
+          () => src,
+        ]
+      : [() => translateEnToAr(src), () => src];
   for (const attempt of attempts) {
     try {
       const out = String(attempt() ?? '').trim();
       if (out) return out;
-    } catch { /* إعادة المحاولة بالخطوة اللي بعدها */ }
+    } catch {
+      /* إعادة المحاولة بالخطوة اللي بعدها */
+    }
   }
   return src;
 }
@@ -498,7 +1134,10 @@ function arabicVersionOf(primary: string): string {
     : primary;
 }
 
-export interface BilingualPair { ar: string; en: string }
+export interface BilingualPair {
+  ar: string;
+  en: string;
+}
 
 /**
  * زوج (عربي مخزن، إنجليزي مخزن) من إدخال صاحب المحتوى أيًا كانت
@@ -508,13 +1147,14 @@ export interface BilingualPair { ar: string; en: string }
  * العربية نفسها إنجليزية والـen مختلفة: ar تتولد من الأصل).
  */
 export function bilingualPair(
-  primaryField?: string | null, enField?: string | null,
+  primaryField?: string | null,
+  enField?: string | null,
 ): BilingualPair {
   const primaryIn = String(primaryField ?? '').trim();
   const enIn = String(enField ?? '').trim();
   if (primaryIn && enIn) {
-    return detectContentLang(primaryIn) === 'en'
-      && detectContentLang(enIn) === 'en'
+    return detectContentLang(primaryIn) === 'en' &&
+      detectContentLang(enIn) === 'en'
       ? { ar: arabicVersionOf(primaryIn), en: enIn }
       : { ar: primaryIn, en: enIn };
   }
@@ -532,10 +1172,13 @@ export function bilingualPair(
  * لا يُمسح أبدًا. مسح جهة = إعادة توليد من الجهة التانية.
  */
 export function resolveBilingualUpdate(
-  oldAr: string | null | undefined, oldEn: string | null | undefined,
-  newAr: string | null | undefined, newEn: string | null | undefined,
+  oldAr: string | null | undefined,
+  oldEn: string | null | undefined,
+  newAr: string | null | undefined,
+  newEn: string | null | undefined,
 ): BilingualPair {
-  const oAr = String(oldAr ?? '').trim(); const oEn = String(oldEn ?? '').trim();
+  const oAr = String(oldAr ?? '').trim();
+  const oEn = String(oldEn ?? '').trim();
   const arProvided = newAr !== undefined && newAr !== null;
   const enProvided = newEn !== undefined && newEn !== null;
   const nAr = arProvided ? String(newAr).trim() : oAr;
@@ -545,9 +1188,12 @@ export function resolveBilingualUpdate(
   }
   if (arProvided && nAr !== oAr) {
     if (!nAr) return { ar: nEn ? arabicVersionOf(nEn) : '', en: nEn };
-    const enWasAuto = !oEn || oEn === englishVersionOf(oAr)
-      || oAr === arabicVersionOf(oEn);
-    return { ar: arabicVersionOf(nAr), en: enWasAuto ? englishVersionOf(nAr) : oEn };
+    const enWasAuto =
+      !oEn || oEn === englishVersionOf(oAr) || oAr === arabicVersionOf(oEn);
+    return {
+      ar: arabicVersionOf(nAr),
+      en: enWasAuto ? englishVersionOf(nAr) : oEn,
+    };
   }
   if (enProvided && nEn !== oEn) {
     if (!nEn) return { ar: nAr, en: nAr ? englishVersionOf(nAr) : '' };
@@ -605,12 +1251,19 @@ export function applyContentI18n(
   for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
     const arKey = arabicTwinKey(primaryKey);
     if (!(enKey in entity) && !(old && enKey in old)) continue;
-    if (!(primaryKey in entity) && !(arKey in entity)
-      && !(old && (primaryKey in old || arKey in old))) continue;
+    if (
+      !(primaryKey in entity) &&
+      !(arKey in entity) &&
+      !(old && (primaryKey in old || arKey in old))
+    )
+      continue;
     const curPrimary = entity[primaryKey] as string | null | undefined;
     const curAr = entity[arKey] as string | null | undefined;
     const curEn = entity[enKey] as string | null | undefined;
-    if ([curPrimary, curAr, curEn].some((v) => typeof v !== 'string' && v != null)) continue;
+    if (
+      [curPrimary, curAr, curEn].some((v) => typeof v !== 'string' && v != null)
+    )
+      continue;
     const primary = String(curPrimary ?? '').trim();
     const arIn = String(curAr ?? '').trim();
     const enIn = String(curEn ?? '').trim();
@@ -619,44 +1272,74 @@ export function applyContentI18n(
     // صف قديم أصلُه إنجليزي وتوأمه العربي فاضي/إنجليزي: يتولد دلوقتي.
     const pair = old
       ? resolveBilingualUpdate(
-        (old[arKey] as string | null) ?? (old[primaryKey] as string | null),
-        old[enKey] as string | null,
-        arKey === primaryKey ? curPrimary : (arIn || primary),
-        curEn)
-      : bilingualPair(arKey === primaryKey ? primary : (arIn || primary), enIn);
+          (old[arKey] as string | null) ?? (old[primaryKey] as string | null),
+          old[enKey] as string | null,
+          arKey === primaryKey ? curPrimary : arIn || primary,
+          curEn,
+        )
+      : bilingualPair(arKey === primaryKey ? primary : arIn || primary, enIn);
     // لما الأصل غير *Ar ومكتوب إنجليزي والتوأم العربي جاي من
     // النموذج فاضي: pair.ar مولدة من الأصل (arIn||primary) صح.
     // ولما التوأم عربي يدوي والأصل إنجليزي: يفضل اليدوي.
     let arOut = pair.ar;
     // الأصل نفسه اتغير والتوأم العربي ثابت من الصف القديم وكان
     // مولدًا منه: يتجدد من الأصل الجديد (اليدوي المختلف يفضل).
-    if (old && arKey !== primaryKey && primary
-      && primary !== String(old[primaryKey] ?? '').trim()
-      && arIn === String(old[arKey] ?? '').trim()
-      && (!arIn || arIn === arabicVersionOf(String(old[primaryKey] ?? ''))
-        || arIn === arabicVersionOf(String(old[enKey] ?? '')))) {
+    if (
+      old &&
+      arKey !== primaryKey &&
+      primary &&
+      primary !== scalarText(old[primaryKey]).trim() &&
+      arIn === scalarText(old[arKey]).trim() &&
+      (!arIn ||
+        arIn === arabicVersionOf(scalarText(old[primaryKey])) ||
+        arIn === arabicVersionOf(scalarText(old[enKey])))
+    ) {
       arOut = arabicVersionOf(primary);
     }
-    if (arKey !== primaryKey && arIn && detectContentLang(arIn) === 'ar'
-      && primary && detectContentLang(primary) === 'en' && !old) {
+    if (
+      arKey !== primaryKey &&
+      arIn &&
+      detectContentLang(arIn) === 'ar' &&
+      primary &&
+      detectContentLang(primary) === 'en' &&
+      !old
+    ) {
       arOut = arIn;
     }
-    if (arOut && arOut !== arIn
-      && !(curAr == null && !(arKey in entity) && old
-        && arOut === String(old[arKey] ?? '').trim())) {
+    if (
+      arOut &&
+      arOut !== arIn &&
+      !(
+        curAr == null &&
+        !(arKey in entity) &&
+        old &&
+        arOut === scalarText(old[arKey]).trim()
+      )
+    ) {
       entity[arKey] = arOut;
     }
     let enOut = pair.en || (primary ? englishVersionOf(primary) : '');
-    if (old && primary
-      && primary !== String(old[primaryKey] ?? '').trim()
-      && enIn === String(old[enKey] ?? '').trim()
-      && (!enIn || enIn === englishVersionOf(String(old[primaryKey] ?? ''))
-        || enIn === englishVersionOf(String(old[arKey] ?? '')))) {
+    if (
+      old &&
+      primary &&
+      primary !== scalarText(old[primaryKey]).trim() &&
+      enIn === scalarText(old[enKey]).trim() &&
+      (!enIn ||
+        enIn === englishVersionOf(scalarText(old[primaryKey])) ||
+        enIn === englishVersionOf(scalarText(old[arKey])))
+    ) {
       enOut = englishVersionOf(primary);
     }
-    if (enOut && enOut !== enIn
-      && !(curEn == null && !(enKey in entity) && old
-        && enOut === String(old[enKey] ?? '').trim())) {
+    if (
+      enOut &&
+      enOut !== enIn &&
+      !(
+        curEn == null &&
+        !(enKey in entity) &&
+        old &&
+        enOut === scalarText(old[enKey]).trim()
+      )
+    ) {
       entity[enKey] = enOut;
     }
   }
@@ -670,21 +1353,28 @@ export function applyContentI18n(
  * owner's original text are never modified, and a manually written
  * translation is never overwritten — only empty sides are filled.
  */
-export function fillContentI18nOnRead<T extends Record<string, unknown>>(row: T): T {
+export function fillContentI18nOnRead<T extends Record<string, unknown>>(
+  row: T,
+): T {
   if (!row || typeof row !== 'object') return row;
   const out: Record<string, unknown> = { ...row };
   for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
     const arKey = arabicTwinKey(primaryKey);
-    const primary = typeof out[primaryKey] === 'string' ? (out[primaryKey]).trim() : '';
-    const arIn = typeof out[arKey] === 'string' ? (out[arKey]).trim() : '';
-    const enIn = typeof out[enKey] === 'string' ? (out[enKey]).trim() : '';
+    const primary =
+      typeof out[primaryKey] === 'string' ? out[primaryKey].trim() : '';
+    const arIn = typeof out[arKey] === 'string' ? out[arKey].trim() : '';
+    const enIn = typeof out[enKey] === 'string' ? out[enKey].trim() : '';
     const source = primary || arIn;
     if (!source && !enIn) continue;
     if (!enIn && source) {
       out[enKey] = englishVersionOf(source) || null;
     }
-    if (!arIn && arKey !== primaryKey && (primary || enIn)
-      && detectContentLang(primary || enIn) === 'en') {
+    if (
+      !arIn &&
+      arKey !== primaryKey &&
+      (primary || enIn) &&
+      detectContentLang(primary || enIn) === 'en'
+    ) {
       out[arKey] = arabicVersionOf(primary || enIn) || null;
     }
   }
