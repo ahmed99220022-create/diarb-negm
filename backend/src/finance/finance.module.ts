@@ -261,6 +261,20 @@ interface FinanceScope {
   scopedReportsDelegate?: boolean;
 }
 
+interface DeliveryCourierRow {
+  courierId: string; userId: string; name: string;
+  companyId: string | null; companyName: string | null;
+  affiliationLabel: string; freelance: boolean;
+  deliveredCount: number; feesEarned: number;
+  cashHeldOwed: number; netPosition: number;
+}
+interface DeliveryCompanySection {
+  companyId: string | null; companyName: string;
+  vendorId: string | null; ownerUserId: string | null;
+  couriers: DeliveryCourierRow[];
+  totals: { deliveredCount: number; feesEarned: number; cashHeldOwed: number };
+}
+
 export interface ReportLine extends LineMoney {
   kind: 'order' | 'booking' | 'delivery' | 'subscription' | 'commission' | 'ad';
   no: string;
@@ -431,7 +445,7 @@ export class FinanceService {
         // paid subscription amount when known, else plan price.
         priceMonthly: (() => {
           const mine = subPayRows.filter((p) => p.vendorId === s.vendorId && Number(p.amount) > 0)
-            .sort((a, b) => new Date(b.paidAt as any).getTime() - new Date(a.paidAt as any).getTime());
+            .sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
           return mine.length ? Number(mine[0].amount) : (plan ? Number(plan.priceMonthly) : null);
         })(),
         // عمولة-فقط: لا اشتراك مستحق — لا يُخترع له توقع بسعر الباقة.
@@ -801,7 +815,8 @@ export class FinanceService {
     range: { from: string | null; to: string | null },
   ) {
     const empty = {
-      companies: [] as any[], freelance: [] as any[],
+      companies: [] as DeliveryCompanySection[],
+      freelance: [] as DeliveryCourierRow[],
       totals: { deliveredCount: 0, feesEarned: 0, cashHeldOwed: 0, companyFees: 0, freelanceFees: 0 },
     };
     if (scope.kind === 'customer') return empty;
@@ -959,6 +974,7 @@ export class FinanceService {
     const bookingList = await this.bookings.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
     // الحجوزات اليتيمة (vendorId null — G1) تُنسب عبر المورد، كما
     // يفعل التقرير، حتى لا تضيع مبيعاتها من الحساب.
+    const resolvedVendorByBooking = new Map<string, string>();
     const orphanBookings = await this.bookings.find({ where: { vendorId: IsNull() } });
     if (orphanBookings.length) {
       const resIds = [...new Set(orphanBookings.map((b) => b.resourceId).filter((x): x is string => !!x))];
@@ -969,7 +985,7 @@ export class FinanceService {
       for (const b of orphanBookings) {
         const vId = b.resourceId ? resById.get(b.resourceId)?.vendorId : null;
         if (vId && vendorIds.includes(vId)) {
-          (b as any)._resolvedVendorId = vId;
+          resolvedVendorByBooking.set(b.id, vId);
           bookingList.push(b);
         }
       }
@@ -1005,7 +1021,7 @@ export class FinanceService {
         sales = round2(sales + m.paid);
         returns = round2(returns + m.refunded);
       }
-      for (const b of bookingList.filter((b) => (b.vendorId ?? null) === vid || (b as any)._resolvedVendorId === vid)) {
+      for (const b of bookingList.filter((b) => (b.vendorId ?? null) === vid || resolvedVendorByBooking.get(b.id) === vid)) {
         const m = bookingMoney({
           status: b.status, paymentStatus: b.paymentStatus,
           totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),

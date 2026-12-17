@@ -264,15 +264,17 @@ export function paymentDetailForMethod(
       // Audit R1-A (F-A1): a legacy NESTED bankAccount object must
       // never be returned as `value`. Emit only the account-number
       // string (+ bank name + holder name as flat fields).
-      const raw: any = (d as any).bankAccount;
-      const num = typeof raw === 'string' ? raw : (raw && typeof raw === 'object' ? raw.accountNumber : null);
+      const raw: unknown = d.bankAccount;
+      const nested = raw && typeof raw === 'object'
+        ? raw as { accountNumber?: unknown; bankName?: unknown; accountHolderName?: unknown } : null;
+      const num = typeof raw === 'string' ? raw : nested?.accountNumber;
       if (!num || typeof num !== 'string') return null;
       const out: { method: PaymentMethod; label: string; value: string; bankName?: string; bankAccountName?: string } =
         { method, label: 'Bank account', value: num };
-      const bn = (d.bankName?.trim()) || (raw && typeof raw === 'object' && typeof raw.bankName === 'string' ? raw.bankName.trim() : '');
+      const bn = (d.bankName?.trim()) || (typeof nested?.bankName === 'string' ? nested.bankName.trim() : '');
       if (bn) out.bankName = bn;
       const holder = (d.bankAccountName?.trim())
-        || (raw && typeof raw === 'object' && typeof raw.accountHolderName === 'string' ? raw.accountHolderName.trim() : '');
+        || (typeof nested?.accountHolderName === 'string' ? nested.accountHolderName.trim() : '');
       if (holder) out.bankAccountName = holder;
       return out;
     }
@@ -299,10 +301,12 @@ export function paymentDetailNameForMethod(
     case 'orange_cash': return d.walletNames?.orange?.trim() || null;
     case 'instapay': return d.instapayName?.trim() || null;
     case 'bank_transfer': {
-      const raw: any = (d as any).bankAccount;
+      const raw: unknown = d.bankAccount;
+      const nested = raw && typeof raw === 'object'
+        ? raw as { accountHolderName?: unknown } : null;
       return d.bankAccountName?.trim()
-        || (raw && typeof raw === 'object' && typeof raw.accountHolderName === 'string'
-          ? raw.accountHolderName.trim() || null : null);
+        || (typeof nested?.accountHolderName === 'string'
+          ? nested.accountHolderName.trim() || null : null);
     }
     default: return null;
   }

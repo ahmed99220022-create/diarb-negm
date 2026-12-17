@@ -21,7 +21,7 @@
 // gated. Idempotent replays of an existing order/booking are never
 // gated either (callers check after their replay check).
 import { ForbiddenException } from '@nestjs/common';
-import { AuditLog } from './entities';
+import { AppConfig, AuditLog } from './entities';
 
 export const OWNER_OPTIONS_KEY = 'owner_options';
 
@@ -296,10 +296,12 @@ export function applyOwnerOptionUpdate(
  *  news_section base in step so the two can never diverge. */
 export async function syncNewsSectionBase(
   repo: {
-    findOne(opts: { where: { key: string } }): Promise<any>;
-    save(row: any): Promise<any>;
-    create(partial: any): any;
-    manager?: { save(entity: any, row: any): Promise<any> };
+    findOne(opts: { where: { key: string } }): Promise<AppConfig | null>;
+    save(row: AppConfig): Promise<AppConfig>;
+    create(partial: Partial<AppConfig>): AppConfig;
+    manager?: {
+      save(entity: typeof AuditLog, row: Partial<AuditLog>): Promise<AuditLog>;
+    };
   },
   visible: boolean, actorId: string | null,
 ): Promise<void> {

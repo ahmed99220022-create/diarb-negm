@@ -1113,10 +1113,10 @@ export class PushService {
       await repo.save(row);
       return { subscribed: true, endpoint, updated: false };
     };
-    const manager: any = (this.subs as any).manager;
+    const manager = this.subs.manager;
     if (manager && typeof manager.transaction === 'function'
       && typeof manager.query === 'function') {
-      return manager.transaction(async (tx: any) => {
+      return manager.transaction(async (tx) => {
         await tx.query(
           'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
           [`push-subscribe:user:${userId}`],

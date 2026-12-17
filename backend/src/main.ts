@@ -388,7 +388,7 @@ async function bootstrap() {
     limit: '2mb',
     // Audit-api-edge (LOW): retain the raw body so the WhatsApp
     // webhook can verify Meta's X-Hub-Signature-256 HMAC.
-    verify: (req: any, _res: any, buf: Buffer) => { req.rawBody = buf; },
+    verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => { req.rawBody = buf; },
   }));
   // AUDIT-PERF: لا تركّب middleware ضغط تاني هنا. كان فيه httpCompression
   // (Team16) بعد httpPerf: بيضغط gzipSync وبيحط private,no-cache +
@@ -441,7 +441,14 @@ async function bootstrap() {
   // Same limits/windows; fixed window anchored at first hit instead
   // of sliding. Flag off = the exact in-process guard below.
   const authLimiter = rateStore ? sharedLimiter() : null;
-  app.use('/auth', (req: any, res: any, next: () => void) => {
+  app.use('/auth', (
+    req: { path?: string; ip?: string; socket?: { remoteAddress?: string } },
+    res: {
+      set(name: string, value: string): unknown;
+      status(code: number): { json(body: unknown): unknown };
+    },
+    next: () => void,
+  ) => {
     // Audit-api-edge M4: Express routes trailing-slash / case /
     // encoded variants to the same handler — match them too.
     const authPath = normalizePathForRateLimit(req.path ?? '');
@@ -857,7 +864,12 @@ async function bootstrap() {
   try {
     const ds = app.get(DataSource);
     registerGaugeProvider('db_pool', () => {
-      const pool: any = (ds.driver as any)?.master;
+      const pool = (ds.driver as unknown as {
+        master?: {
+          totalCount?: unknown; idleCount?: unknown;
+          waitingCount?: unknown; options?: { max?: unknown };
+        };
+      })?.master;
       if (!pool) return { total: null, idle: null, waiting: null, max: null };
       const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
       return {

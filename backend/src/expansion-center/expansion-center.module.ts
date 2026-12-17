@@ -266,9 +266,11 @@ export class ExpansionCenterService {
             allowLoopback: isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
           }).then((r) => ({ status: r.status, body: r.body.toString('utf8') }));
       if (def.testKind === 'backend_health') {
-        let body: any = null;
-        try { body = JSON.parse(result.body); } catch { body = null; }
-        return result.status >= 200 && result.status < 300 && body?.status === 'ok'
+        let body: unknown = null;
+        try { body = JSON.parse(result.body) as unknown; } catch { body = null; }
+        const healthy = !!body && typeof body === 'object'
+          && (body as { status?: unknown }).status === 'ok';
+        return result.status >= 200 && result.status < 300 && healthy
           ? { ok: true, messageAr: 'الخادم الجديد رد على فحص الصحة بنجاح.' }
           : { ok: false, messageAr: 'الخادم الجديد ما ردش بصحة سليمة — الشغال الحالي ما اتغيرش.' };
       }

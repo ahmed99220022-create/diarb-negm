@@ -326,7 +326,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     };
     runOnce();
     const t = setInterval(runOnce, ms);
-    if (typeof (t as any)?.unref === 'function') (t as any).unref();
+    t.unref?.();
     this.intervalTimers.set(name, t);
   }
   unregisterIntervalTask(name: string) {
@@ -381,7 +381,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       });
     }, delay);
     // Don't keep the process alive for the timer alone in tests.
-    if (typeof (this.timer as any)?.unref === 'function') (this.timer as any).unref();
+    this.timer?.unref?.();
   }
   // أوقف المؤقّت اليومي (للاختبارات والإغلاق النظيف).
   stop() {
@@ -482,8 +482,8 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             // رسوم على أيامها — لا إيقاف ولا تذكير اشتراك أثناءها
             // (إصلاح فلوس 2026-12-11؛ كان بيتحسب شهرها دينًا
             // ويتوقف النشاط بعد يوم السماح).
-            if ((vendor as any).activationState === 'trial'
-              && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= today)) continue;
+            if (vendor.activationState === 'trial'
+              && (!vendor.trialEndsAt || String(vendor.trialEndsAt).slice(0, 10) >= today)) continue;
             // A business the owner switched OFF himself is never
             // touched by the payment job (same rule as markCashPaid).
             if (vendor.status === 'suspended' && vendor.manuallySuspended) continue;
@@ -566,7 +566,12 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         // (vendorId, period) الفريد) جوه الخدمة، فالتشغيل
         // اليومي المتكرر بعد التسوية لا يكرر كشفًا ولا إشعارًا.
         const s = await this.people.runMonthlyCommissionSettlement();
-        report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting, alreadySettled: (s as any).alreadySettled ?? false, markerInitialized: (s as any).markerInitialized ?? false };
+        report.commissionSettlement = {
+          period: s.period, created: s.created, notified: s.notified,
+          skippedZero: s.skippedZero, skippedExisting: s.skippedExisting,
+          alreadySettled: s.alreadySettled ?? false,
+          markerInitialized: ('markerInitialized' in s ? s.markerInitialized : undefined) ?? false,
+        };
       } catch (e: unknown) {
         console.error('[daily-job] commission-settlement failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));
