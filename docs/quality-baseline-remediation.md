@@ -332,3 +332,25 @@ implied-eval typing, unused-var omissions.
 - Remaining: prettier in 28 large production modules
   (>400 lines, mail/mailer.service 536 up to commerce 17k) +
   spec files; full lint + gate on final merged SHA.
+
+## Batches 19-21 (continuation)
+- Prettier phased formatting of large production modules, two
+  files per batch, smallest first (28 files >400 lines remained
+  after batch 18): batch 19 mail/mailer.service.ts (536) +
+  finance/budget-receivables.ts (538); batch 20 http-cache.ts
+  (595) + observability.ts (614); batch 21 delivery-math.ts
+  (618) + role-permissions.ts (618). All six were pure
+  prettier findings (28/91/29/111/46/142), zero non-prettier
+  findings before or after; prettier --check clean and eslint
+  exit 0 zero findings on all six. No rule relaxed, no
+  eslint-disable, no wholesale reformat.
+- Tests: mailer.service + budget-receivables +
+  budget-receivables-notifications 48/48; http-cache +
+  observability + phase6-observability 33/33; delivery-math +
+  role-permissions + global-roles-permissions 107/107 (single
+  worker, --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: 22 unformatted non-spec production files
+  (subscription-scheduler.service, content-i18n, common, rbac,
+  main, seed, entities, product-excel + large modules up to
+  commerce) + spec files; full lint + gate on final merged SHA.
