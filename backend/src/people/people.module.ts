@@ -4865,8 +4865,15 @@ export class PeopleService {
     return {
       totalOwed: rows.reduce((a, r) => a + Number(r.owedAmount), 0),
       // R35 (settings C-D1) — platform-wide accrued commission still
-      // owed (Σ per-vendor commissionOwed).
-      totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
+      // owed (Σ per-vendor commissionOwed). P2 vertical slice
+      // (2026-12-17): summed over ALL approved activities, not just
+      // subscriber rows — a commission-only vendor's owed commission
+      // was invisible here (subscriberRows excludes him by design for
+      // subscription money, but his commission debt is real platform
+      // money and the dashboard alert reads this total).
+      totalCommissionOwed: round2(allRows
+        .filter((r) => r.vendorStatus !== 'pending' && r.vendorStatus !== 'rejected')
+        .reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0)),
       overdueCount: overdue.length,
       // Batch gaps: phase split of the same overdue rows.
       pendingGraceCount: overdue.filter((r: any) => r.phase === 'pending_grace').length,
