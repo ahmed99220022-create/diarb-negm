@@ -33,7 +33,7 @@ describe('Fix D §7: updateRole SSE resync', () => {
   const world = (roleName: string) => {
     const closeUser = jest.fn();
     const role = { id: ROLE_ID, name: roleName, permissions: ['a'], description: null };
-    const usersFind = jest.fn(async () => [{ id: 'h1' }, { id: 'h2' }, { id: 'h1' }]);
+    const usersFind = jest.fn(async (_q: { where: unknown[] }) => [{ id: 'h1' }, { id: 'h2' }, { id: 'h1' }]);
     const fakeThis: Record<string, unknown> = {
       assertGrantOwnerOnly: async () => undefined,
       ds: { query: async () => [{ authTimeAt: new Date(), stepUpRequired: false, revokedAt: null, expiresAt: new Date(Date.now() + 1e9), createdAt: new Date(), lastUsedAt: new Date(), userRole: 'admin' }] },

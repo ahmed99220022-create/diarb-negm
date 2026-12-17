@@ -1,0 +1,50 @@
+# Quality baseline remediation — phased (Hassan decision)
+
+Base: frozen candidate `a2f012f2`. Branch: `chore/quality-baseline-remediation`.
+No rule weakening, no wholesale reformat. Small reviewable batches, zero-fail
+tests per batch. No main merge / production / gate 4085475 contact.
+
+## Lint classification (measured batch 1 of clean build, 60 of 634 files)
+
+Source: clean-build lint log on a2f012f2 (first chunk only; full run OOM-killed
+under parallel load, so totals below are the measured chunk, NOT extrapolated
+as exact whole-repo counts). 7,075 parsed findings in 60 files
+(43 spec, 17 production).
+
+| Rule | Spec | Production | Class |
+|---|---:|---:|---|
+| prettier/prettier | 2179 | 2062 | formatting |
+| no-unsafe-member-access | 847 | 113 | unsafe (mostly test any) |
+| no-unsafe-assignment | 415 | 74 | unsafe |
+| no-unsafe-call | 426 | 10 | unsafe |
+| no-unsafe-argument (warn) | 339 | 14 | unsafe |
+| no-unsafe-return | 128 | 2 | unsafe |
+| require-await | 289 | 2 | test-mock shape |
+| no-unnecessary-type-assertion | 131 | 21 | hygiene |
+| no-base-to-string | 2 | 8 | real-risk candidate |
+| no-unused-vars | 3 | 7 | hygiene (destructuring omissions) |
+| no-control-regex | 0 | 2 | intentional sanitizers |
+| no-implied-eval | 1 | 0 | false positive (any-typed fn) |
+
+Interpretation: ~60% formatting; unsafe-* concentrated in spec mocks;
+production unsafe is a minority and mostly `unknown` config/JSON handling.
+Real-risk first: base-to-string on unknown, control-regex sanitizers,
+implied-eval typing, unused-var omissions.
+
+## Batch 1 (this branch)
+- tsc full: 22 spec errors fixed (possibly-undefined, mock call typing,
+  duplicate status key, nodenext .js dynamic imports, SettlementsService
+  ctor args, private notify access in spec, string|undefined).
+- Production real-risk (batch-1 files): String(unknown) replaced with
+  typeof guards (admin notify ids, CSV cells, storage path, backup key
+  material); control-char regexes replaced with /\p{Cc}/u (rejects a
+  superset); destructuring omissions voided (semantics preserved).
+- Formatting batch (small, reviewable): prettier on account-suspension
+  (.ts+.spec) and backup-crypto.ts only.
+
+## Remaining phased plan
+1. unsafe-* in production by module (admin/auth first), typed guards,
+   no `any` widening; spec unsafe later with typed mock helpers.
+2. require-await / unnecessary-assertion in spec, per directory.
+3. prettier per directory in small commits with affected-suite runs.
+4. Re-run full lint chunked on final SHA; full gate on merge SHA.

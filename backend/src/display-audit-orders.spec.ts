@@ -304,7 +304,7 @@ describe('4) vendor cancelling a partially_paid service booking reaches the serv
     const { ctx: c2, calls } = makeCtx();
     const sv = {
       id: 'sv1', serverId: 'srv-sv1', no: 'SV-1', title: 'خدمة', price: 1000,
-      status: 'confirmed', ...partial(),
+      ...partial(),
     };
     (c2.S.svcBookings as unknown[]).push(sv);
     c2.setSvcStatus('sv1' as never, 'cancelled' as never);
