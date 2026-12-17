@@ -31,13 +31,20 @@ const OID = '11111111-1111-4111-8111-111111111111';
 const VID = '22222222-2222-4222-8222-222222222222';
 const UID = '33333333-3333-4333-8333-333333333333';
 
-function svc<T>(Cls: new (...a: never[]) => T, fields: Record<string, unknown>): T {
-  const o = Object.create(Cls.prototype) as Record<string, unknown>;
+function svc<T>(
+  Cls: new (...a: never[]) => T,
+  fields: Record<string, unknown>,
+): T {
+  const o = Object.create(Cls.prototype as object) as Record<string, unknown>;
   Object.assign(o, fields);
   return o as T;
 }
 const dup23505 = () => {
-  const e = new QueryFailedError('insert', [], new Error('duplicate key') as never);
+  const e = new QueryFailedError(
+    'insert',
+    [],
+    new Error('duplicate key') as never,
+  );
   (e as unknown as { code: string }).code = '23505';
   return e;
 };
@@ -45,27 +52,43 @@ const dup23505 = () => {
 describe('Task-B Rx priceOrder piastre + conditional claim', () => {
   function build(updateAffected = 1) {
     const order: Record<string, unknown> = {
-      id: OID, vendorId: VID, userId: UID, orderNumber: 'RX1',
+      id: OID,
+      vendorId: VID,
+      userId: UID,
+      orderNumber: 'RX1',
       status: 'awaiting_payment_confirmation',
       paymentStatus: 'awaiting_payment_confirmation',
-      total: 0, subtotal: 0, notes: null,
+      total: 0,
+      subtotal: 0,
+      notes: null,
     };
     const updates: unknown[] = [];
     const s = svc(CommerceService, {
       orders: {
-        findOne: async () => ({ ...order }),
-        update: async (where: unknown, patch: Record<string, unknown>) => {
+        findOne: () => Promise.resolve({ ...order }),
+        update: (where: unknown, patch: Record<string, unknown>) => {
           updates.push([where, patch]);
           if (updateAffected) Object.assign(order, patch);
-          return { affected: updateAffected };
+          return Promise.resolve({ affected: updateAffected });
         },
-        save: async () => { throw new Error('full-entity save must not be used'); },
-        manager: { save: async () => ({}) },
+        save: () => {
+          try {
+            throw new Error('full-entity save must not be used');
+          } catch (__err) {
+            return Promise.reject(
+              __err instanceof Error ? __err : new Error('unknown error'),
+            );
+          }
+        },
+        manager: { save: () => Promise.resolve({}) },
       },
-      vendors: { findOne: async () => ({ id: VID, ownerId: UID, nameAr: 'صيدلية' }) },
-      orderItems: { find: async () => [] },
-      notify: async () => undefined,
-      notifyOwnerAndTeam: async () => undefined,
+      vendors: {
+        findOne: () =>
+          Promise.resolve({ id: VID, ownerId: UID, nameAr: 'صيدلية' }),
+      },
+      orderItems: { find: () => Promise.resolve([]) },
+      notify: () => Promise.resolve(undefined),
+      notifyOwnerAndTeam: () => Promise.resolve(undefined),
       presentOrder: (o: unknown) => o,
     });
     return { s, order, updates };
@@ -74,8 +97,9 @@ describe('Task-B Rx priceOrder piastre + conditional claim', () => {
 
   it('rejects a sub-piastre price instead of storing 0.00', async () => {
     const { s, updates } = build();
-    await expect(s.priceOrder(OID, vendorUser, { price: 0.001 }))
-      .rejects.toThrow('السعر لازم يكون رقم أكبر من صفر');
+    await expect(
+      s.priceOrder(OID, vendorUser, { price: 0.001 }),
+    ).rejects.toThrow('السعر لازم يكون رقم أكبر من صفر');
     expect(updates).toHaveLength(0);
   });
 
@@ -83,9 +107,13 @@ describe('Task-B Rx priceOrder piastre + conditional claim', () => {
     const { s, updates } = build();
     await s.priceOrder(OID, vendorUser, { price: 10.005 });
     expect(updates).toHaveLength(1);
-    const [where, patch] = updates[0] as [Record<string, unknown>, Record<string, unknown>];
+    const [where, patch] = updates[0] as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
     expect(where).toMatchObject({
-      id: OID, status: 'awaiting_payment_confirmation',
+      id: OID,
+      status: 'awaiting_payment_confirmation',
       paymentStatus: 'awaiting_payment_confirmation',
     });
     expect(patch).toMatchObject({ subtotal: 10.01, total: 10.01 });
@@ -93,35 +121,49 @@ describe('Task-B Rx priceOrder piastre + conditional claim', () => {
 
   it('race loser (order just paid/cancelled) gets Arabic 409, no overwrite', async () => {
     const { s } = build(0);
-    await expect(s.priceOrder(OID, vendorUser, { price: 50 }))
-      .rejects.toThrow(/اتغيّرت حالته/);
+    await expect(s.priceOrder(OID, vendorUser, { price: 50 })).rejects.toThrow(
+      /اتغيّرت حالته/,
+    );
   });
 });
 
 describe('Task-B setOrderPaymentMethod conditional claim', () => {
   function build(updateAffected = 1) {
     const order: Record<string, unknown> = {
-      id: OID, vendorId: VID, userId: UID,
+      id: OID,
+      vendorId: VID,
+      userId: UID,
       status: 'awaiting_payment_confirmation',
-      paymentStatus: 'awaiting_payment_confirmation', paymentMethod: null,
+      paymentStatus: 'awaiting_payment_confirmation',
+      paymentMethod: null,
     };
     const updates: unknown[] = [];
     const s = svc(CommerceService, {
       orders: {
-        findOne: async () => ({ ...order }),
-        update: async (where: unknown, patch: Record<string, unknown>) => {
+        findOne: () => Promise.resolve({ ...order }),
+        update: (where: unknown, patch: Record<string, unknown>) => {
           updates.push([where, patch]);
-          return { affected: updateAffected };
+          return Promise.resolve({ affected: updateAffected });
         },
-        save: async () => { throw new Error('full-entity save must not be used'); },
+        save: () => {
+          try {
+            throw new Error('full-entity save must not be used');
+          } catch (__err) {
+            return Promise.reject(
+              __err instanceof Error ? __err : new Error('unknown error'),
+            );
+          }
+        },
       },
       vendors: {
-        findOne: async () => ({
-          id: VID, paymentDetails: { instapay: 'shop@instapay' },
-          enabledPaymentMethods: ['instapay'],
-        }),
+        findOne: () =>
+          Promise.resolve({
+            id: VID,
+            paymentDetails: { instapay: 'shop@instapay' },
+            enabledPaymentMethods: ['instapay'],
+          }),
       },
-      orderItems: { find: async () => [] },
+      orderItems: { find: () => Promise.resolve([]) },
       presentOrder: (o: unknown) => o,
     });
     return { s, updates };
@@ -131,7 +173,10 @@ describe('Task-B setOrderPaymentMethod conditional claim', () => {
   it('claims only while method unset + awaiting', async () => {
     const { s, updates } = build();
     await s.setOrderPaymentMethod(OID, customer, 'instapay');
-    const [where, patch] = updates[0] as [Record<string, unknown>, Record<string, unknown>];
+    const [where, patch] = updates[0] as [
+      Record<string, unknown>,
+      Record<string, unknown>,
+    ];
     expect(where.status).toBe('awaiting_payment_confirmation');
     expect(where.paymentMethod).toBeDefined(); // IsNull()
     expect(patch.paymentMethod).toBe('instapay');
@@ -139,8 +184,9 @@ describe('Task-B setOrderPaymentMethod conditional claim', () => {
 
   it('race loser gets Arabic 409', async () => {
     const { s } = build(0);
-    await expect(s.setOrderPaymentMethod(OID, customer, 'instapay'))
-      .rejects.toThrow(/اتحددت أو حالته اتغيّرت/);
+    await expect(
+      s.setOrderPaymentMethod(OID, customer, 'instapay'),
+    ).rejects.toThrow(/اتحددت أو حالته اتغيّرت/);
   });
 });
 
@@ -150,33 +196,61 @@ describe('Task-B commission cash piastre + exact cap', () => {
     const s = svc(PeopleService, {
       // self-dealing guard (2026-12-15) reads DB role: actor is the
       // platform owner, exempt; piastre/cap rules then decide.
-      ds: { getRepository: () => ({ findOne: async () => ({ id: UID, role: 'admin' }) }) },
-      assertOwner: async () => undefined,
-      vendors: {
-        findOne: async () => ({
-          id: VID, ownerId: UID, nameAr: 'نشاط', commissionPercent: 10,
-          revenueModel: 'commission',
+      ds: {
+        getRepository: () => ({
+          findOne: () => Promise.resolve({ id: UID, role: 'admin' }),
         }),
       },
-      priorIdempotentAudit: async () => null,
-      subscriptionSummary: async () => ({ commissionOwed: owed }),
-      recordPayment: async (p: Record<string, unknown>) => { recorded.push(p); return p; },
-      applyCommissionPaymentToStatements: async () => [],
-      audit: { create: (x: unknown) => x, save: async (x: unknown) => x },
-      auditActorName: async () => 'مالك',
-      notify: async () => undefined,
-      notifyTeamPaymentsView: async () => undefined,
-      notifyAdmins: async () => undefined,
+      assertOwner: () => Promise.resolve(undefined),
+      vendors: {
+        findOne: () =>
+          Promise.resolve({
+            id: VID,
+            ownerId: UID,
+            nameAr: 'نشاط',
+            commissionPercent: 10,
+            revenueModel: 'commission',
+          }),
+      },
+      priorIdempotentAudit: () => Promise.resolve(null),
+      subscriptionSummary: () => Promise.resolve({ commissionOwed: owed }),
+      recordPayment: (p: Record<string, unknown>) => {
+        recorded.push(p);
+        return Promise.resolve(p);
+      },
+      applyCommissionPaymentToStatements: () => Promise.resolve([]),
+      audit: {
+        create: (x: unknown) => x,
+        save: (x: unknown) => Promise.resolve(x),
+      },
+      auditActorName: () => Promise.resolve('مالك'),
+      notify: () => Promise.resolve(undefined),
+      notifyTeamPaymentsView: () => Promise.resolve(undefined),
+      notifyAdmins: () => Promise.resolve(undefined),
     });
-    return { s: s as unknown as Record<string, (...a: never[]) => Promise<unknown>>, recorded };
+    return {
+      s: s as unknown as Record<string, (...a: never[]) => Promise<unknown>>,
+      recorded,
+    };
   }
   const admin = { id: UID, role: 'admin' } as never;
-  const call = (s: Record<string, (...a: never[]) => Promise<unknown>>, amount: number) =>
-    s.markCommissionCashPaidLocked(VID as never, admin, amount as never, 'cash' as never, undefined as never);
+  const call = (
+    s: Record<string, (...a: never[]) => Promise<unknown>>,
+    amount: number,
+  ) =>
+    s.markCommissionCashPaidLocked(
+      VID as never,
+      admin,
+      amount as never,
+      'cash' as never,
+      undefined as never,
+    );
 
   it('rejects sub-piastre 0.001 (no 0.00 ledger row)', async () => {
     const { s, recorded } = build(100);
-    await expect(call(s, 0.001)).rejects.toThrow('المبلغ لازم يكون أكبر من صفر');
+    await expect(call(s, 0.001)).rejects.toThrow(
+      'المبلغ لازم يكون أكبر من صفر',
+    );
     expect(recorded).toHaveLength(0);
   });
 
@@ -200,7 +274,7 @@ describe('Task-B commission cash piastre + exact cap', () => {
 
   it('records the exact piastre amount at the cap', async () => {
     const { s, recorded } = build(100);
-    const out = await call(s, 100) as { amount: number };
+    const out = (await call(s, 100)) as { amount: number };
     expect(out.amount).toBe(100);
     expect(recorded[0].amount).toBe(100);
   });
@@ -210,12 +284,22 @@ describe('Task-B commission cash piastre + exact cap', () => {
     const s = svc(PeopleService, {
       payments: {
         create: (x: Record<string, unknown>) => x,
-        save: async (x: Record<string, unknown>) => { saved.push(x); return x; },
+        save: (x: Record<string, unknown>) => {
+          saved.push(x);
+          return Promise.resolve(x);
+        },
       },
       monthBounds: () => ({ first: '2026-12-01', last: '2026-12-31' }),
     }) as unknown as Record<string, (...a: never[]) => Promise<unknown>>;
-    const base = { vendorId: VID, kind: 'commission', method: 'cash', paidAt: new Date() };
-    expect(await s.recordPayment({ ...base, amount: 0.001 } as never)).toBeNull();
+    const base = {
+      vendorId: VID,
+      kind: 'commission',
+      method: 'cash',
+      paidAt: new Date(),
+    };
+    expect(
+      await s.recordPayment({ ...base, amount: 0.001 } as never),
+    ).toBeNull();
     expect(await s.recordPayment({ ...base, amount: 0 } as never)).toBeNull();
     await s.recordPayment({ ...base, amount: 10.005 } as never);
     expect(saved).toHaveLength(1);
@@ -227,24 +311,44 @@ describe('Task-B settlement piastre rounding', () => {
   function build() {
     const created: Record<string, unknown>[] = [];
     const s = svc(SettlementsService, {
-      vendors: { findOne: async () => ({ id: VID, ownerId: UID, nameAr: 'نشاط' }) },
-      users: { findOne: async () => ({ id: UID, fullName: 'مالك' }) },
-      audit: { create: (x: unknown) => x, save: async (x: unknown) => x },
-      notifyVendorOwner: async () => undefined,
+      vendors: {
+        findOne: () =>
+          Promise.resolve({ id: VID, ownerId: UID, nameAr: 'نشاط' }),
+      },
+      users: { findOne: () => Promise.resolve({ id: UID, fullName: 'مالك' }) },
+      audit: {
+        create: (x: unknown) => x,
+        save: (x: unknown) => Promise.resolve(x),
+      },
+      notifyVendorOwner: () => Promise.resolve(undefined),
       ds: {
         getRepository: () => ({
-          findOne: async () => ({ id: UID, role: 'admin', accountStatus: 'active' }),
-          find: async () => [],
+          findOne: () =>
+            Promise.resolve({
+              id: UID,
+              role: 'admin',
+              accountStatus: 'active',
+            }),
+          find: () => Promise.resolve([]),
         }),
-        transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn({
-          query: async () => [],
-          findOne: async () => null,
-          create: (_e: unknown, x: Record<string, unknown>) => x,
-          save: async (x: Record<string, unknown>) => {
-            created.push(x);
-            return { id: OID, createdAt: new Date(), updatedAt: new Date(), status: 'review', ...x };
-          },
-        }),
+        transaction: (fn: (tx: unknown) => Promise<unknown>) =>
+          Promise.resolve(
+            fn({
+              query: () => Promise.resolve([]),
+              findOne: () => Promise.resolve(null),
+              create: (_e: unknown, x: Record<string, unknown>) => x,
+              save: (x: Record<string, unknown>) => {
+                created.push(x);
+                return Promise.resolve({
+                  id: OID,
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                  status: 'review',
+                  ...x,
+                });
+              },
+            }),
+          ),
       },
     });
     // effectivePermissions reads ds; stub via prototype override is
@@ -255,18 +359,32 @@ describe('Task-B settlement piastre rounding', () => {
 
   it('rejects net 0.001 (stored 0.00 before)', async () => {
     const { s, created } = build();
-    await expect(s.create(admin, {
-      vendorId: VID, period: '2026-12', sales: 10, refundsAmt: 0, net: 0.001,
-    } as never)).rejects.toThrow('صافي التسوية لازم يكون أكبر من صفر');
+    await expect(
+      s.create(admin, {
+        vendorId: VID,
+        period: '2026-12',
+        sales: 10,
+        refundsAmt: 0,
+        net: 0.001,
+      }),
+    ).rejects.toThrow('صافي التسوية لازم يكون أكبر من صفر');
     expect(created).toHaveLength(0);
   });
 
   it('rounds sales/refunds/net to the piastre before storing', async () => {
     const { s, created } = build();
     await s.create(admin, {
-      vendorId: VID, period: '2026-12', sales: 10.005, refundsAmt: 0.004, net: 10.005,
-    } as never);
-    expect(created[0]).toMatchObject({ sales: 10.01, refundsAmt: 0, net: 10.01 });
+      vendorId: VID,
+      period: '2026-12',
+      sales: 10.005,
+      refundsAmt: 0.004,
+      net: 10.005,
+    });
+    expect(created[0]).toMatchObject({
+      sales: 10.01,
+      refundsAmt: 0,
+      net: 10.01,
+    });
   });
 });
 
@@ -275,60 +393,106 @@ describe('Task-B budget/category duplicate races -> Arabic 400 / skipped', () =>
 
   it('setBudget loser gets the sequential Arabic 400, not 23505', async () => {
     const s = svc(FinanceService, {
-      expenseCats: { findOne: async () => ({ id: VID, name: 'رواتب' }) },
-      budgets: {
-        findOne: async () => null,
-        create: (x: unknown) => x,
-        save: async () => { throw dup23505(); },
+      expenseCats: {
+        findOne: () => Promise.resolve({ id: VID, name: 'رواتب' }),
       },
-      logExpense: async () => undefined,
-      users: { findOne: async () => null },
+      budgets: {
+        findOne: () => Promise.resolve(null),
+        create: (x: unknown) => x,
+        save: () => {
+          try {
+            throw dup23505();
+          } catch (__err) {
+            return Promise.reject(
+              __err instanceof Error ? __err : new Error('unknown error'),
+            );
+          }
+        },
+      },
+      logExpense: () => Promise.resolve(undefined),
+      users: { findOne: () => Promise.resolve(null) },
     });
-    await expect(s.setBudget(user, { categoryId: VID, month: '2026-12', amount: 100 } as never))
-      .rejects.toThrow('في ميزانية للتصنيف والشهر دول أصلًا');
+    await expect(
+      s.setBudget(user, {
+        categoryId: VID,
+        month: '2026-12',
+        amount: 100,
+      }),
+    ).rejects.toThrow('في ميزانية للتصنيف والشهر دول أصلًا');
   });
 
   it('createExpenseCategory loser gets Arabic 400, not 23505', async () => {
     const s = svc(FinanceService, {
-      ensureDefaultCategories: async () => undefined,
+      ensureDefaultCategories: () => Promise.resolve(undefined),
       expenseCats: {
-        findOne: async () => null,
+        findOne: () => Promise.resolve(null),
         create: (x: unknown) => x,
-        save: async () => { throw dup23505(); },
+        save: () => {
+          try {
+            throw dup23505();
+          } catch (__err) {
+            return Promise.reject(
+              __err instanceof Error ? __err : new Error('unknown error'),
+            );
+          }
+        },
       },
-      logExpense: async () => undefined,
+      logExpense: () => Promise.resolve(undefined),
     });
-    await expect(s.createExpenseCategory(user, { name: 'رواتب الموظفين' } as never))
-      .rejects.toThrow('التصنيف ده موجود أصلًا');
+    await expect(
+      s.createExpenseCategory(user, { name: 'رواتب الموظفين' }),
+    ).rejects.toThrow('التصنيف ده موجود أصلًا');
   });
 
   it('copyBudgets skips a concurrently-won category and finishes the month', async () => {
     let saves = 0;
     const s = svc(FinanceService, {
       budgets: {
-        find: async ({ where }: { where: { month: string } }) =>
-          where.month === '2026-11'
-            ? [{ categoryId: 'c1', amount: 10 }, { categoryId: 'c2', amount: 20 }]
-            : [],
+        find: ({ where }: { where: { month: string } }) =>
+          Promise.resolve(
+            where.month === '2026-11'
+              ? [
+                  { categoryId: 'c1', amount: 10 },
+                  { categoryId: 'c2', amount: 20 },
+                ]
+              : [],
+          ),
         create: (x: unknown) => x,
-        save: async (x: unknown) => {
-          saves += 1;
-          if (saves === 1) throw dup23505();
-          return x;
+        save: (x: unknown) => {
+          try {
+            saves += 1;
+            if (saves === 1) throw dup23505();
+            return Promise.resolve(x);
+          } catch (__err) {
+            return Promise.reject(
+              __err instanceof Error ? __err : new Error('unknown error'),
+            );
+          }
         },
       },
-      logExpense: async () => undefined,
+      logExpense: () => Promise.resolve(undefined),
     });
-    const out = await s.copyBudgets(user, { fromMonth: '2026-11', toMonth: '2026-12' } as never);
+    const out = await s.copyBudgets(user, {
+      fromMonth: '2026-11',
+      toMonth: '2026-12',
+    });
     expect(out).toMatchObject({ copied: 1, skipped: 1 });
   });
 
   it('ensureDefaultCategories tolerates the seed race', async () => {
     const s = svc(FinanceService, {
       expenseCats: {
-        count: async () => 0,
+        count: () => Promise.resolve(0),
         create: (x: unknown) => x,
-        save: async () => { throw dup23505(); },
+        save: () => {
+          try {
+            throw dup23505();
+          } catch (__err) {
+            return Promise.reject(
+              __err instanceof Error ? __err : new Error('unknown error'),
+            );
+          }
+        },
       },
     }) as unknown as Record<string, () => Promise<void>>;
     await expect(s.ensureDefaultCategories()).resolves.toBeUndefined();

@@ -3,9 +3,25 @@
 // القاعدة: ما لا صلاحية له يُخفى تمامًا، وحامل الكود الحقيقي يرى ويعمل.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
+
+function evalCode<T>(code: string): T {
+  return vm.runInNewContext(code, {}) as T;
+}
+function evalFactory<T>(params: string[], body: string): T {
+  return evalCode<T>(`(function(${params.join(',')}){ ${body} })`);
+}
+const scalar = (x: unknown): string =>
+  typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean'
+    ? String(x)
+    : x == null
+      ? String(x)
+      : '';
 
 const html = fs.readFileSync(
-  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function extract(re: RegExp): string {
   const m = html.match(re);
@@ -17,11 +33,28 @@ function fnBody(name: string): string {
 }
 
 // ---------- بيئة hasCode/serverCan المستخرجة ----------
-function makeHasCode(env: any): (code: string) => boolean {
-  return new Function('S', 'actingAs', 'EMP_SESSION', 'actingRole',
-    `${fnBody('hasCode')}; return hasCode;`)(
-    env.S, env.actingAs ?? null, !!env.EMP_SESSION,
-    () => env.role ?? null);
+type HasCodeEnv = {
+  S: {
+    isOwner: boolean;
+    serverPerms: string[];
+    meEmployee?: { id: string };
+  };
+  actingAs?: string;
+  EMP_SESSION?: boolean;
+  role?: { perms: Record<string, Record<string, number>> };
+};
+function makeHasCode(env: HasCodeEnv): (code: string) => boolean {
+  return evalFactory<
+    (
+      S: HasCodeEnv['S'],
+      actingAs: string | null,
+      EMP_SESSION: boolean,
+      actingRole: () => HasCodeEnv['role'] | null,
+    ) => (code: string) => boolean
+  >(
+    ['S', 'actingAs', 'EMP_SESSION', 'actingRole'],
+    `${fnBody('hasCode')}; return hasCode;`,
+  )(env.S, env.actingAs ?? null, !!env.EMP_SESSION, () => env.role ?? null);
 }
 const owner = { S: { isOwner: true, serverPerms: [] } };
 const restored = (perms: string[]) => ({
@@ -29,22 +62,29 @@ const restored = (perms: string[]) => ({
 });
 const directEmp = (perms: string[]) => ({
   S: { isOwner: false, meEmployee: { id: 'e1' }, serverPerms: perms },
-  actingAs: 'e1', EMP_SESSION: true,
+  actingAs: 'e1',
+  EMP_SESSION: true,
 });
-const localImp = (permsMap: any) => ({
-  S: { isOwner: true, serverPerms: [] }, actingAs: 'e1',
+const localImp = (permsMap: Record<string, Record<string, number>>) => ({
+  S: { isOwner: true, serverPerms: [] },
+  actingAs: 'e1',
   role: { perms: permsMap },
 });
 
 describe('R4-D453 أساس — hasCode حرفي بمصادر الجلسة كلها', () => {
   it('المالك الحقيقي كل شيء، والعميل لا شيء', () => {
     expect(makeHasCode(owner)('orders.cancel')).toBe(true);
-    expect(makeHasCode({ S: { isOwner: false, serverPerms: ['orders.cancel'] } })
-      ('orders.cancel')).toBe(false); // بلا علامة موظف لا يرث كود قاعدة
+    expect(
+      makeHasCode({ S: { isOwner: false, serverPerms: ['orders.cancel'] } })(
+        'orders.cancel',
+      ),
+    ).toBe(false); // بلا علامة موظف لا يرث كود قاعدة
   });
   it('F-03: جلسة موظف مستعادة بلا actingAs تُقاس بـserverPerms', () => {
     expect(makeHasCode(restored([]))('admin.reports')).toBe(false);
-    expect(makeHasCode(restored(['admin.reports']))('admin.reports')).toBe(true);
+    expect(makeHasCode(restored(['admin.reports']))('admin.reports')).toBe(
+      true,
+    );
     expect(fnBody('w18HasReportsPerm')).toContain("hasCode('admin.reports')");
     expect(fnBody('w18HasReportsPerm')).not.toContain('return true');
   });
@@ -52,9 +92,17 @@ describe('R4-D453 أساس — hasCode حرفي بمصادر الجلسة كله
     const h = makeHasCode(directEmp(['budget.manage']));
     expect(h('budget.manage')).toBe(true);
     expect(h('budget.view')).toBe(false);
-    const sc: any = new Function('S', 'SRV_DOM', 'SRV_ACT',
-      `${fnBody('serverCan')}; return serverCan;`)(
-      { serverPerms: ['budget.manage'] }, {}, { r: ['view'], m: ['manage'] });
+    const sc = evalFactory<
+      (
+        S: { serverPerms: string[] },
+        SRV_DOM: Record<string, string>,
+        SRV_ACT: Record<string, string[]>,
+      ) => (domain: string, act: string) => boolean
+    >(['S', 'SRV_DOM', 'SRV_ACT'], `${fnBody('serverCan')}; return serverCan;`)(
+      { serverPerms: ['budget.manage'] },
+      {},
+      { r: ['view'], m: ['manage'] },
+    );
     expect(sc('budget', 'r')).toBe(false);
     expect(sc('budget', 'm')).toBe(true);
     expect(fnBody('serverCan')).not.toContain("'.manage') > -1) return true");
@@ -64,9 +112,13 @@ describe('R4-D453 أساس — hasCode حرفي بمصادر الجلسة كله
     expect(h('orders.view')).toBe(true);
     expect(h('orders.cancel')).toBe(false);
     expect(h('orders.update_status')).toBe(false);
-    const h2 = makeHasCode(localImp({ 'orders.cancel': { r: 1 }, orders: { r: 1 } }));
+    const h2 = makeHasCode(
+      localImp({ 'orders.cancel': { r: 1 }, orders: { r: 1 } }),
+    );
     expect(h2('orders.cancel')).toBe(true);
-    const h3 = makeHasCode(localImp({ merchants: { a: 1 }, cats: { m: 1 }, subs: { m: 1 } }));
+    const h3 = makeHasCode(
+      localImp({ merchants: { a: 1 }, cats: { m: 1 }, subs: { m: 1 } }),
+    );
     expect(h3('vendors.approve')).toBe(true);
     expect(h3('categories.manage')).toBe(true);
     expect(h3('subscriptions.manage')).toBe(true);
@@ -81,14 +133,45 @@ describe('R4-D453 أساس — hasCode حرفي بمصادر الجلسة كله
 function makeTabVisible(codes: string[]): (tab: string) => boolean {
   const hasCode = (c: string) => codes.indexOf(c) > -1;
   const canNow = () => false;
-  const domains: any = new Function(
-    `${extract(/var ADMIN_TAB_DOMAINS = \{[^\n]*\};/)}; return ADMIN_TAB_DOMAINS;`)();
-  return new Function('canNow', 'ADMIN_TAB_DOMAINS', 'actingAs', 'EMP_SESSION', 'S',
-    'w18HasReportsPerm', 'wHostCanView', 'hasCode', 'hasAnyCode',
-    `${fnBody('adminTabVisible')}; return adminTabVisible;`)(
-    canNow, domains, 'e1', true, { isOwner: false },
-    () => hasCode('admin.reports'), () => false, hasCode,
-    (cs: string[]) => cs.some((c) => hasCode(c)));
+  const domains = evalCode<Record<string, unknown>>(
+    `(function(){ ${extract(/var ADMIN_TAB_DOMAINS = \{[^\n]*\};/)}; return ADMIN_TAB_DOMAINS; })()`,
+  );
+  return evalFactory<
+    (
+      canNow: () => boolean,
+      ADMIN_TAB_DOMAINS: Record<string, unknown>,
+      actingAs: string,
+      EMP_SESSION: boolean,
+      S: { isOwner: boolean },
+      w18HasReportsPerm: () => boolean,
+      wHostCanView: () => boolean,
+      hasCodeFn: (c: string) => boolean,
+      hasAnyCode: (cs: string[]) => boolean,
+    ) => (tab: string) => boolean
+  >(
+    [
+      'canNow',
+      'ADMIN_TAB_DOMAINS',
+      'actingAs',
+      'EMP_SESSION',
+      'S',
+      'w18HasReportsPerm',
+      'wHostCanView',
+      'hasCode',
+      'hasAnyCode',
+    ],
+    `${fnBody('adminTabVisible')}; return adminTabVisible;`,
+  )(
+    canNow,
+    domains,
+    'e1',
+    true,
+    { isOwner: false },
+    () => hasCode('admin.reports'),
+    () => false,
+    hasCode,
+    (cs: string[]) => cs.some((c) => hasCode(c)),
+  );
 }
 
 describe('R4-D453 تبويبات الإدارة بالأكواد الحقيقية', () => {
@@ -98,9 +181,13 @@ describe('R4-D453 تبويبات الإدارة بالأكواد الحقيقي�
     expect(fnBody('adminProdReview')).toContain("hasCode('vendors.approve')");
   });
   it('F-02: finance/pendreceipts/refunds بالأكواد الحقيقية لا payments', () => {
-    expect(makeTabVisible(['payments.view', 'payments.manage'])('finance')).toBe(false);
+    expect(
+      makeTabVisible(['payments.view', 'payments.manage'])('finance'),
+    ).toBe(false);
     expect(makeTabVisible(['subscriptions.manage'])('finance')).toBe(true);
-    expect(makeTabVisible(['orders.confirm_payment'])('pendreceipts')).toBe(true);
+    expect(makeTabVisible(['orders.confirm_payment'])('pendreceipts')).toBe(
+      true,
+    );
     expect(makeTabVisible(['payments.approve'])('pendreceipts')).toBe(false);
     expect(makeTabVisible(['refunds.view'])('refunds')).toBe(true);
     expect(html).not.toContain("guardPerm('payments'");
@@ -108,8 +195,12 @@ describe('R4-D453 تبويبات الإدارة بالأكواد الحقيقي�
   });
   it('F-01: تبويب الطلبات/الحجوزات بقراءة حقيقية، وmanage لا يفتحه', () => {
     expect(makeTabVisible(['orders.view'])('ordersbookings')).toBe(true);
-    expect(makeTabVisible(['orders.manage', 'bookings.manage'])('ordersbookings')).toBe(false);
-    expect(makeTabVisible(['stale_orders.cancel'])('ordersbookings')).toBe(false);
+    expect(
+      makeTabVisible(['orders.manage', 'bookings.manage'])('ordersbookings'),
+    ).toBe(false);
+    expect(makeTabVisible(['stale_orders.cancel'])('ordersbookings')).toBe(
+      false,
+    );
   });
   it('budget-compare/recurring/alerts بـbudget.view فقط', () => {
     expect(makeTabVisible(['budget.manage'])('budget-compare')).toBe(false);
@@ -120,8 +211,13 @@ describe('R4-D453 تبويبات الإدارة بالأكواد الحقيقي�
 
 describe('R4-D453 F-01/F-02/F-11 — بوابات مصدر وحراس معالجات', () => {
   it('F-01: أزرار الطلب/الحجز الإدارية كلٌّ بكوده والمسح للمالك', () => {
-    for (const c of ['orders.update_status', 'orders.cancel', 'bookings.cancel',
-      'bookings.confirm_payment', 'stale_orders.cancel']) {
+    for (const c of [
+      'orders.update_status',
+      'orders.cancel',
+      'bookings.cancel',
+      'bookings.confirm_payment',
+      'stale_orders.cancel',
+    ]) {
       expect(html).toContain(`hasCode('${c}')`);
       expect(html).toContain(`guardCode('${c}'`);
     }
@@ -130,8 +226,12 @@ describe('R4-D453 F-01/F-02/F-11 — بوابات مصدر وحراس معالج
   });
   it('F-02: تنفيذ الاسترداد refunds.execute والتسويات subscriptions.manage', () => {
     expect(fnBody('approveRefund')).toContain("guardCode('refunds.execute'");
-    expect(fnBody('createSettlement')).toContain("guardCode('subscriptions.manage'");
-    expect(fnBody('adminPendingReceipts')).toContain("hasCode('subscriptions.manage')");
+    expect(fnBody('createSettlement')).toContain(
+      "guardCode('subscriptions.manage'",
+    );
+    expect(fnBody('adminPendingReceipts')).toContain(
+      "hasCode('subscriptions.manage')",
+    );
     expect(fnBody('adminFinance')).toContain("hasCode('subscriptions.manage')");
   });
   it('F-11: بطاقتا المستخدمين والأنشطة ببوابة', () => {
@@ -142,23 +242,30 @@ describe('R4-D453 F-01/F-02/F-11 — بوابات مصدر وحراس معالج
 });
 
 // ---------- فريق التاجر ----------
-const teamPerms: Array<{ key: string }> = new Function(
-  `${extract(/var TEAM_PERMS = \[[\s\S]*?\n\];/)}; return TEAM_PERMS;`)();
-const w4TeamPerm: Record<string, string[]> = new Function(
-  `${extract(/var W4_TEAM_PERM = \{[\s\S]*?\n\};/)}; return W4_TEAM_PERM;`)();
-const teamPermOn: (m: any, key: string) => boolean = new Function(
-  `${fnBody('teamPermOn')}; return teamPermOn;`)();
+const teamPerms = evalCode<Array<{ key: string }>>(
+  `(function(){ ${extract(/var TEAM_PERMS = \[[\s\S]*?\n\];/)}; return TEAM_PERMS; })()`,
+);
+const w4TeamPerm = evalCode<Record<string, string[]>>(
+  `(function(){ ${extract(/var W4_TEAM_PERM = \{[\s\S]*?\n\};/)}; return W4_TEAM_PERM; })()`,
+);
+const teamPermOn = evalCode<
+  (m: { perms: Record<string, boolean> }, key: string) => boolean
+>(`(function(){ ${fnBody('teamPermOn')}; return teamPermOn; })()`);
 
 describe('R4-D453 P-01/F-04/F-05 — خانات فريق مفردة قابلة للمنح', () => {
   it('كل كود حقيقي له خانة مفردة ترسل كوده وحده', () => {
     const singles: Record<string, string> = {
-      cancelOrders: 'orders.cancel', assignDeliveries: 'deliveries.assign',
-      cancelBookings: 'bookings.cancel', rescheduleBookings: 'bookings.reschedule',
-      manageResources: 'resources.create', viewServiceRequests: 'service_requests.view',
+      cancelOrders: 'orders.cancel',
+      assignDeliveries: 'deliveries.assign',
+      cancelBookings: 'bookings.cancel',
+      rescheduleBookings: 'bookings.reschedule',
+      manageResources: 'resources.create',
+      viewServiceRequests: 'service_requests.view',
       manageServiceRequests: 'service_requests.manage',
       confirmOrderReceipts: 'orders.confirm_payment',
       confirmBookingReceipts: 'bookings.confirm_payment',
-      viewRefunds: 'refunds.view', cashProofRefunds: 'refunds.cash_proof',
+      viewRefunds: 'refunds.view',
+      cashProofRefunds: 'refunds.cash_proof',
     };
     const keys = teamPerms.map((p) => p.key);
     for (const [k, code] of Object.entries(singles)) {
@@ -186,22 +293,28 @@ describe('R4-D453 P-01/F-04/F-05 — خانات فريق مفردة قابلة �
     expect(html).toContain("teamCan('manageServiceRequests')");
     expect(html).toContain("teamCan('cashProofRefunds')");
     expect(html).toContain("teamCan('updateOrderStatus')");
-    expect(fnBody('confirmCashBooking')).toContain("teamCan('confirmBookingReceipts')");
+    expect(fnBody('confirmCashBooking')).toContain(
+      "teamCan('confirmBookingReceipts')",
+    );
     expect(fnBody('setTableStatus')).toContain('confirmBookingReceipts');
-    expect(fnBody('w8OpenPartialOfferModal')).toContain("teamCan('updateOrderStatus')");
+    expect(fnBody('w8OpenPartialOfferModal')).toContain(
+      "teamCan('updateOrderStatus')",
+    );
     expect(fnBody('convertOrderToTask')).toContain('isVendorTeamSession');
     expect(fnBody('vendorOrders')).toContain('isVendorTeamSession');
   });
   it('F-09: عدّاد مبيعات المنتجات لا يُجلب بلا viewPayments', () => {
     const vp = fnBody('vendorProducts');
     expect(vp).toContain("teamCan('viewPayments')");
-    expect(vp).toContain("if(_canSales && !_vfin.data");
+    expect(vp).toContain('if(_canSales && !_vfin.data');
   });
 });
 
 describe('R4-D453 F-08/P-02 — الحفظ لا يمسح منحًا خارجيًا', () => {
   it('F-08: setTeamPerm يبدّل كود الخانة فوق الأصل المخزّن', () => {
-    const b = extract(/setTeamPerm = function\(memberId, key, on\)\{[\s\S]*?\n\};/);
+    const b = extract(
+      /setTeamPerm = function\(memberId, key, on\)\{[\s\S]*?\n\};/,
+    );
     expect(b).toContain('m.server.permissions');
     expect(b).toContain('keyCodes.indexOf(c) < 0');
   });
@@ -210,15 +323,20 @@ describe('R4-D453 F-08/P-02 — الحفظ لا يمسح منحًا خارجيً
     expect(b).toContain('permCellInert');
     expect(b).toContain('srv.permissions');
     expect(b).toContain('permCellCodes(domain, key)');
-    const cell: any = new Function(
-      `${extract(/var PERM_FULL_CODE_ROWS = \{[^\n]*\};/)}
+    const cell = evalCode<{
+      permCellCodes: (domain: string, key: string) => string[];
+      permCellInert: (domain: string, key: string) => boolean;
+    }>(
+      `(function(){ ${extract(/var PERM_FULL_CODE_ROWS = \{[^\n]*\};/)}
        ${extract(/var PERM_REAL_CODES = \{\};[\s\S]*?function permCellInert\(domain, key\)\{[\s\S]*?\n\}/)}
-       return { permCellCodes, permCellInert };`)();
+       return { permCellCodes, permCellInert }; })()`,
+    );
     expect(cell.permCellCodes('merchants', 'a')).toEqual(['vendors.approve']);
     expect(cell.permCellCodes('subs', 'm')).toEqual(['subscriptions.manage']);
     expect(cell.permCellCodes('cats', 'm')).toEqual(['categories.manage']);
-    expect(cell.permCellCodes('orders.confirm_payment', 'r'))
-      .toEqual(['orders.confirm_payment']);
+    expect(cell.permCellCodes('orders.confirm_payment', 'r')).toEqual([
+      'orders.confirm_payment',
+    ]);
     expect(cell.permCellInert('payments', 'm')).toBe(true);
     expect(cell.permCellInert('payments', 'r')).toBe(false);
     expect(cell.permCellInert('marketing', 'r')).toBe(true);
@@ -227,54 +345,136 @@ describe('R4-D453 F-08/P-02 — الحفظ لا يمسح منحًا خارجيً
     expect(cell.permCellInert('refunds.execute', 'r')).toBe(false);
     expect(cell.permCellInert('refunds.execute', 'w')).toBe(true);
     // صفوف الأكواد الكاملة الجديدة في المصفوفة
-    for (const row of ['orders.confirm_payment', 'bookings.confirm_payment',
-      'orders.update_status', 'orders.cancel', 'bookings.cancel',
-      'deliveries.assign', 'refunds.execute', 'refunds.cash_proof',
-      'vendors.update_own']) {
+    for (const row of [
+      'orders.confirm_payment',
+      'bookings.confirm_payment',
+      'orders.update_status',
+      'orders.cancel',
+      'bookings.cancel',
+      'deliveries.assign',
+      'refunds.execute',
+      'refunds.cash_proof',
+      'vendors.update_own',
+    ]) {
       expect(html).toContain(`['${row}'`);
     }
   });
 });
 
 // ---------- دلتا المراجعة: مانعا pendreceipts وحفظ مصفوفة الأدوار ----------
-function makePendingReceipts(codes: string[], pending: any, subReceipts: any) {
+function makePendingReceipts(
+  codes: string[],
+  pending: unknown,
+  subReceipts: unknown,
+) {
   const calls = { subHtml: 0 };
-  const fn: () => string = new Function(
-    'W4', 'w8LoadPendingReceipts', 'adminTab', 'render', 'hasCode',
-    'w4PendingSubReceiptsHTML', 'W4_PENDING_SUB_RECEIPTS', 'esc', 'escJs',
-    'payStatusPill', 'w3ReceiptRowBadges', 'w4TitledCustomerName', 'egp',
-    'methodLabel', 'w3FmtCairo', 'w3ReceiptPhotoThumb', 'S', 'actingAs',
-    'w6AskDeleteReceipt', 'safeUrl', 'safeHref',
-    `${fnBody('adminPendingReceipts')}; return adminPendingReceipts;`)(
-    { pendingReceipts: pending }, () => Promise.resolve(), 'pendreceipts',
-    () => undefined, (c: string) => codes.indexOf(c) > -1,
+  const fn = evalFactory<
+    (
+      W4: { pendingReceipts: unknown },
+      w8LoadPendingReceipts: () => Promise<void>,
+      adminTab: string,
+      render: () => void,
+      hasCodeFn: (c: string) => boolean,
+      w4PendingSubReceiptsHTML: () => string,
+      W4_PENDING_SUB_RECEIPTS: unknown,
+      esc: (x: unknown) => string,
+      escJs: (x: unknown) => string,
+      payStatusPill: () => string,
+      w3ReceiptRowBadges: () => string,
+      w4TitledCustomerName: () => string,
+      egp: (x: unknown) => string,
+      methodLabel: () => string,
+      w3FmtCairo: () => string,
+      w3ReceiptPhotoThumb: () => string,
+      S: { isOwner: boolean },
+      actingAs: string,
+      w6AskDeleteReceipt: () => void,
+      safeUrl: (u: unknown) => string,
+      safeHref: (u: unknown) => string,
+    ) => () => string
+  >(
+    [
+      'W4',
+      'w8LoadPendingReceipts',
+      'adminTab',
+      'render',
+      'hasCode',
+      'w4PendingSubReceiptsHTML',
+      'W4_PENDING_SUB_RECEIPTS',
+      'esc',
+      'escJs',
+      'payStatusPill',
+      'w3ReceiptRowBadges',
+      'w4TitledCustomerName',
+      'egp',
+      'methodLabel',
+      'w3FmtCairo',
+      'w3ReceiptPhotoThumb',
+      'S',
+      'actingAs',
+      'w6AskDeleteReceipt',
+      'safeUrl',
+      'safeHref',
+    ],
+    `${fnBody('adminPendingReceipts')}; return adminPendingReceipts;`,
+  )(
+    { pendingReceipts: pending },
+    () => Promise.resolve(),
+    'pendreceipts',
+    () => undefined,
+    (c: string) => codes.indexOf(c) > -1,
     () => {
       calls.subHtml++;
       return Array.isArray(subReceipts)
         ? `<div>SUB-RECEIPTS:${subReceipts.length}</div>`
         : '<div>SUB-RECEIPTS:loading</div>';
     },
-    subReceipts, (x: any) => String(x ?? ''), (x: any) => String(x ?? ''), () => '',
-    () => '', () => 'عميل', (x: any) => String(x), () => 'تحويل',
-    () => '', () => '', { isOwner: false }, 'e1', () => undefined,
+    subReceipts,
+    (x: unknown) => scalar(x ?? ''),
+    (x: unknown) => scalar(x ?? ''),
+    () => '',
+    () => '',
+    () => 'عميل',
+    (x: unknown) => scalar(x),
+    () => 'تحويل',
+    () => '',
+    () => '',
+    { isOwner: false },
+    'e1',
+    () => undefined,
     // R4-D428: adminPendingReceipts now gates the receipt-photo link
     // through safeUrl/safeHref (assets step 10) — harness defines them.
-    (u: any) => (u ? String(u) : ''), (u: any) => (u ? String(u) : ''));
+    (u: unknown) => (u ? scalar(u) : ''),
+    (u: unknown) => (u ? scalar(u) : ''),
+  );
   return { fn, calls };
 }
 const receiptRows = [
   { id: 'r1', kind: 'order', orderId: 'o1', orderNumber: '1', amount: 10 },
-  { id: 'r2', kind: 'booking', bookingId: 'b1', bookingNumber: '2', amount: 20 },
+  {
+    id: 'r2',
+    kind: 'booking',
+    bookingId: 'b1',
+    bookingNumber: '2',
+    amount: 20,
+  },
 ];
 
 describe('R4-D453 دلتا مانع 1 — pendreceipts بلا انهيار لكل حامل وحده', () => {
   it('حامل orders.confirm_payment وحده: يرى التبويب ويرسم بلا انهيار ولا جلب اشتراكات', () => {
-    expect(makeTabVisible(['orders.confirm_payment'])('pendreceipts')).toBe(true);
+    expect(makeTabVisible(['orders.confirm_payment'])('pendreceipts')).toBe(
+      true,
+    );
     // W4_PENDING_SUB_RECEIPTS = undefined ابتدائيًا ولا تُجلب لغير الحامل
     const { fn, calls } = makePendingReceipts(
-      ['orders.confirm_payment'], receiptRows, undefined);
+      ['orders.confirm_payment'],
+      receiptRows,
+      undefined,
+    );
     let out = '';
-    expect(() => { out = fn(); }).not.toThrow();
+    expect(() => {
+      out = fn();
+    }).not.toThrow();
     expect(out).toContain("w8OwnerConfirmReceipt('order','o1')");
     expect(out).not.toContain("w8OwnerConfirmReceipt('booking','b1')");
     expect(out).toContain('2 تحويل');
@@ -282,9 +482,14 @@ describe('R4-D453 دلتا مانع 1 — pendreceipts بلا انهيار لك�
     expect(out).not.toContain('SUB-RECEIPTS');
   });
   it('حامل bookings.confirm_payment وحده: كذلك، وزر الحجز وحده', () => {
-    expect(makeTabVisible(['bookings.confirm_payment'])('pendreceipts')).toBe(true);
+    expect(makeTabVisible(['bookings.confirm_payment'])('pendreceipts')).toBe(
+      true,
+    );
     const { fn, calls } = makePendingReceipts(
-      ['bookings.confirm_payment'], receiptRows, undefined);
+      ['bookings.confirm_payment'],
+      receiptRows,
+      undefined,
+    );
     const out = fn();
     expect(out).toContain("w8OwnerConfirmReceipt('booking','b1')");
     expect(out).not.toContain("w8OwnerConfirmReceipt('order','o1')");
@@ -292,47 +497,124 @@ describe('R4-D453 دلتا مانع 1 — pendreceipts بلا انهيار لك�
   });
   it('حامل subscriptions.manage وحده: يرى التبويب وقسم الاشتراكات محمّلًا وجاريًا', () => {
     expect(makeTabVisible(['subscriptions.manage'])('pendreceipts')).toBe(true);
-    const loaded = makePendingReceipts(['subscriptions.manage'], [], [{ id: 's1' }]);
+    const loaded = makePendingReceipts(
+      ['subscriptions.manage'],
+      [],
+      [{ id: 's1' }],
+    );
     const outLoaded = loaded.fn();
     expect(outLoaded).toContain('SUB-RECEIPTS:1');
     expect(outLoaded).toContain('1 تحويل');
     expect(loaded.calls.subHtml).toBe(1);
-    const loading = makePendingReceipts(['subscriptions.manage'], [], undefined);
+    const loading = makePendingReceipts(
+      ['subscriptions.manage'],
+      [],
+      undefined,
+    );
     let outLoading = '';
-    expect(() => { outLoading = loading.fn(); }).not.toThrow();
+    expect(() => {
+      outLoading = loading.fn();
+    }).not.toThrow();
     expect(outLoading).toContain('SUB-RECEIPTS:loading');
     const failed = makePendingReceipts(['subscriptions.manage'], [], null);
     expect(() => failed.fn()).not.toThrow();
   });
   it('من لا يحمل أيًا من الثلاثة لا يرى التبويب أصلًا', () => {
     expect(makeTabVisible([])('pendreceipts')).toBe(false);
-    expect(makeTabVisible(['orders.view', 'bookings.view', 'payments.view',
-      'payments.manage', 'refunds.view'])('pendreceipts')).toBe(false);
+    expect(
+      makeTabVisible([
+        'orders.view',
+        'bookings.view',
+        'payments.view',
+        'payments.manage',
+        'refunds.view',
+      ])('pendreceipts'),
+    ).toBe(false);
   });
 });
 
 describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:id خلف guardCode(admin.roles)', () => {
   function makeSetPerm(isOwner: boolean) {
-    const apiCalls: Array<{ path: string; body: any }> = [];
-    const role: any = { id: 'role-1', perms: {} };
-    const srv: any = { id: 'role-1', permissions: ['refunds.view', 'external.code'] };
+    const apiCalls: Array<{
+      path: string;
+      body: { permissions: string[] };
+    }> = [];
+    const role: { id: string; perms: Record<string, unknown> } = {
+      id: 'role-1',
+      perms: {},
+    };
+    const srv: { id: string; permissions: string[] } = {
+      id: 'role-1',
+      permissions: ['refunds.view', 'external.code'],
+    };
     const cellSrc = `${extract(/var PERM_FULL_CODE_ROWS = \{[^\n]*\};/)}
       ${extract(/var PERM_REAL_CODES = \{\};[\s\S]*?function permCellSensitive\(domain, key\)\{[\s\S]*?\n\}/)}`;
-    const fn: any = new Function(
-      'S', 'actingAs', 'EMP_SESSION', 'toast', 'addLog', 'saveState',
-      'openModal', 'icon', 'esc', 'actorLabel', 'exitActAsLabel', 'W4',
-      'apiPatch', 'render', 'srvErrMsg', 'confirm', 'guardCode',
-      `${cellSrc}\n${fnBody('setPerm')}; return setPerm;`)(
-      { isOwner, roles: [role] }, null, false, () => undefined,
-      () => undefined, () => undefined, () => undefined, () => '',
-      (x: any) => String(x), () => 'موظف', () => 'خروج',
+    const fn = evalFactory<
+      (
+        S: { isOwner: boolean; roles: Array<typeof role> },
+        actingAs: null,
+        EMP_SESSION: boolean,
+        toast: () => void,
+        addLog: () => void,
+        saveState: () => void,
+        openModal: () => void,
+        icon: () => string,
+        esc: (x: unknown) => string,
+        actorLabel: () => string,
+        exitActAsLabel: () => string,
+        W4: { roles: Array<typeof srv> },
+        apiPatch: (
+          path: string,
+          body: { permissions: string[] },
+        ) => Promise<Record<string, unknown>>,
+        render: () => void,
+        srvErrMsg: () => string,
+        confirm: () => boolean,
+        guardCode: (code: string) => boolean,
+      ) => (roleId: string, domain: string, key: string, on: boolean) => void
+    >(
+      [
+        'S',
+        'actingAs',
+        'EMP_SESSION',
+        'toast',
+        'addLog',
+        'saveState',
+        'openModal',
+        'icon',
+        'esc',
+        'actorLabel',
+        'exitActAsLabel',
+        'W4',
+        'apiPatch',
+        'render',
+        'srvErrMsg',
+        'confirm',
+        'guardCode',
+      ],
+      `${cellSrc}\n${fnBody('setPerm')}; return setPerm;`,
+    )(
+      { isOwner, roles: [role] },
+      null,
+      false,
+      () => undefined,
+      () => undefined,
+      () => undefined,
+      () => undefined,
+      () => '',
+      (x: unknown) => scalar(x),
+      () => 'موظف',
+      () => 'خروج',
       { roles: [srv] },
-      (path: string, body: any) => {
+      (path: string, body: { permissions: string[] }) => {
         apiCalls.push({ path, body });
         return Promise.resolve({});
       },
-      () => undefined, () => 'خطأ', () => true,
-      (code: string) => !(isOwner && code === 'admin.roles')); // sensitive confirm: owner explicitly confirms
+      () => undefined,
+      () => 'خطأ',
+      () => true,
+      (code: string) => !(isOwner && code === 'admin.roles'),
+    ); // sensitive confirm: owner explicitly confirms
     return { fn, apiCalls, role, srv };
   }
   it('المالك: الحفظ يضرب المسار الصحيح ويحفظ المنح الخارجي', async () => {
@@ -342,7 +624,12 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
     expect(apiCalls.length).toBe(1);
     expect(apiCalls[0].path).toBe('/admin/roles/role-1');
     expect(apiCalls[0].body.permissions).toEqual(
-      expect.arrayContaining(['refunds.view', 'external.code', 'refunds.execute']));
+      expect.arrayContaining([
+        'refunds.view',
+        'external.code',
+        'refunds.execute',
+      ]),
+    );
     expect(srv.permissions).toContain('refunds.execute');
   });
   it('غير الحامل admin.roles: guardCode يمنع قبل أي تعديل أو نداء API', () => {
@@ -356,11 +643,14 @@ describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:
     const b = fnBody('setPerm');
     expect(b).toContain("apiPatch('/admin/roles/' + roleId");
     expect(b).not.toContain("apiPatch('/roles/'");
-    expect(b.indexOf("guardCode('admin.roles','إدارة الأدوار والصلاحيات')"))
-      .toBeGreaterThan(-1);
+    expect(
+      b.indexOf("guardCode('admin.roles','إدارة الأدوار والصلاحيات')"),
+    ).toBeGreaterThan(-1);
     expect(b.indexOf('guardCode')).toBeLessThan(b.indexOf('apiPatch'));
     const admin = fs.readFileSync(
-      path.join(__dirname, 'admin', 'admin.module.ts'), 'utf-8');
+      path.join(__dirname, 'admin', 'admin.module.ts'),
+      'utf-8',
+    );
     expect(admin).toContain("@Controller('admin')");
     expect(admin).toContain("@Patch('roles/:id')");
   });
@@ -370,6 +660,6 @@ describe('R4-D453 — كتل السكربت 44/44', () => {
   it('45 كتلة وكلها قابلة للتحليل', () => {
     const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
     expect(blocks.length).toBe(45); // +AR/EN head+i18n blocks; +batch-gaps ADM-018 wallet-accounts block (a99b4fc)
-    for (const b of blocks) expect(() => new Function(b[1])).not.toThrow();
+    for (const b of blocks) expect(() => new vm.Script(b[1])).not.toThrow();
   });
 });
