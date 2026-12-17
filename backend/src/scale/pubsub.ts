@@ -11,6 +11,14 @@
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 
+// Exact desugaring of an async method with no await: the body runs
+// synchronously (atomicity preserved), a throw becomes a rejected
+// promise instead of a sync throw a caller's .catch would miss.
+function settled<T>(fn: () => T): Promise<T> {
+  try { return Promise.resolve(fn()); }
+  catch (e) { return Promise.reject(e as Error); }
+}
+
 export interface BusEvent {
   userId: string;
   kind: string;
@@ -29,12 +37,14 @@ export interface EventBus {
 export class InProcessEventBus implements EventBus {
   private handlers: Array<(e: BusEvent) => void> = [];
   constructor(private instanceId = 'local') {}
-  async publish(event: Omit<BusEvent, 'origin'>): Promise<void> {
-    const full = { ...event, origin: this.instanceId };
-    for (const h of this.handlers) h(full);
+  publish(event: Omit<BusEvent, 'origin'>): Promise<void> {
+    return settled(() => {
+      const full = { ...event, origin: this.instanceId };
+      for (const h of this.handlers) h(full);
+    });
   }
-  async subscribe(handler: (event: BusEvent) => void): Promise<void> {
-    this.handlers.push(handler);
+  subscribe(handler: (event: BusEvent) => void): Promise<void> {
+    return settled(() => { this.handlers.push(handler); });
   }
   close(): void { this.handlers = []; }
 }

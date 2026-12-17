@@ -211,11 +211,74 @@ export class PublicResponseCache {
   }
 }
 
-function appendVary(res: any, values: string[]): void {
+type HeaderValue = string | string[] | undefined;
+type ResponseChunk = string | Uint8Array;
+type EndCallback = () => void;
+
+/** Structural slice of Express req/res this middleware touches —
+ *  explicit types instead of `any`, same runtime objects. The
+ *  `?.` guards below stay for test doubles that may omit
+ *  `once`/`getHeader`; `write`/`end`/`writeHead` are re-wrapped
+ *  in place, so their signatures stay the loose Node ones. */
+interface HttpPerfRequest {
+  method?: string;
+  path?: string;
+  url?: string;
+  headers?: Record<string, HeaderValue>;
+  __dnCacheWaited?: boolean;
+}
+interface HttpPerfResponse {
+  statusCode: number;
+  headersSent: boolean;
+  getHeader(name: string): string | string[] | number | undefined;
+  setHeader(name: string, value: string): unknown;
+  removeHeader(name: string): unknown;
+  once(event: string, listener: () => void): unknown;
+  write: (chunk: ResponseChunk, ...rest: unknown[]) => unknown;
+  end: (chunk?: ResponseChunk | EndCallback, ...rest: unknown[]) => unknown;
+  writeHead: (...args: unknown[]) => unknown;
+}
+
+/** String() for a header value, without stringifying objects:
+ *  arrays join with ',' exactly as String(array) did. */
+function headerToString(value: string | string[] | number | undefined): string {
+  if (Array.isArray(value)) return value.join(',');
+  return value === undefined ? '' : String(value);
+}
+
+function chunkToBuffer(chunk: ResponseChunk, rest: unknown[]): Buffer {
+  const encoding =
+    typeof rest[0] === 'string' ? (rest[0] as BufferEncoding) : undefined;
+  return typeof chunk === 'string'
+    ? Buffer.from(chunk, encoding)
+    : Buffer.from(chunk);
+}
+
+function findCallback(args: unknown[]): EndCallback | undefined {
+  return args.find((a): a is EndCallback => typeof a === 'function');
+}
+
+/** Function.prototype.bind is typed `any` in the TS lib; bind while
+ *  preserving the method's own signature. */
+function boundMethod<F extends (...args: never[]) => unknown>(
+  fn: F,
+  self: HttpPerfResponse,
+): F {
+  return fn.bind(self) as F;
+}
+
+function appendVary(res: HttpPerfResponse, values: string[]): void {
   const existing = res.getHeader?.('Vary');
+  const existingStr = Array.isArray(existing)
+    ? existing.join(',')
+    : typeof existing === 'string'
+      ? existing
+      : '';
   const parts = new Set<string>(
-    (Array.isArray(existing) ? existing.join(',') : existing ?? '')
-      .split(',').map((s: string) => s.trim()).filter(Boolean),
+    existingStr
+      .split(',')
+      .map((s: string) => s.trim())
+      .filter(Boolean),
   );
   for (const v of values) parts.add(v);
   res.setHeader('Vary', [...parts].join(', '));
@@ -257,24 +320,31 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     }
     : undefined;
 
-  return function httpPerf(req: any, res: any, next: () => void): void {
+  return function httpPerf(
+    req: HttpPerfRequest,
+    res: HttpPerfResponse,
+    next: () => void,
+  ): void {
     // (named so a single-flight waiter can re-enter once, below)
     const method = (req.method ?? 'GET').toUpperCase();
-    const path: string = req.path ?? String(req.url ?? '').split('?')[0];
+    const path: string = req.path ?? (req.url ?? '').split('?')[0];
     const isGetLike = method === 'GET' || method === 'HEAD';
     const hasCredentials = Boolean(req.headers?.authorization || req.headers?.cookie);
     // AUDIT-PERF: SSE لازم يعدّي streaming زي ما هو — تجميع الرد هنا كان
     // بيحبس أحداث /push/events في الذاكرة لحد ما الاتصال يقفل (أو 4MB)،
     // فالتحديث اللحظي مبيوصلش أبدًا رغم إن الاتصال مفتوح.
-    if (String(req.headers?.accept ?? '').includes('text/event-stream')) {
+    if (headerToString(req.headers?.accept).includes('text/event-stream')) {
       next();
       return;
     }
     const rule = isGetLike && !hasCredentials ? publicCacheRule(path) : undefined;
     const cacheKey = rule
-      ? normalizeCacheKey(path, String(req.url ?? '').split('?')[1] ?? '')
+      ? normalizeCacheKey(path, (req.url ?? '').split('?')[1] ?? '')
       : undefined;
-    const wantGzip = acceptsGzip(req.headers?.['accept-encoding']);
+    const acceptEncoding = req.headers?.['accept-encoding'];
+    const wantGzip = acceptsGzip(
+      typeof acceptEncoding === 'string' ? acceptEncoding : undefined,
+    );
 
     // مسح الكاش بعد أي mutation ناجحة ممكن تغيّر قائمة عامة.
     if (!isGetLike && !NO_INVALIDATE_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))) {
@@ -331,8 +401,8 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     // منه ETag أو نضغطه — بنسيب Content-Length زي ما Express حطه
     // (لازم يطابق GET) ونضيف Cache-Control/Vary بس.
     if (method === 'HEAD') {
-      const origEndHead = res.end.bind(res);
-      res.end = (chunk?: any, ...rest: any[]) => {
+      const origEndHead = boundMethod(res.end, res);
+      res.end = (chunk?: ResponseChunk | EndCallback, ...rest: unknown[]) => {
         res.end = origEndHead;
         if (!res.getHeader?.('Cache-Control')) {
           res.setHeader('Cache-Control', res.statusCode >= 400 ? 'no-store' : rule ? publicCc(rule.maxAgeSec) : 'private, no-cache');
@@ -348,10 +418,10 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     const chunks: Buffer[] = [];
     let buffered = 0;
     let passthrough = false;
-    const origWrite = res.write.bind(res);
-    const origEnd = res.end.bind(res);
-    const origWriteHead = res.writeHead.bind(res);
-    let headArgs: any[] | undefined;
+    const origWrite = boundMethod(res.write, res);
+    const origEnd = boundMethod(res.end, res);
+    const origWriteHead = boundMethod(res.writeHead, res);
+    let headArgs: unknown[] | undefined;
 
     const flushPassthrough = () => {
       passthrough = true;
@@ -366,36 +436,36 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       chunks.length = 0;
     };
 
-    res.writeHead = (...args: any[]) => {
+    res.writeHead = (...args: unknown[]) => {
       headArgs = args;
       // حالة/هيدرز ممكن تتبدل قبل الإرسال الفعلي؛ statusCode بيتظبط هنا.
       if (typeof args[0] === 'number') res.statusCode = args[0];
       return res;
     };
-    res.write = (chunk: any, ...rest: any[]) => {
+    res.write = (chunk: ResponseChunk, ...rest: unknown[]) => {
       if (passthrough) return origWrite(chunk, ...rest);
       // شبكة أمان: معالج ضبط Content-Type: text/event-stream من غير
       // Accept مطابق — فرّغ وعدّي streaming من أول chunk.
-      if (String(res.getHeader?.('Content-Type') ?? '').includes('text/event-stream')) {
+      if (headerToString(res.getHeader?.('Content-Type')).includes('text/event-stream')) {
         flushPassthrough();
         return origWrite(chunk, ...rest);
       }
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, (typeof rest[0] === 'string' ? rest[0] : undefined) as BufferEncoding | undefined);
+      const buf = chunkToBuffer(chunk, rest);
       chunks.push(buf);
       buffered += buf.length;
       if (buffered > MAX_BUFFER_BYTES) flushPassthrough();
-      const cb = rest.find((a) => typeof a === 'function');
+      const cb = findCallback(rest);
       cb?.();
       return true;
     };
-    res.end = (chunk?: any, ...rest: any[]) => {
+    res.end = (chunk?: ResponseChunk | EndCallback, ...rest: unknown[]) => {
       if (passthrough) return origEnd(chunk, ...rest);
       if (chunk && typeof chunk !== 'function') {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, (typeof rest[0] === 'string' ? rest[0] : undefined) as BufferEncoding | undefined);
+        const buf = chunkToBuffer(chunk, rest);
         chunks.push(buf);
         buffered += buf.length;
       }
-      const cb = [chunk, ...rest].find((a) => typeof a === 'function');
+      const cb = findCallback([chunk, ...rest]);
       const body = Buffer.concat(chunks);
       chunks.length = 0;
       // استرجاع الأصلي قبل الإرسال عشان serveBody يكتب على طول.
@@ -404,8 +474,8 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       res.writeHead = origWriteHead;
 
       const status = res.statusCode ?? 200;
-      const contentType = String(res.getHeader?.('Content-Type') ?? '');
-      const existingCc = String(res.getHeader?.('Cache-Control') ?? '');
+      const contentType = headerToString(res.getHeader?.('Content-Type'));
+      const existingCc = headerToString(res.getHeader?.('Cache-Control'));
       const bypass =
         Boolean(res.getHeader?.('Content-Encoding')) ||
         Boolean(res.getHeader?.('Content-Disposition')) ||
@@ -472,7 +542,11 @@ interface ServeArgs {
   onGzipped?: (gz: Buffer) => void;
 }
 
-async function serveBody(req: any, res: any, a: ServeArgs): Promise<void> {
+async function serveBody(
+  req: HttpPerfRequest,
+  res: HttpPerfResponse,
+  a: ServeArgs,
+): Promise<void> {
   const method = (req.method ?? 'GET').toUpperCase();
   const compressible = a.contentType === '' || COMPRESSIBLE.test(a.contentType);
   const useGzip = a.wantGzip && compressible && a.body.length >= GZIP_MIN_BYTES && a.status !== 204;
@@ -498,7 +572,13 @@ async function serveBody(req: any, res: any, a: ServeArgs): Promise<void> {
   if (a.isGetLike && a.status === 200) {
     const etag = etagFor(a.body, useGzip ? 'gzip' : 'identity');
     res.setHeader('ETag', etag);
-    if (ifNoneMatchMatches(req.headers?.['if-none-match'], etag)) {
+    const ifNoneMatch = req.headers?.['if-none-match'];
+    if (
+      ifNoneMatchMatches(
+        typeof ifNoneMatch === 'string' ? ifNoneMatch : undefined,
+        etag,
+      )
+    ) {
       res.removeHeader?.('Content-Type');
       res.removeHeader?.('Content-Length');
       res.removeHeader?.('Content-Encoding');

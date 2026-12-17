@@ -26,6 +26,14 @@ import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 import { redactLogString } from '../observability';
 
+// Exact desugaring of an async method with no await: the body runs
+// synchronously (atomicity preserved), a throw becomes a rejected
+// promise instead of a sync throw a caller's .catch would miss.
+function settled<T>(fn: () => T): Promise<T> {
+  try { return Promise.resolve(fn()); }
+  catch (e) { return Promise.reject(e as Error); }
+}
+
 export interface SharedLimiter {
   /** Count one attempt iff the key is below `limit` in its current
    *  window. true = attempt admitted (and counted); false = refused
@@ -58,48 +66,58 @@ export class InProcessSharedLimiter implements SharedLimiter {
   // resolves — concurrent callers in this process still reserve
   // atomically (no await between check and increment), preserving
   // the R3-D123 synchronous-reserve guarantee.
-  async reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
-    const now = this.now();
-    pruneRateLimitMap(this.entries, (e) => this.expired(e));
-    // M4: a NEW key at cap is refused rather than evicting an active
-    // lockout (rotating identifiers must not reset someone else's).
-    if (!rateLimitMapAdmits(this.entries, key, (e) => this.expired(e))) return false;
-    const rec = this.entries.get(key);
-    if (!rec || now - rec.firstAt >= windowMs) {
-      if (limit < 1) return false;
-      this.entries.set(key, { count: 1, firstAt: now, windowMs });
+  reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
+    return settled(() => {
+      const now = this.now();
+      pruneRateLimitMap(this.entries, (e) => this.expired(e));
+      // M4: a NEW key at cap is refused rather than evicting an active
+      // lockout (rotating identifiers must not reset someone else's).
+      if (!rateLimitMapAdmits(this.entries, key, (e) => this.expired(e))) return false;
+      const rec = this.entries.get(key);
+      if (!rec || now - rec.firstAt >= windowMs) {
+        if (limit < 1) return false;
+        this.entries.set(key, { count: 1, firstAt: now, windowMs });
+        return true;
+      }
+      if (rec.count >= limit) return false;
+      rec.count += 1;
+      rec.windowMs = windowMs;
       return true;
-    }
-    if (rec.count >= limit) return false;
-    rec.count += 1;
-    rec.windowMs = windowMs;
-    return true;
+    });
   }
-  async release(key: string): Promise<void> {
-    const rec = this.entries.get(key);
-    if (!rec) return;
-    rec.count -= 1;
-    if (rec.count <= 0) this.entries.delete(key);
+  release(key: string): Promise<void> {
+    return settled(() => {
+      const rec = this.entries.get(key);
+      if (!rec) return;
+      rec.count -= 1;
+      if (rec.count <= 0) this.entries.delete(key);
+    });
   }
-  async clear(key: string): Promise<void> {
-    this.entries.delete(key);
-    this.claims.delete(key);
+  clear(key: string): Promise<void> {
+    return settled(() => {
+      this.entries.delete(key);
+      this.claims.delete(key);
+    });
   }
-  async count(key: string, windowMs: number): Promise<number> {
-    const rec = this.entries.get(key);
-    if (!rec || this.now() - rec.firstAt >= windowMs) return 0;
-    return rec.count;
+  count(key: string, windowMs: number): Promise<number> {
+    return settled(() => {
+      const rec = this.entries.get(key);
+      if (!rec || this.now() - rec.firstAt >= windowMs) return 0;
+      return rec.count;
+    });
   }
-  async claimOnce(key: string, ttlMs: number): Promise<boolean> {
-    const now = this.now();
-    const until = this.claims.get(key);
-    if (until !== undefined && now < until) return false;
-    if (until === undefined && this.claims.size >= 10_000) {
-      for (const [k, v] of this.claims) if (now >= v) this.claims.delete(k);
-      if (this.claims.size >= 10_000) return false; // fail closed at cap
-    }
-    this.claims.set(key, now + ttlMs);
-    return true;
+  claimOnce(key: string, ttlMs: number): Promise<boolean> {
+    return settled(() => {
+      const now = this.now();
+      const until = this.claims.get(key);
+      if (until !== undefined && now < until) return false;
+      if (until === undefined && this.claims.size >= 10_000) {
+        for (const [k, v] of this.claims) if (now >= v) this.claims.delete(k);
+        if (this.claims.size >= 10_000) return false; // fail closed at cap
+      }
+      this.claims.set(key, now + ttlMs);
+      return true;
+    });
   }
   /** Test/ops introspection. */
   get size(): number { return this.entries.size; }

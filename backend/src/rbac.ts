@@ -20,7 +20,13 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  type EntityTarget,
+  type FindOptionsSelect,
+} from 'typeorm';
 import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, OptionToggle, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement, AppConfig, type TeamPermissionWindow } from './entities';
 import type { AuthedUser } from './common';
 import { isGrantExpired, effectiveAccountStatus } from './grant-duration';
@@ -31,6 +37,43 @@ import {
 } from './option-toggles';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Express request shape PermissionsGuard reads/writes (no `any`). */
+interface PermissionsRequest {
+  user?: AuthedUser;
+  effectivePermissions?: string[];
+  scopeVendorId?: string | null;
+  params?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  body?: { vendorId?: unknown } | null;
+  path?: string;
+  url?: string;
+  originalUrl?: string;
+  method?: string;
+}
+
+/** Minimal row shape the scope resolver reads across entity types:
+ *  every field optional because each entity carries only its own
+ *  subset (vendor rows have no vendorId, deliveries no userId…). */
+/** One row of the capacity-count query (count(*) arrives as a
+ *  string from pg, hence string | number before Number()). */
+interface CapacityCountRow {
+  av: string | number;
+  sv: string | number;
+  ac: string | number;
+  sc: string | number;
+}
+
+interface ScopeTargetRow {
+  id?: string | null;
+  ownerId?: string | null;
+  vendorId?: string | null;
+  userId?: string | null;
+  resourceId?: string | null;
+  jobId?: string | null;
+  orderId?: string | null;
+  courierId?: string | null;
+}
 
 /** Base role rows (mirrors backup-math BASE_ROLE_NAMES). */
 export const BASE_ROLE_NAMES: readonly string[] = ['admin', 'customer', 'vendor', 'courier'];
@@ -341,15 +384,15 @@ async function effectivePermissionsInner(
   // predicates). Fake-DataSource unit specs without .query keep the
   // repository-count path.
   const [approvedVendorCount, suspendedVendorCount, approvedCourierCount, suspendedCourierCount] =
-    typeof (ds as any).query === 'function'
-      ? await (ds as any).query(
+    typeof ds.query === 'function'
+      ? await ds.query<CapacityCountRow[]>(
         `SELECT
            (SELECT count(*) FROM vendors WHERE "ownerId" = $1::uuid AND status = 'approved') AS av,
            (SELECT count(*) FROM vendors WHERE "ownerId" = $1::uuid AND status = 'suspended') AS sv,
            (SELECT count(*) FROM couriers WHERE "userId" = $1::text AND status = 'approved') AS ac,
            (SELECT count(*) FROM couriers WHERE "userId" = $1::text AND status = 'suspended') AS sc`,
         [user.id],
-      ).then((r: any[]) => [Number(r[0].av), Number(r[0].sv), Number(r[0].ac), Number(r[0].sc)])
+      ).then((r): [number, number, number, number] => [Number(r[0].av), Number(r[0].sv), Number(r[0].ac), Number(r[0].sc)])
       : await Promise.all([
         ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'approved' } }),
         ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'suspended' } }),
@@ -1166,13 +1209,13 @@ export async function optionToggleRows(
 ): Promise<OptionToggleRow[]> {
   if (!optionKeys.length || !clauses.length) return [];
   try {
-    const repo = ds.getRepository(OptionToggle) as any;
+    const repo = ds.getRepository(OptionToggle);
     if (!repo || typeof repo.find !== 'function') return [];
     return await repo.find({
       where: clauses.map((c) => ({
         optionKey: In(optionKeys), scope: c.scope, scopeId: c.scopeId,
       })),
-    }) as OptionToggleRow[];
+    });
   } catch (e) {
     if ((e as { code?: string })?.code === '42P01') return [];
     throw e;
@@ -1537,8 +1580,8 @@ export class PermissionsGuard implements CanActivate {
       ctx.getHandler(), ctx.getClass(),
     ]);
     if (!required?.length) return true; // no permission metadata -> auth only
-    const req = ctx.switchToHttp().getRequest();
-    const user = req.user as AuthedUser;
+    const req = ctx.switchToHttp().getRequest<PermissionsRequest>();
+    const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
     const { permissions, scopeVendorId, customRolePermissions } = await effectivePermissions(this.ds, user);
     req.effectivePermissions = permissions;
@@ -1600,10 +1643,10 @@ export class PermissionsGuard implements CanActivate {
     return true;
   }
 
-  private async assertScopeConfines(req: any, userId: string, scopeVendorId: string, required: string[] = []): Promise<void> {
+  private async assertScopeConfines(req: PermissionsRequest, userId: string, scopeVendorId: string, required: string[] = []): Promise<void> {
     const strictNoTarget = required.some((p) => SCOPED_NO_TARGET_PLATFORM_PERMISSIONS.has(p));
-    const params = (req?.params ?? {}) as Record<string, unknown>;
-    const query = (req?.query ?? {}) as Record<string, unknown>;
+    const params = req?.params ?? {};
+    const query = req?.query ?? {};
     const deny = () => {
       throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك');
     };
@@ -1613,8 +1656,11 @@ export class PermissionsGuard implements CanActivate {
       ? params.vendorId : null;
     const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
       ? query.vendorId : null;
-    const bodyVendorId = typeof req?.body?.vendorId === 'string' && UUID_RE.test(req.body.vendorId)
-      ? req.body.vendorId : null;
+    const rawBodyVendorId = req?.body?.vendorId;
+    const bodyVendorId =
+      typeof rawBodyVendorId === 'string' && UUID_RE.test(rawBodyVendorId)
+        ? rawBodyVendorId
+        : null;
     // Phase4 perm/reports: target precedence is params.vendorId >
     // the :id ROW's vendor > query.vendorId > body.vendorId. The
     // query/body values are caller-supplied and must NEVER override
@@ -1627,10 +1673,13 @@ export class PermissionsGuard implements CanActivate {
     vendorId = vendorIdParam;
     const id = typeof params.id === 'string' && UUID_RE.test(params.id) ? params.id : null;
     if (!vendorId && id) {
-      const find = async (e: any, select: any) =>
+      const find = async (
+        e: EntityTarget<ScopeTargetRow>,
+        select: FindOptionsSelect<ScopeTargetRow>,
+      ): Promise<ScopeTargetRow | null> =>
         this.ds.getRepository(e).findOne({ where: { id }, select }).catch(() => null);
       const vendor = await find(Vendor, { id: true, ownerId: true });
-      if (vendor) { vendorId = vendor.id; selfRow = vendor.ownerId === userId; }
+      if (vendor) { vendorId = vendor.id ?? null; selfRow = vendor.ownerId === userId; }
       if (!vendorId) {
         const order = await find(Order, { vendorId: true, userId: true });
         if (order) { vendorId = order.vendorId ?? null; selfRow = order.userId === userId; if (!vendorId) { if (strictNoTarget) deny(); return; } }
@@ -1651,7 +1700,7 @@ export class PermissionsGuard implements CanActivate {
       if (!vendorId) {
         for (const e of [Product, BookableResource, Subscription,
           SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job,
-          ViewingRequest, Settlement, CommissionStatement] as any[]) {
+          ViewingRequest, Settlement, CommissionStatement]) {
           const row = await find(e, { vendorId: true, ...(e === ViewingRequest || e === PaymentReceipt ? { userId: true } : {}) });
           if (row) {
             vendorId = row.vendorId ?? null;
@@ -1701,14 +1750,14 @@ export class PermissionsGuard implements CanActivate {
         // Platform-wide rows a scoped employee must never manage:
         // a vendor-less coupon / review is not his activity.
         const coupon = await find(Coupon, { vendorId: true });
-        if (coupon) { if (!coupon.vendorId) deny(); vendorId = coupon.vendorId; }
+        if (coupon) { if (!coupon.vendorId) deny(); vendorId = coupon.vendorId ?? null; }
       }
       if (!vendorId) {
         const review = await find(Review, { vendorId: true, userId: true });
         if (review) {
           if (review.userId === userId) { if (strictNoTarget) deny(); return; }
           if (!review.vendorId) deny();
-          vendorId = review.vendorId;
+          vendorId = review.vendorId ?? null;
         }
       }
     }
@@ -1797,11 +1846,11 @@ export class PermissionsGuard implements CanActivate {
    *  (admin.*, subscriptions.manage, vendors.manage/approve,
    *  couriers.approve/manage, budget/expenses…) still fails here
    *  however it was stuffed into a team row. */
-  private async teamGrantsAll(req: any, userId: string, required: string[]): Promise<boolean> {
+  private async teamGrantsAll(req: PermissionsRequest, userId: string, required: string[]): Promise<boolean> {
     if (!required.length
       || required.some((p) => !TEAM_GRANTABLE_PERMISSIONS.has(p))) return false;
     const ownActivity = required.some((p) => TEAM_OWN_ACTIVITY_PERMISSIONS.has(p));
-    const params = (req?.params ?? {}) as Record<string, unknown>;
+    const params = req?.params ?? {};
     const id = typeof params.id === 'string' ? params.id : null;
     const vendorIdParam = typeof params.vendorId === 'string' ? params.vendorId : null;
     // فريق ٤ جولة ١ (2026-12-12): مسارات التوصيل تحمل النشاط في
@@ -1809,7 +1858,7 @@ export class PermissionsGuard implements CanActivate {
     // من غيره صلاحية deliveries.assign الممنوحة لموظف الفريق كانت
     // ميتة: الحارس يرفض قبل ما الخدمة (اللي بتنطّق الصفوف بنشاط
     // الموظف) تشتغل أصلًا.
-    const query = (req?.query ?? {}) as Record<string, unknown>;
+    const query = req?.query ?? {};
     const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
       ? query.vendorId : null;
     // Phase4 permsec2: target precedence is the :id ROW's vendor >
@@ -1861,7 +1910,7 @@ export class PermissionsGuard implements CanActivate {
         // viewing.manage / jobs.create team grants: the viewing
         // request's / job's vendor is the scope (previously only a
         // spoofable ?vendorId= could open these for team members).
-        for (const e of [ViewingRequest, Job] as any[]) {
+        for (const e of [ViewingRequest, Job]) {
           const row = await this.ds.getRepository(e).findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
           if (row?.vendorId) { vendorId = row.vendorId; break; }
         }
@@ -1884,7 +1933,7 @@ export class PermissionsGuard implements CanActivate {
         // (vendorId null) or a vendor-less ad is NOT any activity's
         // own row — a team grant never reaches it, and the caller
         // cannot re-scope it with ?vendorId= either.
-        for (const e of [Coupon, Review, AdCampaign] as any[]) {
+        for (const e of [Coupon, Review, AdCampaign]) {
           const row = await this.ds.getRepository(e)
             .findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
           if (row) {

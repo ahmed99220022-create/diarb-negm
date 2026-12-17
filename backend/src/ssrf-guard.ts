@@ -15,7 +15,11 @@
 // Redirects are never followed (3xx is returned to the caller),
 // only default ports are allowed, credentials in the URL are
 // refused, and the body is streamed with a hard byte cap.
-import { lookup as dnsLookup } from 'dns';
+import {
+  lookup as dnsLookup,
+  type LookupAddress,
+  type LookupOptions,
+} from 'dns';
 import * as http from 'http';
 import * as https from 'https';
 import { isIP } from 'net';
@@ -39,7 +43,11 @@ function expandIpv6(ip: string): number[] | null {
   const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
   if (halves.length === 1 && left.length !== 8) return null;
   if (left.length + right.length > 8) return null;
-  const parts = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
+  const parts = [
+    ...left,
+    ...Array.from({ length: 8 - left.length - right.length }, () => '0'),
+    ...right,
+  ];
   const nums = parts.map((p) => (/^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : NaN));
   return nums.some(Number.isNaN) ? null : nums;
 }
@@ -152,6 +160,14 @@ export async function resolvePublicHost(
   return [...addrs].sort((x, y) => x.family - y.family);
 }
 
+/** Node lookup callback shape: address list when `all` is set,
+ *  single address + family otherwise. */
+type PinnedLookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | LookupAddress[],
+  family?: number,
+) => void;
+
 export interface PinnedFetchResult {
   status: number;
   ok: boolean;
@@ -202,7 +218,11 @@ export async function fetchPinnedPublicUrl(
         agent: false,
         // Pin: whatever DNS says NOW, connect to the validated IP.
         // Host header + TLS SNI/cert check still use `host`.
-        lookup: (_hostname: string, lookupOpts: any, cb: any) => {
+        lookup: (
+          _hostname: string,
+          lookupOpts: LookupOptions,
+          cb: PinnedLookupCallback,
+        ) => {
           if (lookupOpts?.all) cb(null, [{ address: pinned.address, family: pinned.family }]);
           else cb(null, pinned.address, pinned.family);
         },
@@ -249,15 +269,16 @@ export async function readResponseBodyCapped(
 ): Promise<Buffer | null> {
   const len = res.headers?.get?.('content-length');
   if (len && Number(len) > maxBytes) return null;
-  const body: any = (res as any).body;
+  const body = res.body;
   if (body && typeof body.getReader === 'function') {
     const reader = body.getReader();
     const chunks: Buffer[] = [];
     let total = 0;
     try {
       for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
+        const result = await reader.read();
+        if (result.done) break;
+        const value = result.value;
         total += value?.length ?? 0;
         if (total > maxBytes) {
           await reader.cancel().catch(() => undefined);

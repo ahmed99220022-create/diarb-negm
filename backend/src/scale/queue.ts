@@ -21,6 +21,14 @@ import { resolveScaleConfig } from './scale-config';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { redactLogString } from '../observability';
 
+// Exact desugaring of an async method with no await: the body runs
+// synchronously (atomicity preserved), a throw becomes a rejected
+// promise instead of a sync throw a caller's .catch would miss.
+function settled<T>(fn: () => T): Promise<T> {
+  try { return Promise.resolve(fn()); }
+  catch (e) { return Promise.reject(e as Error); }
+}
+
 export interface Job<T = unknown> {
   id: string;
   type: string;
@@ -74,7 +82,10 @@ export class InProcessQueue implements JobQueue {
     this.dead.push({ job, error });
     if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
   }
-  async enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }) {
+  enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }): Promise<{ id: string; deduped: boolean }> {
+    return settled(() => this.enqueueSync(type, payload, opts));
+  }
+  private enqueueSync<T>(type: string, payload: T, opts?: { idempotencyKey?: string }): { id: string; deduped: boolean } {
     const key = opts?.idempotencyKey;
     // Dedupe hit first: it adds no work, so a full queue must not
     // reject (and thereby retry-amplify) an already-accepted job.
@@ -349,7 +360,7 @@ export class RedisQueue implements JobQueue {
       for (const w of wrappers) {
         if (typeof w !== 'string') continue;
         let parsed: { job?: unknown; claimedAt?: unknown };
-        try { parsed = JSON.parse(w); } catch { continue; }
+        try { parsed = JSON.parse(w) as { job?: unknown; claimedAt?: unknown }; } catch { continue; }
         if (typeof parsed.job !== 'string' || typeof parsed.claimedAt !== 'number') continue;
         if (now - parsed.claimedAt < this.visibilityTimeoutMs) continue;
         const moved = await this.producer.command(
@@ -443,7 +454,7 @@ export class RedisQueue implements JobQueue {
       if (Date.now() >= deadline) {
         throw new Error(
           `queue drain timed out after ${timeoutMs}ms `
-          + `(pending=${lens[0]} processing=${lens[1]} claimed=${lens[2]} inflight=${this.inflight})`);
+          + `(pending=${String(lens[0])} processing=${String(lens[1])} claimed=${String(lens[2])} inflight=${this.inflight})`);
       }
       await new Promise((r) => setTimeout(r, 100));
     }

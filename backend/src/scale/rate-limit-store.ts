@@ -14,6 +14,14 @@ import {
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 
+// Exact desugaring of an async method with no await: the body runs
+// synchronously (atomicity preserved), a throw becomes a rejected
+// promise instead of a sync throw a caller's .catch would miss.
+function settled<T>(fn: () => T): Promise<T> {
+  try { return Promise.resolve(fn()); }
+  catch (e) { return Promise.reject(e as Error); }
+}
+
 export interface RateLimitStore {
   /** true = allowed. */
   hit(key: string, limit: number, windowMs: number): Promise<boolean>;
@@ -21,8 +29,8 @@ export interface RateLimitStore {
 
 export class InProcessRateLimitStore implements RateLimitStore {
   private limiter = new FixedWindowLimiter();
-  async hit(key: string, limit: number, windowMs: number): Promise<boolean> {
-    return this.limiter.hit(key, limit, windowMs);
+  hit(key: string, limit: number, windowMs: number): Promise<boolean> {
+    return settled(() => this.limiter.hit(key, limit, windowMs));
   }
 }
 
@@ -55,9 +63,23 @@ function unverifiedJwtSubject(authHeader: unknown): string | null {
   const parts = authHeader.slice(7).split('.');
   if (parts.length !== 3) return null;
   try {
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: unknown } | null;
     return typeof payload?.sub === 'string' && payload.sub ? payload.sub : null;
   } catch { return null; }
+}
+
+interface RateLimitReq {
+  path?: string;
+  url?: string;
+  method?: string;
+  ip?: string;
+  socket?: { remoteAddress?: string };
+  headers?: { authorization?: unknown };
+}
+
+interface RateLimitRes {
+  set?: (name: string, value: string) => void;
+  status: (code: number) => { json: (body: unknown) => void };
 }
 
 /** Async twin of globalRateLimitMiddleware (same keys, limits,
@@ -75,7 +97,7 @@ export function distributedGlobalRateLimitMiddleware(
   const userLimit = sanitizeGlobalLimit(
     opts.userLimit, GLOBAL_RATE_LIMIT_USER_DEFAULT, GLOBAL_RATE_LIMIT_USER_MAX);
   const windowMs = opts.windowMs ?? 60_000;
-  return function distributedGlobalRateLimit(req: any, res: any, next: () => void): void {
+  return function distributedGlobalRateLimit(req: RateLimitReq, res: RateLimitRes, next: () => void): void {
     const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
     if (path === '/health') return next();
     if (String(req?.method ?? '').toUpperCase() === 'OPTIONS') return next();

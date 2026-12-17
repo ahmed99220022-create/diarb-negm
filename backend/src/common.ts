@@ -59,9 +59,20 @@ export interface JwtPayload {
 }
 export interface AuthedUser extends JwtPayload { id: string }
 
+/** Express request shape the guards read/write (explicit, no `any`). */
+interface GuardRequest {
+  headers?: { authorization?: string };
+  path?: string;
+  url?: string;
+  method?: string;
+  user?: AuthedUser;
+  __dnSession?: GuardAuthRows['session'];
+  __dnStrictAuth?: boolean;
+}
+
 export const CurrentUser = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): AuthedUser => {
-    const req = ctx.switchToHttp().getRequest();
+    const req = ctx.switchToHttp().getRequest<GuardRequest>();
     return req.user as AuthedUser;
   },
 );
@@ -158,6 +169,43 @@ export function impersonationLive(payload: JwtPayload, gate: GuardAuthRows): boo
     && !sess.revokedAt && !sessionPolicyExpired(owner.role, sess);
 }
 
+/** One row of the loadGuardAuthRows join query (column aliases as
+ *  selected below; LEFT JOIN sides are null when unmatched). */
+interface GuardAuthQueryRow {
+  u_id: string;
+  u_status: string;
+  u_statusExpiresAt: Date | string | null;
+  u_tokenVersion: number;
+  u_mustChangePassword: boolean;
+  u_role: Role;
+  u_emailVerified: boolean;
+  u_phoneVerified: boolean;
+  u_phone: string | null;
+  s_id: string | null;
+  s_userId: string;
+  s_revokedAt: Date | null;
+  s_expiresAt: Date;
+  s_stepUpRequired: boolean;
+  s_authTimeAt: Date | null;
+  s_createdAt: Date;
+  s_lastUsedAt: Date | null;
+  s_tokenVersion: number | null;
+  iu_id: string | null;
+  iu_status: string;
+  iu_role: Role;
+  iu_tokenVersion: number;
+  imps_id: string | null;
+  imps_userId: string;
+  imps_revokedAt: Date | null;
+  imps_expiresAt: Date;
+  imps_createdAt: Date;
+  imps_lastUsedAt: Date | null;
+  n_id: string | null;
+  n_userId: string;
+  n_sessionId: string | null;
+  n_revokedAt: Date | null;
+}
+
 /** PHASE3-PERF — the guard's three point lookups (user, auth session,
  *  logout nonce) were three sequential round trips on EVERY guarded
  *  or optional-auth request. One LEFT JOIN query returns the same
@@ -181,11 +229,11 @@ export async function loadGuardAuthRows(
   // Real TypeORM DataSource only: fake-DS unit specs stub .query for
   // other statements (returning [] for unknown SQL) and must keep
   // the repository path — driver/options are the real-DS markers.
-  if (typeof (ds as any).query === 'function' && (ds as any).driver && (ds as any).options) {
+  if (typeof ds.query === 'function' && ds.driver && ds.options) {
     if (!GUARD_UUID_RE.test(String(payload.sub ?? ''))) {
       return { user: null, session: null, loLive: payload.lo ? false : null };
     }
-    const rows = await ds.query(
+    const rows = await ds.query<GuardAuthQueryRow[]>(
       `SELECT u.id AS "u_id", u.status AS "u_status",
               u."statusExpiresAt" AS "u_statusExpiresAt",
               u."tokenVersion" AS "u_tokenVersion",
@@ -281,8 +329,8 @@ export class JwtAuthGuard implements CanActivate {
     return this.ds as DataSource;
   }
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest();
-    const auth = req.headers?.authorization as string | undefined;
+    const req = ctx.switchToHttp().getRequest<GuardRequest>();
+    const auth = req.headers?.authorization;
     if (!auth?.startsWith('Bearer ')) throw new UnauthorizedException('لازم تسجّل دخولك الأول');
     let payload: JwtPayload;
     try {
@@ -441,8 +489,8 @@ export class OptionalJwtGuard implements CanActivate {
     return this.ds as DataSource;
   }
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest();
-    const auth = req.headers?.authorization as string | undefined;
+    const req = ctx.switchToHttp().getRequest<GuardRequest>();
+    const auth = req.headers?.authorization;
     if (auth?.startsWith('Bearer ')) {
       try {
         const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
@@ -487,7 +535,7 @@ export class RolesGuard implements CanActivate {
       ctx.getHandler(), ctx.getClass(),
     ]);
     if (!roles?.length) return true;
-    const user = ctx.switchToHttp().getRequest().user as AuthedUser;
+    const user = ctx.switchToHttp().getRequest<GuardRequest>().user;
     if (!user || !roles.includes(user.role)) {
       throw new ForbiddenException('دورك لا يسمح بالإجراء ده');
     }

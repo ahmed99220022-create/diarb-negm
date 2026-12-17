@@ -65,6 +65,35 @@ const MAX_LOG_STRING = 500;
 const MAX_LOG_DEPTH = 4;
 const MAX_LOG_KEYS = 32;
 
+/** String(unknown) with explicit guards: primitives stringify as
+ *  before, objects keep a custom toString (Error/Date/URL/Buffer/
+ *  arrays) and plain objects render '[object Object]' (or their
+ *  Symbol.toStringTag) — exactly what String() produced, without
+ *  relying on Object's default stringification. */
+function stringifyUnknown(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint' ||
+    typeof value === 'symbol' ||
+    typeof value === 'function'
+  ) {
+    return String(value);
+  }
+  const toString: unknown = (value as { toString?: unknown }).toString;
+  if (
+    typeof toString === 'function' &&
+    toString !== Object.prototype.toString
+  ) {
+    const result: unknown = toString.call(value);
+    return typeof result === 'string' ? result : stringifyUnknown(result);
+  }
+  const tag: unknown = (value as Record<symbol, unknown>)[Symbol.toStringTag];
+  return typeof tag === 'string' ? `[object ${tag}]` : '[object Object]';
+}
+
 /** Scrub secrets/PII out of a free-text log string (error messages and
  *  stacks routinely embed connection strings, bearer tokens, signed
  *  URLs and user emails/phones). Bounded length, newline-safe. */
@@ -72,7 +101,7 @@ export function redactLogString(input: unknown, maxLength = MAX_LOG_STRING): str
   // Privacy audit 2026-12-15: Arabic-Indic/Eastern digits bypassed
   // every \d shape below (phone/OTP/national-id in ٠١٠… form leaked
   // verbatim). Normalise to ASCII first — log diagnostics only.
-  let s = String(input ?? '')
+  let s = stringifyUnknown(input)
     .replace(/[٠-٩]/g, (c) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
     .replace(/[۰-۹]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c)))
     // Parenthesised phone head «(0101) 234 5678» — unfold so the
@@ -221,7 +250,7 @@ function isAuditSensitiveKey(key: string): boolean {
  *  names survive, embedded phone/email/secret shapes do not. */
 export function redactAuditText(value: unknown): string | null {
   if (value === null || value === undefined) return null;
-  const s = redactLogString(String(value), 500);
+  const s = redactLogString(stringifyUnknown(value), 500);
   return s === '' ? null : s;
 }
 
@@ -260,7 +289,7 @@ export function redactAuditDetails(
  *  (UUID, long digits/hex) collapsed to :id so a log line never
  *  carries a user/order id and routes stay aggregatable. */
 export function logSafePath(raw: unknown): string {
-  const path = String(raw ?? '').split('?')[0].split('#')[0];
+  const path = stringifyUnknown(raw).split('?')[0].split('#')[0];
   return path.split('/').map((seg) => (
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(seg)
     || /^\d{6,}$/.test(seg)
@@ -443,7 +472,10 @@ export function resetObservabilityForTest() {
   counters.errors5xx = 0;
   counters.slow = 0;
   counters.byClass = { '2xx': 0, '3xx': 0, '4xx': 0, '5xx': 0, other: 0 };
-  counters.latencyBuckets = new Array(LATENCY_BUCKETS_MS.length + 1).fill(0);
+  counters.latencyBuckets = Array.from(
+    { length: LATENCY_BUCKETS_MS.length + 1 },
+    () => 0,
+  );
   counters.latencySumMs = 0;
   counters.latencyMaxMs = 0;
 }
@@ -508,8 +540,28 @@ export function metricsAccessAllowed(
   return timingSafeEqual(a, b);
 }
 
+/** Structural slice of Express req/res this middleware touches —
+ *  explicit types instead of `any`, same runtime objects. */
+interface ObservabilityRequest {
+  headers?: Record<string, string | string[] | undefined>;
+  method?: string;
+  path?: string;
+  url?: string;
+  requestId?: string;
+  traceContext?: TraceContext;
+}
+interface ObservabilityResponse {
+  statusCode?: number;
+  setHeader?(name: string, value: string): unknown;
+  once?(event: string, listener: () => void): unknown;
+}
+
 export function observabilityMiddleware() {
-  return (req: any, res: any, next: () => void) => {
+  return (
+    req: ObservabilityRequest,
+    res: ObservabilityResponse,
+    next: () => void,
+  ) => {
     const requestId = saneRequestId(req.headers?.['x-request-id']) ?? randomUUID();
     req.requestId = requestId;
     res.setHeader?.('X-Request-Id', requestId);

@@ -183,3 +183,19 @@ implied-eval typing, unused-var omissions.
   order-idempotency + commission-eligibility 106/106 (single
   worker, --experimental-vm-modules); tsc full --noEmit exit 0.
   Zero fail.
+
+## Batch 9 (continuation)
+- Production unsafe/base-to-string/restrict-template/require-await
+  (common.ts 85, rbac.ts 62, http-cache.ts 144, observability.ts 22,
+  ssrf-guard.ts 23, scale/* 35) -> 0 in all targeted files. Typed
+  structural req/res interfaces, ds.query generics, unknown guards,
+  typed DNS lookup callback, settled<T> require-await helper preserving
+  sync body + rejected-promise throw semantics in scale.
+- Formatting small batch: scale/cache.ts + scale/leader-lock.ts
+  prettier -> both lint-clean. Remaining in targets: prettier 768 +
+  6 unnecessary-assertion + 1 misleading-character-class + 1
+  unused-vars + 1 prefer-const (all pre-existing, later phases).
+- Tests: rbac + http-cache + observability + phase6-observability +
+  scale + shared-limiter + audit-api-edge + phase3-team-b-security
+  98/98 PASS (single worker, --experimental-vm-modules); tsc full
+  --noEmit exit 0. Zero fail.
