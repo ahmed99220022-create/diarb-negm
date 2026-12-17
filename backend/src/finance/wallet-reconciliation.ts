@@ -74,18 +74,22 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
     while (i < byTime.length) {
       const t = new Date(byTime[i].createdAt).getTime();
       let j = i;
-      while (j < byTime.length && new Date(byTime[j].createdAt).getTime() === t) j++;
+      while (j < byTime.length && new Date(byTime[j].createdAt).getTime() === t)
+        j++;
       const group = byTime.slice(i, j);
       while (group.length) {
         const idx = group.findIndex((r) => {
-          const run = (runningByWallet.get(`${r.userId}|${r.vendorId}`) ?? 0n)
-            + toPiasters(r.amount as never);
-          return toPiasters(r.balanceAfter as never) === (run < 0n ? 0n : run);
+          const run =
+            (runningByWallet.get(`${r.userId}|${r.vendorId}`) ?? 0n) +
+            toPiasters(r.amount);
+          return toPiasters(r.balanceAfter) === (run < 0n ? 0n : run);
         });
         const [next] = group.splice(idx >= 0 ? idx : 0, 1);
         const key = `${next.userId}|${next.vendorId}`;
-        runningByWallet.set(key,
-          (runningByWallet.get(key) ?? 0n) + toPiasters(next.amount as never));
+        runningByWallet.set(
+          key,
+          (runningByWallet.get(key) ?? 0n) + toPiasters(next.amount),
+        );
         sorted.push(next);
       }
       i = j;

@@ -2455,7 +2455,7 @@ export class AdminService {
         // balance (ledger rows deleted below), his unsettled own
         // refund, and then 500 on the card-session RESTRICT FK.
         // Refuse 409 BEFORE anything is deleted; settle first.
-        const walletRow = await tx.query(
+        const walletRow = await tx.query<Array<{ bal: string | number }>>(
           'SELECT COALESCE(SUM(amount),0) AS bal FROM wallet_ledger WHERE "userId" = $1',
           [id],
         );

@@ -48,10 +48,22 @@ export function xlsxSafeText(value: string): string {
 /** Strip XML-1.0-invalid control chars (keep tab/LF/CR): a vendor
  *  name carrying one made Excel refuse the whole file. */
 export function xlsxCleanText(value: string): string {
-  return String(value).replace(
-    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,
-    '',
-  );
+  // Same removed set as the old control-char regex (XML 1.0
+  // invalid: U+0000-0008, U+000B, U+000C, U+000E-001F, U+FFFE,
+  // U+FFFF; tab/LF/CR kept), spelled as code points.
+  return [...String(value)]
+    .filter((c) => {
+      const n = c.codePointAt(0) ?? 0;
+      return !(
+        n <= 0x08 ||
+        n === 0x0b ||
+        n === 0x0c ||
+        (n >= 0x0e && n <= 0x1f) ||
+        n === 0xfffe ||
+        n === 0xffff
+      );
+    })
+    .join('');
 }
 
 function sheetXml(sheet: XlsxSheet): string {
@@ -96,7 +108,7 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 /** اسم ورقة صالح في Excel: ≤31 حرفًا وبلا []:*?/\ */
 export function xlsxSheetName(name: string): string {
   const clean = xlsxCleanText(String(name || 'ورقة'))
-    .replace(/[\[\]:*?/\\]/g, ' ')
+    .replace(/[[\]:*?/\\]/g, ' ')
     .trim()
     .slice(0, 31)
     .trim();

@@ -465,7 +465,9 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('لازم تسجّل دخولك الأول');
     let payload: JwtPayload;
     try {
-      payload = this.jwt.verify<JwtPayload>(auth.slice(7), { algorithms: ['HS256'] });
+      payload = this.jwt.verify<JwtPayload>(auth.slice(7), {
+        algorithms: ['HS256'],
+      });
     } catch {
       // R62 (D4) — sessions never expire (R59): a token can be invalid
       // or revoked, never expired.
@@ -653,7 +655,9 @@ export class OptionalJwtGuard implements CanActivate {
     const auth = req.headers?.authorization;
     if (auth?.startsWith('Bearer ')) {
       try {
-        const payload = this.jwt.verify<JwtPayload>(auth.slice(7), { algorithms: ['HS256'] });
+        const payload = this.jwt.verify<JwtPayload>(auth.slice(7), {
+          algorithms: ['HS256'],
+        });
         const ds = this.dataSource();
         // PHASE3-PERF: one join query for user+session+nonce.
         const gate = await loadGuardAuthRows(ds, payload);

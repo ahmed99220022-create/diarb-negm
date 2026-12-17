@@ -18,7 +18,9 @@ export const EMERGENCY_DELEGATION_TTL_MS = 72 * 3600000;
 /** Scheduling codes a delegate may grant. Money/admin codes and
  *  vendor_team.manage itself are never delegable this way. */
 export const DELEGATED_SCHEDULING_PERMISSIONS: readonly string[] = [
-  'bookings.view', 'bookings.reschedule', 'bookings.cancel',
+  'bookings.view',
+  'bookings.reschedule',
+  'bookings.cancel',
 ];
 
 export interface EmergencyDelegation {
@@ -33,22 +35,42 @@ export interface EmergencyDelegation {
   revokedBy?: string | null;
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Stored date text: strings pass, numbers stringify, anything
+ *  else is unparseable ('' -> NaN -> rejected) instead of
+ *  '[object Object]'. */
+function scalarDateText(x: unknown): string {
+  return typeof x === 'string'
+    ? x
+    : typeof x === 'number' || typeof x === 'bigint'
+      ? String(x)
+      : '';
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function normalizeEmergencyDelegation(
   input: unknown,
 ): EmergencyDelegation | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const d = input as Record<string, unknown>;
-  const grantedAt = Date.parse(String(d.grantedAt ?? ''));
-  const expiresAt = Date.parse(String(d.expiresAt ?? ''));
+  const grantedAt = Date.parse(scalarDateText(d.grantedAt));
+  const expiresAt = Date.parse(scalarDateText(d.expiresAt));
   if (!Number.isFinite(grantedAt) || !Number.isFinite(expiresAt)) return null;
   if (expiresAt <= grantedAt) return null;
   // A stored record claiming more than 72h never grants past 72h.
-  const cappedExpiry = Math.min(expiresAt, grantedAt + EMERGENCY_DELEGATION_TTL_MS);
+  const cappedExpiry = Math.min(
+    expiresAt,
+    grantedAt + EMERGENCY_DELEGATION_TTL_MS,
+  );
   const resourceIds = Array.isArray(d.resourceIds)
-    ? [...new Set(d.resourceIds.filter(
-      (x): x is string => typeof x === 'string' && UUID_RE.test(x)))]
+    ? [
+        ...new Set(
+          d.resourceIds.filter(
+            (x): x is string => typeof x === 'string' && UUID_RE.test(x),
+          ),
+        ),
+      ]
     : [];
   if (!resourceIds.length) return null;
   return {
@@ -62,10 +84,12 @@ export function normalizeEmergencyDelegation(
   };
 }
 
-export type DelegationState = 'none' | 'active' | 'expired' | 'revoked' | 'not_started';
+export type DelegationState =
+  'none' | 'active' | 'expired' | 'revoked' | 'not_started';
 
 export function emergencyDelegationState(
-  input: unknown, now: Date | number = Date.now(),
+  input: unknown,
+  now: Date | number = Date.now(),
 ): DelegationState {
   const d = normalizeEmergencyDelegation(input);
   if (!d) return 'none';
@@ -77,7 +101,8 @@ export function emergencyDelegationState(
 }
 
 export function isEmergencyDelegationActive(
-  input: unknown, now: Date | number = Date.now(),
+  input: unknown,
+  now: Date | number = Date.now(),
 ): input is EmergencyDelegation {
   return emergencyDelegationState(input, now) === 'active';
 }
@@ -87,42 +112,59 @@ export function isEmergencyDelegationActive(
  *  is refused, never silently honoured. Resource ownership (ids
  *  belong to the vendor) is checked by the service layer. */
 export function buildEmergencyDelegation(args: {
-  id: string; grantedBy: string; resourceIds: unknown;
-  durationHours?: unknown; now?: Date;
+  id: string;
+  grantedBy: string;
+  resourceIds: unknown;
+  durationHours?: unknown;
+  now?: Date;
 }): EmergencyDelegation {
-  if (!Array.isArray(args.resourceIds) || !args.resourceIds.length
-    || args.resourceIds.length > 200) {
-    throw new Error('حدد موردًا واحدًا على الأقل لنطاق التفويض (طبيب/مورد قابل للحجز)');
+  if (
+    !Array.isArray(args.resourceIds) ||
+    !args.resourceIds.length ||
+    args.resourceIds.length > 200
+  ) {
+    throw new Error(
+      'حدد موردًا واحدًا على الأقل لنطاق التفويض (طبيب/مورد قابل للحجز)',
+    );
   }
   const ids: string[] = [];
   for (const x of args.resourceIds) {
     if (x === '*') {
-      throw new Error('نطاق التفويض لازم يسمّي الموارد صراحة — «كل الموارد» مش مسموحة في تفويض الطوارئ');
+      throw new Error(
+        'نطاق التفويض لازم يسمّي الموارد صراحة — «كل الموارد» مش مسموحة في تفويض الطوارئ',
+      );
     }
     if (typeof x !== 'string' || !UUID_RE.test(x)) {
       throw new Error('معرّف مورد غير صحيح في نطاق التفويض');
     }
     if (!ids.includes(x)) ids.push(x);
   }
-  const hours = args.durationHours === undefined || args.durationHours === null
-    ? 72 : Number(args.durationHours);
+  const hours =
+    args.durationHours === undefined || args.durationHours === null
+      ? 72
+      : Number(args.durationHours);
   if (!Number.isFinite(hours) || hours <= 0 || hours > 72) {
     throw new Error('مدة تفويض الطوارئ أقصاها 72 ساعة');
   }
   const now = args.now ?? new Date();
   return {
-    id: args.id, grantedBy: args.grantedBy,
+    id: args.id,
+    grantedBy: args.grantedBy,
     grantedAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + hours * 3600000).toISOString(),
-    resourceIds: ids, revokedAt: null, revokedBy: null,
+    resourceIds: ids,
+    revokedAt: null,
+    revokedBy: null,
   };
 }
 
 function scopeEntry(scopes: unknown, code: string): string[] | undefined {
-  if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes)) return undefined;
+  if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes))
+    return undefined;
   const entry = (scopes as Record<string, unknown>)[code];
   return Array.isArray(entry)
-    ? entry.filter((x): x is string => typeof x === 'string') : undefined;
+    ? entry.filter((x): x is string => typeof x === 'string')
+    : undefined;
 }
 const scopeIsAll = (entry: string[] | undefined): boolean =>
   entry === undefined || entry.includes('*');
@@ -169,17 +211,29 @@ export function delegatedSchedulingGrantError(args: {
     }
   }
   for (const code of existingPerms) {
-    if (!DELEGATED_SCHEDULING_PERMISSIONS.includes(code) && !resulting.has(code)) {
+    if (
+      !DELEGATED_SCHEDULING_PERMISSIONS.includes(code) &&
+      !resulting.has(code)
+    ) {
       return 'التفويض ده لصلاحيات الجدولة ونطاق مواردها بس — باقي صلاحيات العضو لصاحب النشاط';
     }
   }
-  const targetScopes = (args.targetScopes && typeof args.targetScopes === 'object'
-    && !Array.isArray(args.targetScopes))
-    ? args.targetScopes as Record<string, unknown> : {};
-  const existing = (args.existingTargetScopes && typeof args.existingTargetScopes === 'object'
-    && !Array.isArray(args.existingTargetScopes))
-    ? args.existingTargetScopes as Record<string, unknown> : {};
-  for (const code of new Set([...Object.keys(targetScopes), ...Object.keys(existing)])) {
+  const targetScopes =
+    args.targetScopes &&
+    typeof args.targetScopes === 'object' &&
+    !Array.isArray(args.targetScopes)
+      ? (args.targetScopes as Record<string, unknown>)
+      : {};
+  const existing =
+    args.existingTargetScopes &&
+    typeof args.existingTargetScopes === 'object' &&
+    !Array.isArray(args.existingTargetScopes)
+      ? (args.existingTargetScopes as Record<string, unknown>)
+      : {};
+  for (const code of new Set([
+    ...Object.keys(targetScopes),
+    ...Object.keys(existing),
+  ])) {
     if (DELEGATED_SCHEDULING_PERMISSIONS.includes(code)) {
       // A scheduling scope entry for a code the target does not hold
       // is inert, but widening it past the delegation is still a
@@ -196,7 +250,10 @@ export function delegatedSchedulingGrantError(args: {
       }
       continue;
     }
-    if (JSON.stringify(targetScopes[code] ?? null) !== JSON.stringify(existing[code] ?? null)) {
+    if (
+      JSON.stringify(targetScopes[code] ?? null) !==
+      JSON.stringify(existing[code] ?? null)
+    ) {
       return 'التفويض ده لصلاحيات الجدولة ونطاق مواردها بس — باقي النطاقات لصاحب النشاط';
     }
   }

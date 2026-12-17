@@ -571,7 +571,7 @@ export class RecurringService {
       const nextRunAt = nextWeeklyRun(sub.dayOfWeek, sub.timeOfDay, now);
       const claim = await this.subs.update(
         { id: sub.id, status: 'active', nextRunAt: sub.nextRunAt },
-        { nextRunAt, ...extra } as never,
+        { nextRunAt, ...extra },
       );
       if (!claim.affected) return false;
       sub.nextRunAt = nextRunAt;

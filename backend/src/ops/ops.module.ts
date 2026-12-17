@@ -60,7 +60,7 @@ import {
   IsNull,
   LessThan,
 } from 'typeorm';
-import type { FindOptionsWhere } from 'typeorm';
+import type { FindOptionsWhere, QueryDeepPartialEntity } from 'typeorm';
 import {
   IsString,
   IsNotEmpty,
@@ -1264,7 +1264,7 @@ export class OpsService {
       completedOrders: v.completedOrders,
       avgRating: v.avgRating ?? null,
       openComplaints: v.openComplaints,
-    } as any);
+    } as unknown as QueryDeepPartialEntity<VendorVerification>);
     if (!claim.affected) {
       const now = await this.verificationFor(vendorId);
       if (now.status === dto.status) return now;
@@ -1304,7 +1304,7 @@ export class OpsService {
       status: 'unverified',
       revokedAt,
       revokeReason: reason ?? null,
-    } as any);
+    } as QueryDeepPartialEntity<VendorVerification>);
     if (!claim.affected) {
       const now = await this.verificationFor(vendorId);
       if (!['verified', 'trusted', 'premium_partner'].includes(now.status))
@@ -1433,9 +1433,9 @@ export class OpsService {
    *  normalizeIdempotencyKey) — blank/absent = no key, malformed =
    *  explicit Arabic 400 instead of storing an untrustworthy key. */
   private normalizeTicketIdempotencyKey(raw: unknown): string | null {
-    if (raw === undefined || raw === null || String(raw).trim() === '')
-      return null;
-    const key = String(raw).trim();
+    if (raw === undefined || raw === null) return null;
+    const key = scalarText(raw).trim();
+    if (key === '' && typeof raw === 'string') return null;
     if (!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
       throw new BadRequestException(
         'مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق',
@@ -1823,7 +1823,7 @@ export class OpsService {
         id,
         status: t.status,
         assigneeId: t.assigneeId ?? IsNull(),
-      } as any,
+      },
       { assigneeId, status },
     );
     if (!claim.affected) {
@@ -1950,14 +1950,14 @@ export class OpsService {
         resolvedAt: null,
         closedAt: null,
         pendingEscalatedAt: null,
-      } as any,
+      } as unknown as QueryDeepPartialEntity<SupportTicket>,
     );
     if (!claim.affected) {
       throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
     }
     t.status = 'in_progress';
-    (t as any).resolvedAt = null;
-    (t as any).closedAt = null;
+    (t as { resolvedAt: Date | null }).resolvedAt = null;
+    (t as { closedAt: Date | null }).closedAt = null;
     t.pendingEscalatedAt = null;
     // Sections audit: reopening told the other side nothing — the
     // assignee/admins never saw the ticket come back, and a staff
@@ -2055,7 +2055,7 @@ export class OpsService {
       const d = normalizeEmergencyDelegation(row.emergencyDelegation);
       if (d?.id) {
         try {
-          const seen = await this.ds.query(
+          const seen = await this.ds.query<Array<{ '?column?': number }>>(
             `SELECT 1 FROM audit_log WHERE action = 'emergency_delegation.expired'
               AND details->>'delegationId' = $1 LIMIT 1`,
             [d.id],
@@ -2976,7 +2976,7 @@ export class OpsService {
               ...prev,
               revokedAt: new Date().toISOString(),
               revokedBy: user.id,
-            } as unknown as Record<string, unknown>;
+            };
             delegationAction = 'emergency_delegation.revoked';
           }
         } else {
@@ -2996,7 +2996,7 @@ export class OpsService {
                 : [
                     ...new Set([
                       ...cur.filter((id) =>
-                        delegationGrant!.resourceIds.includes(id),
+                        delegationGrant.resourceIds.includes(id),
                       ),
                       ...delegationGrant.resourceIds,
                     ]),
@@ -3465,10 +3465,7 @@ export class OpsService {
       }
       if (dto.status !== t.status) {
         const terminal = t.status === 'done' || t.status === 'cancelled';
-        const knownCurrent = Object.prototype.hasOwnProperty.call(
-          TASK_TRANSITIONS,
-          t.status,
-        );
+        const knownCurrent = Object.hasOwn(TASK_TRANSITIONS, t.status);
         // Terminal (or legacy-garbage) states come back only via a
         // staff reopen to 'open' — never by the assignee, and never
         // straight into another working/final state.
@@ -3584,18 +3581,22 @@ export class OpsService {
     let escalated = 0;
     let errors = 0;
     const byKind: Record<string, number> = {};
-    const claimAndNotify = async (
+    const claimAndNotify = async <T extends { id: string }>(
       kind: string,
-      repo: Repository<any>,
-      row: any,
+      repo: Repository<T>,
+      row: T,
       criteria: Record<string, unknown>,
       notify: () => Promise<void>,
       auditDetails: Record<string, unknown> = {},
     ) => {
       const claimAt = new Date();
       const claim = await repo.update(
-        { id: row.id, ...criteria, pendingEscalatedAt: IsNull() },
-        { pendingEscalatedAt: claimAt },
+        {
+          id: row.id,
+          ...criteria,
+          pendingEscalatedAt: IsNull(),
+        } as unknown as FindOptionsWhere<T>,
+        { pendingEscalatedAt: claimAt } as unknown as QueryDeepPartialEntity<T>,
       );
       if (!claim.affected) return;
       try {
@@ -3619,8 +3620,13 @@ export class OpsService {
         );
         await repo
           .update(
-            { id: row.id, pendingEscalatedAt: claimAt },
-            { pendingEscalatedAt: null },
+            {
+              id: row.id,
+              pendingEscalatedAt: claimAt,
+            } as unknown as FindOptionsWhere<T>,
+            {
+              pendingEscalatedAt: null,
+            } as unknown as QueryDeepPartialEntity<T>,
           )
           .catch(() => undefined);
       }
@@ -5205,7 +5211,7 @@ export class OpsService {
     // createAd already enforces endsAt = startsAt + package days
     // at purchase time, so no client-extended window can be minted.
     const adVendorIds = [
-      ...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!)),
+      ...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId)),
     ];
     const adVendors = adVendorIds.length
       ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) })
@@ -5457,10 +5463,8 @@ export class OpsService {
     // A2-05: period sanity for EVERY approval (free listings too).
     if (status === 'approved') {
       const _today = dayStr(new Date())!;
-      const _start = a.startsAt
-        ? dayStr(a.startsAt as unknown as string)
-        : null;
-      const _end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+      const _start = a.startsAt ? dayStr(a.startsAt) : null;
+      const _end = a.endsAt ? dayStr(a.endsAt) : null;
       if (_start && _end && _end < _start) {
         throw new BadRequestException(
           'الإعلان ده ماينفعش يتعتمد: تاريخ نهايته قبل تاريخ بدايته',
@@ -5498,12 +5502,8 @@ export class OpsService {
       if (!a.startsAt || !a.endsAt) {
         const pkg = await this.adPackage(a.package);
         const todayD = dayStr(new Date())!;
-        const storedStart = a.startsAt
-          ? dayStr(a.startsAt as unknown as string)
-          : null;
-        const storedEnd = a.endsAt
-          ? dayStr(a.endsAt as unknown as string)
-          : null;
+        const storedStart = a.startsAt ? dayStr(a.startsAt) : null;
+        const storedEnd = a.endsAt ? dayStr(a.endsAt) : null;
         const start =
           storedStart && isRealDateStr(storedStart) && storedStart > todayD
             ? storedStart
@@ -5525,8 +5525,8 @@ export class OpsService {
     // never extends it.
     if (status === 'approved' && a.status === 'pending') {
       const todayD = dayStr(new Date())!;
-      const start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
-      const end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+      const start = a.startsAt ? dayStr(a.startsAt) : null;
+      const end = a.endsAt ? dayStr(a.endsAt) : null;
       if (
         start &&
         end &&
@@ -5790,7 +5790,7 @@ export class OpsService {
           dto.itemPrice < 0)
       )
         throw new BadRequestException('سعر السلعة لازم يكون صفر أو أكتر');
-      patch.itemPrice = dto.itemPrice as number | null;
+      patch.itemPrice = dto.itemPrice;
     }
     if (dto.sizeSqm !== undefined) {
       if (
@@ -5800,13 +5800,10 @@ export class OpsService {
         throw new BadRequestException(
           'المساحة بالمتر لازم تكون عددًا صحيحًا 1 على الأقل',
         );
-      patch.sizeSqm = dto.sizeSqm as number | null;
+      patch.sizeSqm = dto.sizeSqm;
     }
     if (Object.keys(patch).length) {
-      const claim = await this.ads.update(
-        { id, status: a.status },
-        patch as never,
-      );
+      const claim = await this.ads.update({ id, status: a.status }, patch);
       if (!claim.affected) {
         throw new ConflictException(
           'حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تعدّل',
@@ -5975,8 +5972,8 @@ export class OpsService {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
     const today = dayStr(new Date())!;
-    const start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
-    const end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+    const start = a.startsAt ? dayStr(a.startsAt) : null;
+    const end = a.endsAt ? dayStr(a.endsAt) : null;
     // A2-05: same serving predicate as activeAds — approved, bounded
     // current period, and (for a paid package) CONFIRMED payment.
     // An unpaid/unverified approved row used to collect impressions.
@@ -6289,7 +6286,7 @@ export class OpsService {
             : 0,
         walletCreditApplied: Number(o.walletCreditApplied ?? 0),
         receiptConfirmedAt: o.receiptConfirmedAt ?? null,
-        paymentProof: paymentProof(o as never),
+        paymentProof: paymentProof(o),
         createdAt: o.createdAt,
         timeline: hist.map((h) => ({
           status: h.status,
@@ -6379,7 +6376,7 @@ export class OpsService {
         paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
         paidCashAmount: Number(b.paidCashAmount ?? 0),
         receiptConfirmedAt: b.receiptConfirmedAt ?? null,
-        paymentProof: paymentProof(b as never),
+        paymentProof: paymentProof(b),
         date: b.date,
         startTime: b.startTime,
         endTime,

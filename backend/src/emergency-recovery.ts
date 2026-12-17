@@ -330,8 +330,6 @@ export function buildRecoveryState(args: {
     refundAmount: Math.max(0, Math.round(args.refundAmount * 100) / 100),
     choice: null,
     resolvedAt: null,
-    expiresAt: new Date(
-      now.getTime() + RECOVERY_PROPOSAL_TTL_MS,
-    ).toISOString(),
+    expiresAt: new Date(now.getTime() + RECOVERY_PROPOSAL_TTL_MS).toISOString(),
   };
 }

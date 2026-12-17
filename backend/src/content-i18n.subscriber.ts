@@ -66,7 +66,7 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
     // وإعادة إرسال نفس الرسالة الحالية idempotent بلا صف مكرر.
     // تساوي طابعي updatedAt (حفظان في نفس المللي ثانية) لا يكفي
     // وحده أيضًا: يلزم معه مطابقة الصف الحالي.
-    const rawUpdatedAt = entity.updatedAt;
+    const rawUpdatedAt: unknown = entity.updatedAt;
     const entityAt =
       rawUpdatedAt instanceof Date
         ? rawUpdatedAt
@@ -119,9 +119,9 @@ export class ContentI18nSubscriber implements EntitySubscriberInterface {
       const matchesCurrent = canVerifyCurrent
         ? `EXISTS (SELECT 1 FROM public.${q(table)} e
              WHERE e.id = $2::uuid
-               AND trim(coalesce(e.${q(srcCol as string)}::text, ''))
+               AND trim(coalesce(e.${q(srcCol)}::text, ''))
                    = $4::text
-               AND trim(coalesce(e.${q(tgtCol as string)}::text, ''))
+               AND trim(coalesce(e.${q(tgtCol)}::text, ''))
                    = coalesce($7::text, ''))`
         : 'FALSE';
       const insertGuard = canVerifyCurrent ? `WHERE ${matchesCurrent}` : '';

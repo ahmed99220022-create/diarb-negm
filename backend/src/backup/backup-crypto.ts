@@ -84,7 +84,7 @@ export function loadBackupKeyFromEnv(
     return null;
   }
   if (inline) return parseBackupKey(inline);
-  let stat;
+  let stat: ReturnType<typeof statSync>;
   try {
     stat = statSync(file as string);
   } catch {
@@ -203,7 +203,9 @@ export function decryptBackupBuffer(
   }
   let header: Record<string, unknown>;
   try {
-    header = JSON.parse(buf.subarray(headerStart, headerEnd).toString('utf8'));
+    header = JSON.parse(
+      buf.subarray(headerStart, headerEnd).toString('utf8'),
+    ) as Record<string, unknown>;
   } catch {
     throw new Error('backup-decryption-failed: malformed envelope header');
   }
@@ -225,7 +227,7 @@ export function decryptBackupBuffer(
       'backup-decryption-failed: wrong key or corrupted/tampered backup',
     );
   }
-  const nonce = Buffer.from(header.nonce as string, 'base64');
+  const nonce = Buffer.from(header.nonce, 'base64');
   if (nonce.length !== NONCE_BYTES) {
     throw new Error('backup-decryption-failed: malformed envelope nonce');
   }

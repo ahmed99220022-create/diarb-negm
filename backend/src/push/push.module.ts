@@ -370,7 +370,10 @@ export function safePushUrl(raw: string | undefined): string {
     !u.startsWith('/') ||
     u.startsWith('//') ||
     u.includes('\\') ||
-    /[\u0000-\u001f\u007f]/.test(u)
+    [...u].some((c) => {
+      const n = c.charCodeAt(0);
+      return n <= 0x1f || n === 0x7f;
+    })
   )
     return '/';
   return u;
