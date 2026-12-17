@@ -1,0 +1,151 @@
+<!doctype html><meta charset="utf-8"><title>r4 headers harness</title>
+<body style="margin:0"><pre id="out">RUNNING</pre>
+<iframe id="f" src="../index.html" style="border:0;display:block"></iframe>
+<script>
+/* R4-HEADERS harness (2026-12-17): synthetic state only, no backend.
+   ?mode=picker&tab=adscamp|ownerops&lang=ar|en&w=390&h=844[&shot=1]
+   ?mode=card&lang=ar|en&w=390&h=844[&shot=1]   (settings, anchor scroll)
+   ?mode=employee&lang=en&w=1440&h=900[&shot=1] (staff banner + mapper) */
+var q = new URLSearchParams(location.search);
+var MODE = q.get('mode') || 'picker', TAB = q.get('tab') || 'adscamp';
+var LANG = q.get('lang') || 'en', W = +(q.get('w') || 390), H = +(q.get('h') || 844);
+var f = document.getElementById('f'); f.width = W; f.height = H;
+if (q.get('shot')) document.getElementById('out').style.display = 'none';
+function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+(async function(){
+  var out = [];
+  function log(n, ok, x){ out.push((ok ? 'PASS' : 'FAIL') + ' ' + n + (x ? ' :: ' + x : '')); }
+  await new Promise(function(r){ f.onload = r; });
+  await sleep(3000);
+  var w = f.contentWindow, d = f.contentDocument;
+  try {
+    try { var sp = d.getElementById('splash'); sp.classList.add('hide'); sp.style.display = 'none'; } catch(e){}
+    try { d.getElementById('dnInlineBannerZone').style.display = 'none'; } catch(e){}
+    if (MODE === 'employee') {
+      /* mapper: server row with EN side filled on read */
+      var biz = w.srvVendorToBiz({ id:'r4-biz', nameAr:'مطعم الشيف — ديرب نجم',
+        nameEn:'Al-Chef Restaurant — Diarb Negm', areaAr:'وسط البلد', areaEn:'Downtown',
+        descriptionAr:'وصف', descriptionEn:'Description', hoursAr:'٩-٩', hoursEn:'9-9',
+        categoryId:'', status:'approved', active:true });
+      log('mapper-nameEn', biz.nameEn === 'Al-Chef Restaurant — Diarb Negm', biz.nameEn);
+      log('mapper-areaEn', biz.areaEn === 'Downtown', biz.areaEn);
+      log('mapper-descEn-hoursEn', biz.descEn === 'Description' && biz.hoursEn === '9-9');
+      w.S.businesses = [biz]; w.VENDOR_BIZ = 'r4-biz';
+      w.isVendorStaffOf = function(){ return true; };
+      w.teamMembershipFor = function(){ return { vendorName: biz.nameAr }; };
+      w.teamEffectiveStatus = function(){ return 'active'; };
+      var grantedKeys = ['viewOrders','updateOrderStatus','viewBookings','viewPayments',
+        'confirmOrderReceipts','confirmBookingReceipts','viewRefunds'];
+      w.teamCan = function(k){ return grantedKeys.indexOf(k) >= 0; };
+      if (w.dnI18n) { w.dnI18n.setLang(LANG); await sleep(800); }
+      var app = d.getElementById('app');
+      app.innerHTML = '<div class="panel-head"><h1>' + w.dnT('مهامي في النشاط — الطلبات', 'My tasks at the business — Orders') + '</h1></div>'
+        + '<p class="muted">' + w.dnT('نشاطك:', 'Your business:') + ' <b>'
+        + w.dnContentSpan(biz.nameAr || biz.name, biz.nameEn) + '</b> — '
+        + w.dnContentSpan('مطاعم وكافيهات', 'Restaurants & Cafes') + ' — '
+        + w.dnContentSpan(biz.areaAr || biz.area, biz.areaEn)
+        + w.dnT('. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.',
+                '. Every change you make here shows immediately in the browsing interface and is saved on the platform.')
+        + '</p>' + w.vendorStaffBarHTML();
+      await sleep(600);
+      var txt = app.textContent.replace(/\s+/g, ' ').trim();
+      out.push('TEXT> ' + txt);
+      if (LANG === 'en') log('employee-note-no-arabic-ui', !/[؀-ۿ]/.test(txt), 'arabicChars=' + (txt.match(/[؀-ۿ]/g) || []).length);
+      /* in-place switch back to Arabic must restore Arabic labels */
+      if (w.dnI18n) { w.dnI18n.setLang('ar'); await sleep(800); }
+      app.innerHTML = w.vendorStaffBarHTML();
+      await sleep(400);
+      log('employee-banner-ar-restored', /صلاحياتك الفعلية/.test(app.textContent) && /عرض الطلبات/.test(app.textContent));
+      if (LANG === 'en' && w.dnI18n) { /* leave EN banner for the shot */
+        w.dnI18n.setLang('en'); await sleep(800);
+        app.innerHTML = '<div class="panel-head"><h1>' + w.dnT('مهامي في النشاط — الطلبات', 'My tasks at the business — Orders') + '</h1></div>'
+          + '<p class="muted">' + w.dnT('نشاطك:', 'Your business:') + ' <b>'
+          + w.dnContentSpan(biz.nameAr || biz.name, biz.nameEn) + '</b> — '
+          + w.dnContentSpan('مطاعم وكافيهات', 'Restaurants & Cafes') + ' — '
+          + w.dnContentSpan(biz.areaAr || biz.area, biz.areaEn)
+          + w.dnT('. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.',
+                  '. Every change you make here shows immediately in the browsing interface and is saved on the platform.')
+          + '</p>' + w.vendorStaffBarHTML();
+        await sleep(400);
+      }
+    } else {
+      w.S.isOwner = true; w.actingAs = null; w.role = 'admin';
+      if (w.S.serverPerms === null) w.S.serverPerms = ['*'];
+      if (MODE === 'card') {
+        w.W4.configLoaded = true;
+        w.W4.waStatus = { enabled:false, connected:false, senderNumber:'01000000000',
+          webhookUrl:'https://example.test/wa', verifyToken:'test-token',
+          checklist:[{ready:true,labelAr:'رقم الإرسال',noteAr:'01000000000'},
+            {ready:true,labelAr:'قوالب المعاملات',noteAr:'9 قالب Utility بالعربية، بلا تسويق'},
+            {ready:false,labelAr:'سر الـ webhook',noteAr:'WHATSAPP_APP_SECRET مش معرّف — التفعيل ممنوع من غيره (الـ webhook يرفض Meta)'},
+            {ready:false,labelAr:'الربط مع Meta',noteAr:'مش متربط بعد — افتح صفحة التفعيل وأكّد الربط مرة واحدة'}] };
+        w.W4.cardGatewayStatus = { enabled:false, provider:'kashier', mode:'test', credentialsSaved:false,
+          checklist:[{ready:true,labelAr:'اختيار بوابة الدفع'},
+            {ready:false,labelAr:'لصق بيانات البوابة في الخانات وحفظها مشفّرة'},
+            {ready:false,labelAr:'الوضع الحقيقي (Live) بمفاتيح حقيقية — التجريبي للاختبار بس ومش بيفتح التفعيل'}] };
+      }
+      w.adminTab = MODE === 'card' ? 'settings' : TAB;
+      var app2 = d.getElementById('app');
+      app2.innerHTML = w.renderAdmin();
+      await sleep(400);
+      if (w.dnI18n) { w.dnI18n.setLang(LANG); await sleep(1200); }
+      try { var sp2 = d.getElementById('splash'); sp2.classList.add('hide'); sp2.style.display = 'none'; } catch(e){}
+      if (MODE === 'picker') {
+        var sel = d.getElementById('admin-tab-select');
+        var cs = w.getComputedStyle(sel);
+        var label = sel.options[sel.selectedIndex].textContent.trim();
+        out.push('tab=' + TAB + ' lang=' + LANG + ' label="' + label + '"');
+        out.push('selectH=' + Math.round(sel.getBoundingClientRect().height)
+          + ' selectW=' + Math.round(sel.getBoundingClientRect().width)
+          + ' whiteSpace=' + cs.whiteSpace + ' fontSize=' + cs.fontSize);
+        log('picker-no-horizontal-overflow', d.documentElement.scrollWidth <= W + 1,
+          'scrollW=' + d.documentElement.scrollWidth);
+        if (W <= 900) log('picker-wraps-narrow', cs.whiteSpace === 'normal');
+        /* long EN titles must occupy 2 lines (fully readable, not clipped);
+           AR titles that fit stay on one line (accepted layout unchanged) */
+        var hgt = sel.getBoundingClientRect().height;
+        if (LANG === 'en' && W <= 640) log('picker-en-title-two-lines', hgt >= 58, 'h=' + Math.round(hgt));
+        if (LANG === 'ar' && W <= 640) log('picker-ar-title-readable', hgt >= 44, 'h=' + Math.round(hgt));
+        if (q.get('shot')) { sel.scrollIntoView({ block:'start' }); await sleep(600); }
+      } else {
+        var card = d.getElementById('card-gateway-owner-card');
+        log('card-wizard-present-owner-only', !!card);
+        log('card-gateway-off', !!(w.W4.cardGatewayStatus && w.W4.cardGatewayStatus.enabled === false));
+        if (card) {
+          out.push('anchorKey=' + (w.dnScrollAnchorKey ? w.dnScrollAnchorKey() : '?')
+            + ' lastKey=' + w.__dnRenderAnchorKey);
+          var _origRender = w.render, _renderCalls = 0;
+          w.render = function(){ _renderCalls++; return _origRender.apply(this, arguments); };
+          card.scrollIntoView({ block:'start' });
+          var _cap = w.dnCaptureScrollAnchor ? w.dnCaptureScrollAnchor(d.getElementById('app')) : null;
+          out.push('capturedAnchor=' + JSON.stringify(_cap));
+          out.push('immediate cardTop=' + Math.round(card.getBoundingClientRect().top)
+            + ' scrollY=' + Math.round(w.scrollY)
+            + ' sm=' + w.getComputedStyle(card).getPropertyValue('scroll-margin-top'));
+          await sleep(900);
+          out.push('after900 sameNode=' + (d.getElementById('card-gateway-owner-card') === card)
+            + ' renderCalls=' + _renderCalls);
+          card = d.getElementById('card-gateway-owner-card') || card;
+          var head = d.querySelector('header.topbar');
+          var headBottom = head ? head.getBoundingClientRect().bottom : 0;
+          var cardTop = card.getBoundingClientRect().top;
+          var h3 = card.querySelector('h3');
+          var h3Top = h3 ? h3.getBoundingClientRect().top : cardTop;
+          out.push('scrollY=' + Math.round(w.scrollY) + ' cardOffsetTop=' + card.offsetTop
+            + ' scrollMarginTop=' + w.getComputedStyle(card).scrollMarginTop
+            + ' scrollPaddingTop=' + w.getComputedStyle(d.documentElement).scrollPaddingTop
+            + ' scrollBehavior=' + w.getComputedStyle(d.documentElement).scrollBehavior);
+          out.push('headerBottom=' + Math.round(headBottom) + ' cardTop=' + Math.round(cardTop)
+            + ' headingTop=' + Math.round(h3Top) + ' heading="' + (h3 ? h3.textContent.trim() : '') + '"');
+          log('card-heading-below-header', h3Top >= headBottom - 1,
+            'gap=' + Math.round(h3Top - headBottom));
+          log('card-heading-in-viewport', h3Top < H && h3Top >= 0);
+        }
+      }
+    }
+  } catch(e) { out.push('EXCEPTION ' + (e && e.stack || e)); }
+  out.push('DONE');
+  document.getElementById('out').textContent = out.join('\n');
+  document.title = 'HARNESS-DONE';
+})();
+</script></body>

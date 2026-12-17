@@ -780,7 +780,7 @@
          jumps are instant and land below the header via the
          existing scroll-margin clearance; desktop keeps smooth. */
       @media (max-width:900px){
-        .admin-picker-box select{white-space:normal;height:auto;line-height:1.35}
+        .admin-picker-box select{white-space:normal;height:auto;line-height:1.35;font-size:.98rem;padding-inline-end:42px}
       }
       @media (max-width:640px){
         html{scroll-behavior:auto}
@@ -8681,6 +8681,7 @@ function teamWindowSummaryText(memberName, permLabel, effect, endsAtISO, permane
 /* نص المدد المؤقتة لشريط الموظف: إيه مفعّل/معطّل لفترة ولحد إمتى
    بتوقيت القاهرة. فاضي لو مفيش مدد نشطة أو جاية. */
 function teamTemporaryBannerText(m){
+  var _pick = (typeof dnPick === 'function') ? dnPick : function(ar){ return ar; };
   var parts = [];
   teamWindowsOf(m).forEach(function(w){
     var state = teamWindowState(w);
@@ -8688,14 +8689,14 @@ function teamTemporaryBannerText(m){
     /* R4-HEADERS: bilingual by construction (part of the employee
        explanatory note) — labelEn when the screen is English. */
     var _meta = w.code ? teamPermMeta(teamKeyForCode(w.code)) : null;
-    var label = !w.code ? dnPick('حسابك في النشاط كله', 'Your whole business account')
-      : (_meta ? dnPick(_meta.label, _meta.labelEn || _meta.label) : w.code);
-    var dir = (w.effect === 'deny') ? dnPick('معطّل لفترة', 'disabled for a period') : dnPick('مفعّل لفترة', 'enabled for a period');
+    var label = !w.code ? _pick('حسابك في النشاط كله', 'Your whole business account')
+      : (_meta ? _pick(_meta.label, _meta.labelEn || _meta.label) : w.code);
+    var dir = (w.effect === 'deny') ? _pick('معطّل لفترة', 'disabled for a period') : _pick('مفعّل لفترة', 'enabled for a period');
     parts.push(state === 'future'
-      ? (label + ' ' + dir + dnPick(' من ', ' from ') + teamFmtCairo(w.startsAt) + dnPick(' لحد ', ' until ') + teamFmtCairo(w.endsAt))
-      : (label + ' ' + dir + dnPick(' لحد ', ' until ') + teamFmtCairo(w.endsAt)));
+      ? (label + ' ' + dir + _pick(' من ', ' from ') + teamFmtCairo(w.startsAt) + _pick(' لحد ', ' until ') + teamFmtCairo(w.endsAt))
+      : (label + ' ' + dir + _pick(' لحد ', ' until ') + teamFmtCairo(w.endsAt)));
   });
-  return parts.length ? (dnPick(' مدد مؤقتة: ', ' Temporary periods: ') + parts.join(dnPick('؛ ', '; ')) + dnPick(' بتوقيت القاهرة.', ' Cairo time.')) : '';
+  return parts.length ? (_pick(' مدد مؤقتة: ', ' Temporary periods: ') + parts.join(_pick('؛ ', '; ')) + _pick(' بتوقيت القاهرة.', ' Cairo time.')) : '';
 }
 /* إعادة مزامنة عند حدود المدة (تدقيق §6): بداية/نهاية نافذة
    تغيّر الفعلي من غير أي حدث خادم، فالمؤقّت يصحّي الشاشة عند
@@ -15461,6 +15462,50 @@ function doReset(){
   closeModal(); renderCartBtn(); render();
   toast('تمت إعادة تعيين البيانات إلى حالتها الافتراضية.');
 }
+/* R4-HEADERS (owner-card-wizard-off AR mobile): render() preserved
+   only scrollY, so when an async section above the reading position
+   changed height on re-render (owner settings: WhatsApp/expansion/
+   card status resolving), the framed heading slid up under the
+   sticky header even though the anchor scroll itself had landed
+   correctly below it. Preserve a scroll ANCHOR instead: the first
+   id-bearing element below the header clearance, restored to the
+   same viewport offset after the repaint. Skipped when the screen
+   identity (role/page/admin tab/vendor tab) changed — navigation
+   and tab switches keep their own scroll-to-top behaviour. */
+var __dnRenderAnchorKey = '';
+function dnScrollAnchorKey(){
+  try{ return [typeof role !== 'undefined' ? role : '',
+    (typeof view !== 'undefined' && view) ? (view.page || '') : '',
+    typeof adminTab !== 'undefined' ? adminTab : '',
+    typeof vendorTab !== 'undefined' ? vendorTab : ''].join('|'); }catch(e){ return ''; }
+}
+function dnCaptureScrollAnchor(app){
+  try{
+    if(!app || !(window.scrollY > 0)) return null;
+    var key = dnScrollAnchorKey();
+    if(key !== __dnRenderAnchorKey) return null;
+    var clearance = window.innerWidth <= 640 ? 164 : 88;
+    var els = app.querySelectorAll('[id]');
+    var best = null;
+    for(var i = 0; i < els.length; i++){
+      var r = els[i].getBoundingClientRect();
+      if(r.height > 0 && r.top >= clearance && r.top < window.innerHeight){
+        if(!best || r.top < best.top) best = { id: els[i].id, top: r.top };
+      }
+    }
+    return best;
+  }catch(e){ return null; }
+}
+function dnRestoreScrollAnchor(anchor, sy){
+  try{
+    __dnRenderAnchorKey = dnScrollAnchorKey();
+    if(!anchor) return;
+    var el = document.getElementById(anchor.id);
+    if(!el) return;
+    var delta = el.getBoundingClientRect().top - anchor.top;
+    if(Math.abs(delta) > 1) window.scrollTo(0, sy + delta);
+  }catch(e){}
+}
 /* العرض الرئيسي: يرسم الصفحة كلها من جديد حسب الدور الحالي (مستخدم/صاحب نشاط/مسؤول توصيل/إدارة) والصفحة المفتوحة — أي تغيير في البيانات يُعاد رسمه من هنا. */
 function render(){
   /* Gate-fix (2026-12-13): رسمٌ مبكر أثناء تحليل السكربتات (رد إقلاع
@@ -15486,6 +15531,7 @@ function render(){
     }
   }
   var _sy = (typeof window.scrollY==='number') ? window.scrollY : 0;
+  var _anchor = dnCaptureScrollAnchor(app);
   if(typeof view !== 'undefined' && view && view.page==='onboarding' && role!=='customer'){
     try{ app.innerHTML = (typeof renderOnboarding==='function' ? renderOnboarding() : renderHome()); }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>ماقدرناش نعرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
     try{ window.scrollTo(0, _sy); }catch(e){}
@@ -15543,6 +15589,7 @@ function render(){
     try{ console.error('[render] crash tab=', (typeof adminTab !== 'undefined' ? adminTab : '?'), 'role=', role, e); }catch(e2){}
     try{ app.innerHTML = '<div class="panel-head"><h1>ماقدرناش نعرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
   try{ window.scrollTo(0, _sy); }catch(e){}
+  dnRestoreScrollAnchor(_anchor, _sy);
   if(typeof renderRegBtn==='function') renderRegBtn();
 }
 /* F32 (search-export): render() rebuilds #app from scratch, so any
