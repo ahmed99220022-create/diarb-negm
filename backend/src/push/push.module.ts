@@ -1017,8 +1017,32 @@ export class PushService {
     @Optional() private realtime?: RealtimeService,
   ) {
     this.queue?.register<{ userId: string; payload: PushPayload }>('push.send', async (job) => {
-      await this.sendToUserDirect(job.payload.userId, job.payload.payload, { skipRealtime: true });
+      await this.runPushJob(job.payload.userId, job.payload.payload);
     });
+  }
+
+  /** Queue worker body (P4 ops/integration, 2026-12-17).
+   *  sendToUserDirect never throws for per-endpoint failures — it
+   *  reports them in {sent, failed, results} for direct callers.
+   *  The queue handler used to discard that report, so a job whose
+   *  every endpoint failed (push service 5xx / network) was ACKed
+   *  as delivered: no retry, no dead-letter, failure recorded as
+   *  success. Now: zero delivered + at least one retryable failure
+   *  throws, so the queue retries with backoff and finally
+   *  dead-letters — a failed notification is never recorded as
+   *  delivered. Pruned endpoints (404/410/invalid, already deleted)
+   *  are permanent and do not retry; a partial success completes
+   *  (retrying would re-notify devices that already received it;
+   *  the failures are logged per endpoint in sendToUserDirect);
+   *  no subscriptions is a successful no-op (bell row is durable). */
+  async runPushJob(userId: string, payload: PushPayload): Promise<void> {
+    const res = await this.sendToUserDirect(userId, payload, { skipRealtime: true });
+    const retryable = res.results.filter((r) => !r.ok && !r.pruned);
+    if (res.sent === 0 && retryable.length > 0) {
+      throw new Error(
+        `push delivery failed for all ${res.subscriptions} subscription(s) ` +
+        `(${retryable.length} retryable) — queue will retry/dead-letter, not delivered`);
+    }
   }
 
   // هل إشعارات الويب مهيأة (مفاتيح VAPID موجودة)؟

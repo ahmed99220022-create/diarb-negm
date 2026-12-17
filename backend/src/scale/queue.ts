@@ -139,6 +139,12 @@ export class InProcessQueue implements JobQueue {
         this.running++;
         setTimeout(() => {
           this.running--;
+          // P4 (2026-12-17): the requeue pump above runs while this
+          // retry still holds its `running` slot, so at concurrency
+          // saturation (incl. concurrency=1) pump() starts nothing
+          // and the job stranded in pending forever — never retried,
+          // never dead-lettered. Pump again once the slot frees.
+          this.pump();
           if (!this.pending.length && this.running === 0) {
             for (const w of this.waiters.splice(0)) w();
           }

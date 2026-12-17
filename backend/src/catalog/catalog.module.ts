@@ -3841,11 +3841,16 @@ export class CatalogService {
       .filter((id) => !found.has(id))
       .map((id) => ({ id, reason: 'المنتج مش موجود في نشاطك (اتحذف قبل كده أو مش من الدفعة).' }));
     for (const prod of rows) {
+      // P4 (2026-12-17): capture the id BEFORE remove() — TypeORM
+      // clears the primary key on the removed entity, so the undo
+      // response reported deleted:[null] for a product it had in
+      // fact deleted (proven live on the two-instance rehearsal).
+      const prodId = prod.id;
       try {
         await this.products.remove(prod);
-        deleted.push(prod.id);
+        deleted.push(prodId);
       } catch {
-        skipped.push({ id: prod.id, reason: 'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.' });
+        skipped.push({ id: prodId, reason: 'المنتج مرتبط بطلب أو حجز — ما اتحذفش، عطّله من اللوحة لو مش عاوزه يظهر.' });
       }
     }
     return { deletedCount: deleted.length, deleted, skipped };
