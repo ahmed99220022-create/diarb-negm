@@ -22,12 +22,12 @@ function makeService() {
     categoryId: null,
     createdById: null,
   }));
-  const empty = { find: jest.fn(async () => []) };
+  const empty = { find: jest.fn(() => Promise.resolve([])) };
   const svc = Object.create(FinanceService.prototype) as FinanceService;
   Object.assign(svc, {
     users: {
-      findOne: jest.fn(async () => ({ id: 'owner-1', role: 'admin' })),
-      find: jest.fn(async () => []),
+      findOne: jest.fn(() => Promise.resolve({ id: 'owner-1', role: 'admin' })),
+      find: jest.fn(() => Promise.resolve([])),
     },
     receipts: empty,
     orders: empty,
@@ -38,7 +38,7 @@ function makeService() {
     ads: empty,
     refunds: empty,
     deliveries: empty,
-    costs: { find: jest.fn(async () => costRows) },
+    costs: { find: jest.fn(() => Promise.resolve(costRows)) },
     expenseCats: empty,
     companyPayments: empty,
     companies: empty,
@@ -52,9 +52,7 @@ describe('exportLedger — لا اقتطاع صامت عند 500 (F32)', () => {
   it('يصدّر كل الحركات فوق سقف الصفحة، بما فيها الأقدم، وبإجمالي كامل', async () => {
     const svc = makeService();
     const csv = await svc.exportLedger(owner, {});
-    const dataRows = csv
-      .split('\r\n')
-      .filter((l) => l.includes('تكلفة تصدير'));
+    const dataRows = csv.split('\r\n').filter((l) => l.includes('تكلفة تصدير'));
     expect(dataRows).toHaveLength(TOTAL);
     expect(csv).toContain('تكلفة تصدير 0001');
     // الأقدم (بعد أول 500) — كان يختفي قبل الإصلاح.
@@ -77,8 +75,9 @@ describe('exportLedger — لا اقتطاع صامت عند 500 (F32)', () => {
     expect(page2.items).toHaveLength(TOTAL - 500);
     expect(page2.total).toBe(TOTAL);
     expect(page2.truncated).toBe(false);
-    expect(page2.items[page2.items.length - 1].label)
-      .toBe(`تكلفة تصدير ${String(TOTAL).padStart(4, '0')}`);
+    expect(page2.items[page2.items.length - 1].label).toBe(
+      `تكلفة تصدير ${String(TOTAL).padStart(4, '0')}`,
+    );
   });
 });
 
@@ -89,36 +88,81 @@ describe('exportLedger — لا اقتطاع صامت عند 500 (F32)', () => {
 describe('assertCanExport via exportReport — نطاق التصدير', () => {
   const PHONE = '01000000997';
   const rep = {
-    from: '2026-12-01', to: '2026-12-15', scope: 'x', person: null,
-    lines: [{
-      kind: 'order', no: 'DN-1', date: '2026-12-08', time: '10:00',
-      item: 'فراخ', vendorName: 'مطعم الشيف', customerName: 'عميل',
-      customerPhone: PHONE, quantity: 1, itemsAmount: 100,
-      deliveryFee: 10, amount: 110, paymentMethod: 'cash', status: 'مؤكد',
-      bucket: 'sold', paid: 110, supplied: 110, hold: 0, refunded: 0,
-      commission: 10, gross: 110, netSales: 100,
-    }],
+    from: '2026-12-01',
+    to: '2026-12-15',
+    scope: 'x',
+    person: null,
+    lines: [
+      {
+        kind: 'order',
+        no: 'DN-1',
+        date: '2026-12-08',
+        time: '10:00',
+        item: 'فراخ',
+        vendorName: 'مطعم الشيف',
+        customerName: 'عميل',
+        customerPhone: PHONE,
+        quantity: 1,
+        itemsAmount: 100,
+        deliveryFee: 10,
+        amount: 110,
+        paymentMethod: 'cash',
+        status: 'مؤكد',
+        bucket: 'sold',
+        paid: 110,
+        supplied: 110,
+        hold: 0,
+        refunded: 0,
+        commission: 10,
+        gross: 110,
+        netSales: 100,
+      },
+    ],
     totals: {
-      count: 1, soldCount: 1, pendingCount: 0, refundedCount: 0,
-      paid: 110, supplied: 110, hold: 0, refunded: 0, gross: 110,
-      commission: 10, subscription: 0, adRevenue: 0, costs: 0,
-      employeeCommission: 0, profit: 10, profitFormula: 'x',
+      count: 1,
+      soldCount: 1,
+      pendingCount: 0,
+      refundedCount: 0,
+      paid: 110,
+      supplied: 110,
+      hold: 0,
+      refunded: 0,
+      gross: 110,
+      commission: 10,
+      subscription: 0,
+      adRevenue: 0,
+      costs: 0,
+      employeeCommission: 0,
+      profit: 10,
+      profitFormula: 'x',
     },
-    byVendor: [], byCustomer: [], daily: [], approvals: [],
+    byVendor: [],
+    byCustomer: [],
+    daily: [],
+    approvals: [],
   };
   function gateService(scope: unknown, ownedIds: string[]) {
     const svc = Object.create(FinanceService.prototype) as FinanceService;
     Object.assign(svc, {
-      vendors: { find: jest.fn(async () => ownedIds.map((id) => ({ id }))) },
+      vendors: {
+        find: jest.fn(() => Promise.resolve(ownedIds.map((id) => ({ id })))),
+      },
     });
-    (svc as any).resolveScope = jest.fn(async () => scope);
-    (svc as any).report = jest.fn(async () => rep);
+    const internals = svc as unknown as {
+      resolveScope: () => Promise<unknown>;
+      report: () => Promise<typeof rep>;
+    };
+    internals.resolveScope = jest.fn(() => Promise.resolve(scope));
+    internals.report = jest.fn(() => Promise.resolve(rep));
     return svc;
   }
   const u = { id: 'u-1', role: 'customer' } as AuthedUser;
   const scope = (kind: string, vendorIds: string[] | null = null) => ({
-    kind, vendorIds, customerId: kind === 'customer' ? 'u-1' : null,
-    courierId: kind === 'courier' ? 'c-1' : null, isOwnerLike: kind === 'all',
+    kind,
+    vendorIds,
+    customerId: kind === 'customer' ? 'u-1' : null,
+    courierId: kind === 'courier' ? 'c-1' : null,
+    isOwnerLike: kind === 'all',
   });
 
   it('عميل/موظف بنطاقه الذاتي ومندوب: 200 بلا هاتف عميل', async () => {
@@ -135,15 +179,18 @@ describe('assertCanExport via exportReport — نطاق التصدير', () => {
   });
 
   it('صاحب النشاط: أنشطته فقط، بلا هاتف عميل', async () => {
-    const csv = await gateService(scope('vendor', ['v1', 'v2']), ['v1', 'v2'])
-      .exportReport(u, {});
+    const csv = await gateService(scope('vendor', ['v1', 'v2']), [
+      'v1',
+      'v2',
+    ]).exportReport(u, {});
     expect(csv).toContain('DN-1');
     expect(csv).not.toContain(PHONE);
   });
 
   it('مخوَّل فريقًا payments.view (لا يملك النشاط): 403', async () => {
-    await expect(gateService(scope('vendor', ['v1']), []).exportReport(u, {}))
-      .rejects.toMatchObject({ status: 403 });
+    await expect(
+      gateService(scope('vendor', ['v1']), []).exportReport(u, {}),
+    ).rejects.toMatchObject({ status: 403 });
   });
 
   it('موظف منصة مقيّد منحته المنصة admin.reports: يصدّر نطاقه المقيد بلا هاتف، وغيره 403', async () => {
@@ -151,16 +198,26 @@ describe('assertCanExport via exportReport — نطاق التصدير', () => {
     const csv = await gateService(scoped, []).exportReport(u, {});
     expect(csv).toContain('DN-1');
     expect(csv).not.toContain(PHONE);
-    await expect(gateService(scoped, []).exportReport(u, { personType: 'vendor', personId: 'v2' }))
-      .rejects.toMatchObject({ status: 403 });
+    await expect(
+      gateService(scoped, []).exportReport(u, {
+        personType: 'vendor',
+        personId: 'v2',
+      }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 
   it('يملك نشاطًا وعضو فريق عند آخر: بلا تضييق 403، وبالتضييق لنشاطه 200، ولنشاط غيره 403', async () => {
     const svc = () => gateService(scope('vendor', ['v1', 'v2']), ['v1']);
-    await expect(svc().exportReport(u, {})).rejects.toMatchObject({ status: 403 });
-    const csv = await svc().exportReport(u, { personType: 'vendor', personId: 'v1' });
+    await expect(svc().exportReport(u, {})).rejects.toMatchObject({
+      status: 403,
+    });
+    const csv = await svc().exportReport(u, {
+      personType: 'vendor',
+      personId: 'v1',
+    });
     expect(csv).toContain('DN-1');
-    await expect(svc().exportReport(u, { personType: 'vendor', personId: 'v2' }))
-      .rejects.toMatchObject({ status: 403 });
+    await expect(
+      svc().exportReport(u, { personType: 'vendor', personId: 'v2' }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });

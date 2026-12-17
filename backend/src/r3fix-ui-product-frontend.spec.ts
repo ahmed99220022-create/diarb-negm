@@ -5,9 +5,12 @@
 // صغيرة — اختبار سلوك فعلي لا مجرد وجود نص.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vm from 'vm';
 
 const HTML = fs.readFileSync(
-  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 /** استخراج جسم دالة بالاسم بمطابقة الأقواس. */
 function extractFn(name: string): string {
@@ -25,13 +28,18 @@ describe('R3-D501 — تبويب العروض يختفي عمن لا محتوى 
   function offersVisible(perms: string[]): boolean {
     const canNow = (domain: string, level: string) =>
       perms.includes(`${domain}.${level}`);
-    const factory = new Function(
-      'canNow', 'ADMIN_TAB_DOMAINS', 'actingAs', 'EMP_SESSION', 'S',
-      'w18HasReportsPerm', 'wHostCanView',
-      `${extractFn('adminTabVisible')}; return adminTabVisible('offers');`,
-    );
-    return factory(canNow, { offers: 'coupons' }, null, null,
-      { isOwner: false }, () => false, () => false);
+    return vm.runInNewContext(
+      `${extractFn('adminTabVisible')}; adminTabVisible('offers');`,
+      {
+        canNow,
+        ADMIN_TAB_DOMAINS: { offers: 'coupons' },
+        actingAs: null,
+        EMP_SESSION: null,
+        S: { isOwner: false },
+        w18HasReportsPerm: () => false,
+        wHostCanView: () => false,
+      },
+    ) as boolean;
   }
   it('merchants.r وحدها لا ترى التبويب أصلًا', () => {
     expect(offersVisible(['merchants.r'])).toBe(false);
@@ -47,94 +55,175 @@ describe('R3-D501 — تبويب العروض يختفي عمن لا محتوى 
   it('بوابة محتوى adminOffers نفسها لم تتغير (coupons.m أو merchants.w/m)', () => {
     expect(HTML).toContain("var canCoupons = canNow('coupons','m');");
     expect(HTML).toContain(
-      "var canPrices = canNow('merchants','w') || canNow('merchants','m');");
+      "var canPrices = canNow('merchants','w') || canNow('merchants','m');",
+    );
     expect(HTML).not.toContain(
-      "if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','r')");
+      "if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','r')",
+    );
   });
 });
 
 describe('R3-D502 — commForOrder يطابق مستحق الخادم', () => {
   const biz = { id: 'b1', cat: 'food' };
-  function comm(order: Record<string, unknown>, bizOverride?: any): number {
-    const factory = new Function(
-      'bizOf', 'REV_BUY_CATS', 'revHasComm', 'bizCommRate',
-      `${extractFn('moneyRound2')}\n${extractFn('commForOrder')};`
-      + ' return commForOrder;',
-    );
-    const fn = factory(
-      () => bizOverride ?? biz,
-      ['food', 'fashion', 'mobiles', 'pharmacy', 'grocery', 'shops'],
-      () => true,
-      () => 10,
-    );
+  function comm(
+    order: Record<string, unknown>,
+    bizOverride?: { id: string; cat: string },
+  ): number {
+    const fn = vm.runInNewContext(
+      `${extractFn('moneyRound2')}\n${extractFn('commForOrder')};` +
+        ' commForOrder;',
+      {
+        bizOf: () => bizOverride ?? biz,
+        REV_BUY_CATS: [
+          'food',
+          'fashion',
+          'mobiles',
+          'pharmacy',
+          'grocery',
+          'shops',
+        ],
+        revHasComm: () => true,
+        bizCommRate: () => 10,
+      },
+    ) as (o: Record<string, unknown>) => number;
     return fn({ biz: 'b1', total: 300, ...order });
   }
   it('COD قبل التسليم صفر، وبعد التسليم والتحصيل عمولته كاملة', () => {
     for (const status of ['new', 'confirmed', 'preparing', 'with_courier']) {
-      expect(comm({
-        status, payMethod: 'cod', paymentStatus: 'pending_cod', paid: false,
-      })).toBe(0);
+      expect(
+        comm({
+          status,
+          payMethod: 'cod',
+          paymentStatus: 'pending_cod',
+          paid: false,
+        }),
+      ).toBe(0);
     }
-    expect(comm({
-      status: 'delivered', payMethod: 'cod',
-      paymentStatus: 'pending_cod', paid: false,
-    })).toBe(30);
-    expect(comm({
-      status: 'delivered', payMethod: 'cash_site',
-      paymentStatus: 'pending_cod', paid: false,
-    })).toBe(30);
+    expect(
+      comm({
+        status: 'delivered',
+        payMethod: 'cod',
+        paymentStatus: 'pending_cod',
+        paid: false,
+      }),
+    ).toBe(30);
+    expect(
+      comm({
+        status: 'delivered',
+        payMethod: 'cash_site',
+        paymentStatus: 'pending_cod',
+        paid: false,
+      }),
+    ).toBe(30);
   });
   it('أونلاين غير مدفوع/إيصال مُقدَّم صفر، والمدفوع عمولته على الإجمالي', () => {
-    expect(comm({
-      status: 'awaiting_payment_confirmation', payMethod: 'instapay',
-      paymentStatus: 'awaiting_payment_confirmation', paid: false, total: 400,
-    })).toBe(0);
-    expect(comm({
-      status: 'awaiting_payment_confirmation', payMethod: 'instapay',
-      paymentStatus: 'receipt_submitted', paid: false, total: 400,
-    })).toBe(0);
-    expect(comm({
-      status: 'confirmed', payMethod: 'instapay',
-      paymentStatus: 'paid', paid: true, total: 400,
-    })).toBe(40);
-    expect(comm({
-      status: 'delivered', payMethod: 'vodafone_cash',
-      paymentStatus: 'paid', paid: true, total: 400,
-    })).toBe(40);
+    expect(
+      comm({
+        status: 'awaiting_payment_confirmation',
+        payMethod: 'instapay',
+        paymentStatus: 'awaiting_payment_confirmation',
+        paid: false,
+        total: 400,
+      }),
+    ).toBe(0);
+    expect(
+      comm({
+        status: 'awaiting_payment_confirmation',
+        payMethod: 'instapay',
+        paymentStatus: 'receipt_submitted',
+        paid: false,
+        total: 400,
+      }),
+    ).toBe(0);
+    expect(
+      comm({
+        status: 'confirmed',
+        payMethod: 'instapay',
+        paymentStatus: 'paid',
+        paid: true,
+        total: 400,
+      }),
+    ).toBe(40);
+    expect(
+      comm({
+        status: 'delivered',
+        payMethod: 'vodafone_cash',
+        paymentStatus: 'paid',
+        paid: true,
+        total: 400,
+      }),
+    ).toBe(40);
   });
   it('ملغي/مرفوض صفر حتى لو كان مدفوعًا، والكلي المسترد صفر', () => {
-    expect(comm({
-      status: 'cancelled', payMethod: 'instapay',
-      paymentStatus: 'refunded', paid: false, refundAmount: 300,
-    })).toBe(0);
-    expect(comm({
-      status: 'cancelled', payMethod: 'cod',
-      paymentStatus: 'pending_cod', paid: false,
-    })).toBe(0);
-    expect(comm({
-      status: 'rejected', payMethod: 'instapay',
-      paymentStatus: 'paid', paid: true,
-    })).toBe(0);
-    expect(comm({
-      status: 'delivered', payMethod: 'instapay',
-      paymentStatus: 'refunded', paid: false, refundAmount: 300,
-    })).toBe(0);
+    expect(
+      comm({
+        status: 'cancelled',
+        payMethod: 'instapay',
+        paymentStatus: 'refunded',
+        paid: false,
+        refundAmount: 300,
+      }),
+    ).toBe(0);
+    expect(
+      comm({
+        status: 'cancelled',
+        payMethod: 'cod',
+        paymentStatus: 'pending_cod',
+        paid: false,
+      }),
+    ).toBe(0);
+    expect(
+      comm({
+        status: 'rejected',
+        payMethod: 'instapay',
+        paymentStatus: 'paid',
+        paid: true,
+      }),
+    ).toBe(0);
+    expect(
+      comm({
+        status: 'delivered',
+        payMethod: 'instapay',
+        paymentStatus: 'refunded',
+        paid: false,
+        refundAmount: 300,
+      }),
+    ).toBe(0);
   });
   it('جزئي على الصافي: 200 واسترداد 50 عمولته 15 (R2-D101 محفوظة)', () => {
-    expect(comm({
-      status: 'confirmed', payMethod: 'instapay', paymentStatus: 'paid',
-      paid: true, total: 200, refundAmount: 50,
-    })).toBe(15);
-    expect(comm({
-      status: 'delivered', payMethod: 'cod', paymentStatus: 'pending_cod',
-      paid: false, total: 200, refundAmount: 50,
-    })).toBe(15);
+    expect(
+      comm({
+        status: 'confirmed',
+        payMethod: 'instapay',
+        paymentStatus: 'paid',
+        paid: true,
+        total: 200,
+        refundAmount: 50,
+      }),
+    ).toBe(15);
+    expect(
+      comm({
+        status: 'delivered',
+        payMethod: 'cod',
+        paymentStatus: 'pending_cod',
+        paid: false,
+        total: 200,
+        refundAmount: 50,
+      }),
+    ).toBe(15);
   });
   it('قسم غير مستحق أو اشتراك بس = صفر كما قبل', () => {
-    expect(comm({
-      status: 'delivered', payMethod: 'instapay',
-      paymentStatus: 'paid', paid: true,
-    }, { id: 'b1', cat: 'estate' })).toBe(0);
+    expect(
+      comm(
+        {
+          status: 'delivered',
+          payMethod: 'instapay',
+          paymentStatus: 'paid',
+          paid: true,
+        },
+        { id: 'b1', cat: 'estate' },
+      ),
+    ).toBe(0);
   });
   it('بطاقة التاجر تعرض العمولة على المحصّل لا «الشراء الأونلاين»', () => {
     expect(HTML).toContain('عمولة المنصة (');
@@ -148,32 +237,44 @@ describe('R3-D503 — بصمة idempotency في الواجهة تشمل المح
     expect(HTML).toContain('var _couponForThis =');
     expect(HTML).toContain("isPickup ? '' : (serverAddrId || '')");
     expect(HTML).toContain("isPickup ? '' : (place || '')");
-    expect(HTML).toContain('_notes, delPh || \'\', _couponForThis');
+    expect(HTML).toContain("_notes, delPh || '', _couponForThis");
     expect(HTML).toContain(
-      "idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)");
+      "idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)",
+    );
     // الكوبون الذي سيحمله الطلب نفسه يُرسل (لا كوبون السلة العام).
     expect(HTML).toContain('body.couponCode = _couponForThis;');
   });
   it('روشتة/دواء/طلب مفتوح: العنوان والهاتف داخل البصمة', () => {
-    expect(HTML).toContain("dnIdemKey('rx', [biz, note, fname, place || '', serverAddrId || ''");
     expect(HTML).toContain(
-      "dnIdemKey('med', [m.biz, m.id, method, place || '', serverAddrId || '']");
+      "dnIdemKey('rx', [biz, note, fname, place || '', serverAddrId || ''",
+    );
     expect(HTML).toContain(
-      "dnIdemKey('open-request', [text, shop, addressId || '', phone || '']");
+      "dnIdemKey('med', [m.biz, m.id, method, place || '', serverAddrId || '']",
+    );
+    expect(HTML).toContain(
+      "dnIdemKey('open-request', [text, shop, addressId || '', phone || '']",
+    );
   });
   it('dnIdemKey: بصمة مختلفة = مفتاح جديد، ونفسها = نفس المفتاح', () => {
     // Team B: idem keys persist in localStorage (hashed fingerprint).
-    const factory = new Function('window', 'localStorage',
-      `var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;\n`
-      + `${extractFn('dnIdemHash')}\n${extractFn('dnIdemHashLegacy')}\n${extractFn('dnIdemLoad')}\n${extractFn('dnIdemSave')}\n`
-      + `${extractFn('dnNewIdemKey')}\n${extractFn('dnTokenClaims')}\n${extractFn('dnIdemScope')}\n${extractFn('dnIdemKey')}\n`
-      + `${extractFn('dnIdemClear')}; return { dnIdemKey, dnIdemClear };`);
     const store = new Map<string, string>();
-    const { dnIdemKey, dnIdemClear } = factory({}, {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => void store.set(k, v),
-      removeItem: (k: string) => void store.delete(k),
-    });
+    const { dnIdemKey, dnIdemClear } = vm.runInNewContext(
+      `var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;\n` +
+        `${extractFn('dnIdemHash')}\n${extractFn('dnIdemHashLegacy')}\n${extractFn('dnIdemLoad')}\n${extractFn('dnIdemSave')}\n` +
+        `${extractFn('dnNewIdemKey')}\n${extractFn('dnTokenClaims')}\n${extractFn('dnIdemScope')}\n${extractFn('dnIdemKey')}\n` +
+        `${extractFn('dnIdemClear')}; ({ dnIdemKey, dnIdemClear });`,
+      {
+        window: {},
+        localStorage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => void store.set(k, v),
+          removeItem: (k: string) => void store.delete(k),
+        },
+      },
+    ) as {
+      dnIdemKey: (scope: string, fp: string) => string;
+      dnIdemClear: (scope: string) => void;
+    };
     const k1 = dnIdemKey('checkout:b1', 'fp-a');
     expect(dnIdemKey('checkout:b1', 'fp-a')).toBe(k1);
     const k2 = dnIdemKey('checkout:b1', 'fp-b');

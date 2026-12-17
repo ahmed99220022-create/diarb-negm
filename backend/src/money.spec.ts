@@ -12,7 +12,7 @@ describe('R2-D102 decimal round2 (= PG ROUND numeric)', () => {
   it('10.05 at 10% is 1.01 everywhere, never float-drift 1.00', () => {
     expect(commissionOf(10.05, 10)).toBe(1.01);
     expect(round2(1.005)).toBe(1.01);
-    expect(round2(10.05 * 10 / 100)).toBe(1.01);
+    expect(round2((10.05 * 10) / 100)).toBe(1.01);
   });
 
   it('half piasters round up, below-half down, negatives away from zero', () => {
@@ -39,7 +39,9 @@ describe('R2-D102 decimal round2 (= PG ROUND numeric)', () => {
   });
 
   it('per-line rounding then sum: two 10.05 orders = 2.02, not 2.01', () => {
-    expect(round2(commissionOf(10.05, 10) + commissionOf(10.05, 10))).toBe(2.02);
+    expect(round2(commissionOf(10.05, 10) + commissionOf(10.05, 10))).toBe(
+      2.02,
+    );
   });
 
   it('every money module shares the one rounding rule', () => {
@@ -53,13 +55,21 @@ describe('R2-D102 decimal round2 (= PG ROUND numeric)', () => {
 
 describe('R2-D101 partial refund commission on net collected', () => {
   const base = {
-    paymentMethod: 'instapay', paymentStatus: 'paid',
-    total: 200, subtotal: 200, cashOnDeliveryFee: 0,
-    commissionRate: 10, commissionAccrues: true,
+    paymentMethod: 'instapay',
+    paymentStatus: 'paid',
+    total: 200,
+    subtotal: 200,
+    cashOnDeliveryFee: 0,
+    commissionRate: 10,
+    commissionAccrues: true,
   };
 
   it('undelivered (confirmed) partial 50/200: commission on 150 = 15', () => {
-    const m = orderMoney({ ...base, status: 'confirmed', approvedRefundAmount: 50 });
+    const m = orderMoney({
+      ...base,
+      status: 'confirmed',
+      approvedRefundAmount: 50,
+    });
     expect(m.paid).toBe(200);
     expect(m.refunded).toBe(50);
     expect(m.netSales).toBe(150);
@@ -67,42 +77,74 @@ describe('R2-D101 partial refund commission on net collected', () => {
   });
 
   it('delivered partial 50/200: commission on 150 = 15', () => {
-    const m = orderMoney({ ...base, status: 'delivered', approvedRefundAmount: 50 });
+    const m = orderMoney({
+      ...base,
+      status: 'delivered',
+      approvedRefundAmount: 50,
+    });
     expect(m.commission).toBe(15);
   });
 
   it('repeated partials accumulate: 50 + 50 refunded => commission on 100', () => {
-    const m = orderMoney({ ...base, status: 'preparing', approvedRefundAmount: 100 });
+    const m = orderMoney({
+      ...base,
+      status: 'preparing',
+      approvedRefundAmount: 100,
+    });
     expect(m.commission).toBe(10);
   });
 
   it('full refund zeroes commission (delivered and cancelled)', () => {
-    expect(orderMoney({
-      ...base, status: 'delivered', paymentStatus: 'refunded', approvedRefundAmount: 200,
-    }).commission).toBe(0);
-    expect(orderMoney({
-      ...base, status: 'cancelled', paymentStatus: 'refunded', approvedRefundAmount: 200,
-    }).commission).toBe(0);
+    expect(
+      orderMoney({
+        ...base,
+        status: 'delivered',
+        paymentStatus: 'refunded',
+        approvedRefundAmount: 200,
+      }).commission,
+    ).toBe(0);
+    expect(
+      orderMoney({
+        ...base,
+        status: 'cancelled',
+        paymentStatus: 'refunded',
+        approvedRefundAmount: 200,
+      }).commission,
+    ).toBe(0);
   });
 
   it('10.05 order at 10% through orderMoney is 1.01', () => {
     const m = orderMoney({
-      ...base, status: 'confirmed', total: 10.05, subtotal: 10.05, approvedRefundAmount: 0,
+      ...base,
+      status: 'confirmed',
+      total: 10.05,
+      subtotal: 10.05,
+      approvedRefundAmount: 0,
     });
     expect(m.commission).toBe(1.01);
   });
 
   it('rental booking partial refund: commission on net collected', () => {
     const m = bookingMoney({
-      status: 'confirmed', paymentStatus: 'paid', totalPrice: 800,
-      paidAmount: 800, approvedRefundAmount: 300, paymentMethod: 'instapay',
-      commissionRate: 10, commissionAccrues: true,
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      totalPrice: 800,
+      paidAmount: 800,
+      approvedRefundAmount: 300,
+      paymentMethod: 'instapay',
+      commissionRate: 10,
+      commissionAccrues: true,
     });
     expect(m.commission).toBe(50);
     const full = bookingMoney({
-      status: 'cancelled', paymentStatus: 'refunded', totalPrice: 800,
-      paidAmount: 800, approvedRefundAmount: 800, paymentMethod: 'instapay',
-      commissionRate: 10, commissionAccrues: true,
+      status: 'cancelled',
+      paymentStatus: 'refunded',
+      totalPrice: 800,
+      paidAmount: 800,
+      approvedRefundAmount: 800,
+      paymentMethod: 'instapay',
+      commissionRate: 10,
+      commissionAccrues: true,
     });
     expect(full.commission).toBe(0);
   });
@@ -111,10 +153,21 @@ describe('R2-D101 partial refund commission on net collected', () => {
 // ultimate-money — integer-piastre core: exact string parsing, sums,
 // whole-EGP policies, and the float counterexamples they fix.
 import {
-  toPiasters, parsePiastersStrict, fromPiasters, piastersToString,
-  formatMoney, sumMoney, addMoney, subMoney, compareMoney, mulMoney,
-  percentOf, percentOfWholeEgp, markupWholeEgp,
-  DECIMAL_10_2_MAX_PIASTERS, DECIMAL_12_2_MAX_PIASTERS,
+  toPiasters,
+  parsePiastersStrict,
+  fromPiasters,
+  piastersToString,
+  formatMoney,
+  sumMoney,
+  addMoney,
+  subMoney,
+  compareMoney,
+  mulMoney,
+  percentOf,
+  percentOfWholeEgp,
+  markupWholeEgp,
+  DECIMAL_10_2_MAX_PIASTERS,
+  DECIMAL_12_2_MAX_PIASTERS,
 } from './money';
 import { moneyAr } from './notification-copy';
 
@@ -133,7 +186,16 @@ describe('ultimate-money piastre core', () => {
   });
 
   it('invalid input: lenient = 0 (legacy), strict = null', () => {
-    for (const bad of [null, undefined, '', 'abc', '1,000.00', NaN, Infinity, '1e999']) {
+    for (const bad of [
+      null,
+      undefined,
+      '',
+      'abc',
+      '1,000.00',
+      NaN,
+      Infinity,
+      '1e999',
+    ]) {
       expect(toPiasters(bad as never)).toBe(0n);
       expect(parsePiastersStrict(bad as never)).toBeNull();
     }
@@ -173,7 +235,6 @@ describe('ultimate-money piastre core', () => {
     expect(percentOfWholeEgp(36.8, 93.75)).toBe(35);
     expect(percentOfWholeEgp(245, 10)).toBe(25); // 24.5 -> 25 (pinned policy)
   });
-
 
   it('formatting exact, round-trips through piasters', () => {
     expect(formatMoney('1.005')).toBe('1.01');

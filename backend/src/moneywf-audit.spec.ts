@@ -30,79 +30,159 @@ const CAT = '11111111-1111-4111-8111-111111111111';
 const RULE = '22222222-2222-4222-8222-222222222222';
 const DEAD_RULE = '33333333-3333-4333-8333-333333333333';
 const COST = '44444444-4444-4444-8444-444444444444';
-const USER = { id: '55555555-5555-4555-8555-555555555555', role: 'admin' } as never;
+const USER = {
+  id: '55555555-5555-4555-8555-555555555555',
+  role: 'admin',
+} as never;
 
-function financeSvc(over: Record<string, unknown>) {
-  const s: any = Object.create(FinanceService.prototype);
-  s.ensureDefaultCategories = async () => undefined;
-  s.categoryMap = async () => new Map([[CAT, { id: CAT, name: 'رواتب الموظفين' }]]);
-  s.logExpense = async () => undefined;
-  s.recurringGeneratedIds = async () => new Set();
+type FinanceApi = {
+  ensureDefaultCategories: () => Promise<undefined>;
+  categoryMap: () => Promise<Map<string, { id: string; name: string }>>;
+  logExpense: () => Promise<void>;
+  recurringGeneratedIds: () => Promise<Set<string>>;
+  generateRecurringExpenses: (
+    user: unknown,
+    opts: unknown,
+  ) => Promise<{ counts: { generated: number } }>;
+  updateExpense: (user: unknown, id: string, body: unknown) => Promise<unknown>;
+  updateBudget: (user: unknown, id: string, body: unknown) => Promise<unknown>;
+  deleteBudget: (user: unknown, id: string) => Promise<unknown>;
+};
+
+function financeSvc(over: Record<string, unknown>): FinanceApi {
+  const s = Object.create(FinanceService.prototype) as FinanceApi;
+  s.ensureDefaultCategories = () => Promise.resolve(undefined);
+  s.categoryMap = () =>
+    Promise.resolve(new Map([[CAT, { id: CAT, name: 'رواتب الموظفين' }]]));
+  s.logExpense = () => Promise.resolve();
+  s.recurringGeneratedIds = () => Promise.resolve(new Set<string>());
   Object.assign(s, over);
   return s;
 }
 
 describe('MoneyWF recurring generation — fresh rule + orphan guard', () => {
-  function build(opts: { freshActive: boolean; freshAmount: number; orphan: boolean }) {
-    const savedCosts: any[] = [];
+  function build(opts: {
+    freshActive: boolean;
+    freshAmount: number;
+    orphan: boolean;
+  }) {
+    const savedCosts: Array<Record<string, unknown> & { amount?: number }> = [];
     const ruleRow = {
-      id: RULE, categoryId: CAT, label: 'راتب صناعي', amount: 1000,
-      dayOfMonth: 1, isActive: true, createdById: null,
+      id: RULE,
+      categoryId: CAT,
+      label: 'راتب صناعي',
+      amount: 1000,
+      dayOfMonth: 1,
+      isActive: true,
+      createdById: null,
     };
     const s = financeSvc({
-      recRules: { find: async () => [ruleRow] },
+      recRules: { find: () => Promise.resolve([ruleRow]) },
       ds: {
-        transaction: async (fn: any) => fn({
-          query: async () => [],
-          findOne: async (entity: any, q: any) => {
-            if (entity.name === 'RecurringExpenseRule') {
-              if (q.where.id === RULE) {
-                return { ...ruleRow, isActive: opts.freshActive, amount: opts.freshAmount };
-              }
-              return null; // orphan owner is dead
-            }
-            if (entity.name === 'PlatformCost') {
-              return opts.orphan
-                ? { id: COST, label: 'راتب صناعي — 2026-11', categoryId: CAT }
-                : null;
-            }
-            return null;
-          },
-          getRepository: (entity: any) => entity.name === 'RecurringExpenseGeneration'
-            ? {
-                findOne: async () => null,
-                find: async () => (opts.orphan
-                  ? [{ ruleId: DEAD_RULE, month: '2026-11', costId: COST }] : []),
-                create: (x: any) => x, save: async (x: any) => x,
-              }
-            : {
-                findOne: async () => (opts.orphan
-                  ? { id: COST, label: 'راتب صناعي — 2026-11', categoryId: CAT } : null),
-                create: (x: any) => x,
-                save: async (x: any) => { savedCosts.push(x); return { ...x, id: 'new-cost' }; },
+        transaction: (fn: (em: unknown) => unknown) =>
+          Promise.resolve(
+            fn({
+              query: () => Promise.resolve([]),
+              findOne: (
+                entity: { name: string },
+                q: { where: { id: string } },
+              ) => {
+                if (entity.name === 'RecurringExpenseRule') {
+                  if (q.where.id === RULE) {
+                    return Promise.resolve({
+                      ...ruleRow,
+                      isActive: opts.freshActive,
+                      amount: opts.freshAmount,
+                    });
+                  }
+                  return Promise.resolve(null); // orphan owner is dead
+                }
+                if (entity.name === 'PlatformCost') {
+                  return Promise.resolve(
+                    opts.orphan
+                      ? {
+                          id: COST,
+                          label: 'راتب صناعي — 2026-11',
+                          categoryId: CAT,
+                        }
+                      : null,
+                  );
+                }
+                return Promise.resolve(null);
               },
-        }),
+              getRepository: (entity: { name: string }) =>
+                entity.name === 'RecurringExpenseGeneration'
+                  ? {
+                      findOne: () => Promise.resolve(null),
+                      find: () =>
+                        Promise.resolve(
+                          opts.orphan
+                            ? [
+                                {
+                                  ruleId: DEAD_RULE,
+                                  month: '2026-11',
+                                  costId: COST,
+                                },
+                              ]
+                            : [],
+                        ),
+                      create: (x: Record<string, unknown>) => x,
+                      save: (x: Record<string, unknown>) => Promise.resolve(x),
+                    }
+                  : {
+                      findOne: () =>
+                        Promise.resolve(
+                          opts.orphan
+                            ? {
+                                id: COST,
+                                label: 'راتب صناعي — 2026-11',
+                                categoryId: CAT,
+                              }
+                            : null,
+                        ),
+                      create: (x: Record<string, unknown>) => x,
+                      save: (
+                        x: Record<string, unknown> & { amount?: number },
+                      ) => {
+                        savedCosts.push(x);
+                        return Promise.resolve({ ...x, id: 'new-cost' });
+                      },
+                    },
+            }),
+          ),
       },
     });
     return { s, savedCosts };
   }
 
   it('generates from the FRESH amount, not the stale plan snapshot', async () => {
-    const { s, savedCosts } = build({ freshActive: true, freshAmount: 2500.5, orphan: false });
+    const { s, savedCosts } = build({
+      freshActive: true,
+      freshAmount: 2500.5,
+      orphan: false,
+    });
     const out = await s.generateRecurringExpenses(USER, { month: '2026-11' });
     expect(out.counts.generated).toBe(1);
     expect(savedCosts[0].amount).toBe(2500.5);
   });
 
   it('a rule deactivated meanwhile does not generate', async () => {
-    const { s, savedCosts } = build({ freshActive: false, freshAmount: 1000, orphan: false });
+    const { s, savedCosts } = build({
+      freshActive: false,
+      freshAmount: 1000,
+      orphan: false,
+    });
     const out = await s.generateRecurringExpenses(USER, { month: '2026-11' });
     expect(out.counts.generated).toBe(0);
     expect(savedCosts).toHaveLength(0);
   });
 
   it('delete+recreate identical rule does not pay the month twice (orphan mark)', async () => {
-    const { s, savedCosts } = build({ freshActive: true, freshAmount: 1000, orphan: true });
+    const { s, savedCosts } = build({
+      freshActive: true,
+      freshAmount: 1000,
+      orphan: true,
+    });
     const out = await s.generateRecurringExpenses(USER, { month: '2026-11' });
     expect(out.counts.generated).toBe(0);
     expect(savedCosts).toHaveLength(0);
@@ -119,43 +199,70 @@ describe('MoneyWF finance conditional update/delete', () => {
   it('updateExpense loser (deleted meanwhile) is 404, never resurrects', async () => {
     const s = financeSvc({
       costs: {
-        findOne: async () => ({
-          id: COST, date: '2026-11-05', label: 'راتب', amount: 100,
-          categoryId: CAT, receiptUrl: null, createdById: null,
-        }),
-        update: async () => ({ affected: 0 }),
-        save: async () => { throw new Error('plain save must not be used'); },
+        findOne: () =>
+          Promise.resolve({
+            id: COST,
+            date: '2026-11-05',
+            label: 'راتب',
+            amount: 100,
+            categoryId: CAT,
+            receiptUrl: null,
+            createdById: null,
+          }),
+        update: () => Promise.resolve({ affected: 0 }),
+        save: () => Promise.reject(new Error('plain save must not be used')),
       },
-      expenseCats: { findOne: async () => ({ id: CAT }) },
-      users: { findOne: async () => null },
+      expenseCats: { findOne: () => Promise.resolve({ id: CAT }) },
+      users: { findOne: () => Promise.resolve(null) },
     });
-    await expect(s.updateExpense(USER, COST, { amount: 200 }))
-      .rejects.toThrow(/المصروف غير موجود/);
+    await expect(s.updateExpense(USER, COST, { amount: 200 })).rejects.toThrow(
+      /المصروف غير موجود/,
+    );
   });
 
   it('updateBudget loser is 404', async () => {
     const s = financeSvc({
       budgets: {
-        findOne: async () => ({ id: COST, categoryId: CAT, month: '2026-11', amount: 100 }),
-        update: async () => ({ affected: 0 }),
-        save: async () => { throw new Error('plain save must not be used'); },
+        findOne: () =>
+          Promise.resolve({
+            id: COST,
+            categoryId: CAT,
+            month: '2026-11',
+            amount: 100,
+          }),
+        update: () => Promise.resolve({ affected: 0 }),
+        save: () => Promise.reject(new Error('plain save must not be used')),
       },
     });
-    await expect(s.updateBudget(USER, COST, { amount: 200 }))
-      .rejects.toThrow(/الميزانية غير موجودة/);
+    await expect(s.updateBudget(USER, COST, { amount: 200 })).rejects.toThrow(
+      /الميزانية غير موجودة/,
+    );
   });
 
   it('deleteBudget double-delete loser is 404 (one audit row only)', async () => {
     let audits = 0;
     const s = financeSvc({
       budgets: {
-        findOne: async () => ({ id: COST, categoryId: CAT, month: '2026-11', amount: 100 }),
-        delete: async () => ({ affected: 0 }),
+        findOne: () =>
+          Promise.resolve({
+            id: COST,
+            categoryId: CAT,
+            month: '2026-11',
+            amount: 100,
+          }),
+        delete: () => Promise.resolve({ affected: 0 }),
       },
-      expenseCats: { findOne: async () => ({ id: CAT, name: 'رواتب' }) },
+      expenseCats: {
+        findOne: () => Promise.resolve({ id: CAT, name: 'رواتب' }),
+      },
     });
-    s.logExpense = async () => { audits += 1; };
-    await expect(s.deleteBudget(USER, COST)).rejects.toThrow(/الميزانية غير موجودة/);
+    s.logExpense = () => {
+      audits += 1;
+      return Promise.resolve();
+    };
+    await expect(s.deleteBudget(USER, COST)).rejects.toThrow(
+      /الميزانية غير موجودة/,
+    );
     expect(audits).toBe(0);
   });
 });
@@ -163,15 +270,18 @@ describe('MoneyWF finance conditional update/delete', () => {
 describe('MoneyWF commerce wiring pins', () => {
   const src = SRC('commerce/commerce.module.ts');
   it('booking + service-booking idem catch returns winner on ConflictException', () => {
-    expect(src).toContain('bkIdemKey && (e instanceof ConflictException');
-    expect(src).toContain('svcIdemKey && (e instanceof ConflictException');
+    // Whitespace-insensitive: prettier may wrap after &&.
+    expect(src).toMatch(/bkIdemKey &&\s+\(e instanceof ConflictException/);
+    expect(src).toMatch(/svcIdemKey &&\s+\(e instanceof ConflictException/);
   });
   it('direct refund amount piastre-exact in both order and booking paths', () => {
     const hits = src.split('مبلغ الاسترداد لازم يكون بالقرش').length - 1;
     expect(hits).toBe(2);
   });
   it('approveRefund tolerates a missing parent id (no null where)', () => {
-    expect(src).toContain('const parentId = r.kind === \'order\' ? r.orderId : r.bookingId;');
+    expect(src).toContain(
+      "const parentId = r.kind === 'order' ? r.orderId : r.bookingId;",
+    );
     expect(src).not.toContain('orderId: r.orderId!');
     expect(src).not.toContain('bookingId: r.bookingId!');
   });

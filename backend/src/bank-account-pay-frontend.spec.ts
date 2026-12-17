@@ -16,7 +16,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -26,22 +29,41 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const R63_SRC = slice('var R63_METHODS = [', 'function r63PaySavedToast(f, onServer){');
-const PAY_DETAIL_SRC = slice('function w3PayDetailHTML(ent, title){', 'function w3ReceiptFormHTML(ent){');
+const R63_SRC = slice(
+  'var R63_METHODS = [',
+  'function r63PaySavedToast(f, onServer){',
+);
+const PAY_DETAIL_SRC = slice(
+  'function w3PayDetailHTML(ent, title){',
+  'function w3ReceiptFormHTML(ent){',
+);
 
-const esc = (s: unknown) =>
+const esc = (s: string | number | null | undefined) =>
   String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-function makeR63Ctx(toasts: string[], els: Record<string, { value: string; checked: boolean; disabled: boolean; style: { display: string } }>) {
+function makeR63Ctx(
+  toasts: string[],
+  els: Record<
+    string,
+    {
+      value: string;
+      checked: boolean;
+      disabled: boolean;
+      style: { display: string };
+    }
+  >,
+) {
   const sandbox: Record<string, unknown> = {
     console,
     esc,
     icon: () => '',
-    toast: (m: string) => { toasts.push(String(m)); },
+    toast: (m: string) => {
+      toasts.push(String(m));
+    },
     document: {
       getElementById: (id: string) => els[id] ?? null,
       // سياسة الدفع (vendor-payment-policy): r63ReadPayForm يقرأ
@@ -54,7 +76,11 @@ function makeR63Ctx(toasts: string[], els: Record<string, { value: string; check
   vm.runInContext(R63_SRC, ctx);
   return ctx as unknown as {
     r63PayFieldsHTML: (b: unknown, prefix: string) => string;
-    r63ReadPayForm: (prefix: string) => { pd: Record<string, unknown>; enabled: string[]; bankName: string };
+    r63ReadPayForm: (prefix: string) => {
+      pd: Record<string, unknown>;
+      enabled: string[];
+      bankName: string;
+    };
     r63ValidatePayForm: (f: unknown) => boolean;
     r63SyncPayInput: (prefix: string, code: string) => void;
   };
@@ -68,13 +94,19 @@ describe('vendor payment form — bank-name field', () => {
   it('r63PayFieldsHTML renders one bank-name input, prefilled with the saved bank name', () => {
     const ctx = makeR63Ctx([], {});
     const biz = {
-      paymentDetails: { bankAccount: BANK, bankName: BANK_NAME, bankAccountName: HOLDER },
+      paymentDetails: {
+        bankAccount: BANK,
+        bankName: BANK_NAME,
+        bankAccountName: HOLDER,
+      },
       enabledPaymentMethods: ['bank_transfer', 'cash_on_delivery'],
     };
     const html = ctx.r63PayFieldsHTML(biz, 'vpd');
     expect(html).toContain('id="vpd-bankname"');
     expect(html).toContain(BANK_NAME);
-    expect(html).toContain('placeholder="اسم البنك (مثال: البنك الأهلي المصري)"');
+    expect(html).toContain(
+      'placeholder="اسم البنك (مثال: البنك الأهلي المصري)"',
+    );
     // Exactly one bank-name input: only the bank_transfer row has it.
     expect(html.split('-bankname').length - 1).toBe(1);
   });
@@ -91,10 +123,33 @@ describe('vendor payment form — bank-name field', () => {
   });
 
   it('r63ReadPayForm carries the bank name into the save payload', () => {
-    const els: Record<string, { value: string; checked: boolean; disabled: boolean; style: { display: string } }> = {};
-    const el = (value = '', checked = false) => ({ value, checked, disabled: false, style: { display: 'none' } });
-    for (const code of ['vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer', 'cash_on_delivery']) {
-      els[`vpd-en-${code}`] = el('', code === 'bank_transfer' || code === 'cash_on_delivery');
+    const els: Record<
+      string,
+      {
+        value: string;
+        checked: boolean;
+        disabled: boolean;
+        style: { display: string };
+      }
+    > = {};
+    const el = (value = '', checked = false) => ({
+      value,
+      checked,
+      disabled: false,
+      style: { display: 'none' },
+    });
+    for (const code of [
+      'vodafone_cash',
+      'etisalat_cash',
+      'orange_cash',
+      'instapay',
+      'bank_transfer',
+      'cash_on_delivery',
+    ]) {
+      els[`vpd-en-${code}`] = el(
+        '',
+        code === 'bank_transfer' || code === 'cash_on_delivery',
+      );
     }
     els['vpd-bank'] = el(BANK);
     els['vpd-name-bank'] = el(HOLDER);
@@ -117,8 +172,21 @@ describe('vendor payment form — bank-name field', () => {
   });
 
   it('r63SyncPayInput enables/disables the bank-name input with the bank checkbox', () => {
-    const els: Record<string, { value: string; checked: boolean; disabled: boolean; style: { display: string } }> = {};
-    const mk = (checked: boolean) => ({ value: '', checked, disabled: false, style: { display: 'none' } });
+    const els: Record<
+      string,
+      {
+        value: string;
+        checked: boolean;
+        disabled: boolean;
+        style: { display: string };
+      }
+    > = {};
+    const mk = (checked: boolean) => ({
+      value: '',
+      checked,
+      disabled: false,
+      style: { display: 'none' },
+    });
     els['vpd-en-bank_transfer'] = mk(true);
     els['vpd-bank'] = mk(true);
     els['vpd-name-bank'] = mk(true);
@@ -137,7 +205,13 @@ describe('vendor payment form — bank-name validation', () => {
   const form = (bankName: string) => ({
     enabled: ['bank_transfer', 'cash_on_delivery'],
     vals: { bank: BANK, vodafone: '', etisalat: '', orange: '', instapay: '' },
-    names: { bank: HOLDER, vodafone: '', etisalat: '', orange: '', instapay: '' },
+    names: {
+      bank: HOLDER,
+      vodafone: '',
+      etisalat: '',
+      orange: '',
+      instapay: '',
+    },
     bankName,
   });
 

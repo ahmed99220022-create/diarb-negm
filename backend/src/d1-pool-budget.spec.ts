@@ -20,49 +20,75 @@ describe('D1 pool budget', () => {
     expect(pool.extra.max).toBe(10);
     expect(pool.warnings).toEqual([]);
     expect(pool.budget).toMatchObject({
-      replicas: 1, replicasAssumed: true, ceiling: 15,
+      replicas: 1,
+      replicasAssumed: true,
+      ceiling: 15,
       ceilingSource: 'supabase-session-pooler',
-      bootReserve: 1, schedulerLockReserve: 0, total: 11, headroom: 4,
+      bootReserve: 1,
+      schedulerLockReserve: 0,
+      total: 11,
+      headroom: 4,
     });
   });
 
   it('2nd replica: default max auto-sizes to fit 15 instead of 2x10=20 refused connections', () => {
-    const pool = resolveDbPoolConfig({ DATABASE_URL: SUPA_SESSION, DB_REPLICAS: '2' });
+    const pool = resolveDbPoolConfig({
+      DATABASE_URL: SUPA_SESSION,
+      DB_REPLICAS: '2',
+    });
     // floor((15 - bootReserve 1) / 2) = 7; 2*7+1 = 15 exactly.
     expect(pool.max).toBe(7);
     expect(pool.extra.max).toBe(7);
     expect(pool.budget.total).toBe(15);
     expect(pool.budget.headroom).toBe(0);
-    expect(pool.warnings.join(' ')).toMatch(/pool budget:.*auto-sizing DB_POOL_MAX to 7/);
+    expect(pool.warnings.join(' ')).toMatch(
+      /pool budget:.*auto-sizing DB_POOL_MAX to 7/,
+    );
     expect(pool.warnings.join(' ')).not.toMatch(/exceeded/);
   });
 
   it('dedicated scheduler-lock client is reserved outside the pool', () => {
     const pool = resolveDbPoolConfig({
-      DATABASE_URL: SUPA_SESSION, DB_REPLICAS: '2',
-      SCHEDULER_LOCK_DATABASE_URL: 'postgres://user:pass@db.example.invalid:5432/postgres',
+      DATABASE_URL: SUPA_SESSION,
+      DB_REPLICAS: '2',
+      SCHEDULER_LOCK_DATABASE_URL:
+        'postgres://user:pass@db.example.invalid:5432/postgres',
     });
     // floor((15 - boot 1 - lock 1) / 2) = 6; 2*6+2 = 14.
     expect(pool.max).toBe(6);
-    expect(pool.budget).toMatchObject({ schedulerLockReserve: 1, total: 14, headroom: 1 });
+    expect(pool.budget).toMatchObject({
+      schedulerLockReserve: 1,
+      total: 14,
+      headroom: 1,
+    });
   });
 
   it('explicit DB_POOL_MAX is operator intent: kept, but exceeded is loud (incl. reserves)', () => {
     const pool = resolveDbPoolConfig({
-      DATABASE_URL: SUPA_SESSION, DB_REPLICAS: '2', DB_POOL_MAX: '10',
+      DATABASE_URL: SUPA_SESSION,
+      DB_REPLICAS: '2',
+      DB_POOL_MAX: '10',
     });
     expect(pool.max).toBe(10);
     expect(pool.budget.total).toBe(21); // 2*10 + boot 1
-    expect(pool.warnings.join(' ')).toMatch(/pool budget exceeded:.*= 21 > ceiling\(15/);
+    expect(pool.warnings.join(' ')).toMatch(
+      /pool budget exceeded:.*= 21 > ceiling\(15/,
+    );
   });
 
   it('explicit ceiling works without Supabase inference; staging shape stays clean', () => {
-    const over = resolveDbPoolConfig({ DB_POOL_MAX: '10', DB_REPLICAS: '4', DB_POOL_CEILING: '15' });
+    const over = resolveDbPoolConfig({
+      DB_POOL_MAX: '10',
+      DB_REPLICAS: '4',
+      DB_POOL_CEILING: '15',
+    });
     expect(over.warnings.join(' ')).toMatch(/pool budget exceeded/);
     expect(over.budget.ceilingSource).toBe('env');
     // infra/compose staging: transaction mode, max5 x2, ceiling20, lock URL set.
     const staging = resolveDbPoolConfig({
-      DB_POOL_MODE: 'transaction', DB_POOL_MAX: '5', DB_REPLICAS: '2',
+      DB_POOL_MODE: 'transaction',
+      DB_POOL_MAX: '5',
+      DB_REPLICAS: '2',
       DB_POOL_CEILING: '20',
       SCHEDULER_LOCK_DATABASE_URL: 'postgres://user:pass@postgres:5432/db',
     });
@@ -74,8 +100,12 @@ describe('D1 pool budget', () => {
     for (const env of [
       { DATABASE_URL: SUPA_TX },
       { DATABASE_URL: 'postgres://user:pass@db.example.invalid:5432/postgres' },
-      { DATABASE_URL: SUPA_SESSION, DB_POOL_MODE: 'transaction',
-        SCHEDULER_LOCK_DATABASE_URL: 'postgres://user:pass@db.example.invalid:5432/postgres' },
+      {
+        DATABASE_URL: SUPA_SESSION,
+        DB_POOL_MODE: 'transaction',
+        SCHEDULER_LOCK_DATABASE_URL:
+          'postgres://user:pass@db.example.invalid:5432/postgres',
+      },
     ]) {
       const pool = resolveDbPoolConfig(env);
       expect(pool.budget.ceiling).toBe(0);
@@ -93,26 +123,39 @@ describe('D1 pool budget', () => {
 
   it('explicit DB_POOL_CEILING=0 opt-out is honoured but loud on the session pooler', () => {
     const pool = resolveDbPoolConfig({
-      DATABASE_URL: SUPA_SESSION, DB_POOL_CEILING: '0', DB_REPLICAS: '4',
+      DATABASE_URL: SUPA_SESSION,
+      DB_POOL_CEILING: '0',
+      DB_REPLICAS: '4',
     });
     expect(pool.budget.ceiling).toBe(0);
     expect(pool.max).toBe(10);
-    expect(pool.warnings.join(' ')).toMatch(/DB_POOL_CEILING=0 disables the pool budget check/);
+    expect(pool.warnings.join(' ')).toMatch(
+      /DB_POOL_CEILING=0 disables the pool budget check/,
+    );
   });
 
   it('invalid ceiling falls back to inferred; invalid max does not block auto-size', () => {
     const pool = resolveDbPoolConfig({
-      DATABASE_URL: SUPA_SESSION, DB_POOL_CEILING: 'abc',
-      DB_POOL_MAX: '0', DB_REPLICAS: '2',
+      DATABASE_URL: SUPA_SESSION,
+      DB_POOL_CEILING: 'abc',
+      DB_POOL_MAX: '0',
+      DB_REPLICAS: '2',
     });
     expect(pool.budget.ceiling).toBe(15);
     expect(pool.max).toBe(7);
-    expect(pool.warnings.join(' ')).toMatch(/DB_POOL_CEILING="abc" is not a usable value/);
-    expect(pool.warnings.join(' ')).toMatch(/DB_POOL_MAX="0" is not a usable value.*default 10/);
+    expect(pool.warnings.join(' ')).toMatch(
+      /DB_POOL_CEILING="abc" is not a usable value/,
+    );
+    expect(pool.warnings.join(' ')).toMatch(
+      /DB_POOL_MAX="0" is not a usable value.*default 10/,
+    );
   });
 
   it('budget cannot fit even at max=1: loud exceeded, max stays 1', () => {
-    const pool = resolveDbPoolConfig({ DATABASE_URL: SUPA_SESSION, DB_REPLICAS: '20' });
+    const pool = resolveDbPoolConfig({
+      DATABASE_URL: SUPA_SESSION,
+      DB_REPLICAS: '20',
+    });
     expect(pool.max).toBe(1); // minimum footprint; exceeded warning is the signal
     expect(pool.budget.total).toBe(21);
     expect(pool.warnings.join(' ')).toMatch(/pool budget exceeded/);
@@ -122,12 +165,16 @@ describe('D1 pool budget', () => {
 describe('D1 intIn: zero/invalid/clamp rewrites are loud, values unchanged', () => {
   it('0 honoured where min=0 with no warning (track-D escape hatches)', () => {
     const pool = resolveDbPoolConfig({
-      DB_STATEMENT_TIMEOUT_MS: '0', DB_POOL_IDLE_TIMEOUT_MS: '0', DB_POOL_MAX_USES: '0',
+      DB_STATEMENT_TIMEOUT_MS: '0',
+      DB_POOL_IDLE_TIMEOUT_MS: '0',
+      DB_POOL_MAX_USES: '0',
     });
     expect(pool.extra.statement_timeout).toBeUndefined();
     expect(pool.extra.idleTimeoutMillis).toBe(0);
     expect(pool.warnings).toEqual([]);
-    expect(resolveScaleConfig({ SCALE_CDN_S_MAXAGE_SEC: '0' }).warnings).toEqual([]);
+    expect(
+      resolveScaleConfig({ SCALE_CDN_S_MAXAGE_SEC: '0' }).warnings,
+    ).toEqual([]);
   });
 
   it('0/negative/non-numeric where min>0: default kept, warning names the var', () => {
@@ -142,26 +189,39 @@ describe('D1 intIn: zero/invalid/clamp rewrites are loud, values unchanged', () 
     expect(neg.warnings.join(' ')).toMatch(/DB_POOL_CONNECT_TIMEOUT_MS="-5"/);
     const cfg = resolveScaleConfig({ SCALE_QUEUE_CONCURRENCY: '0' });
     expect(cfg.queueConcurrency).toBe(8);
-    expect(cfg.warnings.join(' ')).toMatch(/SCALE_QUEUE_CONCURRENCY="0".*default 8/);
+    expect(cfg.warnings.join(' ')).toMatch(
+      /SCALE_QUEUE_CONCURRENCY="0".*default 8/,
+    );
   });
 
   it('clamp/floor adjustments warn with the adjusted value', () => {
-    const pool = resolveDbPoolConfig({ DB_POOL_MAX: '500', DB_POOL_CONNECT_TIMEOUT_MS: '50.9' });
+    const pool = resolveDbPoolConfig({
+      DB_POOL_MAX: '500',
+      DB_POOL_CONNECT_TIMEOUT_MS: '50.9',
+    });
     expect(pool.max).toBe(50);
     expect(pool.extra.connectionTimeoutMillis).toBe(100);
     expect(pool.warnings.join(' ')).toMatch(/DB_POOL_MAX="500" adjusted to 50/);
-    expect(pool.warnings.join(' ')).toMatch(/DB_POOL_CONNECT_TIMEOUT_MS="50\.9" adjusted to 100/);
+    expect(pool.warnings.join(' ')).toMatch(
+      /DB_POOL_CONNECT_TIMEOUT_MS="50\.9" adjusted to 100/,
+    );
   });
 
   it('defaults unchanged and warning-free (candidate behaviour)', () => {
     const pool = resolveDbPoolConfig({});
     expect(pool.extra).toMatchObject({
-      max: 10, connectionTimeoutMillis: 5000,
-      idleTimeoutMillis: 30000, statement_timeout: 30000,
+      max: 10,
+      connectionTimeoutMillis: 5000,
+      idleTimeoutMillis: 30000,
+      statement_timeout: 30000,
     });
     expect(pool.warnings).toEqual([]);
     expect(pool.budget).toMatchObject({
-      replicas: 1, replicasAssumed: true, ceiling: 0, total: 11, headroom: null,
+      replicas: 1,
+      replicasAssumed: true,
+      ceiling: 0,
+      total: 11,
+      headroom: null,
     });
   });
 });
