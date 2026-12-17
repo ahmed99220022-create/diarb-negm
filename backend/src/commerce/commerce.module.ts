@@ -7489,35 +7489,61 @@ export class CommerceService {
       }
     }
     // Finance audit #10: subscription/commission dues receipts and
-    // paid-ad receipts escalate too (audit row = once-guard, as
-    // those tables carry no escalation stamp).
+    // paid-ad receipts escalate too. Gap ops F (2026-12-17): both
+    // tables now carry escalationNotifiedAt, so this branch uses
+    // the same claim-first CAS as payment receipts above — the old
+    // audit check-then-notify let concurrent sweeps notify twice
+    // and escalated receipts decided during the sweep. The audit
+    // pre-check stays only to heal legacy rows escalated before
+    // the stamp existed (stamp them, never re-notify).
     try {
-      const dues = await this.ds.getRepository(SubscriptionPaymentReceipt).find({
-        where: { status: 'pending', createdAt: LessThan(cutoff) },
+      const duesRepo = this.ds.getRepository(SubscriptionPaymentReceipt);
+      const adsRepo = this.ds.getRepository(AdCampaign);
+      const dues = await duesRepo.find({
+        where: { status: 'pending', escalationNotifiedAt: IsNull(), createdAt: LessThan(cutoff) },
         order: { createdAt: 'ASC' }, take: 200,
       });
-      const ads = await this.ds.getRepository(AdCampaign).find({
-        where: { status: 'pending', createdAt: LessThan(cutoff) },
+      const ads = await adsRepo.find({
+        where: { status: 'pending', escalationNotifiedAt: IsNull(), createdAt: LessThan(cutoff) },
         order: { createdAt: 'ASC' }, take: 200,
       });
       const candidates = [
-        ...dues.map((d) => ({ id: d.id, kind: d.kind === 'commission' ? 'إيصال عمولة' : 'إيصال اشتراك', amount: Number(d.amount), vendorId: d.vendorId })),
+        ...dues.map((d) => ({ repo: duesRepo, id: d.id, kind: d.kind === 'commission' ? 'إيصال عمولة' : 'إيصال اشتراك', amount: Number(d.amount), vendorId: d.vendorId })),
         ...ads.filter((a) => Number(a.paidAmount ?? 0) > 0 && a.receiptNumber)
-          .map((a) => ({ id: a.id, kind: 'إيصال إعلان مدفوع', amount: Number(a.paidAmount), vendorId: a.vendorId ?? null })),
+          .map((a) => ({ repo: adsRepo, id: a.id, kind: 'إيصال إعلان مدفوع', amount: Number(a.paidAmount), vendorId: a.vendorId ?? null })),
       ];
       for (const c of candidates) {
+        const claimAt = new Date();
         try {
           const already = await this.audit.findOne({
             where: { action: 'receipt.escalated', resourceId: c.id },
           });
-          if (already) continue;
-          await this.notifyAdmins('payment', 'تأكيد دفع متأخر — تصعيد',
-            `${c.kind} بقيمة ${c.amount} جنيه بقاله أكتر من ${olderThanHours} ساعة من غير تأكيد أو رفض — راجعه`,
-            { receiptId: c.id, vendorId: c.vendorId, amount: c.amount, actionKind: 'receipt_escalated' });
-          await this.audit.save(this.audit.create({
-            action: 'receipt.escalated', resourceType: 'dues_or_ad_receipt',
-            resourceId: c.id, details: { kind: c.kind, vendorId: c.vendorId, amount: c.amount, olderThanHours },
-          }));
+          if (already) {
+            await c.repo.update(
+              { id: c.id, status: 'pending', escalationNotifiedAt: IsNull() },
+              { escalationNotifiedAt: claimAt }).catch(() => undefined);
+            continue;
+          }
+          const claim = await c.repo.update(
+            { id: c.id, status: 'pending', escalationNotifiedAt: IsNull() },
+            { escalationNotifiedAt: claimAt });
+          if (!claim.affected) continue;
+          try {
+            await this.notifyAdmins('payment', 'تأكيد دفع متأخر — تصعيد',
+              `${c.kind} بقيمة ${c.amount} جنيه بقاله أكتر من ${olderThanHours} ساعة من غير تأكيد أو رفض — راجعه`,
+              { receiptId: c.id, vendorId: c.vendorId, amount: c.amount, actionKind: 'receipt_escalated' });
+            await this.audit.save(this.audit.create({
+              action: 'receipt.escalated', resourceType: 'dues_or_ad_receipt',
+              resourceId: c.id, details: { kind: c.kind, vendorId: c.vendorId, amount: c.amount, olderThanHours },
+            }));
+          } catch (e) {
+            // Release the claim so the next sweep retries instead
+            // of the escalation being lost (same as above).
+            await c.repo.update(
+              { id: c.id, escalationNotifiedAt: claimAt },
+              { escalationNotifiedAt: null }).catch(() => undefined);
+            throw e;
+          }
           escalated++;
         } catch (e) {
           errors++;

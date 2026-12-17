@@ -2994,34 +2994,48 @@ export class OpsService {
       if (typeof val !== 'string') throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
       return val.trim();
     };
+    // Gap ops F (2026-12-17): collect ONLY the edited fields and
+    // write them with a CAS on the status read above. The old
+    // full-row save overwrote a concurrent review decision
+    // (status/paymentStatus/window) with the stale snapshot — an
+    // ad banned/rejected a moment earlier came back pending with
+    // its old payment state. A status change now 409s for re-read.
+    const patch: Record<string, unknown> = {};
     if (dto.titleAr !== undefined) {
       const t = asText('titleAr', dto.titleAr);
       if (!t) throw new BadRequestException('العنوان بالعربية ماينفعش يكون فاضي');
-      a.titleAr = t;
+      patch.titleAr = t;
     }
-    if (dto.description !== undefined) a.description = asText('description', dto.description);
-    if (dto.area !== undefined) a.area = asText('area', dto.area);
-    if (dto.adType !== undefined) a.adType = asText('adType', dto.adType);
-    if (dto.contactPhone !== undefined) a.contactPhone = asText('contactPhone', dto.contactPhone);
-    if (dto.features !== undefined) a.features = asText('features', dto.features);
+    if (dto.description !== undefined) patch.description = asText('description', dto.description);
+    if (dto.area !== undefined) patch.area = asText('area', dto.area);
+    if (dto.adType !== undefined) patch.adType = asText('adType', dto.adType);
+    if (dto.contactPhone !== undefined) patch.contactPhone = asText('contactPhone', dto.contactPhone);
+    if (dto.features !== undefined) patch.features = asText('features', dto.features);
     if (dto.imageUrl !== undefined) {
       const img = asText('imageUrl', dto.imageUrl);
       if (!isSafePublicImageUrl(img)) {
         throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
       }
-      a.imageUrl = img ?? undefined;
+      patch.imageUrl = img;
     }
     if (dto.itemPrice !== undefined) {
       if (dto.itemPrice !== null && (typeof dto.itemPrice !== 'number' || !Number.isFinite(dto.itemPrice) || dto.itemPrice < 0))
         throw new BadRequestException('سعر السلعة لازم يكون صفر أو أكتر');
-      a.itemPrice = dto.itemPrice as number | null;
+      patch.itemPrice = dto.itemPrice as number | null;
     }
     if (dto.sizeSqm !== undefined) {
       if (dto.sizeSqm !== null && (!Number.isInteger(dto.sizeSqm) || (dto.sizeSqm as number) < 1))
         throw new BadRequestException('المساحة بالمتر لازم تكون عددًا صحيحًا 1 على الأقل');
-      a.sizeSqm = dto.sizeSqm as number | null;
+      patch.sizeSqm = dto.sizeSqm as number | null;
     }
-    const saved = await this.ads.save(a);
+    if (Object.keys(patch).length) {
+      const claim = await this.ads.update({ id, status: a.status }, patch as never);
+      if (!claim.affected) {
+        throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تعدّل');
+      }
+      Object.assign(a, patch);
+    }
+    const saved = a;
     await this.log(user.id, 'ad.updated', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
     // Sections audit: an owner edit to someone's ad was silent.
     const _adTarget = a.createdById ?? (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
@@ -3041,16 +3055,48 @@ export class OpsService {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('الإعلان غير موجود');
     await assertOwnerOrGrantedForVendor(this.ds, user, a.vendorId, ['ads.manage']);
-    const ledgerRows = await this.adPayments.find({ where: { adId: id } });
+    // Gap ops F (2026-12-17): the delete used to read the ad, strip
+    // its ledger/receipts, then remove the stale row — a review
+    // decision landing in between was silently overwritten (an
+    // approved ad deleted with its fresh ledger row orphaned, or
+    // the decision reversed without trace). Now the row is locked
+    // and re-read inside one transaction with the ledger/receipt
+    // reversal; if the status moved since the read above, 409 for
+    // re-read and nothing is touched. reviewAd's CAS blocks on the
+    // row lock, then fails its status claim once the row is gone.
+    const prevStatus = a.status;
+    let ledgerRows: AdPayment[] = [];
+    if (typeof this.ds?.transaction === 'function') {
+      await this.ds.transaction(async (mgr: EntityManager) => {
+        const locked = await mgr.findOne(AdCampaign, {
+          where: { id }, lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked || locked.status !== prevStatus) {
+          throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تحذف');
+        }
+        ledgerRows = await mgr.getRepository(AdPayment).find({ where: { adId: id } });
+        if (ledgerRows.length) await mgr.getRepository(AdPayment).remove(ledgerRows);
+        // R35 (D-01) — the listing-fee receipt rows go with the
+        // campaign (same reversal policy as the ledger).
+        await mgr.getRepository(PaymentReceipt).delete({ kind: 'ad', adId: id });
+        await mgr.getRepository(AdCampaign).remove(locked);
+      });
+    } else {
+      // Unit fakes without a DataSource transaction: CAS claim on
+      // the status read above before touching ledger/receipts.
+      const claim = await this.ads.update(
+        { id, status: prevStatus }, { status: prevStatus });
+      if (!claim.affected) {
+        throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تحذف');
+      }
+      ledgerRows = await this.adPayments.find({ where: { adId: id } });
+      if (ledgerRows.length) await this.adPayments.remove(ledgerRows);
+      await this.adReceipts.delete({ kind: 'ad', adId: id });
+      await this.ads.remove(a);
+    }
     const reversedAmount = ledgerRows.reduce((s, p) => s + Number(p.amount), 0);
-    if (ledgerRows.length) await this.adPayments.remove(ledgerRows);
-    // R35 (D-01) — the listing-fee receipt rows go with the campaign
-    // (same reversal policy as the ledger: a deleted listing's payment
-    // evidence does not outlive it).
-    await this.adReceipts.delete({ kind: 'ad', adId: id });
     const _delTarget = a.createdById ?? (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
     const _delTitle = a.titleAr;
-    await this.ads.remove(a);
     // Sections audit: deleting someone's ad (and reversing its
     // ledger) told the advertiser nothing.
     if (_delTarget && _delTarget !== user.id) {

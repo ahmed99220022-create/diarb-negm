@@ -528,9 +528,17 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
                 // Boot run: record what would have happened, do not act.
                 report.suspensionSkipped.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
               } else {
-                await this.people.suspendVendorInternal(vendor.id, reason, null);
-                suspendedNow.add(vendor.id);
-                report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+                // Gap ops F: the snapshot decision is re-verified
+                // against fresh dues inside the sub-pay lock — a
+                // vendor who paid during this run is skipped, not
+                // suspended from the stale snapshot.
+                const out: any = await this.people.suspendVendorInternal(
+                  vendor.id, reason, null,
+                  { recheck: { mode: 'daily', today, graceDays } });
+                if (!out?.skipped) {
+                  suspendedNow.add(vendor.id);
+                  report.suspended.push({ vendorId: vendor.id, businessName: vendor.nameAr, reason });
+                }
               }
             }
             // (3) Remind vendors who owe or whose period ends within
