@@ -504,6 +504,29 @@
       .radio-card{border:1.5px solid var(--line);border-radius:12px;padding:9px 14px;font-weight:800;cursor:pointer;display:inline-flex;gap:8px;align-items:center;background:var(--surface);font-size:.93rem}
       .radio-card input{accent-color:var(--link);width:17px;height:17px;min-height:0}
       .radio-card:has(input:checked){border-color:var(--link);background:var(--green-50)}
+      /* R5 cus-076 (mobile only, outings product): the date + slot
+         grid must land in the first screen — drop the crumb and the
+         duplicate section head, compact the title/stepper, put
+         date+hours side by side and tighten the slot grid. Web and
+         every other screen keep their layout. */
+      @media (max-width:640px){
+        #app:has(>.dn-out-book)>.crumb{display:none}
+        .sec-head:has(+.dn-out-book){display:none}
+        #app:has(>.dn-out-book)>.panel-head{padding:8px 12px;margin-bottom:6px}
+        #app:has(>.dn-out-book)>.panel-head h1{font-size:1.05rem}
+        .dn-out-book{padding:10px}
+        .dn-out-book .track-steps{margin-top:0}
+        .dn-out-book .form-grid{grid-template-columns:1fr 1fr;gap:8px}
+        .dn-out-book .radio-cards{gap:5px;flex-wrap:nowrap}
+        .dn-out-book .radio-card{padding:7px 4px;font-size:.8rem;gap:4px;flex:1 1 0;min-width:0;justify-content:center;white-space:nowrap;position:relative}
+        .dn-out-book .radio-card input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
+        .dn-out-book .radio-card:has(input:focus-visible){outline:3px solid var(--gold);outline-offset:2px}
+        .dn-out-book .track-step{padding:4px 2px}
+        .dn-out-book .slot{padding:5px 4px;font-size:.84rem;line-height:1.35}
+        .dn-out-book .slot small{font-size:.72rem}
+        .dn-out-book .dn-slot-field{margin-top:6px !important}
+        .dn-out-book .slot-grid{grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
+      }
       .receipt{border:2px dashed var(--gold);border-radius:16px;padding:16px 18px;background:var(--gold-bg)}
       .receipt h4{margin:0 0 8px;font-size:1.1rem;font-weight:900;color:var(--green-900)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .receipt h4{color:#e9d9ae}}
@@ -5909,22 +5932,25 @@ function openCart(){
          + '</span>'
          + '<span class="qty-ctl"><button class="btn btn-ghost btn-sm" onclick="cartQty('+i+',-1)" aria-label="تقليل الكمية">−</button><b>'+c.qty+'</b><button class="btn btn-ghost btn-sm" onclick="cartQty('+i+',1)" aria-label="زيادة الكمية">+</button><button class="btn btn-danger btn-sm" onclick="cartQty('+i+',0)">مسح</button></span></div>';
     });
+    /* R5 cus-085: full/partial pay-plan card right after the items
+       so it lands in the first mobile screen (was below address,
+       coupon and fee tables). Same card, same vendor policy. */
+    h += '<h4 style="margin:16px 0 4px">هتدفع كام وامتى؟</h4>'
+       + '<div class="kv"><span>المجموع الفرعي</span><b>'+egp(cartSubtotal())+'</b></div>'
+       + dnCartPayWhenHTML();
     h += '<div class="field" style="margin-top:14px"><label for="co-addr" id="co-addr-label">عنوان التوصيل * (من دفتر عناوينك — رسوم التوصيل تُحسب لوحده من منطقة العنوان المختار، ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد بمسؤول توصيل واحد — رسوم توصيل واحدة لكل الطلب' : 'وتُحسب رسوم لكل صاحب نشاط على حدة') + ')</label><select id="co-addr" aria-required="true" aria-label="عنوان التوصيل" onchange="cartFeeUpdate()">'
        + addressOptionsHTML()
        + '</select></div>'
        + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-soft btn-sm" onclick="openAddressForm()">+ إضافة عنوان جديد / إدارة عناويني</button></div>'
        + '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span>الخطوة التالية بعد تأكيد الطلب: <b>شاشة الدفع المباشر لصاحب النشاط</b> — تختار من الطرق المسجلة لدى كل صاحب نشاط (<span id="cart-methods-label">'+w3CartMethodsLabel()+'</span>) وتحوّل إليه على طول من تطبيقك، وبعدين يؤكد صاحب النشاط استلام الدفع؛ والدفع عند الاستلام يبقى متاحًا لطلبات المنتجات غير المسبقة.</span></div>'
        + '<div class="field" style="margin-top:12px"><label for="co-coupon">عندك كوبون خصم؟ (اختياري)</label><div style="display:flex;gap:8px"><input id="co-coupon" placeholder="اكتب الكود هنا" value="'+esc(S.cartCoupon||'')+'" style="flex:1;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" />' + (S.cartCoupon ? '<button class="btn btn-danger btn-sm" onclick="clearCoupon()">إزالة الكوبون</button>' : '<button class="btn btn-soft btn-sm" onclick="applyCoupon()">تطبيق الكوبون</button>') + '</div>'+(S.cartCoupon ? '<span class="small">الكوبون المطبق: <b>'+esc(S.cartCoupon)+'</b> — خصم <b>'+egp(couponDiscount())+'</b></span>' : '')+'</div>'
-       + '<h4 style="margin:16px 0 4px">هتدفع كام وامتى؟</h4>'
-       + '<div class="kv"><span>المجموع الفرعي</span><b>'+egp(cartSubtotal())+'</b></div>'
-       + '<p style="margin:4px 0 0">رسوم التوصيل بتتحسب بعد ما تختار العنوان، وبتدفعها كاش لمسؤول التوصيل عند الاستلام — مش أونلاين.</p>'
+       + '<p style="margin:12px 0 0">رسوم التوصيل بتتحسب بعد ما تختار العنوان، وبتدفعها كاش لمسؤول التوصيل عند الاستلام — مش أونلاين.</p>'
        + '<div class="kv"><span id="co-fee-label">رسوم التوصيل — كاش لمسؤول التوصيل عند الاستلام (من المنصة — لكل صاحب نشاط حسب منطقة عنوانك)</span><b id="co-fee">'+((selectedCheckoutAddress() || defaultAddress()) ? (window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…') : '—')+'</b></div>'
        + w3FeeBreakdownHTML()
-       + '<p style="margin:4px 0 0">حاسب مسؤول التوصيل على التوصيل عند الاستلام — رسوم التوصيل مش بتتدفع أونلاين ومش داخلة في إجمالي الأونلاين تحت.</p>'
+       + '<p style="margin:4px 0 0">حاسب مسؤول التوصيل على التوصيل عند الاستلام — رسوم التوصيل مش بتتدفع أونلاين ومش داخلة في إجمالي الأونلاين اللي فوق.</p>'
        + (!((selectedCheckoutAddress() || defaultAddress())) ? '<p style="margin:4px 0 0">لسه ماخترتش عنوان — رسوم التوصيل هتظهر أول ما تختاره.</p>' : '')
        + w3DeliveryFeesTableHTML()
        + '<div class="kv"><span>خصم الكوبون</span><b id="co-discount">− '+egp(couponDiscount())+'</b></div>'
-       + dnCartPayWhenHTML()
        + '<div class="kv"><span>هتدفع كاش عند الاستلام لمسؤول التوصيل</span><b class="price" id="co-cod-total">'+(window.__w3feeQuote ? egp(window.__w3feeQuote.totalFee) : '…')+'</b></div>'
        + '<div class="form-actions"><button class="btn btn-green" onclick="placeOrder()">تأكيد الطلب والانتقال للدفع</button><button class="btn btn-ghost" onclick="closeModal()">متابعة التسوق</button></div>';
   }
@@ -6253,14 +6279,18 @@ function bookingHTML(b){
   var isOut = !!(S.outings && S.outings[b.id]);
   var f = isOut ? S.outings[b.id] : S.fields[b.id];
   var placeWord = isOut ? 'مكان الألعاب' : 'الملعب';
+  /* R5 cus-076: outings = day/slot grid FIRST, pay-plan card after
+     it (mobile first screen); field booking keeps its order. */
+  var _polNote = (typeof w3BookingPolicyNoteHTML==='function') ? w3BookingPolicyNoteHTML(b, null, null, dnPick('الحضور','arrival')) : '';
+  var _priceField = '<div class="field"><label>أسعار '+placeWord+'</label><div class="small" style="padding-top:6px">نهاري (قبل '+fmtHour(f.nightFrom)+'): <b class="price">'+(f.dayPrice!=null && Number(f.dayPrice)>0 ? egp(f.dayPrice) : '…')+'</b> / ساعة<br />ليلي (من '+fmtHour(f.nightFrom)+'): <b class="price">'+(f.nightPrice!=null && Number(f.nightPrice)>0 ? egp(f.nightPrice) : '…')+'</b> / ساعة</div></div>';
   var h = (typeof dnStepperHTML==='function' ? dnStepperHTML([dnPick('اختر اليوم والفترة','Pick day & slot'), dnPick('راجع السعر وخطة الدفع','Review price & payment plan'), dnPick('التأكيد','Confirmation')], BK.start===null?0:1, dnPick('خطوات الحجز','Booking steps')) : '')
-    + ((typeof w3BookingPolicyNoteHTML==='function') ? w3BookingPolicyNoteHTML(b, null, null, dnPick('الحضور','arrival')) : '')
+    + (isOut ? '' : _polNote)
     + '<div class="form-grid">'
     + '<div class="field"><label for="bk-date">تاريخ الحجز</label><input id="bk-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+BK.date+'" onchange="BK.date=this.value;BK.start=null;w1BkDateChanged()" onblur="w2BkDateBlur(this)" /></div>'
     + '<div class="field"><label>عدد الساعات (1–3)</label><div class="radio-cards">'
     + [1,2,3].map(function(n){ return '<label class="radio-card"><input type="radio" name="bk-hours" value="'+n+'"'+(BK.hours===n?' checked':'')+' onchange="BK.hours='+n+';refreshBkZone()" /> '+n+(n===1?' ساعة':(n===2?' ساعتان':' ساعات'))+'</label>'; }).join('')
     + '</div></div>'
-    + '<div class="field"><label>أسعار '+placeWord+'</label><div class="small" style="padding-top:6px">نهاري (قبل '+fmtHour(f.nightFrom)+'): <b class="price">'+(f.dayPrice!=null && Number(f.dayPrice)>0 ? egp(f.dayPrice) : '…')+'</b> / ساعة<br />ليلي (من '+fmtHour(f.nightFrom)+'): <b class="price">'+(f.nightPrice!=null && Number(f.nightPrice)>0 ? egp(f.nightPrice) : '…')+'</b> / ساعة</div></div>'
+    + (isOut ? '' : _priceField)
     + '</div>';
   /* إعادة الجدولة (2026-12-09): التاجر المقفول — كل الأوقات مقفولة
      وتظهر رسالة الإغلاق بدل جدول الأوقات؛ وساعات عمل التاجر من رد
@@ -6270,9 +6300,10 @@ function bookingHTML(b){
   var _bkAv = (_bkRes && typeof w6ClosedEntry==='function') ? w6ClosedEntry(_bkRes.id, BK.date) : null;
   if(_bkAv && _bkAv.vendorClosed){
     h += '<div class="notice notice-red" style="margin-top:14px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(w6ClosedMsg(_bkAv))+'</span></div>';
+    if(isOut) h += _priceField + _polNote;
     return h;
   }
-  h += '<div class="field" style="margin-top:14px"><label>الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار</label><div class="slot-grid">';
+  h += '<div class="field dn-slot-field" style="margin-top:14px"><label>'+(isOut ? dnPick('الفترات المتاحة في '+esc(BK.date)+' — اختر فترة','Available slots on '+esc(BK.date)+' — pick one') : 'الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار')+'</label><div class="slot-grid">';
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var booked = slotBooked(b.id, BK.date, hr);
     var off = f.disabledSlots.indexOf(hr)>-1;
@@ -6286,6 +6317,7 @@ function bookingHTML(b){
     else h += '<button type="button" class="slot avail'+(sel?' sel':'')+'" onclick="BK.start='+hr+';refreshBkZone()">'+fmtHour(hr)+'<small>'+(slotPrice(f,hr)!=null && Number(slotPrice(f,hr))>0 ? egp(slotPrice(f,hr))+' / ساعة' : 'جاري تحميل السعر…')+'</small></button>';
   }
   h += '</div></div>';
+  if(isOut) h += '<div style="margin-top:12px">' + _priceField + '</div>' + _polNote;
   h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span><b>سياسة الإلغاء والاسترداد (تظهر قبل الدفع — نص تديره الإدارة من لوحة تحكم المنصة):</b> '+esc(isOut ? (S.policies.outingsCancel || S.policies.fieldCancel) : S.policies.fieldCancel)+(isOut ? ' الدفع هنا <b>حسب سياسة صاحب المكان</b> — طريقة الدفع والعربون (لو فيه) يظهران لك قبل التأكيد، والحجز بيتأكد حسب السياسة دي.' : ' الدفع هنا <b>مباشر لصاحب النشاط</b> ببيانات دفعه المسجلة (نقدي، محفظة، إنستاباي، حساب بنكي)، ومسبق إلزامي — ولا يُحجب الحجز ولا يُؤكد إلا بعد تأكيد صاحب النشاط لاستلام الدفع.')+'</span></div>';
   if(BK.start===null){
     h += '<p class="muted" style="margin:12px 0 0">اختار ساعة البداية من الفترات المتاحة فوق عشان يظهر السعر الإجمالي قبل التأكيد.</p>';
@@ -26429,7 +26461,7 @@ function dnProductTxHTML(p, b){
   if(b.cat === 'outings' && S.outings && S.outings[b.id] && typeof bookingHTML === 'function'){
     if(BK.biz !== b.id){ BK = {biz:b.id, date:dateISO(0), start:null, hours:1}; }
     return '<div class="sec-head"><h2>' + dnPick('حجز مكان الألعاب — اختر اليوم والفترة', 'Book this games venue — pick day & slot') + '</h2><span class="line"></span><p>' + dnPick('اختر التاريخ وبعدين الفترة المتاحة', 'Pick the date, then an available slot') + '</p></div>'
-      + '<section class="card form-card" id="bkZone" data-tx-hero="outings-product">' + bookingHTML(b) + '</section>';
+      + '<section class="card form-card dn-out-book" id="bkZone" data-tx-hero="outings-product">' + bookingHTML(b) + '</section>';
   }
   if(typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1){
     return hero('contact-product', dnPick('تواصل مع النشاط — ابدأ من هنا', 'Contact the business — start here'),
@@ -62758,7 +62790,7 @@ var DICT = {
 'البريد الإلكتروني هو هوية الدخول ووجهة أكواد التفعيل وإعادة التعيين، فلا يُعدَّل من هنا حمايةً لحسابك من القفل.':'Email is the login identity and the destination for activation and reset codes, so it is not edited from here to protect your account from being locked.',
 'الخادم يفرض النطاق حسب دورك). الإيرادات هنا المدفوعات المؤكدة بس — لا تُحتسب المبالغ غير المسددة إيرادًا أبدًا.':'The server enforces the scope according to your role). Revenue here is confirmed payments only — unpaid amounts are never counted as revenue.',
 'هذا النشاط لم يسجّل أي طريقة دفع مسبق بعد، فماينفعش إتمام الحجز الآن — جرّب نشاطًا آخر أو تواصل مع صاحب النشاط.':'This business has not registered any advance payment method yet, so the booking cannot be completed now — try another business or contact the business owner.',
-'حاسب مسؤول التوصيل على التوصيل عند الاستلام — رسوم التوصيل مش بتتدفع أونلاين ومش داخلة في إجمالي الأونلاين تحت.':'Pay the delivery manager for delivery on receipt — delivery fees are not paid online and are not included in the online total below.',
+'حاسب مسؤول التوصيل على التوصيل عند الاستلام — رسوم التوصيل مش بتتدفع أونلاين ومش داخلة في إجمالي الأونلاين اللي فوق.':'Pay the delivery manager for delivery on receipt — delivery fees are not paid online and are not included in the online total above.',
 '» نهائي من المنصة؟ هيتمسح السجل وسجل نشاطه، ويبقى حساب المستخدم نفسه دون مساس. هذا الإجراء ماينفعش التراجع عنه.':'” permanently from the platform? The record and its activity log will be deleted, and the user account itself remains untouched. This action cannot be undone.',
 'اتبعتت الرسوم الجديدة للتاجر — هيوصله إشعار بالتفاصيل وتاريخ التنفيذ، ويضغط «موافق» ويكمل الدفع لو فيه اشتراك.':'The new fees were sent to the merchant — he will receive a notification with the details and effective date, and presses “Agree” and completes payment if there is a subscription.',
 'عندك عمليات معلّقة كتير وماتحفظتش العملية دي للارسال التلقائي — استنى الاتصال يرجع أو ألغي المعلّق وجرّب تاني.':'You have many pending operations and this operation was not saved for automatic sending — wait for the connection to return or cancel the pending one and try again.',

@@ -1,0 +1,104 @@
+<!doctype html><meta charset="utf-8"><title>R5 outings+payplan first-screen harness</title>
+<body style="margin:0"><pre id="out" style="font:12px monospace;white-space:pre-wrap">RUNNING</pre>
+<iframe id="f" src="../index.html" style="border:0;display:block"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+/* R5 (cus-076 + cus-085): on mobile the outings slot grid and the cart
+   full/partial pay-plan card must be visible in the FIRST screen
+   (no scrolling). Synthetic data only; split vendor arrives through
+   the real catalog mapper (upsertBizFromServer). Run at 390x844 and
+   1280x800, ar then en inside one run. */
+(async function(){
+ var q=new URLSearchParams(location.search);
+ var W=parseInt(q.get('w')||'390',10), H=parseInt(q.get('h')||'844',10);
+ var shot=q.get('shot'); if(shot) document.getElementById('out').style.display='none';
+ var f=document.getElementById('f'); f.width=W; f.height=H;
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ function rect(el){ if(!el) return null; var r=el.getBoundingClientRect(); return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)}; }
+ function inFirst(el){ var r=rect(el); return !!r && r.top>=0 && r.top<H && r.bottom<=H+2; }
+ function startsInFirst(el){ var r=rect(el); return !!r && r.top>=0 && r.top<H-40; }
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true;
+  w.S.account={customerId:'cu-r5',name:'عميل تجريبي',status:'active',email:'cu@x.test'};
+  if(!w.S.cats.some(function(x){return x.id==='outings';})) w.S.cats.push({id:'outings',name:'الخروجات والألعاب',icon:'games',color:'#6d5ba8',enabled:true});
+  if(!w.S.cats.some(function(x){return x.id==='food';})) w.S.cats.push({id:'food',name:'المطاعم',icon:'food',color:'#c0392b',enabled:true});
+  w.S.businesses.push({id:'b-r5-out',cat:'outings',name:'ملاهي تجريبية',active:true,area:'ديرب نجم',hours:'10-23',desc:'ملاهي أطفال تجريبية',phone:'01000000000',rating:4.7,ratingCount:9,
+    paymentMode:'split_cash',depositAmount:50,paymentMethods:['instapay','cash_on_delivery'],enabledPaymentMethods:['instapay','cash_on_delivery']});
+  w.S.products.push({id:'p-r5-out',biz:'b-r5-out',name:'حجز ملاهي تجريبي — ساعة',price:120,stock:10,desc:'حجز ساعة'});
+  w.S.outings=w.S.outings||{};
+  w.S.outings['b-r5-out']={subtype:'kids_play',dayPrice:120,nightPrice:180,nightFrom:18,openHour:10,closeHour:23,disabledSlots:[]};
+  /* split vendor through the real mapper (cus-085) */
+  w.upsertBizFromServer({id:'b-r5-split',categoryId:'food',nameAr:'مطعم تجريبي',nameEn:'Test Restaurant',
+    areaAr:'ديرب نجم',areaEn:'Diarb Negm',status:'approved',active:true,hoursAr:'9-5',
+    descriptionAr:'تجريبي',phone:'01000000000',paymentMode:'split_cash',depositAmount:'50.00',
+    paymentMethods:['instapay','cash_on_delivery'],enabledPaymentMethods:['instapay','cash_on_delivery'],
+    paymentDetails:{instapay:'01000000000'}});
+  var sb=w.bizOf('b-r5-split'); if(sb && !sb.cat) sb.cat='food';
+  w.S.products.push({id:'p-r5-meal',biz:'b-r5-split',name:'وجبة تجريبية',price:100,stock:9,desc:'وجبة'});
+  w.guardCustomerAction=function(){return false;};
+  w.w3RefreshSoon=function(){}; w.w3SyncOutingsPrices=function(){}; w.w3SyncFieldPrices=function(){};
+  w.addEventListener('error',function(e){log('window-error',false,String(e.message||e.error||e));});
+  w.addEventListener('unhandledrejection',function(e){out.push('INFO offline-rejection (no backend in harness) :: '+String(e.reason&&e.reason.message||e.reason));});
+  log('viewport', w.innerWidth===W && w.innerHeight===H, w.innerWidth+'x'+w.innerHeight);
+
+  for(var li=0; li<2; li++){
+    var lang = li===0 ? 'ar' : 'en';
+    if(w.dnI18n && w.dnI18n.setLang){ w.dnI18n.setLang(lang); await sleep(500); }
+    /* ---- cus-076: outings product, slot grid first screen ---- */
+    w.BK={biz:'',date:'',start:null,hours:1};
+    w.goProduct('p-r5-out'); await sleep(700);
+    w.scrollTo(0,0); await sleep(150);
+    var dateEl=d.getElementById('bk-date');
+    var slot=d.querySelector('#bkZone .slot.avail') || d.querySelector('#bkZone .slot');
+    var grid=d.querySelector('#bkZone .slot-grid');
+
+    if(q.get('debug')){
+      var parts=[];
+      d.querySelectorAll('body > *, #app > *').forEach(function(el){var r=el.getBoundingClientRect();parts.push(el.tagName+'.'+(el.className||el.id)+' top='+Math.round(r.top)+' h='+Math.round(r.height)+' txt='+(el.textContent||'').replace(/\s+/g,' ').slice(0,60));});
+      log('debug-layout',true,parts.join(' | '));
+      var bk=d.getElementById('bkZone'); var bp=[];
+      if(bk) bk.childNodes.forEach(function(el){if(el.nodeType===1){var r=el.getBoundingClientRect();bp.push(el.tagName+'.'+(el.className||'')+' top='+Math.round(r.top)+' h='+Math.round(r.height)+' txt='+(el.textContent||'').replace(/\s+/g,' ').slice(0,50));}});
+      log('debug-bkzone',true,bp.join(' | '));
+      var fg=d.querySelector('#bkZone .form-grid');var fp=[];
+      if(fg)fg.querySelectorAll('*').forEach(function(el){var r=el.getBoundingClientRect();fp.push(el.tagName+'.'+(el.className||'')+' top='+Math.round(r.top)+' h='+Math.round(r.height)+' w='+Math.round(r.width));});
+      log('debug-formgrid',true,fp.join(' | '));
+    }
+    log(lang+'-cus076-date-first-screen', startsInFirst(dateEl), JSON.stringify(rect(dateEl))+' H='+H+' scrollY='+w.scrollY);
+    log(lang+'-cus076-slot-first-screen', startsInFirst(slot), JSON.stringify(rect(slot))+' grid='+JSON.stringify(rect(grid)));
+    log(lang+'-cus076-slot-clickable', !!slot && !slot.disabled);
+    if(slot && !slot.disabled){ slot.click(); await sleep(500); }
+    var bkText=d.getElementById('bkZone')?d.getElementById('bkZone').textContent:'';
+    log(lang+'-cus076-slot-selects', w.BK.start!==null, 'BK='+JSON.stringify(w.BK));
+    if(shot==='outings'&&li===0) throw {shotDone:true};
+    log(lang+'-cus076-summary', bkText.indexOf(lang==='ar'?'الحجز المختار':'Selected booking')>-1 || bkText.indexOf('120')>-1, bkText.slice(-160));
+
+    /* ---- cus-085: cart at split vendor, pay-plan first screen ---- */
+    w.S.cart=[{pid:'p-r5-meal',qty:2}];
+    w.S.cartCoupon=null; w.S.cartCouponDiscount=0;
+    w.openCart(); await sleep(700);
+    var ov=d.querySelector('#modalZone .overlay'); if(ov) ov.scrollTop=0;
+    await sleep(150);
+    var plan=d.querySelector('#modalZone [data-pay-plan="1"]');
+    if(q.get('debug')){var sh=d.querySelector('#modalZone .sheet');var cp=[];if(sh)sh.childNodes.forEach(function(el){if(el.nodeType===1){var r=el.getBoundingClientRect();cp.push(el.tagName+'.'+(el.className||'')+(el.getAttribute&&el.getAttribute('data-pay-plan')?'[pay-plan]':'')+' top='+Math.round(r.top)+' h='+Math.round(r.height)+' txt='+(el.textContent||'').replace(/\s+/g,' ').slice(0,50));}});log('debug-cart',true,cp.join(' | '));}
+    log(lang+'-cus085-plan-exists', !!plan);
+    log(lang+'-cus085-plan-first-screen', inFirst(plan), JSON.stringify(rect(plan))+' H='+H+' ovScroll='+(ov?ov.scrollTop:'?'));
+    var chosen=plan?plan.querySelectorAll('[data-pay-option="chosen"]').length:0;
+    var unavail=plan?plan.querySelectorAll('[data-pay-option="unavailable"]').length:0;
+    log(lang+'-cus085-policy-one-chosen', chosen===1 && unavail===1, 'chosen='+chosen+' unavail='+unavail);
+    var ptext=plan?plan.textContent:'';
+    log(lang+'-cus085-amounts', ptext.indexOf('50')>-1 && ptext.indexOf('150')>-1 && ptext.indexOf('200')>-1, ptext.replace(/\s+/g,' ').slice(0,220));
+    log(lang+'-cus085-partial-chosen-text', lang==='ar'
+      ? (ptext.indexOf('دفع جزئي')>-1 && ptext.indexOf('غير متاح')>-1)
+      : (ptext.indexOf('Partial payment')>-1 && ptext.indexOf('unavailable')>-1));
+    if(shot==='cart'&&li===0) throw {shotDone:true};
+    w.closeModal(); await sleep(200);
+  }
+ }catch(e){ if(!(e&&e.shotDone)) log('exception',false,String(e&&e.stack||e)); }
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>
