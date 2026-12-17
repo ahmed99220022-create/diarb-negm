@@ -59,7 +59,14 @@ export function bookingBucket(status: string, approvedRefundAmount: number): Fin
 
 /** هل طريقة الدفع مباشرة (أونلاين)؟ COD والاستلام النقدي ليسا كذلك. */
 export function isDirectPaymentMethod(method: string | null | undefined): boolean {
-  return ['vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer'].includes(method ?? '');
+  // ONLINE money for commission purposes = the five receipt methods
+  // PLUS card_gateway (entities ONLINE_PAYMENT_METHODS; gap
+  // 2026-12-17: card was missing here and in the admin dues SQL, so
+  // a card-paid sold order/booking accrued 0 commission in every
+  // report and dues statement while order-payment-policy already
+  // treated card as direct). Card has no receipt flow, but the
+  // money is collected online exactly like instapay.
+  return ['vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer', 'card_gateway'].includes(method ?? '');
 }
 
 /** هل طريقة الدفع نقدًا عند الاستلام؟ */
@@ -143,8 +150,9 @@ export interface LineMoney {
 export function orderMoney(o: OrderMoneyInput): LineMoney {
   const total = round2(o.total);
   const subtotal = round2(o.subtotal);
-  const fee = round2(o.cashOnDeliveryFee);
-  const refunded = round2(o.approvedRefundAmount);
+  const fee = Math.max(0, round2(o.cashOnDeliveryFee));
+  // Legacy sign-flipped refund/fee rows must never inflate net/gross.
+  const refunded = Math.max(0, round2(o.approvedRefundAmount));
   const sold = isSoldOrderStatus(o.status);
   const cod = isCodPaymentMethod(o.paymentMethod);
   const grossReceived = round2(o.paidTotal ?? total);
@@ -162,7 +170,7 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const supplied = sold ? subtotal : 0;
   const splitBalance = split && o.status !== 'delivered'
     && (o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded')
-    ? Math.max(0, round2(Number(o.balanceDue ?? round2(total - paid))))
+    ? Math.min(Math.max(0, round2(total - paid)), Math.max(0, round2(Number(o.balanceDue ?? round2(total - paid)))))
     : 0;
   const hold = o.status === 'cancelled'
     ? 0
@@ -257,8 +265,8 @@ export interface BookingMoneyInput {
 // حتى للحجز المسترد — المرتجع يُخصم مرة واحدة عبر refunded.
 export function bookingMoney(b: BookingMoneyInput): LineMoney {
   const total = round2(b.totalPrice);
-  const paidSoFar = round2(b.paidAmount);
-  const refunded = round2(b.approvedRefundAmount);
+  const paidSoFar = Math.max(0, round2(b.paidAmount));
+  const refunded = Math.max(0, round2(b.approvedRefundAmount));
   const sold = isSoldBookingStatus(b.status);
   // إيصال الباقي المقدَّم (receipt_submitted/awaiting) لا يصفّر
   // العربون المحصّل فعلًا: paid يبقى paidAmount حتى يُؤكَّد الباقي
@@ -281,7 +289,8 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
       || b.paymentStatus === 'receipt_submitted'
       || b.paymentStatus === 'awaiting_payment_confirmation'
       || b.paymentStatus === 'pending_cod'
-      ? round2(total - paidSoFar)
+      // Overpaid legacy row (paidAmount > total): hold is 0, never negative.
+      ? Math.max(0, round2(total - paidSoFar))
       : 0;
   // تقسيمة المدفوع/المعلّق حسب طريقة التحصيل: المصدر الأول
   // المبالغ المتتبعة وقت الكتابة (paidOnlineAmount/paidCashAmount)
@@ -293,7 +302,7 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
   let paidOnline: number;
   let paidCash: number;
   if (trackedOnline + trackedCash > 0) {
-    paidOnline = Math.min(trackedOnline, paid);
+    paidOnline = Math.min(Math.max(0, trackedOnline), paid);
     paidCash = round2(paid - paidOnline);
   } else if (cod) {
     paidOnline = 0;
@@ -312,7 +321,7 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
     holdOnline = 0;
     holdCash = hold;
   } else if (b.balanceMethod === 'cash_on_delivery') {
-    const depDue = b.paymentStatus === 'partially_paid' ? 0 : round2(b.depositAmount ?? 0);
+    const depDue = b.paymentStatus === 'partially_paid' ? 0 : Math.max(0, round2(b.depositAmount ?? 0));
     holdOnline = Math.min(depDue, hold);
     holdCash = round2(hold - holdOnline);
   } else {
@@ -475,7 +484,7 @@ export function bookingPaymentParts(b: {
 }): BookingPaymentPart[] {
   const totalPaid = round2(b.paidAmount ?? 0);
   if (totalPaid <= 0) return [];
-  const online = round2(b.paidOnlineAmount ?? 0);
+  const online = Math.min(totalPaid, Math.max(0, round2(b.paidOnlineAmount ?? 0)));
   const cash = round2(b.paidCashAmount ?? 0);
   if (online + cash <= 0) {
     // صف قديم بلا تتبع: دفعة واحدة بالإجمالي المدفوع.

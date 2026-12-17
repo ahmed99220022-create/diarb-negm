@@ -56,10 +56,41 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
     issueCounts[i.kind] = (issueCounts[i.kind] ?? 0) + 1;
     if (issues.length < issueCap) issues.push(i);
   };
-  const sorted = [...rows].sort((a, b) => {
+  const byTime = [...rows].sort((a, b) => {
     const t = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
     return t !== 0 ? t : String(a.id).localeCompare(String(b.id));
   });
+  // Gap 2026-12-17: rows written in ONE transaction share the tx
+  // timestamp (now()) and uuid ids are random, so uuid order
+  // scrambled the balanceAfter chain and flagged false drift on a
+  // healthy ledger. Within one timestamp, order each wallet's rows
+  // by the only chain that can be real: the next row is the one
+  // whose balanceAfter = clamp(running + amount). If no row fits,
+  // keep uuid order and the drift check below flags it as before.
+  const sorted: WalletLedgerRow[] = [];
+  {
+    const runningByWallet = new Map<string, bigint>();
+    let i = 0;
+    while (i < byTime.length) {
+      const t = new Date(byTime[i].createdAt).getTime();
+      let j = i;
+      while (j < byTime.length && new Date(byTime[j].createdAt).getTime() === t) j++;
+      const group = byTime.slice(i, j);
+      while (group.length) {
+        const idx = group.findIndex((r) => {
+          const run = (runningByWallet.get(`${r.userId}|${r.vendorId}`) ?? 0n)
+            + toPiasters(r.amount as never);
+          return toPiasters(r.balanceAfter as never) === (run < 0n ? 0n : run);
+        });
+        const [next] = group.splice(idx >= 0 ? idx : 0, 1);
+        const key = `${next.userId}|${next.vendorId}`;
+        runningByWallet.set(key,
+          (runningByWallet.get(key) ?? 0n) + toPiasters(next.amount as never));
+        sorted.push(next);
+      }
+      i = j;
+    }
+  }
 
   const wallets = new Map<string, { userId: string; vendorId: string; sum: bigint; running: bigint; ids: string[] }>();
   const requests = new Map<string, { sum: bigint; ids: string[]; userId: string; vendorId: string }>();
