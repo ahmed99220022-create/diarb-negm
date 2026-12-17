@@ -111,6 +111,33 @@ describe('hosting — new-backend URL validation', () => {
     else process.env.LOCAL_DEV = prev;
   });
 
+  // Gate 4085475 regression pin: NODE_ENV=test ALONE must not open
+  // the loopback allowance — the explicit LOCAL_DEV=true opt-in is
+  // required too (CI .github/ci/stack.sh sets both; an e2e harness
+  // that sets only NODE_ENV=test gets the public-URL rejection by
+  // design, fail closed). Production-like envs kill it entirely
+  // (prod-env.spec.ts).
+  it('NODE_ENV=test without LOCAL_DEV still rejects loopback (fail closed)', () => {
+    const prevLocal = process.env.LOCAL_DEV;
+    const prevNode = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'test';
+      delete process.env.LOCAL_DEV;
+      expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBeNull();
+      expect(normalizeBackendBaseUrl('http://localhost:3000')).toBeNull();
+      process.env.LOCAL_DEV = 'true';
+      expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBe('http://127.0.0.1:3000');
+      process.env.NODE_ENV = 'production';
+      expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBeNull();
+      expect(normalizeBackendBaseUrl('http://localhost:3000')).toBeNull();
+    } finally {
+      if (prevLocal === undefined) delete process.env.LOCAL_DEV;
+      else process.env.LOCAL_DEV = prevLocal;
+      if (prevNode === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNode;
+    }
+  });
+
   it('healthCheckUrl appends /health', () => {
     expect(healthCheckUrl('https://api.example.com')).toBe('https://api.example.com/health');
   });

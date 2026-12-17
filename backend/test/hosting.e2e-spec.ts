@@ -1,7 +1,9 @@
 // hosting panel e2e (HTTP, real API over $API_BASE — same pattern as
 // test/fix-temppass.e2e-spec.ts). The API must be running on a FRESH
-// seeded DB (SEED=true) with LOCAL_DEV=true (the switch health check
-// accepts loopback mock URLs only in local-dev mode); OWNER_PASSWORD +
+// seeded DB (SEED=true) with NODE_ENV=test AND LOCAL_DEV=true (the
+// switch health check accepts loopback mock URLs only with that
+// explicit opt-in on a non-production-like env — NODE_ENV=test alone
+// is rejected fail-closed; see .github/ci/stack.sh); OWNER_PASSWORD +
 // SEED_DEFAULT_PASSWORD required. No RAILWAY_API_TOKEN — status must
 // report source 'estimate'.
 //
@@ -227,6 +229,18 @@ describe('hosting panel — payment initiate + switch request', () => {
     const { status, body } = await req('POST', '/admin/hosting/switch/request', payer, {
       provider: 'render', newBaseUrl: url,
     });
+    if (status === 400 && JSON.stringify(body).includes('رابطًا عامًا')) {
+      // SSRF guard rejected the loopback mock: the backend under
+      // test was booted without LOCAL_DEV=true (NODE_ENV=test alone
+      // does NOT open the loopback allowance — fail closed by
+      // design). Boot it like .github/ci/stack.sh:
+      // NODE_ENV=test LOCAL_DEV=true.
+      throw new Error(
+        'hosting e2e harness misconfigured: backend needs LOCAL_DEV=true '
+        + '(with NODE_ENV=test, non-production-like) for the loopback mock; '
+        + `got 400 ${JSON.stringify(body)}`,
+      );
+    }
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');
     expect(body.provider).toBe('render');
