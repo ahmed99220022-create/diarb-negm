@@ -738,6 +738,30 @@
       .notice,.empty,.panel-head,.admin-picker,.admin-search,.row-card{scroll-margin-top:var(--dn-header-clearance)}
       @media (max-width:640px){.admin-picker + .notice{margin-top:56px}}
       @media (min-width:901px){.dn-tiers-fab-clearance{padding-inline-end:clamp(18px,calc(798px - 50vw),216px)}}
+      /* R3-MISC REVISE 2026-12-17 (sheet-doctors-detail web ar/en):
+         icon() emits a bare <svg> with no width/height and .btn had
+         no svg sizing, so the glyph took its intrinsic ~300px size
+         and flex only shrank it part-way: the coral btn-gold booking
+         CTA on the clinic page rendered as a 387x192 (ar) / 724x361
+         (en) orange tile with a 174-343px «+» hiding the content
+         (mobile squeezed it smaller, hence ACCEPT there). Pin every
+         button glyph to text size and calm the coral gradient/shadow
+         a step, keeping the warm identity. Same residue fixed for
+         tab/role buttons. */
+      .btn svg{width:18px;height:18px;flex:none}
+      .btn-sm svg,.tab-btn svg,.role-btn svg{width:16px;height:16px;flex:none}
+      .btn-gold{background:linear-gradient(135deg,#f08a76,#f2a97e);box-shadow:0 6px 16px rgba(255,138,92,.22)}
+      /* R3-MISC REVISE 2026-12-17 (sheet-02-products mobile ar/en):
+         the vendor panel tabs were a nowrap overflow-x strip, so on
+         mobile the next tab's label was cut vertically at the screen
+         edge and the rest of the navigation was hidden off-screen.
+         On mobile the tabs now wrap into readable horizontal rows —
+         every label fully visible, no clipping, no sideways scroll.
+         Desktop keeps the single-row strip (ACCEPT) unchanged. */
+      @media (max-width:640px){
+        .tabs{flex-wrap:wrap;overflow-x:visible;gap:6px}
+        .tabs .tab-btn{flex:0 1 auto;white-space:normal;text-align:center;padding:6px 9px;font-size:.86rem}
+      }
     </style>
   </head>
   <body>
