@@ -109,6 +109,7 @@ FILES=(
   card-gateway-transactions.sql
   emergency-recovery.sql
   translation-lifecycle.sql
+  gap-ops-e-past-booking-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

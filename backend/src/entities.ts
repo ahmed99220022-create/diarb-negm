@@ -1501,6 +1501,14 @@ export class Booking {
    *  doctor / earliest / extra slot / priority waitlist / full
    *  refund). Nothing moves without the customer's choice. */
   @Column({ type: 'jsonb', nullable: true }) emergencyRecovery?: import('./emergency-recovery').EmergencyRecoveryState | null;
+  /** Gap-ops E (2026-12-17) — past-confirmed sweep stamps: when the
+   *  vendor was reminded to close a confirmed booking whose
+   *  appointment already passed (completed / no-show), and when it
+   *  was escalated to the owner. NULL = not yet reminded/escalated;
+   *  the CAS claim on these columns is the once-only guard. Added
+   *  by synchronize + migrations/gap-ops-e-past-booking-columns.sql. */
+  @Column({ type: 'timestamptz', nullable: true }) pastDueRemindedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) pastDueEscalatedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

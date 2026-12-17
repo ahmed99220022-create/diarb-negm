@@ -960,6 +960,15 @@ async function bootstrap() {
     // EXCLUSIVE (default): sweepStaleOrders notifies before stamping
     // staleRemindedAt, so concurrent runs would duplicate reminders.
     sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000);
+    // Gap-ops E: past-confirmed bookings — remind vendor 2h after
+    // the appointment, escalate to owner at 72h, auto-complete at
+    // 7d (CAS from 'confirmed' only; no-show is vendor-marked,
+    // never auto). Concurrent-safe: stamp/status CAS claims.
+    sched.registerIntervalTask('sweep-past-confirmed-bookings', () => commerce.sweepPastConfirmedBookings(), 60 * 60 * 1000, { exclusive: false });
+    // Gap-ops E: expired waitlist priority offers escalate to the
+    // next waitlisted patient (2h offer window, 15-min sweep).
+    // Concurrent-safe: per-booking locked claim.
+    sched.registerIntervalTask('escalate-waitlist-offers', () => commerce.escalateExpiredWaitlistOffers(), 15 * 60 * 1000, { exclusive: false });
     // الطلب الدوري المتكرر (شريحة 6 — feat-bf-recurring-order): توليد
     // مسودات «بانتظار التأكيد» + إنهاء المنتهية (12 ساعة) يركب على
     // المؤقّت نفسه كمهمة فاصلة كل 15 دقيقة — لا نظام جدولة جديد، ولا
