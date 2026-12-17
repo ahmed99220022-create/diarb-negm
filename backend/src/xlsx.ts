@@ -36,8 +36,14 @@ function colName(ci: number): string {
 /** نص آمن من حقن المعادلات — مرآة csvCell في budget-export. */
 export function xlsxSafeText(value: string): string {
   if (!/^[+-]?\d+(\.\d+)?$/.test(value)
-    && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(value)) return `'${value}`;
+    && /^[\t\r\n \uFEFF\u00A0\u200B-\u200D\u2060]*[=+\-@|%\uFF1D\uFF0B\uFF0D\uFF20]/.test(value)) return `'${value}`;
   return value;
+}
+
+/** Strip XML-1.0-invalid control chars (keep tab/LF/CR): a vendor
+ *  name carrying one made Excel refuse the whole file. */
+export function xlsxCleanText(value: string): string {
+  return String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
 }
 
 function sheetXml(sheet: XlsxSheet): string {
@@ -54,7 +60,7 @@ function sheetXml(sheet: XlsxSheet): string {
         if (!Number.isFinite(v)) return '';
         return `<c r="${ref}"${style}><v>${v}</v></c>`;
       }
-      return `<c r="${ref}" t="inlineStr"${style}><is><t xml:space="preserve">${xmlEscape(xlsxSafeText(String(v)))}</t></is></c>`;
+      return `<c r="${ref}" t="inlineStr"${style}><is><t xml:space="preserve">${xmlEscape(xlsxSafeText(xlsxCleanText(String(v))))}</t></is></c>`;
     }).join('');
     return `<row r="${ri + 1}">${cells}</row>`;
   }).join('');
@@ -71,7 +77,7 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 /** اسم ورقة صالح في Excel: ≤31 حرفًا وبلا []:*?/\ */
 export function xlsxSheetName(name: string): string {
-  const clean = String(name || 'ورقة').replace(/[\[\]:*?/\\]/g, ' ').trim().slice(0, 31);
+  const clean = xlsxCleanText(String(name || 'ورقة')).replace(/[\[\]:*?/\\]/g, ' ').trim().slice(0, 31).trim();
   return clean || 'ورقة';
 }
 
@@ -79,8 +85,21 @@ export function buildXlsx(sheets: XlsxSheet[]): Buffer {
   const list = sheets.length ? sheets : [{ name: 'ورقة', rows: [] }];
   const overrides = list.map((_, i) =>
     `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('');
+  // Excel rejects duplicate sheet names — de-duplicate AFTER
+  // cleaning/truncation ('تقرير/المال' and 'تقرير:المال' collide).
+  const usedNames = new Set<string>();
+  const uniqueNames = list.map((s) => {
+    const base = xlsxSheetName(s.name);
+    let name = base;
+    for (let n = 2; usedNames.has(name.toLowerCase()); n++) {
+      const suffix = ` (${n})`;
+      name = base.slice(0, 31 - suffix.length).trim() + suffix;
+    }
+    usedNames.add(name.toLowerCase());
+    return name;
+  });
   const sheetTags = list.map((s, i) =>
-    `<sheet name="${xmlEscape(xlsxSheetName(s.name))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('');
+    `<sheet name="${xmlEscape(uniqueNames[i])}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('');
   const rels = list.map((_, i) =>
     `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')
     + `<Relationship Id="rId${list.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`;

@@ -35,7 +35,7 @@ export function csvCell(value: unknown): string {
   // amount into text (budget-export e2e: Number('...') = NaN).
   // '-2+5' is not pure numeric and stays neutralised.
   if (typeof value === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
-    && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(s)) s = `'${s}`;
+    && /^[\t\r\n \uFEFF\u00A0\u200B-\u200D\u2060]*[=+\-@|%\uFF1D\uFF0B\uFF0D\uFF20]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -241,7 +241,10 @@ export function ledgerExportRows(rowsIn: ExportLedgerRow[], opts?: { from?: stri
   let inTotal = 0;
   let outTotal = 0;
   for (const r of rowsIn) {
-    const amount = round2(Number(r.amount ?? 0));
+    // Amount is positive by contract (direction carries the sign);
+    // a signed legacy row must print/total as its magnitude or the
+    // file's net disagrees with the rows above it.
+    const amount = Math.abs(round2(Number(r.amount ?? 0)));
     if (r.direction === 'out') outTotal = round2(outTotal + amount);
     else inTotal = round2(inTotal + amount);
     rows.push([
