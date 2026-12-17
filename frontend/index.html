@@ -4193,7 +4193,7 @@ function orderPill(st){
   if(st==='new') return '<span class="pill pill-new">جديد</span>';
   if(st==='received') return '<span class="pill pill-new">جديد</span>';
   if(st==='confirmed') return '<span class="pill pill-conf">مؤكد</span>';
-  if(st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار الدفع وتأكيده</span>';
+  if(st==='awaiting_payment_confirmation') return '<span class="pill pill-conf">بانتظار الدفع أو تأكيد الإيصال</span>';
   if(st==='preparing') return '<span class="pill pill-prep">قيد التحضير</span>';
   if(st==='with_courier') return '<span class="pill pill-conf">مع مسؤول التوصيل</span>';
   if(st==='rejected' || st==='cancelled') return '<span class="pill pill-late">'+orderStatusLabel(st)+'</span>';
@@ -4399,52 +4399,86 @@ function dnPayTotalOf(ent, hint){
   if(hint!=null && Number(hint)>0) return Number(hint);
   if(!ent) return 0;
   var t = ent.total!=null ? Number(ent.total)
+    : (ent.totalPrice!=null ? Number(ent.totalPrice)
     : (ent.price!=null ? Number(ent.price)
     : ((ent.doctorId||ent.patient) && ent.fee!=null ? Number(ent.fee)
     : (ent.deposit!=null ? Number(ent.deposit)
-    : (ent.amount!=null ? Number(ent.amount) : 0))));
+    : (ent.amount!=null ? Number(ent.amount) : 0)))));
   return isNaN(t) ? 0 : Math.max(0, t);
 }
 function dnReceiptPending(ent){ return !!(ent && (ent.receiptStatus==='pending' || ent.paymentStatus==='receipt_submitted')); }
 function dnReceiptRejected(ent){ return !!(ent && ent.receiptStatus==='rejected'); }
-function dnConfirmedPaidAmount(ent, hint){
-  if(!ent) return 0;
-  if(ent.paymentStatus==='paid' && (dnReceiptPending(ent) || dnReceiptRejected(ent))) return 0;
+/* R1 (2026-12-17) — قاعدة إثبات دفع واحدة مركزية للعرض كله:
+   pending لا يثبت الدفع، و paymentStatus='paid' القديم وحده لا
+   يثبت — المثبت بس بتأكيد سيرفر: إيصال مؤكد، أو مال مؤكد متتبع
+   (paidAmount/paidOnline+paidCash/depositPaid)، أو partially_paid
+   (الخادم لا يكتبها إلا بعد عربون مؤكد)، أو تغطية محفظة كاملة،
+   أو إجمالي صفر. نفس قاعدة paymentProof في backend/src/payment-proof.ts
+   حرفيًا، وكل سطوح العرض تقرأ منها بس. */
+function dnPaymentProof(ent, hint){
+  var base = {confirmedAmount:0, fullyPaid:false, partiallyPaid:false, pendingReceipt:false, rejectedReceipt:false};
+  if(!ent) return Object.assign({state:'unknown'}, base);
+  var ps = ent.paymentStatus || null, rs = ent.receiptStatus || null;
+  var pendingReceipt = dnReceiptPending(ent), rejectedReceipt = dnReceiptRejected(ent);
   var total = dnPayTotalOf(ent, hint);
-  var tracked = null;
-  if(ent.paidAmount!=null) tracked = Number(ent.paidAmount)||0;
-  else if(ent.paidOnlineAmount!=null || ent.paidCashAmount!=null)
-    tracked = (Number(ent.paidOnlineAmount)||0) + (Number(ent.paidCashAmount)||0);
-  if(tracked!=null && tracked>0) return Math.round(tracked*100)/100;
-  if(ent.paymentStatus==='partially_paid'){
-    if(ent.balanceDue!=null && total>0) return Math.max(0, Math.round((total-Number(ent.balanceDue))*100)/100);
-    var dep = ent.amountDueNow!=null ? Number(ent.amountDueNow)
-      : (ent.vendorDepositAmount!=null ? Number(ent.vendorDepositAmount)
-      : (ent.depositPaid!=null ? Number(ent.depositPaid)
-      : (ent.deposit!=null && ent.total!=null ? Number(ent.deposit) : 0)));
-    return dep>0 ? dep : 0;
+  var tracked = Math.max(Number(ent.paidAmount)||0,
+    (Number(ent.paidOnlineAmount)||0) + (Number(ent.paidCashAmount)||0),
+    Number(ent.depositPaid)||0);
+  var wallet = Number(ent.walletCreditApplied)||0;
+  var balanceDue = ent.balanceDue!=null ? Math.max(0, Number(ent.balanceDue)||0) : null;
+  function out(state, confirmed){
+    return {state:state, confirmedAmount:Math.round(Math.max(0,confirmed)*100)/100,
+      fullyPaid:state==='confirmed', partiallyPaid:state==='partial',
+      pendingReceipt:pendingReceipt, rejectedReceipt:rejectedReceipt};
   }
-  if(dnReceiptPending(ent) || dnReceiptRejected(ent)) return 0;
-  if(ent.paymentStatus==='paid') return total;
-  if(!ent.paymentStatus && ent.paid) return total;
-  return 0;
+  if(ps==='refunded') return out('refunded', tracked);
+  if(ps==='partially_paid'){
+    var conf = tracked;
+    if(!(conf>0)){
+      if(balanceDue!=null && total>0) conf = Math.max(0, total-balanceDue);
+      else conf = Math.max(Number(ent.amountDueNow)||0, Number(ent.vendorDepositAmount)||0, wallet,
+        (ent.deposit!=null && ent.total!=null ? Number(ent.deposit)||0 : 0));
+    }
+    return out('partial', conf);
+  }
+  var receiptConfirmed = rs==='confirmed' || !!ent.receiptConfirmedAt;
+  if(receiptConfirmed && !pendingReceipt && !rejectedReceipt){
+    if(balanceDue!=null && balanceDue>0.005)
+      return out('partial', tracked>0 ? tracked : Math.max(0, total-balanceDue));
+    return out('confirmed', tracked>0 ? tracked : total);
+  }
+  if(tracked>0){
+    if(total>0 && tracked>=total-0.005 && !pendingReceipt && !rejectedReceipt)
+      return out('confirmed', tracked);
+    return out('partial', tracked);
+  }
+  if(wallet>0 && total>0 && wallet>=total-0.005 && ps==='paid' && !pendingReceipt && !rejectedReceipt)
+    return out('confirmed', total);
+  var totalKnown = hint!=null || ent.total!=null || ent.totalPrice!=null || ent.amount!=null || ent.price!=null || ent.fee!=null || ent.deposit!=null;
+  if(ps==='paid' && totalKnown && total===0 && !pendingReceipt && !rejectedReceipt)
+    return out('confirmed', 0);
+  /* مرآة محلية تجريبية بلا حالة خادم وبلا serverId: paid المحلي
+     يبقى كما هو (بيانات عرض محلية، لا صف خادم قديم). */
+  if(!ps && ent.paid && !ent.serverId) return out('confirmed', total);
+  if(pendingReceipt) return out('pending', (wallet>0 && wallet<total) ? wallet : 0);
+  if(rejectedReceipt) return out('rejected', (wallet>0 && wallet<total) ? wallet : 0);
+  if(ps==='paid') return out('unproven', 0);
+  if(ps==='pending_cod') return out('cash_due', 0);
+  if(ps==='awaiting_payment_confirmation' || ps==='pending_payment' || ps==='unpaid' || ps==='not_paid')
+    return (wallet>0 && total>0 && wallet<total) ? out('partial', wallet) : out('unpaid', 0);
+  return out('unknown', 0);
 }
+function dnConfirmedPaidAmount(ent, hint){ return dnPaymentProof(ent, hint).confirmedAmount; }
 function dnHasConfirmedMoney(ent, hint){
-  if(!ent) return false;
-  if(ent.paymentStatus==='partially_paid') return true;
-  if(dnConfirmedPaidAmount(ent, hint)>0) return true;
-  return ent.paymentStatus==='paid' && !dnReceiptPending(ent) && !dnReceiptRejected(ent);
+  var p = dnPaymentProof(ent, hint);
+  return p.fullyPaid || p.partiallyPaid;
 }
-function dnIsFullyPaid(ent){
-  if(!ent || dnReceiptPending(ent) || dnReceiptRejected(ent)) return false;
-  if(ent.paymentStatus==='paid') return true;
-  return !ent.paymentStatus && !!ent.paid;
-}
+function dnIsFullyPaid(ent, hint){ return dnPaymentProof(ent, hint).fullyPaid; }
 function dnBalanceDueAmount(ent, hint){
   if(!ent) return 0;
   var total = dnPayTotalOf(ent, hint);
   if(ent.balanceDue!=null) return Math.max(0, Number(ent.balanceDue)||0);
-  if(dnIsFullyPaid(ent)) return 0;
+  if(dnIsFullyPaid(ent, hint)) return 0;
   return Math.max(0, Math.round((total-dnConfirmedPaidAmount(ent, hint))*100)/100);
 }
 function dnBalanceIsCash(ent){
@@ -6657,7 +6691,7 @@ function showBookingReceipt(bk){
   var b = bizOf(bk.biz);
   var _isOut = !!(b && b.cat==='outings');
   var _placeWord = _isOut ? 'مكان ألعاب' : 'ملعب';
-  var _bkTitle = (bk.status==='confirmed' || bk.status==='completed' || bk.paid || bk.paymentStatus==='paid') ? 'تم الحجز بنجاح' : ((bk.paymentStatus==='receipt_submitted' || bk.receiptStatus==='pending' || bk.status==='awaiting_payment_confirmation') ? 'اتسجّل حجزك — بانتظار تأكيد الدفع' : 'اتسجّل حجزك — أكمل الدفع لتأكيده');
+  var _bkTitle = (dnIsFullyPaid(bk) || ((bk.status==='confirmed' || bk.status==='completed') && dnPaymentProof(bk).state!=='pending' && dnPaymentProof(bk).state!=='rejected' && dnPaymentProof(bk).state!=='unproven')) ? 'تم الحجز بنجاح' : ((bk.paymentStatus==='receipt_submitted' || bk.receiptStatus==='pending' || bk.status==='awaiting_payment_confirmation') ? 'اتسجّل حجزك — بانتظار تأكيد الدفع' : 'اتسجّل حجزك — أكمل الدفع لتأكيده');
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+_bkTitle+'</h3>'
     + '<div class="receipt"><h4>إيصال حجز '+_placeWord+' — '+ltr(bk.no)+'</h4>'
     + '<div class="kv"><span>'+(_isOut ? 'المكان' : 'الملعب')+'</span><b>'+esc(b.name)+'</b></div>'
@@ -6778,7 +6812,7 @@ function confirmTableBooking(bizId, date, time, guests){
   openPayment({refType:'table', refIds:[tb.id], amount:dnStageDueAmount(tb, tb.deposit), prepaid:true, label:'عربون حجز طاولة «'+bizOf(bizId).name+'» — '+tb.no, biz:bizId, mine:true, customer:((S.account&&S.account.name)||'أنت'), onSuccess:function(){ showTableReceipt(tb); }});
 }
 function showTableReceipt(tb){
-  var _tbTitle = (tb.status==='confirmed' || tb.status==='attended' || tb.paid || tb.paymentStatus==='paid') ? 'تم حجز طاولتك بنجاح' : ((tb.paymentStatus==='receipt_submitted' || tb.receiptStatus==='pending' || tb.status==='awaiting_payment_confirmation') ? 'اتسجّل حجز طاولتك — بانتظار تأكيد الدفع' : 'اتسجّل حجز طاولتك — أكمل دفع العربون لتأكيده');
+  var _tbTitle = (dnIsFullyPaid(tb) || ((tb.status==='confirmed' || tb.status==='attended') && dnPaymentProof(tb).state!=='pending' && dnPaymentProof(tb).state!=='rejected' && dnPaymentProof(tb).state!=='unproven')) ? 'تم حجز طاولتك بنجاح' : ((tb.paymentStatus==='receipt_submitted' || tb.receiptStatus==='pending' || tb.status==='awaiting_payment_confirmation') ? 'اتسجّل حجز طاولتك — بانتظار تأكيد الدفع' : 'اتسجّل حجز طاولتك — أكمل دفع العربون لتأكيده');
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+_tbTitle+'</h3>'
     + '<div class="receipt"><h4>إيصال حجز طاولة — '+ltr(tb.no)+'</h4>'
     + '<div class="kv"><span>المطعم</span><b>'+esc(bizOf(tb.biz).name)+'</b></div>'
@@ -11392,7 +11426,7 @@ function adminSettings(){
     /* قسم الخروجات والألعاب (2026-12-09): عدّاد منفصل لحجوزات القسم —
        حجوزات أماكن الألعاب بس (حسب قسم النشاط)، لا كل S.bookings. */
     + statCard('games','حجوزات الخروجات والألعاب', dnDashMirror(S.bookings.filter(function(b){ var _bb = bizOf(b.biz); return b.status==='confirmed' && _bb && _bb.cat==='outings'; }).length), 'حجوزات أماكن ألعاب مؤكدة مسجلة على المنصة')
-    + statCard('food','حجوزات طاولات', dnDashMirror(S.tableBookings.filter(function(t){return t.status!=='cancelled';}).length), 'إجمالي العربونات المدفوعة: '+(dnDashMirror(0)==='…' ? '…' : (dnDashEgp(dnDashSum(S.tableBookings.filter(function(t){return t.status!=='cancelled' && (t.paid || t.paymentStatus==='paid' || t.receiptStatus==='confirmed');}), function(t){ return t.deposit; })) || 'غير متاح')))
+    + statCard('food','حجوزات طاولات', dnDashMirror(S.tableBookings.filter(function(t){return t.status!=='cancelled';}).length), 'إجمالي العربونات المدفوعة: '+(dnDashMirror(0)==='…' ? '…' : (dnDashEgp(dnDashSum(S.tableBookings.filter(function(t){return t.status!=='cancelled' && dnHasConfirmedMoney(t);}), function(t){ return t.deposit; })) || 'غير متاح')))
     + statCard('box','طلبات بتدفق التتبع الجديد', dnDashMirror(S.orders.filter(function(o){return o.flow==='v2';}).length), 'تم الاستلام ← تحضير ← مسؤول توصيل ← تسليم')
     + '</div>';
   /* تنبيهات واتساب — زرّا تفعيل/عدم تفعيل (Ahmed 2026-12-08 22:33):
@@ -11917,7 +11951,7 @@ function adminDash(){
   } else if(dashNoReport && !w4IsOwner()){
     ordersSub = 'العدد الكامل للمنصة يتطلب صلاحية التقارير (admin.reports) — افتح قسم «الطلبات والحجوزات» للقائمة ضمن نطاق صلاحياتك';
   } else if(w3Synced){
-    ordersSub = 'منها '+S.orders.filter(function(o){return o.paid;}).length+' مدفوع — محسوبة من الحالة الفعلية';
+    ordersSub = 'منها '+S.orders.filter(function(o){return dnIsFullyPaid(o);}).length+' مدفوع — محسوبة من الحالة الفعلية';
   } else {
     ordersSub = 'جاري تحميل الطلبات من المنصة…';
   }
@@ -12928,25 +12962,22 @@ function payStatusPill(st){
    Unknown data is the neutral «—», never a guessed paid/unpaid. */
 function dnPaymentStateHTML(ent){
   if(!ent) return '<span class="pill">—</span>';
-  var ps = ent.paymentStatus || null, rs = ent.receiptStatus || null;
+  var proof = dnPaymentProof(ent);
   var bal = (ent.balanceDue != null && Number(ent.balanceDue) > 0) ? Number(ent.balanceDue) : null;
   var h = '';
-  if(rs === 'rejected' && ps !== 'paid') h = '<span class="pill pill-late">إيصال مرفوض</span>';
-  else if(ps === 'paid' || rs === 'confirmed') h = '<span class="pill pill-paid">دفع مؤكد</span>';
-  else if(ps === 'partially_paid') h = '<span class="pill pill-conf">مدفوع جزئيًا'+(bal ? ' — المتبقي '+egp(bal) : '')+'</span>';
-  else if(ps === 'receipt_submitted' || rs === 'pending') h = '<span class="pill pill-conf">إيصال مُرسل بانتظار التأكيد</span>';
-  else if(ps === 'pending_cod') h = '<span class="pill pill-conf">كاش عند الاستلام — لم يُحصَّل بعد</span>';
-  else if(ps === 'awaiting_payment_confirmation') h = '<span class="pill pill-conf">بانتظار الدفع وتأكيده</span>';
-  else if(ps === 'pending_payment' || ps === 'unpaid' || ps === 'not_paid') h = '<span class="pill pill-conf">غير مدفوع بعد</span>';
-  else if(ps === 'refunded') h = '<span class="pill pill-grace">مُسترد</span>';
-  else if(ps) h = '<span class="pill">—</span>';
-  else if(ent.paid === true) h = '<span class="pill pill-paid">دفع مؤكد</span>';
-  else if(ent.paid === false) h = '<span class="pill pill-conf">غير مدفوع بعد</span>';
+  if(proof.state === 'confirmed') h = '<span class="pill pill-paid">دفع مؤكد</span>';
+  else if(proof.state === 'partial') h = '<span class="pill pill-conf">مدفوع جزئيًا'+(bal ? ' — المتبقي '+egp(bal) : '')+(proof.pendingReceipt ? ' — إيصال الباقي بانتظار التأكيد' : (proof.rejectedReceipt ? ' — إيصال الباقي مرفوض' : ''))+'</span>';
+  else if(proof.state === 'pending') h = '<span class="pill pill-conf">إيصال مُرسل بانتظار التأكيد — الدفع لسه مش مؤكد</span>';
+  else if(proof.state === 'rejected') h = '<span class="pill pill-late">إيصال مرفوض — الدفع لسه مش مؤكد</span>';
+  else if(proof.state === 'unproven') h = '<span class="pill pill-conf">الدفع لسه مش مؤكد — مفيش تأكيد استلام من صاحب النشاط</span>';
+  else if(proof.state === 'cash_due') h = '<span class="pill pill-conf">كاش عند الاستلام — لم يُحصَّل بعد</span>';
+  else if(proof.state === 'refunded') h = '<span class="pill pill-grace">مُسترد</span>';
+  else if(proof.state === 'unpaid') h = '<span class="pill pill-conf">'+(ent.paymentStatus==='awaiting_payment_confirmation' ? 'بانتظار الدفع وتأكيده — لسه ما اتدفعش' : 'غير مدفوع بعد')+'</span>';
   else h = '<span class="pill">—</span>';
   if(ent.receiptNumber) h += ' <span class="small muted">إيصال رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b></span>';
   if(typeof safeUrl === 'function' && safeUrl(ent.receiptPhotoUrl, {image:true})) h += ' <a href="'+safeHref(ent.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>';
   else if(ent.hasReceiptPhoto) h += ' <span class="small muted">صورة إيصال مرفقة</span>';
-  if(bal && ps !== 'partially_paid') h += ' <span class="small muted">المتبقي '+egp(bal)+'</span>';
+  if(bal && proof.state !== 'partial') h += ' <span class="small muted">المتبقي '+egp(bal)+'</span>';
   return h;
 }
 function notify(to, text, biz, userId){
@@ -16548,7 +16579,7 @@ function w8ConfirmServiceBooking(){
        فورية بلا انتظار — لا إغلاق صامت أبدًا بعد نجاح الإنشاء. */
     /* R35 (D2): خدمة مجانية (سعر 0) تُؤكَّد لوحده عند الإنشاء —
        لا شاشة دفع ولا إيصال. */
-    if(bk && bk.paymentStatus==='paid'){
+    if(bk && dnIsFullyPaid(bk)){
       toast('تم تأكيد الحجز — لا يوجد مبلغ مستحق.');
       return;
     }
@@ -16677,7 +16708,7 @@ function payMedNow(id){
 }
 function showMedReceipt(a){
   var d = doctorOf(a.doctorId); var b = bizOf(a.biz);
-  var _medTitle = (a.status==='confirmed' || a.status==='completed' || a.paid || a.paymentStatus==='paid') ? 'تم تأكيد موعد الكشف' : ((a.paymentStatus==='receipt_submitted' || a.receiptStatus==='pending' || a.status==='awaiting_payment_confirmation') ? 'اتسجّل موعدك — بانتظار تأكيد الدفع' : 'اتسجّل موعدك — أكمل الدفع لتأكيده');
+  var _medTitle = (dnIsFullyPaid(a) || ((a.status==='confirmed' || a.status==='completed') && dnPaymentProof(a).state!=='pending' && dnPaymentProof(a).state!=='rejected' && dnPaymentProof(a).state!=='unproven')) ? 'تم تأكيد موعد الكشف' : ((a.paymentStatus==='receipt_submitted' || a.receiptStatus==='pending' || a.status==='awaiting_payment_confirmation') ? 'اتسجّل موعدك — بانتظار تأكيد الدفع' : 'اتسجّل موعدك — أكمل الدفع لتأكيده');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+_medTitle+'</h3>'
     + '<div class="receipt"><h4>إيصال حجز موعد طبي — '+ltr(a.no)+'</h4>'
     + '<div class="kv"><span>الطبيب</span><b>'+esc(d?d.name:'')+' — '+esc(d?d.spec:'')+'</b></div>'
@@ -16685,7 +16716,7 @@ function showMedReceipt(a){
     + '<div class="kv"><span>الموعد</span><b>'+esc(a.date)+' — من '+fmtHour(medSlotFrom(a))+' إلى '+fmtHour(medSlotTo(a))+'</b></div>'
     + '<div class="kv"><span>اسم المريض</span><b>'+esc(a.patient)+'</b></div>'
     + '<div class="kv"><span>سبب الزيارة</span><b>'+esc(visitReasonLabel(a))+'</b></div>'
-    + '<div class="kv"><span>'+((a.paid || a.paymentStatus==='paid') ? (a.visitReason==='followup' ? 'قيمة الإعادة المدفوعة' : 'قيمة الكشف المدفوعة') : (a.visitReason==='followup' ? 'قيمة الإعادة' : 'قيمة الكشف'))+'</span><b class="price">'+egp(a.fee)+'</b></div>'
+    + '<div class="kv"><span>'+(dnIsFullyPaid(a) ? (a.visitReason==='followup' ? 'قيمة الإعادة المدفوعة' : 'قيمة الكشف المدفوعة') : (a.visitReason==='followup' ? 'قيمة الإعادة' : 'قيمة الكشف'))+'</span><b class="price">'+egp(a.fee)+'</b></div>'
     + '<div class="kv"><span>حالة الدفع</span><b>'+dnPaymentStateHTML(a)+'</b></div>'
     + '<div class="kv"><span>حالة الموعد</span><b>'+esc(orderStatusLabel(a.serverStatus||a.status))+'</b></div>'
     + ((a.visitReason==='followup' && a.followupAllowed!=null) ? '<div class="kv"><span>الإعادات المتبقية بعد هذه الزيارة</span><b>'+Math.max(0, a.followupAllowed - (a.followupUsed||0))+' من '+a.followupAllowed+'</b></div>' : '')
@@ -18159,10 +18190,10 @@ function govExtraHTML(){
 function hasCompletedWith(bizId){
   var done = function(list, ok){ return (list||[]).some(function(x){ return x.mine && x.biz===bizId && ok(x); }); };
   return done(S.orders, function(o){ return o.status==='delivered'; })
-    || done(S.bookings, function(b){ return b.paid && b.status==='confirmed'; })
-    || done(S.tableBookings, function(t){ return t.paid && (t.status==='confirmed' || t.status==='attended'); })
-    || done(S.medAppts, function(a){ return a.paid && a.status==='confirmed'; })
-    || done(S.svcBookings, function(s){ return s.paid && s.status==='confirmed'; });
+    || done(S.bookings, function(b){ return dnIsFullyPaid(b) && b.status==='confirmed'; })
+    || done(S.tableBookings, function(t){ return dnIsFullyPaid(t) && (t.status==='confirmed' || t.status==='attended'); })
+    || done(S.medAppts, function(a){ return dnIsFullyPaid(a) && a.status==='confirmed'; })
+    || done(S.svcBookings, function(s){ return dnIsFullyPaid(s) && s.status==='confirmed'; });
 }
 var REVSTARS = 5;
 /* R35 (D-23): التقييمات بيانات خادم — تُقرأ من GET /reviews?vendorId=
@@ -20176,7 +20207,7 @@ function adminReports(){
   /* QA-fix M26/M14: admin reports show COUNTS only for medical appointments — never
      patient names or visit reasons (those are visible only to the treating doctor). */
   var medTotal = S.medAppts.length;
-  var medPaid = S.medAppts.filter(function(a){ return a.paid || a.paymentStatus==='paid'; }).length;
+  var medPaid = S.medAppts.filter(function(a){ return dnIsFullyPaid(a); }).length;
   var medPartial = S.medAppts.filter(function(a){ return a.paymentStatus==='partially_paid'; }).length;
   var medConf = S.medAppts.filter(function(a){ return a.status==='confirmed'; }).length;
   var medPend = S.medAppts.filter(function(a){ return a.status==='pending_payment' || a.status==='awaiting_payment_confirmation' || a.status==='pending'; }).length;
@@ -25960,7 +25991,7 @@ function commForOrder(o){
     if(st !== 'delivered') return 0;
     collected = total;
   }else{
-    if(!(o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded' || o.paid)) return 0;
+    if(!(dnHasConfirmedMoney(o) || o.paymentStatus === 'refunded')) return 0;
     var split = (o.paymentModeSnapshot==='split_cash' || o.paymentModeSnapshot==='split_online');
     if(split && st !== 'delivered'){
       /* عربون الجزئي المحصّل بس (amountDueNow لقطة وقت الإنشاء). */
@@ -32515,12 +32546,12 @@ function w3PayStatusLabel(ent){
   }
   if(dnReceiptRejected(ent)) return 'الإيصال مرفوض — الدفع لسه مش مؤكد، أعد إرسال إيصال صحيح';
   if(dnReceiptPending(ent)) return 'الإيصال اتبعت — بانتظار تأكيد صاحب النشاط لاستلام الدفع'+methodTxt+' — الدفع لسه مش مؤكد';
-  if(ps==='paid') return 'مدفوع ومؤكد الاستلام'+methodTxt;
+  if(ps==='paid') return dnIsFullyPaid(ent) ? 'مدفوع ومؤكد الاستلام'+methodTxt : 'الدفع لسه مش مؤكد — مفيش تأكيد استلام من صاحب النشاط بعد';
   if(ps==='refunded') return 'تم الاسترداد';
   if(ps==='pending_cod') return 'الدفع كاش عند الاستلام/الحضور — لسه ما اتدفعش ومش محتاج دفع مسبق';
   if(ps==='awaiting_payment_confirmation') return 'لسه ما دفعتش — حوّل وابعث الإيصال'+methodTxt;
   if(ps==='pending_payment') return 'غير مدفوع — لسه ما دفعتش، ادفع وابعث الإيصال';
-  if(!ps && ent.paid) return 'مدفوع ومؤكد الاستلام'+methodTxt;
+  if(!ps && dnIsFullyPaid(ent)) return 'مدفوع ومؤكد الاستلام'+methodTxt;
   if(ps==='rejected') return 'مرفوض — الدفع لسه مش مؤكد';
   return '…';
 }
@@ -32584,7 +32615,7 @@ function w3MirrorOrder(o){
     onlineTotal:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : (o.onlineTotal!=null ? Number(o.onlineTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0))))),
     subtotal:((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0)), status:W3_ORDER_STATUS[o.status]||o.status, flow:'v2',
     address:(o.deliveryAddress || (o.address && o.address.fullText) || o.place || ''), addressObj:(o.address || null), deliveryPhone:(o.deliveryPhone || o.customerPhone || null), addressId:o.addressId||'', zone:w3ZoneIdForPlace(o.place),
-    payment:null, paid:(o.paymentStatus==='paid' && o.receiptStatus!=='pending' && o.receiptStatus!=='rejected'), paymentStatus:o.paymentStatus||null,
+    payment:null, paid:dnIsFullyPaid(o), receiptConfirmedAt:(o.receiptConfirmedAt||null), paymentProof:(o.paymentProof||null), paymentStatus:o.paymentStatus||null,
     payMethod:W3_LOCAL_METHOD[o.paymentMethod]||o.paymentMethod,
     userId:o.userId||'',
     mine:o.userId===w3MeId(),
@@ -32667,7 +32698,7 @@ function w3MirrorRxOrder(o){
     id:'srvrx-'+o.id, serverId:o.id, no:o.orderNumber || '', biz:o.vendorId,
     kind:(hasItems ? 'med' : 'rx'), label:label, price:price,
     note:note, status:st,
-    paid:(o.paymentStatus==='paid' && o.receiptStatus!=='pending' && o.receiptStatus!=='rejected'), paymentStatus:o.paymentStatus||null,
+    paid:dnIsFullyPaid(o), receiptConfirmedAt:(o.receiptConfirmedAt||null), paymentProof:(o.paymentProof||null), paymentStatus:o.paymentStatus||null,
     payMethod:W3_LOCAL_METHOD[o.paymentMethod]||o.paymentMethod||null, fee:Number(o.deliveryFee||0),
     cashOnDeliveryFee:(o.cashOnDeliveryFee!=null ? Number(o.cashOnDeliveryFee) : Number(o.deliveryFee||0)),
     onlineTotal:Math.max(0, (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : (o.onlineTotal!=null ? Number(o.onlineTotal) : ((o.subtotal!=null && Number(o.subtotal)>0) ? Number(o.subtotal) : Number(o.total||0))))),
@@ -32736,7 +32767,7 @@ function w3MirrorOrphanBooking(b){
   if(!b || w9IsDeleted('booking', b.id)) return null;
   var mine = b.userId===w3MeId();
   var st = W3_BK_STATUS[b.status]||b.status;
-  var paid = b.paymentStatus==='paid' && b.receiptStatus!=='pending' && b.receiptStatus!=='rejected';
+  var paid = dnIsFullyPaid(b);
   var pm = W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod;
   var stParts = String(b.startTime||'0').split(':');
   var hh = parseInt(stParts[0],10) || 0;
@@ -32749,7 +32780,7 @@ function w3MirrorOrphanBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
     customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
   var ex=null; (S.orphanBookings||[]).forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in ob) ex[k]=ob[k]; ex.id=id; return ex; }
   if(!S.orphanBookings) S.orphanBookings=[];
@@ -32786,7 +32817,7 @@ function w3MirrorBooking(b){
   if(!r) return w3MirrorOrphanBooking(b);
   var mine = b.userId===w3MeId();
   var st = W3_BK_STATUS[b.status]||b.status;
-  var paid = b.paymentStatus==='paid' && b.receiptStatus!=='pending' && b.receiptStatus!=='rejected';
+  var paid = dnIsFullyPaid(b);
   var pm = W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod;
   var stParts = String(b.startTime||'0').split(':');
   var hh = parseInt(stParts[0],10) || 0;
@@ -32808,7 +32839,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
     if(ex){ var id=ex.id; for(var k in bk) ex[k]=bk[k]; ex.id=id; return ex; }
     S.bookings.unshift(bk); return bk;
@@ -32827,7 +32858,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex2=null; S.tableBookings.forEach(function(x){ if(x.serverId===b.id) ex2=x; });
     if(ex2){ var id2=ex2.id; for(var k2 in tb) ex2[k2]=tb[k2]; ex2.id=id2; return ex2; }
     S.tableBookings.unshift(tb); return tb;
@@ -32844,7 +32875,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex3=null; S.medAppts.forEach(function(x){ if(x.serverId===b.id) ex3=x; });
     if(ex3){ var id3=ex3.id; for(var k3 in a) ex3[k3]=a[k3]; ex3.id=id3; return ex3; }
     S.medAppts.unshift(a); return a;
@@ -32872,7 +32903,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
     S.bookings.unshift(hal); return hal;
@@ -32899,7 +32930,7 @@ function w3MirrorBooking(b){
       ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var exL=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) exL=x; });
     if(exL){ var idL=exL.id; for(var kL in les) exL[kL]=les[kL]; exL.id=idL; return exL; }
     S.svcBookings.unshift(les); return les;
@@ -32921,13 +32952,13 @@ function w3MirrorServiceBooking(b){
     paymentMode:(b.paymentMode||null), balanceMethod:(b.balanceMethod||null), paidOnlineAmount:(b.paidOnlineAmount!=null?Number(b.paidOnlineAmount):0), paidCashAmount:(b.paidCashAmount!=null?Number(b.paidCashAmount):0), vendorDepositAmount:(b.vendorDepositAmount!=null?Number(b.vendorDepositAmount):null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):null), balanceDue:(b.balanceDue!=null?Number(b.balanceDue):null), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):null), depositAmount:(b.depositAmount!=null?Number(b.depositAmount):null),
     /* R35 fix (D-77) — same translation as tables: the server's
        'completed' reads 'done' («مكتملة») on the vendor panel. */
-    status:(b.status==='completed' ? 'done' : st), paid:(b.paymentStatus==='paid' && b.receiptStatus!=='pending' && b.receiptStatus!=='rejected'), paymentStatus:b.paymentStatus||null,
+    status:(b.status==='completed' ? 'done' : st), paid:dnIsFullyPaid(b), receiptConfirmedAt:(b.receiptConfirmedAt||null), paymentProof:(b.paymentProof||null), paymentStatus:b.paymentStatus||null,
     payMethod:(W3_LOCAL_METHOD[b.paymentMethod]||b.paymentMethod), mine:mine,
     customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||('حجز '+(bizOf(b.vendorId)?bizOf(b.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), receiptConfirmedAt:(b.receiptConfirmedAt||null), paidAmount:(b.paidAmount!=null?Number(b.paidAmount):0), depositPaid:(b.depositPaid!=null?Number(b.depositPaid):0), paymentProof:(b.paymentProof||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
   S.svcBookings.unshift(sv); return sv;
@@ -35240,7 +35271,7 @@ function w3SubmitBooking(resourceId, date, startTime, hoursCount, mirrorKind, bi
     else w3RefreshAll().then(function(){ render(); });
     /* R35 (D2): حجز بلا مبلغ مستحق (إعادة مجانية) يُؤكَّد لوحده عند
        الإنشاء — لا شاشة دفع ولا إيصال. */
-    if(b && b.paymentStatus==='paid'){
+    if(b && dnIsFullyPaid(b)){
       toast('تم تأكيد الحجز — لا يوجد مبلغ مستحق.');
     } else {
       /* R14: الحجز اتعمل بانتظار الدفع — تُفتح شاشة الدفع/الإيصال على طول (هذا التعريف مظلَّل بلفاف W7 الحي). */
@@ -41395,7 +41426,7 @@ mineUnifiedList = function(){
   (W4.myOrders || []).forEach(function(it){
     var kind = w4MyOrderKind(it);
     var payLocal = w4ServerPayMethodLocal(it.paymentMethod || '');
-    var paid = (it.paymentStatus === 'paid' && it.receiptStatus !== 'pending' && it.receiptStatus !== 'rejected');
+    var paid = dnIsFullyPaid(it);
     var created = it.createdAt ? w3FmtCairo(it.createdAt) : '';
     var details = '';
     var itemsArr = null; /* [{name, qty, unitPrice, lineTotal}] — for the card + timeline */
@@ -41438,6 +41469,7 @@ mineUnifiedList = function(){
       vendorPaymentDetail: (mirror ? (mirror.vendorPaymentDetail||null) : null),
       refund: (it.refund && it.refund.amount != null) ? Number(it.refund.amount) : (mirror && mirror.refund ? Number(mirror.refund) : 0),
       receiptNumber: (it.receiptNumber || null), receiptPhotoUrl: (it.receiptPhotoUrl || null), receiptStatus: (it.receiptStatus || null),
+      receiptConfirmedAt: (it.receiptConfirmedAt || null), paidAmount: (it.paidAmount!=null?Number(it.paidAmount):0), depositPaid: (it.depositPaid!=null?Number(it.depositPaid):0), walletCreditApplied: (it.walletCreditApplied!=null?Number(it.walletCreditApplied):0), paymentProof: (it.paymentProof || null), total: (it.amount!=null?Number(it.amount):null),
       /* R47 (f4) — the booking contact from GET /my-orders (same
          fallback as GET /bookings, resolved server-side). The unified
          list, tracking and timeline all render from this ent, NOT
@@ -47166,7 +47198,7 @@ if(__w7orig_w3SubmitBooking){
       }
       /* R35 (D2): حجز بلا مبلغ مستحق (خدمة مجانية) يُؤكَّد لوحده عند
          الإنشاء — لا شاشة دفع ولا إيصال. */
-      if(b && b.paymentStatus==='paid'){
+      if(b && dnIsFullyPaid(b)){
         toast('تم تأكيد الحجز — لا يوجد مبلغ مستحق.');
       } else {
         /* R14: الحجز اتعمل بانتظار الدفع — ليس «تم» بعد. تُفتح شاشة الدفع/الإيصال على طول. */
