@@ -7,8 +7,9 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 60 chain files + 2 convergent and skips
-#     the chain on the second run (convergent re-runs by design).
+#     run-all.sh records every chain file + the 2 convergent files
+#     and skips the chain on the second run (convergent re-runs by
+#     design). Counts are derived from FILES below, never hardcoded.
 #     D-4 future-table proof: a PUBLIC default-privilege grant is
 #     planted before the chain; after it, a newly created table /
 #     sequence / function inherits no PUBLIC grant (owner access
@@ -132,6 +133,18 @@ FILES=(
   audit-append-only.sql
 )
 
+# FILES above mirrors run-all.sh exactly: its chain FILES followed by
+# its 2 CONVERGENT files (ultimate-db-hardening.sql and
+# audit-append-only.sql, the last two entries). run-all.sh records
+# every one of them in schema_migrations, but on a second run it
+# SKIPs only the chain files — the 2 convergent files re-run by
+# design. Derive the expected counts from the list itself so adding
+# a migration cannot leave stale hardcoded numbers behind (the old
+# 67 rows / 65 skips assertions did exactly that).
+CONVERGENT_COUNT=2
+EXPECTED_ROWS=${#FILES[@]}
+EXPECTED_SKIPS=$((EXPECTED_ROWS - CONVERGENT_COUNT))
+
 # ---------------------------------------------------------------- test 1: empty DB
 say "TEST 1 — empty DB (no tables): every file exits 0, twice"
 mkdb mig_verify_empty
@@ -144,18 +157,17 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records 61 chain + 2 convergent = 63,
-# then skips the 60 chain files (convergent re-runs). Merge 2026-12-15:
-# +delivery-fee-place-name-en +design216 order-extras +content-i18n in
-# chain, +audit-append-only convergent.
+# run-all.sh on the empty DB records every FILES entry (chain +
+# 2 convergent = EXPECTED_ROWS), then on the second run skips only
+# the chain files (EXPECTED_SKIPS = rows - 2 convergent re-runs).
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 67 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" "$EXPECTED_ROWS" "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 65 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" "$EXPECTED_SKIPS" "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
-# Deny-all sweep (file 49, penultimate chain file): every public table the chain built has RLS on.
+# Deny-all sweep (rls-deny-all-tables.sql, penultimate chain file): every public table the chain built has RLS on.
 check "public tables with RLS off after chain" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity;")"
-# D-4 future-table proof (file 54, last chain file): objects created AFTER the chain
+# D-4 future-table proof (rls-default-privileges.sql, last chain file): objects created AFTER the chain
 # inherit no PUBLIC privileges from the planted default grant, even
 # before RLS is enabled on them (the creating migration must still
 # enable RLS — AGENTS.md rule — this proves grants alone no longer
