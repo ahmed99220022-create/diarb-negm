@@ -1,0 +1,65 @@
+<!doctype html><meta charset="utf-8"><title>R4 CUS-085 full/partial harness</title>
+<body style="margin:0"><pre id="out" style="font:12px monospace;white-space:pre-wrap">RUNNING</pre>
+<iframe id="f" src="../index.html" style="border:0;width:100vw;height:calc(100vh - 90px)"></iframe>
+<script>
+var out=[];function log(name,ok,extra){out.push((ok?'PASS':'FAIL')+' '+name+(extra?' :: '+extra:''));document.getElementById('out').textContent=out.join('\n');}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)});}
+(async function(){
+ var lang=(location.search.match(/lang=(en|ar)/)||[])[1]||'ar';
+ var f=document.getElementById('f');
+ await new Promise(function(r){f.onload=r;});
+ await sleep(3500);
+ var w=f.contentWindow,d=f.contentDocument;
+ try{
+  var sp=d.getElementById('splash'); if(sp)sp.classList.add('hide');
+  w.__dnCatalogLoaded=true;
+  /* Synthetic capture state for cus-085: transactions BEFORE payment
+     at a split-policy vendor (deposit 50 now + balance 150 later),
+     plus a full-policy order for contrast. No real data. */
+  w.S.businesses.push({id:'b-r4-food',cat:'food',name:'مطعم تجريبي',active:true,area:'ديرب نجم',hours:'9-5',desc:'تجريبي',phone:'01000000000',rating:0,ratingCount:0,paymentMode:'split_cash',depositAmount:50});
+  w.S.account={name:'عميل تجريبي',phone:'01000000001',role:'customer'};
+  w.S.orders=[{
+    id:'srv-r4-ord',serverId:'r4-ord-1',no:'DN-R4-085',biz:'b-r4-food',mine:true,
+    items:'وجبة تجريبية ×1',total:200,fee:0,payMethod:'instapay',paid:false,
+    status:'pending_payment',paymentStatus:'pending_payment',
+    paymentModeSnapshot:'split_cash',amountDueNow:50,balanceDue:150,balanceMethod:'cash_on_delivery',
+    time:'17-12-2026 11:47',ts:new Date().toISOString(),history:[]
+  },{
+    id:'srv-r4-ord2',serverId:'r4-ord-2',no:'DN-R4-086',biz:'b-r4-food',mine:true,
+    items:'وجبة تجريبية ×1',total:120,fee:0,payMethod:'instapay',paid:false,
+    status:'pending_payment',paymentStatus:'pending_payment',
+    paymentModeSnapshot:'online_full',amountDueNow:120,balanceDue:0,balanceMethod:null,
+    time:'17-12-2026 11:46',ts:new Date(Date.now()-60000).toISOString(),history:[]
+  }];
+  w.S.bookings=[];w.S.tableBookings=[];w.S.medAppts=[];w.S.svcBookings=[];w.S.rxOrders=[];w.S.viewingRequests=[];w.S.svcRequests=[];
+  if(lang==='en'&&w.dnI18n&&w.dnI18n.setLang){w.dnI18n.setLang('en');await sleep(400);}
+  w.render=function(){}; /* freeze: boot fetch failure must not repaint over the harness */
+  d.getElementById('app').innerHTML=w.mineUnifiedHTML();
+  await sleep(600);
+  var plans=d.querySelectorAll('[data-pay-plan="mine"]');
+  var text=d.getElementById('app').textContent;
+  log('plan-cards',plans.length===2,'count='+plans.length);
+  log('both-options',d.querySelectorAll('[data-pay-option="chosen"]').length===2&&d.querySelectorAll('[data-pay-option="unavailable"]').length===2);
+  log('pay-action',!!d.querySelector('[data-pay-action="1"]'));
+  if(lang==='ar'){
+    log('ar-split-amounts',text.indexOf('دفع جزئي — دي خطة النشاط')>-1&&text.indexOf('50.00')>-1&&text.indexOf('150.00')>-1&&text.indexOf('كاش عند التسليم/الاستلام')>-1);
+    log('ar-full-amounts',text.indexOf('دفع كامل')>-1&&text.indexOf('120.00')>-1);
+    log('ar-action-label',text.indexOf('ادفع دلوقتي')>-1);
+  }else{
+    log('en-split-amounts',text.indexOf('Partial payment — this is the business plan')>-1&&text.indexOf('50.00 EGP')>-1&&text.indexOf('150.00 EGP')>-1);
+    log('en-full-amounts',text.indexOf('Full payment')>-1&&text.indexOf('120.00 EGP')>-1);
+    log('en-action-label',text.indexOf('Pay now')>-1);
+    log('en-no-ar-plan',text.indexOf('خطة الدفع — كامل ولا جزئي؟')===-1);
+  }
+  /* repaint once more + drop splash/error overlays (boot fetch race) */
+  d.getElementById('app').innerHTML=w.mineUnifiedHTML();
+  var sp2=d.getElementById('splash'); if(sp2)sp2.remove();
+  plans=d.querySelectorAll('[data-pay-plan="mine"]');
+  var st=d.createElement('style');st.textContent='*{scroll-behavior:auto!important}';d.head.appendChild(st);
+  if(plans[0])w.scrollTo(0,plans[0].getBoundingClientRect().top+w.scrollY-80);
+  await sleep(300);
+ }catch(e){log('exception',false,String(e&&e.stack||e));}
+ out.push('DONE');document.getElementById('out').textContent=out.join('\n');
+ document.title='HARNESS-DONE';
+})();
+</script></body>
