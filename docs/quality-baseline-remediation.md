@@ -42,6 +42,17 @@ implied-eval typing, unused-var omissions.
 - Formatting batch (small, reviewable): prettier on account-suspension
   (.ts+.spec) and backup-crypto.ts only.
 
+## Batch 2 (continuation)
+- realtime-backpressure re-run quietly (single worker, real local
+  node_modules, --experimental-vm-modules for ESM @nestjs/typeorm):
+  5/5 PASS, zero fail. Earlier failure was linked-node_modules ESM
+  environment, not logic.
+- Production unsafe (auth): session-revoke.ts typed SessionRow with
+  unknown-row guard (11 unsafe findings -> 0, file lint-clean);
+  formatting small batch: session-revoke.ts + logout-nonce.ts prettier.
+- Tests: session-revocation-fix-d + realtime-backpressure 24/24,
+  logout 13/13, tsc build clean. Zero fail.
+
 ## Remaining phased plan
 1. unsafe-* in production by module (admin/auth first), typed guards,
    no `any` widening; spec unsafe later with typed mock helpers.

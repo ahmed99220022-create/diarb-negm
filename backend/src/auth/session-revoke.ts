@@ -17,25 +17,44 @@ import { stepUpSatisfied, sessionPolicyExpired } from './session-policy';
  *  revokeAllUserSessions this is NOT best-effort: a DB error here
  *  must not silently waive the gate. */
 export async function assertStepUpFor(
-  ds: DataSource, userId: string, sid?: string | null,
+  ds: DataSource,
+  userId: string,
+  sid?: string | null,
 ): Promise<void> {
-  const deny = () => new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
+  const deny = () =>
+    new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
   if (!sid) throw deny();
-  const rows = await ds.query(
+  interface SessionRow {
+    authTimeAt: string | Date | null;
+    stepUpRequired: boolean | null;
+    revokedAt: string | Date | null;
+    expiresAt: string | Date | null;
+    createdAt: string | Date | null;
+    lastUsedAt: string | Date | null;
+    userRole: string | null;
+  }
+  const rows: unknown = await ds.query(
     `SELECT s."authTimeAt", s."stepUpRequired", s."revokedAt", s."expiresAt",
             s."createdAt", s."lastUsedAt", u.role AS "userRole"
        FROM auth_sessions s LEFT JOIN users u ON u.id = s."userId"
       WHERE s.id = $1 AND s."userId" = $2`,
     [sid, userId],
   );
-  const s = Array.isArray(rows) ? rows[0] : null;
-  if (!s || s.revokedAt || sessionPolicyExpired(s.userRole ?? null, s)) throw deny();
+  const s: SessionRow | null =
+    Array.isArray(rows) && rows[0] && typeof rows[0] === 'object'
+      ? (rows[0] as SessionRow)
+      : null;
+  if (!s || s.revokedAt || sessionPolicyExpired(s.userRole ?? null, s))
+    throw deny();
   const authTime = s.authTimeAt ? new Date(s.authTimeAt).getTime() : null;
-  if (!stepUpSatisfied({ authTime, stepUpRequired: s.stepUpRequired })) throw deny();
+  if (!stepUpSatisfied({ authTime, stepUpRequired: s.stepUpRequired }))
+    throw deny();
 }
 
 export async function revokeAllUserSessions(
-  ds: DataSource, userId: string, reason: string,
+  ds: DataSource,
+  userId: string,
+  reason: string,
 ): Promise<boolean> {
   // Fix D: atomic on a real DataSource — session rows and the
   // tokenVersion bump commit or roll back together (previously two
@@ -55,13 +74,18 @@ export async function revokeAllUserSessions(
       );
       return true;
     } catch (e) {
-      console.error('[auth] tokenVersion bump failed:', redactLogString((e as Error).message));
+      console.error(
+        '[auth] tokenVersion bump failed:',
+        redactLogString((e as Error).message),
+      );
       return false;
     }
   };
-  if (typeof ds.transaction === 'function'
-    && (ds as unknown as Record<string, unknown>).driver
-    && (ds as unknown as Record<string, unknown>).options) {
+  if (
+    typeof ds.transaction === 'function' &&
+    (ds as unknown as Record<string, unknown>).driver &&
+    (ds as unknown as Record<string, unknown>).options
+  ) {
     try {
       await ds.transaction(async (tx) => {
         await tx.query(
@@ -76,7 +100,10 @@ export async function revokeAllUserSessions(
       });
       return true;
     } catch (e) {
-      console.error('[auth] atomic session revoke failed, tv-bump fallback:', redactLogString((e as Error).message));
+      console.error(
+        '[auth] atomic session revoke failed, tv-bump fallback:',
+        redactLogString((e as Error).message),
+      );
       return bump();
     }
   }
@@ -87,7 +114,10 @@ export async function revokeAllUserSessions(
       [userId, reason],
     );
   } catch (e) {
-    console.error('[auth] session revoke failed:', redactLogString((e as Error).message));
+    console.error(
+      '[auth] session revoke failed:',
+      redactLogString((e as Error).message),
+    );
   }
   return bump();
 }
