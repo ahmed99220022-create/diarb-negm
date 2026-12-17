@@ -3938,7 +3938,7 @@ export function reportRowsToCsv(rows: unknown[][]): string {
   const cell = (val: unknown): string => {
     let s = val == null ? '' : String(val);
     if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
-      && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
+      && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(s)) s = `'${s}`;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';

@@ -104,15 +104,25 @@ export class FixedWindowLimiter {
 
 /** Path normalisation for rate-limit matching: Express/Nest route
  *  `/auth/login/`, `//auth/login` and case/encoded variants to the
- *  same handler, so the guard must match them too (M4). */
+ *  same handler, so the guard must match them too (M4).
+ *  Gap-security 2026-12-17: also fold backslash separators, `.`/`..`
+ *  dot segments and `;param` suffixes — proxies/clients normalise
+ *  some of these before routing, so the limiter must see the same
+ *  canonical path the router does, never a bypass spelling. */
 export function normalizePathForRateLimit(rawPath: string): string {
   let p = String(rawPath ?? '').split('?')[0];
   try {
     p = decodeURIComponent(p);
   } catch { /* malformed escapes stay as-is */ }
-  p = p.replace(/\/{2,}/g, '/').toLowerCase();
-  if (p.length > 1) p = p.replace(/\/+$/, '');
-  return p || '/';
+  p = p.replace(/\\/g, '/').toLowerCase();
+  const segments: string[] = [];
+  for (const raw of p.split('/')) {
+    const seg = raw.split(';')[0];
+    if (!seg || seg === '.') continue;
+    if (seg === '..') { segments.pop(); continue; }
+    segments.push(seg);
+  }
+  return `/${segments.join('/')}`;
 }
 
 /** Decode (NOT verify) the JWT subject for rate-limit bucketing
