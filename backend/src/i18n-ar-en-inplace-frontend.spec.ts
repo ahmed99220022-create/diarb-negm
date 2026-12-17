@@ -129,6 +129,24 @@ describe('i18n ar/en in-place switch', () => {
     expect(t('الطلبات 6')).toBe('Orders 6');
   });
 
+  it('dnPick pairs translate on in-place switch (cus-043 estate form)', () => {
+    // dnPick renders EN on a fresh EN load, but setLang never
+    // re-renders: pairs must register and merge into DICT, or the
+    // estate inquiry form stayed Arabic after toggling in place.
+    expect(html).toMatch(/window\.__dnPickPairs\[String\(ar\)\.trim\(\)\]/);
+    expect(moduleSrc).toMatch(/mergePickPairs/);
+    const { sandbox } = loadModule();
+    sandbox.__dnPickPairs = {
+      'ابعت الاستفسار للمعلن': 'Send inquiry to the advertiser',
+      'استفسارك': 'Your inquiry',
+      'المساحة:': 'Area:',
+    };
+    const t = sandbox.dnTranslateString;
+    expect(t('ابعت الاستفسار للمعلن')).toBe('Send inquiry to the advertiser');
+    expect(t('استفسارك *')).toBe('Your inquiry *');
+    expect(t('المساحة: 120 م²')).toContain('Area:');
+  });
+
   it('data-no-i18n also protects attributes; radio restore matches name+value', () => {
     expect(moduleSrc).toMatch(/closest\('\[data-no-i18n\],\[data-user-content\]/);
     expect(moduleSrc).toMatch(/contenteditable/);
