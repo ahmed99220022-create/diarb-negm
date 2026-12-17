@@ -72,3 +72,142 @@ describe('P1 pending receipt never displays as confirmed', () => {
     expect(HTML).toContain("if((o.paid || o.paymentStatus==='paid') && o.receiptStatus!=='pending')");
   });
 });
+
+// P0-1 (2026-12-17): openPayment said «تم الدفع بالفعل» for a legacy
+// paid+pending row (server: zero confirmed), because the duplicate-pay
+// guard read mir.paid/paymentStatus with no receiptStatus guard and ran
+// BEFORE the awaiting check. Executable test: the real openPayment /
+// payLineOrder / payRxNow code is extracted and run in a vm with stubs —
+// no text matching for the behaviour itself.
+function sliceFn(start: string, end: string): string {
+  const a = HTML.indexOf(start);
+  expect(a).toBeGreaterThan(-1);
+  const b = HTML.indexOf(end, a);
+  expect(b).toBeGreaterThan(a);
+  return HTML.slice(a, b);
+}
+
+function runOpenPayment(mir: any, awaiting = false) {
+  const calls = { toasts: [] as string[], modals: [] as string[], direct: 0, sub: 0 };
+  const ctx: any = vm.createContext({
+    console,
+    w3FindMirror: () => mir,
+    toast: (m: string) => calls.toasts.push(m),
+    openModal: (h: string) => calls.modals.push(h),
+    awaitingPaymentFor: () => awaiting,
+    openDirectPayment: () => { calls.direct++; },
+    openSubPayment: () => { calls.sub++; },
+    icon: () => '',
+  });
+  vm.runInContext(sliceFn('function openPayment(ctx){', '\nfunction openDirectPayment(ctx){'), ctx);
+  ctx.openPayment({ refType: 'order', refIds: ['o1'], amount: 100, label: 'طلب', biz: 'b1', mine: true, customer: 'أنت' });
+  return calls;
+}
+
+describe('P0-1 openPayment: pending receipt is awaiting, never already-paid', () => {
+  it('legacy paid=true + paymentStatus=paid + receiptStatus=pending => awaiting message, no already-paid, no duplicate payment opened', () => {
+    const c = runOpenPayment({ serverId: 's1', paid: true, paymentStatus: 'paid', receiptStatus: 'pending' });
+    expect(c.toasts.join(' ')).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(c.toasts.join(' ')).not.toContain('تم دفع');
+    expect(c.modals).toHaveLength(0);
+    expect(c.direct).toBe(0);
+  });
+
+  it('paymentStatus=paid + receiptStatus=pending (paid flag false) => awaiting, no duplicate payment', () => {
+    const c = runOpenPayment({ serverId: 's1', paid: false, paymentStatus: 'paid', receiptStatus: 'pending' });
+    expect(c.toasts.join(' ')).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(c.modals.join(' ')).not.toContain('تم الدفع بالفعل');
+    expect(c.direct).toBe(0);
+  });
+
+  it('partially_paid + pending balance receipt => awaiting, no duplicate payment', () => {
+    const c = runOpenPayment({ serverId: 's1', paid: false, paymentStatus: 'partially_paid', receiptStatus: 'pending' });
+    expect(c.toasts.join(' ')).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(c.direct).toBe(0);
+  });
+
+  it('confirmed paid (receiptStatus=confirmed) => duplicate payment blocked as already paid', () => {
+    const c = runOpenPayment({ serverId: 's1', paid: true, paymentStatus: 'paid', receiptStatus: 'confirmed' });
+    expect(c.toasts.join(' ')).toContain('تم دفع هذا الطلب بالفعل');
+    expect(c.modals.join(' ')).toContain('تم الدفع بالفعل');
+    expect(c.direct).toBe(0);
+  });
+
+  it('paid with no receipt at all (cash confirmed) => duplicate payment blocked', () => {
+    const c = runOpenPayment({ serverId: 's1', paid: true, paymentStatus: 'paid', receiptStatus: null });
+    expect(c.modals.join(' ')).toContain('تم الدفع بالفعل');
+    expect(c.direct).toBe(0);
+  });
+
+  it('unpaid => payment opens, no toast/modal', () => {
+    const c = runOpenPayment({ serverId: 's1', paid: false, paymentStatus: 'pending_payment', receiptStatus: null });
+    expect(c.direct).toBe(1);
+    expect(c.toasts).toHaveLength(0);
+    expect(c.modals).toHaveLength(0);
+  });
+
+  it('unpaid but a transfer already awaiting (awaitingPaymentFor) => awaiting message, no duplicate payment', () => {
+    const c = runOpenPayment({ serverId: 's1', paid: false, paymentStatus: 'receipt_submitted', receiptStatus: null }, true);
+    expect(c.toasts.join(' ')).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(c.direct).toBe(0);
+  });
+
+  it('payLineOrder: paid+pending renders awaiting (no paid badge, no pay button); confirmed renders badge', () => {
+    const ctx: any = vm.createContext({
+      console,
+      paidBadge: () => '<PAID-BADGE>',
+      refundBtnHTML: () => '',
+      egp: (n: number) => String(n),
+    });
+    vm.runInContext(sliceFn('function payLineOrder(o){', '\nfunction payLineBooking(bk){'), ctx);
+    const pending = ctx.payLineOrder({ id: 'o1', total: 100, fee: 0, payMethod: 'instapay', paid: true, paymentStatus: 'paid', receiptStatus: 'pending', status: 'confirmed' });
+    expect(pending).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(pending).not.toContain('<PAID-BADGE>');
+    expect(pending).not.toContain('payOrderNow');
+    const confirmed = ctx.payLineOrder({ id: 'o1', total: 100, fee: 0, payMethod: 'instapay', paid: true, paymentStatus: 'paid', receiptStatus: 'confirmed', status: 'confirmed' });
+    expect(confirmed).toContain('<PAID-BADGE>');
+  });
+
+  it('payRxNow: paid+pending => awaiting toast, never already-paid', () => {
+    const toasts: string[] = [];
+    const ctx: any = vm.createContext({
+      console,
+      S: { rxOrders: [{ id: 'r1', paid: true, paymentStatus: 'paid', receiptStatus: 'pending', price: 50 }] },
+      toast: (m: string) => toasts.push(m),
+    });
+    vm.runInContext(sliceFn('function payRxNow(id){', '\nfunction payLineRx(r){'), ctx);
+    ctx.payRxNow('r1');
+    expect(toasts.join(' ')).toContain('بانتظار تأكيد صاحب النشاط');
+    expect(toasts.join(' ')).not.toContain('مدفوع بالفعل');
+  });
+
+  // Audit (2026-12-17): every other frontend site that inferred paid
+  // from paymentStatus/`.paid` on a receipt-bearing entity now carries
+  // the receiptStatus!=='pending' guard (payLine*, vendor labels,
+  // cancel/refund estimates, commission, mineUnifiedList, checklist,
+  // counts, stock/task gates, booking-created paid checks, cancel
+  // dialog). Remaining unguarded `.paid` lines are only: seed/migration
+  // assignments (paid= / paid===undefined defaults, mark/reset
+  // paid=false, ad-campaign paid=true — no receipt), numeric server
+  // aggregates (Number(x.paid)/egp(x.paid)/x.paid||0 report sums), and
+  // two branches already preceded by a pending-receipt return
+  // (w3PayStatusLabel, w3MirrorRxOrder status mapping).
+  it('audit: no unguarded paid inference remains outside the documented classes', () => {
+    const bad: string[] = [];
+    HTML.split('\n').forEach((line, i) => {
+      const infers = /\.paid(?![\w])/.test(line)
+        || /paymentStatus\s*[!=]==?\s*'paid'/.test(line)
+        || /\bps\s*[!=]==?\s*'paid'/.test(line);
+      if (!infers || line.includes('receiptStatus')) return;
+      const documented =
+        /\.paid\s*=[^=]/.test(line) || /\.paid===undefined/.test(line)
+        || /Number\([^)]*\.paid/.test(line) || /(egp|Egp|_e)\([^)]*\.paid/.test(line)
+        || /\.paid\s*\|\|\s*0/.test(line) || /, [a-z]+\.paid,/.test(line)
+        || /= norm\.paid/.test(line) || /totals\.paid/.test(line)
+        || line.trim() === "if(ps==='paid') return 'مدفوع';"
+        || line.trim() === "else if(o.paymentStatus==='paid') st = 'confirmed';";
+      if (!documented) bad.push(`${i + 1}: ${line.trim().slice(0, 160)}`);
+    });
+    expect(bad).toEqual([]);
+  });
+});

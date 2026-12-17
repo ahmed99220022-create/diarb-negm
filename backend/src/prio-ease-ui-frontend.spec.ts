@@ -95,7 +95,8 @@ describe('F3 — multi-vendor pay checklist (display only)', () => {
   });
   it('wired into legacy multi modal, server done modal, and «طلباتي»', () => {
     expect(html.split('dnPayChecklistHTML(').length - 1).toBeGreaterThanOrEqual(4);
-    expect(html).toContain("state:(o.paid?'paid':'unpaid')");
+    // P0-1 (2026-12-17): pending receipt is 'awaiting', never 'paid'
+    expect(html).toContain("state:((o.paid && o.receiptStatus!=='pending')?'paid':(o.receiptStatus==='pending'?'awaiting':'unpaid'))");
     expect(html).toContain("m.paymentStatus==='awaiting_payment_confirmation' ? 'awaiting' : 'unpaid'");
   });
 });
