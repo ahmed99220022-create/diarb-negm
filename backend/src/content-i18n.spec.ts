@@ -4,6 +4,7 @@
 import {
   translateArToEn, translateEnToAr, bilingualPair,
   resolveBilingualUpdate, applyContentI18n, detectContentLang,
+  ensureLocalTranslation,
 } from './content-i18n';
 import { validateProductImport, PRODUCT_IMPORT_HEADERS } from './catalog/product-excel';
 import * as fs from 'fs';
@@ -21,6 +22,29 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     expect(translateEnToAr('Grilled Chicken')).toBe('فراخ مشوية');
     expect(translateEnToAr('Olive Oil 500')).toContain('زيت زيتون');
     expect(translateEnToAr('Olive Oil 500')).toContain('500');
+  });
+
+  it('سلسلة لا تفشل: أي نص غير فاضي يطلع له ناتج (إعادة محاولة + أصل أخيرًا)', () => {
+    for (const t of ['ـ', 'ء', 'ًٌٍ', '؟؟؟', '😀', 'زعبوطي فلنكاتي']) {
+      expect(ensureLocalTranslation(t, 'en').trim()).not.toBe('');
+    }
+    for (const t of ['!!!', 'Xyzzy Plugh', '😀']) {
+      expect(ensureLocalTranslation(t, 'ar').trim()).not.toBe('');
+    }
+    expect(ensureLocalTranslation('', 'en')).toBe('');
+    // جودة التغطية الموسعة: كلمات كانت بتتنطق صوتيًا بقت مترجمة.
+    expect(translateArToEn('توصيل داخل القرى')).toContain('Inside');
+    expect(translateArToEn('توصيل داخل القرى')).toContain('Villages');
+    expect(translateArToEn('صيانة سباكة وكهرباء بضمان سنة')).toContain('Plumbing');
+    expect(translateArToEn('صيانة سباكة وكهرباء بضمان سنة')).toContain('Electricity');
+    expect(translateArToEn('زيت زيتون بكر')).toContain('Extra Virgin Olive Oil');
+    expect(translateEnToAr('free delivery today')).toContain('اليوم');
+    expect(translateEnToAr('near schools')).toContain('بالقرب');
+    // ماركة لاتينية في نص عربي تفضل بحروفها، ونص مخلوط لا يتكسر.
+    expect(translateArToEn('منتج iPhone 15 جديد')).toContain('iPhone');
+    const mixed = translateEnToAr('كفتة Kofta مشوية Grilled 500g');
+    expect(mixed).toContain('كفتة');
+    expect(mixed).toContain('500g');
   });
 
   it('الماركة/الاسم العلم لا يُشوّه', () => {
