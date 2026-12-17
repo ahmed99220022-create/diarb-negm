@@ -270,6 +270,8 @@ function ticketSvc(row: any) {
   svc.tickets = {
     findOne: async () => ({ ...row }),
     save: jest.fn(async (x: any) => x),
+    // Gap ops G: assignTicket claims via conditional update.
+    update: jest.fn(async () => ({ affected: 1 })),
   };
   svc.users = { findOne: async (q: any) => ({ id: q?.where?.id, fullName: 'موظف' }) };
   svc.log = jest.fn(async () => undefined);

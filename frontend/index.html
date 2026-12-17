@@ -2069,12 +2069,19 @@ function dnBumpGetGen(p){ return p.then(function(v){ __dnGetGen++; return v; });
      key per booking intent at this single choke point (all booking
      call sites route here), clear it only on confirmed success.
      A lost response / offline queue replay re-sends the SAME key,
-     so the server returns the original booking, never a duplicate. */
+     so the server returns the original booking, never a duplicate.
+     Gap ops G (2026-12-17): complaints ride the same contract —
+     POST /tickets now dedupes on (creator, idempotencyKey), so a
+     double-click/retry returns the original ticket. */
   var __bkScope = null;
   try{
     if((path === '/bookings' || path === '/bookings/service') && body && !body.idempotencyKey
        && typeof dnIdemKey === 'function'){
       __bkScope = 'booking:' + path + ':' + (body.resourceId || body.vendorId || '');
+      body = Object.assign({}, body, {idempotencyKey: dnIdemKey(__bkScope, JSON.stringify(body))});
+    } else if(path === '/tickets' && body && !body.idempotencyKey
+       && typeof dnIdemKey === 'function'){
+      __bkScope = 'ticket';
       body = Object.assign({}, body, {idempotencyKey: dnIdemKey(__bkScope, JSON.stringify(body))});
     }
   }catch(e){ __bkScope = null; }
