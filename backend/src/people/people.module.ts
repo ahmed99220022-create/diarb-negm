@@ -1197,10 +1197,19 @@ export class PeopleService {
       : [];
     const nameByUserId = new Map(users.map((u) => [u.id, u.fullName ?? '']));
     const courierNameById = new Map(couriers.map((x) => [x.id, nameByUserId.get(x.userId) ?? '']));
-    const deliveries = courierIds.length
-      ? (await this.deliveries.find({ where: { courierId: In(courierIds), status: 'delivered' } }))
-        .filter((d) => !!d.deliveredAt)
-      : [];
+    // Gap-ops D: billing follows the accept-time snapshot, not the
+    // courier's CURRENT affiliation — switching companies (or being
+    // deleted) used to move past commissions to the new company /
+    // erase them. Legacy rows without a snapshot fall back to the
+    // current affiliation (their only record).
+    const deliveries = (await this.deliveries.find({
+      where: [
+        { companyIdSnapshot: companyId, status: 'delivered' },
+        ...(courierIds.length
+          ? [{ courierId: In(courierIds), companyIdSnapshot: IsNull(), status: 'delivered' as const }]
+          : []),
+      ],
+    })).filter((d) => !!d.deliveredAt);
     const orderIds = [...new Set(deliveries.map((d) => d.orderId))];
     const orders = orderIds.length
       ? await this.ds.getRepository(Order).find({ where: orderIds.map((id) => ({ id })) })
@@ -1220,7 +1229,8 @@ export class PeopleService {
       })),
       deliveries: deliveries.map((d) => ({
         id: d.id, orderId: d.orderId, orderNumber: orderNoById.get(d.orderId) ?? null,
-        courierId: d.courierId ?? '', courierName: courierNameById.get(d.courierId ?? '') ?? null,
+        courierId: d.courierId ?? '',
+        courierName: d.courierNameSnapshot ?? courierNameById.get(d.courierId ?? '') ?? null,
         fee: Number(d.fee), deliveredAt: d.deliveredAt!,
       })),
       payments: payments.map((p) => ({
@@ -2414,6 +2424,32 @@ export class PeopleService {
     }
     const userId = c.userId;
     const _delCompanyId = c.companyId ?? null;
+    // Gap-ops D: deleting a courier mid-job stranded the job
+    // (accepted/on_way with courierId null — nobody could advance
+    // or apologize it) and nulled his whole delivered history.
+    // Refuse while a job is live; the owner reassigns/apologizes
+    // first. A pending offer is fine to unlink (back to pool).
+    const liveJob = await this.deliveries.findOne({
+      where: [
+        { courierId: id, status: 'accepted' },
+        { courierId: id, status: 'picked_up' },
+        { courierId: id, status: 'on_way' },
+      ],
+    });
+    if (liveJob) {
+      throw new ConflictException('المندوب عنده مهمة توصيل جارية — أعد إسنادها أو استنى تسليمها قبل حذف حسابه');
+    }
+    // Preserve history: backfill accept-time snapshots (legacy rows)
+    // before unlinking, so delivered rows keep his name + company
+    // for billing/display after the record is gone.
+    await this.deliveries.update(
+      { courierId: id, courierNameSnapshot: IsNull() },
+      { courierNameSnapshot: linkedUser?.fullName ?? null },
+    );
+    await this.deliveries.update(
+      { courierId: id, companyIdSnapshot: IsNull(), status: 'delivered' },
+      { companyIdSnapshot: c.companyId ?? null, companyNameSnapshot: c.company ?? null },
+    );
     await this.deliveries.update({ courierId: id }, { courierId: null });
     await this.couriers.remove(c);
     await this.audit.save(this.audit.create({

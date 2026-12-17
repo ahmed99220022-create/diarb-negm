@@ -1902,14 +1902,17 @@ export class CommerceService {
       paymentMethod: o?.paymentMethod ?? null,
       customerName: orderUser?.fullName ?? null,
       customerId: o?.userId ?? null,
-      courierName: cu?.fullName ?? null,
+      courierName: cu?.fullName ?? d.courierNameSnapshot ?? null,
       // DESIGN216 tracking: affiliation is visible to the customer on
       // his own order (company name or «حر») — same label rule as the
       // vendor courier list; null only when no courier is assigned.
-      courierCompany: c?.company?.trim() ? c.company.trim().replace(/^شركة\s+/, '').trim() : null,
+      courierCompany: c?.company?.trim() ? c.company.trim().replace(/^شركة\s+/, '').trim()
+        : (d.companyNameSnapshot?.trim() ? d.companyNameSnapshot.trim().replace(/^شركة\s+/, '').trim() : null),
       courierAffiliationLabel: c
         ? (c.company?.trim() ? `شركة ${c.company.trim().replace(/^شركة\s+/, '').trim()}` : 'حر')
-        : null,
+        : (d.companyNameSnapshot?.trim()
+          ? `شركة ${d.companyNameSnapshot.trim().replace(/^شركة\s+/, '').trim()}`
+          : (d.courierNameSnapshot ? 'حر' : null)),
       paymentStatus: o?.paymentStatus ?? null,
       // R35 (D5): live-location truth on the delivery row — the vendor
       // sees whether the assigned courier is sharing a live position
@@ -2386,6 +2389,10 @@ export class CommerceService {
       d.status = 'cancelled';
       d.courierId = null;
       d.groupOrderIds = [];
+      // Gap-ops D: a cancelled job's delivery code dies with it —
+      // voidDeliveryCode existed but was never called, so the code
+      // stayed live/revealed on the cancelled row.
+      this.voidDeliveryCodeFields(d);
       await this.deliveries.save(d);
       if (courierId) {
         await this.freeCourierIfIdle(courierId);
@@ -4745,7 +4752,13 @@ export class CommerceService {
     // yet: the vendor accepting the order (confirmed/preparing) is what
     // puts it into the courier pool — exactly once, never duplicated.
     // Fix round 14: a NEAR group joins the one shared job.
-    if ((status === 'confirmed' || status === 'preparing') && o.paymentStatus === 'pending_cod') {
+    // Gap-ops D: paid orders too — deleting a pending job used to
+    // strand a paid order with no recreation path (this branch was
+    // COD-only, and confirm-receipt cannot be replayed). Vendor
+    // PATCH confirmed/preparing (same-status is a legal transition)
+    // recreates the missing job exactly once.
+    if ((status === 'confirmed' || status === 'preparing')
+      && ['pending_cod', 'paid', 'partially_paid'].includes(o.paymentStatus)) {
       const existing = await this.findDeliveryForOrder(o);
       if (!existing) await this.createDeliveryForOrder(o, v);
     }
@@ -5331,6 +5344,20 @@ export class CommerceService {
         { status: 'cancelled', cancelledAt: o.cancelledAt, cancelledBy: o.cancelledBy,
           ...(o.cancelReason !== undefined ? { cancelReason: o.cancelReason } : {}) });
       if (!cancelClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
+      // Gap-ops D: shared lock with OTP-confirm/accept — lock the
+      // delivery row inside the cancel claim and re-check its stage
+      // here, not only before the transaction. A courier who picked
+      // up (or an OTP confirm that delivered) between the pre-check
+      // and this claim aborts the cancel instead of racing it.
+      const lockedJobs: Array<{ status: string }> = await tx.query(
+        `SELECT status FROM deliveries
+          WHERE "orderId" = $1 OR "groupOrderIds" @> $2::jsonb
+          FOR UPDATE`,
+        [o.id, JSON.stringify([o.id])],
+      );
+      if (lockedJobs.some((j) => ['picked_up', 'on_way', 'delivered'].includes(j.status))) {
+        throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم النشاط أو الدعم');
+      }
       if (!o.isOpenRequest) {
         const res = await this.createCancelRefundTx(tx, {
           userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
@@ -15113,6 +15140,13 @@ export class CommerceService {
     if (['accepted', 'picked_up', 'on_way'].includes(d.status)) {
       throw new ConflictException('ماينفعش تمسح مهمة التوصيل دي: مندوب شايلها دلوقتي — استنى لما تتسلّم أو تتلغي');
     }
+    // Gap-ops D: an open-request («اطلب أي حاجة») job has no vendor
+    // whose PATCH could recreate it — deleting its pending job
+    // strands a live order forever. Cancel the order first.
+    if (d.status === 'pending' && anchor?.isOpenRequest
+      && !['cancelled', 'delivered'].includes(anchor.status)) {
+      throw new ConflictException('ماينفعش تمسح مهمة طلب مفتوح لسه حي — مفيش تاجر يعيد إنشاءها، ألغِ الطلب الأول');
+    }
     const members = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
     if (members.length > 1) {
       throw new ConflictException('ماينفعش تمسح مهمة التوصيل دي: شايلة طلبات متعددة — امسح الطلبات الأول');
@@ -15485,6 +15519,59 @@ export class CommerceService {
    *  never healed and still refuses.
    *  R35 courier fix (S10-D2): a courier who declined this job can
    *  never be re-offered it. */
+  /** Gap-ops D (2026-12-17): shared lock for cancel x accept/assign/
+   *  OTP-confirm. Cancel already serialises on `order:<id>`; accept,
+   *  assign and confirm-code now take the SAME keys (every riding
+   *  order) and lock the order rows inside their transaction before
+   *  the courier/delivery rows, then refuse a cancelled/delivered
+   *  order. Before this, a job whose order was cancelled (e.g. full
+   *  admin refund, which does not detach the job) could still be
+   *  accepted/assigned, and its OTP could still flip it delivered. */
+  private deliveryOrderKeys(d: Delivery): string[] {
+    const ids = [...new Set([d.orderId, ...(d.groupOrderIds ?? [])])].sort();
+    return ids.map((id) => `order:${id}`);
+  }
+  private async lockDeliveryOrders(
+    tx: EntityManager, d: Delivery,
+  ): Promise<Order[]> {
+    const ids = [...new Set([d.orderId, ...(d.groupOrderIds ?? [])])].sort();
+    const locked: Order[] = [];
+    for (const oid of ids) {
+      const o = await tx.findOne(Order, {
+        where: { id: oid }, lock: { mode: 'pessimistic_write' },
+      });
+      if (o) locked.push(o);
+    }
+    return locked;
+  }
+  private assertDeliveryOrdersLive(orders: Order[]): void {
+    if (orders.some((o) => o.status === 'cancelled')) {
+      throw new ConflictException('الطلب اتلغى — مهمة التوصيل دي ما عادتش صالحة');
+    }
+    if (orders.some((o) => o.status === 'delivered')) {
+      throw new ConflictException('الطلب اتسلّم خلاص — مهمة التوصيل دي ما عادتش صالحة');
+    }
+  }
+  /** Gap-ops D: void every delivery-code field on the entity (code,
+   *  lock, attempts, handover) — release/cancel must not hand the
+   *  next courier (or a cancelled row) the previous code or lock. */
+  private voidDeliveryCodeFields(d: Delivery): void {
+    d.deliveryCode = null;
+    d.deliveryCodeIssuedAt = null;
+    d.deliveryCodeExpiresAt = null;
+    d.deliveryCodeAttempts = 0;
+    d.deliveryCodeUsedAt = null;
+    d.deliveryCodeLockedAt = null;
+    d.handoverRequestedAt = null;
+  }
+  /** Gap-ops D: clear the accept-time snapshots when a job returns
+   *  to the pool — the next courier's accept writes his own. */
+  private clearDeliverySnapshots(d: Delivery): void {
+    d.companyIdSnapshot = null;
+    d.companyNameSnapshot = null;
+    d.courierNameSnapshot = null;
+  }
+
   async assign(deliveryId: string, user: AuthedUser, courierId: string) {
     // R36 (REPORT-3X D-V3-1, decision 7): a null / missing / non-UUID
     // courierId must 400, never reach TypeORM as a where-condition
@@ -15554,7 +15641,11 @@ export class CommerceService {
       if (platform && gv.ownerId !== user.id) continue;
       if (gv.ownerId === user.id || teamVendorIds.includes(gv.id)) assertActivityNotFrozen(gv);
     }
-    const d = await this.ds.transaction(async (tx) => {
+    const d = await runReceiptSerialized(this.deliveryOrderKeys(d0), () =>
+      this.ds.transaction(async (tx) => {
+      // Gap-ops D: order rows first (shared lock with cancel), then
+      // courier, then delivery — a cancelled order's job is refused.
+      this.assertDeliveryOrdersLive(await this.lockDeliveryOrders(tx, d0));
       // Courier row locked FIRST: concurrent assigns of the same
       // courier serialise here (lock ordering courier -> delivery
       // avoids the delivery-then-courier deadlock).
@@ -15608,7 +15699,7 @@ export class CommerceService {
       row.courierId = courierId;
       await tx.save(row);
       return row;
-    });
+    }));
     // Notify AFTER the transaction commits (a rollback must not leave
     // a bell behind for an offer that never happened).
     const _r15dcnP = await this.customerPersonOf(o?.userId);
@@ -15719,8 +15810,18 @@ export class CommerceService {
   async accept(deliveryId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
-
+    const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
+    if (!d0) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    // Gap-ops D: same serialisation keys as cancelOrder.
+    return runReceiptSerialized(this.deliveryOrderKeys(d0),
+      () => this.acceptLocked(deliveryId, user, d0));
+  }
+  private async acceptLocked(deliveryId: string, user: AuthedUser, d0: Delivery) {
     const accepted = await this.ds.transaction(async (tx) => {
+      // Gap-ops D: lock riding orders first and refuse a
+      // cancelled/delivered order's job (full-refund cancel leaves
+      // the job pending — accepting it used to succeed).
+      this.assertDeliveryOrdersLive(await this.lockDeliveryOrders(tx, d0));
       const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
       if (!c) throw new ForbiddenException('المندوب لسه مش معتمد');
       // Finish-line onboarding: no accepting a job before the delivery
@@ -15759,6 +15860,13 @@ export class CommerceService {
       // still 409s) — by here c.availability is 'available'. (The
       // frontend pre-repair in w3CourierAccept stays as belt-and-braces.)
       d.courierId = c.id; d.status = 'accepted';
+      // Gap-ops D: accept-time snapshot — company billing and the
+      // delivered history follow THIS affiliation/name, whatever
+      // the courier does later (switch company, get deleted).
+      d.companyIdSnapshot = c.companyId ?? null;
+      d.companyNameSnapshot = c.company ?? null;
+      d.courierNameSnapshot = (await tx.findOne(User, { where: { id: c.userId } }))
+        ?.fullName ?? null;
       c.availability = 'busy';
       c.availabilitySource = 'delivery';
       await tx.save(d); await tx.save(c);
@@ -15868,12 +15976,8 @@ export class CommerceService {
    *  يُصدر كودًا جديدًا ببساطة. لا يُستدعى عند القفل الإداري وحده —
    *  القفل يحتفظ بعدّاد المحاولات كدليل (انظر confirmDeliveryCode). */
   private async voidDeliveryCode(d: Delivery): Promise<void> {
-    if (!d.deliveryCode && !d.deliveryCodeIssuedAt) return;
-    d.deliveryCode = null;
-    d.deliveryCodeIssuedAt = null;
-    d.deliveryCodeExpiresAt = null;
-    d.deliveryCodeAttempts = 0;
-    d.deliveryCodeUsedAt = null;
+    if (!d.deliveryCode && !d.deliveryCodeIssuedAt && !d.deliveryCodeLockedAt) return;
+    this.voidDeliveryCodeFields(d);
     await this.deliveries.save(d);
   }
 
@@ -15895,6 +15999,8 @@ export class CommerceService {
       if (!declined.includes(c.id)) declined.push(c.id);
       row.declinedCourierIds = declined;
       row.courierId = null; // back to the pool — vendor picks another courier
+      this.voidDeliveryCodeFields(row);
+      this.clearDeliverySnapshots(row);
       // NOTE: must be null, not undefined — TypeORM save() skips undefined
       // properties, so `undefined` left the old courierId in the row
       // (found by Phase 3 wiring probe, 2026-11-27: reject returned 201
@@ -15928,7 +16034,27 @@ export class CommerceService {
     const ids = [...new Set(d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])].sort();
     for (const oid of ids) {
       const o = await tx.findOne(Order, { where: { id: oid }, lock: { mode: 'pessimistic_write' } });
-      if (!o || !['with_courier', 'on_way'].includes(o.status)) continue;
+      if (!o) continue;
+      // Gap-ops D: an «اطلب أي حاجة» purchase belongs to the courier
+      // who paid it — apologize/reassign must not hand his amount to
+      // the next courier (who never paid, yet could pick up and
+      // collect it). Clear it back to the pre-purchase shape; the
+      // next courier records his own purchase before pickup, and
+      // the customer sees fee-only until then.
+      if (o.isOpenRequest && o.purchaseAmount != null) {
+        const cleared = Number(o.purchaseAmount);
+        o.purchaseAmount = null;
+        o.purchaseReceiptPhotoUrl = null;
+        o.purchasedAt = null;
+        o.subtotal = 0;
+        o.total = 0;
+        await tx.save(o);
+        await tx.save(OrderStatusHistory, {
+          orderId: oid, status: o.status, changedBy: actorId,
+          note: `اتمسح مبلغ شراء الطلب المفتوح (${cleared} جنيه) مع تحرير المندوب — المندوب التالي يسجّل شراءه بنفسه`,
+        });
+      }
+      if (!['with_courier', 'on_way'].includes(o.status)) continue;
       const history = await tx.find(OrderStatusHistory, {
         where: { orderId: oid }, order: { createdAt: 'DESC' },
       });
@@ -15966,7 +16092,11 @@ export class CommerceService {
       }
       row.status = 'pending';
       row.courierId = null; // back to the pool — must be null, not undefined (see reject())
-      row.handoverRequestedAt = null;
+      // Gap-ops D: the code (and any lock) dies with this courier's
+      // tenure — the next accept issues a fresh code instead of
+      // inheriting this one.
+      this.voidDeliveryCodeFields(row);
+      this.clearDeliverySnapshots(row);
       await tx.save(row);
       await this.revertOrdersAfterCourierRelease(tx, row, user.id);
       return row;
@@ -16069,7 +16199,8 @@ export class CommerceService {
       if (offered) throw new ConflictException('هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل');
       row.courierId = courierId;
       row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
-      row.handoverRequestedAt = null;
+      this.voidDeliveryCodeFields(row);
+      this.clearDeliverySnapshots(row);
       await tx.save(row);
       await this.revertOrdersAfterCourierRelease(tx, row, user.id);
       return row;
@@ -16137,6 +16268,14 @@ export class CommerceService {
     if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d0) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    // Gap-ops D: same serialisation keys as cancelOrder — cancel
+    // and OTP-confirm can no longer interleave torn.
+    return runReceiptSerialized(this.deliveryOrderKeys(d0),
+      () => this.confirmDeliveryCodeLocked(deliveryId, user, code, d0));
+  }
+  private async confirmDeliveryCodeLocked(
+    deliveryId: string, user: AuthedUser, code: unknown, d0: Delivery,
+  ) {
     if (d0.status === 'delivered') throw new BadRequestException('التوصيل مؤكد أصلًا');
     if (d0.status !== 'on_way' || !d0.handoverRequestedAt) {
       throw new BadRequestException('المندوب لم يطلب تأكيد التسليم بعد — انتظر وصوله وضغطته «تم التسليم»');
@@ -16166,6 +16305,11 @@ export class CommerceService {
       }
       const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
       if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+      // Gap-ops D: a cancelled order (full refund while on_way)
+      // must not be delivered by its OTP — refund + goods both.
+      if (lockedOrders.some((o) => o.status === 'cancelled')) {
+        throw new ConflictException('الطلب اتلغى — ما ينفعش تأكيد تسليمه بالكود');
+      }
       // الخاسر في سباق تأكيد صحيح يرى الحالة النهائية هنا.
       if (d.status === 'delivered') throw new BadRequestException('التوصيل مؤكد أصلًا');
       if (d.status !== 'on_way' || !d.handoverRequestedAt) {
@@ -16284,9 +16428,21 @@ export class CommerceService {
       await assertOwnerOrGrantedForVendor(this.ds, user, vid, ['deliveries.delete']);
     }
     if (!d.deliveryCodeLockedAt) throw new BadRequestException('كود التوصيل مش مقفول أصلًا');
+    // Gap-ops D: unlock only a live job — it used to issue a fresh
+    // code (and notify) for cancelled/delivered/pending jobs too.
+    if (!['accepted', 'picked_up', 'on_way'].includes(d.status)
+      || groupOrders.some((g) => ['cancelled', 'delivered'].includes(g.status))) {
+      throw new ConflictException('مهمة التوصيل دي مش حية — مفيش كود يتفك قفله');
+    }
+    const unlockClaim = await this.deliveries.update(
+      { id: d.id, deliveryCodeLockedAt: d.deliveryCodeLockedAt },
+      { deliveryCodeLockedAt: null, deliveryCodeAttempts: 0 },
+    );
+    if (!unlockClaim.affected) {
+      throw new ConflictException('تغيّرت حالة قفل الكود — حدّث الصفحة وحاول مرة أخرى');
+    }
     d.deliveryCodeLockedAt = null;
     d.deliveryCodeAttempts = 0;
-    await this.deliveries.save(d);
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'delivery.code_unlocked', resourceType: 'delivery', resourceId: d.id,
@@ -16346,6 +16502,10 @@ export class CommerceService {
     // العميل ميشوفش ثمن الحاجة قبل التسليم). المبلغ يتسجل أولًا من
     // POST /deliveries/:id/record-purchase.
     const _oaOrder = await this.orders.findOne({ where: { id: d.orderId } });
+    // Gap-ops D: a cancelled order's job must not advance stages.
+    if (_oaOrder && ['cancelled', 'delivered'].includes(_oaOrder.status)) {
+      throw new ConflictException('الطلب اتلغى أو اتسلّم — مهمة التوصيل دي ما عادتش صالحة');
+    }
     if (_oaOrder?.isOpenRequest && status === 'picked_up' && _oaOrder.purchaseAmount == null) {
       throw new BadRequestException('سجّل مبلغ الشراء أولًا — الاستلام يعني إنك اشتريت بالفعل');
     }

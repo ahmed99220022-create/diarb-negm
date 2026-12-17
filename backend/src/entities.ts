@@ -1753,6 +1753,16 @@ export class Delivery {
    *  العميل بدل N إشعارات متطابقة. يُحجز ذرّيًا (UPDATE بشرط
    *  IS NULL) قبل الإرسال، فيفوز به أول تحديث موقع يعبر الحد فقط. */
   @Column({ type: 'timestamptz', nullable: true }) courierNearbyNotifiedAt?: Date | null;
+  /** Gap-ops D (2026-12-17): accept-time snapshots. Company billing
+   *  used the courier's CURRENT affiliation, so switching companies
+   *  (or deleting the courier) rewrote past commissions; the job now
+   *  carries the company + courier name as they were when he
+   *  accepted it. Null on pre-snapshot rows (billing falls back to
+   *  the current affiliation for those, and deleteCourier backfills
+   *  the snapshot before unlinking). */
+  @Column({ type: 'uuid', nullable: true }) companyIdSnapshot?: string | null;
+  @Column({ type: 'varchar', nullable: true }) companyNameSnapshot?: string | null;
+  @Column({ type: 'varchar', nullable: true }) courierNameSnapshot?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
