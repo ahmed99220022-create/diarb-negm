@@ -3282,7 +3282,7 @@ export class AdminService {
     ]);
     let narrow;
     try {
-      narrow = resolveReportFilters(opts, { vendors, users, couriers, companies });
+      narrow = resolveReportFilters(opts, { vendors, users, couriers, companies, categories: cats });
     } catch (e) {
       if (e instanceof Error && e.message.startsWith('INVALID_CLOCK')) {
         throw new BadRequestException('الوقت غير صحيح — اكتب وقتًا بصيغة HH:MM والبداية قبل النهاية أو تساويها');

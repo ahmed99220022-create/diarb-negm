@@ -1041,11 +1041,12 @@ export class FinanceService {
     opts: FinanceFilterOpts,
   ): Promise<ResolvedReportFilters | null> {
     if (!hasNarrowReportFilters(opts)) return null;
-    const [vendors, users, couriers, companies] = await Promise.all([
+    const [vendors, users, couriers, companies, categories] = await Promise.all([
       this.vendors.find(), this.users.find(), this.couriers.find(), this.companies.find(),
+      this.categories.find(),
     ]);
     try {
-      return resolveReportFilters(opts, { vendors, users, couriers, companies });
+      return resolveReportFilters(opts, { vendors, users, couriers, companies, categories });
     } catch (e) {
       throw new BadRequestException(
         (e as Error).message === 'INVALID_CLOCK_RANGE'
