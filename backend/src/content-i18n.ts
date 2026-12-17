@@ -77,6 +77,20 @@ const PHRASES: Array<[string, string]> = [
   ['مطلوب مندوب', 'Courier Wanted'], ['دوام كامل', 'Full Time'],
   ['دوام جزئي', 'Part Time'], ['خبرة سابقة', 'Previous Experience'],
   ['إيصال مكرر', 'Duplicate receipt'], ['الطلب غير صحيح', 'Invalid request'],
+  // R3 EN residue (2026-12-17): demo/seed names + estate phrases that
+  // reached the EN screen as transliteration gibberish or raw Arabic.
+  ['مطعم الشيف', 'Al-Chef Restaurant'], ['سوبر ماركت الخير', 'Al-Khair Supermarket'],
+  ['مول ديرب للأزياء', 'Diarb Fashion Mall'], ['محل النور للموبايلات', 'Al-Nour Mobile Shop'],
+  ['وسط البلد', 'Downtown'], ['شارع النصر', 'Al-Nasr Street'],
+  ['تشطيب سوبر لوكس', 'super-lux finishing'], ['الدور الثالث', 'third floor'],
+  ['قريبة من كل الخدمات', 'close to all services'],
+  ['قريبة من المدارس والسوق', 'Close to schools and the market'],
+  ['معلن تجريبي', 'Demo advertiser'], ['خصم ترحيبي', 'Welcome discount'],
+  ['أول طلب', 'first order'], ['على الفحم', 'on charcoal'],
+  ['عزل ضوضاء', 'Noise isolation'], ['قصّة عصرية', 'modern cut'],
+  ['قصة عصرية', 'modern cut'], ['جبن عكاوي', 'Akkawi cheese'],
+  ['قطر خفيف', 'light syrup'], ['زيت نقي', 'Pure oil'],
+  ['مواد غذائية', 'Groceries'], ['أبو أحمد', 'Abu Ahmed'],
 ];
 
 /** قاموس كلمات مفردة عربي -> إنجليزي (منتجات/خدمات/محتوى عام). */
@@ -197,6 +211,20 @@ const WORDS: Record<string, string> = {
   مالك: 'Owner', عميل: 'Customer', تاجر: 'Vendor',
   نشاطك: 'Your business', طلبك: 'Your order', حجزك: 'Your booking',
   حاول: 'Try', مرة: 'Time', أخرى: 'Again',
+  // R3 EN residue: units + seed/estate vocabulary
+  كجم: 'kg', جم: 'g', مل: 'ml', م٢: 'm²', 'م²': 'm²', سم: 'cm',
+  ريش: 'chops', فحم: 'charcoal', سلطات: 'salads', جبن: 'cheese',
+  عكاوي: 'Akkawi', قطر: 'syrup', خفيف: 'light', خفيفة: 'light',
+  نقي: 'pure', نقية: 'pure', طهي: 'cooking', قلي: 'frying',
+  عصرية: 'modern', عصري: 'modern', مقاسات: 'sizes', مقاس: 'size',
+  لاسلكية: 'wireless', لاسلكي: 'wireless', عزل: 'isolation',
+  ضوضاء: 'noise', صالة: 'living room', تشطيب: 'finishing',
+  لوكس: 'lux', ثالث: 'third', قريبة: 'close', قريب: 'close',
+  مدارس: 'schools', معلن: 'advertiser', تجريبي: 'demo',
+  ترحيبي: 'welcome', أول: 'first', أزياء: 'fashion',
+  موبايلات: 'mobiles', خير: 'khair', نور: 'nour',
+  نصر: 'nasr', بلد: 'town', وسط: 'center', كبيرة: 'large',
+  وجبة: 'meal', وجبات: 'meals', قصة: 'cut', أبو: 'Abu', أحمد: 'Ahmed', غذائية: 'food', غذائي: 'food',
   لحظات: 'Moments', انتظر: 'Wait', راجع: 'Review',
   البيانات: 'Data', بيانات: 'Data', صفحة: 'Page',
   حدث: 'Occurred', داخلي: 'Internal', خادم: 'Server',
@@ -287,7 +315,8 @@ export function translateArToEn(text?: string | null): string {
       work = work.replace(needle, ` \u0001${idx}\u0002 `);
     }
   }
-  const out = work.trim().split(/\s+/).map((tok) => {
+  const toks = work.trim().split(/\s+/);
+  const out = toks.map((tok, ti) => {
     const m = tok.match(/^\u0001(\d+)\u0002([.,،:;!?؟()\-/]*)$/);
     if (m) return slots[Number(m[1])] + m[2].replace(/،/g, ',').replace(/؟/g, '?');
     // فصل علامات الترقيم عن الكلمة
@@ -296,14 +325,39 @@ export function translateArToEn(text?: string | null): string {
     const trail = (pm?.[3] ?? '').replace(/،/g, ',').replace(/؟/g, '?');
     if (!core) return lead + trail;
     if (!/[؀-ۿ]/.test(core)) return lead + westernDigits(core) + trail;
+    // R3: number glued to a unit («120م», «5كجم») keeps its value.
+    const glued = core.match(/^([\d٠-٩]+)(م²|م٢|كجم|جم|مل|سم|م|لتر|كيلو)$/);
+    if (glued) {
+      const unit = { 'م': 'm', 'م²': 'm²', 'م٢': 'm²', 'كجم': 'kg', 'جم': 'g', 'مل': 'ml', 'سم': 'cm', 'لتر': 'liter', 'كيلو': 'kilo' }[glued[2]];
+      return lead + westernDigits(glued[1]) + ' ' + unit + trail;
+    }
+    // «30 ساعة» is hours, not a wrist watch (ساعة يد stays a phrase).
+    if (normKey(core) === 'ساعه' && ti > 0 && /^[\d٠-٩]/.test(toks[ti - 1])) {
+      return lead + 'hours' + trail;
+    }
     const bare = core.startsWith('ال') && core.length > 3 ? core.slice(2) : core;
     const hit = WORDS_NORM.get(normKey(core)) ?? WORDS_NORM.get(normKey(bare));
     if (hit) return lead + hit + trail;
-    // «بالـ/للـ/والـ» + كلمة معروفة
+    // «بالـ/للـ/والـ» + كلمة معروفة (والباقي قد يحمل «ال» بنفسه)
     const pref = core.match(/^(بال|لل|وال|فال)(.+)$/);
     if (pref) {
-      const h2 = WORDS_NORM.get(normKey(pref[2]));
+      const rest = pref[2].startsWith('ال') && pref[2].length > 3 ? pref[2].slice(2) : pref[2];
+      const h2 = WORDS_NORM.get(normKey(pref[2])) ?? WORDS_NORM.get(normKey(rest));
       if (h2) return lead + h2 + trail;
+    }
+    // R3: conjunction و glued to a known word («وكفتة وريش وسلطات»)
+    // and ب/ل glued to a known word («بقصّة», «للطهي» via لل above).
+    if (core.length > 2 && core.startsWith('و')) {
+      const rest = core.slice(1);
+      const restBare = rest.startsWith('ال') && rest.length > 3 ? rest.slice(2) : rest;
+      const h3 = WORDS_NORM.get(normKey(rest)) ?? WORDS_NORM.get(normKey(restBare));
+      if (h3) return lead + 'and ' + h3 + trail;
+    }
+    if (core.length > 2 && (core.startsWith('ب') || core.startsWith('ل'))) {
+      const rest = core.slice(1);
+      const restBare = rest.startsWith('ال') && rest.length > 3 ? rest.slice(2) : rest;
+      const h4 = WORDS_NORM.get(normKey(rest)) ?? WORDS_NORM.get(normKey(restBare));
+      if (h4) return lead + (core.startsWith('ب') ? 'with ' : 'for ') + h4 + trail;
     }
     return lead + transliterateArWord(core) + trail;
   }).join(' ');
@@ -523,4 +577,33 @@ export function applyContentI18n(
       entity[enKey] = enOut;
     }
   }
+}
+
+/**
+ * R3 EN residue (2026-12-17): fill missing translations ON READ for
+ * rows written before the subscriber existed (legacy/demo seed rows
+ * with nameEn/descriptionEn/titleEn = null reached the EN screen as
+ * raw Arabic). Returns a shallow copy; the stored row and the
+ * owner's original text are never modified, and a manually written
+ * translation is never overwritten — only empty sides are filled.
+ */
+export function fillContentI18nOnRead<T extends Record<string, unknown>>(row: T): T {
+  if (!row || typeof row !== 'object') return row;
+  const out: Record<string, unknown> = { ...row };
+  for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
+    const arKey = arabicTwinKey(primaryKey);
+    const primary = typeof out[primaryKey] === 'string' ? (out[primaryKey] as string).trim() : '';
+    const arIn = typeof out[arKey] === 'string' ? (out[arKey] as string).trim() : '';
+    const enIn = typeof out[enKey] === 'string' ? (out[enKey] as string).trim() : '';
+    const source = primary || arIn;
+    if (!source && !enIn) continue;
+    if (!enIn && source) {
+      out[enKey] = englishVersionOf(source) || null;
+    }
+    if (!arIn && arKey !== primaryKey && (primary || enIn)
+      && detectContentLang(primary || enIn) === 'en') {
+      out[arKey] = arabicVersionOf(primary || enIn) || null;
+    }
+  }
+  return out as T;
 }
