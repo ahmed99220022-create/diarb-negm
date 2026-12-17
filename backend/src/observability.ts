@@ -52,15 +52,19 @@ export const SLOW_REQUEST_MS = parseSlowRequestMs(process.env.SLOW_REQUEST_MS);
 
 /** Same flag grammar as scale-config: only explicit truthy = on. */
 export function observabilityFlag(
-  env: Record<string, string | undefined>, name: string,
+  env: Record<string, string | undefined>,
+  name: string,
 ): boolean {
-  return ['true', '1', 'yes', 'on'].includes((env[name] ?? '').trim().toLowerCase());
+  return ['true', '1', 'yes', 'on'].includes(
+    (env[name] ?? '').trim().toLowerCase(),
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Redaction — the single choke point before anything reaches a log sink.
 // ---------------------------------------------------------------------------
-const SENSITIVE_KEY = /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv|email|phone|mobile|whatsapp|national[_-]?id|address|verification|otp[_-]?code|refresh|vapid|p256dh|endpoint|dn_refresh|supabase|delivery[_-]?code|location|gps|signature|instapay|wallet|bank)/i;
+const SENSITIVE_KEY =
+  /(pass(word)?|secret|token|authorization|cookie|api[_-]?key|otp|pin|credential|database_url|connection[_-]?string|private[_-]?key|session|receipt|iban|card|cvv|email|phone|mobile|whatsapp|national[_-]?id|address|verification|otp[_-]?code|refresh|vapid|p256dh|endpoint|dn_refresh|supabase|delivery[_-]?code|location|gps|signature|instapay|wallet|bank)/i;
 const MAX_LOG_STRING = 500;
 const MAX_LOG_DEPTH = 4;
 const MAX_LOG_KEYS = 32;
@@ -97,7 +101,10 @@ function stringifyUnknown(value: unknown): string {
 /** Scrub secrets/PII out of a free-text log string (error messages and
  *  stacks routinely embed connection strings, bearer tokens, signed
  *  URLs and user emails/phones). Bounded length, newline-safe. */
-export function redactLogString(input: unknown, maxLength = MAX_LOG_STRING): string {
+export function redactLogString(
+  input: unknown,
+  maxLength = MAX_LOG_STRING,
+): string {
   // Privacy audit 2026-12-15: Arabic-Indic/Eastern digits bypassed
   // every \d shape below (phone/OTP/national-id in ٠١٠… form leaked
   // verbatim). Normalise to ASCII first — log diagnostics only.
@@ -112,60 +119,102 @@ export function redactLogString(input: unknown, maxLength = MAX_LOG_STRING): str
     // as token=…/Bearer): opaque refresh token dnr.<session>.<secret>
     // is the highest-value session credential and must never survive
     // an error message/stack that embeds it.
-    .replace(/\bdnr\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[redacted-refresh]')
+    .replace(
+      /\bdnr\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+      '[redacted-refresh]',
+    )
     // dn_refresh cookie value in a raw Cookie/Set-Cookie header, a
     // key=value pair, or a JSON-ish "dn_refresh":"…" pair.
-    .replace(/\bdn_refresh(["']?\s*[:=]\s*["']?)[^"';\s,}\]]+/gi, 'dn_refresh$1[redacted]')
+    .replace(
+      /\bdn_refresh(["']?\s*[:=]\s*["']?)[^"';\s,}\]]+/gi,
+      'dn_refresh$1[redacted]',
+    )
     // Whole Cookie/Set-Cookie header value (every cookie in it, not
     // just the first pair) when a header string slips into a log.
     .replace(/\b(cookie|set-cookie)(\s*[:=]\s*)[^\r\n]+/gi, '$1$2[redacted]')
     // Supabase API keys (new sb_secret_/sb_publishable_ shapes and
     // the sbp_ personal-access-token shape); service-role JWTs are
     // caught by the JWT rule below.
-    .replace(/\b(?:sb_(?:secret|publishable)_[A-Za-z0-9_-]{8,}|sbp_[A-Za-z0-9_-]{16,})\b/g, '[redacted-token]')
+    .replace(
+      /\b(?:sb_(?:secret|publishable)_[A-Za-z0-9_-]{8,}|sbp_[A-Za-z0-9_-]{16,})\b/g,
+      '[redacted-token]',
+    )
     // Web-push endpoint URLs are capability URLs: the path alone
     // authorises sending to that device. Keep the service host for
     // diagnosis, drop the capability path/query entirely.
-    .replace(/(https?:\/\/(?:fcm\.googleapis\.com|android\.googleapis\.com|[A-Za-z0-9-]+\.push\.apple\.com|[A-Za-z0-9.-]+\.push\.services\.mozilla\.com|[A-Za-z0-9.-]+\.notify\.windows\.com))\/[^\s'")\]]+/gi, '$1/[redacted]')
+    .replace(
+      /(https?:\/\/(?:fcm\.googleapis\.com|android\.googleapis\.com|[A-Za-z0-9-]+\.push\.apple\.com|[A-Za-z0-9.-]+\.push\.services\.mozilla\.com|[A-Za-z0-9.-]+\.notify\.windows\.com))\/[^\s'")\]]+/gi,
+      '$1/[redacted]',
+    )
     // VAPID keys in key=value / JSON-ish form (a bare 43-char
     // base64url private key is indistinguishable from any id, so
     // the contextual form is the enforceable rule; structured logs
     // drop vapid* keys via SENSITIVE_KEY).
-    .replace(/\b(vapid[_-]?(?:private|public)?[_-]?key|vapid_private|vapid_public)(["']?\s*[:=]\s*["']?)[A-Za-z0-9_-]{8,}/gi, '$1$2[redacted]')
+    .replace(
+      /\b(vapid[_-]?(?:private|public)?[_-]?key|vapid_private|vapid_public)(["']?\s*[:=]\s*["']?)[A-Za-z0-9_-]{8,}/gi,
+      '$1$2[redacted]',
+    )
     // scheme://user:pass@host (postgres/redis/https signed URLs)
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s'"]+@/gi, '$1[redacted]@')
     // Authorization: Bearer/Basic <value>, bare Bearer <jwt-ish>
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
     // JWT shape
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g, '[redacted-jwt]')
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/g,
+      '[redacted-jwt]',
+    )
     // key=value / key: value for sensitive keys (quoted or bare;
     // privacy audit 2026-12-15: JSON-quoted keys "password":"…"
     // in a stringified object bypassed this — optional quote now).
     // Compound keys (refresh_token, access_token, …) named explicitly:
     // \btoken\b never matches inside refresh_token.
-    .replace(/\b(password|passwd|secret|refresh[_-]?token|access[_-]?token|id[_-]?token|token|api[_-]?key|otp|authorization|cookie|email|phone|mobile|iban|card(?:[_-]?number)?|cvv|p256dh|endpoint|instapay|wallet(?:[_-]?number)?|national[_-]?id|delivery[_-]?code|verification[_-]?code|address|lat|lng|latitude|longitude|location|signature|bank[_-]?account|account(?:[_-]?(?:number|name))?|payment[_-]?details?)\b["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi, '$1=[redacted]')
+    .replace(
+      /\b(password|passwd|secret|refresh[_-]?token|access[_-]?token|id[_-]?token|token|api[_-]?key|otp|authorization|cookie|email|phone|mobile|iban|card(?:[_-]?number)?|cvv|p256dh|endpoint|instapay|wallet(?:[_-]?number)?|national[_-]?id|delivery[_-]?code|verification[_-]?code|address|lat|lng|latitude|longitude|location|signature|bank[_-]?account|account(?:[_-]?(?:number|name))?|payment[_-]?details?)\b["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi,
+      '$1=[redacted]',
+    )
     // query-string secrets if a full URL slipped through
-    .replace(/([?&](?:token|code|otp|key|secret|signature|sig)=)[^&\s'"]+/gi, '$1[redacted]')
+    .replace(
+      /([?&](?:token|code|otp|key|secret|signature|sig)=)[^&\s'"]+/gi,
+      '$1[redacted]',
+    )
     // well-known secret-token shapes (provider keys in error text)
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '[redacted-token]')
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+      '[redacted-token]',
+    )
     // emails + Egyptian mobiles (01xxxxxxxxx, optional +20, spaced)
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[redacted-email]')
+    .replace(
+      /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g,
+      '[redacted-email]',
+    )
     // InstaPay handle has no TLD dot — the email shape misses it.
     .replace(/[A-Za-z0-9._-]+@instapay\b/gi, '[redacted-instapay]')
-    .replace(/(?:(?:\+20|0020)[\s.-]?1[0125](?:[\s.-]?\d){8}|\b01[0125](?:[\s.-]?\d){8})\b/g, '[redacted-phone]')
+    .replace(
+      /(?:(?:\+20|0020)[\s.-]?1[0125](?:[\s.-]?\d){8}|\b01[0125](?:[\s.-]?\d){8})\b/g,
+      '[redacted-phone]',
+    )
     // other international phones (+<country><number>, 8-15 digits)
     .replace(/\+\d[\d\s.-]{7,16}\d\b/g, '[redacted-phone]')
     // IBAN (EG + generic) and payment-card numbers (grouped or
     // 15-19 contiguous digits — redacting a long id in a log is
     // harmless, leaking a card number is not)
-    .replace(/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b/gi, '[redacted-iban]')
+    .replace(
+      /\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b/gi,
+      '[redacted-iban]',
+    )
     .replace(/\b(?:\d{4}[\s-]){3}\d{4}\b|\b\d{15,19}\b/g, '[redacted-card]')
     // Bare 11-14 digit runs: national id (14), bank/wallet account
     // numbers — same rule push masking already applies (>=11).
     .replace(/\b\d{11,14}\b/g, '[redacted-number]')
     // verification/OTP codes in prose ("code is 123456", "رمز التحقق 1234")
-    .replace(/\b(otp|verification code|code|pin)\b(\s*(?:is|:|=)?\s*)\d{4,8}\b/gi, '$1$2[redacted-code]')
-    .replace(/((?:الكود|كود(?:\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل))?|رمز(?:\s+(?:التحقق|التأكيد|التسليم|الاستلام))?)\s*(?:هو|:|=)?\s*)\d{4,8}\b/g, '$1[redacted-code]');
+    .replace(
+      /\b(otp|verification code|code|pin)\b(\s*(?:is|:|=)?\s*)\d{4,8}\b/gi,
+      '$1$2[redacted-code]',
+    )
+    .replace(
+      /((?:الكود|كود(?:\s+(?:التسليم|الاستلام|التأكيد|التحقق|التفعيل))?|رمز(?:\s+(?:التحقق|التأكيد|التسليم|الاستلام))?)\s*(?:هو|:|=)?\s*)\d{4,8}\b/g,
+      '$1[redacted-code]',
+    );
   const cap = Math.min(Math.max(maxLength, 0), 8000);
   if (s.length > cap) s = `${s.slice(0, cap)}…[truncated]`;
   return s;
@@ -191,8 +240,13 @@ export function redactForLog(value: unknown, depth = 0): unknown {
   }
   if (typeof value === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, MAX_LOG_KEYS)) {
-      out[k] = SENSITIVE_KEY.test(k) ? '[redacted]' : redactForLog(v, depth + 1);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(
+      0,
+      MAX_LOG_KEYS,
+    )) {
+      out[k] = SENSITIVE_KEY.test(k)
+        ? '[redacted]'
+        : redactForLog(v, depth + 1);
     }
     return out;
   }
@@ -215,34 +269,84 @@ export function redactForLog(value: unknown, depth = 0): unknown {
  *  segment so paymentMethod/paymentStatus/walletBalance survive
  *  while paymentDetails/wallets/walletNumber mask. */
 const AUDIT_SENSITIVE_SEGMENTS: ReadonlySet<string> = new Set([
-  'password', 'passwd', 'secret', 'secrets', 'token', 'tokens',
-  'credential', 'credentials', 'authorization', 'cookie', 'bearer',
-  'otp', 'pin', 'cvv', 'iban', 'instapay', 'phone', 'mobile',
-  'whatsapp', 'email', 'address', 'wallet', 'wallets', 'card',
+  'password',
+  'passwd',
+  'secret',
+  'secrets',
+  'token',
+  'tokens',
+  'credential',
+  'credentials',
+  'authorization',
+  'cookie',
+  'bearer',
+  'otp',
+  'pin',
+  'cvv',
+  'iban',
+  'instapay',
+  'phone',
+  'mobile',
+  'whatsapp',
+  'email',
+  'address',
+  'wallet',
+  'wallets',
+  'card',
   'session',
   // Batch gaps completeness: national-id parts, precise location,
   // and signed/capability URLs (proof/document/photo links in audit
   // details are bearer URLs — the audit list must not hand them out).
-  'national', 'latitude', 'longitude', 'lat', 'lng', 'coordinates',
-  'url', 'urls',
+  'national',
+  'latitude',
+  'longitude',
+  'lat',
+  'lng',
+  'coordinates',
+  'url',
+  'urls',
   // Privacy audit 2026-12-15: push capability endpoint/keys, precise
   // location object, and signature values in audit details.
-  'endpoint', 'p256dh', 'vapid', 'location', 'gps', 'signature',
+  'endpoint',
+  'p256dh',
+  'vapid',
+  'location',
+  'gps',
+  'signature',
 ]);
 const AUDIT_SENSITIVE_JOINED: ReadonlySet<string> = new Set([
-  'apikey', 'privatekey', 'cardnumber', 'bankaccount', 'accountnumber',
-  'accountname', 'walletnumber', 'nationalid', 'idempotencykey',
-  'paymentdetails', 'paymentdetail', 'verificationcode', 'accesstoken',
-  'refreshtoken', 'bankaccountnumber',
-  'nationalidnumber', 'accountholder', 'holdername', 'documentnumber',
+  'apikey',
+  'privatekey',
+  'cardnumber',
+  'bankaccount',
+  'accountnumber',
+  'accountname',
+  'walletnumber',
+  'nationalid',
+  'idempotencykey',
+  'paymentdetails',
+  'paymentdetail',
+  'verificationcode',
+  'accesstoken',
+  'refreshtoken',
+  'bankaccountnumber',
+  'nationalidnumber',
+  'accountholder',
+  'holdername',
+  'documentnumber',
   // Privacy audit 2026-12-15: delivery OTP + private photo fields
   // whose key carries no 'url' segment (signed/capability links).
-  'deliverycode', 'receiptphoto', 'proofphoto', 'documentphoto',
+  'deliverycode',
+  'receiptphoto',
+  'proofphoto',
+  'documentphoto',
 ]);
 function isAuditSensitiveKey(key: string): boolean {
   const segments = key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
   if (segments.some((s) => AUDIT_SENSITIVE_SEGMENTS.has(s))) return true;
   return AUDIT_SENSITIVE_JOINED.has(segments.join(''));
 }
@@ -255,7 +359,9 @@ export function redactAuditText(value: unknown): string | null {
 }
 
 export function redactAuditDetails(
-  value: unknown, depth = 0, seen: Set<object> = new Set(),
+  value: unknown,
+  depth = 0,
+  seen: Set<object> = new Set(),
 ): unknown {
   if (value === null || value === undefined) return value ?? null;
   if (typeof value === 'number' || typeof value === 'boolean') {
@@ -272,10 +378,14 @@ export function redactAuditDetails(
       }
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        out[k] = isAuditSensitiveKey(k)
-          && v !== null && v !== undefined && v !== '' && typeof v !== 'boolean'
-          ? '[redacted]'
-          : redactAuditDetails(v, depth + 1, seen);
+        out[k] =
+          isAuditSensitiveKey(k) &&
+          v !== null &&
+          v !== undefined &&
+          v !== '' &&
+          typeof v !== 'boolean'
+            ? '[redacted]'
+            : redactAuditDetails(v, depth + 1, seen);
       }
       return out;
     } finally {
@@ -290,28 +400,39 @@ export function redactAuditDetails(
  *  carries a user/order id and routes stay aggregatable. */
 export function logSafePath(raw: unknown): string {
   const path = stringifyUnknown(raw).split('?')[0].split('#')[0];
-  return path.split('/').map((seg) => (
-    /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(seg)
-    || /^\d{6,}$/.test(seg)
-    || /^[0-9a-f]{24,}$/i.test(seg)
-      ? ':id' : seg
-  )).join('/').slice(0, 200);
+  return path
+    .split('/')
+    .map((seg) =>
+      /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(seg) ||
+      /^\d{6,}$/.test(seg) ||
+      /^[0-9a-f]{24,}$/i.test(seg)
+        ? ':id'
+        : seg,
+    )
+    .join('/')
+    .slice(0, 200);
 }
 
 /** One structured JSON log line. Event names are a closed, sanitised
  *  vocabulary; fields pass redactForLog. Returns the line (tests). */
 export function structuredLogLine(
-  level: 'info' | 'warn' | 'error', event: string,
+  level: 'info' | 'warn' | 'error',
+  event: string,
   fields: Record<string, unknown> = {},
 ): string {
-  const safeEvent = /^[a-z][a-z0-9_.-]{0,63}$/.test(event) ? event : 'unknown_event';
+  const safeEvent = /^[a-z][a-z0-9_.-]{0,63}$/.test(event)
+    ? event
+    : 'unknown_event';
   return JSON.stringify({
-    ts: new Date().toISOString(), level, event: safeEvent,
+    ts: new Date().toISOString(),
+    level,
+    event: safeEvent,
     ...(redactForLog(fields) as Record<string, unknown>),
   });
 }
 export function logStructured(
-  level: 'info' | 'warn' | 'error', event: string,
+  level: 'info' | 'warn' | 'error',
+  event: string,
   fields: Record<string, unknown> = {},
 ): void {
   const line = structuredLogLine(level, event, fields);
@@ -323,7 +444,9 @@ export function logStructured(
 // ---------------------------------------------------------------------------
 // Counters + latency histogram (per-instance, reset on restart).
 // ---------------------------------------------------------------------------
-export const LATENCY_BUCKETS_MS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000] as const;
+export const LATENCY_BUCKETS_MS = [
+  10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000,
+] as const;
 
 const startedAt = Date.now();
 const counters = {
@@ -336,7 +459,9 @@ const counters = {
   latencyMaxMs: 0,
 };
 
-export function recordLatencyForTest(ms: number): void { recordLatency(ms); }
+export function recordLatencyForTest(ms: number): void {
+  recordLatency(ms);
+}
 function recordLatency(ms: number): void {
   const v = Math.max(0, Math.floor(ms));
   counters.latencySumMs += v;
@@ -356,7 +481,9 @@ export function latencyPercentile(p: number): number | null {
   for (let i = 0; i < counters.latencyBuckets.length; i++) {
     seen += counters.latencyBuckets[i];
     if (seen >= target) {
-      return i < LATENCY_BUCKETS_MS.length ? LATENCY_BUCKETS_MS[i] : counters.latencyMaxMs;
+      return i < LATENCY_BUCKETS_MS.length
+        ? LATENCY_BUCKETS_MS[i]
+        : counters.latencyMaxMs;
     }
   }
   return counters.latencyMaxMs;
@@ -375,16 +502,26 @@ export function saneRequestId(raw: unknown): string | null {
 // No exporter, no sampling decision leaves the process, ids are random
 // and carry no user information.
 // ---------------------------------------------------------------------------
-export interface TraceContext { traceId: string; spanId: string; sampled: boolean }
+export interface TraceContext {
+  traceId: string;
+  spanId: string;
+  sampled: boolean;
+}
 
 /** Strict W3C traceparent: version-traceid-spanid-flags, lowercase
  *  hex, non-zero ids. Anything else = null (never echoed raw). */
 export function parseTraceparent(raw: unknown): TraceContext | null {
   if (typeof raw !== 'string') return null;
-  const m = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(raw.trim());
+  const m = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/.exec(
+    raw.trim(),
+  );
   if (!m || m[1] === 'ff') return null;
   if (/^0+$/.test(m[2]) || /^0+$/.test(m[3])) return null;
-  return { traceId: m[2], spanId: m[3], sampled: (parseInt(m[4], 16) & 1) === 1 };
+  return {
+    traceId: m[2],
+    spanId: m[3],
+    sampled: (parseInt(m[4], 16) & 1) === 1,
+  };
 }
 export function formatTraceparent(ctx: TraceContext): string {
   return `00-${ctx.traceId}-${ctx.spanId}-${ctx.sampled ? '01' : '00'}`;
@@ -410,34 +547,46 @@ export type GaugeProvider = () => GaugeValues | Promise<GaugeValues>;
 const gaugeProviders = new Map<string, GaugeProvider>();
 const GAUGE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
-export function registerGaugeProvider(name: string, provider: GaugeProvider): void {
+export function registerGaugeProvider(
+  name: string,
+  provider: GaugeProvider,
+): void {
   if (!GAUGE_NAME.test(name)) return;
   gaugeProviders.set(name, provider);
 }
-export function clearGaugeProvidersForTest(): void { gaugeProviders.clear(); }
+export function clearGaugeProvidersForTest(): void {
+  gaugeProviders.clear();
+}
 
-export async function collectGauges(timeoutMs = 500): Promise<Record<string, GaugeValues>> {
+export async function collectGauges(
+  timeoutMs = 500,
+): Promise<Record<string, GaugeValues>> {
   const out: Record<string, GaugeValues> = {};
-  await Promise.all([...gaugeProviders.entries()].map(async ([name, provider]) => {
-    try {
-      const values = await Promise.race([
-        Promise.resolve().then(provider),
-        new Promise<never>((_, reject) => {
-          const t = setTimeout(() => reject(new Error('gauge timeout')), timeoutMs);
-          t.unref?.();
-        }),
-      ]);
-      const clean: GaugeValues = {};
-      for (const [k, v] of Object.entries(values ?? {})) {
-        if (GAUGE_NAME.test(k)) {
-          clean[k] = typeof v === 'number' && Number.isFinite(v) ? v : null;
+  await Promise.all(
+    [...gaugeProviders.entries()].map(async ([name, provider]) => {
+      try {
+        const values = await Promise.race([
+          Promise.resolve().then(provider),
+          new Promise<never>((_, reject) => {
+            const t = setTimeout(
+              () => reject(new Error('gauge timeout')),
+              timeoutMs,
+            );
+            t.unref?.();
+          }),
+        ]);
+        const clean: GaugeValues = {};
+        for (const [k, v] of Object.entries(values ?? {})) {
+          if (GAUGE_NAME.test(k)) {
+            clean[k] = typeof v === 'number' && Number.isFinite(v) ? v : null;
+          }
         }
+        out[name] = clean;
+      } catch {
+        out[name] = {};
       }
-      out[name] = clean;
-    } catch {
-      out[name] = {};
-    }
-  }));
+    }),
+  );
   return out;
 }
 
@@ -448,7 +597,8 @@ export function observabilitySnapshot() {
     requests: counters.requests,
     errors5xx: counters.errors5xx,
     errorRate5xx: counters.requests
-      ? Math.round((counters.errors5xx / counters.requests) * 10_000) / 10_000 : 0,
+      ? Math.round((counters.errors5xx / counters.requests) * 10_000) / 10_000
+      : 0,
     slowRequests: counters.slow,
     byClass: { ...counters.byClass },
     latency: {
@@ -490,30 +640,64 @@ export function renderPrometheusMetrics(
   gauges: Record<string, GaugeValues> = {},
 ): string {
   const lines: string[] = [];
-  const metric = (name: string, type: string, help: string, samples: string[]) => {
+  const metric = (
+    name: string,
+    type: string,
+    help: string,
+    samples: string[],
+  ) => {
     lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`, ...samples);
   };
-  metric('diarb_http_requests_total', 'counter', 'HTTP requests since boot by status class',
-    Object.entries(snap.byClass).map(([cls, n]) => `diarb_http_requests_total{class="${cls}"} ${n}`));
-  metric('diarb_http_errors_5xx_total', 'counter', 'HTTP 5xx responses since boot',
-    [`diarb_http_errors_5xx_total ${snap.errors5xx}`]);
-  metric('diarb_http_slow_requests_total', 'counter', 'Requests at/over SLOW_REQUEST_MS since boot',
-    [`diarb_http_slow_requests_total ${snap.slowRequests}`]);
+  metric(
+    'diarb_http_requests_total',
+    'counter',
+    'HTTP requests since boot by status class',
+    Object.entries(snap.byClass).map(
+      ([cls, n]) => `diarb_http_requests_total{class="${cls}"} ${n}`,
+    ),
+  );
+  metric(
+    'diarb_http_errors_5xx_total',
+    'counter',
+    'HTTP 5xx responses since boot',
+    [`diarb_http_errors_5xx_total ${snap.errors5xx}`],
+  );
+  metric(
+    'diarb_http_slow_requests_total',
+    'counter',
+    'Requests at/over SLOW_REQUEST_MS since boot',
+    [`diarb_http_slow_requests_total ${snap.slowRequests}`],
+  );
   const bucketSamples: string[] = [];
   let cumulative = 0;
   snap.latency.bucketsMs.forEach((bound, i) => {
     cumulative += snap.latency.bucketCounts[i];
-    bucketSamples.push(`diarb_http_request_duration_ms_bucket{le="${bound}"} ${cumulative}`);
+    bucketSamples.push(
+      `diarb_http_request_duration_ms_bucket{le="${bound}"} ${cumulative}`,
+    );
   });
   cumulative += snap.latency.bucketCounts[snap.latency.bucketCounts.length - 1];
-  bucketSamples.push(`diarb_http_request_duration_ms_bucket{le="+Inf"} ${cumulative}`);
-  bucketSamples.push(`diarb_http_request_duration_ms_sum ${snap.latency.sumMs}`);
-  bucketSamples.push(`diarb_http_request_duration_ms_count ${snap.latency.count}`);
-  metric('diarb_http_request_duration_ms', 'histogram', 'HTTP request latency ms since boot', bucketSamples);
-  metric('diarb_process_uptime_seconds', 'gauge', 'Process uptime seconds',
-    [`diarb_process_uptime_seconds ${snap.uptimeSec}`]);
-  metric('diarb_process_memory_rss_mb', 'gauge', 'Process RSS memory MB',
-    [`diarb_process_memory_rss_mb ${snap.memoryRssMb}`]);
+  bucketSamples.push(
+    `diarb_http_request_duration_ms_bucket{le="+Inf"} ${cumulative}`,
+  );
+  bucketSamples.push(
+    `diarb_http_request_duration_ms_sum ${snap.latency.sumMs}`,
+  );
+  bucketSamples.push(
+    `diarb_http_request_duration_ms_count ${snap.latency.count}`,
+  );
+  metric(
+    'diarb_http_request_duration_ms',
+    'histogram',
+    'HTTP request latency ms since boot',
+    bucketSamples,
+  );
+  metric('diarb_process_uptime_seconds', 'gauge', 'Process uptime seconds', [
+    `diarb_process_uptime_seconds ${snap.uptimeSec}`,
+  ]);
+  metric('diarb_process_memory_rss_mb', 'gauge', 'Process RSS memory MB', [
+    `diarb_process_memory_rss_mb ${snap.memoryRssMb}`,
+  ]);
   for (const [group, values] of Object.entries(gauges)) {
     for (const [key, v] of Object.entries(values)) {
       if (v === null) continue; // unmeasured != zero; omit, never fake
@@ -562,7 +746,8 @@ export function observabilityMiddleware() {
     res: ObservabilityResponse,
     next: () => void,
   ) => {
-    const requestId = saneRequestId(req.headers?.['x-request-id']) ?? randomUUID();
+    const requestId =
+      saneRequestId(req.headers?.['x-request-id']) ?? randomUUID();
     req.requestId = requestId;
     res.setHeader?.('X-Request-Id', requestId);
     // Tracing hook: only when explicitly enabled (default OFF =
@@ -571,11 +756,18 @@ export function observabilityMiddleware() {
     if (tracingEnabled()) {
       const inbound = parseTraceparent(req.headers?.traceparent);
       const ctx: TraceContext = inbound
-        ? { traceId: inbound.traceId, spanId: newSpanId(), sampled: inbound.sampled }
+        ? {
+            traceId: inbound.traceId,
+            spanId: newSpanId(),
+            sampled: inbound.sampled,
+          }
         : {
-          traceId: randomBytes(16).toString('hex').replace(/^0{32}$/, '00000000000000000000000000000001'),
-          spanId: newSpanId(), sampled: false,
-        };
+            traceId: randomBytes(16)
+              .toString('hex')
+              .replace(/^0{32}$/, '00000000000000000000000000000001'),
+            spanId: newSpanId(),
+            sampled: false,
+          };
       req.traceContext = ctx;
       res.setHeader?.('traceparent', formatTraceparent(ctx));
     }
@@ -588,23 +780,33 @@ export function observabilityMiddleware() {
       const status = Number(res.statusCode ?? 0);
       counters.requests += 1;
       recordLatency(ms);
-      const cls = status >= 200 && status < 300 ? '2xx'
-        : status >= 300 && status < 400 ? '3xx'
-        : status >= 400 && status < 500 ? '4xx'
-        : status >= 500 && status < 600 ? '5xx' : 'other';
+      const cls =
+        status >= 200 && status < 300
+          ? '2xx'
+          : status >= 300 && status < 400
+            ? '3xx'
+            : status >= 400 && status < 500
+              ? '4xx'
+              : status >= 500 && status < 600
+                ? '5xx'
+                : 'other';
       counters.byClass[cls] += 1;
       if (status >= 500) counters.errors5xx += 1;
       if (ms >= SLOW_REQUEST_MS) {
         counters.slow += 1;
         // Path only, never the query string (may carry codes/tokens);
         // id-like segments collapsed (logSafePath).
-        console.warn('[slow-request]', structuredLogLine('warn', 'http.slow_request', {
-          requestId,
-          ...(req.traceContext ? { traceId: req.traceContext.traceId } : {}),
-          method: req.method,
-          path: logSafePath(req.path ?? req.url ?? ''),
-          status, ms,
-        }));
+        console.warn(
+          '[slow-request]',
+          structuredLogLine('warn', 'http.slow_request', {
+            requestId,
+            ...(req.traceContext ? { traceId: req.traceContext.traceId } : {}),
+            method: req.method,
+            path: logSafePath(req.path ?? req.url ?? ''),
+            status,
+            ms,
+          }),
+        );
       }
     };
     res.once?.('finish', finish);
