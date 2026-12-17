@@ -385,8 +385,10 @@ describe('gap: واجهة — عرض مقابل سيرفر وتبديل لغة R
   });
   it('حذف مستخدم: الحارس المالي واليتامى موجودان في الكود', () => {
     const admin = readFileSync(join(__dirname, 'admin', 'admin.module.ts'), 'utf8');
+    // Slice to the next method (prettier expanded deleteUser past
+    // the old fixed 30000-char window; OrderMessage sits beyond it).
     const del = admin.slice(admin.indexOf('async deleteUser('),
-      admin.indexOf('async deleteUser(') + 30000);
+      admin.indexOf('async deleteCourierCompany('));
     // Money guard: non-zero wallet / unsettled own refund / card
     // session refuse with 409 before anything is deleted.
     expect(del).toContain('WALLET_BALANCE_NOT_ZERO');

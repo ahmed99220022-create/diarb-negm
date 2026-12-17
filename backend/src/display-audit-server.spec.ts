@@ -33,9 +33,9 @@ describe('display-audit server truth', () => {
 
   it('payment lists include partial confirmed and exclude unconfirmed legacy', () => {
     expect(commerce).toContain("paymentStatus: 'partially_paid'");
-    expect(commerce).toContain("o.receiptStatus === 'pending' || o.receiptStatus === 'rejected')) continue");
-    expect(commerce).toContain("amount: o.paymentStatus === 'partially_paid'");
-    expect(commerce).toContain("amount: b.paymentStatus === 'partially_paid'");
+    expect(commerce).toMatch(/\(o\.receiptStatus === 'pending' \|\| o\.receiptStatus === 'rejected'\)\s*\)\s*continue/);
+    expect(commerce).toMatch(/amount:\s*o\.paymentStatus === 'partially_paid'/);
+    expect(commerce).toMatch(/amount:\s*b\.paymentStatus === 'partially_paid'/);
   });
 
   it('ads revenue comes from ledger, not package price fallback', () => {

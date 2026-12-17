@@ -239,7 +239,7 @@ describe('dues export: real xlsx + wiring', () => {
     const mod = readFileSync(join(__dirname, 'finance.module.ts'), 'utf8');
     expect(mod).toContain("@Get('export/receivables.csv')");
     expect(mod).toContain("@Get('export/receivables.xlsx')");
-    expect(mod).toMatch(/exportReceivablesXlsx\(@CurrentUser\(\) u: AuthedUser, @Query\(\) q: Record<string, string>\) \{\s*\n\s*\/\/ StreamableFile[^\n]*\n\s*return new StreamableFile\(await this\.svc\.exportReceivablesXlsx\(u, q \?\? \{\}\)\);/);
+    expect(mod).toMatch(/exportReceivablesXlsx\(\s*@CurrentUser\(\) u: AuthedUser,\s*@Query\(\) q: Record<string, string>,\s*\) \{\s*\/\/ StreamableFile[^\n]*\n\s*return new StreamableFile\(await this\.svc\.exportReceivablesXlsx\(u, q \?\? \{\}\)\);/);
     expect(mod).toContain('return this.svc.receivables(u, q ?? {});');
     const fe = readFileSync(join(__dirname, '..', '..', '..', 'frontend', 'index.html'), 'utf8');
     expect(fe).toContain("apiGet('/finance/receivables' + wrcQS())");

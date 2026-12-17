@@ -33,7 +33,7 @@ describe('global gap P0 — scoped counters', () => {
     const admin = src('admin/admin.module.ts');
     expect(admin).toContain('vis.users && !scope ? this.users.count() : Promise.resolve(null)');
     expect(admin).toContain('scope ? { vendorId: scope } : {}');
-    expect(admin).toContain('scope\n          ? { vendorId: scope, status:');
+    expect(admin).toMatch(/where: scope\s*\? \{ vendorId: scope, status:/);
     expect(admin).toContain('duesSummary(eff.scopeVendorId ?? null)');
   });
 });

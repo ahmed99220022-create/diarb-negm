@@ -166,8 +166,8 @@ describe('workflows rerun — viewing transition claim', () => {
 describe('workflows rerun — source pins (tx claims)', () => {
   it('chosen quote is claimed inside the booking transaction, never plain-saved after', () => {
     const commerce = SRC('commerce/commerce.module.ts');
-    expect(commerce).toContain("tx.update(ServiceRequestQuote,");
-    expect(commerce).toContain("{ id: quote.id, status: 'open' }, { status: 'chosen' }");
+    expect(commerce).toMatch(/tx\.update\(\s*ServiceRequestQuote,/);
+    expect(commerce).toMatch(/\{ id: quote\.id, status: 'open' \},\s*\{ status: 'chosen' \}/);
     expect(commerce).not.toContain('await this.svcQuotes.save(quote)');
     expect(commerce).not.toContain('await this.svcRequests.save(quoteRequest)');
   });

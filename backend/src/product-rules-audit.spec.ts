@@ -22,9 +22,9 @@ describe('product rules audit 2026-12-15', () => {
     const catalog = src('catalog/catalog.module.ts');
     // R3 EN residue: rows pass through fillContentI18nOnRead (shallow
     // copy, isActive preserved) before the same guest filter.
-    expect(catalog).toContain('const filled = rows.map((c) => fillContentI18nOnRead(c as unknown as Record<string, unknown>));');
-    expect(catalog).toContain('return requester ? filled : filled.filter((c) => (c as { isActive?: boolean }).isActive !== false);');
-    expect(catalog).toContain('@UseGuards(OptionalJwtGuard)\n  @Get() list(@CurrentUser() u?: AuthedUser)');
+    expect(catalog).toMatch(/const filled = rows\.map\(\(c\) =>\s*fillContentI18nOnRead\(c as unknown as Record<string, unknown>\),?\s*\);/);
+    expect(catalog).toMatch(/return requester\s*\? filled\s*: filled\.filter\(\(c\) => \(c as \{ isActive\?: boolean \}\)\.isActive !== false\);/);
+    expect(catalog).toMatch(/@UseGuards\(OptionalJwtGuard\)\s*@Get\(\)\s*list\(@CurrentUser\(\) u\?: AuthedUser\)/);
     expect(FE).toContain('newsVisible: false');
   });
 
@@ -44,7 +44,7 @@ describe('product rules audit 2026-12-15', () => {
     expect(catalog).toContain('twins.some((t) => t.id !== excludeVendorId)');
     // create paths pass no exclude id; existing-row paths pass theirs
     expect(catalog).toContain('assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);');
-    expect(catalog).toContain('assertClassifiedsSingleActivity(dto.categoryId ?? v.categoryId, v.nameAr, id);');
+    expect(catalog).toMatch(/assertClassifiedsSingleActivity\(\s*dto\.categoryId \?\? v\.categoryId,\s*v\.nameAr,\s*id,?\s*\);/);
   });
 
   it('no in-app payment: real-estate/jobs/gov/classifieds/news/contact cars; rental only paid cars', () => {

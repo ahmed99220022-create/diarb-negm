@@ -11,7 +11,7 @@ const frontend = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'i
 
 describe('CSV today summary respects filter intersection', () => {
   it('today is intersected with from/to, not overriding them', () => {
-    expect(admin).toContain('const todayInRange = (!opts.from || opts.from <= today) && (!opts.to || opts.to >= today);');
+    expect(admin).toMatch(/const todayInRange =\s*\(!opts\.from \|\| opts\.from <= today\) && \(!opts\.to \|\| opts\.to >= today\);/);
     expect(admin).not.toContain("const todayRep = await this.bookingsCounts({ ...opts, from: today, to: today }, caller);\n    const cell");
   });
 });

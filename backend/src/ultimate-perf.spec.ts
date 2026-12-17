@@ -111,7 +111,7 @@ describe('ultimate-perf: DB pagination + indexes are wired', () => {
     path.join(__dirname, '..', 'migrations', 'ultimate-perf-indexes.sql'), 'utf-8');
 
   it('vendor/product lists paginate in SQL on the plain paths', () => {
-    expect(catalog).toContain('const dbPage = !from && !to && !openNow');
+    expect(catalog).toMatch(/const dbPage =\s*!from &&\s*!to &&\s*!openNow/);
     expect(catalog).toContain("const dbPage = !(opts?.favoritesFirst && caller)");
     expect(catalog).toContain('qb.limit(pg.take).offset(pg.skip)');
   });

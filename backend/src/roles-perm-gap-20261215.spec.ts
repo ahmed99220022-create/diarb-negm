@@ -58,8 +58,8 @@ describe('viewing.delete own-activity delegation', () => {
   it('route code == service code, scoped re-check', () => {
     const commerce = read('commerce', 'commerce.module.ts');
     expect(commerce).toContain("@RequirePermissions('viewing.delete')");
-    expect(commerce).toContain(
-      "assertOwnerOrGrantedForVendor(this.ds, user, vr?.vendorId ?? null, ['viewing.delete'])");
+    expect(commerce).toMatch(
+      /assertOwnerOrGrantedForVendor\(this\.ds, user, vr\?\.vendorId \?\? null, \[\s*'viewing\.delete',?\s*\]\)/);
   });
 });
 
@@ -152,9 +152,14 @@ describe('deny-wins: toggles honoured at team decision sites', () => {
       ['company-notify.ts'], ['finance', 'finance.module.ts'],
     ]) {
       const src = read(...p);
-      // teamRowGrants( only as the teamOptionEnabled default arg.
-      const bare = src.split('\n').filter((l) =>
-        l.includes('teamRowGrants(') && !l.includes('teamOptionEnabled')
+      // teamRowGrants( only as the teamOptionEnabled default arg
+      // (prettier may split that call across lines, so strip the
+      // whole teamOptionEnabled( ... teamRowGrants(...) ) span
+      // before scanning for bare sites).
+      const stripped = src.replace(
+        /teamOptionEnabled\([\s\S]*?teamRowGrants\([^)]*\),?\s*\)/g, '');
+      const bare = stripped.split('\n').filter((l) =>
+        l.includes('teamRowGrants(')
         && !l.includes('teamRowGrantsWithToggles') && !l.includes('import'));
       expect(bare).toEqual([]);
     }

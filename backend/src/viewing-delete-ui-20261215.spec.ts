@@ -188,13 +188,13 @@ describe('w45AskDeleteViewing: guard + confirm + delete', () => {
 describe('backend audit exists (verify, not rebuild)', () => {
   it('route + service require viewing.delete, audit + notify on delete', () => {
     expect(COMMERCE).toContain("@RequirePermissions('viewing.delete')");
-    expect(COMMERCE).toContain(
-      "assertOwnerOrGrantedForVendor(this.ds, user, vr?.vendorId ?? null, ['viewing.delete'])");
+    expect(COMMERCE).toMatch(
+      /assertOwnerOrGrantedForVendor\(this\.ds, user, vr\?\.vendorId \?\? null, \[\s*'viewing\.delete',?\s*\]\)/);
     const svc = COMMERCE.slice(COMMERCE.indexOf('async deleteViewingRequest'));
     const body = svc.slice(0, svc.indexOf('async deleteResource'));
     expect(body).toContain("action: 'viewing_request.deleted'");
-    expect(body).toContain('this.audit.save(this.audit.create({');
-    expect(body).toContain('await this.notify(vr.userId');
+    expect(body).toMatch(/this\.audit\.save\(\s*this\.audit\.create\(\{/);
+    expect(body).toMatch(/await this\.notify\(\s*vr\.userId/);
     expect(body).toContain('await this.viewingRequests.remove(vr)');
   });
 });

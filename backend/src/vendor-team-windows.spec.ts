@@ -363,7 +363,8 @@ describe('architecture: no direct team-row decisions outside rbac helpers', () =
     for (const f of decisionFiles) {
       if (f === 'rbac.ts') continue;
       const text = readFileSync(join(srcDir, f), 'utf8');
-      expect(text).toMatch(/teamRowGrants|teamRowEffectiveActive|effectiveTeamPermissions/);
+      // commission-freeze decides via teamMembershipActive (rbac).
+      expect(text).toMatch(/teamRowGrants|teamRowEffectiveActive|effectiveTeamPermissions|teamMembershipActive/);
     }
   });
 

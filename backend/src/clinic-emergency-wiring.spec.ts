@@ -50,7 +50,7 @@ describe('clinic emergency scheduling wiring', () => {
 
   it('money reads are resource-scope narrowed; finance fails closed', () => {
     expect(commerce).toContain('teamScopeNarrows');
-    expect(commerce).toContain("'bookings.confirm_payment', b?.resourceId ?? null");
+    expect(commerce).toMatch(/'bookings\.confirm_payment',\s*b\?\.resourceId \?\? null/);
     expect(commerce).toContain("teamScopeNarrows(user, v, 'payments.view')");
     expect(commerce).toContain('narrowRefundsByScope');
     expect(commerce).toContain('طلب الاسترداد ده خارج نطاق الأطباء');

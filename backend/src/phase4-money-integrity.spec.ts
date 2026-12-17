@@ -41,12 +41,12 @@ describe('Phase4 money 1 — refund payout method resolution', () => {
   });
   it('submitPayoutProof + submitCashProof dedup inside the transaction (wiring pin)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'commerce', 'commerce.module.ts'), 'utf-8');
-    expect(src).toContain('resolveRefundPayoutMethod(r.originalMethod, dto.payoutMethod)');
+    expect(src).toMatch(/resolveRefundPayoutMethod\(\s*r\.originalMethod,\s*dto\.payoutMethod,?\s*\)/);
     expect(src).toContain('refund-payout-receipt:${method}:${norm}');
     expect(src).toContain('refund-proof-photo:${photoSha}');
     // Cash proof stores the hash and reject clears it for resubmission.
     expect(src).toContain('fresh.proofImageSha = photoSha;');
-    expect(src).toContain('proofImageSha: null, cashHold: false');
+    expect(src).toMatch(/proofImageSha: null,\s*cashHold: false/);
   });
 });
 
@@ -106,7 +106,7 @@ describe('Phase4 money 3 — commission cash-paid piastre-exact amount', () => {
 describe('Phase4 money 4 — direct refund of partially-paid booking', () => {
   it('gate allows partially_paid and partial refund preserves collection state (wiring pin)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'commerce', 'commerce.module.ts'), 'utf-8');
-    expect(src).toContain("b.paymentStatus !== 'paid' && b.paymentStatus !== 'partially_paid'");
+    expect(src).toMatch(/b\.paymentStatus !== 'paid' &&\s*b\.paymentStatus !== 'partially_paid'/);
     expect(src).toContain('fresh.paymentStatus = collectedPaymentStatus;');
   });
   it('CommerceService still loads (no import cycle from the new helper)', () => {

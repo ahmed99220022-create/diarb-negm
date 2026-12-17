@@ -163,8 +163,8 @@ describe('MoneyWF finance conditional update/delete', () => {
 describe('MoneyWF commerce wiring pins', () => {
   const src = SRC('commerce/commerce.module.ts');
   it('booking + service-booking idem catch returns winner on ConflictException', () => {
-    expect(src).toContain('bkIdemKey && (e instanceof ConflictException');
-    expect(src).toContain('svcIdemKey && (e instanceof ConflictException');
+    expect(src).toMatch(/bkIdemKey &&\s*\(e instanceof ConflictException/);
+    expect(src).toMatch(/svcIdemKey &&\s*\(e instanceof ConflictException/);
   });
   it('direct refund amount piastre-exact in both order and booking paths', () => {
     const hits = src.split('مبلغ الاسترداد لازم يكون بالقرش').length - 1;

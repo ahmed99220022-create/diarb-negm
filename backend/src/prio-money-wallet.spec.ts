@@ -89,7 +89,7 @@ describe('prio-money 2 — payout proof cross-table dedup', () => {
     const calls = src.split('assertPayoutProofFreeCrossTable(').length - 1;
     // 1 definition + payout pre-check + payout guard + cash pre-check + cash guard
     expect(calls).toBeGreaterThanOrEqual(5);
-    expect(src).toContain('assertPayoutProofFreeCrossTable(method, receiptNumber, photoSha, user.id, tx)');
+    expect(src).toMatch(/assertPayoutProofFreeCrossTable\(\s*method,\s*receiptNumber,\s*photoSha,\s*user\.id,\s*tx,?\s*\)/);
   });
 });
 

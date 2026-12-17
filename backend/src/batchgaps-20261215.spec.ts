@@ -213,7 +213,7 @@ describe('(d) wallet accounts / ledger totals / dues context', () => {
 
   it('ledger screen totals + wallet-accounts endpoint are scoped like reconciliation', () => {
     const fin = read('finance/finance.module.ts');
-    expect(fin).toContain("totals: {\n        count: rows.length, inTotal, outTotal,");
+    expect(fin).toMatch(/totals: \{\s*count: rows\.length,\s*inTotal,\s*outTotal,/);
     expect(fin).toContain("@Get('wallet-accounts')");
     const svc = fin.slice(fin.indexOf('async walletAccounts'),
       fin.indexOf('async exportReportXlsx'));
