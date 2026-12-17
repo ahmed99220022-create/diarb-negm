@@ -17,7 +17,11 @@ import {
 } from './commission';
 import type { BookableResource } from './entities';
 
-function res(type: string, half?: number | null, hour?: number | null): BookableResource {
+function res(
+  type: string,
+  half?: number | null,
+  hour?: number | null,
+): BookableResource {
   return {
     type,
     maxBookingsPerHalfHour: half ?? null,
@@ -38,14 +42,24 @@ describe('resourceCapacity (أحمد 2026-12-09 — سعة الحجز)', () => {
     expect(resourceCapacity(res('table'))).toEqual({ half: 1, hour: 1 });
   });
   it('other types use the vendor-set capacity (e.g. playstation 2/4)', () => {
-    expect(resourceCapacity(res('outings', 2, 4))).toEqual({ half: 2, hour: 4 });
-    expect(resourceCapacity(res('outings', 3, 6))).toEqual({ half: 3, hour: 6 });
+    expect(resourceCapacity(res('outings', 2, 4))).toEqual({
+      half: 2,
+      hour: 4,
+    });
+    expect(resourceCapacity(res('outings', 3, 6))).toEqual({
+      half: 3,
+      hour: 6,
+    });
   });
 });
 
 describe('capacityAllows (أحمد 2026-12-09 — فحص السعة)', () => {
   const live = (n: number, startTime = '17:00', hoursCount = 1) =>
-    Array.from({ length: n }, () => ({ startTime, hoursCount, status: 'confirmed' }));
+    Array.from({ length: n }, () => ({
+      startTime,
+      hoursCount,
+      status: 'confirmed',
+    }));
   it('empty venue allows a booking', () => {
     expect(capacityAllows([], 17 * 60, 18 * 60, 2, 4)).toBe(true);
   });
@@ -60,14 +74,25 @@ describe('capacityAllows (أحمد 2026-12-09 — فحص السعة)', () => {
     expect(capacityAllows(live(4), 17 * 60, 18 * 60, 6, 4)).toBe(false);
   });
   it('bookings in another half-hour do not count', () => {
-    expect(capacityAllows(live(2, '18:00'), 17 * 60, 17 * 60 + 30, 2, 4)).toBe(true);
+    expect(capacityAllows(live(2, '18:00'), 17 * 60, 17 * 60 + 30, 2, 4)).toBe(
+      true,
+    );
   });
   it('a stale awaiting booking does not count', () => {
-    const stale = [{ startTime: '17:00', hoursCount: 1, status: 'awaiting_payment_confirmation', createdAt: new Date(Date.now() - 25 * 3600 * 1000).toISOString() }];
+    const stale = [
+      {
+        startTime: '17:00',
+        hoursCount: 1,
+        status: 'awaiting_payment_confirmation',
+        createdAt: new Date(Date.now() - 25 * 3600 * 1000).toISOString(),
+      },
+    ];
     expect(capacityAllows(stale, 17 * 60, 18 * 60, 1, 1)).toBe(true);
   });
   it('windows are clock-aligned (a 17:30 booking shares the 17:00 hour)', () => {
-    expect(capacityAllows(live(1, '17:00'), 17 * 60 + 30, 18 * 60, 1, 1)).toBe(false);
+    expect(capacityAllows(live(1, '17:00'), 17 * 60 + 30, 18 * 60, 1, 1)).toBe(
+      false,
+    );
   });
 });
 
@@ -79,14 +104,23 @@ describe('hallPeriodClash + midnight spill (تدقيق الحجوزات الأخ
     expect(hallPeriodClash(live, '12:00', 18, 'a')).toBe(false);
   });
   it('a stale awaiting hall booking does not hold the period', () => {
-    const stale = [{
-      id: 'a', startTime: '10:00', status: 'awaiting_payment_confirmation',
-      createdAt: new Date(Date.now() - 25 * 3600 * 1000).toISOString(),
-    }];
+    const stale = [
+      {
+        id: 'a',
+        startTime: '10:00',
+        status: 'awaiting_payment_confirmation',
+        createdAt: new Date(Date.now() - 25 * 3600 * 1000).toISOString(),
+      },
+    ];
     expect(hallPeriodClash(stale, '12:00', 18)).toBe(false);
   });
   it('a 23:00 2h booking shifted from yesterday blocks 00:30 today', () => {
-    const prev = { startTime: '23:00', endTime: '01:00', hoursCount: 2, status: 'confirmed' };
+    const prev = {
+      startTime: '23:00',
+      endTime: '01:00',
+      hoursCount: 2,
+      status: 'confirmed',
+    };
     expect(bookingInterval(prev, -1)).toEqual({ startMin: -60, endMin: 60 });
     const live = [{ ...prev, ...bookingInterval(prev, -1) }];
     expect(capacityAllows(live, 30, 90, 1, 1)).toBe(false);
@@ -114,16 +148,30 @@ describe('coerceBookingCapacity (أحمد 2026-12-09 — تحقق السعة)', 
 
 describe('isNoPaymentCategorySlug (أحمد 2026-12-09 — أقسام بلا دفع)', () => {
   it('the six no-payment sections are exactly real-estate/jobs/government/classifieds/news/cars', () => {
-    expect([...NO_PAYMENT_CATEGORY_SLUGS].sort()).toEqual(
-      ['cars', 'classifieds', 'government', 'jobs', 'news', 'real-estate'],
-    );
+    expect([...NO_PAYMENT_CATEGORY_SLUGS].sort()).toEqual([
+      'cars',
+      'classifieds',
+      'government',
+      'jobs',
+      'news',
+      'real-estate',
+    ]);
     for (const slug of NO_PAYMENT_CATEGORY_SLUGS) {
       expect(isNoPaymentCategorySlug(slug)).toBe(true);
       expect(isOrderCategorySlug(slug)).toBe(false);
     }
   });
   it('payment sections are not no-payment (cars is no-payment but not orderable either)', () => {
-    for (const slug of ['sports', 'restaurants', 'doctors', 'education', 'home-services', 'transport', 'events', 'outings']) {
+    for (const slug of [
+      'sports',
+      'restaurants',
+      'doctors',
+      'education',
+      'home-services',
+      'transport',
+      'events',
+      'outings',
+    ]) {
       expect(isNoPaymentCategorySlug(slug)).toBe(false);
     }
     // أحمد 2026-12-09 «حتى الصيانة زيها برده»: قسم السيارات كله
@@ -134,9 +182,15 @@ describe('isNoPaymentCategorySlug (أحمد 2026-12-09 — أقسام بلا د�
     expect(isNoPaymentCategorySlug(undefined)).toBe(false);
   });
   it('the six orderable sections are unchanged', () => {
-    expect([...ORDER_CATEGORY_SLUGS].sort()).toEqual(
-      ['fashion', 'mobiles', 'pharmacies', 'restaurants', 'shops', 'supermarkets'],
-    );
-    for (const slug of ORDER_CATEGORY_SLUGS) expect(isOrderCategorySlug(slug)).toBe(true);
+    expect([...ORDER_CATEGORY_SLUGS].sort()).toEqual([
+      'fashion',
+      'mobiles',
+      'pharmacies',
+      'restaurants',
+      'shops',
+      'supermarkets',
+    ]);
+    for (const slug of ORDER_CATEGORY_SLUGS)
+      expect(isOrderCategorySlug(slug)).toBe(true);
   });
 });

@@ -101,7 +101,9 @@ describe('db constraints coverage', () => {
     // points: signed ledger (+earn / -redeem/reverse/expire) with
     // its own points <> 0 CHECK in migration + entity @Check.
     const signedByDesign = new Set([
-      'wallet_ledger.amount', 'settlements.net', 'points_ledger_entries.points',
+      'wallet_ledger.amount',
+      'settlements.net',
+      'points_ledger_entries.points',
     ]);
     const checked = new Set(ckRows.map((c) => `${c.table}.${c.column}`));
     const ds = new DataSource({

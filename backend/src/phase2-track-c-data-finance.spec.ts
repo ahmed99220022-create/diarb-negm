@@ -20,11 +20,13 @@ describe('phase2 track C: non-entity table RLS', () => {
       expect(migration).toContain(`'${t}'`);
     }
     // The dangerous three: r35 copies of live financial rows.
-    expect(RLS_NON_ENTITY_TABLES).toEqual(expect.arrayContaining([
-      'payment_receipts_r35_backup_20261202',
-      'bookings_r35_backup_20261202',
-      'orders_r35_backup_20261202',
-    ]));
+    expect(RLS_NON_ENTITY_TABLES).toEqual(
+      expect.arrayContaining([
+        'payment_receipts_r35_backup_20261202',
+        'bookings_r35_backup_20261202',
+        'orders_r35_backup_20261202',
+      ]),
+    );
     expect(migration).toContain('ENABLE ROW LEVEL SECURITY');
     expect(migration).toContain('deny_anon_authenticated');
     expect(migration).not.toContain('FORCE ROW LEVEL SECURITY');
@@ -35,19 +37,24 @@ describe('phase2 track C: non-entity table RLS', () => {
   it('migration is wired into the canonical chain', () => {
     expect(runAll).toContain('phase2-track-c-data-finance.sql');
     // The gated irreversible estate drop stays out of the chain.
-    const chain = runAll.slice(runAll.indexOf('FILES=('), runAll.indexOf('CONVERGENT=('));
+    const chain = runAll.slice(
+      runAll.indexOf('FILES=('),
+      runAll.indexOf('CONVERGENT=('),
+    );
     expect(chain).not.toContain('remove-estate-listing-fee');
   });
 });
 
 describe('phase2 track C: dues-receipt photo-hash uniqueness', () => {
   it('entity, migration and boot detector all name the same index/key', () => {
-    expect(entities).toContain("IDX_sub_receipts_live_photo_hash");
+    expect(entities).toContain('IDX_sub_receipts_live_photo_hash');
     expect(migration).toContain('"IDX_sub_receipts_live_photo_hash"');
     expect(migration).toContain(`"status" IN ('pending', 'confirmed')`);
     // Detector groups subscription_payment_receipts by photo hash.
     expect(main).toContain('subHashRows');
-    expect(main).toMatch(/FROM subscription_payment_receipts[\s\S]{0,200}"receiptPhotoHash" IS NOT NULL/);
+    expect(main).toMatch(
+      /FROM subscription_payment_receipts[\s\S]{0,200}"receiptPhotoHash" IS NOT NULL/,
+    );
   });
 
   it('23505 from the photo index maps to DUPLICATE_RECEIPT_PHOTO, not NUMBER', () => {
@@ -62,7 +69,9 @@ describe('phase2 track C: one ad-ledger row per campaign', () => {
     expect(migration).toContain('"UQ_ad_payments_ad_id"');
     const ops = read('ops', 'ops.module.ts');
     // Both writers (reviewAd approve + adReport backfill).
-    expect(ops.match(/UQ_ad_payments_ad_id/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(ops.match(/UQ_ad_payments_ad_id/g)?.length).toBeGreaterThanOrEqual(
+      2,
+    );
   });
 });
 
@@ -72,17 +81,19 @@ describe('phase2 track C: vendor-money doors are cross-process serialised', () =
     expect(people).toContain('pg_advisory_xact_lock(hashtext($1))');
     // All four doors that write subscription/commission ledger rows.
     for (const door of [
-      'this.markCashPaidLocked(id, admin, opts)',
-      'this.recordSubscriptionPaymentLocked(id, admin, dto)',
-      'this.markCommissionCashPaidLocked(vendorId, admin, amount, method, idempotencyKey)',
+      /this\.markCashPaidLocked\(id, admin, opts\)/,
+      /this\.recordSubscriptionPaymentLocked\(id, admin, dto\)/,
+      /this\.markCommissionCashPaidLocked\(\s*vendorId,\s*admin,\s*amount,\s*method,\s*idempotencyKey,?\s*\)/,
       // Batch2 ADM-010: confirm requires an audit reason, threaded
       // through the locked door; withVendorMoneyLock still wraps it.
-      'this.confirmSubscriptionReceiptLocked(admin, id, String(reason).trim())',
+      /this\.confirmSubscriptionReceiptLocked\(\s*admin,\s*id,\s*String\(reason\)\.trim\(\),?\s*\)/,
     ]) {
-      const idx = people.indexOf(door);
+      const idx = people.search(door);
       expect(idx).toBeGreaterThan(-1);
       // The lock wraps the door call (helper named just before it).
-      expect(people.slice(Math.max(0, idx - 400), idx)).toContain('withVendorMoneyLock');
+      expect(people.slice(Math.max(0, idx - 400), idx)).toContain(
+        'withVendorMoneyLock',
+      );
     }
   });
 });

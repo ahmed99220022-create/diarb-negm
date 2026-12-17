@@ -14,53 +14,106 @@ type Row = Record<string, unknown>;
 
 function userRow(over: Row): Row {
   return {
-    id: 'u-1', phone: '01099990001', email: 't@example.com', fullName: 'عميل اختبار',
-    role: 'customer', passwordHash: bcrypt.hashSync('Pw123456', 10),
-    emailVerified: false, phoneVerified: false, status: 'active',
-    mustChangePassword: false, tokenVersion: 0, activationMethod: undefined,
+    id: 'u-1',
+    phone: '01099990001',
+    email: 't@example.com',
+    fullName: 'عميل اختبار',
+    role: 'customer',
+    passwordHash: bcrypt.hashSync('Pw123456', 10),
+    emailVerified: false,
+    phoneVerified: false,
+    status: 'active',
+    mustChangePassword: false,
+    tokenVersion: 0,
+    activationMethod: undefined,
     ...over,
   };
 }
 
 function otpRow(over: Row): Row {
   return {
-    id: 'otp-1', email: 't@example.com', phone: null, purpose: 'activation',
-    codeHash: CODE_HASH, usedAt: null, attempts: 0,
+    id: 'otp-1',
+    email: 't@example.com',
+    phone: null,
+    purpose: 'activation',
+    codeHash: CODE_HASH,
+    usedAt: null,
+    attempts: 0,
     expiresAt: new Date(Date.now() + 10 * 60 * 1000),
     ...over,
   };
 }
 
-function makeService(usersByKey: Map<string, Row>, otpsByKey: Map<string, Row>) {
+function makeService(
+  usersByKey: Map<string, Row>,
+  otpsByKey: Map<string, Row>,
+) {
   const saved: Row[] = [];
   const users = {
-    findOne: jest.fn(async ({ where }: { where: Row }) => {
-      if (where.email) return usersByKey.get(`email:${where.email as string}`) ?? null;
-      if (where.phone) return usersByKey.get(`phone:${where.phone as string}`) ?? null;
-      if (where.id) return [...usersByKey.values()].find((u) => u.id === where.id) ?? null;
-      return null;
+    findOne: jest.fn(({ where }: { where: Row }): Promise<Row | null> => {
+      if (where.email)
+        return Promise.resolve(
+          usersByKey.get(`email:${where.email as string}`) ?? null,
+        );
+      if (where.phone)
+        return Promise.resolve(
+          usersByKey.get(`phone:${where.phone as string}`) ?? null,
+        );
+      if (where.id)
+        return Promise.resolve(
+          [...usersByKey.values()].find((u) => u.id === where.id) ?? null,
+        );
+      return Promise.resolve(null);
     }),
-    save: jest.fn(async (u: Row) => { saved.push({ ...u }); return u; }),
+    save: jest.fn((u: Row): Promise<Row> => {
+      saved.push({ ...u });
+      return Promise.resolve(u);
+    }),
   };
   const otps = {
-    findOne: jest.fn(async ({ where }: { where: Row }) => {
-      if (where.email) return otpsByKey.get(`email:${where.email as string}`) ?? null;
-      if (where.phone) return otpsByKey.get(`phone:${where.phone as string}`) ?? null;
-      return null;
+    findOne: jest.fn(({ where }: { where: Row }): Promise<Row | null> => {
+      if (where.email)
+        return Promise.resolve(
+          otpsByKey.get(`email:${where.email as string}`) ?? null,
+        );
+      if (where.phone)
+        return Promise.resolve(
+          otpsByKey.get(`phone:${where.phone as string}`) ?? null,
+        );
+      return Promise.resolve(null);
     }),
-    update: jest.fn(async () => ({ affected: 1 })),
-    save: jest.fn(async (x: Row) => x),
+    update: jest.fn((): Promise<{ affected: number }> =>
+      Promise.resolve({ affected: 1 }),
+    ),
+    save: jest.fn((x: Row): Promise<Row> => Promise.resolve(x)),
   };
-  const employees = { findOne: jest.fn(async () => null) };
-  const vendors = { find: jest.fn(async () => []) };
-  const couriers = { findOne: jest.fn(async () => null) };
-  const audit = { create: jest.fn((x: unknown) => x), save: jest.fn(async (x: unknown) => x) };
-  const roles = { findOne: jest.fn(async () => null) };
+  const employees = {
+    findOne: jest.fn((): Promise<null> => Promise.resolve(null)),
+  };
+  const vendors = {
+    find: jest.fn((): Promise<never[]> => Promise.resolve([])),
+  };
+  const couriers = {
+    findOne: jest.fn((): Promise<null> => Promise.resolve(null)),
+  };
+  const audit = {
+    create: jest.fn((x: unknown) => x),
+    save: jest.fn((x: unknown): Promise<unknown> => Promise.resolve(x)),
+  };
+  const roles = {
+    findOne: jest.fn((): Promise<null> => Promise.resolve(null)),
+  };
   const jwt = new JwtService({ secret: 'activation-method-test-secret' });
   const svc = new AuthService(
-    users as never, otps as never, employees as never, vendors as never,
-    couriers as never, audit as never, roles as never,
-    jwt, { sendMail: jest.fn() } as never,
+    users as never,
+    otps as never,
+    employees as never,
+    vendors as never,
+    couriers as never,
+    audit as never,
+    roles as never,
+    jwt,
+    { sendMail: jest.fn() } as never,
   );
   return { svc, saved, users };
 }
@@ -74,7 +127,10 @@ describe('F27 — activationMethod recorded by the code flow', () => {
     );
     await svc.verifyEmail('t@example.com', CODE);
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toMatchObject({ emailVerified: true, activationMethod: 'code' });
+    expect(saved[0]).toMatchObject({
+      emailVerified: true,
+      activationMethod: 'code',
+    });
   });
 
   it('verifyEmail never overwrites an earlier owner vouch ("manual")', async () => {
@@ -91,16 +147,28 @@ describe('F27 — activationMethod recorded by the code flow', () => {
     const u = userRow({ email: null });
     const { svc, saved } = makeService(
       new Map([[`phone:${u.phone as string}`, u]]),
-      new Map([[`phone:${u.phone as string}`, otpRow({ email: null, phone: '01099990001' })]]),
+      new Map([
+        [
+          `phone:${u.phone as string}`,
+          otpRow({ email: null, phone: '01099990001' }),
+        ],
+      ]),
     );
     await svc.verifyPhoneOtp('01099990001', CODE);
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toMatchObject({ phoneVerified: true, activationMethod: 'code' });
+    expect(saved[0]).toMatchObject({
+      phoneVerified: true,
+      activationMethod: 'code',
+    });
   });
 
   it('GET /auth/me exposes activationMethod (and null when unknown)', async () => {
     const coded = userRow({ activationMethod: 'code', emailVerified: true });
-    const unknown = userRow({ id: 'u-2', email: 'u2@example.com', activationMethod: null });
+    const unknown = userRow({
+      id: 'u-2',
+      email: 'u2@example.com',
+      activationMethod: null,
+    });
     const { svc } = makeService(
       new Map([
         [`email:${coded.email as string}`, coded],

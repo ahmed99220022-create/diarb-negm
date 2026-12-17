@@ -12,26 +12,84 @@ const html = fs.readFileSync(
 );
 const marker = 'GLOBAL-UI (2026-12-15) — Arabic/English in-place';
 const start = html.indexOf(marker);
-const moduleSrc = html.slice(html.lastIndexOf('<script>', start) + 8, html.indexOf('</script>', start));
+const moduleSrc = html.slice(
+  html.lastIndexOf('<script>', start) + 8,
+  html.indexOf('</script>', start),
+);
 
-function loadModule() {
+type I18nDocument = {
+  title: string;
+  documentElement: {
+    lang: string;
+    dir: string;
+    setAttribute: (k: string, v: string) => void;
+    [key: string]: string | ((k: string, v: string) => void);
+  };
+  readyState: string;
+  body: null;
+  activeElement?: null;
+  getElementById: () => null;
+  addEventListener: () => undefined;
+  querySelectorAll: () => never[];
+  createTreeWalker: () => { nextNode: () => null };
+};
+type I18nSandbox = {
+  console: Console;
+  setTimeout: typeof setTimeout;
+  WeakMap: typeof WeakMap;
+  NodeFilter: { SHOW_TEXT: number };
+  localStorage: {
+    getItem: (k: string) => string | null;
+    setItem: (k: string, v: string) => void;
+  };
+  location: { hash: string };
+  navigator: { onLine: boolean };
+  addEventListener: () => undefined;
+  MutationObserver: new () => {
+    observe: () => void;
+    disconnect: () => void;
+  };
+  document: I18nDocument;
+  window?: I18nSandbox & { scrollY: number; scrollTo: () => undefined };
+  render?: () => void;
+  __dnPickPairs?: Record<string, string>;
+  dnTranslateString?: (s: string) => string;
+  dnSetLang?: (lang: string) => string;
+};
+
+function loadModule(): { sandbox: I18nSandbox; store: Record<string, string> } {
   const store: Record<string, string> = {};
-  const sandbox: any = {
+  const sandbox: I18nSandbox = {
     console,
     setTimeout,
     WeakMap,
     NodeFilter: { SHOW_TEXT: 4 },
     localStorage: {
       getItem: (k: string) => store[k] ?? null,
-      setItem: (k: string, v: string) => { store[k] = v; },
+      setItem: (k: string, v: string) => {
+        store[k] = v;
+      },
     },
     location: { hash: '#cat/food' },
     navigator: { onLine: true },
     addEventListener: () => undefined,
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
     document: {
       title: 'المنصة الخدمية',
-      documentElement: { lang: 'ar', dir: 'rtl', setAttribute(k: string, v: string) { (this as any)[k] = v; } },
+      documentElement: {
+        lang: 'ar',
+        dir: 'rtl',
+        setAttribute(
+          this: I18nDocument['documentElement'],
+          k: string,
+          v: string,
+        ) {
+          this[k] = v;
+        },
+      },
       readyState: 'complete',
       body: null,
       getElementById: () => null,
@@ -40,9 +98,10 @@ function loadModule() {
       createTreeWalker: () => ({ nextNode: () => null }),
     },
   };
-  sandbox.window = sandbox;
-  sandbox.window.scrollY = 0;
-  sandbox.window.scrollTo = () => undefined;
+  sandbox.window = Object.assign(sandbox, {
+    scrollY: 0,
+    scrollTo: () => undefined,
+  });
   vm.createContext(sandbox);
   vm.runInContext(moduleSrc, sandbox);
   return { sandbox, store };
@@ -75,6 +134,9 @@ describe('i18n ar/en in-place switch', () => {
 
   it('translates known UI phrases, leaves user text untouched', () => {
     const { sandbox } = loadModule();
+    if (!sandbox.dnTranslateString) {
+      throw new Error('dnTranslateString was not defined');
+    }
     const t = sandbox.dnTranslateString;
     expect(t('الرئيسية')).toBe('Home');
     expect(t('المطاعم والكافيهات')).toBe('Restaurants & cafés');
@@ -86,20 +148,30 @@ describe('i18n ar/en in-place switch', () => {
 
   it('translates splash, slow-connection, guest-cart and cart-gate phrases', () => {
     const { sandbox } = loadModule();
+    if (!sandbox.dnTranslateString) {
+      throw new Error('dnTranslateString was not defined');
+    }
     const t = sandbox.dnTranslateString;
     expect(t('ابدأ')).toBe('Start');
     expect(t('جاري الاتصال بالمنصة…')).toContain('Connecting');
     expect(t('تسجيل الحساب لإتمام الطلب')).toContain('Register');
-    expect(t('اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.')).toContain('Saved to your cart');
+    expect(
+      t(
+        'اتحفظ المنتج في سلتك — كمّل تصفحك، ولما تفتح السلة لإتمام الطلب هنطلب التسجيل مرة واحدة بس.',
+      ),
+    ).toContain('Saved to your cart');
   });
 
   it('dnSetLang flips lang/dir, persists, keeps hash', () => {
     const { sandbox, store } = loadModule();
     let renders = 0;
-    sandbox.render = () => { renders++; };
+    sandbox.render = () => {
+      renders++;
+    };
     sandbox.document.querySelectorAll = () => [];
     sandbox.document.activeElement = null;
     sandbox.document.body = null;
+    if (!sandbox.dnSetLang) throw new Error('dnSetLang was not defined');
     expect(sandbox.dnSetLang('en')).toBe('en');
     expect(sandbox.document.documentElement.lang).toBe('en');
     expect(sandbox.document.documentElement.dir).toBe('ltr');
@@ -123,6 +195,9 @@ describe('i18n ar/en in-place switch', () => {
   it('caches compiled key regexes and translation results (perf)', () => {
     expect(moduleSrc).toMatch(/PHRASE_RES/);
     const { sandbox } = loadModule();
+    if (!sandbox.dnTranslateString) {
+      throw new Error('dnTranslateString was not defined');
+    }
     const t = sandbox.dnTranslateString;
     expect(t('الطلبات 5')).toBe('Orders 5');
     expect(t('الطلبات 5')).toBe('Orders 5'); // stable
@@ -138,9 +213,12 @@ describe('i18n ar/en in-place switch', () => {
     const { sandbox } = loadModule();
     sandbox.__dnPickPairs = {
       'ابعت الاستفسار للمعلن': 'Send inquiry to the advertiser',
-      'استفسارك': 'Your inquiry',
+      استفسارك: 'Your inquiry',
       'المساحة:': 'Area:',
     };
+    if (!sandbox.dnTranslateString) {
+      throw new Error('dnTranslateString was not defined');
+    }
     const t = sandbox.dnTranslateString;
     expect(t('ابعت الاستفسار للمعلن')).toBe('Send inquiry to the advertiser');
     expect(t('استفسارك *')).toBe('Your inquiry *');
@@ -148,7 +226,9 @@ describe('i18n ar/en in-place switch', () => {
   });
 
   it('data-no-i18n also protects attributes; radio restore matches name+value', () => {
-    expect(moduleSrc).toMatch(/closest\('\[data-no-i18n\],\[data-user-content\]/);
+    expect(moduleSrc).toMatch(
+      /closest\('\[data-no-i18n\],\[data-user-content\]/,
+    );
     expect(moduleSrc).toMatch(/contenteditable/);
   });
 });

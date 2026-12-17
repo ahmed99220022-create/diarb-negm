@@ -9,7 +9,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function recurringSlice(): string {
   const start = HTML.indexOf('var RECURRING = {');
@@ -19,15 +22,50 @@ function recurringSlice(): string {
   return HTML.slice(start, end);
 }
 
+type RecurringSandbox = {
+  console: Console;
+  escJs: (s: string | number | null | undefined) => string;
+  esc: (s: string | number | null | undefined) => string;
+  egp: (n: number | null | undefined) => string;
+  fmt: (n: number | null | undefined) => string;
+  canNow: (domain: string, action: string) => boolean;
+  apiGet: () => Promise<Record<string, never>>;
+  apiPost: () => Promise<Record<string, never>>;
+  apiPatch: () => Promise<Record<string, never>>;
+  apiDelete: () => Promise<Record<string, never>>;
+  render: () => undefined;
+  guardPerm: () => boolean;
+  srvErrMsg: () => string;
+  w6ConfirmDo: () => undefined;
+  toast: () => undefined;
+  RECURRING?: {
+    rules: Record<string, unknown>[];
+    reminders: Record<string, unknown>;
+    cats: Record<string, unknown>[];
+    loading: boolean;
+    error: string | null;
+  };
+  adminBudgetRecurring?: () => string;
+};
+
 function runRecurring(canManage: boolean) {
-  const sandbox: any = {
+  const sandbox: RecurringSandbox = {
     console,
-    escJs: (s: any) => String(s ?? '').replace(/\\/g,'\\\\').replace(/'/g,"\\'"),
-    esc: (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
-    egp: (n: any) => `${Number(n || 0)} ج.م`,
-    fmt: (n: any) => String(Number(n || 0)),
+    escJs: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'"),
+    esc: (s: string | number | null | undefined) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
+    egp: (n: number | null | undefined) => `${Number(n || 0)} ج.م`,
+    fmt: (n: number | null | undefined) => String(Number(n || 0)),
     // manage يضمّ القراءة (نفس serverCan): الإدارة ترى r و m معًا.
-    canNow: (domain: string, action: string) => domain === 'budget' ? (action === 'm' ? canManage : true) : false,
+    canNow: (domain: string, action: string) =>
+      domain === 'budget' ? (action === 'm' ? canManage : true) : false,
     apiGet: () => Promise.resolve({}),
     apiPost: () => Promise.resolve({}),
     apiPatch: () => Promise.resolve({}),
@@ -40,22 +78,47 @@ function runRecurring(canManage: boolean) {
   };
   vm.createContext(sandbox);
   vm.runInContext(recurringSlice(), sandbox);
-  sandbox.RECURRING.rules = [{
-    id: 'r1', categoryId: 'c1', categoryName: 'إيجارات', label: 'إيجار المقر',
-    amount: 2000, dayOfMonth: 1, isActive: true, generatedThisMonth: false,
-    createdById: 'u1', createdByName: 'أحمد', createdAt: '2026-12-01T00:00:00Z',
-  }];
+  if (!sandbox.RECURRING || !sandbox.adminBudgetRecurring) {
+    throw new Error(
+      'RECURRING/adminBudgetRecurring was not defined by the frontend slice',
+    );
+  }
+  sandbox.RECURRING.rules = [
+    {
+      id: 'r1',
+      categoryId: 'c1',
+      categoryName: 'إيجارات',
+      label: 'إيجار المقر',
+      amount: 2000,
+      dayOfMonth: 1,
+      isActive: true,
+      generatedThisMonth: false,
+      createdById: 'u1',
+      createdByName: 'أحمد',
+      createdAt: '2026-12-01T00:00:00Z',
+    },
+  ];
   sandbox.RECURRING.reminders = {
-    today: '2026-12-08', month: '2026-12', windowDays: 7,
-    items: [{
-      ruleId: 'r1', categoryId: 'c1', categoryName: 'إيجارات', label: 'إيجار المقر',
-      amount: 2000, dueDate: '2026-12-01', status: 'overdue', daysLeft: -7,
-    }],
+    today: '2026-12-08',
+    month: '2026-12',
+    windowDays: 7,
+    items: [
+      {
+        ruleId: 'r1',
+        categoryId: 'c1',
+        categoryName: 'إيجارات',
+        label: 'إيجار المقر',
+        amount: 2000,
+        dueDate: '2026-12-01',
+        status: 'overdue',
+        daysLeft: -7,
+      },
+    ],
   };
   sandbox.RECURRING.cats = [{ id: 'c1', name: 'إيجارات', isDefault: true }];
   sandbox.RECURRING.loading = false;
   sandbox.RECURRING.error = null;
-  return sandbox.adminBudgetRecurring() as string;
+  return sandbox.adminBudgetRecurring();
 }
 
 describe('budget-recurring — frontend pins', () => {
@@ -68,9 +131,11 @@ describe('budget-recurring — frontend pins', () => {
     expect(HTML).toContain("['admin.reports','التقارير المالية']");
     expect(HTML).toContain("['expenses','مصروفات الشركة']");
     expect(HTML).toContain("['recurring','مصروفات متكررة']");
-    expect(HTML).toContain("else if(adminTab==='recurring') h += adminBudgetRecurring();");
+    expect(HTML).toContain(
+      "else if(adminTab==='recurring') h += adminBudgetRecurring();",
+    );
     // المحاسب يقرأ محليًا أيضًا (بذرة الواجهة).
-    expect(HTML).toContain("budget:{r:1,w:0,a:0,d:0,m:0}");
+    expect(HTML).toContain('budget:{r:1,w:0,a:0,d:0,m:0}');
   });
 
   it('التوليد اليدوي موثّق في نص القسم (مفيش مجدول داخلي)', () => {
