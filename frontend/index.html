@@ -6935,8 +6935,9 @@ function dnMyAdsTabHTML(){
   if(!mine.length) return h + '<div class="empty">لسه مفيش إعلانات — انشر إعلانك من قسم «الإعلانات المبوبة» أو «العقارات» وهيظهر هنا بحالته.</div><div class="form-actions"><button class="btn btn-green" onclick="goCat(\'classified\')">انشر إعلان</button></div>';
   h += '<div class="grid" style="gap:10px">';
   mine.forEach(function(l){
-    var st = l.status==='pending' ? 'قيد المراجعة' : (l.status==='rejected' ? 'مرفوض' : 'منشور');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title||'إعلان')+'</b> <span class="pill '+(l.status==='pending'?'pill-conf':(l.status==='rejected'?'pill-late':'pill-paid'))+'">'+st+'</span><br /><span class="small muted">'+esc(l.areaName||l.area||'')+(l.price!=null?' — '+egp(l.price):'')+(l.rejectReason?' — سبب الرفض: '+esc(l.rejectReason):'')+'</span></div></div>';
+    /* Display-audit money: موقوف/محظور/منتهي ليس «منشور» — نفس حبة
+       listingStatusPill الموحدة. */
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title||'إعلان')+'</b> '+listingStatusPill(l)+'<br /><span class="small muted">'+esc(l.areaName||l.area||'')+(l.price!=null?' — '+egp(l.price):'')+(l.rejectReason?' — سبب الرفض: '+esc(l.rejectReason):'')+'</span></div></div>';
   });
   return h + '</div>';
 }
@@ -7901,10 +7902,14 @@ function minePayLine(e){
 function mineRefundLine(e){
   if(e.refundRec){
     var rr = e.refundRec;
-    return '<br /><span class="pill '+(rr.status==='rejected'?'pill-late':(rr.status==='pending'?'pill-conf':'pill-paid'))+'">طلب الاسترداد '+esc(rr.no||'')+(rr.ruleLabelAr?' — '+esc(rr.ruleLabelAr):'')+'</span>'
+    return '<br /><span class="pill '+((rr.status==='rejected'||rr.status==='disputed')?'pill-late':((rr.status==='pending'||rr.status==='cash_pending_admin')?'pill-conf':((rr.status==='approved'||rr.status==='settled_cash'||rr.status==='settled_wallet'||rr.status==='settled_customer')?'pill-paid':'pill-conf')))+'">طلب الاسترداد '+esc(rr.no||'')+(rr.ruleLabelAr?' — '+esc(rr.ruleLabelAr):'')+'</span>'
       + ' ' + w8RefundStatusPill(rr.status)
       + (rr.status==='approved' ? ' <span class="small muted">اتضاف '+egp(rr.amount||0)+' إلى محفظتك.</span>' : '')
       + (rr.status==='rejected' ? ' <span class="small muted">سبب الرفض: '+esc(rr.rejectReason||rr.ruleLabelAr||'—')+'</span>' : '')
+      + (rr.status==='disputed' ? ' <span class="small muted">نزاع مفتوح — بانتظار حسم المالك، والمبلغ مش قابل للصرف دلوقتي.</span>' : '')
+      + (rr.status==='cash_pending_admin' ? ' <span class="small muted">إثبات الدفع كاش بانتظار موافقة الإدارة — المبلغ مش قابل للصرف دلوقتي.</span>' : '')
+      + (rr.status==='settled_wallet' ? ' <span class="small muted">صُرف المبلغ في طلب لاحق من نفس النشاط.</span>' : '')
+      + (rr.status==='settled_customer' ? ' <span class="small muted">أكّدت استلام المبلغ — التسوية خلصت.</span>' : '')
       + (rr.status==='settled_cash' ? ' <span class="small muted">استلمت المبلغ كاش — رصيدك من هذا النشاط صفر.</span>' : '');
   }
   if(e.kind==='rx'){
@@ -10810,7 +10815,7 @@ function vendorOrders(myOrders){
       /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
          يُكتب جنبه مين اللي لغاه والسبب. */
       + ((o.status==='cancelled' && (o.cancelledByName || o.cancelReason)) ? '<br /><span class="muted small">ألغاه '+esc(o.cancelledByName || '—')+(o.cancelReason ? ' — السبب: '+esc(cancelReasonLabel(o.cancelReason)) : '')+'</span>' : '')
-      + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على المحصّل): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(moneyRound2(Math.max(0,(o.total||0)-(Number(o.refundAmount)||0))-commForOrder(o)))+'</b>' : '')
+      + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على المحصّل): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — رقم تقديري بالنّسبة الحالية؛ الرقم النهائي في كشف عمولة المنصة الشهري، وقد يختلف بلقطة النسبة وقت الطلب أو فترة التجربة.</span>' : '')
       + (o.fee? '<span class="muted small"> — منها رسوم توصيل (كاش لمسؤول التوصيل عند الاستلام) </span><b class="price">'+egp(o.fee)+'</b>' : '')
       + (o.flow==='v2' ? trackSteps(o.status) : '')
       + vendorCourierBox(o)
@@ -10937,7 +10942,7 @@ function vendorAdsTab(b){
     h += '<div class="grid" style="gap:10px">';
     mine.forEach(function(a){
       var c = catOf(a.cat);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> '+adStatusPill(a)+' <span class="demo-badge">إعلان مدفوع</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> '+adStatusPill(a)+' <span class="demo-badge">'+dnAdPayText(a)+'</span><br />'
         + '<span class="small muted">'+esc(c ? c.name : '')+' — '+esc(zoneName(a.zone))+' — الباقة: '+esc(adPkgName(a.pkgId))+' — '+egp(a.price)+(a.startDate ? ' — من '+esc(a.startDate)+' إلى '+esc(a.endDate) : '')+'</span><br />'
         + '<span class="small muted">الظهور: '+fmt(a.impressions||0)+' — النقرات: '+fmt(a.clicks||0)+' — التفاعل: '+adCtr(a)+'%</span>'
         + (a.status==='rejected' && a.rejectReason ? '<br /><span class="small">سبب الرفض: '+esc(a.rejectReason)+'</span>' : '')
@@ -11899,14 +11904,24 @@ function adminDash(){
   if(_dashSubs){ h += '<div class="sec-head"><h2>تنبيهات الاشتراكات</h2><span class="line"></span></div>';
   /* «متأخر» يُشتق من حالة دفتر الخادم بس: subscriptionStanding === 'owed' —
      والمبلغ من مبلغ النشاط المعتمد من الخادم (bizSubAmountText) لا من شريحة الفئة */
-  var late = S.businesses.filter(function(b){ return b.subscriptionStanding === 'owed'; });
+  /* Display-audit money: غياب owed لا يعني «الكل مسدد» — grace/
+     suspended/none (لمن نموذجه فيه اشتراك وله صف اشتراك) والتجربة
+     ليست سدادًا، وعمولة مستحقة (totalCommissionOwed) تنبيه مستقل.
+     الأخضر بس لو كل نشاط معني standing=paid فعلًا وبلا عمولة مستحقة. */
+  var _subBiz = S.businesses.filter(function(b){ return b.hasSubscription !== false && (typeof revHasSub !== 'function' || revHasSub(b)); });
+  var late = _subBiz.filter(function(b){ return b.subscriptionStanding === 'owed' || b.subscriptionStanding === 'grace' || b.subscriptionStanding === 'suspended' || b.subscriptionStanding === 'none' || b.activationState === 'trial'; });
   var duesPending = (typeof W11 !== 'undefined' && W11 && !W11.dues);
+  var _commOwed = (typeof W11 !== 'undefined' && W11 && W11.dues && W11.dues.totalCommissionOwed!=null) ? Number(W11.dues.totalCommissionOwed)||0 : null;
+  var _allPaid = _subBiz.length > 0 && _subBiz.every(function(b){ return b.subscriptionStanding === 'paid' && b.activationState !== 'trial'; }) && (_commOwed === 0);
   if(!late.length && duesPending) h += '<div class="notice notice-gold">'+icon('info')+'<span><b>المستحقات:</b> جاري تحميل مستحقات الاشتراكات من المنصة…</span></div>';
-  else if(!late.length) h += '<div class="notice notice-green">'+icon('check')+'<span>جميع أصحاب الأنشطة مسددون اشتراكاتهم هذا الشهر.</span></div>';
+  else if(!late.length && _commOwed > 0) h += '<div class="notice notice-gold">'+icon('info')+'<span><b>عمولة مستحقة غير مسددة:</b> '+egp(_commOwed)+' عمولات على أصحاب الأنشطة لسه ما اتسددتش — راجع تبويب الاشتراكات/العمولات.</span></div>';
+  else if(!late.length && _allPaid) h += '<div class="notice notice-green">'+icon('check')+'<span>جميع أصحاب الأنشطة مسددون اشتراكاتهم هذا الشهر، ومفيش عمولة مستحقة.</span></div>';
+  else if(!late.length) h += '<div class="notice notice-gold">'+icon('info')+'<span>مفيش اشتراكات مستحقة ظاهرة دلوقتي — لكن حالة كل الأنشطة لسه مش مؤكدة «مدفوع» من المنصة.</span></div>';
   else{
+    if(_commOwed > 0) h += '<div class="notice notice-gold" style="margin-bottom:10px">'+icon('info')+'<span><b>عمولة مستحقة غير مسددة:</b> '+egp(_commOwed)+' — غير مستحقات الاشتراكات اللي تحت.</span></div>';
     h += '<div class="grid" style="gap:10px">';
     late.forEach(function(b){
-      h += '<div class="card row-card"><div class="grow"><b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+revTermsText(b)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</div>'+subPill(w4LocalSubStatus(b.subscriptionStanding))+'<button class="btn btn-soft btn-sm" onclick="adminTab=\'subs\';render()">إدارة الاشتراك</button></div>';
+      h += '<div class="card row-card"><div class="grow"><b>'+esc(b.name)+'</b> — '+esc(catOf(b.cat).name)+' — '+revTermsText(b)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</div>'+(b.activationState==='trial' ? '<span class="pill pill-grace">فترة تجربة</span>' : subPill(w4LocalSubStatus(b.subscriptionStanding)))+'<button class="btn btn-soft btn-sm" onclick="adminTab=\'subs\';render()">إدارة الاشتراك</button></div>';
     });
     h += '</div>';
   }
@@ -13384,7 +13399,14 @@ function dnWalletTxHTML(w){
   var entries = w.entries||[];
   if(!entries.length) h += '<div class="empty" style="border:0">مفيش حركات بعد — أول استرداد معتمد أو صرف هيظهر هنا على طول.</div>';
   entries.forEach(function(en){
-    var kindLabel = Number(en.amount)>=0 ? 'استرداد معتمد' : (en.kind==='cash_payout' ? 'استرداد نقدي' : (en.kind==='vendor_payout' ? 'استرداد مدفوع من النشاط' : 'صرف في طلب'));
+    /* Display-audit money: التسمية من نوع الحركة الخادم لا من إشارة
+       المبلغ — spend_reversal إرجاع صرف سابق، مش استرداد معتمد جديد. */
+    var kindLabel = en.kind==='refund_credit' ? 'استرداد معتمد'
+      : en.kind==='spend_reversal' ? 'إرجاع صرف سابق إلى محفظتك'
+      : en.kind==='cash_payout' ? 'استرداد نقدي'
+      : en.kind==='vendor_payout' ? 'استرداد مدفوع من النشاط'
+      : en.kind==='wallet_spend' ? 'صرف في طلب'
+      : 'حركة محفظة';
     h += '<div class="log-item"><time>'+esc(w3FmtCairo(en.createdAt))+'</time><span><b>'+esc(kindLabel)+' — «'+esc(en.vendorName||'')+'»</b> — '+(Number(en.amount)>=0?'+':'')+egp(en.amount)+' <span class="pill pill-off">'+esc(kindLabel)+'</span><br /><span class="small muted">'+esc(en.note||'')+(en.requestNumber ? ' — '+esc(en.requestNumber) : '')+' — الرصيد بعدها: '+egp(en.balanceAfter)+'</span>'+(en.orderDetail ? '<br /><span class="small muted">مقابل '+(en.orderDetail.kind==='booking' ? 'حجز ' : 'طلب ')+esc(en.orderDetail.number||'')+(en.orderDetail.originalTotal!=null ? ' — المبلغ الأصلي: '+egp(en.orderDetail.originalTotal) : '')+'</span>' : '')+'</span></div>';
   });
   return h + '</div></section>';
@@ -13401,16 +13423,50 @@ function renderWalletTab(){
     return h;
   }
   if(W4.walletErr) h += dnStaleNoteHTML('wallet');
+  /* Display-audit money: الرصيد الكلي من الخادم يجمع كل المتبقي، لكن
+     القابل للصرف فعلًا (applyWalletCreditTx خادمًا) هو المعتمد غير
+     المحجوز بس — المحجوز كاش (cashHold) والمتنازع عليه (disputed)
+     وإثبات الكاش بانتظار الإدارة (cash_pending_admin) وبانتظار تأكيد
+     استلامك (awaiting_customer_confirmation) مال معلّق لا يُخصم من
+     طلبك التالي. يُفصل هنا من قوائم نفس رد المحفظة (remainingBalance).
+     والرصيد السالب لنشاط (الخادم يخفيه من perVendor/totalBalance)
+     يُحسب من دفتر الحركات ويُعرض كتنبيه لا يختفي من الصورة. */
+  var _heldByVendor = {}, _heldTotal = 0;
+  (w.awaitingRefunds||[]).forEach(function(r){
+    if(r.status==='disputed' || r.cashHold || r.payoutState==='awaiting_customer_confirmation'){
+      var rem = Math.max(0, Number(r.remainingBalance)||0);
+      _heldByVendor[r.vendorId] = (_heldByVendor[r.vendorId]||0) + rem; _heldTotal += rem;
+    }
+  });
+  (w.pendingRequests||[]).forEach(function(r){
+    if(r.status==='cash_pending_admin'){
+      var rem2 = Math.max(0, Number(r.remainingBalance)||0);
+      _heldByVendor[r.vendorId] = (_heldByVendor[r.vendorId]||0) + rem2; _heldTotal += rem2;
+    }
+  });
+  _heldTotal = moneyRound2(_heldTotal);
+  var _spendableTotal = (dnDashNum(w.totalBalance)===null) ? null : Math.max(0, moneyRound2(Number(w.totalBalance) - _heldTotal));
+  var _negByVendor = {};
+  (w.entries||[]).forEach(function(en){
+    if(!en.vendorId) return;
+    if(!_negByVendor[en.vendorId]) _negByVendor[en.vendorId] = {name: en.vendorName||'نشاط', sum: 0};
+    _negByVendor[en.vendorId].sum = moneyRound2(_negByVendor[en.vendorId].sum + (Number(en.amount)||0));
+    if(en.vendorName) _negByVendor[en.vendorId].name = en.vendorName;
+  });
+  var _negList = Object.keys(_negByVendor).map(function(k){ return _negByVendor[k]; }).filter(function(x){ return x.sum < 0; });
+  var _negHTML = _negList.length ? '<div class="notice notice-red" style="margin-bottom:14px">'+icon('x')+'<span><b>تنبيه رصيد سالب:</b> دفتر محفظتك عند '+_negList.map(function(x){ return '«'+esc(x.name)+'» بقيمة '+egp(x.sum); }).join('، ')+' — الرصيد الكلي أعلاه لا يشمل هذا السالب، وهو يحتاج مراجعة الإدارة قبل أي صرف جديد من هذا النشاط.</span></div>' : '';
   /* T3 REVISE (17) CUS-088: «حركات محفظتي» هويتها الحركات نفسها أولًا —
      كانت تعرض المحفظة كاملة (رصيد/أنشطة/طلبات معلّقة) والحركات آخر حاجة
      تحت، فتبان كأنها ما اتحمّلتش. هنا: رصيد مختصر + السجل على طول. */
   if(mineTab==='wallettx'){
-    return (W4.walletErr ? dnStaleNoteHTML('wallet') : '') + '<div class="card wallet-card" style="margin-bottom:14px"><span class="muted small">رصيدك الكلي المسترد</span><span class="amt price">'+esc(dnDashEgp(w.totalBalance) || 'غير متاح')+'</span></div>'
+    return (W4.walletErr ? dnStaleNoteHTML('wallet') : '') + _negHTML + '<div class="card wallet-card" style="margin-bottom:14px"><span class="muted small">رصيدك الكلي المسترد</span><span class="amt price">'+esc(dnDashEgp(w.totalBalance) || 'غير متاح')+'</span><span class="small muted">'+(_spendableTotal===null ? '' : 'قابل للصرف الآن: '+egp(_spendableTotal)+(_heldTotal>0 ? ' — محجوز/معلّق: '+egp(_heldTotal)+' (لا يُصرف في طلب جديد دلوقتي)' : ''))+'</span></div>'
       + dnWalletTxHTML(w)
       + '<div class="form-actions" style="margin-top:12px"><button class="btn btn-soft" onclick="mineTab=\'wallet\';render()">عرض محفظتي كاملة</button></div>';
   }
+  h += _negHTML;
   h += '<div class="grid wallet-grid">'
-    + '<div class="card wallet-card" data-dash-state="'+dnDashKind(dnDashEgp(w.totalBalance))+'"><span class="muted small">رصيدك الكلي المسترد</span><span class="amt price">'+esc(dnDashEgp(w.totalBalance) || 'غير متاح')+'</span><span class="small muted">'+(dnDashNum(w.totalBalance)===null ? 'ماقدرناش نجيب رصيدك دلوقتي — ده مش صفر' : 'مجموع المستردات المعتمدة التي لم تُصرف بعد')+'</span></div>'
+    + '<div class="card wallet-card" data-dash-state="'+dnDashKind(dnDashEgp(w.totalBalance))+'"><span class="muted small">رصيدك الكلي المسترد</span><span class="amt price">'+esc(dnDashEgp(w.totalBalance) || 'غير متاح')+'</span><span class="small muted">'+(dnDashNum(w.totalBalance)===null ? 'ماقدرناش نجيب رصيدك دلوقتي — ده مش صفر' : 'مجموع المستردات المعتمدة التي لم تُصرف بعد — منها قابل للصرف الآن: '+egp(_spendableTotal)+(_heldTotal>0 ? '، ومحجوز/معلّق: '+egp(_heldTotal) : ''))+'</span></div>'
+    + (_heldTotal>0 ? '<div class="card wallet-card"><span class="muted small">قابل للصرف الآن في طلباتك التالية</span><span class="amt price">'+egp(_spendableTotal)+'</span><span class="small muted">المحجوز/المعلّق ('+egp(_heldTotal)+') — محجوز كاش أو متنازع عليه أو بانتظار موافقة الإدارة/تأكيد استلامك — لا يُخصم من طلبك التالي لحد ما يتفك حجزه أو تخلص تسويته.</span></div>' : '')
     /* R35 (S8-D-5 / refunds D8) — the «رصيد ترويجي» card is REMOVED:
        the wallet shows ONLY real refund money (Ahmed 2026-11-29).
        The local seed's 60 EGP promo balance is gone too; no fake
@@ -13423,9 +13479,12 @@ function renderWalletTab(){
   else{
     h += '<div class="grid" style="gap:10px">';
     (w.perVendor||[]).forEach(function(pv){
+      var _heldPv = moneyRound2(_heldByVendor[pv.vendorId]||0);
+      var _spendPv = Math.max(0, moneyRound2((Number(pv.balance)||0) - _heldPv));
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(pv.vendorName||'نشاط')+'</b><br />'
-        + '<span class="muted small">رصيدك المسترد عنده: </span><b class="price">'+esc(dnDashEgp(pv.balance) || 'غير متاح')+'</b><br />'
-        + '<span class="small muted">يُخصم لوحده من طلبك التالي من هذا النشاط، أو يسلّمهولك كاش بإثبات وموافقة الإدارة.</span></div></div>';
+        + '<span class="muted small">رصيدك المسترد عنده: </span><b class="price">'+esc(dnDashEgp(pv.balance) || 'غير متاح')+'</b>'
+        + ' <span class="small muted">— قابل للصرف الآن: <b>'+egp(_spendPv)+'</b>'+(_heldPv>0 ? ' — محجوز/معلّق: <b>'+egp(_heldPv)+'</b>' : '')+'</span><br />'
+        + '<span class="small muted">'+(_spendPv>0 ? 'القابل للصرف يُخصم لوحده من طلبك التالي من هذا النشاط، أو يسلّمهولك كاش بإثبات وموافقة الإدارة.' : 'مفيش رصيد قابل للصرف دلوقتي عند هذا النشاط.')+(_heldPv>0 ? ' المحجوز/المعلّق لا يُخصم من طلب جديد لحد ما يتفك حجزه أو تخلص تسويته (تفاصيله في أقسام الاستردادات تحت).' : '')+'</span></div></div>';
     });
     h += '</div>';
   }
@@ -13551,14 +13610,21 @@ function refundBtnHTML(refType, ent){
   var r = null;
   var srv = ent.serverId || ent.id;
   var rr = w8RefundForServerId(srv);
-  if(rr) r = {no:rr.requestNumber, status:rr.status, amount:rr.amount, rejectReason:rr.rejectReason};
+  if(rr) r = {no:rr.requestNumber, status:rr.status, amount:rr.amount, rejectReason:rr.rejectReason, remainingBalance:rr.remainingBalance};
   else S.refunds.forEach(function(x){ if(x.refId===ent.id) r = x; });
   if(r){
     if(r.status==='pending') return '<br /><span class="pill pill-conf">طلب الاسترداد '+esc(r.no)+' قيد مراجعة الإدارة</span>';
-    if(r.status==='approved') return '<br /><span class="pill pill-paid">اعتُمد الاسترداد '+esc(r.no)+' — اتضاف '+egp(r.amount)+' إلى محفظتك</span>';
+    if(r.status==='approved') return '<br /><span class="pill pill-paid">اعتُمد الاسترداد '+esc(r.no)+' — اتضاف '+egp(r.amount)+' إلى محفظتك</span>'+(r.remainingBalance!=null && Number(r.remainingBalance)!==Number(r.amount) ? ' <span class="small muted">المتبقي منه: '+egp(r.remainingBalance)+'</span>' : '');
     /* Refund loop — نزاع مفتوح: ليس مرفوضًا، بانتظار حسم المالك. */
     if(r.status==='disputed') return '<br /><span class="pill pill-late">نزاع مفتوح على الاسترداد '+esc(r.no)+' — بانتظار حسم المالك</span>';
-    return '<br /><span class="pill pill-late">رُفض طلب الاسترداد '+esc(r.no)+'</span> <span class="small muted">سبب الرفض: '+esc(r.rejectReason||'—')+'</span>';
+    /* Display-audit money: حالات التسوية/الإثبات النقدي ليست رفضًا —
+       كل حالة خادم تُعرض باسمها (نفس كلمات w8RefundStatusPill). */
+    if(r.status==='cash_pending_admin') return '<br /><span class="pill pill-conf">إثبات الدفع كاش للاسترداد '+esc(r.no)+' بانتظار موافقة الإدارة</span>';
+    if(r.status==='settled_cash') return '<br /><span class="pill pill-paid">تم الاسترداد '+esc(r.no)+' كاش — '+egp(r.amount)+'</span>';
+    if(r.status==='settled_wallet') return '<br /><span class="pill pill-paid">تمت تسوية الاسترداد '+esc(r.no)+' — صُرف في طلب لاحق</span>';
+    if(r.status==='settled_customer') return '<br /><span class="pill pill-paid">تمت تسوية الاسترداد '+esc(r.no)+' — أكّدت الاستلام</span>';
+    if(r.status==='rejected') return '<br /><span class="pill pill-late">رُفض طلب الاسترداد '+esc(r.no)+'</span> <span class="small muted">سبب الرفض: '+esc(r.rejectReason||'—')+'</span>';
+    return '<br /><span class="pill pill-conf">طلب الاسترداد '+esc(r.no)+' — الحالة: '+esc(r.status||'غير معروفة')+'</span>';
   }
   var amt = refundAmountFor(refType, ent);
   if(amt>0 && _confirmed>0) amt = Math.min(amt, _confirmed);
@@ -14275,11 +14341,11 @@ function adminDelivery(){
   h += '</div>';
   /* شركات التوصيل: تسجيل الشركات + محاسبتها (2026-12-08) — للمالك بس. */
   h += w8CompaniesSectionHTML();
-  h += '<div class="sec-head"><h2>مسؤولو التوصيل ومستحقاتهم</h2><span class="line"></span></div><div class="grid stat-grid">';
+  h += '<div class="sec-head"><h2>مسؤولو التوصيل وإجمالي أجور توصيلاتهم المكتملة</h2><span class="line"></span></div><div class="grid stat-grid">';
   S.couriers.forEach(function(c){
     var doneT = S.tasks.filter(function(t){ return t.courier===c.id && t.status==='delivered'; });
     var activeT = S.tasks.filter(function(t){ return t.courier===c.id && ['pending','accepted','picked','onway'].indexOf(t.status)>-1; });
-    h += statCard('bike', c.name+' — '+c.phone, dnDashEgp(dnDashSum(doneT, function(t){ return t.fee; })), 'مستحقات محققة من '+doneT.length+' توصيلة مكتملة — '+activeT.length+' مهمة نشطة الآن');
+    h += statCard('bike', c.name+' — '+c.phone, dnDashEgp(dnDashSum(doneT, function(t){ return t.fee; })), 'إجمالي أجور '+doneT.length+' توصيلة مكتملة كل الوقت — قبل أي تسوية أو دفع، مش المتبقي المستحق — '+activeT.length+' مهمة نشطة الآن');
   });
   h += '</div>';
   h += '<div class="sec-head"><h2>مناطق التغطية ورسوم التوصيل</h2><span class="demo-badge">تنعكس على طول في سلة المستخدم</span><span class="line"></span></div>'
@@ -17503,10 +17569,16 @@ function confirmSvcBooking(pid){
 }
 /* ---------- 3 & 8. Listings (estate + classified) with admin review ---------- */
 function listingStatusPill(l){
-  if(l.status==='approved') return '<span class="pill pill-paid">منشور</span>';
-  if(l.status==='pending') return '<span class="pill pill-conf">قيد المراجعة</span>';
+  /* Display-audit money: كل حالة باسمها — موقوف/منتهي لا «مرفوض»
+     ولا «منشور»، والمجهول لا يُخترع له اسم. */
   if(l.status==='banned') return '<span class="pill pill-late">محظور من الإدارة</span>';
-  return '<span class="pill pill-late">مرفوض</span>';
+  if(l.status==='stopped') return '<span class="pill pill-off">موقوف</span>';
+  if(l.status==='expired') return '<span class="pill pill-off">منتهي</span>';
+  if((l.status==='approved' || l.status==='active') && (l.endDate || l.endsAt) && String(l.endDate || l.endsAt).slice(0,10) < dateISO(0)) return '<span class="pill pill-off">منتهي</span>';
+  if(l.status==='approved' || l.status==='active') return '<span class="pill pill-paid">منشور</span>';
+  if(l.status==='pending') return '<span class="pill pill-conf">قيد المراجعة</span>';
+  if(l.status==='rejected') return '<span class="pill pill-late">مرفوض</span>';
+  return '<span class="pill pill-off">'+esc(l.status||'حالة غير معروفة')+'</span>';
 }
 /* أحمد 2026-12-09 (أرقام للمسجلين بس): النسخة الأولى من listingCard
    اتمسحت — كانت بتطبع رقم التواصل على طول (l.contact) من غير أي
@@ -19756,11 +19828,25 @@ function adCtr(a){
   return Math.round((a.clicks||0) / a.impressions * 100);
 }
 function adStatusPill(a){
+  /* Display-audit money: المحظور/المنتهي/المجهول لا يسقط «نشطة». */
   if(a.status==='pending') return '<span class="pill pill-new">قيد المراجعة</span>';
   if(a.status==='rejected') return '<span class="pill pill-off">مرفوض</span>';
+  if(a.status==='banned') return '<span class="pill pill-late">محظور من الإدارة</span>';
   if(a.status==='stopped') return '<span class="pill pill-off">موقوف</span>';
-  if(a.endDate && a.endDate < dateISO(0)) return '<span class="pill pill-off">منتهية</span>';
-  return '<span class="pill pill-paid">نشطة</span>';
+  if(a.status==='expired') return '<span class="pill pill-off">منتهية</span>';
+  if((a.status==='active' || a.status==='approved') && a.endDate && a.endDate < dateISO(0)) return '<span class="pill pill-off">منتهية</span>';
+  if(a.status==='active' || a.status==='approved') return '<span class="pill pill-paid">نشطة</span>';
+  return '<span class="pill pill-off">'+esc(a.status||'حالة غير معروفة')+'</span>';
+}
+/* حالة دفع الإعلان من paymentStatus الخادم — paidAmount وحده مبلغ
+   مُدّعى في إيصال، لا دفع مؤكد إلا verified. */
+function dnAdPayText(a){
+  if(a && a.isFree) return 'إعلان مجاني';
+  var amt = (a && a.paidAmount!=null) ? egp(a.paidAmount) : '—';
+  if(a && a.paymentStatus==='verified') return 'مدفوع وموثّق الإيصال: '+amt;
+  if(a && a.paymentStatus==='receipt_submitted') return 'إيصال بانتظار التوثيق — المبلغ المرسل: '+amt+' (لسه مش دفعًا مؤكدًا)';
+  if(a && a.paymentStatus==='unpaid') return 'غير مدفوع بعد';
+  return 'حالة دفع الإعلان غير معروفة';
 }
 /* عدّاد الظهور: يُحتسب عند العرض بس، وبخنق 30 ثانية لكل حملة حتى لا يتضخم الرقم
    مع كل إعادة رسم للصفحة (render يُستدعى كثيرًا). العدّادات تجريبية وموسومة كذلك. */
@@ -19822,7 +19908,7 @@ function adminAds(){
     h += '<div class="grid" style="gap:10px">';
     (S.adCampaigns||[]).forEach(function(a){
       var b = bizOf(a.biz), c = catOf(a.cat);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> '+adStatusPill(a)+' <span class="demo-badge">إعلان مدفوع</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> '+adStatusPill(a)+' <span class="demo-badge">'+dnAdPayText(a)+'</span><br />'
         + '<span class="small muted">'+esc(b ? b.name : '')+' — '+esc(c ? c.name : '')+' — '+esc(zoneName(a.zone))+' — '+esc(adPkgName(a.pkgId))+' — '+egp(a.price)+(a.startDate ? ' — من '+esc(a.startDate)+' إلى '+esc(a.endDate) : '')+'</span><br />'
         + '<span class="small muted">الظهور: '+fmt(a.impressions||0)+' — النقرات: '+fmt(a.clicks||0)+' — معدل التفاعل: '+adCtr(a)+'%</span>'
         + (a.status==='rejected' && a.rejectReason ? '<br /><span class="small">سبب الرفض: '+esc(a.rejectReason)+'</span>' : '')
@@ -25726,35 +25812,56 @@ function moneyRound2(n){
   return sign*(Number(cents)/100);
 }
 function commForOrder(o){
+  /* Display-audit money — اختيار موثّق: presentOrder خادمًا لا يحمل
+     أي حقل عمولة للطلب (لا commissionAmount ولا لقطة نسبة/استحقاق
+     commissionRateSnapshot/commissionAccruesSnapshot الموجودة في صف
+     الطلب)، فلا رقم خادم يُعرض هنا. الرقم المحلي إذن تقديري حتمًا
+     (النسبة الحالية لا لقطة وقت الطلب، والتجربة وقت الطلب غير
+     معروفة) ويُسمّى تقديريًا في البطاقة مع إحالة الرقم النهائي لكشف
+     عمولة المنصة. ولو وصل حقل خادم مستقبلًا يُستخدم هو وحده.
+     التصحيحات على قدر المتاح في مرآة الطلب:
+     - جزئي (partially_paid/split): على العربون المحصّل بس قبل
+       التسليم، لا صفر ولا الإجمالي كله.
+     - محفظة/بطاقة: ليست طريقة مباشرة خادمًا (isDirectPaymentMethod)
+       فعمولتها صفر هنا، لا محسوبة كالمباشر.
+     - تجربة سارية الآن: صفر («من غير رسوم على أيام التجربة»).
+     - استرداد جزئي: على المحصّل الصافي بعد المسترد. */
+  if(o.commissionAmount!==undefined && o.commissionAmount!==null) return Math.max(0, moneyRound2(Number(o.commissionAmount)||0));
+  if(o.commissionAccruesSnapshot===false) return 0;
   var b = bizOf(o.biz); if(!b) return 0;
   if(REV_BUY_CATS.indexOf(b.cat)===-1) return 0;
   /* REV-W2: الاشتراك بس لا يراكم عمولة أبدًا — حتى لو كانت نسبة مخزنة. */
   if(typeof revHasComm === 'function' && !revHasComm(b)) return 0;
-  /* R3-D502: العرض يطابق مستحق الخادم (finance-buckets orderMoney)
-     بالحرف — العمولة على المحصّل دلوقتي بس:
-     - ملغي/مرفوض: صفر دائمًا.
-     - غير مباع (جديد/بانتظار تأكيد الدفع): صفر — لسه ما اتحصّلش.
-     - COD/كاش موقع: صفر حتى التسليم، وبعده كالمدفوع (النقدية
-       اتحصّلت عند التسليم وpaymentStatus يفضل pending_cod).
-     - أونلاين مباشر: بس لما paymentStatus مدفوع/مسترد (أو paid
-       في مرآة قديمة) — إيصال مُقدَّم لسه مش تحصيل.
-     - R2-D101: على الصافي بعد التراكمي المسترد — الجزئي 50 من
-       200 عمولته على 150 والكلي صفر. */
+  if(b.activationState==='trial') return 0;
   var st = o.serverStatus || o.status || '';
   if(st === 'cancelled' || st === 'rejected') return 0;
   if(['confirmed','preparing','with_courier','on_way','onway','delivered'].indexOf(st) === -1) return 0;
   var method = String(o.payMethod || o.paymentMethod || '');
   var isCod = ['cod','cash_site','cash_on_delivery','cash_on_site'].indexOf(method) > -1;
   var isDirect = ['vodafone','etisalat','orange','instapay','bank','vodafone_cash','etisalat_cash','orange_cash','bank_transfer'].indexOf(method) > -1;
+  /* محفظة/بطاقة/أي طريقة غير مباشرة وغير COD: لا عمولة تقديرية. */
+  if(!isCod && !isDirect) return 0;
+  var total = Math.max(0, Number(o.total)||0);
+  var collected = 0;
   if(isCod){
     if(st !== 'delivered') return 0;
-  }else if(isDirect){
-    if(!(o.paymentStatus === 'paid' || o.paymentStatus === 'refunded' || o.paid)) return 0;
-  }else if(!(o.paid || o.paymentStatus === 'paid')){
-    return 0;
+    collected = total;
+  }else{
+    if(!(o.paymentStatus === 'paid' || o.paymentStatus === 'partially_paid' || o.paymentStatus === 'refunded' || o.paid)) return 0;
+    var split = (o.paymentModeSnapshot==='split_cash' || o.paymentModeSnapshot==='split_online');
+    if(split && st !== 'delivered'){
+      /* عربون الجزئي المحصّل بس (amountDueNow لقطة وقت الإنشاء). */
+      collected = Math.max(0, Number(o.amountDueNow)||0);
+    }else{
+      /* كامل أونلاين: المحصّل التاريخي قد يزيد عن الإجمالي الحالي
+         المخفَّض بقبول جزئي — amountDueNow لقطته. */
+      collected = Math.max(total, Math.max(0, Number(o.amountDueNow)||0));
+    }
   }
-  var net = Math.max(0, moneyRound2((o.total||0) - (Number(o.refundAmount)||0)));
-  return moneyRound2(net * bizCommRate(b) / 100);
+  var net = Math.max(0, moneyRound2(collected - (Number(o.refundAmount)||0)));
+  var rate = (o.commissionRateSnapshot!==undefined && o.commissionRateSnapshot!==null)
+    ? Number(o.commissionRateSnapshot)||0 : bizCommRate(b);
+  return moneyRound2(net * rate / 100);
 }
 /* REV-W2-START — نموذج الإيراد لكل نشاط (W2): اشتراك بس / عمولة بس / الاتنين.
    العقد: Vendor.revenueModel ∈ {subscription, commission, both} (الافتراضي subscription)؛
@@ -29162,16 +29269,44 @@ function vendorSub(b, sub){
     + '<div class="kv"><span>فترة السماح الشهرية</span><b>'+(Number.isInteger(sub.graceDays) ? sub.graceDays+' أيام من أول الشهر — الإيقاف بعدها إن لم يُدفع' : '…')+'</b></div>'
     + '<div class="kv"><span>أيام سماح إضافية ممنوحة من الإدارة</span><b>'+(sub.graceExtra||0)+' يوم'+(dispStatus==='grace' && sub.graceUntil ? ' — سماح حتى '+w4ShortDate(sub.graceUntil) : '')+'</b></div>'
     + '<div class="kv"><span>تنبيهات الدفع المستلمة</span><b>'+(sub.reminders||0)+'</b></div>' : '');
-  if(amt===null){
+  /* Display-audit money: حالة الحساب (مجمّد/موقوف/تجربة/مستحق سابق)
+     تسبق مبلغ الصفر — صفر الشهر الحالي لا يعني «نشط بالكامل» لحساب
+     مجمّد أو عليه متأخرات، وstanding=paid لشهر تجربة/بلا استحقاق
+     لا يعني إن اشتراكًا اتدفع. وإيصال اشتراك pending يقفل زر الدفع
+     حتى لا يدفع التاجر مرتين. */
+  var _frozen = !!((vb && vb.activityFrozen) || b.activityFrozen);
+  var _trial = ((vb && vb.activationState) || b.activationState) === 'trial';
+  var _pendReceipt = (typeof W2_VENDOR_RECEIPTS !== 'undefined' && Array.isArray(W2_VENDOR_RECEIPTS))
+    ? W2_VENDOR_RECEIPTS.filter(function(r){ return r.kind==='subscription' && r.status==='pending'; })[0] : null;
+  var _owedAmt = (vb && vb.subscriptionOwedAmount!=null) ? Number(vb.subscriptionOwedAmount)||0 : null;
+  if(_frozen){
+    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>نشاطك مجمّد دلوقتي</b> — قراءة بس لحد سداد المستحق وفك التجميد من الإدارة'+(amt!==null && amt<=0 ? '، حتى لو مبلغ اشتراكك الحالي صفر' : '')+'.</span></div>';
+  } else if(standing==='suspended'){
+    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('x')+'<span><b>اشتراكك موقوف مؤقتًا</b>'+(amt!==null && amt<=0 ? ' — مبلغك الحالي صفر لكن الإيقاف قائم' : '')+' — تواصل مع الإدارة لاستئنافه.</span></div>';
+  } else if(_trial){
+    h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span><b>انت في فترة تجربة</b>'+(((vb && vb.trialEndsAt) || b.trialEndsAt) ? ' لحد '+w4ShortDate((vb && vb.trialEndsAt) || b.trialEndsAt) : '')+' — مفيش اشتراك مستحق عن أيام التجربة، وده مش «اشتراك مدفوع».</span></div>';
+  } else if(amt===null){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>جاري تحميل مبلغ اشتراكك المعتمد من المنصة…</span></div>';
+  } else if(amt<=0 && (standing==='owed' || standing==='grace')){
+    h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>مبلغ اشتراكك الحالي <b>صفر</b>، لكن عليك مستحقات سابقة'+(_owedAmt ? ' بقيمة '+egp(_owedAmt) : '')+(standing==='grace' ? ' وانت في فترة السماح' : '')+' — راجع «حسابي على المنصة» تحت وسدّدها مع الإدارة.</span></div>';
+  } else if(amt<=0 && !standing){
+    h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>مبلغ اشتراكك المعتمد <b>صفر</b> — جاري تأكيد حالة حسابك من المنصة…</span></div>';
   } else if(amt<=0){
     h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>مالك المنصة اعتمد لك بداية <b>بدون اشتراك</b> (المبلغ صفر بقراره) — حسابك نشط بالكامل ومفيش مبلغ مستحق عليك دلوقتي.</span></div>';
-  } else if(dispStatus==='paid'){
-    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>اشتراكك مدفوع — حسابك نشط بالكامل'+(sub.subscriptionPaidUntil ? '، وشغال لحد '+w4ShortDate(sub.subscriptionPaidUntil) : '')+'. زر الدفع يظهر عند استحقاق الشهر الجديد.</span></div>'
+  } else if(dispStatus==='paid' && sub.subscriptionPaidUntil){
+    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>اشتراكك مدفوع — حسابك نشط بالكامل، وشغال لحد '+w4ShortDate(sub.subscriptionPaidUntil)+'. زر الدفع يظهر عند استحقاق الشهر الجديد.</span></div>'
        + '<div class="form-actions"><button class="btn btn-gold" disabled title="الاشتراك مدفوع دلوقتي">ادفع الاشتراك — غير متاح الآن لأن الاشتراك مدفوع</button></div>';
+  } else if(dispStatus==='paid'){
+    /* standing=paid بلا paidUntil = شهر بلا استحقاق، مش دفع فعلي. */
+    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>مفيش مبلغ اشتراك مستحق عليك دلوقتي — الشهر الحالي بلا استحقاق، وده مش معناه إن اشتراكًا اتدفع.</span></div>';
   }else if(revHasSub(b)){
-    h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>عند الضغط على زر الدفع هنسجّل دفعة اشتراكك — والدفع يكون بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي، ويُنسَّق مع الإدارة.</span></div>'
-       + '<div class="form-actions"><button class="btn btn-gold" onclick="vendorPay()">ادفع الاشتراك — '+egp(amt)+'</button></div>';
+    if(_pendReceipt){
+      h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span><b>إيصال اشتراكك بانتظار تأكيد المالك</b> ('+egp(Number(_pendReceipt.amount)||0)+' — رقم الإيصال: '+esc(_pendReceipt.receiptNumber||'—')+') — متدفعش تاني لحد ما يتأكد أو يترفض.</span></div>'
+         + '<div class="form-actions"><button class="btn btn-gold" disabled title="إيصال بانتظار تأكيد المالك">ادفع الاشتراك — غير متاح لحد تأكيد الإيصال المرسل</button></div>';
+    }else{
+      h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>'+(standing==='none' ? 'لا يوجد اشتراك مسجل لنشاطك بعد — ' : (standing==='grace' ? 'انت في فترة السماح — سدّد قبل انتهائها. ' : ''))+'عند الضغط على زر الدفع هنسجّل دفعة اشتراكك — والدفع يكون بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي، ويُنسَّق مع الإدارة.</span></div>'
+         + '<div class="form-actions"><button class="btn btn-gold" onclick="vendorPay()">ادفع الاشتراك — '+egp(amt)+'</button></div>';
+    }
   }
   if(!revHasSub(b)) h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>نشاطك بنموذج «عمولة بس» — مفيش اشتراك شهري عليك؛ عمولتك المستحقة وطريقة دفعها في بطاقة «عمولة المنصة المستحقة عليك» بالأسفل.</span></div>';
   h += '</section>';
@@ -29240,6 +29375,7 @@ function vendorPay(){
   if(b && !revHasSub(b)){ toast('نشاطك بنموذج «' + revModelLabel(bizRevenueModel(b)) + '» — لا اشتراك شهري عليه.', true); return; }
   var sub = S.subs[VENDOR_BIZ];
   if(sub && sub.status==='paid'){ toast('اشتراك «'+b.name+'» مدفوع بالفعل — ماينفعش تدفعه تاني قبل استحقاق الشهر الجديد.', true); return; }
+  if(typeof W2_VENDOR_RECEIPTS !== 'undefined' && Array.isArray(W2_VENDOR_RECEIPTS) && W2_VENDOR_RECEIPTS.some(function(r){ return r.kind==='subscription' && r.status==='pending'; })){ toast('إيصال اشتراكك المرسل لسه بانتظار تأكيد المالك — متدفعش تاني لحد ما يتأكد أو يترفض.', true); return; }
   var amtNow = bizSubAmount(b);
   if(amtNow===null){ toast('بيانات اشتراكك لسه بتتحمّل من المنصة — حاول بعد لحظات.', true); return; }
   openPayment({refType:'sub', refIds:[VENDOR_BIZ], amount:amtNow, prepaid:true, label:'اشتراك شهري — «'+b.name+'» ('+catOf(b.cat).name+')', biz:VENDOR_BIZ, mine:false, customer:'صاحب نشاط — '+b.name});
@@ -33351,9 +33487,12 @@ function w8RefundTitle(r){
 }
 /* إيجاد طلب استرداد خادم مرتبط بطلب/حجز (بمعرّف الخادم UUID) — بديل S.refunds. */
 function w8RefundForServerId(serverId){
-  var found = null;
-  (W4.refundsMine||[]).forEach(function(x){ if(x.orderId===serverId || x.bookingId===serverId) found = x; });
-  return found;
+  /* Display-audit money: الخادم يرجع GET /refunds/mine بترتيب DESC
+     (الأحدث أولًا) — أول تطابق هو الأحدث؛ الحلقة الكاملة كانت ترجع
+     أقدم طلب (مرفوض قديم يخفي معتمدًا أحدث لنفس الطلب). */
+  var list = W4.refundsMine||[];
+  for(var i=0;i<list.length;i++){ if(list[i].orderId===serverId || list[i].bookingId===serverId) return list[i]; }
+  return null;
 }
 function w3PayDetailHTML(ent, title){
   var d = ent && ent.vendorPaymentDetail;
@@ -35854,11 +35993,14 @@ adminDelivery = function(){
     h += '</div>';
   }
   if(typeof w8CompaniesSectionHTML === 'function') h += w8CompaniesSectionHTML();
-  h += '<div class="sec-head"><h2>مسؤولو التوصيل ومستحقاتهم</h2><span class="line"></span></div><div class="grid stat-grid">';
+  h += '<div class="sec-head"><h2>مسؤولو التوصيل وإجمالي أجور توصيلاتهم المكتملة</h2><span class="line"></span></div><div class="grid stat-grid">';
   (W3.srvCouriers||[]).forEach(function(c){
     var doneT = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; });
     var activeT = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && ['pending','accepted','picked_up','on_way'].indexOf(d.status)>-1; });
-    h += statCard('bike', c.name+' — '+(c.phone||''), W4.ownerDeliveries ? dnDashEgp(dnDashSum(doneT, function(d){ return d.fee; })) : (W4.ownerDeliveriesErr ? null : '…'), W4.ownerDeliveries ? ('مستحقات محققة من '+doneT.length+' توصيلة مكتملة — '+activeT.length+' مهمة نشطة الآن') : 'جاري تحميل مهام التوصيل من المنصة…');
+    /* Display-audit money: مجموع أجور كل التوصيلات المكتملة عبر
+       كل الوقت قبل أي تسوية/دفع — ليس «مستحقات» متبقية (لا بيانات
+       تسويات مندوب في هذا العرض). */
+    h += statCard('bike', c.name+' — '+(c.phone||''), W4.ownerDeliveries ? dnDashEgp(dnDashSum(doneT, function(d){ return d.fee; })) : (W4.ownerDeliveriesErr ? null : '…'), W4.ownerDeliveries ? ('إجمالي أجور '+doneT.length+' توصيلة مكتملة كل الوقت — قبل أي تسوية أو دفع، مش المتبقي المستحق — '+activeT.length+' مهمة نشطة الآن') : 'جاري تحميل مهام التوصيل من المنصة…');
   });
   h += '</div>';
   h += '<div class="sec-head"><h2>مناطق التغطية ورسوم التوصيل (من المنصة)</h2><span class="line"></span></div>';
@@ -38411,7 +38553,13 @@ function w4SubRow(b){
          same value from the vendor object (P17-1c1). */
       var rowSt = (sub && sub.status) || b.subscriptionRowStatus || '';
       var hasSub = !!sub || !!b.subscriptionStanding || amt !== null;
-      if(!hasSub || st === 'none'){ return (sub && (sub.startsAt || sub.endsAt || sub.paidAt)) ? '<span class="pill pill-grace">' + esc(w4SubStatusAr(st === 'none' ? 'grace' : st)) + '</span>' : '<span class="pill pill-late">بلا اشتراك</span>'; }
+      /* Display-audit money: ملغى/تجربة يسبقان standing (شهر التجربة
+         standing=paid بلا دفع، والملغى قد يبقى مدفوع التغطية) —
+         لا «مدفوع» لأيٍّ منهما. وstanding=none مع تواريخ قديمة ليس
+         «فترة سماح» مخترعة: هو بلا اشتراك، والتواريخ في التفاصيل. */
+      if(rowSt === 'cancelled') return '<span class="pill pill-late">اشتراك ملغى</span>';
+      if(((sub && sub.activationState) || b.activationState) === 'trial') return '<span class="pill pill-grace">فترة تجربة</span>';
+      if(!hasSub || st === 'none'){ return '<span class="pill pill-late">بلا اشتراك</span>'; }
       var out = '<span class="pill ' + (st === 'paid' ? 'pill-paid' : (st === 'owed' || st === 'past_due' ? 'pill-late' : (st === 'grace' ? 'pill-grace' : 'pill-susp'))) + '">' + esc(w4SubStatusAr(st)) + '</span>';
       /* Terms live but payment due: show BOTH pills. One label alone
          («مستحق») was read as «no subscription», and «نشط» was never
@@ -40820,7 +40968,7 @@ adminAds = function(){
     pending.forEach(function(a){
       var b = bizOf(a.biz), c = catOf(a.cat);
       h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(a.title) + '</b> <span class="pill pill-new">قيد المراجعة</span><br />'
-        + '<span class="small muted">المعلن: ' + esc(b ? b.name : '') + ' — القسم: ' + esc(c ? c.name : '') + ' — المنطقة: ' + esc(adZoneLabel(a.zone)) + ' — الباقة: ' + esc(adPkgName(a.pkgId)) + ' — ' + egp(a.price) + ' — مدفوع: ' + (a.paidAmount != null ? egp(a.paidAmount) : '—') + ' — اتبعت: ' + esc(a.created || '') + '</span><br />'
+        + '<span class="small muted">المعلن: ' + esc(b ? b.name : '') + ' — القسم: ' + esc(c ? c.name : '') + ' — المنطقة: ' + esc(adZoneLabel(a.zone)) + ' — الباقة: ' + esc(adPkgName(a.pkgId)) + ' — ' + egp(a.price) + ' — ' + dnAdPayText(a) + ' — اتبعت: ' + esc(a.created || '') + '</span><br />'
         + '<span>' + esc(a.text || '') + '</span>' + (a.img ? '<br /><span class="small muted">صورة: ' + esc(a.img) + '</span>' : '')
         + '</div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveAd(\'' + a.id + '\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectAd(\'' + a.id + '\')">رفض مع سبب</button></div></div>';
     });
@@ -40833,7 +40981,7 @@ adminAds = function(){
     (S.adCampaignsAdmin || []).forEach(function(a){
       var b = bizOf(a.biz), c = catOf(a.cat);
       h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(a.title) + '</b> ' + adStatusPill(a) + '<br />'
-        + '<span class="small muted">' + esc(b ? b.name : '') + ' — ' + esc(c ? c.name : '') + ' — ' + esc(zoneName(a.zone)) + ' — ' + esc(adPkgName(a.pkgId)) + ' — ' + egp(a.price) + ' — مدفوع: ' + (a.paidAmount != null ? egp(a.paidAmount) : '—') + (a.startDate ? ' — من ' + esc(a.startDate) + ' إلى ' + esc(a.endDate) : '') + '</span><br />'
+        + '<span class="small muted">' + esc(b ? b.name : '') + ' — ' + esc(c ? c.name : '') + ' — ' + esc(zoneName(a.zone)) + ' — ' + esc(adPkgName(a.pkgId)) + ' — ' + egp(a.price) + ' — ' + dnAdPayText(a) + (a.startDate ? ' — من ' + esc(a.startDate) + ' إلى ' + esc(a.endDate) : '') + '</span><br />'
         + '<span class="small muted">الظهور: ' + fmt(a.impressions || 0) + ' — النقرات: ' + fmt(a.clicks || 0) + ' — معدل التفاعل: ' + adCtr(a) + '%</span>'
         + (a.status === 'rejected' && a.rejectReason ? '<br /><span class="small">سبب الرفض: ' + esc(a.rejectReason) + '</span>' : '')
         + '</div><div class="row-actions">'
@@ -41216,13 +41364,20 @@ mineRefundLine = function(e){
     /* R15: طلب الاسترداد من GET /refunds/mine (بالمعرّف الخادم)، لا من S.refunds. */
     var rr = w8RefundForServerId(e.id) || (e.ent && e.ent._refundSrv ? {requestNumber:(e.ent._refundSrv.requestNumber||''), amount:Number(e.ent._refundSrv.amount||0), ruleLabelAr:(e.ent._refundSrv.ruleLabelAr||''), status:(e.ent._refundSrv.status||'pending'), rejectReason:''} : null);
     if(rr){
-      return '<br /><span class="pill '+(rr.status==='rejected'?'pill-late':(rr.status==='pending'?'pill-conf':'pill-paid'))+'">طلب الاسترداد '+esc(rr.requestNumber||'')+' — '+esc(rr.ruleLabelAr||'')+'</span>'
+      return '<br /><span class="pill '+((rr.status==='rejected'||rr.status==='disputed')?'pill-late':((rr.status==='pending'||rr.status==='cash_pending_admin')?'pill-conf':((rr.status==='approved'||rr.status==='settled_cash'||rr.status==='settled_wallet'||rr.status==='settled_customer')?'pill-paid':'pill-conf')))+'">طلب الاسترداد '+esc(rr.requestNumber||'')+' — '+esc(rr.ruleLabelAr||'')+'</span>'
         + ' ' + w8RefundStatusPill(rr.status)
-        + (rr.status==='approved' ? ' <span class="small muted">اتضاف '+egp(rr.amount||0)+' إلى محفظتك.</span>' : '')
+        + (rr.status==='approved' ? ' <span class="small muted">اتضاف '+egp(rr.amount||0)+' إلى محفظتك'+(rr.remainingBalance!=null && Number(rr.remainingBalance)!==Number(rr.amount||0) ? ' — المتبقي منه: '+egp(rr.remainingBalance) : '')+'.</span>' : '')
         + (rr.status==='rejected' ? ' <span class="small muted">سبب الرفض: '+esc(rr.rejectReason||rr.ruleLabelAr||'—')+'</span>' : '')
+        + (rr.status==='disputed' ? ' <span class="small muted">نزاع مفتوح — بانتظار حسم المالك، والمبلغ مش قابل للصرف دلوقتي.</span>' : '')
+        + (rr.status==='cash_pending_admin' ? ' <span class="small muted">إثبات الدفع كاش بانتظار موافقة الإدارة — المبلغ مش قابل للصرف دلوقتي.</span>' : '')
+        + (rr.status==='settled_wallet' ? ' <span class="small muted">صُرف المبلغ في طلب لاحق من نفس النشاط.</span>' : '')
+        + (rr.status==='settled_customer' ? ' <span class="small muted">أكّدت استلام المبلغ — التسوية خلصت.</span>' : '')
         + (rr.status==='settled_cash' ? ' <span class="small muted">استلمت المبلغ كاش — رصيدك من هذا النشاط صفر.</span>' : '');
     }
-    if(e.refundSrv) return '<br /><span class="pill pill-paid">تم الاسترداد — ' + egp(e.refundSrv.amount || 0) + (e.refundSrv.reason ? ' — ' + esc(e.refundSrv.reason) : '') + '</span>';
+    /* Display-audit money: refundSrv من presentOrder مبلغ معتمد + سبب
+       بس (بلا حالة تسوية ولا متبقٍّ) — لا «تم الاسترداد» بالمبلغ الكلي
+       كأن العميل استلمه كله؛ الحالة الدقيقة في «مدفوعاتي/محفظتي». */
+    if(e.refundSrv) return '<br /><span class="pill pill-conf">استرداد معتمد مسجل على الطلب: ' + egp(e.refundSrv.amount || 0) + (e.refundSrv.reason ? ' — ' + esc(e.refundSrv.reason) : '') + '</span> <span class="small muted">حالة التسوية والمتبقي منه في تبويب «مدفوعاتي».</span>' + (e.refundSrv.status ? ' ' + w8RefundStatusPill(e.refundSrv.status) : '');
     /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: سطر الإلغاء
        في القايمة يذكر مين اللي لغاه والسبب. */
     if(e.cancelSrv) return '<br /><span class="small muted">اتلغى' + (e.cancelSrv.by ? ' — ألغاه ' + esc(e.cancelSrv.by) : '') + (e.cancelSrv.reason ? ' — السبب: ' + esc(cancelReasonLabel(e.cancelSrv.reason)) : '') + '</span>';
@@ -47422,8 +47577,10 @@ function w8CompaniesSectionHTML(){
       + (c.isActive ? '<span class="pill pill-paid">نشطة</span>' : '<span class="pill pill-late">موقوفة</span>')
       + '<br /><span class="small muted">' + ltr(c.phone || '—') + (c.email ? ' — ' + ltr(c.email) : '')
       + ' — النموذج: <b>' + w8CompanyModelLabel(c.revenueModel) + '</b>'
-      + (c.revenueModel !== 'commission' ? ' — اشتراك ' + (dnDashEgp(c.subscriptionAmountMonthly) || 'غير متاح') + '/شهر' : '')
-      + (c.revenueModel !== 'subscription' ? ' — عمولة ' + (dnDashFmt(c.commissionPercent) || 'غير متاح') + '% من أجرة التوصيل' : '')
+      /* Display-audit money: revenueModel=null بلا نموذج محاسبة —
+         لا اشتراك ولا عمولة يُعرضان كأنهما «الاتنين». */
+      + ((c.revenueModel === 'subscription' || c.revenueModel === 'both') ? ' — اشتراك ' + (dnDashEgp(c.subscriptionAmountMonthly) || 'غير متاح') + '/شهر' : '')
+      + ((c.revenueModel === 'commission' || c.revenueModel === 'both') ? ' — عمولة ' + (dnDashFmt(c.commissionPercent) || 'غير متاح') + '% من أجرة التوصيل' : '')
       + '<br />مناديبها: <b>' + (dnDashFmt(c.courierCount) || 'غير متاح') + '</b> — مستحق عليها: <b>' + (dnDashEgp(c.totalDue) || 'غير متاح') + '</b> — مدفوع: <b>' + (dnDashEgp(c.totalPaid) || 'غير متاح') + '</b></span></div>'
       + '<div class="row-actions">'
       + '<button class="btn btn-soft btn-sm" onclick="w8OpenCompanyBilling(\'' + c.id + '\')">كشف الحساب</button>'
@@ -47499,7 +47656,11 @@ function w8OpenCompanyBilling(id){
     else {
       h += '<div class="grid" style="gap:8px;max-height:300px;overflow:auto">';
       months.forEach(function(m){
-        h += '<div class="card row-card"><div class="grow"><b class="t">اشتراك شهري — ' + esc(m.month) + '</b><br /><span class="small muted">' + (Number(m.due) === 0 ? 'مدفوع' : 'مستحق') + ' — مدفوع منه ' + egp(m.paid || 0) + '</span></div><b>' + egp(m.amount) + '</b></div>';
+        /* Display-audit money: due=0 لشهر مبلغه صفر ليس «مدفوع» —
+           مدفوع بس لو مبلغ >0 واتسدد كله، والجزئي باسمه ومتبقيه. */
+        var _mAmt = Number(m.amount)||0, _mPaid = Number(m.paid)||0, _mDue = Number(m.due)||0;
+        var _mLbl = _mAmt<=0 ? 'بلا مبلغ مستحق (صفر)' : (_mDue<=0 ? 'مدفوع' : (_mPaid>0 ? 'مدفوع جزئيًا — المتبقي: '+egp(_mDue) : 'مستحق'));
+        h += '<div class="card row-card"><div class="grow"><b class="t">اشتراك شهري — ' + esc(m.month) + '</b><br /><span class="small muted">' + _mLbl + ' — مدفوع منه ' + egp(_mPaid) + '</span></div><b>' + egp(m.amount) + '</b></div>';
       });
       orders.forEach(function(o){
         h += '<div class="card row-card"><div class="grow"><b class="t">عمولة طلب ' + esc(o.orderNumber || '') + '</b><br /><span class="small muted">' + esc(o.courierName || '') + ' — أجرة ' + egp(o.fee) + ' × ' + o.rate + '% — ' + esc((o.deliveredAt || '').slice(0, 10)) + '</span></div><b>' + egp(o.commission) + '</b></div>';
@@ -52837,9 +52998,13 @@ function wfinTotalsHTML(t, opts){
     + (opts.extra ? statCard('wallet', 'اشتراك مدفوع', dnDashEgp(t.subscription), 'مدفوعات اشتراكات مؤكدة في الفترة') : '')
     + (opts.extra ? statCard('tag', 'إعلانات مدفوعة', dnDashEgp(t.adRevenue), 'إيراد الإعلانات المدفوعة المؤكدة في الفترة') : '')
     + (opts.extra ? statCard('wallet', 'عمولة مسددة للمالك', dnDashEgp(t.commissionSettled), 'عمولات سُددت للمالك فعلًا في الفترة — رقم إخباري، لا يدخل في معادلة الربح') : '')
-    + statCard('wallet', 'الربح', dnDashEgp(t.profit), 'عمولة + اشتراك + إعلانات − عمولة موظفين − تكاليف — المدفوع مال التاجر لا إيراد منصة')
+    /* Display-audit money: ربح المنصة ومعادلته لنطاق المالك/الموظف
+       بس (opts.extra) — لا يظهر في تقرير تاجر/عميل/مندوب. */
+    + (opts.extra ? statCard('wallet', 'الربح', dnDashEgp(t.profit), 'عمولة + اشتراك + إعلانات − عمولة موظفين − تكاليف — المدفوع مال التاجر لا إيراد منصة') : '')
     + '</div>'
-    + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = عمولة (' + _e(t.commission) + ') + اشتراك (' + _e(t.subscription) + ') + إعلانات (' + _e(t.adRevenue) + ') − عمولة موظفين (' + _e(t.employeeCommission) + ') − تكاليف (' + _e(t.costs) + ') = ' + _e(t.profit) + '</b> — المدفوع (' + _e(t.paid) + ') والمسترد (' + _e(t.refunded) + ') أموال تجار لا إيراد/مصروف منصة؛ إجمالي المبالغ (قبل التصفية): ' + _e(t.gross) + '.</p>';
+    + (opts.extra
+      ? '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = عمولة (' + _e(t.commission) + ') + اشتراك (' + _e(t.subscription) + ') + إعلانات (' + _e(t.adRevenue) + ') − عمولة موظفين (' + _e(t.employeeCommission) + ') − تكاليف (' + _e(t.costs) + ') = ' + _e(t.profit) + '</b> — المدفوع (' + _e(t.paid) + ') والمسترد (' + _e(t.refunded) + ') أموال تجار لا إيراد/مصروف منصة؛ إجمالي المبالغ (قبل التصفية): ' + _e(t.gross) + '.</p>'
+      : '<p class="small muted" style="margin:6px 0 14px">إجمالي المبالغ (قبل التصفية): ' + _e(t.gross) + '.</p>');
 }
 function wfinAggTableHTML(title, rows, kind){
   if(!rows || !rows.length) return '';
@@ -53298,7 +53463,7 @@ function wfinCourierTasksHTML(){
     h += '<div class="card row-card"><div class="grow"><b class="t">توصيلة طلب — ' + esc(w4DeliveryCustomerName(d)) + '</b> ' + w3DeliveryPill(d.status) + '<br />'
       + '<span>استلام من: ' + esc(d.vendorName || d.pickupAddress || '') + '</span><br />'
       + '<span>' + icon('pin') + ' التسليم إلى: ' + esc(d.deliveryAddress || '—') + '</span><br />'
-      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — قيمة الطلب: </span><b class="price">' + egp(deliveryPayable(d)) + '</b><span class="muted small"> — أجرك: </span><b>' + egp(Number(d.fee || 0)) + '</b></span>'
+      + '<span class="muted small">الطلب: </span><b>' + esc(d.orderNumber || '') + '</b><span class="muted small"> — قيمة الطلب: </span><b class="price">' + egp(deliveryPayable(d)) + '</b><span class="muted small"> — ' + (d.isPickup ? 'استلام من المتجر — بلا أجر توصيل' : (d.status==='delivered' ? 'أجرك: ' : ((d.status==='cancelled' || d.status==='rejected') ? 'أجرة المهمة الملغاة (لا أجر مستحق): ' : 'الأجر المتوقع عند التسليم: '))) + '</span>' + (d.isPickup ? '' : '<b>' + egp(Number(d.fee || 0)) + '</b>') + '</span>'
       + '</div><div class="row-actions">' + w3CourierTaskActions(d, true) + '</div></div>';
   });
   return h + '</div>';
