@@ -31,12 +31,35 @@
 // the caller stores in the entity's imageUrl column exactly like the
 // base64 data URL it replaces.
 import {
-  Module, Injectable, Controller, Post, Get, Body, UseGuards, UseInterceptors,
-  UploadedFile, BadRequestException, ServiceUnavailableException,
-  BadGatewayException, Inject, Optional, Catch, ArgumentsHost,
-  ExceptionFilter, HttpException, UseFilters, Logger, Param, Query, Res,
-  ForbiddenException, NotFoundException, NestInterceptor, ExecutionContext,
-  CallHandler, CanActivate,
+  Module,
+  Injectable,
+  Controller,
+  Post,
+  Get,
+  Body,
+  UseGuards,
+  UseInterceptors,
+  UploadedFile,
+  BadRequestException,
+  ServiceUnavailableException,
+  BadGatewayException,
+  Inject,
+  Optional,
+  Catch,
+  ArgumentsHost,
+  ExceptionFilter,
+  HttpException,
+  UseFilters,
+  Logger,
+  Param,
+  Query,
+  Res,
+  ForbiddenException,
+  NotFoundException,
+  NestInterceptor,
+  ExecutionContext,
+  CallHandler,
+  CanActivate,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import type { Response as ExpressResponse } from 'express';
@@ -55,7 +78,10 @@ import { readResponseBodyCapped } from '../ssrf-guard';
 /** DI token for the HTTP client so unit tests can substitute a fake
  *  Supabase Storage server without touching the network. */
 export const STORAGE_FETCH_TOKEN = 'R55_STORAGE_FETCH';
-export type StorageFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
+export type StorageFetchFn = (
+  url: string,
+  init?: RequestInit,
+) => Promise<Response>;
 
 /** Audit-resilience (Team O): every Storage call is time-bounded.
  *  Before this, a stalled Supabase Storage endpoint hung the request
@@ -93,7 +119,7 @@ function scalarText(x: unknown): string {
 }
 /** Unknown JSON value as a record, or null for non-objects. */
 function asRecord(x: unknown): Record<string, unknown> | null {
-  return x && typeof x === 'object' ? x as Record<string, unknown> : null;
+  return x && typeof x === 'object' ? (x as Record<string, unknown>) : null;
 }
 
 export function isSensitivePhotoKind(kind: string): boolean {
@@ -106,10 +132,26 @@ export function isSensitivePhotoKind(kind: string): boolean {
  *  بس، ولازم يطابق المعلن. */
 export function sniffImageType(buf: Buffer): string | null {
   if (!buf || buf.length < 3) return null;
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
-    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return 'image/png';
-  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+    return 'image/jpeg';
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  )
+    return 'image/png';
+  if (
+    buf.length >= 12 &&
+    buf.toString('ascii', 0, 4) === 'RIFF' &&
+    buf.toString('ascii', 8, 12) === 'WEBP'
+  )
+    return 'image/webp';
   return null;
 }
 
@@ -119,24 +161,40 @@ export function sniffImageType(buf: Buffer): string | null {
  *  VP8/VP8L/VP8X. null = أبعاد غير مقروءة (تُرفض عند الرفع). */
 export const MAX_PHOTO_DIMENSION = 8000;
 export const MAX_PHOTO_PIXELS = 40_000_000;
-export function sniffImageDimensions(buf: Buffer): { width: number; height: number } | null {
+export function sniffImageDimensions(
+  buf: Buffer,
+): { width: number; height: number } | null {
   if (!buf || buf.length < 12) return null;
   const type = sniffImageType(buf);
   if (type === 'image/png') {
-    if (buf.length < 24 || buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+    if (buf.length < 24 || buf.toString('ascii', 12, 16) !== 'IHDR')
+      return null;
     return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   }
   if (type === 'image/jpeg') {
     let p = 2;
     while (p + 9 < buf.length) {
-      if (buf[p] !== 0xff) { p++; continue; }
+      if (buf[p] !== 0xff) {
+        p++;
+        continue;
+      }
       const marker = buf[p + 1];
-      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { p += 2; continue; }
+      if (
+        marker === 0xd8 ||
+        marker === 0x01 ||
+        (marker >= 0xd0 && marker <= 0xd7)
+      ) {
+        p += 2;
+        continue;
+      }
       const len = buf.readUInt16BE(p + 2);
       if (len < 2) return null;
       // SOF0/SOF1/SOF2 carry the frame size.
       if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
-        return { height: buf.readUInt16BE(p + 5), width: buf.readUInt16BE(p + 7) };
+        return {
+          height: buf.readUInt16BE(p + 5),
+          width: buf.readUInt16BE(p + 7),
+        };
       }
       if (marker === 0xda) return null; // SOS before any SOF
       p += 2 + len;
@@ -175,21 +233,40 @@ export function imageDimensionsSafe(buf: Buffer): boolean {
   // crafted, and the user can re-export/retry. (The sniff comment
   // above always said null = تُرفض عند الرفع — now true.)
   if (!d) return false;
-  return d.width >= 1 && d.height >= 1
-    && d.width <= MAX_PHOTO_DIMENSION && d.height <= MAX_PHOTO_DIMENSION
-    && d.width * d.height <= MAX_PHOTO_PIXELS;
+  return (
+    d.width >= 1 &&
+    d.height >= 1 &&
+    d.width <= MAX_PHOTO_DIMENSION &&
+    d.height <= MAX_PHOTO_DIMENSION &&
+    d.width * d.height <= MAX_PHOTO_PIXELS
+  );
 }
 
 const SIGNED_TTL_MS = 60 * 60 * 1000;
 function signingSecret(): string | null {
-  return process.env.JWT_SECRET?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || null;
+  return (
+    process.env.JWT_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    null
+  );
 }
-export function signPrivatePhoto(bucket: string, path: string, exp: number): string | null {
+export function signPrivatePhoto(
+  bucket: string,
+  path: string,
+  exp: number,
+): string | null {
   const secret = signingSecret();
   if (!secret) return null;
-  return createHmac('sha256', secret).update(`${bucket}/${path}.${exp}`).digest('hex');
+  return createHmac('sha256', secret)
+    .update(`${bucket}/${path}.${exp}`)
+    .digest('hex');
 }
-export function verifyPrivatePhoto(bucket: string, path: string, exp: number, sig: string): boolean {
+export function verifyPrivatePhoto(
+  bucket: string,
+  path: string,
+  exp: number,
+  sig: string,
+): boolean {
   if (!Number.isFinite(exp) || exp < Date.now()) return false;
   const expected = signPrivatePhoto(bucket, path, exp);
   if (!expected || !sig || sig.length !== expected.length) return false;
@@ -219,10 +296,15 @@ export function verifyPrivatePhoto(bucket: string, path: string, exp: number, si
  *  services already authorize the record read itself (order /
  *  booking / dues / notification recipient), so a receipt field
  *  reaching this interceptor was authorized upstream. */
-const SENSITIVE_URL_RE = /https?:\/\/[^\s"'<>]+\/storage\/v1\/object\/(?:public\/)?(photos-private|photos)\/((?:rx|receipt|document)\/[^\s"'<>?#]+)/g;
+const SENSITIVE_URL_RE =
+  /https?:\/\/[^\s"'<>]+\/storage\/v1\/object\/(?:public\/)?(photos-private|photos)\/((?:rx|receipt|document)\/[^\s"'<>?#]+)/g;
 export const SENSITIVE_PHOTO_FIELDS = new Set([
-  'receiptPhotoUrl', 'purchaseReceiptPhotoUrl', 'rxImageDataUrl', 'receiptUrl',
-  'proofImageUrl', 'fileUrl',
+  'receiptPhotoUrl',
+  'purchaseReceiptPhotoUrl',
+  'rxImageDataUrl',
+  'receiptUrl',
+  'proofImageUrl',
+  'fileUrl',
 ]);
 export interface SensitivePhotoScope {
   /** Guard-verified user id (req.user.id) — null/undefined = guest. */
@@ -239,32 +321,48 @@ export function rewriteSensitivePhotoUrls(
 ): unknown {
   if (typeof value === 'string') {
     if (!value.includes('/storage/v1/object/')) return value;
-    return value.replace(SENSITIVE_URL_RE, (_m, bucket: string, path: string) => {
-      if (!authenticated) return '';
-      // Phase3 Team B: only canonical app-issued paths are ever
-      // signed (`<kind>/<uploaderId>/<uuid>.<ext>`). Encoded,
-      // double-slash, dot-segment or nested forms a storage layer
-      // might normalize onto another user's object are stripped,
-      // never signed — even inside a sensitive field.
-      if (!/^(?:rx|receipt|document)\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path)
-        || path.split('/').some((seg) => seg === '.' || seg === '..')) return '';
-      const ownerId = path.split('/')[1];
-      const inSensitiveField = !!scope.fieldKey && SENSITIVE_PHOTO_FIELDS.has(scope.fieldKey);
-      const ownPhoto = !!scope.userId && ownerId === scope.userId;
-      if (!inSensitiveField && !ownPhoto) return '';
-      const exp = Date.now() + SIGNED_TTL_MS;
-      const sig = signPrivatePhoto(bucket, path, exp);
-      if (!sig || !baseUrl) return '';
-      return `${baseUrl}/uploads/private/${path}?b=${bucket}&exp=${exp}&sig=${sig}`;
-    });
+    return value.replace(
+      SENSITIVE_URL_RE,
+      (_m, bucket: string, path: string) => {
+        if (!authenticated) return '';
+        // Phase3 Team B: only canonical app-issued paths are ever
+        // signed (`<kind>/<uploaderId>/<uuid>.<ext>`). Encoded,
+        // double-slash, dot-segment or nested forms a storage layer
+        // might normalize onto another user's object are stripped,
+        // never signed — even inside a sensitive field.
+        if (
+          !/^(?:rx|receipt|document)\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(
+            path,
+          ) ||
+          path.split('/').some((seg) => seg === '.' || seg === '..')
+        )
+          return '';
+        const ownerId = path.split('/')[1];
+        const inSensitiveField =
+          !!scope.fieldKey && SENSITIVE_PHOTO_FIELDS.has(scope.fieldKey);
+        const ownPhoto = !!scope.userId && ownerId === scope.userId;
+        if (!inSensitiveField && !ownPhoto) return '';
+        const exp = Date.now() + SIGNED_TTL_MS;
+        const sig = signPrivatePhoto(bucket, path, exp);
+        if (!sig || !baseUrl) return '';
+        return `${baseUrl}/uploads/private/${path}?b=${bucket}&exp=${exp}&sig=${sig}`;
+      },
+    );
   }
   if (Array.isArray(value)) {
     if (seen.has(value)) return value;
     seen.add(value);
     // Array elements inherit the field they sit under.
-    return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, scope));
+    return value.map((v) =>
+      rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, scope),
+    );
   }
-  if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
+  if (
+    value &&
+    typeof value === 'object' &&
+    !(value instanceof Date) &&
+    !Buffer.isBuffer(value)
+  ) {
     if (seen.has(value)) return value;
     seen.add(value);
     const proto: unknown = Object.getPrototypeOf(value);
@@ -274,13 +372,19 @@ export function rewriteSensitivePhotoUrls(
       // the raw public receipt/rx URL inside notification data.
       const rec = value as Record<string, unknown>;
       for (const [k, v] of Object.entries(rec)) {
-        rec[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, { ...scope, fieldKey: k });
+        rec[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, {
+          ...scope,
+          fieldKey: k,
+        });
       }
       return value;
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, { ...scope, fieldKey: k });
+      out[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, {
+        ...scope,
+        fieldKey: k,
+      });
     }
     return out;
   }
@@ -298,24 +402,35 @@ export interface SignedPhotoRequest {
   protocol?: string;
 }
 export function signedPhotoBaseUrl(
-  req: SignedPhotoRequest | null | undefined, env: NodeJS.ProcessEnv = process.env,
+  req: SignedPhotoRequest | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
 ): string {
   const configured = (env.PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
   if (configured) {
     try {
       const u = new URL(configured);
-      if (u.protocol === 'https:' || u.protocol === 'http:') return `${u.protocol}//${u.host}`;
-    } catch { /* fall through */ }
+      if (u.protocol === 'https:' || u.protocol === 'http:')
+        return `${u.protocol}//${u.host}`;
+    } catch {
+      /* fall through */
+    }
   }
   const railwayDomain = (env.RAILWAY_PUBLIC_DOMAIN ?? '').trim();
   if (/^[a-z0-9.-]+$/i.test(railwayDomain)) return `https://${railwayDomain}`;
   const headerText = (v: string | string[] | undefined): string =>
-    (Array.isArray(v) ? v.join(',') : v ?? '');
-  const proto = headerText(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https')
-    .split(',')[0].trim().toLowerCase();
+    Array.isArray(v) ? v.join(',') : (v ?? '');
+  const proto = headerText(
+    req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https',
+  )
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
   const host = headerText(req?.headers?.host).trim().toLowerCase();
-  if ((proto !== 'https' && proto !== 'http')
-    || !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host)) return '';
+  if (
+    (proto !== 'https' && proto !== 'http') ||
+    !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host)
+  )
+    return '';
   return `${proto}://${host}`;
 }
 
@@ -325,14 +440,24 @@ export function signedPhotoBaseUrl(
  *  بصورتها المخزنة لا برابط موقّع هيموت بعد ساعة. */
 @Injectable()
 export class PrivatePhotoInterceptor implements NestInterceptor {
-  intercept(ctx: ExecutionContext, next: CallHandler<unknown>): Observable<unknown> {
+  intercept(
+    ctx: ExecutionContext,
+    next: CallHandler<unknown>,
+  ): Observable<unknown> {
     const req = ctx.switchToHttp().getRequest<{
-      path?: string; url?: string; method?: string;
-      headers?: Record<string, string | string[] | undefined>; protocol?: string;
-      user?: { id?: unknown }; __dnStrictAuth?: unknown;
+      path?: string;
+      url?: string;
+      method?: string;
+      headers?: Record<string, string | string[] | undefined>;
+      protocol?: string;
+      user?: { id?: unknown };
+      __dnStrictAuth?: unknown;
     }>();
     const path = (req?.path ?? req?.url ?? '').split('?')[0];
-    if ((req?.method ?? '').toUpperCase() === 'POST' && path.endsWith('/uploads/photo')) {
+    if (
+      (req?.method ?? '').toUpperCase() === 'POST' &&
+      path.endsWith('/uploads/photo')
+    ) {
       return next.handle();
     }
     const baseUrl = signedPhotoBaseUrl(req);
@@ -342,9 +467,19 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
     // and signs nothing.
     const userId = typeof req?.user?.id === 'string' ? req.user.id : null;
     const strictAuthed = req?.__dnStrictAuth === true && !!userId;
-    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(
-      data, baseUrl, new WeakSet(), strictAuthed, { userId },
-    )));
+    return next
+      .handle()
+      .pipe(
+        map((data) =>
+          rewriteSensitivePhotoUrls(
+            data,
+            baseUrl,
+            new WeakSet(),
+            strictAuthed,
+            { userId },
+          ),
+        ),
+      );
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -365,7 +500,13 @@ export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
  *  (SENSITIVE_PHOTO_KINDS / SENSITIVE_URL_RE / downloadPrivate) and
  *  legacy rx/ + avatar/ objects stay deletable/listable for reset
  *  cleanup (STORAGE_KIND_PREFIXES) — only new uploads stop. */
-export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'receipt', 'document'] as const;
+export const PHOTO_KINDS = [
+  'product',
+  'vendor',
+  'ad',
+  'receipt',
+  'document',
+] as const;
 export type PhotoKind = (typeof PHOTO_KINDS)[number];
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -413,8 +554,8 @@ function storageConfig(): { url: string; key: string } | null {
     warnedNonJwtKey = true;
     keyLogger.warn(
       'SUPABASE_SERVICE_ROLE_KEY does not look like a legacy JWT service_role key — ' +
-      'paste the LEGACY service_role key from Supabase dashboard → Project Settings → API ' +
-      '(not a publishable/secret key, not the anon key). Storage calls will fail with HTTP 400.',
+        'paste the LEGACY service_role key from Supabase dashboard → Project Settings → API ' +
+        '(not a publishable/secret key, not the anon key). Storage calls will fail with HTTP 400.',
     );
   }
   return cfg;
@@ -434,7 +575,8 @@ function storageConfig(): { url: string; key: string } | null {
  *  non-empty value is rejected (fail closed). Returns the canonical
  *  (trimmed) ref, or null when invalid. Existing stored rows are
  *  never re-validated on read — only new submissions are gated. */
-const DOCUMENT_REF_TAIL_RE = /^([^/]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(jpg|png|webp)$/i;
+const DOCUMENT_REF_TAIL_RE =
+  /^([^/]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(jpg|png|webp)$/i;
 export function parseVerificationDocumentRef(
   fileUrl: unknown,
   allowedUserIds: readonly (string | null | undefined)[],
@@ -448,7 +590,9 @@ export function parseVerificationDocumentRef(
   if (!s.startsWith(prefix)) return null;
   const m = DOCUMENT_REF_TAIL_RE.exec(s.slice(prefix.length));
   if (!m) return null;
-  const allowed = new Set(allowedUserIds.filter((x): x is string => Boolean(x)));
+  const allowed = new Set(
+    allowedUserIds.filter((x): x is string => Boolean(x)),
+  );
   if (!allowed.has(m[1])) return null;
   return s;
 }
@@ -481,7 +625,9 @@ export function isBucketNotFoundBody(bodyText: string): boolean {
   // `code` is the stable identifier Supabase docs tell you to branch on.
   if (parsed.code === 'NoSuchBucket') return true;
   const text = `${scalarText(parsed.error)} ${scalarText(parsed.message)}`;
-  return scalarText(parsed.statusCode) === '404' && /bucket not found/i.test(text);
+  return (
+    scalarText(parsed.statusCode) === '404' && /bucket not found/i.test(text)
+  );
 }
 
 /** Same 400-on-the-wire renderer: creating a bucket that already exists
@@ -498,7 +644,9 @@ export function isBucketAlreadyExistsBody(bodyText: string): boolean {
   if (!parsed) return false;
   if (parsed.code === 'BucketAlreadyExists') return true;
   const text = `${scalarText(parsed.error)} ${scalarText(parsed.message)}`;
-  return scalarText(parsed.statusCode) === '409' && /already exists/i.test(text);
+  return (
+    scalarText(parsed.statusCode) === '409' && /already exists/i.test(text)
+  );
 }
 @Catch()
 export class MulterErrorFilter implements ExceptionFilter {
@@ -506,22 +654,34 @@ export class MulterErrorFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse<ExpressResponse>();
     const code = (exception as { code?: string })?.code;
-    if (code === 'LIMIT_FILE_SIZE' || code === 'LIMIT_FILE_COUNT'
-      || code === 'LIMIT_FIELD_COUNT' || code === 'LIMIT_PART_COUNT') {
+    if (
+      code === 'LIMIT_FILE_SIZE' ||
+      code === 'LIMIT_FILE_COUNT' ||
+      code === 'LIMIT_FIELD_COUNT' ||
+      code === 'LIMIT_PART_COUNT'
+    ) {
       res.status(400).json({
-        statusCode: 400, code: 'photo-too-large',
+        statusCode: 400,
+        code: 'photo-too-large',
         message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
       return;
     }
     if (exception instanceof HttpException) {
       const body = exception.getResponse();
-      res.status(exception.getStatus()).json(
-        typeof body === 'object' && body !== null ? body : { statusCode: exception.getStatus(), message: body },
-      );
+      res
+        .status(exception.getStatus())
+        .json(
+          typeof body === 'object' && body !== null
+            ? body
+            : { statusCode: exception.getStatus(), message: body },
+        );
       return;
     }
-    res.status(500).json({ statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' });
+    res.status(500).json({
+      statusCode: 500,
+      message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى',
+    });
   }
 }
 
@@ -529,15 +689,26 @@ export class MulterErrorFilter implements ExceptionFilter {
  *  `photos` (الجزء بعد `/storage/v1/object/public/photos/` أو بعد
  *  `/storage/v1/object/photos/`). أي رابط آخر (Unsplash، data:،
  *  رابط خارجي) يعطي null — الصورة ليست في الدلو فلا تُحذف. */
-export const CANONICAL_STORAGE_PATH_RE = /^(receipt|product|rx|vendor|ad|avatar|document)\/([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36})\.(jpg|jpeg|png|webp)$/;
-export function extractStoragePath(url: string | null | undefined, expectedOwners?: readonly (string | null | undefined)[]): string | null {
+export const CANONICAL_STORAGE_PATH_RE =
+  /^(receipt|product|rx|vendor|ad|avatar|document)\/([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36})\.(jpg|jpeg|png|webp)$/;
+export function extractStoragePath(
+  url: string | null | undefined,
+  expectedOwners?: readonly (string | null | undefined)[],
+): string | null {
   if (!url || typeof url !== 'string') return null;
-  const m = url.match(/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(.+)$/);
+  const m = url.match(
+    /\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(.+)$/,
+  );
   if (!m) return null;
   const path = m[1].split('?')[0].split('#')[0];
   const cm = CANONICAL_STORAGE_PATH_RE.exec(path);
   if (!cm) return null;
-  if (expectedOwners && expectedOwners.length && !expectedOwners.includes(cm[2])) return null;
+  if (
+    expectedOwners &&
+    expectedOwners.length &&
+    !expectedOwners.includes(cm[2])
+  )
+    return null;
   return path;
 }
 
@@ -546,7 +717,15 @@ export function extractStoragePath(url: string | null | undefined, expectedOwner
  *  longer uploadable (blocker-avatar-rx) but legacy objects under
  *  those prefixes must remain removable/listable so reset cleanup
  *  can still purge them. Do not trim this list to PHOTO_KINDS. */
-export const STORAGE_KIND_PREFIXES = ['receipt/', 'product/', 'rx/', 'vendor/', 'ad/', 'avatar/', 'document/'] as const;
+export const STORAGE_KIND_PREFIXES = [
+  'receipt/',
+  'product/',
+  'rx/',
+  'vendor/',
+  'ad/',
+  'avatar/',
+  'document/',
+] as const;
 
 @Injectable()
 export class UploadsService {
@@ -566,16 +745,20 @@ export class UploadsService {
     // Supabase hung the request (and its socket) indefinitely.
     // Every storage call now aborts at 15 s unless the caller
     // supplied its own signal.
-    return (url, init) => raw(url, {
-      ...init,
-      signal: init?.signal ?? AbortSignal.timeout(15_000),
-    });
+    return (url, init) =>
+      raw(url, {
+        ...init,
+        signal: init?.signal ?? AbortSignal.timeout(15_000),
+      });
   }
 
   /** One bounded Storage call: AbortSignal timeout + any network
    *  rejection mapped to the same 502 photo-storage-error contract
    *  as an HTTP failure (raw cause in the server log only). */
-  private async storageFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  private async storageFetch(
+    url: string,
+    init: RequestInit = {},
+  ): Promise<Response> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), STORAGE_FETCH_TIMEOUT_MS);
     try {
@@ -585,7 +768,8 @@ export class UploadsService {
         `Photo storage request failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );
       throw new BadGatewayException({
-        statusCode: 502, code: 'photo-storage-error',
+        statusCode: 502,
+        code: 'photo-storage-error',
         message: 'تخزين الصور مش متاح دلوقتي — حاول مرة أخرى',
       });
     } finally {
@@ -603,7 +787,8 @@ export class UploadsService {
         text?: () => Promise<string>;
         json?: () => Promise<unknown>;
       };
-      if (typeof partial.text === 'function') return String(await partial.text());
+      if (typeof partial.text === 'function')
+        return String(await partial.text());
       if (typeof partial.json !== 'function') return JSON.stringify(undefined);
       const parsedBody = await partial.json().catch((): unknown => ({}));
       return JSON.stringify(parsedBody);
@@ -612,7 +797,11 @@ export class UploadsService {
     }
   }
 
-  private logStorageErrorText(step: string, status: number, body: string): void {
+  private logStorageErrorText(
+    step: string,
+    status: number,
+    body: string,
+  ): void {
     this.logger.error(
       `Photo storage ${step} failed: HTTP ${status} — ${redactLogString(body.slice(0, 500)) || '(empty body)'}`,
     );
@@ -659,42 +848,63 @@ export class UploadsService {
   private bucketConfigOk(body: unknown, isPublic: boolean): boolean {
     const rec = asRecord(body);
     if (!rec) return false;
-    if (typeof rec.public !== 'boolean' || rec.public !== isPublic) return false;
+    if (typeof rec.public !== 'boolean' || rec.public !== isPublic)
+      return false;
     const limit = rec.file_size_limit;
-    if (limit != null && (typeof limit !== 'number' || limit > MAX_PHOTO_BYTES)) return false;
+    if (limit != null && (typeof limit !== 'number' || limit > MAX_PHOTO_BYTES))
+      return false;
     const mimes = rec.allowed_mime_types;
     if (mimes != null) {
       if (!Array.isArray(mimes)) return false;
       const allowed = new Set(Object.keys(MIME_TO_EXT));
-      if (mimes.some((m: unknown) => typeof m !== 'string' || !allowed.has(m))) return false;
+      if (mimes.some((m: unknown) => typeof m !== 'string' || !allowed.has(m)))
+        return false;
     }
     return true;
   }
 
   private async verifyOrRepairBucket(
-    cfg: { url: string; key: string }, bucket: string, isPublic: boolean, bodyText: string,
+    cfg: { url: string; key: string },
+    bucket: string,
+    isPublic: boolean,
+    bodyText: string,
   ): Promise<void> {
     let body: unknown = null;
-    try { body = JSON.parse(bodyText) as unknown; } catch { /* handled below */ }
+    try {
+      body = JSON.parse(bodyText) as unknown;
+    } catch {
+      /* handled below */
+    }
     if (this.bucketConfigOk(body, isPublic)) return;
-    const put = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
-      method: 'PUT',
-      headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        public: isPublic,
-        file_size_limit: MAX_PHOTO_BYTES,
-        allowed_mime_types: Object.keys(MIME_TO_EXT),
-      }),
-    });
+    const put = await this.storageFetch(
+      `${cfg.url}/storage/v1/bucket/${bucket}`,
+      {
+        method: 'PUT',
+        headers: {
+          ...this.storageHeaders(cfg),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          public: isPublic,
+          file_size_limit: MAX_PHOTO_BYTES,
+          allowed_mime_types: Object.keys(MIME_TO_EXT),
+        }),
+      },
+    );
     if (put.ok) {
-      const recheck = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
-        headers: this.storageHeaders(cfg),
-      });
+      const recheck = await this.storageFetch(
+        `${cfg.url}/storage/v1/bucket/${bucket}`,
+        {
+          headers: this.storageHeaders(cfg),
+        },
+      );
       if (recheck.ok) {
         let reBody: unknown = null;
         try {
           reBody = JSON.parse(await this.readBodyText(recheck)) as unknown;
-        } catch { /* below */ }
+        } catch {
+          /* below */
+        }
         if (this.bucketConfigOk(reBody, isPublic)) return;
       }
     } else {
@@ -704,33 +914,51 @@ export class UploadsService {
       `Photo bucket ${bucket} config is not ${isPublic ? 'public' : 'PRIVATE'} as required and repair failed — refusing upload`,
     );
     throw new BadGatewayException({
-      statusCode: 502, code: 'photo-storage-error',
+      statusCode: 502,
+      code: 'photo-storage-error',
       message: 'إعدادات تخزين الصور مش سليمة — كلّم إدارة المنصة',
     });
   }
 
-  async ensureBucket(bucket: string = PHOTO_BUCKET, isPublic: boolean = true): Promise<void> {
+  async ensureBucket(
+    bucket: string = PHOTO_BUCKET,
+    isPublic: boolean = true,
+  ): Promise<void> {
     const cfg = this.requireConfigured();
-    const get = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
-      headers: this.storageHeaders(cfg),
-    });
+    const get = await this.storageFetch(
+      `${cfg.url}/storage/v1/bucket/${bucket}`,
+      {
+        headers: this.storageHeaders(cfg),
+      },
+    );
     if (get.ok) {
-      await this.verifyOrRepairBucket(cfg, bucket, isPublic, await this.readBodyText(get));
+      await this.verifyOrRepairBucket(
+        cfg,
+        bucket,
+        isPublic,
+        await this.readBodyText(get),
+      );
       return;
     }
     const bodyText = await this.readBodyText(get);
     if (get.status !== 404 && !isBucketNotFoundBody(bodyText)) {
       this.logStorageErrorText('bucket check', get.status, bodyText);
       throw new BadGatewayException({
-        statusCode: 502, code: 'photo-storage-error',
+        statusCode: 502,
+        code: 'photo-storage-error',
         message: `فحص تخزين الصور فشل (HTTP ${get.status}) — حاول مرة أخرى`,
       });
     }
     const created = await this.storageFetch(`${cfg.url}/storage/v1/bucket`, {
       method: 'POST',
-      headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
+      headers: {
+        ...this.storageHeaders(cfg),
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({
-        id: bucket, name: bucket, public: isPublic,
+        id: bucket,
+        name: bucket,
+        public: isPublic,
         file_size_limit: MAX_PHOTO_BYTES,
         allowed_mime_types: Object.keys(MIME_TO_EXT),
       }),
@@ -742,21 +970,31 @@ export class UploadsService {
     if (created.status === 409 || isBucketAlreadyExistsBody(createBody)) {
       // M3: the racing creator's config is unverified — check it
       // like any pre-existing bucket before trusting it.
-      const recheck = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
-        headers: this.storageHeaders(cfg),
-      });
+      const recheck = await this.storageFetch(
+        `${cfg.url}/storage/v1/bucket/${bucket}`,
+        {
+          headers: this.storageHeaders(cfg),
+        },
+      );
       if (!recheck.ok) {
         throw new BadGatewayException({
-          statusCode: 502, code: 'photo-storage-error',
+          statusCode: 502,
+          code: 'photo-storage-error',
           message: 'إعدادات تخزين الصور مش سليمة — كلّم إدارة المنصة',
         });
       }
-      await this.verifyOrRepairBucket(cfg, bucket, isPublic, await this.readBodyText(recheck));
+      await this.verifyOrRepairBucket(
+        cfg,
+        bucket,
+        isPublic,
+        await this.readBodyText(recheck),
+      );
       return;
     }
     this.logStorageErrorText('bucket creation', created.status, createBody);
     throw new BadGatewayException({
-      statusCode: 502, code: 'photo-storage-error',
+      statusCode: 502,
+      code: 'photo-storage-error',
       message: `إنشاء مخزن الصور فشل (HTTP ${created.status}) — حاول مرة أخرى`,
     });
   }
@@ -773,44 +1011,60 @@ export class UploadsService {
    *  via uploadPhoto's default. */
   async assertUploadRate(userId: string) {
     this.limiter ??= sharedLimiter();
-    if (!(await this.limiter.reserve(`upload:${userId}`, 120, 60 * 60 * 1000))) {
+    if (
+      !(await this.limiter.reserve(`upload:${userId}`, 120, 60 * 60 * 1000))
+    ) {
       throw new BadRequestException({
-        statusCode: 429, code: 'photo-rate-limited',
+        statusCode: 429,
+        code: 'photo-rate-limited',
         message: 'رفعت صور كتير في وقت قصير — استنى شوية وحاول تاني',
       });
     }
   }
 
   async uploadPhoto(
-    userId: string, file: UploadedPhotoFile, kind: PhotoKind,
+    userId: string,
+    file: UploadedPhotoFile,
+    kind: PhotoKind,
     opts: { rateAlreadyCounted?: boolean } = {},
   ) {
     // التحقق من النوع والمحتوى قبل فحص التهيئة: ملف متنكّر يُرفض
     // 400 دايمًا، حتى لو التخزين مش مهيأ.
     if (!PHOTO_KINDS.includes(kind)) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-kind', message: 'نوع الصورة غير معروف' });
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'photo-bad-kind',
+        message: 'نوع الصورة غير معروف',
+      });
     }
     const ext = MIME_TO_EXT[file.mimetype];
     if (!ext) {
       throw new BadRequestException({
-        statusCode: 400, code: 'photo-bad-type',
+        statusCode: 400,
+        code: 'photo-bad-type',
         message: 'الصور المقبولة JPEG أو PNG أو WebP بس',
       });
     }
     if (!file.buffer || file.buffer.length === 0) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-empty', message: 'ملف الصورة فاضي' });
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'photo-empty',
+        message: 'ملف الصورة فاضي',
+      });
     }
     // المحتوى الفعلي لازم يكون صورة من الأنواع المقبولة ويطابق
     // النوع المعلن — ملف متنكّر (HTML/SVG/غيره) يُرفض قبل التخزين.
     if (sniffImageType(file.buffer) !== file.mimetype) {
       throw new BadRequestException({
-        statusCode: 400, code: 'photo-bad-content',
+        statusCode: 400,
+        code: 'photo-bad-content',
         message: 'محتوى الملف مش صورة JPEG أو PNG أو WebP صحيحة',
       });
     }
     if (file.size > MAX_PHOTO_BYTES || file.buffer.length > MAX_PHOTO_BYTES) {
       throw new BadRequestException({
-        statusCode: 400, code: 'photo-too-large',
+        statusCode: 400,
+        code: 'photo-too-large',
         message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
     }
@@ -818,7 +1072,8 @@ export class UploadsService {
     // bomb; unreadable dimensions = corrupt/crafted — both refused.
     if (!imageDimensionsSafe(file.buffer)) {
       throw new BadRequestException({
-        statusCode: 400, code: 'photo-dimensions-too-large',
+        statusCode: 400,
+        code: 'photo-dimensions-too-large',
         message: 'الصورة مش مقروءة أو أبعادها كبيرة أوي — جرّب صورة تانية',
       });
     }
@@ -843,7 +1098,8 @@ export class UploadsService {
     if (!res.ok) {
       await this.logStorageError('object upload', res);
       throw new BadGatewayException({
-        statusCode: 502, code: 'photo-storage-error',
+        statusCode: 502,
+        code: 'photo-storage-error',
         message: `رفع الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
       });
     }
@@ -853,7 +1109,9 @@ export class UploadsService {
       url: sensitive
         ? `${cfg.url}/storage/v1/object/${bucket}/${path}`
         : `${cfg.url}/storage/v1/object/public/${bucket}/${path}`,
-      path, bucket, private: sensitive,
+      path,
+      bucket,
+      private: sensitive,
     };
   }
 
@@ -863,17 +1121,33 @@ export class UploadsService {
    *  التخزين غير مهيأ (لا مفاتيح) يعطي 503 مثل الرفع — المتصل
    *  يقرر: إعادة التعيين تكتفي بتسجيل الفشل، وحذف الإيصال/المنتج
    *  يتجاهله بصمت. */
-  async removeObject(path: string): Promise<{ deleted: boolean; path: string }> {
-    if (!path || typeof path !== 'string' || path.includes('..') || path.startsWith('/')) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'مسار التخزين غير صحيح' });
+  async removeObject(
+    path: string,
+  ): Promise<{ deleted: boolean; path: string }> {
+    if (
+      !path ||
+      typeof path !== 'string' ||
+      path.includes('..') ||
+      path.startsWith('/')
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'photo-bad-path',
+        message: 'مسار التخزين غير صحيح',
+      });
     }
     if (!STORAGE_KIND_PREFIXES.some((p) => path.startsWith(p))) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'مسار التخزين لازم يبدأ بنوع صورة معروف' });
+      throw new BadRequestException({
+        statusCode: 400,
+        code: 'photo-bad-path',
+        message: 'مسار التخزين لازم يبدأ بنوع صورة معروف',
+      });
     }
     const cfg = this.requireConfigured();
     const kind = path.split('/')[0];
     const buckets = isSensitivePhotoKind(kind)
-      ? [PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET] : [PHOTO_BUCKET];
+      ? [PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET]
+      : [PHOTO_BUCKET];
     let res: Response | null = null;
     for (const bucket of buckets) {
       res = await this.storageFetch(
@@ -882,33 +1156,49 @@ export class UploadsService {
       );
       if (res.ok) return { deleted: true, path };
       // 404 في دلو = جرّب اللي بعده (كائن قديم في العام / جديد في الخاص).
-      if (res.status !== 404 && buckets.indexOf(bucket) === buckets.length - 1) break;
+      if (res.status !== 404 && buckets.indexOf(bucket) === buckets.length - 1)
+        break;
       if (res.status !== 404) {
         const t = await this.readBodyText(res);
         let missing = false;
         try {
           const j = asRecord(JSON.parse(t) as unknown);
-          missing = j?.code === 'NoSuchObject' || j?.code === 'NotFound'
-            || scalarText(j?.statusCode) === '404';
-        } catch { /* */ }
+          missing =
+            j?.code === 'NoSuchObject' ||
+            j?.code === 'NotFound' ||
+            scalarText(j?.statusCode) === '404';
+        } catch {
+          /* */
+        }
         if (!missing) break;
       }
     }
-    if (!res) throw new BadGatewayException({ statusCode: 502, code: 'photo-storage-error', message: 'مسح الصورة فشل — حاول مرة أخرى' });
+    if (!res)
+      throw new BadGatewayException({
+        statusCode: 502,
+        code: 'photo-storage-error',
+        message: 'مسح الصورة فشل — حاول مرة أخرى',
+      });
     if (res.status === 404) return { deleted: true, path };
     const bodyText = await this.readBodyText(res);
     // R56-F2b: نفس العارض (400 على السلك + الحالة الحقيقية في
     // الجسم) — «غير موجود» قد يصل 400 + NoSuchObject.
     try {
       const parsed = asRecord(JSON.parse(bodyText) as unknown);
-      if (parsed?.code === 'NoSuchObject' || parsed?.code === 'NotFound'
-        || scalarText(parsed?.statusCode) === '404') {
+      if (
+        parsed?.code === 'NoSuchObject' ||
+        parsed?.code === 'NotFound' ||
+        scalarText(parsed?.statusCode) === '404'
+      ) {
         return { deleted: true, path };
       }
-    } catch { /* ليس JSON — يسقط على خطأ التخزين أدناه */ }
+    } catch {
+      /* ليس JSON — يسقط على خطأ التخزين أدناه */
+    }
     this.logStorageErrorText('object delete', res.status, bodyText);
     throw new BadGatewayException({
-      statusCode: 502, code: 'photo-storage-error',
+      statusCode: 502,
+      code: 'photo-storage-error',
       message: `مسح الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
     });
   }
@@ -919,7 +1209,9 @@ export class UploadsService {
    *  في خدمة إعادة التعيين قبل أي تغيير في قاعدة البيانات؛ هذه
    *  الدالة تجمع الفشل فقط، لا تقرر.) التخزين غير المهيأ يعطي
    *  كل المسارات فاشلة بالسبب نفسه. */
-  async removeObjects(paths: string[]): Promise<{ deleted: number; failed: { path: string; reason: string }[] }> {
+  async removeObjects(
+    paths: string[],
+  ): Promise<{ deleted: number; failed: { path: string; reason: string }[] }> {
     const failed: { path: string; reason: string }[] = [];
     let deleted = 0;
     for (const p of [...new Set(paths)]) {
@@ -935,7 +1227,10 @@ export class UploadsService {
         this.logger.error(
           `Storage object delete failed for ${p}: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
         );
-        failed.push({ path: p, reason: arabicDiagnosticError('حذف ملف من التخزين') });
+        failed.push({
+          path: p,
+          reason: arabicDiagnosticError('حذف ملف من التخزين'),
+        });
       }
     }
     return { deleted, failed };
@@ -950,30 +1245,52 @@ export class UploadsService {
     const out: string[] = [];
     const kind = prefix.split('/')[0];
     const buckets = isSensitivePhotoKind(kind)
-      ? [PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET] : [PHOTO_BUCKET];
+      ? [PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET]
+      : [PHOTO_BUCKET];
     for (const bucket of buckets) {
-      try { await this.listBucketObjects(bucket, prefix, out); }
-      catch (e) { if (bucket === buckets[buckets.length - 1] && out.length === 0) throw e; }
+      try {
+        await this.listBucketObjects(bucket, prefix, out);
+      } catch (e) {
+        if (bucket === buckets[buckets.length - 1] && out.length === 0) throw e;
+      }
     }
     return [...new Set(out)];
   }
 
-  private async listBucketObjects(bucket: string, prefix: string, out: string[]): Promise<void> {
+  private async listBucketObjects(
+    bucket: string,
+    prefix: string,
+    out: string[],
+  ): Promise<void> {
     const cfg = this.requireConfigured();
     const walk = async (p: string, depth: number): Promise<void> => {
-      const res = await this.storageFetch(`${cfg.url}/storage/v1/object/list/${bucket}`, {
-        method: 'POST',
-        headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prefix: p, limit: 1000 }),
-      });
+      const res = await this.storageFetch(
+        `${cfg.url}/storage/v1/object/list/${bucket}`,
+        {
+          method: 'POST',
+          headers: {
+            ...this.storageHeaders(cfg),
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ prefix: p, limit: 1000 }),
+        },
+      );
       if (!res.ok) {
-        this.logStorageErrorText('object list', res.status, await this.readBodyText(res));
+        this.logStorageErrorText(
+          'object list',
+          res.status,
+          await this.readBodyText(res),
+        );
         throw new BadGatewayException({
-          statusCode: 502, code: 'photo-storage-error',
+          statusCode: 502,
+          code: 'photo-storage-error',
           message: `عرض الصور فشل (HTTP ${res.status}) — حاول مرة أخرى`,
         });
       }
-      const rows = (await res.json().catch(() => [])) as { name?: string; id?: string | null }[];
+      const rows = (await res.json().catch(() => [])) as {
+        name?: string;
+        id?: string | null;
+      }[];
       for (const row of rows) {
         if (!row?.name) continue;
         const full = `${p}${row.name}`;
@@ -987,15 +1304,22 @@ export class UploadsService {
 
   /** جلب كائن حساس من التخزين بمفتاح الخادم — للبروكسي الموقّع بس.
    *  الدلو من قائمة مغلقة والمسار بأنواع حساسة فقط. */
-  async downloadPrivate(bucket: string, path: string): Promise<{ body: Buffer; contentType: string }> {
+  async downloadPrivate(
+    bucket: string,
+    path: string,
+  ): Promise<{ body: Buffer; contentType: string }> {
     if (bucket !== PHOTO_BUCKET && bucket !== PRIVATE_PHOTO_BUCKET) {
       throw new NotFoundException('الصورة غير موجودة');
     }
     const kind = path.split('/')[0];
     // Phase3 Team B: canonical segments only — no encoded, empty,
     // dot or backslash segments the storage layer could normalize.
-    if (!isSensitivePhotoKind(kind)
-      || !/^(?:rx|receipt|document)\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path)) {
+    if (
+      !isSensitivePhotoKind(kind) ||
+      !/^(?:rx|receipt|document)\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(
+        path,
+      )
+    ) {
       throw new NotFoundException('الصورة غير موجودة');
     }
     const cfg = this.requireConfigured();
@@ -1013,7 +1337,8 @@ export class UploadsService {
     }
     if (!res.ok && res.status >= 500) {
       throw new BadGatewayException({
-        statusCode: 502, code: 'photo-storage-error',
+        statusCode: 502,
+        code: 'photo-storage-error',
         message: 'تخزين الصور مش متاح دلوقتي — حاول مرة أخرى',
       });
     }
@@ -1029,13 +1354,19 @@ export class UploadsService {
         `Photo storage download body failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );
       throw new BadGatewayException({
-        statusCode: 502, code: 'photo-storage-error',
+        statusCode: 502,
+        code: 'photo-storage-error',
         message: 'تخزين الصور مش متاح دلوقتي — حاول مرة أخرى',
       });
     }
     if (!buf) throw new NotFoundException('الصورة غير موجودة');
     const ext = path.split('.').pop()?.toLowerCase();
-    const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    const contentType =
+      ext === 'png'
+        ? 'image/png'
+        : ext === 'webp'
+          ? 'image/webp'
+          : 'image/jpeg';
     return { body: buf, contentType };
   }
 }
@@ -1063,9 +1394,11 @@ export class UploadsController {
   // M3: multer cap now matches the 5 MB service cap (was 10 MB of
   // memory buffering per request) and parts/fields/files are
   // bounded like the import endpoint.
-  @UseInterceptors(FileInterceptor('file', {
-    limits: { fileSize: MAX_PHOTO_BYTES, files: 1, fields: 5, parts: 6 },
-  }))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MAX_PHOTO_BYTES, files: 1, fields: 5, parts: 6 },
+    }),
+  )
   @Post('photo')
   uploadPhoto(
     @CurrentUser() user: AuthedUser,
@@ -1074,11 +1407,14 @@ export class UploadsController {
   ) {
     if (!file) {
       throw new BadRequestException({
-        statusCode: 400, code: 'photo-missing',
+        statusCode: 400,
+        code: 'photo-missing',
         message: 'ارفق ملف صورة في حقل «file»',
       });
     }
-    return this.uploads.uploadPhoto(user.id, file, dto.kind, { rateAlreadyCounted: true });
+    return this.uploads.uploadPhoto(user.id, file, dto.kind, {
+      rateAlreadyCounted: true,
+    });
   }
 
   /** بروكسي الصور الحساسة: رابط موقّع قصير العمر (HMAC + انتهاء)
@@ -1086,16 +1422,24 @@ export class UploadsController {
    *  قراءة السجل أصلًا. بلا توقيع صحيح أو بعد الانتهاء: 403. */
   @Get('private/:kind/:userId/:file')
   async privatePhoto(
-    @Param('kind') kind: string, @Param('userId') userId: string,
+    @Param('kind') kind: string,
+    @Param('userId') userId: string,
     @Param('file') file: string,
-    @Query('b') bucket: string, @Query('exp') exp: string, @Query('sig') sig: string,
+    @Query('b') bucket: string,
+    @Query('exp') exp: string,
+    @Query('sig') sig: string,
     @Res() res: ExpressResponse,
   ) {
     const path = `${kind}/${userId}/${file}`;
     if (!verifyPrivatePhoto(bucket ?? '', path, Number(exp), sig ?? '')) {
-      throw new ForbiddenException('رابط الصورة غير صالح أو منتهي — أعد فتح السجل من التطبيق');
+      throw new ForbiddenException(
+        'رابط الصورة غير صالح أو منتهي — أعد فتح السجل من التطبيق',
+      );
     }
-    const { body, contentType } = await this.uploads.downloadPrivate(bucket, path);
+    const { body, contentType } = await this.uploads.downloadPrivate(
+      bucket,
+      path,
+    );
     res.set({
       'Content-Type': contentType,
       'X-Content-Type-Options': 'nosniff',
