@@ -30,7 +30,10 @@ function ctxWith(src: string, stubs: Record<string, any> = {}): any {
     w3OnlineTotalOf: (o: any) => o.total || 0,
     ...stubs,
   });
-  vm.runInContext(src, ctx);
+  // R1/orders: extracted surfaces may read the central proof helpers.
+  const helpers = src.includes('function dnPayTotalOf')
+    ? '' : slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){');
+  vm.runInContext(helpers + src, ctx);
   return ctx;
 }
 
@@ -99,7 +102,7 @@ describe('listing / employee / ticket / review / receivable / payment maps', () 
     expect(ctx.wrcStatusBadge(null)).not.toContain('badge-green');
   });
   it('payStatusPill: real payment states are never «فاشلة»', () => {
-    const ctx = ctxWith(slice('function payStatusPill', 'function notify('));
+    const ctx = ctxWith(slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') + slice('function payStatusPill', 'function notify('));
     expect(ctx.payStatusPill('paid')).toContain('مدفوعة');
     expect(ctx.payStatusPill('partially_paid')).toContain('جزئيًا');
     expect(ctx.payStatusPill('receipt_submitted')).toContain('إيصال مُرسل');
@@ -113,9 +116,12 @@ describe('listing / employee / ticket / review / receivable / payment maps', () 
 });
 
 describe('dnPaymentStateHTML — truthful owner payment line', () => {
-  const ctx = ctxWith(slice('function payStatusPill', 'function notify('));
+  const ctx = ctxWith(slice('function dnPayTotalOf(ent, hint){', 'function dnTrackModel(o, t, d){') + slice('function payStatusPill', 'function notify('));
   it('confirmed / partial+balance / receipt pending / rejected / cash / unpaid / unknown', () => {
-    expect(ctx.dnPaymentStateHTML({ paymentStatus: 'paid' })).toContain('دفع مؤكد');
+    expect(ctx.dnPaymentStateHTML({ paymentStatus: 'paid', receiptStatus: 'confirmed' })).toContain('دفع مؤكد');
+    // R1: legacy paid alone never proves payment.
+    expect(ctx.dnPaymentStateHTML({ paymentStatus: 'paid' })).toContain('لسه مش مؤكد');
+    expect(ctx.dnPaymentStateHTML({ paymentStatus: 'paid' })).not.toContain('دفع مؤكد');
     const partial = ctx.dnPaymentStateHTML({ paymentStatus: 'partially_paid', balanceDue: 40 });
     expect(partial).toContain('مدفوع جزئيًا');
     expect(partial).toContain('المتبقي 40');
@@ -135,7 +141,7 @@ describe('owner counters count what their label says', () => {
     expect(HTML).toContain("statCard('ball','حجوزات ملاعب', dnDashMirror(S.bookings.filter(function(b){return b.status==='confirmed';})");
     expect(HTML).toContain("return b.status==='confirmed' && _bb && _bb.cat==='outings'");
     expect(HTML).toContain('إجمالي العربونات المدفوعة:');
-    expect(HTML).toContain("t.status!=='cancelled' && (t.paid || t.paymentStatus==='paid' || t.receiptStatus==='confirmed')");
+    expect(HTML).toContain("t.status!=='cancelled' && dnHasConfirmedMoney(t)");
     expect(HTML).not.toContain("S.bookings.filter(function(b){return b.status!=='cancelled';}).length), 'حجوزات مؤكدة");
   });
   it('doctor stats: partial counted separately, legacy pending included', () => {
@@ -149,7 +155,7 @@ describe('order actions / pill / mine grouping', () => {
   const labels = slice('var ORDER_LABELS', '/* ---- Phase 3 helpers ---- */');
   it('orderPill awaiting does not claim a receipt was sent', () => {
     const ctx = ctxWith(labels, { orderStatusLabel: (s: string) => s });
-    expect(ctx.orderPill('awaiting_payment_confirmation')).toContain('بانتظار الدفع وتأكيده');
+    expect(ctx.orderPill('awaiting_payment_confirmation')).toContain('بانتظار الدفع أو تأكيد الإيصال');
     expect(ctx.orderPill('awaiting_payment_confirmation')).not.toContain('استلام');
     expect(ctx.orderPill('x')).toContain('—');
   });
@@ -241,7 +247,7 @@ describe('booking receipts + timeline match the actual state', () => {
     expect(slice('function showTableReceipt', 'function askCancelTable')).toContain('_tbTitle');
     const med = slice('function showMedReceipt', 'function payLineMed');
     expect(med).toContain('_medTitle');
-    expect(med).toContain("a.paid || a.paymentStatus==='paid'");
+    expect(med).toContain("dnIsFullyPaid(a)");
     expect(med).toContain('dnPaymentStateHTML(a)');
     expect(HTML).not.toContain('<h3>تم الحجز بنجاح</h3>');
     expect(HTML).not.toContain('<h3>تم تأكيد موعد الكشف</h3>');

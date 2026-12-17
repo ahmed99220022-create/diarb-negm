@@ -28,6 +28,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between, LessThan } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize, ArrayMaxSize, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
+import { paymentProof } from '../payment-proof';
 import {
   Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
   Delivery, Courier, DeliveryCompany, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,
@@ -3006,6 +3007,8 @@ export class CommerceService {
       // الواجهة تحسب عمولة الصافي منه، وpaymentStatus يبقى
       // 'paid' ما دام جزئيًا.
       refundAmount: o.refundAmount != null ? Number(o.refundAmount) : null,
+      // R1: central display proof — pending/legacy-paid never proves payment.
+      paymentProof: paymentProof(o as never),
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
@@ -12318,6 +12321,8 @@ export class CommerceService {
       payDetailsSnapshot: this.stripPaymentDetailNames(b.payDetailsSnapshot?.details, b.paymentMethod),
       payDetailsChanged: this.payDetailsChanged(b.payDetailsSnapshot, vendor),
       ...this.receiptDeadlineFields(b),
+      // R1: central display proof — pending/legacy-paid never proves payment.
+      paymentProof: paymentProof(b as never),
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -13454,6 +13459,10 @@ export class CommerceService {
     const buyerRows = uIds.length ? await this.users.find({ where: uIds.map((id) => ({ id })) }) : [];
     const buyerById = new Map(buyerRows.map((u) => [u.id, u.fullName ?? null]));
     const rows: Record<string, unknown>[] = [];
+    // R1: «مدفوعاتي»/مدفوعات التاجر تعرض المثبت بس — legacy paid
+    // بلا تأكيد سيرفر (pending/rejected/بلا إيصال) لا يظهر مدفوعًا.
+    bookings = bookings.filter((b) => paymentProof(b as never).fullyPaid);
+    orders = orders.filter((o) => paymentProof(o as never).fullyPaid);
     for (const b of bookings) {
       const r = b.resourceId ? resById.get(b.resourceId) : undefined;
       const p = b.productId ? prodById.get(b.productId) : undefined;

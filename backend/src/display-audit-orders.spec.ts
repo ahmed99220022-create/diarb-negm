@@ -456,7 +456,9 @@ describe('8) w3PayStatusLabel covers every state', () => {
   it('paid+rejected is rejected, never paid; paid+confirmed is paid', () => {
     expect(label({ paymentStatus: 'paid', receiptStatus: 'rejected' })).not.toContain('مدفوع ومؤكد');
     expect(label({ paymentStatus: 'paid', receiptStatus: 'confirmed' })).toContain('مدفوع ومؤكد');
-    expect(label({ paymentStatus: 'paid', receiptStatus: null })).toContain('مدفوع ومؤكد');
+    // R1: legacy paid alone (no receipt) is unproven, never مدفوع ومؤكد.
+    expect(label({ paymentStatus: 'paid', receiptStatus: null })).not.toContain('مدفوع ومؤكد');
+    expect(label({ paymentStatus: 'paid', receiptStatus: null })).toContain('لسه مش مؤكد');
   });
 });
 
@@ -522,7 +524,8 @@ describe('10) mirrors: paid+pending / paid+rejected never display as paid', () =
   });
 
   it('structural: every mirror paid flag carries the pending+rejected guard', () => {
-    const guards = HTML.match(/paymentStatus==='paid' && [a-z]+\.receiptStatus!=='pending' && [a-z]+\.receiptStatus!=='rejected'/g) || [];
+    // R1: the guard is the one central proof rule now.
+    const guards = HTML.match(/paid:dnIsFullyPaid\([ob]\)|var paid = dnIsFullyPaid\(b\);/g) || [];
     expect(guards.length).toBeGreaterThanOrEqual(5);
     expect(HTML).not.toContain("paid:o.paymentStatus==='paid'");
     expect(HTML).not.toContain('var paid = b.paymentStatus===\'paid\';');

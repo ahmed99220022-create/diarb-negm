@@ -34,6 +34,7 @@ import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
 import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, IsBoolean, Min, Max, ArrayMaxSize, MaxLength } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import { paymentProof } from '../payment-proof';
 import {
   Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
   Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
@@ -3242,6 +3243,9 @@ export class OpsService {
         receiptMethod: o.receiptMethod ?? null,
         receiptStatus: o.receiptStatus ?? null,
         paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus,
+        walletCreditApplied: Number(o.walletCreditApplied ?? 0),
+        receiptConfirmedAt: o.receiptConfirmedAt ?? null,
+        paymentProof: paymentProof(o as never),
         createdAt: o.createdAt,
         timeline: hist.map((h) => ({ status: h.status, at: h.createdAt, note: h.note ?? null })),
         // Ahmed 2026-12-09 — الإلغاء يلغي الطلب كامل، ويتكتب جنبه
@@ -3282,6 +3286,12 @@ export class OpsService {
         receiptMethod: b.receiptMethod ?? null,
         receiptStatus: b.receiptStatus ?? null,
         paymentMethod: b.paymentMethod, paymentStatus: b.paymentStatus,
+        paidAmount: Number(b.paidAmount ?? 0),
+        paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+        paidCashAmount: Number(b.paidCashAmount ?? 0),
+        depositPaid: Number(b.depositPaid ?? 0),
+        receiptConfirmedAt: b.receiptConfirmedAt ?? null,
+        paymentProof: paymentProof(b as never),
         date: b.date, startTime: b.startTime, endTime,
         emergencyRecovery: b.emergencyRecovery ?? null,
         durationMinutes, slotMinutes,

@@ -24,7 +24,9 @@ function loadLabel(): (ent: any) => string {
     console,
     methodLabel: (m: string) => m,
   });
-  vm.runInContext(HTML.slice(a, b), ctx);
+  const ha = HTML.indexOf('function dnPayTotalOf(ent, hint){');
+  const hb = HTML.indexOf('function dnTrackModel(o, t, d){', ha);
+  vm.runInContext(HTML.slice(ha, hb) + HTML.slice(a, b), ctx);
   return ctx.w3PayStatusLabel;
 }
 
@@ -53,22 +55,25 @@ describe('P1 pending receipt never displays as confirmed', () => {
     expect(label({ paymentStatus: 'partially_paid' })).toContain('مدفوع جزئيًا');
   });
 
-  it('genuinely paid (confirmed/no receipt) still reads مدفوع', () => {
-    expect(label({ paymentStatus: 'paid', receiptStatus: 'confirmed' })).toBe('مدفوع');
-    expect(label({ paymentStatus: 'paid' })).toBe('مدفوع');
+  it('genuinely paid (confirmed receipt) reads مدفوع ومؤكد; legacy paid alone does not (R1)', () => {
+    expect(label({ paymentStatus: 'paid', receiptStatus: 'confirmed' })).toContain('مدفوع ومؤكد');
+    expect(label({ paymentStatus: 'paid' })).toContain('لسه مش مؤكد');
+    expect(label({ paymentStatus: 'paid' })).not.toContain('مدفوع ومؤكد');
   });
 
   it('mirrors derive paid only when receipt is not pending', () => {
     expect(HTML).not.toContain("paid:o.paymentStatus==='paid'");
     expect(HTML).not.toContain("paid:(b.paymentStatus==='paid')");
     expect(HTML).not.toContain("var paid = b.paymentStatus==='paid';");
-    const guarded = HTML.match(/paymentStatus==='paid' && [ob]\.receiptStatus!=='pending'/g) || [];
+    // R1: mirrors derive paid from the one central proof rule.
+    const guarded = HTML.match(/paid:dnIsFullyPaid\([ob]\)|var paid = dnIsFullyPaid\(b\);/g) || [];
     // order + rx + orphan booking + booking + service booking mirrors
     expect(guarded.length).toBeGreaterThanOrEqual(5);
   });
 
   it('pay-plan and tracking lines guard the paid branch on pending receipt', () => {
-    expect(HTML).toContain("} else if((ent.paid || ps==='paid') && ent.receiptStatus!=='pending'){");
-    expect(HTML).toContain("if((o.paid || o.paymentStatus==='paid') && o.receiptStatus!=='pending')");
+    // R1: pay-plan and tracking paid branches read the central rule.
+    expect(HTML).toContain("} else if(dnIsFullyPaid(ent)){");
+    expect(HTML).toContain("if(dnIsFullyPaid(o))");
   });
 });

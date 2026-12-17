@@ -25,12 +25,14 @@ const egp = (n: any) => `${Number(n) || 0} ج.م`;
 describe('refund status display (refundBtnHTML / mineRefundLine)', () => {
   function btn(status: string, extra: any = {}): string {
     const factory = new Function(
-      'w8RefundForServerId', 'S', 'esc', 'egp', 'refundAmountFor',
-      `${extractFn('refundBtnHTML')}; return refundBtnHTML;`);
+      'w8RefundForServerId', 'S', 'esc', 'egp', 'refundAmountFor', 'dnEnrichFromMirror',
+      'dnPayTotalOf', 'dnReceiptPending', 'dnReceiptRejected', 'dnPaymentProof',
+      'dnConfirmedPaidAmount', 'dnHasConfirmedMoney', 'dnIsFullyPaid',
+      `${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('refundBtnHTML')}; return refundBtnHTML;`);
     const fn = factory(
       () => ({ requestNumber: 'RF-1', status, amount: 100, rejectReason: 'سبب', ...extra }),
-      { refunds: [] }, esc, egp, () => 0);
-    return fn('order', { id: 'o1', serverId: 'srv1', paid: true });
+      { refunds: [] }, esc, egp, () => 0, (e: any) => e);
+    return fn('order', { id: 'o1', serverId: 'srv1', paid: true, paymentStatus: 'paid', receiptStatus: 'confirmed', total: 100 });
   }
   it('settled/cash-pending states are not «رُفض»', () => {
     expect(btn('cash_pending_admin')).toContain('بانتظار موافقة الإدارة');
@@ -86,7 +88,7 @@ describe('commForOrder estimate corrections (no server commission field)', () =>
   function comm(order: any, bizOverride?: any): number {
     const factory = new Function(
       'bizOf', 'REV_BUY_CATS', 'revHasComm', 'bizCommRate',
-      `${extractFn('moneyRound2')}\n${extractFn('commForOrder')}; return commForOrder;`);
+      `${extractFn('moneyRound2')}\n${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('commForOrder')}; return commForOrder;`);
     const fn = factory(
       () => bizOverride ?? { id: 'b1', cat: 'food' },
       ['food', 'fashion', 'mobiles', 'pharmacy', 'grocery', 'shops'],
@@ -113,14 +115,14 @@ describe('commForOrder estimate corrections (no server commission field)', () =>
       { status: 'delivered', payMethod: 'instapay', paymentStatus: 'paid', paid: true },
       { id: 'b1', cat: 'food', activationState: 'trial' })).toBe(0);
     expect(comm({
-      status: 'confirmed', payMethod: 'instapay', paymentStatus: 'paid',
+      status: 'confirmed', payMethod: 'instapay', paymentStatus: 'paid', receiptStatus: 'confirmed',
       paid: true, total: 200, refundAmount: 50,
     })).toBe(15);
   });
   it('server fields win when present; card labels the number تقديري', () => {
     expect(comm({ status: 'delivered', payMethod: 'wallet', paymentStatus: 'paid', paid: true, commissionAmount: 7 })).toBe(7);
     expect(comm({ status: 'delivered', payMethod: 'instapay', paymentStatus: 'paid', paid: true, commissionAccruesSnapshot: false })).toBe(0);
-    expect(comm({ status: 'delivered', payMethod: 'instapay', paymentStatus: 'paid', paid: true, commissionRateSnapshot: 5 })).toBe(15);
+    expect(comm({ status: 'delivered', payMethod: 'instapay', paymentStatus: 'paid', receiptStatus: 'confirmed', paid: true, commissionRateSnapshot: 5 })).toBe(15);
     expect(HTML).toContain('رقم تقديري بالنّسبة الحالية');
     expect(HTML).toContain('الرقم النهائي في كشف عمولة المنصة الشهري');
     expect(HTML).not.toContain('— صافي مستحق النشاط من الطلب: </span>');

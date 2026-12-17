@@ -58,7 +58,7 @@ describe('R3-D502 — commForOrder يطابق مستحق الخادم', () => {
   function comm(order: Record<string, unknown>, bizOverride?: any): number {
     const factory = new Function(
       'bizOf', 'REV_BUY_CATS', 'revHasComm', 'bizCommRate',
-      `${extractFn('moneyRound2')}\n${extractFn('commForOrder')};`
+      `${extractFn('moneyRound2')}\n${extractFn('dnPayTotalOf')}\n${extractFn('dnReceiptPending')}\n${extractFn('dnReceiptRejected')}\n${extractFn('dnPaymentProof')}\n${extractFn('dnConfirmedPaidAmount')}\n${extractFn('dnHasConfirmedMoney')}\n${extractFn('dnIsFullyPaid')}\n${extractFn('commForOrder')};`
       + ' return commForOrder;',
     );
     const fn = factory(
@@ -95,11 +95,11 @@ describe('R3-D502 — commForOrder يطابق مستحق الخادم', () => {
     })).toBe(0);
     expect(comm({
       status: 'confirmed', payMethod: 'instapay',
-      paymentStatus: 'paid', paid: true, total: 400,
+      paymentStatus: 'paid', receiptStatus: 'confirmed', paid: true, total: 400,
     })).toBe(40);
     expect(comm({
       status: 'delivered', payMethod: 'vodafone_cash',
-      paymentStatus: 'paid', paid: true, total: 400,
+      paymentStatus: 'paid', receiptStatus: 'confirmed', paid: true, total: 400,
     })).toBe(40);
   });
   it('ملغي/مرفوض صفر حتى لو كان مدفوعًا، والكلي المسترد صفر', () => {
@@ -122,7 +122,7 @@ describe('R3-D502 — commForOrder يطابق مستحق الخادم', () => {
   });
   it('جزئي على الصافي: 200 واسترداد 50 عمولته 15 (R2-D101 محفوظة)', () => {
     expect(comm({
-      status: 'confirmed', payMethod: 'instapay', paymentStatus: 'paid',
+      status: 'confirmed', payMethod: 'instapay', paymentStatus: 'paid', receiptStatus: 'confirmed',
       paid: true, total: 200, refundAmount: 50,
     })).toBe(15);
     expect(comm({
