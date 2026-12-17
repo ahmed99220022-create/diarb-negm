@@ -110,6 +110,7 @@ FILES=(
   emergency-recovery.sql
   translation-lifecycle.sql
   gap-ops-d-delivery-snapshots.sql
+  gap-ops-e-past-booking-columns.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )
