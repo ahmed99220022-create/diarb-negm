@@ -354,3 +354,35 @@ implied-eval typing, unused-var omissions.
   (subscription-scheduler.service, content-i18n, common, rbac,
   main, seed, entities, product-excel + large modules up to
   commerce) + spec files; full lint + gate on final merged SHA.
+
+## Batches 22-24 (continuation)
+- Prettier phased formatting, two files per batch, smallest first
+  (22 unformatted non-spec production files remained after batch
+  21): batch 22 people/subscription-scheduler.service.ts (627) +
+  content-i18n.ts (692); batch 23 common.ts (731) +
+  jobs/jobs.module.ts (756); batch 24 catalog/product-excel.ts
+  (770) + service-requests/service-requests.module.ts (844).
+  Prettier --check clean and eslint exit 0 zero findings on all
+  six. No rule relaxed, no eslint-disable, no wholesale reformat.
+- Non-prettier findings in the six -> 0: subscription-scheduler
+  ds.query/runner.query typed rows (owners/dup/advisory lock);
+  content-i18n slot sentinels built via String.fromCharCode +
+  RegExp (no control-char regex literals, same semantics) and
+  scalarText guard for old-row values; common Arabic-letter check
+  as exact codepoint ranges (no misleading character class, same
+  ranges incl. diacritics); jobs + service-requests scalarIdText
+  for customer/order/booking ids and typed ds.query rows;
+  product-excel BOM as \uFEFF escape (no irregular whitespace).
+- Pre-existing failure fixed: content-i18n.spec string assertions
+  on banners/jobs source broke when those modules were formatted
+  in earlier batches; assertions now whitespace-insensitive
+  regex, same fields verified.
+- Tests: content-i18n + subscription-scheduler 26/26;
+  r61-register-phone + notification-copy + content-i18n 80/80;
+  product-excel + notification-copy + content-i18n 62/62 (single
+  worker, --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: 16 unformatted non-spec production files (main,
+  backup.service, uploads, seed, card-gateway, push, reset,
+  rbac, auth, entities, admin, ops, catalog, finance, people,
+  commerce) + spec files; full lint + gate on final merged SHA.
