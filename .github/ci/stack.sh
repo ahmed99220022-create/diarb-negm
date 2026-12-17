@@ -66,7 +66,7 @@ start-backend)
   SUPABASE_URL="http://127.0.0.1:$STORAGE_PORT" \
   SUPABASE_SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-aaa.bbb.ccc}" \
   NODE_OPTIONS=--max-old-space-size=2048 \
-  PLATFORM_BACKUP_ENABLED=true \
+  PLATFORM_BACKUP_ENABLED=true PLATFORM_BACKUP_NIGHTLY_DISABLED=true \
   BUILD_COMMIT_SHA="${GITHUB_SHA:-${CIRCLE_SHA1:-ci-local}}" \
   env -u DATABASE_URL -u E2E_DB_URL \
   nohup node dist/main.js > "$ROOT/backend.log" 2>&1 < /dev/null &

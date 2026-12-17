@@ -184,4 +184,25 @@ describe('emergency recovery (Ahmed 2026-12-16)', () => {
     ]);
     expect(rows.map((r) => r.createdAt)).toEqual(['c', 'b', 'a']);
   });
+
+  it('recovery TTL is exactly 72h from createdAt, never 1ms over', () => {
+    // من غير now صريحة: لحظتا إنشاء منفصلتان كانتا تزودان 1ms.
+    for (let i = 0; i < 50; i++) {
+      const s = buildRecoveryState({
+        windowId: 'w1',
+        vendorId: 'v1',
+        resourceId: 'd1',
+        resourceNameAr: 'دكتور',
+        originalDate: '2026-12-17',
+        originalStartTime: '11:00',
+        substitutes: [],
+        earliest: null,
+        extraSlots: [],
+        refundAmount: 0,
+      });
+      expect(Date.parse(s.expiresAt!) - Date.parse(s.createdAt)).toBe(
+        72 * 3600000,
+      );
+    }
+  });
 });
