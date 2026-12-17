@@ -35,7 +35,10 @@ describe('slice B — booking refund only-paid cap', () => {
   it('refundBooking uses the canonical helper, no totalPrice fallback', () => {
     const src = read('commerce/commerce.module.ts');
     const start = src.indexOf('async refundBooking(');
-    const body = src.slice(start, start + 4000);
+    // Whole method (preamble grew past the old 4000-char window):
+    // up to the next service method.
+    const end = src.indexOf('\n  async ', start + 10);
+    const body = src.slice(start, end > start ? end : start + 20000);
     expect(body).toContain('const collected = bookingConfirmedPaidAmount(b);');
     expect(body).not.toContain('Number(b.totalPrice)');
   });

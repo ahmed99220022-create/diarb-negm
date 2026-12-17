@@ -156,7 +156,7 @@ describe('audit-perm — reports/finance/company isolation wiring', () => {
   it('admin reports force scope (rows, headline, dues, users counter, CSV)', () => {
     const s = src('admin/admin.module.ts');
     expect(s).toContain('scopedReportOpts');
-    expect(s).toContain('headlineVendorId: (opts as any).__scopeVendorId ?? null');
+    expect(s).toContain('headlineVendorId: opts.__scopeVendorId ?? null');
     expect(s).toContain('vis.users && !scope');
     expect(s).toContain('duesSummary(eff.scopeVendorId ?? null)');
     // Phase8-A: CSV "today" window keeps the caller's report filters

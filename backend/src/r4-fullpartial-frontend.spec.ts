@@ -23,6 +23,9 @@ const egp = (n: any) => Number(n || 0).toFixed(2) + ' ج.م';
 function ctxFor(lang: 'ar' | 'en') {
   const ctx: any = vm.createContext({
     console, egp, esc,
+    // dnPayPlanLineHTML's pay button escapes ids with the page's
+    // escJs (gap-security merge) — provide it like the page does.
+    escJs: (s: any) => esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")),
     dnPick: (ar: string, en: string) => (lang === 'en' ? en || ar : ar || en),
   });
   vm.runInContext(
@@ -117,7 +120,8 @@ describe('R4 CUS-085 transaction card (#mine/orders) full vs partial', () => {
   it('paid and cancelled: no pay action', () => {
     const paid = ar.dnPayPlanLineHTML({
       kind: 'order', amount: 120, status: 'confirmed',
-      ent: { total: 120, serverId: 'ord-4', paid: true, paymentStatus: 'paid' },
+      // R1 proof: 'paid' alone is unproven — confirmed receipt proves it.
+      ent: { total: 120, serverId: 'ord-4', paid: true, paymentStatus: 'paid', receiptStatus: 'confirmed', paidAmount: 120 },
     });
     expect(paid).toContain('الدفع مكتمل');
     expect(paid).not.toContain('data-pay-action');
@@ -193,6 +197,7 @@ describe('R4-PAYMODE srvVendorToBiz carries payment policy to the card', () => {
   function mapperCtx(mirror: any) {
     const ctx: any = vm.createContext({
       console, egp, esc,
+      escJs: (s: any) => esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")),
       S: { catByUuid: { 'cat-1': 'food' } },
       bizOf: (id: string) => (mirror && mirror.id === id ? mirror : null),
       dnPick: (ar: string) => ar,

@@ -331,6 +331,12 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       'courier.rejected', 'courier.suspended',
       'verification_document.approved', 'verification_document.rejected',
       'ad.approved', 'ad.rejected', 'ad.stopped', 'ad.banned',
+      // delegationAction variable (ops): granted/revoked literals
+      // are assignments, not action: — seed them (applied/expired
+      // are literal action: and extracted). Labelled via
+      // emergency_delegation resource + granted/revoked/applied/
+      // expired verbs in the frontend.
+      'emergency_delegation.granted', 'emergency_delegation.revoked',
     ]);
     const templates = new Set<string>();
     const concats = new Set<string>();
@@ -396,6 +402,10 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // صيغة معروفة يعني تعدادًا جديدًا يجب زرعه أعلاه وتسميته
     // قبل أن يمر الاختبار، ولا دمج سلاسل ولا متغير كود جديد
     expect([...templates].sort()).toEqual([
+      // gap-ops F: audit.find QUERY template only — the writes are
+      // the literals commission/subscription.receipt_already_settled
+      // (already extracted + labelled receipt_already_settled).
+      '${kind}.receipt_already_settled',
       'ad.${status}',
       'courier.${status}',
       'report.${dto.action}',
@@ -407,7 +417,8 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     ]);
     expect([...concats]).toEqual([]);
     expect([...varActions].sort()).toEqual([
-      'LOGIN_AUDIT_ACTION', 'opts.auditAction', 'q.action', 'r.action',
+      'LOGIN_AUDIT_ACTION', 'delegationAction', 'opts.auditAction',
+      'q.action', 'r.action',
     ]);
     // D451 دلتا3: الكون الفعلي 223 كودًا محروسًا بالضبط (222
     // قابلًا للوصول + courier.pending_approval الكامنة): 199 من
@@ -422,7 +433,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // 2026-12-11: commission.statement_reconciled) = 235
     // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
     // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
-    expect(codes.size).toBe(270); // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* (batchgaps, ternary literals) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
+    expect(codes.size).toBe(281); // 270 +9 gap-ops/emergency codes since c52c1bd (booking auto_completed_past_due/emergency_proposal_expired/emergency_rejected/no_show, emergency_delegation applied/expired, order delivered_over_courier_forced/refund_unresolvable, pending.escalated — all labelled) +2 emergency_delegation granted/revoked seeded above // +1 emergency_regroup // +3 emergency-recovery extra-slot/choice/waitlisted // +4 captured expansion_center draft/test/activate/rollback; freeze/unfreeze ternary labelled draft/test/activate/freeze/unfreeze/rollback (2026-12-16) // +card credentials_saved/connection_tested wizard // +card refund/dispute codes // +2 card_gateway enabled/disabled captured literally; checkout_* ternary literals labelled in frontend (2026-12-16) // +admin.broadcast +resource.emergency_absence_set/cleared (missing screens + clinic emergency, 2026-12-16) // +vendor_team.permissions_import* (batchgaps, ternary literals) // +admin.config_changed/courier.availability_changed (batch audit, one already counted); union: vendor_team 4; timed_options.updated removed with its registry (option_toggle.set/clear are variable-action, labelled in frontend)
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);

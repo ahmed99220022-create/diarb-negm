@@ -27,10 +27,10 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (560 routes: 559 +1 emergency-regroup; none removed)', () => {
-    expect(inv.summary.total).toBe(560);
+  it('pins the total surface (564 routes: 560 +4 gap-ops escalation/no-show; none removed)', () => {
+    expect(inv.summary.total).toBe(564);
     expect(inv.summary.byMethod).toEqual({
-      POST: 227, GET: 218, PATCH: 57, DELETE: 55, PUT: 3,
+      POST: 231, GET: 218, PATCH: 57, DELETE: 55, PUT: 3,
     });
     expect(inv.summary.controllers).toBe(67);
     expect(inv.summary.duplicates).toEqual([]);
@@ -41,8 +41,10 @@ describe('api-governance: route inventory', () => {
     // +16 required routes above; GET /categories public->optional
     // (guest 18-sections: OptionalJwtGuard still admits anonymous,
     // personalizes when a token is present — not a lockout).
-    expect(inv.summary.byAuth).toEqual({ required: 503, public: 42, optional: 15 });
-    expect(inv.summary.withPermissions).toBe(370);
+    // +4 required gap-ops POSTs (bookings no-show/sweep/waitlist-
+    // escalate + ops escalate-pending), all permission-gated.
+    expect(inv.summary.byAuth).toEqual({ required: 507, public: 42, optional: 15 });
+    expect(inv.summary.withPermissions).toBe(374);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -102,7 +104,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(560);
+    expect(ops).toBe(564);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

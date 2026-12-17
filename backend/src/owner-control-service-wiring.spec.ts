@@ -74,7 +74,7 @@ const auditRepo = () => ({
 });
 
 /** Commerce fake with every repo the delete/refund paths touch. */
-function commerce(actor: Actor, rowVendor: string | null) {
+function commerce(actor: Actor, rowVendor: string | null, deliveryStatus = 'pending') {
   const s: any = Object.create(CommerceService.prototype);
   s.ds = mockDs(actor, {
     transaction: async (cb: any) => cb({
@@ -113,11 +113,12 @@ function commerce(actor: Actor, rowVendor: string | null) {
   };
   s.deliveries = {
     findOne: async () => ({
-      id: ROW, orderId: ROW, status: 'pending', groupOrderIds: [ROW],
+      id: ROW, orderId: ROW, status: deliveryStatus, groupOrderIds: [ROW],
       courierId: null, deliveryCodeLockedAt: new Date(), deliveryCodeAttempts: 5,
     }),
     remove: jest.fn(async () => undefined),
     save: jest.fn(async (x: any) => x),
+    update: jest.fn(async () => ({ affected: 1 })),
   };
   s.refunds = {
     findOne: async () => ({
@@ -167,9 +168,12 @@ describe('commerce deletes: team grant on row vendor only', () => {
   it('deleteDelivery + unlockDeliveryCode: team@A passes, other activity 403', async () => {
     await expect(commerce('team', A).deleteDelivery(ROW, user)).resolves.toMatchObject({ deleted: true });
     await expect(commerce('team', B).deleteDelivery(ROW, user)).rejects.toBeTruthy();
-    await expect(commerce('team', A).unlockDeliveryCode(ROW, user)).resolves.toMatchObject({ unlocked: true });
-    await expect(commerce('team', B).unlockDeliveryCode(ROW, user)).rejects.toBeTruthy();
-    await expect(commerce('owner', B).unlockDeliveryCode(ROW, user)).resolves.toMatchObject({ unlocked: true });
+    // Unlock only a LIVE job (gap-ops D): accepted, not pending —
+    // delete above keeps the pending fixture (accepted = courier
+    // carrying it, undeletable).
+    await expect(commerce('team', A, 'accepted').unlockDeliveryCode(ROW, user)).resolves.toMatchObject({ unlocked: true });
+    await expect(commerce('team', B, 'accepted').unlockDeliveryCode(ROW, user)).rejects.toBeTruthy();
+    await expect(commerce('owner', B, 'accepted').unlockDeliveryCode(ROW, user)).resolves.toMatchObject({ unlocked: true });
   });
 });
 
