@@ -436,3 +436,37 @@ implied-eval typing, unused-var omissions.
 - Remaining: 4 unformatted non-spec production files (catalog,
   finance, people, commerce) + spec files; full lint + gate on
   final merged SHA.
+
+## Batches 31-32 (continuation, last production files)
+- Prettier phased formatting, two files per batch, smallest first
+  (4 unformatted non-spec production files remained after batch
+  30): batch 31 catalog/catalog.module.ts +
+  finance/finance.module.ts; batch 32 people/people.module.ts +
+  commerce/commerce.module.ts. Prettier --check clean (second
+  pass needed around Arabic string width) and eslint exit 0 zero
+  findings on all four. No rule relaxed, no eslint-disable, no
+  wholesale reformat.
+- Non-prettier findings -> 0: finance var bookingList -> typed
+  let declared before the branches, expenseId scalar typeof
+  guard (no [object Object]), query stub returns
+  Promise.resolve instead of async-without-await, typed
+  information_schema query rows; commerce await removed from
+  synchronous presentOrder/presentBooking spreads,
+  legacyOpenMatch synchronous with legacyMatch typed
+  boolean | Promise<boolean>, checkReceiptPayee synchronous
+  (await removed at both callers); people let s -> const.
+- Source pins made whitespace-insensitive in
+  priorities-reports-money.spec (admin/finance formatting broke
+  3 pins, same fields verified).
+- Tests: catalog/finance affected 88/88 (payment-details,
+  product-excel, expenses, budget-receivables,
+  money-reports-fix, priorities-reports-money, report-filters);
+  people/commerce affected 205/205 (money-refund-wallet,
+  vendor-payment-policy, order-idempotency, receipt-antifraud,
+  subscription-math, vendor-dues-payment, vendor-activation,
+  display-audit-orders) (single worker,
+  --experimental-vm-modules); tsc full --noEmit exit 0.
+  Zero fail.
+- Remaining: 0 unformatted non-spec production files (prettier
+  --check over all of src excluding *.spec.ts: clean) + spec
+  files; full lint + gate on final merged SHA.
