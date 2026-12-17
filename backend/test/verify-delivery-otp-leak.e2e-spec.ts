@@ -1,6 +1,9 @@
 // تحقق S1 (جولة 4): سرية كود التسليم في ردود API + سباق تأكيد الكود.
 // DEL-01: رد القبول + قراءات المندوب/التاجر/المالك لا تحمل قيمة الكود.
-// DEL-02: ردود المراحل/الاعتذار/الإسناد/الرفض/إعادة الإسناد كذلك.
+// DEL-02: ردود المراحل/الاعتذار/الإسناد/الرفض/إعادة الإسناد كذلك،
+// والكود يدور مع كل تحرير للمهمة (Gap-ops D): الاعتذار/الرفض/إعادة
+// الإسناد تُبطل الكود الحالي والقبول التالي يُصدر جديدًا للعميل وحده
+// — القديم ميت عند التأكيد والجديد لا يتسرب لغير العميل.
 // DEL-05: 10 محاولات غلط متزامنة تقفل مرة واحدة (لا ضياع عدّاد).
 // DEL-06: 6 تأكيدات صحيحة متزامنة = تسليم واحد وإشعار واحد.
 // الكود يُجلب من حساب العميل فقط (my-orders) ثم يُبحث عن قيمته نصيًا
@@ -200,56 +203,108 @@ describe('S1: سرية كود التسليم + سباق التأكيد (DEL-01/0
     for (const n of custNs) expectNoCode({ data: n.data }, code, 'notif-customer-data');
   });
 
-  it('DEL-02: الاعتذار/الإسناد/الرفض/إعادة الإسناد بعد توليد الكود لا تسرب قيمته', async () => {
+  it('DEL-02: الاعتذار/الإسناد/الرفض/إعادة الإسناد تُبطل الكود وتدوّره بلا تسريب للقديم ولا الجديد', async () => {
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const c1 = await freshCourier();
     const c2 = await freshCourier();
     const admin = await ownerToken();
     const { delivery, vendorTok } = await confirmedDelivery(customer.token, vendor.id, product.id);
+    // بعد تحرير المهمة لا كود فعّال أصلًا — حتى العميل لا يرى قيمة.
+    const expectCodeVoided = async (label: string) => {
+      const mine = await get('/deliveries/my-orders', customer.token);
+      expect(mine.status).toBe(200);
+      const row = (mine.body as any[]).find((d) => d.id === delivery.id);
+      expect(row).toBeTruthy();
+      expect({ label, set: row.deliveryCodeSet, code: row.deliveryCode ?? null })
+        .toEqual({ label, set: false, code: null });
+    };
 
     const acc = await req('POST', `/deliveries/${delivery.id}/accept`, c1.token);
     expect([200, 201]).toContain(acc.status);
-    const code = await customerCode(customer.token, delivery.id);
+    const code1 = await customerCode(customer.token, delivery.id);
+    expectNoCode(acc.body, code1, 'accept');
 
+    // الاعتذار يُبطل كود c1 (Gap-ops D) — لا يرثه المندوب التالي.
     const ap = await req('POST', `/deliveries/${delivery.id}/apologize`, c1.token, { reason: 'ظرف طارئ' });
     expect([200, 201]).toContain(ap.status);
     expect(ap.body.status).toBe('pending');
-    expectNoCode(ap.body, code, 'apologize');
+    expect(ap.body.deliveryCodeSet).toBe(false);
+    expectNoCode(ap.body, code1, 'apologize');
+    await expectCodeVoided('after-apologize');
 
     const pool = await get('/deliveries/pool', c2.token);
     const poolRow = (pool.body as any[]).find((d) => d.id === delivery.id);
     expect(poolRow).toBeTruthy();
-    expectNoCode(poolRow, code, 'pool-after-apologize');
+    expect(poolRow.deliveryCodeSet).toBe(false);
+    expectNoCode(poolRow, code1, 'pool-after-apologize');
 
     const assign = await req('POST', `/deliveries/${delivery.id}/assign`, vendorTok, { courierId: c2.courierId });
     expect([200, 201]).toContain(assign.status);
-    expectNoCode(assign.body, code, 'assign-to-vendor');
+    expect(assign.body.deliveryCodeSet).toBe(false);
+    expectNoCode(assign.body, code1, 'assign-to-vendor');
 
     const rej = await req('POST', `/deliveries/${delivery.id}/reject`, c2.token);
     expect([200, 201]).toContain(rej.status);
-    expectNoCode(rej.body, code, 'reject');
+    expect(rej.body.deliveryCodeSet).toBe(false);
+    expectNoCode(rej.body, code1, 'reject');
+    await expectCodeVoided('after-reject');
 
+    // القبول التالي يُصدر كودًا جديدًا مختلفًا، للعميل وحده.
     const reAcc = await req('POST', `/deliveries/${delivery.id}/accept`, c1.token);
     expect([200, 201]).toContain(reAcc.status);
-    expectNoCode(reAcc.body, code, 're-accept');
-    // الكود نفسه لم يتغير عبر الدورة (سلوك S4 الحالي — موثق لا مُصلح هنا).
-    expect(await customerCode(customer.token, delivery.id)).toBe(code);
+    expect(reAcc.body.deliveryCodeSet).toBe(true);
+    const code2 = await customerCode(customer.token, delivery.id);
+    expect(code2).not.toBe(code1);
+    expectNoCode(reAcc.body, code1, 're-accept-old');
+    expectNoCode(reAcc.body, code2, 're-accept-new');
 
     // c2 رفض العرض قبل كده — إعادة الإسناد له مرفوضة بالتصميم
-    // (S10-D2: الرافض مستبعد من إعادة الإسناد) وبلا تسريب برضه.
+    // (S10-D2: الرافض مستبعد من إعادة الإسناد) وبلا تسريب برضه،
+    // والرفض لا يُبطل الكود الساري.
     const reassignDeclined = await req('POST', `/deliveries/${delivery.id}/reassign`, admin, { courierId: c2.courierId, reason: 'اختبار' });
     expect(reassignDeclined.status).toBe(400);
-    expectNoCode(reassignDeclined.body, code, 'reassign-to-declined');
+    expectNoCode(reassignDeclined.body, code2, 'reassign-to-declined');
+    expect(await customerCode(customer.token, delivery.id)).toBe(code2);
 
+    // إعادة الإسناد الناجحة تُبطل code2 بدورها قبل قبول c3.
     const c3 = await freshCourier();
     const reassign = await req('POST', `/deliveries/${delivery.id}/reassign`, admin, { courierId: c3.courierId, reason: 'اختبار' });
     expect([200, 201]).toContain(reassign.status);
-    expectNoCode(reassign.body, code, 'reassign-to-owner');
+    expect(reassign.body.deliveryCodeSet).toBe(false);
+    expectNoCode(reassign.body, code2, 'reassign-to-owner');
+    await expectCodeVoided('after-reassign');
 
     const acc2 = await req('POST', `/deliveries/${delivery.id}/accept`, c3.token);
     expect([200, 201]).toContain(acc2.status);
-    expectNoCode(acc2.body, code, 'accept-after-reassign');
+    expect(acc2.body.deliveryCodeSet).toBe(true);
+    const code3 = await customerCode(customer.token, delivery.id);
+    expect(code3).not.toBe(code2);
+    expectNoCode(acc2.body, code2, 'accept-after-reassign-old');
+    expectNoCode(acc2.body, code3, 'accept-after-reassign-new');
+
+    // شاهد إيجابي: إشعار العميل يحمل الكود الجديد في النص فقط.
+    const custNs = (await notificationsOf(customer.token))
+      .filter((n) => String(n.data?.deliveryId ?? '') === delivery.id);
+    expect(custNs.some((n) => notifText(n).includes(code3))).toBe(true);
+    for (const n of custNs) expectNoCode({ data: n.data }, code3, 'notif-customer-data-rotated');
+
+    // إثبات الإبطال فعليًا عند التسليم: القديمَان مرفوضان والجديد يسلّم.
+    for (const s of ['picked_up', 'on_way', 'delivered']) {
+      const r = await req('PATCH', `/deliveries/${delivery.id}/status`, c3.token, { status: s });
+      expect([200, 201]).toContain(r.status);
+      expectNoCode(r.body, code3, `stage-${s}`);
+    }
+    // (لو أعاد الإصدار نفس أرقام كود أقدم مصادفةً فهو الكود الجديد
+    // نفسه لا القديم الحي — الإبطال مثبت أصلًا بحالة الفراغ فوق.)
+    for (const [label, old] of [['code1', code1], ['code2', code2]] as const) {
+      if (old === code3) continue;
+      const stale = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customer.token, { code: old });
+      expect({ label, status: stale.status }).toEqual({ label, status: 400 });
+    }
+    const ok = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customer.token, { code: code3 });
+    expect([200, 201]).toContain(ok.status);
+    expect(ok.body.status).toBe('delivered');
   });
 
   it('DEL-05: 10 محاولات غلط متزامنة تقفل الكود مرة واحدة بلا 500 ولا ضياع عدّاد', async () => {
