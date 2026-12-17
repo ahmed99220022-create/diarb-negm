@@ -61,7 +61,7 @@ self.addEventListener('push', function (event) {
     }
   } catch (e) { /* malformed payload: show the default title */ }
   var options = {
-    body: data.body || 'لديك تحديث جديد في ديرب نجم.',
+    body: data.body || 'عندك تحديث جديد في ديرب نجم.',
     // R4-D431: real icons generated from the embedded logo; they ship
     // next to index.html/sw.js via tools/stamp-version.sh (relative to
     // the worker scope, so /diarb-negm/ subpath stays correct).

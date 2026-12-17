@@ -219,7 +219,7 @@ describe('WhatsappService', () => {
   it('عودة الـ Embedded Signup: إلغاء من Meta 200 برسالة إعادة محاولة', () => {
     const p = svc.embeddedSignupReturnPage({ error: 'access_denied', state: 'whatsapp-activation' });
     expect(p.status).toBe(200);
-    expect(p.html).toContain('أُلغيت');
+    expect(p.html).toContain('عملية الربط اتلغت');
   });
 
   it('Phase8-C: تفعيل بتوكن وهاتف بلا سر تطبيق = ممنوع، والتشيك ليست توضح', async () => {
