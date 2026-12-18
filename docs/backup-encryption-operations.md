@@ -98,7 +98,12 @@ activation, throwaway local key (0600 file) only.
   sha256, plaintext sample absent from ciphertext.
 - Restore via `tools/restore-backup.js` into an empty isolated DB
   with `--sha256`: `RESTORE OK`, every table count + content
-  sha256 matched the manifest; independent check: counts and money
+  sha256 matched the manifest. The two backup-storage tables are
+  excluded from every backup by design; the restore tool recreates
+  them empty, RLS on, inside the restore transaction, and
+  `platform-backup.sql` is convergent in `migrations/run-all.sh` —
+  restore then boot needs no manual migration step. Independent
+  check: counts and money
   sums identical (orders total, wallet balances, wallet txns), FK
   orphans 0, RLS 6/6, sample rows identical (incl. the jsonb
   `__bytea_b64` look-alike staying JSON), identity sequence resumed

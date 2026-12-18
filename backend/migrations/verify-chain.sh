@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records every chain file + the 2 convergent files
+#     run-all.sh records every chain file + the convergent files
 #     and skips the chain on the second run (convergent re-runs by
 #     design). Counts are derived from FILES below, never hardcoded.
 #     D-4 future-table proof: a PUBLIC default-privilege grant is
@@ -140,16 +140,24 @@ FILES=(
 )
 
 # FILES above mirrors run-all.sh exactly: its chain FILES followed by
-# its 2 CONVERGENT files (ultimate-db-hardening.sql and
-# audit-append-only.sql, the last two entries). run-all.sh records
-# every one of them in schema_migrations, but on a second run it
-# SKIPs only the chain files — the 2 convergent files re-run by
-# design. Derive the expected counts from the list itself so adding
-# a migration cannot leave stale hardcoded numbers behind (the old
-# 67 rows / 65 skips assertions did exactly that).
-CONVERGENT_COUNT=2
+# its convergent-only files (ultimate-db-hardening.sql and
+# audit-append-only.sql, the last two entries). platform-backup.sql
+# is dual-listed in run-all.sh (chain position for order/checksum
+# immutability + CONVERGENT re-assertion, because its tables are
+# excluded from backups and a restored registry row is not proof
+# they exist), so it already appears in its chain position above.
+# run-all.sh records every one of them in schema_migrations, but on
+# a second run it SKIPs only the chain files — the convergent files
+# re-run by design. Derive the expected counts from the list itself
+# so adding a migration cannot leave stale hardcoded numbers behind
+# (the old 67 rows / 65 skips assertions did exactly that).
+CONVERGENT_COUNT=3
+# Convergent files NOT also in the chain: only these reduce the
+# second-run SKIP count below the registry row count (the
+# dual-listed platform-backup.sql still SKIPs in the chain loop).
+CONVERGENT_ONLY_COUNT=2
 EXPECTED_ROWS=${#FILES[@]}
-EXPECTED_SKIPS=$((EXPECTED_ROWS - CONVERGENT_COUNT))
+EXPECTED_SKIPS=$((EXPECTED_ROWS - CONVERGENT_ONLY_COUNT))
 
 # ---------------------------------------------------------------- test 1: empty DB
 say "TEST 1 — empty DB (no tables): every file exits 0, twice"
@@ -164,8 +172,8 @@ for round in 1 2; do
   done
 done
 # run-all.sh on the empty DB records every FILES entry (chain +
-# 2 convergent = EXPECTED_ROWS), then on the second run skips only
-# the chain files (EXPECTED_SKIPS = rows - 2 convergent re-runs).
+# convergent-only = EXPECTED_ROWS), then on the second run skips
+# only the chain files (EXPECTED_SKIPS = rows - convergent-only).
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
 check "schema_migrations rows after run-all" "$EXPECTED_ROWS" "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
