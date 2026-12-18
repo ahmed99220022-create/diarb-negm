@@ -1,8 +1,13 @@
 // اختبارات وحدة — دوال الاستضافة النقية (بلا Nest وبلا DB).
 import {
-  HOSTING_CREDIT_LIMIT_USD, HOSTING_PROVIDERS, isKnownHostingProvider,
-  estimateHostingUsage, railwayUsageToUsd, normalizeBackendBaseUrl,
-  healthCheckUrl, resetHostingMetricsForTests,
+  HOSTING_CREDIT_LIMIT_USD,
+  HOSTING_PROVIDERS,
+  isKnownHostingProvider,
+  estimateHostingUsage,
+  railwayUsageToUsd,
+  normalizeBackendBaseUrl,
+  healthCheckUrl,
+  resetHostingMetricsForTests,
 } from './hosting-metrics';
 
 describe('hosting — estimate from backend counters', () => {
@@ -57,11 +62,21 @@ describe('hosting — Railway usage to USD', () => {
     });
     expect(out).not.toBeNull();
     expect(out!.usedUsd).toBeCloseTo(30.65, 2);
-    expect(out!.breakdownUsd).toEqual({ cpu: 20, memory: 10, egress: 0.5, disk: 0.15 });
+    expect(out!.breakdownUsd).toEqual({
+      cpu: 20,
+      memory: 10,
+      egress: 0.5,
+      disk: 0.15,
+    });
   });
 
   it('accepts the flat-field shape too', () => {
-    const out = railwayUsageToUsd({ cpuUsage: 4320, memoryUsageGb: 0, networkTxGb: 0, diskUsageGb: 0 });
+    const out = railwayUsageToUsd({
+      cpuUsage: 4320,
+      memoryUsageGb: 0,
+      networkTxGb: 0,
+      diskUsageGb: 0,
+    });
     expect(out).not.toBeNull();
     expect(out!.usedUsd).toBeCloseTo(2, 2);
   });
@@ -69,14 +84,22 @@ describe('hosting — Railway usage to USD', () => {
   it('returns null for anything unparseable (caller falls back to estimate)', () => {
     expect(railwayUsageToUsd(null)).toBeNull();
     expect(railwayUsageToUsd({})).toBeNull();
-    expect(railwayUsageToUsd({ measurements: [{ measurement: 'UNKNOWN', value: 5 }] })).toBeNull();
+    expect(
+      railwayUsageToUsd({
+        measurements: [{ measurement: 'UNKNOWN', value: 5 }],
+      }),
+    ).toBeNull();
     expect(railwayUsageToUsd({ measurements: 'nope' })).toBeNull();
   });
 });
 
 describe('hosting — provider list', () => {
   it('knows railway, render and zeabur — and nothing else', () => {
-    expect(HOSTING_PROVIDERS.map((p) => p.id)).toEqual(['railway', 'render', 'zeabur']);
+    expect(HOSTING_PROVIDERS.map((p) => p.id)).toEqual([
+      'railway',
+      'render',
+      'zeabur',
+    ]);
     expect(isKnownHostingProvider('railway')).toBe(true);
     expect(isKnownHostingProvider('render')).toBe(true);
     expect(isKnownHostingProvider('fly.io')).toBe(false);
@@ -86,14 +109,20 @@ describe('hosting — provider list', () => {
 
 describe('hosting — new-backend URL validation', () => {
   it('accepts a clean public https URL and strips the trailing slash', () => {
-    expect(normalizeBackendBaseUrl('https://myapp.up.railway.app/')).toBe('https://myapp.up.railway.app');
-    expect(normalizeBackendBaseUrl('http://api.example.com')).toBe('http://api.example.com');
+    expect(normalizeBackendBaseUrl('https://myapp.up.railway.app/')).toBe(
+      'https://myapp.up.railway.app',
+    );
+    expect(normalizeBackendBaseUrl('http://api.example.com')).toBe(
+      'http://api.example.com',
+    );
   });
 
   it('rejects paths, queries, credentials and non-http(s)', () => {
     expect(normalizeBackendBaseUrl('https://api.example.com/v1')).toBeNull();
     expect(normalizeBackendBaseUrl('https://api.example.com/?x=1')).toBeNull();
-    expect(normalizeBackendBaseUrl('https://user:pass@api.example.com')).toBeNull();
+    expect(
+      normalizeBackendBaseUrl('https://user:pass@api.example.com'),
+    ).toBeNull();
     expect(normalizeBackendBaseUrl('ftp://api.example.com')).toBeNull();
     expect(normalizeBackendBaseUrl('not a url')).toBeNull();
     expect(normalizeBackendBaseUrl('')).toBeNull();
@@ -106,7 +135,9 @@ describe('hosting — new-backend URL validation', () => {
     expect(normalizeBackendBaseUrl('http://localhost:3000')).toBeNull();
     expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBeNull();
     process.env.LOCAL_DEV = 'true';
-    expect(normalizeBackendBaseUrl('http://localhost:3000')).toBe('http://localhost:3000');
+    expect(normalizeBackendBaseUrl('http://localhost:3000')).toBe(
+      'http://localhost:3000',
+    );
     if (prev === undefined) delete process.env.LOCAL_DEV;
     else process.env.LOCAL_DEV = prev;
   });
@@ -126,7 +157,9 @@ describe('hosting — new-backend URL validation', () => {
       expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBeNull();
       expect(normalizeBackendBaseUrl('http://localhost:3000')).toBeNull();
       process.env.LOCAL_DEV = 'true';
-      expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBe('http://127.0.0.1:3000');
+      expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBe(
+        'http://127.0.0.1:3000',
+      );
       process.env.NODE_ENV = 'production';
       expect(normalizeBackendBaseUrl('http://127.0.0.1:3000')).toBeNull();
       expect(normalizeBackendBaseUrl('http://localhost:3000')).toBeNull();
@@ -139,7 +172,9 @@ describe('hosting — new-backend URL validation', () => {
   });
 
   it('healthCheckUrl appends /health', () => {
-    expect(healthCheckUrl('https://api.example.com')).toBe('https://api.example.com/health');
+    expect(healthCheckUrl('https://api.example.com')).toBe(
+      'https://api.example.com/health',
+    );
   });
 
   it('resetHostingMetricsForTests exists and runs', () => {

@@ -13,45 +13,59 @@
 // claimed all five.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import type { DataSource } from 'typeorm';
 import {
-  enforceRlsOnAllTables, assertRlsEnforcedForBoot,
-  buildRlsDenyPostureSql, buildRlsDefaultPrivilegesSql,
-  RLS_DENY_POLICY_TABLES, type RlsEnforcementResult,
+  enforceRlsOnAllTables,
+  assertRlsEnforcedForBoot,
+  buildRlsDenyPostureSql,
+  buildRlsDefaultPrivilegesSql,
+  RLS_DENY_POLICY_TABLES,
+  type RlsEnforcementResult,
 } from './rls';
 
-function fakeDs(tables: string[], enabled: Set<string>, failAlter: Set<string> = new Set()) {
+function fakeDs(
+  tables: string[],
+  enabled: Set<string>,
+  failAlter: Set<string> = new Set(),
+) {
   const alters: string[] = [];
   const queries: string[] = [];
-  const present = [...new Set(tables)].filter((t) => t !== 'ghost_table').sort();
+  const present = [...new Set(tables)]
+    .filter((t) => t !== 'ghost_table')
+    .sort();
   const ds = {
     entityMetadatas: tables.map((tableName) => ({ tableName })),
-    query: async (sql: string, params?: unknown[]) => {
+    query: (sql: string, params?: unknown[]) => {
       queries.push(sql);
-      if (sql.includes('ALTER DEFAULT PRIVILEGES')) return [];
+      if (sql.includes('ALTER DEFAULT PRIVILEGES')) return Promise.resolve([]);
       if (sql.includes("'supabase_admin'")) {
-        return [{ currentUser: 'backend_owner', roles: [] }];
+        return Promise.resolve([{ currentUser: 'backend_owner', roles: [] }]);
       }
       if (sql.includes('FROM pg_tables')) {
         // Discovery query: every public table actually present.
         if (sql.includes('ORDER BY tablename')) {
-          return present.map((tablename) => ({ tablename }));
+          return Promise.resolve(present.map((tablename) => ({ tablename })));
         }
         const name = params![1] as string;
         // A table synchronize has not created yet has no pg_tables row.
-        if (name === 'ghost_table') return [];
-        return enabled.has(name) ? [{ rowsecurity: true }] : [{ rowsecurity: false }];
+        if (name === 'ghost_table') return Promise.resolve([]);
+        return Promise.resolve(
+          enabled.has(name)
+            ? [{ rowsecurity: true }]
+            : [{ rowsecurity: false }],
+        );
       }
       if (sql.startsWith('ALTER TABLE')) {
         const m = sql.match(/ALTER TABLE "([^"]+)"/);
         const t = m![1];
-        if (failAlter.has(t)) throw new Error('boom');
+        if (failAlter.has(t)) return Promise.reject(new Error('boom'));
         alters.push(sql);
-        return [];
+        return Promise.resolve([]);
       }
-      if (sql.includes('deny_anon_authenticated')) return [];
-      throw new Error('unexpected query: ' + sql);
+      if (sql.includes('deny_anon_authenticated')) return Promise.resolve([]);
+      return Promise.reject(new Error('unexpected query: ' + sql));
     },
-  } as any;
+  } as unknown as DataSource;
   return { ds, alters, queries };
 }
 
@@ -63,8 +77,11 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
     );
     const r = await enforceRlsOnAllTables(ds);
     expect(r).toEqual({
-      tables: 3, alreadyEnabled: 1, enabled: 2,
-      denyPolicies: [], nonEntityProtected: [],
+      tables: 3,
+      alreadyEnabled: 1,
+      enabled: 2,
+      denyPolicies: [],
+      nonEntityProtected: [],
       protectedTables: ['delivery_fee_matrix', 'orders', 'vendors'],
       defaultPrivilegesRevokedFor: ['backend_owner'],
       defaultPrivilegesSkipped: [],
@@ -78,7 +95,11 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
   });
 
   it('a failing ALTER is reported and does not stop the rest', async () => {
-    const { ds, alters } = fakeDs(['a_table', 'b_table', 'c_table'], new Set(), new Set(['b_table']));
+    const { ds, alters } = fakeDs(
+      ['a_table', 'b_table', 'c_table'],
+      new Set(),
+      new Set(['b_table']),
+    );
     const r = await enforceRlsOnAllTables(ds);
     expect(r.enabled).toBe(2);
     expect(r.failed).toEqual(['b_table: boom']);
@@ -94,24 +115,41 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
   // the posture is for ALL public tables, discovered, not listed.
   it('ALL present public tables get deny policy + revokes, auth tables included', async () => {
     const entityTables = [
-      'coupons', 'platform_backups', 'platform_backup_chunks',
-      'auth_sessions', 'auth_refresh_tokens', 'orders', 'users',
+      'coupons',
+      'platform_backups',
+      'platform_backup_chunks',
+      'auth_sessions',
+      'auth_refresh_tokens',
+      'orders',
+      'users',
     ];
-    const present = [...entityTables, 'schema_migrations', 'some_future_table'].sort();
+    const present = [
+      ...entityTables,
+      'schema_migrations',
+      'some_future_table',
+    ].sort();
     const queries: string[] = [];
     const ds = {
       entityMetadatas: entityTables.map((tableName) => ({ tableName })),
-      query: async (sql: string) => {
+      query: (sql: string) => {
         queries.push(sql);
-        if (sql.includes("'supabase_admin'")) return [{ currentUser: 'backend_owner', roles: ['anon', 'authenticated', 'postgres'] }];
-        if (sql.includes('ALTER DEFAULT PRIVILEGES')) return [];
+        if (sql.includes("'supabase_admin'"))
+          return Promise.resolve([
+            {
+              currentUser: 'backend_owner',
+              roles: ['anon', 'authenticated', 'postgres'],
+            },
+          ]);
+        if (sql.includes('ALTER DEFAULT PRIVILEGES'))
+          return Promise.resolve([]);
         if (sql.includes('ORDER BY tablename')) {
-          return present.map((tablename) => ({ tablename }));
+          return Promise.resolve(present.map((tablename) => ({ tablename })));
         }
-        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
-        return [];
+        if (sql.includes('FROM pg_tables'))
+          return Promise.resolve([{ rowsecurity: true }]);
+        return Promise.resolve([]);
       },
-    } as any;
+    } as unknown as DataSource;
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual([]);
     // Log honesty: denyPolicies is exactly the sensitive subset
@@ -133,14 +171,18 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
   });
 
   it('sensitive table absent from DB is not claimed in denyPolicies', async () => {
-    const { ds } = fakeDs(['coupons', 'orders'], new Set(['coupons', 'orders']));
+    const { ds } = fakeDs(
+      ['coupons', 'orders'],
+      new Set(['coupons', 'orders']),
+    );
     const r = await enforceRlsOnAllTables(ds);
     expect(r.denyPolicies).toEqual(['coupons']);
     expect(r.protectedTables).toEqual(['coupons', 'orders']);
     // Production gate must refuse: the other sensitive tables have
     // no proven deny posture.
-    expect(() => assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }))
-      .toThrow(/deny policy not enforced for: platform_backups/);
+    expect(() =>
+      assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }),
+    ).toThrow(/deny policy not enforced for: platform_backups/);
   });
 
   // Phase2 track C: the r35 backup tables copy live receipt/order/
@@ -150,22 +192,25 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
     const queries: string[] = [];
     const ds = {
       entityMetadatas: [{ tableName: 'orders' }],
-      query: async (sql: string) => {
+      query: (sql: string) => {
         queries.push(sql);
-        if (sql.includes("'supabase_admin'")) return [{ currentUser: 'backend_owner', roles: [] }];
-        if (sql.includes('ALTER DEFAULT PRIVILEGES')) return [];
+        if (sql.includes("'supabase_admin'"))
+          return Promise.resolve([{ currentUser: 'backend_owner', roles: [] }]);
+        if (sql.includes('ALTER DEFAULT PRIVILEGES'))
+          return Promise.resolve([]);
         if (sql.includes('ORDER BY tablename')) {
-          return [
+          return Promise.resolve([
             { tablename: 'orders' },
             { tablename: 'orders_r35_backup_20261202' },
             { tablename: 'payment_receipts_r35_backup_20261202' },
             { tablename: 'schema_migrations' },
-          ];
+          ]);
         }
-        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
-        return [];
+        if (sql.includes('FROM pg_tables'))
+          return Promise.resolve([{ rowsecurity: true }]);
+        return Promise.resolve([]);
       },
-    } as any;
+    } as unknown as DataSource;
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual([]);
     expect(r.nonEntityProtected).toEqual([
@@ -179,7 +224,9 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
       'payment_receipts_r35_backup_20261202',
       'schema_migrations',
     ]);
-    const block = queries.find((q) => q.includes('payment_receipts_r35_backup_20261202'))!;
+    const block = queries.find((q) =>
+      q.includes('payment_receipts_r35_backup_20261202'),
+    )!;
     expect(block).toContain('ENABLE ROW LEVEL SECURITY');
     expect(block).toContain('REVOKE ALL ON TABLE public.%I FROM PUBLIC');
     expect(block).toContain('deny_anon_authenticated');
@@ -190,40 +237,51 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
     const queries: string[] = [];
     const ds = {
       entityMetadatas: [{ tableName: 'orders' }, { tableName: 'coupons' }],
-      query: async (sql: string) => {
+      query: (sql: string) => {
         queries.push(sql);
-        if (sql.includes("'supabase_admin'")) return [{ currentUser: 'backend_owner', roles: [] }];
-        if (sql.includes('ALTER DEFAULT PRIVILEGES')) return [];
-        if (sql.includes('ORDER BY tablename')) throw new Error('permission denied');
-        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
-        return [];
+        if (sql.includes("'supabase_admin'"))
+          return Promise.resolve([{ currentUser: 'backend_owner', roles: [] }]);
+        if (sql.includes('ALTER DEFAULT PRIVILEGES'))
+          return Promise.resolve([]);
+        if (sql.includes('ORDER BY tablename'))
+          return Promise.reject(new Error('permission denied'));
+        if (sql.includes('FROM pg_tables'))
+          return Promise.resolve([{ rowsecurity: true }]);
+        return Promise.resolve([]);
       },
-    } as any;
+    } as unknown as DataSource;
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual(['discover-public-tables: permission denied']);
     expect(r.protectedTables).toEqual(['coupons', 'orders']);
-    expect(() => assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }))
-      .toThrow(/discover-public-tables: permission denied/);
+    expect(() =>
+      assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }),
+    ).toThrow(/discover-public-tables: permission denied/);
   });
 
   it('deny-posture SQL failure claims nothing and trips the production gate', async () => {
     const ds = {
       entityMetadatas: [{ tableName: 'coupons' }],
-      query: async (sql: string) => {
-        if (sql.includes("'supabase_admin'")) return [{ currentUser: 'backend_owner', roles: [] }];
-        if (sql.includes('ALTER DEFAULT PRIVILEGES')) return [];
-        if (sql.includes('ORDER BY tablename')) return [{ tablename: 'coupons' }];
-        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
-        if (sql.includes('deny_anon_authenticated')) throw new Error('boom');
-        return [];
+      query: (sql: string) => {
+        if (sql.includes("'supabase_admin'"))
+          return Promise.resolve([{ currentUser: 'backend_owner', roles: [] }]);
+        if (sql.includes('ALTER DEFAULT PRIVILEGES'))
+          return Promise.resolve([]);
+        if (sql.includes('ORDER BY tablename'))
+          return Promise.resolve([{ tablename: 'coupons' }]);
+        if (sql.includes('FROM pg_tables'))
+          return Promise.resolve([{ rowsecurity: true }]);
+        if (sql.includes('deny_anon_authenticated'))
+          return Promise.reject(new Error('boom'));
+        return Promise.resolve([]);
       },
-    } as any;
+    } as unknown as DataSource;
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual(['deny-policies: boom']);
     expect(r.denyPolicies).toEqual([]);
     expect(r.protectedTables).toEqual([]);
-    expect(() => assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }))
-      .toThrow(/deny-policies: boom/);
+    expect(() =>
+      assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }),
+    ).toThrow(/deny-policies: boom/);
   });
 
   it('a table synchronize has not created yet is reported, not altered', async () => {
@@ -272,8 +330,13 @@ describe('migration chain deny-all sweep', () => {
   });
 
   it('sweep is the last chain file everywhere it must be wired', () => {
-    const chain = runAll.slice(runAll.indexOf('FILES=('), runAll.indexOf('CONVERGENT=('));
-    const files = [...chain.matchAll(/^\s+([\w.-]+\.sql)\s*$/gm)].map((m) => m[1]);
+    const chain = runAll.slice(
+      runAll.indexOf('FILES=('),
+      runAll.indexOf('CONVERGENT=('),
+    );
+    const files = [...chain.matchAll(/^\s+([\w.-]+\.sql)\s*$/gm)].map(
+      (m) => m[1],
+    );
     expect(files[files.length - 2]).toBe('rls-deny-all-tables.sql');
     expect(files[files.length - 1]).toBe('rls-default-privileges.sql');
     // Every table-creating file must precede the sweep so the
@@ -281,18 +344,22 @@ describe('migration chain deny-all sweep', () => {
     // chain-only path (translation-lifecycle shipped after the
     // sweep once: content_translations had same-file RLS but no
     // sweep posture until the next boot).
-    expect(files.indexOf('translation-lifecycle.sql'))
-      .toBeLessThan(files.indexOf('rls-deny-all-tables.sql'));
+    expect(files.indexOf('translation-lifecycle.sql')).toBeLessThan(
+      files.indexOf('rls-deny-all-tables.sql'),
+    );
     expect(verify).toContain('rls-deny-all-tables.sql');
     expect(verify).toContain('rls-default-privileges.sql');
-    expect(verify.indexOf('translation-lifecycle.sql'))
-      .toBeLessThan(verify.indexOf('rls-deny-all-tables.sql'));
-    expect(verify.indexOf('rls-deny-all-tables.sql'))
-      .toBeLessThan(verify.indexOf('rls-default-privileges.sql'));
+    expect(verify.indexOf('translation-lifecycle.sql')).toBeLessThan(
+      verify.indexOf('rls-deny-all-tables.sql'),
+    );
+    expect(verify.indexOf('rls-deny-all-tables.sql')).toBeLessThan(
+      verify.indexOf('rls-default-privileges.sql'),
+    );
     expect(readme).toContain('rls-deny-all-tables.sql');
     expect(readme).toContain('rls-default-privileges.sql');
-    expect(readme.indexOf('translation-lifecycle.sql'))
-      .toBeLessThan(readme.indexOf('rls-deny-all-tables.sql'));
+    expect(readme.indexOf('translation-lifecycle.sql')).toBeLessThan(
+      readme.indexOf('rls-deny-all-tables.sql'),
+    );
   });
 });
 
@@ -302,8 +369,11 @@ describe('migration chain deny-all sweep', () => {
 // listen); local dev still logs and boots.
 describe('assertRlsEnforcedForBoot (fail closed in production)', () => {
   const clean: RlsEnforcementResult = {
-    tables: 60, alreadyEnabled: 57, enabled: 3,
-    denyPolicies: [...RLS_DENY_POLICY_TABLES], nonEntityProtected: [],
+    tables: 60,
+    alreadyEnabled: 57,
+    enabled: 3,
+    denyPolicies: [...RLS_DENY_POLICY_TABLES],
+    nonEntityProtected: [],
     protectedTables: ['coupons', 'orders'],
     defaultPrivilegesRevokedFor: ['postgres'],
     defaultPrivilegesSkipped: [],
@@ -317,59 +387,96 @@ describe('assertRlsEnforcedForBoot (fail closed in production)', () => {
   });
 
   it('any per-table failure refuses the production boot', () => {
-    expect(() => assertRlsEnforcedForBoot(
-      { ...clean, failed: ['orders: permission denied'] }, prod,
-    )).toThrow(/RLS enforcement incomplete.*orders: permission denied/);
+    expect(() =>
+      assertRlsEnforcedForBoot(
+        { ...clean, failed: ['orders: permission denied'] },
+        prod,
+      ),
+    ).toThrow(/RLS enforcement incomplete.*orders: permission denied/);
   });
 
   it('a missing table refuses the production boot', () => {
-    expect(() => assertRlsEnforcedForBoot(
-      { ...clean, failed: ['ghost_table: missing'] }, prod,
-    )).toThrow(/ghost_table: missing/);
+    expect(() =>
+      assertRlsEnforcedForBoot(
+        { ...clean, failed: ['ghost_table: missing'] },
+        prod,
+      ),
+    ).toThrow(/ghost_table: missing/);
   });
 
   it('deny-policy failure / missing sensitive table refuses boot', () => {
-    expect(() => assertRlsEnforcedForBoot(
-      { ...clean, failed: ['deny-policies: boom'] }, prod,
-    )).toThrow(/deny-policies: boom/);
-    expect(() => assertRlsEnforcedForBoot(
-      { ...clean, denyPolicies: ['coupons'] }, prod,
-    )).toThrow(/deny policy not enforced for: platform_backups, platform_backup_chunks/);
+    expect(() =>
+      assertRlsEnforcedForBoot(
+        { ...clean, failed: ['deny-policies: boom'] },
+        prod,
+      ),
+    ).toThrow(/deny-policies: boom/);
+    expect(() =>
+      assertRlsEnforcedForBoot({ ...clean, denyPolicies: ['coupons'] }, prod),
+    ).toThrow(
+      /deny policy not enforced for: platform_backups, platform_backup_chunks/,
+    );
   });
 
   it('zero protected tables refuses the production boot', () => {
-    expect(() => assertRlsEnforcedForBoot(
-      { ...clean, protectedTables: [] }, prod,
-    )).toThrow(/no tables received the deny posture/);
+    expect(() =>
+      assertRlsEnforcedForBoot({ ...clean, protectedTables: [] }, prod),
+    ).toThrow(/no tables received the deny posture/);
   });
 
   it('checking zero tables refuses the production boot', () => {
-    expect(() => assertRlsEnforcedForBoot(
-      { tables: 0, alreadyEnabled: 0, enabled: 0, denyPolicies: [], nonEntityProtected: [], protectedTables: [], defaultPrivilegesRevokedFor: [], defaultPrivilegesSkipped: [], defaultPrivilegeApiRoles: [], failed: [] },
-      prod,
-    )).toThrow(/no entity tables/);
+    expect(() =>
+      assertRlsEnforcedForBoot(
+        {
+          tables: 0,
+          alreadyEnabled: 0,
+          enabled: 0,
+          denyPolicies: [],
+          nonEntityProtected: [],
+          protectedTables: [],
+          defaultPrivilegesRevokedFor: [],
+          defaultPrivilegesSkipped: [],
+          defaultPrivilegeApiRoles: [],
+          failed: [],
+        },
+        prod,
+      ),
+    ).toThrow(/no entity tables/);
   });
 
   it('Railway markers alone trigger the gate (NODE_ENV forgotten)', () => {
-    expect(() => assertRlsEnforcedForBoot(
-      { ...clean, failed: ['orders: boom'] },
-      { RAILWAY_DEPLOYMENT_ID: 'd' },
-    )).toThrow(/RLS enforcement incomplete/);
+    expect(() =>
+      assertRlsEnforcedForBoot(
+        { ...clean, failed: ['orders: boom'] },
+        { RAILWAY_DEPLOYMENT_ID: 'd' },
+      ),
+    ).toThrow(/RLS enforcement incomplete/);
   });
 
   it('outside production-like the gate is a no-op (log + boot)', () => {
-    const broken = { ...clean, failed: ['orders: boom'], denyPolicies: [], protectedTables: [] };
+    const broken = {
+      ...clean,
+      failed: ['orders: boom'],
+      denyPolicies: [],
+      protectedTables: [],
+    };
     for (const env of [{}, { NODE_ENV: 'test' }, { NODE_ENV: 'development' }]) {
       expect(() => assertRlsEnforcedForBoot(broken, env)).not.toThrow();
     }
   });
 
   it('end to end: enforcer failure result trips the production gate', async () => {
-    const { ds } = fakeDs(['orders', 'vendors'], new Set(), new Set(['orders']));
+    const { ds } = fakeDs(
+      ['orders', 'vendors'],
+      new Set(),
+      new Set(['orders']),
+    );
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual(['orders: boom']);
     expect(() => assertRlsEnforcedForBoot(r, prod)).toThrow(/orders: boom/);
-    expect(() => assertRlsEnforcedForBoot(r, { NODE_ENV: 'test' })).not.toThrow();
+    expect(() =>
+      assertRlsEnforcedForBoot(r, { NODE_ENV: 'test' }),
+    ).not.toThrow();
   });
 });
 
@@ -385,33 +492,43 @@ describe('assertRlsEnforcedForBoot (fail closed in production)', () => {
 // the owner/backend role and service_role. Roles absent locally
 // must not error.
 describe('D-4 default privileges (future-table window)', () => {
-  function d4Ds(opts: {
-    currentUser?: string; roles?: string[]; failFor?: string[];
-  } = {}) {
+  function d4Ds(
+    opts: {
+      currentUser?: string;
+      roles?: string[];
+      failFor?: string[];
+    } = {},
+  ) {
     const queries: string[] = [];
     const ds = {
       entityMetadatas: [{ tableName: 'orders' }],
-      query: async (sql: string) => {
+      query: (sql: string) => {
         queries.push(sql);
         if (sql.includes("'supabase_admin'")) {
-          return [{
-            currentUser: opts.currentUser ?? 'backend_owner',
-            roles: opts.roles ?? [],
-          }];
+          return Promise.resolve([
+            {
+              currentUser: opts.currentUser ?? 'backend_owner',
+              roles: opts.roles ?? [],
+            },
+          ]);
         }
         if (sql.includes('ALTER DEFAULT PRIVILEGES')) {
           for (const role of opts.failFor ?? []) {
             if (sql.includes(`FOR ROLE "${role}"`)) {
-              throw new Error('permission denied to alter default privileges');
+              return Promise.reject(
+                new Error('permission denied to alter default privileges'),
+              );
             }
           }
-          return [];
+          return Promise.resolve([]);
         }
-        if (sql.includes('ORDER BY tablename')) return [{ tablename: 'orders' }];
-        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
-        return [];
+        if (sql.includes('ORDER BY tablename'))
+          return Promise.resolve([{ tablename: 'orders' }]);
+        if (sql.includes('FROM pg_tables'))
+          return Promise.resolve([{ rowsecurity: true }]);
+        return Promise.resolve([]);
       },
-    } as any;
+    } as unknown as DataSource;
     return { ds, queries };
   }
   const defaultSql = (queries: string[]) =>
@@ -423,8 +540,11 @@ describe('D-4 default privileges (future-table window)', () => {
     });
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual([]);
-    expect(r.defaultPrivilegesRevokedFor)
-      .toEqual(['backend_owner', 'postgres', 'supabase_admin']);
+    expect(r.defaultPrivilegesRevokedFor).toEqual([
+      'backend_owner',
+      'postgres',
+      'supabase_admin',
+    ]);
     expect(r.defaultPrivilegesSkipped).toEqual([]);
     expect(r.defaultPrivilegeApiRoles).toEqual(['anon', 'authenticated']);
     const sqls = defaultSql(queries);
@@ -433,10 +553,18 @@ describe('D-4 default privileges (future-table window)', () => {
       expect(sql).toContain('IN SCHEMA public');
       // Global scope too: schema-only revoke cannot suppress the
       // built-in PUBLIC EXECUTE on future functions (PG-verified).
-      expect(sql).toMatch(/ALTER DEFAULT PRIVILEGES FOR ROLE "[^"]+" REVOKE ALL ON FUNCTIONS FROM PUBLIC/);
-      expect(sql).toMatch(/REVOKE ALL ON TABLES FROM PUBLIC, "anon", "authenticated"/);
-      expect(sql).toMatch(/REVOKE ALL ON SEQUENCES FROM PUBLIC, "anon", "authenticated"/);
-      expect(sql).toMatch(/REVOKE ALL ON FUNCTIONS FROM PUBLIC, "anon", "authenticated"/);
+      expect(sql).toMatch(
+        /ALTER DEFAULT PRIVILEGES FOR ROLE "[^"]+" REVOKE ALL ON FUNCTIONS FROM PUBLIC/,
+      );
+      expect(sql).toMatch(
+        /REVOKE ALL ON TABLES FROM PUBLIC, "anon", "authenticated"/,
+      );
+      expect(sql).toMatch(
+        /REVOKE ALL ON SEQUENCES FROM PUBLIC, "anon", "authenticated"/,
+      );
+      expect(sql).toMatch(
+        /REVOKE ALL ON FUNCTIONS FROM PUBLIC, "anon", "authenticated"/,
+      );
       // Owner/backend + service_role are never grantees here.
       expect(sql).not.toContain('service_role');
       expect(sql).not.toMatch(/FROM[^;]*"backend_owner"/);
@@ -444,8 +572,12 @@ describe('D-4 default privileges (future-table window)', () => {
     }
     // Defaults are revoked BEFORE the existing-table deny sweep,
     // so a table created mid-sweep inherits no API grants.
-    const firstDefault = queries.findIndex((q) => q.includes('ALTER DEFAULT PRIVILEGES'));
-    const deny = queries.findIndex((q) => q.includes('deny_anon_authenticated'));
+    const firstDefault = queries.findIndex((q) =>
+      q.includes('ALTER DEFAULT PRIVILEGES'),
+    );
+    const deny = queries.findIndex((q) =>
+      q.includes('deny_anon_authenticated'),
+    );
     expect(firstDefault).toBeGreaterThanOrEqual(0);
     expect(firstDefault).toBeLessThan(deny);
   });
@@ -463,13 +595,15 @@ describe('D-4 default privileges (future-table window)', () => {
 
   it('creator == postgres is not duplicated; anon present alone is revoked', async () => {
     const { ds, queries } = d4Ds({
-      currentUser: 'postgres', roles: ['anon', 'postgres'],
+      currentUser: 'postgres',
+      roles: ['anon', 'postgres'],
     });
     const r = await enforceRlsOnAllTables(ds);
     expect(r.defaultPrivilegesRevokedFor).toEqual(['postgres']);
     expect(defaultSql(queries)).toHaveLength(1);
-    expect(defaultSql(queries)[0])
-      .toContain('REVOKE ALL ON TABLES FROM PUBLIC, "anon"');
+    expect(defaultSql(queries)[0]).toContain(
+      'REVOKE ALL ON TABLES FROM PUBLIC, "anon"',
+    );
   });
 
   it('a creator role we may not alter is skipped + reported, not fatal', async () => {
@@ -488,25 +622,33 @@ describe('D-4 default privileges (future-table window)', () => {
     const r = await enforceRlsOnAllTables(ds);
     expect(r.defaultPrivilegesRevokedFor).toEqual([]);
     expect(r.failed.join(' ')).toMatch(/default-privileges: backend_owner/);
-    expect(() => assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }))
-      .toThrow(/default-privileges/);
+    expect(() =>
+      assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }),
+    ).toThrow(/default-privileges/);
   });
 
   it('production gate refuses when no default privileges were revoked', () => {
     const clean: RlsEnforcementResult = {
-      tables: 1, alreadyEnabled: 1, enabled: 0,
-      denyPolicies: [...RLS_DENY_POLICY_TABLES], nonEntityProtected: [],
+      tables: 1,
+      alreadyEnabled: 1,
+      enabled: 0,
+      denyPolicies: [...RLS_DENY_POLICY_TABLES],
+      nonEntityProtected: [],
       protectedTables: ['coupons'],
-      defaultPrivilegesRevokedFor: [], defaultPrivilegesSkipped: [],
+      defaultPrivilegesRevokedFor: [],
+      defaultPrivilegesSkipped: [],
       defaultPrivilegeApiRoles: [],
       failed: [],
     };
-    expect(() => assertRlsEnforcedForBoot(clean, { NODE_ENV: 'production' }))
-      .toThrow(/default privileges/);
-    expect(() => assertRlsEnforcedForBoot(
-      { ...clean, defaultPrivilegesRevokedFor: ['postgres'] },
-      { NODE_ENV: 'production' },
-    )).not.toThrow();
+    expect(() =>
+      assertRlsEnforcedForBoot(clean, { NODE_ENV: 'production' }),
+    ).toThrow(/default privileges/);
+    expect(() =>
+      assertRlsEnforcedForBoot(
+        { ...clean, defaultPrivilegesRevokedFor: ['postgres'] },
+        { NODE_ENV: 'production' },
+      ),
+    ).not.toThrow();
   });
 
   it('role discovery survives node-pg name[] string form (real-PG catch)', async () => {
@@ -516,23 +658,29 @@ describe('D-4 default privileges (future-table window)', () => {
     const queries: string[] = [];
     const ds = {
       entityMetadatas: [{ tableName: 'orders' }],
-      query: async (sql: string) => {
+      query: (sql: string) => {
         queries.push(sql);
         if (sql.includes("'supabase_admin'")) {
           expect(sql).toContain('rolname::text');
-          return [{ currentUser: 'postgres', roles: '{anon,authenticated,postgres}' }];
+          return Promise.resolve([
+            { currentUser: 'postgres', roles: '{anon,authenticated,postgres}' },
+          ]);
         }
-        if (sql.includes('ALTER DEFAULT PRIVILEGES')) return [];
-        if (sql.includes('ORDER BY tablename')) return [{ tablename: 'orders' }];
-        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
-        return [];
+        if (sql.includes('ALTER DEFAULT PRIVILEGES'))
+          return Promise.resolve([]);
+        if (sql.includes('ORDER BY tablename'))
+          return Promise.resolve([{ tablename: 'orders' }]);
+        if (sql.includes('FROM pg_tables'))
+          return Promise.resolve([{ rowsecurity: true }]);
+        return Promise.resolve([]);
       },
-    } as any;
+    } as unknown as DataSource;
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual([]);
     expect(r.defaultPrivilegeApiRoles).toEqual(['anon', 'authenticated']);
-    expect(defaultSql(queries)[0])
-      .toContain('REVOKE ALL ON TABLES FROM PUBLIC, "anon", "authenticated"');
+    expect(defaultSql(queries)[0]).toContain(
+      'REVOKE ALL ON TABLES FROM PUBLIC, "anon", "authenticated"',
+    );
   });
 
   it('builder quotes creator/grantee identifiers', () => {
@@ -542,7 +690,8 @@ describe('D-4 default privileges (future-table window)', () => {
   });
 
   it('migration chain ends with the default-privileges file, wired everywhere', () => {
-    const read = (...p: string[]) => readFileSync(join(__dirname, ...p), 'utf8');
+    const read = (...p: string[]) =>
+      readFileSync(join(__dirname, ...p), 'utf8');
     const mig = read('..', 'migrations', 'rls-default-privileges.sql');
     expect(mig).toContain('ALTER DEFAULT PRIVILEGES');
     expect(mig).toContain('IN SCHEMA public');
@@ -560,7 +709,9 @@ describe('D-4 default privileges (future-table window)', () => {
     expect(mig).toContain("'supabase_admin'");
     // Role-absence guard: grantees/creators discovered from pg_roles.
     expect(mig).toContain('pg_roles');
-    expect(mig).not.toMatch(/DROP TABLE|DELETE FROM|TRUNCATE|FORCE ROW LEVEL SECURITY/i);
+    expect(mig).not.toMatch(
+      /DROP TABLE|DELETE FROM|TRUNCATE|FORCE ROW LEVEL SECURITY/i,
+    );
     expect(mig).not.toMatch(/REVOKE[^;]*service_role/);
     const runAll = read('..', 'migrations', 'run-all.sh');
     const verify = read('..', 'migrations', 'verify-chain.sh');

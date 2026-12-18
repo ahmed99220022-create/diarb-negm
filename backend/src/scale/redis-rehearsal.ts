@@ -62,7 +62,11 @@ export function parseRedisTarget(raw: string | undefined): RedisTarget | null {
   const v = (raw ?? '').trim();
   if (!v) return null;
   let u: URL;
-  try { u = new URL(v); } catch { return null; }
+  try {
+    u = new URL(v);
+  } catch {
+    return null;
+  }
   if (u.protocol !== 'redis:' && u.protocol !== 'rediss:') return null;
   if (!u.hostname) return null;
   const host = u.hostname.toLowerCase();
@@ -72,7 +76,11 @@ export function parseRedisTarget(raw: string | undefined): RedisTarget | null {
   const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host);
   const scheme = u.protocol === 'rediss:' ? 'rediss' : 'redis';
   return {
-    scheme, host, port, db, loopback,
+    scheme,
+    host,
+    port,
+    db,
+    loopback,
     redacted: `${scheme}://${host}:${port}/${db}`,
   };
 }
@@ -114,28 +122,32 @@ export function auditRedisRehearsalEnv(
     if (truthy(env[sub]) && !master) {
       problems.push(
         `${sub}=true without SCALE_REDIS_ENABLED=true (orphan sub-flag: ` +
-        'production boot refuses this; locally it would silently fall ' +
-        'back to per-replica behaviour and rehearse nothing shared)');
+          'production boot refuses this; locally it would silently fall ' +
+          'back to per-replica behaviour and rehearse nothing shared)',
+      );
     }
   }
   if (master && !target) {
     problems.push(
       'SCALE_REDIS_ENABLED=true but REDIS_URL is missing/invalid ' +
-      '(need redis:// or rediss:// with a host) — refusing to rehearse ' +
-      'against the silent in-process fallback');
+        '(need redis:// or rediss:// with a host) — refusing to rehearse ' +
+        'against the silent in-process fallback',
+    );
   }
   if (target && master) {
     if (!target.loopback && !opts.allowRemote) {
       problems.push(
         `REDIS_URL target ${target.redacted} is not loopback — a local ` +
-        'rehearsal must not touch a remote Redis (explicit staging ' +
-        'opt-in required)');
+          'rehearsal must not touch a remote Redis (explicit staging ' +
+          'opt-in required)',
+      );
     }
     if (target.scheme === 'redis' && !target.loopback) {
       problems.push(
         `REDIS_URL target ${target.redacted} is plaintext redis:// to a ` +
-        'remote host — production boot refuses this (AUTH + payloads in ' +
-        'cleartext); use rediss://');
+          'remote host — production boot refuses this (AUTH + payloads in ' +
+          'cleartext); use rediss://',
+      );
     }
   }
   if (truthy(env.SCALE_QUEUE_ENABLED) && !cfg.redisEnabled) {
@@ -143,8 +155,9 @@ export function auditRedisRehearsalEnv(
     // believes it proved the shared queue would be lying.
     problems.push(
       'SCALE_QUEUE_ENABLED=true but Redis is off — that is the bounded ' +
-      'in-process queue (per-replica, jobs lost on restart); it does ' +
-      'not rehearse the shared queue');
+        'in-process queue (per-replica, jobs lost on restart); it does ' +
+        'not rehearse the shared queue',
+    );
   }
 
   return {
@@ -180,33 +193,38 @@ export function auditTwoInstanceRehearsal(
   if (!a.effective.redisEnabled || !b.effective.redisEnabled) {
     problems.push(
       'both instances need SCALE_REDIS_ENABLED=true with a valid ' +
-      'REDIS_URL — otherwise there is no shared state to rehearse');
+        'REDIS_URL — otherwise there is no shared state to rehearse',
+    );
   }
   if (a.target && b.target && a.target.redacted !== b.target.redacted) {
     problems.push(
       `instances point at different Redis targets ` +
-      `(${a.target.redacted} vs ${b.target.redacted}) — no shared state`);
+        `(${a.target.redacted} vs ${b.target.redacted}) — no shared state`,
+    );
   }
   const portA = (envA.PORT ?? '').trim();
   const portB = (envB.PORT ?? '').trim();
   if (!portA || !portB || portA === portB) {
     problems.push(
       'instances need distinct explicit PORT values (own ports, ' +
-      'never the shared default)');
+        'never the shared default)',
+    );
   }
   const idA = (envA.INSTANCE_ID ?? '').trim();
   const idB = (envB.INSTANCE_ID ?? '').trim();
   if (!idA || !idB || idA === idB) {
     problems.push(
       'instances need distinct explicit INSTANCE_ID values so SSE ' +
-      'origin-echo suppression and logs can tell replicas apart ' +
-      '(scale-config still suffixes pid+random)');
+        'origin-echo suppression and logs can tell replicas apart ' +
+        '(scale-config still suffixes pid+random)',
+    );
   }
   for (const sub of [...REHEARSAL_SUB_FLAGS, 'SCALE_QUEUE_ENABLED'] as const) {
     if (truthy(envA[sub]) !== truthy(envB[sub])) {
       problems.push(
         `${sub} differs between instances — mismatched posture ` +
-        'degrades one-way and local delivery masks it');
+          'degrades one-way and local delivery masks it',
+      );
     }
   }
   return { ok: problems.length === 0, problems, a, b };
@@ -237,20 +255,28 @@ export interface RedisHealthResult {
  *  credentials or the probe value. */
 export async function checkRedisRehearsalHealth(
   env: ScaleEnv = process.env,
-  makeClient: (url: string) => RehearsalHealthClient =
-    (url) => new RedisRespClient({ url, commandTimeoutMs: 2000, connectTimeoutMs: 3000 }),
+  makeClient: (url: string) => RehearsalHealthClient = (url) =>
+    new RedisRespClient({
+      url,
+      commandTimeoutMs: 2000,
+      connectTimeoutMs: 3000,
+    }),
 ): Promise<RedisHealthResult> {
   const cfg = resolveScaleConfig(env);
   const target = parseRedisTarget(env.REDIS_URL);
   if (!cfg.redisEnabled) {
     return {
-      ok: true, status: 'off', target: target?.redacted ?? null,
+      ok: true,
+      status: 'off',
+      target: target?.redacted ?? null,
       detail: 'Redis off (default): in-process cache/limiters/SSE/queue',
     };
   }
   if (!target || !cfg.redisUrl) {
     return {
-      ok: false, status: 'down', target: null,
+      ok: false,
+      status: 'down',
+      target: null,
       detail: 'SCALE_REDIS_ENABLED=true but REDIS_URL missing/invalid',
     };
   }
@@ -266,16 +292,24 @@ export async function checkRedisRehearsalHealth(
     if (got !== value) throw new Error('SET/GET roundtrip mismatch');
     await client.command('DEL', key);
     return {
-      ok: true, status: 'ok', target: target.redacted,
+      ok: true,
+      status: 'ok',
+      target: target.redacted,
       detail: 'PING + SET/GET/DEL roundtrip ok',
     };
   } catch (e) {
     return {
-      ok: false, status: 'down', target: target.redacted,
+      ok: false,
+      status: 'down',
+      target: target.redacted,
       // Name only: error messages can embed host/URL fragments.
       detail: `Redis unreachable or misbehaving (${(e as Error)?.name ?? 'Error'}) — app would degrade to per-replica in-process behaviour`,
     };
   } finally {
-    try { client.close(); } catch { /* already closed */ }
+    try {
+      client.close();
+    } catch {
+      /* already closed */
+    }
   }
 }

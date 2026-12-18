@@ -25,6 +25,9 @@
  * No real credentials are used anywhere: the stub accepts any AUTH.
  */
 import * as net from 'net';
+import * as fs from 'fs';
+import * as path from 'path';
+import { createRequire } from 'module';
 import * as dns from 'dns';
 import * as nodemailer from 'nodemailer';
 import { ServiceUnavailableException } from '@nestjs/common';
@@ -123,10 +126,16 @@ function blockNodemailerRawDns(): () => void {
   const orig6 = dns.Resolver.prototype.resolve6;
   const refuse = (cb: (err: Error) => void) =>
     cb(Object.assign(new Error('query refused'), { code: 'ECONNREFUSED' }));
-  dns.Resolver.prototype.resolve4 = function (_h: string, cb: (err: Error) => void) {
+  dns.Resolver.prototype.resolve4 = function (
+    _h: string,
+    cb: (err: Error) => void,
+  ) {
     refuse(cb);
   } as typeof orig4;
-  dns.Resolver.prototype.resolve6 = function (_h: string, cb: (err: Error) => void) {
+  dns.Resolver.prototype.resolve6 = function (
+    _h: string,
+    cb: (err: Error) => void,
+  ) {
     refuse(cb);
   } as typeof orig6;
   return () => {
@@ -176,7 +185,11 @@ describe('MailerService (R49 IPv4)', () => {
     delete process.env.GMAIL_REFRESH_TOKEN;
     const svc = new MailerService();
     await expect503(
-      svc.sendActivationCode('f26-test@example.test', '123456', 'اختبار اختبار'),
+      svc.sendActivationCode(
+        'f26-test@example.test',
+        '123456',
+        'اختبار اختبار',
+      ),
     );
   });
 
@@ -187,7 +200,11 @@ describe('MailerService (R49 IPv4)', () => {
     try {
       const svc = new MailerService();
       const code = '123456';
-      const res = await svc.sendActivationCode('r49-test@example.test', code, 'اختبار اختبار');
+      const res = await svc.sendActivationCode(
+        'r49-test@example.test',
+        code,
+        'اختبار اختبار',
+      );
       expect(res).toEqual({ sent: true, transport: 'smtp' });
       expect(stub.messages.length).toBe(1);
       expect(stub.messages[0]).toContain(code);
@@ -197,238 +214,251 @@ describe('MailerService (R49 IPv4)', () => {
     }
   });
 
-describe('MailerService (R50 Gmail API)', () => {
-  const OLD_ENV = { ...process.env };
-  const OLD_FETCH = (globalThis as any).fetch;
+  describe('MailerService (R50 Gmail API)', () => {
+    const OLD_ENV = { ...process.env };
+    const OLD_FETCH = globalThis.fetch;
+    type FetchInit = {
+      method?: string;
+      headers: Record<string, string>;
+      body?: string;
+      signal: AbortSignal;
+    };
 
-  const gmailEnv = () => {
-    delete process.env.MAIL_HOST;
-    process.env.GMAIL_CLIENT_ID = 'test-client-id';
-    process.env.GMAIL_CLIENT_SECRET = 'test-client-secret';
-    process.env.GMAIL_REFRESH_TOKEN = 'test-refresh-token-never-real';
-    process.env.MAIL_FROM = 'Diarb Negm <test@example.test>';
-    process.env.MAIL_OUTBOX_DIR = '/tmp/r50-mail-outbox-test';
-    process.env.NODE_ENV = 'test';
-  };
+    const gmailEnv = () => {
+      delete process.env.MAIL_HOST;
+      process.env.GMAIL_CLIENT_ID = 'test-client-id';
+      process.env.GMAIL_CLIENT_SECRET = 'test-client-secret';
+      process.env.GMAIL_REFRESH_TOKEN = 'test-refresh-token-never-real';
+      process.env.MAIL_FROM = 'Diarb Negm <test@example.test>';
+      process.env.MAIL_OUTBOX_DIR = '/tmp/r50-mail-outbox-test';
+      process.env.NODE_ENV = 'test';
+    };
 
-  /** Fake fetch: token endpoint returns a token, send endpoint records. */
-  const stubFetch = (opts: {
-    tokenStatus?: number;
-    sendStatus?: number;
-    tokenBody?: Record<string, unknown>;
-  } = {}) => {
-    const calls: { url: string; init: any }[] = [];
-    (globalThis as any).fetch = jest.fn(async (url: string, init: any) => {
-      calls.push({ url, init });
-      if (url.includes('oauth2.googleapis.com/token')) {
-        return {
-          ok: (opts.tokenStatus ?? 200) < 300,
-          status: opts.tokenStatus ?? 200,
-          json: async () =>
-            opts.tokenBody ?? { access_token: 'tok-1', expires_in: 3600 },
-        };
-      }
-      if (url.includes('gmail.googleapis.com')) {
-        return { ok: (opts.sendStatus ?? 200) < 300, status: opts.sendStatus ?? 200 };
-      }
-      throw new Error('unexpected fetch URL: ' + url);
-    });
-    return calls;
-  };
-
-  afterEach(() => {
-    process.env = { ...OLD_ENV };
-    (globalThis as any).fetch = OLD_FETCH;
-  });
-
-  it('sends via the Gmail API and returns transport gmail-api', async () => {
-    gmailEnv();
-    const calls = stubFetch();
-    const svc = new MailerService();
-    const code = '654321';
-    const res = await svc.sendActivationCode(
-      'r50-test@example.test',
-      code,
-      'اختبار اختبار',
-    );
-    expect(res).toEqual({ sent: true, transport: 'gmail-api' });
-    expect(svc.isGmailApi()).toBe(true);
-    expect(calls.length).toBe(2);
-    expect(calls[0].url).toBe('https://oauth2.googleapis.com/token');
-    expect(String(calls[0].init.body)).toContain('grant_type=refresh_token');
-    expect(calls[1].url).toBe(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-    );
-    expect(calls[1].init.headers.Authorization).toBe('Bearer tok-1');
-    const raw = JSON.parse(calls[1].init.body).raw as string;
-    const decoded = Buffer.from(raw, 'base64url').toString('utf8');
-    expect(decoded).toContain('r50-test@example.test');
-    expect(decoded).toContain(code);
-    expect(decoded).toContain('كود تفعيل');
-    expect(decoded).toContain('Content-Type: text/html');
-  });
-
-  it('caches the access token across sends', async () => {
-    gmailEnv();
-    const calls = stubFetch();
-    const svc = new MailerService();
-    await svc.sendActivationCode('a@example.test', '111111', 'ا ا');
-    await svc.sendActivationCode('b@example.test', '222222', 'ا ا');
-    const tokenCalls = calls.filter((c) =>
-      c.url.includes('oauth2.googleapis.com/token'),
-    );
-    expect(tokenCalls.length).toBe(1);
-    expect(calls.length).toBe(3); // 1 token refresh + 2 sends
-  });
-
-  it('Gmail API takes priority over SMTP when both are configured', async () => {
-    gmailEnv();
-    process.env.MAIL_HOST = 'localhost';
-    process.env.MAIL_PORT = '2525';
-    const calls = stubFetch();
-    const svc = new MailerService();
-    const res = await svc.sendActivationCode(
-      'r50-test@example.test',
-      '333333',
-      'اختبار اختبار',
-    );
-    expect(res.transport).toBe('gmail-api');
-    expect(calls.some((c) => c.url.includes('gmail.googleapis.com'))).toBe(
-      true,
-    );
-  });
-
-  it('token refresh failure fails closed with 503, not a bare 500 (F26)', async () => {
-    gmailEnv();
-    stubFetch({ tokenStatus: 400 });
-    const svc = new MailerService();
-    await expect503(
-      svc.sendActivationCode('r50-test@example.test', '444444', 'ا ا'),
-    );
-    const fs = require('fs');
-    const path = require('path');
-    expect(
-      fs.existsSync(path.join('/tmp/r50-mail-outbox-test', 'outbox.jsonl')),
-    ).toBe(false);
-  });
-
-  it('Gmail send failure is a 503, not a bare 500, and does not fall through to SMTP/file (F26)', async () => {
-    gmailEnv();
-    stubFetch({ sendStatus: 403 });
-    const svc = new MailerService();
-    await expect503(
-      svc.sendActivationCode('r50-test@example.test', '555555', 'ا ا'),
-    );
-  });
-
-  it('isGmailApi is false when any Gmail var is missing', () => {
-    gmailEnv();
-    delete process.env.GMAIL_REFRESH_TOKEN;
-    expect(new MailerService().isGmailApi()).toBe(false);
-  });
-
-  it('passes an AbortSignal to both Gmail API fetches (R51)', async () => {
-    gmailEnv();
-    const calls = stubFetch();
-    const svc = new MailerService();
-    await svc.sendActivationCode('r51-test@example.test', '777777', 'ا ا');
-    expect(calls.length).toBe(2);
-    for (const c of calls) {
-      expect(c.init.signal).toBeInstanceOf(AbortSignal);
-      expect(c.init.signal.aborted).toBe(false);
-    }
-  });
-
-  it('a hung Gmail API send fails fast with a 503 timeout error (R51 + F26)', async () => {
-    gmailEnv();
-    jest.useFakeTimers();
-    try {
-      (globalThis as any).fetch = jest.fn(async (url: string, init: any) => {
+    /** Fake fetch: token endpoint returns a token, send endpoint records. */
+    const stubFetch = (
+      opts: {
+        tokenStatus?: number;
+        sendStatus?: number;
+        tokenBody?: Record<string, unknown>;
+      } = {},
+    ) => {
+      const calls: { url: string; init: FetchInit }[] = [];
+      globalThis.fetch = jest.fn((url: string, init: FetchInit) => {
+        calls.push({ url, init });
         if (url.includes('oauth2.googleapis.com/token')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({ access_token: 'tok-1', expires_in: 3600 }),
-          };
-        }
-        // Hang until aborted, like a stalled Google endpoint.
-        return new Promise((_resolve, reject) => {
-          init.signal.addEventListener('abort', () => {
-            const e = new Error('This operation was aborted');
-            e.name = 'AbortError';
-            reject(e);
+          return Promise.resolve({
+            ok: (opts.tokenStatus ?? 200) < 300,
+            status: opts.tokenStatus ?? 200,
+            json: () =>
+              Promise.resolve(
+                opts.tokenBody ?? { access_token: 'tok-1', expires_in: 3600 },
+              ),
           });
-        });
-      });
+        }
+        if (url.includes('gmail.googleapis.com')) {
+          return Promise.resolve({
+            ok: (opts.sendStatus ?? 200) < 300,
+            status: opts.sendStatus ?? 200,
+          });
+        }
+        return Promise.reject(new Error('unexpected fetch URL: ' + url));
+      }) as unknown as typeof fetch;
+      return calls;
+    };
+
+    afterEach(() => {
+      process.env = { ...OLD_ENV };
+      globalThis.fetch = OLD_FETCH;
+    });
+
+    it('sends via the Gmail API and returns transport gmail-api', async () => {
+      gmailEnv();
+      const calls = stubFetch();
       const svc = new MailerService();
-      const p = svc.sendActivationCode(
-        'r51-test@example.test',
-        '666666',
-        'ا ا',
+      const code = '654321';
+      const res = await svc.sendActivationCode(
+        'r50-test@example.test',
+        code,
+        'اختبار اختبار',
       );
-      const assertion = expect503(p);
-      await jest.advanceTimersByTimeAsync(15_000);
-      await assertion;
-    } finally {
-      jest.useRealTimers();
-    }
-  });
+      expect(res).toEqual({ sent: true, transport: 'gmail-api' });
+      expect(svc.isGmailApi()).toBe(true);
+      expect(calls.length).toBe(2);
+      expect(calls[0].url).toBe('https://oauth2.googleapis.com/token');
+      expect(String(calls[0].init.body)).toContain('grant_type=refresh_token');
+      expect(calls[1].url).toBe(
+        'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
+      );
+      expect(calls[1].init.headers.Authorization).toBe('Bearer tok-1');
+      const raw = (JSON.parse(calls[1].init.body ?? '{}') as { raw: string })
+        .raw;
+      const decoded = Buffer.from(raw, 'base64url').toString('utf8');
+      expect(decoded).toContain('r50-test@example.test');
+      expect(decoded).toContain(code);
+      expect(decoded).toContain('كود تفعيل');
+      expect(decoded).toContain('Content-Type: text/html');
+    });
 
-  it('checkTransport reports reachable when the token refresh succeeds (F26)', async () => {
-    gmailEnv();
-    stubFetch();
-    const svc = new MailerService();
-    await expect(svc.checkTransport()).resolves.toEqual({
-      transport: 'gmail-api',
-      configured: true,
-      reachable: true,
-      stage: 'token-refresh',
+    it('caches the access token across sends', async () => {
+      gmailEnv();
+      const calls = stubFetch();
+      const svc = new MailerService();
+      await svc.sendActivationCode('a@example.test', '111111', 'ا ا');
+      await svc.sendActivationCode('b@example.test', '222222', 'ا ا');
+      const tokenCalls = calls.filter((c) =>
+        c.url.includes('oauth2.googleapis.com/token'),
+      );
+      expect(tokenCalls.length).toBe(1);
+      expect(calls.length).toBe(3); // 1 token refresh + 2 sends
+    });
+
+    it('Gmail API takes priority over SMTP when both are configured', async () => {
+      gmailEnv();
+      process.env.MAIL_HOST = 'localhost';
+      process.env.MAIL_PORT = '2525';
+      const calls = stubFetch();
+      const svc = new MailerService();
+      const res = await svc.sendActivationCode(
+        'r50-test@example.test',
+        '333333',
+        'اختبار اختبار',
+      );
+      expect(res.transport).toBe('gmail-api');
+      expect(calls.some((c) => c.url.includes('gmail.googleapis.com'))).toBe(
+        true,
+      );
+    });
+
+    it('token refresh failure fails closed with 503, not a bare 500 (F26)', async () => {
+      gmailEnv();
+      stubFetch({ tokenStatus: 400 });
+      const svc = new MailerService();
+      await expect503(
+        svc.sendActivationCode('r50-test@example.test', '444444', 'ا ا'),
+      );
+      expect(
+        fs.existsSync(path.join('/tmp/r50-mail-outbox-test', 'outbox.jsonl')),
+      ).toBe(false);
+    });
+
+    it('Gmail send failure is a 503, not a bare 500, and does not fall through to SMTP/file (F26)', async () => {
+      gmailEnv();
+      stubFetch({ sendStatus: 403 });
+      const svc = new MailerService();
+      await expect503(
+        svc.sendActivationCode('r50-test@example.test', '555555', 'ا ا'),
+      );
+    });
+
+    it('isGmailApi is false when any Gmail var is missing', () => {
+      gmailEnv();
+      delete process.env.GMAIL_REFRESH_TOKEN;
+      expect(new MailerService().isGmailApi()).toBe(false);
+    });
+
+    it('passes an AbortSignal to both Gmail API fetches (R51)', async () => {
+      gmailEnv();
+      const calls = stubFetch();
+      const svc = new MailerService();
+      await svc.sendActivationCode('r51-test@example.test', '777777', 'ا ا');
+      expect(calls.length).toBe(2);
+      for (const c of calls) {
+        expect(c.init.signal).toBeInstanceOf(AbortSignal);
+        expect(c.init.signal.aborted).toBe(false);
+      }
+    });
+
+    it('a hung Gmail API send fails fast with a 503 timeout error (R51 + F26)', async () => {
+      gmailEnv();
+      jest.useFakeTimers();
+      try {
+        globalThis.fetch = jest.fn((url: string, init: FetchInit) => {
+          if (url.includes('oauth2.googleapis.com/token')) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () =>
+                Promise.resolve({ access_token: 'tok-1', expires_in: 3600 }),
+            });
+          }
+          // Hang until aborted, like a stalled Google endpoint.
+          return new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => {
+              const e = new Error('This operation was aborted');
+              e.name = 'AbortError';
+              reject(e);
+            });
+          });
+        }) as unknown as typeof fetch;
+        const svc = new MailerService();
+        const p = svc.sendActivationCode(
+          'r51-test@example.test',
+          '666666',
+          'ا ا',
+        );
+        const assertion = expect503(p);
+        await jest.advanceTimersByTimeAsync(15_000);
+        await assertion;
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('checkTransport reports reachable when the token refresh succeeds (F26)', async () => {
+      gmailEnv();
+      stubFetch();
+      const svc = new MailerService();
+      await expect(svc.checkTransport()).resolves.toEqual({
+        transport: 'gmail-api',
+        configured: true,
+        reachable: true,
+        stage: 'token-refresh',
+      });
+    });
+
+    it('checkTransport reports unreachable when the token refresh fails (F26)', async () => {
+      gmailEnv();
+      stubFetch({ tokenStatus: 400 });
+      const svc = new MailerService();
+      await expect(svc.checkTransport()).resolves.toEqual({
+        transport: 'gmail-api',
+        configured: true,
+        reachable: false,
+        stage: 'token-refresh',
+      });
+    });
+
+    it('checkTransport forces a fresh refresh and does not trust a cached token (F26)', async () => {
+      gmailEnv();
+      stubFetch();
+      const svc = new MailerService();
+      // First send caches a valid token…
+      await svc.sendActivationCode('a@example.test', '111111', 'ا ا');
+      // …then the stored refresh token goes bad: the diagnostic must
+      // prove it with a fresh refresh, not report the cached token.
+      stubFetch({ tokenStatus: 400 });
+      await expect(svc.checkTransport()).resolves.toEqual({
+        transport: 'gmail-api',
+        configured: true,
+        reachable: false,
+        stage: 'token-refresh',
+      });
+    });
+
+    it('checkTransport reports not-configured when no transport is set (F26)', async () => {
+      gmailEnv();
+      delete process.env.GMAIL_CLIENT_ID;
+      delete process.env.GMAIL_CLIENT_SECRET;
+      delete process.env.GMAIL_REFRESH_TOKEN;
+      const svc = new MailerService();
+      await expect(svc.checkTransport()).resolves.toEqual({
+        transport: 'none',
+        configured: false,
+        reachable: false,
+        stage: 'not-configured',
+      });
     });
   });
-
-  it('checkTransport reports unreachable when the token refresh fails (F26)', async () => {
-    gmailEnv();
-    stubFetch({ tokenStatus: 400 });
-    const svc = new MailerService();
-    await expect(svc.checkTransport()).resolves.toEqual({
-      transport: 'gmail-api',
-      configured: true,
-      reachable: false,
-      stage: 'token-refresh',
-    });
-  });
-
-  it('checkTransport forces a fresh refresh and does not trust a cached token (F26)', async () => {
-    gmailEnv();
-    stubFetch();
-    const svc = new MailerService();
-    // First send caches a valid token…
-    await svc.sendActivationCode('a@example.test', '111111', 'ا ا');
-    // …then the stored refresh token goes bad: the diagnostic must
-    // prove it with a fresh refresh, not report the cached token.
-    stubFetch({ tokenStatus: 400 });
-    await expect(svc.checkTransport()).resolves.toEqual({
-      transport: 'gmail-api',
-      configured: true,
-      reachable: false,
-      stage: 'token-refresh',
-    });
-  });
-
-  it('checkTransport reports not-configured when no transport is set (F26)', async () => {
-    gmailEnv();
-    delete process.env.GMAIL_CLIENT_ID;
-    delete process.env.GMAIL_CLIENT_SECRET;
-    delete process.env.GMAIL_REFRESH_TOKEN;
-    const svc = new MailerService();
-    await expect(svc.checkTransport()).resolves.toEqual({
-      transport: 'none',
-      configured: false,
-      reachable: false,
-      stage: 'not-configured',
-    });
-  });
-});
 
   it('BASE behaviour fails under the same blocked-DNS condition', async () => {
     // The old code: plain nodemailer transport with the hostname.
@@ -464,13 +494,18 @@ describe('MailerService (R50 Gmail API)', () => {
     const restoreRawDns = blockNodemailerRawDns();
     // Stub the REAL dns module exports: assigning to the
     // `import * as dns` namespace copy would not reach nodemailer.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const dnsModule = require('dns') as typeof dns;
+    const dnsModule = createRequire(__filename)('dns') as typeof dns;
     const origLookup = dnsModule.lookup;
     dnsModule.lookup = ((
       _host: string,
-      options: dns.LookupOptions | ((err: Error | null, address: string, family: number) => void),
-      cb?: (err: Error | null, address: string | dns.LookupAddress[], family?: number) => void,
+      options:
+        | dns.LookupOptions
+        | ((err: Error | null, address: string, family: number) => void),
+      cb?: (
+        err: Error | null,
+        address: string | dns.LookupAddress[],
+        family?: number,
+      ) => void,
     ) => {
       if (typeof options === 'function') {
         options(null, '::1', 6);
@@ -490,7 +525,12 @@ describe('MailerService (R50 Gmail API)', () => {
         connectionTimeout: 8000,
       });
       await expect(
-        transport.sendMail({ from: 'a@b.c', to: 'c@d.e', subject: 't', text: 'hi' }),
+        transport.sendMail({
+          from: 'a@b.c',
+          to: 'c@d.e',
+          subject: 't',
+          text: 'hi',
+        }),
       ).rejects.toThrow(/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EADDRNOTAVAIL/);
       expect(stub.messages.length).toBe(before);
       transport.close();

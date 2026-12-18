@@ -37,7 +37,7 @@
 //    run (local dev / the deliberate prod escape hatch): the
 //    pre-ORM steps exist to protect synchronize's DDL, and that
 //    shape is single-instance by construction.
-import { Client, type ClientConfig } from 'pg';
+import { Client } from 'pg';
 import { redactLogString } from './observability';
 import type { LockClient } from './scale/leader-lock';
 import { resolveDbSsl } from './db-config';
@@ -59,12 +59,40 @@ export interface BootLeaderGate {
   release(): Promise<void>;
 }
 
-export type BootLockClientFactory = (config: ClientConfig) => LockClient;
+export interface BootLockClientConfig {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  password?: string;
+  database?: string;
+  ssl?: { rejectUnauthorized: true; ca?: string };
+  connectionTimeoutMillis?: number;
+}
 
-const defaultFactory: BootLockClientFactory = (config) =>
-  new Client(config) as unknown as LockClient;
+export type BootLockClientFactory = (
+  config: BootLockClientConfig,
+) => LockClient;
 
-const noopRelease = async (): Promise<void> => undefined;
+// pg ships no bundled types here, so Client is any at the import
+// boundary; pin the exact constructor shape we use, once.
+const PgClient = Client as unknown as new (
+  config: BootLockClientConfig,
+) => LockClient;
+
+const defaultFactory: BootLockClientFactory = (config) => {
+  const client = new PgClient(config);
+  return {
+    connect: () => client.connect(),
+    query: async (sql, params) => {
+      const result = await client.query(sql, params);
+      return { rows: result.rows };
+    },
+    end: () => client.end(),
+  };
+};
+
+const noopRelease = (): Promise<void> => Promise.resolve();
 
 /** Only an explicit off-ish value disables the gate. */
 export function bootLeaderGateEnabled(
@@ -78,10 +106,12 @@ export function bootLeaderGateEnabled(
  *  hosts (resolveDbSsl — auth track: verification is never
  *  disabled), off for loopback or explicit sslmode=disable. */
 function sslFor(
-  env: Record<string, string | undefined>, url: string,
+  env: Record<string, string | undefined>,
+  url: string,
 ): { rejectUnauthorized: true; ca?: string } | undefined {
   try {
-    if (new URL(url).searchParams.get('sslmode') === 'disable') return undefined;
+    if (new URL(url).searchParams.get('sslmode') === 'disable')
+      return undefined;
   } catch {
     // Unparseable URL: let pg surface the error on connect; the
     // caller fails open.
@@ -95,7 +125,7 @@ function sslFor(
  *  (it is the direct/session connection built for advisory locks). */
 export function bootLockClientConfig(
   env: Record<string, string | undefined> = process.env,
-): ClientConfig {
+): BootLockClientConfig {
   const dedicated = (env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
   if (dedicated) {
     return {
@@ -132,12 +162,15 @@ export async function acquireBootLeaderLock(
     return { runBootWork: true, reason: 'gate-off', release: noopRelease };
   }
   const dedicated = (env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
-  if (!dedicated
-    && (env.DB_POOL_MODE ?? '').trim().toLowerCase() === 'transaction') {
+  if (
+    !dedicated &&
+    (env.DB_POOL_MODE ?? '').trim().toLowerCase() === 'transaction'
+  ) {
     console.error(
-      '[boot-leader] DB_POOL_MODE=transaction without '
-      + 'SCHEDULER_LOCK_DATABASE_URL — session lock unsafe, '
-      + 'running boot work ungated');
+      '[boot-leader] DB_POOL_MODE=transaction without ' +
+        'SCHEDULER_LOCK_DATABASE_URL — session lock unsafe, ' +
+        'running boot work ungated',
+    );
     return {
       runBootWork: true,
       reason: 'transaction-pooler-no-dedicated-lock',
@@ -149,18 +182,24 @@ export async function acquireBootLeaderLock(
     await client.connect();
     const { rows } = await client.query(
       'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
-      [BOOT_LEADER_LOCK_NAME]);
+      [BOOT_LEADER_LOCK_NAME],
+    );
     if (typeof rows?.[0]?.locked !== 'boolean') {
       throw new Error('malformed advisory-lock answer');
     }
     if (!rows[0].locked) {
       await client.end().catch(() => undefined);
-      return { runBootWork: false, reason: 'held-by-other', release: noopRelease };
+      return {
+        runBootWork: false,
+        reason: 'held-by-other',
+        release: noopRelease,
+      };
     }
   } catch (e) {
     console.error(
       '[boot-leader] lock check failed — running boot work ungated:',
-      redactLogString(e instanceof Error ? e.message : e));
+      redactLogString(e instanceof Error ? e.message : e),
+    );
     await client.end().catch(() => undefined);
     return { runBootWork: true, reason: 'lock-error', release: noopRelease };
   }
@@ -175,15 +214,19 @@ export async function acquireBootLeaderLock(
       try {
         const { rows } = await client.query(
           'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked',
-          [BOOT_LEADER_LOCK_NAME]);
+          [BOOT_LEADER_LOCK_NAME],
+        );
         unlocked = rows?.[0]?.unlocked === true;
-      } catch { unlocked = false; }
+      } catch {
+        unlocked = false;
+      }
       if (!unlocked) {
         // A session lock left on a pooled connection would block
         // every later boot wave until that connection dies (same
         // rule as the scheduler lock). Kill the session instead.
         console.error('[boot-leader] unlock failed — terminating lock session');
-        await client.query('SELECT pg_terminate_backend(pg_backend_pid())')
+        await client
+          .query('SELECT pg_terminate_backend(pg_backend_pid())')
           .catch(() => undefined);
       }
       await client.end().catch(() => undefined);

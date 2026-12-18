@@ -25,7 +25,8 @@ function extractBlock(): string {
   if (start < 0 || end <= start) throw new Error('queue block markers missing');
   const pStart = HTML.indexOf('var DN_PENDING_LOGOUT_KEY');
   const pEnd = HTML.indexOf('function dnScheduleRefresh');
-  if (pStart < 0 || pEnd <= pStart) throw new Error('pending-logout slice missing');
+  if (pStart < 0 || pEnd <= pStart)
+    throw new Error('pending-logout slice missing');
   return HTML.slice(pStart, pEnd) + '\n' + HTML.slice(start, end);
 }
 
@@ -43,96 +44,231 @@ function makeStorage() {
 // open(name,ver) + onupgradeneeded/createObjectStore +
 // transaction(store,mode).objectStore(store).{get,put,delete}.
 // Backing Map is shared across boots to simulate reload persistence.
-function makeIndexedDB(backing = new Map<string, any>()) {
-  const req = (produce: () => any) => {
-    const r: any = { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null };
+type IdbRequest = {
+  result: unknown;
+  error: unknown;
+  onsuccess: ((e: { target: IdbRequest }) => void) | null;
+  onerror: ((e: { target: IdbRequest }) => void) | null;
+  onupgradeneeded: ((e: { target: IdbRequest }) => void) | null;
+  onblocked?: ((e: { target: IdbRequest }) => void) | null;
+};
+function makeIndexedDB(backing = new Map<string, unknown>()) {
+  const req = (produce: () => unknown): IdbRequest => {
+    const r: IdbRequest = {
+      result: undefined,
+      error: null,
+      onsuccess: null,
+      onerror: null,
+      onupgradeneeded: null,
+    };
     setTimeout(() => {
-      try { r.result = produce(); if (r.onsuccess) r.onsuccess({ target: r }); }
-      catch (e) { r.error = e; if (r.onerror) r.onerror({ target: r }); }
+      try {
+        r.result = produce();
+        if (r.onsuccess) r.onsuccess({ target: r });
+      } catch (e) {
+        r.error = e;
+        if (r.onerror) r.onerror({ target: r });
+      }
     }, 0);
     return r;
   };
-  const db: any = {
+  const db = {
     objectStoreNames: { contains: (n: string) => backing.has('__store__' + n) },
-    createObjectStore: (n: string) => { backing.set('__store__' + n, true); return {}; },
+    createObjectStore: (n: string) => {
+      backing.set('__store__' + n, true);
+      return {};
+    },
     transaction: (store: string) => ({
       objectStore: () => ({
         get: (k: string) => req(() => backing.get(store + ':' + k)),
-        put: (v: any, k: string) => req(() => { backing.set(store + ':' + k, v); return k; }),
-        add: (v: any, k: string) => req(() => {
-          if (backing.has(store + ':' + k)) throw new Error('ConstraintError');
-          backing.set(store + ':' + k, v); return k;
-        }),
-        delete: (k: string) => req(() => { backing.delete(store + ':' + k); return undefined; }),
+        put: (v: unknown, k: string) =>
+          req(() => {
+            backing.set(store + ':' + k, v);
+            return k;
+          }),
+        add: (v: unknown, k: string) =>
+          req(() => {
+            if (backing.has(store + ':' + k))
+              throw new Error('ConstraintError');
+            backing.set(store + ':' + k, v);
+            return k;
+          }),
+        delete: (k: string) =>
+          req(() => {
+            backing.delete(store + ':' + k);
+            return undefined;
+          }),
       }),
-      oncomplete: null, onerror: null, onabort: null,
+      oncomplete: null,
+      onerror: null,
+      onabort: null,
     }),
     close: () => {},
   };
   return {
     backing,
     open: () => {
-      const r: any = { result: db, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
+      const r: IdbRequest = {
+        result: db,
+        error: null,
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null,
+      };
       setTimeout(() => {
         try {
           if (!db.objectStoreNames.contains('keys') && r.onupgradeneeded) {
             r.onupgradeneeded({ target: r });
           }
           if (r.onsuccess) r.onsuccess({ target: r });
-        } catch (e) { r.error = e; if (r.onerror) r.onerror({ target: r }); }
+        } catch (e) {
+          r.error = e;
+          if (r.onerror) r.onerror({ target: r });
+        }
       }, 0);
       return r;
     },
   };
 }
 
-type Ctx = Record<string, any>;
+type QueueBody = Record<string, unknown> & {
+  notes?: string;
+  idempotencyKey?: string;
+};
+type PendingEntry = {
+  body: QueueBody | null;
+  state?: string;
+  lastError?: string;
+  [key: string]: unknown;
+};
+type ApiCall = {
+  path: string;
+  method: string;
+  body: QueueBody;
+  opts: { __dnQueueReplay?: boolean };
+};
+type Ctx = {
+  console: Console;
+  atob: typeof atob;
+  btoa: typeof btoa;
+  setTimeout: typeof setTimeout;
+  clearTimeout: typeof clearTimeout;
+  TextEncoder: typeof TextEncoder;
+  TextDecoder: typeof TextDecoder;
+  localStorage: ReturnType<typeof makeStorage>;
+  sessionStorage: ReturnType<typeof makeStorage>;
+  navigator: { onLine: boolean };
+  document: Record<string, unknown>;
+  toast: jest.Mock;
+  API_BASE: string;
+  getToken: () => string;
+  apiAttempt: (
+    p: string,
+    m: string,
+    b: QueueBody,
+    a: number,
+    o: ApiCall['opts'],
+  ) => Promise<unknown>;
+  fetch: () => Promise<unknown>;
+  __calls: ApiCall[];
+  crypto?: typeof webcrypto;
+  indexedDB?: ReturnType<typeof makeIndexedDB>;
+  window?: Ctx;
+  globalThis?: Ctx;
+  __stubGetToken?: () => string;
+  dnOfflineQueueInit?: () => Promise<unknown>;
+  dnOfflineQueueFlushCrypto?: () => Promise<unknown>;
+  dnOfflineQueueEnqueue: (path: string, body: QueueBody) => Promise<boolean>;
+  dnOfflineQueuePending: () => PendingEntry[];
+  dnOfflineQueueSync: (force?: boolean) => Promise<unknown>;
+  dnOfflineQueueLastRefusal: () => unknown;
+  dnOfflineQueuePurgeAccount: (sub: string) => number;
+  dnOfflineQueuePurgeOnSwitch: (a: string, b: string) => number;
+  [key: string]: unknown;
+};
 
-function boot(storage: ReturnType<typeof makeStorage>, opts: {
-  token?: string;
-  tokenFn?: () => string;
-  idb?: ReturnType<typeof makeIndexedDB> | null; // null = unavailable
-  noCrypto?: boolean;
-  transport?: (path: string, method: string, body: any, o: any) => Promise<any>;
-} = {}): Ctx {
-  const calls: any[] = [];
-  const ctx: Ctx = {
-    console, atob, btoa, setTimeout, clearTimeout,
-    TextEncoder, TextDecoder,
+function boot(
+  storage: ReturnType<typeof makeStorage>,
+  opts: {
+    token?: string;
+    tokenFn?: () => string;
+    idb?: ReturnType<typeof makeIndexedDB> | null; // null = unavailable
+    noCrypto?: boolean;
+    transport?: (
+      path: string,
+      method: string,
+      body: QueueBody,
+      o: ApiCall['opts'],
+    ) => Promise<unknown>;
+  } = {},
+): Ctx {
+  const calls: ApiCall[] = [];
+  const ctx = {
+    console,
+    atob,
+    btoa,
+    setTimeout,
+    clearTimeout,
+    TextEncoder,
+    TextDecoder,
     localStorage: storage,
     sessionStorage: makeStorage(),
     navigator: { onLine: true },
     document: {
-      createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, remove() {} }),
+      createElement: () => ({
+        style: {},
+        setAttribute() {},
+        appendChild() {},
+        remove() {},
+      }),
       body: { appendChild() {} },
       getElementById: () => null,
     },
     toast: jest.fn(),
     API_BASE: 'https://api.example.test',
-    getToken: () => (opts.tokenFn ? opts.tokenFn() : opts.token ?? ''),
-    apiAttempt: (p: string, m: string, b: any, _a: number, o: any) => {
+    getToken: () => (opts.tokenFn ? opts.tokenFn() : (opts.token ?? '')),
+    apiAttempt: (
+      p: string,
+      m: string,
+      b: QueueBody,
+      a: number,
+      o: ApiCall['opts'],
+    ) => {
+      void a;
       calls.push({ path: p, method: m, body: b, opts: o });
-      return opts.transport ? opts.transport(p, m, b, o) : Promise.resolve({ ok: true });
+      return opts.transport
+        ? opts.transport(p, m, b, o)
+        : Promise.resolve({ ok: true });
     },
-    fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
     __calls: calls,
-  };
+  } as unknown as Ctx;
   if (!opts.noCrypto) ctx.crypto = webcrypto;
   if (opts.idb !== null) ctx.indexedDB = opts.idb ?? makeIndexedDB();
   ctx.window = ctx;
   ctx.globalThis = ctx;
   ctx.__stubGetToken = ctx.getToken;
   vm.createContext(ctx);
-  vm.runInContext('var __dnAccessToken = "";\n' + extractBlock()
-    + '\ngetToken = __stubGetToken;', ctx);
+  vm.runInContext(
+    'var __dnAccessToken = "";\n' +
+      extractBlock() +
+      '\ngetToken = __stubGetToken;',
+    ctx,
+  );
   return ctx;
 }
 
 const jwt = (claims: Record<string, unknown>) =>
   'h.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.s';
-const rawQueue = (s: ReturnType<typeof makeStorage>) => s.getItem('dn-offline-queue-v1') || '';
-const init = async (ctx: Ctx) => { if (ctx.dnOfflineQueueInit) await ctx.dnOfflineQueueInit(); };
-const flush = async (ctx: Ctx) => { if (ctx.dnOfflineQueueFlushCrypto) await ctx.dnOfflineQueueFlushCrypto(); };
+const rawQueue = (s: ReturnType<typeof makeStorage>) =>
+  s.getItem('dn-offline-queue-v1') || '';
+const init = async (ctx: Ctx) => {
+  if (ctx.dnOfflineQueueInit) await ctx.dnOfflineQueueInit();
+};
+const flush = async (ctx: Ctx) => {
+  if (ctx.dnOfflineQueueFlushCrypto) await ctx.dnOfflineQueueFlushCrypto();
+};
 
 describe('D-1 offline queue encryption at rest', () => {
   it('enqueue stores ciphertext only: no body/path/sub/idempotencyKey plaintext in localStorage', async () => {
@@ -141,7 +277,9 @@ describe('D-1 offline queue encryption at rest', () => {
     const ctx = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(ctx);
     const ok = await ctx.dnOfflineQueueEnqueue('/orders', {
-      idempotencyKey: 'k-secret-1', notes: 'عنوان سري 01001234567', amount: 777,
+      idempotencyKey: 'k-secret-1',
+      notes: 'عنوان سري 01001234567',
+      amount: 777,
     });
     expect(ok).toBe(true);
     const raw = rawQueue(storage);
@@ -149,7 +287,14 @@ describe('D-1 offline queue encryption at rest', () => {
     expect(raw).not.toContain('01001234567');
     expect(raw).not.toContain('k-secret-1');
     expect(raw).not.toContain('/orders');
-    const recs = JSON.parse(raw);
+    const recs = JSON.parse(raw) as Array<{
+      v: number;
+      body?: unknown;
+      path?: unknown;
+      sub?: unknown;
+      ct: unknown;
+      iv: unknown;
+    }>;
     expect(recs.length).toBe(1);
     expect(recs[0].v).toBe(2);
     expect(recs[0].body).toBeUndefined();
@@ -158,13 +303,15 @@ describe('D-1 offline queue encryption at rest', () => {
     expect(typeof recs[0].ct).toBe('string');
     expect(typeof recs[0].iv).toBe('string');
     // in-memory view for the owning account still exposes the body
-    expect(ctx.dnOfflineQueuePending()[0].body.notes).toContain('عنوان سري');
+    expect(ctx.dnOfflineQueuePending()[0].body?.notes).toContain('عنوان سري');
     // key: present in IDB, non-extractable, export must reject
-    const keys = [...idb.backing.entries()].filter(([k]) => k.startsWith('keys:'));
+    const keys = [...idb.backing.entries()].filter(([k]) =>
+      k.startsWith('keys:'),
+    );
     expect(keys.length).toBe(1);
-    const key = keys[0][1];
+    const key = keys[0][1] as CryptoKey;
     expect(key.extractable).toBe(false);
-    await expect((webcrypto.subtle as any).exportKey('raw', key)).rejects.toThrow();
+    await expect(webcrypto.subtle.exportKey('raw', key)).rejects.toThrow();
     // the raw key material is nowhere in localStorage (only ct/iv/meta)
     expect([...storage.map.keys()]).toEqual(['dn-offline-queue-v1']);
   });
@@ -174,14 +321,20 @@ describe('D-1 offline queue encryption at rest', () => {
     const idb = makeIndexedDB();
     const a = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(a);
-    await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-orig', notes: 'سر' });
+    await a.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k-orig',
+      notes: 'سر',
+    });
     const b = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(b);
     expect(b.dnOfflineQueuePending().length).toBe(1);
     await b.dnOfflineQueueSync(true);
     expect(b.__calls.length).toBe(1);
     expect(b.__calls[0].path).toBe('/orders');
-    expect(b.__calls[0].body).toEqual({ idempotencyKey: 'k-orig', notes: 'سر' });
+    expect(b.__calls[0].body).toEqual({
+      idempotencyKey: 'k-orig',
+      notes: 'سر',
+    });
     expect(b.__calls[0].opts.__dnQueueReplay).toBe(true);
     expect(b.dnOfflineQueuePending().length).toBe(0);
     await b.dnOfflineQueueSync(true);
@@ -196,25 +349,37 @@ describe('D-1 offline queue encryption at rest', () => {
     await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
     const b = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(b);
-    expect(await b.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(true);
+    expect(
+      await b.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' }),
+    ).toBe(true);
     expect(b.dnOfflineQueuePending().length).toBe(1);
   });
 
   it('legacy plaintext queue is migrated to ciphertext on boot and still replays', async () => {
     const storage = makeStorage();
-    storage.setItem('dn-offline-queue-v1', JSON.stringify([{
-      id: 'q-legacy', path: '/orders',
-      body: { idempotencyKey: 'k-legacy', notes: 'legacy-secret' },
-      sub: 'u1', state: 'pending', attempts: 0, createdAt: Date.now(),
-      nextRetryAt: 0, lastError: null,
-    }]));
+    storage.setItem(
+      'dn-offline-queue-v1',
+      JSON.stringify([
+        {
+          id: 'q-legacy',
+          path: '/orders',
+          body: { idempotencyKey: 'k-legacy', notes: 'legacy-secret' },
+          sub: 'u1',
+          state: 'pending',
+          attempts: 0,
+          createdAt: Date.now(),
+          nextRetryAt: 0,
+          lastError: null,
+        },
+      ]),
+    );
     const idb = makeIndexedDB();
     const ctx = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(ctx);
     const raw = rawQueue(storage);
     expect(raw).not.toContain('legacy-secret');
     expect(raw).not.toContain('k-legacy');
-    expect(JSON.parse(raw)[0].v).toBe(2);
+    expect((JSON.parse(raw) as Array<{ v: number }>)[0].v).toBe(2);
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.__calls.length).toBe(1);
     expect(ctx.__calls[0].body.idempotencyKey).toBe('k-legacy');
@@ -222,11 +387,20 @@ describe('D-1 offline queue encryption at rest', () => {
 
   it('legacy plaintext is PURGED (not kept) when crypto is unavailable — fail closed', async () => {
     const storage = makeStorage();
-    storage.setItem('dn-offline-queue-v1', JSON.stringify([{
-      id: 'q-legacy', path: '/orders',
-      body: { idempotencyKey: 'k-legacy', notes: 'legacy-secret' },
-      sub: 'u1', state: 'pending', attempts: 0, createdAt: Date.now(),
-    }]));
+    storage.setItem(
+      'dn-offline-queue-v1',
+      JSON.stringify([
+        {
+          id: 'q-legacy',
+          path: '/orders',
+          body: { idempotencyKey: 'k-legacy', notes: 'legacy-secret' },
+          sub: 'u1',
+          state: 'pending',
+          attempts: 0,
+          createdAt: Date.now(),
+        },
+      ]),
+    );
     const ctx = boot(storage, { token: jwt({ sub: 'u1' }), noCrypto: true });
     await init(ctx);
     expect(rawQueue(storage)).not.toContain('legacy-secret');
@@ -237,11 +411,20 @@ describe('D-1 offline queue encryption at rest', () => {
     const storage = makeStorage();
     const ctx = boot(storage, { token: jwt({ sub: 'u1' }), noCrypto: true });
     await init(ctx);
-    expect(await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'x-secret' })).toBe(false);
-    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({ reason: 'crypto-unavailable' });
+    expect(
+      await ctx.dnOfflineQueueEnqueue('/orders', {
+        idempotencyKey: 'k1',
+        notes: 'x-secret',
+      }),
+    ).toBe(false);
+    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({
+      reason: 'crypto-unavailable',
+    });
     expect(rawQueue(storage)).not.toContain('x-secret');
     expect(ctx.dnOfflineQueuePending().length).toBe(0);
-    const toasts = (ctx.toast as jest.Mock).mock.calls.map((c: any[]) => String(c[0])).join(' ');
+    const toasts = ctx.toast.mock.calls
+      .map((c: unknown[]) => (typeof c[0] === 'string' ? c[0] : ''))
+      .join(' ');
     expect(toasts).toContain('ماتحفظتش');
   });
 
@@ -249,8 +432,15 @@ describe('D-1 offline queue encryption at rest', () => {
     const storage = makeStorage();
     const ctx = boot(storage, { token: jwt({ sub: 'u1' }), idb: null });
     await init(ctx);
-    expect(await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'x-secret' })).toBe(false);
-    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({ reason: 'crypto-unavailable' });
+    expect(
+      await ctx.dnOfflineQueueEnqueue('/orders', {
+        idempotencyKey: 'k1',
+        notes: 'x-secret',
+      }),
+    ).toBe(false);
+    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({
+      reason: 'crypto-unavailable',
+    });
     expect(rawQueue(storage)).not.toContain('x-secret');
     expect(ctx.dnOfflineQueuePending().length).toBe(0);
   });
@@ -260,7 +450,10 @@ describe('D-1 offline queue encryption at rest', () => {
     const idb = makeIndexedDB();
     const a = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(a);
-    await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'u1-secret' });
+    await a.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k1',
+      notes: 'u1-secret',
+    });
     const b = boot(storage, { token: jwt({ sub: 'u2' }), idb });
     await init(b);
     await b.dnOfflineQueueSync(true);
@@ -269,10 +462,14 @@ describe('D-1 offline queue encryption at rest', () => {
     expect(held.length).toBe(1);
     expect(held[0].body == null).toBe(true); // never decrypted under u2
     // account switch purge: entry gone from storage, u1 key deleted
-    expect(b.dnOfflineQueuePurgeOnSwitch(jwt({ sub: 'u1' }), jwt({ sub: 'u2' }))).toBe(1);
+    expect(
+      b.dnOfflineQueuePurgeOnSwitch(jwt({ sub: 'u1' }), jwt({ sub: 'u2' })),
+    ).toBe(1);
     await flush(b);
     expect(b.dnOfflineQueuePending().length).toBe(0);
-    expect([...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length).toBe(0);
+    expect(
+      [...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length,
+    ).toBe(0);
   });
 
   it('logout purge removes the account entries AND deletes its key, keeps other account encrypted', async () => {
@@ -281,17 +478,27 @@ describe('D-1 offline queue encryption at rest', () => {
     let tok = jwt({ sub: 'u1' });
     const ctx = boot(storage, { tokenFn: () => tok, idb });
     await init(ctx);
-    await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'u1-secret' });
+    await ctx.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k1',
+      notes: 'u1-secret',
+    });
     tok = jwt({ sub: 'u2' });
-    await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2', notes: 'u2-secret' });
-    expect([...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length).toBe(2);
+    await ctx.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k2',
+      notes: 'u2-secret',
+    });
+    expect(
+      [...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length,
+    ).toBe(2);
     expect(ctx.dnOfflineQueuePurgeAccount('u1')).toBe(1);
     await flush(ctx);
     const raw = rawQueue(storage);
     expect(raw).not.toContain('u1-secret');
     expect(raw).not.toContain('u2-secret'); // kept, but encrypted
-    expect(JSON.parse(raw).length).toBe(1);
-    expect([...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length).toBe(1);
+    expect((JSON.parse(raw) as unknown[]).length).toBe(1);
+    expect(
+      [...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length,
+    ).toBe(1);
   });
 
   it('tampered ciphertext is never sent: entry marked failed, no plaintext fallback', async () => {
@@ -299,8 +506,11 @@ describe('D-1 offline queue encryption at rest', () => {
     const idb = makeIndexedDB();
     const a = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(a);
-    await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'secret' });
-    const recs = JSON.parse(rawQueue(storage));
+    await a.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k1',
+      notes: 'secret',
+    });
+    const recs = JSON.parse(rawQueue(storage)) as Array<{ ct: string }>;
     recs[0].ct = (recs[0].ct[0] === 'A' ? 'B' : 'A') + recs[0].ct.slice(1);
     storage.setItem('dn-offline-queue-v1', JSON.stringify(recs));
     const b = boot(storage, { token: jwt({ sub: 'u1' }), idb });
@@ -319,7 +529,10 @@ describe('D-1 offline queue encryption at rest', () => {
     const a = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(a);
     await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
-    const b = boot(storage, { token: jwt({ sub: 'u1' }), idb: makeIndexedDB() }); // fresh IDB
+    const b = boot(storage, {
+      token: jwt({ sub: 'u1' }),
+      idb: makeIndexedDB(),
+    }); // fresh IDB
     await init(b);
     await b.dnOfflineQueueSync(true);
     expect(b.__calls.length).toBe(0);
@@ -331,13 +544,20 @@ describe('D-1 offline queue encryption at rest', () => {
     const idb = makeIndexedDB();
     let stepUp = true;
     const ctx = boot(storage, {
-      token: jwt({ sub: 'u1' }), idb,
-      transport: () => stepUp
-        ? Promise.reject(Object.assign(new Error('STEP_UP_REQUIRED'), { status: 403 }))
-        : Promise.resolve({ ok: true }),
+      token: jwt({ sub: 'u1' }),
+      idb,
+      transport: () =>
+        stepUp
+          ? Promise.reject(
+              Object.assign(new Error('STEP_UP_REQUIRED'), { status: 403 }),
+            )
+          : Promise.resolve({ ok: true }),
     });
     await init(ctx);
-    await ctx.dnOfflineQueueEnqueue('/subscriptions/s1/record-payment', { idempotencyKey: 'k1', amount: 5 });
+    await ctx.dnOfflineQueueEnqueue('/subscriptions/s1/record-payment', {
+      idempotencyKey: 'k1',
+      amount: 5,
+    });
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.dnOfflineQueuePending()[0].state).toBe('pending');
     expect(ctx.dnOfflineQueuePending()[0].lastError).toBe('step-up-required');
@@ -353,13 +573,18 @@ describe('D-1 offline queue encryption at rest', () => {
     const idb = makeIndexedDB();
     const ctx = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(ctx);
-    const pendingEnqueue = ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'secret' });
+    const pendingEnqueue = ctx.dnOfflineQueueEnqueue('/orders', {
+      idempotencyKey: 'k1',
+      notes: 'secret',
+    });
     ctx.dnOfflineQueuePurgeAccount('u1'); // logout lands before encrypt commits
     expect(await pendingEnqueue).toBe(false);
     await flush(ctx);
     expect(ctx.dnOfflineQueuePending().length).toBe(0);
     expect(rawQueue(storage)).not.toContain('secret');
-    expect([...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length).toBe(0);
+    expect(
+      [...idb.backing.keys()].filter((k) => k.startsWith('keys:')).length,
+    ).toBe(0);
   });
 
   it('interrupted-migration placeholder: fresh one holds, stale one fails honestly, neither is sent', async () => {
@@ -368,19 +593,25 @@ describe('D-1 offline queue encryption at rest', () => {
     const a = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(a);
     await a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
-    const rec = JSON.parse(rawQueue(storage))[0];
+    const rec = (
+      JSON.parse(rawQueue(storage)) as Array<Record<string, unknown>>
+    )[0];
     // Simulate crash mid-migration: ciphertext never landed.
-    storage.setItem('dn-offline-queue-v1', JSON.stringify([
-      { ...rec, ct: null, iv: null, migAt: Date.now() },
-    ]));
+    storage.setItem(
+      'dn-offline-queue-v1',
+      JSON.stringify([{ ...rec, ct: null, iv: null, migAt: Date.now() }]),
+    );
     const b = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(b);
     await b.dnOfflineQueueSync(true);
     expect(b.__calls.length).toBe(0);
     expect(b.dnOfflineQueuePending()[0].state).toBe('pending'); // grace for other tab
-    storage.setItem('dn-offline-queue-v1', JSON.stringify([
-      { ...rec, ct: null, iv: null, migAt: Date.now() - 120000 },
-    ]));
+    storage.setItem(
+      'dn-offline-queue-v1',
+      JSON.stringify([
+        { ...rec, ct: null, iv: null, migAt: Date.now() - 120000 },
+      ]),
+    );
     const c = boot(storage, { token: jwt({ sub: 'u1' }), idb });
     await init(c);
     expect(c.dnOfflineQueuePending()[0].state).toBe('failed');

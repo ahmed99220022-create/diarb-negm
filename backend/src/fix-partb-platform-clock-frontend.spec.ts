@@ -24,7 +24,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -34,7 +37,10 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const TIME_SRC = slice('function w3FmtCairo(', '/* الحالة الافتراضية: كل البيانات التجريبية');
+const TIME_SRC = slice(
+  'function w3FmtCairo(',
+  '/* الحالة الافتراضية: كل البيانات التجريبية',
+);
 
 function makeCtx() {
   const ctx = vm.createContext({ console });
@@ -89,9 +95,11 @@ describe('Part-B item 6 — real Africa/Cairo clock (correction)', () => {
     expect(HTML).toContain('function w3ClockOf(v){');
     expect(HTML).toContain('return w3FmtCairoTime(v);');
     expect(HTML).toContain('return w3FmtCairoDate(new Date());');
-    expect(HTML).toContain("timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'");
+    expect(HTML).toContain(
+      "timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'",
+    );
     // The receipt «اتبعت» rows and the deadline pill all use the helper.
-    expect(HTML).toContain("w3FmtCairo(r.submittedAt)");
-    expect(HTML).toContain("w3FmtCairo(r.receiptDeadlineAt)");
+    expect(HTML).toContain('w3FmtCairo(r.submittedAt)');
+    expect(HTML).toContain('w3FmtCairo(r.receiptDeadlineAt)');
   });
 });

@@ -23,30 +23,40 @@ function makeAuth(mailer: { sendActivationCode: jest.Mock }) {
     emailVerified: false,
     fullName: 'اختبار اختبار اختبار اختبار',
   };
-  const users = { findOne: async () => ({ ...user }) };
+  const users = { findOne: () => Promise.resolve({ ...user }) };
   // Mutable "latest OTP row", shared across calls like the real table.
-  let latest: any = { createdAt: new Date(Date.now() - 120 * 1000) }; // old code, cooldown expired
+  interface OtpRow {
+    createdAt: Date;
+    [key: string]: unknown;
+  }
+  let latest: OtpRow | null = {
+    createdAt: new Date(Date.now() - 120 * 1000),
+  }; // old code, cooldown expired
   const otps = {
-    findOne: async () => latest,
-    create: (x: any) => ({
+    findOne: () => Promise.resolve(latest),
+    create: (x: Record<string, unknown>): OtpRow => ({
       ...x,
       id: 'otp-' + Math.random(),
       createdAt: new Date(),
     }),
-    save: async (x: any) => {
+    save: (x: OtpRow) => {
       latest = { ...x, createdAt: new Date() };
-      return latest;
+      return Promise.resolve(latest);
     },
-    update: async () => ({}),
-    delete: async () => {
+    update: () => Promise.resolve({}),
+    delete: () => {
       latest = null;
+      return Promise.resolve();
     },
   };
-  const employees = { findOne: async () => null };
-  const vendors = { find: async () => [] };
-  const couriers = { findOne: async () => null };
-  const audit = { save: async (x: any) => x, create: (x: any) => x };
-  const roles = { findOne: async () => null };
+  const employees = { findOne: () => Promise.resolve(null) };
+  const vendors = { find: () => Promise.resolve([]) };
+  const couriers = { findOne: () => Promise.resolve(null) };
+  const audit = {
+    save: <T>(x: T) => Promise.resolve(x),
+    create: <T>(x: T) => x,
+  };
+  const roles = { findOne: () => Promise.resolve(null) };
   const jwt = { sign: () => 'tok' };
   return new AuthService(
     users as never,
@@ -72,15 +82,15 @@ describe('F32 email-flows — parallel resend-code must not double-send', () => 
           ),
         ),
     );
-    const auth = makeAuth({ sendActivationCode } as any);
+    const auth = makeAuth({ sendActivationCode });
     const results = await Promise.allSettled([
       auth.resendEmailCode(EMAIL),
       auth.resendEmailCode(EMAIL),
     ]);
     const fulfilled = results.filter((r) => r.status === 'fulfilled');
     const rejected = results.filter(
-      (r) => r.status === 'rejected',
-    ) as PromiseRejectedResult[];
+      (r): r is PromiseRejectedResult => r.status === 'rejected',
+    );
     expect(sendActivationCode).toHaveBeenCalledTimes(1);
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
@@ -90,11 +100,13 @@ describe('F32 email-flows — parallel resend-code must not double-send', () => 
   });
 
   it('sequential resends after the cooldown still work (no deadlock)', async () => {
-    const sendActivationCode = jest.fn(async () => ({
-      sent: true,
-      transport: 'file' as const,
-    }));
-    const auth = makeAuth({ sendActivationCode } as any);
+    const sendActivationCode = jest.fn(() =>
+      Promise.resolve({
+        sent: true,
+        transport: 'file' as const,
+      }),
+    );
+    const auth = makeAuth({ sendActivationCode });
     const first = await auth.resendEmailCode(EMAIL);
     expect(first.sent).toBe(true);
     // Second resend immediately after: 429 (cooldown), not a hang.

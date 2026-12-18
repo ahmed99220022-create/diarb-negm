@@ -43,8 +43,10 @@ export const REALTIME_SSE_RETRY_AFTER_MAX_SECONDS = 30;
 export function realtimeSseRetryAfterSeconds(
   random: () => number = Math.random,
 ): number {
-  const span = REALTIME_SSE_RETRY_AFTER_MAX_SECONDS
-    - REALTIME_SSE_RETRY_AFTER_MIN_SECONDS + 1;
+  const span =
+    REALTIME_SSE_RETRY_AFTER_MAX_SECONDS -
+    REALTIME_SSE_RETRY_AFTER_MIN_SECONDS +
+    1;
   const r = Math.min(0.999999, Math.max(0, random()));
   return REALTIME_SSE_RETRY_AFTER_MIN_SECONDS + Math.floor(r * span);
 }

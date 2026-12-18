@@ -15,22 +15,45 @@ import { LoggingExceptionFilter } from './http-exception-filter';
 
 const tool = join(__dirname, '..', 'tools', 'route-inventory.mjs');
 const run = (args: string[]) =>
-  execFileSync('node', [tool, ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  execFileSync('node', [tool, ...args], {
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+  });
 
+interface Inventory {
+  summary: {
+    total: number;
+    byMethod: Record<string, number>;
+    controllers: number;
+    duplicates: unknown[];
+    byAuth: Record<string, number>;
+    withPermissions: number;
+    withBodyDto: number;
+    withInlineBody: number;
+  };
+  routes: Route[];
+}
 interface Route {
-  method: string; path: string; auth: string; handler: string;
-  permissions: string[]; bodyDto?: string; bodyInline?: boolean;
+  method: string;
+  path: string;
+  auth: string;
+  handler: string;
+  permissions: string[];
+  bodyDto?: string;
+  bodyInline?: boolean;
 }
 
 describe('api-governance: route inventory', () => {
-  const inv = JSON.parse(run(['--format', 'json'])) as {
-    summary: Record<string, unknown>; routes: Route[];
-  };
+  const inv = JSON.parse(run(['--format', 'json'])) as Inventory;
 
-  it('pins the total surface (560 routes: 559 +1 emergency-regroup; none removed)', () => {
-    expect(inv.summary.total).toBe(560);
+  it('pins the total surface (565 routes: 564 +1 expansion-center account save; none removed)', () => {
+    expect(inv.summary.total).toBe(565);
     expect(inv.summary.byMethod).toEqual({
-      POST: 227, GET: 218, PATCH: 57, DELETE: 55, PUT: 3,
+      POST: 232,
+      GET: 218,
+      PATCH: 57,
+      DELETE: 55,
+      PUT: 3,
     });
     expect(inv.summary.controllers).toBe(67);
     expect(inv.summary.duplicates).toEqual([]);
@@ -41,14 +64,22 @@ describe('api-governance: route inventory', () => {
     // +16 required routes above; GET /categories public->optional
     // (guest 18-sections: OptionalJwtGuard still admits anonymous,
     // personalizes when a token is present — not a lockout).
-    expect(inv.summary.byAuth).toEqual({ required: 503, public: 42, optional: 15 });
-    expect(inv.summary.withPermissions).toBe(370);
+    // +4 required gap-ops POSTs (bookings no-show/sweep/waitlist-
+    // escalate + ops escalate-pending), all permission-gated.
+    expect(inv.summary.byAuth).toEqual({
+      required: 508,
+      public: 42,
+      optional: 15,
+    });
+    expect(inv.summary.withPermissions).toBe(375);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
     const list = (auth: string) =>
-      inv.routes.filter((r) => r.auth === auth)
-        .map((r) => `${r.method} ${r.path}`).sort();
+      inv.routes
+        .filter((r) => r.auth === auth)
+        .map((r) => `${r.method} ${r.path}`)
+        .sort();
     // NOTE: POST /auth/logout-pending, /auth/logout-device and
     // /auth/refresh are public by design (the nonce / HttpOnly
     // refresh cookie is the proof; logout-pending authorises ONLY
@@ -61,48 +92,92 @@ describe('api-governance: route inventory', () => {
     // GET /metrics (Phase6 Team D) is public at the guard layer and
     // gates inside the handler: 404 unless OBSERVABILITY_METRICS_ENABLED
     // is on AND a >=32-char metrics token header matches.
-    expect(list('public')).toEqual([
-      'GET /', 'POST /ads/:id/click', 'POST /ads/:id/impression',
-      'GET /ads/areas', 'GET /ads/packages', 'GET /ads/types',
-      'GET /auth/_test/last-code', 'POST /auth/forgot-password', 'POST /auth/login', 'POST /auth/login-email', 'POST /auth/logout-device',
-      'POST /auth/logout-pending', 'POST /auth/refresh',
-      'POST /auth/register',
-      'POST /auth/register-email', 'POST /auth/reset-password', 'POST /auth/resend-code',
-      'POST /auth/resend-phone-code', 'POST /auth/verify-email',
-      'POST /auth/verify-phone', 'GET /banners',
-      'GET /coupons', 'GET /delivery-fees', 'GET /delivery-fees/matrix',
-      'GET /drugs', 'GET /health', 'GET /health/ready', 'GET /jobs', 'GET /metrics',
-      'GET /jobs/:id', 'GET /news', 'GET /products/compare',
-      'GET /public-settings', 'GET /push/vapid-public-key', 'GET /reviews',
-      'GET /uploads/private/:kind/:userId/:file',
-      'GET /vendors/:vendorId/viewing-booked',
-      'GET /vendors/:vendorId/viewing-hours',
-      'GET /whatsapp/embedded-signup-return', 'GET /whatsapp/webhook',
-      'POST /whatsapp/webhook', 'POST /card-gateway/webhook',
-    ].sort());
-    expect(list('optional')).toEqual([
-      'GET /ads/active', 'GET /ads/unified', 'GET /categories', 'GET /jobs/seekers',
-      'GET /products', 'GET /products/:id', 'GET /resources',
-      'GET /resources/:id', 'GET /resources/:id/availability',
-      'GET /resources/:id/followups', 'GET /resources/:id/hall-price',
-      'GET /resources/:id/hall-pricing', 'GET /vendors', 'GET /vendors/:id',
-      'GET /vendors/:id/products',
-    ].sort());
+    expect(list('public')).toEqual(
+      [
+        'GET /',
+        'POST /ads/:id/click',
+        'POST /ads/:id/impression',
+        'GET /ads/areas',
+        'GET /ads/packages',
+        'GET /ads/types',
+        'GET /auth/_test/last-code',
+        'POST /auth/forgot-password',
+        'POST /auth/login',
+        'POST /auth/login-email',
+        'POST /auth/logout-device',
+        'POST /auth/logout-pending',
+        'POST /auth/refresh',
+        'POST /auth/register',
+        'POST /auth/register-email',
+        'POST /auth/reset-password',
+        'POST /auth/resend-code',
+        'POST /auth/resend-phone-code',
+        'POST /auth/verify-email',
+        'POST /auth/verify-phone',
+        'GET /banners',
+        'GET /coupons',
+        'GET /delivery-fees',
+        'GET /delivery-fees/matrix',
+        'GET /drugs',
+        'GET /health',
+        'GET /health/ready',
+        'GET /jobs',
+        'GET /metrics',
+        'GET /jobs/:id',
+        'GET /news',
+        'GET /products/compare',
+        'GET /public-settings',
+        'GET /push/vapid-public-key',
+        'GET /reviews',
+        'GET /uploads/private/:kind/:userId/:file',
+        'GET /vendors/:vendorId/viewing-booked',
+        'GET /vendors/:vendorId/viewing-hours',
+        'GET /whatsapp/embedded-signup-return',
+        'GET /whatsapp/webhook',
+        'POST /whatsapp/webhook',
+        'POST /card-gateway/webhook',
+      ].sort(),
+    );
+    expect(list('optional')).toEqual(
+      [
+        'GET /ads/active',
+        'GET /ads/unified',
+        'GET /categories',
+        'GET /jobs/seekers',
+        'GET /products',
+        'GET /products/:id',
+        'GET /resources',
+        'GET /resources/:id',
+        'GET /resources/:id/availability',
+        'GET /resources/:id/followups',
+        'GET /resources/:id/hall-price',
+        'GET /resources/:id/hall-pricing',
+        'GET /vendors',
+        'GET /vendors/:id',
+        'GET /vendors/:id/products',
+      ].sort(),
+    );
   });
 
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(159); // +5 expansion-center DTOs
+    expect(inv.summary.withBodyDto).toBe(160); // +6 expansion-center DTOs
     expect(inv.summary.withInlineBody).toBe(60); // +emergency regroup inline body
   });
 
   it('OpenAPI skeleton covers every route exactly once', () => {
-    const oa = JSON.parse(run(['--format', 'openapi']));
+    const oa = JSON.parse(run(['--format', 'openapi'])) as {
+      openapi: string;
+      paths: Record<string, Record<string, { security?: unknown }>>;
+      components: { schemas: { Error: { required: string[] } } };
+    };
     expect(oa.openapi).toBe('3.1.0');
-    const ops = Object.values(oa.paths as Record<string, object>)
-      .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(560);
+    const ops = Object.values(oa.paths).reduce(
+      (n, p) => n + Object.keys(p).length,
+      0,
+    );
+    expect(ops).toBe(565);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');
@@ -111,7 +186,9 @@ describe('api-governance: route inventory', () => {
   it('parser: comments, guard spreads and ValidationPipe DTOs (fixture)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'route-inv-'));
     try {
-      writeFileSync(join(dir, 'x.module.ts'), `
+      writeFileSync(
+        join(dir, 'x.module.ts'),
+        `
         const ADMIN = [JwtAuthGuard, PermissionsGuard];
         @Controller('things')
         @UseGuards(...ADMIN)
@@ -122,11 +199,15 @@ describe('api-governance: route inventory', () => {
           @Post() create(@Body(new ValidationPipe({ whitelist: true })) dto: CreateThingDto) { return dto; }
           @Post('inline') inline(@Body() b: { reason?: string }) { return b; }
         }
-      `);
-      const fixture = JSON.parse(run(['--format', 'json', '--src', dir]));
+      `,
+      );
+      const fixture = JSON.parse(
+        run(['--format', 'json', '--src', dir]),
+      ) as Inventory;
       expect(fixture.summary.total).toBe(3);
       const byPath = Object.fromEntries(
-        fixture.routes.map((r: Route) => [`${r.method} ${r.path}`, r]));
+        fixture.routes.map((r: Route) => [`${r.method} ${r.path}`, r]),
+      ) as Record<string, Route>;
       expect(byPath['GET /things/:id'].auth).toBe('required');
       expect(byPath['GET /things/:id'].permissions).toEqual(['things.view']);
       expect(byPath['POST /things'].bodyDto).toBe('CreateThingDto');
@@ -138,13 +219,21 @@ describe('api-governance: route inventory', () => {
 });
 
 describe('api-governance: error envelope', () => {
-  const runFilter = (body: Record<string, unknown>, status: number, requestId?: string) => {
+  const runFilter = (
+    body: Record<string, unknown>,
+    status: number,
+    requestId?: string,
+  ) => {
     let out: Record<string, unknown> = {};
     const host: never = {
       switchToHttp: () => ({
         getResponse: () => ({
           setHeader: () => undefined,
-          status: () => ({ json: (b: Record<string, unknown>) => { out = b; } }),
+          status: () => ({
+            json: (b: Record<string, unknown>) => {
+              out = b;
+            },
+          }),
         }),
         getRequest: () => ({ method: 'POST', url: '/orders', requestId }),
       }),
@@ -155,19 +244,32 @@ describe('api-governance: error envelope', () => {
 
   it('adds requestId additively, existing fields untouched', () => {
     const out = runFilter(
-      { statusCode: 409, message: 'إيصال مكرر', error: 'DUPLICATE_RECEIPT_NUMBER' },
-      409, 'req-123',
+      {
+        statusCode: 409,
+        message: 'إيصال مكرر',
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+      },
+      409,
+      'req-123',
     );
     // messageEn is the intentional EN-screen twin (i18n 2026-12-15);
     // Arabic message + error code + requestId stay untouched.
     expect(out).toEqual({
-      statusCode: 409, message: 'إيصال مكرر', messageEn: 'Duplicate receipt',
-      error: 'DUPLICATE_RECEIPT_NUMBER', requestId: 'req-123',
+      statusCode: 409,
+      message: 'إيصال مكرر',
+      messageEn: 'Duplicate receipt',
+      error: 'DUPLICATE_RECEIPT_NUMBER',
+      requestId: 'req-123',
     });
   });
 
   it('no requestId on the request → no requestId added (messageEn twin only)', () => {
-    expect(runFilter({ statusCode: 400, message: 'الطلب غير صحيح' }, 400))
-      .toEqual({ statusCode: 400, message: 'الطلب غير صحيح', messageEn: 'Invalid request' });
+    expect(
+      runFilter({ statusCode: 400, message: 'الطلب غير صحيح' }, 400),
+    ).toEqual({
+      statusCode: 400,
+      message: 'الطلب غير صحيح',
+      messageEn: 'Invalid request',
+    });
   });
 });

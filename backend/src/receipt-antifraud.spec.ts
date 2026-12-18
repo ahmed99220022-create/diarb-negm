@@ -12,6 +12,8 @@ import {
   sha256Hex,
   fetchReceiptPhotoBytes,
   RECEIPT_ESCALATION_HOURS,
+  isValidReceiptRef,
+  isPrivateOrReservedIp,
 } from './receipt-antifraud';
 
 describe('normalizeReceiptRef', () => {
@@ -58,16 +60,28 @@ describe('normalizeReceiptRef', () => {
 
 describe('extractReceiptReference', () => {
   it('finds the number after an Arabic label', () => {
-    expect(extractReceiptReference('رقم العملية: 1234567890\nالمبلغ: 150 جنيه')).toBe('1234567890');
-    expect(extractReceiptReference('تم التحويل بنجاح\nرقم التحويل 987654321')).toBe('987654321');
-    expect(extractReceiptReference('رقم المرجع: TXN-2026-1188')).toBe('TXN20261188');
+    expect(
+      extractReceiptReference('رقم العملية: 1234567890\nالمبلغ: 150 جنيه'),
+    ).toBe('1234567890');
+    expect(
+      extractReceiptReference('تم التحويل بنجاح\nرقم التحويل 987654321'),
+    ).toBe('987654321');
+    expect(extractReceiptReference('رقم المرجع: TXN-2026-1188')).toBe(
+      'TXN20261188',
+    );
   });
   it('finds the number after an English label', () => {
-    expect(extractReceiptReference('Transaction ID: 555666777')).toBe('555666777');
-    expect(extractReceiptReference('Reference No. 1122334455')).toBe('1122334455');
+    expect(extractReceiptReference('Transaction ID: 555666777')).toBe(
+      '555666777',
+    );
+    expect(extractReceiptReference('Reference No. 1122334455')).toBe(
+      '1122334455',
+    );
   });
   it('falls back to the longest digit run, skipping mobiles', () => {
-    expect(extractReceiptReference('إلى 01012345678\nالمبلغ 150\n12345678901')).toBe('12345678901');
+    expect(
+      extractReceiptReference('إلى 01012345678\nالمبلغ 150\n12345678901'),
+    ).toBe('12345678901');
     expect(extractReceiptReference('01012345678 فقط')).toBeNull();
   });
   it('returns null when there is no number', () => {
@@ -78,7 +92,9 @@ describe('extractReceiptReference', () => {
 
 describe('extractReceiptPayee', () => {
   it('finds an Arabic recipient name + wallet number', () => {
-    const p = extractReceiptPayee('تم التحويل إلى محمد أحمد\nرقم المستلم: 01012345678');
+    const p = extractReceiptPayee(
+      'تم التحويل إلى محمد أحمد\nرقم المستلم: 01012345678',
+    );
     expect(p?.name).toContain('محمد');
     expect(p?.number).toBe('01012345678');
   });
@@ -124,13 +140,21 @@ describe('escalation math', () => {
   it('deadline is submittedAt + RECEIPT_ESCALATION_HOURS', () => {
     expect(RECEIPT_ESCALATION_HOURS).toBe(1);
     const submitted = new Date('2026-12-07T20:00:00Z');
-    expect(escalationDeadline(submitted).toISOString()).toBe('2026-12-07T21:00:00.000Z');
+    expect(escalationDeadline(submitted).toISOString()).toBe(
+      '2026-12-07T21:00:00.000Z',
+    );
   });
   it('escalated only after the deadline', () => {
     const submitted = new Date('2026-12-07T20:00:00Z');
-    expect(isReceiptEscalated(submitted, new Date('2026-12-07T20:59:59Z'))).toBe(false);
-    expect(isReceiptEscalated(submitted, new Date('2026-12-07T21:00:00Z'))).toBe(true);
-    expect(isReceiptEscalated(submitted, new Date('2026-12-07T23:00:00Z'))).toBe(true);
+    expect(
+      isReceiptEscalated(submitted, new Date('2026-12-07T20:59:59Z')),
+    ).toBe(false);
+    expect(
+      isReceiptEscalated(submitted, new Date('2026-12-07T21:00:00Z')),
+    ).toBe(true);
+    expect(
+      isReceiptEscalated(submitted, new Date('2026-12-07T23:00:00Z')),
+    ).toBe(true);
   });
 });
 
@@ -144,28 +168,43 @@ describe('sha256Hex', () => {
 });
 
 describe('fetchReceiptPhotoBytes (SSRF guards)', () => {
-  const okFetch = async () => ({
-    ok: true,
-    headers: { get: () => null },
-    arrayBuffer: async () => new TextEncoder().encode('fake-image-bytes').buffer,
-  }) as unknown as Response;
+  const okFetch = () =>
+    Promise.resolve({
+      ok: true,
+      headers: { get: () => null },
+      arrayBuffer: () =>
+        Promise.resolve(new TextEncoder().encode('fake-image-bytes').buffer),
+    } as unknown as Response);
   it('refuses non-http(s) URLs', async () => {
-    await expect(fetchReceiptPhotoBytes('ftp://example.com/x.jpg', okFetch)).resolves.toBeNull();
-    await expect(fetchReceiptPhotoBytes('file:///etc/passwd', okFetch)).resolves.toBeNull();
+    await expect(
+      fetchReceiptPhotoBytes('ftp://example.com/x.jpg', okFetch),
+    ).resolves.toBeNull();
+    await expect(
+      fetchReceiptPhotoBytes('file:///etc/passwd', okFetch),
+    ).resolves.toBeNull();
   });
   it('refuses loopback/private IPs outside tests', async () => {
     const prev = process.env.NODE_ENV;
     const prevAllow = process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS;
     process.env.NODE_ENV = 'production';
     delete process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS;
-    await expect(fetchReceiptPhotoBytes('http://127.0.0.1:9999/x.jpg', okFetch)).resolves.toBeNull();
-    await expect(fetchReceiptPhotoBytes('http://10.0.0.5/x.jpg', okFetch)).resolves.toBeNull();
-    await expect(fetchReceiptPhotoBytes('http://192.168.1.1/x.jpg', okFetch)).resolves.toBeNull();
+    await expect(
+      fetchReceiptPhotoBytes('http://127.0.0.1:9999/x.jpg', okFetch),
+    ).resolves.toBeNull();
+    await expect(
+      fetchReceiptPhotoBytes('http://10.0.0.5/x.jpg', okFetch),
+    ).resolves.toBeNull();
+    await expect(
+      fetchReceiptPhotoBytes('http://192.168.1.1/x.jpg', okFetch),
+    ).resolves.toBeNull();
     process.env.NODE_ENV = prev;
-    if (prevAllow !== undefined) process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS = prevAllow;
+    if (prevAllow !== undefined)
+      process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS = prevAllow;
   });
   it('returns null when the fetch fails', async () => {
-    const failing = async () => { throw new Error('boom'); };
+    const failing = () => {
+      return Promise.reject(new Error('boom'));
+    };
     await expect(
       fetchReceiptPhotoBytes('https://example.com/x.jpg', failing as never),
     ).resolves.toBeNull();
@@ -173,20 +212,44 @@ describe('fetchReceiptPhotoBytes (SSRF guards)', () => {
 });
 
 describe('finance audit: receipt reference validity + SSRF ranges', () => {
-  const { isValidReceiptRef, isPrivateOrReservedIp } = require('./receipt-antifraud');
   it('rejects punctuation-only and short references (dedup bypass)', () => {
-    for (const bad of ['---', '- . -', '12345', 'AB12', '', null, undefined, '!!!!!!', '١٢٣٤٥']) {
+    for (const bad of [
+      '---',
+      '- . -',
+      '12345',
+      'AB12',
+      '',
+      null,
+      undefined,
+      '!!!!!!',
+      '١٢٣٤٥',
+    ]) {
       expect(isValidReceiptRef(bad as never)).toBe(false);
     }
   });
   it('accepts real-shaped references', () => {
-    for (const ok of ['123456789', 'TXN-2026-1188', '١٢٣٤٥٦٧٨٩', '123/456789']) {
+    for (const ok of [
+      '123456789',
+      'TXN-2026-1188',
+      '١٢٣٤٥٦٧٨٩',
+      '123/456789',
+    ]) {
       expect(isValidReceiptRef(ok)).toBe(true);
     }
   });
   it('blocks CGNAT, 0/8, mapped IPv6 and reserved ranges', () => {
-    for (const ip of ['100.64.0.1', '0.0.0.0', '0.1.2.3', '::ffff:127.0.0.1',
-      '::ffff:7f00:1', '::ffff:10.0.0.5', '198.18.0.1', '240.0.0.1', '::', 'ff02::1']) {
+    for (const ip of [
+      '100.64.0.1',
+      '0.0.0.0',
+      '0.1.2.3',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '::ffff:10.0.0.5',
+      '198.18.0.1',
+      '240.0.0.1',
+      '::',
+      'ff02::1',
+    ]) {
       expect(isPrivateOrReservedIp(ip)).toBe(true);
     }
     expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
@@ -197,23 +260,37 @@ describe('finance audit: receipt reference validity + SSRF ranges', () => {
     let pulls = 0;
     const body = {
       getReader: () => ({
-        read: async () => { pulls++; return { done: false, value: chunk }; },
-        cancel: async () => undefined,
+        read: () => {
+          pulls++;
+          return Promise.resolve({ done: false, value: chunk });
+        },
+        cancel: () => Promise.resolve(undefined),
       }),
     };
-    const fetchFn = async () => ({
-      ok: true, headers: { get: () => null }, body,
-      arrayBuffer: async () => new ArrayBuffer(0),
-    }) as unknown as Response;
-    await expect(fetchReceiptPhotoBytes('https://8.8.8.8/x.jpg', fetchFn as never)).resolves.toBeNull();
+    const fetchFn = () =>
+      Promise.resolve({
+        ok: true,
+        headers: { get: () => null },
+        body,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+      } as unknown as Response);
+    await expect(
+      fetchReceiptPhotoBytes('https://8.8.8.8/x.jpg', fetchFn as never),
+    ).resolves.toBeNull();
     expect(pulls).toBeLessThanOrEqual(7); // stopped at the 5MB cap
   });
   it('rejects non-image content types', async () => {
-    const fetchFn = async () => ({
-      ok: true,
-      headers: { get: (h: string) => (h === 'content-type' ? 'text/html' : null) },
-      arrayBuffer: async () => new TextEncoder().encode('<html>').buffer,
-    }) as unknown as Response;
-    await expect(fetchReceiptPhotoBytes('https://8.8.8.8/x.jpg', fetchFn as never)).resolves.toBeNull();
+    const fetchFn = () =>
+      Promise.resolve({
+        ok: true,
+        headers: {
+          get: (h: string) => (h === 'content-type' ? 'text/html' : null),
+        },
+        arrayBuffer: () =>
+          Promise.resolve(new TextEncoder().encode('<html>').buffer),
+      } as unknown as Response);
+    await expect(
+      fetchReceiptPhotoBytes('https://8.8.8.8/x.jpg', fetchFn as never),
+    ).resolves.toBeNull();
   });
 });

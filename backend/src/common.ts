@@ -3,8 +3,12 @@
 // act as a customer. So order/booking creation is open to ANY authenticated
 // active user; role checks only gate admin/vendor-owner/courier-owner scopes.
 import {
-  Injectable, CanActivate, ExecutionContext, SetMetadata,
-  UnauthorizedException, ForbiddenException,
+  Injectable,
+  CanActivate,
+  ExecutionContext,
+  SetMetadata,
+  UnauthorizedException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { Reflector, ModuleRef } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
@@ -21,7 +25,9 @@ export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
 
 export interface JwtPayload {
-  sub: string; phone: string | null; role: Role;
+  sub: string;
+  phone: string | null;
+  role: Role;
   /** R56 (NEW-3) — token version at sign time; the guard compares it
    *  against the user's live User.tokenVersion. Absent on tokens issued
    *  before this change, which count as version 0. */
@@ -29,18 +35,21 @@ export interface JwtPayload {
   /** Session binding claims (D2, 2026-11-28) — the employee record and the
    *  primary owned vendor, so a token issued at login already carries
    *  them; /auth/me re-resolves them live from the DB (source of truth). */
-  employeeId?: string | null; vendorId?: string | null;
+  employeeId?: string | null;
+  vendorId?: string | null;
   /** تدقيق أمني 2026-12-12 — جلسة انتحال (المالك يتصرف كموظف):
    *  موسومة وقصيرة العمر (30 دقيقة)، والحارس يمنعها من إجراءات
    *  الحساب الحساسة. impBy = معرّف المالك المنتحِل. */
-  imp?: boolean; impBy?: string;
+  imp?: boolean;
+  impBy?: string;
   /** Fix D: impersonation is bound to the OWNER's live registry
    *  session (impSid) and tokenVersion at mint (impTv). Owner
    *  logout-all / password change (tv bump), per-device revoke of
    *  that sid, or owner disable therefore kill the imp token on
    *  the next request — no ≤10-min residual window. Tokens minted
    *  before this binding (no impSid/impTv) fail closed. */
-  impSid?: string; impTv?: number;
+  impSid?: string;
+  impTv?: number;
   /** JWT expiry (seconds) — bounds impersonation SSE streams. */
   exp?: number;
   /** Continuous sessions (2026-12-13): typ='access' + sid = the
@@ -48,7 +57,10 @@ export interface JwtPayload {
    *  without sid (pre-policy 30-day/no-exp tokens) are rejected —
    *  one fresh sign-in mints a continuous session. auth_time = last
    *  password/step-up proof (epoch ms) for sensitive-action gates. */
-  typ?: string; sid?: string; fam?: string; auth_time?: number;
+  typ?: string;
+  sid?: string;
+  fam?: string;
+  auth_time?: number;
   /** OFF-02 — per-session revocation nonce. When present, the guard
    *  requires a live logout_nonces row for its hash (one row per
    *  mint); a revoked/missing row is a 401, so completing an offline
@@ -57,11 +69,24 @@ export interface JwtPayload {
    *  (OFF-18 rollout tail). */
   lo?: string;
 }
-export interface AuthedUser extends JwtPayload { id: string }
+export interface AuthedUser extends JwtPayload {
+  id: string;
+}
+
+/** Express request shape the guards read/write (explicit, no `any`). */
+interface GuardRequest {
+  headers?: { authorization?: string };
+  path?: string;
+  url?: string;
+  method?: string;
+  user?: AuthedUser;
+  __dnSession?: GuardAuthRows['session'];
+  __dnStrictAuth?: boolean;
+}
 
 export const CurrentUser = createParamDecorator(
   (_data: unknown, ctx: ExecutionContext): AuthedUser => {
-    const req = ctx.switchToHttp().getRequest();
+    const req = ctx.switchToHttp().getRequest<GuardRequest>();
     return req.user as AuthedUser;
   },
 );
@@ -97,18 +122,29 @@ const AUTH_ALLOWLIST = [
  *  Shared by the strict and optional guards so a revoked session
  *  cannot read member data through a public/optional endpoint. */
 function loRowLive(
-  row: { userId: string; sessionId?: string | null; revokedAt?: unknown } | null,
+  row: {
+    userId: string;
+    sessionId?: string | null;
+    revokedAt?: unknown;
+  } | null,
   payload: JwtPayload,
 ): boolean {
   // Sid-primary binding: a nonce minted for one auth session must
   // not validate a token naming another. NULL sessionId = pre-merge
   // mint (its token has no sid and the strict guard already rejects
   // it; the optional guard keeps the legacy lo-only behaviour).
-  return !!row && row.userId === payload.sub && !row.revokedAt
-    && (!row.sessionId || !payload.sid || row.sessionId === payload.sid);
+  return (
+    !!row &&
+    row.userId === payload.sub &&
+    !row.revokedAt &&
+    (!row.sessionId || !payload.sid || row.sessionId === payload.sid)
+  );
 }
 
-async function loSessionLive(ds: DataSource, payload: JwtPayload): Promise<boolean> {
+async function loSessionLive(
+  ds: DataSource,
+  payload: JwtPayload,
+): Promise<boolean> {
   const row = await ds.getRepository(LogoutNonce).findOne({
     where: { nonceHash: hashLogoutNonce(String(payload.lo)) },
     select: { id: true, userId: true, sessionId: true, revokedAt: true },
@@ -116,18 +152,30 @@ async function loSessionLive(ds: DataSource, payload: JwtPayload): Promise<boole
   return loRowLive(row, payload);
 }
 
-const GUARD_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GUARD_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface GuardAuthRows {
   user: {
-    id: string; status: string; statusExpiresAt?: Date | string | null; tokenVersion: number;
-    mustChangePassword: boolean; role: Role;
-    emailVerified: boolean; phoneVerified: boolean; phone: string | null;
+    id: string;
+    status: string;
+    statusExpiresAt?: Date | string | null;
+    tokenVersion: number;
+    mustChangePassword: boolean;
+    role: Role;
+    emailVerified: boolean;
+    phoneVerified: boolean;
+    phone: string | null;
   } | null;
   session: {
-    id: string; userId: string; revokedAt: Date | null;
-    expiresAt: Date; stepUpRequired?: boolean;
-    authTimeAt?: Date | null; createdAt: Date; lastUsedAt: Date | null;
+    id: string;
+    userId: string;
+    revokedAt: Date | null;
+    expiresAt: Date;
+    stepUpRequired?: boolean;
+    authTimeAt?: Date | null;
+    createdAt: Date;
+    lastUsedAt: Date | null;
     /** Fix D: tokenVersion the session was minted under (null =
      *  pre-migration row, backfilled by the migration). */
     tokenVersion?: number | null;
@@ -136,7 +184,10 @@ export interface GuardAuthRows {
   loLive: boolean | null;
   /** Fix D: impersonating owner + his bound session (imp only). */
   impersonator?: {
-    id: string; status: string; role: Role; tokenVersion: number;
+    id: string;
+    status: string;
+    role: Role;
+    tokenVersion: number;
   } | null;
   impSession?: GuardAuthRows['session'];
 }
@@ -147,15 +198,63 @@ export interface GuardAuthRows {
  *  / admin revoke-all move it), and the exact owner session named
  *  by impSid is still live (per-device revoke kills it). Missing
  *  claims (pre-fix token) fail closed. */
-export function impersonationLive(payload: JwtPayload, gate: GuardAuthRows): boolean {
-  if (!payload.impBy || !payload.impSid || typeof payload.impTv !== 'number') return false;
+export function impersonationLive(
+  payload: JwtPayload,
+  gate: GuardAuthRows,
+): boolean {
+  if (!payload.impBy || !payload.impSid || typeof payload.impTv !== 'number')
+    return false;
   const owner = gate.impersonator;
   const sess = gate.impSession;
-  return !!owner && owner.id === payload.impBy
-    && owner.status === 'active' && owner.role === 'admin'
-    && (owner.tokenVersion ?? 0) === payload.impTv
-    && !!sess && sess.id === payload.impSid && sess.userId === payload.impBy
-    && !sess.revokedAt && !sessionPolicyExpired(owner.role, sess);
+  return (
+    !!owner &&
+    owner.id === payload.impBy &&
+    owner.status === 'active' &&
+    owner.role === 'admin' &&
+    (owner.tokenVersion ?? 0) === payload.impTv &&
+    !!sess &&
+    sess.id === payload.impSid &&
+    sess.userId === payload.impBy &&
+    !sess.revokedAt &&
+    !sessionPolicyExpired(owner.role, sess)
+  );
+}
+
+/** One row of the loadGuardAuthRows join query (column aliases as
+ *  selected below; LEFT JOIN sides are null when unmatched). */
+interface GuardAuthQueryRow {
+  u_id: string;
+  u_status: string;
+  u_statusExpiresAt: Date | string | null;
+  u_tokenVersion: number;
+  u_mustChangePassword: boolean;
+  u_role: Role;
+  u_emailVerified: boolean;
+  u_phoneVerified: boolean;
+  u_phone: string | null;
+  s_id: string | null;
+  s_userId: string;
+  s_revokedAt: Date | null;
+  s_expiresAt: Date;
+  s_stepUpRequired: boolean;
+  s_authTimeAt: Date | null;
+  s_createdAt: Date;
+  s_lastUsedAt: Date | null;
+  s_tokenVersion: number | null;
+  iu_id: string | null;
+  iu_status: string;
+  iu_role: Role;
+  iu_tokenVersion: number;
+  imps_id: string | null;
+  imps_userId: string;
+  imps_revokedAt: Date | null;
+  imps_expiresAt: Date;
+  imps_createdAt: Date;
+  imps_lastUsedAt: Date | null;
+  n_id: string | null;
+  n_userId: string;
+  n_sessionId: string | null;
+  n_revokedAt: Date | null;
 }
 
 /** PHASE3-PERF — the guard's three point lookups (user, auth session,
@@ -170,22 +269,29 @@ export function impersonationLive(payload: JwtPayload, gate: GuardAuthRows): boo
  *  guest. Fake-DataSource unit specs without .query keep the
  *  repository path below, unchanged. */
 export async function loadGuardAuthRows(
-  ds: DataSource, payload: JwtPayload,
+  ds: DataSource,
+  payload: JwtPayload,
 ): Promise<GuardAuthRows> {
-  const sid = !payload.imp && payload.sid && GUARD_UUID_RE.test(payload.sid)
-    ? payload.sid : null;
-  const impBy = payload.imp && payload.impBy && GUARD_UUID_RE.test(payload.impBy)
-    ? payload.impBy : null;
-  const impSid = payload.imp && payload.impSid && GUARD_UUID_RE.test(payload.impSid)
-    ? payload.impSid : null;
+  const sid =
+    !payload.imp && payload.sid && GUARD_UUID_RE.test(payload.sid)
+      ? payload.sid
+      : null;
+  const impBy =
+    payload.imp && payload.impBy && GUARD_UUID_RE.test(payload.impBy)
+      ? payload.impBy
+      : null;
+  const impSid =
+    payload.imp && payload.impSid && GUARD_UUID_RE.test(payload.impSid)
+      ? payload.impSid
+      : null;
   // Real TypeORM DataSource only: fake-DS unit specs stub .query for
   // other statements (returning [] for unknown SQL) and must keep
   // the repository path — driver/options are the real-DS markers.
-  if (typeof (ds as any).query === 'function' && (ds as any).driver && (ds as any).options) {
+  if (typeof ds.query === 'function' && ds.driver && ds.options) {
     if (!GUARD_UUID_RE.test(String(payload.sub ?? ''))) {
       return { user: null, session: null, loLive: payload.lo ? false : null };
     }
-    const rows = await ds.query(
+    const rows = await ds.query<GuardAuthQueryRow[]>(
       `SELECT u.id AS "u_id", u.status AS "u_status",
               u."statusExpiresAt" AS "u_statusExpiresAt",
               u."tokenVersion" AS "u_tokenVersion",
@@ -210,49 +316,104 @@ export async function loadGuardAuthRows(
          LEFT JOIN users iu ON iu.id = $4::uuid
          LEFT JOIN auth_sessions imps ON imps.id = $5::uuid
         WHERE u.id = $1::uuid`,
-      [payload.sub, sid, payload.lo ? hashLogoutNonce(String(payload.lo)) : null, impBy, impSid],
+      [
+        payload.sub,
+        sid,
+        payload.lo ? hashLogoutNonce(String(payload.lo)) : null,
+        impBy,
+        impSid,
+      ],
     );
     const r = rows[0];
-    if (!r) return { user: null, session: null, loLive: payload.lo ? false : null };
+    if (!r)
+      return { user: null, session: null, loLive: payload.lo ? false : null };
     return {
       user: {
-        id: r.u_id, status: r.u_status, statusExpiresAt: r.u_statusExpiresAt ?? null, tokenVersion: r.u_tokenVersion,
-        mustChangePassword: r.u_mustChangePassword, role: r.u_role,
-        emailVerified: r.u_emailVerified, phoneVerified: r.u_phoneVerified,
+        id: r.u_id,
+        status: r.u_status,
+        statusExpiresAt: r.u_statusExpiresAt ?? null,
+        tokenVersion: r.u_tokenVersion,
+        mustChangePassword: r.u_mustChangePassword,
+        role: r.u_role,
+        emailVerified: r.u_emailVerified,
+        phoneVerified: r.u_phoneVerified,
         phone: r.u_phone ?? null,
       },
-      session: r.s_id ? {
-        id: r.s_id, userId: r.s_userId, revokedAt: r.s_revokedAt,
-        expiresAt: r.s_expiresAt, stepUpRequired: r.s_stepUpRequired,
-        authTimeAt: r.s_authTimeAt, createdAt: r.s_createdAt,
-        lastUsedAt: r.s_lastUsedAt, tokenVersion: r.s_tokenVersion ?? null,
-      } : null,
-      impersonator: r.iu_id ? {
-        id: r.iu_id, status: r.iu_status, role: r.iu_role,
-        tokenVersion: r.iu_tokenVersion,
-      } : null,
-      impSession: r.imps_id ? {
-        id: r.imps_id, userId: r.imps_userId, revokedAt: r.imps_revokedAt,
-        expiresAt: r.imps_expiresAt, createdAt: r.imps_createdAt,
-        lastUsedAt: r.imps_lastUsedAt,
-      } : null,
+      session: r.s_id
+        ? {
+            id: r.s_id,
+            userId: r.s_userId,
+            revokedAt: r.s_revokedAt,
+            expiresAt: r.s_expiresAt,
+            stepUpRequired: r.s_stepUpRequired,
+            authTimeAt: r.s_authTimeAt,
+            createdAt: r.s_createdAt,
+            lastUsedAt: r.s_lastUsedAt,
+            tokenVersion: r.s_tokenVersion ?? null,
+          }
+        : null,
+      impersonator: r.iu_id
+        ? {
+            id: r.iu_id,
+            status: r.iu_status,
+            role: r.iu_role,
+            tokenVersion: r.iu_tokenVersion,
+          }
+        : null,
+      impSession: r.imps_id
+        ? {
+            id: r.imps_id,
+            userId: r.imps_userId,
+            revokedAt: r.imps_revokedAt,
+            expiresAt: r.imps_expiresAt,
+            createdAt: r.imps_createdAt,
+            lastUsedAt: r.imps_lastUsedAt,
+          }
+        : null,
       loLive: payload.lo
-        ? loRowLive(r.n_id
-          ? { userId: r.n_userId, sessionId: r.n_sessionId, revokedAt: r.n_revokedAt }
-          : null, payload)
+        ? loRowLive(
+            r.n_id
+              ? {
+                  userId: r.n_userId,
+                  sessionId: r.n_sessionId,
+                  revokedAt: r.n_revokedAt,
+                }
+              : null,
+            payload,
+          )
         : null,
     };
   }
-  const user = await ds.getRepository(User).findOne({
+  const user = (await ds.getRepository(User).findOne({
     where: { id: payload.sub },
-    select: { id: true, status: true, statusExpiresAt: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
-  }) as GuardAuthRows['user'];
+    select: {
+      id: true,
+      status: true,
+      statusExpiresAt: true,
+      tokenVersion: true,
+      mustChangePassword: true,
+      role: true,
+      emailVerified: true,
+      phoneVerified: true,
+      phone: true,
+    },
+  })) as GuardAuthRows['user'];
   let session: GuardAuthRows['session'] = null;
   if (!payload.imp && payload.typ === 'access' && payload.sid) {
-    session = await ds.getRepository(AuthSession).findOne({
+    session = (await ds.getRepository(AuthSession).findOne({
       where: { id: payload.sid },
-      select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true, createdAt: true, lastUsedAt: true, tokenVersion: true },
-    }) as GuardAuthRows['session'];
+      select: {
+        id: true,
+        userId: true,
+        revokedAt: true,
+        expiresAt: true,
+        stepUpRequired: true,
+        authTimeAt: true,
+        createdAt: true,
+        lastUsedAt: true,
+        tokenVersion: true,
+      },
+    })) as GuardAuthRows['session'];
   }
   let impersonator: GuardAuthRows['impersonator'] = null;
   let impSession: GuardAuthRows['impSession'] = null;
@@ -260,33 +421,53 @@ export async function loadGuardAuthRows(
     impersonator = await ds.getRepository(User).findOne({
       where: { id: payload.impBy },
       select: { id: true, status: true, role: true, tokenVersion: true },
-    }) as GuardAuthRows['impersonator'];
+    });
     if (payload.impSid) {
-      impSession = await ds.getRepository(AuthSession).findOne({
+      impSession = (await ds.getRepository(AuthSession).findOne({
         where: { id: payload.impSid },
-        select: { id: true, userId: true, revokedAt: true, expiresAt: true, createdAt: true, lastUsedAt: true },
-      }) as GuardAuthRows['impSession'];
+        select: {
+          id: true,
+          userId: true,
+          revokedAt: true,
+          expiresAt: true,
+          createdAt: true,
+          lastUsedAt: true,
+        },
+      })) as GuardAuthRows['impSession'];
     }
   }
   const loLive = payload.lo ? await loSessionLive(ds, payload) : null;
-  return { user: user ?? null, session: session ?? null, loLive, impersonator, impSession };
+  return {
+    user: user ?? null,
+    session: session ?? null,
+    loLive,
+    impersonator,
+    impSession,
+  };
 }
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   private ds: DataSource | null = null;
-  constructor(private jwt: JwtService, private reflector: Reflector, private moduleRef: ModuleRef) {}
+  constructor(
+    private jwt: JwtService,
+    private reflector: Reflector,
+    private moduleRef: ModuleRef,
+  ) {}
   private dataSource(): DataSource {
     if (!this.ds) this.ds = this.moduleRef.get(DataSource, { strict: false });
     return this.ds as DataSource;
   }
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest();
-    const auth = req.headers?.authorization as string | undefined;
-    if (!auth?.startsWith('Bearer ')) throw new UnauthorizedException('لازم تسجّل دخولك الأول');
+    const req = ctx.switchToHttp().getRequest<GuardRequest>();
+    const auth = req.headers?.authorization;
+    if (!auth?.startsWith('Bearer '))
+      throw new UnauthorizedException('لازم تسجّل دخولك الأول');
     let payload: JwtPayload;
     try {
-      payload = this.jwt.verify<JwtPayload>(auth.slice(7));
+      payload = this.jwt.verify<JwtPayload>(auth.slice(7), {
+        algorithms: ['HS256'],
+      });
     } catch {
       // R62 (D4) — sessions never expire (R59): a token can be invalid
       // or revoked, never expired.
@@ -294,23 +475,32 @@ export class JwtAuthGuard implements CanActivate {
     }
     const path = String(req.path ?? req.url ?? '').split('?')[0];
     const method = String(req.method ?? '').toUpperCase();
-    const allowlisted = AUTH_ALLOWLIST.some((a) => a.method === method && path.endsWith(a.path));
+    const allowlisted = AUTH_ALLOWLIST.some(
+      (a) => a.method === method && path.endsWith(a.path),
+    );
     // جلسة الانتحال لشغل الموظف بس: لا تغيير كلمة مرور، لا خروج
     // (كان هيبطل جلسات الموظف الحقيقية)، لا تعديل بيانات حسابه،
     // لا ربط/فك أجهزة إشعارات، ولا انتحال متسلسل.
     if (payload.imp) {
-      const denied = [
-        ['POST', '/auth/change-password'], ['POST', '/auth/logout'],
-        ['POST', '/auth/impersonate'], ['PATCH', '/auth/me'],
-        ['POST', '/auth/step-up'], ['POST', '/auth/sessions/revoke-all'],
-        ['POST', '/push/subscriptions'], ['DELETE', '/push/subscriptions'],
-        ['POST', '/push/test'],
-      ].some(([m, p]) => m === method && path.endsWith(p))
-      // Phase2 track B: impersonation must not enumerate or revoke
-      // the employee's real device sessions either.
-      || path.includes('/auth/sessions');
+      const denied =
+        [
+          ['POST', '/auth/change-password'],
+          ['POST', '/auth/logout'],
+          ['POST', '/auth/impersonate'],
+          ['PATCH', '/auth/me'],
+          ['POST', '/auth/step-up'],
+          ['POST', '/auth/sessions/revoke-all'],
+          ['POST', '/push/subscriptions'],
+          ['DELETE', '/push/subscriptions'],
+          ['POST', '/push/test'],
+        ].some(([m, p]) => m === method && path.endsWith(p)) ||
+        // Phase2 track B: impersonation must not enumerate or revoke
+        // the employee's real device sessions either.
+        path.includes('/auth/sessions');
       if (denied) {
-        throw new ForbiddenException('الإجراء ده مش متاح في وضع «تصرّف كموظف» — ارجع لوضع المالك الأول');
+        throw new ForbiddenException(
+          'الإجراء ده مش متاح في وضع «تصرّف كموظف» — ارجع لوضع المالك الأول',
+        );
       }
     }
     // DB session check — fail closed if the user row is gone.
@@ -353,14 +543,18 @@ export class JwtAuthGuard implements CanActivate {
       // Policy expiry, not the stored column alone: idle+cap unset
       // (default, every role) = no inactivity/age logout, even for
       // a legacy row stored under the retired 30d/180d windows.
-      if (!sess || sess.userId !== u.id || sess.revokedAt
-        || sessionPolicyExpired(u.role, sess)
+      if (
+        !sess ||
+        sess.userId !== u.id ||
+        sess.revokedAt ||
+        sessionPolicyExpired(u.role, sess) ||
         // Fix D: a session minted under an older tokenVersion
         // (login racing a central revoke) is dead even if the
         // revoke snapshot missed its row. Null = pre-migration
         // row (migration backfills; see fix-D migration).
-        || (sess.tokenVersion != null
-          && sess.tokenVersion !== (u.tokenVersion ?? 0))) {
+        (sess.tokenVersion != null &&
+          sess.tokenVersion !== (u.tokenVersion ?? 0))
+      ) {
         throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
       }
       req.__dnSession = sess;
@@ -396,19 +590,32 @@ export class JwtAuthGuard implements CanActivate {
     // unverified users, i.e. the exceptional path, never for a
     // normal verified session. A suspended/terminated record never
     // vouches.
-    if (!allowlisted && u.role !== 'admin' && !u.emailVerified && !u.phoneVerified) {
+    if (
+      !allowlisted &&
+      u.role !== 'admin' &&
+      !u.emailVerified &&
+      !u.phoneVerified
+    ) {
       const emp = await ds.getRepository(Employee).findOne({
-        where: { userId: u.id }, select: { id: true, accountStatus: true },
+        where: { userId: u.id },
+        select: { id: true, accountStatus: true },
       });
       if (!emp || emp.accountStatus !== 'active') {
-        throw new ForbiddenException('حسابك لسه مش مفعّل — كمّل كود التفعيل المكوّن من 6 أرقام الأول');
+        throw new ForbiddenException(
+          'حسابك لسه مش مفعّل — كمّل كود التفعيل المكوّن من 6 أرقام الأول',
+        );
       }
     }
     // Ultimate-security: role/phone from DB, never stale JWT claims.
     // Tokens do not expire (R59), so a demoted admin/vendor keeping the
     // old claim would retain service-layer admin checks forever; the
     // OptionalJwtGuard already re-reads role — mirror it here.
-    req.user = { ...payload, id: payload.sub, role: u.role, phone: u.phone ?? null };
+    req.user = {
+      ...payload,
+      id: payload.sub,
+      role: u.role,
+      phone: u.phone ?? null,
+    };
     // Audit-frontend-deep: mark STRICT-authenticated requests so the
     // private-photo signer (uploads) can tell a guarded, scoped read
     // apart from a public/optional read that merely carries an
@@ -435,17 +642,22 @@ export class JwtAuthGuard implements CanActivate {
 @Injectable()
 export class OptionalJwtGuard implements CanActivate {
   private ds: DataSource | null = null;
-  constructor(private jwt: JwtService, private moduleRef: ModuleRef) {}
+  constructor(
+    private jwt: JwtService,
+    private moduleRef: ModuleRef,
+  ) {}
   private dataSource(): DataSource {
     if (!this.ds) this.ds = this.moduleRef.get(DataSource, { strict: false });
     return this.ds as DataSource;
   }
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest();
-    const auth = req.headers?.authorization as string | undefined;
+    const req = ctx.switchToHttp().getRequest<GuardRequest>();
+    const auth = req.headers?.authorization;
     if (auth?.startsWith('Bearer ')) {
       try {
-        const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
+        const payload = this.jwt.verify<JwtPayload>(auth.slice(7), {
+          algorithms: ['HS256'],
+        });
         const ds = this.dataSource();
         // PHASE3-PERF: one join query for user+session+nonce.
         const gate = await loadGuardAuthRows(ds, payload);
@@ -453,27 +665,43 @@ export class OptionalJwtGuard implements CanActivate {
         let sessionOk = payload.imp ? impersonationLive(payload, gate) : false;
         if (!payload.imp && payload.typ === 'access' && payload.sid) {
           const sess = gate.session;
-          sessionOk = !!sess && sess.userId === payload.sub && !sess.revokedAt
-            && !sessionPolicyExpired(u?.role, sess)
-            && (sess.tokenVersion == null
-              || sess.tokenVersion === (u?.tokenVersion ?? 0));
+          sessionOk =
+            !!sess &&
+            sess.userId === payload.sub &&
+            !sess.revokedAt &&
+            !sessionPolicyExpired(u?.role, sess) &&
+            (sess.tokenVersion == null ||
+              sess.tokenVersion === (u?.tokenVersion ?? 0));
         }
-        if (u && effectiveAccountStatus(u.status, u.statusExpiresAt) === 'active' && sessionOk
-          && (payload.tv ?? 0) === (u.tokenVersion ?? 0)
-          && (!payload.lo || gate.loLive)
-          && !u.mustChangePassword) {
-          let vouched = u.role === 'admin' || u.emailVerified || u.phoneVerified;
+        if (
+          u &&
+          effectiveAccountStatus(u.status, u.statusExpiresAt) === 'active' &&
+          sessionOk &&
+          (payload.tv ?? 0) === (u.tokenVersion ?? 0) &&
+          (!payload.lo || gate.loLive) &&
+          !u.mustChangePassword
+        ) {
+          let vouched =
+            u.role === 'admin' || u.emailVerified || u.phoneVerified;
           if (!vouched) {
             const emp = await ds.getRepository(Employee).findOne({
-              where: { userId: u.id }, select: { id: true, accountStatus: true },
+              where: { userId: u.id },
+              select: { id: true, accountStatus: true },
             });
             vouched = !!emp && emp.accountStatus === 'active';
           }
           if (vouched) {
-            req.user = { ...payload, id: payload.sub, role: u.role, phone: u.phone };
+            req.user = {
+              ...payload,
+              id: payload.sub,
+              role: u.role,
+              phone: u.phone,
+            };
           }
         }
-      } catch { /* invalid/revoked token or DB hiccup -> treat as guest */ }
+      } catch {
+        /* invalid/revoked token or DB hiccup -> treat as guest */
+      }
     }
     return true;
   }
@@ -484,10 +712,11 @@ export class RolesGuard implements CanActivate {
   constructor(private reflector: Reflector) {}
   canActivate(ctx: ExecutionContext): boolean {
     const roles = this.reflector.getAllAndOverride<Role[]>(ROLES_KEY, [
-      ctx.getHandler(), ctx.getClass(),
+      ctx.getHandler(),
+      ctx.getClass(),
     ]);
     if (!roles?.length) return true;
-    const user = ctx.switchToHttp().getRequest().user as AuthedUser;
+    const user = ctx.switchToHttp().getRequest<GuardRequest>().user;
     if (!user || !roles.includes(user.role)) {
       throw new ForbiddenException('دورك لا يسمح بالإجراء ده');
     }
@@ -546,7 +775,21 @@ export function dayEnd(s: string): Date {
  *  The implementations live in ./calendar (dependency-free, so the
  *  pure subscription math can import them under jest); re-exported
  *  here so existing callers keep importing from '../common'. */
-export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz, addCalendarMonth, addCalendarDays, calendarDayDiff, cairoDayStr, cairoDayStartInstant, nextCairoMidnight, msUntilNextCairoMidnight } from './calendar';
+export {
+  monthKey,
+  monthBoundsOf,
+  endOfCalendarMonth,
+  endOfCalendarMonthShifted,
+  shiftMonthKey,
+  dayStrInTz,
+  addCalendarMonth,
+  addCalendarDays,
+  calendarDayDiff,
+  cairoDayStr,
+  cairoDayStartInstant,
+  nextCairoMidnight,
+  msUntilNextCairoMidnight,
+} from './calendar';
 
 /** R64 (D0) — الحسابات المحمية من الحذف نهائيًا (تعليم صريح من أحمد،
  *  2026-12-06): حسابات أحمد نفسه، لا يجوز للمالك نفسه حذفها — لا
@@ -571,7 +814,8 @@ export const PROTECTED_ACCOUNT_MESSAGE = 'الحساب ده محمي وماين�
 export function isolateLtrAr(text: string | null | undefined): string {
   if (text == null) return '';
   const s = String(text).replace(/[\u2066\u2069]/g, '');
-  const LRI = '\u2066', PDI = '\u2069';
+  const LRI = '\u2066',
+    PDI = '\u2069';
   const wrap = (m: string) => LRI + m + PDI;
   return s
     .replace(/(DN|BK|RF|TK|ORD|LEDGER|SUB|SR|RP|VW)-[A-Z0-9-]+/g, wrap)
@@ -579,7 +823,15 @@ export function isolateLtrAr(text: string | null | undefined): string {
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, wrap);
 }
 export function isProtectedUser(
-  target: { id?: string; role?: string; phone?: string | null; email?: string | null } | null | undefined,
+  target:
+    | {
+        id?: string;
+        role?: string;
+        phone?: string | null;
+        email?: string | null;
+      }
+    | null
+    | undefined,
   actorId?: string,
 ): boolean {
   if (!target) return false;
@@ -591,7 +843,8 @@ export function isProtectedUser(
   // حساب التوصيل الخاص بأحمد نفسه.
   if (phone === PROTECTED_COURIER_PHONE) return true;
   // حساب أحمد بذلك البريد.
-  if ((target.email ?? '').trim().toLowerCase() === PROTECTED_EMAIL) return true;
+  if ((target.email ?? '').trim().toLowerCase() === PROTECTED_EMAIL)
+    return true;
   return false;
 }
 
@@ -606,8 +859,10 @@ export function isNamedProtectedIdentity(
   target: { phone?: string | null; email?: string | null } | null | undefined,
 ): boolean {
   if (!target) return false;
-  if (normalizeEgyptianPhone(target.phone ?? '') === PROTECTED_COURIER_PHONE) return true;
-  if ((target.email ?? '').trim().toLowerCase() === PROTECTED_EMAIL) return true;
+  if (normalizeEgyptianPhone(target.phone ?? '') === PROTECTED_COURIER_PHONE)
+    return true;
+  if ((target.email ?? '').trim().toLowerCase() === PROTECTED_EMAIL)
+    return true;
   return false;
 }
 
@@ -671,13 +926,26 @@ export function realPhone(phone: string | null | undefined): string | null {
  *  0670) are allowed inside an Arabic part so a vocalised name still
  *  passes. A mixed-script part («G7ب», «أحمد1») fails — the whole
  *  part must be one script's letters. */
-const ARABIC_LETTER_PART_RE = /^[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\u064B-\u0652\u0670]+$/;
+const isArabicLetterPart = (p: string): boolean =>
+  [...p].every((ch) => {
+    const c = ch.codePointAt(0) ?? 0;
+    return (
+      (c >= 0x0621 && c <= 0x064a) ||
+      (c >= 0x066e && c <= 0x06d3) ||
+      (c >= 0x06fa && c <= 0x06fc) ||
+      c === 0x06ff ||
+      (c >= 0x064b && c <= 0x0652) ||
+      c === 0x0670
+    );
+  });
 const LATIN_LETTER_PART_RE = /^[A-Za-z]+$/;
 export function isNameScriptValid(name: unknown): boolean {
   if (typeof name !== 'string') return false;
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return false;
-  return parts.every((p) => ARABIC_LETTER_PART_RE.test(p) || LATIN_LETTER_PART_RE.test(p));
+  return parts.every(
+    (p) => isArabicLetterPart(p) || LATIN_LETTER_PART_RE.test(p),
+  );
 }
 
 export { isUndeliverableEmailDomain } from './email-domain';

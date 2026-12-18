@@ -2,9 +2,15 @@
 // (recurring-schedule.ts): مواعيد القاهرة، مهلة التأكيد 12 ساعة،
 // فحص مدخلات الاشتراك. بلا قاعدة بيانات وبلا Nest.
 import {
-  normalizeHHMM, cairoParts, cairoWallToUtc, nextWeeklyRun,
-  draftExpiresAt, isDraftExpired, checkRecurringInput,
-  RECURRING_DRAFT_CONFIRM_HOURS, WEEKDAY_AR,
+  normalizeHHMM,
+  cairoParts,
+  cairoWallToUtc,
+  nextWeeklyRun,
+  draftExpiresAt,
+  isDraftExpired,
+  checkRecurringInput,
+  RECURRING_DRAFT_CONFIRM_HOURS,
+  WEEKDAY_AR,
 } from './recurring-schedule';
 
 describe('normalizeHHMM', () => {
@@ -30,11 +36,15 @@ describe('توقيت القاهرة', () => {
   });
   it('تحويل وقت حائطي بالقاهرة إلى UTC (شتاء +2)', () => {
     // الخميس 2026-12-10 10:00 بالقاهرة = 08:00 UTC.
-    expect(cairoWallToUtc(2026, 12, 10, 10, 0).toISOString()).toBe('2026-12-10T08:00:00.000Z');
+    expect(cairoWallToUtc(2026, 12, 10, 10, 0).toISOString()).toBe(
+      '2026-12-10T08:00:00.000Z',
+    );
   });
   it('تحويل وقت حائطي بالقاهرة إلى UTC (صيف +3)', () => {
     // الخميس 2026-07-09 10:00 بالقاهرة = 07:00 UTC (توقيت صيفي).
-    expect(cairoWallToUtc(2026, 7, 9, 10, 0).toISOString()).toBe('2026-07-09T07:00:00.000Z');
+    expect(cairoWallToUtc(2026, 7, 9, 10, 0).toISOString()).toBe(
+      '2026-07-09T07:00:00.000Z',
+    );
   });
 });
 
@@ -42,19 +52,26 @@ describe('nextWeeklyRun — «كل خميس الساعة 10»', () => {
   // الثلاثاء 2026-12-08 12:00 بالقاهرة (10:00 UTC).
   const tueNoon = new Date('2026-12-08T10:00:00Z');
   it('من الثلاثاء: الخميس الجاي 10:00 بالقاهرة', () => {
-    expect(nextWeeklyRun(4, '10:00', tueNoon).toISOString()).toBe('2026-12-10T08:00:00.000Z');
+    expect(nextWeeklyRun(4, '10:00', tueNoon).toISOString()).toBe(
+      '2026-12-10T08:00:00.000Z',
+    );
   });
   it('نفس اليوم ووقته لسه مجاش: النهارده', () => {
     // الثلاثاء 08:00 بالقاهرة (06:00 UTC) — موعد الثلاثاء 10:00 لسه مجاش.
-    expect(nextWeeklyRun(2, '10:00', new Date('2026-12-08T06:00:00Z')).toISOString())
-      .toBe('2026-12-08T08:00:00.000Z');
+    expect(
+      nextWeeklyRun(2, '10:00', new Date('2026-12-08T06:00:00Z')).toISOString(),
+    ).toBe('2026-12-08T08:00:00.000Z');
   });
   it('نفس اليوم ووقته عدى: الأسبوع الجاي', () => {
     // الثلاثاء 12:00 بالقاهرة — موعد الثلاثاء 10:00 عدى.
-    expect(nextWeeklyRun(2, '10:00', tueNoon).toISOString()).toBe('2026-12-15T08:00:00.000Z');
+    expect(nextWeeklyRun(2, '10:00', tueNoon).toISOString()).toBe(
+      '2026-12-15T08:00:00.000Z',
+    );
   });
   it('وقت دلوقتي بالظبط: الأسبوع الجاي (حصرًا بعد now)', () => {
-    expect(nextWeeklyRun(2, '12:00', tueNoon).toISOString()).toBe('2026-12-15T10:00:00.000Z');
+    expect(nextWeeklyRun(2, '12:00', tueNoon).toISOString()).toBe(
+      '2026-12-15T10:00:00.000Z',
+    );
   });
   it('يرفض يومًا أو وقتًا غير صحيح', () => {
     expect(() => nextWeeklyRun(7, '10:00', tueNoon)).toThrow();
@@ -70,10 +87,18 @@ describe('مهلة تأكيد المسودة — 12 ساعة', () => {
   it('الثابت 12 ساعة، والانتهاء بعدها', () => {
     expect(RECURRING_DRAFT_CONFIRM_HOURS).toBe(12);
     const created = new Date('2026-12-10T08:00:00Z');
-    expect(draftExpiresAt(created).toISOString()).toBe('2026-12-10T20:00:00.000Z');
-    expect(isDraftExpired(draftExpiresAt(created), new Date('2026-12-10T19:59:59Z'))).toBe(false);
-    expect(isDraftExpired(draftExpiresAt(created), new Date('2026-12-10T20:00:00Z'))).toBe(true);
-    expect(isDraftExpired(draftExpiresAt(created), new Date('2026-12-11T08:00:00Z'))).toBe(true);
+    expect(draftExpiresAt(created).toISOString()).toBe(
+      '2026-12-10T20:00:00.000Z',
+    );
+    expect(
+      isDraftExpired(draftExpiresAt(created), new Date('2026-12-10T19:59:59Z')),
+    ).toBe(false);
+    expect(
+      isDraftExpired(draftExpiresAt(created), new Date('2026-12-10T20:00:00Z')),
+    ).toBe(true);
+    expect(
+      isDraftExpired(draftExpiresAt(created), new Date('2026-12-11T08:00:00Z')),
+    ).toBe(true);
   });
 });
 
@@ -82,8 +107,11 @@ describe('checkRecurringInput', () => {
     name: 'طلب الخميس من سوبر ماركت الخير',
     vendorId: 'v1',
     items: [{ productId: 'p1', quantity: 2 }],
-    dayOfWeek: 4, timeOfDay: '10:00',
-    addressId: 'a1', deliveryType: 'delivery', paymentMethod: 'cash_on_delivery',
+    dayOfWeek: 4,
+    timeOfDay: '10:00',
+    addressId: 'a1',
+    deliveryType: 'delivery',
+    paymentMethod: 'cash_on_delivery',
   };
   it('يقبل مدخلات صحيحة ويطبّع الوقت', () => {
     const r = checkRecurringInput({ ...base, timeOfDay: '9:00' });
@@ -96,15 +124,28 @@ describe('checkRecurringInput', () => {
   it('يرفض: اسم فارغ، سلة فارغة، كمية 0، يوم 7، وقت غير صحيح', () => {
     expect(checkRecurringInput({ ...base, name: '  ' }).ok).toBe(false);
     expect(checkRecurringInput({ ...base, items: [] }).ok).toBe(false);
-    expect(checkRecurringInput({ ...base, items: [{ productId: 'p1', quantity: 0 }] }).ok).toBe(false);
-    expect(checkRecurringInput({ ...base, items: [{ productId: 'p1', quantity: 100 }] }).ok).toBe(false);
+    expect(
+      checkRecurringInput({
+        ...base,
+        items: [{ productId: 'p1', quantity: 0 }],
+      }).ok,
+    ).toBe(false);
+    expect(
+      checkRecurringInput({
+        ...base,
+        items: [{ productId: 'p1', quantity: 100 }],
+      }).ok,
+    ).toBe(false);
     expect(checkRecurringInput({ ...base, dayOfWeek: 7 }).ok).toBe(false);
     expect(checkRecurringInput({ ...base, timeOfDay: '10' }).ok).toBe(false);
   });
   it('يرفض منتجًا مكررًا في السلة', () => {
     const r = checkRecurringInput({
       ...base,
-      items: [{ productId: 'p1', quantity: 1 }, { productId: 'p1', quantity: 1 }],
+      items: [
+        { productId: 'p1', quantity: 1 },
+        { productId: 'p1', quantity: 1 },
+      ],
     });
     expect(r.ok).toBe(false);
   });

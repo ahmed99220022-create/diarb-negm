@@ -23,8 +23,16 @@
 //   A notification failure never breaks the stock write itself
 //   (noteStockChange catches push errors; callers wrap it).
 import {
-  Module, Injectable, Controller, Get, Post, Delete, Param,
-  UseGuards, BadRequestException, NotFoundException,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Delete,
+  Param,
+  UseGuards,
+  BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -36,7 +44,11 @@ import type { AuthedUser } from '../common';
 import { PushService, PushModule } from '../push/push.module';
 import { isQuantityOut } from '../product-quantity';
 
-export function isOutOfStock(p: { stock: number; isAvailable: boolean; quantityType?: string | null }): boolean {
+export function isOutOfStock(p: {
+  stock: number;
+  isAvailable: boolean;
+  quantityType?: string | null;
+}): boolean {
   // الكمية المفتوحة لا تنفد بالمخزون أبدًا — النفاد لها هو الإيقاف بس.
   return isQuantityOut(p);
 }
@@ -46,7 +58,8 @@ export class StockWatchService {
   constructor(
     @InjectRepository(StockWatcher) private watchers: Repository<StockWatcher>,
     @InjectRepository(Product) private products: Repository<Product>,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     private push: PushService,
   ) {}
@@ -55,12 +68,17 @@ export class StockWatchService {
    *  rule as favorites: approved vendor, or the caller owns the
    *  vendor / is the platform owner — a pending vendor's products
    *  stay hidden from other customers). */
-  private async visibleProduct(productId: string, caller: AuthedUser): Promise<Product> {
+  private async visibleProduct(
+    productId: string,
+    caller: AuthedUser,
+  ): Promise<Product> {
     const p = await this.products.findOne({ where: { id: productId } });
     if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
-    const privileged = !!v && (v.ownerId === caller.id || caller.role === 'admin');
-    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('المنتج غير موجود');
+    const privileged =
+      !!v && (v.ownerId === caller.id || caller.role === 'admin');
+    if (v && v.status !== 'approved' && !privileged)
+      throw new NotFoundException('المنتج غير موجود');
     return p;
   }
 
@@ -70,12 +88,15 @@ export class StockWatchService {
    *  restock comparison always has an event to compare against. */
   async watch(userId: string, productId: string, caller: AuthedUser) {
     const p = await this.visibleProduct(productId, caller);
-    if (!isOutOfStock(p)) throw new BadRequestException('المنتج متوفر أصلًا — التنبيه لما يخلص بس');
+    if (!isOutOfStock(p))
+      throw new BadRequestException('المنتج متوفر أصلًا — التنبيه لما يخلص بس');
     if (!p.lastStockoutAt) {
       p.lastStockoutAt = new Date();
       await this.products.save(p);
     }
-    const existing = await this.watchers.findOne({ where: { userId, productId } });
+    const existing = await this.watchers.findOne({
+      where: { userId, productId },
+    });
     if (existing) return { watching: true, already: true, productId };
     try {
       await this.watchers.save(this.watchers.create({ userId, productId }));
@@ -116,49 +137,76 @@ export class StockWatchService {
    *  failures (best-effort) — a push error is swallowed so the stock
    *  write is never held hostage by the push service. */
   async noteStockChange(
-    productId: string, oldStock: number, oldAvailable: boolean,
+    productId: string,
+    oldStock: number,
+    oldAvailable: boolean,
   ): Promise<{ restocked: boolean; notified: number; stockedOut: boolean }> {
     const p = await this.products.findOne({ where: { id: productId } });
     if (!p) return { restocked: false, notified: 0, stockedOut: false };
-    const wasOut = isQuantityOut({ stock: oldStock, isAvailable: oldAvailable, quantityType: p.quantityType });
+    const wasOut = isQuantityOut({
+      stock: oldStock,
+      isAvailable: oldAvailable,
+      quantityType: p.quantityType,
+    });
     const isOut = isOutOfStock(p);
     if (!wasOut && isOut) {
       p.lastStockoutAt = new Date();
       await this.products.save(p);
       return { restocked: false, notified: 0, stockedOut: true };
     }
-    if (!wasOut || isOut) return { restocked: false, notified: 0, stockedOut: false };
+    if (!wasOut || isOut)
+      return { restocked: false, notified: 0, stockedOut: false };
     // Restock event: out -> in.
     if (!p.lastStockoutAt) {
       p.lastStockoutAt = new Date();
       await this.products.save(p);
     }
-    const eventAt = p.lastStockoutAt as Date;
+    const eventAt = p.lastStockoutAt;
     const eventMs = new Date(eventAt).getTime();
     const rows = await this.watchers.find({ where: { productId } });
     const vendor = await this.vendors.findOne({ where: { id: p.vendorId } });
     const vendorName = vendor?.nameAr ?? '';
     let notified = 0;
     for (const w of rows) {
-      const lastMs = w.lastNotifiedStockoutAt ? new Date(w.lastNotifiedStockoutAt).getTime() : null;
+      const lastMs = w.lastNotifiedStockoutAt
+        ? new Date(w.lastNotifiedStockoutAt).getTime()
+        : null;
       if (lastMs !== null && lastMs === eventMs) continue; // already notified for THIS stockout event
-      const _prep = prepareNotification(w.userId, 'back_in_stock', `«${p.nameAr}» رجع متوفر`,
+      const _prep = prepareNotification(
+        w.userId,
+        'back_in_stock',
+        `«${p.nameAr}» رجع متوفر`,
         vendorName
           ? `المنتج «${p.nameAr}» من «${vendorName}» بقى متوفر تاني — اطلبه قبل ما يخلص.`
           : `المنتج «${p.nameAr}» بقى متوفر تاني — اطلبه قبل ما يخلص.`,
-        { productId: p.id, vendorId: p.vendorId, productName: p.nameAr, merchantName: vendorName || null });
-      await this.notifications.save(this.notifications.create({
-        userId: w.userId, type: 'back_in_stock',
-        titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
-      }));
+        {
+          productId: p.id,
+          vendorId: p.vendorId,
+          productName: p.nameAr,
+          merchantName: vendorName || null,
+        },
+      );
+      await this.notifications.save(
+        this.notifications.create({
+          userId: w.userId,
+          type: 'back_in_stock',
+          titleAr: _prep.titleAr,
+          bodyAr: _prep.bodyAr,
+          data: _prep.data,
+        }),
+      );
       // Push, best-effort: no VAPID keys / dead endpoint / push
       // outage must never fail the restock or the in-app row.
       try {
         await this.push.sendToUser(w.userId, {
-          title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
+          title: _prep.titleAr,
+          body: _prep.bodyAr,
+          url: _prep.url,
           tag: `back-in-stock-${p.id}-${eventMs}`,
         });
-      } catch { /* best effort — the in-app notification already exists */ }
+      } catch {
+        /* best effort — the in-app notification already exists */
+      }
       w.lastNotifiedStockoutAt = eventAt;
       await this.watchers.save(w);
       notified++;
@@ -186,7 +234,9 @@ export class StockWatchController {
   @UseGuards(JwtAuthGuard)
   @Get('products/:id/notify-me')
   status(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
-    return this.svc.isWatching(u.id, id).then((watching) => ({ watching, productId: id }));
+    return this.svc
+      .isWatching(u.id, id)
+      .then((watching) => ({ watching, productId: id }));
   }
 
   @UseGuards(JwtAuthGuard)

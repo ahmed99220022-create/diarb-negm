@@ -10,12 +10,18 @@ const LRI = '\u2066';
 const PDI = '\u2069';
 
 function stripComments(src: string): string {
-  const noBlock = src.replace(/\/\*[\s\S]*?\*\//g, (m) => '\n'.repeat((m.match(/\n/g) || []).length));
+  const noBlock = src.replace(/\/\*[\s\S]*?\*\//g, (m) =>
+    '\n'.repeat((m.match(/\n/g) || []).length),
+  );
   return noBlock
     .split('\n')
     .map((l) => {
       const idx = l.indexOf('//');
-      if (idx > 0 && (l.slice(0, idx).match(/'/g) || []).length % 2 === 0 && (l.slice(0, idx).match(/"/g) || []).length % 2 === 0) {
+      if (
+        idx > 0 &&
+        (l.slice(0, idx).match(/'/g) || []).length % 2 === 0 &&
+        (l.slice(0, idx).match(/"/g) || []).length % 2 === 0
+      ) {
         return l.slice(0, idx);
       }
       return l;
@@ -32,8 +38,12 @@ describe('isolateLtrAr (server, F32 RTL)', () => {
   });
 
   it('wraps phones and emails', () => {
-    expect(isolateLtrAr('اتصل على 01091463109')).toContain(`${LRI}01091463109${PDI}`);
-    expect(isolateLtrAr('اتصل على 0109 146 3109')).toContain(`${LRI}0109 146 3109${PDI}`);
+    expect(isolateLtrAr('اتصل على 01091463109')).toContain(
+      `${LRI}01091463109${PDI}`,
+    );
+    expect(isolateLtrAr('اتصل على 0109 146 3109')).toContain(
+      `${LRI}0109 146 3109${PDI}`,
+    );
     expect(isolateLtrAr('راسل a@b.com')).toContain(`${LRI}a@b.com${PDI}`);
   });
 
@@ -62,15 +72,21 @@ describe('frontend RTL/i18n invariants (F32)', () => {
   });
 
   it('keeps date/time/tel/email/url inputs LTR', () => {
-    expect(html).toContain('input[type="date"],input[type="time"]{direction:ltr}');
-    expect(html).toContain('input[type="tel"],input[type="email"],input[type="url"]{direction:ltr}');
+    expect(html).toContain(
+      'input[type="date"],input[type="time"]{direction:ltr}',
+    );
+    expect(html).toContain(
+      'input[type="tel"],input[type="email"],input[type="url"]{direction:ltr}',
+    );
   });
 
   it('uses Western digits + real Cairo time (Africa/Cairo, DST) for every displayed date/time', () => {
     // No bare 'ar-EG' locale in a toLocale* call (Arabic-Indic digits +
     // device timezone); every such call pins ar-EG-u-nu-latn + Africa/Cairo.
     expect(code).not.toMatch(/toLocale\w*\([^)]*'ar-EG'/);
-    expect((code.match(/toLocale\w*\([^)]*'ar-EG-u-nu-latn'/g) || []).length).toBeGreaterThanOrEqual(4);
+    expect(
+      (code.match(/toLocale\w*\([^)]*'ar-EG-u-nu-latn'/g) || []).length,
+    ).toBeGreaterThanOrEqual(4);
     expect(html).toContain("timeZone:'Africa/Cairo'");
     // Correction 2026-12-09 (Part-B item 6): the clock is real
     // Africa/Cairo (IANA, DST automatic), NOT a fixed +03 offset —
@@ -80,9 +96,15 @@ describe('frontend RTL/i18n invariants (F32)', () => {
     expect(html).not.toContain('w3ShiftPlus3');
     // Every displayed time goes through w3FmtCairo / w3FmtCairoDate /
     // w3FmtCairoTime (all Africa/Cairo now).
-    expect((code.match(/w3FmtCairo\(/g) || []).length).toBeGreaterThanOrEqual(30);
-    expect((code.match(/w3FmtCairoDate\(/g) || []).length).toBeGreaterThanOrEqual(10);
-    expect((code.match(/w3FmtCairoTime\(/g) || []).length).toBeGreaterThanOrEqual(3);
+    expect((code.match(/w3FmtCairo\(/g) || []).length).toBeGreaterThanOrEqual(
+      30,
+    );
+    expect(
+      (code.match(/w3FmtCairoDate\(/g) || []).length,
+    ).toBeGreaterThanOrEqual(10);
+    expect(
+      (code.match(/w3FmtCairoTime\(/g) || []).length,
+    ).toBeGreaterThanOrEqual(3);
     expect(html).toContain('function dateISO(');
     expect(html).toContain('function cairoToday(');
   });
@@ -134,7 +156,7 @@ describe('frontend RTL/i18n invariants (F32)', () => {
       ['لم يعد', /لم يعد /],
       ['أصبح', /أصبح/],
       ['حذف نهائي', /حذف نهائي/],
-      ['bare حذف', /(?<![الُا])حذف/],
+      ['bare حذف', /(?<!\u0627)(?<!\u0644)(?<!\u064F)حذف/],
       ['bare ثم', / ثم /],
       ['bare imperative تأكد من', /(^|[\s'"(])تأكد من/],
     ];
@@ -142,7 +164,10 @@ describe('frontend RTL/i18n invariants (F32)', () => {
       // Match-null instead of not.toMatch(code): a failure must print
       // only the offending match, not dump the whole ~3.7MB frontend
       // into the CI log (19MB log + write EINVAL on CircleCI job 564).
-      expect({ name, hit: code.match(re)?.[0] ?? null }).toEqual({ name, hit: null });
+      expect({ name, hit: code.match(re)?.[0] ?? null }).toEqual({
+        name,
+        hit: null,
+      });
     }
   });
 

@@ -40,9 +40,13 @@ describe('R3-MISC vendor products mobile tabs', () => {
     expect(HTML).toContain(
       '.tabs{display:flex;gap:7px;flex-wrap:nowrap;overflow-x:auto',
     );
-    const mobile = HTML.slice(HTML.indexOf('R3-MISC REVISE 2026-12-17 (sheet-02-products'));
+    const mobile = HTML.slice(
+      HTML.indexOf('R3-MISC REVISE 2026-12-17 (sheet-02-products'),
+    );
     expect(mobile).toContain('@media (max-width:640px)');
-    expect(mobile).toContain('.tabs{flex-wrap:wrap;overflow-x:visible;gap:6px}');
+    expect(mobile).toContain(
+      '.tabs{flex-wrap:wrap;overflow-x:visible;gap:6px}',
+    );
     expect(mobile).toContain(
       '.tabs .tab-btn{flex:0 1 auto;white-space:normal;text-align:center;padding:6px 9px;font-size:.86rem}',
     );

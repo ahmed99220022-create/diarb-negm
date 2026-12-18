@@ -21,7 +21,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -31,7 +34,10 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const REJECT_SRC = slice('function w8OwnerRejectReceipt(kind, serverId){', '/* R35 (F-LocalOnly, D-71)');
+const REJECT_SRC = slice(
+  'function w8OwnerRejectReceipt(kind, serverId){',
+  '/* R35 (F-LocalOnly, D-71)',
+);
 
 describe('Part-B item 4 — receipt rejection asks first', () => {
   it('source pin: w8OwnerRejectReceipt goes through w6ConfirmDo; the POST lives inside the confirm callback', () => {
@@ -46,7 +52,7 @@ describe('Part-B item 4 — receipt rejection asks first', () => {
   });
 
   it('no POST before confirm; the POST fires only after the owner confirms', () => {
-    let captured: any = null;
+    let captured: (() => void) | null = null;
     let posted: string[] = [];
     const sandbox: Record<string, unknown> = {
       console,
@@ -54,36 +60,47 @@ describe('Part-B item 4 — receipt rejection asks first', () => {
       // R4-D453: w8OwnerRejectReceipt now starts with guardCode(...);
       // the extracted function needs the helper defined (allow here).
       guardCode: () => false,
-      w6ConfirmDo: (_t: string, _x: string, _b: string, fn: Function) => { captured = fn; },
-      apiPost: (p: string) => { posted.push(p); return Promise.resolve({}); },
+      w6ConfirmDo: (_t: string, _x: string, _b: string, fn: () => void) => {
+        captured = fn;
+      },
+      apiPost: (p: string) => {
+        posted.push(p);
+        return Promise.resolve({});
+      },
       w8LoadPendingReceipts: () => Promise.resolve({}),
       w8RefreshAndRender: () => undefined,
       render: () => undefined,
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(REJECT_SRC, ctx);
-    const fn = (ctx as any).w8OwnerRejectReceipt as (kind: string, id: string) => void;
+    const fn = (
+      ctx as unknown as {
+        w8OwnerRejectReceipt: (kind: string, id: string) => void;
+      }
+    ).w8OwnerRejectReceipt;
     fn('booking', 'bk-123');
     expect(captured).toBeTruthy();
     expect(posted).toEqual([]);
-    (captured as Function)();
+    (captured as (() => void) | null)?.();
     expect(posted).toEqual(['/bookings/bk-123/reject-receipt']);
     posted = [];
     fn('order', 'ord-9');
     expect(posted).toEqual([]);
-    (captured as Function)();
+    (captured as (() => void) | null)?.();
     expect(posted).toEqual(['/orders/ord-9/reject-receipt']);
   });
 
   it('missing server id toasts and never opens a confirm dialog', () => {
-    let captured: any = null;
+    let captured: (() => void) | null = null;
     const sandbox: Record<string, unknown> = {
       console,
       toast: () => undefined,
       // R4-D453: w8OwnerRejectReceipt now starts with guardCode(...);
       // the extracted function needs the helper defined (allow here).
       guardCode: () => false,
-      w6ConfirmDo: (_t: string, _x: string, _b: string, fn: Function) => { captured = fn; },
+      w6ConfirmDo: (_t: string, _x: string, _b: string, fn: () => void) => {
+        captured = fn;
+      },
       apiPost: () => Promise.resolve({}),
       w8LoadPendingReceipts: () => Promise.resolve({}),
       w8RefreshAndRender: () => undefined,
@@ -91,28 +108,45 @@ describe('Part-B item 4 — receipt rejection asks first', () => {
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(REJECT_SRC, ctx);
-    (ctx as any).w8OwnerRejectReceipt('order', '');
+    (
+      ctx as unknown as {
+        w8OwnerRejectReceipt: (kind: string, id: string) => void;
+      }
+    ).w8OwnerRejectReceipt('order', '');
     expect(captured).toBeNull();
   });
 
   it('guardCode deny blocks confirm and POST; code is per-kind (R4-D453)', () => {
     const seen: string[][] = [];
-    let captured: any = null;
+    let captured: (() => void) | null = null;
     const posted: string[] = [];
     const sandbox: Record<string, unknown> = {
       console,
       toast: () => undefined,
-      guardCode: (code: string, label: string) => { seen.push([code, label]); return true; },
-      w6ConfirmDo: (_t: string, _x: string, _b: string, fn: Function) => { captured = fn; },
-      apiPost: (p: string) => { posted.push(p); return Promise.resolve({}); },
+      guardCode: (code: string, label: string) => {
+        seen.push([code, label]);
+        return true;
+      },
+      w6ConfirmDo: (_t: string, _x: string, _b: string, fn: () => void) => {
+        captured = fn;
+      },
+      apiPost: (p: string) => {
+        posted.push(p);
+        return Promise.resolve({});
+      },
       w8LoadPendingReceipts: () => Promise.resolve({}),
       w8RefreshAndRender: () => undefined,
       render: () => undefined,
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(REJECT_SRC, ctx);
-    (ctx as any).w8OwnerRejectReceipt('order', 'ord-9');
-    (ctx as any).w8OwnerRejectReceipt('booking', 'bk-123');
+    const reject = (
+      ctx as unknown as {
+        w8OwnerRejectReceipt: (kind: string, id: string) => void;
+      }
+    ).w8OwnerRejectReceipt;
+    reject('order', 'ord-9');
+    reject('booking', 'bk-123');
     expect(seen).toEqual([
       ['orders.confirm_payment', 'رفض إيصالات الدفع'],
       ['bookings.confirm_payment', 'رفض إيصالات الدفع'],
@@ -120,15 +154,22 @@ describe('Part-B item 4 — receipt rejection asks first', () => {
     expect(captured).toBeNull();
     expect(posted).toEqual([]);
     // Guard must run before the confirm dialog opens.
-    expect(REJECT_SRC.indexOf('guardCode(')).toBeLessThan(REJECT_SRC.indexOf('w6ConfirmDo('));
+    expect(REJECT_SRC.indexOf('guardCode(')).toBeLessThan(
+      REJECT_SRC.indexOf('w6ConfirmDo('),
+    );
   });
 });
 
 describe('Part-B item 7 — duplicate receipt photo gets its own message', () => {
   it('source pin: submitSubReceipt branches on DUPLICATE_RECEIPT_PHOTO before the generic 409 message', () => {
-    const src = slice('async function submitSubReceipt(){', 'function runAfterPay(){');
-    const photoIdx = src.indexOf("DUPLICATE_RECEIPT_PHOTO");
-    const genericIdx = src.indexOf('يوجد إيصال دفع بانتظار تأكيد المالك بالفعل');
+    const src = slice(
+      'async function submitSubReceipt(){',
+      'function runAfterPay(){',
+    );
+    const photoIdx = src.indexOf('DUPLICATE_RECEIPT_PHOTO');
+    const genericIdx = src.indexOf(
+      'يوجد إيصال دفع بانتظار تأكيد المالك بالفعل',
+    );
     expect(photoIdx).toBeGreaterThan(-1);
     expect(genericIdx).toBeGreaterThan(-1);
     expect(photoIdx).toBeLessThan(genericIdx);
@@ -137,7 +178,10 @@ describe('Part-B item 7 — duplicate receipt photo gets its own message', () =>
   });
 
   it('source pin: the order/booking submit keeps its clear duplicate-photo message', () => {
-    const src = slice('function w3SubmitReceipt(serverId, kind){', 'function w3ShowPayDetail(kind, localId){');
+    const src = slice(
+      'function w3SubmitReceipt(serverId, kind){',
+      'function w3ShowPayDetail(kind, localId){',
+    );
     expect(src).toContain("e.data.error==='DUPLICATE_RECEIPT_PHOTO'");
     expect(src).toContain('صورة الإيصال دي مستخدمة قبل كده');
   });

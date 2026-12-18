@@ -11,14 +11,18 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 const src = readFileSync(
-  join(__dirname, 'commerce', 'commerce.module.ts'), 'utf8');
+  join(__dirname, 'commerce', 'commerce.module.ts'),
+  'utf8',
+);
 
 describe('R3-D305 Arabic refund/receipt rejections', () => {
   it('over-cap refund messages are Arabic and name the remaining amount', () => {
     expect(src).toContain(
-      'مبلغ الاسترداد لازم يكون أكبر من صفر وما يزيدش عن الباقي القابل للاسترداد (${remaining} جنيه)');
+      'مبلغ الاسترداد لازم يكون أكبر من صفر وما يزيدش عن الباقي القابل للاسترداد (${remaining} جنيه)',
+    );
     expect(src).toContain(
-      'الباقي القابل للاسترداد من المحصّل فعلًا (${remaining} جنيه)');
+      'الباقي القابل للاسترداد من المحصّل فعلًا (${remaining} جنيه)',
+    );
   });
 
   it('swept English money rejections are gone', () => {

@@ -30,157 +30,304 @@ import * as path from 'path';
 import * as vm from 'vm';
 import { AuthService } from './auth/auth.module';
 import { JwtAuthGuard, OptionalJwtGuard } from './common';
-import * as entities from './entities';
+import { User, Employee, LogoutNonce, AuthSession } from './entities';
 import { hashLogoutNonce } from './auth/logout-nonce';
 
-const { User, Employee } = entities as any;
-const LogoutNonce = (entities as any).LogoutNonce;
-const AuthSession = (entities as any).AuthSession;
+type Row = Record<string, unknown> & {
+  id?: string;
+  userId?: string;
+  nonceHash?: string;
+  sessionId?: string;
+  revokedAt?: Date | null;
+  usedAt?: Date | null;
+  expiresAt?: Date;
+  createdAt?: Date;
+  lastUsedAt?: Date;
+};
 
 const UID = '11111111-1111-4111-8111-111111111111';
 
 /** In-memory fake of the registry + users repos, faithful to the
  *  conditional-update semantics the service relies on. */
 function makeWorld() {
-  const nonces: any[] = [];
-  const userRow: any = {
-    id: UID, phone: '01000000001', role: 'vendor', status: 'active',
-    tokenVersion: 0, mustChangePassword: false,
-    emailVerified: true, phoneVerified: true, logoutNonceHash: null,
+  const nonces: Row[] = [];
+  const userRow: {
+    id: string;
+    phone: string;
+    role: string;
+    status: string;
+    tokenVersion: number;
+    mustChangePassword: boolean;
+    emailVerified: boolean;
+    phoneVerified: boolean;
+    logoutNonceHash: string | null;
+  } = {
+    id: UID,
+    phone: '01000000001',
+    role: 'vendor',
+    status: 'active',
+    tokenVersion: 0,
+    mustChangePassword: false,
+    emailVerified: true,
+    phoneVerified: true,
+    logoutNonceHash: null,
   };
   const nonceRepo = {
     rows: nonces,
-    create: (x: any) => x,
-    save: jest.fn(async (x: any) => { const row = { id: `nonce-${nonces.length + 1}`, ...x }; nonces.push(row); return row; }),
-    findOne: jest.fn(async ({ where }: any) =>
-      nonces.find((r) => r.nonceHash === where.nonceHash) ?? null),
-    update: jest.fn(async (criteria: any, partial: any) => {
+    create: (x: Row) => x,
+    save: jest.fn((x: Row) => {
+      const row = { id: `nonce-${nonces.length + 1}`, ...x };
+      nonces.push(row);
+      return Promise.resolve(row);
+    }),
+    findOne: jest.fn(({ where }: { where: Row }) =>
+      Promise.resolve(
+        nonces.find((r) => r.nonceHash === where.nonceHash) ?? null,
+      ),
+    ),
+    update: jest.fn((criteria: Row, partial: Row) => {
       let affected = 0;
       for (const r of nonces) {
         const matchUser = !criteria.userId || r.userId === criteria.userId;
-        const matchHash = !criteria.nonceHash || r.nonceHash === criteria.nonceHash;
+        const matchHash =
+          !criteria.nonceHash || r.nonceHash === criteria.nonceHash;
         const matchId = !criteria.id || r.id === criteria.id;
-        const matchSession = !criteria.sessionId || r.sessionId === criteria.sessionId;
+        const matchSession =
+          !criteria.sessionId || r.sessionId === criteria.sessionId;
         const matchLive = !('revokedAt' in criteria) || r.revokedAt == null;
-        if (matchUser && matchHash && matchId && matchSession && matchLive) { Object.assign(r, partial); affected++; }
+        if (matchUser && matchHash && matchId && matchSession && matchLive) {
+          Object.assign(r, partial);
+          affected++;
+        }
       }
-      return { affected };
+      return Promise.resolve({ affected });
     }),
   };
-  const usersRepo: any = {
-    findOne: jest.fn(async () => userRow),
-    find: jest.fn(async () => []),
-    create: (x: any) => x,
-    save: jest.fn(async (x: any) => x),
-    increment: jest.fn(async () => { userRow.tokenVersion++; }),
-    update: jest.fn(async (_c: any, partial: any) => {
-      Object.assign(userRow, partial); return { affected: 1 };
+  const usersRepo = {
+    findOne: jest.fn(() => Promise.resolve(userRow)),
+    find: jest.fn(() => Promise.resolve([])),
+    create: (x: Row) => x,
+    save: jest.fn((x: Row) => Promise.resolve(x)),
+    increment: jest.fn(() => {
+      userRow.tokenVersion++;
+      return Promise.resolve();
+    }),
+    update: jest.fn((_c: Row, partial: Partial<typeof userRow>) => {
+      Object.assign(userRow, partial);
+      return Promise.resolve({ affected: 1 });
     }),
     createQueryBuilder: jest.fn(() => {
-      const qb: any = { _set: null, _where: null };
+      type Qb = {
+        _set: (Partial<typeof userRow> & { tokenVersion?: unknown }) | null;
+        _where: { h?: string } | null;
+        update: jest.MockedFunction<() => Qb>;
+        set: jest.MockedFunction<(s: Partial<typeof userRow>) => Qb>;
+        where: jest.MockedFunction<(w: string, params: { h?: string }) => Qb>;
+        execute: jest.MockedFunction<() => Promise<{ affected: number }>>;
+      };
+      const qb = { _set: null, _where: null } as Qb;
       qb.update = jest.fn(() => qb);
-      qb.set = jest.fn((s: any) => { qb._set = s; return qb; });
-      qb.where = jest.fn((_w: string, params: any) => { qb._where = params; return qb; });
-      qb.execute = jest.fn(async () => {
+      qb.set = jest.fn((s: Partial<typeof userRow>) => {
+        qb._set = s;
+        return qb;
+      });
+      qb.where = jest.fn((_w: string, params: { h?: string }) => {
+        qb._where = params;
+        return qb;
+      });
+      qb.execute = jest.fn(() => {
         // Conditional legacy path: WHERE id AND logoutNonceHash = :h
-        if (qb._where?.h && userRow.logoutNonceHash !== qb._where.h) return { affected: 0 };
+        if (qb._where?.h && userRow.logoutNonceHash !== qb._where.h)
+          return Promise.resolve({ affected: 0 });
         if (qb._set?.tokenVersion) userRow.tokenVersion++;
-        if ('logoutNonceHash' in (qb._set ?? {})) userRow.logoutNonceHash = qb._set.logoutNonceHash;
-        return { affected: 1 };
+        if ('logoutNonceHash' in (qb._set ?? {}))
+          userRow.logoutNonceHash = qb._set?.logoutNonceHash ?? null;
+        return Promise.resolve({ affected: 1 });
       });
       return qb;
     }),
   };
   const stub = () => ({
-    findOne: jest.fn(async () => null),
-    find: jest.fn(async () => []),
-    create: (x: any) => x,
-    save: jest.fn(async (x: any) => x),
-    update: jest.fn(async () => ({ affected: 1 })),
-    increment: jest.fn(async () => undefined),
+    findOne: jest.fn(() => Promise.resolve(null)),
+    find: jest.fn(() => Promise.resolve([])),
+    create: (x: Row) => x,
+    save: jest.fn((x: Row) => Promise.resolve(x)),
+    update: jest.fn(() => Promise.resolve({ affected: 1 })),
+    increment: jest.fn(() => Promise.resolve(undefined)),
   });
-  const sessions: any[] = [
-    { id: 'sid-1', userId: UID, revokedAt: null, expiresAt: new Date(Date.now() + 86400000), createdAt: new Date(), lastUsedAt: new Date() },
-    { id: 'sid-2', userId: UID, revokedAt: null, expiresAt: new Date(Date.now() + 86400000), createdAt: new Date(), lastUsedAt: new Date() },
+  const sessions: Row[] = [
+    {
+      id: 'sid-1',
+      userId: UID,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 86400000),
+      createdAt: new Date(),
+      lastUsedAt: new Date(),
+    },
+    {
+      id: 'sid-2',
+      userId: UID,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 86400000),
+      createdAt: new Date(),
+      lastUsedAt: new Date(),
+    },
   ];
   const sessionRepo = {
     rows: sessions,
-    findOne: jest.fn(async ({ where }: any) => sessions.find((s) => s.id === where.id) ?? null),
-    find: jest.fn(async () => sessions.filter((s) => !s.revokedAt)),
-    update: jest.fn(async (criteria: any, partial: any) => {
+    findOne: jest.fn(({ where }: { where: Row }) =>
+      Promise.resolve(sessions.find((s) => s.id === where.id) ?? null),
+    ),
+    find: jest.fn(() => Promise.resolve(sessions.filter((s) => !s.revokedAt))),
+    update: jest.fn((criteria: Row, partial: Row) => {
       let affected = 0;
       for (const s of sessions) {
         if (criteria.id && s.id !== criteria.id) continue;
         if (criteria.userId && s.userId !== criteria.userId) continue;
         if ('revokedAt' in criteria && s.revokedAt != null) continue;
-        Object.assign(s, partial); affected++;
+        Object.assign(s, partial);
+        affected++;
       }
-      return { affected };
+      return Promise.resolve({ affected });
     }),
   };
-  const refreshRows: any[] = [
-    { id: 'rt-1', sessionId: 'sid-1', userId: UID, usedAt: null, expiresAt: new Date(Date.now() + 86400000) },
-    { id: 'rt-2', sessionId: 'sid-2', userId: UID, usedAt: null, expiresAt: new Date(Date.now() + 86400000) },
+  const refreshRows: Row[] = [
+    {
+      id: 'rt-1',
+      sessionId: 'sid-1',
+      userId: UID,
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 86400000),
+    },
+    {
+      id: 'rt-2',
+      sessionId: 'sid-2',
+      userId: UID,
+      usedAt: null,
+      expiresAt: new Date(Date.now() + 86400000),
+    },
   ];
   const refreshRepo = {
     rows: refreshRows,
-    findOne: jest.fn(async () => null),
-    update: jest.fn(async (criteria: any, partial: any) => {
+    findOne: jest.fn(() => Promise.resolve(null)),
+    update: jest.fn((criteria: Row, partial: Row) => {
       let affected = 0;
       for (const r of refreshRows) {
         if (criteria.sessionId && r.sessionId !== criteria.sessionId) continue;
         if ('usedAt' in criteria && r.usedAt != null) continue;
-        Object.assign(r, partial); affected++;
+        Object.assign(r, partial);
+        affected++;
       }
-      return { affected };
+      return Promise.resolve({ affected });
     }),
   };
   const jwt = new JwtService({ secret: 'off02-test-secret' });
-  const svc = new (AuthService as any)(
-    usersRepo, stub(), stub(), stub(), stub(),
-    { create: (x: any) => x, save: jest.fn(async (x: any) => x) },
-    { findOne: async () => null },
+  const svc = new AuthService(
+    usersRepo as never,
+    stub() as never,
+    stub() as never,
+    stub() as never,
+    stub() as never,
+    {
+      create: (x: Row) => x,
+      save: jest.fn((x: Row) => Promise.resolve(x)),
+    } as never,
+    { findOne: () => Promise.resolve(null) } as never,
     jwt,
-    { sendMail: jest.fn() },
+    { sendMail: jest.fn() } as never,
     undefined, // teamMembers (optional)
-    sessionRepo, // auth_sessions (sid primary)
-    refreshRepo,
+    sessionRepo as never, // auth_sessions (sid primary)
+    refreshRepo as never,
     undefined, // notifications
     undefined, // realtime
-    nonceRepo, // OFF-02 registry absorbed into sid (optional, last)
-  );
+    nonceRepo as never, // OFF-02 registry absorbed into sid (optional, last)
+  ) as unknown as {
+    token: (
+      user: Record<string, unknown>,
+      opts: { sid: string; fam: string },
+    ) => Promise<string>;
+    logoutPending: (
+      userId: string,
+      nonce: string,
+    ) => Promise<{ loggedOut: boolean }>;
+  };
   const ds = {
     getRepository: jest.fn((entity: unknown) => {
-      if (entity === User) return { findOne: jest.fn(async () => userRow) };
-      if (entity === Employee) return { findOne: jest.fn(async () => null) };
+      if (entity === User)
+        return { findOne: jest.fn(() => Promise.resolve(userRow)) };
+      if (entity === Employee)
+        return { findOne: jest.fn(() => Promise.resolve(null)) };
       if (LogoutNonce && entity === LogoutNonce) return nonceRepo;
       if (AuthSession && entity === AuthSession) return sessionRepo;
-      return { findOne: jest.fn(async () => null) };
+      return { findOne: jest.fn(() => Promise.resolve(null)) };
     }),
   };
-  const guard = new JwtAuthGuard(jwt, new Reflector(), { get: () => ds } as unknown as ModuleRef);
-  const optGuard = new OptionalJwtGuard(jwt, { get: () => ds } as unknown as ModuleRef);
+  const guard = new JwtAuthGuard(jwt, new Reflector(), {
+    get: () => ds,
+  } as unknown as ModuleRef);
+  const optGuard = new OptionalJwtGuard(jwt, {
+    get: () => ds,
+  } as unknown as ModuleRef);
   const ctxFor = (token: string) => {
-    const req: any = { headers: { authorization: `Bearer ${token}` }, path: '/auth/me', method: 'GET', url: '/auth/me' };
-    return { ctx: { switchToHttp: () => ({ getRequest: () => req }) } as never, req };
+    const req: {
+      headers: Record<string, string>;
+      path: string;
+      method: string;
+      url: string;
+      user?: { id: string };
+    } = {
+      headers: { authorization: `Bearer ${token}` },
+      path: '/auth/me',
+      method: 'GET',
+      url: '/auth/me',
+    };
+    return {
+      ctx: { switchToHttp: () => ({ getRequest: () => req }) } as never,
+      req,
+    };
   };
   const mint = async (sid = 'sid-1') => {
-    const token = await (svc as any).token({ ...userRow }, { sid, fam: 'fam-1' });
-    const claims = jwt.decode(token) as any;
-    return { token, lo: claims.lo as string, sid: claims.sid as string };
+    const token = await svc.token({ ...userRow }, { sid, fam: 'fam-1' });
+    const claims = jwt.decode<{ lo: string; sid: string }>(token);
+    return { token, lo: claims.lo, sid: claims.sid };
   };
-  return { svc, jwt, guard, optGuard, ctxFor, mint, nonces, sessions, refreshRows, userRow, nonceRepo, usersRepo };
+  return {
+    svc,
+    jwt,
+    guard,
+    optGuard,
+    ctxFor,
+    mint,
+    nonces,
+    sessions,
+    refreshRows,
+    userRow,
+    nonceRepo,
+    usersRepo,
+  };
 }
 
 describe('OFF-02 per-session nonce registry', () => {
   it('entity + migration exist (RLS in its own migration, unique hash)', () => {
     expect(LogoutNonce).toBeTruthy();
     const sql = fs.readFileSync(
-      path.join(__dirname, '..', 'migrations', 'offline-logout-nonce-registry.sql'), 'utf-8');
+      path.join(
+        __dirname,
+        '..',
+        'migrations',
+        'offline-logout-nonce-registry.sql',
+      ),
+      'utf-8',
+    );
     expect(sql).toContain('CREATE TABLE IF NOT EXISTS logout_nonces');
-    expect(sql).toContain('ALTER TABLE logout_nonces ENABLE ROW LEVEL SECURITY');
+    expect(sql).toContain(
+      'ALTER TABLE logout_nonces ENABLE ROW LEVEL SECURITY',
+    );
     expect(sql).toMatch(/UNIQUE[^;]*nonceHash|nonceHash[^;]*UNIQUE/i);
-    const runAll = fs.readFileSync(path.join(__dirname, '..', 'migrations', 'run-all.sh'), 'utf-8');
+    const runAll = fs.readFileSync(
+      path.join(__dirname, '..', 'migrations', 'run-all.sh'),
+      'utf-8',
+    );
     expect(runAll).toContain('offline-logout-nonce-registry.sql');
   });
 
@@ -193,13 +340,21 @@ describe('OFF-02 per-session nonce registry', () => {
     expect(d1.lo).not.toBe(d2.lo);
     expect(w.nonces.length).toBe(2); // one row per session, no overwrite
     // Both valid before logout.
-    await expect(w.guard.canActivate(w.ctxFor(d1.token).ctx)).resolves.toBe(true);
-    await expect(w.guard.canActivate(w.ctxFor(d2.token).ctx)).resolves.toBe(true);
+    await expect(w.guard.canActivate(w.ctxFor(d1.token).ctx)).resolves.toBe(
+      true,
+    );
+    await expect(w.guard.canActivate(w.ctxFor(d2.token).ctx)).resolves.toBe(
+      true,
+    );
     // Device-1 logged out offline; completion lands after device-2 sign-in.
-    await expect(w.svc.logoutPending(UID, d1.lo)).resolves.toEqual({ loggedOut: true });
+    await expect(w.svc.logoutPending(UID, d1.lo)).resolves.toEqual({
+      loggedOut: true,
+    });
     // Device-1 token rejected after reconnect; device-2 stays signed in.
     await expect(w.guard.canActivate(w.ctxFor(d1.token).ctx)).rejects.toThrow();
-    await expect(w.guard.canActivate(w.ctxFor(d2.token).ctx)).resolves.toBe(true);
+    await expect(w.guard.canActivate(w.ctxFor(d2.token).ctx)).resolves.toBe(
+      true,
+    );
     // Per-device: tokenVersion untouched (no all-device revocation),
     // bound auth session revoked + refresh burned, other session live.
     expect(w.userRow.tokenVersion).toBe(0);
@@ -209,14 +364,28 @@ describe('OFF-02 per-session nonce registry', () => {
     expect(w.refreshRows[1].usedAt).toBeFalsy();
     expect(w.nonces[0].sessionId).toBe('sid-1');
     // Replay is a no-op; wrong nonce revokes nothing.
-    await expect(w.svc.logoutPending(UID, d1.lo)).resolves.toEqual({ loggedOut: false });
-    await expect(w.svc.logoutPending(UID, 'wrong-nonce-value-123456')).resolves.toEqual({ loggedOut: false });
-    await expect(w.guard.canActivate(w.ctxFor(d2.token).ctx)).resolves.toBe(true);
+    await expect(w.svc.logoutPending(UID, d1.lo)).resolves.toEqual({
+      loggedOut: false,
+    });
+    await expect(
+      w.svc.logoutPending(UID, 'wrong-nonce-value-123456'),
+    ).resolves.toEqual({ loggedOut: false });
+    await expect(w.guard.canActivate(w.ctxFor(d2.token).ctx)).resolves.toBe(
+      true,
+    );
   });
 
   it('guard rejects an lo token with no registry row and legacy no-sid tokens (sid primary)', async () => {
     const w = makeWorld();
-    const forged = w.jwt.sign({ sub: UID, phone: null, role: 'vendor', tv: 0, typ: 'access', sid: 'sid-1', lo: 'never-registered-nonce-123' });
+    const forged = w.jwt.sign({
+      sub: UID,
+      phone: null,
+      role: 'vendor',
+      tv: 0,
+      typ: 'access',
+      sid: 'sid-1',
+      lo: 'never-registered-nonce-123',
+    });
     await expect(w.guard.canActivate(w.ctxFor(forged).ctx)).rejects.toThrow();
     // OFF-18 resolved by the auth merge: pre-policy no-sid tokens are
     // rejected (one fresh sign-in mints a continuous session).
@@ -245,7 +414,10 @@ describe('OFF-02 per-session nonce registry', () => {
 });
 
 // ---- OFF-03 frontend: replay through api(), step-up hold ----
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 function extractBlock(): string {
   const s = HTML.indexOf('/* DN-OFFLINE-QUEUE-START */');
   const e = HTML.indexOf('/* DN-OFFLINE-QUEUE-END */');
@@ -257,44 +429,82 @@ function extractBlock(): string {
 const jwtClaims = (c: Record<string, unknown>) =>
   'h.' + Buffer.from(JSON.stringify(c)).toString('base64url') + '.s';
 
-
 // D-1: queue bodies are AES-GCM encrypted under a non-extractable
 // key in IndexedDB; harness provides real WebCrypto + fake IDB
 // (backing shared per storage object so "reload" boots keep keys).
 import { webcrypto } from 'crypto';
-const __idbBackings = new WeakMap<object, Map<string, any>>();
+const __idbBackings = new WeakMap<object, Map<string, unknown>>();
 function makeFakeIdb(storage: object) {
   if (!__idbBackings.has(storage)) __idbBackings.set(storage, new Map());
   const backing = __idbBackings.get(storage)!;
-  const req = (produce: () => any) => {
-    const r: any = { result: undefined, error: null, onsuccess: null, onerror: null };
+  type IdbReq = {
+    result: unknown;
+    error: unknown;
+    onsuccess: ((e: { target: IdbReq }) => void) | null;
+    onerror: ((e: { target: IdbReq }) => void) | null;
+    onupgradeneeded?: ((e: { target: IdbReq }) => void) | null;
+    onblocked?: ((e: { target: IdbReq }) => void) | null;
+  };
+  const req = (produce: () => unknown): IdbReq => {
+    const r: IdbReq = {
+      result: undefined,
+      error: null,
+      onsuccess: null,
+      onerror: null,
+    };
     setTimeout(() => {
-      try { r.result = produce(); if (r.onsuccess) r.onsuccess({ target: r }); }
-      catch (e) { r.error = e; if (r.onerror) r.onerror({ target: r }); }
+      try {
+        r.result = produce();
+        if (r.onsuccess) r.onsuccess({ target: r });
+      } catch (e) {
+        r.error = e;
+        if (r.onerror) r.onerror({ target: r });
+      }
     }, 0);
     return r;
   };
-  const db: any = {
+  const db = {
     objectStoreNames: { contains: (n: string) => backing.has('__store__' + n) },
-    createObjectStore: (n: string) => { backing.set('__store__' + n, true); return {}; },
+    createObjectStore: (n: string) => {
+      backing.set('__store__' + n, true);
+      return {};
+    },
     transaction: (store: string) => ({
       objectStore: () => ({
         get: (k: string) => req(() => backing.get(store + ':' + k)),
-        put: (v: any, k: string) => req(() => { backing.set(store + ':' + k, v); return k; }),
-        add: (v: any, k: string) => req(() => {
-          if (backing.has(store + ':' + k)) throw new Error('ConstraintError');
-          backing.set(store + ':' + k, v); return k;
-        }),
-        delete: (k: string) => req(() => { backing.delete(store + ':' + k); }),
+        put: (v: unknown, k: string) =>
+          req(() => {
+            backing.set(store + ':' + k, v);
+            return k;
+          }),
+        add: (v: unknown, k: string) =>
+          req(() => {
+            if (backing.has(store + ':' + k))
+              throw new Error('ConstraintError');
+            backing.set(store + ':' + k, v);
+            return k;
+          }),
+        delete: (k: string) =>
+          req(() => {
+            backing.delete(store + ':' + k);
+          }),
       }),
     }),
     close: () => {},
   };
   return {
     open: () => {
-      const r: any = { result: db, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
+      const r: IdbReq = {
+        result: db,
+        error: null,
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null,
+      };
       setTimeout(() => {
-        if (!db.objectStoreNames.contains('keys') && r.onupgradeneeded) r.onupgradeneeded({ target: r });
+        if (!db.objectStoreNames.contains('keys') && r.onupgradeneeded)
+          r.onupgradeneeded({ target: r });
         if (r.onsuccess) r.onsuccess({ target: r });
       }, 0);
       return r;
@@ -302,63 +512,137 @@ function makeFakeIdb(storage: object) {
   };
 }
 
-function bootQueue(opts: { apiImpl?: (p: string, m: string, b: any, o: any) => Promise<any> } = {}) {
+type QueueCall = {
+  via: string;
+  path: string;
+  body?: unknown;
+  opts?: { __dnQueueReplay?: boolean };
+};
+type QueueCtx = Record<string, unknown> & {
+  __calls: QueueCall[];
+  getToken: () => string;
+  __stubGetToken: () => string;
+  window: unknown;
+  globalThis: unknown;
+  api?: (p: string, m: string, b: unknown, o: unknown) => Promise<unknown>;
+  dnOfflineQueueEnqueue: (
+    path: string,
+    body: Record<string, unknown>,
+  ) => Promise<unknown>;
+  dnOfflineQueueSync: (force: boolean) => Promise<unknown>;
+  dnOfflineQueuePending: () => Array<{ state: string; nextRetryAt: number }>;
+};
+function bootQueue(
+  opts: {
+    apiImpl?: (
+      p: string,
+      m: string,
+      b: unknown,
+      o: unknown,
+    ) => Promise<unknown>;
+  } = {},
+): QueueCtx {
   const map = new Map<string, string>();
   const storage = {
     getItem: (k: string) => map.get(k) ?? null,
     setItem: (k: string, v: string) => void map.set(k, String(v)),
     removeItem: (k: string) => void map.delete(k),
     key: (i: number) => [...map.keys()][i] ?? null,
-    get length() { return map.size; },
+    get length() {
+      return map.size;
+    },
   };
-  const calls: any[] = [];
-  const ctx: any = {
-    console, atob, btoa, setTimeout, clearTimeout, TextEncoder, TextDecoder,
-    crypto: webcrypto, indexedDB: makeFakeIdb(storage),
-    localStorage: storage, sessionStorage: storage,
+  const calls: QueueCall[] = [];
+  const ctx: Record<string, unknown> & Partial<QueueCtx> = {
+    console,
+    atob,
+    btoa,
+    setTimeout,
+    clearTimeout,
+    TextEncoder,
+    TextDecoder,
+    crypto: webcrypto,
+    indexedDB: makeFakeIdb(storage),
+    localStorage: storage,
+    sessionStorage: storage,
     navigator: { onLine: true },
     document: {
-      createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, remove() {} }),
-      body: { appendChild() {} }, getElementById: () => null,
+      createElement: () => ({
+        style: {},
+        setAttribute() {},
+        appendChild() {},
+        remove() {},
+      }),
+      body: { appendChild() {} },
+      getElementById: () => null,
     },
     toast: jest.fn(),
     API_BASE: 'https://api.example.test',
     getToken: () => jwtClaims({ sub: 'u1' }),
-    apiAttempt: (p: string, m: string, b: any, _a: number, o: any) => {
+    apiAttempt: (
+      p: string,
+      m: string,
+      _b: unknown,
+      _a: number,
+      o: { __dnQueueReplay?: boolean },
+    ) => {
       calls.push({ via: 'apiAttempt', path: p, opts: o });
       return Promise.resolve({ ok: true });
     },
-    fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
     __calls: calls,
   };
   if (opts.apiImpl) {
-    ctx.api = (p: string, m: string, b: any, o: any) => {
-      calls.push({ via: 'api', path: p, body: b, opts: o });
+    ctx.api = (p: string, m: string, b: unknown, o: unknown) => {
+      calls.push({
+        via: 'api',
+        path: p,
+        body: b,
+        opts: o as { __dnQueueReplay?: boolean },
+      });
       return opts.apiImpl!(p, m, b, o);
     };
   }
-  ctx.window = ctx; ctx.globalThis = ctx;
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
   ctx.__stubGetToken = ctx.getToken;
   vm.createContext(ctx);
-  vm.runInContext('var __dnAccessToken = "";\n' + extractBlock()
-    + '\ngetToken = __stubGetToken;', ctx);
-  return ctx;
+  vm.runInContext(
+    'var __dnAccessToken = "";\n' +
+      extractBlock() +
+      '\ngetToken = __stubGetToken;',
+    ctx,
+  );
+  return ctx as QueueCtx;
 }
 
 describe('OFF-03 queue replay through the session gate', () => {
   it('replay routes through api() (refresh/step-up path), not apiAttempt directly', async () => {
-    const ctx = bootQueue({ apiImpl: async () => ({ ok: true }) });
+    const ctx = bootQueue({ apiImpl: () => Promise.resolve({ ok: true }) });
     await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.__calls.length).toBe(1);
     expect(ctx.__calls[0].via).toBe('api');
-    expect(ctx.__calls[0].opts.__dnQueueReplay).toBe(true);
+    expect(ctx.__calls[0].opts?.__dnQueueReplay).toBe(true);
     expect(ctx.dnOfflineQueuePending().length).toBe(0);
   });
 
   it('STEP_UP_REQUIRED holds the entry pending — never failed, never auto-satisfied', async () => {
-    const err = Object.assign(new Error('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED'), { status: 403 });
-    const ctx = bootQueue({ apiImpl: async () => { throw err; } });
+    const err = Object.assign(
+      new Error('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED'),
+      { status: 403 },
+    );
+    const ctx = bootQueue({
+      apiImpl: () => {
+        try {
+          throw err;
+        } catch (__err) {
+          return Promise.reject(
+            __err instanceof Error ? __err : new Error('unknown error'),
+          );
+        }
+      },
+    });
     await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
     await ctx.dnOfflineQueueSync(true);
     const pending = ctx.dnOfflineQueuePending();
@@ -369,7 +653,17 @@ describe('OFF-03 queue replay through the session gate', () => {
 
   it('post-gate 401 (revoked) purges the entry — never executes stale after re-login', async () => {
     const err = Object.assign(new Error('revoked'), { status: 401 });
-    const ctx = bootQueue({ apiImpl: async () => { throw err; } });
+    const ctx = bootQueue({
+      apiImpl: () => {
+        try {
+          throw err;
+        } catch (__err) {
+          return Promise.reject(
+            __err instanceof Error ? __err : new Error('unknown error'),
+          );
+        }
+      },
+    });
     await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.dnOfflineQueuePending().length).toBe(0);

@@ -19,20 +19,38 @@
 // errors[]/error at the source via arabicDiagnosticError; the raw
 // detail stays in the server log/audit only.
 import {
-  ExceptionFilter, Catch, ArgumentsHost, HttpException,
+  ExceptionFilter,
+  Catch,
+  ArgumentsHost,
+  HttpException,
 } from '@nestjs/common';
 import { logSafePath, redactLogString } from './observability';
 import { translateArToEn } from './content-i18n';
+
+/** Minimal structural req/res shapes (quality batch 12): the
+ *  filter only reads request identity/method/path and writes
+ *  status/json/Retry-After — no `any` at the boundary. */
+interface FilterRequest {
+  requestId?: string;
+  traceContext?: { traceId?: string };
+  method?: string;
+  path?: string;
+  url?: string;
+}
+interface FilterResponse {
+  setHeader?: (name: string, value: string) => void;
+  status: (code: number) => { json: (body: unknown) => void };
+}
 
 const ARABIC = /[؀-ۿ]/;
 const LATIN = /[A-Za-z]/;
 
 const FRAMEWORK_MESSAGES: Record<string, string> = {
   'Not Found': 'المطلوب غير موجود',
-  'Unauthorized': 'لازم تسجّل دخولك الأول',
-  'Forbidden': 'ماعندكش صلاحية تنفيذ هذا الإجراء',
+  Unauthorized: 'لازم تسجّل دخولك الأول',
+  Forbidden: 'ماعندكش صلاحية تنفيذ هذا الإجراء',
   'Bad Request': 'الطلب غير صحيح — راجع البيانات وحاول مرة أخرى',
-  'Conflict': 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى',
+  Conflict: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى',
   'Too Many Requests': 'طلبات كثيرة جدًا — انتظر وحاول مرة أخرى',
   'Payload Too Large': 'الملف أو البيانات كبيرة أوي',
   'Unsupported Media Type': 'نوع الملف غير مدعوم',
@@ -43,7 +61,7 @@ const FRAMEWORK_MESSAGES: Record<string, string> = {
   'Gateway Timeout': 'انتهت مهلة الطلب — حاول مرة أخرى',
   'Request Timeout': 'انتهت مهلة الطلب — حاول مرة أخرى',
   'Method Not Allowed': 'الطريقة دي غير مسموحة هنا',
-  'Gone': 'المطلوب لم يعد متاحًا',
+  Gone: 'المطلوب لم يعد متاحًا',
 };
 
 function genericArabic(status: number): string {
@@ -51,7 +69,8 @@ function genericArabic(status: number): string {
   if (status === 401) return 'لازم تسجّل دخولك الأول';
   if (status === 403) return 'ماعندكش صلاحية تنفيذ هذا الإجراء';
   if (status === 404) return 'المطلوب غير موجود';
-  if (status === 409) return 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى';
+  if (status === 409)
+    return 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى';
   if (status === 413) return 'الملف أو البيانات كبيرة أوي';
   if (status === 429) return 'طلبات كثيرة جدًا — انتظر وحاول مرة أخرى';
   if (status >= 500) return 'حدث خطأ داخلي في الخادم — حاول مرة أخرى';
@@ -89,8 +108,10 @@ export function arabicDiagnosticError(contextAr: string): string {
  *  Retry-After so clients/proxies back off instead of treating it
  *  as a server fault. Narrow match on the pg-pool message only. */
 export function isPoolCheckoutTimeout(exception: unknown): boolean {
-  return exception instanceof Error
-    && exception.message.includes('timeout exceeded when trying to connect');
+  return (
+    exception instanceof Error &&
+    exception.message.includes('timeout exceeded when trying to connect')
+  );
 }
 
 /** Audit-arch2: client-caused Postgres errors must not surface as
@@ -106,15 +127,34 @@ export function isPoolCheckoutTimeout(exception: unknown): boolean {
  *  state conflict -> 409. Genuine DB failures (connection, syntax,
  *  undefined table/column) stay 500. The raw PG detail/constraint
  *  text never leaves the server. */
-const PG_CLIENT_ERRORS: Record<string, { status: number; messageAr: string }> = {
-  '22P02': { status: 404, messageAr: 'المطلوب غير موجود' },
-  '22003': { status: 400, messageAr: 'قيمة رقمية أكبر من المسموح — راجع البيانات وحاول مرة أخرى' },
-  '22001': { status: 400, messageAr: 'قيمة أطول من المسموح — راجع البيانات وحاول مرة أخرى' },
-  '23502': { status: 400, messageAr: 'في بيانات مطلوبة ناقصة — راجع البيانات وحاول مرة أخرى' },
-  '23514': { status: 400, messageAr: 'الطلب غير صحيح — راجع البيانات وحاول مرة أخرى' },
-  '23505': { status: 409, messageAr: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى' },
-  '23503': { status: 409, messageAr: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى' },
-};
+const PG_CLIENT_ERRORS: Record<string, { status: number; messageAr: string }> =
+  {
+    '22P02': { status: 404, messageAr: 'المطلوب غير موجود' },
+    '22003': {
+      status: 400,
+      messageAr: 'قيمة رقمية أكبر من المسموح — راجع البيانات وحاول مرة أخرى',
+    },
+    '22001': {
+      status: 400,
+      messageAr: 'قيمة أطول من المسموح — راجع البيانات وحاول مرة أخرى',
+    },
+    '23502': {
+      status: 400,
+      messageAr: 'في بيانات مطلوبة ناقصة — راجع البيانات وحاول مرة أخرى',
+    },
+    '23514': {
+      status: 400,
+      messageAr: 'الطلب غير صحيح — راجع البيانات وحاول مرة أخرى',
+    },
+    '23505': {
+      status: 409,
+      messageAr: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى',
+    },
+    '23503': {
+      status: 409,
+      messageAr: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى',
+    },
+  };
 
 /** Audit-resilience (Team O): a DB outage is 503, not 500. Only the
  *  pool-checkout timeout was classified before, so DB-down requests
@@ -125,17 +165,33 @@ const PG_CLIENT_ERRORS: Record<string, { status: number; messageAr: string }> = 
  *  client-caused PG errors above keep their 4xx mapping, and genuine
  *  query/syntax failures stay 500. */
 const DB_UNAVAILABLE_CODES = new Set([
-  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND',
-  'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
-  '08000', '08001', '08003', '08004', '08006', '08007',
-  '57P01', '57P02', '57P03', '53300',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '08007',
+  '57P01',
+  '57P02',
+  '57P03',
+  '53300',
 ]);
 const DB_UNAVAILABLE_MESSAGES = [
-  'Connection terminated', 'connection terminated',
+  'Connection terminated',
+  'connection terminated',
   'terminating connection due to administrator command',
   'the database system is starting up',
   'the database system is shutting down',
-  'EMAXCONNSESSION', 'max client connections reached',
+  'EMAXCONNSESSION',
+  'max client connections reached',
   'remaining connection slots are reserved',
   'sorry, too many clients already',
 ];
@@ -145,10 +201,19 @@ export function isDbUnavailable(exception: unknown): boolean {
   const visit = (e: unknown): boolean => {
     if (!e || typeof e !== 'object' || seen.has(e)) return false;
     seen.add(e);
-    const o = e as { code?: unknown; message?: unknown; driverError?: unknown; errors?: unknown };
-    if (typeof o.code === 'string' && DB_UNAVAILABLE_CODES.has(o.code)) return true;
-    if (typeof o.message === 'string'
-      && DB_UNAVAILABLE_MESSAGES.some((m) => (o.message as string).includes(m))) return true;
+    const o = e as {
+      code?: unknown;
+      message?: unknown;
+      driverError?: unknown;
+      errors?: unknown;
+    };
+    if (typeof o.code === 'string' && DB_UNAVAILABLE_CODES.has(o.code))
+      return true;
+    if (
+      typeof o.message === 'string' &&
+      DB_UNAVAILABLE_MESSAGES.some((m) => (o.message as string).includes(m))
+    )
+      return true;
     if (visit(o.driverError)) return true;
     // Node happy-eyeballs connect failures arrive as AggregateError.
     if (Array.isArray(o.errors)) return o.errors.some(visit);
@@ -157,11 +222,20 @@ export function isDbUnavailable(exception: unknown): boolean {
   return visit(exception);
 }
 
-export function pgClientError(exception: unknown): { status: number; messageAr: string } | null {
+export function pgClientError(
+  exception: unknown,
+): { status: number; messageAr: string } | null {
   if (exception instanceof HttpException) return null;
-  const e = exception as { code?: unknown; driverError?: { code?: unknown } } | null;
-  const code = typeof e?.driverError?.code === 'string' ? e.driverError.code
-    : typeof e?.code === 'string' ? e.code : null;
+  const e = exception as {
+    code?: unknown;
+    driverError?: { code?: unknown };
+  } | null;
+  const code =
+    typeof e?.driverError?.code === 'string'
+      ? e.driverError.code
+      : typeof e?.code === 'string'
+        ? e.code
+        : null;
   return code ? (PG_CLIENT_ERRORS[code] ?? null) : null;
 }
 
@@ -169,42 +243,52 @@ export function pgClientError(exception: unknown): { status: number; messageAr: 
 export class LoggingExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
-    const res = ctx.getResponse();
-    const req = ctx.getRequest();
-    const poolTimeout = !(exception instanceof HttpException)
-      && isPoolCheckoutTimeout(exception);
+    const res = ctx.getResponse<FilterResponse>();
+    const req = ctx.getRequest<FilterRequest>();
+    const poolTimeout =
+      !(exception instanceof HttpException) && isPoolCheckoutTimeout(exception);
     const dbDown = !poolTimeout && isDbUnavailable(exception);
     const pg = poolTimeout || dbDown ? null : pgClientError(exception);
-    const status = exception instanceof HttpException
-      ? exception.getStatus() : poolTimeout || dbDown ? 503 : (pg?.status ?? 500);
+    const status =
+      exception instanceof HttpException
+        ? exception.getStatus()
+        : poolTimeout || dbDown
+          ? 503
+          : (pg?.status ?? 500);
     // D-2: an SSE capacity shed is deliberate load-shedding, not a
     // fault — RealtimeService already aggregate-logs it (throttled,
     // counts only). Stack-logging every shed here would turn a
     // reconnect storm into a log flood.
-    const rawBody = exception instanceof HttpException
-      ? exception.getResponse() : null;
-    const sseShed = status === 503 && !!rawBody
-      && typeof rawBody === 'object'
-      && (rawBody as Record<string, unknown>).code === 'sse-capacity';
+    const rawBody: unknown =
+      exception instanceof HttpException ? exception.getResponse() : null;
+    const sseShed =
+      status === 503 &&
+      !!rawBody &&
+      typeof rawBody === 'object' &&
+      (rawBody as Record<string, unknown>).code === 'sse-capacity';
     if (status >= 500 && !sseShed) {
-      // eslint-disable-next-line no-console
       // Ultimate-infra: structured prefix ties the line to the
       // X-Request-Id the client saw; path only (query may carry
       // codes/tokens). Stack follows for diagnosis.
       console.error(
         '[http-500]',
-        redactLogString(JSON.stringify({
-          requestId: req.requestId ?? null,
-          ...(req.traceContext ? { traceId: req.traceContext.traceId } : {}),
-          method: req.method,
-          path: logSafePath(req.path ?? req.url ?? ''),
-          status,
-        }), 2000),
+        redactLogString(
+          JSON.stringify({
+            requestId: req.requestId ?? null,
+            ...(req.traceContext ? { traceId: req.traceContext.traceId } : {}),
+            method: req.method,
+            path: logSafePath(req.path ?? req.url ?? ''),
+            status,
+          }),
+          2000,
+        ),
         // Phase6 Team D: stacks/messages routinely embed connection
         // strings, bearer tokens and user emails/phones — redact
         // before the log sink (was logged raw).
         redactLogString(
-          exception instanceof Error ? (exception.stack ?? exception.message) : String(exception),
+          exception instanceof Error
+            ? (exception.stack ?? exception.message)
+            : String(exception),
           4000,
         ),
       );
@@ -219,31 +303,52 @@ export class LoggingExceptionFilter implements ExceptionFilter {
         res.setHeader?.('Retry-After', String(Math.ceil(retry)));
       }
     }
-    const body = exception instanceof HttpException
-      ? exception.getResponse()
-      : poolTimeout
-        ? { statusCode: 503, message: 'الخدمة مشغولة دلوقتي — حاول مرة أخرى بعد لحظات' }
-        : dbDown
-          ? { statusCode: 503, message: 'قاعدة البيانات مش متاحة دلوقتي — حاول مرة أخرى بعد لحظات' }
-          : pg
-          ? { statusCode: pg.status, message: pg.messageAr }
-          : { statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' };
+    const body: unknown =
+      exception instanceof HttpException
+        ? exception.getResponse()
+        : poolTimeout
+          ? {
+              statusCode: 503,
+              message: 'الخدمة مشغولة دلوقتي — حاول مرة أخرى بعد لحظات',
+            }
+          : dbDown
+            ? {
+                statusCode: 503,
+                message:
+                  'قاعدة البيانات مش متاحة دلوقتي — حاول مرة أخرى بعد لحظات',
+              }
+            : pg
+              ? { statusCode: pg.status, message: pg.messageAr }
+              : {
+                  statusCode: 500,
+                  message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى',
+                };
     if (typeof body === 'object' && body !== null) {
-      const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
-      if ('message' in out) out.message = arabicUserMessage(status, out.message);
+      const out: Record<string, unknown> = {
+        ...(body as Record<string, unknown>),
+      };
+      if ('message' in out)
+        out.message = arabicUserMessage(status, out.message);
       // EN residue 2026-12-15: additive English twin of the final
       // Arabic user message; Arabic `message` contract unchanged,
       // EN-screen clients pick messageEn. Arrays map elementwise.
       if ('message' in out && !('messageEn' in out)) {
         out.messageEn = Array.isArray(out.message)
-          ? out.message.map((m) => (typeof m === 'string' ? translateArToEn(m) : m))
-          : typeof out.message === 'string' ? translateArToEn(out.message) : out.message;
+          ? (out.message as unknown[]).map((m) =>
+              typeof m === 'string' ? translateArToEn(m) : m,
+            )
+          : typeof out.message === 'string'
+            ? translateArToEn(out.message)
+            : out.message;
       }
       // R4-D502: 5xx free-text `error` (e.g. reset's raw reason)
       // must not leak English/internal detail; code-like values
       // and <500 bodies keep their exact contract.
-      if (status >= 500 && typeof out.error === 'string'
-        && !/^[A-Z][A-Z0-9_]*$/.test(out.error)) {
+      if (
+        status >= 500 &&
+        typeof out.error === 'string' &&
+        !/^[A-Z][A-Z0-9_]*$/.test(out.error)
+      ) {
         out.error = arabicUserMessage(status, out.error);
       }
       // API governance (2026-12-12): additive only — echo the
@@ -253,14 +358,16 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       // clients ignoring unknown fields see no change.
       if (req.requestId && !('requestId' in out)) out.requestId = req.requestId;
       if (Array.isArray(out.errors)) {
-        out.errors = out.errors.map((e) => (typeof e === 'string'
-          ? arabicUserMessage(status, e) : e));
+        out.errors = (out.errors as unknown[]).map((e) =>
+          typeof e === 'string' ? arabicUserMessage(status, e) : e,
+        );
       }
       res.status(status).json(out);
     } else {
       const arMsg = arabicUserMessage(status, body);
       res.status(status).json({
-        statusCode: status, message: arMsg,
+        statusCode: status,
+        message: arMsg,
         messageEn: typeof arMsg === 'string' ? translateArToEn(arMsg) : arMsg,
         ...(req.requestId ? { requestId: req.requestId } : {}),
       });

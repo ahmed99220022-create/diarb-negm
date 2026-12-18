@@ -29,7 +29,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function extractFn(name: string): string {
   const i = HTML.indexOf('function ' + name + '(');
@@ -37,7 +40,10 @@ function extractFn(name: string): string {
   let depth = 0;
   for (let k = HTML.indexOf('{', i); k < HTML.length; k++) {
     if (HTML[k] === '{') depth++;
-    else if (HTML[k] === '}') { depth--; if (!depth) return HTML.slice(i, k + 1); }
+    else if (HTML[k] === '}') {
+      depth--;
+      if (!depth) return HTML.slice(i, k + 1);
+    }
   }
   throw new Error('unbalanced ' + name);
 }
@@ -47,52 +53,126 @@ function extractAssign(name: string): string {
   let depth = 0;
   for (let k = HTML.indexOf('{', i); k < HTML.length; k++) {
     if (HTML[k] === '{') depth++;
-    else if (HTML[k] === '}') { depth--; if (!depth) return HTML.slice(i + 1, k + 1) + ';'; }
+    else if (HTML[k] === '}') {
+      depth--;
+      if (!depth) return HTML.slice(i + 1, k + 1) + ';';
+    }
   }
   throw new Error('unbalanced ' + name);
 }
 
 const PKG = [{ id: 'mo', name: 'شهري', days: 30, price: 200 }];
 const RAW_ADS = [1, 2].map((n) => ({
-  id: 'ad-' + n, vendorId: 'biz-1', package: 'monthly', titleAr: 'إعلان مدفوع ' + n,
-  price: '200.00', paidAmount: '200.00', receiptNumber: 'RCPT-' + n, paymentMethod: 'instapay',
-  paymentStatus: 'receipt_submitted', status: 'pending', kind: 'campaign',
-  startsAt: '2026-12-10', endsAt: '2027-01-09', createdAt: '2026-12-10T07:00:00Z',
-  impressions: 0, clicks: 0,
+  id: 'ad-' + n,
+  vendorId: 'biz-1',
+  package: 'monthly',
+  titleAr: 'إعلان مدفوع ' + n,
+  price: '200.00',
+  paidAmount: '200.00',
+  receiptNumber: 'RCPT-' + n,
+  paymentMethod: 'instapay',
+  paymentStatus: 'receipt_submitted',
+  status: 'pending',
+  kind: 'campaign',
+  startsAt: '2026-12-10',
+  endsAt: '2027-01-09',
+  createdAt: '2026-12-10T07:00:00Z',
+  impressions: 0,
+  clicks: 0,
 }));
 
+type MappedAd = { id: string; status: string };
+type AdsSandbox = {
+  S: { adCampaignsAdmin: MappedAd[] };
+  W4: { adsSynced: boolean };
+  w4MapAd: (a: (typeof RAW_ADS)[number]) => MappedAd | null;
+  subRevenue: () => number | null;
+  adminAds: () => string;
+  w9MenuCount: (n: number, synced: boolean) => string;
+};
 function makeSandbox(finData: unknown) {
-  const parts = ['esc', 'fmt', 'egp', 'catOf', 'bizOf', 'zoneName', 'adZoneLabel', 'dateISO',
-    'w3FmtCairoDate', 'adFreeFlags', 'adPackages', 'adPkgById', 'adPkgName', 'adStatusPill',
-    'adCtr', 'dnAdPayText', 'adRevenue', 'subRevenue', 'icon', 'dnDashKind', 'dnDashNum', 'dnDashFmt', 'dnDashEgp', 'dnDashSum', 'dnDashMirror', 'statCard', 'w4UuidToLocal', 'w4MapAd',
-    'w9MenuCount'].map(extractFn);
-  const statusLine = HTML.split('\n').find((l) => l.startsWith('var W4_AD_STATUS_LOCAL'));
+  const parts = [
+    'esc',
+    'fmt',
+    'egp',
+    'catOf',
+    'bizOf',
+    'zoneName',
+    'adZoneLabel',
+    'dateISO',
+    'w3FmtCairoDate',
+    'adFreeFlags',
+    'adPackages',
+    'adPkgById',
+    'adPkgName',
+    'adStatusPill',
+    'adCtr',
+    'dnAdPayText',
+    'adRevenue',
+    'subRevenue',
+    'icon',
+    'dnDashKind',
+    'dnDashNum',
+    'dnDashFmt',
+    'dnDashEgp',
+    'dnDashSum',
+    'dnDashMirror',
+    'statCard',
+    'w4UuidToLocal',
+    'w4MapAd',
+    'w9MenuCount',
+  ].map(extractFn);
+  const statusLine = HTML.split('\n').find((l) =>
+    l.startsWith('var W4_AD_STATUS_LOCAL'),
+  );
   expect(statusLine).toBeTruthy();
   parts.push(statusLine as string, extractAssign('adminAds'));
   const w11a = HTML.indexOf('var __w11orig_adminAds');
   const w11b = HTML.indexOf('/* ================= W14', w11a);
   parts.push(HTML.slice(w11a, w11b));
-  const finState: any = { data: finData, loading: false, err: '' };
+  const finState = { data: finData, loading: false, err: '' };
   const loads: string[] = [];
-  const sandbox: any = {
+  const sandbox: Record<string, unknown> = {
     console,
     IC: { box: '', wallet: '', tag: '', chart: '', info: '' },
     slugToLocal: (s: string) => s,
     w4IsOwner: () => true,
     S: {
-      cats: [], zones: [{ id: 'z-city', name: 'وسط البلد' }],
+      cats: [],
+      zones: [{ id: 'z-city', name: 'وسط البلد' }],
       businesses: [{ id: 'biz-1', name: 'نشاط تجريبي' }],
-      settings: { adPackages: PKG }, serverAdPackages: PKG,
-      adCampaigns: [], adCampaignsAdmin: [], catByUuid: {}, isOwner: true,
+      settings: { adPackages: PKG },
+      serverAdPackages: PKG,
+      adCampaigns: [],
+      adCampaignsAdmin: [],
+      catByUuid: {},
+      isOwner: true,
     },
-    W4: { ads: RAW_ADS, adReport: { approvedCampaignsRevenue: 0, totalImpressions: 0, totalClicks: 0, revenuePaidTotal: 400, paidCampaignsEver: 2 }, adsSynced: true },
+    W4: {
+      ads: RAW_ADS,
+      adReport: {
+        approvedCampaignsRevenue: 0,
+        totalImpressions: 0,
+        totalClicks: 0,
+        revenuePaidTotal: 400,
+        paidCampaignsEver: 2,
+      },
+      adsSynced: true,
+    },
     wfinState: () => finState,
-    wfinLoad: (v: string) => { loads.push(v); finState.loading = true; return Promise.resolve(null); },
+    wfinLoad: (v: string) => {
+      loads.push(v);
+      finState.loading = true;
+      return Promise.resolve(null);
+    },
   };
   vm.createContext(sandbox);
   vm.runInContext(parts.join('\n'), sandbox);
-  sandbox.S.adCampaignsAdmin = RAW_ADS.map((a) => sandbox.w4MapAd(a)).filter(Boolean);
-  return { sandbox, loads, finState };
+  const api = sandbox as unknown as AdsSandbox;
+  api.S.adCampaignsAdmin = RAW_ADS.map((a) => api.w4MapAd(a)).filter(
+    (a): a is MappedAd => Boolean(a),
+  );
+  return { sandbox: api, loads, finState };
 }
 
 describe('owner ads tab crash (subRevenue) + counter flicker', () => {
@@ -112,7 +192,9 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     expect(h).toContain('إعلان مدفوع 1');
     expect(h).toContain('إعلان مدفوع 2');
     expect(h).toContain('حملات قيد المراجعة');
-    const pending = sandbox.S.adCampaignsAdmin.filter((a: any) => a.status === 'pending').length;
+    const pending = sandbox.S.adCampaignsAdmin.filter(
+      (a) => a.status === 'pending',
+    ).length;
     expect(sandbox.w9MenuCount(pending, sandbox.W4.adsSynced)).toBe('2');
   });
 
@@ -126,19 +208,37 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
 
   it('w4SyncAds: non-array response keeps list+flag; flag rises only after mapping', async () => {
     const src = extractFn('w4SyncAds');
-    const mk = (adsResp: unknown) => {
-      const sandbox: any = {
+    type SyncSandbox = {
+      S: { adCampaignsAdmin: MappedAd[] };
+      W4: { adsSynced: boolean };
+      w4SyncAds: () => Promise<void>;
+    };
+    const mk = (adsResp: unknown): SyncSandbox => {
+      const sandbox: Record<string, unknown> = {
         console,
-        S: { adCampaignsAdmin: [{ id: 'keep', status: 'pending' }], adCampaigns: [], settings: {} },
-        W4: { ads: [{ id: 'keep', status: 'pending' }], adsSynced: true, adReport: null },
-        w4IsAuthed: () => true, w4IsOwner: () => false, w4LogErr: () => undefined,
-        w4MapAd: (a: any) => ({ id: a.id, status: a.status }),
-        srvAdToPublic: (a: any) => a,
-        apiGet: (p: string) => Promise.resolve(p === '/ads' ? adsResp : p === '/ads/unified' ? { ads: [] } : []),
+        S: {
+          adCampaignsAdmin: [{ id: 'keep', status: 'pending' }],
+          adCampaigns: [],
+          settings: {},
+        },
+        W4: {
+          ads: [{ id: 'keep', status: 'pending' }],
+          adsSynced: true,
+          adReport: null,
+        },
+        w4IsAuthed: () => true,
+        w4IsOwner: () => false,
+        w4LogErr: () => undefined,
+        w4MapAd: (a: MappedAd) => ({ id: a.id, status: a.status }),
+        srvAdToPublic: (a: MappedAd) => a,
+        apiGet: (p: string) =>
+          Promise.resolve(
+            p === '/ads' ? adsResp : p === '/ads/unified' ? { ads: [] } : [],
+          ),
       };
       vm.createContext(sandbox);
       vm.runInContext(src, sandbox);
-      return sandbox;
+      return sandbox as unknown as SyncSandbox;
     };
     const bad = mk({ error: 'nope' });
     await bad.w4SyncAds();
@@ -146,14 +246,19 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     expect(bad.W4.adsSynced).toBe(true);
 
     const fresh = mk(RAW_ADS);
-    fresh.W4.adsSynced = false; fresh.S.adCampaignsAdmin = [];
+    fresh.W4.adsSynced = false;
+    fresh.S.adCampaignsAdmin = [];
     await fresh.w4SyncAds();
     expect(fresh.W4.adsSynced).toBe(true);
-    expect(fresh.S.adCampaignsAdmin.filter((a: any) => a.status === 'pending')).toHaveLength(2);
+    expect(
+      fresh.S.adCampaignsAdmin.filter((a) => a.status === 'pending'),
+    ).toHaveLength(2);
   });
 
   it('source pins: boot re-maps W4.ads, logout resets adsSynced, rerender covers adscamp', () => {
-    expect(HTML).toContain('W4.adsSynced && Array.isArray(W4.ads) && typeof w4MapAd');
+    expect(HTML).toContain(
+      'W4.adsSynced && Array.isArray(W4.ads) && typeof w4MapAd',
+    );
     expect(HTML).toContain('W4.adsSynced = false;');
     expect(HTML).toContain("adminTab === 'adscamp'");
     // no call site may read egp(subRevenue()) directly (null -> false zero)
@@ -166,9 +271,12 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     for (const line of HTML.split('\n')) {
       const t = line.trim();
       if (t === '<script>') cur = [];
-      else if (t === '</script>' && cur) { blocks.push(cur.join('\n')); cur = null; }
-      else if (cur) cur.push(line);
-      else if (t.startsWith('<script>') && t.endsWith('</script>')) blocks.push(t.slice(8, -9));
+      else if (t === '</script>' && cur) {
+        blocks.push(cur.join('\n'));
+        cur = null;
+      } else if (cur) cur.push(line);
+      else if (t.startsWith('<script>') && t.endsWith('</script>'))
+        blocks.push(t.slice(8, -9));
     }
     // 40 = 39 base + Excel import block (Phase A-1); a 41st '<script'
     // grep hit sits inside a comment, not a real block.

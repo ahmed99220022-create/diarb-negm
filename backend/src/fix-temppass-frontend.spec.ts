@@ -17,7 +17,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 function slice(from: string, to: string): string {
   const a = HTML.indexOf(from);
@@ -27,19 +30,28 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const LOADER_SRC = slice('function w8LoadActAsEmployees(){', 'var __w8orig_actAsBarHTML');
+const LOADER_SRC = slice(
+  'function w8LoadActAsEmployees(){',
+  'var __w8orig_actAsBarHTML',
+);
 const RESET_USER_SRC = slice(
   'window.w4ResetUserPassword = function(userId){',
   '/* ---------- تفعيل حساب بانتظار التفعيل (مالك المنصة بس) — R48 ---------- */',
 );
-const RESET_EMP_SRC = slice('resetEmpPassword = function(id){', 'deleteEmployee = function(id){');
+const RESET_EMP_SRC = slice(
+  'resetEmpPassword = function(id){',
+  'deleteEmployee = function(id){',
+);
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
   let reject!: (e: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
   return { promise, resolve, reject };
 }
 
@@ -53,25 +65,41 @@ describe('act-as name list — w8LoadActAsEmployees', () => {
     const calls: string[] = [];
     const rows = [
       {
-        id: 'emp-mona', userId: 'u-mona', jobTitle: 'موظفة استقبال',
-        departmentId: null, hireDate: '2026-01-01', accountStatus: 'active',
-        user: { fullName: 'منى عبد الله', phone: '01000000200', role: 'customer', status: 'active' },
+        id: 'emp-mona',
+        userId: 'u-mona',
+        jobTitle: 'موظفة استقبال',
+        departmentId: null,
+        hireDate: '2026-01-01',
+        accountStatus: 'active',
+        user: {
+          fullName: 'منى عبد الله',
+          phone: '01000000200',
+          role: 'customer',
+          status: 'active',
+        },
       },
     ];
     const sandbox: Record<string, unknown> = {
       console,
       W8: { empsLoading: false, empsLoaded: false, empsReloadQueued: false },
       S: { employees: [] as unknown[] },
-      apiGet: (p: string) => { calls.push(p); return Promise.resolve(rows); },
+      apiGet: (p: string) => {
+        calls.push(p);
+        return Promise.resolve(rows);
+      },
       render: () => undefined,
     };
     const ctx = vm.createContext(sandbox);
     vm.runInContext(LOADER_SRC, ctx);
-    (ctx as unknown as { w8LoadActAsEmployees: () => void }).w8LoadActAsEmployees();
+    (
+      ctx as unknown as { w8LoadActAsEmployees: () => void }
+    ).w8LoadActAsEmployees();
     await tick();
     await tick();
     expect(calls).toEqual(['/admin/employees']);
-    const emps = (sandbox.S as { employees: { id: string; name: string; title: string }[] }).employees;
+    const emps = (
+      sandbox.S as { employees: { id: string; name: string; title: string }[] }
+    ).employees;
     expect(emps).toHaveLength(1);
     expect(emps[0].id).toBe('emp-mona');
     expect(emps[0].name).toBe('منى عبد الله');
@@ -80,7 +108,10 @@ describe('act-as name list — w8LoadActAsEmployees', () => {
 });
 
 function makeResetSandbox() {
-  const posts: { path: string; def: ReturnType<typeof deferred<Record<string, unknown>>> }[] = [];
+  const posts: {
+    path: string;
+    def: ReturnType<typeof deferred<Record<string, unknown>>>;
+  }[] = [];
   const modals: string[] = [];
   const toasts: string[] = [];
   const sandbox: Record<string, unknown> = {
@@ -95,12 +126,18 @@ function makeResetSandbox() {
       return def.promise;
     },
     apiGet: () => Promise.resolve([]),
-    openModal: (html: string) => { modals.push(html); },
+    openModal: (html: string) => {
+      modals.push(html);
+    },
     closeModal: () => undefined,
-    esc: (s: unknown) => String(s == null ? '' : s),
+    esc: (s: string | number | null | undefined) => String(s ?? ''),
     icon: () => '',
-    toast: (m: string) => { toasts.push(String(m)); },
-    w4Err: (e: unknown) => { toasts.push(String((e as Error)?.message ?? e)); },
+    toast: (m: string) => {
+      toasts.push(String(m));
+    },
+    w4Err: (e: unknown) => {
+      toasts.push(String((e as Error)?.message ?? e));
+    },
     w4SyncEmployees: () => undefined,
     w4SyncUsers: () => undefined,
     w4EmpById: () => ({ id: 'emp-1' }),
@@ -116,13 +153,20 @@ function makeResetSandbox() {
 describe('D10 single-flight — owner reset buttons', () => {
   it('w4ResetUserPassword: a second call while the first is in flight issues NO second POST', async () => {
     const { ctx, posts, modals } = makeResetSandbox();
-    const fn = (ctx as unknown as { window: { w4ResetUserPassword: (id: string) => void } }).window.w4ResetUserPassword;
+    const fn = (
+      ctx as unknown as {
+        window: { w4ResetUserPassword: (id: string) => void };
+      }
+    ).window.w4ResetUserPassword;
     fn('user-1');
     fn('user-1');
     await tick();
     expect(posts).toHaveLength(1);
     expect(posts[0].path).toBe('/admin/users/user-1/reset-password');
-    posts[0].def.resolve({ tempPassword: 'Diarb-Temp-Ab12_cd3', activated: true });
+    posts[0].def.resolve({
+      tempPassword: 'Diarb-Temp-Ab12_cd3',
+      activated: true,
+    });
     await tick();
     await tick();
     expect(modals).toHaveLength(1);
@@ -135,7 +179,11 @@ describe('D10 single-flight — owner reset buttons', () => {
 
   it('w4ResetUserPassword: a failed first attempt clears the guard (retry allowed)', async () => {
     const { ctx, posts } = makeResetSandbox();
-    const fn = (ctx as unknown as { window: { w4ResetUserPassword: (id: string) => void } }).window.w4ResetUserPassword;
+    const fn = (
+      ctx as unknown as {
+        window: { w4ResetUserPassword: (id: string) => void };
+      }
+    ).window.w4ResetUserPassword;
     fn('user-1');
     await tick();
     expect(posts).toHaveLength(1);
@@ -149,7 +197,8 @@ describe('D10 single-flight — owner reset buttons', () => {
 
   it('resetEmpPassword: a second call while the first is in flight issues NO second POST', async () => {
     const { ctx, posts } = makeResetSandbox();
-    const fn = (ctx as unknown as { resetEmpPassword: (id: string) => void }).resetEmpPassword;
+    const fn = (ctx as unknown as { resetEmpPassword: (id: string) => void })
+      .resetEmpPassword;
     fn('emp-1');
     fn('emp-1');
     await tick();

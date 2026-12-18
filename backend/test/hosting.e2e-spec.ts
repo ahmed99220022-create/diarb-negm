@@ -24,11 +24,57 @@
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  action: string;
+  actorName: string;
+  allowedNow: boolean;
+  backendHealth: ApiBody;
+  billingUrl: string;
+  cardRequired: boolean;
+  creditLimitUsd: number;
+  current: boolean;
+  currentProvider: string;
+  dailyBurnUsd: number;
+  details: ApiBody;
+  freeNoteAr: string;
+  healthOk: boolean;
+  id: string;
+  length: number;
+  messageAr: string;
+  newBaseUrl: string;
+  noteAr: string;
+  pending: ApiBody;
+  percentUsed: number;
+  phone: string;
+  plan: string;
+  planPriceUsd: number;
+  provider: string;
+  providers: ApiBody[];
+  remainingUsd: number;
+  resourceType: string;
+  source: string;
+  status: string;
+  token: string;
+  tokenConnected: boolean;
+  usedUsd: number;
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 jest.setTimeout(60000);
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -37,8 +83,8 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as Record<string, unknown> };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 
 function ownerPassword(): string {
@@ -54,20 +100,22 @@ function freshPhone(): string {
 
 async function ownerToken(): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: ownerPassword(),
+    phone: '01000000000',
+    password: ownerPassword(),
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function userIdByPhone(admin: string, phone: string): Promise<string> {
   const users = await req('GET', '/admin/users', admin);
   expect(users.status).toBe(200);
-  const row = ((users.body as unknown as Record<string, unknown>[]) ?? [])
-    .find((u) => u.phone === phone) as Record<string, unknown> | undefined;
+  const row = ((users.body as unknown as ApiBody[]) ?? []).find(
+    (u) => u.phone === phone,
+  )!;
   expect(row?.id).toBeTruthy();
-  return row!.id as string;
+  return row.id;
 }
 
 async function loginPhone(phone: string, password: string) {
@@ -75,27 +123,35 @@ async function loginPhone(phone: string, password: string) {
 }
 
 /** Fresh activated customer with a custom role holding `permissions`. */
-async function makeStaff(admin: string, permissions: string[]): Promise<string> {
+async function makeStaff(
+  admin: string,
+  permissions: string[],
+): Promise<string> {
   const role = await req('POST', '/admin/roles', admin, {
     name: `role-hosting-probe-${Date.now()}-${seq++}`,
-    permissions, description: 'hosting panel probe role',
+    permissions,
+    description: 'hosting panel probe role',
   });
   expect([200, 201]).toContain(role.status);
-  const roleId = role.body.id as string;
+  const roleId = role.body.id;
   expect(roleId).toBeTruthy();
   const phone = freshPhone();
   const reg = await req('POST', '/auth/register', undefined, {
-    phone, password: 'InitPass123', fullName: 'موظف اختبار استضافة أول',
+    phone,
+    password: 'InitPass123',
+    fullName: 'موظف اختبار استضافة أول',
   });
   expect(reg.status).toBe(201);
   const id = await userIdByPhone(admin, phone);
   const act = await req('POST', `/admin/users/${id}/activate`, admin, {});
   expect([200, 201]).toContain(act.status);
-  const asg = await req('POST', `/admin/users/${id}/assign-role`, admin, { customRoleId: roleId });
+  const asg = await req('POST', `/admin/users/${id}/assign-role`, admin, {
+    customRoleId: roleId,
+  });
   expect([200, 201]).toContain(asg.status);
   const login = await loginPhone(phone, 'InitPass123');
   expect([200, 201]).toContain(login.status);
-  return login.body.token as string;
+  return login.body.token;
 }
 
 describe('hosting panel — permission matrix + status', () => {
@@ -122,24 +178,32 @@ describe('hosting panel — permission matrix + status', () => {
     expect(typeof body.dailyBurnUsd).toBe('number');
     expect(body.source).toBe('estimate');
     expect(body.tokenConnected).toBe(false);
-    expect((body.backendHealth as Record<string, unknown>).status).toBe('ok');
+    expect(body.backendHealth.status).toBe('ok');
     expect(Number(body.remainingUsd)).toBeGreaterThanOrEqual(0);
     expect(Number(body.percentUsed)).toBeGreaterThanOrEqual(0);
     expect(Number(body.percentUsed)).toBeLessThanOrEqual(100);
   });
 
   it('H-2 owner lists providers: railway/render/zeabur, railway current', async () => {
-    const { status, body } = await req('GET', '/admin/hosting/providers', admin);
+    const { status, body } = await req(
+      'GET',
+      '/admin/hosting/providers',
+      admin,
+    );
     expect(status).toBe(200);
     expect(body.currentProvider).toBe('railway');
-    const providers = body.providers as { id: string; current: boolean; freeNoteAr: string }[];
+    const providers = body.providers;
     expect(providers.map((p) => p.id)).toEqual(['railway', 'render', 'zeabur']);
     expect(providers.find((p) => p.id === 'railway')?.current).toBe(true);
     for (const p of providers) expect(p.freeNoteAr.length).toBeGreaterThan(10);
   });
 
   it('H-3 switch status starts empty (no pending request)', async () => {
-    const { status, body } = await req('GET', '/admin/hosting/switch/status', admin);
+    const { status, body } = await req(
+      'GET',
+      '/admin/hosting/switch/status',
+      admin,
+    );
     expect(status).toBe(200);
     expect(body.pending).toBeNull();
   });
@@ -156,10 +220,16 @@ describe('hosting panel — permission matrix + status', () => {
     expect(pr.status).toBe(200);
     const sw = await req('GET', '/admin/hosting/switch/status', viewer);
     expect(sw.status).toBe(200);
-    const pay = await req('POST', '/admin/hosting/payment/initiate', viewer, {});
+    const pay = await req(
+      'POST',
+      '/admin/hosting/payment/initiate',
+      viewer,
+      {},
+    );
     expect(pay.status).toBe(403);
     const swReq = await req('POST', '/admin/hosting/switch/request', viewer, {
-      provider: 'render', newBaseUrl: 'http://127.0.0.1:9',
+      provider: 'render',
+      newBaseUrl: 'http://127.0.0.1:9',
     });
     expect(swReq.status).toBe(403);
   });
@@ -177,7 +247,11 @@ describe('hosting panel — permission matrix + status', () => {
       ['GET', '/admin/hosting/providers', undefined],
       ['GET', '/admin/hosting/switch/status', undefined],
       ['POST', '/admin/hosting/payment/initiate', {}],
-      ['POST', '/admin/hosting/switch/request', { provider: 'render', newBaseUrl: 'http://127.0.0.1:9' }],
+      [
+        'POST',
+        '/admin/hosting/switch/request',
+        { provider: 'render', newBaseUrl: 'http://127.0.0.1:9' },
+      ],
     ] as const) {
       const r = await req(method, path, plain, payload);
       expect(r.status).toBe(403);
@@ -199,7 +273,9 @@ describe('hosting panel — payment initiate + switch request', () => {
     // Mock «new backend»: answers /health like the real API.
     mockServer = http.createServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', db: 'postgresql', commit: 'mock' }));
+      res.end(
+        JSON.stringify({ status: 'ok', db: 'postgresql', commit: 'mock' }),
+      );
     });
     await new Promise<void>((resolve) => {
       mockServer!.listen(0, '127.0.0.1', () => {
@@ -210,11 +286,17 @@ describe('hosting panel — payment initiate + switch request', () => {
   });
 
   afterAll(async () => {
-    if (mockServer) await new Promise<void>((resolve) => mockServer!.close(() => resolve()));
+    if (mockServer)
+      await new Promise<void>((resolve) => mockServer!.close(() => resolve()));
   });
 
   it('H-8 payment initiate records only: billing URL, card required, nothing paid', async () => {
-    const { status, body } = await req('POST', '/admin/hosting/payment/initiate', payer, {});
+    const { status, body } = await req(
+      'POST',
+      '/admin/hosting/payment/initiate',
+      payer,
+      {},
+    );
     expect([200, 201]).toContain(status);
     expect(body.plan).toBe('hobby');
     expect(body.planPriceUsd).toBe(5);
@@ -226,9 +308,15 @@ describe('hosting panel — payment initiate + switch request', () => {
 
   it('H-9 healthy new-backend URL records a pending switch request', async () => {
     const url = `http://127.0.0.1:${mockPort}`;
-    const { status, body } = await req('POST', '/admin/hosting/switch/request', payer, {
-      provider: 'render', newBaseUrl: url,
-    });
+    const { status, body } = await req(
+      'POST',
+      '/admin/hosting/switch/request',
+      payer,
+      {
+        provider: 'render',
+        newBaseUrl: url,
+      },
+    );
     if (status === 400 && JSON.stringify(body).includes('رابطًا عامًا')) {
       // SSRF guard rejected the loopback mock: the backend under
       // test was booted without LOCAL_DEV=true (NODE_ENV=test alone
@@ -236,9 +324,9 @@ describe('hosting panel — payment initiate + switch request', () => {
       // design). Boot it like .github/ci/stack.sh:
       // NODE_ENV=test LOCAL_DEV=true.
       throw new Error(
-        'hosting e2e harness misconfigured: backend needs LOCAL_DEV=true '
-        + '(with NODE_ENV=test, non-production-like) for the loopback mock; '
-        + `got 400 ${JSON.stringify(body)}`,
+        'hosting e2e harness misconfigured: backend needs LOCAL_DEV=true ' +
+          '(with NODE_ENV=test, non-production-like) for the loopback mock; ' +
+          `got 400 ${JSON.stringify(body)}`,
       );
     }
     expect([200, 201]).toContain(status);
@@ -249,53 +337,72 @@ describe('hosting panel — payment initiate + switch request', () => {
     expect(typeof body.noteAr).toBe('string');
     const after = await req('GET', '/admin/hosting/switch/status', admin);
     expect(after.status).toBe(200);
-    const pending = after.body.pending as Record<string, unknown>;
+    const pending = after.body.pending;
     expect(pending).toBeTruthy();
     expect(pending.provider).toBe('render');
     expect(pending.newBaseUrl).toBe(url);
   });
 
   it('H-10 unreachable new-backend URL 400s and records nothing', async () => {
-    const { status, body } = await req('POST', '/admin/hosting/switch/request', payer, {
-      provider: 'zeabur', newBaseUrl: 'http://127.0.0.1:9',
-    });
+    const { status, body } = await req(
+      'POST',
+      '/admin/hosting/switch/request',
+      payer,
+      {
+        provider: 'zeabur',
+        newBaseUrl: 'http://127.0.0.1:9',
+      },
+    );
     expect(status).toBe(400);
     expect(JSON.stringify(body)).toContain('NEW_BACKEND_HEALTH_CHECK_FAILED');
     // The healthy pending request from H-9 is untouched.
     const after = await req('GET', '/admin/hosting/switch/status', admin);
-    const pending = after.body.pending as Record<string, unknown>;
+    const pending = after.body.pending;
     expect(pending.provider).toBe('render');
   });
 
   it('H-11 URL with a path and unknown provider both 400', async () => {
     const withPath = await req('POST', '/admin/hosting/switch/request', payer, {
-      provider: 'render', newBaseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      provider: 'render',
+      newBaseUrl: `http://127.0.0.1:${mockPort}/v1`,
     });
     expect(withPath.status).toBe(400);
-    const badProvider = await req('POST', '/admin/hosting/switch/request', payer, {
-      provider: 'fly.io', newBaseUrl: `http://127.0.0.1:${mockPort}`,
-    });
+    const badProvider = await req(
+      'POST',
+      '/admin/hosting/switch/request',
+      payer,
+      {
+        provider: 'fly.io',
+        newBaseUrl: `http://127.0.0.1:${mockPort}`,
+      },
+    );
     expect(badProvider.status).toBe(400);
   });
 
   it('H-12 view-only staff cannot request a switch (403)', async () => {
-    const { status } = await req('POST', '/admin/hosting/switch/request', viewer, {
-      provider: 'render', newBaseUrl: `http://127.0.0.1:${mockPort}`,
-    });
+    const { status } = await req(
+      'POST',
+      '/admin/hosting/switch/request',
+      viewer,
+      {
+        provider: 'render',
+        newBaseUrl: `http://127.0.0.1:${mockPort}`,
+      },
+    );
     expect(status).toBe(403);
   });
 
   it('H-13 both writes leave audit rows with the actor', async () => {
     const { status, body } = await req('GET', '/admin/audit-log', admin);
     expect(status).toBe(200);
-    const rows = body as unknown as Record<string, unknown>[];
-    const actions = rows.map((r) => r.action as string);
+    const rows = body as unknown as ApiBody[];
+    const actions = rows.map((r) => r.action);
     expect(actions).toContain('hosting.payment_requested');
     expect(actions).toContain('hosting.switch_requested');
     const payRow = rows.find((r) => r.action === 'hosting.payment_requested')!;
     expect(payRow.resourceType).toBe('hosting');
     expect(payRow.actorName).toBeTruthy();
     const swRow = rows.find((r) => r.action === 'hosting.switch_requested')!;
-    expect((swRow.details as Record<string, unknown>).provider).toBe('render');
+    expect(swRow.details.provider).toBe('render');
   });
 });

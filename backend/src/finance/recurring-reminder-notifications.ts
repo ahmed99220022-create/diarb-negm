@@ -32,7 +32,9 @@ import type { ReminderItem } from './recurring-expenses';
 export type RecurringReminderLevel = 'due-soon' | 'overdue';
 
 /** شهر الاستحقاق (YYYY-MM) — جزء من مفتاح الحالة المرسلة. */
-export function recurringReminderDueMonth(item: Pick<ReminderItem, 'dueDate'>): string {
+export function recurringReminderDueMonth(
+  item: Pick<ReminderItem, 'dueDate'>,
+): string {
   return item.dueDate.slice(0, 7);
 }
 
@@ -53,7 +55,9 @@ export function recurringReminderTitleAr(
   level: RecurringReminderLevel,
   item: Pick<ReminderItem, 'label' | 'categoryName'>,
 ): string {
-  const what = item.categoryName ? `${item.categoryName} — ${item.label}` : item.label;
+  const what = item.categoryName
+    ? `${item.categoryName} — ${item.label}`
+    : item.label;
   return level === 'overdue'
     ? `مصروف متكرر متأخر: ${what}`
     : `مصروف متكرر قرب موعده: ${what}`;
@@ -62,9 +66,14 @@ export function recurringReminderTitleAr(
 /** نص الإشعار داخل التطبيق (المبلغ + تاريخ الاستحقاق + أيام التأخير/الباقية). */
 export function recurringReminderBodyAr(
   level: RecurringReminderLevel,
-  item: Pick<ReminderItem, 'label' | 'categoryName' | 'amount' | 'dueDate' | 'daysLeft'>,
+  item: Pick<
+    ReminderItem,
+    'label' | 'categoryName' | 'amount' | 'dueDate' | 'daysLeft'
+  >,
 ): string {
-  const what = item.categoryName ? `${item.categoryName} — ${item.label}` : item.label;
+  const what = item.categoryName
+    ? `${item.categoryName} — ${item.label}`
+    : item.label;
   const amount = moneyAr(item.amount);
   if (level === 'overdue') {
     return `«${what}» متأخر ${-Number(item.daysLeft)} يوم — كان يستحق ${dateAr(item.dueDate)} بمبلغ ${amount} ولم يُولَّد بعد.`;

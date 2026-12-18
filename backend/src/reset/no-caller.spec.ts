@@ -25,7 +25,14 @@ describe('R64 manual-only rule (D32)', () => {
         const rel = path.relative(SRC, file);
         // single-flight.ts يحمل سجل التشغيل المشترك فقط (حالة،
         // لا استدعاء) ويذكر ResetService في تعليق.
-        if (!['reset/reset.module.ts', 'admin/admin.module.ts', 'single-flight.ts'].includes(rel)) offenders.push(rel);
+        if (
+          ![
+            'reset/reset.module.ts',
+            'admin/admin.module.ts',
+            'single-flight.ts',
+          ].includes(rel)
+        )
+          offenders.push(rel);
       }
     }
     expect(offenders).toEqual([]);
@@ -49,8 +56,12 @@ describe('R64 manual-only rule (D32)', () => {
     for (const file of walk(SRC)) {
       if (file.endsWith('.spec.ts')) continue;
       const text = fs.readFileSync(file, 'utf8');
-      if (/@Cron\s*\(/.test(text)) bad.push(`${path.relative(SRC, file)}: @Cron`);
-      if (/reset/i.test(text) && /(onModuleInit|onApplicationBootstrap|onApplicationShutdown)/.test(text)) {
+      if (/@Cron\s*\(/.test(text))
+        bad.push(`${path.relative(SRC, file)}: @Cron`);
+      if (
+        /reset/i.test(text) &&
+        /(onModuleInit|onApplicationBootstrap|onApplicationShutdown)/.test(text)
+      ) {
         bad.push(`${path.relative(SRC, file)}: lifecycle hook mentions reset`);
       }
     }

@@ -34,6 +34,34 @@ const NAV_SRC = slice(
   "window.addEventListener('popstate'",
 );
 
+type View = { page: string; cat: string | null; biz: string | null; q: string };
+type Calls = {
+  renders: number;
+  replaced: Array<{ st: unknown; url: string }>;
+  pushed: Array<{ st: unknown; url: string }>;
+};
+type Sandbox = Record<string, unknown> & {
+  role: string;
+  view: View;
+  vendorTab: string;
+  adminTab: string;
+  mineTab: string;
+  location: { hash: string };
+  window: {
+    __w15VendorBiz?: string;
+    __dnEntered: boolean;
+    __sessionRestoreDone: boolean;
+    addEventListener: (ev: string, fn: (...args: unknown[]) => void) => void;
+    scrollTo: () => void;
+  };
+};
+type Extra = {
+  mineTab?: string;
+  vendorTab?: string;
+  adminTab?: string;
+  biz?: string;
+};
+
 // محاكاة جلسة مسجّلة: allowed = اللوحات المسموحة لهذا الحساب
 // (نفس حارس w15OpenPanel الحقيقي: غير المسموح لا يفتح ولا يغيّر الدور).
 function makeCtx(opts: {
@@ -43,8 +71,8 @@ function makeCtx(opts: {
   saved?: string | null;
   isOwner?: boolean;
 }) {
-  const calls: any = { renders: 0, replaced: [], pushed: [] };
-  const listeners: Record<string, Function> = {};
+  const calls: Calls = { renders: 0, replaced: [], pushed: [] };
+  const listeners: Record<string, (...args: unknown[]) => void> = {};
   const store: Record<string, string> = {};
   if (opts.saved) store['dnScreen_v1'] = opts.saved;
   const allowed = opts.allowed || [];
@@ -71,11 +99,11 @@ function makeCtx(opts: {
     history: {
       replaceState: (st: unknown, _t: string, url: string) => {
         calls.replaced.push({ st, url });
-        (sandbox as any).location.hash = url;
+        (sandbox.location as { hash: string }).hash = url;
       },
       pushState: (st: unknown, _t: string, url: string) => {
         calls.pushed.push({ st, url });
-        (sandbox as any).location.hash = url;
+        (sandbox.location as { hash: string }).hash = url;
       },
     },
     sessionStorage: {
@@ -94,14 +122,14 @@ function makeCtx(opts: {
     sessionIsCourier: () => allowed.includes('courier'),
     w15OpenPanel: (panel: string, tab?: string) => {
       if (!allowed.includes(panel)) return; // الحارس الحقيقي: يبقى مكانه
-      (sandbox as any).role = panel === 'admin' ? 'admin' : panel;
-      (sandbox as any).view = { page: '', cat: null, biz: null, q: '' };
-      if (panel === 'admin' && tab) (sandbox as any).adminTab = tab;
-      if (panel === 'vendor') (sandbox as any).vendorTab = 'products';
+      sandbox.role = panel === 'admin' ? 'admin' : panel;
+      sandbox.view = { page: '', cat: null, biz: null, q: '' };
+      if (panel === 'admin' && tab) sandbox.adminTab = tab;
+      if (panel === 'vendor') sandbox.vendorTab = 'products';
       calls.renders++;
     },
     window: {
-      addEventListener: (ev: string, fn: Function) => {
+      addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
         listeners[ev] = fn;
       },
       scrollTo: () => {},
@@ -111,7 +139,7 @@ function makeCtx(opts: {
   };
   const ctx = vm.createContext(sandbox);
   vm.runInContext(NAV_SRC, ctx);
-  return { ctx, sandbox: sandbox as any, calls, listeners, store };
+  return { ctx, sandbox: sandbox as Sandbox, calls, listeners, store };
 }
 
 describe('الريفريش يفضل في نفس الشاشة (frontend)', () => {
@@ -138,8 +166,8 @@ describe('الريفريش يفضل في نفس الشاشة (frontend)', () => 
 
   it('تبويب غير معروف في الهاش لا يوجّه (يرجع بأمان، لا شاشة فارغة)', () => {
     const { ctx } = makeCtx({ allowed: ['admin'] });
-    const parse = (h: string) =>
-      vm.runInContext(`parseNavHash(${JSON.stringify(h)})`, ctx);
+    const parse = (h: string): unknown =>
+      vm.runInContext(`parseNavHash(${JSON.stringify(h)})`, ctx) as unknown;
     expect(parse('#admin/xyz')).toBeNull();
     expect(parse('#vendor/xyz')).toBeNull();
     expect(parse('#mine/xyz')).toBeNull();
@@ -154,53 +182,113 @@ describe('الريفريش يفضل في نفس الشاشة (frontend)', () => 
       tab: 'orders',
       biz: 'biz-9',
     });
-    expect(parse('#courier')).toMatchObject({ page: 'panel', panel: 'courier' });
+    expect(parse('#courier')).toMatchObject({
+      page: 'panel',
+      panel: 'courier',
+    });
   });
 
   // محاكاة ريفريش كاملة لكل دور: الشاشة قبل الريفريش -> هاش -> جلسة
   // جديدة بنفس الحساب (دور عميل وشاشة رئيسية كما عند الإقلاع) -> استعادة.
   it.each([
-    ['عميل في قسم', [], 'customer', { page: 'cat', cat: 'cars', biz: null, q: '' }, {}],
-    ['عميل في محفظتي', [], 'customer', { page: 'mine', cat: null, biz: null, q: '' }, { mineTab: 'wallet' }],
-    ['تاجر في مدفوعات نشاطه', ['vendor'], 'vendor', { page: '', cat: null, biz: null, q: '' }, { vendorTab: 'payments', biz: 'biz-9' }],
-    ['موظف تاجر في الطلبات', ['vendor'], 'vendor', { page: '', cat: null, biz: null, q: '' }, { vendorTab: 'orders', biz: 'biz-9' }],
-    ['مالك في القسم المالي', ['admin'], 'admin', { page: '', cat: null, biz: null, q: '' }, { adminTab: 'finance' }],
-    ['موظف منصة في الاشتراكات', ['admin'], 'admin', { page: '', cat: null, biz: null, q: '' }, { adminTab: 'subs' }],
-    ['مندوب في مهام التوصيل', ['courier'], 'courier', { page: '', cat: null, biz: null, q: '' }, {}],
-  ])('ريفريش: %s يرجع لنفس الشاشة', (_name, allowed, role, view, extra: any) => {
-    const before = makeCtx({ allowed: allowed as string[], cid: 'u1' });
-    before.sandbox.role = role;
-    before.sandbox.view = view;
-    if (extra.mineTab) before.sandbox.mineTab = extra.mineTab;
-    if (extra.vendorTab) before.sandbox.vendorTab = extra.vendorTab;
-    if (extra.adminTab) before.sandbox.adminTab = extra.adminTab;
-    if (extra.biz) before.sandbox.window.__w15VendorBiz = extra.biz;
-    vm.runInContext('dnSyncScreenHash()', before.ctx);
-    const hash = before.sandbox.location.hash;
-    expect(hash).toBeTruthy();
-    expect(before.store['dnScreen_v1']).toContain(hash);
+    [
+      'عميل في قسم',
+      [],
+      'customer',
+      { page: 'cat', cat: 'cars', biz: null, q: '' },
+      {},
+    ],
+    [
+      'عميل في محفظتي',
+      [],
+      'customer',
+      { page: 'mine', cat: null, biz: null, q: '' },
+      { mineTab: 'wallet' },
+    ],
+    [
+      'تاجر في مدفوعات نشاطه',
+      ['vendor'],
+      'vendor',
+      { page: '', cat: null, biz: null, q: '' },
+      { vendorTab: 'payments', biz: 'biz-9' },
+    ],
+    [
+      'موظف تاجر في الطلبات',
+      ['vendor'],
+      'vendor',
+      { page: '', cat: null, biz: null, q: '' },
+      { vendorTab: 'orders', biz: 'biz-9' },
+    ],
+    [
+      'مالك في القسم المالي',
+      ['admin'],
+      'admin',
+      { page: '', cat: null, biz: null, q: '' },
+      { adminTab: 'finance' },
+    ],
+    [
+      'موظف منصة في الاشتراكات',
+      ['admin'],
+      'admin',
+      { page: '', cat: null, biz: null, q: '' },
+      { adminTab: 'subs' },
+    ],
+    [
+      'مندوب في مهام التوصيل',
+      ['courier'],
+      'courier',
+      { page: '', cat: null, biz: null, q: '' },
+      {},
+    ],
+  ])(
+    'ريفريش: %s يرجع لنفس الشاشة',
+    (
+      _name: string,
+      allowed: string[],
+      role: string,
+      view: View,
+      extra: Extra,
+    ) => {
+      const before = makeCtx({ allowed: allowed, cid: 'u1' });
+      before.sandbox.role = role;
+      before.sandbox.view = view;
+      if (extra.mineTab) before.sandbox.mineTab = extra.mineTab;
+      if (extra.vendorTab) before.sandbox.vendorTab = extra.vendorTab;
+      if (extra.adminTab) before.sandbox.adminTab = extra.adminTab;
+      if (extra.biz) before.sandbox.window.__w15VendorBiz = extra.biz;
+      vm.runInContext('dnSyncScreenHash()', before.ctx);
+      const hash = before.sandbox.location.hash;
+      expect(hash).toBeTruthy();
+      expect(before.store['dnScreen_v1']).toContain(hash);
 
-    const after = makeCtx({
-      allowed: allowed as string[],
-      cid: 'u1',
-      hash,
-      saved: before.store['dnScreen_v1'],
-    });
-    const ok = vm.runInContext('dnRestoreScreen()', after.ctx);
-    expect(ok).toBe(true);
-    expect(after.sandbox.role).toBe(role);
-    expect(after.sandbox.view.page).toBe((view as any).page);
-    if ((view as any).cat) expect(after.sandbox.view.cat).toBe('cars');
-    if (extra.mineTab) expect(after.sandbox.mineTab).toBe(extra.mineTab);
-    if (extra.vendorTab) expect(after.sandbox.vendorTab).toBe(extra.vendorTab);
-    if (extra.adminTab) expect(after.sandbox.adminTab).toBe(extra.adminTab);
-    if (extra.biz) expect(after.sandbox.window.__w15VendorBiz).toBe(extra.biz);
-    expect(after.sandbox.location.hash).toBe(hash);
-  });
+      const after = makeCtx({
+        allowed: allowed,
+        cid: 'u1',
+        hash,
+        saved: before.store['dnScreen_v1'],
+      });
+      const ok = vm.runInContext('dnRestoreScreen()', after.ctx) as boolean;
+      expect(ok).toBe(true);
+      expect(after.sandbox.role).toBe(role);
+      expect(after.sandbox.view.page).toBe(view.page);
+      if (view.cat) expect(after.sandbox.view.cat).toBe('cars');
+      if (extra.mineTab) expect(after.sandbox.mineTab).toBe(extra.mineTab);
+      if (extra.vendorTab)
+        expect(after.sandbox.vendorTab).toBe(extra.vendorTab);
+      if (extra.adminTab) expect(after.sandbox.adminTab).toBe(extra.adminTab);
+      if (extra.biz)
+        expect(after.sandbox.window.__w15VendorBiz).toBe(extra.biz);
+      expect(after.sandbox.location.hash).toBe(hash);
+    },
+  );
 
   it('شاشة غير مصرح بها (عميل يفتح #admin/finance) ترجع للرئيسية بأمان', () => {
-    const { ctx, sandbox } = makeCtx({ allowed: [], hash: '#admin/finance', cid: 'u2' });
-    const ok = vm.runInContext('dnRestoreScreen()', ctx);
+    const { ctx, sandbox } = makeCtx({
+      allowed: [],
+      hash: '#admin/finance',
+      cid: 'u2',
+    });
+    const ok = vm.runInContext('dnRestoreScreen()', ctx) as boolean;
     expect(ok).toBe(true);
     expect(sandbox.role).toBe('customer');
     expect(sandbox.view.page).toBe('home');
@@ -245,9 +333,15 @@ describe('الريفريش يفضل في نفس الشاشة (frontend)', () => 
   });
 
   it('الخروج يمسح الشاشة المحفوظة', () => {
-    const logout = slice('function doLogout(){', '/* ---------- اعتماد طلب النشاط');
+    const logout = slice(
+      'function doLogout(){',
+      '/* ---------- اعتماد طلب النشاط',
+    );
     expect(logout).toContain('dnClearSavedScreen');
-    const empLogout = slice('function empLogout(){', '\nfunction revokeServerSession(){');
+    const empLogout = slice(
+      'function empLogout(){',
+      '\nfunction revokeServerSession(){',
+    );
     expect(empLogout).toContain('dnClearSavedScreen');
   });
 });

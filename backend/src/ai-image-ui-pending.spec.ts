@@ -16,90 +16,193 @@ const PRODUCT = '44444444-4444-4444-8444-444444444444';
 const PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 
+type VariantRow = Record<string, unknown> & {
+  id?: string;
+  vendorId?: string;
+  dayKey?: string;
+  state?: string;
+  publishedUrl?: string;
+};
+type ProductRow = { id: string; vendorId: string; imageUrl: string };
+type AiResult = {
+  state: string;
+  enabled?: boolean;
+  publishable: boolean;
+  labelAr: string;
+  variantId: string;
+  imageUrl: string | null;
+};
+type AiStatus = {
+  state: string;
+  enabled: boolean;
+  pending: unknown[];
+  quotaRemaining: number;
+};
+type SvcApi = {
+  vendors: unknown;
+  cats: unknown;
+  products: unknown;
+  ds: unknown;
+  uploads: { uploadPhoto: jest.Mock };
+  aiImageStatus: (vendorId: string, ownerId: string) => Promise<AiStatus>;
+  generateAiProductImage: (
+    vendorId: string,
+    ownerId: string,
+    body: unknown,
+  ) => Promise<AiResult>;
+  approveAiProductImage: (
+    vendorId: string,
+    variantId: string,
+    ownerId: string,
+  ) => Promise<AiResult>;
+  rejectAiProductImage: (
+    vendorId: string,
+    variantId: string,
+    ownerId: string,
+  ) => Promise<AiResult>;
+};
+type Where = {
+  where: { id?: string; vendorId?: string; dayKey?: string; state?: string };
+};
+
 function makeSvc() {
-  const variants: any[] = [];
-  const product: any = { id: PRODUCT, vendorId: VENDOR, imageUrl: 'https://old.example/x.jpg' };
+  const variants: VariantRow[] = [];
+  const product: ProductRow = {
+    id: PRODUCT,
+    vendorId: VENDOR,
+    imageUrl: 'https://old.example/x.jpg',
+  };
   const repo = {
-    count: async ({ where }: any) => variants.filter(
-      (r) => r.vendorId === where.vendorId && r.dayKey === where.dayKey).length,
-    find: async ({ where }: any) => variants.filter(
-      (r) => r.vendorId === where.vendorId && r.state === where.state),
-    findOne: async ({ where }: any) => variants.find((r) => r.id === where.id) ?? null,
-    create: (x: any) => ({
-      id: `55555555-5555-4555-8555-${String(variants.length + 1).padStart(12, '0')}`, ...x,
+    count: ({ where }: Where) =>
+      Promise.resolve(
+        variants.filter(
+          (r) => r.vendorId === where.vendorId && r.dayKey === where.dayKey,
+        ).length,
+      ),
+    find: ({ where }: Where) =>
+      Promise.resolve(
+        variants.filter(
+          (r) => r.vendorId === where.vendorId && r.state === where.state,
+        ),
+      ),
+    findOne: ({ where }: Where) =>
+      Promise.resolve(variants.find((r) => r.id === where.id) ?? null),
+    create: (x: VariantRow): VariantRow => ({
+      id: `55555555-5555-4555-8555-${String(variants.length + 1).padStart(12, '0')}`,
+      ...x,
     }),
-    save: async (r: any) => {
+    save: (r: VariantRow) => {
       const i = variants.findIndex((x) => x.id === r.id);
-      if (i >= 0) variants[i] = r; else variants.push(r);
-      return r;
+      if (i >= 0) variants[i] = r;
+      else variants.push(r);
+      return Promise.resolve(r);
     },
   };
-  const svc: any = Object.create(CatalogService.prototype);
+  const svc = Object.create(CatalogService.prototype) as SvcApi;
   svc.vendors = {
-    findOne: async ({ where }: any) => (where.id === VENDOR
-      ? { id: VENDOR, ownerId: OWNER, status: 'approved', categoryId: 'cat-1' } : null),
+    findOne: ({ where }: Where) =>
+      Promise.resolve(
+        where.id === VENDOR
+          ? {
+              id: VENDOR,
+              ownerId: OWNER,
+              status: 'approved',
+              categoryId: 'cat-1',
+            }
+          : null,
+      ),
   };
-  svc.cats = { findOne: async () => ({ id: 'cat-1', nameAr: 'مطاعم', slug: 'food' }) };
+  svc.cats = {
+    findOne: () =>
+      Promise.resolve({ id: 'cat-1', nameAr: 'مطاعم', slug: 'food' }),
+  };
   svc.products = {
-    findOne: async ({ where }: any) => (where.id === PRODUCT ? product : null),
-    save: async (p: any) => p,
+    findOne: ({ where }: Where) =>
+      Promise.resolve(where.id === PRODUCT ? product : null),
+    save: (p: ProductRow) => Promise.resolve(p),
   };
-  svc.ds = { getRepository: (e: any) => (e === AiProductImageVariant ? repo : { findOne: async () => null }) };
+  svc.ds = {
+    getRepository: (e: unknown) =>
+      e === AiProductImageVariant
+        ? repo
+        : { findOne: () => Promise.resolve(null) },
+  };
   svc.uploads = {
-    uploadPhoto: jest.fn(async () => ({ url: 'https://cdn.example/product/ai.png' })),
+    uploadPhoto: jest.fn(() =>
+      Promise.resolve({
+        url: 'https://cdn.example/product/ai.png',
+      }),
+    ),
   };
   return { svc, variants, product };
 }
 
 const ENV_KEYS = [
-  'AI_PRODUCT_IMAGE_ENABLED', 'AI_PRODUCT_IMAGE_PROVIDER',
-  'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_WORKERS_AI_TOKEN',
+  'AI_PRODUCT_IMAGE_ENABLED',
+  'AI_PRODUCT_IMAGE_PROVIDER',
+  'CLOUDFLARE_ACCOUNT_ID',
+  'CLOUDFLARE_WORKERS_AI_TOKEN',
   'AI_PRODUCT_IMAGE_DAILY_LIMIT',
 ];
 let savedEnv: Record<string, string | undefined>;
-let savedFetch: any;
+let savedFetch: typeof fetch;
 beforeEach(() => {
-  savedEnv = {}; for (const k of ENV_KEYS) { savedEnv[k] = process.env[k]; delete process.env[k]; }
-  savedFetch = (globalThis as any).fetch;
+  savedEnv = {};
+  for (const k of ENV_KEYS) {
+    savedEnv[k] = process.env[k];
+    delete process.env[k];
+  }
+  savedFetch = globalThis.fetch;
 });
 afterEach(() => {
   for (const k of ENV_KEYS) {
-    if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k];
+    if (savedEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = savedEnv[k];
   }
-  (globalThis as any).fetch = savedFetch;
+  globalThis.fetch = savedFetch;
 });
-function enable(fetchImpl: any) {
+function enable(fetchImpl: unknown) {
   process.env.AI_PRODUCT_IMAGE_ENABLED = 'true';
   process.env.AI_PRODUCT_IMAGE_PROVIDER = 'cloudflare';
   process.env.CLOUDFLARE_ACCOUNT_ID = 'acct';
   process.env.CLOUDFLARE_WORKERS_AI_TOKEN = 'tok';
-  (globalThis as any).fetch = fetchImpl;
+  globalThis.fetch = fetchImpl as typeof fetch;
 }
-const okFetch = async () => ({
-  ok: true, status: 200,
-  headers: { get: () => 'application/json' },
-  json: async () => ({ result: { image: PNG_B64 } }),
-  arrayBuffer: async () => new ArrayBuffer(0),
-});
+const okFetch = () =>
+  Promise.resolve({
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    json: () => Promise.resolve({ result: { image: PNG_B64 } }),
+    arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+  });
 
 describe('ai image UI + pending persistence (OFF gate)', () => {
   it('disabled by default: status disabled, generate makes no row and no network', async () => {
     const { svc, variants } = makeSvc();
-    (globalThis as any).fetch = jest.fn(async () => { throw new Error('network!'); });
+    const fetchMock = jest.fn(() => Promise.reject(new Error('network!')));
+    globalThis.fetch = fetchMock;
     const st = await svc.aiImageStatus(VENDOR, OWNER);
-    expect(st.state).toBe('disabled'); expect(st.enabled).toBe(false);
-    const r = await svc.generateAiProductImage(VENDOR, OWNER, { nameAr: 'كفتة' });
-    expect(r.state).toBe('disabled'); expect(r.publishable).toBe(false);
+    expect(st.state).toBe('disabled');
+    expect(st.enabled).toBe(false);
+    const r = await svc.generateAiProductImage(VENDOR, OWNER, {
+      nameAr: 'كفتة',
+    });
+    expect(r.state).toBe('disabled');
+    expect(r.publishable).toBe(false);
     expect(variants).toHaveLength(0);
-    expect((globalThis as any).fetch).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('enabled: generation persists preview only, product image untouched', async () => {
     const { svc, variants, product } = makeSvc();
     enable(okFetch);
-    const r = await svc.generateAiProductImage(
-      VENDOR, OWNER, { nameAr: 'كفتة مشوية', productId: PRODUCT });
-    expect(r.state).toBe('preview'); expect(r.publishable).toBe(false);
+    const r = await svc.generateAiProductImage(VENDOR, OWNER, {
+      nameAr: 'كفتة مشوية',
+      productId: PRODUCT,
+    });
+    expect(r.state).toBe('preview');
+    expect(r.publishable).toBe(false);
     expect(r.labelAr).toContain('بانتظار موافقتك');
     expect(variants).toHaveLength(1);
     expect(variants[0].state).toBe('preview');
@@ -112,23 +215,30 @@ describe('ai image UI + pending persistence (OFF gate)', () => {
   it('approve publishes via storage onto the product; second decision refused', async () => {
     const { svc, product } = makeSvc();
     enable(okFetch);
-    const r = await svc.generateAiProductImage(
-      VENDOR, OWNER, { nameAr: 'كفتة', productId: PRODUCT });
+    const r = await svc.generateAiProductImage(VENDOR, OWNER, {
+      nameAr: 'كفتة',
+      productId: PRODUCT,
+    });
     const a = await svc.approveAiProductImage(VENDOR, r.variantId, OWNER);
-    expect(a.state).toBe('approved'); expect(a.publishable).toBe(true);
+    expect(a.state).toBe('approved');
+    expect(a.publishable).toBe(true);
     expect(a.imageUrl).toBe('https://cdn.example/product/ai.png');
     expect(product.imageUrl).toBe('https://cdn.example/product/ai.png');
-    await expect(svc.rejectAiProductImage(VENDOR, r.variantId, OWNER))
-      .rejects.toThrow(/اتاخد قرار/);
+    await expect(
+      svc.rejectAiProductImage(VENDOR, r.variantId, OWNER),
+    ).rejects.toThrow(/اتاخد قرار/);
   });
 
   it('reject never publishes', async () => {
     const { svc, product, variants } = makeSvc();
     enable(okFetch);
-    const r = await svc.generateAiProductImage(
-      VENDOR, OWNER, { nameAr: 'كفتة', productId: PRODUCT });
+    const r = await svc.generateAiProductImage(VENDOR, OWNER, {
+      nameAr: 'كفتة',
+      productId: PRODUCT,
+    });
     const j = await svc.rejectAiProductImage(VENDOR, r.variantId, OWNER);
-    expect(j.state).toBe('rejected'); expect(j.imageUrl).toBeNull();
+    expect(j.state).toBe('rejected');
+    expect(j.imageUrl).toBeNull();
     expect(variants[0].publishedUrl).toBeUndefined();
     expect(product.imageUrl).toBe('https://old.example/x.jpg');
     expect(svc.uploads.uploadPhoto).not.toHaveBeenCalled();
@@ -138,29 +248,46 @@ describe('ai image UI + pending persistence (OFF gate)', () => {
     const { svc } = makeSvc();
     enable(okFetch);
     process.env.AI_PRODUCT_IMAGE_DAILY_LIMIT = '1';
-    const r = await svc.generateAiProductImage(VENDOR, OWNER, { nameAr: 'كفتة' });
-    const r2 = await svc.generateAiProductImage(VENDOR, OWNER, { nameAr: 'كفتة' });
+    const r = await svc.generateAiProductImage(VENDOR, OWNER, {
+      nameAr: 'كفتة',
+    });
+    const r2 = await svc.generateAiProductImage(VENDOR, OWNER, {
+      nameAr: 'كفتة',
+    });
     expect(r2.state).toBe('quota_exhausted');
-    await expect(svc.approveAiProductImage(OTHER, r.variantId, OWNER))
-      .rejects.toThrow(/غير موجود|مش بتاعك/);
-    await expect(svc.generateAiProductImage(VENDOR, OTHER, { nameAr: 'كفتة' }))
-      .rejects.toThrow(/مش بتاعك/);
+    await expect(
+      svc.approveAiProductImage(OTHER, r.variantId, OWNER),
+    ).rejects.toThrow(/غير موجود|مش بتاعك/);
+    await expect(
+      svc.generateAiProductImage(VENDOR, OTHER, { nameAr: 'كفتة' }),
+    ).rejects.toThrow(/مش بتاعك/);
   });
 
   it('migration creates the table with RLS in the same file, chained before the sweep', () => {
     const mig = join(__dirname, '..', 'migrations');
-    const sql = readFileSync(join(mig, 'ai-product-image-variants.sql'), 'utf8');
-    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS public\.ai_product_image_variants/);
-    expect(sql).toMatch(/ALTER TABLE public\.ai_product_image_variants ENABLE ROW LEVEL SECURITY/);
+    const sql = readFileSync(
+      join(mig, 'ai-product-image-variants.sql'),
+      'utf8',
+    );
+    expect(sql).toMatch(
+      /CREATE TABLE IF NOT EXISTS public\.ai_product_image_variants/,
+    );
+    expect(sql).toMatch(
+      /ALTER TABLE public\.ai_product_image_variants ENABLE ROW LEVEL SECURITY/,
+    );
     for (const f of ['run-all.sh', 'verify-chain.sh']) {
       const chain = readFileSync(join(mig, f), 'utf8');
-      expect(chain.indexOf('ai-product-image-variants.sql'))
-        .toBeLessThan(chain.indexOf('rls-deny-all-tables.sql'));
+      expect(chain.indexOf('ai-product-image-variants.sql')).toBeLessThan(
+        chain.indexOf('rls-deny-all-tables.sql'),
+      );
     }
   });
 
   it('frontend panel is wired into add/edit with approve-only publish', () => {
-    const html = readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+    const html = readFileSync(
+      join(__dirname, '..', '..', 'frontend', 'index.html'),
+      'utf8',
+    );
     expect(html).toContain('aiImgPanelHTML()');
     expect(html).toContain('/products/ai-image/status');
     expect(html).toContain('/products/ai-image/generate');

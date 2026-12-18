@@ -10,7 +10,8 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 const src = (p: string) => readFileSync(join(__dirname, p), 'utf8');
-const fe = () => readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+const fe = () =>
+  readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
 
 describe('global gap P0 — approvals numbering after scope', () => {
   it('scoped approvals scan batches and slice only after scope filter', () => {
@@ -21,8 +22,10 @@ describe('global gap P0 — approvals numbering after scope', () => {
     expect(fin).toContain('.take(batchSize)');
     expect(fin).toContain('.skip(scanOffset)');
     // The old SQL-page-before-scope-filter shape is gone from approvals.
-    const approvals = fin.slice(fin.indexOf('listApprovalsInternal'),
-      fin.indexOf('GET /finance/receivables'));
+    const approvals = fin.slice(
+      fin.indexOf('listApprovalsInternal'),
+      fin.indexOf('GET /finance/receivables'),
+    );
     expect(approvals).not.toContain('.take(limit)');
     expect(approvals).not.toContain('.skip(offset)');
   });
@@ -31,9 +34,11 @@ describe('global gap P0 — approvals numbering after scope', () => {
 describe('global gap P0 — scoped counters', () => {
   it('dashboard counters count inside scopeVendorId, users hidden when scoped', () => {
     const admin = src('admin/admin.module.ts');
-    expect(admin).toContain('vis.users && !scope ? this.users.count() : Promise.resolve(null)');
+    expect(admin).toContain(
+      'vis.users && !scope ? this.users.count() : Promise.resolve(null)',
+    );
     expect(admin).toContain('scope ? { vendorId: scope } : {}');
-    expect(admin).toContain('scope\n          ? { vendorId: scope, status:');
+    expect(admin).toMatch(/scope\s*\? \{ vendorId: scope, status:/);
     expect(admin).toContain('duesSummary(eff.scopeVendorId ?? null)');
   });
 });
@@ -42,13 +47,22 @@ describe('global gap P0 — frontend payment dead code + coupon hint', () => {
   it('openPayment awaiting check uses real refIds, never undefined i', () => {
     const html = fe();
     expect(html).not.toContain('awaitingPaymentFor(ctx.refIds[i])');
-    expect(html).toContain('ctx.refIds.some(function(_rid){ return awaitingPaymentFor(_rid); })');
+    expect(html).toContain(
+      'ctx.refIds.some(function(_rid){ return awaitingPaymentFor(_rid); })',
+    );
   });
 
   it('dead payment simulation functions are removed, no caller remains', () => {
     const html = fe();
-    for (const fn of ['payAttempt', 'applyPaid', 'completePending',
-      'showPayPending', 'showPayFailed', 'showPayReceipt', 'receiptHTML']) {
+    for (const fn of [
+      'payAttempt',
+      'applyPaid',
+      'completePending',
+      'showPayPending',
+      'showPayFailed',
+      'showPayReceipt',
+      'receiptHTML',
+    ]) {
       expect(html).not.toContain(`function ${fn}(`);
       expect(html).not.toContain(`${fn}(`);
     }

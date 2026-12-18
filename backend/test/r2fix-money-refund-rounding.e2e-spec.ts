@@ -13,9 +13,48 @@
 // e2e specs. Every test builds its own vendor/customer so totals
 // are isolated.
 import { lettersOnlyName } from './letters-name';
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  amountDueOnline: number;
+  balance: number;
+  byVendor: ApiBody[];
+  catId: string;
+  code: string;
+  commission: number;
+  commissions: number;
+  id: string;
+  orderId: string;
+  orders: ApiBody[];
+  owed: number;
+  paid: number;
+  paymentStatus: string;
+  phone: string;
+  refundAmount: number;
+  refunded: number;
+  refunds: number;
+  rows: ApiBody[];
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+  totalBalance: number;
+  totals: ApiBody;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -25,8 +64,12 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
-  let body: any = {};
-  try { body = JSON.parse(text); } catch { body = text; }
+  let body = {} as ApiBody;
+  try {
+    body = JSON.parse(text) as ApiBody;
+  } catch {
+    body = text as unknown as ApiBody;
+  }
   return { status: res.status, body, text };
 }
 
@@ -37,88 +80,139 @@ async function freshUser(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = uniqPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `${name} اختبار جولة ثانية مال`,
+    phone,
+    password: 'TestPass2026!',
+    fullName: `${name} اختبار جولة ثانية مال`,
   });
   expect(status).toBe(201);
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
   if (!pw) throw new Error('OWNER_PASSWORD env var is required');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000', password: pw,
+    phone: '01000000000',
+    password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 async function login(phone: string): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone, password: 'TestPass2026!',
+    phone,
+    password: 'TestPass2026!',
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 /** Commission-only vendor at 10%, active, instapay enabled. */
 async function makeVendor(admin: string) {
   const cats = await req('GET', '/categories');
-  const cat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+  const cat = (cats.body as unknown as ApiBody[]).find(
+    (c) => c.slug === 'restaurants',
+  )!;
   expect(cat).toBeTruthy();
   const owner = await freshUser('R2FIX مالك نشاط');
   const v = await req('POST', '/vendors', owner.token, {
-    nameAr: `R2FIX نشاط ${uniqPhone()}`, categoryId: cat.id,
-    city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+    nameAr: `R2FIX نشاط ${uniqPhone()}`,
+    categoryId: cat.id,
+    city: 'ديرب نجم',
+    area: 'وسط البلد',
+    lat: 30.751545,
+    lng: 31.457491,
   });
   expect([200, 201]).toContain(v.status);
-  const vendorId = v.body.id as string;
+  const vendorId = v.body.id;
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
-    ownerId: owner.id, categoryId: cat.id,
-    revenueModel: 'commission', commissionPercent: 10,
+    ownerId: owner.id,
+    categoryId: cat.id,
+    revenueModel: 'commission',
+    commissionPercent: 10,
   });
   expect([200, 201]).toContain(ap.status);
   const ownerToken = await login(owner.phone);
-  const agree = await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, ownerToken, {});
+  const agree = await req(
+    'POST',
+    `/subscriptions/vendor/${vendorId}/agree-terms`,
+    ownerToken,
+    {},
+  );
   expect([200, 201]).toContain(agree.status);
-  const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerToken, {
-    paymentDetails: { instapay: 'r2fix@instapay', instapayName: 'تاجر اختبار' },
-    enabledPaymentMethods: ['instapay', 'cash_on_delivery'],
-  });
+  const pd = await req(
+    'PATCH',
+    `/vendors/${vendorId}/payment-details`,
+    ownerToken,
+    {
+      paymentDetails: {
+        instapay: 'r2fix@instapay',
+        instapayName: 'تاجر اختبار',
+      },
+      enabledPaymentMethods: ['instapay', 'cash_on_delivery'],
+    },
+  );
   expect([200, 201]).toContain(pd.status);
-  return { vendorId, ownerToken, catId: cat.id as string };
+  return { vendorId, ownerToken, catId: cat.id };
 }
 
 async function makePaidOrder(
   vendor: { vendorId: string; ownerToken: string; catId: string },
-  customerToken: string, price: number,
+  customerToken: string,
+  price: number,
 ) {
-  const p = await req('POST', `/vendors/${vendor.vendorId}/products`, vendor.ownerToken, {
-    nameAr: `R2FIX منتج ${uniqPhone()}`, description: 'وصف منتج اختبار',
-    categoryId: vendor.catId, price, stock: 1000, quantityType: 'open',
-  });
+  const p = await req(
+    'POST',
+    `/vendors/${vendor.vendorId}/products`,
+    vendor.ownerToken,
+    {
+      nameAr: `R2FIX منتج ${uniqPhone()}`,
+      description: 'وصف منتج اختبار',
+      categoryId: vendor.catId,
+      price,
+      stock: 1000,
+      quantityType: 'open',
+    },
+  );
   expect([200, 201]).toContain(p.status);
   const o = await req('POST', '/orders', customerToken, {
-    vendorId: vendor.vendorId, items: [{ productId: p.body.id, quantity: 1 }],
-    deliveryType: 'pickup', paymentMethod: 'instapay', place: 'ديرب نجم',
+    vendorId: vendor.vendorId,
+    items: [{ productId: p.body.id, quantity: 1 }],
+    deliveryType: 'pickup',
+    paymentMethod: 'instapay',
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(o.status);
   const order = o.body;
   expect(Number(order.total)).toBe(price);
   const r = await req('POST', `/orders/${order.id}/receipt`, customerToken, {
-    method: 'instapay', receiptNumber: `R2FIX-${order.id.slice(0, 8)}-${uniqPhone()}`,
+    method: 'instapay',
+    receiptNumber: `R2FIX-${order.id.slice(0, 8)}-${uniqPhone()}`,
     amount: Number(order.amountDueOnline ?? order.total),
   });
   expect([200, 201]).toContain(r.status);
-  const c = await req('POST', `/orders/${order.id}/confirm-payment`, vendor.ownerToken, {});
+  const c = await req(
+    'POST',
+    `/orders/${order.id}/confirm-payment`,
+    vendor.ownerToken,
+    {},
+  );
   expect([200, 201]).toContain(c.status);
   return order;
 }
 
 async function commissionDetail(admin: string, vendorId: string) {
-  const { status, body } = await req('GET', `/subscriptions/vendor/${vendorId}/commission`, admin);
+  const { status, body } = await req(
+    'GET',
+    `/subscriptions/vendor/${vendorId}/commission`,
+    admin,
+  );
   expect(status).toBe(200);
   return body;
 }
@@ -145,7 +239,9 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     expect((await commissionDetail(admin, vendor.vendorId)).owed).toBe(20);
 
     const rf = await req('POST', `/orders/${order.id}/refund`, admin, {
-      amount: 50, reason: 'R2FIX جزئي', idempotencyKey: `r2fix-a-${order.id}`,
+      amount: 50,
+      reason: 'R2FIX جزئي',
+      idempotencyKey: `r2fix-a-${order.id}`,
     });
     expect([200, 201]).toContain(rf.status);
     // Not cancelled, still paid, cumulative refund visible.
@@ -155,22 +251,36 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
 
     const detail = await commissionDetail(admin, vendor.vendorId);
     expect(detail.owed).toBe(15);
-    expect(detail.orders.find((x: any) => x.orderId === order.id)?.commission).toBe(15);
+    expect(
+      detail.orders.find((x: ApiBody) => x.orderId === order.id)?.commission,
+    ).toBe(15);
 
     const totals = await financeTotals(admin, vendor.vendorId);
     expect(totals.paid).toBe(200);
     expect(totals.refunded).toBe(50);
     expect(totals.commission).toBe(15);
 
-    const rev = await req('GET', `/admin/reports/revenue?vendorId=${vendor.vendorId}`, admin);
+    const rev = await req(
+      'GET',
+      `/admin/reports/revenue?vendorId=${vendor.vendorId}`,
+      admin,
+    );
     expect(rev.status).toBe(200);
-    const revRow = (rev.body.byVendor ?? []).find((x: any) => x.vendorId === vendor.vendorId);
+    const revRow = (rev.body.byVendor ?? []).find(
+      (x: ApiBody) => x.vendorId === vendor.vendorId,
+    )!;
     expect(revRow?.commissions).toBe(15);
     expect(revRow?.refunds).toBe(50);
 
-    const counts = await req('GET', `/admin/reports/bookings-counts?vendorId=${vendor.vendorId}`, admin);
+    const counts = await req(
+      'GET',
+      `/admin/reports/bookings-counts?vendorId=${vendor.vendorId}`,
+      admin,
+    );
     expect(counts.status).toBe(200);
-    const countRow = (counts.body.rows ?? []).find((x: any) => x.vendorId === vendor.vendorId);
+    const countRow = (counts.body.rows ?? []).find(
+      (x: ApiBody) => x.vendorId === vendor.vendorId,
+    )!;
     expect(countRow?.commissions).toBe(15);
     expect(countRow?.refunds).toBe(50);
 
@@ -189,11 +299,13 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     const order = await makePaidOrder(vendor, customer.token, 200);
 
     const rf1 = await req('POST', `/orders/${order.id}/refund`, admin, {
-      amount: 50, idempotencyKey: `r2fix-b1-${order.id}`,
+      amount: 50,
+      idempotencyKey: `r2fix-b1-${order.id}`,
     });
     expect([200, 201]).toContain(rf1.status);
     const rf2 = await req('POST', `/orders/${order.id}/refund`, admin, {
-      amount: 50, idempotencyKey: `r2fix-b2-${order.id}`,
+      amount: 50,
+      idempotencyKey: `r2fix-b2-${order.id}`,
     });
     expect([200, 201]).toContain(rf2.status);
     expect(rf2.body.status).not.toBe('cancelled');
@@ -203,20 +315,24 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
 
     // Replay of the second key: no second credit, no commission move.
     const replay = await req('POST', `/orders/${order.id}/refund`, admin, {
-      amount: 50, idempotencyKey: `r2fix-b2-${order.id}`,
+      amount: 50,
+      idempotencyKey: `r2fix-b2-${order.id}`,
     });
     expect([200, 201]).toContain(replay.status);
     expect((await commissionDetail(admin, vendor.vendorId)).owed).toBe(10);
     expect(await walletBalance(customer.token)).toBe(100);
 
     // Over the remaining refundable total: rejected, nothing moves.
-    const over = await req('POST', `/orders/${order.id}/refund`, admin, { amount: 101 });
+    const over = await req('POST', `/orders/${order.id}/refund`, admin, {
+      amount: 101,
+    });
     expect(over.status).toBeGreaterThanOrEqual(400);
     expect((await commissionDetail(admin, vendor.vendorId)).owed).toBe(10);
 
     // Final partial reaching the total = full refund: zeroes + cancels.
     const rf3 = await req('POST', `/orders/${order.id}/refund`, admin, {
-      amount: 100, idempotencyKey: `r2fix-b3-${order.id}`,
+      amount: 100,
+      idempotencyKey: `r2fix-b3-${order.id}`,
     });
     expect([200, 201]).toContain(rf3.status);
     expect(rf3.body.status).toBe('cancelled');
@@ -234,11 +350,17 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
     const vendor = await makeVendor(admin);
     const customer = await freshUser('R2FIX عميل');
     const order = await makePaidOrder(vendor, customer.token, 200);
-    const del = await req('PATCH', `/orders/${order.id}/status`, vendor.ownerToken, { status: 'delivered' });
+    const del = await req(
+      'PATCH',
+      `/orders/${order.id}/status`,
+      vendor.ownerToken,
+      { status: 'delivered' },
+    );
     expect([200, 201]).toContain(del.status);
 
     const rf = await req('POST', `/orders/${order.id}/refund`, admin, {
-      amount: 50, idempotencyKey: `r2fix-c1-${order.id}`,
+      amount: 50,
+      idempotencyKey: `r2fix-c1-${order.id}`,
     });
     expect([200, 201]).toContain(rf.status);
     expect(rf.body.status).toBe('delivered');
@@ -265,11 +387,19 @@ describe('R2-D101/D102 partial refund + decimal rounding', () => {
 
     const detail = await commissionDetail(admin, vendor.vendorId);
     expect(detail.owed).toBe(1.01);
-    expect(detail.orders.find((x: any) => x.orderId === order.id)?.commission).toBe(1.01);
+    expect(
+      detail.orders.find((x: ApiBody) => x.orderId === order.id)?.commission,
+    ).toBe(1.01);
     expect((await financeTotals(admin, vendor.vendorId)).commission).toBe(1.01);
 
-    const rev = await req('GET', `/admin/reports/revenue?vendorId=${vendor.vendorId}`, admin);
-    const revRow = (rev.body.byVendor ?? []).find((x: any) => x.vendorId === vendor.vendorId);
+    const rev = await req(
+      'GET',
+      `/admin/reports/revenue?vendorId=${vendor.vendorId}`,
+      admin,
+    );
+    const revRow = (rev.body.byVendor ?? []).find(
+      (x: ApiBody) => x.vendorId === vendor.vendorId,
+    )!;
     expect(revRow?.commissions).toBe(1.01);
 
     const q = `from=2020-01-01&to=2099-12-31&personType=vendor&personId=${vendor.vendorId}`;

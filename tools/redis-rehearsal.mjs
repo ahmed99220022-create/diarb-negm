@@ -17,8 +17,17 @@
 import { readFileSync } from 'node:fs';
 import net from 'node:net';
 
-const SUB_FLAGS = ['SCALE_CACHE_ENABLED', 'SCALE_RATE_LIMIT_REDIS', 'SCALE_SSE_REDIS'];
-const truthy = (v) => ['true', '1', 'yes', 'on'].includes(String(v ?? '').trim().toLowerCase());
+const SUB_FLAGS = [
+  'SCALE_CACHE_ENABLED',
+  'SCALE_RATE_LIMIT_REDIS',
+  'SCALE_SSE_REDIS',
+];
+const truthy = (v) =>
+  ['true', '1', 'yes', 'on'].includes(
+    String(v ?? '')
+      .trim()
+      .toLowerCase(),
+  );
 
 function parseEnvFile(path) {
   const env = {};
@@ -27,7 +36,10 @@ function parseEnvFile(path) {
     if (!t || t.startsWith('#')) continue;
     const eq = t.indexOf('=');
     if (eq < 1) continue;
-    env[t.slice(0, eq).trim()] = t.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+    env[t.slice(0, eq).trim()] = t
+      .slice(eq + 1)
+      .trim()
+      .replace(/^["']|["']$/g, '');
   }
   return env;
 }
@@ -36,7 +48,11 @@ function parseTarget(raw) {
   const v = String(raw ?? '').trim();
   if (!v) return null;
   let u;
-  try { u = new URL(v); } catch { return null; }
+  try {
+    u = new URL(v);
+  } catch {
+    return null;
+  }
   if (u.protocol !== 'redis:' && u.protocol !== 'rediss:') return null;
   if (!u.hostname) return null;
   const host = u.hostname.toLowerCase();
@@ -45,7 +61,14 @@ function parseTarget(raw) {
   const db = u.pathname.replace(/^\//, '') || '0';
   const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host);
   const scheme = u.protocol === 'rediss:' ? 'rediss' : 'redis';
-  return { scheme, host, port, db, loopback, redacted: `${scheme}://${host}:${port}/${db}` };
+  return {
+    scheme,
+    host,
+    port,
+    db,
+    loopback,
+    redacted: `${scheme}://${host}:${port}/${db}`,
+  };
 }
 
 function audit(env) {
@@ -54,23 +77,33 @@ function audit(env) {
   const target = parseTarget(env.REDIS_URL);
   for (const sub of SUB_FLAGS) {
     if (truthy(env[sub]) && !master) {
-      problems.push(`${sub}=true without SCALE_REDIS_ENABLED=true (orphan sub-flag: production boot refuses this; locally it silently falls back per-replica)`);
+      problems.push(
+        `${sub}=true without SCALE_REDIS_ENABLED=true (orphan sub-flag: production boot refuses this; locally it silently falls back per-replica)`,
+      );
     }
   }
   if (master && !target) {
-    problems.push('SCALE_REDIS_ENABLED=true but REDIS_URL is missing/invalid (need redis:// or rediss:// with a host)');
+    problems.push(
+      'SCALE_REDIS_ENABLED=true but REDIS_URL is missing/invalid (need redis:// or rediss:// with a host)',
+    );
   }
   if (target && master) {
     if (!target.loopback) {
-      problems.push(`REDIS_URL target ${target.redacted} is not loopback — a local rehearsal must not touch a remote Redis`);
+      problems.push(
+        `REDIS_URL target ${target.redacted} is not loopback — a local rehearsal must not touch a remote Redis`,
+      );
     }
     if (target.scheme === 'redis' && !target.loopback) {
-      problems.push(`REDIS_URL target ${target.redacted} is plaintext redis:// to a remote host — production boot refuses this; use rediss://`);
+      problems.push(
+        `REDIS_URL target ${target.redacted} is plaintext redis:// to a remote host — production boot refuses this; use rediss://`,
+      );
     }
   }
   const redisEnabled = master && !!target;
   if (truthy(env.SCALE_QUEUE_ENABLED) && !redisEnabled) {
-    problems.push('SCALE_QUEUE_ENABLED=true but Redis is off — in-process queue only (per-replica, jobs lost on restart); does not rehearse the shared queue');
+    problems.push(
+      'SCALE_QUEUE_ENABLED=true but Redis is off — in-process queue only (per-replica, jobs lost on restart); does not rehearse the shared queue',
+    );
   }
   const effective = {
     redisEnabled,
@@ -81,15 +114,23 @@ function audit(env) {
     queueShared: truthy(env.SCALE_QUEUE_ENABLED) && redisEnabled,
   };
   if (effective.cacheEnabled) {
-    console.log('note: SCALE_CACHE_ENABLED seam has no production caller yet — no behaviour change (docs/global-scale-ready.md)');
+    console.log(
+      'note: SCALE_CACHE_ENABLED seam has no production caller yet — no behaviour change (docs/global-scale-ready.md)',
+    );
   }
   return { problems, effective, target };
 }
 
 function report(label, { problems, effective, target }) {
-  console.log(`${label}: target=${target ? target.redacted : '(none)'} effective=${JSON.stringify(effective)}`);
+  console.log(
+    `${label}: target=${target ? target.redacted : '(none)'} effective=${JSON.stringify(effective)}`,
+  );
   for (const p of problems) console.log(`  PROBLEM: ${p}`);
-  console.log(problems.length ? `${label}: FAIL (${problems.length} problem(s))` : `${label}: OK`);
+  console.log(
+    problems.length
+      ? `${label}: FAIL (${problems.length} problem(s))`
+      : `${label}: OK`,
+  );
   return problems.length === 0;
 }
 
@@ -101,12 +142,22 @@ function pingLoopback(target) {
   return new Promise((resolve) => {
     const key = `dn:rehearsal:health:${process.pid}`;
     const value = `probe-${Date.now()}`;
-    const cmds = [['PING'], ['SET', key, value, 'PX', '10000'], ['GET', key], ['DEL', key]];
-    const encode = (args) => `*${args.length}\r\n` + args.map((a) => `$${Buffer.byteLength(a)}\r\n${a}\r\n`).join('');
+    const cmds = [
+      ['PING'],
+      ['SET', key, value, 'PX', '10000'],
+      ['GET', key],
+      ['DEL', key],
+    ];
+    const encode = (args) =>
+      `*${args.length}\r\n` +
+      args.map((a) => `$${Buffer.byteLength(a)}\r\n${a}\r\n`).join('');
     const sock = net.connect({ host: target.host, port: target.port });
     let buf = '';
     let step = 0;
-    const done = (ok, detail) => { sock.destroy(); resolve({ ok, detail }); };
+    const done = (ok, detail) => {
+      sock.destroy();
+      resolve({ ok, detail });
+    };
     sock.setTimeout(3000, () => done(false, 'timeout'));
     sock.on('error', (e) => done(false, e.code || e.name || 'Error'));
     sock.on('connect', () => sock.write(encode(cmds[0])));
@@ -122,14 +173,17 @@ function pingLoopback(target) {
           if (buf.length < end + 2 + len + 2) return;
           const val = buf.slice(end + 2, end + 2 + len);
           buf = buf.slice(end + 2 + len + 2);
-          if (step === 2 && val !== value) return done(false, 'SET/GET roundtrip mismatch');
+          if (step === 2 && val !== value)
+            return done(false, 'SET/GET roundtrip mismatch');
         } else {
           buf = buf.slice(end + 2);
           if (line.startsWith('-')) return done(false, 'redis error reply');
-          if (step === 0 && line !== '+PONG') return done(false, 'PING did not return PONG');
+          if (step === 0 && line !== '+PONG')
+            return done(false, 'PING did not return PONG');
         }
         step += 1;
-        if (step >= cmds.length) return done(true, 'PING + SET/GET/DEL roundtrip ok');
+        if (step >= cmds.length)
+          return done(true, 'PING + SET/GET/DEL roundtrip ok');
         sock.write(encode(cmds[step]));
       }
     });
@@ -154,44 +208,71 @@ SCALE_QUEUE_ENABLED=false
 async function main() {
   const [cmd, a, b] = process.argv.slice(2);
   if (!cmd) {
-    console.log('Redis rehearsal: OFF by default (no SCALE_* flags set by this tool).');
-    console.log('Usage: --check-env [envFile] | --check-pair envA envB | --ping [envFile] | --print-example');
+    console.log(
+      'Redis rehearsal: OFF by default (no SCALE_* flags set by this tool).',
+    );
+    console.log(
+      'Usage: --check-env [envFile] | --check-pair envA envB | --ping [envFile] | --print-example',
+    );
     console.log('Runbook: docs/redis-rehearsal-runbook.md');
     return 0;
   }
-  if (cmd === '--print-example') { process.stdout.write(EXAMPLE); return 0; }
+  if (cmd === '--print-example') {
+    process.stdout.write(EXAMPLE);
+    return 0;
+  }
   if (cmd === '--check-env') {
     const env = a ? parseEnvFile(a) : process.env;
     return report('check-env', audit(env)) ? 0 : 1;
   }
   if (cmd === '--check-pair') {
-    if (!a || !b) { console.error('usage: --check-pair envFileA envFileB'); return 2; }
-    const envA = parseEnvFile(a); const envB = parseEnvFile(b);
-    const ra = audit(envA); const rb = audit(envB);
+    if (!a || !b) {
+      console.error('usage: --check-pair envFileA envFileB');
+      return 2;
+    }
+    const envA = parseEnvFile(a);
+    const envB = parseEnvFile(b);
+    const ra = audit(envA);
+    const rb = audit(envB);
     const problems = [
       ...ra.problems.map((p) => `instance A: ${p}`),
       ...rb.problems.map((p) => `instance B: ${p}`),
     ];
     if (!ra.effective.redisEnabled || !rb.effective.redisEnabled) {
-      problems.push('both instances need SCALE_REDIS_ENABLED=true with a valid REDIS_URL');
+      problems.push(
+        'both instances need SCALE_REDIS_ENABLED=true with a valid REDIS_URL',
+      );
     }
     if (ra.target && rb.target && ra.target.redacted !== rb.target.redacted) {
-      problems.push(`instances point at different Redis targets (${ra.target.redacted} vs ${rb.target.redacted})`);
+      problems.push(
+        `instances point at different Redis targets (${ra.target.redacted} vs ${rb.target.redacted})`,
+      );
     }
     if (!envA.PORT || !envB.PORT || envA.PORT === envB.PORT) {
       problems.push('instances need distinct explicit PORT values (own ports)');
     }
-    if (!envA.INSTANCE_ID || !envB.INSTANCE_ID || envA.INSTANCE_ID === envB.INSTANCE_ID) {
+    if (
+      !envA.INSTANCE_ID ||
+      !envB.INSTANCE_ID ||
+      envA.INSTANCE_ID === envB.INSTANCE_ID
+    ) {
       problems.push('instances need distinct explicit INSTANCE_ID values');
     }
     for (const sub of [...SUB_FLAGS, 'SCALE_QUEUE_ENABLED']) {
       if (truthy(envA[sub]) !== truthy(envB[sub])) {
-        problems.push(`${sub} differs between instances — mismatched posture degrades one-way`);
+        problems.push(
+          `${sub} differs between instances — mismatched posture degrades one-way`,
+        );
       }
     }
-    report('instance A', ra); report('instance B', rb);
+    report('instance A', ra);
+    report('instance B', rb);
     for (const p of problems) console.log(`  PROBLEM: ${p}`);
-    console.log(problems.length ? `check-pair: FAIL (${problems.length} problem(s))` : 'check-pair: OK');
+    console.log(
+      problems.length
+        ? `check-pair: FAIL (${problems.length} problem(s))`
+        : 'check-pair: OK',
+    );
     return problems.length ? 1 : 0;
   }
   if (cmd === '--ping') {
@@ -199,7 +280,9 @@ async function main() {
     const r = audit(env);
     if (!report('ping-env', r)) return 1;
     if (!r.effective.redisEnabled) {
-      console.log('ping: Redis off (default) — nothing to ping; flip flags per runbook first');
+      console.log(
+        'ping: Redis off (default) — nothing to ping; flip flags per runbook first',
+      );
       return 1;
     }
     if (!r.target.loopback) {
@@ -207,11 +290,15 @@ async function main() {
       return 1;
     }
     const res = await pingLoopback(r.target);
-    console.log(`ping ${r.target.redacted}: ${res.ok ? 'OK' : 'FAIL'} (${res.detail})`);
+    console.log(
+      `ping ${r.target.redacted}: ${res.ok ? 'OK' : 'FAIL'} (${res.detail})`,
+    );
     return res.ok ? 0 : 1;
   }
   console.error(`unknown command ${cmd}`);
   return 2;
 }
 
-main().then((code) => { process.exitCode = code; });
+main().then((code) => {
+  process.exitCode = code;
+});

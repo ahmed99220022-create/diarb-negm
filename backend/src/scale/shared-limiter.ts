@@ -26,6 +26,17 @@ import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 import { redactLogString } from '../observability';
 
+// Exact desugaring of an async method with no await: the body runs
+// synchronously (atomicity preserved), a throw becomes a rejected
+// promise instead of a sync throw a caller's .catch would miss.
+function settled<T>(fn: () => T): Promise<T> {
+  try {
+    return Promise.resolve(fn());
+  } catch (e) {
+    return Promise.reject(e as Error);
+  }
+}
+
 export interface SharedLimiter {
   /** Count one attempt iff the key is below `limit` in its current
    *  window. true = attempt admitted (and counted); false = refused
@@ -44,7 +55,11 @@ export interface SharedLimiter {
   claimOnce(key: string, ttlMs: number): Promise<boolean>;
 }
 
-interface Entry { count: number; firstAt: number; windowMs: number }
+interface Entry {
+  count: number;
+  firstAt: number;
+  windowMs: number;
+}
 
 export class InProcessSharedLimiter implements SharedLimiter {
   private entries = new Map<string, Entry>();
@@ -58,51 +73,64 @@ export class InProcessSharedLimiter implements SharedLimiter {
   // resolves — concurrent callers in this process still reserve
   // atomically (no await between check and increment), preserving
   // the R3-D123 synchronous-reserve guarantee.
-  async reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
-    const now = this.now();
-    pruneRateLimitMap(this.entries, (e) => this.expired(e));
-    // M4: a NEW key at cap is refused rather than evicting an active
-    // lockout (rotating identifiers must not reset someone else's).
-    if (!rateLimitMapAdmits(this.entries, key, (e) => this.expired(e))) return false;
-    const rec = this.entries.get(key);
-    if (!rec || now - rec.firstAt >= windowMs) {
-      if (limit < 1) return false;
-      this.entries.set(key, { count: 1, firstAt: now, windowMs });
+  reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
+    return settled(() => {
+      const now = this.now();
+      pruneRateLimitMap(this.entries, (e) => this.expired(e));
+      // M4: a NEW key at cap is refused rather than evicting an active
+      // lockout (rotating identifiers must not reset someone else's).
+      if (!rateLimitMapAdmits(this.entries, key, (e) => this.expired(e)))
+        return false;
+      const rec = this.entries.get(key);
+      if (!rec || now - rec.firstAt >= windowMs) {
+        if (limit < 1) return false;
+        this.entries.set(key, { count: 1, firstAt: now, windowMs });
+        return true;
+      }
+      if (rec.count >= limit) return false;
+      rec.count += 1;
+      rec.windowMs = windowMs;
       return true;
-    }
-    if (rec.count >= limit) return false;
-    rec.count += 1;
-    rec.windowMs = windowMs;
-    return true;
+    });
   }
-  async release(key: string): Promise<void> {
-    const rec = this.entries.get(key);
-    if (!rec) return;
-    rec.count -= 1;
-    if (rec.count <= 0) this.entries.delete(key);
+  release(key: string): Promise<void> {
+    return settled(() => {
+      const rec = this.entries.get(key);
+      if (!rec) return;
+      rec.count -= 1;
+      if (rec.count <= 0) this.entries.delete(key);
+    });
   }
-  async clear(key: string): Promise<void> {
-    this.entries.delete(key);
-    this.claims.delete(key);
+  clear(key: string): Promise<void> {
+    return settled(() => {
+      this.entries.delete(key);
+      this.claims.delete(key);
+    });
   }
-  async count(key: string, windowMs: number): Promise<number> {
-    const rec = this.entries.get(key);
-    if (!rec || this.now() - rec.firstAt >= windowMs) return 0;
-    return rec.count;
+  count(key: string, windowMs: number): Promise<number> {
+    return settled(() => {
+      const rec = this.entries.get(key);
+      if (!rec || this.now() - rec.firstAt >= windowMs) return 0;
+      return rec.count;
+    });
   }
-  async claimOnce(key: string, ttlMs: number): Promise<boolean> {
-    const now = this.now();
-    const until = this.claims.get(key);
-    if (until !== undefined && now < until) return false;
-    if (until === undefined && this.claims.size >= 10_000) {
-      for (const [k, v] of this.claims) if (now >= v) this.claims.delete(k);
-      if (this.claims.size >= 10_000) return false; // fail closed at cap
-    }
-    this.claims.set(key, now + ttlMs);
-    return true;
+  claimOnce(key: string, ttlMs: number): Promise<boolean> {
+    return settled(() => {
+      const now = this.now();
+      const until = this.claims.get(key);
+      if (until !== undefined && now < until) return false;
+      if (until === undefined && this.claims.size >= 10_000) {
+        for (const [k, v] of this.claims) if (now >= v) this.claims.delete(k);
+        if (this.claims.size >= 10_000) return false; // fail closed at cap
+      }
+      this.claims.set(key, now + ttlMs);
+      return true;
+    });
   }
   /** Test/ops introspection. */
-  get size(): number { return this.entries.size; }
+  get size(): number {
+    return this.entries.size;
+  }
 }
 
 // Atomic reserve: refuse without counting at/over the limit, count
@@ -135,15 +163,28 @@ export interface LimiterRedis {
 
 export class RedisSharedLimiter implements SharedLimiter {
   private fallback = new InProcessSharedLimiter();
-  constructor(private redis: LimiterRedis, private prefix = 'dn:lim:') {}
+  constructor(
+    private redis: LimiterRedis,
+    private prefix = 'dn:lim:',
+  ) {}
 
   private redisKey(key: string): string {
     return this.prefix + createHash('sha256').update(key).digest('hex');
   }
-  async reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
+  async reserve(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<boolean> {
     try {
       const res = await this.redis.command(
-        'EVAL', RESERVE_LUA, 1, this.redisKey(key), limit, windowMs);
+        'EVAL',
+        RESERVE_LUA,
+        1,
+        this.redisKey(key),
+        limit,
+        windowMs,
+      );
       if (res !== 0 && res !== 1) throw new Error('malformed limiter reply');
       return res === 1;
     } catch {
@@ -156,13 +197,17 @@ export class RedisSharedLimiter implements SharedLimiter {
     await this.fallback.release(key);
     try {
       await this.redis.command('EVAL', RELEASE_LUA, 1, this.redisKey(key));
-    } catch { /* window expiry is the backstop */ }
+    } catch {
+      /* window expiry is the backstop */
+    }
   }
   async clear(key: string): Promise<void> {
     await this.fallback.clear(key);
     try {
       await this.redis.command('DEL', this.redisKey(key));
-    } catch { /* window expiry is the backstop */ }
+    } catch {
+      /* window expiry is the backstop */
+    }
   }
   async count(key: string, windowMs: number): Promise<number> {
     try {
@@ -170,8 +215,10 @@ export class RedisSharedLimiter implements SharedLimiter {
       const n = typeof v === 'string' ? Number(v) : 0;
       // A live Redis answer is authoritative; add any outage-era
       // fallback count so failures recorded locally still budget.
-      return (Number.isFinite(n) && n > 0 ? n : 0)
-        + (await this.fallback.count(key, windowMs));
+      return (
+        (Number.isFinite(n) && n > 0 ? n : 0) +
+        (await this.fallback.count(key, windowMs))
+      );
     } catch {
       return this.fallback.count(key, windowMs);
     }
@@ -179,7 +226,13 @@ export class RedisSharedLimiter implements SharedLimiter {
   async claimOnce(key: string, ttlMs: number): Promise<boolean> {
     try {
       const res = await this.redis.command(
-        'SET', this.redisKey(key), '1', 'PX', ttlMs, 'NX');
+        'SET',
+        this.redisKey(key),
+        '1',
+        'PX',
+        ttlMs,
+        'NX',
+      );
       return res === 'OK';
     } catch {
       return this.fallback.claimOnce(key, ttlMs);
@@ -199,7 +252,10 @@ export class RedisSharedLimiter implements SharedLimiter {
  *  to 1. Any DB failure (pre-migration table missing, outage)
  *  falls back to in-process counting: looser, never absent — the
  *  same contract as the Redis limiter. */
-export type LimiterQuery = (sql: string, params?: unknown[]) => Promise<unknown>;
+export type LimiterQuery = (
+  sql: string,
+  params?: unknown[],
+) => Promise<unknown>;
 
 export class DbSharedLimiter implements SharedLimiter {
   private fallback = new InProcessSharedLimiter();
@@ -212,14 +268,20 @@ export class DbSharedLimiter implements SharedLimiter {
   private fail(e: unknown): void {
     if (!this.warned) {
       this.warned = true;
-      console.error('[auth] DB lockout counter unavailable, in-process fallback:',
-        redactLogString((e as Error)?.message ?? String(e)));
+      console.error(
+        '[auth] DB lockout counter unavailable, in-process fallback:',
+        redactLogString((e as Error)?.message ?? String(e)),
+      );
     }
   }
-  async reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
+  async reserve(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<boolean> {
     if (limit < 1) return false;
     try {
-      const rows = await this.query(
+      const rows = (await this.query(
         `INSERT INTO auth_lockout_counters ("keyHash", "count", "windowStart", "windowMs", "updatedAt")
          VALUES ($1, 1, now(), $3, now())
          ON CONFLICT ("keyHash") DO UPDATE SET
@@ -235,7 +297,7 @@ export class DbSharedLimiter implements SharedLimiter {
             OR auth_lockout_counters."count" < $2
          RETURNING "count"`,
         [this.hash(key), limit, windowMs],
-      ) as unknown[];
+      )) as unknown[];
       return Array.isArray(rows) && rows.length === 1;
     } catch (e) {
       this.fail(e);
@@ -245,37 +307,45 @@ export class DbSharedLimiter implements SharedLimiter {
   async release(key: string): Promise<void> {
     await this.fallback.release(key);
     try {
-      const rows = await this.query(
+      const rows = (await this.query(
         `UPDATE auth_lockout_counters SET "count" = "count" - 1, "updatedAt" = now()
           WHERE "keyHash" = $1 AND "count" > 1 RETURNING "count"`,
         [this.hash(key)],
-      ) as unknown[];
+      )) as unknown[];
       if (!Array.isArray(rows) || rows.length === 0) {
         await this.query(
           `DELETE FROM auth_lockout_counters WHERE "keyHash" = $1 AND "count" <= 1`,
           [this.hash(key)],
         );
       }
-    } catch (e) { this.fail(e); }
+    } catch (e) {
+      this.fail(e);
+    }
   }
   async clear(key: string): Promise<void> {
     await this.fallback.clear(key);
     try {
       await this.query(
-        `DELETE FROM auth_lockout_counters WHERE "keyHash" = $1`, [this.hash(key)]);
-    } catch (e) { this.fail(e); }
+        `DELETE FROM auth_lockout_counters WHERE "keyHash" = $1`,
+        [this.hash(key)],
+      );
+    } catch (e) {
+      this.fail(e);
+    }
   }
   async count(key: string, windowMs: number): Promise<number> {
     try {
-      const rows = await this.query(
+      const rows = (await this.query(
         `SELECT "count" FROM auth_lockout_counters
           WHERE "keyHash" = $1
             AND "windowStart" + make_interval(secs => $2 / 1000.0) > now()`,
         [this.hash(key), windowMs],
-      ) as Array<{ count: number }>;
+      )) as Array<{ count: number }>;
       const n = Array.isArray(rows) && rows[0] ? Number(rows[0].count) : 0;
-      return (Number.isFinite(n) && n > 0 ? n : 0)
-        + (await this.fallback.count(key, windowMs));
+      return (
+        (Number.isFinite(n) && n > 0 ? n : 0) +
+        (await this.fallback.count(key, windowMs))
+      );
     } catch (e) {
       this.fail(e);
       return this.fallback.count(key, windowMs);
@@ -283,7 +353,7 @@ export class DbSharedLimiter implements SharedLimiter {
   }
   async claimOnce(key: string, ttlMs: number): Promise<boolean> {
     try {
-      const rows = await this.query(
+      const rows = (await this.query(
         `INSERT INTO auth_lockout_counters ("keyHash", "count", "windowStart", "windowMs", "updatedAt")
          VALUES ($1, 1, now(), $2, now())
          ON CONFLICT ("keyHash") DO UPDATE SET
@@ -292,7 +362,7 @@ export class DbSharedLimiter implements SharedLimiter {
                  + make_interval(secs => $2 / 1000.0) <= now()
          RETURNING "count"`,
         [this.hash(`claim:${key}`), ttlMs],
-      ) as unknown[];
+      )) as unknown[];
       return Array.isArray(rows) && rows.length === 1;
     } catch (e) {
       this.fail(e);
@@ -312,7 +382,9 @@ let sharedRedis: SharedLimiter | null = null;
 export function sharedLimiter(): SharedLimiter {
   const cfg = resolveScaleConfig();
   if (cfg.rateLimitRedis && cfg.redisUrl) {
-    sharedRedis ??= new RedisSharedLimiter(new RedisRespClient({ url: cfg.redisUrl }));
+    sharedRedis ??= new RedisSharedLimiter(
+      new RedisRespClient({ url: cfg.redisUrl }),
+    );
     return sharedRedis;
   }
   return new InProcessSharedLimiter();

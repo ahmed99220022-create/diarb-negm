@@ -6,11 +6,20 @@ import { prepareNotification } from './notification-copy';
 import { LoggingExceptionFilter } from './http-exception-filter';
 import { applyContentI18n, translateArToEn } from './content-i18n';
 
-const html = readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+const html = readFileSync(
+  join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf8',
+);
 
 describe('notification EN twin', () => {
   it('prepareNotification returns English title/body, Arabic preserved', () => {
-    const p = prepareNotification('u1', 'order', 'تم تأكيد الطلب', 'طلبك في الطريق — المبلغ 250 جنيه', { orderId: 'o1' });
+    const p = prepareNotification(
+      'u1',
+      'order',
+      'تم تأكيد الطلب',
+      'طلبك في الطريق — المبلغ 250 جنيه',
+      { orderId: 'o1' },
+    );
     expect(p.titleAr).toContain('تأكيد');
     expect(p.titleEn).not.toMatch(/[؀-ۿ]/);
     expect(p.bodyEn).not.toMatch(/[؀-ۿ]/);
@@ -18,7 +27,10 @@ describe('notification EN twin', () => {
   });
   it('subscriber pair fills titleEn/bodyEn on a Notification-shaped entity', () => {
     const e: Record<string, unknown> = {
-      titleAr: 'تم إلغاء الحجز', bodyAr: 'حجزك ملغي', titleEn: null, bodyEn: null,
+      titleAr: 'تم إلغاء الحجز',
+      bodyAr: 'حجزك ملغي',
+      titleEn: null,
+      bodyEn: null,
     };
     applyContentI18n(e);
     expect(String(e.titleEn)).not.toMatch(/[؀-ۿ]/);
@@ -32,8 +44,9 @@ describe('notification EN twin', () => {
     expect(sql).toContain('ENABLE ROW LEVEL SECURITY');
     for (const f of ['run-all.sh', 'verify-chain.sh']) {
       const chain = readFileSync(join(mig, f), 'utf8');
-      expect(chain.indexOf('notification-en-columns.sql'))
-        .toBeLessThan(chain.indexOf('rls-deny-all-tables.sql'));
+      expect(chain.indexOf('notification-en-columns.sql')).toBeLessThan(
+        chain.indexOf('rls-deny-all-tables.sql'),
+      );
     }
   });
   it('frontend bell renders notification via dnContentSpan EN twin', () => {
@@ -47,7 +60,11 @@ describe('error EN twin', () => {
     let body: Record<string, unknown> = {};
     const res = {
       setHeader: jest.fn(),
-      status: jest.fn(() => ({ json: (b: Record<string, unknown>) => { body = b; } })),
+      status: jest.fn(() => ({
+        json: (b: Record<string, unknown>) => {
+          body = b;
+        },
+      })),
     };
     const host = {
       switchToHttp: () => ({
@@ -59,13 +76,17 @@ describe('error EN twin', () => {
     return body;
   }
   it('Arabic message unchanged, messageEn added without Arabic', () => {
-    const body = runFilter(new BadRequestException('اكتب سعرًا صحيحًا أكبر من صفر'));
+    const body = runFilter(
+      new BadRequestException('اكتب سعرًا صحيحًا أكبر من صفر'),
+    );
     expect(body.message).toBe('اكتب سعرًا صحيحًا أكبر من صفر');
     expect(String(body.messageEn)).not.toMatch(/[؀-ۿ]/);
     expect(String(body.messageEn).length).toBeGreaterThan(3);
   });
   it('array messages map elementwise', () => {
-    const body = runFilter(new BadRequestException(['رقم الموبايل مطلوب', 'كلمة المرور قصيرة']));
+    const body = runFilter(
+      new BadRequestException(['رقم الموبايل مطلوب', 'كلمة المرور قصيرة']),
+    );
     expect(Array.isArray(body.messageEn)).toBe(true);
     for (const m of body.messageEn as string[]) expect(m).not.toMatch(/[؀-ۿ]/);
   });
@@ -81,7 +102,13 @@ describe('error EN twin', () => {
 
 describe('DICT burn-down', () => {
   it('frequent phrases present', () => {
-    for (const k of ['لا توجد', 'ماقدرناش نلاقي', 'حالة الطلب', 'تم إلغاء الطلب', 'لا توجد مهام توصيل']) {
+    for (const k of [
+      'لا توجد',
+      'ماقدرناش نلاقي',
+      'حالة الطلب',
+      'تم إلغاء الطلب',
+      'لا توجد مهام توصيل',
+    ]) {
       expect(html).toContain(`'${k}':`);
     }
   });
@@ -89,22 +116,35 @@ describe('DICT burn-down', () => {
 
 describe('EN residue next chunk (largest surfaces)', () => {
   const m = html.match(/var DICT = (\{[\s\S]*?\n\});/);
-  // eslint-disable-next-line no-eval
-  const DICT: Record<string, string> = eval('(' + (m as RegExpMatchArray)[1] + ')');
+  const DICT = eval('(' + (m as RegExpMatchArray)[1] + ')') as Record<
+    string,
+    string
+  >;
   const KEYS = Object.keys(DICT).sort((a, b) => b.length - a.length);
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const RES = KEYS.filter((k) => k.length >= 3 && /\s/.test(k))
-    .map((k) => ({ k, re: new RegExp('(?<![\u0600-\u06FF])' + esc(k) + '(?![\u0600-\u06FF])', 'g') }));
+  const RES = KEYS.filter((k) => k.length >= 3 && /\s/.test(k)).map((k) => ({
+    k,
+    re: new RegExp(
+      '(?<![\u0600-\u06FF])' + esc(k) + '(?![\u0600-\u06FF])',
+      'g',
+    ),
+  }));
   const tr = (s: string) => {
     if (s in DICT) return DICT[s];
     let out = s;
-    for (const { k, re } of RES) if (out.includes(k)) out = out.replace(re, DICT[k]);
+    for (const { k, re } of RES)
+      if (out.includes(k)) out = out.replace(re, DICT[k]);
     return out;
   };
   it.each([
-    'رسوم التوصيل (ج.م)', '10 صباحًا — 10 مساءً', 'إدارة الأقسام',
-    'طلبات الخدمات المنزلية', 'جاري تحميل الكوبونات من المنصة…',
-    'إجمالي العمولات', 'حفظ إعدادات المنصة', 'تتبع الطلب',
+    'رسوم التوصيل (ج.م)',
+    '10 صباحًا — 10 مساءً',
+    'إدارة الأقسام',
+    'طلبات الخدمات المنزلية',
+    'جاري تحميل الكوبونات من المنصة…',
+    'إجمالي العمولات',
+    'حفظ إعدادات المنصة',
+    'تتبع الطلب',
     'لا تملك صلاحية عرض قائمة الدخل (يلزم budget.view) — اطلبها من مالك المنصة.',
     'ماقدرناش نحمّل بيانات التحويل لهذا الطلب/الحجز — أعد المحاولة بعد لحظات.',
   ])('fully translates %s', (s) => {
@@ -116,7 +156,27 @@ describe('EN residue next chunk (largest surfaces)', () => {
   });
   it('next chunk: dict grew past 6500 entries, samples fully translate', () => {
     expect(Object.keys(DICT).length).toBeGreaterThanOrEqual(8600);
-    for (const s of ['مهام نشطة', 'حجز طاولة', 'بحث بالصوت', 'التقارير والإحصاءات', 'مسح منتج', 'صلاحية غير كافية', 'إغلاق كل الأجهزة التانية', 'الأماكن والمناطق', 'هتدفع كام وامتى؟', 'رقم الطلب / الحجز', 'كاش بالكامل عند الحضور', 'توصيل إلى عنواني', 'حفظ رقمي ومتابعة الطلب', 'تم اعتماد مسؤول التوصيل.', 'إعدادات المدينة تُحفظ من قسم «إعدادات المدينة والرسوم» في لوحة الإدارة.', 'تفعيل تنبيهات واتساب', 'لا توجد أصناف في هذا الطلب.', 'التقارير المالية', 'تم حفظ سياسة الاسترجاع — الحدود والنص المعتمد يسريان على طول على الحجوزات الجديدة.']) {
+    for (const s of [
+      'مهام نشطة',
+      'حجز طاولة',
+      'بحث بالصوت',
+      'التقارير والإحصاءات',
+      'مسح منتج',
+      'صلاحية غير كافية',
+      'إغلاق كل الأجهزة التانية',
+      'الأماكن والمناطق',
+      'هتدفع كام وامتى؟',
+      'رقم الطلب / الحجز',
+      'كاش بالكامل عند الحضور',
+      'توصيل إلى عنواني',
+      'حفظ رقمي ومتابعة الطلب',
+      'تم اعتماد مسؤول التوصيل.',
+      'إعدادات المدينة تُحفظ من قسم «إعدادات المدينة والرسوم» في لوحة الإدارة.',
+      'تفعيل تنبيهات واتساب',
+      'لا توجد أصناف في هذا الطلب.',
+      'التقارير المالية',
+      'تم حفظ سياسة الاسترجاع — الحدود والنص المعتمد يسريان على طول على الحجوزات الجديدة.',
+    ]) {
       expect(tr(s)).not.toMatch(/[\u0600-\u06FF]/);
     }
   });

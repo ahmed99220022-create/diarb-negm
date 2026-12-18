@@ -14,26 +14,44 @@ import { ALL_ENTITIES } from './entities';
 
 describe('R-17 timestamptz rule (fix round 15)', () => {
   it('no instant column is a naive timestamp', async () => {
-    const ds = new DataSource({ type: 'postgres', entities: ALL_ENTITIES, synchronize: false });
+    const ds = new DataSource({
+      type: 'postgres',
+      entities: ALL_ENTITIES,
+      synchronize: false,
+    });
     // buildMetadatas is protected on the type: reach it through a cast.
     // It needs no connection — it only resolves the decorator metadata
     // against the Postgres driver.
-    await (ds as unknown as { buildMetadatas(): Promise<void> }).buildMetadatas();
+    await (
+      ds as unknown as { buildMetadatas(): Promise<void> }
+    ).buildMetadatas();
     const naive: string[] = [];
     const wrongAudit: string[] = [];
     let timestamptz = 0;
     for (const meta of ds.entityMetadatas) {
       for (const col of meta.columns) {
-        if (col.type === 'timestamp') naive.push(`${meta.name}.${col.propertyName}`);
+        if (col.type === 'timestamp')
+          naive.push(`${meta.name}.${col.propertyName}`);
         if (col.type === 'timestamptz') timestamptz += 1;
-        if ((col.isCreateDate || col.isUpdateDate) && col.type !== 'timestamptz') {
-          wrongAudit.push(`${meta.name}.${col.propertyName} is ${col.type}`);
+        if (
+          (col.isCreateDate || col.isUpdateDate) &&
+          col.type !== 'timestamptz'
+        ) {
+          wrongAudit.push(
+            `${meta.name}.${col.propertyName} is ${typeof col.type === 'string' ? col.type : '(non-string)'}`,
+          );
         }
         // Instant-valued columns end in "At" (paidAt, confirmedAt, …).
         // Calendar days (type 'date': startsAt/endsAt/hireDate/…) are
         // strings, not instants, and are excluded by the type check.
-        if (col.propertyName.endsWith('At') && col.type !== 'date' && col.type !== 'timestamptz') {
-          wrongAudit.push(`${meta.name}.${col.propertyName} is ${col.type}`);
+        if (
+          col.propertyName.endsWith('At') &&
+          col.type !== 'date' &&
+          col.type !== 'timestamptz'
+        ) {
+          wrongAudit.push(
+            `${meta.name}.${col.propertyName} is ${typeof col.type === 'string' ? col.type : '(non-string)'}`,
+          );
         }
       }
     }
@@ -111,7 +129,16 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // attemptAt/reviewedAt/createdAt/updatedAt — all explicit
     // timestamptz in entities.ts and translation-lifecycle.sql,
     // no naive timestamp among them (naive/wrongAudit above).
-    expect(timestamptz).toBe(237);
+    // + 2 gap ops F (2026-12-17): escalationNotifiedAt on
+    // SubscriptionPaymentReceipt + AdCampaign = 239.
+    // + 7 gap-ops escalation stamps (2026-12-17), all explicit
+    // timestamptz: Vendor.pendingEscalatedAt, Booking.
+    // pastDueRemindedAt/pastDueEscalatedAt, SupportTicket.
+    // pendingEscalatedAt, VendorTeamInvitation.pendingEscalatedAt,
+    // CompanyTask.pendingEscalatedAt, AdCampaign.
+    // pendingEscalatedAt = 246 (naive/wrongAudit above stay empty).
+    // + 1 RC-F1 SettlementLine.createdAt = 247.
+    expect(timestamptz).toBe(247);
     await ds.destroy().catch(() => undefined);
   });
 });

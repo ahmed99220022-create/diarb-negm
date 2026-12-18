@@ -6,6 +6,7 @@
 // /month rate, order-number prefix). Proper names stay Arabic.
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import * as vm from 'vm';
 
 const html = readFileSync(
   join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -15,10 +16,16 @@ const seg = html.slice(
   html.indexOf('var DICT = {'),
   html.indexOf("var lang = 'ar';"),
 );
-// eslint-disable-next-line @typescript-eslint/no-implied-eval
-const { translateString } = new Function(
-  seg + '; return { translateString: translateString };',
-)() as { translateString: (s: string) => string };
+interface I18nSandbox extends vm.Context {
+  translateString?: (s: string) => string;
+}
+const sandbox: I18nSandbox = {};
+vm.createContext(sandbox);
+vm.runInContext(seg, sandbox);
+if (!sandbox.translateString) {
+  throw new Error('frontend translateString not found');
+}
+const translateString: (s: string) => string = sandbox.translateString;
 
 const AR = /[\u0600-\u06FF]/;
 
@@ -32,7 +39,10 @@ describe('EN residue all-screens — captured strings fully translate', () => {
     ['توثيق نشاطي ', 'Verify my business '],
     ['0 شهر', '0 months'],
     // vendor / employee / company / courier intros
-    ['النشاط المعروض — عندك 14 أنشطة', 'Displayed business — you have 14 businesses'],
+    [
+      'النشاط المعروض — عندك 14 أنشطة',
+      'Displayed business — you have 14 businesses',
+    ],
     ['نشاطك: ', 'Your business: '],
     [
       '. كل تعديلاتك هنا تنعكس على طول في واجهة التصفح وتُحفظ على المنصة.',

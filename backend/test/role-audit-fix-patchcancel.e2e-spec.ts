@@ -29,15 +29,52 @@
 // - PATCH-cancel detaches the delivery task (coordinator follow-up
 //   on the adjacent gap): a confirmed COD order's pool job is
 //   cancelled and the courier freed, exactly like POST /cancel.
+
+/**
+ * Shape of the JSON objects this suite reads from the API: every field
+ * the suite touches, typed as the suite uses it. List endpoints return
+ * ApiBody[] (cast at the call site); nested objects reuse this shape.
+ */
+interface ApiBody {
+  [key: string]: unknown;
+  amount: number;
+  balance: number;
+  code: string;
+  courierId: string | null;
+  groupOrderIds: string[];
+  id: string;
+  items: ApiBody[];
+  length: number;
+  nameAr: string;
+  onlinePayableTotal: number;
+  orderDeleted: boolean;
+  orderId: string;
+  orderNumber: string;
+  paymentStatus: string;
+  payoutState: string;
+  perVendor: ApiBody[];
+  refund: ApiBody;
+  requestNumber: string;
+  rule: string;
+  status: string;
+  token: string;
+  total: number;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -46,25 +83,27 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
@@ -73,41 +112,61 @@ let receiptSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001', seedPassword());
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = (vendors.body as unknown as ApiBody[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  )!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiBody[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  )!;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
 
-async function makeOrder(token: string, vendorId: string, productId: string, method: string) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  method: string,
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery',
+    paymentMethod: method,
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
@@ -115,11 +174,18 @@ async function makeOrder(token: string, vendorId: string, productId: string, met
   return body;
 }
 
-async function makePaidOrder(customerToken: string, vTok: string, vendorId: string, productId: string) {
+async function makePaidOrder(
+  customerToken: string,
+  vTok: string,
+  vendorId: string,
+  productId: string,
+) {
   const order = await makeOrder(customerToken, vendorId, productId, 'instapay');
   const rn = `RPC-${Date.now()}-${receiptSeq++}`;
   const sub = await req('POST', `/orders/${order.id}/receipt`, customerToken, {
-    method: 'instapay', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
+    method: 'instapay',
+    receiptNumber: rn,
+    amount: Number(order.onlinePayableTotal),
   });
   expect([200, 201]).toContain(sub.status);
   expect(sub.body.paymentStatus).toBe('receipt_submitted');
@@ -133,17 +199,21 @@ async function makePaidOrder(customerToken: string, vTok: string, vendorId: stri
 async function refundsMine(token: string) {
   const r = await req('GET', '/refunds/mine', token);
   expect(r.status).toBe(200);
-  const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+  const list = Array.isArray(r.body)
+    ? (r.body as unknown as ApiBody[])
+    : (r.body.items ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return list;
 }
 
 async function refundsAll(admin: string) {
   const r = await req('GET', '/refunds', admin);
   expect(r.status).toBe(200);
-  const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
+  const list = Array.isArray(r.body)
+    ? (r.body as unknown as ApiBody[])
+    : (r.body.items ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return list;
 }
 
 describe('Role-audit fix round — PATCH-cancel creates a refund request', () => {
@@ -152,15 +222,25 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makePaidOrder(customer.token, vTok, vendor.id, product.id);
+    const order = await makePaidOrder(
+      customer.token,
+      vTok,
+      vendor.id,
+      product.id,
+    );
     const paidTotal = Number(order.total);
     expect(paidTotal).toBeGreaterThan(0);
 
     // Refund loop §1 — a reason is mandatory for cancelling a paid order.
-    const noReason = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    const noReason = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'cancelled',
+    });
     expect(noReason.status).toBe(400);
 
-    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled', reason: 'المنتج خلص من المخزن' });
+    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'cancelled',
+      reason: 'المنتج خلص من المخزن',
+    });
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
     // The reply carries the refund block, like POST /cancel does.
@@ -174,7 +254,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     // The customer sees it in their own refunds list, with the
     // order-number snapshot.
     const mine = await refundsMine(customer.token);
-    const rf = mine.find((r: any) => r.orderId === order.id);
+    const rf = mine.find((r: ApiBody) => r.orderId === order.id)!;
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(paidTotal);
     expect(rf.status).toBe('approved');
@@ -185,11 +265,15 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(rf.payoutState).toBe('awaiting_vendor_payment');
     // And the owner sees it in the platform-wide list.
     const all = await refundsAll(admin);
-    expect(all.some((r: any) => r.requestNumber === rf.requestNumber)).toBe(true);
+    expect(all.some((r: ApiBody) => r.requestNumber === rf.requestNumber)).toBe(
+      true,
+    );
     // And the wallet actually holds the money for this vendor.
     const w = await req('GET', '/wallet/mine', customer.token);
     expect(w.status).toBe(200);
-    const pv = (w.body.perVendor || []).find((p: any) => p.vendorId === vendor.id);
+    const pv = (w.body.perVendor || []).find(
+      (p: ApiBody) => p.vendorId === vendor.id,
+    )!;
     expect(pv).toBeTruthy();
     expect(Number(pv.balance)).toBe(paidTotal);
   }, 120000);
@@ -198,10 +282,17 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'cash_on_delivery');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'cash_on_delivery',
+    );
     expect(order.paymentStatus).not.toBe('paid');
 
-    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'cancelled',
+    });
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
     expect(cancel.body.refund).toBeTruthy();
@@ -211,7 +302,7 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     expect(cancel.body.refund.requestNumber).toBeTruthy();
 
     const mine = await refundsMine(customer.token);
-    const rf = mine.find((r: any) => r.orderId === order.id);
+    const rf = mine.find((r: ApiBody) => r.orderId === order.id)!;
     expect(rf).toBeTruthy();
     expect(Number(rf.amount)).toBe(0);
     expect(rf.status).toBe('rejected');
@@ -223,19 +314,30 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
-    const order = await makePaidOrder(customer.token, vTok, vendor.id, product.id);
+    const order = await makePaidOrder(
+      customer.token,
+      vTok,
+      vendor.id,
+      product.id,
+    );
 
-    const first = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled', reason: 'المنتج خلص من المخزن' });
+    const first = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'cancelled',
+      reason: 'المنتج خلص من المخزن',
+    });
     expect([200, 201]).toContain(first.status);
     expect(first.body.refund?.requestNumber).toBeTruthy();
-    const second = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled', reason: 'مرة تانية' });
+    const second = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'cancelled',
+      reason: 'مرة تانية',
+    });
     expect([200, 201]).toContain(second.status);
     expect(second.body.status).toBe('cancelled');
     // No refund block on the no-op second cancel.
     expect(second.body.refund).toBeFalsy();
 
     const mine = await refundsMine(customer.token);
-    const rows = mine.filter((r: any) => r.orderId === order.id);
+    const rows = mine.filter((r: ApiBody) => r.orderId === order.id);
     expect(rows.length).toBe(1);
     expect(rows[0].requestNumber).toBe(first.body.refund.requestNumber);
   }, 120000);
@@ -245,25 +347,42 @@ describe('Role-audit fix round — PATCH-cancel creates a refund request', () =>
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'cash_on_delivery');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'cash_on_delivery',
+    );
     // Confirming a COD order puts it into the courier pool — the
     // delivery task is created by setOrderStatus itself.
-    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'confirmed',
+    });
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.status).toBe('confirmed');
 
     async function taskForOrder() {
       const r = await req('GET', '/deliveries', admin);
       expect(r.status).toBe(200);
-      const list = Array.isArray(r.body) ? r.body : (r.body.items ?? []);
-      return list.find((d: any) => d.orderId === order.id
-        || (Array.isArray(d.groupOrderIds) && d.groupOrderIds.includes(order.id)));
+      const list = Array.isArray(r.body)
+        ? (r.body as unknown as ApiBody[])
+        : (r.body.items ?? []);
+      return list.find(
+        (d: ApiBody) =>
+          d.orderId === order.id ||
+          (Array.isArray(d.groupOrderIds) &&
+            d.groupOrderIds.includes(order.id)),
+      )!;
     }
     const before = await taskForOrder();
     expect(before).toBeTruthy();
-    expect(['pending', 'accepted', 'picked_up', 'on_way']).toContain(before.status);
+    expect(['pending', 'accepted', 'picked_up', 'on_way']).toContain(
+      before.status,
+    );
 
-    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'cancelled' });
+    const cancel = await req('PATCH', `/orders/${order.id}/status`, vTok, {
+      status: 'cancelled',
+    });
     expect([200, 201]).toContain(cancel.status);
     expect(cancel.body.status).toBe('cancelled');
 

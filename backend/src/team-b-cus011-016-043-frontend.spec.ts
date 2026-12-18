@@ -38,32 +38,85 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-function makeCtx(over: any = {}): any {
-  const ctx: any = {
+type TeamBCtx = {
+  [key: string]: unknown;
+  window: TeamBCtx & { scrollTo: () => void };
+  __dnOfferCoupons?: unknown;
+  __dnGuestGateAction?: string;
+  renderOffersPage: () => string;
+  renderGuestGatePage: () => string;
+  renderEstateInquiryPage: () => string;
+  dnGuestGateAfterSignIn: () => boolean;
+  dnEstateInquiryDraft: (id: string) => { msg: string };
+};
+function makeCtx(over: Record<string, unknown> = {}): TeamBCtx {
+  const ctx = {
     console,
     S: {
       products: [
-        { id: 'p1', biz: 'b1', name: 'Synthetic offer', price: 80, oldPrice: 100 },
+        {
+          id: 'p1',
+          biz: 'b1',
+          name: 'Synthetic offer',
+          price: 80,
+          oldPrice: 100,
+        },
         { id: 'p2', biz: 'b1', name: 'No discount', price: 50, oldPrice: 50 },
-        { id: 'p3', biz: 'b2', name: 'Suspended biz offer', price: 10, oldPrice: 20 },
+        {
+          id: 'p3',
+          biz: 'b2',
+          name: 'Suspended biz offer',
+          price: 10,
+          oldPrice: 20,
+        },
       ],
       subs: { b1: { status: 'paid' }, b2: { status: 'paid' } },
       listings: [
-        { id: 'lst1', serverAdId: 'ad-1', kind: 'estate', type: 'شقة للبيع', title: 'Synthetic flat', price: 900000, size: 120, areaName: 'وسط البلد', desc: 'desc', features: 'feat', owner: 'Advertiser', mine: false },
-        { id: 'lst2', kind: 'estate', type: 'أرض للبيع', title: 'Local land', price: 100, areaName: 'x', desc: 'd', owner: 'Someone', mine: false },
+        {
+          id: 'lst1',
+          serverAdId: 'ad-1',
+          kind: 'estate',
+          type: 'شقة للبيع',
+          title: 'Synthetic flat',
+          price: 900000,
+          size: 120,
+          areaName: 'وسط البلد',
+          desc: 'desc',
+          features: 'feat',
+          owner: 'Advertiser',
+          mine: false,
+        },
+        {
+          id: 'lst2',
+          kind: 'estate',
+          type: 'أرض للبيع',
+          title: 'Local land',
+          price: 100,
+          areaName: 'x',
+          desc: 'd',
+          owner: 'Someone',
+          mine: false,
+        },
       ],
     },
     view: { page: 'offers' },
-    dnPick: (ar: string, _en: string) => ar,
-    esc: (v: any) => String(v == null ? '' : v),
-    escU: (v: any) => String(v == null ? '' : v),
-    escJs: (v: any) => String(v == null ? '' : v),
-    egp: (n: any) => Number(n) + ' ج.م',
+    dnPick: (ar: string, _en: string) => {
+      void _en;
+      return ar;
+    },
+    esc: (v: string | number | null | undefined) => String(v == null ? '' : v),
+    escU: (v: string | number | null | undefined) => String(v == null ? '' : v),
+    escJs: (v: string | number | null | undefined) =>
+      String(v == null ? '' : v),
+    egp: (n: unknown) => Number(n) + ' ج.م',
     icon: () => '',
     prodVisible: () => true,
     qtyOut: () => false,
-    bizOf: (id: string) => (id === 'b1' ? { id, name: 'Biz One', active: true } : { id, name: 'Biz Two', active: false }),
-    prodCard: (p: any) => '<article>' + p.name + '</article>',
+    bizOf: (id: string) =>
+      id === 'b1'
+        ? { id, name: 'Biz One', active: true }
+        : { id, name: 'Biz Two', active: false },
+    prodCard: (p: { name: string }) => '<article>' + p.name + '</article>',
     apiGet: () => Promise.resolve([]),
     apiPost: () => Promise.resolve({}),
     dnCatalogReady: () => true,
@@ -74,18 +127,21 @@ function makeCtx(over: any = {}): any {
     toast: () => undefined,
     toastSticky: () => undefined,
     render: () => undefined,
-    srvErrMsg: (_e: any, fb: string) => fb,
+    srvErrMsg: (_e: unknown, fb: string) => fb,
     closeModal: () => undefined,
     pushNavState: () => undefined,
     openLogin: () => undefined,
     openRegister: () => undefined,
     document: { getElementById: () => null },
     ...over,
-  };
-  ctx.window = ctx;
+  } as unknown as TeamBCtx;
+  ctx.window = ctx as TeamBCtx & { scrollTo: () => void };
   ctx.window.scrollTo = () => undefined;
   vm.createContext(ctx);
-  const block = slice('function goOffers(){', '/* ================= «سلاتي المحفوظة»');
+  const block = slice(
+    'function goOffers(){',
+    '/* ================= «سلاتي المحفوظة»',
+  );
   vm.runInContext(block, ctx);
   return ctx;
 }
@@ -94,21 +150,42 @@ describe('CUS-011: #offers is a real offers screen, not categories', () => {
   it('routes parse with their own identity', () => {
     const tabs = slice('function dnScreenTabs(kind){', 'function pushNavState');
     const src = slice('function parseNavHash(h){', 'function dnScreenCid');
-    const ctx: any = vm.createContext({ console });
-    vm.runInContext(tabs + src, ctx);
+    const rawCtx = vm.createContext({ console });
+    vm.runInContext(tabs + src, rawCtx);
+    const ctx = rawCtx as unknown as {
+      parseNavHash: (h: string) => Record<string, unknown>;
+    };
     expect(ctx.parseNavHash('#offers')).toMatchObject({ page: 'offers' });
-    expect(ctx.parseNavHash('#guest-gate')).toMatchObject({ page: 'guest-gate' });
-    expect(ctx.parseNavHash('#estate-inquiry/lst1')).toMatchObject({ page: 'estate-inquiry', listing: 'lst1' });
+    expect(ctx.parseNavHash('#guest-gate')).toMatchObject({
+      page: 'guest-gate',
+    });
+    expect(ctx.parseNavHash('#estate-inquiry/lst1')).toMatchObject({
+      page: 'estate-inquiry',
+      listing: 'lst1',
+    });
     expect(HTML).toContain("if(view.page==='offers') return '#offers';");
-    expect(HTML).toContain("if(view.page==='offers') return renderOffersPage();");
+    expect(HTML).toContain(
+      "if(view.page==='offers') return renderOffersPage();",
+    );
     expect(HTML).toContain('onclick="goOffers()"');
   });
 
   it('renders discounted products with discount/terms/period + active coupons, no categories', () => {
     const ctx = makeCtx();
     ctx.__dnOfferCoupons = {
-      loading: false, at: Date.now(), error: null,
-      data: [{ code: 'SYN10', type: 'pct', value: 10, vendorId: null, description: 'Synthetic terms', expiresAt: '2027-01-31T00:00:00.000Z' }],
+      loading: false,
+      at: Date.now(),
+      error: null,
+      data: [
+        {
+          code: 'SYN10',
+          type: 'pct',
+          value: 10,
+          vendorId: null,
+          description: 'Synthetic terms',
+          expiresAt: '2027-01-31T00:00:00.000Z',
+        },
+      ],
     };
     const h = ctx.renderOffersPage();
     expect(h).toContain('العروض والخصومات الحقيقية');
@@ -128,7 +205,12 @@ describe('CUS-011: #offers is a real offers screen, not categories', () => {
 
   it('empty offers/coupons are honest, never substituted with categories', () => {
     const ctx = makeCtx({ S: { products: [], subs: {}, listings: [] } });
-    ctx.__dnOfferCoupons = { loading: false, at: Date.now(), error: null, data: [] };
+    ctx.__dnOfferCoupons = {
+      loading: false,
+      at: Date.now(),
+      error: null,
+      data: [],
+    };
     const h = ctx.renderOffersPage();
     expect(h).toContain('مفيش خصومات منتجات سارية دلوقتي');
     expect(h).toContain('مفيش كوبونات مفعّلة دلوقتي');
@@ -142,7 +224,10 @@ describe('CUS-016: guest gate screen, no auto-execute after sign-in', () => {
     expect(HTML).toContain('window.__dnGuestGateAction = String(action');
     expect(HTML).toContain('تسجيل الدخول مش هينفّذ');
     // no stored callback anywhere in the gate mechanism
-    const block = slice('function goOffers(){', '/* ================= «سلاتي المحفوظة»');
+    const block = slice(
+      'function goOffers(){',
+      '/* ================= «سلاتي المحفوظة»',
+    );
     expect(block).not.toMatch(/__dnGuestGateAction\s*\(/);
     expect(block).not.toContain('pendingAction');
   });
@@ -177,7 +262,10 @@ describe('CUS-043: estate inquiry only, never the add-listing form', () => {
   it('listing card carries the inquiry entry; inquiry page has no listing-form fields', () => {
     expect(HTML).toContain('استفسر عن العقار');
     expect(HTML).toContain("goEstateInquiry(\\''+escJs(l.id)+'\\')");
-    const ctx = makeCtx({ accountActive: () => true, view: { page: 'estate-inquiry', listing: 'lst1' } });
+    const ctx = makeCtx({
+      accountActive: () => true,
+      view: { page: 'estate-inquiry', listing: 'lst1' },
+    });
     const h = ctx.renderEstateInquiryPage();
     expect(h).toContain('استفسار عن عقار');
     expect(h).toContain('Synthetic flat');
@@ -201,7 +289,10 @@ describe('CUS-043: estate inquiry only, never the add-listing form', () => {
   });
 
   it('listing without a server advertiser: honest contact-only, no fake send', () => {
-    const ctx = makeCtx({ accountActive: () => true, view: { page: 'estate-inquiry', listing: 'lst2' } });
+    const ctx = makeCtx({
+      accountActive: () => true,
+      view: { page: 'estate-inquiry', listing: 'lst2' },
+    });
     const h = ctx.renderEstateInquiryPage();
     expect(h).toContain('مش مربوط بمعلن');
     expect(h).toContain('إظهار رقم التواصل');
@@ -209,7 +300,10 @@ describe('CUS-043: estate inquiry only, never the add-listing form', () => {
   });
 
   it('submit posts to the existing ad-reply endpoint and guards double-send', () => {
-    const block = slice('function submitEstateInquiry(listingId){', 'function renderEstateInquiryPage(){');
+    const block = slice(
+      'function submitEstateInquiry(listingId){',
+      'function renderEstateInquiryPage(){',
+    );
     expect(block).toContain("apiPost('/ads/' + l.serverAdId + '/reply'");
     expect(block).toContain('if(d.sending || d.sent) return;');
     expect(block).toContain('مش هيتبعت لوحده');

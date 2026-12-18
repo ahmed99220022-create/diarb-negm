@@ -19,9 +19,23 @@
 // مدفوع: المترجم هو قاموس content-i18n المحلي.
 import { createHash } from 'crypto';
 import {
-  CONTENT_I18N_PAIRS, detectContentLang, ensureLocalTranslation,
-  translateArToEn, translateEnToAr,
+  CONTENT_I18N_PAIRS,
+  detectContentLang,
+  ensureLocalTranslation,
+  translateArToEn,
+  translateEnToAr,
 } from './content-i18n';
+
+/** Scalar text: strings/numbers/booleans stringify, objects never
+ *  become '[object Object]' (quality batch 12). */
+function scalarText(v: unknown): string {
+  return typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'boolean' ||
+    typeof v === 'bigint'
+    ? String(v)
+    : '';
+}
 
 export type TranslationStatus = 'pending' | 'completed' | 'failed' | 'stale';
 export type TranslationLang = 'ar' | 'en';
@@ -30,6 +44,8 @@ export interface TranslationRecord {
   entityTable: string;
   entityId: string | null;
   field: string;
+  /** خاصية المصدر على الكيان (للمطابقة مع الصف الحالي في DB). */
+  sourceField?: string;
   sourceText: string;
   sourceLang: TranslationLang;
   targetLang: TranslationLang;
@@ -46,17 +62,27 @@ export interface TranslationRecord {
 }
 
 export function sourceVersionOf(sourceText: string): string {
-  return createHash('sha256').update(String(sourceText ?? ''), 'utf8').digest('hex');
+  return createHash('sha256')
+    .update(String(sourceText ?? ''), 'utf8')
+    .digest('hex');
 }
 
 function base(
-  partial: Partial<TranslationRecord> & Pick<TranslationRecord,
-    'entityTable' | 'field' | 'sourceText' | 'sourceLang' | 'targetLang'>,
+  partial: Partial<TranslationRecord> &
+    Pick<
+      TranslationRecord,
+      'entityTable' | 'field' | 'sourceText' | 'sourceLang' | 'targetLang'
+    >,
 ): TranslationRecord {
   return {
-    entityId: null, translatedText: null, status: 'pending',
-    manual: false, attemptAt: new Date(), failureReason: null,
-    reviewedBy: null, reviewedAt: null,
+    entityId: null,
+    translatedText: null,
+    status: 'pending',
+    manual: false,
+    attemptAt: new Date(),
+    failureReason: null,
+    reviewedBy: null,
+    reviewedAt: null,
     ...partial,
     sourceVersion: sourceVersionOf(partial.sourceText),
   };
@@ -70,36 +96,50 @@ export function beginTranslation(
 }
 
 export function completeTranslation(
-  rec: TranslationRecord, translatedText: string, at = new Date(),
+  rec: TranslationRecord,
+  translatedText: string,
+  at = new Date(),
 ): TranslationRecord {
   const text = String(translatedText ?? '').trim();
   if (!text && rec.sourceText.trim()) {
     return failTranslation(rec, 'empty_translation_result', at);
   }
   return {
-    ...rec, status: 'completed', translatedText: text || null,
-    attemptAt: at, failureReason: null,
+    ...rec,
+    status: 'completed',
+    translatedText: text || null,
+    attemptAt: at,
+    failureReason: null,
     sourceVersion: sourceVersionOf(rec.sourceText),
   };
 }
 
 /** الفشل لا يُخفى: الحالة والسبب والوقت محفوظين ومعروضين لصاحبه. */
 export function failTranslation(
-  rec: TranslationRecord, reason: string, at = new Date(),
+  rec: TranslationRecord,
+  reason: string,
+  at = new Date(),
 ): TranslationRecord {
   return {
-    ...rec, status: 'failed', attemptAt: at,
+    ...rec,
+    status: 'failed',
+    attemptAt: at,
     failureReason: String(reason || 'translation_failed').slice(0, 500),
   };
 }
 
 /** تعديل الأصل بعد بناء الترجمة => stale (الترجمة لنسخة أقدم). */
 export function markStaleIfSourceChanged(
-  rec: TranslationRecord, currentSourceText: string,
+  rec: TranslationRecord,
+  currentSourceText: string,
 ): TranslationRecord {
   if (sourceVersionOf(currentSourceText) === rec.sourceVersion) return rec;
   if (rec.status === 'pending') {
-    return { ...rec, sourceText: currentSourceText, sourceVersion: sourceVersionOf(currentSourceText) };
+    return {
+      ...rec,
+      sourceText: currentSourceText,
+      sourceVersion: sourceVersionOf(currentSourceText),
+    };
   }
   return { ...rec, status: 'stale' };
 }
@@ -107,8 +147,12 @@ export function markStaleIfSourceChanged(
 /** صاحب المحتوى المخول يراجع ويعدل: تعديله يدوي ومكتمل لنسخة
  *  الأصل الحالية، ولا يُمسح تلقائيًا بعد كده. غير المخول يُرفض. */
 export function applyOwnerTranslationEdit(
-  rec: TranslationRecord, editorId: string, ownerId: string,
-  newText: string, currentSourceText: string, at = new Date(),
+  rec: TranslationRecord,
+  editorId: string,
+  ownerId: string,
+  newText: string,
+  currentSourceText: string,
+  at = new Date(),
 ): TranslationRecord {
   if (!editorId || editorId !== ownerId) {
     throw new Error('translation_edit_forbidden');
@@ -116,17 +160,23 @@ export function applyOwnerTranslationEdit(
   const text = String(newText ?? '').trim();
   if (!text) throw new Error('translation_edit_empty');
   return {
-    ...rec, sourceText: currentSourceText,
+    ...rec,
+    sourceText: currentSourceText,
     sourceVersion: sourceVersionOf(currentSourceText),
-    translatedText: text, status: 'completed', manual: true,
-    attemptAt: at, failureReason: null,
-    reviewedBy: editorId, reviewedAt: at,
+    translatedText: text,
+    status: 'completed',
+    manual: true,
+    attemptAt: at,
+    failureReason: null,
+    reviewedBy: editorId,
+    reviewedAt: at,
   };
 }
 
 /** محاولة توليد محلية كاملة: pending -> completed | failed. */
 export function attemptLocalTranslation(
-  p: Parameters<typeof base>[0], at = new Date(),
+  p: Parameters<typeof base>[0],
+  at = new Date(),
 ): TranslationRecord {
   const rec = beginTranslation(p);
   // إعادة محاولة تلقائية بسلسلة ensureLocalTranslation: قاموس،
@@ -139,7 +189,11 @@ export function attemptLocalTranslation(
     try {
       return completeTranslation(rec, p.sourceText, at);
     } catch {
-      return failTranslation(rec, e instanceof Error ? e.message : 'translation_failed', at);
+      return failTranslation(
+        rec,
+        e instanceof Error ? e.message : 'translation_failed',
+        at,
+      );
     }
   }
 }
@@ -149,7 +203,9 @@ export type TranslationDisplayPolicy = 'current' | 'original' | 'hide';
 export function resolveDisplayPolicy(
   env: NodeJS.ProcessEnv = process.env,
 ): TranslationDisplayPolicy {
-  const v = String(env.TRANSLATION_DISPLAY_POLICY ?? '').trim().toLowerCase();
+  const v = String(env.TRANSLATION_DISPLAY_POLICY ?? '')
+    .trim()
+    .toLowerCase();
   // افتراضي الباشمهندس أحمد: الأصل مع توضيح لغته. ضبط صريح بس
   // يقدر يغيره، وأي قيمة غلط ترجع للافتراضي مش لسلوك قديم.
   return v === 'current' || v === 'hide' ? v : 'original';
@@ -162,7 +218,8 @@ export function resolveDisplayPolicy(
  * الحقيقية راجعة دايمًا — لا تتنكر في صورة completed.
  */
 export function originalLanguageLabel(
-  sourceLang: TranslationLang, viewerLang: TranslationLang,
+  sourceLang: TranslationLang,
+  viewerLang: TranslationLang,
 ): string {
   if (sourceLang === 'ar') {
     return viewerLang === 'en' ? '(Original in Arabic)' : '(الأصل بالعربية)';
@@ -174,23 +231,41 @@ export function resolveTranslationDisplay(
   rec: TranslationRecord,
   policy: TranslationDisplayPolicy = resolveDisplayPolicy(),
 ): {
-  text: string; status: TranslationStatus;
+  text: string;
+  status: TranslationStatus;
   shownAs: 'translation' | 'original' | 'hidden';
-  label: string | null; sourceLang: TranslationLang;
+  label: string | null;
+  sourceLang: TranslationLang;
   targetLang: TranslationLang;
 } {
-  const base = { status: rec.status, sourceLang: rec.sourceLang, targetLang: rec.targetLang };
+  const base = {
+    status: rec.status,
+    sourceLang: rec.sourceLang,
+    targetLang: rec.targetLang,
+  };
   if (rec.status === 'completed' && rec.translatedText) {
-    return { ...base, text: rec.translatedText, shownAs: 'translation', label: null };
+    return {
+      ...base,
+      text: rec.translatedText,
+      shownAs: 'translation',
+      label: null,
+    };
   }
   if (policy === 'hide' && rec.status !== 'stale') {
     return { ...base, text: '', shownAs: 'hidden', label: null };
   }
   if (policy === 'current' && rec.translatedText) {
-    return { ...base, text: rec.translatedText, shownAs: 'translation', label: null };
+    return {
+      ...base,
+      text: rec.translatedText,
+      shownAs: 'translation',
+      label: null,
+    };
   }
   return {
-    ...base, text: rec.sourceText, shownAs: 'original',
+    ...base,
+    text: rec.sourceText,
+    shownAs: 'original',
     label: originalLanguageLabel(rec.sourceLang, rec.targetLang),
   };
 }
@@ -212,46 +287,126 @@ export function describeContentTranslations(
   const entityId = typeof entity.id === 'string' ? entity.id : null;
   for (const [primaryKey, enKey] of CONTENT_I18N_PAIRS) {
     const arKey = primaryKey.endsWith('Ar') ? primaryKey : `${primaryKey}Ar`;
-    if (!(enKey in entity) && !(primaryKey in entity) && !(arKey in entity)) continue;
-    const ar = String(entity[arKey] ?? entity[primaryKey] ?? '').trim();
-    const en = String(entity[enKey] ?? '').trim();
-    const oldAr = old ? String(old[arKey] ?? old[primaryKey] ?? '').trim() : '';
-    const oldEn = old ? String(old[enKey] ?? '').trim() : '';
+    if (!(enKey in entity) && !(primaryKey in entity) && !(arKey in entity))
+      continue;
+    const ar = scalarText(entity[arKey] ?? entity[primaryKey]).trim();
+    const en = scalarText(entity[enKey]).trim();
+    const oldAr = old ? scalarText(old[arKey] ?? old[primaryKey]).trim() : '';
+    const oldEn = old ? scalarText(old[enKey]).trim() : '';
     const sides: Array<{
-      field: string; source: string; sourceLang: TranslationLang;
-      targetLang: TranslationLang; translated: string;
-      oldSource: string; oldTranslated: string;
+      field: string;
+      sourceField: string;
+      source: string;
+      sourceLang: TranslationLang;
+      targetLang: TranslationLang;
+      translated: string;
+      oldSource: string;
+      oldTranslated: string;
     }> = [
-      { field: enKey, source: ar, sourceLang: 'ar', targetLang: 'en', translated: en, oldSource: oldAr, oldTranslated: oldEn },
-      { field: arKey, source: en, sourceLang: 'en', targetLang: 'ar', translated: ar, oldSource: oldEn, oldTranslated: oldAr },
+      {
+        field: enKey,
+        sourceField: entity[arKey] != null ? arKey : primaryKey,
+        source: ar,
+        sourceLang: 'ar',
+        targetLang: 'en',
+        translated: en,
+        oldSource: oldAr,
+        oldTranslated: oldEn,
+      },
+      {
+        field: arKey,
+        sourceField: enKey,
+        source: en,
+        sourceLang: 'en',
+        targetLang: 'ar',
+        translated: ar,
+        oldSource: oldEn,
+        oldTranslated: oldAr,
+      },
     ];
     for (const s of sides) {
       if (!s.source && !s.translated) continue;
       // الجهة اللي هي الأصل نفسه (نفس اللغة) مش ترجمة.
-      if (s.source && detectContentLang(s.source) === s.targetLang
-        && s.translated === s.source) continue;
+      if (
+        s.source &&
+        detectContentLang(s.source) === s.targetLang &&
+        s.translated === s.source
+      )
+        continue;
       if (!s.source) continue;
-      const manual = !!s.translated && !!old
-        && s.translated === s.oldTranslated
-        && s.translated !== (s.targetLang === 'en'
-          ? translateArToEn(s.oldSource) : translateEnToAr(s.oldSource));
+      // يدوية = الترجمة الموجودة مش ناتج المولد للأصل الحالي:
+      // صاحب المحتوى كتبها/عدلها بنفسه (عند الإنشاء أو في حفظ
+      // التعديل نفسه أو ثابتة من قبل). قبل إصلاح 2026-12-17 كان
+      // كشف اليدوي يشترط ثباتها من الصف القديم، فحفظ تعديل
+      // المالك نفسه كان يُسجل manual=false (ثبت باختبار تكامل
+      // على PG حقيقية: translation-lifecycle-integration).
+      const generatedNow =
+        s.targetLang === 'en'
+          ? translateArToEn(s.source)
+          : translateEnToAr(s.source);
+      const generatedOld =
+        s.targetLang === 'en'
+          ? translateArToEn(s.oldSource)
+          : translateEnToAr(s.oldSource);
+      // مصدر غير قابل للترجمة (تنوين وحده مثلًا): المولد يرجع
+      // فاضيًا وسلسلة الأمان ترجع الأصل أو نطقه الوهمي («An»).
+      // ده ليس ترجمة مكتملة ولا تعديلًا يدويًا — failed صريحة
+      // بسببها، والعرض يرجع للأصل مع لافتة لغته.
+      const emptyResult =
+        !!s.source &&
+        !generatedNow.trim() &&
+        (!s.translated ||
+          s.translated === s.source ||
+          s.translated ===
+            ensureLocalTranslation(s.source, s.targetLang).trim());
+      const manual =
+        !emptyResult &&
+        !!s.translated &&
+        s.translated !== generatedNow &&
+        (!old ||
+          s.translated !== s.oldTranslated ||
+          s.translated !== generatedOld);
       let rec = base({
-        entityTable, entityId, field: s.field, sourceText: s.source,
-        sourceLang: s.sourceLang, targetLang: s.targetLang,
-        translatedText: s.translated || null, manual, attemptAt: at,
+        entityTable,
+        entityId,
+        field: s.field,
+        sourceField: s.sourceField,
+        sourceText: s.source,
+        sourceLang: s.sourceLang,
+        targetLang: s.targetLang,
+        translatedText: s.translated || null,
+        manual,
+        attemptAt: at,
       });
-      if (!s.translated) {
-        const attempt = attemptLocalTranslation({
-          entityTable, entityId, field: s.field, sourceText: s.source,
-          sourceLang: s.sourceLang, targetLang: s.targetLang,
-        }, at);
-        rec = attempt.status === 'failed'
-          ? attempt
-          : { ...rec, status: 'pending' };
+      if (emptyResult) {
+        rec = failTranslation(
+          { ...rec, translatedText: null, manual: false },
+          'empty_translation_result',
+          at,
+        );
+      } else if (!s.translated) {
+        // sourceField يفضل محفوظًا حتى في failed: حارس مطابقة
+        // الصف الحالي في المشترك يحتاجه، وبدونه كانت حالة الفشل
+        // لكيان بلا updatedAt تُرفض بصمت بدل ما تُسجل بسببها.
+        const attempt = attemptLocalTranslation(
+          {
+            entityTable,
+            entityId,
+            field: s.field,
+            sourceField: s.sourceField,
+            sourceText: s.source,
+            sourceLang: s.sourceLang,
+            targetLang: s.targetLang,
+          },
+          at,
+        );
+        rec =
+          attempt.status === 'failed' ? attempt : { ...rec, status: 'pending' };
       } else if (manual && old && s.source !== s.oldSource) {
         // يدوية مبنية على نسخة أصل أقدم: stale ببصمة النسخة القديمة.
         rec = {
-          ...rec, status: 'stale',
+          ...rec,
+          status: 'stale',
           sourceVersion: sourceVersionOf(s.oldSource),
         };
       } else {

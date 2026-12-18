@@ -21,24 +21,42 @@ const details = { instapay: 'x@instapay' };
 const enabledAll = ['cash_on_delivery', 'instapay'] as never;
 
 describe('deposit bounds apply to any stored deposit value', () => {
-  it.each([null, undefined, 'online_full', 'cash_full', 'split_cash', 'split_online'])(
-    'mode %s rejects deposit 5 and 200000',
-    (mode) => {
-      expect(() => validateVendorPaymentPolicy(mode, 5, details, enabledAll)).toThrow(/عربون/);
-      expect(() => validateVendorPaymentPolicy(mode, 200000, details, enabledAll)).toThrow(/عربون/);
-      expect(() => validateVendorPaymentPolicy(mode, 'abc', details, enabledAll)).toThrow(/عربون/);
-    },
-  );
+  it.each([
+    null,
+    undefined,
+    'online_full',
+    'cash_full',
+    'split_cash',
+    'split_online',
+  ])('mode %s rejects deposit 5 and 200000', (mode) => {
+    expect(() =>
+      validateVendorPaymentPolicy(mode, 5, details, enabledAll),
+    ).toThrow(/عربون/);
+    expect(() =>
+      validateVendorPaymentPolicy(mode, 200000, details, enabledAll),
+    ).toThrow(/عربون/);
+    expect(() =>
+      validateVendorPaymentPolicy(mode, 'abc', details, enabledAll),
+    ).toThrow(/عربون/);
+  });
   it('in-bounds deposit passes in every mode; null stays no-deposit', () => {
     for (const mode of [null, 'online_full', 'cash_full', 'split_online']) {
-      expect(() => validateVendorPaymentPolicy(mode, 10, details, enabledAll)).not.toThrow();
-      expect(() => validateVendorPaymentPolicy(mode, 100000, details, enabledAll)).not.toThrow();
+      expect(() =>
+        validateVendorPaymentPolicy(mode, 10, details, enabledAll),
+      ).not.toThrow();
+      expect(() =>
+        validateVendorPaymentPolicy(mode, 100000, details, enabledAll),
+      ).not.toThrow();
     }
-    expect(() => validateVendorPaymentPolicy('online_full', null, details, enabledAll)).not.toThrow();
+    expect(() =>
+      validateVendorPaymentPolicy('online_full', null, details, enabledAll),
+    ).not.toThrow();
     expect(() => validateVendorPaymentPolicy(null, null, {}, [])).not.toThrow();
   });
   it('split still requires a deposit at all', () => {
-    expect(() => validateVendorPaymentPolicy('split_cash', null, details, enabledAll)).toThrow(/عربون/);
+    expect(() =>
+      validateVendorPaymentPolicy('split_cash', null, details, enabledAll),
+    ).toThrow(/عربون/);
   });
 });
 
@@ -46,25 +64,82 @@ const rep = {
   today: { revenue: 100.1, orders: 2, bookings: 1 },
   week: { revenue: 300, orders: 5, bookings: 2 },
   all: { revenue: 1000.55, orders: 9, bookings: 4 },
-  byVendor: [{
-    vendorName: '=SUM(A1:A2)', ownerName: 'أحمد', ownerTitle: 'صاحب النشاط',
-    categoryName: 'مطاعم', revenueModel: 'both', revenue: 600.25, orders: 5,
-    bookings: 2, commissions: 60.03, refunds: 10, refundsOwed: 5,
-    pendingOwed: 2.5, netDue: 595.25,
-  }, {
-    vendorName: 'نشاط ب', ownerName: null, ownerTitle: null,
-    categoryName: 'ملاعب', revenueModel: 'subscription', revenue: 400.3,
-    orders: 4, bookings: 2, commissions: 0, refunds: 0, refundsOwed: 0,
-    pendingOwed: 0, netDue: 400.3,
-  }],
+  byVendor: [
+    {
+      vendorName: '=SUM(A1:A2)',
+      ownerName: 'أحمد',
+      ownerTitle: 'صاحب النشاط',
+      categoryName: 'مطاعم',
+      revenueModel: 'both',
+      revenue: 600.25,
+      orders: 5,
+      bookings: 2,
+      commissions: 60.03,
+      refunds: 10,
+      refundsOwed: 5,
+      pendingOwed: 2.5,
+      netDue: 595.25,
+    },
+    {
+      vendorName: 'نشاط ب',
+      ownerName: null,
+      ownerTitle: null,
+      categoryName: 'ملاعب',
+      revenueModel: 'subscription',
+      revenue: 400.3,
+      orders: 4,
+      bookings: 2,
+      commissions: 0,
+      refunds: 0,
+      refundsOwed: 0,
+      pendingOwed: 0,
+      netDue: 400.3,
+    },
+  ],
   totals: {
-    revenue: 1000.55, orders: 9, bookings: 4, commissions: 60.03,
-    refunds: 10, refundsOwed: 5, pendingOwed: 2.5, netDue: 995.55,
+    revenue: 1000.55,
+    orders: 9,
+    bookings: 4,
+    commissions: 60.03,
+    refunds: 10,
+    refundsOwed: 5,
+    pendingOwed: 2.5,
+    netDue: 995.55,
   },
   byModel: {
-    subscription: { vendorCount: 1, revenue: 400.3, orders: 4, bookings: 2, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 400.3 },
-    commission: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 },
-    both: { vendorCount: 1, revenue: 600.25, orders: 5, bookings: 2, commissions: 60.03, refunds: 10, refundsOwed: 5, pendingOwed: 2.5, netDue: 595.25 },
+    subscription: {
+      vendorCount: 1,
+      revenue: 400.3,
+      orders: 4,
+      bookings: 2,
+      commissions: 0,
+      refunds: 0,
+      refundsOwed: 0,
+      pendingOwed: 0,
+      netDue: 400.3,
+    },
+    commission: {
+      vendorCount: 0,
+      revenue: 0,
+      orders: 0,
+      bookings: 0,
+      commissions: 0,
+      refunds: 0,
+      refundsOwed: 0,
+      pendingOwed: 0,
+      netDue: 0,
+    },
+    both: {
+      vendorCount: 1,
+      revenue: 600.25,
+      orders: 5,
+      bookings: 2,
+      commissions: 60.03,
+      refunds: 10,
+      refundsOwed: 5,
+      pendingOwed: 2.5,
+      netDue: 595.25,
+    },
   },
 };
 
@@ -88,8 +163,29 @@ describe('revenue report export rows reconcile with the screen object', () => {
       week: { revenue: 0, orders: 0, bookings: 0 },
       all: { revenue: 0, orders: 0, bookings: 0 },
       byVendor: [],
-      totals: { revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 },
-      byModel: { subscription: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 } },
+      totals: {
+        revenue: 0,
+        orders: 0,
+        bookings: 0,
+        commissions: 0,
+        refunds: 0,
+        refundsOwed: 0,
+        pendingOwed: 0,
+        netDue: 0,
+      },
+      byModel: {
+        subscription: {
+          vendorCount: 0,
+          revenue: 0,
+          orders: 0,
+          bookings: 0,
+          commissions: 0,
+          refunds: 0,
+          refundsOwed: 0,
+          pendingOwed: 0,
+          netDue: 0,
+        },
+      },
     };
     const csv = reportRowsToCsv(revenueReportRows(zero));
     expect(csv).toContain('0.00');
@@ -102,18 +198,35 @@ describe('revenue report export rows reconcile with the screen object', () => {
     expect(csv).not.toContain(',=SUM');
   });
   it('endpoints + frontend buttons exist with the reports permission', () => {
-    const admin = fs.readFileSync(path.join(__dirname, 'admin/admin.module.ts'), 'utf8');
+    const admin = fs.readFileSync(
+      path.join(__dirname, 'admin/admin.module.ts'),
+      'utf8',
+    );
     expect(admin).toContain("@Get('reports/revenue.csv')");
     expect(admin).toContain("@Get('reports/revenue.xlsx')");
-    const fe = fs.readFileSync(path.join(__dirname, '../../frontend/index.html'), 'utf8');
+    const fe = fs.readFileSync(
+      path.join(__dirname, '../../frontend/index.html'),
+      'utf8',
+    );
     expect(fe).toContain('w14ReportsExportRevenueCSV()');
     expect(fe).toContain('w14ReportsExportRevenueXlsx()');
     expect(fe).toContain("'تصدير الإيرادات CSV':'Export revenue CSV'");
     // XLSX downloads must be real zip bytes, not JSON-serialised Buffer.
-    expect(admin).toContain('new StreamableFile(await this.svc.bookingsCountsXlsx');
-    expect(admin).toContain('new StreamableFile(await this.svc.revenueReportXlsx');
-    const fin = fs.readFileSync(path.join(__dirname, 'finance/finance.module.ts'), 'utf8');
-    for (const m of ['exportReportXlsx', 'exportLedgerXlsx', 'exportCostsXlsx']) {
+    expect(admin).toContain(
+      'new StreamableFile(await this.svc.bookingsCountsXlsx',
+    );
+    expect(admin).toContain(
+      'new StreamableFile(await this.svc.revenueReportXlsx',
+    );
+    const fin = fs.readFileSync(
+      path.join(__dirname, 'finance/finance.module.ts'),
+      'utf8',
+    );
+    for (const m of [
+      'exportReportXlsx',
+      'exportLedgerXlsx',
+      'exportCostsXlsx',
+    ]) {
       expect(fin).toContain(`new StreamableFile(await this.svc.${m}`);
     }
   });

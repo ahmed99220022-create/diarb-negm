@@ -7,7 +7,11 @@
 // بيئة إضافية — مع ملاحظة أن تدوير JWT_SECRET وقتها يبطل فك التشفير
 // ويتطلب إعادة لصق بيانات البوابة (fail-closed).
 import {
-  createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes,
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  hkdfSync,
+  randomBytes,
 } from 'crypto';
 
 export interface CardGatewayCredentials {
@@ -41,10 +45,15 @@ export function cardGatewayMasterKey(
   if (dedicated) return parseKeyMaterial(dedicated);
   const jwt = (env.JWT_SECRET ?? '').trim();
   if (jwt.length < 32) return null;
-  return Buffer.from(hkdfSync(
-    'sha256', Buffer.from(jwt, 'utf8'),
-    Buffer.from('diarb-negm', 'utf8'), AAD, 32,
-  ));
+  return Buffer.from(
+    hkdfSync(
+      'sha256',
+      Buffer.from(jwt, 'utf8'),
+      Buffer.from('diarb-negm', 'utf8'),
+      AAD,
+      32,
+    ),
+  );
 }
 
 export function encryptCardGatewayCredentials(
@@ -54,13 +63,20 @@ export function encryptCardGatewayCredentials(
   const key = cardGatewayMasterKey(env);
   if (!key) throw new Error('card-gateway-encryption-key-missing');
   const nonce = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: 16 });
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, {
+    authTagLength: 16,
+  });
   cipher.setAAD(AAD);
   const ct = Buffer.concat([
-    cipher.update(Buffer.from(JSON.stringify(creds), 'utf8')), cipher.final(),
+    cipher.update(Buffer.from(JSON.stringify(creds), 'utf8')),
+    cipher.final(),
   ]);
-  return ['v1', nonce.toString('base64'), ct.toString('base64'),
-    cipher.getAuthTag().toString('base64')].join('.');
+  return [
+    'v1',
+    nonce.toString('base64'),
+    ct.toString('base64'),
+    cipher.getAuthTag().toString('base64'),
+  ].join('.');
 }
 
 export function decryptCardGatewayCredentials(
@@ -74,18 +90,29 @@ export function decryptCardGatewayCredentials(
     const [v, nonceB64, ctB64, tagB64] = blob.split('.');
     if (v !== 'v1' || !nonceB64 || !ctB64 || !tagB64) return null;
     const decipher = createDecipheriv(
-      'aes-256-gcm', key, Buffer.from(nonceB64, 'base64'),
+      'aes-256-gcm',
+      key,
+      Buffer.from(nonceB64, 'base64'),
       { authTagLength: 16 },
     );
     decipher.setAAD(AAD);
     decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
     const pt = Buffer.concat([
-      decipher.update(Buffer.from(ctB64, 'base64')), decipher.final(),
+      decipher.update(Buffer.from(ctB64, 'base64')),
+      decipher.final(),
     ]);
-    const parsed = JSON.parse(pt.toString('utf8'));
-    if (!parsed || typeof parsed.provider !== 'string') return null;
+    const parsed: unknown = JSON.parse(pt.toString('utf8'));
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof (parsed as { provider?: unknown }).provider !== 'string'
+    ) {
+      return null;
+    }
     return parsed as CardGatewayCredentials;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 /** بصمة غير سرية لربط نتيجة اختبار الاتصال بنفس البيانات بالضبط. */
@@ -93,5 +120,7 @@ export function cardGatewayCredentialsFingerprint(
   creds: CardGatewayCredentials,
 ): string {
   return createHash('sha256')
-    .update(JSON.stringify(creds)).digest('hex').slice(0, 24);
+    .update(JSON.stringify(creds))
+    .digest('hex')
+    .slice(0, 24);
 }

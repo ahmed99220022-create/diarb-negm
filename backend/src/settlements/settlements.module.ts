@@ -1,60 +1,230 @@
-// Financial settlements (R35 F-LocalOnly, D-71).
+// Financial settlements (R35 F-LocalOnly, D-71; RC-F1 2026-12-18).
 //
-// The owner finance tab (createSettlement/markSettlementPaid) created
-// S.settlements rows locally only — the "settled / deducted from dues"
-// claim never reached the server and evaporated on reload. A settlement
-// is the owner's record that a vendor's net dues for a period were paid
-// out: one open-or-paid row per vendor + period (the old local M17
-// duplicate rule, now enforced server-side). The amounts are the
-// snapshot the owner settled on; the server validates the vendor
-// exists and the no-duplicate rule — it does not recompute dues (dues
-// logic lives in the subscriptions ledger).
+// A settlement is the owner's record that a vendor's net dues for a
+// period were paid out: one open-or-paid row per vendor + period.
+// RC-F1: the amounts are RECOMPUTED BY THE SERVER — client-sent
+// sales/refundsAmt/net are ignored (they were stored verbatim before,
+// so a fake net was accepted as money owed). Canonical balance:
+//   net = Σpaid (orderMoney/bookingMoney, finance-buckets)
+//       − Σapproved refunds
+//       − max(0, commissionAccrued − commissionPaid)
+//           (PeopleService.subscriptionSummary — the ONE commission
+//            truth; no second formula is copied here)
+//       − Σprior paid settlements − Σreview-reserved settlements.
+// Source rows are cumulative up to periodEnd (Cairo day) when dates
+// are given; prior/reserved deductions are what make each new
+// settlement the incremental balance, so no pound is settled twice.
+// DECISION (documented): subscription dues owed are NOT deducted —
+// the subscription is a separate ledger the vendor pays on its own
+// schedule (statements/reminders/suspension); netting it into a
+// payout would silently forgive arrears. Only commission owed is
+// netted, per the approved RC-F1 formula.
+// Every component is a signed settlement_lines row; their canonical
+// SHA-256 fingerprint is re-verified at mark-paid (source changed →
+// Arabic 409, delete + recreate). Audit rows are written inside the
+// same transaction as create/mark-paid/delete; the vendor
+// notification fires only after commit.
 import {
-  Module, Injectable, Controller, Get, Post, Delete, Param, Body,
-  UseGuards, NotFoundException, ConflictException, BadRequestException,
-  ForbiddenException, ValidationPipe,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Delete,
+  Param,
+  Body,
+  UseGuards,
+  NotFoundException,
+  ConflictException,
+  BadRequestException,
+  ForbiddenException,
+  ValidationPipe,
+  Optional,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, MinLength, Min, Max, MaxLength } from 'class-validator';
+import { Repository, DataSource, EntityManager } from 'typeorm';
+import { createHash } from 'crypto';
+import {
+  IsString,
+  IsOptional,
+  IsNumber,
+  MinLength,
+  Min,
+  Max,
+  MaxLength,
+} from 'class-validator';
 import { assertMoneyNotNegative } from '../update-whitelist';
-import { Settlement, Vendor, User, AuditLog, Notification } from '../entities';
+import {
+  Settlement,
+  SettlementLine,
+  Vendor,
+  User,
+  AuditLog,
+  Notification,
+  Order,
+  Booking,
+  RefundRequest,
+} from '../entities';
+import { orderMoney, bookingMoney } from '../finance/finance-buckets';
+import { PeopleModule, PeopleService } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
 import { prepareNotification } from '../notification-copy';
-import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
+import {
+  dispatchWorkMirror,
+  stampNotificationEventKey,
+} from '../company-notify';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions, assertNotSelfDealing } from '../rbac';
-import { assertMoneyCap } from '../input-limits';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  assertOwnerOrGranted,
+  effectivePermissions,
+  assertNotSelfDealing,
+} from '../rbac';
+import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { round2 } from '../money';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateSettlementDto {
   @IsString() @MaxLength(128) vendorId!: string;
-  @IsString() @MinLength(1) @MaxLength(64) period!: string;
+  /** RC-F1: period label is optional when periodStart/periodEnd are
+   *  given (derived as 'start..end'); one of the two shapes is
+   *  required, enforced in the service with an Arabic 400. */
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(64) period?: string;
+  /** Cairo calendar days 'YYYY-MM-DD', both or neither. */
+  @IsOptional() @IsString() @MaxLength(10) periodStart?: string;
+  @IsOptional() @IsString() @MaxLength(10) periodEnd?: string;
+  // RC-F1: sales/refundsAmt/net below are IGNORED by the server
+  // (recomputed from source rows). They stay in the DTO only so old
+  // clients keep validating; sign/cap are still checked so garbage
+  // input is an honest Arabic 400, never silently stored.
   // R4-D461+D462: settlement amounts are money — never negative,
   // never above the decimal(10,2) ceiling.
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' })
-  @Min(0, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) sales?: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
-  @Min(0, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) refundsAmt?: number;
-  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' }) @Max(99999999.99) net?: number;
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' },
+  )
+  @Min(0, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' })
+  @Max(99999999.99)
+  sales?: number;
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' },
+  )
+  @Min(0, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
+  @Max(99999999.99)
+  refundsAmt?: number;
+  @IsOptional()
+  @IsNumber(
+    { maxDecimalPlaces: 2 },
+    { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' },
+  )
+  @Max(99999999.99)
+  net?: number;
 }
 
-function presentSettlement(s: Settlement) {
+const CALC_VERSION = 1;
+/** Approved-refund statuses — same set PeopleService/finance use. */
+const APPROVED_REFUND_STATUSES = [
+  'approved',
+  'cash_pending_admin',
+  'settled_cash',
+  'settled_wallet',
+  'settled_customer',
+  'disputed',
+];
+
+const dayOf = (v: Date | string | null | undefined): string | null =>
+  v ? (v instanceof Date ? v.toISOString() : v).slice(0, 10) : null;
+
+/** Cairo calendar day of a timestamp ('YYYY-MM-DD'), for the
+ *  periodEnd cutoff — a row created late on the last Cairo day is
+ *  inside the period even though its UTC day may differ. */
+function cairoDay(v: Date | string | null | undefined): string | null {
+  if (!v) return null;
+  const d = v instanceof Date ? v : new Date(v);
+  if (Number.isNaN(d.getTime())) return dayOf(v);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+interface CalcLine {
+  kind: string;
+  sourceType: string | null;
+  sourceId: string | null;
+  amount: number;
+}
+
+interface SettlementCalc {
+  sales: number;
+  refundsAmt: number;
+  commissionAmt: number;
+  net: number;
+  lines: CalcLine[];
+  fingerprint: string;
+}
+
+/** Canonical SHA-256 over the signed source lines (sorted, piastre-
+ *  exact strings) + vendor/period/version. Any source change —
+ *  new/changed order, refund, commission payment, another
+ *  settlement paid/reserved — changes the fingerprint. */
+function fingerprintOf(
+  vendorId: string,
+  periodStart: string | null,
+  periodEnd: string | null,
+  lines: CalcLine[],
+): string {
+  const canonical = {
+    v: CALC_VERSION,
+    vendorId,
+    periodStart,
+    periodEnd,
+    lines: [...lines]
+      .sort((a, b) =>
+        `${a.kind}:${a.sourceId ?? ''}`.localeCompare(
+          `${b.kind}:${b.sourceId ?? ''}`,
+        ),
+      )
+      .map((l) => [l.kind, l.sourceType, l.sourceId, l.amount.toFixed(2)]),
+  };
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+function presentSettlement(s: Settlement, lines?: CalcLine[]) {
   return {
-    id: s.id, vendorId: s.vendorId, period: s.period,
-    sales: Number(s.sales), refundsAmt: Number(s.refundsAmt), net: Number(s.net),
-    status: s.status, createdBy: s.createdBy ?? null,
-    paidDate: s.paidDate ?? null, paidBy: s.paidBy ?? null,
-    createdAt: s.createdAt, updatedAt: s.updatedAt,
+    id: s.id,
+    vendorId: s.vendorId,
+    period: s.period,
+    periodStart: dayOf(s.periodStart),
+    periodEnd: dayOf(s.periodEnd),
+    sales: Number(s.sales),
+    refundsAmt: Number(s.refundsAmt),
+    commissionAmt: s.commissionAmt == null ? null : Number(s.commissionAmt),
+    net: Number(s.net),
+    fingerprint: s.fingerprint ?? null,
+    calcVersion: s.calcVersion ?? null,
+    ...(lines ? { lines } : {}),
+    status: s.status,
+    createdBy: s.createdBy ?? null,
+    paidDate: s.paidDate ?? null,
+    paidBy: s.paidBy ?? null,
+    createdAt: s.createdAt,
+    updatedAt: s.updatedAt,
   };
 }
 
@@ -69,8 +239,213 @@ export class SettlementsService {
     // Appended last: existing positional constructions in specs
     // keep working; Nest resolves by type/decorator either way.
     private push: PushService,
-    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    @InjectRepository(Notification)
+    private notifications: Repository<Notification>,
+    // RC-F1: canonical commission truth. Optional only so legacy unit
+    // fakes constructing the service positionally keep working; in
+    // the real module PeopleModule always provides it, and a missing
+    // provider deducts 0 commission rather than inventing a formula.
+    @Optional() private people?: PeopleService,
   ) {}
+
+  /** RC-F1 canonical recalculation inside the caller's transaction.
+   *  See the file header for the formula and the subscription-dues
+   *  decision. `excludeSettlementId` is the settlement being
+   *  re-verified at mark-paid (it must not reserve against itself). */
+  private async computeSettlement(
+    tx: EntityManager,
+    vendor: Vendor,
+    periodStart: string | null,
+    periodEnd: string | null,
+    excludeSettlementId?: string,
+  ): Promise<SettlementCalc> {
+    const within = (at: Date | string | null | undefined) => {
+      if (!periodEnd) return true;
+      const d = cairoDay(at);
+      return !d || d <= periodEnd;
+    };
+    const refundRows = await tx
+      .getRepository(RefundRequest)
+      .find({ where: { vendorId: vendor.id } });
+    const approved = refundRows.filter((r) =>
+      APPROVED_REFUND_STATUSES.includes(r.status),
+    );
+    const refundByKey = new Map<
+      string,
+      { amount: number; originalTotal: number | null }
+    >();
+    for (const r of approved) {
+      const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
+      const prev = refundByKey.get(key);
+      refundByKey.set(key, {
+        amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
+        originalTotal:
+          prev?.originalTotal != null
+            ? prev.originalTotal
+            : r.originalTotal != null
+              ? Number(r.originalTotal)
+              : null,
+      });
+    }
+    const lines: CalcLine[] = [];
+    let sales = 0;
+    const orders = await tx
+      .getRepository(Order)
+      .find({ where: { vendorId: vendor.id } });
+    for (const o of orders) {
+      if (!within(o.createdAt)) continue;
+      const refundEntry = refundByKey.get(`o:${o.id}`);
+      // commissionRate/Accrues are 0/false here on purpose: paid is
+      // what this line needs; commission owed comes once, canonically,
+      // from PeopleService below — never per-line a second time.
+      const m = orderMoney({
+        status: o.status,
+        paymentMethod: o.paymentMethod ?? null,
+        paymentStatus: o.paymentStatus,
+        total: Number(o.total),
+        subtotal: Number(o.subtotal),
+        cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+        approvedRefundAmount: refundEntry?.amount ?? 0,
+        paidTotal: refundEntry?.originalTotal ?? undefined,
+        paymentModeSnapshot: o.paymentModeSnapshot ?? null,
+        amountDueNow: o.amountDueNow ?? null,
+        balanceDue: o.balanceDue ?? null,
+        commissionRate: 0,
+        commissionAccrues: false,
+      });
+      if (m.paid > 0) {
+        sales = round2(sales + m.paid);
+        lines.push({
+          kind: 'order_paid',
+          sourceType: 'order',
+          sourceId: o.id,
+          amount: m.paid,
+        });
+      }
+    }
+    const bookings = await tx
+      .getRepository(Booking)
+      .find({ where: { vendorId: vendor.id } });
+    for (const b of bookings) {
+      if (!within(b.createdAt)) continue;
+      const m = bookingMoney({
+        status: b.status,
+        paymentStatus: b.paymentStatus,
+        totalPrice: Number(b.totalPrice),
+        paidAmount: Number(b.paidAmount ?? 0),
+        approvedRefundAmount: refundByKey.get(`b:${b.id}`)?.amount ?? 0,
+        paymentMethod: b.paymentMethod ?? null,
+        balanceMethod: b.balanceMethod ?? null,
+        paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+        paidCashAmount: Number(b.paidCashAmount ?? 0),
+        commissionRate: 0,
+        commissionAccrues: false,
+      });
+      if (m.paid > 0) {
+        sales = round2(sales + m.paid);
+        lines.push({
+          kind: 'booking_paid',
+          sourceType: 'booking',
+          sourceId: b.id,
+          amount: m.paid,
+        });
+      }
+    }
+    let refundsAmt = 0;
+    for (const r of approved) {
+      if (!within(r.createdAt)) continue;
+      const amount = Math.max(0, round2(Number(r.amount ?? 0)));
+      if (amount <= 0) continue;
+      refundsAmt = round2(refundsAmt + amount);
+      lines.push({
+        kind: 'refund_approved',
+        sourceType: 'refund',
+        sourceId: r.id,
+        amount: -amount,
+      });
+    }
+    let commissionAmt = 0;
+    if (this.people) {
+      const summary = await this.people.subscriptionSummary(
+        vendor,
+        null,
+        null,
+        { mgr: tx, afterCommit: [] },
+      );
+      commissionAmt = Math.max(
+        0,
+        round2(
+          Number(summary.commissionAccrued ?? 0) -
+            Number(summary.commissionPaid ?? 0),
+        ),
+      );
+    }
+    if (commissionAmt > 0)
+      lines.push({
+        kind: 'commission_owed',
+        sourceType: 'commission',
+        sourceId: vendor.id,
+        amount: -commissionAmt,
+      });
+    const prior = await tx
+      .getRepository(Settlement)
+      .find({ where: { vendorId: vendor.id } });
+    for (const s of prior) {
+      if (excludeSettlementId && s.id === excludeSettlementId) continue;
+      const amount = round2(Number(s.net ?? 0));
+      if (amount === 0) continue;
+      if (s.status === 'paid')
+        lines.push({
+          kind: 'prior_paid_settlement',
+          sourceType: 'settlement',
+          sourceId: s.id,
+          amount: -amount,
+        });
+      else if (s.status === 'review')
+        lines.push({
+          kind: 'review_reserved',
+          sourceType: 'settlement',
+          sourceId: s.id,
+          amount: -amount,
+        });
+    }
+    const net = round2(lines.reduce((a, l) => a + l.amount, 0));
+    return {
+      sales,
+      refundsAmt,
+      commissionAmt,
+      net,
+      lines,
+      fingerprint: fingerprintOf(vendor.id, periodStart, periodEnd, lines),
+    };
+  }
+
+  /** Audit row inside the caller's transaction (atomic with the
+   *  money change — a settlement can never exist unaudited). */
+  private async auditTx(
+    tx: EntityManager,
+    actorId: string,
+    action: string,
+    resourceId: string,
+    resourceName: string,
+    details: Record<string, unknown>,
+  ) {
+    const actor = await tx
+      .getRepository(User)
+      .findOne({ where: { id: actorId } });
+    const repo = tx.getRepository(AuditLog);
+    await repo.save(
+      repo.create({
+        actorId,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType: 'settlement',
+        resourceId,
+        resourceName,
+        details,
+      }),
+    );
+  }
 
   /** Sections audit: settlements (owner payout records) were created
    *  and marked paid SILENTLY and with no audit row — the vendor
@@ -78,28 +453,68 @@ export class SettlementsService {
    *  paid. Same notify shape as the other modules (bell + best-
    *  effort push + work mirror); type 'settlement' is freeze-allowed
    *  (a money record, like dues). */
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
-    const _prep = prepareNotification(userId, type, titleAr, bodyAr, { ...data });
+  private async notify(
+    userId: string,
+    type: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown> = {},
+  ) {
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data))
+      return;
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, {
+      ...data,
+    });
     await stampNotificationEventKey(this.ds, type, _prep.data);
-    await this.notifications.save(this.notifications.create({
-      userId, type, titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
-    }));
+    await this.notifications.save(
+      this.notifications.create({
+        userId,
+        type,
+        titleAr: _prep.titleAr,
+        bodyAr: _prep.bodyAr,
+        data: _prep.data,
+      }),
+    );
     try {
-      await this.push.sendToUser(userId, { title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url });
-    } catch { /* best-effort: bell row is the durable record */ }
+      await this.push.sendToUser(userId, {
+        title: _prep.titleAr,
+        body: _prep.bodyAr,
+        url: _prep.url,
+      });
+    } catch {
+      /* best-effort: bell row is the durable record */
+    }
     try {
-      await dispatchWorkMirror(this.ds, this.notifications,
+      await dispatchWorkMirror(
+        this.ds,
+        this.notifications,
         (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-        userId, type, _prep.titleAr, _prep.bodyAr, _prep.data);
-    } catch { /* best-effort */ }
+        userId,
+        type,
+        _prep.titleAr,
+        _prep.bodyAr,
+        _prep.data,
+      );
+    } catch {
+      /* best-effort */
+    }
   }
 
-  private async notifyVendorOwner(vendorId: string, actorId: string, titleAr: string, bodyAr: string, data: Record<string, unknown>) {
+  private async notifyVendorOwner(
+    vendorId: string,
+    actorId: string,
+    titleAr: string,
+    bodyAr: string,
+    data: Record<string, unknown>,
+  ) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || v.ownerId === actorId) return;
-    await this.notify(v.ownerId, 'settlement', titleAr, bodyAr,
-      { ...data, vendorId, merchantName: v.nameAr, senderName: 'مالك المنصة' });
+    await this.notify(v.ownerId, 'settlement', titleAr, bodyAr, {
+      ...data,
+      vendorId,
+      merchantName: v.nameAr,
+      senderName: 'مالك المنصة',
+    });
   }
 
   /** R64 (D1-7) — owner-only guard (F6): the DB role must be admin —
@@ -115,15 +530,18 @@ export class SettlementsService {
     if (user) {
       const eff = await effectivePermissions(this.ds, user);
       if (eff.scopeVendorId) {
-        return rows.filter((r) => r.vendorId === eff.scopeVendorId).map(presentSettlement);
+        return rows
+          .filter((r) => r.vendorId === eff.scopeVendorId)
+          .map((r) => presentSettlement(r));
       }
     }
-    return rows.map(presentSettlement);
+    return rows.map((r) => presentSettlement(r));
   }
 
   async create(u: AuthedUser, dto: CreateSettlementDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
+    if (!UUID_RE.test(dto.vendorId))
+      throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // No self-dealing (roles audit 2026-12-15): a delegated holder never creates
@@ -132,84 +550,156 @@ export class SettlementsService {
     // Phase1A.2: scoped holder creates settlements for his vendor only.
     const effCreate = await effectivePermissions(this.ds, u);
     if (effCreate.scopeVendorId && effCreate.scopeVendorId !== dto.vendorId) {
-      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك');
+      throw new ForbiddenException(
+        'صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك',
+      );
     }
-    // R4-D461+D462: service-level guards too (direct callers bypass
-    // the DTO) — sign AND decimal(10,2) ceiling, both Arabic 400s.
-    if (dto.sales !== undefined) assertMoneyNotNegative(dto.sales, 'مبلغ المبيعات في التسوية');
-    if (dto.refundsAmt !== undefined) assertMoneyNotNegative(dto.refundsAmt, 'مبلغ الاستردادات في التسوية');
+    // RC-F1: client amounts are ignored, but garbage still gets an
+    // honest Arabic 400 (sign + decimal ceiling) instead of passing
+    // silently — direct callers bypass the DTO.
+    if (dto.sales !== undefined)
+      assertMoneyNotNegative(dto.sales, 'مبلغ المبيعات في التسوية');
+    if (dto.refundsAmt !== undefined)
+      assertMoneyNotNegative(dto.refundsAmt, 'مبلغ الاستردادات في التسوية');
+    if (dto.net !== undefined && !(round2(dto.net) >= 0))
+      throw new BadRequestException('صافي التسوية لازم يكون أكبر من صفر');
     assertMoneyCap(dto.sales ?? 0, 'المبيعات');
     assertMoneyCap(dto.refundsAmt ?? 0, 'الاستردادات');
     assertMoneyCap(dto.net ?? 0, 'الصافي');
-    // Task-B piastre: service-level rounding too (direct callers
-    // bypass the DTO) — 10.005 must not store as a silent 10.01
-    // while the audit/notify claim 10.005, and net 0.001 is not > 0
-    // money (it stored as 0.00).
-    const sales = round2(dto.sales ?? 0);
-    const refundsAmt = round2(dto.refundsAmt ?? 0);
-    const net = round2(dto.net ?? 0);
-    if (!(net > 0)) throw new BadRequestException('صافي التسوية لازم يكون أكبر من صفر');
-    // Phase4 money2: refunds cannot exceed the sales they refund —
-    // an inconsistent snapshot (sales 100, refunds 500, net 50)
-    // poisoned every report that sums the three columns. Only when
-    // sales is stated (>0): a net-only settlement stays allowed.
-    if (sales > 0 && refundsAmt > sales) {
-      throw new BadRequestException('مبلغ الاستردادات في التسوية لا يمكن أن يكون أكبر من مبلغ المبيعات');
-    }
-    const period = dto.period.trim();
-    // R3-D120: «تسوية واحدة لكل تاجر + فترة» كانت فحصًا ثم إنشاءً بلا
-    // قفل — 6 طلبات متزامنة أنشأت 4 صفوف. الآن الفحص والإدراج داخل
-    // معاملة واحدة تحت قفل استشاري (advisory xact lock) بمفتاح
-    // التاجر+الفترة: المتزامنون يتسلسلون، الأول ينشئ والباقي يرون
-    // صفّه فيأخذون 409 عربيًا. القفل الاستشاري (لا فهرس فريد في
-    // الكيان) مقصود: synchronize عند الإقلاع كان سيحاول بناء فهرس
-    // فريد فوق أي تكرارات قديمة موجودة فعلًا في القاعدة الحية
-    // فيفشل الإقلاع كله؛ الهجرة r3fix-settlement-unique.sql تضيف
-    // الفهرس الفريد فقط إن لم توجد تكرارات (وإلا تحذّر ولا تحذف
-    // شيئًا — التنظيف قرار مالك موثق). و23505 إن وُجد الفهرس يُترجم
-    // هنا إلى نفس الـ409، لا 500 أبدًا (R3-D122 نمطًا).
+    // RC-F1 period: dates both-or-neither, real Cairo days, end not
+    // before start; period label derived from the dates when absent.
+    const periodStart = dto.periodStart?.trim() || null;
+    const periodEnd = dto.periodEnd?.trim() || null;
+    if (!!periodStart !== !!periodEnd)
+      throw new BadRequestException(
+        'لازم تبعت تاريخ بداية الفترة ونهايتها مع بعض، أو متبعتش تواريخ خالص',
+      );
+    if (
+      (periodStart && !isRealDateStr(periodStart)) ||
+      (periodEnd && !isRealDateStr(periodEnd))
+    )
+      throw new BadRequestException('تواريخ فترة التسوية مش صحيحة');
+    if (periodStart && periodEnd && periodEnd < periodStart)
+      throw new BadRequestException(
+        'نهاية فترة التسوية قبل بدايتها — راجع التواريخ',
+      );
+    const period =
+      dto.period?.trim() ||
+      (periodStart && periodEnd ? `${periodStart}..${periodEnd}` : '');
+    if (!period)
+      throw new BadRequestException(
+        'لازم تحدد فترة التسوية أو تاريخ بدايتها ونهايتها',
+      );
+    // RC-F1: one advisory lock PER VENDOR (was vendor+period) so
+    // create/mark-paid/delete for the same activity always serialize;
+    // overlap + recalculation + lines + audit all happen inside this
+    // one transaction, notification after commit.
     let created: ReturnType<typeof presentSettlement>;
     try {
       created = await this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-          `settlement:${dto.vendorId}:${period}`,
+          `settlement:${dto.vendorId}`,
         ]);
-        const dup = await tx.findOne(Settlement, {
-          where: { vendorId: dto.vendorId, period },
-        });
-        if (dup && (dup.status === 'review' || dup.status === 'paid')) {
-          throw new ConflictException(
-            dup.status === 'paid'
-              ? 'توجد تسوية مدفوعة بالفعل لهذا التاجر عن هذه الفترة'
-              : 'توجد تسوية قيد المراجعة بالفعل لهذا التاجر عن هذه الفترة',
-          );
+        const existing = await tx
+          .getRepository(Settlement)
+          .find({ where: { vendorId: dto.vendorId } });
+        for (const s of existing) {
+          if (s.status !== 'review' && s.status !== 'paid') continue;
+          if (s.period === period) {
+            throw new ConflictException(
+              s.status === 'paid'
+                ? 'توجد تسوية مدفوعة بالفعل لهذا التاجر عن هذه الفترة'
+                : 'توجد تسوية قيد المراجعة بالفعل لهذا التاجر عن هذه الفترة',
+            );
+          }
+          const sStart = dayOf(s.periodStart);
+          const sEnd = dayOf(s.periodEnd);
+          // Legacy review row without dates: its overlap with any new
+          // settlement is unknowable, so it blocks creation until it
+          // is paid or deleted (approved RC-F1 rule). Legacy PAID
+          // rows do not block — they are deducted as prior paid.
+          if (s.status === 'review' && (!sStart || !sEnd)) {
+            throw new ConflictException(
+              'في تسوية قديمة قيد المراجعة من غير تواريخ فترة لهذا النشاط — اصرفها أو امسحها الأول قبل ما تعمل تسوية جديدة',
+            );
+          }
+          if (
+            periodStart &&
+            periodEnd &&
+            sStart &&
+            sEnd &&
+            sStart <= periodEnd &&
+            periodStart <= sEnd
+          ) {
+            throw new ConflictException(
+              'فترة التسوية دي بتتداخل مع تسوية موجودة لهذا النشاط — اختار فترة تانية أو راجع التسويات الموجودة',
+            );
+          }
         }
-        const s = tx.create(Settlement, {
+        const calc = await this.computeSettlement(
+          tx,
+          v,
+          periodStart,
+          periodEnd,
+        );
+        if (!(calc.net > 0))
+          throw new BadRequestException(
+            `صافي التسوية لازم يكون أكبر من صفر — الصافي المحسوب من السجل دلوقتي ${calc.net} جنيه، مفيش مستحق يتصرف`,
+          );
+        const repo = tx.getRepository(Settlement);
+        const saved = await repo.save(
+          repo.create({
+            vendorId: dto.vendorId,
+            period,
+            periodStart,
+            periodEnd,
+            sales: calc.sales,
+            refundsAmt: calc.refundsAmt,
+            commissionAmt: calc.commissionAmt,
+            net: calc.net,
+            fingerprint: calc.fingerprint,
+            calcVersion: CALC_VERSION,
+            status: 'review',
+            createdBy: u.id,
+          }),
+        );
+        const lineRepo = tx.getRepository(SettlementLine);
+        await lineRepo.save(
+          calc.lines.map((l) =>
+            lineRepo.create({ settlementId: saved.id, ...l }),
+          ),
+        );
+        await this.auditTx(tx, u.id, 'settlement.created', saved.id, period, {
           vendorId: dto.vendorId,
           period,
-          sales,
-          refundsAmt,
-          net,
-          status: 'review',
-          createdBy: u.id,
+          periodStart,
+          periodEnd,
+          sales: calc.sales,
+          refundsAmt: calc.refundsAmt,
+          commissionAmt: calc.commissionAmt,
+          net: calc.net,
+          fingerprint: calc.fingerprint,
+          calcVersion: CALC_VERSION,
         });
-        return presentSettlement(await tx.save(s));
+        return presentSettlement(saved, calc.lines);
       });
     } catch (e) {
       if ((e as { code?: string })?.code === '23505') {
-        throw new ConflictException('توجد تسوية بالفعل لهذا التاجر عن هذه الفترة');
+        throw new ConflictException(
+          'توجد تسوية بالفعل لهذا التاجر عن هذه الفترة',
+        );
       }
       throw e;
     }
-    const actor = await this.users.findOne({ where: { id: u.id } });
-    await this.audit.save(this.audit.create({
-      actorId: u.id, actorName: actor?.fullName ?? null,
-      action: 'settlement.created', resourceType: 'settlement', resourceId: created.id,
-      resourceName: period, details: { vendorId: dto.vendorId, period, net },
-    }));
-    await this.notifyVendorOwner(dto.vendorId, u.id, 'تسوية جديدة لنشاطك',
-      `اتعملت تسوية لنشاطك عن فترة ${period} بصافي ${net} جنيه — قيد المراجعة لحد ما تتصرف`,
-      { settlementId: created.id, period, net });
+    // Notification only after commit (the settlement + audit are
+    // durable before the vendor hears about them).
+    await this.notifyVendorOwner(
+      dto.vendorId,
+      u.id,
+      'تسوية جديدة لنشاطك',
+      `اتعملت تسوية لنشاطك عن فترة ${period} بصافي ${created.net} جنيه — قيد المراجعة لحد ما تتصرف`,
+      { settlementId: created.id, period, net: created.net },
+    );
     return created;
   }
 
@@ -220,98 +710,138 @@ export class SettlementsService {
     // (four-eyes) nor the vendor owner himself may mark it paid with
     // a delegated permission; the platform owner is exempt.
     const pre = await this.settlements.findOne({ where: { id } });
-    if (pre) {
-      await assertNotSelfDealing(this.ds, u, pre.createdBy);
-      const sv = await this.vendors.findOne({ where: { id: pre.vendorId } });
-      await assertNotSelfDealing(this.ds, u, sv?.ownerId);
-    }
-    // R3-D121: انتقال شرطي ذرّي واحد — UPDATE ... WHERE status=
-    // 'review' فقط. كان قراءة-ثم-حفظًا فنجح mark-paid 4/4 متزامنًا.
-    // الآن فائز واحد (affected=1) والخاسرون affected=0 فيأخذون 409
-    // عربيًا بلا أي أثر مكرر (paidDate/paidBy من الفائز فقط).
-    const res = await this.settlements.update(
-      { id, status: 'review' },
-      { status: 'paid', paidDate: new Date().toISOString(), paidBy: u.id },
+    if (!pre) throw new NotFoundException('التسوية غير موجودة');
+    await assertNotSelfDealing(this.ds, u, pre.createdBy);
+    const sv = await this.vendors.findOne({ where: { id: pre.vendorId } });
+    await assertNotSelfDealing(this.ds, u, sv?.ownerId);
+    // RC-F1: under the per-vendor lock, re-verify the fingerprint
+    // against today's source rows before paying — if the source
+    // changed since creation (new order/refund/commission payment,
+    // another settlement moved), paying the stale net would pay the
+    // wrong money: Arabic 409, delete + recreate. Legacy rows with
+    // no fingerprint keep the old conditional-transition behaviour.
+    // The conditional UPDATE ... WHERE status='review' stays the
+    // atomic claim (R3-D121); audit is inside the same transaction.
+    const paid = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `settlement:${pre.vendorId}`,
+      ]);
+      const repo = tx.getRepository(Settlement);
+      const s = await repo.findOne({ where: { id } });
+      if (!s) throw new NotFoundException('التسوية غير موجودة');
+      if (s.status === 'paid')
+        throw new ConflictException('هذه التسوية مدفوعة بالفعل');
+      if (s.status !== 'review')
+        throw new ConflictException(
+          'لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة',
+        );
+      if (s.fingerprint) {
+        const vendor =
+          sv ??
+          (await tx
+            .getRepository(Vendor)
+            .findOne({ where: { id: s.vendorId } }));
+        if (!vendor) throw new NotFoundException('النشاط غير موجود');
+        const calc = await this.computeSettlement(
+          tx,
+          vendor,
+          dayOf(s.periodStart),
+          dayOf(s.periodEnd),
+          s.id,
+        );
+        if (calc.fingerprint !== s.fingerprint)
+          throw new ConflictException(
+            'أرقام المصدر اتغيرت من ساعة ما التسوية اتعملت (طلبات أو استردادات أو عمولة أو تسويات تانية) — ماينفعش تصرف الصافي القديم، امسح التسوية واعملها من جديد بالأرقام الحالية',
+          );
+      }
+      const res = await repo.update(
+        { id, status: 'review' },
+        { status: 'paid', paidDate: new Date().toISOString(), paidBy: u.id },
+      );
+      if ((res.affected ?? 0) !== 1)
+        throw new ConflictException('هذه التسوية مدفوعة بالفعل');
+      const after = await repo.findOne({ where: { id } });
+      await this.auditTx(tx, u.id, 'settlement.marked_paid', id, s.period, {
+        vendorId: s.vendorId,
+        period: s.period,
+        net: Number(s.net),
+        fingerprint: s.fingerprint ?? null,
+      });
+      return presentSettlement(after!);
+    });
+    await this.notifyVendorOwner(
+      paid.vendorId,
+      u.id,
+      'اتصرفت تسويتك',
+      `تسوية فترة ${paid.period} بصافي ${paid.net} جنيه اتعلّمت مدفوعة`,
+      { settlementId: id, period: paid.period, net: paid.net },
     );
-    if ((res.affected ?? 0) === 1) {
-      const s = await this.settlements.findOne({ where: { id } });
-      const actor = await this.users.findOne({ where: { id: u.id } });
-      await this.audit.save(this.audit.create({
-        actorId: u.id, actorName: actor?.fullName ?? null,
-        action: 'settlement.marked_paid', resourceType: 'settlement', resourceId: id,
-        resourceName: s!.period,
-        details: { vendorId: s!.vendorId, period: s!.period, net: Number(s!.net) },
-      }));
-      await this.notifyVendorOwner(s!.vendorId, u.id, 'اتصرفت تسويتك',
-        `تسوية فترة ${s!.period} بصافي ${Number(s!.net)} جنيه اتعلّمت مدفوعة`,
-        { settlementId: id, period: s!.period, net: Number(s!.net) });
-      return presentSettlement(s!);
-    }
-    const s = await this.settlements.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('التسوية غير موجودة');
-    if (s.status === 'paid') throw new ConflictException('هذه التسوية مدفوعة بالفعل');
-    throw new ConflictException('لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة');
+    return paid;
   }
 
-  /** R64 (D1-7) — حذف تسوية واحدة (مالك فقط، نمط F6). القرار مشروط
-   *  بما تثبته الكيان واستخداماته (settlements.module.ts + entities.ts):
-   *  - status = 'review': ملخص مشتق لم يُدفع بعد (أرقام الفترة) —
-   *    يُحذف مباشرة؛ وحذفه يحرر قاعدة «تسوية واحدة لكل تاجر + فترة»
-   *    في create() فيُعاد إنشاؤها من جديد.
-   *  - status = 'paid': سجل دفع مكتمل (paidDate + paidBy يثبتان أن
-   *    المستحقات صُرفت فعلًا) — 409، تاريخ الدفع لا يُحذف أبدًا،
-   *    نفس مبدأ سجل المحفظة وسجل التدقيق (D7). */
+  /** R64 (D1-7) — حذف تسوية واحدة (مالك فقط، نمط F6).
+   *  - status = 'review': يُحذف مع بنوده (RC-F1) وتدقيقه في معاملة
+   *    واحدة تحت قفل النشاط؛ وحذفه يحرر الفترة لإعادة الإنشاء.
+   *  - status = 'paid': سجل دفع مكتمل — 409، تاريخ الدفع لا يُحذف. */
   async deleteSettlement(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'settlements.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('التسوية غير موجودة');
-    const s = await this.settlements.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('التسوية غير موجودة');
-    if (s.status === 'paid') {
-      throw new ConflictException('ماينفعش تمسح تسوية مدفوعة: هي سجل صرف مكتمل — سجل الصرف عمره ما يتمسح');
-    }
-    const { vendorId, period, status } = s;
-    // R3-F1b (عيب مجاور اكتُشف أثناء الإصلاح): الحذف كان قراءة-ثم-
-    // إزالة — حذف متزامن مع mark-paid كان يمكن أن يمسح تسوية صارت
-    // مدفوعة للتو (تاريخ دفع يُمحى). الآن حذف شرطي ذرّي تحت نفس
-    // قفل التاجر+الفترة الذي يستخدمه create (حذف/إنشاء متزامنان
-    // يتسلسلان أيضًا): DELETE ... WHERE status='review' فقط؛ إن
-    // سبقه mark-paid فـaffected=0 و409، وإن سبق هو فـmark-paid
-    // يرى الصف غائبًا فيأخذ 404/409 — لا حالة وسطى أبدًا.
-    const deleted = await this.ds.transaction(async (tx) => {
+    const pre = await this.settlements.findOne({ where: { id } });
+    if (!pre) throw new NotFoundException('التسوية غير موجودة');
+    const result = await this.ds.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-        `settlement:${vendorId}:${period}`,
+        `settlement:${pre.vendorId}`,
       ]);
-      const res = await tx.delete(Settlement, { id, status: 'review' });
-      return res.affected ?? 0;
+      const repo = tx.getRepository(Settlement);
+      const s = await repo.findOne({ where: { id } });
+      if (!s) throw new NotFoundException('التسوية غير موجودة');
+      if (s.status === 'paid') {
+        throw new ConflictException(
+          'ماينفعش تمسح تسوية مدفوعة: هي سجل صرف مكتمل — سجل الصرف عمره ما يتمسح',
+        );
+      }
+      const { vendorId, period, status } = s;
+      await tx.getRepository(SettlementLine).delete({ settlementId: id });
+      const res = await repo.delete({ id, status: 'review' });
+      if ((res.affected ?? 0) !== 1)
+        throw new ConflictException(
+          'لا يمكن حذف تسوية مدفوعة: هي سجل دفع مكتمل — تاريخ الدفع لا يُحذف أبدًا',
+        );
+      await this.auditTx(tx, admin.id, 'settlement.deleted', id, period, {
+        vendorId,
+        period,
+        status,
+        net: Number(s.net),
+        fingerprint: s.fingerprint ?? null,
+      });
+      return { deleted: true, settlementId: id, vendorId, period };
     });
-    if (deleted !== 1) {
-      const now = await this.settlements.findOne({ where: { id } });
-      if (!now) throw new NotFoundException('التسوية غير موجودة');
-      throw new ConflictException('لا يمكن حذف تسوية مدفوعة: هي سجل دفع مكتمل — تاريخ الدفع لا يُحذف أبدًا');
-    }
-    const actor = await this.users.findOne({ where: { id: admin.id } });
-    await this.audit.save(this.audit.create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action: 'settlement.deleted', resourceType: 'settlement', resourceId: id,
-      resourceName: period, details: { vendorId, period, status },
-    }));
-    return { deleted: true, settlementId: id, vendorId, period };
+    return result;
   }
 }
 
 @Controller('settlements')
-@UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('subscriptions.manage')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermissions('subscriptions.manage')
 export class SettlementsController {
   constructor(private svc: SettlementsService) {}
 
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.list(u); }
+  @Get() list(@CurrentUser() u: AuthedUser) {
+    return this.svc.list(u);
+  }
 
-  @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateSettlementDto) {
+  @Post() create(
+    @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateSettlementDto,
+  ) {
     return this.svc.create(u, dto);
   }
 
-  @Post(':id/mark-paid') markPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Post(':id/mark-paid') markPaid(
+    @Param('id') id: string,
+    @CurrentUser() u: AuthedUser,
+  ) {
     return this.svc.markPaid(id, u);
   }
 
@@ -320,13 +850,27 @@ export class SettlementsController {
    *  history is never deleted). The method-level permission overrides
    *  the class-level 'subscriptions.manage'. */
   @RequirePermissions('settlements.delete')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteSettlement(id, u);
   }
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([Settlement, Vendor, User, AuditLog, Notification])],
+  imports: [
+    PushModule,
+    // RC-F1: canonical commission (PeopleService.subscriptionSummary).
+    // PeopleModule does not import SettlementsModule — no cycle.
+    PeopleModule,
+    TypeOrmModule.forFeature([
+      Settlement,
+      SettlementLine,
+      Vendor,
+      User,
+      AuditLog,
+      Notification,
+    ]),
+  ],
   providers: [SettlementsService],
   controllers: [SettlementsController],
   exports: [SettlementsService],

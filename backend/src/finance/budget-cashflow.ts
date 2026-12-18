@@ -116,7 +116,11 @@ export function currentMonthRange(today: string): { from: string; to: string } {
 
 /** السلسلة اليومية من صفوف الدفتر: تجميع داخل/خارج حسب التاريخ،
 //  مع صف صفر لكل يوم بلا حركة في الفترة (حتى لا تنكسر السلسلة). */
-export function cashflowDailySeries(rows: CashflowLedgerRow[], from: string, to: string): CashflowDay[] {
+export function cashflowDailySeries(
+  rows: CashflowLedgerRow[],
+  from: string,
+  to: string,
+): CashflowDay[] {
   const map = new Map<string, { in: number; out: number }>();
   for (const r of rows) {
     if (!r.date || r.date < from || r.date > to) continue;
@@ -163,7 +167,12 @@ export function cashflowWeeklySeries(daily: CashflowDay[]): CashflowWeek[] {
   }
   return [...map.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([weekStart, v]) => ({ weekStart, in: v.in, out: v.out, net: round2(v.in - v.out) }));
+    .map(([weekStart, v]) => ({
+      weekStart,
+      in: v.in,
+      out: v.out,
+      net: round2(v.in - v.out),
+    }));
 }
 
 /** أضف n يومًا إلى تاريخ YYYY-MM-DD. */
@@ -200,5 +209,9 @@ export function dueSubscriptions(
       status: s.endsAt < today ? 'overdue' : 'dueSoon',
     });
   }
-  return out.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.vendorName.localeCompare(b.vendorName, 'ar'));
+  return out.sort(
+    (a, b) =>
+      a.dueDate.localeCompare(b.dueDate) ||
+      a.vendorName.localeCompare(b.vendorName, 'ar'),
+  );
 }

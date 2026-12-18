@@ -129,6 +129,31 @@ def _session_expired(status, body):
     return (status == 401 and isinstance(body, dict)
             and "جلستك انتهت" in str(body.get("message", "")))
 
+def _maybe_refresh_expiring(token):
+    """Proactive twin of the 401 refresh: optional-auth endpoints
+    (e.g. GET /ads/active) answer an EXPIRED token with the guest
+    shape instead of 401 — contactPhone null — so the reactive
+    refresh never fires and a second-account check fails on a slow
+    stack (gate e6892a0a R35). Like the real client, renew before
+    expiry when the JWT exp is near. Only tokens with a captured
+    refresh credential are renewed; forged/impersonation tokens
+    (no cred) pass through untouched, so negative checks keep
+    their teeth."""
+    if not token or token not in _REFRESH_CREDS:
+        return token
+    try:
+        import base64 as _b64
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        exp = json.loads(_b64.urlsafe_b64decode(payload)).get("exp")
+    except Exception:
+        return token
+    if exp and exp - time.time() < 90:
+        fresh = _refresh_access(token)
+        if fresh:
+            return fresh
+    return token
+
 def _call_once(method, path, token, body, timeout):
     # Round 8: Arabic query values (e.g. ?specialization=محاسبة) must be
     # percent-encoded — urllib sends the raw path as ASCII otherwise.
@@ -172,7 +197,7 @@ def _step_up_access(tok):
 
 def call(method, path, token=None, body=None, timeout=180):
     if token:
-        token = _resolve_access(token)
+        token = _maybe_refresh_expiring(_resolve_access(token))
     status, resp, headers = _call_once(method, path, token, body, timeout)
     _capture_refresh(resp, headers)
     if (path in ("/auth/login", "/auth/login-email") and isinstance(body, dict)
@@ -220,7 +245,7 @@ def call_raw(method, path, token=None):
     R15 CSV export, which is text/csv, not JSON (json.loads would crash).
     Same transparent refresh-on-401 as call()."""
     if token:
-        token = _resolve_access(token)
+        token = _maybe_refresh_expiring(_resolve_access(token))
     status, headers, text = _call_raw_once(method, path, token)
     if token and status == 401 and "جلستك انتهت" in text:
         fresh = _refresh_access(token)
@@ -1985,7 +2010,7 @@ def w2_call_long(method, path, token=None, body=None, timeout=60):
     delete runs for seconds, and call()'s 10 s timeout would abort the
     client mid-cascade (which is exactly the bug this round fixes)."""
     if token:
-        token = _resolve_access(token)
+        token = _maybe_refresh_expiring(_resolve_access(token))
     path = urllib.parse.quote(path, safe="/:?&=%")
     req = _w2_urllib_request.Request(BASE + path, method=method)
     req.add_header("Content-Type", "application/json")
@@ -3409,25 +3434,32 @@ check("R9 N7 ledger totals drop back after delete (revenuePaidTotal / paidCampai
       s == 200 and abs(float(_r9rep2.get("revenuePaidTotal", 0)) - _r9p0) < 0.01
       and int(_r9rep2.get("paidCampaignsEver", 0)) == _r9c0, _r9rep2)
 
-# N7 (b) — heal: orphan ledger rows (adId campaign gone) -> keeps the earliest, deletes the later ones.
-# The two inserted rows carry FUTURE paidAt so they sort after any pre-existing orphan (the genuine
-# receipt, if one is kept); the survivor must be the earliest orphan overall.
+# N7 (b) — orphan ledger rows (adId campaign gone). A2 reverify
+# (2026-12-17): a report READ must never create or delete a ledger
+# entry — the lazy heal that used to run inside GET /ads/report was
+# removed; orphan sweeping is a boot-time heal only (healAdLedger in
+# main.ts), and the report sums only payments of LIVE campaigns, so
+# orphans never inflate the totals while they await the boot sweep.
+# The two inserted rows carry FUTURE paidAt so they sort after any
+# pre-existing orphan.
 import uuid as _uuid
 _ORPH_Q = "SELECT id FROM ad_payments WHERE \"adId\" IS NOT NULL AND \"adId\" NOT IN (SELECT id::text FROM ad_campaigns) ORDER BY \"paidAt\" ASC, \"createdAt\" ASC;"
 _orph_before = [x for x in psql(_ORPH_Q).splitlines() if x.strip()]
-_kept_before = _orph_before[0] if _orph_before else None
 _r9o1, _r9o2 = str(_uuid.uuid4()), str(_uuid.uuid4())
 psql(f"INSERT INTO ad_payments (id, \"adId\", \"vendorId\", amount, \"paidAt\", source, \"createdAt\") VALUES "
      f"('{_r9o1}', '{_uuid.uuid4()}', '{rest['id']}', 111, NOW() + interval '1 day', 'live', NOW()), "
      f"('{_r9o2}', '{_uuid.uuid4()}', '{rest['id']}', 222, NOW() + interval '2 days', 'live', NOW());")
-s, _r9rep3 = call("GET", "/ads/report", admin)  # triggers the lazy heal, then reads post-heal totals
+s, _r9rep3 = call("GET", "/ads/report", admin)  # read-only: must NOT heal/delete
 _orph_after = [x for x in psql(_ORPH_Q).splitlines() if x.strip()]
-_expected_kept = _kept_before if _kept_before else _r9o1
-check("R9 N7 heal deletes orphan ad payments",
-      s == 200 and len(_orph_after) == 0, f"before={_orph_before} after={_orph_after}")
-check("R9 N7 report totals back to baseline after the heal",
+check("R9 N7 report read does not delete orphan ad payments (boot heal only)",
+      s == 200 and _orph_after == _orph_before + [_r9o1, _r9o2],
+      f"before={_orph_before} after={_orph_after}")
+check("R9 N7 report totals exclude orphans (back to baseline)",
       s == 200 and abs(float(_r9rep3.get("revenuePaidTotal", 0)) - _r9p0) < 0.01
       and int(_r9rep3.get("paidCampaignsEver", 0)) == _r9c0, _r9rep3)
+# The suite inserted these two rows itself; remove them so later
+# finance checks see the same ledger the old lazy heal left behind.
+psql(f"DELETE FROM ad_payments WHERE id IN ('{_r9o1}', '{_r9o2}');")
 
 # Booking customerName — a fresh customer books a service; the vendor list, the single read
 # and /my-orders must all carry his REAL name (the round-8 re-check saw «صاحب الحجز»).
@@ -7752,7 +7784,10 @@ s, _b = call("DELETE", f"/admin/users/{admin_id}", admin)
 check("R17 owner self-delete is 403", s == 403, f"got {s}: {str(_b)[:120]}")
 
 # --- R17 user delete: user with a cancelled PAID order (live case:
-# r14-r1-417887 had 3 cancelled orders) — 200, order + refund gone ---
+# r14-r1-417887 had 3 cancelled orders). Gap 2026-12-17: his own
+# UNSETTLED refund now blocks the delete (409 UNSETTLED_OWN_REFUND —
+# deleting used to silently destroy the pending refund); once the
+# refund is settled the delete cascades as before. ---
 _r17c_tok, _r17c_uid, _r17c_mail = _mk_email_user("r17cx", "مستخدم طلب ملغي R17")
 s, _r17c_ord = call("POST", "/orders", _r17c_tok, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
 check("R17 cancelled-order user order created", s in (200, 201) and _r17c_ord.get("id"), _r17c_ord)
@@ -7764,27 +7799,47 @@ check("R17 paid order cancelled", s in (200, 201) and _r17c_cx.get("status") == 
 _r17c_refid = (_r17c_cx.get("refund") or {}).get("refundRequestId")
 check("R17 cancelled paid order created a refund request", _r17c_refid is not None, _r17c_cx.get("refund"))
 s, _r17c_del = call("DELETE", f"/admin/users/{_r17c_uid}", admin)
-check("R17 owner deletes the user with a cancelled order", s == 200 and _r17c_del.get("deleted") is True
+check("R17 delete with an unsettled own refund is 409 UNSETTLED_OWN_REFUND",
+      s == 409 and _r17c_del.get("code") == "UNSETTLED_OWN_REFUND", _r17c_del)
+s, _b = call("GET", f"/orders/{_r17c_oid}", admin)
+check("R17 refused delete leaves the cancelled order in place", s == 200, f"got {s}")
+check("R17 refused delete leaves the refund row in place",
+      psql(f"SELECT COUNT(*) FROM refund_requests WHERE \"userId\"='{_r17c_uid}'").strip() == "1")
+check("R17 no wallet ledger rows for the refused-delete user",
+      psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17c_uid}'").strip() == "0")
+s, _b = call("POST", f"/refunds/{_r17c_refid}/reject", admin, {"reason": "اختبار R17 — رفض لتمكين الحذف"})
+check("R17 own pending refund rejected (settled)", s in (200, 201), _b)
+s, _r17c_del = call("DELETE", f"/admin/users/{_r17c_uid}", admin)
+check("R17 owner deletes the user once the refund is settled", s == 200 and _r17c_del.get("deleted") is True
       and _r17c_del.get("counts", {}).get("orders", 0) >= 1
       and _r17c_del.get("counts", {}).get("refundRequests", 0) >= 1, _r17c_del)
 s, _b = call("GET", f"/orders/{_r17c_oid}", admin)
 check("R17 cancelled order is gone with its user", s == 404, f"got {s}")
 check("R17 no refund rows survive for the deleted user",
       psql(f"SELECT COUNT(*) FROM refund_requests WHERE \"userId\"='{_r17c_uid}'").strip() == "0")
-check("R17 no wallet ledger rows survive for the deleted user",
-      psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17c_uid}'").strip() == "0")
 
 # --- R17 user delete: wallet ledger rows go with the account (psql
-# fixture — the same pattern the G2 employee-activity check uses) ---
+# fixture — the same pattern the G2 employee-activity check uses).
+# Gap 2026-12-17: a NON-ZERO balance blocks the delete first (409
+# WALLET_BALANCE_NOT_ZERO — the balance must never silently vanish);
+# at zero the delete cascades over the ledger rows as before. ---
 _r17w_tok, _r17w_uid, _r17w_mail = _mk_email_user("r17wal", "مستخدم محفظة R17")
 psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
      f"VALUES (gen_random_uuid(), '{_r17w_uid}', '{rest['id']}', 'refund_credit', 50, 50, NOW());")
 check("R17 wallet fixture row exists before the delete",
       psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17w_uid}'").strip() == "1")
 s, _r17w_del = call("DELETE", f"/admin/users/{_r17w_uid}", admin)
-check("R17 owner deletes the wallet user", s == 200 and _r17w_del.get("deleted") is True
-      and _r17w_del.get("counts", {}).get("walletLedger", 0) >= 1, _r17w_del)
-check("R17 wallet ledger row is gone with its user",
+check("R17 delete with a wallet balance is 409 WALLET_BALANCE_NOT_ZERO",
+      s == 409 and _r17w_del.get("code") == "WALLET_BALANCE_NOT_ZERO", _r17w_del)
+check("R17 refused delete leaves the wallet ledger row in place",
+      psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17w_uid}'").strip() == "1")
+# Zero the balance (the fixture's own spend row), then delete.
+psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
+     f"VALUES (gen_random_uuid(), '{_r17w_uid}', '{rest['id']}', 'wallet_spend', -50, 0, NOW());")
+s, _r17w_del = call("DELETE", f"/admin/users/{_r17w_uid}", admin)
+check("R17 owner deletes the wallet user once the balance is zero", s == 200 and _r17w_del.get("deleted") is True
+      and _r17w_del.get("counts", {}).get("walletLedger", 0) >= 2, _r17w_del)
+check("R17 wallet ledger rows are gone with their user",
       psql(f"SELECT COUNT(*) FROM wallet_ledger WHERE \"userId\"='{_r17w_uid}'").strip() == "0")
 
 # --- R17 user delete: merchant with a LIVE order from another customer -> 409 ---
@@ -8334,7 +8389,18 @@ _r19e_req = _r19_cancel_refund(_r19e_o["id"], _r19e_cust)
 s, _r19e_ap = call("POST", f"/refunds/{_r19e_req}/approve", admin)
 assert s in (200, 201) and _r19e_ap.get("status") == "approved", f"r19e approve -> {s} {_r19e_ap}"
 s, _r19e_del = call("DELETE", f"/admin/users/{_r19e_cuid}", admin)
-check("R19 B-02 customer-self delete with an APPROVED refund -> 200 (no 500)",
+# Gap 2026-12-17: the approved refund already credited his wallet
+# (+50), and a non-zero balance blocks the delete (409, no 500) —
+# the money must be spent/paid out first, never silently destroyed.
+check("R19 B-02 customer delete with an APPROVED refund balance -> 409 WALLET_BALANCE_NOT_ZERO (no 500)",
+      s == 409 and _r19e_del.get("code") == "WALLET_BALANCE_NOT_ZERO", _r19e_del)
+check("R19 B-02 refused delete leaves the customer wallet balance at 50",
+      _r19_wallet_bal(_r19e_vid, _r19e_cust) == 50, _r19_wallet_bal(_r19e_vid, _r19e_cust))
+# Zero the fixture balance, then the delete cascades as before.
+psql(f"INSERT INTO wallet_ledger (\"id\", \"userId\", \"vendorId\", \"kind\", \"amount\", \"balanceAfter\", \"createdAt\") "
+     f"VALUES (gen_random_uuid(), '{_r19e_cuid}', '{_r19e_vid}', 'wallet_spend', -50, 0, NOW());")
+s, _r19e_del = call("DELETE", f"/admin/users/{_r19e_cuid}", admin)
+check("R19 B-02 customer deletes once the wallet balance is zero -> 200 (no 500)",
       s == 200 and _r19e_del.get("deleted") is True, _r19e_del)
 
 # X8 (backend side): the accountant (role-accountant, holds admin.reports) reads both reports.
@@ -9628,7 +9694,8 @@ _r35_seen = next((a for a in _r35_act if a.get("id") == _r35_lst["id"]), None) i
 check("R35 approved listing visible to a second account with price/description/contact/size intact",
       _r35_seen is not None and float(_r35_seen.get("itemPrice") or 0) == 75000
       and "سوبر لوكس" in (_r35_seen.get("description") or "") and _r35_seen.get("contactPhone") == "01012345678"
-      and int(_r35_seen.get("sizeSqm") or 0) == 120 and "أسانسير" in (_r35_seen.get("features") or ""), _r35_seen)
+      and int(_r35_seen.get("sizeSqm") or 0) == 120 and "أسانسير" in (_r35_seen.get("features") or ""),
+      {k: (_r35_seen or {}).get(k) for k in ("itemPrice", "description", "contactPhone", "contactVisible", "sizeSqm", "features")})
 s, _r35_uni = call("GET", "/ads/unified", mail_token)
 check("R35 listing appears in the merged GET /ads/unified", s == 200 and any(a.get("id") == _r35_lst["id"] for a in (_r35_uni.get("ads") or [])), _r35_uni)
 s, _b = call("DELETE", f"/ads/{_r35_lst['id']}", admin)
@@ -11239,12 +11306,12 @@ _r64_sub_id = _r64_sub.get("id") or (_r64_sub.get("subscription") or {}).get("id
 if _r64_sub_id:
     s, _r64_sdel = call("DELETE", f"/subscriptions/{_r64_sub_id}", admin)
     check("R64 (e) owner subscription delete -> 200", s == 200 and _r64_sdel.get("deleted") is True, _r64_sdel)
-s, _r64_st1 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-12", "sales": 1000, "net": 1000})
+s, _r64_st1 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-12"})  # RC-F1: server recomputes net from source rows
 check("R64 (e) review settlement created", s in (200, 201) and _r64_st1.get("id"), _r64_st1)
 if _r64_st1.get("id"):
     s, _r64_stdel = call("DELETE", f"/settlements/{_r64_st1['id']}", admin)
     check("R64 (e) review settlement delete -> 200", s == 200 and _r64_stdel.get("deleted") is True, _r64_stdel)
-s, _r64_st2 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-11", "sales": 800, "net": 800})
+s, _r64_st2 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-11"})
 if _r64_st2.get("id"):
     s, _r64_paid2 = call("POST", f"/settlements/{_r64_st2['id']}/mark-paid", admin)
     check("R64 (e) settlement marked paid", s in (200, 201), _r64_paid2)

@@ -16,14 +16,30 @@
 // could hide a real row from a report.
 
 export type CanonicalStatus =
-  | 'draft' | 'pending' | 'confirmed' | 'assigned' | 'in_progress'
-  | 'on_hold' | 'awaiting_review' | 'completed' | 'cancelled'
-  | 'rejected' | 'disputed';
+  | 'draft'
+  | 'pending'
+  | 'confirmed'
+  | 'assigned'
+  | 'in_progress'
+  | 'on_hold'
+  | 'awaiting_review'
+  | 'completed'
+  | 'cancelled'
+  | 'rejected'
+  | 'disputed';
 
 export const CANONICAL_STATUSES: readonly CanonicalStatus[] = [
-  'draft', 'pending', 'confirmed', 'assigned', 'in_progress',
-  'on_hold', 'awaiting_review', 'completed', 'cancelled',
-  'rejected', 'disputed',
+  'draft',
+  'pending',
+  'confirmed',
+  'assigned',
+  'in_progress',
+  'on_hold',
+  'awaiting_review',
+  'completed',
+  'cancelled',
+  'rejected',
+  'disputed',
 ];
 
 export const CANONICAL_LABEL_AR: Readonly<Record<CanonicalStatus, string>> = {
@@ -46,21 +62,78 @@ export const CANONICAL_LABEL_AR: Readonly<Record<CanonicalStatus, string>> = {
  *  the operation) or cancelled (undone) — the DOMAIN map still
  *  decides whether the concrete move is legal; this only stops
  *  nonsense like completed→pending at the shared layer. */
-export const CANONICAL_TRANSITIONS: Readonly<Record<CanonicalStatus, readonly CanonicalStatus[]>> = {
+export const CANONICAL_TRANSITIONS: Readonly<
+  Record<CanonicalStatus, readonly CanonicalStatus[]>
+> = {
   draft: ['draft', 'pending', 'cancelled'],
-  pending: ['pending', 'confirmed', 'assigned', 'in_progress', 'awaiting_review', 'on_hold', 'cancelled', 'rejected', 'disputed'],
-  confirmed: ['confirmed', 'assigned', 'in_progress', 'on_hold', 'awaiting_review', 'completed', 'cancelled', 'disputed'],
-  assigned: ['assigned', 'in_progress', 'on_hold', 'awaiting_review', 'completed', 'cancelled', 'disputed'],
-  in_progress: ['in_progress', 'assigned', 'on_hold', 'awaiting_review', 'completed', 'cancelled', 'disputed'],
-  on_hold: ['on_hold', 'pending', 'confirmed', 'in_progress', 'awaiting_review', 'cancelled', 'rejected', 'disputed'],
-  awaiting_review: ['awaiting_review', 'confirmed', 'in_progress', 'completed', 'cancelled', 'rejected', 'disputed'],
+  pending: [
+    'pending',
+    'confirmed',
+    'assigned',
+    'in_progress',
+    'awaiting_review',
+    'on_hold',
+    'cancelled',
+    'rejected',
+    'disputed',
+  ],
+  confirmed: [
+    'confirmed',
+    'assigned',
+    'in_progress',
+    'on_hold',
+    'awaiting_review',
+    'completed',
+    'cancelled',
+    'disputed',
+  ],
+  assigned: [
+    'assigned',
+    'in_progress',
+    'on_hold',
+    'awaiting_review',
+    'completed',
+    'cancelled',
+    'disputed',
+  ],
+  in_progress: [
+    'in_progress',
+    'assigned',
+    'on_hold',
+    'awaiting_review',
+    'completed',
+    'cancelled',
+    'disputed',
+  ],
+  on_hold: [
+    'on_hold',
+    'pending',
+    'confirmed',
+    'in_progress',
+    'awaiting_review',
+    'cancelled',
+    'rejected',
+    'disputed',
+  ],
+  awaiting_review: [
+    'awaiting_review',
+    'confirmed',
+    'in_progress',
+    'completed',
+    'cancelled',
+    'rejected',
+    'disputed',
+  ],
   completed: ['completed', 'disputed'],
   cancelled: ['cancelled'],
   rejected: ['rejected'],
   disputed: ['disputed', 'awaiting_review', 'completed', 'cancelled'],
 };
 
-export function canonicalTransitionAllowed(from: CanonicalStatus, to: CanonicalStatus): boolean {
+export function canonicalTransitionAllowed(
+  from: CanonicalStatus,
+  to: CanonicalStatus,
+): boolean {
   return (CANONICAL_TRANSITIONS[from] ?? []).includes(to);
 }
 export function isCanonicalTerminal(s: CanonicalStatus): boolean {
@@ -72,15 +145,30 @@ export function isCanonicalFinal(s: CanonicalStatus): boolean {
 }
 
 export type StatusDomain =
-  | 'order' | 'booking' | 'delivery' | 'service_request' | 'refund'
-  | 'ticket' | 'task' | 'viewing' | 'vendor' | 'courier' | 'ad'
-  | 'invitation' | 'team_member' | 'employee' | 'subscription'
-  | 'verification_document' | 'quote';
+  | 'order'
+  | 'booking'
+  | 'delivery'
+  | 'service_request'
+  | 'refund'
+  | 'ticket'
+  | 'task'
+  | 'viewing'
+  | 'vendor'
+  | 'courier'
+  | 'ad'
+  | 'invitation'
+  | 'team_member'
+  | 'employee'
+  | 'subscription'
+  | 'verification_document'
+  | 'quote';
 
 /** Domain status → canonical. Vocabularies copied from entities.ts
  *  types; a spec pins every listed value so a new domain status
  *  added without a mapping fails loudly instead of vanishing. */
-export const DOMAIN_STATUS_MAP: Readonly<Record<StatusDomain, Readonly<Record<string, CanonicalStatus>>>> = {
+export const DOMAIN_STATUS_MAP: Readonly<
+  Record<StatusDomain, Readonly<Record<string, CanonicalStatus>>>
+> = {
   order: {
     awaiting_payment_confirmation: 'awaiting_review',
     new: 'pending',
@@ -201,7 +289,10 @@ export const DOMAIN_STATUS_MAP: Readonly<Record<StatusDomain, Readonly<Record<st
   },
 };
 
-export function canonicalStatus(domain: StatusDomain, status: string | null | undefined): CanonicalStatus | null {
+export function canonicalStatus(
+  domain: StatusDomain,
+  status: string | null | undefined,
+): CanonicalStatus | null {
   if (!status) return null;
   return DOMAIN_STATUS_MAP[domain]?.[status] ?? null;
 }
@@ -211,11 +302,17 @@ export function canonicalStatus(domain: StatusDomain, status: string | null | un
  *  never a substitute for the domain's own transition map (the
  *  order map, for example, is stricter). */
 export function domainTransitionPlausible(
-  domain: StatusDomain, from: string, to: string,
+  domain: StatusDomain,
+  from: string,
+  to: string,
 ): { ok: boolean; reasonAr?: string } {
   const cf = canonicalStatus(domain, from);
   const ct = canonicalStatus(domain, to);
-  if (!cf || !ct) return { ok: false, reasonAr: 'حالة غير معروفة — ماينفعش ننقل منها أو ليها' };
+  if (!cf || !ct)
+    return {
+      ok: false,
+      reasonAr: 'حالة غير معروفة — ماينفعش ننقل منها أو ليها',
+    };
   if (!canonicalTransitionAllowed(cf, ct)) {
     return {
       ok: false,
@@ -238,10 +335,16 @@ export function domainTransitionPlausible(
 // ----------------------------------------------------------------
 
 export type EmployeeLifecycle =
-  | 'invited' | 'pending_verification' | 'active'
-  | 'suspended' | 'on_leave' | 'terminated';
+  | 'invited'
+  | 'pending_verification'
+  | 'active'
+  | 'suspended'
+  | 'on_leave'
+  | 'terminated';
 
-export const EMPLOYEE_LIFECYCLE_LABEL_AR: Readonly<Record<EmployeeLifecycle, string>> = {
+export const EMPLOYEE_LIFECYCLE_LABEL_AR: Readonly<
+  Record<EmployeeLifecycle, string>
+> = {
   invited: 'مدعو',
   pending_verification: 'بانتظار التحقق',
   active: 'نشط',
@@ -250,7 +353,9 @@ export const EMPLOYEE_LIFECYCLE_LABEL_AR: Readonly<Record<EmployeeLifecycle, str
   terminated: 'منتهية خدمته',
 };
 
-export const EMPLOYEE_LIFECYCLE_TRANSITIONS: Readonly<Record<EmployeeLifecycle, readonly EmployeeLifecycle[]>> = {
+export const EMPLOYEE_LIFECYCLE_TRANSITIONS: Readonly<
+  Record<EmployeeLifecycle, readonly EmployeeLifecycle[]>
+> = {
   invited: ['invited', 'pending_verification', 'terminated'],
   pending_verification: ['pending_verification', 'active', 'terminated'],
   active: ['active', 'suspended', 'on_leave', 'terminated'],
@@ -259,8 +364,14 @@ export const EMPLOYEE_LIFECYCLE_TRANSITIONS: Readonly<Record<EmployeeLifecycle, 
   terminated: ['terminated'],
 };
 
-export function employeeLifecycleTransitionAllowed(from: string, to: string): boolean {
-  const map = EMPLOYEE_LIFECYCLE_TRANSITIONS as Record<string, readonly string[]>;
+export function employeeLifecycleTransitionAllowed(
+  from: string,
+  to: string,
+): boolean {
+  const map = EMPLOYEE_LIFECYCLE_TRANSITIONS as Record<
+    string,
+    readonly string[]
+  >;
   return (map[from] ?? []).includes(to);
 }
 
@@ -283,13 +394,19 @@ export function deriveEmployeeLifecycle(input: {
   if (input.teamMemberStatus === 'inactive') return 'suspended';
   if (input.invitationStatus === 'pending') return 'invited';
   if (input.invitationStatus === 'accepted') return 'pending_verification';
-  if (input.invitationStatus === 'rejected' || input.invitationStatus === 'cancelled') return 'terminated';
+  if (
+    input.invitationStatus === 'rejected' ||
+    input.invitationStatus === 'cancelled'
+  )
+    return 'terminated';
   return null;
 }
 
 /** Only Active carries powers — every existing gate already checks
  *  accountStatus === 'active', so suspended/on_leave/invited all
  *  fail closed. Pinned here so a new status can't widen access. */
-export function employeeLifecycleHasPowers(s: EmployeeLifecycle | null | undefined): boolean {
+export function employeeLifecycleHasPowers(
+  s: EmployeeLifecycle | null | undefined,
+): boolean {
   return s === 'active';
 }

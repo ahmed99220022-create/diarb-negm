@@ -55,7 +55,10 @@ import type { ResolvedReportFilters } from '../report-filters';
 // اليوم بتقويم القاهرة.
 export function cairoToday(d = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
   }).formatToParts(d);
   const get = (t: string) => parts.find((p) => p.type === t)!.value;
   return `${get('year')}-${get('month')}-${get('day')}`;
@@ -74,8 +77,13 @@ export function dayKey(v: Date | string | null | undefined): string | null {
 
 export type ReceivableSide = 'due_to_us' | 'due_from_us';
 export type ReceivableKind =
-  | 'subscription' | 'installment' | 'delivery_company'
-  | 'employee_commission' | 'refund' | 'salary_rent' | 'settlement';
+  | 'subscription'
+  | 'installment'
+  | 'delivery_company'
+  | 'employee_commission'
+  | 'refund'
+  | 'salary_rent'
+  | 'settlement';
 export type ReceivableStatus = 'overdue' | 'due' | 'due_soon';
 
 /** بند مستحق واحد — ليه أو عليه — بتاريخ استحقاقه. */
@@ -98,7 +106,10 @@ export interface ReceivableItem {
 }
 
 /** حالة بند حسب تاريخ استحقاقه واليوم: مضى = متأخر، وإلا مستحق. */
-export function dueStatus(dueDate: string | null, today: string): ReceivableStatus {
+export function dueStatus(
+  dueDate: string | null,
+  today: string,
+): ReceivableStatus {
   if (!dueDate) return 'due';
   return dueDate < today ? 'overdue' : 'due';
 }
@@ -111,7 +122,11 @@ export interface SubscriptionArrearsInput {
   planName: string | null;
   /** سعر الباقة الشهري الحالي (للسقوط عند غياب السجل). */
   planPrice: number | null;
-  priceHistory: { priceMonthly: number; validFrom: Date | string; validTo?: Date | string | null }[];
+  priceHistory: {
+    priceMonthly: number;
+    validFrom: Date | string;
+    validTo?: Date | string | null;
+  }[];
   /** صفوف الاشتراك (الأقدم أولًا). */
   subs: { startsAt: string | Date | null }[];
   /** مدفوعات الاشتراك (kind = 'subscription' فقط). */
@@ -125,33 +140,51 @@ export interface SubscriptionArrearsInput {
  *  نفس رياضيات buildSubscriptionSummary: أول شهر التزام من أقدم
  *  startsAt (أو أول شهر مدفوع)، والشهور المدفوعة من periodStart
  *  (أو paidAt للصفوف القديمة)، والسعر من سجل الأسعار وقت الشهر. */
-export function subscriptionArrears(input: SubscriptionArrearsInput): ReceivableItem[] {
+export function subscriptionArrears(
+  input: SubscriptionArrearsInput,
+): ReceivableItem[] {
   if (!subscriptionAccrues(input.revenueModel ?? 'subscription')) return [];
   if (input.planPrice == null) return [];
   const currentMonth = input.today.slice(0, 7);
   let firstMonth: string | null = null;
   for (const s of input.subs) {
     const d = dayKey(s.startsAt);
-    if (d) { firstMonth = d.slice(0, 7); break; }
+    if (d) {
+      firstMonth = d.slice(0, 7);
+      break;
+    }
   }
-  const paidMonths = [...new Set(input.payments.map((p) => {
-    const ps = dayKey(p.periodStart ?? null);
-    if (ps) return ps.slice(0, 7);
-    return dayKey(p.paidAt)?.slice(0, 7) ?? '';
-  }).filter(Boolean))].sort();
-  if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth)) firstMonth = paidMonths[0];
+  const paidMonths = [
+    ...new Set(
+      input.payments
+        .map((p) => {
+          const ps = dayKey(p.periodStart ?? null);
+          if (ps) return ps.slice(0, 7);
+          return dayKey(p.paidAt)?.slice(0, 7) ?? '';
+        })
+        .filter(Boolean),
+    ),
+  ].sort();
+  if (paidMonths.length && (!firstMonth || paidMonths[0] < firstMonth))
+    firstMonth = paidMonths[0];
   const unpaid = unpaidMonths(firstMonth, paidMonths, currentMonth);
   const out: ReceivableItem[] = [];
   for (const mm of unpaid) {
-    const amount = round2(priceAtMonth(input.priceHistory, Number(input.planPrice), mm));
+    const amount = round2(
+      priceAtMonth(input.priceHistory, Number(input.planPrice), mm),
+    );
     if (!(amount > 0)) continue; // شهر بسعر 0 لا دين فيه.
     out.push({
       id: `sub:${input.vendorId}:${mm}`,
-      kind: 'subscription', side: 'due_to_us', amount,
+      kind: 'subscription',
+      side: 'due_to_us',
+      amount,
       dueDate: `${mm}-01`,
       status: mm < currentMonth ? 'overdue' : 'due',
-      debtorName: input.vendorName, debtorId: input.vendorId,
-      creditorName: 'المنصة', creditorId: null,
+      debtorName: input.vendorName,
+      debtorId: input.vendorId,
+      creditorName: 'المنصة',
+      creditorId: null,
       ref: mm,
       label: `اشتراك ${input.planName ?? ''} — شهر ${mm}`.trim(),
       details: { month: mm, planName: input.planName, amountMonthly: amount },
@@ -181,7 +214,9 @@ export interface BookingBalanceInput {
 /** باقي حجز مقسّط لم يُدفع بعد: الإجمالي − المدفوع. يُقبل الحجز
  *  الجزئي (partially_paid) أو أي حجز مؤكد/مكتمل مدفوع جزئيًا؛
  *  الملغي والمكتمل الدفع لا باقي لهما. */
-export function bookingInstallmentBalance(b: BookingBalanceInput): ReceivableItem | null {
+export function bookingInstallmentBalance(
+  b: BookingBalanceInput,
+): ReceivableItem | null {
   if (b.status === 'cancelled') return null;
   const total = Number(b.totalPrice) || 0;
   const paid = Number(b.paidAmount) || 0;
@@ -189,22 +224,33 @@ export function bookingInstallmentBalance(b: BookingBalanceInput): ReceivableIte
   if (!(balance > 0)) return null;
   // إيصال الباقي المقدَّم بعد عربون محصّل: الباقي لسه مستحقًا حتى
   // يُؤكَّد الإيصال — كان يختفي من المستحقات بمجرد تقديم الإيصال.
-  const balanceReceipt = paid > 0
-    && (b.paymentStatus === 'receipt_submitted'
-      || b.paymentStatus === 'awaiting_payment_confirmation');
-  if (b.paymentStatus !== 'partially_paid' && !balanceReceipt
-    && !(paid > 0 && (b.status === 'confirmed' || b.status === 'completed'))) return null;
+  const balanceReceipt =
+    paid > 0 &&
+    (b.paymentStatus === 'receipt_submitted' ||
+      b.paymentStatus === 'awaiting_payment_confirmation');
+  if (
+    b.paymentStatus !== 'partially_paid' &&
+    !balanceReceipt &&
+    !(paid > 0 && (b.status === 'confirmed' || b.status === 'completed'))
+  )
+    return null;
   return {
     id: `inst:${b.id}`,
-    kind: 'installment', side: 'due_to_us', amount: balance,
+    kind: 'installment',
+    side: 'due_to_us',
+    amount: balance,
     dueDate: b.date,
     status: dueStatus(b.date, b.today),
-    debtorName: b.customerName, debtorId: b.customerId,
-    creditorName: b.vendorName, creditorId: b.vendorId,
+    debtorName: b.customerName,
+    debtorId: b.customerId,
+    creditorName: b.vendorName,
+    creditorId: b.vendorId,
     ref: b.bookingNumber,
     label: `باقي حجز ${b.bookingNumber} — ${balance} من ${total}`,
     details: {
-      bookingNumber: b.bookingNumber, totalPrice: total, paidAmount: paid,
+      bookingNumber: b.bookingNumber,
+      totalPrice: total,
+      paidAmount: paid,
       paymentStatus: b.paymentStatus,
       // لا توجد لقطة سياسة دفع على main: طريقة تحصيل الباقي
       // (كاش/أونلاين عند الحضور) تُؤخذ من فرع سياسة الدفع عند الدمج.
@@ -228,7 +274,10 @@ export interface CodCashHeldInput {
   paymentStatus: string;
   paymentMethod: string | null;
   /** مهمة التوصيل المعيّنة (null = بلا مندوب معيّن — لا شركة مدينة). */
-  delivery: { courierId: string | null; deliveredAt: Date | string | null } | null;
+  delivery: {
+    courierId: string | null;
+    deliveredAt: Date | string | null;
+  } | null;
   courierName: string | null;
   companyName: string | null;
   today: string;
@@ -240,23 +289,30 @@ export function codCashHeld(input: CodCashHeldInput): ReceivableItem | null {
   if (input.orderStatus !== 'delivered') return null;
   if (input.paymentStatus !== 'pending_cod') return null;
   if (!input.delivery || !input.delivery.courierId) return null;
-  const amount = Math.max(0, round2(
-    (Number(input.total) || 0) - Number(input.walletCreditApplied ?? 0)));
+  const amount = Math.max(
+    0,
+    round2((Number(input.total) || 0) - Number(input.walletCreditApplied ?? 0)),
+  );
   if (!(amount > 0)) return null;
   const dueDate = dayKey(input.delivery.deliveredAt) ?? input.today;
   return {
     id: `cod:${input.orderId}`,
-    kind: 'delivery_company', side: 'due_to_us', amount,
+    kind: 'delivery_company',
+    side: 'due_to_us',
+    amount,
     dueDate,
     status: dueStatus(dueDate, input.today),
     debtorName: input.companyName ?? input.courierName,
     debtorId: input.delivery.courierId,
-    creditorName: input.vendorName, creditorId: input.vendorId,
+    creditorName: input.vendorName,
+    creditorId: input.vendorId,
     ref: input.orderNumber,
     label: `نقدية طلب ${input.orderNumber} بحوزة ${input.companyName ?? input.courierName ?? 'المندوب'}`,
     details: {
-      orderNumber: input.orderNumber, companyName: input.companyName,
-      courierName: input.courierName, deliveryFeeExcluded: true,
+      orderNumber: input.orderNumber,
+      companyName: input.companyName,
+      courierName: input.courierName,
+      deliveryFeeExcluded: true,
     },
   };
 }
@@ -285,30 +341,50 @@ export interface PendingRefundInput {
 /** حالات الاسترداد المعلّقة — المال لم يخرج من ذمة التاجر بعد
  *  (المُسوّى والمرفوض خارجها). العمر للعرض فقط: لا يوجد موعد
  *  تعاقدي للاسترداد على main (فرع دورة الاسترداد يملك المواعيد). */
-export function pendingRefundItem(r: PendingRefundInput): ReceivableItem | null {
-  if (!['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(r.status)) return null;
+export function pendingRefundItem(
+  r: PendingRefundInput,
+): ReceivableItem | null {
+  if (
+    !['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(
+      r.status,
+    )
+  )
+    return null;
   const amount = round2(Number(r.amount) || 0);
   if (!(amount > 0)) return null;
   const since = dayKey(r.createdAt) ?? r.today;
-  const ageDays = Math.max(0, Math.floor(
-    (new Date(`${r.today}T00:00:00`).getTime() - new Date(`${since}T00:00:00`).getTime()) / 86400000,
-  ));
+  const ageDays = Math.max(
+    0,
+    Math.floor(
+      (new Date(`${r.today}T00:00:00`).getTime() -
+        new Date(`${since}T00:00:00`).getTime()) /
+        86400000,
+    ),
+  );
   return {
     id: `ref:${r.id}`,
-    kind: 'refund', side: 'due_from_us', amount,
+    kind: 'refund',
+    side: 'due_from_us',
+    amount,
     dueDate: since,
     status: ageDays > 7 ? 'overdue' : 'due',
-    debtorName: r.vendorName, debtorId: r.vendorId,
-    creditorName: r.customerName, creditorId: r.customerId,
+    debtorName: r.vendorName,
+    debtorId: r.vendorId,
+    creditorName: r.customerName,
+    creditorId: r.customerId,
     ref: r.requestNumber,
     label: `مسترد ${r.requestNumber} — ${r.vendorName ?? 'التاجر'} مدين لـ ${r.customerName ?? 'العميل'}`,
     details: {
-      requestNumber: r.requestNumber, kind: r.kind,
-      orderNumber: r.orderNumber, bookingNumber: r.bookingNumber,
-      refundStatus: r.status, ruleLabelAr: r.ruleLabelAr,
+      requestNumber: r.requestNumber,
+      kind: r.kind,
+      orderNumber: r.orderNumber,
+      bookingNumber: r.bookingNumber,
+      refundStatus: r.status,
+      ruleLabelAr: r.ruleLabelAr,
       hasProof: !!(r.proofImageUrl || r.proofNote),
       proofNote: r.proofNote,
-      ageDays, since,
+      ageDays,
+      since,
     },
   };
 }
@@ -319,12 +395,25 @@ export function pendingRefundItem(r: PendingRefundInput): ReceivableItem | null 
 // النسبة وقت اعتماده، خارج فترات «اتدفعت»، ولا تقل عن صفر. عند
 // الدمج تُستبدل هذه الدوال بالاستيراد من ذلك الفرع.
 
-export interface CommissionRateRow { ratePercent: number; effectiveFrom: Date | string }
-export interface CommissionOrderRow {
-  vendorId: string; total: number; status: string; createdAt: Date | string;
+export interface CommissionRateRow {
+  ratePercent: number;
+  effectiveFrom: Date | string;
 }
-export interface CommissionRefundRow { vendorId: string; amount: number; at: Date | string }
-export interface CommissionPaidPeriod { fromDate: string; toDate: string }
+export interface CommissionOrderRow {
+  vendorId: string;
+  total: number;
+  status: string;
+  createdAt: Date | string;
+}
+export interface CommissionRefundRow {
+  vendorId: string;
+  amount: number;
+  at: Date | string;
+}
+export interface CommissionPaidPeriod {
+  fromDate: string;
+  toDate: string;
+}
 
 /** النسبة السارية في لحظة معينة: أحدث سجل effectiveFrom <= at،
  *  وإن لم يوجد سجل بعد = 0 (بلا نسبة محددة = بلا عمولة). */
@@ -333,7 +422,8 @@ export function rateAt(rates: CommissionRateRow[], at: Date | string): number {
   let best: CommissionRateRow | null = null;
   for (const r of rates) {
     const from = new Date(r.effectiveFrom).getTime();
-    if (from <= t && (!best || from > new Date(best.effectiveFrom).getTime())) best = r;
+    if (from <= t && (!best || from > new Date(best.effectiveFrom).getTime()))
+      best = r;
   }
   return best ? Number(best.ratePercent) || 0 : 0;
 }
@@ -355,12 +445,20 @@ export interface EmployeeCommissionDueInput {
 
 /** عمولة موظف واحد المستحقة الآن على تجاره (خارج فترات «اتدفعت»).
  *  null حين لا شيء مستحق (بلا نسبة، أو بلا طلبات مباعة، أو الكل مدفوع). */
-export function employeeCommissionDue(input: EmployeeCommissionDueInput): ReceivableItem | null {
+export function employeeCommissionDue(
+  input: EmployeeCommissionDueInput,
+): ReceivableItem | null {
   if (!input.rates.length) return null;
-  const perVendor = new Map<string, { executedTotal: number; refundedTotal: number; commission: number }>();
+  const perVendor = new Map<
+    string,
+    { executedTotal: number; refundedTotal: number; commission: number }
+  >();
   const touch = (vendorId: string) => {
     let v = perVendor.get(vendorId);
-    if (!v) { v = { executedTotal: 0, refundedTotal: 0, commission: 0 }; perVendor.set(vendorId, v); }
+    if (!v) {
+      v = { executedTotal: 0, refundedTotal: 0, commission: 0 };
+      perVendor.set(vendorId, v);
+    }
     return v;
   };
   for (const o of input.orders) {
@@ -386,8 +484,10 @@ export function employeeCommissionDue(input: EmployeeCommissionDueInput): Receiv
   }
   const vendors = [...perVendor.entries()]
     .map(([vendorId, v]) => ({
-      vendorId, vendorName: input.vendorNames.get(vendorId) ?? null,
-      executedTotal: v.executedTotal, refundedTotal: v.refundedTotal,
+      vendorId,
+      vendorName: input.vendorNames.get(vendorId) ?? null,
+      executedTotal: v.executedTotal,
+      refundedTotal: v.refundedTotal,
       commission: Math.max(0, round2(v.commission)),
     }))
     .filter((v) => v.commission > 0);
@@ -395,43 +495,74 @@ export function employeeCommissionDue(input: EmployeeCommissionDueInput): Receiv
   if (!(commission > 0)) return null;
   return {
     id: `empcomm:${input.employeeId}`,
-    kind: 'employee_commission', side: 'due_from_us', amount: commission,
-    dueDate: input.today, status: 'due',
-    debtorName: 'المنصة', debtorId: null,
-    creditorName: input.employeeName, creditorId: input.employeeId,
+    kind: 'employee_commission',
+    side: 'due_from_us',
+    amount: commission,
+    dueDate: input.today,
+    status: 'due',
+    debtorName: 'المنصة',
+    debtorId: null,
+    creditorName: input.employeeName,
+    creditorId: input.employeeId,
     ref: null,
     label: `عمولة مستحقة لـ ${input.employeeName ?? 'الموظف'} على تجاره`,
-    details: { perVendor: vendors, ratesUsed: [...new Set(input.rates.map((r) => Number(r.ratePercent)))].sort((a, b) => a - b) },
+    details: {
+      perVendor: vendors,
+      ratesUsed: [
+        ...new Set(input.rates.map((r) => Number(r.ratePercent))),
+      ].sort((a, b) => a - b),
+    },
   };
 }
 
 // ---- راتب/إيجار قرب موعده (وعليه) ----
 
 /** فئتا المصروفات المجدولة (أسماء الفئات الجاهزة في فرع المصروفات). */
-export const SALARY_RENT_CATEGORY_NAMES = ['رواتب الموظفين', 'إيجارات'] as const;
+export const SALARY_RENT_CATEGORY_NAMES = [
+  'رواتب الموظفين',
+  'إيجارات',
+] as const;
 
 export interface ScheduledCostInput {
-  id: string; label: string; amount: number; date: string; categoryName: string | null;
+  id: string;
+  label: string;
+  amount: number;
+  date: string;
+  categoryName: string | null;
 }
 
 /** مصروفات مجدولة (تاريخ مستقبلي خلال 30 يومًا) في فئتي الرواتب
  *  والإيجارات. مصروف بتاريخ ماضٍ تكلفة واقعة لا مستحق. */
-export function salaryRentDue(costs: ScheduledCostInput[], today: string): ReceivableItem[] {
+export function salaryRentDue(
+  costs: ScheduledCostInput[],
+  today: string,
+): ReceivableItem[] {
   const horizon = new Date(`${today}T00:00:00`);
   horizon.setDate(horizon.getDate() + 30);
   const horizonKey = dayKey(horizon) ?? today;
   const out: ReceivableItem[] = [];
   for (const c of costs) {
-    if (!c.categoryName || !(SALARY_RENT_CATEGORY_NAMES as readonly string[]).includes(c.categoryName)) continue;
+    if (
+      !c.categoryName ||
+      !(SALARY_RENT_CATEGORY_NAMES as readonly string[]).includes(
+        c.categoryName,
+      )
+    )
+      continue;
     if (c.date < today || c.date > horizonKey) continue;
     const amount = round2(Number(c.amount) || 0);
     if (!(amount > 0)) continue;
     out.push({
       id: `sched:${c.id}`,
-      kind: 'salary_rent', side: 'due_from_us', amount,
-      dueDate: c.date, status: 'due_soon',
-      debtorName: 'المنصة', debtorId: null,
-      creditorName: c.categoryName, creditorId: null,
+      kind: 'salary_rent',
+      side: 'due_from_us',
+      amount,
+      dueDate: c.date,
+      status: 'due_soon',
+      debtorName: 'المنصة',
+      debtorId: null,
+      creditorName: c.categoryName,
+      creditorId: null,
       ref: null,
       label: `${c.categoryName} — ${c.label} (${c.date})`,
       details: { categoryName: c.categoryName, label: c.label, date: c.date },
@@ -444,13 +575,26 @@ export function salaryRentDue(costs: ScheduledCostInput[], today: string): Recei
 
 /** إجماليات القسم: ليه / عليه / الصافي (ليه − عليه). */
 export function receivablesTotals(items: ReceivableItem[]): {
-  dueToUs: number; dueFromUs: number; net: number;
-  countToUs: number; countFromUs: number;
+  dueToUs: number;
+  dueFromUs: number;
+  net: number;
+  countToUs: number;
+  countFromUs: number;
 } {
-  const dueToUs = round2(items.filter((i) => i.side === 'due_to_us').reduce((a, i) => a + i.amount, 0));
-  const dueFromUs = round2(items.filter((i) => i.side === 'due_from_us').reduce((a, i) => a + i.amount, 0));
+  const dueToUs = round2(
+    items
+      .filter((i) => i.side === 'due_to_us')
+      .reduce((a, i) => a + i.amount, 0),
+  );
+  const dueFromUs = round2(
+    items
+      .filter((i) => i.side === 'due_from_us')
+      .reduce((a, i) => a + i.amount, 0),
+  );
   return {
-    dueToUs, dueFromUs, net: round2(dueToUs - dueFromUs),
+    dueToUs,
+    dueFromUs,
+    net: round2(dueToUs - dueFromUs),
     countToUs: items.filter((i) => i.side === 'due_to_us').length,
     countFromUs: items.filter((i) => i.side === 'due_from_us').length,
   };
@@ -464,8 +608,11 @@ export function receivablesTotals(items: ReceivableItem[]): {
 // أبدًا القائمة غير المفلترة.
 
 export interface ReceivableFilterOpts {
-  from?: string; to?: string;
-  kind?: string; side?: string; status?: string;
+  from?: string;
+  to?: string;
+  kind?: string;
+  side?: string;
+  status?: string;
   /** بحث بالاسم/البيان/المرجع (تطبيع عربي مثل باقي التقارير). */
   q?: string;
 }
@@ -474,23 +621,52 @@ export interface ReceivableFilterOpts {
  *  بند بلا إسناد لبُعد مُمرَّر لا يطابق أبدًا (نفس قاعدة
  *  financeRowMatches للسطور غير المسندة). */
 export function receivableAttribution(item: ReceivableItem): {
-  vendorIds: string[]; customerId: string | null; courierId: string | null;
+  vendorIds: string[];
+  customerId: string | null;
+  courierId: string | null;
 } {
-  const d = (item.details ?? {}) as Record<string, unknown>;
+  const d = item.details ?? {};
   switch (item.kind) {
     case 'subscription': // المدين هو النشاط
-      return { vendorIds: item.debtorId ? [item.debtorId] : [], customerId: null, courierId: null };
+      return {
+        vendorIds: item.debtorId ? [item.debtorId] : [],
+        customerId: null,
+        courierId: null,
+      };
     case 'installment': // المدين عميل، الدائن نشاط
-      return { vendorIds: item.creditorId ? [item.creditorId] : [], customerId: item.debtorId, courierId: null };
+      return {
+        vendorIds: item.creditorId ? [item.creditorId] : [],
+        customerId: item.debtorId,
+        courierId: null,
+      };
     case 'delivery_company': // المدين مندوب (وشركته عبر فلتر الشركة)، الدائن نشاط
-      return { vendorIds: item.creditorId ? [item.creditorId] : [], customerId: null, courierId: item.debtorId };
+      return {
+        vendorIds: item.creditorId ? [item.creditorId] : [],
+        customerId: null,
+        courierId: item.debtorId,
+      };
     case 'refund': // المدين نشاط، الدائن عميل
-      return { vendorIds: item.debtorId ? [item.debtorId] : [], customerId: item.creditorId, courierId: null };
+      return {
+        vendorIds: item.debtorId ? [item.debtorId] : [],
+        customerId: item.creditorId,
+        courierId: null,
+      };
     case 'settlement': // الدائن نشاط
-      return { vendorIds: item.creditorId ? [item.creditorId] : [], customerId: null, courierId: null };
-    case 'employee_commission': { // أنشطة الموظف المفصّلة في details
-      const per = Array.isArray(d.perVendor) ? d.perVendor as { vendorId?: string }[] : [];
-      return { vendorIds: per.map((v) => v.vendorId).filter((x): x is string => !!x), customerId: null, courierId: null };
+      return {
+        vendorIds: item.creditorId ? [item.creditorId] : [],
+        customerId: null,
+        courierId: null,
+      };
+    case 'employee_commission': {
+      // أنشطة الموظف المفصّلة في details
+      const per = Array.isArray(d.perVendor)
+        ? (d.perVendor as { vendorId?: string }[])
+        : [];
+      return {
+        vendorIds: per.map((v) => v.vendorId).filter((x): x is string => !!x),
+        customerId: null,
+        courierId: null,
+      };
     }
     default: // salary_rent: بلا نشاط/عميل/مندوب
       return { vendorIds: [], customerId: null, courierId: null };
@@ -515,20 +691,34 @@ export function filterReceivableItems(
     }
     if (q) {
       const hay = [item.debtorName, item.creditorName, item.label, item.ref]
-        .filter(Boolean).join(' ');
+        .filter(Boolean)
+        .join(' ');
       if (!nameMatches(hay, q)) return false;
     }
     const att = receivableAttribution(item);
-    if (allowedVendorIds && !att.vendorIds.some((id) => allowedVendorIds.has(id))) return false;
+    if (
+      allowedVendorIds &&
+      !att.vendorIds.some((id) => allowedVendorIds.has(id))
+    )
+      return false;
     if (narrow) {
-      if (narrow.vendorNameIds
-        && !att.vendorIds.some((id) => narrow.vendorNameIds!.has(id))) return false;
-      if (narrow.customerIds
-        && !(att.customerId && narrow.customerIds.includes(att.customerId))) return false;
+      if (
+        narrow.vendorNameIds &&
+        !att.vendorIds.some((id) => narrow.vendorNameIds!.has(id))
+      )
+        return false;
+      if (
+        narrow.customerIds &&
+        !(att.customerId && narrow.customerIds.includes(att.customerId))
+      )
+        return false;
       // فلتر مندوب/شركة: resolveReportFilters يطوي الشركة في
       // مجموعة المناديب («حر» included)، فإسناد المندوب يكفي.
-      if (narrow.courierIds
-        && !(att.courierId && narrow.courierIds.includes(att.courierId))) return false;
+      if (
+        narrow.courierIds &&
+        !(att.courierId && narrow.courierIds.includes(att.courierId))
+      )
+        return false;
       // بنود المستحقات بلا وقت إنشاء (تاريخ استحقاق فقط): فلتر
       // وقت مُمرَّر لا يطابق بندًا غير مُوقَّت — صفر صريح، لا تجاهل.
       if (narrow.timeFrom || narrow.timeTo) return false;

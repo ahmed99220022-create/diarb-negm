@@ -58,6 +58,7 @@ BEGIN
       ('auth_refresh_tokens', 'userId', 'users', 'CASCADE', 'FK_dbh_auth_refresh_tokens_userId'),
       ('auth_refresh_tokens', 'replacedById', 'auth_refresh_tokens', 'SET NULL', 'FK_dbh_auth_refresh_tokens_replacedById'),
       ('logout_nonces', 'userId', 'users', 'CASCADE', 'FK_dbh_logout_nonces_userId'),
+      ('settlement_lines', 'settlementId', 'settlements', 'CASCADE', 'FK_dbh_settlement_lines_settlementId'),
       ('logout_nonces', 'sessionId', 'auth_sessions', 'CASCADE', 'FK_dbh_logout_nonces_sessionId'),
       -- Timed option toggles (2026-12-15): vendor/user-scope rows
       -- are meaningless once their vendor/user is gone.
@@ -147,6 +148,8 @@ BEGIN
       ('commission_statements', 'amount', '"amount" >= 0', 'CK_dbh_commission_statements_amount'),
       ('commission_statements', 'paidAmount', '"paidAmount" >= 0', 'CK_dbh_commission_statements_paidAmount'),
       ('settlements', 'sales', '"sales" >= 0', 'CK_dbh_settlements_sales'),
+      ('settlements', 'commissionAmt', '"commissionAmt" >= 0', 'CK_dbh_settlements_commissionAmt'),
+      ('settlements', 'calcVersion', '"calcVersion" >= 1', 'CK_dbh_settlements_calcVersion'),
       ('settlements', 'refundsAmt', '"refundsAmt" >= 0', 'CK_dbh_settlements_refundsAmt'),
       ('coupons', 'value', '"value" >= 0', 'CK_dbh_coupons_value'),
       ('ad_campaigns', 'price', '"price" >= 0', 'CK_dbh_ad_campaigns_price'),

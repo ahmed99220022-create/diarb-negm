@@ -88,24 +88,32 @@ export function classifyReminder(
   const dueThisMonth = dueDateForMonth(month, rule.dayOfMonth);
   if (!generatedThisMonth && dueThisMonth < today) {
     return {
-      ruleId: rule.id, categoryId: rule.categoryId,
+      ruleId: rule.id,
+      categoryId: rule.categoryId,
       categoryName: rule.categoryName ?? null,
-      label: rule.label, amount: round2(Number(rule.amount)),
-      dueDate: dueThisMonth, status: 'overdue',
+      label: rule.label,
+      amount: round2(Number(rule.amount)),
+      dueDate: dueThisMonth,
+      status: 'overdue',
       daysLeft: dayDiff(today, dueThisMonth),
       createdById: rule.createdById ?? null,
     };
   }
-  const nextDue = dueThisMonth >= today
-    ? dueThisMonth
-    : dueDateForMonth(shiftMonthKey(month, 1), rule.dayOfMonth);
+  const nextDue =
+    dueThisMonth >= today
+      ? dueThisMonth
+      : dueDateForMonth(shiftMonthKey(month, 1), rule.dayOfMonth);
   const left = dayDiff(today, nextDue);
   if (left < 0 || left > REMINDER_WINDOW_DAYS) return null;
   return {
-    ruleId: rule.id, categoryId: rule.categoryId,
+    ruleId: rule.id,
+    categoryId: rule.categoryId,
     categoryName: rule.categoryName ?? null,
-    label: rule.label, amount: round2(Number(rule.amount)),
-    dueDate: nextDue, status: 'due-soon', daysLeft: left,
+    label: rule.label,
+    amount: round2(Number(rule.amount)),
+    dueDate: nextDue,
+    status: 'due-soon',
+    daysLeft: left,
     createdById: rule.createdById ?? null,
   };
 }
@@ -122,12 +130,16 @@ export function buildReminders(
     const item = classifyReminder(r, today, generatedRuleIds.has(r.id));
     if (item) out.push(item);
   }
-  out.sort((a, b) =>
-    a.dueDate.localeCompare(b.dueDate) || a.label.localeCompare(b.label, 'ar'));
+  out.sort(
+    (a, b) =>
+      a.dueDate.localeCompare(b.dueDate) ||
+      a.label.localeCompare(b.label, 'ar'),
+  );
   return out;
 }
 
-export type GenerationAction = 'generate' | 'already_generated' | 'not_due_yet' | 'inactive';
+export type GenerationAction =
+  'generate' | 'already_generated' | 'not_due_yet' | 'inactive';
 
 export interface GenerationPlanItem {
   rule: RecurringRuleLike;
@@ -152,8 +164,10 @@ export function planGeneration(
   return rules.map((rule) => {
     const dueDate = dueDateForMonth(month, rule.dayOfMonth);
     if (!rule.isActive) return { rule, dueDate, action: 'inactive' as const };
-    if (generatedRuleIds.has(rule.id)) return { rule, dueDate, action: 'already_generated' as const };
-    if (isCurrent && dueDate > today) return { rule, dueDate, action: 'not_due_yet' as const };
+    if (generatedRuleIds.has(rule.id))
+      return { rule, dueDate, action: 'already_generated' as const };
+    if (isCurrent && dueDate > today)
+      return { rule, dueDate, action: 'not_due_yet' as const };
     return { rule, dueDate, action: 'generate' as const };
   });
 }

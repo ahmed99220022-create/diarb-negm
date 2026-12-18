@@ -36,14 +36,24 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {
-  DEFAULT_BUCKETS, parseOffsiteConfig, parseSupabaseStorageConfig,
-  S3OffsiteStore, LocalDirOffsiteStore,
-  LocalDirBucketStore, SupabaseBucketStore,
-  backupBuckets, exportBackupFile, restoreBuckets, reconcileBuckets,
-  loadMediaManifest, manifestKey, sha256Hex,
+  DEFAULT_BUCKETS,
+  parseOffsiteConfig,
+  parseSupabaseStorageConfig,
+  S3OffsiteStore,
+  LocalDirOffsiteStore,
+  LocalDirBucketStore,
+  SupabaseBucketStore,
+  backupBuckets,
+  exportBackupFile,
+  restoreBuckets,
+  reconcileBuckets,
+  loadMediaManifest,
+  manifestKey,
+  sha256Hex,
 } = require('./lib/offsite-media');
 const {
-  loadBackupKeyFromEnv, encryptionRequiredFromEnv,
+  loadBackupKeyFromEnv,
+  encryptionRequiredFromEnv,
 } = require('./lib/backup-crypto');
 
 /** Resolve encryption options from CLI + env, fail-closed:
@@ -69,7 +79,8 @@ function parseArgs(argv) {
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       if (eq > -1) args[a.slice(2, eq)] = a.slice(eq + 1);
-      else if (['execute', 'force', 'encrypt'].includes(a.slice(2))) args[a.slice(2)] = true;
+      else if (['execute', 'force', 'encrypt'].includes(a.slice(2)))
+        args[a.slice(2)] = true;
       else args[a.slice(2)] = argv[++i];
     } else args._.push(a);
   }
@@ -78,7 +89,9 @@ function parseArgs(argv) {
 
 function usageError(msg) {
   console.error(`error: ${msg}`);
-  console.error('usage: media-backup.js synthetic-test | backup | restore | reconcile | export-db (see header / docs/offsite-media-backup.md)');
+  console.error(
+    'usage: media-backup.js synthetic-test | backup | restore | reconcile | export-db (see header / docs/offsite-media-backup.md)',
+  );
   process.exit(2);
 }
 
@@ -87,7 +100,9 @@ function offsiteStore(spec) {
   if (spec === 's3') {
     const config = parseOffsiteConfig(process.env);
     if (!config.enabled) {
-      usageError('S3 destination is disabled: set BACKUP_OFFSITE_ENABLED=true and the BACKUP_OFFSITE_* env vars (see docs/offsite-media-backup.md)');
+      usageError(
+        'S3 destination is disabled: set BACKUP_OFFSITE_ENABLED=true and the BACKUP_OFFSITE_* env vars (see docs/offsite-media-backup.md)',
+      );
     }
     return new S3OffsiteStore(config);
   }
@@ -107,11 +122,16 @@ function bucketStore(spec) {
 }
 
 function requirePrefix(args) {
-  if (!args.prefix) usageError('missing --prefix <export-prefix> (e.g. diarb-negm/2026-12-13-nightly)');
+  if (!args.prefix)
+    usageError(
+      'missing --prefix <export-prefix> (e.g. diarb-negm/2026-12-13-nightly)',
+    );
   return args.prefix;
 }
 
-function print(obj) { console.log(JSON.stringify(obj, null, 2)); }
+function print(obj) {
+  console.log(JSON.stringify(obj, null, 2));
+}
 
 /** End-to-end proof on synthetic data in temp dirs: backup
  *  (dry-run writes nothing, then execute), damage the target
@@ -132,8 +152,12 @@ async function syntheticTest() {
     const seed = {
       'photos/product/u1/a.jpg': Buffer.from([0xff, 0xd8, 1, 2, 3, 4, 5]),
       'photos/vendor/u2/logo.png': Buffer.from('fake-png-bytes-logo'),
-      'photos-private/receipt/u1/r1.jpg': Buffer.from('receipt-bytes-0123456789'),
-      'photos-private/document/u3/id.webp': Buffer.from('document-bytes-abcdef'),
+      'photos-private/receipt/u1/r1.jpg': Buffer.from(
+        'receipt-bytes-0123456789',
+      ),
+      'photos-private/document/u3/id.webp': Buffer.from(
+        'document-bytes-abcdef',
+      ),
     };
     for (const [rel, body] of Object.entries(seed)) {
       const file = path.join(srcDir, ...rel.split('/'));
@@ -146,58 +170,117 @@ async function syntheticTest() {
     const prefix = 'synthetic/run-1';
 
     const dry = await backupBuckets({ source, dest, prefix, dryRun: true });
-    check('backup dry-run plans 4 objects + manifest', dry.planned_keys.length === 5);
-    check('backup dry-run writes nothing', !fs.existsSync(destDir)
-      || (await dest.listObjects(prefix)).length === 0);
-    check('manifest carries per-object size+sha256',
-      dry.manifest.objects.every((o) => o.size_bytes > 0 && /^[0-9a-f]{64}$/.test(o.sha256)));
+    check(
+      'backup dry-run plans 4 objects + manifest',
+      dry.planned_keys.length === 5,
+    );
+    check(
+      'backup dry-run writes nothing',
+      !fs.existsSync(destDir) || (await dest.listObjects(prefix)).length === 0,
+    );
+    check(
+      'manifest carries per-object size+sha256',
+      dry.manifest.objects.every(
+        (o) => o.size_bytes > 0 && /^[0-9a-f]{64}$/.test(o.sha256),
+      ),
+    );
 
     const done = await backupBuckets({ source, dest, prefix, dryRun: false });
-    check('backup execute writes objects + manifest last',
-      done.written_keys.length === 5
-      && done.written_keys[done.written_keys.length - 1] === manifestKey(prefix));
+    check(
+      'backup execute writes objects + manifest last',
+      done.written_keys.length === 5 &&
+        done.written_keys[done.written_keys.length - 1] === manifestKey(prefix),
+    );
 
     // Damage: restore into target, then delete one + corrupt one.
-    const first = await restoreBuckets({ source: dest, target, prefix, dryRun: false });
+    const first = await restoreBuckets({
+      source: dest,
+      target,
+      prefix,
+      dryRun: false,
+    });
     check('initial restore ok', first.ok && first.restored.length === 4);
     fs.rmSync(path.join(targetDir, 'photos', 'vendor', 'u2', 'logo.png'));
-    const corruptFile = path.join(targetDir, 'photos-private', 'receipt', 'u1', 'r1.jpg');
+    const corruptFile = path.join(
+      targetDir,
+      'photos-private',
+      'receipt',
+      'u1',
+      'r1.jpg',
+    );
     const bytes = fs.readFileSync(corruptFile);
     bytes[0] = bytes[0] ^ 0xff; // same size, different bytes
     fs.writeFileSync(corruptFile, bytes);
 
     const rec = await reconcileBuckets({ manifest: done.manifest, target });
-    check('reconcile names the missing object',
-      rec.missing.length === 1 && rec.missing[0] === 'photos/vendor/u2/logo.png');
-    check('reconcile names the corrupt object',
-      rec.corrupt.length === 1
-      && rec.corrupt[0].object === 'photos-private/receipt/u1/r1.jpg'
-      && rec.corrupt[0].reason === 'sha256-mismatch');
+    check(
+      'reconcile names the missing object',
+      rec.missing.length === 1 &&
+        rec.missing[0] === 'photos/vendor/u2/logo.png',
+    );
+    check(
+      'reconcile names the corrupt object',
+      rec.corrupt.length === 1 &&
+        rec.corrupt[0].object === 'photos-private/receipt/u1/r1.jpg' &&
+        rec.corrupt[0].reason === 'sha256-mismatch',
+    );
     check('reconcile verdict not ok', rec.ok === false);
 
-    const dryRestore = await restoreBuckets({ source: dest, target, prefix, dryRun: true, force: true });
-    check('restore dry-run plans repairs, writes nothing',
-      dryRestore.planned.length === 2
-      && !fs.existsSync(path.join(targetDir, 'photos', 'vendor', 'u2', 'logo.png')));
+    const dryRestore = await restoreBuckets({
+      source: dest,
+      target,
+      prefix,
+      dryRun: true,
+      force: true,
+    });
+    check(
+      'restore dry-run plans repairs, writes nothing',
+      dryRestore.planned.length === 2 &&
+        !fs.existsSync(
+          path.join(targetDir, 'photos', 'vendor', 'u2', 'logo.png'),
+        ),
+    );
 
-    const noForce = await restoreBuckets({ source: dest, target, prefix, dryRun: false, force: false });
-    check('restore without --force refuses to overwrite corrupt object',
-      noForce.conflicts.length === 1
-      && noForce.conflicts[0].object === 'photos-private/receipt/u1/r1.jpg');
+    const noForce = await restoreBuckets({
+      source: dest,
+      target,
+      prefix,
+      dryRun: false,
+      force: false,
+    });
+    check(
+      'restore without --force refuses to overwrite corrupt object',
+      noForce.conflicts.length === 1 &&
+        noForce.conflicts[0].object === 'photos-private/receipt/u1/r1.jpg',
+    );
 
-    const repaired = await restoreBuckets({ source: dest, target, prefix, dryRun: false, force: true });
-    check('restore --force repairs and reconciles clean',
-      repaired.ok && repaired.reconciliation && repaired.reconciliation.ok);
+    const repaired = await restoreBuckets({
+      source: dest,
+      target,
+      prefix,
+      dryRun: false,
+      force: true,
+    });
+    check(
+      'restore --force repairs and reconciles clean',
+      repaired.ok && repaired.reconciliation && repaired.reconciliation.ok,
+    );
 
     // DB backup file export alongside media.
     const dbBody = Buffer.from('synthetic-db-backup-gzip-bytes');
     const exported = await exportBackupFile({
-      dest, prefix, fileName: 'diarb-negm-backup-nightly-synthetic.json.gz',
-      body: dbBody, expectedSha256: sha256Hex(dbBody), dryRun: false,
+      dest,
+      prefix,
+      fileName: 'diarb-negm-backup-nightly-synthetic.json.gz',
+      body: dbBody,
+      expectedSha256: sha256Hex(dbBody),
+      dryRun: false,
     });
-    check('db backup export + sidecar written',
-      exported.written_keys.length === 2
-      && (await dest.getObject(exported.sidecar_key)) !== null);
+    check(
+      'db backup export + sidecar written',
+      exported.written_keys.length === 2 &&
+        (await dest.getObject(exported.sidecar_key)) !== null,
+    );
 
     // Encrypted round-trip with a random per-run key (memory only):
     // ciphertext at rest, wrong key refused with zero writes,
@@ -206,41 +289,68 @@ async function syntheticTest() {
     const encKey = crypto.randomBytes(32);
     const encDest = new LocalDirOffsiteStore(path.join(root, 'offsite-enc'));
     const encDone = await backupBuckets({
-      source, dest: encDest, prefix: 'synthetic/enc-1', dryRun: false,
-      encryptionKey: encKey, requireEncryption: true,
+      source,
+      dest: encDest,
+      prefix: 'synthetic/enc-1',
+      dryRun: false,
+      encryptionKey: encKey,
+      requireEncryption: true,
     });
-    check('encrypted backup writes .enc objects + encrypted manifest last',
-      encDone.encrypted === true
-      && encDone.written_keys[encDone.written_keys.length - 1] === 'synthetic/enc-1/media-manifest.json.enc'
-      && encDone.written_keys.every((k) => k.endsWith('.enc')));
+    check(
+      'encrypted backup writes .enc objects + encrypted manifest last',
+      encDone.encrypted === true &&
+        encDone.written_keys[encDone.written_keys.length - 1] ===
+          'synthetic/enc-1/media-manifest.json.enc' &&
+        encDone.written_keys.every((k) => k.endsWith('.enc')),
+    );
     const storedReceipt = await encDest.getObject(
-      'synthetic/enc-1/media/photos-private/receipt/u1/r1.jpg.enc');
-    check('stored media is ciphertext, not the receipt bytes',
-      storedReceipt !== null
-      && !storedReceipt.body.includes(Buffer.from('receipt-bytes-0123456789')));
+      'synthetic/enc-1/media/photos-private/receipt/u1/r1.jpg.enc',
+    );
+    check(
+      'stored media is ciphertext, not the receipt bytes',
+      storedReceipt !== null &&
+        !storedReceipt.body.includes(Buffer.from('receipt-bytes-0123456789')),
+    );
     const encTarget = new LocalDirBucketStore(path.join(root, 'target-enc'));
     let wrongKeyRefused = false;
     try {
       await restoreBuckets({
-        source: encDest, target: encTarget, prefix: 'synthetic/enc-1',
-        dryRun: false, encryptionKey: crypto.randomBytes(32),
+        source: encDest,
+        target: encTarget,
+        prefix: 'synthetic/enc-1',
+        dryRun: false,
+        encryptionKey: crypto.randomBytes(32),
       });
     } catch (e) {
       wrongKeyRefused = /backup-decryption-failed/.test(e.message);
     }
-    check('encrypted restore with wrong key refused, nothing written',
-      wrongKeyRefused
-      && (await encTarget.listObjects('photos')).length === 0
-      && (await encTarget.listObjects('photos-private')).length === 0);
+    check(
+      'encrypted restore with wrong key refused, nothing written',
+      wrongKeyRefused &&
+        (await encTarget.listObjects('photos')).length === 0 &&
+        (await encTarget.listObjects('photos-private')).length === 0,
+    );
     const encRestored = await restoreBuckets({
-      source: encDest, target: encTarget, prefix: 'synthetic/enc-1',
-      dryRun: false, encryptionKey: encKey, requireEncryption: true,
+      source: encDest,
+      target: encTarget,
+      prefix: 'synthetic/enc-1',
+      dryRun: false,
+      encryptionKey: encKey,
+      requireEncryption: true,
     });
-    check('encrypted restore with correct key reconciles clean',
-      encRestored.ok && encRestored.encrypted === true
-      && encRestored.reconciliation && encRestored.reconciliation.ok);
+    check(
+      'encrypted restore with correct key reconciles clean',
+      encRestored.ok &&
+        encRestored.encrypted === true &&
+        encRestored.reconciliation &&
+        encRestored.reconciliation.ok,
+    );
 
-    print({ synthetic_test: 'ok', steps, manifest_sha256: done.manifest_sha256 });
+    print({
+      synthetic_test: 'ok',
+      steps,
+      manifest_sha256: done.manifest_sha256,
+    });
     return 0;
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -258,36 +368,60 @@ async function main() {
     }
     if (command === 'backup') {
       const prefix = requirePrefix(args);
-      const buckets = args.buckets ? args.buckets.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_BUCKETS;
+      const buckets = args.buckets
+        ? args.buckets
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : DEFAULT_BUCKETS;
       if (args.source === 'supabase') {
-        console.error('note: hashing every object downloads it once (Supabase egress) — dry-run included. Schedule, do not loop.');
+        console.error(
+          'note: hashing every object downloads it once (Supabase egress) — dry-run included. Schedule, do not loop.',
+        );
       }
       const enc = encryptionOptions(args);
       const result = await backupBuckets({
-        source: bucketStore(args.source), dest: offsiteStore(args.dest),
-        prefix, buckets, dryRun, ...enc,
+        source: bucketStore(args.source),
+        dest: offsiteStore(args.dest),
+        prefix,
+        buckets,
+        dryRun,
+        ...enc,
       });
       let dbExport = null;
       if (args['db-backup-file']) {
         const body = fs.readFileSync(args['db-backup-file']);
         dbExport = await exportBackupFile({
-          dest: offsiteStore(args.dest), prefix,
+          dest: offsiteStore(args.dest),
+          prefix,
           fileName: path.basename(args['db-backup-file']),
-          body, expectedSha256: args.sha256 || null, dryRun, ...enc,
+          body,
+          expectedSha256: args.sha256 || null,
+          dryRun,
+          ...enc,
         });
       }
-      const { manifest, ...summary } = result;
+      const summary = { ...result };
+      delete summary.manifest;
       print({ command, ...summary, db_export: dbExport });
       return;
     }
     if (command === 'restore') {
       const prefix = requirePrefix(args);
       const only = args.only
-        ? String(args.only).split(',').map((x) => x.trim()).filter(Boolean)
+        ? String(args.only)
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean)
         : null;
       const result = await restoreBuckets({
-        source: offsiteStore(args.source), target: bucketStore(args.target),
-        prefix, dryRun, force: !!args.force, only, ...encryptionOptions(args),
+        source: offsiteStore(args.source),
+        target: bucketStore(args.target),
+        prefix,
+        dryRun,
+        force: !!args.force,
+        only,
+        ...encryptionOptions(args),
       });
       print({ command, ...result });
       process.exitCode = result.ok ? 0 : 1;
@@ -296,13 +430,27 @@ async function main() {
     if (command === 'reconcile') {
       const prefix = requirePrefix(args);
       const source = offsiteStore(args.source);
-      const loaded = await loadMediaManifest(source, prefix, encryptionOptions(args));
-      if (!loaded) usageError(`no media manifest under prefix ${prefix} (incomplete export)`);
+      const loaded = await loadMediaManifest(
+        source,
+        prefix,
+        encryptionOptions(args),
+      );
+      if (!loaded)
+        usageError(
+          `no media manifest under prefix ${prefix} (incomplete export)`,
+        );
       const manifest = loaded.manifest;
       const result = await reconcileBuckets({
-        manifest, target: bucketStore(args.target),
+        manifest,
+        target: bucketStore(args.target),
       });
-      print({ command, prefix, encrypted: loaded.encrypted, manifest_sha256: manifest.manifest_sha256, ...result });
+      print({
+        command,
+        prefix,
+        encrypted: loaded.encrypted,
+        manifest_sha256: manifest.manifest_sha256,
+        ...result,
+      });
       process.exitCode = result.ok ? 0 : 1;
       return;
     }
@@ -311,9 +459,12 @@ async function main() {
       if (!args.file) usageError('missing --file <backup.json.gz>');
       const body = fs.readFileSync(args.file);
       const result = await exportBackupFile({
-        dest: offsiteStore(args.dest), prefix,
+        dest: offsiteStore(args.dest),
+        prefix,
         fileName: path.basename(args.file),
-        body, expectedSha256: args.sha256 || null, dryRun,
+        body,
+        expectedSha256: args.sha256 || null,
+        dryRun,
         ...encryptionOptions(args),
       });
       print({ command, ...result });

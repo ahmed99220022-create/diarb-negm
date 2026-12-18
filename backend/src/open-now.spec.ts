@@ -2,9 +2,13 @@
 // ديسمبر 2026 توقيت شتوي (EET = UTC+2)، فاللحظات مبنية بـ UTC
 // بإزاحة +2 ثابتة: 09:00 قاهرة = 07:00 UTC.
 import {
-  vendorClosedStatus, isOpenNow, cairoParts,
-  validateVendorClosedInput, assertWholeVacationRange,
-  vendorClosedOnDate, vendorSlotAvailable,
+  vendorClosedStatus,
+  isOpenNow,
+  cairoParts,
+  validateVendorClosedInput,
+  assertWholeVacationRange,
+  vendorClosedOnDate,
+  vendorSlotAvailable,
 } from './open-now';
 
 /** لحظة UTC من وقت قاهرة «HH:MM» في يوم ديسمبر 2026 (UTC+2). */
@@ -35,17 +39,24 @@ describe('open-now: vendorClosedStatus', () => {
   it('حدود ساعات العمل: يفتح بالظبط على ساعة الفتح ويقفل بالظبط على ساعة القفل', () => {
     const v = { workingHours: { from: '09:00', to: '22:00' } };
     expect(vendorClosedStatus(v, cairoAt(8, '08:59')).closed).toBe(true);
-    expect(vendorClosedStatus(v, cairoAt(8, '08:59')).reason).toBe('outside_hours');
+    expect(vendorClosedStatus(v, cairoAt(8, '08:59')).reason).toBe(
+      'outside_hours',
+    );
     expect(vendorClosedStatus(v, cairoAt(8, '09:00')).closed).toBe(false);
     expect(vendorClosedStatus(v, cairoAt(8, '21:59')).closed).toBe(false);
     expect(vendorClosedStatus(v, cairoAt(8, '22:00')).closed).toBe(true);
-    expect(vendorClosedStatus(v, cairoAt(8, '22:00')).reason).toBe('outside_hours');
+    expect(vendorClosedStatus(v, cairoAt(8, '22:00')).reason).toBe(
+      'outside_hours',
+    );
     expect(isOpenNow(v, cairoAt(8, '12:00'))).toBe(true);
     expect(isOpenNow(v, cairoAt(8, '23:00'))).toBe(false);
   });
 
   it('قبل الفتح بيقول ميعاد فتح النهاردة', () => {
-    const s = vendorClosedStatus({ workingHours: { from: '09:00', to: '22:00' } }, cairoAt(8, '07:00'));
+    const s = vendorClosedStatus(
+      { workingHours: { from: '09:00', to: '22:00' } },
+      cairoAt(8, '07:00'),
+    );
     expect(s.closed).toBe(true);
     expect(s.reopensAt).not.toBeNull();
     const r = cairoParts(s.reopensAt!);
@@ -68,27 +79,45 @@ describe('open-now: vendorClosedStatus', () => {
   });
 
   it('الإجازة شاملة الطرفين: أول يوم وآخر يوم مقفولين، واليوم اللي بعدها فاتح', () => {
-    const v = { closedFrom: '2026-12-10', closedUntil: '2026-12-12', closedReason: 'سفر' };
-    expect(vendorClosedStatus(v, cairoAt(10, '12:00'))).toMatchObject({ closed: true, reason: 'vacation' });
-    expect(vendorClosedStatus(v, cairoAt(12, '12:00'))).toMatchObject({ closed: true, reason: 'vacation' });
-    expect(vendorClosedStatus(v, cairoAt(10, '12:00')).messageAr).toContain('سفر');
+    const v = {
+      closedFrom: '2026-12-10',
+      closedUntil: '2026-12-12',
+      closedReason: 'سفر',
+    };
+    expect(vendorClosedStatus(v, cairoAt(10, '12:00'))).toMatchObject({
+      closed: true,
+      reason: 'vacation',
+    });
+    expect(vendorClosedStatus(v, cairoAt(12, '12:00'))).toMatchObject({
+      closed: true,
+      reason: 'vacation',
+    });
+    expect(vendorClosedStatus(v, cairoAt(10, '12:00')).messageAr).toContain(
+      'سفر',
+    );
     expect(vendorClosedStatus(v, cairoAt(9, '12:00')).closed).toBe(false);
     expect(vendorClosedStatus(v, cairoAt(13, '12:00')).closed).toBe(false);
     // إعادة الفتح بعد الإجازة: الأحد 13 ديسمبر.
-    const reopen = cairoParts(vendorClosedStatus(v, cairoAt(11, '12:00')).reopensAt!);
+    const reopen = cairoParts(
+      vendorClosedStatus(v, cairoAt(11, '12:00')).reopensAt!,
+    );
     expect(reopen.date).toBe('2026-12-13');
   });
 
   it('الإجازة بتغلب ساعات العمل (مقفول حتى في وقت الشغل)', () => {
     const v = {
       workingHours: { from: '09:00', to: '22:00' },
-      closedFrom: '2026-12-10', closedUntil: '2026-12-10',
+      closedFrom: '2026-12-10',
+      closedUntil: '2026-12-10',
     };
     expect(vendorClosedStatus(v, cairoAt(10, '12:00')).reason).toBe('vacation');
   });
 
   it('بعد القفل بيرجع يفتح تاني يوم على ساعة الفتح', () => {
-    const s = vendorClosedStatus({ workingHours: { from: '09:00', to: '22:00' } }, cairoAt(8, '23:00'));
+    const s = vendorClosedStatus(
+      { workingHours: { from: '09:00', to: '22:00' } },
+      cairoAt(8, '23:00'),
+    );
     const r = cairoParts(s.reopensAt!);
     expect(r.date).toBe('2026-12-09');
     expect(r.minutes).toBe(9 * 60);
@@ -98,8 +127,11 @@ describe('open-now: vendorClosedStatus', () => {
 describe('open-now: validateVendorClosedInput', () => {
   it('بيقبل باتش سليم ويرتب الأيام وينضف السبب', () => {
     const out = validateVendorClosedInput({
-      workingDays: [5, 1, 1], workingHours: { from: '09:00', to: '22:00' },
-      closedFrom: '2026-12-10', closedUntil: '2026-12-12', closedReason: '  سفر  ',
+      workingDays: [5, 1, 1],
+      workingHours: { from: '09:00', to: '22:00' },
+      closedFrom: '2026-12-10',
+      closedUntil: '2026-12-12',
+      closedReason: '  سفر  ',
     });
     expect(out.workingDays).toEqual([1, 5]);
     expect(out.workingHours).toEqual({ from: '09:00', to: '22:00' });
@@ -107,7 +139,12 @@ describe('open-now: validateVendorClosedInput', () => {
   });
 
   it('null الصريح بيمسح الحقل، والغايب بيتساب', () => {
-    const out = validateVendorClosedInput({ workingDays: null, workingHours: null, closedFrom: null, closedUntil: null });
+    const out = validateVendorClosedInput({
+      workingDays: null,
+      workingHours: null,
+      closedFrom: null,
+      closedUntil: null,
+    });
     expect(out.workingDays).toBeNull();
     expect(out.workingHours).toBeNull();
     expect(out.closedFrom).toBeNull();
@@ -115,25 +152,62 @@ describe('open-now: validateVendorClosedInput', () => {
   });
 
   it('بيرفض ساعات بصيغة غلط أو بدء بعد الإغلاق أو مساوي ليه', () => {
-    expect(() => validateVendorClosedInput({ workingHours: { from: '9:00', to: '22:00' } })).toThrow();
-    expect(() => validateVendorClosedInput({ workingHours: { from: '22:00', to: '09:00' } })).toThrow();
-    expect(() => validateVendorClosedInput({ workingHours: { from: '09:00', to: '09:00' } })).toThrow();
-    expect(() => validateVendorClosedInput({ workingHours: { from: '25:00', to: '26:00' } })).toThrow();
+    expect(() =>
+      validateVendorClosedInput({
+        workingHours: { from: '9:00', to: '22:00' },
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVendorClosedInput({
+        workingHours: { from: '22:00', to: '09:00' },
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVendorClosedInput({
+        workingHours: { from: '09:00', to: '09:00' },
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVendorClosedInput({
+        workingHours: { from: '25:00', to: '26:00' },
+      }),
+    ).toThrow();
   });
 
   it('بيرفض أيام برّه 0–6 أو قائمة فاضية', () => {
     expect(() => validateVendorClosedInput({ workingDays: [7] })).toThrow();
     expect(() => validateVendorClosedInput({ workingDays: [-1] })).toThrow();
     expect(() => validateVendorClosedInput({ workingDays: [] })).toThrow();
-    expect(() => validateVendorClosedInput({ workingDays: 'كل يوم' as never })).toThrow();
+    expect(() =>
+      validateVendorClosedInput({ workingDays: 'كل يوم' }),
+    ).toThrow();
   });
 
   it('بيرفض تاريخ إجازة بصيغة غلط أو بداية بعد النهاية أو نص نطاق', () => {
-    expect(() => validateVendorClosedInput({ closedFrom: '10/12/2026' })).toThrow();
-    expect(() => validateVendorClosedInput({ closedFrom: '2026-02-30' })).toThrow();
-    expect(() => validateVendorClosedInput({ closedFrom: '2026-12-12', closedUntil: '2026-12-10' })).toThrow();
-    expect(() => validateVendorClosedInput({ closedFrom: '2026-12-10', closedUntil: null })).toThrow();
-    expect(() => validateVendorClosedInput({ closedFrom: null, closedUntil: '2026-12-10' })).toThrow();
+    expect(() =>
+      validateVendorClosedInput({ closedFrom: '10/12/2026' }),
+    ).toThrow();
+    expect(() =>
+      validateVendorClosedInput({ closedFrom: '2026-02-30' }),
+    ).toThrow();
+    expect(() =>
+      validateVendorClosedInput({
+        closedFrom: '2026-12-12',
+        closedUntil: '2026-12-10',
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVendorClosedInput({
+        closedFrom: '2026-12-10',
+        closedUntil: null,
+      }),
+    ).toThrow();
+    expect(() =>
+      validateVendorClosedInput({
+        closedFrom: null,
+        closedUntil: '2026-12-10',
+      }),
+    ).toThrow();
   });
 });
 
@@ -141,8 +215,12 @@ describe('open-now: assertWholeVacationRange', () => {
   it('الطرفين مع بعض أو الاتنين ممسوحين بس', () => {
     expect(() => assertWholeVacationRange('2026-12-10', null)).toThrow();
     expect(() => assertWholeVacationRange(null, '2026-12-10')).toThrow();
-    expect(() => assertWholeVacationRange('2026-12-12', '2026-12-10')).toThrow();
-    expect(() => assertWholeVacationRange('2026-12-10', '2026-12-12')).not.toThrow();
+    expect(() =>
+      assertWholeVacationRange('2026-12-12', '2026-12-10'),
+    ).toThrow();
+    expect(() =>
+      assertWholeVacationRange('2026-12-10', '2026-12-12'),
+    ).not.toThrow();
     expect(() => assertWholeVacationRange(null, null)).not.toThrow();
     expect(() => assertWholeVacationRange(undefined, undefined)).not.toThrow();
   });
@@ -150,11 +228,18 @@ describe('open-now: assertWholeVacationRange', () => {
 
 describe('open-now: vendorClosedOnDate', () => {
   it('تاجر مظبطش حاجة مفتوح أي يوم', () => {
-    expect(vendorClosedOnDate({}, '2026-12-08')).toEqual({ closed: false, reasonAr: null });
+    expect(vendorClosedOnDate({}, '2026-12-08')).toEqual({
+      closed: false,
+      reasonAr: null,
+    });
   });
 
   it('الإجازة شاملة الطرفين واليوم اللي بعدها مفتوح', () => {
-    const v = { closedFrom: '2026-12-10', closedUntil: '2026-12-12', closedReason: 'سفر' };
+    const v = {
+      closedFrom: '2026-12-10',
+      closedUntil: '2026-12-12',
+      closedReason: 'سفر',
+    };
     expect(vendorClosedOnDate(v, '2026-12-10').closed).toBe(true);
     expect(vendorClosedOnDate(v, '2026-12-12').closed).toBe(true);
     expect(vendorClosedOnDate(v, '2026-12-13').closed).toBe(false);
@@ -176,13 +261,20 @@ describe('open-now: vendorClosedOnDate', () => {
 
 describe('open-now: vendorSlotAvailable', () => {
   it('تاجر مظبطش حاجة: أي موعد متاح', () => {
-    expect(vendorSlotAvailable({}, '2026-12-08', '10:00', '11:00')).toEqual({ ok: true, reasonAr: null });
+    expect(vendorSlotAvailable({}, '2026-12-08', '10:00', '11:00')).toEqual({
+      ok: true,
+      reasonAr: null,
+    });
   });
 
   it('الإجازة بتمنع الموعد في أي وقت', () => {
     const v = { closedFrom: '2026-12-10', closedUntil: '2026-12-12' };
-    expect(vendorSlotAvailable(v, '2026-12-11', '10:00', '11:00').ok).toBe(false);
-    expect(vendorSlotAvailable(v, '2026-12-13', '10:00', '11:00').ok).toBe(true);
+    expect(vendorSlotAvailable(v, '2026-12-11', '10:00', '11:00').ok).toBe(
+      false,
+    );
+    expect(vendorSlotAvailable(v, '2026-12-13', '10:00', '11:00').ok).toBe(
+      true,
+    );
   });
 
   it('يوم مش شغل بيتمنع — الجمعة خارج الأحد–الخميس', () => {
@@ -193,10 +285,18 @@ describe('open-now: vendorSlotAvailable', () => {
 
   it('حدود ساعات العمل: من بداية الفتح لنهاية القفل بالظبط، والنهاية بتتحسب', () => {
     const v = { workingHours: { from: '09:00', to: '22:00' } };
-    expect(vendorSlotAvailable(v, '2026-12-08', '09:00', '10:00').ok).toBe(true);
-    expect(vendorSlotAvailable(v, '2026-12-08', '21:00', '22:00').ok).toBe(true);
-    expect(vendorSlotAvailable(v, '2026-12-08', '08:59', '09:59').ok).toBe(false);
-    expect(vendorSlotAvailable(v, '2026-12-08', '21:30', '22:30').ok).toBe(false);
+    expect(vendorSlotAvailable(v, '2026-12-08', '09:00', '10:00').ok).toBe(
+      true,
+    );
+    expect(vendorSlotAvailable(v, '2026-12-08', '21:00', '22:00').ok).toBe(
+      true,
+    );
+    expect(vendorSlotAvailable(v, '2026-12-08', '08:59', '09:59').ok).toBe(
+      false,
+    );
+    expect(vendorSlotAvailable(v, '2026-12-08', '21:30', '22:30').ok).toBe(
+      false,
+    );
     // بلا نهاية مبعوتة: ساعة واحدة من البداية — 21:30 + ساعة = 22:30 خارج.
     expect(vendorSlotAvailable(v, '2026-12-08', '21:30').ok).toBe(false);
     expect(vendorSlotAvailable(v, '2026-12-08', '21:00').ok).toBe(true);

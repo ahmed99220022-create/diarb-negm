@@ -80,7 +80,9 @@ export async function runReceiptSerialized<T>(
       entry.count += 1;
       prevs.push(entry.tail);
       let release!: () => void;
-      entry.tail = new Promise<void>((resolve) => { release = resolve; });
+      entry.tail = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       releases.push(() => {
         entry.count -= 1;
         if (entry.count <= 0 && locks.get(key) === entry) locks.delete(key);
@@ -97,16 +99,24 @@ export async function runReceiptSerialized<T>(
 
 /** Arabic 409 messages for the receipt-decision races. */
 export const RECEIPT_CONFLICT_AR = {
-  orderAlreadyConfirmed: 'إيصال الطلب ده اتأكد خلاص — التأكيد بيحصل مرة واحدة بس',
-  orderAlreadyDecided: 'إيصال الطلب ده اتاخد فيه قرار خلاص — راجع حالة الطلب قبل ما تحاول تاني',
-  bookingAlreadyConfirmed: 'إيصال الحجز ده اتأكد خلاص — التأكيد بيحصل مرة واحدة بس',
-  bookingAlreadyDecided: 'إيصال الحجز ده اتاخد فيه قرار خلاص — راجع حالة الحجز قبل ما تحاول تاني',
-  receiptAlreadySubmitted: 'الإيصال ده اتبعت خلاص وهو بانتظار تأكيد التاجر — مفيش داعي تبعته تاني',
+  orderAlreadyConfirmed:
+    'إيصال الطلب ده اتأكد خلاص — التأكيد بيحصل مرة واحدة بس',
+  orderAlreadyDecided:
+    'إيصال الطلب ده اتاخد فيه قرار خلاص — راجع حالة الطلب قبل ما تحاول تاني',
+  bookingAlreadyConfirmed:
+    'إيصال الحجز ده اتأكد خلاص — التأكيد بيحصل مرة واحدة بس',
+  bookingAlreadyDecided:
+    'إيصال الحجز ده اتاخد فيه قرار خلاص — راجع حالة الحجز قبل ما تحاول تاني',
+  receiptAlreadySubmitted:
+    'الإيصال ده اتبعت خلاص وهو بانتظار تأكيد التاجر — مفيش داعي تبعته تاني',
   subscriptionReceiptDecided: (statusAr: string) =>
     `إيصال الاشتراك ده ${statusAr} خلاص — القرار بيحصل مرة واحدة بس`,
-  subscriptionReceiptPending: 'في إيصال اشتراك معلّق بانتظار تأكيد المالك — استنى القرار عليه الأول',
-  commissionReceiptPending: 'في إيصال عمولة معلّق بانتظار تأكيد المالك — استنى القرار عليه الأول',
-  duplicateReference: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+  subscriptionReceiptPending:
+    'في إيصال اشتراك معلّق بانتظار تأكيد المالك — استنى القرار عليه الأول',
+  commissionReceiptPending:
+    'في إيصال عمولة معلّق بانتظار تأكيد المالك — استنى القرار عليه الأول',
+  duplicateReference:
+    'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
   orderCancelled: 'الطلب ده اتلغى خلاص — مفيش إجراء تاني عليه',
   orderAlreadyCancelled: 'الطلب ده ملغي خلاص — الإلغاء بيحصل مرة واحدة بس',
 } as const;

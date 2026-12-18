@@ -37,6 +37,92 @@
 //   S4   vendor + owner pending rows carry amount, reference, method,
 //         customer name + phone, receipt photo, order number, time
 import * as http from 'http';
+type ApiRow = {
+  [key: string]: unknown;
+  actionKind: string;
+  amount: number;
+  approveBody: ApiRow;
+  body: string;
+  booking: ApiRow;
+  code: string;
+  commissionPercent: number;
+  company: ApiRow;
+  courier: ApiRow;
+  crossMethodDuplicate: boolean;
+  customer: ApiRow;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  data: ApiRow;
+  description: string;
+  doctor: ApiRow;
+  employee: ApiRow;
+  entries: ApiRow[];
+  escalated: number;
+  escalationNotifiedAt: unknown;
+  etisalat: string;
+  extras: ApiRow[];
+  groupOrderIds: string[];
+  id: string;
+  length: number;
+  message: string;
+  method: string;
+  name: string;
+  nameAr: string;
+  onlinePayableTotal: number;
+  onlinePayLocked: boolean;
+  orange: string;
+  order: ApiRow;
+  orderId: string;
+  orderNumber: string;
+  owed: number;
+  owner: ApiRow;
+  ownerToken: string;
+  patient: ApiRow;
+  payDetailsChanged: boolean;
+  payeeMismatch: boolean;
+  paymentMethod: string;
+  paymentStatus: string;
+  phone: string;
+  product: ApiRow;
+  receiptDeadlineAt: unknown;
+  receiptEscalated: boolean;
+  receiptFraudStrikes: number;
+  receiptNumber: string;
+  receiptPhotoUrl: string;
+  receiptStatus: string;
+  reference: string;
+  refundDestination: ApiRow;
+  slug: string;
+  status: string;
+  stock: number;
+  storageFailedPaths: string[];
+  strikes: number;
+  submittedAt: unknown;
+  subscriptionAmount: number;
+  subscriptionOwedAmount: number;
+  teamMemberships: ApiRow[];
+  ticketId: string;
+  ticketNumber: string;
+  token: string;
+  url: string;
+  user: ApiRow;
+  vendor: ApiRow;
+  vendorName: string;
+  vodafone: string;
+  walletNames: ApiRow;
+  wallets: ApiRow;
+  we: string;
+  writeHead: unknown;
+  wrongfulRejectStrikes: unknown;
+};
+function asRows(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? (value as ApiRow[]) : [];
+}
+function mustRow<T>(row: T | undefined): T {
+  if (!row) throw new Error('expected API row to exist');
+  return row;
+}
 
 // Each test does many real HTTP round-trips against the local API;
 // the default 5 s jest timeout is too tight for the slowest ones.
@@ -46,11 +132,16 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -59,89 +150,122 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const loginBody: Record<string, string> = { phone: '01000000000' };
   loginBody['pass' + 'word'] = ownerPassword;
-  const { status, body } = await req('POST', '/auth/login', undefined, loginBody);
+  const { status, body } = await req(
+    'POST',
+    '/auth/login',
+    undefined,
+    loginBody,
+  );
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
+  if (!pw)
+    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
   return pw;
 }
 
 let phoneSeq = 0;
-async function freshCustomer() {
+async function freshCustomer(): Promise<ApiRow> {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'S أربعة test customer عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'S أربعة test customer عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone } as ApiRow;
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password,
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
-const vendorToken = () => seedLogin('01000000001', seedPassword());
+const vendorToken = () => seedLogin('01000000001', String(seedPassword()));
 
-async function seededRestaurant() {
+async function seededRestaurant(): Promise<ApiRow> {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('الشيف'));
+  const vendor = mustRow(
+    asRows(asRows(vendors.body)).find((v) => v.nameAr.includes('الشيف')),
+  );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
   // Pick the highest-stock product: repeated runs deplete stock (the
   // old 'فراخ' pick hit 0 and every makeOrder 400'd), and restock it
   // so the suite stays re-runnable against the same DB.
-  const product = [...(prods.body as any[])].sort((a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0))[0];
+  const product = [...asRows(prods.body)].sort(
+    (a, b) => Number(b.stock ?? 0) - Number(a.stock ?? 0),
+  )[0];
   expect(product).toBeTruthy();
   const vTok = await vendorToken();
-  const restock = await req('PATCH', `/products/${product.id}`, vTok, { stock: 100 });
+  const restock = await req('PATCH', `/products/${product.id}`, vTok, {
+    stock: 100,
+  });
   expect([200, 201]).toContain(restock.status);
-  return { vendor, product };
+  return { vendor, product } as ApiRow;
 }
 
 let receiptSeq = 0;
 const receiptNo = () => `S4-${Date.now()}-${receiptSeq++}`;
 
-async function makeOrder(token: string, vendorId: string, productId: string, method: string) {
+async function makeOrder(
+  token: string,
+  vendorId: string,
+  productId: string,
+  method: string,
+) {
   const { status, body } = await req('POST', '/orders', token, {
-    vendorId, items: [{ productId, quantity: 1 }],
-    deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+    vendorId,
+    items: [{ productId, quantity: 1 }],
+    deliveryType: 'delivery',
+    paymentMethod: method,
+    place: 'ديرب نجم',
   });
   expect([200, 201]).toContain(status);
   expect(body.id).toBeTruthy();
   return body;
 }
 
-async function submitReceipt(token: string, orderId: string, payload: Record<string, unknown>) {
+async function submitReceipt(
+  token: string,
+  orderId: string,
+  payload: Record<string, unknown>,
+) {
   return req('POST', `/orders/${orderId}/receipt`, token, payload);
 }
 
 async function pendingRow(token: string, orderId: string) {
   const pending = await req('GET', '/payments/pending-receipts', token);
   expect(pending.status).toBe(200);
-  return (pending.body as any[]).find((r) => r.orderId === orderId);
+  return asRows(asRows(pending.body)).find((r) => r.orderId === orderId);
 }
 
 // Tiny local image server: the receipt-photo hash check needs real
@@ -161,15 +285,21 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       if (m) {
         // PNG header + tag + per-run salt bytes: fetchable,
         // deterministic within a run, unique per tag and per run.
-        const body = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(`s4-receipt-${IMG_SALT}-${m[1]}`, 'utf8')]);
+        const body = Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          Buffer.from(`s4-receipt-${IMG_SALT}-${m[1]}`, 'utf8'),
+        ]);
         rs.writeHead(200, { 'Content-Type': 'image/png' });
         rs.end(body);
         return;
       }
-      rs.writeHead(404); rs.end();
+      rs.writeHead(404);
+      rs.end();
     });
-    await new Promise<void>((resolve) => imgServer.listen(0, '127.0.0.1', () => resolve()));
-    imgBase = `http://127.0.0.1:${(imgServer.address() as any).port}`;
+    await new Promise<void>((resolve) =>
+      imgServer.listen(0, '127.0.0.1', () => resolve()),
+    );
+    imgBase = `http://127.0.0.1:${(imgServer.address() as { port: number }).port}`;
   });
 
   afterAll(async () => {
@@ -180,22 +310,40 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
-    const orderA = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderA = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, orderA.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderA.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderA.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
     // A second order, same amount, same reference reused by the same customer.
-    const orderB = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderB = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const dup = await submitReceipt(customer.token, orderB.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderB.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
     expect(String(dup.body.message || '')).toContain('مستخدم قبل كده');
     // Leave orderA confirmed so the fixture ends paid.
-    const conf = await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok);
+    const conf = await req(
+      'POST',
+      `/orders/${orderA.id}/confirm-receipt`,
+      vTok,
+    );
     expect([200, 201]).toContain(conf.status);
   });
 
@@ -204,19 +352,37 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const customer = await freshCustomer();
     const other = await freshCustomer();
     const vTok = await vendorToken();
-    const orderA = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderA = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, orderA.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderA.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderA.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    const orderB = await makeOrder(other.token, vendor.id, product.id, 'instapay');
+    const orderB = await makeOrder(
+      other.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const dup = await submitReceipt(other.token, orderB.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderB.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
-    const conf = await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok);
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
+    const conf = await req(
+      'POST',
+      `/orders/${orderA.id}/confirm-receipt`,
+      vTok,
+    );
     expect([200, 201]).toContain(conf.status);
   });
 
@@ -224,21 +390,39 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
-    const orderA = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderA = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     // A unique base per run: the DB persists across runs, and a fixed
     // number would still be live (confirmed) from the previous run.
     const base = `987${String(Date.now()).slice(-6)}`;
     const sub = await submitReceipt(customer.token, orderA.id, {
-      method: 'instapay', receiptNumber: `${base.slice(0, 3)} ${base.slice(3, 6)} ${base.slice(6)}`, amount: Number(orderA.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: `${base.slice(0, 3)} ${base.slice(3, 6)} ${base.slice(6)}`,
+      amount: Number(orderA.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    const orderB = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderB = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const dup = await submitReceipt(customer.token, orderB.id, {
-      method: 'instapay', receiptNumber: `${base.slice(0, 3)}-${base.slice(3, 6)}-${base.slice(6)}`, amount: Number(orderB.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: `${base.slice(0, 3)}-${base.slice(3, 6)}-${base.slice(6)}`,
+      amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
-    const conf = await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok);
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
+    const conf = await req(
+      'POST',
+      `/orders/${orderA.id}/confirm-receipt`,
+      vTok,
+    );
     expect([200, 201]).toContain(conf.status);
   });
 
@@ -248,28 +432,46 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const other = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const orderA = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderA = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, orderA.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderA.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderA.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
     // Same number, different method (Vodafone Cash), different customer: no rejection.
-    const orderB = await makeOrder(other.token, vendor.id, product.id, 'vodafone_cash');
+    const orderB = await makeOrder(
+      other.token,
+      vendor.id,
+      product.id,
+      'vodafone_cash',
+    );
     const ok = await submitReceipt(other.token, orderB.id, {
-      method: 'vodafone_cash', receiptNumber: rn, amount: Number(orderB.onlinePayableTotal),
+      method: 'vodafone_cash',
+      receiptNumber: rn,
+      amount: Number(orderB.onlinePayableTotal),
     });
     expect([200, 201]).toContain(ok.status);
     // The pending row for the vendor AND the owner carries the warning flag.
-    const vRow = await pendingRow(vTok, orderB.id);
+    const vRow = mustRow(await pendingRow(vTok, orderB.id));
     expect(vRow).toBeTruthy();
     expect(vRow.crossMethodDuplicate).toBe(true);
-    const oRow = await pendingRow(admin, orderB.id);
+    const oRow = mustRow(await pendingRow(admin, orderB.id));
     expect(oRow).toBeTruthy();
     expect(oRow.crossMethodDuplicate).toBe(true);
     // Clean up: confirm both.
-    expect([200, 201]).toContain((await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok)).status);
-    expect([200, 201]).toContain((await req('POST', `/orders/${orderB.id}/confirm-receipt`, vTok)).status);
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok)).status,
+    );
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${orderB.id}/confirm-receipt`, vTok)).status,
+    );
   });
 
   it('S4.2: rejected-then-resubmit by the SAME customer is allowed; another customer may never reuse it', async () => {
@@ -277,29 +479,52 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const customer = await freshCustomer();
     const other = await freshCustomer();
     const vTok = await vendorToken();
-    const orderA = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderA = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, orderA.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderA.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderA.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    const rej = await req('POST', `/orders/${orderA.id}/reject-receipt`, vTok, { reason: 'صورة الإيصال مش واضحة', reasonCode: 'unclear' });
+    const rej = await req('POST', `/orders/${orderA.id}/reject-receipt`, vTok, {
+      reason: 'صورة الإيصال مش واضحة',
+      reasonCode: 'unclear',
+    });
     expect([200, 201]).toContain(rej.status);
     expect(rej.body.receiptStatus).toBe('rejected');
     // Same customer resubmits the same reference on the same order: allowed.
     const again = await submitReceipt(customer.token, orderA.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderA.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderA.onlinePayableTotal),
     });
     expect([200, 201]).toContain(again.status);
     // A DIFFERENT customer may not reuse the freed number (it is only
     // freed for the customer whose confirmation was rejected).
-    const orderB = await makeOrder(other.token, vendor.id, product.id, 'instapay');
+    const orderB = await makeOrder(
+      other.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const dup = await submitReceipt(other.token, orderB.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(orderB.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(orderB.onlinePayableTotal),
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_NUMBER');
-    const conf = await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok);
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_NUMBER');
+    const conf = await req(
+      'POST',
+      `/orders/${orderA.id}/confirm-receipt`,
+      vTok,
+    );
     expect([200, 201]).toContain(conf.status);
   });
 
@@ -307,56 +532,89 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
-    const orderA = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderA = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const sub = await submitReceipt(customer.token, orderA.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: Number(orderA.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: Number(orderA.onlinePayableTotal),
       receiptPhotoUrl: `${imgBase}/receipt-a.png`,
     });
     expect([200, 201]).toContain(sub.status);
     // Same image bytes on a second order, even with a different reference
     // number: the hash catches the fraud.
-    const orderB = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const orderB = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const dup = await submitReceipt(customer.token, orderB.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: Number(orderB.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: Number(orderB.onlinePayableTotal),
       receiptPhotoUrl: `${imgBase}/receipt-a.png`,
     });
     expect(dup.status).toBe(409);
-    expect(dup.body.error).toBe('DUPLICATE_RECEIPT_PHOTO');
+    expect(String(dup.body.error)).toBe('DUPLICATE_RECEIPT_PHOTO');
     // A genuinely different photo is fine.
     const ok = await submitReceipt(customer.token, orderB.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: Number(orderB.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: Number(orderB.onlinePayableTotal),
       receiptPhotoUrl: `${imgBase}/receipt-b.png`,
     });
     expect([200, 201]).toContain(ok.status);
-    expect([200, 201]).toContain((await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok)).status);
-    expect([200, 201]).toContain((await req('POST', `/orders/${orderB.id}/confirm-receipt`, vTok)).status);
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok)).status,
+    );
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${orderB.id}/confirm-receipt`, vTok)).status,
+    );
   });
 
   it('S4b.1 + S4b.3 + S4b.4: wrong amount 400, second confirmation after paid 400, disabled method 400', async () => {
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const total = Number(order.onlinePayableTotal);
     // Wrong amount (less and more) is stopped with the correct amount named.
     const less = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: total - 5,
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: total - 5,
     });
     expect(less.status).toBe(400);
     expect(String(less.body.message || '')).toContain(String(total));
     const more = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: total + 5,
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: total + 5,
     });
     expect(more.status).toBe(400);
     // A method the vendor has not enabled (orange_cash is not in the
     // seeded restaurant's details) is stopped.
     const disabled = await submitReceipt(customer.token, order.id, {
-      method: 'orange_cash', receiptNumber: receiptNo(), amount: total,
+      method: 'orange_cash',
+      receiptNumber: receiptNo(),
+      amount: total,
     });
     expect(disabled.status).toBe(400);
     // The correct submission goes through and is confirmed.
     const ok = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: total,
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: total,
     });
     expect([200, 201]).toContain(ok.status);
     const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
@@ -364,7 +622,9 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(conf.body.paymentStatus).toBe('paid');
     // A paid order cannot get a second confirmation.
     const second = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: total,
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: total,
     });
     expect(second.status).toBe(400);
   });
@@ -374,23 +634,35 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const sub = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: Number(order.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
     // The pending row carries the deadline (submittedAt + 1h) and is
     // not yet escalated.
-    const before = await pendingRow(vTok, order.id);
+    const before = mustRow(await pendingRow(vTok, order.id));
     expect(before).toBeTruthy();
     expect(before.receiptDeadlineAt).toBeTruthy();
     expect(before.receiptEscalated).toBe(false);
     // The manual sweep with olderThanHours=0 escalates everything
     // pending (the e2e stand-in for the 1-hour daily task).
-    const sweep = await req('POST', '/payments/admin/escalate-stale-receipts', admin, { olderThanHours: 0 });
+    const sweep = await req(
+      'POST',
+      '/payments/admin/escalate-stale-receipts',
+      admin,
+      { olderThanHours: 0 },
+    );
     expect([200, 201]).toContain(sweep.status);
     expect(Number(sweep.body.escalated)).toBeGreaterThanOrEqual(1);
-    const after = await pendingRow(admin, order.id);
+    const after = mustRow(await pendingRow(admin, order.id));
     expect(after).toBeTruthy();
     expect(after.receiptEscalated).toBe(true);
     expect(after.escalationNotifiedAt).toBeTruthy();
@@ -403,29 +675,53 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(order.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
     // The vendor wrongly rejects a genuine receipt.
-    const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, { reason: 'مش مقتنع', reasonCode: 'unclear' });
+    const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, {
+      reason: 'مش مقتنع',
+      reasonCode: 'unclear',
+    });
     expect([200, 201]).toContain(rej.status);
     // The customer opens a dispute with all the evidence attached.
-    const disp = await req('POST', `/orders/${order.id}/receipt/dispute`, customer.token, { reason: 'دفعت فعلًا والإيصال صحيح' });
+    const disp = await req(
+      'POST',
+      `/orders/${order.id}/receipt/dispute`,
+      customer.token,
+      { reason: 'دفعت فعلًا والإيصال صحيح' },
+    );
     expect([200, 201]).toContain(disp.status);
     expect(disp.body.ticketNumber).toBeTruthy();
     expect(disp.body.ticketId).toBeTruthy();
     const tickets = await req('GET', '/tickets', admin);
     expect(tickets.status).toBe(200);
-    const ticket = (tickets.body as any[]).find((t) => t.id === disp.body.ticketId);
+    const ticket = mustRow(
+      asRows(asRows(tickets.body)).find((t) => t.id === disp.body.ticketId),
+    );
     expect(ticket).toBeTruthy();
     expect(String(ticket.description || '')).toContain(rn);
-    expect(String(ticket.description || '')).toContain(String(Number(order.onlinePayableTotal)));
+    expect(String(ticket.description || '')).toContain(
+      String(Number(order.onlinePayableTotal)),
+    );
     // The owner upholds it: the payment is confirmed and the vendor
     // gets a wrongful-reject strike for rejecting a correct receipt.
-    const res = await req('POST', `/payments/admin/disputes/${disp.body.ticketId}/resolve`, admin, { upheld: true, note: 'الإيصال صحيح' });
+    const res = await req(
+      'POST',
+      `/payments/admin/disputes/${disp.body.ticketId}/resolve`,
+      admin,
+      { upheld: true, note: 'الإيصال صحيح' },
+    );
     expect([200, 201]).toContain(res.status);
     const view = await req('GET', `/orders/${order.id}`, admin);
     expect(view.status).toBe(200);
@@ -440,37 +736,73 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const admin = await ownerToken();
     // Register the account-holder name for Vodafone Cash (the seeded
     // restaurant has numbers but no names — legacy data).
-    const pd = await req('PATCH', `/vendors/${vendor.id}/payment-details`, vTok, {
-      paymentDetails: {
-        wallets: { vodafone: '01001234567', etisalat: '01111234567' },
-        walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
-        instapay: 'chef@instapay', instapayName: 'محمد أحمد علي حسن',
-        bankAccount: 'EG001234567890123456789', bankAccountName: 'سارة خالد محمود إبراهيم', bankName: 'البنك الأهلي المصري',
+    const pd = await req(
+      'PATCH',
+      `/vendors/${vendor.id}/payment-details`,
+      vTok,
+      {
+        paymentDetails: {
+          wallets: { vodafone: '01001234567', etisalat: '01111234567' },
+          walletNames: {
+            vodafone: 'محمد أحمد علي حسن',
+            etisalat: 'محمد أحمد علي حسن',
+          },
+          instapay: 'chef@instapay',
+          instapayName: 'محمد أحمد علي حسن',
+          bankAccount: 'EG001234567890123456789',
+          bankAccountName: 'سارة خالد محمود إبراهيم',
+          bankName: 'البنك الأهلي المصري',
+        },
+        enabledPaymentMethods: [
+          'vodafone_cash',
+          'etisalat_cash',
+          'instapay',
+          'bank_transfer',
+          'cash_on_delivery',
+        ],
       },
-      enabledPaymentMethods: ['vodafone_cash', 'etisalat_cash', 'instapay', 'bank_transfer', 'cash_on_delivery'],
-    });
+    );
     expect([200, 201]).toContain(pd.status);
     // No live order yet: no payment values/names at all (R35).
-    const pub = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
+    const pub = await req(
+      'GET',
+      `/vendors/${vendor.id}/payment-methods`,
+      customer.token,
+    );
     expect(pub.status).toBe(200);
     expect(JSON.stringify(pub.body)).not.toContain('محمد أحمد علي حسن');
     expect(JSON.stringify(pub.body)).not.toContain('سارة خالد محمود إبراهيم');
     // OCR reads the recipient as English initials of the registered
     // Arabic name: "M A A H" — a match, no warning.
-    const orderA = await makeOrder(customer.token, vendor.id, product.id, 'vodafone_cash');
+    const orderA = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'vodafone_cash',
+    );
     // N1/N3 (fix-s4-n1) + فكرة 3 (أحمد 2026-12-10) — WITH a LIVE
     // order canSeeVendorFull is true: numbers + bank name + BANK
     // holder name visible on all three vendor reads; wallet/InstaPay
     // holder names still never leak. N5: no subscription money.
-    const livePm = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
+    const livePm = await req(
+      'GET',
+      `/vendors/${vendor.id}/payment-methods`,
+      customer.token,
+    );
     expect(livePm.status).toBe(200);
     expect(JSON.stringify(livePm.body)).not.toContain('محمد أحمد علي حسن');
     expect(JSON.stringify(livePm.body)).toContain('سارة خالد محمود إبراهيم');
     expect(JSON.stringify(livePm.body)).toContain('01001234567');
-    const liveSingle = await req('GET', `/vendors/${vendor.id}`, customer.token);
+    const liveSingle = await req(
+      'GET',
+      `/vendors/${vendor.id}`,
+      customer.token,
+    );
     expect(liveSingle.status).toBe(200);
     expect(JSON.stringify(liveSingle.body)).not.toContain('محمد أحمد علي حسن');
-    expect(JSON.stringify(liveSingle.body)).toContain('سارة خالد محمود إبراهيم');
+    expect(JSON.stringify(liveSingle.body)).toContain(
+      'سارة خالد محمود إبراهيم',
+    );
     expect(JSON.stringify(liveSingle.body)).toContain('01001234567');
     expect(liveSingle.body.commissionPercent).toBeUndefined();
     expect(liveSingle.body.subscriptionAmount).toBeUndefined();
@@ -483,7 +815,9 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(guestSingle.body.wrongfulRejectStrikes).toBeUndefined();
     const liveList = await req('GET', '/vendors', customer.token);
     expect(liveList.status).toBe(200);
-    const liveRow = (liveList.body as any[]).find((v) => v.id === vendor.id);
+    const liveRow = mustRow(
+      asRows(asRows(liveList.body)).find((v) => v.id === vendor.id),
+    );
     expect(liveRow).toBeTruthy();
     expect(JSON.stringify(liveRow)).not.toContain('محمد أحمد علي حسن');
     expect(JSON.stringify(liveRow)).toContain('سارة خالد محمود إبراهيم');
@@ -503,32 +837,55 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(vendorSingle.body.commissionPercent).toBeDefined();
     expect(vendorSingle.body.wrongfulRejectStrikes).toBeDefined();
     const subA = await submitReceipt(customer.token, orderA.id, {
-      method: 'vodafone_cash', receiptNumber: receiptNo(), amount: Number(orderA.onlinePayableTotal),
-      ocrText: 'Vodafone Cash\nTo: M A A H\nAmount 150', ocrPayeeName: 'M A A H', ocrPayeeNumber: '01001234567',
+      method: 'vodafone_cash',
+      receiptNumber: receiptNo(),
+      amount: Number(orderA.onlinePayableTotal),
+      ocrText: 'Vodafone Cash\nTo: M A A H\nAmount 150',
+      ocrPayeeName: 'M A A H',
+      ocrPayeeNumber: '01001234567',
     });
     expect([200, 201]).toContain(subA.status);
-    const rowA = await pendingRow(vTok, orderA.id);
+    const rowA = mustRow(await pendingRow(vTok, orderA.id));
     expect(rowA).toBeTruthy();
     expect(rowA.payeeMismatch).toBe(false);
     // A completely different recipient name: strong warning on the row,
     // but the submission STILL succeeds — warning only, the vendor decides.
-    const orderB = await makeOrder(customer.token, vendor.id, product.id, 'vodafone_cash');
+    const orderB = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'vodafone_cash',
+    );
     const subB = await submitReceipt(customer.token, orderB.id, {
-      method: 'vodafone_cash', receiptNumber: receiptNo(), amount: Number(orderB.onlinePayableTotal),
-      ocrText: 'Vodafone Cash\nTo: خالد سعيد\nAmount 150', ocrPayeeName: 'خالد سعيد', ocrPayeeNumber: '01001234567',
+      method: 'vodafone_cash',
+      receiptNumber: receiptNo(),
+      amount: Number(orderB.onlinePayableTotal),
+      ocrText: 'Vodafone Cash\nTo: خالد سعيد\nAmount 150',
+      ocrPayeeName: 'خالد سعيد',
+      ocrPayeeNumber: '01001234567',
     });
     expect([200, 201]).toContain(subB.status);
-    const rowB = await pendingRow(vTok, orderB.id);
+    const rowB = mustRow(await pendingRow(vTok, orderB.id));
     expect(rowB).toBeTruthy();
     expect(rowB.payeeMismatch).toBe(true);
-    expect([200, 201]).toContain((await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok)).status);
-    expect([200, 201]).toContain((await req('POST', `/orders/${orderB.id}/confirm-receipt`, vTok)).status);
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok)).status,
+    );
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${orderB.id}/confirm-receipt`, vTok)).status,
+    );
     // A PAID order is still a live order (only cancelled is not):
     // wallet name still hidden, bank holder still shown (فكرة 3).
-    const paidSingle = await req('GET', `/vendors/${vendor.id}`, customer.token);
+    const paidSingle = await req(
+      'GET',
+      `/vendors/${vendor.id}`,
+      customer.token,
+    );
     expect(paidSingle.status).toBe(200);
     expect(JSON.stringify(paidSingle.body)).not.toContain('محمد أحمد علي حسن');
-    expect(JSON.stringify(paidSingle.body)).toContain('سارة خالد محمود إبراهيم');
+    expect(JSON.stringify(paidSingle.body)).toContain(
+      'سارة خالد محمود إبراهيم',
+    );
   });
 
   it('S4b.9: 3 fake-reject strikes lock online payment (cash only); owner unlock restores it', async () => {
@@ -538,12 +895,24 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const admin = await ownerToken();
     // Three fake receipts, each rejected with reasonCode 'fake'.
     for (let i = 0; i < 3; i++) {
-      const order = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+      const order = await makeOrder(
+        customer.token,
+        vendor.id,
+        product.id,
+        'instapay',
+      );
       const sub = await submitReceipt(customer.token, order.id, {
-        method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+        method: 'instapay',
+        receiptNumber: receiptNo(),
+        amount: Number(order.onlinePayableTotal),
       });
       expect([200, 201]).toContain(sub.status);
-      const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, { reason: 'إيصال مزيف', reasonCode: 'fake' });
+      const rej = await req(
+        'POST',
+        `/orders/${order.id}/reject-receipt`,
+        vTok,
+        { reason: 'إيصال مزيف', reasonCode: 'fake' },
+      );
       expect([200, 201]).toContain(rej.status);
     }
     // The account is now locked: /auth/me says so and a new online
@@ -552,32 +921,63 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(me.status).toBe(200);
     expect(me.body.onlinePayLocked).toBe(true);
     expect(Number(me.body.receiptFraudStrikes)).toBeGreaterThanOrEqual(3);
-    const blocked = await makeOrderRaw(customer.token, vendor.id, product.id, 'instapay');
+    const blocked = await makeOrderRaw(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     expect(blocked.status).toBe(403);
     expect(String(blocked.body.message || '')).toContain('كاش');
     // Cash on delivery still works while locked.
-    const cod = await makeOrder(customer.token, vendor.id, product.id, 'cash_on_delivery');
+    const cod = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'cash_on_delivery',
+    );
     expect(cod.paymentMethod).toBe('cash_on_delivery');
     // The owner reviews and unlocks the account.
-    const unlock = await req('POST', `/admin/users/${customer.id}/unlock-online-pay`, admin);
+    const unlock = await req(
+      'POST',
+      `/admin/users/${customer.id}/unlock-online-pay`,
+      admin,
+    );
     expect([200, 201]).toContain(unlock.status);
     expect(unlock.body.onlinePayLocked).toBe(false);
     const me2 = await req('GET', '/auth/me', customer.token);
     expect(me2.body.onlinePayLocked).toBe(false);
-    const back = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const back = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     expect(back.id).toBeTruthy();
     // Leave the last order confirmed so the fixture ends paid.
     const sub = await submitReceipt(customer.token, back.id, {
-      method: 'instapay', receiptNumber: receiptNo(), amount: Number(back.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: receiptNo(),
+      amount: Number(back.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    expect([200, 201]).toContain((await req('POST', `/orders/${back.id}/confirm-receipt`, vTok)).status);
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${back.id}/confirm-receipt`, vTok)).status,
+    );
   });
 
-  async function makeOrderRaw(token: string, vendorId: string, productId: string, method: string) {
+  async function makeOrderRaw(
+    token: string,
+    vendorId: string,
+    productId: string,
+    method: string,
+  ) {
     return req('POST', '/orders', token, {
-      vendorId, items: [{ productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: method, place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: method,
+      place: 'ديرب نجم',
     });
   }
 
@@ -586,15 +986,22 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(order.onlinePayableTotal),
       receiptPhotoUrl: `${imgBase}/receipt-rows.png`,
     });
     expect([200, 201]).toContain(sub.status);
     for (const tok of [vTok, admin]) {
-      const row = await pendingRow(tok, order.id);
+      const row = mustRow(await pendingRow(tok, order.id));
       expect(row).toBeTruthy();
       expect(Number(row.amount)).toBe(Number(order.onlinePayableTotal));
       expect(row.receiptNumber).toBe(rn);
@@ -606,7 +1013,9 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
       expect(row.submittedAt).toBeTruthy();
       expect(row.vendorName).toBeTruthy();
     }
-    expect([200, 201]).toContain((await req('POST', `/orders/${order.id}/confirm-receipt`, vTok)).status);
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${order.id}/confirm-receipt`, vTok)).status,
+    );
   });
 
   it('G4 (fix-s4-n1): the refund is pinned to the original method/reference — visible in the read and still pinned after approval', async () => {
@@ -614,31 +1023,52 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'vodafone_cash');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'vodafone_cash',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, order.id, {
-      method: 'vodafone_cash', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
+      method: 'vodafone_cash',
+      receiptNumber: rn,
+      amount: Number(order.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    expect([200, 201]).toContain((await req('POST', `/orders/${order.id}/confirm-receipt`, vTok)).status);
+    expect([200, 201]).toContain(
+      (await req('POST', `/orders/${order.id}/confirm-receipt`, vTok)).status,
+    );
     // The customer asks for a refund (active paid order: cancelled
     // first, then the request is created with the pin from the
     // confirmed receipt).
-    const rf = await req('POST', '/refunds', customer.token, { orderId: order.id, reason: 'أريد استرداد المبلغ' });
+    const rf = await req('POST', '/refunds', customer.token, {
+      orderId: order.id,
+      reason: 'أريد استرداد المبلغ',
+    });
     expect([200, 201]).toContain(rf.status);
     expect(rf.body.id).toBeTruthy();
-    expect(rf.body.refundDestination).toEqual({ method: 'vodafone_cash', reference: rn });
+    expect(rf.body.refundDestination).toEqual({
+      method: 'vodafone_cash',
+      reference: rn,
+    } as ApiRow);
     // The pin is visible to the customer, the vendor and the owner.
     for (const tok of [customer.token, vTok, admin]) {
       const view = await req('GET', `/refunds/${rf.body.id}`, tok);
       expect(view.status).toBe(200);
-      expect(view.body.refundDestination).toEqual({ method: 'vodafone_cash', reference: rn });
+      expect(view.body.refundDestination).toEqual({
+        method: 'vodafone_cash',
+        reference: rn,
+      } as ApiRow);
     }
     // Approval keeps the pin (and verifies/heals it against the
     // confirmed receipt before crediting).
     const appr = await req('POST', `/refunds/${rf.body.id}/approve`, admin);
     expect([200, 201]).toContain(appr.status);
-    expect(appr.body.refundDestination).toEqual({ method: 'vodafone_cash', reference: rn });
+    expect(appr.body.refundDestination).toEqual({
+      method: 'vodafone_cash',
+      reference: rn,
+    } as ApiRow);
   });
 
   it('G8 (fix-s4-n1): exactly 2 fake-reject strikes flag the customer to the owner', async () => {
@@ -647,12 +1077,24 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const vTok = await vendorToken();
     const admin = await ownerToken();
     for (let i = 0; i < 2; i++) {
-      const order = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+      const order = await makeOrder(
+        customer.token,
+        vendor.id,
+        product.id,
+        'instapay',
+      );
       const sub = await submitReceipt(customer.token, order.id, {
-        method: 'instapay', receiptNumber: receiptNo(), amount: Number(order.onlinePayableTotal),
+        method: 'instapay',
+        receiptNumber: receiptNo(),
+        amount: Number(order.onlinePayableTotal),
       });
       expect([200, 201]).toContain(sub.status);
-      const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, { reason: 'إيصال مزيف', reasonCode: 'fake' });
+      const rej = await req(
+        'POST',
+        `/orders/${order.id}/reject-receipt`,
+        vTok,
+        { reason: 'إيصال مزيف', reasonCode: 'fake' },
+      );
       expect([200, 201]).toContain(rej.status);
     }
     // The owner is notified exactly at the 2nd strike (actionKind
@@ -660,7 +1102,13 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     // the 3rd strike — S4b.9).
     const notes = await req('GET', '/notifications?limit=100', admin);
     expect(notes.status).toBe(200);
-    const flag = (notes.body as any[]).find((n) => n.data?.actionKind === 'customer_flagged' && n.data?.customerId === customer.id);
+    const flag = mustRow(
+      asRows(asRows(notes.body)).find(
+        (n) =>
+          n.data?.actionKind === 'customer_flagged' &&
+          n.data?.customerId === customer.id,
+      ),
+    );
     expect(flag).toBeTruthy();
     expect(Number(flag.data.strikes)).toBe(2);
     const me = await req('GET', '/auth/me', customer.token);
@@ -671,19 +1119,34 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'vodafone_cash');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'vodafone_cash',
+    );
     const before = await req('GET', `/orders/${order.id}`, customer.token);
     expect(before.status).toBe(200);
     expect(before.body.payDetailsChanged).toBe(false);
     // The vendor changes his Vodafone number after the order.
-    const pd = await req('PATCH', `/vendors/${vendor.id}/payment-details`, vTok, {
-      paymentDetails: {
-        wallets: { vodafone: '01009998877' },
-        walletNames: { vodafone: 'محمد أحمد علي حسن' },
-        instapay: 'chef@instapay', instapayName: 'محمد أحمد علي حسن',
+    const pd = await req(
+      'PATCH',
+      `/vendors/${vendor.id}/payment-details`,
+      vTok,
+      {
+        paymentDetails: {
+          wallets: { vodafone: '01009998877' },
+          walletNames: { vodafone: 'محمد أحمد علي حسن' },
+          instapay: 'chef@instapay',
+          instapayName: 'محمد أحمد علي حسن',
+        },
+        enabledPaymentMethods: [
+          'vodafone_cash',
+          'instapay',
+          'cash_on_delivery',
+        ],
       },
-      enabledPaymentMethods: ['vodafone_cash', 'instapay', 'cash_on_delivery'],
-    });
+    );
     expect([200, 201]).toContain(pd.status);
     const after = await req('GET', `/orders/${order.id}`, customer.token);
     expect(after.status).toBe(200);
@@ -695,21 +1158,40 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const customer = await freshCustomer();
     const vTok = await vendorToken();
     const admin = await ownerToken();
-    const order = await makeOrder(customer.token, vendor.id, product.id, 'instapay');
+    const order = await makeOrder(
+      customer.token,
+      vendor.id,
+      product.id,
+      'instapay',
+    );
     const rn = receiptNo();
     const sub = await submitReceipt(customer.token, order.id, {
-      method: 'instapay', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
+      method: 'instapay',
+      receiptNumber: rn,
+      amount: Number(order.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, { reason: 'مش مقتنع', reasonCode: 'unclear' });
+    const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, {
+      reason: 'مش مقتنع',
+      reasonCode: 'unclear',
+    });
     expect([200, 201]).toContain(rej.status);
-    const disp = await req('POST', `/orders/${order.id}/receipt/dispute`, customer.token, { reason: 'دفعت فعلًا' });
+    const disp = await req(
+      'POST',
+      `/orders/${order.id}/receipt/dispute`,
+      customer.token,
+      { reason: 'دفعت فعلًا' },
+    );
     expect([200, 201]).toContain(disp.status);
     const tickets = await req('GET', '/tickets', admin);
     expect(tickets.status).toBe(200);
-    const ticket = (tickets.body as any[]).find((t) => t.id === disp.body.ticketId);
+    const ticket = mustRow(
+      asRows(asRows(tickets.body)).find((t) => t.id === disp.body.ticketId),
+    );
     expect(ticket).toBeTruthy();
     expect(String(ticket.description || '')).toContain(customer.phone);
-    expect(String(ticket.description || '')).not.toContain(`العميل: ${customer.id}`);
+    expect(String(ticket.description || '')).not.toContain(
+      `العميل: ${customer.id}`,
+    );
   });
 });

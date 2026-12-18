@@ -41,9 +41,16 @@ export function monthOfExpenseDate(dateStr: string): string {
  *  budget-planning.ts: الفعلي > المخطط — ومنها المخطط صفر).
  *  عند 100% بالضبط لا تجاوز بعد (الفعلي = المخطط لا > المخطط)
  *  فالحالة صفراء لا حمراء. */
-export function budgetCategoryStatus(row: Pick<BudgetComparisonRow, 'planned' | 'usedPercent' | 'overBudget'>): BudgetCategoryStatus {
+export function budgetCategoryStatus(
+  row: Pick<BudgetComparisonRow, 'planned' | 'usedPercent' | 'overBudget'>,
+): BudgetCategoryStatus {
   if (row.overBudget) return 'over';
-  if (row.planned > 0 && row.usedPercent != null && row.usedPercent >= BUDGET_WARNING_THRESHOLD) return 'warning';
+  if (
+    row.planned > 0 &&
+    row.usedPercent != null &&
+    row.usedPercent >= BUDGET_WARNING_THRESHOLD
+  )
+    return 'warning';
   return 'ok';
 }
 
@@ -58,10 +65,10 @@ export function newlyCrossedLevels(
 ): BudgetAlertLevel[] {
   const out: BudgetAlertLevel[] = [];
   if (
-    row.planned > 0
-    && row.usedPercent != null
-    && row.usedPercent >= BUDGET_WARNING_THRESHOLD
-    && !sentLevels.has('warning')
+    row.planned > 0 &&
+    row.usedPercent != null &&
+    row.usedPercent >= BUDGET_WARNING_THRESHOLD &&
+    !sentLevels.has('warning')
   ) {
     out.push('warning');
   }
@@ -77,7 +84,11 @@ export function budgetAlertLevelAr(level: BudgetAlertLevel): string {
 }
 
 /** عنوان الإشعار داخل التطبيق لمستوى ما. */
-export function budgetAlertTitleAr(level: BudgetAlertLevel, categoryName: string, month: string): string {
+export function budgetAlertTitleAr(
+  level: BudgetAlertLevel,
+  categoryName: string,
+  month: string,
+): string {
   return level === 'warning'
     ? `اقتربت فئة «${categoryName}» من ميزانيتها (${monthAr(month)})`
     : `تجاوزت فئة «${categoryName}» ميزانيتها (${monthAr(month)})`;
@@ -85,8 +96,12 @@ export function budgetAlertTitleAr(level: BudgetAlertLevel, categoryName: string
 
 /** نص الإشعار داخل التطبيق: النسبة والمخطط والفعلي وقت الإرسال. */
 export function budgetAlertBodyAr(
-  level: BudgetAlertLevel, categoryName: string, month: string,
-  usedPercent: number | null, planned: number, actual: number,
+  level: BudgetAlertLevel,
+  categoryName: string,
+  month: string,
+  usedPercent: number | null,
+  planned: number,
+  actual: number,
 ): string {
   const pct = usedPercent == null ? '—' : percentAr(usedPercent);
   const money = `المصروف الفعلي ${moneyAr(actual)} من ميزانية ${moneyAr(planned)}`;

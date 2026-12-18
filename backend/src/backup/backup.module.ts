@@ -5,8 +5,19 @@
 // فرق التجار لا تصل أبدًا (admin.* خارج منح الفريق، والحارس هنا لا
 // يستخدم بديل الفريق أصلًا).
 import {
-  CanActivate, Controller, Delete, ExecutionContext, ForbiddenException,
-  Get, Injectable, Module, Param, Post, Req, Res, UseGuards,
+  CanActivate,
+  Controller,
+  Delete,
+  ExecutionContext,
+  ForbiddenException,
+  Get,
+  Injectable,
+  Module,
+  Param,
+  Post,
+  Req,
+  Res,
+  UseGuards,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -19,7 +30,8 @@ import { backupAccessAllowed } from './backup-math';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class BackupGuard implements CanActivate {
@@ -28,12 +40,17 @@ export class BackupGuard implements CanActivate {
     private backups: BackupService,
   ) {}
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest<Request & {
-      user?: AuthedUser; backupActor?: BackupActor;
-    }>();
+    const req = ctx.switchToHttp().getRequest<
+      Request & {
+        user?: AuthedUser;
+        backupActor?: BackupActor;
+      }
+    >();
     const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجل دخولك الأول');
-    const dbUser = await this.ds.getRepository(User).findOne({ where: { id: user.id } });
+    const dbUser = await this.ds
+      .getRepository(User)
+      .findOne({ where: { id: user.id } });
     // D-BK1: الحكم من أكواد الدور المخصص الفعّالة
     // (eff.customRolePermissions) لا من effectivePermissions
     // المدمجة ولا من صف الدور الخام — إضافات صفوف الأدوار
@@ -48,8 +65,12 @@ export class BackupGuard implements CanActivate {
     let customRole: RoleEntity | null = null;
     if (eff.customRoleId) {
       customRole = UUID_RE.test(eff.customRoleId)
-        ? await this.ds.getRepository(RoleEntity).findOne({ where: { id: eff.customRoleId } })
-        : await this.ds.getRepository(RoleEntity).findOne({ where: { name: eff.customRoleId } });
+        ? await this.ds
+            .getRepository(RoleEntity)
+            .findOne({ where: { id: eff.customRoleId } })
+        : await this.ds
+            .getRepository(RoleEntity)
+            .findOne({ where: { name: eff.customRoleId } });
     }
     const verdict = backupAccessAllowed({
       userRole: dbUser?.role ?? null,
@@ -69,12 +90,19 @@ export class BackupGuard implements CanActivate {
     }
     await this.backups.auditAccessDenied(
       { id: user.id, label: dbUser?.fullName ?? 'user', role: dbUser?.role },
-      `${req.method} ${req.path}`, req.ip);
-    throw new ForbiddenException('النسخ الاحتياطي للمالك بس أو لمن منحه المالك الصلاحية صراحةً');
+      `${req.method} ${req.path}`,
+      req.ip,
+    );
+    throw new ForbiddenException(
+      'النسخ الاحتياطي للمالك بس أو لمن منحه المالك الصلاحية صراحةً',
+    );
   }
 }
 
-function actorOf(user: AuthedUser, req: Request & { backupActor?: BackupActor }): BackupActor {
+function actorOf(
+  user: AuthedUser,
+  req: Request & { backupActor?: BackupActor },
+): BackupActor {
   return req.backupActor ?? { id: user.id, label: 'owner-or-granted' };
 }
 
@@ -111,18 +139,28 @@ export class BackupController {
   async create(@CurrentUser() user: AuthedUser, @Req() req: Request) {
     await this.stepUp(user);
     const row = await this.backups.createManual(
-      actorOf(user, req), req.ip, req.headers['user-agent']);
+      actorOf(user, req),
+      req.ip,
+      req.headers['user-agent'],
+    );
     return {
-      id: row.id, kind: row.kind, status: row.status, fileName: row.fileName,
-      sizeBytes: Number(row.sizeBytes), sha256: row.sha256,
-      tablesCount: row.tablesCount, rowsTotal: Number(row.rowsTotal),
+      id: row.id,
+      kind: row.kind,
+      status: row.status,
+      fileName: row.fileName,
+      sizeBytes: Number(row.sizeBytes),
+      sha256: row.sha256,
+      tablesCount: row.tablesCount,
+      rowsTotal: Number(row.rowsTotal),
     };
   }
 
   @Get(':id/download')
   async download(
-    @CurrentUser() user: AuthedUser, @Param('id') id: string,
-    @Req() req: Request, @Res() res: Response,
+    @CurrentUser() user: AuthedUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Res() res: Response,
   ): Promise<void> {
     // Before any file header: a STEP_UP_REQUIRED refusal must be a
     // plain JSON 403 the frontend can prompt on and retry.
@@ -131,14 +169,24 @@ export class BackupController {
     res.setHeader('Content-Type', 'application/gzip');
     res.setHeader('Cache-Control', 'no-store');
     if (row?.status === 'ready') {
-      res.setHeader('Content-Disposition', `attachment; filename="${row.fileName}"`);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${row.fileName}"`,
+      );
       res.setHeader('Content-Length', String(row.sizeBytes));
       res.setHeader('X-Backup-Sha256', row.sha256 ?? '');
     }
     try {
-      await this.backups.download(actorOf(user, req), id, async (buf) => {
-        if (!res.write(buf)) await new Promise<void>((r) => res.once('drain', r));
-      }, req.ip, req.headers['user-agent']);
+      await this.backups.download(
+        actorOf(user, req),
+        id,
+        async (buf) => {
+          if (!res.write(buf))
+            await new Promise<void>((r) => res.once('drain', r));
+        },
+        req.ip,
+        req.headers['user-agent'],
+      );
       res.end();
     } catch (e) {
       if (!res.headersSent) {
@@ -151,7 +199,8 @@ export class BackupController {
         // وأي خطأ داخلي خام (إنجليزي) يتحول لرسالة عامة.
         const raw = (e as Error).message ?? '';
         const message = /[\u0600-\u06FF]/.test(raw)
-          ? raw : 'ماقدرناش ننزّل النسخة — حاول مرة أخرى';
+          ? raw
+          : 'ماقدرناش ننزّل النسخة — حاول مرة أخرى';
         res.status(status).json({ statusCode: status, message });
       } else {
         res.destroy(e as Error);
@@ -160,9 +209,18 @@ export class BackupController {
   }
 
   @Delete(':id')
-  async remove(@CurrentUser() user: AuthedUser, @Param('id') id: string, @Req() req: Request) {
+  async remove(
+    @CurrentUser() user: AuthedUser,
+    @Param('id') id: string,
+    @Req() req: Request,
+  ) {
     await this.stepUp(user);
-    return this.backups.remove(actorOf(user, req), id, req.ip, req.headers['user-agent']);
+    return this.backups.remove(
+      actorOf(user, req),
+      id,
+      req.ip,
+      req.headers['user-agent'],
+    );
   }
 }
 

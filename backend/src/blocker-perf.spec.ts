@@ -11,41 +11,114 @@
 import { DataSource } from 'typeorm';
 import { effectivePermissions } from './rbac';
 import { User, Employee, RoleEntity, Vendor, Courier } from './entities';
+import type { AuthedUser } from './common';
 
-function mockDs(opts: { withQuery: boolean; counts: [number, number, number, number] }) {
+type UserRow = Pick<
+  User,
+  'id' | 'status' | 'role' | 'customRoleId' | 'scopeVendorId'
+>;
+interface CountQuery {
+  where: { status: string };
+}
+interface RoleQuery {
+  where: Array<{ name: string }>;
+}
+interface MockRepo {
+  findOne?: () => Promise<UserRow | null>;
+  count?: (q: CountQuery) => Promise<number>;
+  find?: (
+    q: RoleQuery,
+  ) => Promise<Array<{ name: string; permissions: string[] }>>;
+}
+interface MockDataSource {
+  getRepository: (e: { name: string }) => MockRepo | undefined;
+  query?: () => Promise<
+    Array<{ av: string; sv: string; ac: string; sc: string }>
+  >;
+}
+const requester: AuthedUser = {
+  id: 'u-1',
+  sub: 'u-1',
+  phone: null,
+  role: 'customer',
+};
+
+function mockDs(opts: {
+  withQuery: boolean;
+  counts: [number, number, number, number];
+}) {
   let userLoads = 0;
   let queryCalls = 0;
-  const userRow = {
-    id: 'u-1', status: 'active', role: 'customer',
-    customRoleId: null, scopeVendorId: null,
+  const userRow: UserRow = {
+    id: 'u-1',
+    status: 'active',
+    role: 'customer',
+    customRoleId: null,
+    scopeVendorId: null,
   };
-  const repos: Record<string, any> = {
-    [User.name]: { findOne: async () => { userLoads += 1; return userRow; } },
-    [Employee.name]: { findOne: async () => null },
-    [Vendor.name]: { count: async (q: any) => (q.where.status === 'approved' ? opts.counts[0] : opts.counts[1]) },
-    [Courier.name]: { count: async (q: any) => (q.where.status === 'approved' ? opts.counts[2] : opts.counts[3]) },
+  const repos: Record<string, MockRepo> = {
+    [User.name]: {
+      findOne: () => {
+        userLoads += 1;
+        return Promise.resolve(userRow);
+      },
+    },
+    [Employee.name]: { findOne: () => Promise.resolve(null) },
+    [Vendor.name]: {
+      count: (q: CountQuery) =>
+        Promise.resolve(
+          q.where.status === 'approved' ? opts.counts[0] : opts.counts[1],
+        ),
+    },
+    [Courier.name]: {
+      count: (q: CountQuery) =>
+        Promise.resolve(
+          q.where.status === 'approved' ? opts.counts[2] : opts.counts[3],
+        ),
+    },
     [RoleEntity.name]: {
-      find: async (q: any) => q.where.map((w: any) => ({ name: w.name, permissions: [] })),
-      findOne: async () => null,
+      find: (q: RoleQuery) =>
+        Promise.resolve(
+          q.where.map((w) => ({ name: w.name, permissions: [] as string[] })),
+        ),
+      findOne: () => Promise.resolve(null),
     },
   };
-  const ds: any = { getRepository: (e: any) => repos[e.name] };
+  const ds: MockDataSource = {
+    getRepository: (e: { name: string }) => repos[e.name],
+  };
   if (opts.withQuery) {
-    ds.query = async () => {
+    ds.query = () => {
       queryCalls += 1;
-      return [{ av: String(opts.counts[0]), sv: String(opts.counts[1]), ac: String(opts.counts[2]), sc: String(opts.counts[3]) }];
+      return Promise.resolve([
+        {
+          av: String(opts.counts[0]),
+          sv: String(opts.counts[1]),
+          ac: String(opts.counts[2]),
+          sc: String(opts.counts[3]),
+        },
+      ]);
     };
   }
-  return { ds: ds as DataSource, userRow, stats: () => ({ userLoads, queryCalls }) };
+  return {
+    ds: ds as unknown as DataSource,
+    userRow,
+    stats: () => ({ userLoads, queryCalls }),
+  };
 }
 
 describe('blocker-perf: effectivePermissions query reduction', () => {
   it('combined-count path returns identical permissions to repository-count path', async () => {
-    for (const counts of [[0, 0, 0, 0], [1, 0, 0, 0], [0, 0, 2, 0], [1, 1, 1, 1]] as const) {
+    for (const counts of [
+      [0, 0, 0, 0],
+      [1, 0, 0, 0],
+      [0, 0, 2, 0],
+      [1, 1, 1, 1],
+    ] as const) {
       const a = mockDs({ withQuery: false, counts: [...counts] });
       const b = mockDs({ withQuery: true, counts: [...counts] });
-      const ea = await effectivePermissions(a.ds, { id: 'u-1' } as any);
-      const eb = await effectivePermissions(b.ds, { id: 'u-1' } as any);
+      const ea = await effectivePermissions(a.ds, requester);
+      const eb = await effectivePermissions(b.ds, requester);
       expect(eb).toEqual(ea);
       expect(b.stats().queryCalls).toBe(1);
     }
@@ -53,14 +126,18 @@ describe('blocker-perf: effectivePermissions query reduction', () => {
 
   it('preloaded DB user row is reused, not re-queried', async () => {
     const m = mockDs({ withQuery: true, counts: [0, 0, 0, 0] });
-    const eff = await effectivePermissions(m.ds, { id: 'u-1' } as any, m.userRow as any);
+    const eff = await effectivePermissions(
+      m.ds,
+      requester,
+      m.userRow as unknown as User,
+    );
     expect(m.stats().userLoads).toBe(0);
     expect(eff.permissions).toContain('orders.create');
   });
 
   it('preloaded null user = no permissions (same as missing row)', async () => {
     const m = mockDs({ withQuery: true, counts: [1, 0, 0, 0] });
-    const eff = await effectivePermissions(m.ds, { id: 'u-1' } as any, null);
+    const eff = await effectivePermissions(m.ds, requester, null);
     expect(eff.permissions).toEqual([]);
     expect(m.stats().userLoads).toBe(0);
   });

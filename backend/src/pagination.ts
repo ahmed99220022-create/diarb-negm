@@ -15,7 +15,10 @@
 
 import { clampOffset } from './input-limits';
 
-export interface PageParams { take: number; skip: number }
+export interface PageParams {
+  take: number;
+  skip: number;
+}
 
 export const CATALOG_DEFAULT_LIMIT = 100;
 export const CATALOG_MAX_LIMIT = 500;
@@ -27,14 +30,20 @@ export function parsePagination(
   defaultLimit = CATALOG_DEFAULT_LIMIT,
   maxLimit = CATALOG_MAX_LIMIT,
 ): PageParams {
-  const n = typeof raw?.limit === 'string' ? parseInt(raw.limit, 10) : Number(raw?.limit);
-  const take = Number.isFinite(n) && n > 0
-    ? Math.min(Math.max(Math.floor(n), 1), maxLimit)
-    : defaultLimit;
+  const n =
+    typeof raw?.limit === 'string'
+      ? parseInt(raw.limit, 10)
+      : Number(raw?.limit);
+  const take =
+    Number.isFinite(n) && n > 0
+      ? Math.min(Math.max(Math.floor(n), 1), maxLimit)
+      : defaultLimit;
   let skip = clampOffset(raw?.offset);
   if (raw?.offset === undefined && raw?.page !== undefined) {
-    const p = typeof raw.page === 'string' ? parseInt(raw.page, 10) : Number(raw.page);
-    if (Number.isFinite(p) && p > 1) skip = clampOffset((Math.floor(p) - 1) * take);
+    const p =
+      typeof raw.page === 'string' ? parseInt(raw.page, 10) : Number(raw.page);
+    if (Number.isFinite(p) && p > 1)
+      skip = clampOffset((Math.floor(p) - 1) * take);
   }
   return { take, skip };
 }
@@ -79,9 +88,10 @@ export function slimProductForList<T extends { imageUrl?: string | null }>(
   row: T,
 ): T & { imageIsDefault: boolean } {
   const img = row.imageUrl;
-  const isDefault = typeof img === 'string'
-    && img.startsWith('data:image/svg+xml')
-    && img.includes(DEFAULT_PRODUCT_IMAGE_MARKER);
+  const isDefault =
+    typeof img === 'string' &&
+    img.startsWith('data:image/svg+xml') &&
+    img.includes(DEFAULT_PRODUCT_IMAGE_MARKER);
   if (isDefault || isHeavyDataUrl(img)) {
     return { ...row, imageUrl: null, imageIsDefault: true };
   }

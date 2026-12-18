@@ -36,7 +36,9 @@ export const NEUTRAL_VENDOR_TITLE = 'صاحب النشاط';
 /** Per-category profession title, male / female. `null` = the section
  *  has no personal title at all (government / news), or no safe
  *  gendered default exists (home-services — see header). */
-export const VENDOR_TITLES: Readonly<Record<string, Readonly<{ male: string; female: string }> | null>> = {
+export const VENDOR_TITLES: Readonly<
+  Record<string, Readonly<{ male: string; female: string }> | null>
+> = {
   sports: { male: 'صاحب الملعب', female: 'صاحبة الملعب' },
   restaurants: { male: 'التاجر', female: 'التاجرة' },
   fashion: { male: 'التاجر', female: 'التاجرة' },
@@ -70,14 +72,22 @@ export function normalizeGender(value: unknown): Gender {
  *  valid; any other non-undefined value must be rejected with 400. */
 // هل قيمة الجنس هذه صالحة (ذكر/أنثى)؟
 export function isValidGender(value: unknown): boolean {
-  return value === undefined || value === null || value === 'male' || value === 'female';
+  return (
+    value === undefined ||
+    value === null ||
+    value === 'male' ||
+    value === 'female'
+  );
 }
 
 /** Profession title for one (category slug, gender) pair, or null when
  *  no gendered title applies (unknown gender, unknown slug, or a
  *  section with no personal title). Never guesses. */
 // لقب التاجر الصحيح لمهنته وجنسه (أستاذ/أستاذة، دكتور/دكتورة، التاجر/التاجرة...) — لا لقب عام «التاجر» أبدًا.
-export function vendorTitleFor(categorySlug: string | null | undefined, gender: Gender): string | null {
+export function vendorTitleFor(
+  categorySlug: string | null | undefined,
+  gender: Gender,
+): string | null {
   if (!categorySlug || (gender !== 'male' && gender !== 'female')) return null;
   const entry = VENDOR_TITLES[categorySlug];
   if (!entry) return null;
@@ -87,7 +97,10 @@ export function vendorTitleFor(categorySlug: string | null | undefined, gender: 
 /** Title with the neutral fallback applied — what render sites show
  *  as the label before the owner's name. */
 // لقب التاجر، أو اللقب العام فقط إن لم تُعرف مهنته.
-export function vendorTitleOrFallback(categorySlug: string | null | undefined, gender: Gender): string {
+export function vendorTitleOrFallback(
+  categorySlug: string | null | undefined,
+  gender: Gender,
+): string {
   return vendorTitleFor(categorySlug, gender) ?? NEUTRAL_VENDOR_TITLE;
 }
 
@@ -103,7 +116,10 @@ export function customerHonorific(gender: Gender): string | null {
  *  «السيدة <name>»; unknown → bare name (the label already says who
  *  the person is — never invent an honorific, never duplicate
  *  «العميل»). Returns '' when there is no name at all. */
-export function titledCustomerName(gender: Gender, fullName: string | null | undefined): string {
+export function titledCustomerName(
+  gender: Gender,
+  fullName: string | null | undefined,
+): string {
   const name = (fullName ?? '').trim();
   if (!name) return '';
   const honorific = customerHonorific(gender);
@@ -113,7 +129,10 @@ export function titledCustomerName(gender: Gender, fullName: string | null | und
 /** Honorific + name for a standalone sentence (notification bodies):
  *  gender known → «السيد <name>» / «السيدة <name>»; unknown but named
  *  → «العميل <name>»; unnamed → the bare generic noun «عميل». */
-export function titledCustomerNameStandalone(gender: Gender, fullName: string | null | undefined): string {
+export function titledCustomerNameStandalone(
+  gender: Gender,
+  fullName: string | null | undefined,
+): string {
   const name = (fullName ?? '').trim();
   if (!name) return 'عميل';
   const honorific = customerHonorific(gender);
@@ -123,6 +142,9 @@ export function titledCustomerNameStandalone(gender: Gender, fullName: string | 
 /** Vendor title inside a notification sentence that names the business
  *  («صاحب النشاط «مطعم…» استلم…»): gendered title when known, else
  *  the neutral «صاحب النشاط». */
-export function vendorTitleInSentence(categorySlug: string | null | undefined, gender: Gender): string {
+export function vendorTitleInSentence(
+  categorySlug: string | null | undefined,
+  gender: Gender,
+): string {
   return vendorTitleOrFallback(categorySlug, gender);
 }

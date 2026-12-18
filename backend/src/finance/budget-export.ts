@@ -23,8 +23,16 @@ export const UNCATEGORIZED_COST_CATEGORY = 'غير مصنّف';
 
 /** خلية CSV: تُقتبس فقط عند وجود فاصلة أو علامة اقتباس أو سطر
  *  جديد (سابقة bookingsCountsCsv في admin.module.ts). */
+function scalarText(value: unknown): string {
+  return typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'bigint' ||
+    typeof value === 'boolean'
+    ? String(value)
+    : '';
+}
 export function csvCell(value: unknown): string {
-  let s = value == null ? '' : String(value);
+  let s = scalarText(value);
   // Ultimate-security (CSV formula injection): a user-controlled
   // string starting with = + - @ (or tab/CR then one) executes as a
   // spreadsheet formula when the owner opens the export. Prefix a
@@ -34,8 +42,14 @@ export function csvCell(value: unknown): string {
   // '-147.00' for a negative profit, and prefixing it turned the
   // amount into text (budget-export e2e: Number('...') = NaN).
   // '-2+5' is not pure numeric and stays neutralised.
-  if (typeof value === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
-    && /^[\t\r\n \uFEFF\u00A0]*[=+\-@|%]/.test(s)) s = `'${s}`;
+  if (
+    typeof value === 'string' &&
+    !/^[+-]?\d+(\.\d+)?$/.test(s) &&
+    /^[\t\r\n \uFEFF\u00A0\u200B-\u200D\u2060]*[=+\-@|%\uFF1D\uFF0B\uFF0D\uFF20]/.test(
+      s,
+    )
+  )
+    s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -48,22 +62,34 @@ export function fmtMoney(n: MoneyInput): string {
 
 /** صفوف CSV إلى نص ملف كامل: BOM + CRLF + سطر أخير فارغ. */
 export function csvBuild(rows: unknown[][]): string {
-  return '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  return (
+    '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n'
+  );
 }
 
 /** تسميات أنواع السطور والدفتر بالعربية — نفس ألفاظ الواجهة. */
 export const REPORT_KIND_AR: Record<string, string> = {
-  order: 'طلب', booking: 'حجز', delivery: 'توصيل',
-  subscription: 'اشتراك', commission: 'عمولة مسددة', ad: 'إعلان',
+  order: 'طلب',
+  booking: 'حجز',
+  delivery: 'توصيل',
+  subscription: 'اشتراك',
+  commission: 'عمولة مسددة',
+  ad: 'إعلان',
 };
 export const LEDGER_KIND_AR: Record<string, string> = {
-  receipt: 'إيصال مؤكد', subscription: 'اشتراك مسدد', commission: 'عمولة مسددة',
-  ad: 'إعلان مدفوع', refund: 'استرداد معتمد',
-  cost: 'تكلفة', order: 'تحصيل نقدي',
+  receipt: 'إيصال مؤكد',
+  subscription: 'اشتراك مسدد',
+  commission: 'عمولة مسددة',
+  ad: 'إعلان مدفوع',
+  refund: 'استرداد معتمد',
+  cost: 'تكلفة',
+  order: 'تحصيل نقدي',
 };
 export const BUCKET_AR: Record<string, string> = {
-  sold: 'مباعة / مؤكدة', pending: 'بانتظار الدفع',
-  refunded: 'مستردة', cancelled: 'ملغاة',
+  sold: 'مباعة / مؤكدة',
+  pending: 'بانتظار الدفع',
+  refunded: 'مستردة',
+  cancelled: 'ملغاة',
 };
 
 /** حد أدنى من شكل رد GET /finance/report كما يبنيه report() —
@@ -74,49 +100,108 @@ export interface ExportReportInput {
   scope: string;
   person: { type: string; id: string; name: string } | null;
   lines: {
-    kind: string; no: string; date: string; time: string; item: string;
-    vendorName: string | null; customerName: string | null; customerPhone: string | null;
-    quantity: number; itemsAmount: number; deliveryFee: number; amount: number;
+    kind: string;
+    no: string;
+    date: string;
+    time: string;
+    item: string;
+    vendorName: string | null;
+    customerName: string | null;
+    customerPhone: string | null;
+    quantity: number;
+    itemsAmount: number;
+    deliveryFee: number;
+    amount: number;
     /** F32 orders-deep: coupon discount + code (order lines). */
-    discount?: number; couponCode?: string | null;
-    paymentMethod: string; status: string; bucket: string;
-    paid: number; supplied: number; hold: number; refunded: number; commission: number; gross: number;
+    discount?: number;
+    couponCode?: string | null;
+    paymentMethod: string;
+    status: string;
+    bucket: string;
+    paid: number;
+    supplied: number;
+    hold: number;
+    refunded: number;
+    commission: number;
+    gross: number;
     netSales: number;
   }[];
   totals: {
-    count: number; soldCount: number; pendingCount: number; refundedCount: number;
-    paid: number; supplied: number; hold: number; refunded: number; gross: number;
-    commission: number; subscription: number; adRevenue: number; costs: number;
+    count: number;
+    soldCount: number;
+    pendingCount: number;
+    refundedCount: number;
+    paid: number;
+    supplied: number;
+    hold: number;
+    refunded: number;
+    gross: number;
+    commission: number;
+    subscription: number;
+    adRevenue: number;
+    costs: number;
     /** عمولة الموظفين (إحالة) — مصروف في معادلة الربح؛ غيابها كان
      *  يخلي أرقام الملف لا تتصالح مع صافي الربح المنسوخ. */
     employeeCommission?: number;
-    profit: number; profitFormula: string;
+    profit: number;
+    profitFormula: string;
   };
   byVendor: {
-    name: string; count: number; paid: number; supplied: number; hold: number;
-    refunded: number; commission: number; gross: number; subscription: number;
-    adRevenue: number; commissionRate: number;
+    name: string;
+    count: number;
+    paid: number;
+    supplied: number;
+    hold: number;
+    refunded: number;
+    commission: number;
+    gross: number;
+    subscription: number;
+    adRevenue: number;
+    commissionRate: number;
   }[];
   byCustomer: {
-    name: string | null; phone: string | null; count: number; paid: number;
-    supplied: number; hold: number; refunded: number; gross: number;
+    name: string | null;
+    phone: string | null;
+    count: number;
+    paid: number;
+    supplied: number;
+    hold: number;
+    refunded: number;
+    gross: number;
   }[];
   daily: {
-    date: string; count: number; paid: number; supplied: number; hold: number; refunded: number;
+    date: string;
+    count: number;
+    paid: number;
+    supplied: number;
+    hold: number;
+    refunded: number;
   }[];
   approvals: {
-    time: string; actorName: string | null; actorRole: string | null;
-    action: string; resourceName: string | null;
+    time: string;
+    actorName: string | null;
+    actorRole: string | null;
+    action: string;
+    resourceName: string | null;
   }[];
 }
 
 export interface ExportLedgerRow {
-  date: string; time: string; kind: string; label: string; amount: number;
-  direction: 'in' | 'out'; ref: string | null; actorName: string | null;
+  date: string;
+  time: string;
+  kind: string;
+  label: string;
+  amount: number;
+  direction: 'in' | 'out';
+  ref: string | null;
+  actorName: string | null;
 }
 
 export interface ExportCostRow {
-  date: string; label: string; amount: number; actorName: string | null;
+  date: string;
+  label: string;
+  amount: number;
+  actorName: string | null;
   /** فئة المصروف (رواتب/إيجارات/...) — null/غيابها = غير مصنّف.
    *  الفئات موجودة في PlatformCost.categoryId منذ مصروفات الشركة؛
    *  تجاهلها كان يجمّع الرواتب والإيجارات كلها «غير مصنّف». */
@@ -128,20 +213,37 @@ export interface ExportCostRow {
 // والتجميعات تبقى إجماليات الفترة كلها، كما يفعل فلتر المسار على
 // الشاشة (wfinBucketFilter). سطر التعريف يذكر المسار صراحةً فلا
 // يظن قارئ الملف أن الإجماليات مصفّاة.
-export function reportExportRows(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): unknown[][] {
+export function reportExportRows(
+  report: ExportReportInput,
+  opts?: {
+    bucket?: string;
+    includeSensitiveColumns?: boolean;
+    filters?: string;
+  },
+): unknown[][] {
   const bucket = opts?.bucket ?? '';
-  const lines = bucket ? report.lines.filter((l) => l.bucket === bucket) : report.lines;
+  const lines = bucket
+    ? report.lines.filter((l) => l.bucket === bucket)
+    : report.lines;
   const t = report.totals;
   const rows: unknown[][] = [];
   rows.push(['التقرير المالي — المنصة الخدمية - ديرب نجم']);
   rows.push(['الفترة من', report.from ?? 'البداية']);
   rows.push(['الفترة إلى', report.to ?? 'اليوم']);
   rows.push(['النطاق', report.scope]);
-  rows.push(['الشخص', report.person ? `${report.person.name} (${report.person.type})` : 'الكل']);
-  rows.push(['المسار', bucket ? BUCKET_AR[bucket] ?? bucket : 'الكل']);
+  rows.push([
+    'الشخص',
+    report.person ? `${report.person.name} (${report.person.type})` : 'الكل',
+  ]);
+  rows.push(['المسار', bucket ? (BUCKET_AR[bucket] ?? bucket) : 'الكل']);
   rows.push(['المنطقة الزمنية', 'Africa/Cairo']);
   rows.push(['الفلاتر المطبقة', opts?.filters ?? 'بدون فلاتر إضافية']);
-  rows.push(['أعمدة مستبعدة', opts?.includeSensitiveColumns ? 'لا شيء' : 'هاتف العميل (حساس — يحتاج صلاحية منفصلة)']);
+  rows.push([
+    'أعمدة مستبعدة',
+    opts?.includeSensitiveColumns
+      ? 'لا شيء'
+      : 'هاتف العميل (حساس — يحتاج صلاحية منفصلة)',
+  ]);
   rows.push([]);
   // الإجماليات: نسخة حرفية من totals — لا رقم محسوب هنا.
   rows.push(['البند', 'القيمة (ج.م)']);
@@ -164,41 +266,107 @@ export function reportExportRows(report: ExportReportInput, opts?: { bucket?: st
   rows.push([]);
   // سطور التقرير — نفس أعمدة التصدير القديم على الشاشة + العمولة.
   rows.push([
-    'التاريخ', 'الوقت', 'النوع', 'رقم الطلب/الحجز', 'الصنف', 'النشاط',
-    'العميل', ...(opts?.includeSensitiveColumns ? ['هاتف العميل'] : []), 'الكمية', 'البضاعة (ج.م)', 'خصم (ج.م)', 'كود الكوبون', 'التوصيل (ج.م)',
-    'الإجمالي (ج.م)', 'طريقة الدفع', 'الحالة', 'المسار',
-    'مدفوع', 'مورَّد', 'معلَّق', 'مسترد', 'عمولة (ج.م)',
+    'التاريخ',
+    'الوقت',
+    'النوع',
+    'رقم الطلب/الحجز',
+    'الصنف',
+    'النشاط',
+    'العميل',
+    ...(opts?.includeSensitiveColumns ? ['هاتف العميل'] : []),
+    'الكمية',
+    'البضاعة (ج.م)',
+    'خصم (ج.م)',
+    'كود الكوبون',
+    'التوصيل (ج.م)',
+    'الإجمالي (ج.م)',
+    'طريقة الدفع',
+    'الحالة',
+    'المسار',
+    'مدفوع',
+    'مورَّد',
+    'معلَّق',
+    'مسترد',
+    'عمولة (ج.م)',
   ]);
   for (const l of lines) {
     rows.push([
-      l.date, l.time, REPORT_KIND_AR[l.kind] ?? l.kind, l.no, l.item,
-      l.vendorName ?? '', l.customerName ?? '', ...(opts?.includeSensitiveColumns ? [l.customerPhone ?? ''] : []),
-      l.quantity, fmtMoney(l.itemsAmount), fmtMoney(l.discount ?? 0), l.couponCode ?? '', fmtMoney(l.deliveryFee), fmtMoney(l.amount),
-      l.paymentMethod, l.status, BUCKET_AR[l.bucket] ?? l.bucket,
-      fmtMoney(l.paid), fmtMoney(l.supplied), fmtMoney(l.hold),
-      fmtMoney(l.refunded), fmtMoney(l.commission),
+      l.date,
+      l.time,
+      REPORT_KIND_AR[l.kind] ?? l.kind,
+      l.no,
+      l.item,
+      l.vendorName ?? '',
+      l.customerName ?? '',
+      ...(opts?.includeSensitiveColumns ? [l.customerPhone ?? ''] : []),
+      l.quantity,
+      fmtMoney(l.itemsAmount),
+      fmtMoney(l.discount ?? 0),
+      l.couponCode ?? '',
+      fmtMoney(l.deliveryFee),
+      fmtMoney(l.amount),
+      l.paymentMethod,
+      l.status,
+      BUCKET_AR[l.bucket] ?? l.bucket,
+      fmtMoney(l.paid),
+      fmtMoney(l.supplied),
+      fmtMoney(l.hold),
+      fmtMoney(l.refunded),
+      fmtMoney(l.commission),
     ]);
   }
   rows.push([]);
   rows.push(['الإيرادات حسب النشاط']);
   rows.push([
-    'النشاط', 'عدد السطور', 'مدفوع', 'مورَّد', 'معلَّق', 'مسترد',
-    'عمولة', 'إجمالي', 'اشتراكات', 'إعلانات', 'نسبة العمولة %',
+    'النشاط',
+    'عدد السطور',
+    'مدفوع',
+    'مورَّد',
+    'معلَّق',
+    'مسترد',
+    'عمولة',
+    'إجمالي',
+    'اشتراكات',
+    'إعلانات',
+    'نسبة العمولة %',
   ]);
   for (const r of report.byVendor) {
     rows.push([
-      r.name, r.count, fmtMoney(r.paid), fmtMoney(r.supplied), fmtMoney(r.hold),
-      fmtMoney(r.refunded), fmtMoney(r.commission), fmtMoney(r.gross),
-      fmtMoney(r.subscription), fmtMoney(r.adRevenue), r.commissionRate,
+      r.name,
+      r.count,
+      fmtMoney(r.paid),
+      fmtMoney(r.supplied),
+      fmtMoney(r.hold),
+      fmtMoney(r.refunded),
+      fmtMoney(r.commission),
+      fmtMoney(r.gross),
+      fmtMoney(r.subscription),
+      fmtMoney(r.adRevenue),
+      r.commissionRate,
     ]);
   }
   rows.push([]);
   rows.push(['الإيرادات حسب العميل']);
-  rows.push(['العميل', 'الهاتف', 'عدد السطور', 'مدفوع', 'مورَّد', 'معلَّق', 'مسترد', 'إجمالي']);
+  rows.push([
+    'العميل',
+    'الهاتف',
+    'عدد السطور',
+    'مدفوع',
+    'مورَّد',
+    'معلَّق',
+    'مسترد',
+    'إجمالي',
+  ]);
   for (const r of report.byCustomer) {
     rows.push([
-      r.name ?? '', opts?.includeSensitiveColumns ? (r.phone ?? '') : '', r.count, fmtMoney(r.paid), fmtMoney(r.supplied),
-      fmtMoney(r.hold), fmtMoney(r.refunded), fmtMoney(r.gross),
+      r.name ?? '',
+      opts?.includeSensitiveColumns ? (r.phone ?? '') : '',
+      r.count,
+      fmtMoney(r.paid),
+      fmtMoney(r.supplied),
+      fmtMoney(r.hold),
+      fmtMoney(r.refunded),
+      fmtMoney(r.gross),
     ]);
   }
   rows.push([]);
@@ -206,20 +374,37 @@ export function reportExportRows(report: ExportReportInput, opts?: { bucket?: st
   rows.push(['التاريخ', 'عدد السطور', 'مدفوع', 'مورَّد', 'معلَّق', 'مسترد']);
   for (const r of report.daily) {
     rows.push([
-      r.date, r.count, fmtMoney(r.paid), fmtMoney(r.supplied),
-      fmtMoney(r.hold), fmtMoney(r.refunded),
+      r.date,
+      r.count,
+      fmtMoney(r.paid),
+      fmtMoney(r.supplied),
+      fmtMoney(r.hold),
+      fmtMoney(r.refunded),
     ]);
   }
   rows.push([]);
   rows.push(['اعتمادات الموظفين — مَن وافق ومتى']);
   rows.push(['الوقت', 'الموظف', 'الدور', 'الإجراء', 'المورد']);
   for (const a of report.approvals) {
-    rows.push([a.time, a.actorName ?? '', a.actorRole ?? '', a.action, a.resourceName ?? '']);
+    rows.push([
+      a.time,
+      a.actorName ?? '',
+      a.actorRole ?? '',
+      a.action,
+      a.resourceName ?? '',
+    ]);
   }
   return rows;
 }
 
-export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): string {
+export function reportExportCsv(
+  report: ExportReportInput,
+  opts?: {
+    bucket?: string;
+    includeSensitiveColumns?: boolean;
+    filters?: string;
+  },
+): string {
   return csvBuild(reportExportRows(report, opts));
 }
 
@@ -227,7 +412,10 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
 // المبلغ موجب دائمًا وعمود «الاتجاه» يفرّق الداخل عن الخارج —
 // نفس شكل صفوف GET /finance/ledger. صفوف الإجمالي في آخر الملف
 // من الصفوف نفسها (لا مصدر ثانٍ).
-export function ledgerExportRows(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): unknown[][] {
+export function ledgerExportRows(
+  rowsIn: ExportLedgerRow[],
+  opts?: { from?: string | null; to?: string | null; filters?: string },
+): unknown[][] {
   const rows: unknown[][] = [];
   rows.push(['دفتر العمليات المالية — المنصة الخدمية - ديرب نجم']);
   rows.push(['الفترة من', opts?.from ?? 'البداية']);
@@ -236,28 +424,49 @@ export function ledgerExportRows(rowsIn: ExportLedgerRow[], opts?: { from?: stri
   rows.push(['الفلاتر المطبقة', opts?.filters ?? 'بدون فلاتر إضافية']);
   rows.push(['أعمدة مستبعدة', 'لا شيء']);
   rows.push([
-    'التاريخ', 'الوقت', 'النوع', 'البيان', 'المبلغ (ج.م)', 'الاتجاه', 'المرجع', 'المنفذ',
+    'التاريخ',
+    'الوقت',
+    'النوع',
+    'البيان',
+    'المبلغ (ج.م)',
+    'الاتجاه',
+    'المرجع',
+    'المنفذ',
   ]);
   let inTotal = 0;
   let outTotal = 0;
   for (const r of rowsIn) {
-    const amount = round2(Number(r.amount ?? 0));
+    // Amount is positive by contract (direction carries the sign);
+    // a signed legacy row must print/total as its magnitude or the
+    // file's net disagrees with the rows above it.
+    const amount = Math.abs(round2(Number(r.amount ?? 0)));
     if (r.direction === 'out') outTotal = round2(outTotal + amount);
     else inTotal = round2(inTotal + amount);
     rows.push([
-      r.date, r.time, LEDGER_KIND_AR[r.kind] ?? r.kind, r.label,
-      fmtMoney(amount), r.direction === 'out' ? 'خارج' : 'داخل',
-      r.ref ?? '', r.actorName ?? '',
+      r.date,
+      r.time,
+      LEDGER_KIND_AR[r.kind] ?? r.kind,
+      r.label,
+      fmtMoney(amount),
+      r.direction === 'out' ? 'خارج' : 'داخل',
+      r.ref ?? '',
+      r.actorName ?? '',
     ]);
   }
   rows.push([]);
   rows.push(['إجمالي الداخل (ج.م)', fmtMoney(inTotal)]);
   rows.push(['إجمالي الخارج (ج.م)', fmtMoney(outTotal)]);
-  rows.push(['الصافي — داخل ناقص خارج (ج.م)', fmtMoney(round2(inTotal - outTotal))]);
+  rows.push([
+    'الصافي — داخل ناقص خارج (ج.م)',
+    fmtMoney(round2(inTotal - outTotal)),
+  ]);
   return rows;
 }
 
-export function ledgerExportCsv(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): string {
+export function ledgerExportCsv(
+  rowsIn: ExportLedgerRow[],
+  opts?: { from?: string | null; to?: string | null; filters?: string },
+): string {
   return csvBuild(ledgerExportRows(rowsIn, opts));
 }
 
@@ -265,7 +474,11 @@ export function ledgerExportCsv(rowsIn: ExportLedgerRow[], opts?: { from?: strin
 // الصفوف من GET /finance/costs في الفترة نفسها؛ الملخص يجمع حسب
 // الفئة. على main لا فئة في PlatformCost، فكل الصفوف «غير مصنّف»
 // وصف الملخص واحد — الشكل جاهز للفئات حين تُدمج.
-export function costsExportRows(costs: ExportCostRow[], from?: string | null, to?: string | null): unknown[][] {
+export function costsExportRows(
+  costs: ExportCostRow[],
+  from?: string | null,
+  to?: string | null,
+): unknown[][] {
   const rows: unknown[][] = [];
   rows.push(['ملخص المصروفات — المنصة الخدمية - ديرب نجم']);
   rows.push(['الفترة من', from ?? 'البداية']);
@@ -277,7 +490,8 @@ export function costsExportRows(costs: ExportCostRow[], from?: string | null, to
   for (const c of costs) {
     const amount = round2(Number(c.amount ?? 0));
     total = round2(total + amount);
-    const category = (c.categoryName || '').trim() || UNCATEGORIZED_COST_CATEGORY;
+    const category =
+      (c.categoryName || '').trim() || UNCATEGORIZED_COST_CATEGORY;
     const cat = byCategory.get(category) ?? { count: 0, total: 0 };
     cat.count += 1;
     cat.total = round2(cat.total + amount);
@@ -287,14 +501,20 @@ export function costsExportRows(costs: ExportCostRow[], from?: string | null, to
   rows.push([]);
   rows.push(['ملخص المصروفات بالفئة']);
   rows.push(['الفئة', 'عدد التكاليف', 'الإجمالي (ج.م)']);
-  for (const [name, agg] of [...byCategory.entries()].sort((a, b) => b[1].total - a[1].total)) {
+  for (const [name, agg] of [...byCategory.entries()].sort(
+    (a, b) => b[1].total - a[1].total,
+  )) {
     rows.push([name, agg.count, fmtMoney(agg.total)]);
   }
   rows.push(['الإجمالي العام', costs.length, fmtMoney(total)]);
   return rows;
 }
 
-export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?: string | null): string {
+export function costsExportCsv(
+  costs: ExportCostRow[],
+  from?: string | null,
+  to?: string | null,
+): string {
   return csvBuild(costsExportRows(costs, from, to));
 }
 
@@ -303,24 +523,41 @@ export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?
 // (مبالغ fmtMoney برقمين عشريين) تتحول لخلايا رقمية حقيقية
 // حتى تجمعها Excel؛ أي نص آخر يبقى نصًا محميًا من المعادلات.
 export function exportRowsToXlsx(sheetName: string, rows: unknown[][]): Buffer {
-  const cells: XlsxCell[][] = rows.map((r) => r.map((v) => {
-    if (typeof v === 'number') return v;
-    // Money only (fmtMoney 2dp): a bare integer STRING is an
-    // identifier (phone/order no) — numeric conversion would eat
-    // its leading zero. Real counts already arrive as numbers.
-    if (typeof v === 'string' && /^[+-]?\d+\.\d{2}$/.test(v.trim())) return Number(v);
-    return v == null ? '' : String(v);
-  }));
+  const cells: XlsxCell[][] = rows.map((r) =>
+    r.map((v) => {
+      if (typeof v === 'number') return v;
+      // Money only (fmtMoney 2dp): a bare integer STRING is an
+      // identifier (phone/order no) — numeric conversion would eat
+      // its leading zero. Real counts already arrive as numbers.
+      if (typeof v === 'string' && /^[+-]?\d+\.\d{2}$/.test(v.trim()))
+        return Number(v);
+      return scalarText(v);
+    }),
+  );
   return buildXlsx([{ name: sheetName, rows: cells }]);
 }
 
-export function reportExportXlsx(report: ExportReportInput, opts?: { bucket?: string; includeSensitiveColumns?: boolean; filters?: string }): Buffer {
+export function reportExportXlsx(
+  report: ExportReportInput,
+  opts?: {
+    bucket?: string;
+    includeSensitiveColumns?: boolean;
+    filters?: string;
+  },
+): Buffer {
   return exportRowsToXlsx('التقرير المالي', reportExportRows(report, opts));
 }
-export function ledgerExportXlsx(rowsIn: ExportLedgerRow[], opts?: { from?: string|null; to?: string|null; filters?: string }): Buffer {
+export function ledgerExportXlsx(
+  rowsIn: ExportLedgerRow[],
+  opts?: { from?: string | null; to?: string | null; filters?: string },
+): Buffer {
   return exportRowsToXlsx('دفتر العمليات', ledgerExportRows(rowsIn, opts));
 }
-export function costsExportXlsx(costs: ExportCostRow[], from?: string | null, to?: string | null): Buffer {
+export function costsExportXlsx(
+  costs: ExportCostRow[],
+  from?: string | null,
+  to?: string | null,
+): Buffer {
   return exportRowsToXlsx('المصروفات', costsExportRows(costs, from, to));
 }
 
@@ -335,22 +572,39 @@ export interface ExportReceivablesInput {
   scope: string;
   dueToUs: { total: number; count: number; items: ExportReceivableItem[] };
   dueFromUs: { total: number; count: number; items: ExportReceivableItem[] };
-  totals: { dueToUs: number; dueFromUs: number; net: number; countToUs: number; countFromUs: number };
+  totals: {
+    dueToUs: number;
+    dueFromUs: number;
+    net: number;
+    countToUs: number;
+    countFromUs: number;
+  };
 }
 export interface ExportReceivableItem {
-  kind: string; side: string; amount: number;
-  dueDate: string | null; status: string;
-  debtorName: string | null; creditorName: string | null;
-  ref: string | null; label: string;
+  kind: string;
+  side: string;
+  amount: number;
+  dueDate: string | null;
+  status: string;
+  debtorName: string | null;
+  creditorName: string | null;
+  ref: string | null;
+  label: string;
   details?: Record<string, unknown>;
 }
 export const RECEIVABLE_KIND_AR: Record<string, string> = {
-  subscription: 'اشتراك متأخر', installment: 'باقي قسط',
-  delivery_company: 'نقدية توصيل', employee_commission: 'عمولة موظف',
-  refund: 'مسترد معلّق', salary_rent: 'راتب/إيجار', settlement: 'تسوية تاجر',
+  subscription: 'اشتراك متأخر',
+  installment: 'باقي قسط',
+  delivery_company: 'نقدية توصيل',
+  employee_commission: 'عمولة موظف',
+  refund: 'مسترد معلّق',
+  salary_rent: 'راتب/إيجار',
+  settlement: 'تسوية تاجر',
 };
 export const RECEIVABLE_STATUS_AR: Record<string, string> = {
-  overdue: 'متأخر', due: 'مستحق', due_soon: 'قرب موعده',
+  overdue: 'متأخر',
+  due: 'مستحق',
+  due_soon: 'قرب موعده',
 };
 
 export function receivablesExportRows(
@@ -364,31 +618,75 @@ export function receivablesExportRows(
   rows.push(['النطاق', rep.scope]);
   rows.push(['المنطقة الزمنية', 'Africa/Cairo']);
   rows.push(['الفلاتر المطبقة', opts?.filters ?? 'بدون فلاتر إضافية']);
-  rows.push(['أعمدة مستبعدة', sensitive ? 'لا شيء' : 'تفاصيل حساسة (حساسة — تحتاج صلاحية منفصلة)']);
+  rows.push([
+    'أعمدة مستبعدة',
+    sensitive ? 'لا شيء' : 'تفاصيل حساسة (حساسة — تحتاج صلاحية منفصلة)',
+  ]);
   rows.push([]);
   // العنوان: نسخة حرفية من totals الشاشة (المفلترة).
   rows.push(['البند', 'العدد', 'القيمة (ج.م)']);
-  rows.push(['ليه — مستحق للمنصة', rep.totals.countToUs, fmtMoney(rep.totals.dueToUs)]);
-  rows.push(['وعليه — مستحق على المنصة', rep.totals.countFromUs, fmtMoney(rep.totals.dueFromUs)]);
-  rows.push(['الصافي (ليه − عليه)', rep.totals.countToUs + rep.totals.countFromUs, fmtMoney(rep.totals.net)]);
+  rows.push([
+    'ليه — مستحق للمنصة',
+    rep.totals.countToUs,
+    fmtMoney(rep.totals.dueToUs),
+  ]);
+  rows.push([
+    'وعليه — مستحق على المنصة',
+    rep.totals.countFromUs,
+    fmtMoney(rep.totals.dueFromUs),
+  ]);
+  rows.push([
+    'الصافي (ليه − عليه)',
+    rep.totals.countToUs + rep.totals.countFromUs,
+    fmtMoney(rep.totals.net),
+  ]);
   rows.push([]);
-  const header = ['الاتجاه', 'النوع', 'البيان', 'المدين', 'الدائن', 'المرجع',
-    'تاريخ الاستحقاق', 'الحالة', 'المبلغ (ج.م)',
-    ...(sensitive ? ['تفاصيل حساسة'] : [])];
-  const section = (title: string, sideAr: string,
-    sec: { total: number; count: number; items: ExportReceivableItem[] }) => {
+  const header = [
+    'الاتجاه',
+    'النوع',
+    'البيان',
+    'المدين',
+    'الدائن',
+    'المرجع',
+    'تاريخ الاستحقاق',
+    'الحالة',
+    'المبلغ (ج.م)',
+    ...(sensitive ? ['تفاصيل حساسة'] : []),
+  ];
+  const section = (
+    title: string,
+    sideAr: string,
+    sec: { total: number; count: number; items: ExportReceivableItem[] },
+  ) => {
     rows.push([title]);
     rows.push(header);
     for (const it of sec.items) {
-      rows.push([sideAr, RECEIVABLE_KIND_AR[it.kind] ?? it.kind, it.label,
-        it.debtorName ?? '', it.creditorName ?? '', it.ref ?? '',
-        it.dueDate ?? '', RECEIVABLE_STATUS_AR[it.status] ?? it.status,
+      rows.push([
+        sideAr,
+        RECEIVABLE_KIND_AR[it.kind] ?? it.kind,
+        it.label,
+        it.debtorName ?? '',
+        it.creditorName ?? '',
+        it.ref ?? '',
+        it.dueDate ?? '',
+        RECEIVABLE_STATUS_AR[it.status] ?? it.status,
         fmtMoney(it.amount),
-        ...(sensitive ? [JSON.stringify(it.details ?? {})] : [])]);
+        ...(sensitive ? [JSON.stringify(it.details ?? {})] : []),
+      ]);
     }
     // إجمالي القسم من عنوان الشاشة نفسه؛ بلا بنود = 0.00 صريح.
-    rows.push(['الإجمالي', '', '', '', '', '', '', sec.count, fmtMoney(sec.total),
-      ...(sensitive ? [''] : [])]);
+    rows.push([
+      'الإجمالي',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      sec.count,
+      fmtMoney(sec.total),
+      ...(sensitive ? [''] : []),
+    ]);
     rows.push([]);
   };
   section('ليه — مستحق للمنصة', 'ليه', rep.dueToUs);

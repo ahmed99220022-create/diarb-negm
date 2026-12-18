@@ -7,9 +7,13 @@ describe('emergency recovery wiring (Ahmed 2026-12-16)', () => {
   const commerce = read('commerce/commerce.module.ts');
   const ops = read('ops/ops.module.ts');
   const frontend = readFileSync(
-    join(__dirname, '../../frontend/index.html'), 'utf8');
+    join(__dirname, '../../frontend/index.html'),
+    'utf8',
+  );
   const migration = readFileSync(
-    join(__dirname, '../migrations/emergency-recovery.sql'), 'utf8');
+    join(__dirname, '../migrations/emergency-recovery.sql'),
+    'utf8',
+  );
 
   it('customer consent choice + extra slot routes exist', () => {
     expect(commerce).toContain("@Post(':id/emergency-choice')");
@@ -37,7 +41,9 @@ describe('emergency recovery wiring (Ahmed 2026-12-16)', () => {
 
   it('frontend: customer options, single-doctor hides substitute', () => {
     expect(frontend).toContain('function emergencyRecoveryHTML(e)');
-    expect(frontend).toContain('emergencyRecovery: it.emergencyRecovery || null');
+    expect(frontend).toContain(
+      'emergencyRecovery: it.emergencyRecovery || null',
+    );
     expect(frontend).toContain('دكتور بديل في نفس المعاد');
     expect(frontend).toContain('أولوية أول موعد يتلغي');
     expect(frontend).toContain('إلغاء واسترداد كامل');

@@ -81,7 +81,10 @@ export function pctChange(current: number, previous: number): number | null {
 }
 
 /** بند واحد: الحالي والسابق والفرق والنسبة والاتجاه. */
-export function compareValue(current: number, previous: number): BudgetCompareValue {
+export function compareValue(
+  current: number,
+  previous: number,
+): BudgetCompareValue {
   const cur = round2(current);
   const prev = round2(previous);
   const diff = round2(cur - prev);
@@ -112,7 +115,8 @@ function addDays(d: Date, n: number): Date {
 /** الفترة الحالية الافتراضية: الشهر الحالي (من أول الشهر إلى اليوم).
  *  التاريخ يُمرَّر YYYY-MM-DD (اليوم بتوقيت القاهرة). */
 export function currentMonthRange(today: string): { from: string; to: string } {
-  if (!DATE_RE.test(today)) throw new Error('تاريخ النهاردة لازم يكون بصيغة YYYY-MM-DD');
+  if (!DATE_RE.test(today))
+    throw new Error('تاريخ النهاردة لازم يكون بصيغة YYYY-MM-DD');
   return { from: `${today.slice(0, 8)}01`, to: today };
 }
 
@@ -120,14 +124,19 @@ export function currentMonthRange(today: string): { from: string; to: string } {
  *  الحالية نفسه، وتنتهي في اليوم السابق لبداية الحالية.
  *  مثال: 2026-11-01..2026-11-30 (30 يومًا) ← 2026-10-02..2026-10-31.
  *  يوم واحد 2026-12-08 ← 2026-12-07. */
-export function previousRange(from: string, to: string): { from: string; to: string } {
+export function previousRange(
+  from: string,
+  to: string,
+): { from: string; to: string } {
   if (!DATE_RE.test(from) || !DATE_RE.test(to)) {
     throw new Error('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
   }
   const start = parseDay(from);
   const end = parseDay(to);
-  if (start > end) throw new Error('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
-  const lengthDays = Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
+  if (start > end)
+    throw new Error('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
+  const lengthDays =
+    Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
   const prevTo = addDays(start, -1);
   const prevFrom = addDays(prevTo, -(lengthDays - 1));
   return { from: formatDay(prevFrom), to: formatDay(prevTo) };
@@ -154,9 +163,17 @@ export interface BudgetCompareLines {
 }
 
 function totalsToLines(t: BudgetCompareTotalsInput): {
-  paid: number; subscription: number; adRevenue: number; revenueTotal: number;
-  commission: number; employeeCommission: number; refunded: number; costs: number; expensesTotal: number;
-  net: number; serverProfit: number | null;
+  paid: number;
+  subscription: number;
+  adRevenue: number;
+  revenueTotal: number;
+  commission: number;
+  employeeCommission: number;
+  refunded: number;
+  costs: number;
+  expensesTotal: number;
+  net: number;
+  serverProfit: number | null;
 } {
   const paid = round2(t.paid);
   const subscription = round2(t.subscription);
@@ -172,8 +189,15 @@ function totalsToLines(t: BudgetCompareTotalsInput): {
   const computedNet = round2(revenueTotal - expensesTotal);
   const serverProfit = t.profit == null ? null : round2(t.profit);
   return {
-    paid, subscription, adRevenue, revenueTotal,
-    commission, employeeCommission, refunded, costs, expensesTotal,
+    paid,
+    subscription,
+    adRevenue,
+    revenueTotal,
+    commission,
+    employeeCommission,
+    refunded,
+    costs,
+    expensesTotal,
     // الصافي المعروض هو ربح الخادم نفسه حيث وُجد — المحسوب من
     // السطور للمطابقة فقط (إن اختلفا ظهر تنبيه لا رقم بديل).
     net: serverProfit ?? computedNet,
@@ -190,20 +214,29 @@ export function computeBudgetCompare(
   const p = totalsToLines(previous);
   // مطابقة الصافي المحسوب من السطور مع ربح الخادم في كل فترة:
   // أعد الحساب من المدخلات الخام لا من net المعروض (هو ربح الخادم).
-  const computedNet = (t: BudgetCompareTotalsInput): number => round2(
-    round2(t.commission) + round2(t.subscription) + round2(t.adRevenue)
-    - round2(t.employeeCommission ?? 0) - round2(t.costs),
-  );
+  const computedNet = (t: BudgetCompareTotalsInput): number =>
+    round2(
+      round2(t.commission) +
+        round2(t.subscription) +
+        round2(t.adRevenue) -
+        round2(t.employeeCommission ?? 0) -
+        round2(t.costs),
+    );
   const matchesServerProfit =
-    (current.profit == null || Math.abs(computedNet(current) - round2(current.profit)) <= 0.01)
-    && (previous.profit == null || Math.abs(computedNet(previous) - round2(previous.profit)) <= 0.01);
+    (current.profit == null ||
+      Math.abs(computedNet(current) - round2(current.profit)) <= 0.01) &&
+    (previous.profit == null ||
+      Math.abs(computedNet(previous) - round2(previous.profit)) <= 0.01);
   return {
     paid: compareValue(c.paid, p.paid),
     subscription: compareValue(c.subscription, p.subscription),
     adRevenue: compareValue(c.adRevenue, p.adRevenue),
     revenueTotal: compareValue(c.revenueTotal, p.revenueTotal),
     commission: compareValue(c.commission, p.commission),
-    employeeCommission: compareValue(c.employeeCommission, p.employeeCommission),
+    employeeCommission: compareValue(
+      c.employeeCommission,
+      p.employeeCommission,
+    ),
     refunded: compareValue(c.refunded, p.refunded),
     costs: compareValue(c.costs, p.costs),
     expensesTotal: compareValue(c.expensesTotal, p.expensesTotal),
@@ -245,8 +278,15 @@ export function computeBudgetCompareSections(
   const curMap = new Map((current || []).map((s) => [key(s.id), s]));
   const prevMap = new Map((previous || []).map((s) => [key(s.id), s]));
   const zero: BudgetCompareSectionInput = {
-    id: null, name: '', count: 0, paid: 0, subscription: 0,
-    adRevenue: 0, commission: 0, refunded: 0, gross: 0,
+    id: null,
+    name: '',
+    count: 0,
+    paid: 0,
+    subscription: 0,
+    adRevenue: 0,
+    commission: 0,
+    refunded: 0,
+    gross: 0,
   };
   const rows: BudgetCompareSectionRow[] = [];
   for (const [k, c] of curMap) {
@@ -271,6 +311,9 @@ export function computeBudgetCompareSections(
     });
   }
   // الأكبر إجماليًا أولًا — الأقسام الصامتة في آخر الجدول.
-  rows.sort((a, b) => (b.gross.current + b.gross.previous) - (a.gross.current + a.gross.previous));
+  rows.sort(
+    (a, b) =>
+      b.gross.current + b.gross.previous - (a.gross.current + a.gross.previous),
+  );
   return rows;
 }

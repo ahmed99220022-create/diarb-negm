@@ -15,7 +15,11 @@
 // Redirects are never followed (3xx is returned to the caller),
 // only default ports are allowed, credentials in the URL are
 // refused, and the body is streamed with a hard byte cap.
-import { lookup as dnsLookup } from 'dns';
+import {
+  lookup as dnsLookup,
+  type LookupAddress,
+  type LookupOptions,
+} from 'dns';
 import * as http from 'http';
 import * as https from 'https';
 import { isIP } from 'net';
@@ -30,8 +34,11 @@ function expandIpv6(ip: string): number[] | null {
   if (dotted) {
     const [a, b, c, d] = dotted.slice(1).map(Number);
     if ([a, b, c, d].some((n) => n > 255)) return null;
-    s = s.slice(0, dotted.index)
-      + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16);
+    s =
+      s.slice(0, dotted.index) +
+      ((a << 8) | b).toString(16) +
+      ':' +
+      ((c << 8) | d).toString(16);
   }
   const halves = s.split('::');
   if (halves.length > 2) return null;
@@ -39,8 +46,14 @@ function expandIpv6(ip: string): number[] | null {
   const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
   if (halves.length === 1 && left.length !== 8) return null;
   if (left.length + right.length > 8) return null;
-  const parts = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right];
-  const nums = parts.map((p) => (/^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : NaN));
+  const parts = [
+    ...left,
+    ...Array.from({ length: 8 - left.length - right.length }, () => '0'),
+    ...right,
+  ];
+  const nums = parts.map((p) =>
+    /^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : NaN,
+  );
   return nums.some(Number.isNaN) ? null : nums;
 }
 
@@ -82,7 +95,10 @@ function isReservedIpv4Num(n: number): boolean {
  *  IPv4-mapped/compatible IPv6 forms of any of those. A malformed
  *  literal is treated as reserved (fail closed). */
 export function isPrivateOrReservedIp(ip: string): boolean {
-  const s = String(ip ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const s = String(ip ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
   const kind = isIP(s);
   if (kind === 4) {
     const n = ipv4ToNum(s);
@@ -94,7 +110,14 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     const [a, b, c, d, e, f, g, i] = h;
     // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d,
     // incl. :: and ::1) — judge by the embedded IPv4.
-    if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0 && (f === 0xffff || f === 0)) {
+    if (
+      a === 0 &&
+      b === 0 &&
+      c === 0 &&
+      d === 0 &&
+      e === 0 &&
+      (f === 0xffff || f === 0)
+    ) {
       return isReservedIpv4Num(((g << 16) | i) >>> 0);
     }
     if (a === 0x0064 && b === 0xff9b) return true; // NAT64 well-known/local-use
@@ -108,14 +131,17 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
-export type DnsLookupFn = (host: string) => Promise<Array<{ address: string; family: number }>>;
+export type DnsLookupFn = (
+  host: string,
+) => Promise<Array<{ address: string; family: number }>>;
 
-const defaultLookup: DnsLookupFn = (host) => new Promise((resolve) => {
-  dnsLookup(host, { all: true }, (err, addrs) => {
-    if (err || !addrs) return resolve([]);
-    resolve(addrs.map((a) => ({ address: a.address, family: a.family })));
+const defaultLookup: DnsLookupFn = (host) =>
+  new Promise((resolve) => {
+    dnsLookup(host, { all: true }, (err, addrs) => {
+      if (err || !addrs) return resolve([]);
+      resolve(addrs.map((a) => ({ address: a.address, family: a.family })));
+    });
   });
-});
 
 /** Resolve a hostname and require every answer to be public.
  *  Returns the validated addresses (IPv4 first). Throws
@@ -126,7 +152,10 @@ export async function resolvePublicHost(
   host: string,
   opts: { allowLoopback?: boolean; lookupFn?: DnsLookupFn } = {},
 ): Promise<Array<{ address: string; family: number }>> {
-  const h = String(host ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  const h = String(host ?? '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
   if (!h) throw new SsrfBlockedError('empty host');
   const kind = isIP(h);
   if (kind) {
@@ -135,8 +164,13 @@ export async function resolvePublicHost(
     }
     return [{ address: h, family: kind }];
   }
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')
-    || h.endsWith('.internal') || h.endsWith('.home.arpa')) {
+  if (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.home.arpa')
+  ) {
     if (!opts.allowLoopback) throw new SsrfBlockedError('local hostname');
   }
   // Single-number / hex IP forms (2130706433, 0x7f000001) are
@@ -146,11 +180,22 @@ export async function resolvePublicHost(
   }
   const addrs = await (opts.lookupFn ?? defaultLookup)(h);
   if (!addrs.length) throw new SsrfBlockedError('DNS lookup failed');
-  if (!opts.allowLoopback && addrs.some((a) => isPrivateOrReservedIp(a.address))) {
+  if (
+    !opts.allowLoopback &&
+    addrs.some((a) => isPrivateOrReservedIp(a.address))
+  ) {
     throw new SsrfBlockedError('host resolves to a private/reserved address');
   }
   return [...addrs].sort((x, y) => x.family - y.family);
 }
+
+/** Node lookup callback shape: address list when `all` is set,
+ *  single address + family otherwise. */
+type PinnedLookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | LookupAddress[],
+  family?: number,
+) => void;
 
 export interface PinnedFetchResult {
   status: number;
@@ -181,7 +226,8 @@ export async function fetchPinnedPublicUrl(
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     throw new SsrfBlockedError('only http(s) URLs');
   }
-  if (url.username || url.password) throw new SsrfBlockedError('URL credentials');
+  if (url.username || url.password)
+    throw new SsrfBlockedError('URL credentials');
   const defaultPort = url.protocol === 'https:' ? 443 : 80;
   const port = url.port ? Number(url.port) : defaultPort;
   if (!opts.allowLoopback && port !== defaultPort) {
@@ -202,11 +248,18 @@ export async function fetchPinnedPublicUrl(
         agent: false,
         // Pin: whatever DNS says NOW, connect to the validated IP.
         // Host header + TLS SNI/cert check still use `host`.
-        lookup: (_hostname: string, lookupOpts: any, cb: any) => {
-          if (lookupOpts?.all) cb(null, [{ address: pinned.address, family: pinned.family }]);
+        lookup: (
+          _hostname: string,
+          lookupOpts: LookupOptions,
+          cb: PinnedLookupCallback,
+        ) => {
+          if (lookupOpts?.all)
+            cb(null, [{ address: pinned.address, family: pinned.family }]);
           else cb(null, pinned.address, pinned.family);
         },
-        ...(url.protocol === 'https:' && !isIP(host) ? { servername: host } : {}),
+        ...(url.protocol === 'https:' && !isIP(host)
+          ? { servername: host }
+          : {}),
         headers: { Accept: '*/*', ...(opts.headers ?? {}) },
       } as http.RequestOptions,
       (res) => {
@@ -232,7 +285,9 @@ export async function fetchPinnedPublicUrl(
         res.on('error', reject);
       },
     );
-    req.setTimeout(opts.timeoutMs, () => req.destroy(new Error('fetch timeout')));
+    req.setTimeout(opts.timeoutMs, () =>
+      req.destroy(new Error('fetch timeout')),
+    );
     req.on('error', reject);
     req.end();
   });
@@ -249,15 +304,16 @@ export async function readResponseBodyCapped(
 ): Promise<Buffer | null> {
   const len = res.headers?.get?.('content-length');
   if (len && Number(len) > maxBytes) return null;
-  const body: any = (res as any).body;
+  const body = res.body;
   if (body && typeof body.getReader === 'function') {
     const reader = body.getReader();
     const chunks: Buffer[] = [];
     let total = 0;
     try {
       for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
+        const result = await reader.read();
+        if (result.done) break;
+        const value = result.value;
         total += value?.length ?? 0;
         if (total > maxBytes) {
           await reader.cancel().catch(() => undefined);

@@ -7,9 +7,13 @@ function fakeDs(locked: boolean, fail = false) {
   return {
     queries,
     createQueryRunner: () => ({
-      connect: async () => { if (fail) throw new Error('pooler down'); },
-      query: async (sql: string) => { queries.push(sql); return [{ locked }]; },
-      release: async () => undefined,
+      connect: (): Promise<void> =>
+        fail ? Promise.reject(new Error('pooler down')) : Promise.resolve(),
+      query: (sql: string): Promise<Array<{ locked: boolean }>> => {
+        queries.push(sql);
+        return Promise.resolve([{ locked }]);
+      },
+      release: (): Promise<undefined> => Promise.resolve(undefined),
     }),
   };
 }
@@ -17,49 +21,87 @@ function fakeDs(locked: boolean, fail = false) {
 describe('scheduler distributed lock', () => {
   it('runs fn and unlocks when the lock is acquired', async () => {
     const ds = fakeDs(true);
-    const svc = new SubscriptionSchedulerService(null as any, ds as any);
+    const svc = new SubscriptionSchedulerService(null as never, ds as never);
     let ran = 0;
-    const r = await svc.withDistributedLock('daily-job', async () => { ran++; return 7; });
+    const r = await svc.withDistributedLock('daily-job', () => {
+      ran++;
+      return Promise.resolve(7);
+    });
     expect(r).toEqual({ acquired: true, result: 7 });
     expect(ran).toBe(1);
     expect(ds.queries.some((q) => q.includes('pg_advisory_unlock'))).toBe(true);
   });
   it('skips fn when another instance holds the lock', async () => {
-    const svc = new SubscriptionSchedulerService(null as any, fakeDs(false) as any);
+    const svc = new SubscriptionSchedulerService(
+      null as never,
+      fakeDs(false) as never,
+    );
     let ran = 0;
-    const r = await svc.withDistributedLock('daily-job', async () => { ran++; });
+    const r = await svc.withDistributedLock('daily-job', () => {
+      ran++;
+      return Promise.resolve();
+    });
     expect(r.acquired).toBe(false);
     expect(ran).toBe(0);
   });
   it('fails CLOSED for exclusive tasks when the lock check errors (final-security)', async () => {
-    const svc = new SubscriptionSchedulerService(null as any, fakeDs(true, true) as any);
+    const svc = new SubscriptionSchedulerService(
+      null as never,
+      fakeDs(true, true) as never,
+    );
     let ran = 0;
-    const r = await svc.withDistributedLock('x', async () => { ran++; return 1; });
+    const r = await svc.withDistributedLock('x', () => {
+      ran++;
+      return Promise.resolve(1);
+    });
     expect(r).toEqual({ acquired: false, reason: 'lock-error' });
     expect(ran).toBe(0);
   });
   it('concurrent-safe tasks still run unlocked on lock error', async () => {
-    const svc = new SubscriptionSchedulerService(null as any, fakeDs(true, true) as any);
-    const r = await svc.withDistributedLock('x', async () => 1, { exclusive: false });
-    expect(r).toEqual({ acquired: true, reason: 'unlocked-concurrent-safe', result: 1 });
+    const svc = new SubscriptionSchedulerService(
+      null as never,
+      fakeDs(true, true) as never,
+    );
+    const r = await svc.withDistributedLock('x', () => Promise.resolve(1), {
+      exclusive: false,
+    });
+    expect(r).toEqual({
+      acquired: true,
+      reason: 'unlocked-concurrent-safe',
+      result: 1,
+    });
   });
   it('no DataSource = unlocked only outside production', async () => {
-    const svc = new SubscriptionSchedulerService(null as any);
-    const r = await svc.withDistributedLock('x', async () => 3);
-    expect(r).toEqual({ acquired: true, reason: 'unlocked-non-production', result: 3 });
+    const svc = new SubscriptionSchedulerService(null as never);
+    const r = await svc.withDistributedLock('x', () => Promise.resolve(3));
+    expect(r).toEqual({
+      acquired: true,
+      reason: 'unlocked-non-production',
+      result: 3,
+    });
   });
 });
 
 describe('D2 scheduler lock — fail closed beyond raw NODE_ENV', () => {
   const KEYS = [
-    'NODE_ENV', 'LOCAL_DEV', 'SCHEDULER_LOCK', 'SCHEDULER_LOCK_DATABASE_URL',
-    'RAILWAY_DEPLOYMENT_ID', 'RAILWAY_ENVIRONMENT_NAME', 'RAILWAY_ENVIRONMENT_ID',
-    'RAILWAY_ENVIRONMENT', 'RAILWAY_PROJECT_ID', 'RAILWAY_SERVICE_ID',
+    'NODE_ENV',
+    'LOCAL_DEV',
+    'SCHEDULER_LOCK',
+    'SCHEDULER_LOCK_DATABASE_URL',
+    'RAILWAY_DEPLOYMENT_ID',
+    'RAILWAY_ENVIRONMENT_NAME',
+    'RAILWAY_ENVIRONMENT_ID',
+    'RAILWAY_ENVIRONMENT',
+    'RAILWAY_PROJECT_ID',
+    'RAILWAY_SERVICE_ID',
     'RAILWAY_GIT_COMMIT_SHA',
   ];
   const saved: Record<string, string | undefined> = {};
   beforeEach(() => {
-    for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+    for (const k of KEYS) {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    }
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
   });
   afterEach(() => {
@@ -72,17 +114,23 @@ describe('D2 scheduler lock — fail closed beyond raw NODE_ENV', () => {
 
   it('Railway marker with NODE_ENV unset: no DataSource fails closed', async () => {
     process.env.RAILWAY_DEPLOYMENT_ID = 'dep-1';
-    const svc = new SubscriptionSchedulerService(null as any);
+    const svc = new SubscriptionSchedulerService(null as never);
     let ran = 0;
-    const r = await svc.withDistributedLock('x', async () => { ran++; });
+    const r = await svc.withDistributedLock('x', () => {
+      ran++;
+      return Promise.resolve();
+    });
     expect(r).toMatchObject({ acquired: false, reason: 'lock-unavailable' });
     expect(ran).toBe(0);
   });
 
   it('bare NODE_ENV-unset boot: no DataSource fails closed', async () => {
-    const svc = new SubscriptionSchedulerService(null as any);
+    const svc = new SubscriptionSchedulerService(null as never);
     let ran = 0;
-    const r = await svc.withDistributedLock('x', async () => { ran++; });
+    const r = await svc.withDistributedLock('x', () => {
+      ran++;
+      return Promise.resolve();
+    });
     expect(r).toMatchObject({ acquired: false, reason: 'lock-unavailable' });
     expect(ran).toBe(0);
   });
@@ -91,23 +139,28 @@ describe('D2 scheduler lock — fail closed beyond raw NODE_ENV', () => {
     process.env.RAILWAY_SERVICE_ID = 'svc-1';
     process.env.SCHEDULER_LOCK = 'off';
     const ds = fakeDs(true);
-    const svc = new SubscriptionSchedulerService(null as any, ds as any);
-    const r = await svc.withDistributedLock('x', async () => 1);
+    const svc = new SubscriptionSchedulerService(null as never, ds as never);
+    const r = await svc.withDistributedLock('x', () => Promise.resolve(1));
     expect(r).toMatchObject({ acquired: true, result: 1 });
-    expect(ds.queries.some((q) => q.includes('pg_try_advisory_lock')))
-      .toBe(true);
+    expect(ds.queries.some((q) => q.includes('pg_try_advisory_lock'))).toBe(
+      true,
+    );
   });
 
   it('explicit local dev/test still runs unlocked without a DataSource', async () => {
     for (const env of [
-      { NODE_ENV: 'test' }, { NODE_ENV: 'development' }, { LOCAL_DEV: 'true' },
+      { NODE_ENV: 'test' },
+      { NODE_ENV: 'development' },
+      { LOCAL_DEV: 'true' },
     ]) {
       for (const k of KEYS) delete process.env[k];
       Object.assign(process.env, env);
-      const svc = new SubscriptionSchedulerService(null as any);
-      const r = await svc.withDistributedLock('x', async () => 3);
+      const svc = new SubscriptionSchedulerService(null as never);
+      const r = await svc.withDistributedLock('x', () => Promise.resolve(3));
       expect(r).toEqual({
-        acquired: true, reason: 'unlocked-non-production', result: 3,
+        acquired: true,
+        reason: 'unlocked-non-production',
+        result: 3,
       });
     }
   });
@@ -116,8 +169,8 @@ describe('D2 scheduler lock — fail closed beyond raw NODE_ENV', () => {
     process.env.NODE_ENV = 'test';
     process.env.LOCAL_DEV = 'true';
     process.env.RAILWAY_PROJECT_ID = 'proj-1';
-    const svc = new SubscriptionSchedulerService(null as any);
-    const r = await svc.withDistributedLock('x', async () => 3);
+    const svc = new SubscriptionSchedulerService(null as never);
+    const r = await svc.withDistributedLock('x', () => Promise.resolve(3));
     expect(r).toMatchObject({ acquired: false, reason: 'lock-unavailable' });
   });
 });

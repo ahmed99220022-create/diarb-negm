@@ -4,44 +4,70 @@
 // لموظفي المنصة. وحدة: حرّاس rbac + إخفاء أزرار المنح في الواجهة.
 import * as fs from 'fs';
 import * as path from 'path';
+import { ForbiddenException } from '@nestjs/common';
+import type { DataSource } from 'typeorm';
+import type { AuthedUser } from './common';
 import {
-  assertActivityOwnerOnly, assertPlatformOwnerOnly,
-  PERM_GRANT_ACTIVITY_OWNER_ONLY, PERM_GRANT_PLATFORM_OWNER_ONLY,
+  assertActivityOwnerOnly,
+  assertPlatformOwnerOnly,
+  PERM_GRANT_ACTIVITY_OWNER_ONLY,
+  PERM_GRANT_PLATFORM_OWNER_ONLY,
 } from './rbac';
 
 const html = fs.readFileSync(
-  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
-function fakeDs(role: string | null) {
+interface FakeUserRow {
+  id: string;
+  role: string;
+}
+
+function fakeDs(role: string | null): DataSource {
   return {
     getRepository: () => ({
-      findOne: async () => (role ? { id: 'u1', role } : null),
+      findOne: (): Promise<FakeUserRow | null> =>
+        Promise.resolve(role ? { id: 'u1', role } : null),
     }),
-  } as any;
+  } as unknown as DataSource;
 }
+
+const authed = (id: string): AuthedUser => ({
+  id,
+  sub: id,
+  phone: null,
+  role: 'customer',
+});
 
 describe('perm-owner-only — حرّاس الخادم', () => {
   it('صاحب النشاط يمر، وأي حد غيره 403 عربي (موظف بكل الصلاحيات/مالك منصة/تاجر تاني)', () => {
     const vendor = { ownerId: 'owner-1' };
-    expect(() => assertActivityOwnerOnly(vendor, { id: 'owner-1' } as any)).not.toThrow();
+    expect(() =>
+      assertActivityOwnerOnly(vendor, authed('owner-1')),
+    ).not.toThrow();
     for (const id of ['emp-all-perms', 'platform-owner', 'other-vendor']) {
       try {
-        assertActivityOwnerOnly(vendor, { id } as any);
+        assertActivityOwnerOnly(vendor, authed(id));
         throw new Error('كان لازم يرفض');
-      } catch (e: any) {
-        expect(e.getStatus()).toBe(403);
-        expect(e.message).toBe(PERM_GRANT_ACTIVITY_OWNER_ONLY);
-        expect(e.message).toContain('صاحب النشاط بس');
+      } catch (e) {
+        expect(e).toBeInstanceOf(ForbiddenException);
+        const err = e as ForbiddenException;
+        expect(err.getStatus()).toBe(403);
+        expect(err.message).toBe(PERM_GRANT_ACTIVITY_OWNER_ONLY);
+        expect(err.message).toContain('صاحب النشاط بس');
       }
     }
   });
 
   it('مالك المنصة بس يمنح موظفي المنصة، والموظف مهما كانت صلاحياته 403 عربي', async () => {
-    await expect(assertPlatformOwnerOnly(fakeDs('admin'), { id: 'u1' } as any))
-      .resolves.toBeUndefined();
+    await expect(
+      assertPlatformOwnerOnly(fakeDs('admin'), authed('u1')),
+    ).resolves.toBeUndefined();
     for (const role of ['customer', 'vendor', 'courier', null]) {
-      await expect(assertPlatformOwnerOnly(fakeDs(role), { id: 'u1' } as any))
-        .rejects.toMatchObject({ message: PERM_GRANT_PLATFORM_OWNER_ONLY });
+      await expect(
+        assertPlatformOwnerOnly(fakeDs(role), authed('u1')),
+      ).rejects.toMatchObject({ message: PERM_GRANT_PLATFORM_OWNER_ONLY });
     }
     expect(PERM_GRANT_PLATFORM_OWNER_ONLY).toContain('مالك المنصة بس');
   });
@@ -70,16 +96,24 @@ describe('perm-owner-only — الواجهة لا تعرض أزرار منح ل�
   });
 
   it('أفعال الشركة والدعوات محروسة بصاحب النشاط', () => {
-    for (const label of ['دعوة مندوبين الشركة', 'إزالة مندوبين الشركة',
-      'ضبط صلاحيات المندوبين', 'إلغاء دعوات الفريق']) {
+    for (const label of [
+      'دعوة مندوبين الشركة',
+      'إزالة مندوبين الشركة',
+      'ضبط صلاحيات المندوبين',
+      'إلغاء دعوات الفريق',
+    ]) {
       expect(html).toContain(`guardVendorOwner('${label}')`);
     }
   });
 
   it('إعادة تسمية دور وتعديل صلاحيات مستخدم بكوديهما الحقيقيين', () => {
     const i = html.indexOf('function w45RenameRole(roleId){');
-    expect(html.slice(i, i + 300)).toContain("guardCode('admin.roles','إدارة الأدوار والصلاحيات')");
+    expect(html.slice(i, i + 300)).toContain(
+      "guardCode('admin.roles','إدارة الأدوار والصلاحيات')",
+    );
     const j = html.indexOf('function saveCustomerPerms(cuId){');
-    expect(html.slice(j, j + 300)).toContain("guardCode('admin.users','تعديل صلاحيات المستخدمين')");
+    expect(html.slice(j, j + 300)).toContain(
+      "guardCode('admin.users','تعديل صلاحيات المستخدمين')",
+    );
   });
 });

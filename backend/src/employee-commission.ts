@@ -19,7 +19,11 @@
 //   تغيير النسبة يسري من تاريخه لقدام مش بأثر رجعي.
 // - المبلغ المحسوب هو total الطلب (مال التاجر فقط — رسوم التوصيل
 //   كاش للمندوب ولا تدخل).
-import { isSoldOrderStatus, round2, orderMoney } from './finance/finance-buckets';
+import {
+  isSoldOrderStatus,
+  round2,
+  orderMoney,
+} from './finance/finance-buckets';
 import { commissionOf, addMoney, subMoney, sumMoney } from './money';
 
 /** سجل نسبة: النسبة + تاريخ سريانها. */
@@ -42,7 +46,10 @@ export interface CommissionRefundRow {
 }
 
 /** حالات الطلب المعلّقة (لسه متنفذتش ولا اتلغت): تُعرض ولا تدخل الصافي. */
-export const PENDING_ORDER_STATUSES = ['awaiting_payment_confirmation', 'new'] as const;
+export const PENDING_ORDER_STATUSES = [
+  'awaiting_payment_confirmation',
+  'new',
+] as const;
 
 /** النسبة السارية في لحظة معينة: أحدث سجل effectiveFrom <= at،
  *  وإن لم يوجد سجل بعد = 0 (بلا نسبة محددة = بلا عمولة). */
@@ -51,7 +58,8 @@ export function rateAt(rates: CommissionRateRow[], at: Date | string): number {
   let best: CommissionRateRow | null = null;
   for (const r of rates) {
     const from = new Date(r.effectiveFrom).getTime();
-    if (from <= t && (!best || from > new Date(best.effectiveFrom).getTime())) best = r;
+    if (from <= t && (!best || from > new Date(best.effectiveFrom).getTime()))
+      best = r;
   }
   return best ? Number(best.ratePercent) || 0 : 0;
 }
@@ -98,10 +106,16 @@ export function computeEmployeeCommission(
     let v = byVendor.get(vendorId);
     if (!v) {
       v = {
-        vendorId, executedCount: 0, executedTotal: 0,
-        pendingCount: 0, pendingTotal: 0,
-        refundedCount: 0, refundedTotal: 0,
-        net: 0, commission: 0, ratesUsed: [],
+        vendorId,
+        executedCount: 0,
+        executedTotal: 0,
+        pendingCount: 0,
+        pendingTotal: 0,
+        refundedCount: 0,
+        refundedTotal: 0,
+        net: 0,
+        commission: 0,
+        ratesUsed: [],
       };
       byVendor.set(vendorId, v);
     }
@@ -119,7 +133,9 @@ export function computeEmployeeCommission(
       v.executedTotal = addMoney(v.executedTotal, total);
       v.commission = addMoney(v.commission, commissionOf(total, rate));
       noteRate(v, rate);
-    } else if ((PENDING_ORDER_STATUSES as readonly string[]).includes(o.status)) {
+    } else if (
+      (PENDING_ORDER_STATUSES as readonly string[]).includes(o.status)
+    ) {
       v.pendingCount += 1;
       v.pendingTotal = addMoney(v.pendingTotal, total);
     }
@@ -139,9 +155,20 @@ export function computeEmployeeCommission(
     net: Math.max(0, subMoney(v.executedTotal, v.refundedTotal)),
     commission: Math.max(0, round2(v.commission)),
   }));
-  const sum = (k: 'executedCount' | 'executedTotal' | 'pendingCount' | 'pendingTotal' | 'refundedCount' | 'refundedTotal' | 'net' | 'commission') =>
-    sumMoney(perVendor.map((v) => v[k] as number));
-  const ratesUsed = [...new Set(perVendor.flatMap((v) => v.ratesUsed))].sort((a, b) => a - b);
+  const sum = (
+    k:
+      | 'executedCount'
+      | 'executedTotal'
+      | 'pendingCount'
+      | 'pendingTotal'
+      | 'refundedCount'
+      | 'refundedTotal'
+      | 'net'
+      | 'commission',
+  ) => sumMoney(perVendor.map((v) => v[k]));
+  const ratesUsed = [...new Set(perVendor.flatMap((v) => v.ratesUsed))].sort(
+    (a, b) => a - b,
+  );
   return {
     executedCount: sum('executedCount'),
     executedTotal: sum('executedTotal'),
@@ -172,11 +199,15 @@ export function employeeOrderCollected(o: {
   balanceDue?: number | string | null;
 }): number {
   return orderMoney({
-    status: o.status, paymentMethod: o.paymentMethod ?? null,
-    paymentStatus: o.paymentStatus, total: Number(o.total),
+    status: o.status,
+    paymentMethod: o.paymentMethod ?? null,
+    paymentStatus: o.paymentStatus,
+    total: Number(o.total),
     subtotal: Number(o.subtotal ?? o.total),
     cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? 0),
-    approvedRefundAmount: 0, commissionRate: 0, commissionAccrues: false,
+    approvedRefundAmount: 0,
+    commissionRate: 0,
+    commissionAccrues: false,
     paidTotal: o.originalTotal ?? undefined,
     paymentModeSnapshot: o.paymentModeSnapshot ?? null,
     amountDueNow: o.amountDueNow ?? null,

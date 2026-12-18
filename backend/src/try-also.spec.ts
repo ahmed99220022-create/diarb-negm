@@ -2,17 +2,31 @@
 // الحالات الفاضية). المنطق هنا pure — بلا DB — فالوحدة سريعة ولا
 // تحتاج خادمًا شغالًا.
 import {
-  countCoOccurrences, rankBoughtTogether, pickPreviouslyOrdered,
-  isSuggestibleProduct, TRY_ALSO_LIMIT,
+  countCoOccurrences,
+  rankBoughtTogether,
+  pickPreviouslyOrdered,
+  isSuggestibleProduct,
+  TRY_ALSO_LIMIT,
+  TryAlsoService,
 } from './try-also';
-import type { Product } from './entities';
+import { NotFoundException } from '@nestjs/common';
+import type { Repository } from 'typeorm';
+import type { Order, OrderItem, Product, Vendor } from './entities';
 
 function prod(partial: Partial<Product>): Product {
   return Object.assign(
     {
-      id: 'p-x', vendorId: 'v-1', categoryId: 'c-1', nameAr: 'منتج', price: 10,
-      isAvailable: true, stock: 5, kind: 'product', unit: 'piece',
-      createdAt: new Date(), updatedAt: new Date(),
+      id: 'p-x',
+      vendorId: 'v-1',
+      categoryId: 'c-1',
+      nameAr: 'منتج',
+      price: 10,
+      isAvailable: true,
+      stock: 5,
+      kind: 'product',
+      unit: 'piece',
+      createdAt: new Date(),
+      updatedAt: new Date(),
     } as Product,
     partial,
   );
@@ -57,7 +71,9 @@ describe('try-also — countCoOccurrences (العدّ المشترك)', () => {
 
   it('فاضي يدخل فاضي يطلع', () => {
     expect(countCoOccurrences([]).size).toBe(0);
-    expect(countCoOccurrences([{ orderId: 'o1', productId: 'a' }]).size).toBe(0);
+    expect(countCoOccurrences([{ orderId: 'o1', productId: 'a' }]).size).toBe(
+      0,
+    );
   });
 
   it('يتجاهل السطور الناقصة من غير ما يرمي خطأ', () => {
@@ -96,7 +112,12 @@ describe('try-also — rankBoughtTogether (اللي اشتروا ده اشترو
       { orderId: 'o1', productId: 'prev1' },
       { orderId: 'o1', productId: 'x' },
     ]);
-    const ranked = rankBoughtTogether(['cart1', 'prev1'], counts, ['cart1', 'prev1'], 10);
+    const ranked = rankBoughtTogether(
+      ['cart1', 'prev1'],
+      counts,
+      ['cart1', 'prev1'],
+      10,
+    );
     // x اتطلب مع مرساتين (cart1 وprev1) في نفس الطلب — العدّ يتجمع = 2،
     // والمراسي نفسها لا تظهر كمرشحين.
     expect(ranked).toEqual([{ productId: 'x', times: 2 }]);
@@ -132,58 +153,73 @@ describe('try-also — rankBoughtTogether (اللي اشتروا ده اشترو
       { orderId: 'o1', productId: 'z' },
     ]);
     expect(rankBoughtTogether(['cart1'], counts, [], 2).length).toBe(2);
-    expect(rankBoughtTogether(['cart1'], counts, [], TRY_ALSO_LIMIT).length).toBe(3);
+    expect(
+      rankBoughtTogether(['cart1'], counts, [], TRY_ALSO_LIMIT).length,
+    ).toBe(3);
   });
 });
 
 describe('try-also — pickPreviouslyOrdered (طلبته قبل كده)', () => {
   it('الأحدث أولًا، ومن غير تكرار', () => {
-    const out = pickPreviouslyOrdered([
-      { productId: 'old', orderedAt: 100 },
-      { productId: 'new', orderedAt: 300 },
-      { productId: 'old', orderedAt: 200 },
-      { productId: 'mid', orderedAt: 250 },
-    ], [], 10);
+    const out = pickPreviouslyOrdered(
+      [
+        { productId: 'old', orderedAt: 100 },
+        { productId: 'new', orderedAt: 300 },
+        { productId: 'old', orderedAt: 200 },
+        { productId: 'mid', orderedAt: 250 },
+      ],
+      [],
+      10,
+    );
     expect(out).toEqual(['new', 'mid', 'old']);
   });
 
   it('يستبعد اللي في السلة حاليًا', () => {
-    const out = pickPreviouslyOrdered([
-      { productId: 'in-cart', orderedAt: 300 },
-      { productId: 'free', orderedAt: 200 },
-    ], ['in-cart'], 10);
+    const out = pickPreviouslyOrdered(
+      [
+        { productId: 'in-cart', orderedAt: 300 },
+        { productId: 'free', orderedAt: 200 },
+      ],
+      ['in-cart'],
+      10,
+    );
     expect(out).toEqual(['free']);
   });
 
   it('فاضي يدخل فاضي يطلع، والحد يُحترم', () => {
     expect(pickPreviouslyOrdered([], [], 10)).toEqual([]);
-    expect(pickPreviouslyOrdered([
-      { productId: 'a', orderedAt: 1 },
-      { productId: 'b', orderedAt: 2 },
-      { productId: 'c', orderedAt: 3 },
-    ], [], 2)).toEqual(['c', 'b']);
+    expect(
+      pickPreviouslyOrdered(
+        [
+          { productId: 'a', orderedAt: 1 },
+          { productId: 'b', orderedAt: 2 },
+          { productId: 'c', orderedAt: 3 },
+        ],
+        [],
+        2,
+      ),
+    ).toEqual(['c', 'b']);
   });
 });
 
 describe('try-also — TryAlsoService (مسارات فاضية، مستودعات وهمية)', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { TryAlsoService } = require('./try-also');
-  const { NotFoundException } = require('@nestjs/common');
-
   function stubService(over: {
-    vendor?: unknown; orders?: unknown[]; items?: unknown[]; products?: unknown[];
+    vendor?: unknown;
+    orders?: unknown[];
+    items?: unknown[];
+    products?: unknown[];
   }) {
     const repo = (rows: unknown, one: unknown = null) => ({
-      find: jest.fn(async () => rows),
-      findOne: jest.fn(async () => one),
+      find: jest.fn(() => Promise.resolve(rows)),
+      findOne: jest.fn(() => Promise.resolve(one)),
     });
     // 'vendor' in over — مش ?? — عشان null الصريح (تاجر مش موجود) يفضل null.
     const vendorOne = 'vendor' in over ? over.vendor : { id: 'v-1' };
     return new TryAlsoService(
-      repo(over.orders ?? [], null),
-      repo(over.items ?? [], null),
-      repo(over.products ?? [], null),
-      repo([], vendorOne),
+      repo(over.orders ?? [], null) as unknown as Repository<Order>,
+      repo(over.items ?? [], null) as unknown as Repository<OrderItem>,
+      repo(over.products ?? [], null) as unknown as Repository<Product>,
+      repo([], vendorOne) as unknown as Repository<Vendor>,
     );
   }
 
@@ -192,29 +228,36 @@ describe('try-also — TryAlsoService (مسارات فاضية، مستودعا�
   it('تاجر جديد بلا طلبات -> رد فاضي من غير خطأ', async () => {
     const svc = stubService({ orders: [], items: [] });
     await expect(svc.getSuggestions('u-1', VENDOR_UUID, [])).resolves.toEqual({
-      vendorId: VENDOR_UUID, previouslyOrdered: [], boughtTogether: [],
+      vendorId: VENDOR_UUID,
+      previouslyOrdered: [],
+      boughtTogether: [],
     });
   });
 
   it('طلبات بلا بنود -> رد فاضي من غير خطأ', async () => {
     const svc = stubService({
-      orders: [{ id: 'o1', userId: 'u-1', createdAt: new Date() }], items: [],
+      orders: [{ id: 'o1', userId: 'u-1', createdAt: new Date() }],
+      items: [],
     });
     await expect(svc.getSuggestions('u-1', VENDOR_UUID, [])).resolves.toEqual({
-      vendorId: VENDOR_UUID, previouslyOrdered: [], boughtTogether: [],
+      vendorId: VENDOR_UUID,
+      previouslyOrdered: [],
+      boughtTogether: [],
     });
   });
 
   it('تاجر مش موجود -> 404', async () => {
     const svc = stubService({ vendor: null });
-    await expect(svc.getSuggestions('u-1', VENDOR_UUID, []))
-      .rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      svc.getSuggestions('u-1', VENDOR_UUID, []),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('vendorId مش uuid -> 404 (مش 500 من Postgres)', async () => {
     const svc = stubService({});
-    await expect(svc.getSuggestions('u-1', 'not-a-uuid', []))
-      .rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      svc.getSuggestions('u-1', 'not-a-uuid', []),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 });
 
@@ -232,6 +275,8 @@ describe('try-also — isSuggestibleProduct (صلاحية الاقتراح)', ()
   });
 
   it('خدمة (kind=service) تُقترح ولو مخزونها صفر — ملهاش مخزون', () => {
-    expect(isSuggestibleProduct(prod({ kind: 'service', stock: 0 }))).toBe(true);
+    expect(isSuggestibleProduct(prod({ kind: 'service', stock: 0 }))).toBe(
+      true,
+    );
   });
 });

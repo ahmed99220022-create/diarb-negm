@@ -10,15 +10,26 @@
 // this store is touched; target existence is re-validated here
 // so no caller can store a toggle pointing at nothing.
 import type { DataSource, EntityManager } from 'typeorm';
-import { teamRowEffectiveActive, teamMembershipActive, } from './rbac';
-import { AuditLog, OptionToggle, User, Vendor, VendorTeamMember } from './entities';
+import { teamRowEffectiveActive, teamMembershipActive } from './rbac';
 import {
-  effectiveToggleValue, planToggleWrite, presentToggle, toggleScopeId,
+  AuditLog,
+  OptionToggle,
+  User,
+  Vendor,
+  VendorTeamMember,
+} from './entities';
+import {
+  effectiveToggleValue,
+  planToggleWrite,
+  presentToggle,
+  toggleScopeId,
   OPTION_TOGGLE_SCOPES,
-  type OptionToggleScope, type ToggleWriteInput,
+  type OptionToggleScope,
+  type ToggleWriteInput,
 } from './option-toggles';
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface SetToggleArgs extends ToggleWriteInput {
   optionKey: unknown;
@@ -31,13 +42,16 @@ export interface SetToggleArgs extends ToggleWriteInput {
 
 function cleanKey(optionKey: unknown): string {
   const key = typeof optionKey === 'string' ? optionKey.trim() : '';
-  if (!key || key.length > 128) throw new Error('مفتاح الخيار لازم يكون كود صلاحية صحيح');
+  if (!key || key.length > 128)
+    throw new Error('مفتاح الخيار لازم يكون كود صلاحية صحيح');
   return key;
 }
 
 function cleanScope(scope: unknown): OptionToggleScope {
   if (!OPTION_TOGGLE_SCOPES.includes(scope as OptionToggleScope)) {
-    throw new Error('نطاق الخيار لازم يكون: المنصة كلها، نشاط، مستخدم، أو موظف نشاط');
+    throw new Error(
+      'نطاق الخيار لازم يكون: المنصة كلها، نشاط، مستخدم، أو موظف نشاط',
+    );
   }
   return scope as OptionToggleScope;
 }
@@ -51,7 +65,11 @@ async function resolveTarget(
   scope: OptionToggleScope,
   vendorId?: string | null,
   userId?: string | null,
-): Promise<{ vendorId: string | null; userId: string | null; scopeId: string }> {
+): Promise<{
+  vendorId: string | null;
+  userId: string | null;
+  scopeId: string;
+}> {
   const needVendor = scope === 'vendor' || scope === 'employee';
   const needUser = scope === 'user' || scope === 'employee';
   if (needVendor && (!vendorId || !UUID_RE.test(vendorId))) {
@@ -63,7 +81,9 @@ async function resolveTarget(
   if (!needVendor && vendorId) throw new Error('النطاق ده ما بياخدش نشاط');
   if (!needUser && userId) throw new Error('النطاق ده ما بياخدش مستخدم');
   if (needVendor) {
-    const v = await ds.getRepository(Vendor).findOne({ where: { id: vendorId! } });
+    const v = await ds
+      .getRepository(Vendor)
+      .findOne({ where: { id: vendorId! } });
     if (!v) throw new Error('النشاط غير موجود');
   }
   if (needUser) {
@@ -81,24 +101,42 @@ async function resolveTarget(
   }
   const vId = needVendor ? vendorId! : null;
   const uId = needUser ? userId! : null;
-  return { vendorId: vId, userId: uId, scopeId: toggleScopeId(scope, { vendorId: vId, userId: uId }) };
+  return {
+    vendorId: vId,
+    userId: uId,
+    scopeId: toggleScopeId(scope, { vendorId: vId, userId: uId }),
+  };
 }
 
 async function audit(
   ds: DataSource | EntityManager,
-  actorId: string, action: string,
+  actorId: string,
+  action: string,
   row: { id: string; optionKey: string; scope: string; scopeId: string },
   details: Record<string, unknown>,
 ): Promise<void> {
   const actor = actorId
-    ? await ds.getRepository(User).findOne({ where: { id: actorId } }).catch(() => null)
+    ? await ds
+        .getRepository(User)
+        .findOne({ where: { id: actorId } })
+        .catch(() => null)
     : null;
-  await ds.getRepository(AuditLog).save(ds.getRepository(AuditLog).create({
-    actorId, actorName: actor?.fullName ?? null,
-    action, resourceType: 'option_toggle', resourceId: row.id,
-    resourceName: row.optionKey,
-    details: { optionKey: row.optionKey, scope: row.scope, scopeId: row.scopeId, ...details },
-  }));
+  await ds.getRepository(AuditLog).save(
+    ds.getRepository(AuditLog).create({
+      actorId,
+      actorName: actor?.fullName ?? null,
+      action,
+      resourceType: 'option_toggle',
+      resourceId: row.id,
+      resourceName: row.optionKey,
+      details: {
+        optionKey: row.optionKey,
+        scope: row.scope,
+        scopeId: row.scopeId,
+        ...details,
+      },
+    }),
+  );
 }
 
 /** Set (enable/disable, permanent or timed) one option at one
@@ -108,7 +146,8 @@ async function audit(
  *  (its own revert chain is superseded by the new write, which is
  *  the latest explicit decision). */
 export async function setOptionToggle(
-  ds: DataSource | EntityManager, args: SetToggleArgs,
+  ds: DataSource | EntityManager,
+  args: SetToggleArgs,
 ) {
   const now = args.now ?? new Date();
   const optionKey = cleanKey(args.optionKey);
@@ -119,19 +158,30 @@ export async function setOptionToggle(
     where: { optionKey, scope, scopeId: target.scopeId },
   });
   const plan = planToggleWrite(
-    args, existing ? effectiveToggleValue(existing, now) : null, now);
-  const saved = await repo.save(repo.create({
-    ...(existing ?? {}),
-    optionKey, scope, scopeId: target.scopeId,
-    vendorId: target.vendorId, userId: target.userId,
-    enabled: plan.enabled, revertTo: plan.revertTo,
-    expiresAt: plan.expiresAt, updatedBy: args.actorId,
-  }));
+    args,
+    existing ? effectiveToggleValue(existing, now) : null,
+    now,
+  );
+  const saved = await repo.save(
+    repo.create({
+      ...(existing ?? {}),
+      optionKey,
+      scope,
+      scopeId: target.scopeId,
+      vendorId: target.vendorId,
+      userId: target.userId,
+      enabled: plan.enabled,
+      revertTo: plan.revertTo,
+      expiresAt: plan.expiresAt,
+      updatedBy: args.actorId,
+    }),
+  );
   await audit(ds, args.actorId, 'option_toggle.set', saved, {
     enabled: plan.enabled,
     expiresAt: plan.expiresAt?.toISOString() ?? null,
     revertTo: plan.revertTo,
-    vendorId: target.vendorId, userId: target.userId,
+    vendorId: target.vendorId,
+    userId: target.userId,
   });
   return presentToggle(saved, now);
 }
@@ -142,9 +192,12 @@ export async function setOptionToggle(
 export async function clearOptionToggle(
   ds: DataSource | EntityManager,
   args: {
-    optionKey: unknown; scope: unknown;
-    vendorId?: string | null; userId?: string | null;
-    actorId: string; now?: Date;
+    optionKey: unknown;
+    scope: unknown;
+    vendorId?: string | null;
+    userId?: string | null;
+    actorId: string;
+    now?: Date;
   },
 ) {
   const optionKey = cleanKey(args.optionKey);
@@ -154,10 +207,12 @@ export async function clearOptionToggle(
   const existing = await repo.findOne({
     where: { optionKey, scope, scopeId: target.scopeId },
   });
-  if (!existing) return { cleared: false, optionKey, scope, scopeId: target.scopeId };
+  if (!existing)
+    return { cleared: false, optionKey, scope, scopeId: target.scopeId };
   await repo.remove(existing);
   await audit(ds, args.actorId, 'option_toggle.clear', existing, {
-    vendorId: target.vendorId, userId: target.userId,
+    vendorId: target.vendorId,
+    userId: target.userId,
   });
   return { cleared: true, optionKey, scope, scopeId: target.scopeId };
 }
@@ -167,7 +222,12 @@ export async function clearOptionToggle(
  *  (or null=inherit) and expired:true, never the stale timer. */
 export async function listOptionToggles(
   ds: DataSource | EntityManager,
-  filter: { scope?: string; vendorId?: string; userId?: string; optionKey?: string } = {},
+  filter: {
+    scope?: string;
+    vendorId?: string;
+    userId?: string;
+    optionKey?: string;
+  } = {},
   now: Date = new Date(),
 ) {
   const where: Record<string, unknown> = {};
@@ -176,7 +236,8 @@ export async function listOptionToggles(
   if (filter.userId) where.userId = filter.userId;
   if (filter.optionKey) where.optionKey = cleanKey(filter.optionKey);
   const rows = await ds.getRepository(OptionToggle).find({
-    where, order: { optionKey: 'ASC', scope: 'ASC', scopeId: 'ASC' },
+    where,
+    order: { optionKey: 'ASC', scope: 'ASC', scopeId: 'ASC' },
   });
   return rows.map((r) => presentToggle(r, now));
 }

@@ -43,7 +43,10 @@ export type StaleOrderRow = {
 };
 
 /** هل هذا الطلب «متأخر بدون دفع» في لحظة معينة؟ */
-export function isStaleOrderRow(row: StaleOrderRow, now: Date = new Date()): boolean {
+export function isStaleOrderRow(
+  row: StaleOrderRow,
+  now: Date = new Date(),
+): boolean {
   // أحمد 2026-12-09 — «من غير ما يتنفذ ولا يتلغي»: استبعاد صريح
   // للمنفَّذ (delivered/completed) والملغي/المسترد (cancelled/
   // refunded) بالاسم — حتى لو الحالتان المسموحتان أدناه تستبعدانهم
@@ -64,7 +67,10 @@ export function isStaleOrderRow(row: StaleOrderRow, now: Date = new Date()): boo
 /** هل حان تذكير جديد لهذا الطلب؟ أول تذكير عند أول اكتشاف للتأخر،
  *  وبعده تذكير كل 6 ساعات لحد ما يتحل (إلغاء أو دفع أو اكتمال) —
 //  والتذكير يقف فور الحل لأن الطلب يخرج من قاعدة «متأخر» أصلًا. */
-export function staleReminderDue(row: StaleOrderRow, now: Date = new Date()): boolean {
+export function staleReminderDue(
+  row: StaleOrderRow,
+  now: Date = new Date(),
+): boolean {
   if (!isStaleOrderRow(row, now)) return false;
   if (!row.staleRemindedAt) return true;
   const last = new Date(row.staleRemindedAt).getTime();

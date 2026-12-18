@@ -1,5 +1,8 @@
 // R4-D421 — إشعار تعليق/حظر الحساب العام ورسالة رفض الدخول.
-import { suspensionNoticeFor, accountStatusLoginMessageAr } from './account-suspension';
+import {
+  suspensionNoticeFor,
+  accountStatusLoginMessageAr,
+} from './account-suspension';
 
 describe('R4-D421 إشعار تعليق الحساب', () => {
   it('نشط -> موقوف: إشعار عام واحد بلا سبب/مدة/اعتراض', () => {
@@ -10,9 +13,15 @@ describe('R4-D421 إشعار تعليق الحساب', () => {
     expect(n?.bodyAr).not.toMatch(/سبب|لأن|يوم|أسبوع|اعتراض|استئناف/);
   });
   it('نشط -> محظور، وموقوف -> محظور: إشعار حظر عام', () => {
-    expect(suspensionNoticeFor('active', 'banned')?.titleAr).toBe('تم حظر حسابك');
-    expect(suspensionNoticeFor('suspended', 'banned')?.actionKind).toBe('account_banned');
-    expect(suspensionNoticeFor('banned', 'suspended')?.actionKind).toBe('account_suspended');
+    expect(suspensionNoticeFor('active', 'banned')?.titleAr).toBe(
+      'تم حظر حسابك',
+    );
+    expect(suspensionNoticeFor('suspended', 'banned')?.actionKind).toBe(
+      'account_banned',
+    );
+    expect(suspensionNoticeFor('banned', 'suspended')?.actionKind).toBe(
+      'account_suspended',
+    );
   });
   it('تعليق مكرر بلا تغيير: لا إشعار ثانٍ', () => {
     expect(suspensionNoticeFor('suspended', 'suspended')).toBeNull();
@@ -25,7 +34,7 @@ describe('R4-D421 إشعار تعليق الحساب', () => {
   });
   it('رسالة رفض الدخول عربية عامة بلا حالة خام', () => {
     for (const s of ['suspended', 'banned', 'whatever', null, undefined]) {
-      const m = accountStatusLoginMessageAr(s as any);
+      const m = accountStatusLoginMessageAr(s);
       expect(m).toMatch(/[\u0600-\u06FF]/);
       expect(m).not.toContain('suspended');
       expect(m).not.toContain('banned');

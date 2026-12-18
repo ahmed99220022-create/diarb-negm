@@ -11,8 +11,20 @@
 // وباختيار «فترة تجربة»: trial بصلاحيات كاملة، وبانتهائها نفس
 // التدفق، وبلا موافقة/دفع النشاط يقف مؤقتًا (paused_terms).
 
+/** Scalar/date text: strings pass, Dates ISO-stringify, other
+ *  objects never become '[object Object]' (quality batch 12). */
+function scalarDateText(v: unknown): string {
+  if (v instanceof Date) return v.toISOString();
+  return typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'boolean' ||
+    typeof v === 'bigint'
+    ? String(v)
+    : '';
+}
+
 export type ActivationState =
-  | 'active' | 'pending_agreement' | 'pending_payment' | 'trial' | 'paused_terms';
+  'active' | 'pending_agreement' | 'pending_payment' | 'trial' | 'paused_terms';
 
 export interface PendingTerms {
   kind: 'initial' | 'trial' | 'fee_change';
@@ -34,26 +46,40 @@ export function normalizePendingTerms(raw: unknown): PendingTerms | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   return {
-    kind: (r.kind === 'trial' || r.kind === 'fee_change') ? r.kind : 'initial',
+    kind: r.kind === 'trial' || r.kind === 'fee_change' ? r.kind : 'initial',
     amountMonthly: Number(r.amountMonthly ?? 0) || 0,
     commissionPercent: Number(r.commissionPercent ?? 0) || 0,
-    revenueModel: String(r.revenueModel ?? 'subscription'),
-    effectiveDate: r.effectiveDate ? String(r.effectiveDate).slice(0, 10) : null,
-    agreedAt: r.agreedAt ? String(r.agreedAt) : null,
-    paidConfirmedAt: r.paidConfirmedAt ? String(r.paidConfirmedAt) : null,
-    pausedNotifiedAt: r.pausedNotifiedAt ? String(r.pausedNotifiedAt) : null,
-    zeroFeeNotifiedAt: r.zeroFeeNotifiedAt ? String(r.zeroFeeNotifiedAt) : null,
+    revenueModel: scalarDateText(r.revenueModel) || 'subscription',
+    effectiveDate: r.effectiveDate
+      ? scalarDateText(r.effectiveDate).slice(0, 10)
+      : null,
+    agreedAt: r.agreedAt ? scalarDateText(r.agreedAt) || null : null,
+    paidConfirmedAt: r.paidConfirmedAt
+      ? scalarDateText(r.paidConfirmedAt) || null
+      : null,
+    pausedNotifiedAt: r.pausedNotifiedAt
+      ? scalarDateText(r.pausedNotifiedAt) || null
+      : null,
+    zeroFeeNotifiedAt: r.zeroFeeNotifiedAt
+      ? scalarDateText(r.zeroFeeNotifiedAt) || null
+      : null,
   };
 }
 
 /** الشروط صفر/صفر؟ (مفيش موافقة ولا دفع — تفعيل فوري، وصمت الصفر:
  *  مفيش إشعار دفع أبدًا). */
-export function termsAreZero(t: { amountMonthly: number; commissionPercent: number }): boolean {
+export function termsAreZero(t: {
+  amountMonthly: number;
+  commissionPercent: number;
+}): boolean {
   return !(Number(t.amountMonthly) > 0) && !(Number(t.commissionPercent) > 0);
 }
 
 /** حالة البداية عند الاعتماد بلا تجربة. */
-export function initialActivationState(t: { amountMonthly: number; commissionPercent: number }): ActivationState {
+export function initialActivationState(t: {
+  amountMonthly: number;
+  commissionPercent: number;
+}): ActivationState {
   return termsAreZero(t) ? 'active' : 'pending_agreement';
 }
 
@@ -84,12 +110,17 @@ export function activationPowersOn(
   // المكتمل (وافق ودفع) يفضل شغال لحد ما الانتقال يطبّق الرسوم،
   // والمستقبلي لسه ما جاش تاريخه يفضل شغال بالقديم. من غير
   // pendingTerms (مواقع قديمة لا تحملها) السلوك كما كان.
-  if ((s === 'active' || s === 'trial') && pendingTerms
-    && dueActivationTransition({ state: s, trialEndsAt, pendingTerms, today }) === 'fee_change_pause') {
+  if (
+    (s === 'active' || s === 'trial') &&
+    pendingTerms &&
+    dueActivationTransition({ state: s, trialEndsAt, pendingTerms, today }) ===
+      'fee_change_pause'
+  ) {
     return false;
   }
   if (s === 'active') return true;
-  if (s === 'trial') return !trialEndsAt || today <= String(trialEndsAt).slice(0, 10);
+  if (s === 'trial')
+    return !trialEndsAt || today <= String(trialEndsAt).slice(0, 10);
   return false;
 }
 
@@ -108,19 +139,30 @@ export function dueActivationTransition(input: {
   trialEndsAt: string | null | undefined;
   pendingTerms: PendingTerms | null;
   today: string;
-}): 'trial_expired_active' | 'trial_expired_paused' | 'fee_change_pause' | 'apply_fee_change' | null {
+}):
+  | 'trial_expired_active'
+  | 'trial_expired_paused'
+  | 'fee_change_pause'
+  | 'apply_fee_change'
+  | null {
   const { state, trialEndsAt, pendingTerms: p, today } = input;
-  if (state === 'trial' && trialEndsAt && today > String(trialEndsAt).slice(0, 10)) {
+  if (
+    state === 'trial' &&
+    trialEndsAt &&
+    today > String(trialEndsAt).slice(0, 10)
+  ) {
     if (!p || termsAreZero(p)) return 'trial_expired_active';
     // وافق ودفع أثناء التجربة خلاص -> يتفعّل، ما يقفش.
-    if (p.agreedAt && (p.amountMonthly <= 0 || p.paidConfirmedAt)) return 'trial_expired_active';
+    if (p.agreedAt && (p.amountMonthly <= 0 || p.paidConfirmedAt))
+      return 'trial_expired_active';
     return 'trial_expired_paused';
   }
   if (p?.kind === 'fee_change' && p.effectiveDate && today >= p.effectiveDate) {
     // R4-D420: صفر/صفر يسري مباشرة عند تاريخه — لا بوابة موافقة
     // ولا fee_change_pause، والنشاط الواقف على شروط يرجع مفعّلًا.
     if (termsAreZero(p)) return 'apply_fee_change';
-    const completed = !!p.agreedAt && (p.amountMonthly <= 0 || !!p.paidConfirmedAt);
+    const completed =
+      !!p.agreedAt && (p.amountMonthly <= 0 || !!p.paidConfirmedAt);
     if (completed) return 'apply_fee_change';
     if (state === 'active' || state === 'trial') return 'fee_change_pause';
   }
@@ -138,7 +180,12 @@ export function stateAfterAgreement(input: {
   if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
     // رسوم جديدة لسه تاريخها مجاش: يفضل شغال بالرسوم القديمة
     // لحد ما يدفع أو التاريخ ييجي (الوقف عند التاريخ بس).
-    if (p.kind === 'fee_change' && p.effectiveDate && input.today < p.effectiveDate) return 'active';
+    if (
+      p.kind === 'fee_change' &&
+      p.effectiveDate &&
+      input.today < p.effectiveDate
+    )
+      return 'active';
     return 'pending_payment';
   }
   return 'active';
@@ -148,13 +195,20 @@ export function stateAfterAgreement(input: {
  *  النهاردة أو بعده (بتوقيت القاهرة — today من dayStr). الماضي
  *  مرفوض عربيًا قبل أي تغيير: كان بيعدي فيوقف النشاط فورًا
  *  ويستبدل الشروط المعلقة القائمة. null = صالح. */
-export function feeEffectiveDateError(effectiveDate: string, today: string): string | null {
+export function feeEffectiveDateError(
+  effectiveDate: string,
+  today: string,
+): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
     return 'تاريخ تنفيذ الرسوم الجديدة إجباري (YYYY-MM-DD)';
   }
   const [y, m, d] = effectiveDate.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
     return 'تاريخ تنفيذ الرسوم الجديدة مش تاريخ حقيقي — اختر تاريخًا صحيحًا';
   }
   if (effectiveDate < today) {
@@ -165,10 +219,17 @@ export function feeEffectiveDateError(effectiveDate: string, today: string): str
 
 /** نص تفاصيل الشروط بالعربي للإشعارات والواجهة — الصفر ما
  *  يتقالش كدفع مستحق (صمت الصفر). */
-export function termsDetailsAr(t: { amountMonthly: number; commissionPercent: number }): string {
+export function termsDetailsAr(t: {
+  amountMonthly: number;
+  commissionPercent: number;
+}): string {
   const bits: string[] = [];
-  if (Number(t.amountMonthly) > 0) bits.push(`اشتراك شهري ${Number(t.amountMonthly)} جنيه`);
-  if (Number(t.commissionPercent) > 0) bits.push(`عمولة ${Number(t.commissionPercent)}٪ من المبيعات أونلاين تُدفع نهاية كل شهر`);
+  if (Number(t.amountMonthly) > 0)
+    bits.push(`اشتراك شهري ${Number(t.amountMonthly)} جنيه`);
+  if (Number(t.commissionPercent) > 0)
+    bits.push(
+      `عمولة ${Number(t.commissionPercent)}٪ من المبيعات أونلاين تُدفع نهاية كل شهر`,
+    );
   return bits.length ? bits.join(' + ') : 'من غير اشتراك ولا عمولة';
 }
 
@@ -210,16 +271,20 @@ export function feeChangeNoopError(input: {
   };
 }): string | null {
   const baseAmount = input.baseSubscriptionAccrues
-    ? Number(input.base.amountMonthly ?? 0) : 0;
+    ? Number(input.base.amountMonthly ?? 0)
+    : 0;
   const baseCommission = input.baseCommissionAccrues
-    ? Number(input.base.commissionPercent ?? 0) : 0;
+    ? Number(input.base.commissionPercent ?? 0)
+    : 0;
   const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9;
-  const sameValues = same(Number(input.merged.amountMonthly), baseAmount)
-    && same(Number(input.merged.commissionPercent), baseCommission);
+  const sameValues =
+    same(Number(input.merged.amountMonthly), baseAmount) &&
+    same(Number(input.merged.commissionPercent), baseCommission);
   // القيم المستحقة هي هي — سواء النموذج كما هو أو مختلفًا بقيم
   // صفر/صفر: لا شروط جديدة ولا إشعار ولا وقف على لا شيء. تغيير
   // النموذج وحده له مساره المنفصل؛ هنا لازم قيمة تتغير فعلًا.
-  const noopMsg = 'مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي';
+  const noopMsg =
+    'مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي';
   if (sameValues) return noopMsg;
   if (input.explicit && !input.explicit.revenueModelSent) {
     const sent = (raw: unknown): number | null => {
@@ -231,10 +296,12 @@ export function feeChangeNoopError(input: {
     const sentAmount = sent(input.explicit.amountMonthly);
     const sentCommission = sent(input.explicit.commissionPercent);
     if (sentAmount === null && sentCommission === null) return noopMsg;
-    const amountSame = sentAmount === null
-      || (Number.isFinite(sentAmount) && same(sentAmount, baseAmount));
-    const commissionSame = sentCommission === null
-      || (Number.isFinite(sentCommission) && same(sentCommission, baseCommission));
+    const amountSame =
+      sentAmount === null ||
+      (Number.isFinite(sentAmount) && same(sentAmount, baseAmount));
+    const commissionSame =
+      sentCommission === null ||
+      (Number.isFinite(sentCommission) && same(sentCommission, baseCommission));
     if (amountSame && commissionSame) return noopMsg;
   }
   return null;
@@ -242,7 +309,10 @@ export function feeChangeNoopError(input: {
 
 export function mergeFeeChangeTerms(input: {
   base: { amountMonthly: number; commissionPercent: number };
-  dto: { amountMonthly?: number | string | null; commissionPercent?: number | string | null };
+  dto: {
+    amountMonthly?: number | string | null;
+    commissionPercent?: number | string | null;
+  };
   subscriptionAccrues: boolean;
   commissionAccrues: boolean;
 }): { amountMonthly: number; commissionPercent: number } {
@@ -252,13 +322,16 @@ export function mergeFeeChangeTerms(input: {
   // المستدعي عربيًا ولا تتحول أرقامًا صامتة (Number(true)=1).
   const component = (raw: unknown, baseValue: number): number => {
     if (raw === undefined || raw === null) return Number(baseValue ?? 0);
-    if (typeof raw === 'string' && raw.trim() === '') return Number(baseValue ?? 0);
+    if (typeof raw === 'string' && raw.trim() === '')
+      return Number(baseValue ?? 0);
     if (typeof raw !== 'number' && typeof raw !== 'string') return NaN;
     return Number(raw);
   };
-  const amountMonthly = !input.subscriptionAccrues ? 0
+  const amountMonthly = !input.subscriptionAccrues
+    ? 0
     : component(input.dto.amountMonthly, input.base.amountMonthly);
-  const commissionPercent = !input.commissionAccrues ? 0
+  const commissionPercent = !input.commissionAccrues
+    ? 0
     : component(input.dto.commissionPercent, input.base.commissionPercent);
   return { amountMonthly, commissionPercent };
 }

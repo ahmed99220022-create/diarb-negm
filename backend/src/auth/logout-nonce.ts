@@ -29,7 +29,10 @@ export function makeLogoutNonce(): string {
 }
 
 export function hashLogoutNonce(nonce: string): string {
-  return crypto.createHash('sha256').update(String(nonce), 'utf8').digest('hex');
+  return crypto
+    .createHash('sha256')
+    .update(String(nonce), 'utf8')
+    .digest('hex');
 }
 
 export function verifyLogoutNonce(

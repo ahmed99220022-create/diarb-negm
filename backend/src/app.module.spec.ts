@@ -25,7 +25,8 @@ describe('healthBuildInfo (R56-F2b)', () => {
   it('returns unknown commit with no Railway vars', () => {
     expect(healthBuildInfo()).toEqual({ commit: 'unknown' });
     expect(new HealthController().health()).toEqual({
-      status: 'ok', commit: 'unknown',
+      status: 'ok',
+      commit: 'unknown',
     });
   });
 
@@ -34,11 +35,14 @@ describe('healthBuildInfo (R56-F2b)', () => {
     process.env.RAILWAY_GIT_BRANCH = 'r56-photo';
     process.env.RAILWAY_DEPLOYMENT_ID = 'dep-123';
     expect(healthBuildInfo()).toEqual({
-      commit: 'abcdef123456', branch: 'r56-photo', deployment: 'dep-123',
+      commit: 'abcdef123456',
+      branch: 'r56-photo',
+      deployment: 'dep-123',
     });
     // Team Q minimal disclosure: deployment/branch stay server-side.
     expect(new HealthController().health()).toEqual({
-      status: 'ok', commit: 'abcdef123456',
+      status: 'ok',
+      commit: 'abcdef123456',
     });
   });
 });

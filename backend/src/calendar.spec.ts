@@ -57,7 +57,9 @@ describe('R46 dayStrInTz (grace grantor calendar)', () => {
   });
 
   it('accepts ISO strings and returns null for null input like dayStr', () => {
-    expect(dayStrInTz('2026-12-04T00:41:00+03:00', 'Asia/Kuwait')).toBe('2026-12-04');
+    expect(dayStrInTz('2026-12-04T00:41:00+03:00', 'Asia/Kuwait')).toBe(
+      '2026-12-04',
+    );
     expect(dayStrInTz(null, 'Asia/Kuwait')).toBeNull();
     expect(dayStrInTz('garbage', 'Asia/Kuwait')).toBe('garbage');
   });

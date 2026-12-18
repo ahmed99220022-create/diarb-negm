@@ -28,24 +28,32 @@ export const OPEN_REQUEST_MAX_PURCHASE_EGP = 1000000;
 /** نص الطلب صالح؟ (3–500 حرف بعد القصّ). */
 // نص طلب «اطلب أي حاجة» صالح (٣–٥٠٠ حرف)؟
 export function isValidOpenRequestText(text: unknown): boolean {
-  return typeof text === 'string'
-    && text.trim().length >= OPEN_REQUEST_TEXT_MIN
-    && text.trim().length <= OPEN_REQUEST_TEXT_MAX;
+  return (
+    typeof text === 'string' &&
+    text.trim().length >= OPEN_REQUEST_TEXT_MIN &&
+    text.trim().length <= OPEN_REQUEST_TEXT_MAX
+  );
 }
 
 /** اسم المحل/المكان صالح؟ (2–120 حرف بعد القصّ). */
 // اسم المحل/المكان صالح (٢–١٢٠ حرف)؟
 export function isValidOpenRequestShop(shop: unknown): boolean {
-  return typeof shop === 'string'
-    && shop.trim().length >= OPEN_REQUEST_SHOP_MIN
-    && shop.trim().length <= OPEN_REQUEST_SHOP_MAX;
+  return (
+    typeof shop === 'string' &&
+    shop.trim().length >= OPEN_REQUEST_SHOP_MIN &&
+    shop.trim().length <= OPEN_REQUEST_SHOP_MAX
+  );
 }
 
 /** مبلغ الشراء اللي سجّله المندوب صالح؟ رقم موجب حتى السقف. */
 // مبلغ الشراء اللي دفعه المندوب صالح (موجب وتحت السقف)؟
 export function isValidPurchaseAmount(amount: unknown): boolean {
-  return typeof amount === 'number' && Number.isFinite(amount)
-    && amount > 0 && amount <= OPEN_REQUEST_MAX_PURCHASE_EGP;
+  return (
+    typeof amount === 'number' &&
+    Number.isFinite(amount) &&
+    amount > 0 &&
+    amount <= OPEN_REQUEST_MAX_PURCHASE_EGP
+  );
 }
 
 /** الكاش المستحق عند التسليم: ثمن الحاجة اللي دفعها المندوب فعلًا
@@ -57,12 +65,18 @@ export function cashTotalDue(
   purchaseAmount: number | null | undefined,
   deliveryFee: number | null | undefined,
 ): number {
-  const purchase = typeof purchaseAmount === 'number' && Number.isFinite(purchaseAmount) && purchaseAmount > 0
-    ? purchaseAmount
-    : 0;
-  const fee = typeof deliveryFee === 'number' && Number.isFinite(deliveryFee) && deliveryFee > 0
-    ? deliveryFee
-    : 0;
+  const purchase =
+    typeof purchaseAmount === 'number' &&
+    Number.isFinite(purchaseAmount) &&
+    purchaseAmount > 0
+      ? purchaseAmount
+      : 0;
+  const fee =
+    typeof deliveryFee === 'number' &&
+    Number.isFinite(deliveryFee) &&
+    deliveryFee > 0
+      ? deliveryFee
+      : 0;
   return round2(purchase + fee);
 }
 

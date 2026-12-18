@@ -6,6 +6,17 @@
 // never move a booking by themselves — an authorized human confirms the
 // batch, then every concerned party is notified by the service layer.
 
+/** Scalar text: strings/numbers/booleans stringify, objects never
+ *  become '[object Object]' (quality batch 12). */
+function scalarText(v: unknown): string {
+  return typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'boolean' ||
+    typeof v === 'bigint'
+    ? String(v)
+    : '';
+}
+
 export interface ResourceAbsenceWindow {
   id: string;
   startsAt: string; // ISO instant
@@ -18,12 +29,19 @@ export interface ResourceAbsenceWindow {
 export type ResourceScopes = Record<string, string[]>;
 
 export const RESOURCE_SCOPED_PERMISSIONS = new Set([
-  'bookings.view', 'bookings.create', 'bookings.cancel',
-  'bookings.reschedule', 'bookings.confirm_payment', 'bookings.delete',
-  'resources.create', 'payments.view', 'refunds.view',
+  'bookings.view',
+  'bookings.create',
+  'bookings.cancel',
+  'bookings.reschedule',
+  'bookings.confirm_payment',
+  'bookings.delete',
+  'resources.create',
+  'payments.view',
+  'refunds.view',
 ]);
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function normalizeResourceScopes(input: unknown): ResourceScopes {
   if (input == null) return {};
@@ -40,7 +58,10 @@ export function normalizeResourceScopes(input: unknown): ResourceScopes {
     }
     const ids: string[] = [];
     for (const x of raw) {
-      if (x === '*') { if (!ids.includes('*')) ids.push('*'); continue; }
+      if (x === '*') {
+        if (!ids.includes('*')) ids.push('*');
+        continue;
+      }
       if (typeof x !== 'string' || !UUID_RE.test(x)) {
         throw new Error('معرّف مورد غير صحيح في نطاق الصلاحية');
       }
@@ -73,23 +94,37 @@ export function resourceScopeAllows(
   if (!resourceId) {
     // Service bookings have no resource. A scoped employee must not
     // silently gain them; only legacy/all-scope grants cover them.
-    const entry = scopes && typeof scopes === 'object' && !Array.isArray(scopes)
-      ? (scopes as Record<string, unknown>)[code] : undefined;
+    const entry =
+      scopes && typeof scopes === 'object' && !Array.isArray(scopes)
+        ? (scopes as Record<string, unknown>)[code]
+        : undefined;
     return entry === undefined || (Array.isArray(entry) && entry.includes('*'));
   }
   void opts; // assignment is identity only, never a grant
-  if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes)) return true;
+  if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes))
+    return true;
   const entry = (scopes as Record<string, unknown>)[code];
   if (entry === undefined) return true;
   if (!Array.isArray(entry)) return false;
   return entry.includes('*') || entry.includes(resourceId);
 }
 
-export function validateAbsenceWindow(input: {
-  startsAt?: unknown; endsAt?: unknown; reason?: unknown;
-}, actorId: string, id: string, now = new Date()): ResourceAbsenceWindow {
-  const startsAt = typeof input.startsAt === 'string' ? new Date(input.startsAt) : new Date(NaN);
-  const endsAt = typeof input.endsAt === 'string' ? new Date(input.endsAt) : new Date(NaN);
+export function validateAbsenceWindow(
+  input: {
+    startsAt?: unknown;
+    endsAt?: unknown;
+    reason?: unknown;
+  },
+  actorId: string,
+  id: string,
+  now = new Date(),
+): ResourceAbsenceWindow {
+  const startsAt =
+    typeof input.startsAt === 'string'
+      ? new Date(input.startsAt)
+      : new Date(NaN);
+  const endsAt =
+    typeof input.endsAt === 'string' ? new Date(input.endsAt) : new Date(NaN);
   if (Number.isNaN(startsAt.getTime()) || Number.isNaN(endsAt.getTime())) {
     throw new Error('حدد بداية ونهاية الغياب الطارئ بتاريخ ووقت صحيحين');
   }
@@ -97,26 +132,39 @@ export function validateAbsenceWindow(input: {
   if (endsAt.getTime() - startsAt.getTime() > 366 * 86400000) {
     throw new Error('فترة الغياب الواحدة أقصاها سنة');
   }
-  const reason = input.reason == null ? null : String(input.reason).trim().slice(0, 500) || null;
+  const reason =
+    input.reason == null
+      ? null
+      : scalarText(input.reason).trim().slice(0, 500) || null;
   return {
-    id, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(),
-    reason, createdBy: actorId, createdAt: now.toISOString(),
+    id,
+    startsAt: startsAt.toISOString(),
+    endsAt: endsAt.toISOString(),
+    reason,
+    createdBy: actorId,
+    createdAt: now.toISOString(),
   };
 }
 
-export function normalizeAbsenceWindows(input: unknown): ResourceAbsenceWindow[] {
+export function normalizeAbsenceWindows(
+  input: unknown,
+): ResourceAbsenceWindow[] {
   if (!Array.isArray(input)) return [];
   const out: ResourceAbsenceWindow[] = [];
   for (const x of input) {
     if (!x || typeof x !== 'object') continue;
     const w = x as Record<string, unknown>;
-    const s = new Date(String(w.startsAt ?? ''));
-    const e = new Date(String(w.endsAt ?? ''));
-    if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e <= s) continue;
+    const s = new Date(scalarText(w.startsAt));
+    const e = new Date(scalarText(w.endsAt));
+    if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e <= s)
+      continue;
     out.push({
-      id: String(w.id ?? ''), startsAt: s.toISOString(), endsAt: e.toISOString(),
-      reason: w.reason == null ? null : String(w.reason).slice(0, 500),
-      createdBy: String(w.createdBy ?? ''), createdAt: String(w.createdAt ?? ''),
+      id: scalarText(w.id),
+      startsAt: s.toISOString(),
+      endsAt: e.toISOString(),
+      reason: w.reason == null ? null : scalarText(w.reason).slice(0, 500),
+      createdBy: scalarText(w.createdBy),
+      createdAt: scalarText(w.createdAt),
     });
   }
   return out.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
@@ -133,19 +181,35 @@ export function cairoInstant(date: string, time: string): Date {
   let guess = Date.UTC(y, mo - 1, d, h, mi);
   for (let i = 0; i < 2; i++) {
     const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Africa/Cairo', hour12: false,
-      year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
+      timeZone: 'Africa/Cairo',
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
     }).formatToParts(new Date(guess));
-    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
-    const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
+    const get = (t: string) =>
+      Number(parts.find((p) => p.type === t)?.value ?? 0);
+    const asUtc = Date.UTC(
+      get('year'),
+      get('month') - 1,
+      get('day'),
+      get('hour') % 24,
+      get('minute'),
+      get('second'),
+    );
     guess += Date.UTC(y, mo - 1, d, h, mi) - asUtc;
   }
   return new Date(guess);
 }
 
 export function absenceOverlapsBooking(
-  windows: unknown, date: string, startTime: string, durationMins: number,
+  windows: unknown,
+  date: string,
+  startTime: string,
+  durationMins: number,
 ): ResourceAbsenceWindow | null {
   const start = cairoInstant(date, startTime).getTime();
   const end = start + Math.max(1, durationMins) * 60000;
@@ -156,11 +220,17 @@ export function absenceOverlapsBooking(
 }
 
 export interface SchedulableBooking {
-  id: string; date: string; startTime: string; durationMins: number;
+  id: string;
+  date: string;
+  startTime: string;
+  durationMins: number;
 }
 export interface ProposedMove {
-  bookingId: string; oldDate: string; oldStartTime: string;
-  date: string; startTime: string;
+  bookingId: string;
+  oldDate: string;
+  oldStartTime: string;
+  date: string;
+  startTime: string;
 }
 
 function minutes(t: string): number {
@@ -192,8 +262,11 @@ export function proposeSequentialMoves(args: {
   affected: SchedulableBooking[];
   existing: SchedulableBooking[]; // live, excluding affected ids
   absence: ResourceAbsenceWindow;
-  workingFrom: string; workingTo: string; slotMinutes: number;
-  workingDays?: number[] | null; daysOff?: string[];
+  workingFrom: string;
+  workingTo: string;
+  slotMinutes: number;
+  workingDays?: number[] | null;
+  daysOff?: string[];
   disabledStartHours?: number[];
   capacityPerSlot?: number;
   horizonDays?: number;
@@ -209,11 +282,14 @@ export function proposeSequentialMoves(args: {
       occupied.set(key(date, t), (occupied.get(key(date, t)) ?? 0) + 1);
     }
   };
-  for (const b of args.existing) consume(b.date, minutes(b.startTime), b.durationMins);
+  for (const b of args.existing)
+    consume(b.date, minutes(b.startTime), b.durationMins);
   const affected = [...args.affected].sort((a, b) =>
-    `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`));
+    `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`),
+  );
   const absenceEnd = new Date(args.absence.endsAt);
-  const floor = args.notBefore && args.notBefore > absenceEnd ? args.notBefore : absenceEnd;
+  const floor =
+    args.notBefore && args.notBefore > absenceEnd ? args.notBefore : absenceEnd;
   const out: Array<ProposedMove | null> = [];
   for (const b of affected) {
     const dur = Math.max(slot, Math.ceil(b.durationMins / slot) * slot);
@@ -221,19 +297,30 @@ export function proposeSequentialMoves(args: {
     for (let dayOff = 0; dayOff <= horizon && !found; dayOff++) {
       const date = shiftDate(b.date, dayOff);
       if (args.daysOff?.includes(date)) continue;
-      if (args.workingDays && !args.workingDays.includes(weekday(date))) continue;
-      for (let t = minutes(args.workingFrom); t + dur <= minutes(args.workingTo); t += slot) {
+      if (args.workingDays && !args.workingDays.includes(weekday(date)))
+        continue;
+      for (
+        let t = minutes(args.workingFrom);
+        t + dur <= minutes(args.workingTo);
+        t += slot
+      ) {
         if (args.disabledStartHours?.includes(Math.floor(t / 60))) continue;
         const start = cairoInstant(date, hhmm(t));
         if (start < floor) continue;
         let ok = true;
         for (let x = t; x < t + dur; x += slot) {
-          if ((occupied.get(key(date, x)) ?? 0) >= cap) { ok = false; break; }
+          if ((occupied.get(key(date, x)) ?? 0) >= cap) {
+            ok = false;
+            break;
+          }
         }
         if (!ok) continue;
         found = {
-          bookingId: b.id, oldDate: b.date, oldStartTime: b.startTime,
-          date, startTime: hhmm(t),
+          bookingId: b.id,
+          oldDate: b.date,
+          oldStartTime: b.startTime,
+          date,
+          startTime: hhmm(t),
         };
         consume(date, t, dur);
         break;

@@ -9,7 +9,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
 
 describe('F32 discovery — frontend pins', () => {
   it('favorites: same mechanism as favCats — S.favVendors / S.favProducts + star toggles + home sections', () => {
@@ -22,12 +25,22 @@ describe('F32 discovery — frontend pins', () => {
     expect(HTML).toContain('أنشطتك المفضلة ★');
     expect(HTML).toContain('منتجاتك المفضلة ★');
     // Server-backed when signed in (same star, persisted).
-    expect(HTML).toContain("apiPost('/favorites', {targetType:'vendor', targetId:id})");
-    expect(HTML).toContain("apiPost('/favorites', {targetType:'product', targetId:id})");
-    expect(HTML).toContain("apiDelete('/favorites/vendor/'+encodeURIComponent(id))");
+    expect(HTML).toContain(
+      "apiPost('/favorites', {targetType:'vendor', targetId:id})",
+    );
+    expect(HTML).toContain(
+      "apiPost('/favorites', {targetType:'product', targetId:id})",
+    );
+    expect(HTML).toContain(
+      "apiDelete('/favorites/vendor/'+encodeURIComponent(id))",
+    );
     // The home view renders them next to the favorite categories.
-    expect(HTML).toContain("typeof favVendorsHTML==='function' ? favVendorsHTML() : ''");
-    expect(HTML).toContain("typeof favProductsHTML==='function' ? favProductsHTML() : ''");
+    expect(HTML).toContain(
+      "typeof favVendorsHTML==='function' ? favVendorsHTML() : ''",
+    );
+    expect(HTML).toContain(
+      "typeof favProductsHTML==='function' ? favProductsHTML() : ''",
+    );
   });
 
   it('favorites: star buttons on the vendor card, the product card and the vendor page', () => {
@@ -71,8 +84,12 @@ describe('F32 discovery — frontend pins', () => {
     expect(HTML).toContain('نبّهني عند التوفر');
     expect(HTML).toContain('سيصلك إشعار عند التوفر');
     expect(HTML).toContain('function toggleStockWatch(id)');
-    expect(HTML).toContain("apiPost('/products/'+encodeURIComponent(id)+'/notify-me'");
-    expect(HTML).toContain("apiDelete('/products/'+encodeURIComponent(id)+'/notify-me')");
+    expect(HTML).toContain(
+      "apiPost('/products/'+encodeURIComponent(id)+'/notify-me'",
+    );
+    expect(HTML).toContain(
+      "apiDelete('/products/'+encodeURIComponent(id)+'/notify-me')",
+    );
     expect(HTML).toContain('stockWatch: [],');
     expect(HTML).toContain("apiGet('/stock-watch/mine')");
   });

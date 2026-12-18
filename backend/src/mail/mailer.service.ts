@@ -1,4 +1,8 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { redactLogString } from '../observability';
 import * as nodemailer from 'nodemailer';
 import * as dns from 'dns';
@@ -6,7 +10,7 @@ import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
-import { } from '../common';
+import {} from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
 
@@ -120,8 +124,7 @@ export class MailerService {
   private readonly gmailClientId: string | undefined;
   private readonly gmailClientSecret: string | undefined;
   private readonly gmailRefreshToken: string | undefined;
-  private gmailAccessToken: { token: string; expiresAt: number } | null =
-    null;
+  private gmailAccessToken: { token: string; expiresAt: number } | null = null;
 
   // R51 — the Gmail API calls have NO timeout by default: a hung
   // Google endpoint hangs the send forever server-side. The frontend
@@ -153,7 +156,8 @@ export class MailerService {
 
   // اختر النقل عند الإقلاع: Gmail API إن وُجدت بياناته، وإلا SMTP إن ضُبط، وإلا ملف محلي في التطوير فقط.
   constructor() {
-    this.from = process.env.MAIL_FROM ?? 'Diarb Negm <no-reply@diarb-negm.local>';
+    this.from =
+      process.env.MAIL_FROM ?? 'Diarb Negm <no-reply@diarb-negm.local>';
     this.outboxDir =
       process.env.MAIL_OUTBOX_DIR ?? path.join(process.cwd(), 'mail-outbox');
     this.smtpHost = process.env.MAIL_HOST || undefined;
@@ -194,21 +198,46 @@ export class MailerService {
     if (this.isGmailApi()) {
       try {
         await this.getGmailAccessToken(true);
-        return { transport: 'gmail-api', configured: true, reachable: true, stage: 'token-refresh' };
+        return {
+          transport: 'gmail-api',
+          configured: true,
+          reachable: true,
+          stage: 'token-refresh',
+        };
       } catch {
-        return { transport: 'gmail-api', configured: true, reachable: false, stage: 'token-refresh' };
+        return {
+          transport: 'gmail-api',
+          configured: true,
+          reachable: false,
+          stage: 'token-refresh',
+        };
       }
     }
     if (this.smtpHost) {
       try {
         const transporter = await this.getTransporter();
         await transporter.verify();
-        return { transport: 'smtp', configured: true, reachable: true, stage: 'smtp-connect' };
+        return {
+          transport: 'smtp',
+          configured: true,
+          reachable: true,
+          stage: 'smtp-connect',
+        };
       } catch {
-        return { transport: 'smtp', configured: true, reachable: false, stage: 'smtp-connect' };
+        return {
+          transport: 'smtp',
+          configured: true,
+          reachable: false,
+          stage: 'smtp-connect',
+        };
       }
     }
-    return { transport: 'none', configured: false, reachable: false, stage: 'not-configured' };
+    return {
+      transport: 'none',
+      configured: false,
+      reachable: false,
+      stage: 'not-configured',
+    };
   }
 
   /** R50 — true when the Gmail API transport is fully configured. */
@@ -240,19 +269,16 @@ export class MailerService {
     ) {
       return this.gmailAccessToken.token;
     }
-    const res = await this.gmailFetch(
-      'https://oauth2.googleapis.com/token',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'refresh_token',
-          client_id: this.gmailClientId as string,
-          client_secret: this.gmailClientSecret as string,
-          refresh_token: this.gmailRefreshToken as string,
-        }).toString(),
-      },
-    );
+    const res = await this.gmailFetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: this.gmailClientId as string,
+        client_secret: this.gmailClientSecret as string,
+        refresh_token: this.gmailRefreshToken as string,
+      }).toString(),
+    });
     if (!res.ok) {
       throw new Error(`Gmail API token refresh failed: HTTP ${res.status}`);
     }
@@ -391,10 +417,16 @@ export class MailerService {
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
     const reset = kind === 'password_reset';
     if (isProductionLike() && isUndeliverableEmailDomain(email)) {
-      this.log.warn(`activation email suppressed for undeliverable domain: ${redactLogString(email)}`);
-      throw new ServiceUnavailableException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
+      this.log.warn(
+        `activation email suppressed for undeliverable domain: ${redactLogString(email)}`,
+      );
+      throw new ServiceUnavailableException(
+        'البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل',
+      );
     }
-    const subject = reset ? 'كود إعادة تعيين كلمة المرور في منصة ديرب نجم' : 'كود تفعيل حسابك في منصة ديرب نجم';
+    const subject = reset
+      ? 'كود إعادة تعيين كلمة المرور في منصة ديرب نجم'
+      : 'كود تفعيل حسابك في منصة ديرب نجم';
     const text =
       `أهلًا ${fullName || 'بك'}،\n\n` +
       (reset
@@ -432,7 +464,9 @@ export class MailerService {
       try {
         await this.sendViaGmailApi(email, subject, text, html);
       } catch (e) {
-        this.log.warn(`activation email via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`);
+        this.log.warn(
+          `activation email via Gmail API failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
+        );
         throw new ServiceUnavailableException(
           reset
             ? 'تعذّر إرسال كود إعادة تعيين كلمة المرور — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية'
@@ -440,7 +474,9 @@ export class MailerService {
         );
       }
       // Log the recipient only — never the code.
-      this.log.log(`activation email sent via Gmail API to ${redactLogString(email)}`);
+      this.log.log(
+        `activation email sent via Gmail API to ${redactLogString(email)}`,
+      );
       return { sent: true, transport: 'gmail-api' };
     }
 
@@ -456,7 +492,9 @@ export class MailerService {
           html,
         });
       } catch (e) {
-        this.log.warn(`activation email via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`);
+        this.log.warn(
+          `activation email via SMTP failed for ${redactLogString(email)}: ${redactLogString((e as Error)?.message ?? 'unknown error')}`,
+        );
         throw new ServiceUnavailableException(
           reset
             ? 'تعذّر إرسال كود إعادة تعيين كلمة المرور — خدمة البريد مش متاحة دلوقتي؛ حاول مرة أخرى بعد شوية'
@@ -464,7 +502,9 @@ export class MailerService {
         );
       }
       // Log the recipient only — never the code.
-      this.log.log(`activation email sent via SMTP to ${redactLogString(email)}`);
+      this.log.log(
+        `activation email sent via SMTP to ${redactLogString(email)}`,
+      );
       return { sent: true, transport: 'smtp' };
     }
 
@@ -475,7 +515,9 @@ export class MailerService {
     // written to a readable file on a live-shaped deploy.
     if (!testAffordancesAllowed()) {
       throw new ServiceUnavailableException(
-        reset ? 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت كود إعادة التعيين دلوقتي، كلّم إدارة المنصة' : 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
+        reset
+          ? 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت كود إعادة التعيين دلوقتي، كلّم إدارة المنصة'
+          : 'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
       );
     }
 
@@ -491,7 +533,9 @@ export class MailerService {
       path.join(this.outboxDir, 'outbox.jsonl'),
       JSON.stringify(entry) + '\n',
     );
-    this.log.log(`activation email written to file outbox for ${redactLogString(email)}`);
+    this.log.log(
+      `activation email written to file outbox for ${redactLogString(email)}`,
+    );
     return { sent: true, transport: 'file' };
   }
 

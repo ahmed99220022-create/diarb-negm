@@ -63,11 +63,18 @@ export interface DeliveryCodeState {
 
 /** A code is usable only while it is set, unused, unexpired, and
  *  under the attempt budget. */
-export function deliveryCodeActive(d: DeliveryCodeState, now = new Date()): boolean {
+export function deliveryCodeActive(
+  d: DeliveryCodeState,
+  now = new Date(),
+): boolean {
   if (!d.deliveryCode || !isDeliveryCodeFormat(d.deliveryCode)) return false;
   if (d.deliveryCodeUsedAt) return false;
   if ((d.deliveryCodeAttempts ?? 0) >= DELIVERY_CODE_MAX_ATTEMPTS) return false;
-  if (d.deliveryCodeExpiresAt && new Date(d.deliveryCodeExpiresAt).getTime() <= now.getTime()) return false;
+  if (
+    d.deliveryCodeExpiresAt &&
+    new Date(d.deliveryCodeExpiresAt).getTime() <= now.getTime()
+  )
+    return false;
   return true;
 }
 

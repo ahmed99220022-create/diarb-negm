@@ -52,7 +52,8 @@ export function shiftMonthKey(yyyyMm: string, n: number): string {
  *  الشهر الهدف (31 يناير + شهر = 28 فبراير). «شهر من ضغطة تم
  *  الاستلام» يعني هذا التاريخ بالذات، لا أول الشهر ولا آخره. */
 export function addCalendarMonth(d: Date | string, n = 1): string {
-  const dt = typeof d === 'string' ? new Date(d.length > 10 ? d : d + 'T00:00:00') : d;
+  const dt =
+    typeof d === 'string' ? new Date(d.length > 10 ? d : d + 'T00:00:00') : d;
   const y = dt.getFullYear();
   const m = dt.getMonth();
   const day = dt.getDate();
@@ -87,19 +88,41 @@ export function calendarDayDiff(fromDay: string, toDay: string): number {
  *  explicit zone: correct even if the process TZ pinning (main.ts)
  *  is missing (scripts/tests — TZ-08), unlike local getters, and
  *  never the UTC day (00:30 Cairo is still «yesterday» in UTC). */
-export function cairoDayStr(d: Date | string | null | undefined): string | null {
+export function cairoDayStr(
+  d: Date | string | null | undefined,
+): string | null {
   return dayStrInTz(d, 'Africa/Cairo');
 }
 
 const cairoPartsFmt = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  timeZone: 'Africa/Cairo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
 });
-function cairoWallParts(instant: Date): { y: number; m: number; d: number; hh: number; mm: number; ss: number } {
+function cairoWallParts(instant: Date): {
+  y: number;
+  m: number;
+  d: number;
+  hh: number;
+  mm: number;
+  ss: number;
+} {
   const parts = Object.fromEntries(
     cairoPartsFmt.formatToParts(instant).map((p) => [p.type, Number(p.value)]),
   );
-  return { y: parts.year, m: parts.month, d: parts.day, hh: parts.hour % 24, mm: parts.minute, ss: parts.second };
+  return {
+    y: parts.year,
+    m: parts.month,
+    d: parts.day,
+    hh: parts.hour % 24,
+    mm: parts.minute,
+    ss: parts.second,
+  };
 }
 /** Instant at which Cairo wall-clock midnight STARTS `day`
  *  ('YYYY-MM-DD'). On the spring-forward day midnight does not
@@ -113,7 +136,9 @@ export function cairoDayStartInstant(day: string): Date {
   const seen: number[] = [];
   for (let i = 0; i < 4; i++) {
     const p = cairoWallParts(new Date(candidate));
-    const offset = Date.UTC(p.y, p.m - 1, p.d, p.hh, p.mm, p.ss) - Math.floor(candidate / 1000) * 1000;
+    const offset =
+      Date.UTC(p.y, p.m - 1, p.d, p.hh, p.mm, p.ss) -
+      Math.floor(candidate / 1000) * 1000;
     const next = wallAsUtc - offset;
     if (next === candidate) return new Date(candidate);
     seen.push(next);
@@ -156,7 +181,10 @@ export function msUntilNextCairoMidnight(now: Date): number {
  *  the local-getter day (Cairo in the app) so a bad client value can
  *  never break the grant. Lives here (not common.ts) so it stays
  *  unit-testable under jest. */
-export function dayStrInTz(d: Date | string | null | undefined, tz?: string | null): string | null {
+export function dayStrInTz(
+  d: Date | string | null | undefined,
+  tz?: string | null,
+): string | null {
   const localDay = (): string | null => {
     if (d == null) return null;
     if (typeof d === 'string') {
@@ -166,12 +194,18 @@ export function dayStrInTz(d: Date | string | null | undefined, tz?: string | nu
     if (d instanceof Date) return localDayOf(d);
     return String(d).slice(0, 10);
   };
-  const localDayOf = (dt: Date): string | null => (isNaN(dt.getTime()) ? null : dateKey(dt));
+  const localDayOf = (dt: Date): string | null =>
+    isNaN(dt.getTime()) ? null : dateKey(dt);
   if (!tz || typeof tz !== 'string') return localDay();
   const instant = d instanceof Date ? d : d == null ? null : new Date(d);
   if (instant == null || isNaN(instant.getTime())) return localDay();
   try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(instant);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(instant);
   } catch {
     return localDay();
   }

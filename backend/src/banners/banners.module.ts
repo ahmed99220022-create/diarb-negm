@@ -7,24 +7,50 @@
 // guests (the home page), an owner-only full list for the admin tab, and
 // owner-only writes. No payment, no fees.
 import {
-  Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body,
-  UseGuards, NotFoundException, ForbiddenException, ValidationPipe, Optional,
+  Module,
+  Injectable,
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Param,
+  Body,
+  UseGuards,
+  NotFoundException,
+  ForbiddenException,
+  ValidationPipe,
+  Optional,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, MinLength, Max, MaxLength, Matches } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsNumber,
+  IsBoolean,
+  MinLength,
+  Max,
+  MaxLength,
+  Matches,
+} from 'class-validator';
 import { Banner, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import {
+  PermissionsGuard,
+  RequirePermissions,
+  assertOwnerOrGranted,
+} from '../rbac';
 import { pickAllowed } from '../update-whitelist';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateBannerDto {
   @IsString() @MinLength(1) @MaxLength(255) title!: string;
@@ -45,10 +71,18 @@ export class UpdateBannerDto {
 
 function presentBanner(b: Banner) {
   return {
-    id: b.id, title: b.title, titleAr: b.titleAr ?? null, titleEn: b.titleEn ?? null,
-    text: b.text, textAr: b.textAr ?? null, textEn: b.textEn ?? null, color: b.color,
-    active: b.active, sortOrder: b.sortOrder,
-    createdAt: b.createdAt, updatedAt: b.updatedAt,
+    id: b.id,
+    title: b.title,
+    titleAr: b.titleAr ?? null,
+    titleEn: b.titleEn ?? null,
+    text: b.text,
+    textAr: b.textAr ?? null,
+    textEn: b.textEn ?? null,
+    color: b.color,
+    active: b.active,
+    sortOrder: b.sortOrder,
+    createdAt: b.createdAt,
+    updatedAt: b.updatedAt,
   };
 }
 
@@ -63,16 +97,19 @@ export class BannersService {
 
   /** Public home read: active banners only, in display order. */
   listActive() {
-    return this.banners.find({
-      where: { active: true },
-      order: { sortOrder: 'ASC', createdAt: 'ASC' },
-      take: 50, // سقف أمان: بانرات الرئيسية قائمة صغيرة بطبيعتها
-    }).then((rows) => rows.map(presentBanner));
+    return this.banners
+      .find({
+        where: { active: true },
+        order: { sortOrder: 'ASC', createdAt: 'ASC' },
+        take: 50, // سقف أمان: بانرات الرئيسية قائمة صغيرة بطبيعتها
+      })
+      .then((rows) => rows.map(presentBanner));
   }
 
   /** Owner admin list: everything, including hidden banners. */
   listAll() {
-    return this.banners.find({ order: { sortOrder: 'ASC', createdAt: 'ASC' }, take: 200 })
+    return this.banners
+      .find({ order: { sortOrder: 'ASC', createdAt: 'ASC' }, take: 200 })
       .then((rows) => rows.map(presentBanner));
   }
 
@@ -88,14 +125,23 @@ export class BannersService {
   }
 
   async update(id: string, rawDto: UpdateBannerDto) {
-    const dto = pickAllowed(rawDto, ['title', 'text', 'color', 'sortOrder', 'active']);
+    const dto = pickAllowed(rawDto, [
+      'title',
+      'text',
+      'color',
+      'sortOrder',
+      'active',
+    ]);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('البانر غير موجود');
     const b = await this.banners.findOne({ where: { id } });
     if (!b) throw new NotFoundException('البانر غير موجود');
     if (dto.title !== undefined) b.title = dto.title.trim();
     if (dto.text !== undefined) b.text = dto.text.trim();
-    if (dto.color !== undefined) b.color = /^#[0-9a-fA-F]{6}$/.test(dto.color ?? '') ? dto.color : '#11603f';
+    if (dto.color !== undefined)
+      b.color = /^#[0-9a-fA-F]{6}$/.test(dto.color ?? '')
+        ? dto.color
+        : '#11603f';
     if (dto.sortOrder !== undefined) b.sortOrder = dto.sortOrder;
     if (dto.active !== undefined) b.active = dto.active;
     return presentBanner(await this.banners.save(b));
@@ -119,11 +165,17 @@ export class BannersService {
     const b = await this.banners.findOne({ where: { id } });
     if (!b) throw new NotFoundException('البانر غير موجود');
     await this.banners.remove(b);
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: dbUser?.fullName ?? null,
-      action: 'banner.deleted', resourceType: 'banner', resourceId: id,
-      resourceName: b.title, details: { title: b.title },
-    }));
+    await this.audit.save(
+      this.audit.create({
+        actorId: user.id,
+        actorName: dbUser?.fullName ?? null,
+        action: 'banner.deleted',
+        resourceType: 'banner',
+        resourceId: id,
+        resourceName: b.title,
+        details: { title: b.title },
+      }),
+    );
     return { deleted: true };
   }
 }
@@ -132,23 +184,42 @@ export class BannersService {
 export class BannersController {
   constructor(private svc: BannersService) {}
 
-  @Get() list() { return this.svc.listActive(); }
+  @Get() list() {
+    return this.svc.listActive();
+  }
 
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Get('admin') listAdmin() { return this.svc.listAll(); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Get('admin')
+  listAdmin() {
+    return this.svc.listAll();
+  }
 
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Post() create(@CurrentUser() _u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateBannerDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Post()
+  create(
+    @CurrentUser() _u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CreateBannerDto,
+  ) {
     return this.svc.create(dto);
   }
 
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() _u: AuthedUser, @Body() dto: UpdateBannerDto) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Patch(':id')
+  update(
+    @Param('id') id: string,
+    @CurrentUser() _u: AuthedUser,
+    @Body() dto: UpdateBannerDto,
+  ) {
     return this.svc.update(id, dto);
   }
 
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('ads.manage')
+  @Delete(':id')
+  remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.remove(id, u);
   }
 }

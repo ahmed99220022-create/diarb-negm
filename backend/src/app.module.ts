@@ -3,7 +3,17 @@
 // synchronize is DEV ONLY — production schema is owned by
 // backend/migrations/run-all.sh (see src/db-config.ts: production-like
 // envs default synchronize OFF and need a double opt-in to re-enable).
-import { Module, Controller, Get, Optional, Inject, ServiceUnavailableException, NotFoundException, Headers, Header } from '@nestjs/common';
+import {
+  Module,
+  Controller,
+  Get,
+  Optional,
+  Inject,
+  ServiceUnavailableException,
+  NotFoundException,
+  Headers,
+  Header,
+} from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
@@ -38,14 +48,19 @@ import { BackupModule } from './backup/backup.module';
 import { OwnerOptionsModule } from './owner-options.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
 import {
-  collectGauges, metricsAccessAllowed, observabilitySnapshot,
-  renderPrometheusMetrics, redactLogString } from './observability';
+  collectGauges,
+  metricsAccessAllowed,
+  observabilitySnapshot,
+  renderPrometheusMetrics,
+  redactLogString,
+} from './observability';
 
 // Global-scale: PgBouncer-ready pool (defaults = e3d8303 values).
 // (observabilitySnapshot import dropped by final-gate-observability:
 // counters are exposed via HostingService, not public /health.)
 const dbPool = resolveDbPoolConfig();
-for (const w of dbPool.warnings) console.warn(`[db-pool] ${redactLogString(w)}`);
+for (const w of dbPool.warnings)
+  console.warn(`[db-pool] ${redactLogString(w)}`);
 // D1: one visible budget line every boot — the check used to be
 // silent unless DB_POOL_CEILING+DB_REPLICAS were both set by hand,
 // so default max=10/replica vs the Supabase session-pooler ceiling
@@ -55,11 +70,12 @@ for (const w of dbPool.warnings) console.warn(`[db-pool] ${redactLogString(w)}`)
   const b = dbPool.budget;
   console.log(
     `[db-pool] budget: replicas(${b.replicas}${b.replicasAssumed ? ' assumed — set DB_REPLICAS if >1' : ''}) ` +
-    `x max(${dbPool.max}) + boot reserve(${b.bootReserve}) + scheduler-lock reserve(${b.schedulerLockReserve}) ` +
-    `= ${b.total}` +
-    (b.ceiling > 0
-      ? ` / ceiling(${b.ceiling}, ${b.ceilingSource}), headroom ${b.headroom}`
-      : ' / ceiling unknown (set DB_POOL_CEILING to enable the check)'));
+      `x max(${dbPool.max}) + boot reserve(${b.bootReserve}) + scheduler-lock reserve(${b.schedulerLockReserve}) ` +
+      `= ${b.total}` +
+      (b.ceiling > 0
+        ? ` / ceiling(${b.ceiling}, ${b.ceilingSource}), headroom ${b.headroom}`
+        : ' / ceiling unknown (set DB_POOL_CEILING to enable the check)'),
+  );
 }
 /** R56-F2b: identify the running build in /health. Railway injects
  *  RAILWAY_GIT_COMMIT_SHA on GitHub-triggered deploys and always
@@ -71,7 +87,10 @@ for (const w of dbPool.warnings) console.warn(`[db-pool] ${redactLogString(w)}`)
  *  response could confirm the new deployment was serving. The commit is
  *  truncated to 12 chars; no secret is ever exposed here. */
 export function healthBuildInfo(): {
-  commit: string; branch?: string; deployment?: string; environment?: string;
+  commit: string;
+  branch?: string;
+  deployment?: string;
+  environment?: string;
 } {
   const sha =
     process.env.RAILWAY_GIT_COMMIT_SHA ??
@@ -79,11 +98,17 @@ export function healthBuildInfo(): {
     process.env.GIT_COMMIT_SHA ??
     '';
   const info: {
-    commit: string; branch?: string; deployment?: string; environment?: string;
+    commit: string;
+    branch?: string;
+    deployment?: string;
+    environment?: string;
   } = { commit: sha ? sha.slice(0, 12) : 'unknown' };
-  if (process.env.RAILWAY_GIT_BRANCH) info.branch = process.env.RAILWAY_GIT_BRANCH;
-  if (process.env.RAILWAY_DEPLOYMENT_ID) info.deployment = process.env.RAILWAY_DEPLOYMENT_ID;
-  if (process.env.RAILWAY_ENVIRONMENT_NAME) info.environment = process.env.RAILWAY_ENVIRONMENT_NAME;
+  if (process.env.RAILWAY_GIT_BRANCH)
+    info.branch = process.env.RAILWAY_GIT_BRANCH;
+  if (process.env.RAILWAY_DEPLOYMENT_ID)
+    info.deployment = process.env.RAILWAY_DEPLOYMENT_ID;
+  if (process.env.RAILWAY_ENVIRONMENT_NAME)
+    info.environment = process.env.RAILWAY_ENVIRONMENT_NAME;
   return info;
 }
 
@@ -104,7 +129,8 @@ export class HealthController {
    *  restart the instance; liveness stays /health. */
   @Get('health/ready')
   async ready() {
-    if (!this.ds) throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
+    if (!this.ds)
+      throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
@@ -134,7 +160,9 @@ export class HealthController {
       throw new NotFoundException();
     }
     return renderPrometheusMetrics(
-      observabilitySnapshot(), await collectGauges());
+      observabilitySnapshot(),
+      await collectGauges(),
+    );
   }
   @Get()
   root() {
@@ -205,7 +233,10 @@ export class HealthController {
       // counting / slow-endpoint diagnosis). Off by default; never on live.
       // SQL logging never in production-like envs (assertProductionConfig
       // also refuses DB_LOGGING=true there) — queries can carry PII.
-      logging: process.env.DB_LOGGING === 'true' && !isProductionLike() ? ['query', 'error'] : false,
+      logging:
+        process.env.DB_LOGGING === 'true' && !isProductionLike()
+          ? ['query', 'error']
+          : false,
     }),
     AuthModule,
     CatalogModule,

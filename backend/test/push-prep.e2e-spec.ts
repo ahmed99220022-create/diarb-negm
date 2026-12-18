@@ -18,7 +18,134 @@
 // بيفشل/يُحذف عند FCM من غير ما يوصل لجهاز حقيقي.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+// Typed view of the JSON this spec reads over HTTP. parseApiBody
+// validates every field the spec relies on (present fields must
+// have the declared type; a mismatch fails the test loudly
+// instead of flowing through as `any`), and returns the payload
+// itself so array/object shape assertions stay honest.
+interface ApiRow {
+  [key: string]: unknown;
+  configured?: boolean;
+  endpoint?: string;
+  failed?: number;
+  pruned?: boolean;
+  publicKey?: string | null;
+  removed?: boolean;
+  results?: ApiRow[];
+  sent?: number;
+  status?: string;
+  subscribed?: boolean;
+  subscriptions?: number;
+}
+interface ApiBody extends Array<ApiRow>, ApiRow {
+  token?: string;
+  code?: string;
+}
+const API_FIELD_KINDS: Record<string, string[]> = {
+  boolean: ['configured', 'pruned', 'removed', 'subscribed'],
+  nullableString: ['publicKey'],
+  number: ['failed', 'sent', 'subscriptions'],
+  rows: ['results'],
+  string: ['code', 'endpoint', 'status', 'token'],
+};
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
+  for (const [kind, names] of Object.entries(API_FIELD_KINDS)) {
+    for (const name of names) {
+      if (!top && (name === 'token' || name === 'code')) continue;
+      const value = record[name];
+      if (value === undefined || kind === 'unknown') continue;
+      const bad = (want: string): TypeError =>
+        new TypeError(`API field ${name}: expected ${want}`);
+      switch (kind) {
+        case 'string':
+          if (typeof value !== 'string') throw bad('string');
+          break;
+        case 'nullableString':
+          if (value !== null && typeof value !== 'string')
+            throw bad('string | null');
+          break;
+        case 'number':
+          if (typeof value !== 'number') throw bad('number');
+          break;
+        case 'numeric':
+          if (typeof value !== 'number' && typeof value !== 'string')
+            throw bad('number | string');
+          break;
+        case 'nullableNumeric':
+          if (
+            value !== null &&
+            typeof value !== 'number' &&
+            typeof value !== 'string'
+          )
+            throw bad('number | string | null');
+          break;
+        case 'nullableNumber':
+          if (value !== null && typeof value !== 'number')
+            throw bad('number | null');
+          break;
+        case 'boolean':
+          if (typeof value !== 'boolean') throw bad('boolean');
+          break;
+        case 'message':
+          if (
+            typeof value !== 'string' &&
+            !(Array.isArray(value) && value.every((v) => typeof v === 'string'))
+          )
+            throw bad('string | string[]');
+          break;
+        case 'strings':
+          if (
+            !Array.isArray(value) ||
+            !value.every((v) => typeof v === 'string')
+          )
+            throw bad('string[]');
+          break;
+        case 'rows':
+          if (!Array.isArray(value)) throw bad('array');
+          for (const row of value) {
+            if (!isRecord(row)) throw bad('array of objects');
+            checkApiRecord(row, false);
+          }
+          break;
+        case 'record':
+          if (value !== null) {
+            if (!isRecord(value)) throw bad('object | null');
+            checkApiRecord(value, false);
+          }
+          break;
+        case 'sections':
+          if (!isRecord(value)) throw bad('object');
+          for (const v of Object.values(value))
+            if (typeof v !== 'number') throw bad('Record<string, number>');
+          break;
+      }
+    }
+  }
+}
+function parseApiBody(value: unknown): ApiBody {
+  if (Array.isArray(value)) {
+    for (const row of value) {
+      if (!isRecord(row)) throw new TypeError('API list row: expected object');
+      checkApiRecord(row, false);
+    }
+    return value as ApiBody;
+  }
+  if (isRecord(value)) {
+    checkApiRecord(value, true);
+    return value as ApiBody;
+  }
+  return parseApiBody({});
+}
+
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -27,19 +154,24 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body };
+  const body: unknown = await res.json().catch(() => ({}));
+  return { status: res.status, body: parseApiBody(body) };
 }
 
 let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'Push prep test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'Push prep test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return { token: v.body.token as string };
@@ -76,7 +208,11 @@ describe('Push prep hooks (PUSH-PREP)', () => {
   it('push endpoints require auth', async () => {
     for (const [method, path, payload] of [
       ['POST', '/push/subscriptions', deadEndpoint('noauth')],
-      ['DELETE', '/push/subscriptions', { endpoint: deadEndpoint('noauth').endpoint }],
+      [
+        'DELETE',
+        '/push/subscriptions',
+        { endpoint: deadEndpoint('noauth').endpoint },
+      ],
       ['GET', '/push/subscriptions', undefined],
       ['POST', '/push/test', {}],
     ] as const) {
@@ -88,7 +224,12 @@ describe('Push prep hooks (PUSH-PREP)', () => {
   it('unconfigured backend answers 503 push-not-configured (or the flow runs when configured)', async () => {
     if (configured) return; // covered by the flow tests below
     const { token } = await freshCustomer();
-    const sub = await req('POST', '/push/subscriptions', token, deadEndpoint('unconf'));
+    const sub = await req(
+      'POST',
+      '/push/subscriptions',
+      token,
+      deadEndpoint('unconf'),
+    );
     expect(sub.status).toBe(503);
     expect(sub.body.code).toBe('push-not-configured');
     const test = await req('POST', '/push/test', token, {});
@@ -107,7 +248,8 @@ describe('Push prep hooks (PUSH-PREP)', () => {
 
     // SSRF: نقطة نهاية داخلية تُرفض 400 حتى مع VAPID مهيأ.
     const ssrf = await req('POST', '/push/subscriptions', a.token, {
-      ...epA, endpoint: 'https://169.254.169.254/latest/meta-data/',
+      ...epA,
+      endpoint: 'https://169.254.169.254/latest/meta-data/',
     });
     expect(ssrf.status).toBe(400);
 
@@ -135,17 +277,19 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     expect(test.body.subscriptions).toBe(1);
     expect(test.body.sent).toBe(0);
     expect(test.body.failed).toBe(1);
-    expect(test.body.results[0].endpoint).toBe(epA.endpoint);
+    expect(test.body.results?.[0]?.endpoint).toBe(epA.endpoint);
     // FCM بيرد 404/410 للتوكن الوهمي فالصف يتحذف (pruned) — أو
     // الشبكة مقفولة فيفشل الإرسال بس. الاتنين مقبولين هنا.
-    expect([undefined, true]).toContain(test.body.results[0].pruned);
+    expect([undefined, true]).toContain(test.body.results?.[0]?.pruned);
 
     // الإرسال التجريبي ممكن يكون حذف صف A (404 من FCM) — أعده
     // عشان خطوات إلغاء الاشتراك تحت تفضل حتمية.
     await req('POST', '/push/subscriptions', a.token, epA);
 
     // Unsubscribe with the OTHER user's endpoint removes nothing.
-    const wrongDel = await req('DELETE', '/push/subscriptions', a.token, { endpoint: epB.endpoint });
+    const wrongDel = await req('DELETE', '/push/subscriptions', a.token, {
+      endpoint: epB.endpoint,
+    });
     expect([200, 201]).toContain(wrongDel.status);
     expect(wrongDel.body.removed).toBe(false);
     const stillThere = await req('GET', '/push/subscriptions', a.token);
@@ -153,11 +297,18 @@ describe('Push prep hooks (PUSH-PREP)', () => {
 
     // Unsubscribe with the own endpoint removes it; the test push then
     // reports zero subscriptions (the plan's «لا توجد أجهزة مسجّلة»).
-    const del = await req('DELETE', '/push/subscriptions', a.token, { endpoint: epA.endpoint });
+    const del = await req('DELETE', '/push/subscriptions', a.token, {
+      endpoint: epA.endpoint,
+    });
     expect(del.body.removed).toBe(true);
     const empty = await req('GET', '/push/subscriptions', a.token);
     expect(empty.body).toHaveLength(0);
     const testAfter = await req('POST', '/push/test', a.token, {});
-    expect(testAfter.body).toEqual({ subscriptions: 0, sent: 0, failed: 0, results: [] });
+    expect(testAfter.body).toEqual({
+      subscriptions: 0,
+      sent: 0,
+      failed: 0,
+      results: [],
+    });
   });
 });

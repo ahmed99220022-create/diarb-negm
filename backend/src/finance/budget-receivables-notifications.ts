@@ -77,52 +77,84 @@ export function addDays(day: string, n: number): string {
 /** نطاق هوية الطرف: التاجر/العميل/المندوب/الموظف معرّفات في جداول
  *  مختلفة، والمنصة (الدائن/المدين حين يكون الطرف هو المنصة نفسها)
  *  تُترجم إلى المالك (كل admin نشط) عند الإرسال. */
-export type ReceivablePartyDomain = 'vendor' | 'customer' | 'courier' | 'employee' | 'platform';
-export interface ReceivablePartyRef { domain: ReceivablePartyDomain; id: string | null; }
+export type ReceivablePartyDomain =
+  'vendor' | 'customer' | 'courier' | 'employee' | 'platform';
+export interface ReceivablePartyRef {
+  domain: ReceivablePartyDomain;
+  id: string | null;
+}
 
 /** طرفا البند من نوعه: المدين والدائن — معرّفا البند (debtorId /
 // creditorId) يعيشان في نطاق نوع البند: debtorId للتاجر هو Vendor.id،
 // وللعميل هو User.id، وللمندوب هو Courier.id، وللموظف هو Employee.id.
 // المنصة طرفها id = null دائمًا (يُترجم للمالك عند الإرسال). */
 export function receivableNotifyParties(item: ReceivableItem): {
-  debtor: ReceivablePartyRef; creditor: ReceivablePartyRef;
+  debtor: ReceivablePartyRef;
+  creditor: ReceivablePartyRef;
 } {
   switch (item.kind) {
     case 'subscription':
       // التاجر مدين للمنصة بالاشتراك.
-      return { debtor: { domain: 'vendor', id: item.debtorId }, creditor: { domain: 'platform', id: null } };
+      return {
+        debtor: { domain: 'vendor', id: item.debtorId },
+        creditor: { domain: 'platform', id: null },
+      };
     case 'installment':
       // العميل مدين للتاجر بباقي القسط.
-      return { debtor: { domain: 'customer', id: item.debtorId }, creditor: { domain: 'vendor', id: item.creditorId } };
+      return {
+        debtor: { domain: 'customer', id: item.debtorId },
+        creditor: { domain: 'vendor', id: item.creditorId },
+      };
     case 'delivery_company':
       // المندوب/شركته مدين للتاجر بالنقدية بحوزته.
-      return { debtor: { domain: 'courier', id: item.debtorId }, creditor: { domain: 'vendor', id: item.creditorId } };
+      return {
+        debtor: { domain: 'courier', id: item.debtorId },
+        creditor: { domain: 'vendor', id: item.creditorId },
+      };
     case 'refund':
       // التاجر مدين للعميل بالمسترد.
-      return { debtor: { domain: 'vendor', id: item.debtorId }, creditor: { domain: 'customer', id: item.creditorId } };
+      return {
+        debtor: { domain: 'vendor', id: item.debtorId },
+        creditor: { domain: 'customer', id: item.creditorId },
+      };
     case 'employee_commission':
       // المنصة مدينة للموظف بالعمولة.
-      return { debtor: { domain: 'platform', id: null }, creditor: { domain: 'employee', id: item.creditorId } };
+      return {
+        debtor: { domain: 'platform', id: null },
+        creditor: { domain: 'employee', id: item.creditorId },
+      };
     case 'salary_rent':
       // المنصة مدينة بالراتب/الإيجار — بلا طرف خارجي.
-      return { debtor: { domain: 'platform', id: null }, creditor: { domain: 'platform', id: null } };
+      return {
+        debtor: { domain: 'platform', id: null },
+        creditor: { domain: 'platform', id: null },
+      };
     case 'settlement':
       // المنصة مدينة للتاجر بالتسوية.
-      return { debtor: { domain: 'platform', id: null }, creditor: { domain: 'vendor', id: item.creditorId } };
+      return {
+        debtor: { domain: 'platform', id: null },
+        creditor: { domain: 'vendor', id: item.creditorId },
+      };
   }
 }
 
 // ---- عناوين ونصوص الإشعار (عربية) ----
 
 /** عنوان الإشعار داخل التطبيق لمستوى ما. */
-export function receivableAlertTitleAr(level: ReceivableNotifyLevel, item: ReceivableItem): string {
+export function receivableAlertTitleAr(
+  level: ReceivableNotifyLevel,
+  item: ReceivableItem,
+): string {
   const kind = RECEIVABLE_KIND_AR[item.kind];
   if (level === 'overdue') return `مستحق متأخر: ${kind} — ${item.label}`;
   return `مستحق يقترب موعده: ${kind} — ${item.label}`;
 }
 
 /** نص الإشعار داخل التطبيق: المبلغ + تاريخ الاستحقاق + الطرفان. */
-export function receivableAlertBodyAr(level: ReceivableNotifyLevel, item: ReceivableItem): string {
+export function receivableAlertBodyAr(
+  level: ReceivableNotifyLevel,
+  item: ReceivableItem,
+): string {
   const amount = moneyAr(item.amount);
   const due = item.dueDate ? dateAr(item.dueDate) : '—';
   const debtor = item.debtorName ?? '—';

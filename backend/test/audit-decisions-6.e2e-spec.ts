@@ -3,15 +3,53 @@
 // F-A3 مستحق معلّق سطر منفصل + C2 تسميات الإيراد +
 // قرار 5 العمولة على المحصّل بس + قرار 6 تأكيد الإيصال
 // للمالك/التاجر بس (بلا كود — إثبات سلوك فقط).
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  amount: number;
+  body: string;
+  code: string;
+  commissions: number;
+  csv: string;
+  floor: string;
+  id: string;
+  nameAr: string;
+  not: string;
+  note: string;
+  onlinePayableTotal: number;
+  owed: number;
+  ownerToken: string;
+  paymentStatus: string;
+  pendingOwed: number;
+  phone: string;
+  product: ApiRow;
+  random: string;
+  refunds: number;
+  refundsOwed: number;
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+  totals: ApiRow;
+  vendors: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
-async function req(method: string, path: string, token?: string, payload?: unknown) {
+async function req(
+  method: string,
+  path: string,
+  token?: string,
+  payload?: unknown,
+) {
   const res = await fetch(BASE + path, {
     method,
     headers: {
@@ -20,20 +58,21 @@ async function req(method: string, path: string, token?: string, payload?: unkno
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
-  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
+  if (!ownerPassword)
+    throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -43,32 +82,43 @@ function seedPassword(): string {
 }
 
 async function seedLogin(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: seedPassword(),
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
 async function freshUser() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'AD ستة test user عام',
+    phone,
+    password: 'TestPass2026!',
+    fullName: 'AD ستة test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
   expect(body.id).toBeTruthy();
-  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
+  const v = await req('POST', '/auth/verify-phone', undefined, {
+    phone,
+    code: body.code,
+  });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 async function login(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: 'TestPass2026!' });
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone,
+    password: 'TestPass2026!',
+  });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -78,20 +128,28 @@ function uniqName(prefix: string) {
 
 describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / receipt-confirmation', () => {
   let admin: string;
-  let govCat: any;
-  let newsCat: any;
-  let estateCat: any;
-  let restCat: any;
+  let govCat: ApiRow;
+  let newsCat: ApiRow;
+  let estateCat: ApiRow;
+  let restCat: ApiRow;
   let customer: { token: string };
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    govCat = (cats.body as any[]).find((c) => c.slug === 'government');
-    newsCat = (cats.body as any[]).find((c) => c.slug === 'news');
-    estateCat = (cats.body as any[]).find((c) => c.slug === 'real-estate');
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    govCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'government',
+    ) as ApiRow;
+    newsCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'news',
+    ) as ApiRow;
+    estateCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'real-estate',
+    ) as ApiRow;
+    restCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'restaurants',
+    ) as ApiRow;
     expect(govCat).toBeTruthy();
     expect(newsCat).toBeTruthy();
     expect(estateCat).toBeTruthy();
@@ -103,21 +161,35 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     const list = await req('GET', '/vendors', admin);
     expect(list.status).toBe(200);
     const rows = Array.isArray(list.body) ? list.body : list.body.vendors;
-    const v = (rows as any[]).find((row) => row.nameAr === nameAr);
+    const v = (rows as unknown as ApiRow[]).find(
+      (row) => row.nameAr === nameAr,
+    ) as ApiRow;
     expect(v).toBeTruthy();
     return v;
   }
 
-  async function makeProduct(ownerToken: string, vendorId: string, price: number, categoryId: string) {
-    return req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
-      nameAr: uniqName('منتج اختبار'), categoryId, price, stock: 100000,
+  async function makeProduct(
+    ownerToken: string,
+    vendorId: string,
+    price: number,
+    categoryId: string,
+  ) {
+    return req('POST', `/vendors/${vendorId}/products`, ownerToken, {
+      description: 'وصف منتج اختبار',
+      nameAr: uniqName('منتج اختبار'),
+      categoryId,
+      price,
+      stock: 100000,
     });
   }
 
   async function makeOrder(vendorId: string, productId: string) {
     const { status, body } = await req('POST', '/orders', customer.token, {
-      vendorId, items: [{ productId, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      vendorId,
+      items: [{ productId, quantity: 1 }],
+      deliveryType: 'delivery',
+      paymentMethod: 'instapay',
+      place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
@@ -125,19 +197,33 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     return body;
   }
 
-  async function payOrder(order: any, vendorOwnerToken: string) {
-    const sub = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
-      method: 'instapay', receiptNumber: `AD6-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
-      amount: Number(order.onlinePayableTotal ?? order.total),
-    });
+  async function payOrder(order: ApiRow, vendorOwnerToken: string) {
+    const sub = await req(
+      'POST',
+      `/orders/${order.id}/receipt`,
+      customer.token,
+      {
+        method: 'instapay',
+        receiptNumber: `AD6-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
+        amount: Number(order.onlinePayableTotal ?? order.total),
+      },
+    );
     expect([200, 201]).toContain(sub.status);
-    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vendorOwnerToken);
+    const conf = await req(
+      'POST',
+      `/orders/${order.id}/confirm-receipt`,
+      vendorOwnerToken,
+    );
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.paymentStatus).toBe('paid');
   }
 
   async function commissionOwed(vendorId: string) {
-    const d = await req('GET', `/subscriptions/vendor/${vendorId}/commission`, admin);
+    const d = await req(
+      'GET',
+      `/subscriptions/vendor/${vendorId}/commission`,
+      admin,
+    );
     expect(d.status).toBe(200);
     return Number(d.body.owed);
   }
@@ -145,20 +231,42 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
   async function makeCommissionVendor(price: number) {
     const owner = await freshUser();
     const { status, body } = await req('POST', '/vendors', owner.token, {
-      nameAr: uniqName('مطعم عمولة فقط'), categoryId: restCat.id, city: 'ديرب نجم',
-      area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+      nameAr: uniqName('مطعم عمولة فقط'),
+      categoryId: restCat.id,
+      city: 'ديرب نجم',
+      area: 'وسط البلد',
+      lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');
     const appr = await req('POST', `/vendors/${body.id}/approve`, admin, {
-      ownerId: owner.id, revenueModel: 'commission', commissionPercent: 10, categoryId: restCat.id,
+      ownerId: owner.id,
+      revenueModel: 'commission',
+      commissionPercent: 10,
+      categoryId: restCat.id,
     });
     expect([200, 201]).toContain(appr.status);
     const ownerTok = await login(owner.phone);
-    await req('POST', `/subscriptions/vendor/${body.id}/agree-terms`, ownerTok, {});
-    const pd = await req('PATCH', `/vendors/${body.id}/payment-details`, ownerTok, {
-      paymentDetails: { instapay: 'ad6@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
-    });
+    await req(
+      'POST',
+      `/subscriptions/vendor/${body.id}/agree-terms`,
+      ownerTok,
+      {},
+    );
+    const pd = await req(
+      'PATCH',
+      `/vendors/${body.id}/payment-details`,
+      ownerTok,
+      {
+        paymentDetails: {
+          instapay: 'ad6@instapay',
+          instapayName: 'محمد أحمد علي حسن',
+          wallets: { vodafone: '01001234567' },
+          walletNames: { vodafone: 'محمد أحمد علي حسن' },
+        },
+      },
+    );
     expect(pd.status).toBe(200);
     const product = await makeProduct(ownerTok, body.id, price, restCat.id);
     expect([200, 201]).toContain(product.status);
@@ -186,7 +294,12 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     // «ادفع الاشتراك الأول قبل النشر»: التاجر البذري لم يدفع بعد —
     // نفس سماح المالك في three-changes beforeAll، عشان الاختبار
     // يقيس حارس D-16-01 مش بوابة الاشتراك.
-    const allow = await req('POST', `/subscriptions/vendor/${estate.id}/grant-trial`, admin, { days: 365 });
+    const allow = await req(
+      'POST',
+      `/subscriptions/vendor/${estate.id}/grant-trial`,
+      admin,
+      { days: 365 },
+    );
     expect([200, 201]).toContain(allow.status);
     const ownerTok = await seedLogin('01000000010'); // owner2 مالك العقارات
     const res = await makeProduct(ownerTok, estate.id, 250000, estateCat.id);
@@ -199,16 +312,28 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     const order = await makeOrder(v.id, v.product.id);
     // قرار 5 — الإثبات: قبل الدفع لا عمولة متراكمة ولا في التقارير.
     expect(await commissionOwed(v.id)).toBe(0);
-    const countsBefore = await req('GET', '/admin/reports/bookings-counts', admin);
+    const countsBefore = await req(
+      'GET',
+      '/admin/reports/bookings-counts',
+      admin,
+    );
     expect(countsBefore.status).toBe(200);
     expect(Number(countsBefore.body.totals.commissions)).toBe(0);
     // قرار 6 — العميل يحاول تأكيد الإيصال: مرفوض 403 بالتصميم.
-    const denied = await req('POST', `/orders/${order.id}/confirm-receipt`, customer.token);
+    const denied = await req(
+      'POST',
+      `/orders/${order.id}/confirm-receipt`,
+      customer.token,
+    );
     expect(denied.status).toBe(403);
     // التاجر يؤكد الإيصال — بعدها العمولة 10% من 100 = 10.
     await payOrder(order, v.ownerToken);
     expect(await commissionOwed(v.id)).toBeCloseTo(10, 2);
-    const countsAfter = await req('GET', '/admin/reports/bookings-counts', admin);
+    const countsAfter = await req(
+      'GET',
+      '/admin/reports/bookings-counts',
+      admin,
+    );
     expect(Number(countsAfter.body.totals.commissions)).toBeCloseTo(10, 2);
   });
 
@@ -219,7 +344,10 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     // طلب استرداد على الطلب النشط المدفوع — requestRefund نفسه
     // يلغي الطلب وينشئ الطلب pending؛ إلغاء صريح قبله كان سينشئ
     // الطلب أصلًا فيرجع POST /refunds 409 (طلب حي موجود).
-    const rf = await req('POST', '/refunds', customer.token, { orderId: order.id, reason: 'أريد استرداد المبلغ' });
+    const rf = await req('POST', '/refunds', customer.token, {
+      orderId: order.id,
+      reason: 'أريد استرداد المبلغ',
+    });
     expect([200, 201]).toContain(rf.status);
     expect(rf.body.id).toBeTruthy();
     expect(rf.body.status).toBe('pending');

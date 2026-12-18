@@ -35,9 +35,14 @@ async function main() {
   let DataSource, ALL_ENTITIES;
   try {
     ({ DataSource } = require('typeorm'));
-    ({ ALL_ENTITIES } = require(path.join(__dirname, '..', 'dist', 'entities.js')));
+    ({ ALL_ENTITIES } = require(
+      path.join(__dirname, '..', 'dist', 'entities.js'),
+    ));
   } catch (e) {
-    console.error('[schema-drift] cannot load typeorm/dist — run `npm run build` first:', e.message);
+    console.error(
+      '[schema-drift] cannot load typeorm/dist — run `npm run build` first:',
+      e.message,
+    );
     process.exit(2);
   }
   const ds = new DataSource({
@@ -47,7 +52,9 @@ async function main() {
           url: process.env.DATABASE_URL,
           // TLS verification never disabled for a remote DB; set
           // DATABASE_SSL_CA (PEM) for a private-CA provider.
-          ...(/@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(process.env.DATABASE_URL)
+          ...(/@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(
+            process.env.DATABASE_URL,
+          )
             ? {}
             : {
                 ssl: {
@@ -84,18 +91,30 @@ async function main() {
     // ad_campaigns, one DROP COLUMN statement each, nothing else.
     const EXPECTED_ESTATE_DROP =
       /^ALTER TABLE "ad_campaigns" DROP COLUMN "(listingFee|receiptMethod|receiptAmount|receiptStatus|receiptSubmittedAt|receiptConfirmedAt)"$/;
-    const expected = queries.filter((q) => EXPECTED_DROP.test(q) || EXPECTED_ESTATE_DROP.test(q.trim()));
-    const drift = queries.filter((q) => !EXPECTED_DROP.test(q) && !EXPECTED_ESTATE_DROP.test(q.trim()));
+    const expected = queries.filter(
+      (q) => EXPECTED_DROP.test(q) || EXPECTED_ESTATE_DROP.test(q.trim()),
+    );
+    const drift = queries.filter(
+      (q) => !EXPECTED_DROP.test(q) && !EXPECTED_ESTATE_DROP.test(q.trim()),
+    );
     if (expected.length) {
-      console.log(`[schema-drift] ${expected.length} expected hardening object(s) present (synchronize would drop them; migrations own them)`);
+      console.log(
+        `[schema-drift] ${expected.length} expected hardening object(s) present (synchronize would drop them; migrations own them)`,
+      );
     }
     if (drift.length === 0) {
-      console.log('[schema-drift] OK: database schema matches entity metadata (0 drift statements)');
+      console.log(
+        '[schema-drift] OK: database schema matches entity metadata (0 drift statements)',
+      );
       process.exitCode = 0;
     } else {
-      console.error(`[schema-drift] DRIFT: synchronize would run ${drift.length} statement(s):`);
+      console.error(
+        `[schema-drift] DRIFT: synchronize would run ${drift.length} statement(s):`,
+      );
       for (const q of drift) console.error('  ' + q);
-      console.error('[schema-drift] Write/apply a migration for each, then re-run. Do not deploy synchronize-off over drift.');
+      console.error(
+        '[schema-drift] Write/apply a migration for each, then re-run. Do not deploy synchronize-off over drift.',
+      );
       process.exitCode = 1;
     }
   } catch (e) {

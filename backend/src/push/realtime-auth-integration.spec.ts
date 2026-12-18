@@ -11,61 +11,99 @@ import * as bcrypt from 'bcrypt';
 import { RealtimeService } from './push.module';
 import { AuthService } from '../auth/auth.module';
 import { JwtAuthGuard } from '../common';
-import { User, Employee, AuthSession } from '../entities';
+import { User, AuthSession } from '../entities';
 
 const PW = 'Pass2026!x';
 let seq = 0;
 function isNullOp(v: unknown): boolean {
-  return !!v && typeof v === 'object' && (v as { type?: string }).type === 'isNull';
+  return (
+    !!v && typeof v === 'object' && (v as { type?: string }).type === 'isNull'
+  );
 }
 class FakeRepo {
   rows: Record<string, unknown>[] = [];
-  constructor(seed: Record<string, unknown>[] = []) { this.rows = seed; }
-  private match(row: Record<string, unknown>, where: Record<string, unknown> = {}) {
+  constructor(seed: Record<string, unknown>[] = []) {
+    this.rows = seed;
+  }
+  private match(
+    row: Record<string, unknown>,
+    where: Record<string, unknown> = {},
+  ) {
     return Object.entries(where).every(([k, v]) => {
       if (isNullOp(v)) return row[k] == null;
       const t = (v as { type?: string })?.type;
-      if (t === 'lessThan') return Number(row[k] ?? 0) < Number((v as { value: unknown }).value);
-      if (t === 'in') return ((v as { value: unknown[] }).value).includes(row[k]);
+      if (t === 'lessThan')
+        return Number(row[k] ?? 0) < Number((v as { value: unknown }).value);
+      if (t === 'in') return (v as { value: unknown[] }).value.includes(row[k]);
       return row[k] === v;
     });
   }
-  async findOne(opts: { where: Record<string, unknown> }) {
-    return this.rows.find((r) => this.match(r, opts.where)) ?? null;
+  findOne(opts: { where: Record<string, unknown> }) {
+    return Promise.resolve(
+      this.rows.find((r) => this.match(r, opts.where)) ?? null,
+    );
   }
-  async find(opts: { where?: Record<string, unknown> } = {}) {
-    return this.rows.filter((r) => this.match(r, opts.where ?? {}));
+  find(opts: { where?: Record<string, unknown> } = {}) {
+    return Promise.resolve(
+      this.rows.filter((r) => this.match(r, opts.where ?? {})),
+    );
   }
-  create(x: Record<string, unknown>) { return { ...x }; }
-  async save(x: Record<string, unknown>) {
-    if (!x.id) x.id = `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
+  create(x: Record<string, unknown>) {
+    return { ...x };
+  }
+  save(x: Record<string, unknown>) {
+    if (!x.id)
+      x.id = `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
     if (!x.createdAt) x.createdAt = new Date();
     const i = this.rows.findIndex((r) => r.id === x.id);
-    if (i >= 0) this.rows[i] = x; else this.rows.push(x);
-    return x;
+    if (i >= 0) this.rows[i] = x;
+    else this.rows.push(x);
+    return Promise.resolve(x);
   }
-  async update(criteria: Record<string, unknown>, partial: Record<string, unknown>) {
+  update(criteria: Record<string, unknown>, partial: Record<string, unknown>) {
     let affected = 0;
-    for (const r of this.rows) if (this.match(r, criteria)) { Object.assign(r, partial); affected++; }
-    return { affected };
+    for (const r of this.rows)
+      if (this.match(r, criteria)) {
+        Object.assign(r, partial);
+        affected++;
+      }
+    return Promise.resolve({ affected });
   }
-  async increment(criteria: Record<string, unknown>, field: string, by: number) {
+  increment(criteria: Record<string, unknown>, field: string, by: number) {
     let affected = 0;
-    for (const r of this.rows) if (this.match(r, criteria)) { r[field] = (Number(r[field]) || 0) + by; affected++; }
-    return { affected };
+    for (const r of this.rows)
+      if (this.match(r, criteria)) {
+        r[field] = (Number(r[field]) || 0) + by;
+        affected++;
+      }
+    return Promise.resolve({ affected });
   }
 }
 const empty = () => new FakeRepo();
 
 type Msg = { type?: string; data?: unknown };
-function collect(rt: RealtimeService, userId: string, tv: number, sid?: string | null) {
+function collect(
+  rt: RealtimeService,
+  userId: string,
+  tv: number,
+  sid?: string | null,
+) {
   const msgs: Msg[] = [];
   let completed = false;
-  const sub = rt.stream(userId, { tokenVersion: tv, sid: sid ?? null })
-    .subscribe({ next: (m) => msgs.push(m as Msg), complete: () => { completed = true; } });
+  const sub = rt
+    .stream(userId, { tokenVersion: tv, sid: sid ?? null })
+    .subscribe({
+      next: (m) => msgs.push(m),
+      complete: () => {
+        completed = true;
+      },
+    });
   return {
-    msgs, sub,
-    get completed() { return completed; },
+    msgs,
+    sub,
+    get completed() {
+      return completed;
+    },
     dn: () => msgs.filter((m) => m.type === 'dn'),
     revoked: () => msgs.filter((m) => m.type === 'revoked'),
   };
@@ -73,46 +111,88 @@ function collect(rt: RealtimeService, userId: string, tv: number, sid?: string |
 
 async function makeWorld() {
   const user: Record<string, unknown> = {
-    id: '11111111-1111-4111-8111-111111111111', email: 'a@example.test',
-    phone: '01000000001', fullName: 'Test User', role: 'customer',
-    status: 'active', emailVerified: true, phoneVerified: true,
-    tokenVersion: 0, mustChangePassword: false,
+    id: '11111111-1111-4111-8111-111111111111',
+    email: 'a@example.test',
+    phone: '01000000001',
+    fullName: 'Test User',
+    role: 'customer',
+    status: 'active',
+    emailVerified: true,
+    phoneVerified: true,
+    tokenVersion: 0,
+    mustChangePassword: false,
     passwordHash: await bcrypt.hash(PW, 4),
   };
   const other: Record<string, unknown> = {
-    ...user, id: '22222222-2222-4222-8222-222222222222',
-    email: 'b@example.test', phone: '01000000002',
+    ...user,
+    id: '22222222-2222-4222-8222-222222222222',
+    email: 'b@example.test',
+    phone: '01000000002',
   };
   const users = new FakeRepo([user, other]);
-  const sessions = empty(); const refreshTokens = empty(); const notifications = empty();
+  const sessions = empty();
+  const refreshTokens = empty();
+  const notifications = empty();
   const jwt = new JwtService({ secret: 'realtime-auth-integration-secret' });
   // RealtimeService with a DB checker over the same fake tables the
   // auth writers mutate — the combined seam under test.
   const ds = {
-    getRepository: (e: unknown) => e === User ? users
-      : e === AuthSession ? sessions : empty(),
+    getRepository: (e: unknown) =>
+      e === User ? users : e === AuthSession ? sessions : empty(),
   };
   const rt = new RealtimeService(ds as never);
   const svc = new AuthService(
-    users as never, empty() as never, empty() as never, empty() as never,
-    empty() as never, empty() as never, { findOne: async () => null } as never,
-    jwt, { sendMail: jest.fn() } as never, empty() as never,
-    sessions as never, refreshTokens as never, notifications as never,
-    rt as never,
+    users as never,
+    empty() as never,
+    empty() as never,
+    empty() as never,
+    empty() as never,
+    empty() as never,
+    { findOne: () => Promise.resolve(null) } as never,
+    jwt,
+    { sendMail: jest.fn() } as never,
+    empty() as never,
+    sessions as never,
+    refreshTokens as never,
+    notifications as never,
+    rt,
   );
-  const guard = new JwtAuthGuard(jwt, new Reflector(), { get: () => ds } as unknown as ModuleRef);
-  const ctxFor = (token?: string) => ({
-    switchToHttp: () => ({
-      getRequest: () => ({
-        headers: token ? { authorization: `Bearer ${token}` } : {},
-        path: '/push/events', method: 'GET', url: '/push/events',
+  const guard = new JwtAuthGuard(jwt, new Reflector(), {
+    get: () => ds,
+  } as unknown as ModuleRef);
+  const ctxFor = (token?: string) =>
+    ({
+      switchToHttp: () => ({
+        getRequest: () => ({
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+          path: '/push/events',
+          method: 'GET',
+          url: '/push/events',
+        }),
       }),
-    }),
-  } as never);
-  const web = { ip: '1.2.3.4', userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/120', client: 'web' };
+    }) as never;
+  const web = {
+    ip: '1.2.3.4',
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/120',
+    client: 'web',
+  };
   const login = (email = 'a@example.test') =>
-    svc.loginEmail({ email, password: PW }, web) as Promise<any>;
-  return { user, other, users, sessions, refreshTokens, rt, svc, guard, ctxFor, login };
+    svc.loginEmail({ email, password: PW }, web) as Promise<{
+      token: string;
+      sessionId: string;
+    }>;
+  return {
+    user,
+    other,
+    users,
+    sessions,
+    refreshTokens,
+    rt,
+    svc,
+    guard,
+    ctxFor,
+    login,
+  };
 }
 
 describe('combined auth+realtime: per-device revoke closes only that device stream', () => {
@@ -124,7 +204,13 @@ describe('combined auth+realtime: per-device revoke closes only that device stre
     const sA = collect(w.rt, w.user.id as string, 0, a.sessionId);
     const sB = collect(w.rt, w.user.id as string, 0, b.sessionId);
     const sC = collect(w.rt, w.other.id as string, 0, c.sessionId);
-    expect(w.rt.emit(w.user.id as string, { kind: 'notification', tag: 'o1', at: 1 })).toBe(2);
+    expect(
+      w.rt.emit(w.user.id as string, {
+        kind: 'notification',
+        tag: 'o1',
+        at: 1,
+      }),
+    ).toBe(2);
 
     await w.svc.logout(w.user.id as string, a.sessionId, false);
     expect(sA.completed).toBe(true);
@@ -132,25 +218,38 @@ describe('combined auth+realtime: per-device revoke closes only that device stre
     expect(sB.completed).toBe(false);
     expect(sC.completed).toBe(false);
     // No event after invalidation reaches the dead stream; live ones still get theirs.
-    expect(w.rt.emit(w.user.id as string, { kind: 'notification', tag: 'o2', at: 2 })).toBe(1);
+    expect(
+      w.rt.emit(w.user.id as string, {
+        kind: 'notification',
+        tag: 'o2',
+        at: 2,
+      }),
+    ).toBe(1);
     expect(sA.dn()).toHaveLength(1);
     expect(sB.dn()).toHaveLength(2);
     // Reconnect (guard revalidation): dead device token rejected, live accepted.
     await expect(w.guard.canActivate(w.ctxFor(a.token))).rejects.toThrow();
     await expect(w.guard.canActivate(w.ctxFor(b.token))).resolves.toBe(true);
-    sB.sub.unsubscribe(); sC.sub.unsubscribe();
+    sB.sub.unsubscribe();
+    sC.sub.unsubscribe();
   });
 
   it('user per-device revoke (sessions/:id) and revoke-others close exactly the revoked sids', async () => {
     const w = await makeWorld();
-    const a = await w.login(); const b = await w.login(); const c = await w.login();
+    const a = await w.login();
+    const b = await w.login();
+    const c = await w.login();
     const sA = collect(w.rt, w.user.id as string, 0, a.sessionId);
     const sB = collect(w.rt, w.user.id as string, 0, b.sessionId);
     const sC = collect(w.rt, w.user.id as string, 0, c.sessionId);
     await w.svc.revokeOwnSession(w.user.id as string, a.sessionId);
     expect(sA.completed).toBe(true);
     expect(sB.completed).toBe(false);
-    await w.svc.revokeSessions(w.user.id as string, 'user-revoke-all', c.sessionId);
+    await w.svc.revokeSessions(
+      w.user.id as string,
+      'user-revoke-all',
+      c.sessionId,
+    );
     expect(sB.completed).toBe(true);
     expect(sC.completed).toBe(false);
     await expect(w.guard.canActivate(w.ctxFor(b.token))).rejects.toThrow();
@@ -160,7 +259,8 @@ describe('combined auth+realtime: per-device revoke closes only that device stre
 
   it('global logout / central revoke closes every stream incl. unbound, tv moves, old tokens 401', async () => {
     const w = await makeWorld();
-    const a = await w.login(); const b = await w.login();
+    const a = await w.login();
+    const b = await w.login();
     const sA = collect(w.rt, w.user.id as string, 0, a.sessionId);
     const sB = collect(w.rt, w.user.id as string, 0, b.sessionId);
     const sUnbound = collect(w.rt, w.user.id as string, 0, null);
@@ -175,14 +275,17 @@ describe('combined auth+realtime: per-device revoke closes only that device stre
     // Fresh sign-in works and its stream receives again.
     const fresh = await w.login();
     const sF = collect(w.rt, w.user.id as string, 1, fresh.sessionId);
-    expect(w.rt.emit(w.user.id as string, { kind: 'notification', at: 3 })).toBe(1);
+    expect(
+      w.rt.emit(w.user.id as string, { kind: 'notification', at: 3 }),
+    ).toBe(1);
     expect(sF.dn()).toHaveLength(1);
     sF.sub.unsubscribe();
   });
 
   it('sweep backstop: DB-only sid revoke / suspend (no trigger) closes streams within one revalidate', async () => {
     const w = await makeWorld();
-    const a = await w.login(); const b = await w.login();
+    const a = await w.login();
+    const b = await w.login();
     const c = await w.login('b@example.test');
     const sA = collect(w.rt, w.user.id as string, 0, a.sessionId);
     const sB = collect(w.rt, w.user.id as string, 0, b.sessionId);
@@ -223,7 +326,11 @@ describe('combined auth+realtime: subscription authorisation + isolation + repla
     expect(merchant.dn()).toHaveLength(1);
     expect(employee.dn()).toHaveLength(0);
     expect(customer.dn()).toHaveLength(0);
-    expect(Object.keys(merchant.dn()[0].data as object).sort()).toEqual(['at', 'kind', 'tag']);
+    expect(Object.keys(merchant.dn()[0].data as object).sort()).toEqual([
+      'at',
+      'kind',
+      'tag',
+    ]);
     // Permission removal ends the employee subscription; later
     // merchant events still never reach the employee stream.
     w.rt.closeUser('employee-user', 'permission-removed');
@@ -231,7 +338,8 @@ describe('combined auth+realtime: subscription authorisation + isolation + repla
     w.rt.emit('employee-user', { kind: 'notification', tag: 'order-2', at: 2 });
     expect(employee.dn()).toHaveLength(0);
     expect(employee.completed).toBe(true);
-    merchant.sub.unsubscribe(); customer.sub.unsubscribe();
+    merchant.sub.unsubscribe();
+    customer.sub.unsubscribe();
   });
 
   it('duplicate/replayed signals are inert: signal-only payload, no state, nothing after revoke', async () => {
@@ -246,7 +354,11 @@ describe('combined auth+realtime: subscription authorisation + isolation + repla
     // that a replay could apply twice.
     expect(s.dn()).toHaveLength(2);
     for (const m of s.dn()) {
-      expect(Object.keys(m.data as object).sort()).toEqual(['at', 'kind', 'tag']);
+      expect(Object.keys(m.data as object).sort()).toEqual([
+        'at',
+        'kind',
+        'tag',
+      ]);
     }
     await w.svc.logout(w.user.id as string, a.sessionId, false);
     expect(w.rt.emit(w.user.id as string, ev)).toBe(0);
@@ -271,23 +383,41 @@ describe('combined auth+realtime: subscription authorisation + isolation + repla
     }
   });
 
-  it('bus: remote per-device revoke closes only that sid locally, never delivered as signal', async () => {
+  it('bus: remote per-device revoke closes only that sid locally, never delivered as signal', () => {
     const rt = new RealtimeService();
     const s1 = collect(rt, 'u', 0, 'sid-1');
     const s2 = collect(rt, 'u', 0, 'sid-2');
     let handler: ((e: never) => void) | null = null;
     const published: unknown[] = [];
     rt.attachBus({
-      publish: async (e: unknown) => { published.push(e); },
-      subscribe: async (h: never) => { handler = h; },
+      publish: (e: unknown) => {
+        published.push(e);
+        return Promise.resolve();
+      },
+      subscribe: (h: never) => {
+        handler = h;
+        return Promise.resolve();
+      },
       close: () => {},
+    });
+    handler!({
+      userId: 'u',
+      kind: '__revoke-session',
+      tag: 'sid-1',
+      at: 1,
+      origin: 'other',
     } as never);
-    handler!({ userId: 'u', kind: '__revoke-session', tag: 'sid-1', at: 1, origin: 'other' } as never);
     expect(s1.completed).toBe(true);
     expect(s1.dn()).toHaveLength(0);
     expect(s2.completed).toBe(false);
     rt.closeSession('u', 'sid-2', 'logout');
     expect(published).toContainEqual(
-      expect.objectContaining({ userId: 'u', kind: '__revoke-session', tag: 'sid-2' }));
+      expect.objectContaining({
+        userId: 'u',
+        kind: '__revoke-session',
+        tag: 'sid-2',
+      }),
+    );
+    return Promise.resolve();
   });
 });

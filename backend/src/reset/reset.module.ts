@@ -6,8 +6,12 @@
 // تعمل على جدول مستخدمين فارغ فقط، وإعادة التعيين تُبقي المستخدمين
 // فلا تُطلقها أبدًا — بالتصميم.
 import {
-  Module, Injectable, NotFoundException, ForbiddenException,
-  BadRequestException, ConflictException, Logger,
+  Module,
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  Logger,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -17,29 +21,84 @@ import type { ObjectLiteral } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import {
-  User, Vendor, Product, Order, OrderItem, OrderStatusHistory, Booking,
-  BookableResource, Delivery, Courier, Notification, PaymentReceipt, PaymentReferenceClaim,
-  PaymentConfirmation, RefundRequest, WalletLedgerEntry, Review,
-  CompanyTask, PushSubscription, Subscription, SubscriptionPayment,
-  SubscriptionPaymentReceipt, PlanPriceHistory, Report, AdCampaign,
-  AdPayment, SupportTicket, TicketReply, TicketInternalNote, Job,
-  JobApplication, SeekerProfile, ServiceRequest, ServiceRequestQuote,
-  ViewingRequest, ViewingHours, HallPricing, VendorTeamMember,
-  VendorVerification, VerificationDocument, VendorViolation, Employee,
-  EmployeeActivity, Address, OtpCode, AuditLog, Category, NewsItem,
-  Banner, Settlement, DeliveryFee,
+  User,
+  Vendor,
+  Product,
+  Order,
+  OrderItem,
+  OrderStatusHistory,
+  Booking,
+  BookableResource,
+  Delivery,
+  Courier,
+  Notification,
+  PaymentReceipt,
+  PaymentReferenceClaim,
+  PaymentConfirmation,
+  RefundRequest,
+  WalletLedgerEntry,
+  Review,
+  CompanyTask,
+  PushSubscription,
+  Subscription,
+  SubscriptionPayment,
+  SubscriptionPaymentReceipt,
+  PlanPriceHistory,
+  Report,
+  AdCampaign,
+  AdPayment,
+  SupportTicket,
+  TicketReply,
+  TicketInternalNote,
+  Job,
+  JobApplication,
+  SeekerProfile,
+  ServiceRequest,
+  ServiceRequestQuote,
+  ViewingRequest,
+  ViewingHours,
+  HallPricing,
+  VendorTeamMember,
+  VendorVerification,
+  VerificationDocument,
+  VendorViolation,
+  Employee,
+  EmployeeActivity,
+  Address,
+  OtpCode,
+  AuditLog,
+  Category,
+  NewsItem,
+  Banner,
+  Settlement,
+  DeliveryFee,
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
 import { assertOwnerOrGranted } from '../rbac';
-import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
+import {
+  isSparedUserRow,
+  RESET_SPARE,
+  demoPhone,
+  DEMO_PHONE_FIRST,
+  DEMO_PHONE_LAST,
+} from '../reset-spare';
 import { healMergedAdsActivity, CATEGORIES_19 } from '../seed';
-import { inflightUserDeletes, resetFlight, tryPlatformDestructiveLock } from '../single-flight';
+import {
+  inflightUserDeletes,
+  resetFlight,
+  tryPlatformDestructiveLock,
+} from '../single-flight';
 import { CatalogService, CatalogModule } from '../catalog/catalog.module';
 import { CommerceService, CommerceModule } from '../commerce/commerce.module';
 import { JobsService, JobsModule } from '../jobs/jobs.module';
 import { OpsService, OpsModule } from '../ops/ops.module';
-import { UploadsService, UploadsModule, extractStoragePath, STORAGE_KIND_PREFIXES } from '../uploads/uploads.module';
+import {
+  UploadsService,
+  UploadsModule,
+  extractStoragePath,
+  STORAGE_KIND_PREFIXES,
+} from '../uploads/uploads.module';
 import { AuthService, AuthModule } from '../auth/auth.module';
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { testAffordancesAllowed } from '../prod-env';
@@ -67,13 +126,21 @@ export interface SpareCandidate {
  *  تعيد التنفيذ لا أن تعيد الرفض المخزن. أخطاء التحقق (400)
  *  و403 لا تُحفظ لأنها ليست تنفيذًا. تُمسح الإدخالات الأقدم من
  *  24 ساعة عند كل إعادة تعيين جديدة. */
-const resetResults = new Map<string, { status: number; body: Record<string, unknown>; storedAt: number }>();
+const resetResults = new Map<
+  string,
+  { status: HttpStatus; body: Record<string, unknown>; storedAt: number }
+>();
 const RESET_RESULT_TTL_MS = 24 * 60 * 60 * 1000;
 function pruneResetResults() {
   const now = Date.now();
-  for (const [k, v] of resetResults) if (now - v.storedAt > RESET_RESULT_TTL_MS) resetResults.delete(k);
+  for (const [k, v] of resetResults)
+    if (now - v.storedAt > RESET_RESULT_TTL_MS) resetResults.delete(k);
 }
-function storeResetResult(requestId: string, status: number, body: Record<string, unknown>) {
+function storeResetResult(
+  requestId: string,
+  status: HttpStatus,
+  body: Record<string, unknown>,
+) {
   resetResults.set(requestId, { status, body, storedAt: Date.now() });
 }
 
@@ -108,7 +175,8 @@ function testPauseInSeedAfter(): number {
  *  finally; a crash clears it with the process. */
 let demoSeedRunning = false;
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** رقم محفظة فودافون كاش التجريبي الذي تسجله أنشطة الديمو (صيغة
  *  موبايل مصري صالحة؛ رقم واحد لكل الأنشطة — أرقام الدفع لا يشترط
  *  تفردها). */
@@ -180,7 +248,14 @@ export interface ResetPlan {
  *  ← حجزا خدمة على منتج خدمة؛ وظائف/عقارات/بيع سيارات/مبوبة/أخبار/
  *  حكومة ← سجل تمثيلي (لا مسار طلب/حجز لها — بيع السيارات إعلان
  *  تواصل مباشرة مثل العقارات). */
-type DemoKind = 'order' | 'booking' | 'service_booking' | 'job' | 'listing' | 'vendor' | 'news';
+type DemoKind =
+  | 'order'
+  | 'booking'
+  | 'service_booking'
+  | 'job'
+  | 'listing'
+  | 'vendor'
+  | 'news';
 interface DemoSection {
   slug: string;
   kind: DemoKind;
@@ -192,29 +267,156 @@ interface DemoSection {
   news?: { title: string; body: string }[];
 }
 const DEMO_SECTIONS: DemoSection[] = [
-  { slug: 'sports', kind: 'booking', vendorName: 'ملعب تجريبي — ديرب نجم', resource: { type: 'field', nameAr: 'ملعب تجريبي خماسي', pricePerUnit: 150 } },
-  { slug: 'restaurants', kind: 'order', vendorName: 'مطعم تجريبي — ديرب نجم', products: [{ nameAr: 'وجبة تجريبية', price: 120 }, { nameAr: 'مشروب تجريبي', price: 30 }] },
-  { slug: 'fashion', kind: 'order', vendorName: 'محل تجريبي للملابس', products: [{ nameAr: 'تيشيرت تجريبي', price: 250 }, { nameAr: 'بنطلون تجريبي', price: 400 }] },
-  { slug: 'mobiles', kind: 'order', vendorName: 'محل تجريبي للموبايلات', products: [{ nameAr: 'جراب تجريبي', price: 150 }, { nameAr: 'شاحن تجريبي', price: 200 }] },
-  { slug: 'doctors', kind: 'booking', vendorName: 'عيادة تجريبية — ديرب نجم', resource: { type: 'doctor', nameAr: 'دكتور تجريبي — باطنة', pricePerUnit: 200 } },
-  { slug: 'pharmacies', kind: 'order', vendorName: 'صيدلية تجريبية', products: [{ nameAr: 'فيتامين تجريبي', price: 85 }, { nameAr: 'مسكن تجريبي', price: 45 }] },
-  { slug: 'supermarkets', kind: 'order', vendorName: 'سوبر ماركت تجريبي', products: [{ nameAr: 'أرز تجريبي (1 كجم)', price: 35 }, { nameAr: 'سكر تجريبي (1 كجم)', price: 30 }] },
-  { slug: 'real-estate', kind: 'listing', vendorName: 'مكتب تجريبي للعقارات', listing: { titleAr: 'شقة تجريبية للبيع — ديرب نجم', adType: 'شقة للبيع', itemPrice: 150000 } },
+  {
+    slug: 'sports',
+    kind: 'booking',
+    vendorName: 'ملعب تجريبي — ديرب نجم',
+    resource: { type: 'field', nameAr: 'ملعب تجريبي خماسي', pricePerUnit: 150 },
+  },
+  {
+    slug: 'restaurants',
+    kind: 'order',
+    vendorName: 'مطعم تجريبي — ديرب نجم',
+    products: [
+      { nameAr: 'وجبة تجريبية', price: 120 },
+      { nameAr: 'مشروب تجريبي', price: 30 },
+    ],
+  },
+  {
+    slug: 'fashion',
+    kind: 'order',
+    vendorName: 'محل تجريبي للملابس',
+    products: [
+      { nameAr: 'تيشيرت تجريبي', price: 250 },
+      { nameAr: 'بنطلون تجريبي', price: 400 },
+    ],
+  },
+  {
+    slug: 'mobiles',
+    kind: 'order',
+    vendorName: 'محل تجريبي للموبايلات',
+    products: [
+      { nameAr: 'جراب تجريبي', price: 150 },
+      { nameAr: 'شاحن تجريبي', price: 200 },
+    ],
+  },
+  {
+    slug: 'doctors',
+    kind: 'booking',
+    vendorName: 'عيادة تجريبية — ديرب نجم',
+    resource: {
+      type: 'doctor',
+      nameAr: 'دكتور تجريبي — باطنة',
+      pricePerUnit: 200,
+    },
+  },
+  {
+    slug: 'pharmacies',
+    kind: 'order',
+    vendorName: 'صيدلية تجريبية',
+    products: [
+      { nameAr: 'فيتامين تجريبي', price: 85 },
+      { nameAr: 'مسكن تجريبي', price: 45 },
+    ],
+  },
+  {
+    slug: 'supermarkets',
+    kind: 'order',
+    vendorName: 'سوبر ماركت تجريبي',
+    products: [
+      { nameAr: 'أرز تجريبي (1 كجم)', price: 35 },
+      { nameAr: 'سكر تجريبي (1 كجم)', price: 30 },
+    ],
+  },
+  {
+    slug: 'real-estate',
+    kind: 'listing',
+    vendorName: 'مكتب تجريبي للعقارات',
+    listing: {
+      titleAr: 'شقة تجريبية للبيع — ديرب نجم',
+      adType: 'شقة للبيع',
+      itemPrice: 150000,
+    },
+  },
   // بيع السيارات بلا دفع داخل التطبيق (تواصل مباشرة مثل العقارات —
   // قرار 2026-12-09) — فالديمو يعرضها إعلانًا لا طلبين.
-  { slug: 'cars', kind: 'listing', vendorName: 'معرض تجريبي للسيارات', listing: { titleAr: 'سيارة تجريبية مستعملة — ديرب نجم', adType: 'سيارات ومركبات', itemPrice: 150000 } },
-  { slug: 'jobs', kind: 'job', vendorName: 'شركة تجريبية للتوظيف', jobs: [{ title: 'مندوب مبيعات تجريبي' }, { title: 'محاسب تجريبي' }] },
-  { slug: 'education', kind: 'booking', vendorName: 'مركز تجريبي للتعليم', resource: { type: 'lesson', nameAr: 'حصة تجريبية — رياضيات', pricePerUnit: 100 } },
-  { slug: 'home-services', kind: 'service_booking', vendorName: 'شركة تجريبية للخدمات المنزلية', products: [{ nameAr: 'تنظيف تجريبي', price: 300, kind: 'service' }] },
-  { slug: 'events', kind: 'booking', vendorName: 'قاعة تجريبية للأفراح', resource: { type: 'hall', nameAr: 'قاعة تجريبية', pricePerUnit: 5000 } },
-  { slug: 'transport', kind: 'service_booking', vendorName: 'شركة تجريبية للنقل', products: [{ nameAr: 'نقل تجريبي', price: 150, kind: 'service' }] },
-  { slug: 'shops', kind: 'order', vendorName: 'مول تجريبي', products: [{ nameAr: 'حقيبة تجريبية', price: 350 }, { nameAr: 'ساعة تجريبية', price: 500 }] },
+  {
+    slug: 'cars',
+    kind: 'listing',
+    vendorName: 'معرض تجريبي للسيارات',
+    listing: {
+      titleAr: 'سيارة تجريبية مستعملة — ديرب نجم',
+      adType: 'سيارات ومركبات',
+      itemPrice: 150000,
+    },
+  },
+  {
+    slug: 'jobs',
+    kind: 'job',
+    vendorName: 'شركة تجريبية للتوظيف',
+    jobs: [{ title: 'مندوب مبيعات تجريبي' }, { title: 'محاسب تجريبي' }],
+  },
+  {
+    slug: 'education',
+    kind: 'booking',
+    vendorName: 'مركز تجريبي للتعليم',
+    resource: {
+      type: 'lesson',
+      nameAr: 'حصة تجريبية — رياضيات',
+      pricePerUnit: 100,
+    },
+  },
+  {
+    slug: 'home-services',
+    kind: 'service_booking',
+    vendorName: 'شركة تجريبية للخدمات المنزلية',
+    products: [{ nameAr: 'تنظيف تجريبي', price: 300, kind: 'service' }],
+  },
+  {
+    slug: 'events',
+    kind: 'booking',
+    vendorName: 'قاعة تجريبية للأفراح',
+    resource: { type: 'hall', nameAr: 'قاعة تجريبية', pricePerUnit: 5000 },
+  },
+  {
+    slug: 'transport',
+    kind: 'service_booking',
+    vendorName: 'شركة تجريبية للنقل',
+    products: [{ nameAr: 'نقل تجريبي', price: 150, kind: 'service' }],
+  },
+  {
+    slug: 'shops',
+    kind: 'order',
+    vendorName: 'مول تجريبي',
+    products: [
+      { nameAr: 'حقيبة تجريبية', price: 350 },
+      { nameAr: 'ساعة تجريبية', price: 500 },
+    ],
+  },
   { slug: 'government', kind: 'vendor', vendorName: 'مكتب تجريبي حكومي' },
-  { slug: 'classifieds', kind: 'listing', listing: { titleAr: 'إعلان تجريبي — دراجة', adType: 'بيع', itemPrice: 3000 } },
-  { slug: 'news', kind: 'news', news: [
-    { title: 'خبر تجريبي — افتتاح سوق ديرب نجم', body: 'خبر تجريبي من بذرة الديمو: افتتاح سوق جديد في ديرب نجم.' },
-    { title: 'خبر تجريبي — حملة نظافة', body: 'خبر تجريبي من بذرة الديمو: حملة نظافة في شوارع المدينة.' },
-  ] },
+  {
+    slug: 'classifieds',
+    kind: 'listing',
+    listing: {
+      titleAr: 'إعلان تجريبي — دراجة',
+      adType: 'بيع',
+      itemPrice: 3000,
+    },
+  },
+  {
+    slug: 'news',
+    kind: 'news',
+    news: [
+      {
+        title: 'خبر تجريبي — افتتاح سوق ديرب نجم',
+        body: 'خبر تجريبي من بذرة الديمو: افتتاح سوق جديد في ديرب نجم.',
+      },
+      {
+        title: 'خبر تجريبي — حملة نظافة',
+        body: 'خبر تجريبي من بذرة الديمو: حملة نظافة في شوارع المدينة.',
+      },
+    ],
+  },
 ];
 
 @Injectable()
@@ -237,13 +439,28 @@ export class ResetService {
     await assertOwnerOrGranted(this.ds, admin, granted);
   }
 
-  private async audit(admin: AuthedUser, action: string, resourceType: string, resourceId: string | null, resourceName: string | null, details: Record<string, unknown>) {
-    const actor = await this.ds.getRepository(User).findOne({ where: { id: admin.id } });
-    await this.ds.getRepository(AuditLog).save(this.ds.getRepository(AuditLog).create({
-      actorId: admin.id, actorName: actor?.fullName ?? null,
-      action, resourceType, resourceId: resourceId ?? undefined, resourceName,
-      details,
-    }));
+  private async audit(
+    admin: AuthedUser,
+    action: string,
+    resourceType: string,
+    resourceId: string | null,
+    resourceName: string | null,
+    details: Record<string, unknown>,
+  ) {
+    const actor = await this.ds
+      .getRepository(User)
+      .findOne({ where: { id: admin.id } });
+    await this.ds.getRepository(AuditLog).save(
+      this.ds.getRepository(AuditLog).create({
+        actorId: admin.id,
+        actorName: actor?.fullName ?? null,
+        action,
+        resourceType,
+        resourceId: resourceId ?? undefined,
+        resourceName,
+        details,
+      }),
+    );
   }
 
   // ---------- خطة إعادة التعيين (D17: عدّ مشترك للمعاينة والحذف) ----------
@@ -261,14 +478,22 @@ export class ResetService {
    *  نفسها)، وإبقاء حساب يستثني صفوف محفظته. keepIds يُقبل فقط
    *  إن كان من قائمة المرشحين (العناصر المسماة الموجودة فعلًا) —
    *  غير ذلك 400، فلا يُستثنى شيء صامتًا أبدًا. */
-  async computeResetPlan(opts: { mode: ResetMode; keepIds?: string[] }): Promise<ResetPlan> {
+  async computeResetPlan(opts: {
+    mode: ResetMode;
+    keepIds?: string[];
+  }): Promise<ResetPlan> {
     const mode = opts.mode;
-    const keepIds = [...new Set((opts.keepIds ?? []).map((s) => String(s).trim()).filter(Boolean))];
-    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) => this.ds.getRepository<T>(c);
-    const users = await R(User).find() as User[];
-    const vendors = await R(Vendor).find() as Vendor[];
-    const orders = await R(Order).find() as Order[];
-    const bookings = await R(Booking).find() as Booking[];
+    const keepIds = [
+      ...new Set(
+        (opts.keepIds ?? []).map((s) => String(s).trim()).filter(Boolean),
+      ),
+    ];
+    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) =>
+      this.ds.getRepository<T>(c);
+    const users = await R(User).find();
+    const vendors = await R(Vendor).find();
+    const orders = await R(Order).find();
+    const bookings = await R(Booking).find();
     const vendorById = new Map(vendors.map((v) => [v.id, v]));
     // R64-followup-2 — موارد الحجز تُقرأ هنا (لا عند العدّ أدناه):
     // حجوزات الموارد (ملعب/طاولة/طبيب/قاعة/حصة) تُنشأ بلا vendorId
@@ -277,7 +502,7 @@ export class ResetService {
     // تُرجع فراغًا. حيّ: كل حجوزات الموارد التسع على الخادم
     // vendorId=null (منها BK-MX24JDYP-7ZVQ)، وظهر اسم الملعب «—»
     // فارغًا في شاشة تأكيد إعادة التعيين (الخطوتان، الوضعان).
-    const resourcesEarly = await R(BookableResource).find() as BookableResource[];
+    const resourcesEarly = await R(BookableResource).find();
     const resourceById = new Map(resourcesEarly.map((r) => [r.id, r]));
     /** اسم العرض لحجز: اسم المورد نفسه (ملعب النجوم الخماسي / د.
      *  أحمد — أطفال / …) أولًا؛ فإن لم يكن له مورد (حجز خدمة)
@@ -309,25 +534,56 @@ export class ResetService {
     const spareCandidates: SpareCandidate[] = [];
     for (const num of RESET_SPARE.orderNumbers) {
       const o = orders.find((x) => x.orderNumber === num);
-      if (o) spareCandidates.push({ id: `order:${num}`, kind: 'order', label: `طلب ${num} — ${vendorById.get(o.vendorId ?? '')?.nameAr ?? ''}`, checkedByDefault });
+      if (o)
+        spareCandidates.push({
+          id: `order:${num}`,
+          kind: 'order',
+          label: `طلب ${num} — ${vendorById.get(o.vendorId ?? '')?.nameAr ?? ''}`,
+          checkedByDefault,
+        });
     }
     for (const num of RESET_SPARE.bookingNumbers) {
       const b = bookings.find((x) => x.bookingNumber === num);
-      if (b) spareCandidates.push({ id: `booking:${num}`, kind: 'booking', label: `حجز ${num} — ${bookingDisplayName(b)} — ${b.date ?? ''}`, checkedByDefault });
+      if (b)
+        spareCandidates.push({
+          id: `booking:${num}`,
+          kind: 'booking',
+          label: `حجز ${num} — ${bookingDisplayName(b)} — ${b.date ?? ''}`,
+          checkedByDefault,
+        });
     }
     const arabiyat = vendors.find((v) => v.nameAr === 'عربيات');
-    if (arabiyat) spareCandidates.push({ id: `vendor:${arabiyat.id}`, kind: 'vendor', label: 'نشاط عربيات', checkedByDefault });
+    if (arabiyat)
+      spareCandidates.push({
+        id: `vendor:${arabiyat.id}`,
+        kind: 'vendor',
+        label: 'نشاط عربيات',
+        checkedByDefault,
+      });
     for (const phone of RESET_SPARE.protectedPhones) {
       const u = users.find((x) => normPhone(x.phone) === phone);
-      if (u) spareCandidates.push({ id: `user:${phone}`, kind: 'user', label: `${u.fullName} — ${phone}`, checkedByDefault });
+      if (u)
+        spareCandidates.push({
+          id: `user:${phone}`,
+          kind: 'user',
+          label: `${u.fullName} — ${phone}`,
+          checkedByDefault,
+        });
     }
     for (const email of RESET_SPARE.protectedEmails) {
       const u = users.find((x) => normEmail(x.email) === email);
-      if (u) spareCandidates.push({ id: `user:${email}`, kind: 'user', label: `${u.fullName} — ${email}`, checkedByDefault });
+      if (u)
+        spareCandidates.push({
+          id: `user:${email}`,
+          kind: 'user',
+          label: `${u.fullName} — ${email}`,
+          checkedByDefault,
+        });
     }
     const candidateIds = new Set(spareCandidates.map((c) => c.id));
     for (const k of keepIds) {
-      if (!candidateIds.has(k)) throw new BadRequestException(`المعرّف ده مش مرشح احتياطي: ${k}`);
+      if (!candidateIds.has(k))
+        throw new BadRequestException(`المعرّف ده مش مرشح احتياطي: ${k}`);
     }
 
     // مجموعات keepIds المحلَّلة مرة واحدة (للوضعين): في factory
@@ -335,22 +591,56 @@ export class ResetService {
     // العناصر المسماة فقط (تعديل الدمج على D26). غياب keepIds
     // تمامًا (undefined) يعني الافتراضي الكامل D16.
     const keepIdsProvided = opts.keepIds !== undefined;
-    const keepOrderNums = new Set(keepIds.filter((k) => k.startsWith('order:')).map((k) => k.slice('order:'.length)));
-    const keepBookingNums = new Set(keepIds.filter((k) => k.startsWith('booking:')).map((k) => k.slice('booking:'.length)));
-    const keepVendorIds = new Set(keepIds.filter((k) => k.startsWith('vendor:')).map((k) => k.slice('vendor:'.length)));
-    const keepUserPhones = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normPhone(k.slice('user:'.length))).filter((p) => p && /^\d+$/.test(p)));
-    const keepUserEmails = new Set(keepIds.filter((k) => k.startsWith('user:')).map((k) => normEmail(k.slice('user:'.length))).filter((e) => e.includes('@')));
+    const keepOrderNums = new Set(
+      keepIds
+        .filter((k) => k.startsWith('order:'))
+        .map((k) => k.slice('order:'.length)),
+    );
+    const keepBookingNums = new Set(
+      keepIds
+        .filter((k) => k.startsWith('booking:'))
+        .map((k) => k.slice('booking:'.length)),
+    );
+    const keepVendorIds = new Set(
+      keepIds
+        .filter((k) => k.startsWith('vendor:'))
+        .map((k) => k.slice('vendor:'.length)),
+    );
+    const keepUserPhones = new Set(
+      keepIds
+        .filter((k) => k.startsWith('user:'))
+        .map((k) => normPhone(k.slice('user:'.length)))
+        .filter((p) => p && /^\d+$/.test(p)),
+    );
+    const keepUserEmails = new Set(
+      keepIds
+        .filter((k) => k.startsWith('user:'))
+        .map((k) => normEmail(k.slice('user:'.length)))
+        .filter((e) => e.includes('@')),
+    );
 
     // الحسابات القائمة (بذرة/اختبار/موظفة) تتبع الوضع بلا واجهة
     // عناصر (D26): تُحفظ في demo وتُحذف في factory. العدد لسطر
     // المعاينة «حسابات الاختبار: تُحفظ / تُحذف حسب الوضع».
     const isNamedProtected = (u: User) =>
-      (RESET_SPARE.protectedPhones as readonly string[]).includes(normPhone(u.phone)) || (RESET_SPARE.protectedEmails as readonly string[]).includes(normEmail(u.email));
-    const standingUsers = users.filter((u) =>
-      u.role !== 'admin' && !isNamedProtected(u)
-      && ((RESET_SPARE.seedPhones as readonly string[]).includes(normPhone(u.phone))
-        || (RESET_SPARE.fixtureEmails as readonly string[]).includes(normEmail(u.email))
-        || normPhone(u.phone) === RESET_SPARE.employeePhone));
+      (RESET_SPARE.protectedPhones as readonly string[]).includes(
+        normPhone(u.phone),
+      ) ||
+      (RESET_SPARE.protectedEmails as readonly string[]).includes(
+        normEmail(u.email),
+      );
+    const standingUsers = users.filter(
+      (u) =>
+        u.role !== 'admin' &&
+        !isNamedProtected(u) &&
+        ((RESET_SPARE.seedPhones as readonly string[]).includes(
+          normPhone(u.phone),
+        ) ||
+          (RESET_SPARE.fixtureEmails as readonly string[]).includes(
+            normEmail(u.email),
+          ) ||
+          normPhone(u.phone) === RESET_SPARE.employeePhone),
+    );
 
     let sparedUsers: User[];
     let sparedVendors: Vendor[];
@@ -360,9 +650,19 @@ export class ResetService {
       if (!keepIdsProvided) {
         // D16 كما هي: محمي + بيانات أحمد + حسابات قائمة + بنية.
         sparedUsers = users.filter(isSparedUserRow);
-        sparedVendors = vendors.filter((v) => (RESET_SPARE.vendorNames as readonly string[]).includes(v.nameAr));
-        sparedOrders = orders.filter((o) => (RESET_SPARE.orderNumbers as readonly string[]).includes(o.orderNumber));
-        sparedBookings = bookings.filter((b) => (RESET_SPARE.bookingNumbers as readonly string[]).includes(b.bookingNumber));
+        sparedVendors = vendors.filter((v) =>
+          (RESET_SPARE.vendorNames as readonly string[]).includes(v.nameAr),
+        );
+        sparedOrders = orders.filter((o) =>
+          (RESET_SPARE.orderNumbers as readonly string[]).includes(
+            o.orderNumber,
+          ),
+        );
+        sparedBookings = bookings.filter((b) =>
+          (RESET_SPARE.bookingNumbers as readonly string[]).includes(
+            b.bookingNumber,
+          ),
+        );
       } else {
         // تعديل الدمج (D26): keepIds المرسَلة تحكم العناصر المسماة
         // — إلغاء تحديد عنصر يحذفه (اختيار صريح من المالك)، ولا
@@ -370,16 +670,28 @@ export class ResetService {
         // موظفة) ونشاط «الإعلانات المبوبة» (بنية) تتبع افتراضي
         // demo؛ نشاطا الطلب/الحجز يركبان مع سجلهما كالعادة.
         sparedOrders = orders.filter((o) => keepOrderNums.has(o.orderNumber));
-        sparedBookings = bookings.filter((b) => keepBookingNums.has(b.bookingNumber));
+        sparedBookings = bookings.filter((b) =>
+          keepBookingNums.has(b.bookingNumber),
+        );
         const keptVendorIds = new Set<string>(keepVendorIds);
-        for (const o of sparedOrders) if (o.vendorId) keptVendorIds.add(o.vendorId);
-        for (const b of sparedBookings) { const vid = bookingVendorId(b); if (vid) keptVendorIds.add(vid); }
-        sparedVendors = vendors.filter((v) => v.nameAr === 'الإعلانات المبوبة' || keptVendorIds.has(v.id));
+        for (const o of sparedOrders)
+          if (o.vendorId) keptVendorIds.add(o.vendorId);
+        for (const b of sparedBookings) {
+          const vid = bookingVendorId(b);
+          if (vid) keptVendorIds.add(vid);
+        }
+        sparedVendors = vendors.filter(
+          (v) => v.nameAr === 'الإعلانات المبوبة' || keptVendorIds.has(v.id),
+        );
         sparedUsers = users.filter((u) => {
           if (u.role === 'admin') return true;
           // حساب محمي مسمى (مرشح في الشاشة): يُستثنى فقط إن بقي
           // محددًا في keepIds — حتى 01000000004 (بذرة ومحمي معًا).
-          if (isNamedProtected(u)) return keepUserPhones.has(normPhone(u.phone)) || keepUserEmails.has(normEmail(u.email));
+          if (isNamedProtected(u))
+            return (
+              keepUserPhones.has(normPhone(u.phone)) ||
+              keepUserEmails.has(normEmail(u.email))
+            );
           return isSparedUserRow(u);
         });
       }
@@ -387,13 +699,23 @@ export class ResetService {
       // factory: المالك دائمًا + ما في keepIds فقط. إبقاء طلب/حجز
       // يستثني نشاطه كاملًا؛ إبقاء نشاط يستثنيه كاملًا.
       sparedOrders = orders.filter((o) => keepOrderNums.has(o.orderNumber));
-      sparedBookings = bookings.filter((b) => keepBookingNums.has(b.bookingNumber));
+      sparedBookings = bookings.filter((b) =>
+        keepBookingNums.has(b.bookingNumber),
+      );
       const keptVendorIds = new Set<string>(keepVendorIds);
-      for (const o of sparedOrders) if (o.vendorId) keptVendorIds.add(o.vendorId);
-      for (const b of sparedBookings) { const vid = bookingVendorId(b); if (vid) keptVendorIds.add(vid); }
+      for (const o of sparedOrders)
+        if (o.vendorId) keptVendorIds.add(o.vendorId);
+      for (const b of sparedBookings) {
+        const vid = bookingVendorId(b);
+        if (vid) keptVendorIds.add(vid);
+      }
       sparedVendors = vendors.filter((v) => keptVendorIds.has(v.id));
-      sparedUsers = users.filter((u) =>
-        u.role === 'admin' || keepUserPhones.has(normPhone(u.phone)) || keepUserEmails.has(normEmail(u.email)));
+      sparedUsers = users.filter(
+        (u) =>
+          u.role === 'admin' ||
+          keepUserPhones.has(normPhone(u.phone)) ||
+          keepUserEmails.has(normEmail(u.email)),
+      );
     }
     // استكمال الاستثناء بالضرورة المرجعية (وجدها اختبار factory
     // مع keepIds: نشاط مستثنًى مالكه محذوف كسر مفتاح vendors
@@ -402,14 +724,17 @@ export class ResetService {
     // لا تقوم بلا مندوبها — فيُستثنى هؤلاء المستخدمون أيضًا.
     // (هذا استكمال سلامة، لا تغيير سياسة: بيانات المعاملات لعميل
     // قائم ما زالت تُمسح ما لم يطابق رقم الطلب/الحجز نفسه D16(ج).)
-    const deliveriesEarly = await R(Delivery).find() as Delivery[];
-    const couriersEarly = await R(Courier).find() as Courier[];
+    const deliveriesEarly = await R(Delivery).find();
+    const couriersEarly = await R(Courier).find();
     const courierById = new Map(couriersEarly.map((c) => [c.id, c]));
     const sparedUserIdSetEarly = new Set(sparedUsers.map((u) => u.id));
     const spareUser = (id?: string | null) => {
       if (!id || sparedUserIdSetEarly.has(id)) return;
       const u = users.find((x) => x.id === id);
-      if (u) { sparedUsers.push(u); sparedUserIdSetEarly.add(id); }
+      if (u) {
+        sparedUsers.push(u);
+        sparedUserIdSetEarly.add(id);
+      }
     };
     for (const v of sparedVendors) spareUser(v.ownerId);
     for (const o of sparedOrders) spareUser(o.userId);
@@ -421,13 +746,21 @@ export class ResetService {
       }
     }
     const sparedUserIds = new Set(sparedUsers.map((u) => u.id));
-    const deletedUserIds = users.filter((u) => !sparedUserIds.has(u.id)).map((u) => u.id);
+    const deletedUserIds = users
+      .filter((u) => !sparedUserIds.has(u.id))
+      .map((u) => u.id);
     const sparedVendorIds = new Set(sparedVendors.map((v) => v.id));
-    const deletedVendorIds = vendors.filter((v) => !sparedVendorIds.has(v.id)).map((v) => v.id);
+    const deletedVendorIds = vendors
+      .filter((v) => !sparedVendorIds.has(v.id))
+      .map((v) => v.id);
     const sparedOrderIds = new Set(sparedOrders.map((o) => o.id));
-    const deletedOrderIds = orders.filter((o) => !sparedOrderIds.has(o.id)).map((o) => o.id);
+    const deletedOrderIds = orders
+      .filter((o) => !sparedOrderIds.has(o.id))
+      .map((o) => o.id);
     const sparedBookingIds = new Set(sparedBookings.map((b) => b.id));
-    const deletedBookingIds = bookings.filter((b) => !sparedBookingIds.has(b.id)).map((b) => b.id);
+    const deletedBookingIds = bookings
+      .filter((b) => !sparedBookingIds.has(b.id))
+      .map((b) => b.id);
     const deletedOrderIdSet = new Set(deletedOrderIds);
     const deletedBookingIdSet = new Set(deletedBookingIds);
     const deletedVendorIdSet = new Set(deletedVendorIds);
@@ -442,24 +775,42 @@ export class ResetService {
     // this set, so the orphan clause never fires for them.
     const allVendorIdSet = new Set(vendors.map((v) => v.id));
 
-    const products = await R(Product).find() as Product[];
-    const deletedProductIds = products.filter((p) => deletedVendorIdSet.has(p.vendorId)).map((p) => p.id);
+    const products = await R(Product).find();
+    const deletedProductIds = products
+      .filter((p) => deletedVendorIdSet.has(p.vendorId))
+      .map((p) => p.id);
     const resources = resourcesEarly;
-    const deletedResourceIds = resources.filter((r) => deletedVendorIdSet.has(r.vendorId)).map((r) => r.id);
+    const deletedResourceIds = resources
+      .filter((r) => deletedVendorIdSet.has(r.vendorId))
+      .map((r) => r.id);
     const deletedResourceIdSet = new Set(deletedResourceIds);
-    const orderItems = await R(OrderItem).find() as OrderItem[];
-    const deletedOrderItemIds = orderItems.filter((i) => deletedOrderIdSet.has(i.orderId)).map((i) => i.id);
-    const histories = await R(OrderStatusHistory).find() as OrderStatusHistory[];
-    const deletedOrderHistoryIds = histories.filter((h) => deletedOrderIdSet.has(h.orderId)).map((h) => h.id);
-    const confirmations = await R(PaymentConfirmation).find() as PaymentConfirmation[];
-    const deletedPaymentConfirmationIds = confirmations.filter((c) => deletedOrderIdSet.has(c.orderId)).map((c) => c.id);
+    const orderItems = await R(OrderItem).find();
+    const deletedOrderItemIds = orderItems
+      .filter((i) => deletedOrderIdSet.has(i.orderId))
+      .map((i) => i.id);
+    const histories = await R(OrderStatusHistory).find();
+    const deletedOrderHistoryIds = histories
+      .filter((h) => deletedOrderIdSet.has(h.orderId))
+      .map((h) => h.id);
+    const confirmations = await R(PaymentConfirmation).find();
+    const deletedPaymentConfirmationIds = confirmations
+      .filter((c) => deletedOrderIdSet.has(c.orderId))
+      .map((c) => c.id);
     const deliveries = deliveriesEarly;
-    const deletedDeliveryIds = deliveries.filter((d) => deletedOrderIdSet.has(d.orderId)).map((d) => d.id);
-    const receipts = await R(PaymentReceipt).find() as PaymentReceipt[];
+    const deletedDeliveryIds = deliveries
+      .filter((d) => deletedOrderIdSet.has(d.orderId))
+      .map((d) => d.id);
+    const receipts = await R(PaymentReceipt).find();
     // الإعلانات تُحسم أولًا: إيصال إعلان مستثنًى يبقى، وإلا يُحذف.
-    const adsEarly = await R(AdCampaign).find() as AdCampaign[];
+    const adsEarly = await R(AdCampaign).find();
     const deletedAdIdSetEarly = new Set(
-      adsEarly.filter((a) => deletedVendorIdSet.has(a.vendorId) || (a.createdById != null && deletedUserIdSet.has(a.createdById))).map((a) => a.id),
+      adsEarly
+        .filter(
+          (a) =>
+            deletedVendorIdSet.has(a.vendorId) ||
+            (a.createdById != null && deletedUserIdSet.has(a.createdById)),
+        )
+        .map((a) => a.id),
     );
     // WGF1 — مجموعات الوجود الكاملة: إيصال يشير إلى طلب/حجز/إعلان
     // لم يعد موجودًا إطلاقًا (يتيم من حذف سابق) يُحذف هو الآخر،
@@ -468,98 +819,190 @@ export class ResetService {
     const allOrderIdSet = new Set(orders.map((o) => o.id));
     const allBookingIdSet = new Set(bookings.map((b) => b.id));
     const allAdIdSet = new Set(adsEarly.map((a) => a.id));
-    const deletedReceiptIds = receipts.filter((r) =>
-      (r.orderId && (deletedOrderIdSet.has(r.orderId) || !allOrderIdSet.has(r.orderId)))
-      || (r.bookingId && (deletedBookingIdSet.has(r.bookingId) || !allBookingIdSet.has(r.bookingId)))
-      || (r.adId && (deletedAdIdSetEarly.has(r.adId) || !allAdIdSet.has(r.adId)))
-      || (!r.orderId && !r.bookingId && !r.adId),
-    ).map((r) => r.id);
-    const refunds = await R(RefundRequest).find() as RefundRequest[];
-    const deletedRefundIds = refunds.filter((r) =>
-      !(r.orderId && sparedOrderIds.has(r.orderId))
-      && !(r.bookingId && sparedBookingIds.has(r.bookingId))
-      && !((r.vendorId && sparedVendorIds.has(r.vendorId)) && (!r.userId || sparedUserIds.has(r.userId))),
-    ).map((r) => r.id);
-    const reviews = await R(Review).find() as Review[];
-    const deletedReviewIds = reviews.filter((r) => !((r.vendorId ? sparedVendorIds.has(r.vendorId) : false) && sparedUserIds.has(r.userId))).map((r) => r.id);
-    const tasks = await R(CompanyTask).find() as CompanyTask[];
-    const push = await R(PushSubscription).find() as PushSubscription[];
-    const subReceipts = await R(SubscriptionPaymentReceipt).find() as SubscriptionPaymentReceipt[];
+    const deletedReceiptIds = receipts
+      .filter(
+        (r) =>
+          (r.orderId &&
+            (deletedOrderIdSet.has(r.orderId) ||
+              !allOrderIdSet.has(r.orderId))) ||
+          (r.bookingId &&
+            (deletedBookingIdSet.has(r.bookingId) ||
+              !allBookingIdSet.has(r.bookingId))) ||
+          (r.adId &&
+            (deletedAdIdSetEarly.has(r.adId) || !allAdIdSet.has(r.adId))) ||
+          (!r.orderId && !r.bookingId && !r.adId),
+      )
+      .map((r) => r.id);
+    const refunds = await R(RefundRequest).find();
+    const deletedRefundIds = refunds
+      .filter(
+        (r) =>
+          !(r.orderId && sparedOrderIds.has(r.orderId)) &&
+          !(r.bookingId && sparedBookingIds.has(r.bookingId)) &&
+          !(
+            r.vendorId &&
+            sparedVendorIds.has(r.vendorId) &&
+            (!r.userId || sparedUserIds.has(r.userId))
+          ),
+      )
+      .map((r) => r.id);
+    const reviews = await R(Review).find();
+    const deletedReviewIds = reviews
+      .filter(
+        (r) =>
+          !(
+            (r.vendorId ? sparedVendorIds.has(r.vendorId) : false) &&
+            sparedUserIds.has(r.userId)
+          ),
+      )
+      .map((r) => r.id);
+    const tasks = await R(CompanyTask).find();
+    const push = await R(PushSubscription).find();
+    const subReceipts = await R(SubscriptionPaymentReceipt).find();
     // Finish-line DATA (WGF1 orphan rule — see allVendorIdSet above):
     // a receipt whose vendor is already gone is orphaned and goes in
     // both wipe modes, like the payment receipts / ad payments above.
-    const deletedSubReceiptIds = subReceipts.filter((r) => deletedVendorIdSet.has(r.vendorId) || deletedUserIdSet.has(r.submittedBy) || !allVendorIdSet.has(r.vendorId)).map((r) => r.id);
-    const subs = await R(Subscription).find() as Subscription[];
+    const deletedSubReceiptIds = subReceipts
+      .filter(
+        (r) =>
+          deletedVendorIdSet.has(r.vendorId) ||
+          deletedUserIdSet.has(r.submittedBy) ||
+          !allVendorIdSet.has(r.vendorId),
+      )
+      .map((r) => r.id);
+    const subs = await R(Subscription).find();
     // Finish-line DATA (WGF1 orphan rule — the known gap): a
     // subscription whose vendor is already gone survived BOTH wipe
     // modes, because the old filter only matched vendors deleted in
     // THIS wipe. An already-orphaned row matches no vendor at all,
     // so it is deleted too; a spared vendor's subscription keeps its
     // vendorId in allVendorIdSet and is untouched.
-    const deletedSubscriptionIds = subs.filter((s) => deletedVendorIdSet.has(s.vendorId) || !allVendorIdSet.has(s.vendorId)).map((s) => s.id);
-    const subPayments = await R(SubscriptionPayment).find() as SubscriptionPayment[];
+    const deletedSubscriptionIds = subs
+      .filter(
+        (s) =>
+          deletedVendorIdSet.has(s.vendorId) || !allVendorIdSet.has(s.vendorId),
+      )
+      .map((s) => s.id);
+    const subPayments = await R(SubscriptionPayment).find();
     // Finish-line DATA (WGF1 orphan rule, same gap as subscriptions):
     // a payment row for a vendor that no longer exists is orphaned
     // and goes in both wipe modes.
-    const deletedSubPaymentIds = subPayments.filter((s) => deletedVendorIdSet.has(s.vendorId) || !allVendorIdSet.has(s.vendorId)).map((s) => s.id);
-    const planHistory = await R(PlanPriceHistory).find() as PlanPriceHistory[];
-    const reports = await R(Report).find() as Report[];
-    const addresses = await R(Address).find() as Address[];
-    const deletedAddressIds = addresses.filter((a) => deletedUserIdSet.has(a.userId)).map((a) => a.id);
-    const jobs = await R(Job).find() as Job[];
-    const deletedJobIds = jobs.filter((j) => deletedVendorIdSet.has(j.vendorId)).map((j) => j.id);
+    const deletedSubPaymentIds = subPayments
+      .filter(
+        (s) =>
+          deletedVendorIdSet.has(s.vendorId) || !allVendorIdSet.has(s.vendorId),
+      )
+      .map((s) => s.id);
+    const planHistory = await R(PlanPriceHistory).find();
+    const reports = await R(Report).find();
+    const addresses = await R(Address).find();
+    const deletedAddressIds = addresses
+      .filter((a) => deletedUserIdSet.has(a.userId))
+      .map((a) => a.id);
+    const jobs = await R(Job).find();
+    const deletedJobIds = jobs
+      .filter((j) => deletedVendorIdSet.has(j.vendorId))
+      .map((j) => j.id);
     const deletedJobIdSet = new Set(deletedJobIds);
-    const apps = await R(JobApplication).find() as JobApplication[];
-    const deletedApplicationIds = apps.filter((a) => deletedJobIdSet.has(a.jobId) || deletedUserIdSet.has(a.userId)).map((a) => a.id);
-    const seekers = await R(SeekerProfile).find() as SeekerProfile[];
-    const deletedSeekerIds = seekers.filter((s) => deletedUserIdSet.has(s.userId)).map((s) => s.id);
-    const svcReqs = await R(ServiceRequest).find() as ServiceRequest[];
-    const deletedServiceRequestIds = svcReqs.filter((s) => deletedUserIdSet.has(s.userId)).map((s) => s.id);
+    const apps = await R(JobApplication).find();
+    const deletedApplicationIds = apps
+      .filter(
+        (a) => deletedJobIdSet.has(a.jobId) || deletedUserIdSet.has(a.userId),
+      )
+      .map((a) => a.id);
+    const seekers = await R(SeekerProfile).find();
+    const deletedSeekerIds = seekers
+      .filter((s) => deletedUserIdSet.has(s.userId))
+      .map((s) => s.id);
+    const svcReqs = await R(ServiceRequest).find();
+    const deletedServiceRequestIds = svcReqs
+      .filter((s) => deletedUserIdSet.has(s.userId))
+      .map((s) => s.id);
     const deletedServiceRequestIdSet = new Set(deletedServiceRequestIds);
-    const quotes = await R(ServiceRequestQuote).find() as ServiceRequestQuote[];
-    const deletedQuoteIds = quotes.filter((q) => deletedServiceRequestIdSet.has(q.requestId) || deletedVendorIdSet.has(q.vendorId)).map((q) => q.id);
-    const tickets = await R(SupportTicket).find() as SupportTicket[];
-    const deletedTicketIds = tickets.filter((t) =>
-      deletedUserIdSet.has(t.createdById)
-      || (t.orderId && deletedOrderIdSet.has(t.orderId))
-      || (t.bookingId && deletedBookingIdSet.has(t.bookingId)),
-    ).map((t) => t.id);
+    const quotes = await R(ServiceRequestQuote).find();
+    const deletedQuoteIds = quotes
+      .filter(
+        (q) =>
+          deletedServiceRequestIdSet.has(q.requestId) ||
+          deletedVendorIdSet.has(q.vendorId),
+      )
+      .map((q) => q.id);
+    const tickets = await R(SupportTicket).find();
+    const deletedTicketIds = tickets
+      .filter(
+        (t) =>
+          deletedUserIdSet.has(t.createdById) ||
+          (t.orderId && deletedOrderIdSet.has(t.orderId)) ||
+          (t.bookingId && deletedBookingIdSet.has(t.bookingId)),
+      )
+      .map((t) => t.id);
     const deletedTicketIdSet = new Set(deletedTicketIds);
-    const replies = await R(TicketReply).find() as TicketReply[];
-    const deletedTicketReplyIds = replies.filter((r) => deletedTicketIdSet.has(r.ticketId)).map((r) => r.id);
-    const notes = await R(TicketInternalNote).find() as TicketInternalNote[];
-    const deletedTicketNoteIds = notes.filter((n) => deletedTicketIdSet.has(n.ticketId)).map((n) => n.id);
-    const viewingReqs = await R(ViewingRequest).find() as ViewingRequest[];
-    const deletedViewingRequestIds = viewingReqs.filter((v) => deletedVendorIdSet.has(v.vendorId) || deletedUserIdSet.has(v.userId)).map((v) => v.id);
-    const viewingHours = await R(ViewingHours).find() as ViewingHours[];
-    const deletedViewingHourIds = viewingHours.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
-    const hallPricing = await R(HallPricing).find() as HallPricing[];
-    const deletedHallPricingIds = hallPricing.filter((h) => deletedResourceIdSet.has(h.resourceId)).map((h) => h.id);
-    const team = await R(VendorTeamMember).find() as VendorTeamMember[];
-    const deletedTeamMemberIds = team.filter((m) => deletedVendorIdSet.has(m.vendorId) || deletedUserIdSet.has(m.userId)).map((m) => m.id);
-    const verifs = await R(VendorVerification).find() as VendorVerification[];
-    const deletedVerificationIds = verifs.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
-    const verifDocs = await R(VerificationDocument).find() as VerificationDocument[];
-    const deletedVerificationDocIds = verifDocs.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
-    const violations = await R(VendorViolation).find() as VendorViolation[];
-    const deletedViolationIds = violations.filter((v) => deletedVendorIdSet.has(v.vendorId)).map((v) => v.id);
-    const employees = await R(Employee).find() as Employee[];
-    const deletedEmployeeIds = employees.filter((e) => deletedUserIdSet.has(e.userId)).map((e) => e.id);
+    const replies = await R(TicketReply).find();
+    const deletedTicketReplyIds = replies
+      .filter((r) => deletedTicketIdSet.has(r.ticketId))
+      .map((r) => r.id);
+    const notes = await R(TicketInternalNote).find();
+    const deletedTicketNoteIds = notes
+      .filter((n) => deletedTicketIdSet.has(n.ticketId))
+      .map((n) => n.id);
+    const viewingReqs = await R(ViewingRequest).find();
+    const deletedViewingRequestIds = viewingReqs
+      .filter(
+        (v) =>
+          deletedVendorIdSet.has(v.vendorId) || deletedUserIdSet.has(v.userId),
+      )
+      .map((v) => v.id);
+    const viewingHours = await R(ViewingHours).find();
+    const deletedViewingHourIds = viewingHours
+      .filter((v) => deletedVendorIdSet.has(v.vendorId))
+      .map((v) => v.id);
+    const hallPricing = await R(HallPricing).find();
+    const deletedHallPricingIds = hallPricing
+      .filter((h) => deletedResourceIdSet.has(h.resourceId))
+      .map((h) => h.id);
+    const team = await R(VendorTeamMember).find();
+    const deletedTeamMemberIds = team
+      .filter(
+        (m) =>
+          deletedVendorIdSet.has(m.vendorId) || deletedUserIdSet.has(m.userId),
+      )
+      .map((m) => m.id);
+    const verifs = await R(VendorVerification).find();
+    const deletedVerificationIds = verifs
+      .filter((v) => deletedVendorIdSet.has(v.vendorId))
+      .map((v) => v.id);
+    const verifDocs = await R(VerificationDocument).find();
+    const deletedVerificationDocIds = verifDocs
+      .filter((v) => deletedVendorIdSet.has(v.vendorId))
+      .map((v) => v.id);
+    const violations = await R(VendorViolation).find();
+    const deletedViolationIds = violations
+      .filter((v) => deletedVendorIdSet.has(v.vendorId))
+      .map((v) => v.id);
+    const employees = await R(Employee).find();
+    const deletedEmployeeIds = employees
+      .filter((e) => deletedUserIdSet.has(e.userId))
+      .map((e) => e.id);
     const deletedEmployeeIdSet = new Set(deletedEmployeeIds);
-    const empActivity = await R(EmployeeActivity).find() as EmployeeActivity[];
-    const deletedEmployeeActivityIds = empActivity.filter((a) => deletedEmployeeIdSet.has(a.employeeId)).map((a) => a.id);
-    const otp = await R(OtpCode).find() as OtpCode[];
-    const ads = adsEarly;
+    const empActivity = await R(EmployeeActivity).find();
+    const deletedEmployeeActivityIds = empActivity
+      .filter((a) => deletedEmployeeIdSet.has(a.employeeId))
+      .map((a) => a.id);
+    const otp = await R(OtpCode).find();
     const deletedAdIds = [...deletedAdIdSetEarly];
     const deletedAdIdSet = deletedAdIdSetEarly;
-    const adPayments = await R(AdPayment).find() as AdPayment[];
+    const adPayments = await R(AdPayment).find();
     // WGF1 — دفعة إعلان تشير إلى إعلان لم يعد موجودًا إطلاقًا
     // (يتيم من حذف سابق) تُحذف هي الأخرى، لا التي في مجموعة الحذف
     // الحالية فقط. ودفعة بلا adId أصلًا (null) يتيمة هي الأخرى:
     // سجل الدفع لا يوجد إلا ما دام إعلانه موجودًا (قاعدة السجل في
     // entities.ts)، ولا إعلان مستثنًى يحميها — فلا شيء تُنسب إليه
     // أصلًا — فتُحذف في الوضعين.
-    const deletedAdPaymentIds = adPayments.filter((a) => !a.adId || deletedAdIdSet.has(a.adId) || !allAdIdSet.has(a.adId)).map((a) => a.id);
+    const deletedAdPaymentIds = adPayments
+      .filter(
+        (a) => !a.adId || deletedAdIdSet.has(a.adId) || !allAdIdSet.has(a.adId),
+      )
+      .map((a) => a.id);
     // WGF1 — التسويات (settlements) لم تكن في خطة المسح إطلاقًا:
     // factory يحذفها كلها (لا يبقى إلا المالك + البنية، والتسوية
     // سجل مالي لتاجر)؛ demo يحذف تسوية تاجرها أو منشئها/دافعها
@@ -570,36 +1013,59 @@ export class ResetService {
     // للتسوية المدفوعة في settlements.module.ts) قصدًا: إعادة
     // تعيين المنصة تمسح السجل المالي كاملًا، وصف التدقيق
     // admin.reset يوثق المسح.
-    const settlements = await R(Settlement).find() as Settlement[];
-    const deletedSettlementIds = mode === 'factory'
-      ? settlements.map((s) => s.id)
-      : settlements.filter((s) =>
-        deletedVendorIdSet.has(s.vendorId)
-        || (s.createdBy != null && deletedUserIdSet.has(s.createdBy))
-        || (s.paidBy != null && deletedUserIdSet.has(s.paidBy)),
-      ).map((s) => s.id);
-    const news = await R(NewsItem).find() as NewsItem[];
-    const banners = await R(Banner).find() as Banner[];
+    const settlements = await R(Settlement).find();
+    const deletedSettlementIds =
+      mode === 'factory'
+        ? settlements.map((s) => s.id)
+        : settlements
+            .filter(
+              (s) =>
+                deletedVendorIdSet.has(s.vendorId) ||
+                (s.createdBy != null && deletedUserIdSet.has(s.createdBy)) ||
+                (s.paidBy != null && deletedUserIdSet.has(s.paidBy)),
+            )
+            .map((s) => s.id);
+    const news = await R(NewsItem).find();
+    const banners = await R(Banner).find();
     const couriers = couriersEarly;
-    const deletedCourierIds = couriers.filter((c) => deletedUserIdSet.has(c.userId)).map((c) => c.id);
-    const wallet = await R(WalletLedgerEntry).find() as WalletLedgerEntry[];
-    const deletedWalletIds = wallet.filter((w) => deletedUserIdSet.has(w.userId)).map((w) => w.id);
-    const notifications = await R(Notification).find() as Notification[];
+    const deletedCourierIds = couriers
+      .filter((c) => deletedUserIdSet.has(c.userId))
+      .map((c) => c.id);
+    const wallet = await R(WalletLedgerEntry).find();
+    const deletedWalletIds = wallet
+      .filter((w) => deletedUserIdSet.has(w.userId))
+      .map((w) => w.id);
+    const notifications = await R(Notification).find();
     // WGF1 — في factory تُحذف كل الإشعارات: المالك هو المستخدم
     // المستثنًى الوحيد، و«فارغ تمامًا» يشمل صندوق بريده — لا صف
     // إشعار يجب أن يبقى في factory (الإشعار صف صندوق بريد لا
     // يشير إليه شيء، وحذفه لا يكسر أي مرجع). في demo تبقى القاعدة
     // الحالية: إشعارات المستخدمين المستثنين تبقى.
-    const deletedNotificationIds = mode === 'factory'
-      ? notifications.map((n) => n.id)
-      : notifications.filter((n) => {
-        const d = (n.data ?? {}) as Record<string, unknown>;
-        if (deletedUserIdSet.has(n.userId)) return true;
-        if (typeof d.orderId === 'string' && deletedOrderIdSet.has(d.orderId)) return true;
-        if (typeof d.bookingId === 'string' && deletedBookingIdSet.has(d.bookingId)) return true;
-        if (typeof d.vendorId === 'string' && deletedVendorIdSet.has(d.vendorId)) return true;
-        return false;
-      }).map((n) => n.id);
+    const deletedNotificationIds =
+      mode === 'factory'
+        ? notifications.map((n) => n.id)
+        : notifications
+            .filter((n) => {
+              const d = n.data ?? {};
+              if (deletedUserIdSet.has(n.userId)) return true;
+              if (
+                typeof d.orderId === 'string' &&
+                deletedOrderIdSet.has(d.orderId)
+              )
+                return true;
+              if (
+                typeof d.bookingId === 'string' &&
+                deletedBookingIdSet.has(d.bookingId)
+              )
+                return true;
+              if (
+                typeof d.vendorId === 'string' &&
+                deletedVendorIdSet.has(d.vendorId)
+              )
+                return true;
+              return false;
+            })
+            .map((n) => n.id);
 
     // D18 — مستثنًى مفقود: يُبلَّغ ولا يُفترض. في demo: عناصر D16
     // غير الموجودة. في factory: عناصر keepIds التي اختفت بين
@@ -611,29 +1077,66 @@ export class ResetService {
       // أُبقي منها + الحسابات القائمة — عنصر ألغى المالك تحديده
       // حُذف قصدًا فغيابه ليس فقدًا (keepIds صُدّقت قبلًا مقابل
       // المرشحين الموجودين، فالمُبقَى موجود بالبناء).
-      const expectedOrderNums = keepIdsProvided ? [...keepOrderNums] : [...RESET_SPARE.orderNumbers];
-      const expectedBookingNums = keepIdsProvided ? [...keepBookingNums] : [...RESET_SPARE.bookingNumbers];
+      const expectedOrderNums = keepIdsProvided
+        ? [...keepOrderNums]
+        : [...RESET_SPARE.orderNumbers];
+      const expectedBookingNums = keepIdsProvided
+        ? [...keepBookingNums]
+        : [...RESET_SPARE.bookingNumbers];
       const expectedVendorNames = keepIdsProvided
-        ? ['الإعلانات المبوبة', ...vendors.filter((v) => keepVendorIds.has(v.id)).map((v) => v.nameAr),
-            ...sparedOrders.map((o) => vendorById.get(o.vendorId ?? '')?.nameAr).filter((n): n is string => !!n),
-            ...sparedBookings.map((b) => vendorById.get(bookingVendorId(b) ?? '')?.nameAr).filter((n): n is string => !!n)]
+        ? [
+            'الإعلانات المبوبة',
+            ...vendors
+              .filter((v) => keepVendorIds.has(v.id))
+              .map((v) => v.nameAr),
+            ...sparedOrders
+              .map((o) => vendorById.get(o.vendorId ?? '')?.nameAr)
+              .filter((n): n is string => !!n),
+            ...sparedBookings
+              .map((b) => vendorById.get(bookingVendorId(b) ?? '')?.nameAr)
+              .filter((n): n is string => !!n),
+          ]
         : [...RESET_SPARE.vendorNames];
       // الهواتف/البريدات المتوقعة: القائمة دائمًا؛ المحمية فقط إن
       // لم تُحكم بـ keepIds (عندها المُبقَى منها موجود بالبناء).
       const expectedPhones = keepIdsProvided
-        ? [...RESET_SPARE.seedPhones].filter((p) => !(RESET_SPARE.protectedPhones as readonly string[]).includes(p))
+        ? [...RESET_SPARE.seedPhones].filter(
+            (p) =>
+              !(RESET_SPARE.protectedPhones as readonly string[]).includes(p),
+          )
         : [...RESET_SPARE.seedPhones, ...RESET_SPARE.protectedPhones];
-      const expectedEmails = keepIdsProvided ? [...RESET_SPARE.fixtureEmails] : [...RESET_SPARE.protectedEmails, ...RESET_SPARE.fixtureEmails];
-      for (const num of expectedOrderNums) if (!sparedOrders.some((o) => o.orderNumber === num)) sparedMissing.push(`order:${num}`);
-      for (const num of expectedBookingNums) if (!sparedBookings.some((b) => b.bookingNumber === num)) sparedMissing.push(`booking:${num}`);
-      for (const name of [...new Set(expectedVendorNames)]) if (!sparedVendors.some((v) => v.nameAr === name)) sparedMissing.push(`vendor:${name}`);
+      const expectedEmails = keepIdsProvided
+        ? [...RESET_SPARE.fixtureEmails]
+        : [...RESET_SPARE.protectedEmails, ...RESET_SPARE.fixtureEmails];
+      for (const num of expectedOrderNums)
+        if (!sparedOrders.some((o) => o.orderNumber === num))
+          sparedMissing.push(`order:${num}`);
+      for (const num of expectedBookingNums)
+        if (!sparedBookings.some((b) => b.bookingNumber === num))
+          sparedMissing.push(`booking:${num}`);
+      for (const name of [...new Set(expectedVendorNames)])
+        if (!sparedVendors.some((v) => v.nameAr === name))
+          sparedMissing.push(`vendor:${name}`);
       for (const phone of expectedPhones) {
-        if (!users.some((u) => u.phone && u.phone.replace(/\s+/g, '') === phone)) sparedMissing.push(`user:${phone}`);
+        if (
+          !users.some((u) => u.phone && u.phone.replace(/\s+/g, '') === phone)
+        )
+          sparedMissing.push(`user:${phone}`);
       }
       for (const email of expectedEmails) {
-        if (!users.some((u) => u.email && u.email.trim().toLowerCase() === email)) sparedMissing.push(`user:${email}`);
+        if (
+          !users.some((u) => u.email && u.email.trim().toLowerCase() === email)
+        )
+          sparedMissing.push(`user:${email}`);
       }
-      if (!users.some((u) => u.phone && u.phone.replace(/\s+/g, '') === RESET_SPARE.employeePhone)) sparedMissing.push(`user:${RESET_SPARE.employeePhone}`);
+      if (
+        !users.some(
+          (u) =>
+            u.phone &&
+            u.phone.replace(/\s+/g, '') === RESET_SPARE.employeePhone,
+        )
+      )
+        sparedMissing.push(`user:${RESET_SPARE.employeePhone}`);
     }
     // factory: keepIds صُدّقت قبلًا مقابل المرشحين الموجودين،
     // فلا مفقود هنا — عناصر D16 تُحذف قصدًا فغيابها ليس فقدًا.
@@ -688,26 +1191,53 @@ export class ResetService {
       walletLedger: deletedWalletIds.length,
     };
     return {
-      deletedUserIds, deletedVendorIds, deletedProductIds, deletedOrderIds,
-      deletedOrderItemIds, deletedOrderHistoryIds, deletedBookingIds,
-      deletedDeliveryIds, deletedNotificationIds, deletedReceiptIds,
-      deletedPaymentConfirmationIds, deletedRefundIds, deletedReviewIds,
+      deletedUserIds,
+      deletedVendorIds,
+      deletedProductIds,
+      deletedOrderIds,
+      deletedOrderItemIds,
+      deletedOrderHistoryIds,
+      deletedBookingIds,
+      deletedDeliveryIds,
+      deletedNotificationIds,
+      deletedReceiptIds,
+      deletedPaymentConfirmationIds,
+      deletedRefundIds,
+      deletedReviewIds,
       deletedTaskIds: tasks.map((t) => t.id),
       deletedPushIds: push.map((p) => p.id),
-      deletedSubReceiptIds, deletedSubscriptionIds, deletedSubPaymentIds,
+      deletedSubReceiptIds,
+      deletedSubscriptionIds,
+      deletedSubPaymentIds,
       deletedPlanHistoryIds: planHistory.map((p) => p.id),
       deletedReportIds: reports.map((r) => r.id),
-      deletedAddressIds, deletedJobIds, deletedApplicationIds, deletedSeekerIds,
-      deletedServiceRequestIds, deletedQuoteIds, deletedTicketIds,
-      deletedTicketReplyIds, deletedTicketNoteIds, deletedViewingRequestIds,
-      deletedViewingHourIds, deletedHallPricingIds, deletedTeamMemberIds,
-      deletedVerificationIds, deletedVerificationDocIds, deletedViolationIds,
-      deletedEmployeeIds, deletedEmployeeActivityIds,
+      deletedAddressIds,
+      deletedJobIds,
+      deletedApplicationIds,
+      deletedSeekerIds,
+      deletedServiceRequestIds,
+      deletedQuoteIds,
+      deletedTicketIds,
+      deletedTicketReplyIds,
+      deletedTicketNoteIds,
+      deletedViewingRequestIds,
+      deletedViewingHourIds,
+      deletedHallPricingIds,
+      deletedTeamMemberIds,
+      deletedVerificationIds,
+      deletedVerificationDocIds,
+      deletedViolationIds,
+      deletedEmployeeIds,
+      deletedEmployeeActivityIds,
       deletedOtpIds: otp.map((o) => o.id),
-      deletedAdIds, deletedAdPaymentIds, deletedSettlementIds,
+      deletedAdIds,
+      deletedAdPaymentIds,
+      deletedSettlementIds,
       deletedNewsIds: news.map((n) => n.id),
       deletedBannerIds: banners.map((b) => b.id),
-      deletedCourierIds, deletedResourceIds, deletedWalletIds,
+      deletedCourierIds,
+      deletedResourceIds,
+      deletedWalletIds,
       deleted,
       sparedUsers: sparedUsers.map((u) => ({ id: u.id, fullName: u.fullName })),
       sparedVendors: sparedVendors.map((v) => ({ id: v.id, nameAr: v.nameAr })),
@@ -727,7 +1257,8 @@ export class ResetService {
    *  سطر واحد. بلا كلمة مرور (قراءة فقط). */
   async preview(admin: AuthedUser, mode: ResetMode = 'demo') {
     await this.assertOwner(admin, 'admin.reset');
-    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
+    if (mode !== 'demo' && mode !== 'factory')
+      throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
     const plan = await this.computeResetPlan({ mode });
     return {
       mode,
@@ -740,7 +1271,10 @@ export class ResetService {
       },
       sparedMissing: plan.sparedMissing,
       spareCandidates: plan.spareCandidates,
-      standingAccounts: { rule: plan.standingAccountsRule, count: plan.standingAccountsCount },
+      standingAccounts: {
+        rule: plan.standingAccountsRule,
+        count: plan.standingAccountsCount,
+      },
     };
   }
 
@@ -765,10 +1299,19 @@ export class ResetService {
    *  في التدقيق (started/deleted بلا completion) وقابلة للاسترداد
    *  الآمن عبر POST /admin/seed-demo الذي يتقارب إلى خط الأساس
    *  نفسه مهما أُعيد تشغيله. */
-  async reset(admin: AuthedUser, dto: { mode: ResetMode; password: string; keepIds?: string[]; requestId: string }) {
+  async reset(
+    admin: AuthedUser,
+    dto: {
+      mode: ResetMode;
+      password: string;
+      keepIds?: string[];
+      requestId: string;
+    },
+  ) {
     await this.assertOwner(admin, 'admin.reset');
     const mode = dto.mode;
-    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
+    if (mode !== 'demo' && mode !== 'factory')
+      throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
     const requestId = String(dto.requestId ?? '').trim();
     if (!requestId) throw new BadRequestException('معرّف الطلب إجباري');
     if (!dto.password) throw new BadRequestException('كلمة المرور إجبارية');
@@ -776,8 +1319,12 @@ export class ResetService {
     // D29 — مفتاح مكرر: النتيجة المخزنة نفسها، بلا إعادة تنفيذ.
     const replay = resetResults.get(requestId);
     if (replay) {
-      if (replay.status === HttpStatus.OK) return { ...replay.body, idempotentReplay: true };
-      throw new HttpException({ ...replay.body, idempotentReplay: true }, replay.status);
+      if (replay.status === HttpStatus.OK)
+        return { ...replay.body, idempotentReplay: true };
+      throw new HttpException(
+        { ...replay.body, idempotentReplay: true },
+        replay.status,
+      );
     }
     // Phase6 Team C: resetResults is per-process — a replay landing
     // on another replica (or after a restart) re-executed the wipe.
@@ -786,15 +1333,21 @@ export class ResetService {
     // not block a legitimate first reset (the advisory lock below
     // still serialises execution).
     try {
-      const rows = await this.ds.query(
+      const rows = await this.ds.query<
+        Array<{ details: { resultBody?: unknown } | null }>
+      >(
         `SELECT details FROM audit_logs
           WHERE action = 'admin.reset' AND details->>'requestId' = $1
-          ORDER BY "createdAt" DESC LIMIT 1`, [requestId]);
+          ORDER BY "createdAt" DESC LIMIT 1`,
+        [requestId],
+      );
       const prior = Array.isArray(rows) ? rows[0]?.details?.resultBody : null;
       if (prior && typeof prior === 'object') {
         return { ...prior, idempotentReplay: true };
       }
-    } catch { /* fall through to locked execution */ }
+    } catch {
+      /* fall through to locked execution */
+    }
     // تشغيل واحد: إعادة ثانية أو حذف مستخدم جارٍ يرفض 409.
     if (resetFlight.running) {
       throw new ConflictException({
@@ -816,14 +1369,16 @@ export class ResetService {
     // another replica = same 409 as a local in-flight reset.
     resetFlight.running = true;
     resetFlight.startedAt = Date.now();
-    const releasePlatformLock = await tryPlatformDestructiveLock(this.ds)
-      .catch(() => {
+    const releasePlatformLock = await tryPlatformDestructiveLock(this.ds).catch(
+      () => {
         resetFlight.running = false;
         throw new ConflictException({
           code: 'RESET_LOCK_UNAVAILABLE',
-          message: 'تعذّر التأكد إن مفيش إعادة ضبط شغالة على نسخة تانية — حاول مرة أخرى',
+          message:
+            'تعذّر التأكد إن مفيش إعادة ضبط شغالة على نسخة تانية — حاول مرة أخرى',
         });
-      });
+      },
+    );
     if (releasePlatformLock === null) {
       resetFlight.running = false;
       throw new ConflictException({
@@ -836,10 +1391,25 @@ export class ResetService {
       // الدخول (bcrypt + عداد القفل المشترك). القيمة لا تُسجَّل
       // ولا تظهر في أي رد أو صف تدقيق.
       try {
-        await this.auth.verifyPasswordForReset(admin.id, dto.password, admin.sid ?? null);
+        await this.auth.verifyPasswordForReset(
+          admin.id,
+          dto.password,
+          admin.sid ?? null,
+        );
       } catch (e) {
-        const reason = e instanceof HttpException && e.getStatus() === HttpStatus.TOO_MANY_REQUESTS ? 'locked-out' : 'invalid-password';
-        await this.audit(admin, 'admin.reset_password_failed', 'platform', null, null, { requestId, mode, reason });
+        const reason =
+          e instanceof HttpException &&
+          e.getStatus() === Number(HttpStatus.TOO_MANY_REQUESTS)
+            ? 'locked-out'
+            : 'invalid-password';
+        await this.audit(
+          admin,
+          'admin.reset_password_failed',
+          'platform',
+          null,
+          null,
+          { requestId, mode, reason },
+        );
         // تعديل الدمج (D29): الرفض لا يُحفظ — إعادة المحاولة بنفس
         // المفتاح (وكلمة سر صحيحة هذه المرة) يجب أن تعيد التحقق
         // لا أن تعيد رفض 401 المخزن.
@@ -851,7 +1421,10 @@ export class ResetService {
       // الإتمام (أو غيابه) عبر requestId نفسه، فيُثبت أن مسحًا بدأ
       // وما إن اكتمل أم لا.
       await this.audit(admin, 'admin.reset_started', 'platform', null, null, {
-        requestId, mode, deleted: plan.deleted, sparedMissing: plan.sparedMissing,
+        requestId,
+        mode,
+        deleted: plan.deleted,
+        sparedMissing: plan.sparedMissing,
         keepIds: dto.keepIds ?? null,
       });
       // D19 + WGF2 (GAP-3) — مسارات الدلو تُجمع قبل الحذف (الصفوف
@@ -865,9 +1438,17 @@ export class ResetService {
         await this.runDeleteTransaction(plan);
       } catch (e) {
         const reason = e instanceof Error ? e.message : 'database reset failed';
-        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, { requestId, mode, reason, storageDeleted: 0 });
+        await this.audit(admin, 'admin.reset_failed', 'platform', null, null, {
+          requestId,
+          mode,
+          reason,
+          storageDeleted: 0,
+        });
         const body = {
-          reset: false, mode, error: reason, dbRolledBack: true,
+          reset: false,
+          mode,
+          error: reason,
+          dbRolledBack: true,
           storage: { deleted: 0, failed: [], affectedPhotoPaths: storagePaths },
         };
         // تعديل الدمج (D29): الفشل لا يُحفظ — إعادة المحاولة بنفس
@@ -878,14 +1459,19 @@ export class ResetService {
       // مستقل قبل البذرة والتخزين، فالقتل بعده يترك أثرًا يثبت
       // المسح حتى لو لم يصل سجل الإتمام أبدًا.
       await this.audit(admin, 'admin.reset_deleted', 'platform', null, null, {
-        requestId, mode, deleted: plan.deleted,
+        requestId,
+        mode,
+        deleted: plan.deleted,
       });
       await testPause('BEFORE_STORAGE');
       // WGF2 (GAP-3) — حذف التخزين بعد التثبيت: فشله لا يلغي مسحًا
       // مثبتًا؛ الصفوف ذهبت فلا مرجع معلّق — والكائنات الباقية
       // يتيمة غير مرئية للمستخدم، ومساراتها الفاشلة تُسجَّل في صف
       // تدقيق الإتمام (سجل معلقات دائم) ليُسوَّى لاحقًا.
-      let storageReport: { deleted: number; failed: { path: string; reason: string }[] };
+      let storageReport: {
+        deleted: number;
+        failed: { path: string; reason: string }[];
+      };
       try {
         storageReport = await this.uploads.removeObjects(storagePaths);
       } catch (e) {
@@ -896,11 +1482,16 @@ export class ResetService {
         );
         storageReport = {
           deleted: 0,
-          failed: storagePaths.map((p) => ({ path: p, reason: arabicDiagnosticError('حذف ملف من التخزين') })),
+          failed: storagePaths.map((p) => ({
+            path: p,
+            reason: arabicDiagnosticError('حذف ملف من التخزين'),
+          })),
         };
       }
       if (storageReport.failed.length > 0) {
-        this.logger.error(`Storage delete after reset left ${storageReport.failed.length} object(s): ${redactLogString(storageReport.failed.map((f) => f.path).join(', '))}`);
+        this.logger.error(
+          `Storage delete after reset left ${storageReport.failed.length} object(s): ${redactLogString(storageReport.failed.map((f) => f.path).join(', '))}`,
+        );
       }
       // D20 + D25 — البذرة بعد تثبيت المسح، في وضع demo فقط،
       // idempotent لكل قسم (WGF2): فشلها أو قتلها منتصفها يترك
@@ -913,9 +1504,14 @@ export class ResetService {
         try {
           seeded = await this.demoSeed(admin, true);
         } catch (e) {
-          const seedErrorRaw = e instanceof Error ? e.message : 'demo seed failed';
-          this.logger.error(`Demo seed after reset failed: ${redactLogString(seedErrorRaw)}`);
-          seedError = arabicDiagnosticError('بذر البيانات التجريبية بعد إعادة التعيين');
+          const seedErrorRaw =
+            e instanceof Error ? e.message : 'demo seed failed';
+          this.logger.error(
+            `Demo seed after reset failed: ${redactLogString(seedErrorRaw)}`,
+          );
+          seedError = arabicDiagnosticError(
+            'بذر البيانات التجريبية بعد إعادة التعيين',
+          );
         }
       }
       const body = {
@@ -932,7 +1528,10 @@ export class ResetService {
         storage: storageReport,
         seeded,
         seedError,
-        seedFallback: mode === 'demo' ? 'المسح أولًا ثم البذر على مرحلتين: الحذف يُثبَّت أولًا ثم يُعاد بذر كل قسم بأمان؛ لو توقفت العملية منتصف البذر تبقى حالة غير مكتملة مسجلة وتُستكمل من زر بذر البيانات التجريبية' : null,
+        seedFallback:
+          mode === 'demo'
+            ? 'المسح أولًا ثم البذر على مرحلتين: الحذف يُثبَّت أولًا ثم يُعاد بذر كل قسم بأمان؛ لو توقفت العملية منتصف البذر تبقى حالة غير مكتملة مسجلة وتُستكمل من زر بذر البيانات التجريبية'
+            : null,
       };
       await testPause('BEFORE_AUDIT');
       await this.audit(admin, 'admin.reset', 'platform', null, null, {
@@ -962,9 +1561,13 @@ export class ResetService {
 
   /** حذف مجموعات الـ ids في معاملة واحدة، أبناء قبل آباء. */
   private async runDeleteTransaction(plan: ResetPlan): Promise<void> {
-    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) => this.ds.getRepository<T>(c);
+    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) =>
+      this.ds.getRepository<T>(c);
     await this.ds.transaction(async (tx) => {
-      const del = async <T extends ObjectLiteral>(c: new (...a: never[]) => T, ids: string[]) => {
+      const del = async <T extends ObjectLiteral>(
+        c: new (...a: never[]) => T,
+        ids: string[],
+      ) => {
         if (!ids.length) return;
         const repo = tx.getRepository<T>(c);
         for (let i = 0; i < ids.length; i += 500) {
@@ -988,8 +1591,9 @@ export class ResetService {
       // R4-D409 — مطالبات مرجع الدفع لأصحاب محذوفين تتمسح معاهم،
       // وإلا حجزت المرجع للأبد بعد مسح إيصالاته.
       if (plan.deletedUserIds.length) {
-        await tx.getRepository(PaymentReferenceClaim)
-          .delete({ ownerId: In(plan.deletedUserIds) } as never);
+        await tx
+          .getRepository(PaymentReferenceClaim)
+          .delete({ ownerId: In(plan.deletedUserIds) });
       }
       await del(RefundRequest, plan.deletedRefundIds);
       await del(Delivery, plan.deletedDeliveryIds);
@@ -1033,10 +1637,12 @@ export class ResetService {
       // الإشارة قبل حذف المستخدمين حتى لا يبقى معلّقًا (D2).
       const sparedUserIds = plan.sparedUsers.map((u) => u.id);
       if (sparedUserIds.length && plan.deletedVendorIds.length) {
-        await tx.getRepository(User).update(
-          { id: In(sparedUserIds), scopeVendorId: In(plan.deletedVendorIds) } as never,
-          { scopeVendorId: null },
-        );
+        await tx
+          .getRepository(User)
+          .update(
+            { id: In(sparedUserIds), scopeVendorId: In(plan.deletedVendorIds) },
+            { scopeVendorId: null },
+          );
       }
       await del(User, plan.deletedUserIds);
       // Factory = clean platform: owner-created/test categories
@@ -1048,14 +1654,18 @@ export class ResetService {
         const remainingVendorCatIds = new Set(
           (await tx.getRepository(Vendor).find()).map((v) => v.categoryId),
         );
-        const extraCats = (await tx.getRepository(Category).find())
-          .filter((c) => !coreSlugs.has(c.slug) && !remainingVendorCatIds.has(c.id));
-        for (const c of extraCats) await tx.getRepository(Category).delete({ id: c.id });
+        const extraCats = (await tx.getRepository(Category).find()).filter(
+          (c) => !coreSlugs.has(c.slug) && !remainingVendorCatIds.has(c.id),
+        );
+        for (const c of extraCats)
+          await tx.getRepository(Category).delete({ id: c.id });
         // Leftover test delivery zones («اختبار منطقة جديدة» live
         // 2026-12-12) are not core structure either.
-        const testZones = (await tx.getRepository(DeliveryFee).find())
-          .filter((z) => (z.placeName ?? '').trim().startsWith('اختبار'));
-        for (const z of testZones) await tx.getRepository(DeliveryFee).delete({ id: z.id });
+        const testZones = (await tx.getRepository(DeliveryFee).find()).filter(
+          (z) => (z.placeName ?? '').trim().startsWith('اختبار'),
+        );
+        for (const z of testZones)
+          await tx.getRepository(DeliveryFee).delete({ id: z.id });
       }
       // تقييمات الأنشطة المستثناة: إن حُذف تقييم لمستخدم محذوف على
       // نشاط مستثنًى، أعد حساب المتوسط من الباقي فقط (إن وُجد باقٍ؛
@@ -1063,10 +1673,20 @@ export class ResetService {
       void R;
       const sparedVendorIds = plan.sparedVendors.map((v) => v.id);
       for (const vid of sparedVendorIds) {
-        const remaining = await tx.getRepository(Review).find({ where: { vendorId: vid } });
+        const remaining = await tx
+          .getRepository(Review)
+          .find({ where: { vendorId: vid } });
         if (remaining.length) {
-          const avg = remaining.reduce((s, r) => s + Number(r.stars ?? 0), 0) / remaining.length;
-          await tx.getRepository(Vendor).update({ id: vid }, { ratingAvg: Math.round(avg * 10) / 10, ratingCount: remaining.length });
+          const avg =
+            remaining.reduce((s, r) => s + Number(r.stars ?? 0), 0) /
+            remaining.length;
+          await tx.getRepository(Vendor).update(
+            { id: vid },
+            {
+              ratingAvg: Math.round(avg * 10) / 10,
+              ratingCount: remaining.length,
+            },
+          );
         }
       }
     });
@@ -1077,23 +1697,56 @@ export class ResetService {
    *  كائنات المستخدمين المحذوفين (المقطع `<kind>/<userId>/`). */
   private async collectStoragePaths(plan: ResetPlan): Promise<string[]> {
     const paths = new Set<string>();
-    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) => this.ds.getRepository<T>(c);
-    const deletedReceipts = await R(PaymentReceipt).find({ where: { id: In(plan.deletedReceiptIds.length ? plan.deletedReceiptIds : ['00000000-0000-0000-0000-000000000000']) } }) as PaymentReceipt[];
+    const R = <T extends ObjectLiteral>(c: new (...a: never[]) => T) =>
+      this.ds.getRepository<T>(c);
+    const deletedReceipts = await R(PaymentReceipt).find({
+      where: {
+        id: In(
+          plan.deletedReceiptIds.length
+            ? plan.deletedReceiptIds
+            : ['00000000-0000-0000-0000-000000000000'],
+        ),
+      },
+    });
     for (const r of deletedReceipts) {
       const p = extractStoragePath(r.receiptPhotoUrl);
       if (p) paths.add(p);
     }
-    const deletedProducts = await R(Product).find({ where: { id: In(plan.deletedProductIds.length ? plan.deletedProductIds : ['00000000-0000-0000-0000-000000000000']) } }) as Product[];
+    const deletedProducts = await R(Product).find({
+      where: {
+        id: In(
+          plan.deletedProductIds.length
+            ? plan.deletedProductIds
+            : ['00000000-0000-0000-0000-000000000000'],
+        ),
+      },
+    });
     for (const p of deletedProducts) {
       const path = extractStoragePath(p.imageUrl);
       if (path) paths.add(path);
     }
-    const deletedVendors = await R(Vendor).find({ where: { id: In(plan.deletedVendorIds.length ? plan.deletedVendorIds : ['00000000-0000-0000-0000-000000000000']) } }) as Vendor[];
+    const deletedVendors = await R(Vendor).find({
+      where: {
+        id: In(
+          plan.deletedVendorIds.length
+            ? plan.deletedVendorIds
+            : ['00000000-0000-0000-0000-000000000000'],
+        ),
+      },
+    });
     for (const v of deletedVendors) {
       const path = extractStoragePath(v.imageUrl);
       if (path) paths.add(path);
     }
-    const deletedAds = await R(AdCampaign).find({ where: { id: In(plan.deletedAdIds.length ? plan.deletedAdIds : ['00000000-0000-0000-0000-000000000000']) } }) as AdCampaign[];
+    const deletedAds = await R(AdCampaign).find({
+      where: {
+        id: In(
+          plan.deletedAdIds.length
+            ? plan.deletedAdIds
+            : ['00000000-0000-0000-0000-000000000000'],
+        ),
+      },
+    });
     for (const a of deletedAds) {
       const path = extractStoragePath(a.imageUrl);
       if (path) paths.add(path);
@@ -1102,7 +1755,15 @@ export class ResetService {
     // object must not survive the wipe even when the uploader (e.g.
     // an admin) is not among the deleted users — row-derived path,
     // on top of the document/ prefix listing below.
-    const deletedDocs = await R(VerificationDocument).find({ where: { id: In(plan.deletedVerificationDocIds.length ? plan.deletedVerificationDocIds : ['00000000-0000-0000-0000-000000000000']) } }) as VerificationDocument[];
+    const deletedDocs = await R(VerificationDocument).find({
+      where: {
+        id: In(
+          plan.deletedVerificationDocIds.length
+            ? plan.deletedVerificationDocIds
+            : ['00000000-0000-0000-0000-000000000000'],
+        ),
+      },
+    });
     for (const d of deletedDocs) {
       const path = extractStoragePath(d.fileUrl);
       if (path) paths.add(path);
@@ -1113,7 +1774,9 @@ export class ResetService {
     // مثبتًا ولا يترك صفوفًا مشيرة إلى كائنات محذوفة — والمسارات
     // الفاشلة تُسجَّل في صف تدقيق الإتمام.)
     if (!this.uploads.configured()) {
-      this.logger.warn('Photo storage is not configured — bucket listing skipped; row-derived paths (if any) will be recorded as failed storage deletes after the reset (WGF2 GAP-3), not abort it.');
+      this.logger.warn(
+        'Photo storage is not configured — bucket listing skipped; row-derived paths (if any) will be recorded as failed storage deletes after the reset (WGF2 GAP-3), not abort it.',
+      );
       return [...paths];
     }
     const deletedUserIdSet = new Set(plan.deletedUserIds);
@@ -1122,7 +1785,9 @@ export class ResetService {
       try {
         listed = await this.uploads.listObjects(prefix);
       } catch (e) {
-        this.logger.error(`Bucket list failed for prefix ${prefix}: ${redactLogString(e instanceof Error ? e.message : e)}`);
+        this.logger.error(
+          `Bucket list failed for prefix ${prefix}: ${redactLogString(e instanceof Error ? e.message : e)}`,
+        );
         continue;
       }
       for (const full of listed) {
@@ -1141,29 +1806,50 @@ export class ResetService {
       throw new BadRequestException('مسار التخزين غير صحيح');
     }
     await this.uploads.removeObject(clean);
-    await this.audit(admin, 'admin.storage_deleted', 'storage_object', null, clean, { path: clean });
+    await this.audit(
+      admin,
+      'admin.storage_deleted',
+      'storage_object',
+      null,
+      clean,
+      { path: clean },
+    );
     return { deleted: true, path: clean };
   }
 
   // ---------- حذف مهمة شركة (D21-B7، D1 #9) ----------
   async deleteCompanyTask(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'company_tasks.delete');
-    if (!UUID_RE.test(id)) throw new NotFoundException('مهمة الشركة غير موجودة');
-    const t = await this.ds.getRepository(CompanyTask).findOne({ where: { id } });
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('مهمة الشركة غير موجودة');
+    const t = await this.ds
+      .getRepository(CompanyTask)
+      .findOne({ where: { id } });
     if (!t) throw new NotFoundException('مهمة الشركة غير موجودة');
     await this.ds.getRepository(CompanyTask).remove(t);
-    await this.audit(admin, 'company_task.deleted', 'company_task', id, t.titleAr, { titleAr: t.titleAr });
+    await this.audit(
+      admin,
+      'company_task.deleted',
+      'company_task',
+      id,
+      t.titleAr,
+      { titleAr: t.titleAr },
+    );
     return { deleted: true, taskId: id };
   }
 
   // ---------- حذف بلاغ مستخدم (D21-B7، D1 #10) ----------
   async deleteUserReport(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'user_reports.delete');
-    if (!UUID_RE.test(id)) throw new NotFoundException('بلاغ المستخدم غير موجود');
+    if (!UUID_RE.test(id))
+      throw new NotFoundException('بلاغ المستخدم غير موجود');
     const r = await this.ds.getRepository(Report).findOne({ where: { id } });
     if (!r) throw new NotFoundException('بلاغ المستخدم غير موجود');
     await this.ds.getRepository(Report).remove(r);
-    await this.audit(admin, 'user_report.deleted', 'user_report', id, r.no, { no: r.no, kind: r.kind });
+    await this.audit(admin, 'user_report.deleted', 'user_report', id, r.no, {
+      no: r.no,
+      kind: r.kind,
+    });
     return { deleted: true, reportId: id };
   }
 
@@ -1173,7 +1859,10 @@ export class ResetService {
   private cairoDatePlus(days: number): string {
     const d = new Date(Date.now() + days * 86400000);
     return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+      timeZone: 'Africa/Cairo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
     }).format(d);
   }
 
@@ -1186,42 +1875,60 @@ export class ResetService {
       const phone = demoPhone(n);
       const taken = await users.findOne({ where: { phone } });
       if (taken) continue;
-      const saved = await users.save(users.create({
-        phone,
-        fullName: 'عميل تجريبي ديرب نجم',
-        passwordHash: await bcrypt.hash(randomUUID(), 10),
-        role: 'customer',
-        status: 'active',
-        phoneVerified: true,
-        emailVerified: true,
-        // Role-audit fix round (F27): demo-seed customers are
-        // platform-created (owner-vouched), never code-activated.
-        activationMethod: 'manual',
-      }));
-      return { id: saved.id, sub: saved.id, role: 'customer', phone } as AuthedUser;
+      const saved = await users.save(
+        users.create({
+          phone,
+          fullName: 'عميل تجريبي ديرب نجم',
+          passwordHash: await bcrypt.hash(randomUUID(), 10),
+          role: 'customer',
+          status: 'active',
+          phoneVerified: true,
+          emailVerified: true,
+          // Role-audit fix round (F27): demo-seed customers are
+          // platform-created (owner-vouched), never code-activated.
+          activationMethod: 'manual',
+        }),
+      );
+      return { id: saved.id, sub: saved.id, role: 'customer', phone };
     }
-    throw new Error('Demo phone range exhausted (01500000001–01500000099) — free the range or widen it');
+    throw new Error(
+      'Demo phone range exhausted (01500000001–01500000099) — free the range or widen it',
+    );
   }
 
   /** إنشاء نشاط ديمو معتمد مع شروط اشتراك (عبر createVendorByOwner
    *  الحقيقية). عند إعادة التشغيل بلا مسح، الاسم المكرر يُعاد
    *  بمحاولة بلاحقة رقمية (حارس التوأم يرفض الاسم نفسه في القسم). */
-  private async createDemoVendor(admin: AuthedUser, categoryId: string, baseName: string) {
+  private async createDemoVendor(
+    admin: AuthedUser,
+    categoryId: string,
+    baseName: string,
+  ) {
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 5; attempt++) {
       const nameAr = attempt === 0 ? baseName : `${baseName} ${attempt + 1}`;
       try {
         const v = await this.catalog.createVendorByOwner(admin, {
-          ownerId: admin.id, nameAr, categoryId, city: 'ديرب نجم', area: 'وسط البلد',
+          ownerId: admin.id,
+          nameAr,
+          categoryId,
+          city: 'ديرب نجم',
+          area: 'وسط البلد',
         } as never);
         return v as { id: string; nameAr: string };
       } catch (e) {
         lastErr = e;
-        if (e instanceof ConflictException && /نشاط آخر معتمد بالاسم نفسه/.test(e.message)) continue;
+        if (
+          e instanceof ConflictException &&
+          /نشاط آخر معتمد بالاسم نفسه/.test(e.message)
+        )
+          continue;
         throw e;
       }
     }
-    throw lastErr instanceof Error ? lastErr : new Error('Could not create demo vendor');
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error('Could not create demo vendor');
   }
 
   /** WGF2 (GAP-1) — كنس يتامى الديمو: مستخدم في النطاق المحجوز
@@ -1233,19 +1940,20 @@ export class ResetService {
    *  يُفترض فيه؛ وعميل مكتمل القسم له طلب/حجز فلا يُمس أبدًا. */
   private async clearOrphanDemoCustomers(): Promise<number> {
     const demoPhones: string[] = [];
-    for (let n = DEMO_PHONE_FIRST; n <= DEMO_PHONE_LAST; n++) demoPhones.push(demoPhone(n));
-    const orphans = await this.ds.query(
+    for (let n = DEMO_PHONE_FIRST; n <= DEMO_PHONE_LAST; n++)
+      demoPhones.push(demoPhone(n));
+    const orphans = await this.ds.query<{ id: string }[]>(
       `SELECT id FROM users WHERE phone = ANY($1)
        AND NOT EXISTS (SELECT 1 FROM orders WHERE "userId" = users.id::text)
        AND NOT EXISTS (SELECT 1 FROM bookings WHERE "userId" = users.id::text)`,
       [demoPhones],
-    ) as { id: string }[];
+    );
     if (!orphans.length) return 0;
     const ids = orphans.map((o) => o.id);
     await this.ds.transaction(async (tx) => {
-      await tx.getRepository(WalletLedgerEntry).delete({ userId: In(ids) } as never);
-      await tx.getRepository(Notification).delete({ userId: In(ids) } as never);
-      await tx.getRepository(User).delete({ id: In(ids) } as never);
+      await tx.getRepository(WalletLedgerEntry).delete({ userId: In(ids) });
+      await tx.getRepository(Notification).delete({ userId: In(ids) });
+      await tx.getRepository(User).delete({ id: In(ids) });
     });
     return ids.length;
   }
@@ -1266,12 +1974,18 @@ export class ResetService {
    *  والصيغة المجردة تُطابَق فقط على صف مملوك للمالك (أنشطة
    *  الديمو مملوكة له دائمًا) حتى لا يُخلَط نشاط تاجر حقيقي
    *  يحمل الاسم نفسه ببقايا الديمو. */
-  private async clearDemoSection(section: DemoSection, categoryId: string, ownerId: string): Promise<boolean> {
+  private async clearDemoSection(
+    section: DemoSection,
+    categoryId: string,
+    ownerId: string,
+  ): Promise<boolean> {
     // أخبار: بلا نشاط — تُمسح بعناوينها الثابتة.
     if (section.kind === 'news') {
       const titles = (section.news ?? []).map((n) => n.title);
       if (!titles.length) return false;
-      const gone = await this.ds.getRepository(NewsItem).delete({ title: In(titles) } as never);
+      const gone = await this.ds
+        .getRepository(NewsItem)
+        .delete({ title: In(titles) });
       return (gone.affected ?? 0) > 0;
     }
     // إعلان مبوب بلا نشاط: يُمسح بعنوانه الثابت (+ مدفوعته وإشعاره).
@@ -1280,16 +1994,24 @@ export class ResetService {
       if (!title) return false;
       let cleared = false;
       await this.ds.transaction(async (tx) => {
-        const ads = await tx.getRepository(AdCampaign).find({ where: { titleAr: title } });
+        const ads = await tx
+          .getRepository(AdCampaign)
+          .find({ where: { titleAr: title } });
         if (!ads.length) return;
         const adIds = ads.map((a) => a.id);
-        await tx.getRepository(AdPayment).delete({ adId: In(adIds) } as never);
-        await tx.query(`DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)`, [adIds]);
-        const creatorIds = [...new Set(ads.map((a) => a.createdById).filter(Boolean))] as string[];
-        await tx.getRepository(AdCampaign).delete({ id: In(adIds) } as never);
+        await tx.getRepository(AdPayment).delete({ adId: In(adIds) });
+        await tx.query(
+          `DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)`,
+          [adIds],
+        );
+        const creatorIds = [
+          ...new Set(ads.map((a) => a.createdById).filter(Boolean)),
+        ] as string[];
+        await tx.getRepository(AdCampaign).delete({ id: In(adIds) });
         if (creatorIds.length) {
-          await tx.getRepository(PaymentReferenceClaim)
-            .delete({ ownerId: In(creatorIds), kind: 'ad' } as never);
+          await tx
+            .getRepository(PaymentReferenceClaim)
+            .delete({ ownerId: In(creatorIds), kind: 'ad' });
         }
         cleared = true;
       });
@@ -1303,7 +2025,11 @@ export class ResetService {
     if (!vendor) {
       // الاسم المجرد بعد شفاء الإقلاع (انظر التعليق أعلاه).
       const cleaned = this.catalog.cleanTrialText(section.vendorName);
-      if (typeof cleaned === 'string' && cleaned && cleaned !== section.vendorName) {
+      if (
+        typeof cleaned === 'string' &&
+        cleaned &&
+        cleaned !== section.vendorName
+      ) {
         vendor = await vendorRepo.findOne({
           where: { nameAr: cleaned, categoryId, ownerId },
         });
@@ -1312,30 +2038,71 @@ export class ResetService {
     if (!vendor) return false;
     const vendorId = vendor.id;
     await this.ds.transaction(async (tx) => {
-      const delIn = async <T extends ObjectLiteral>(c: new (...a: never[]) => T, key: string, ids: string[]) => {
+      const delIn = async <T extends ObjectLiteral>(
+        c: new (...a: never[]) => T,
+        key: string,
+        ids: string[],
+      ) => {
         if (!ids.length) return;
         await tx.getRepository<T>(c).delete({ [key]: In(ids) } as never);
       };
-      const resIds = (await tx.getRepository(BookableResource).find({ where: { vendorId } })).map((r) => r.id);
-      const orders = await tx.getRepository(Order).find({ where: { vendorId } });
+      const resIds = (
+        await tx.getRepository(BookableResource).find({ where: { vendorId } })
+      ).map((r) => r.id);
+      const orders = await tx
+        .getRepository(Order)
+        .find({ where: { vendorId } });
       const orderIds = orders.map((o) => o.id);
       const bookingRows = await tx.getRepository(Booking).find({
-        where: [{ vendorId }, ...(resIds.length ? [{ resourceId: In(resIds) }] : [])],
+        where: [
+          { vendorId },
+          ...(resIds.length ? [{ resourceId: In(resIds) }] : []),
+        ],
       });
       const bookingIds = bookingRows.map((b) => b.id);
-      const jobIds = (await tx.getRepository(Job).find({ where: { vendorId } })).map((j) => j.id);
-      const adIds = (await tx.getRepository(AdCampaign).find({ where: { vendorId } })).map((a) => a.id);
-      const customerIds = [...new Set([
-        ...orders.map((o) => o.userId),
-        ...bookingRows.map((b) => b.userId),
-      ].filter((x): x is string => !!x))];
+      const jobIds = (
+        await tx.getRepository(Job).find({ where: { vendorId } })
+      ).map((j) => j.id);
+      const adIds = (
+        await tx.getRepository(AdCampaign).find({ where: { vendorId } })
+      ).map((a) => a.id);
+      const customerIds = [
+        ...new Set(
+          [
+            ...orders.map((o) => o.userId),
+            ...bookingRows.map((b) => b.userId),
+          ].filter((x): x is string => !!x),
+        ),
+      ];
       // الإشعارات أولًا (موجَّهة لعميل القسم أو مشيرة إلى صفوفه).
-      if (customerIds.length) await tx.getRepository(Notification).delete({ userId: In(customerIds) } as never);
-      await tx.query(`DELETE FROM notifications WHERE data ->> 'vendorId' = $1`, [vendorId]);
-      if (orderIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'orderId' = ANY($1)`, [orderIds]);
-      if (bookingIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)`, [bookingIds]);
-      if (jobIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'jobId' = ANY($1)`, [jobIds]);
-      if (adIds.length) await tx.query(`DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)`, [adIds]);
+      if (customerIds.length)
+        await tx
+          .getRepository(Notification)
+          .delete({ userId: In(customerIds) });
+      await tx.query(
+        `DELETE FROM notifications WHERE data ->> 'vendorId' = $1`,
+        [vendorId],
+      );
+      if (orderIds.length)
+        await tx.query(
+          `DELETE FROM notifications WHERE data ->> 'orderId' = ANY($1)`,
+          [orderIds],
+        );
+      if (bookingIds.length)
+        await tx.query(
+          `DELETE FROM notifications WHERE data ->> 'bookingId' = ANY($1)`,
+          [bookingIds],
+        );
+      if (jobIds.length)
+        await tx.query(
+          `DELETE FROM notifications WHERE data ->> 'jobId' = ANY($1)`,
+          [jobIds],
+        );
+      if (adIds.length)
+        await tx.query(
+          `DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)`,
+          [adIds],
+        );
       // أبناء الطلبات/الحجوزات، ثم الطلبات/الحجوزات نفسها.
       await delIn(PaymentReceipt, 'orderId', orderIds);
       await delIn(PaymentReceipt, 'bookingId', bookingIds);
@@ -1372,13 +2139,17 @@ export class ResetService {
       // عميل القسم: يُحذف إن لم يبقَ له أي طلب/حجز (عميل الديمو
       // يُنشأ لكل قسم وحده، فهذا فحص أمان لا افتراض).
       for (const uid of customerIds) {
-        const hasOrder = await tx.getRepository(Order).count({ where: { userId: uid } });
+        const hasOrder = await tx
+          .getRepository(Order)
+          .count({ where: { userId: uid } });
         if (hasOrder) continue;
-        const hasBooking = await tx.getRepository(Booking).count({ where: { userId: uid } });
+        const hasBooking = await tx
+          .getRepository(Booking)
+          .count({ where: { userId: uid } });
         if (hasBooking) continue;
-        await tx.getRepository(WalletLedgerEntry).delete({ userId: uid } as never);
-        await tx.getRepository(Notification).delete({ userId: uid } as never);
-        await tx.getRepository(User).delete({ id: uid } as never);
+        await tx.getRepository(WalletLedgerEntry).delete({ userId: uid });
+        await tx.getRepository(Notification).delete({ userId: uid });
+        await tx.getRepository(User).delete({ id: uid });
       }
       await tx.getRepository(Vendor).delete({ id: vendorId });
     });
@@ -1410,7 +2181,9 @@ export class ResetService {
       ? undefined
       : await tryPlatformDestructiveLock(this.ds).catch(() => {
           demoSeedRunning = false;
-          throw new ConflictException('تعذّر التأكد إن مفيش عملية شغالة على نسخة تانية — حاول مرة أخرى');
+          throw new ConflictException(
+            'تعذّر التأكد إن مفيش عملية شغالة على نسخة تانية — حاول مرة أخرى',
+          );
         });
     if (releasePlatformLock === null) {
       demoSeedRunning = false;
@@ -1430,7 +2203,9 @@ export class ResetService {
     // يحتاجه (createAd يرفض بدونه) — الشفاء هنا يجعل seed-demo
     // مكتفيًا بذاته كمسار استرداد. لا-عملية إن وُجد أصلًا، ولا
     // يمس أي نشاط حقيقي (اسمان قديمان دقيقان فقط).
-    await healMergedAdsActivity(this.ds, { force: true }).catch(() => undefined);
+    await healMergedAdsActivity(this.ds, { force: true }).catch(
+      () => undefined,
+    );
     // WGF2 — كنس يتامى الديمو: عميل في النطاق المحجوز بلا أي
     // طلب/حجز هو بقايا قسم فشل بعد إنشاء عميله — يُحذف قبل الحلقة
     // حتى لا يتسرب عميل زائد عند إعادة البذر.
@@ -1438,9 +2213,18 @@ export class ResetService {
     const runId = Date.now().toString(36);
     let receiptSeq = 0;
     const receiptNo = () => `DEMO-${runId}-${++receiptSeq}`;
-    const categories = await this.ds.getRepository(Category).find() as Category[];
+    const categories = await this.ds.getRepository(Category).find();
     const catBySlug = new Map(categories.map((c) => [c.slug, c.id]));
-    const counts = { vendors: 0, products: 0, orders: 0, bookings: 0, customers: 0, jobs: 0, ads: 0, news: 0 };
+    const counts = {
+      vendors: 0,
+      products: 0,
+      orders: 0,
+      bookings: 0,
+      customers: 0,
+      jobs: 0,
+      ads: 0,
+      news: 0,
+    };
     const bySection: Record<string, Record<string, unknown>> = {};
     const errors: { slug: string; error: string }[] = [];
 
@@ -1448,21 +2232,34 @@ export class ResetService {
       const entry: Record<string, unknown> = { kind: section.kind };
       try {
         const categoryId = catBySlug.get(section.slug);
-        if (!categoryId) throw new Error(`Category '${section.slug}' not found in the database`);
+        if (!categoryId)
+          throw new Error(
+            `Category '${section.slug}' not found in the database`,
+          );
         // WGF2 (GAP-1) — تنظيف القسم قبل إعادة إنشائه: بذرة سابقة
         // (كاملة أو جزئية) تُزال أولًا، فلا تكرار ولا بقايا.
         await this.clearDemoSection(section, categoryId, admin.id);
         let vendor: { id: string; nameAr: string } | null = null;
         if (section.vendorName) {
-          vendor = await this.createDemoVendor(admin, categoryId, section.vendorName);
+          vendor = await this.createDemoVendor(
+            admin,
+            categoryId,
+            section.vendorName,
+          );
           counts.vendors++;
           entry.vendor = vendor.nameAr;
         }
         // تفاصيل الدفع للأنشطة التي تأخذ طلبات/حجوزات مدفوعة مسبقًا.
-        const needsPayment = section.kind === 'order' || section.kind === 'booking' || section.kind === 'service_booking';
+        const needsPayment =
+          section.kind === 'order' ||
+          section.kind === 'booking' ||
+          section.kind === 'service_booking';
         if (vendor && needsPayment) {
           await this.catalog.updatePaymentDetails(vendor.id, admin, {
-            paymentDetails: { wallets: { vodafone: DEMO_VODAFONE_NUMBER }, walletNames: { vodafone: 'تاجر تجريبي' } },
+            paymentDetails: {
+              wallets: { vodafone: DEMO_VODAFONE_NUMBER },
+              walletNames: { vodafone: 'تاجر تجريبي' },
+            },
             enabledPaymentMethods: ['vodafone_cash', 'cash_on_delivery'],
           } as never);
         }
@@ -1476,20 +2273,30 @@ export class ResetService {
             // البوابة أصلًا (P7: المالك ينشر لصالح التاجر) — فيُمرَّر
             // isAdmin=true صراحةً (النداء كان يمرّر admin.id كمتصل
             // بلا العلم فكانت البوابة تقفل منتجات العرض كلها).
-            const prod = await this.catalog.createProduct(vendor.id, admin.id, {
-              nameAr: p.nameAr, description: `${p.nameAr} — منتج عرض تجريبي.`,
-              categoryId, price: p.price, stock: 20, unit: 'piece', // unit codes are piece/kilo/liter/pack (catalog validator); Arabic 'قطعة' failed every order section
-            } as never, true) as { id: string };
+            const prod = (await this.catalog.createProduct(
+              vendor.id,
+              admin.id,
+              {
+                nameAr: p.nameAr,
+                description: `${p.nameAr} — منتج عرض تجريبي.`,
+                categoryId,
+                price: p.price,
+                stock: 20,
+                unit: 'piece', // unit codes are piece/kilo/liter/pack (catalog validator); Arabic 'قطعة' failed every order section
+              },
+              true,
+            )) as { id: string };
             createdProducts.push({ id: prod.id });
             counts.products++;
           }
           const orderNumbers: string[] = [];
           // طلب أول يُترك بانتظار تأكيد الدفع.
-          const orderA = await this.commerce.createOrder(customer, {
+          const orderA = (await this.commerce.createOrder(customer, {
             vendorId: vendor.id,
             items: [{ productId: createdProducts[0].id, quantity: 1 }],
-            paymentMethod: 'vodafone_cash', deliveryType: 'pickup',
-          } as never) as { id: string; orderNumber: string };
+            paymentMethod: 'vodafone_cash',
+            deliveryType: 'pickup',
+          } as never)) as { id: string; orderNumber: string };
           counts.orders++;
           orderNumbers.push(orderA.orderNumber);
           // طلب ثانٍ يُؤكَّد عبر المسار الحقيقي: إيصال ثم تأكيد التاجر.
@@ -1498,16 +2305,26 @@ export class ResetService {
           // «ديرب نجم» في جدول رسوم التوصيل)، فينشئ تأكيده مهمة
           // توصيل بأجرة 15 في المجمّع بدل مهمة استلام بأجرة 0 (طلب
           // الاستلام لا ينشئ مهمة أصلًا بعد إصلاح F17).
-          const orderB = await this.commerce.createOrder(customer, {
+          const orderB = (await this.commerce.createOrder(customer, {
             vendorId: vendor.id,
-            items: [{ productId: createdProducts[createdProducts.length - 1].id, quantity: 1 }],
-            paymentMethod: 'vodafone_cash', deliveryType: 'delivery',
+            items: [
+              {
+                productId: createdProducts[createdProducts.length - 1].id,
+                quantity: 1,
+              },
+            ],
+            paymentMethod: 'vodafone_cash',
+            deliveryType: 'delivery',
             place: 'ديرب نجم',
-          } as never) as { id: string; orderNumber: string };
-          const freshB = await this.ds.getRepository(Order).findOne({ where: { id: orderB.id } });
+          } as never)) as { id: string; orderNumber: string };
+          const freshB = await this.ds
+            .getRepository(Order)
+            .findOne({ where: { id: orderB.id } });
           await this.commerce.submitOrderReceipt(orderB.id, customer, {
-            method: 'vodafone_cash', receiptNumber: receiptNo(), amount: Number(freshB?.total ?? 0),
-          } as never);
+            method: 'vodafone_cash',
+            receiptNumber: receiptNo(),
+            amount: Number(freshB?.total ?? 0),
+          });
           await this.commerce.confirmPayment(orderB.id, admin);
           counts.orders++;
           orderNumbers.push(orderB.orderNumber);
@@ -1516,32 +2333,61 @@ export class ResetService {
         } else if (section.kind === 'booking' && vendor && section.resource) {
           const customer = await this.createDemoCustomer();
           counts.customers++;
-          const resource = await this.commerce.createResource(vendor.id, admin, {
-            categoryId,
-            type: section.resource.type,
-            nameAr: section.resource.nameAr,
-            pricePerUnit: section.resource.pricePerUnit,
-            ...(section.resource.type === 'doctor'
-              ? { workingDays: [0, 1, 2, 3, 4, 5, 6], workingHours: { from: '09:00', to: '17:00', slotMinutes: 60 } }
-              : { workingHours: { from: '09:00', to: '23:00', slotMinutes: 60 } }),
-          } as never) as { id: string };
+          const resource = (await this.commerce.createResource(
+            vendor.id,
+            admin,
+            {
+              categoryId,
+              type: section.resource.type,
+              nameAr: section.resource.nameAr,
+              pricePerUnit: section.resource.pricePerUnit,
+              ...(section.resource.type === 'doctor'
+                ? {
+                    workingDays: [0, 1, 2, 3, 4, 5, 6],
+                    workingHours: {
+                      from: '09:00',
+                      to: '17:00',
+                      slotMinutes: 60,
+                    },
+                  }
+                : {
+                    workingHours: {
+                      from: '09:00',
+                      to: '23:00',
+                      slotMinutes: 60,
+                    },
+                  }),
+            },
+          )) as { id: string };
           const date = this.cairoDatePlus(1);
           const bookingNumbers: string[] = [];
-          const bookingA = await this.commerce.createBooking(customer, {
-            resourceId: resource.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
-          } as never) as { id: string; bookingNumber: string };
+          const bookingA = (await this.commerce.createBooking(customer, {
+            resourceId: resource.id,
+            date,
+            startTime: '10:00',
+            hoursCount: 1,
+            paymentMethod: 'vodafone_cash',
+          } as never)) as { id: string; bookingNumber: string };
           counts.bookings++;
           bookingNumbers.push(bookingA.bookingNumber);
           // القاعة تُحجز باليوم كاملًا (حجز ثانٍ في اليوم نفسه يرفض
           // «already booked for this date») — الحجز الثاني بعد غد.
-          const dateB = section.resource.type === 'hall' ? this.cairoDatePlus(2) : date;
-          const bookingB = await this.commerce.createBooking(customer, {
-            resourceId: resource.id, date: dateB, startTime: '12:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
-          } as never) as { id: string; bookingNumber: string };
-          const freshB = await this.ds.getRepository(Booking).findOne({ where: { id: bookingB.id } });
+          const dateB =
+            section.resource.type === 'hall' ? this.cairoDatePlus(2) : date;
+          const bookingB = (await this.commerce.createBooking(customer, {
+            resourceId: resource.id,
+            date: dateB,
+            startTime: '12:00',
+            hoursCount: 1,
+            paymentMethod: 'vodafone_cash',
+          } as never)) as { id: string; bookingNumber: string };
+          const freshB = await this.ds
+            .getRepository(Booking)
+            .findOne({ where: { id: bookingB.id } });
           await this.commerce.markBookingPaid(bookingB.id, customer, {
-            receiptNumber: receiptNo(), amount: Number(freshB?.totalPrice ?? 0),
-          } as never);
+            receiptNumber: receiptNo(),
+            amount: Number(freshB?.totalPrice ?? 0),
+          });
           await this.commerce.confirmBookingReceipt(bookingB.id, admin);
           counts.bookings++;
           bookingNumbers.push(bookingB.bookingNumber);
@@ -1552,27 +2398,46 @@ export class ResetService {
           counts.customers++;
           // بذرة العرض نيابةً عن المالك (isAdmin=true — نفس استثناء P7
           // أعلاه: البوابة لا تسري على ما ينشئه المالك لصالح التاجر).
-          const prod = await this.catalog.createProduct(vendor.id, admin.id, {
-            nameAr: section.products![0].nameAr,
-            description: `${section.products![0].nameAr} — خدمة عرض تجريبية.`,
-            categoryId, price: section.products![0].price,
-            stock: 20, unit: 'piece', kind: 'service', // see unit-code note above ('خدمة' is not a unit code)
-          } as never, true) as { id: string };
+          const prod = (await this.catalog.createProduct(
+            vendor.id,
+            admin.id,
+            {
+              nameAr: section.products![0].nameAr,
+              description: `${section.products![0].nameAr} — خدمة عرض تجريبية.`,
+              categoryId,
+              price: section.products![0].price,
+              stock: 20,
+              unit: 'piece',
+              kind: 'service', // see unit-code note above ('خدمة' is not a unit code)
+            } as never,
+            true,
+          )) as { id: string };
           counts.products++;
           const date = this.cairoDatePlus(1);
           const bookingNumbers: string[] = [];
-          const sbA = await this.commerce.createServiceBooking(customer, {
-            vendorId: vendor.id, productId: prod.id, date, timeSlot: 'morning', paymentMethod: 'vodafone_cash',
-          } as never) as { id: string; bookingNumber: string };
+          const sbA = (await this.commerce.createServiceBooking(customer, {
+            vendorId: vendor.id,
+            productId: prod.id,
+            date,
+            timeSlot: 'morning',
+            paymentMethod: 'vodafone_cash',
+          } as never)) as { id: string; bookingNumber: string };
           counts.bookings++;
           bookingNumbers.push(sbA.bookingNumber);
-          const sbB = await this.commerce.createServiceBooking(customer, {
-            vendorId: vendor.id, productId: prod.id, date, timeSlot: 'afternoon', paymentMethod: 'vodafone_cash',
-          } as never) as { id: string; bookingNumber: string };
-          const freshB = await this.ds.getRepository(Booking).findOne({ where: { id: sbB.id } });
+          const sbB = (await this.commerce.createServiceBooking(customer, {
+            vendorId: vendor.id,
+            productId: prod.id,
+            date,
+            timeSlot: 'afternoon',
+            paymentMethod: 'vodafone_cash',
+          } as never)) as { id: string; bookingNumber: string };
+          const freshB = await this.ds
+            .getRepository(Booking)
+            .findOne({ where: { id: sbB.id } });
           await this.commerce.markBookingPaid(sbB.id, customer, {
-            receiptNumber: receiptNo(), amount: Number(freshB?.totalPrice ?? 0),
-          } as never);
+            receiptNumber: receiptNo(),
+            amount: Number(freshB?.totalPrice ?? 0),
+          });
           await this.commerce.confirmBookingReceipt(sbB.id, admin);
           counts.bookings++;
           bookingNumbers.push(sbB.bookingNumber);
@@ -1581,10 +2446,14 @@ export class ResetService {
         } else if (section.kind === 'job' && vendor) {
           const titles: string[] = [];
           for (const j of section.jobs ?? []) {
-            const job = await this.jobs.createJob(admin, {
-              vendorId: vendor.id, title: j.title, location: 'ديرب نجم',
-              type: 'دوام كامل', salaryText: '5000 جنيه', description: 'وظيفة تجريبية من بذرة الديمو.',
-            } as never) as { title: string };
+            const job = (await this.jobs.createJob(admin, {
+              vendorId: vendor.id,
+              title: j.title,
+              location: 'ديرب نجم',
+              type: 'دوام كامل',
+              salaryText: '5000 جنيه',
+              description: 'وظيفة تجريبية من بذرة الديمو.',
+            })) as { title: string };
             counts.jobs++;
             titles.push(job.title);
           }
@@ -1593,21 +2462,33 @@ export class ResetService {
           // D-05: الإعلان غير العقاري مدفوع أثناء الإنشاء — المبلغ +
           // رقم الإيصال + الطريقة (الوصلات العقارية معفاة D-80).
           const isEstate = section.slug === 'real-estate';
-          const ad = await this.ops.createAd(admin, {
-            kind: 'listing', package: 'monthly', titleAr: section.listing.titleAr,
-            price: 200, adType: section.listing.adType, area: 'الكل',
+          const ad = (await this.ops.createAd(admin, {
+            kind: 'listing',
+            package: 'monthly',
+            titleAr: section.listing.titleAr,
+            price: 200,
+            adType: section.listing.adType,
+            area: 'الكل',
             itemPrice: section.listing.itemPrice,
-            ...(isEstate ? {} : { paidAmount: 200, receiptNumber: receiptNo(), paymentMethod: 'vodafone_cash' }),
+            ...(isEstate
+              ? {}
+              : {
+                  paidAmount: 200,
+                  receiptNumber: receiptNo(),
+                  paymentMethod: 'vodafone_cash',
+                }),
             ...(vendor ? { vendorId: vendor.id } : {}),
-          } as never) as { id: string; titleAr: string };
+          } as never)) as { id: string; titleAr: string };
           counts.ads++;
           entry.ads = [ad.titleAr];
         } else if (section.kind === 'news') {
           const titles: string[] = [];
           for (const n of section.news ?? []) {
-            const item = await this.ops.createNews(admin, {
-              title: n.title, body: n.body, source: 'إدارة المنصة',
-            } as never) as { title: string };
+            const item = (await this.ops.createNews(admin, {
+              title: n.title,
+              body: n.body,
+              source: 'إدارة المنصة',
+            })) as { title: string };
             counts.news++;
             titles.push(item.title);
           }
@@ -1621,20 +2502,30 @@ export class ResetService {
         const messageAr = arabicDiagnosticError(`بذر قسم ${section.slug}`);
         errors.push({ slug: section.slug, error: messageAr });
         entry.error = messageAr;
-        this.logger.error(`Demo seed failed for section ${section.slug}: ${redactLogString(message)}`);
+        this.logger.error(
+          `Demo seed failed for section ${section.slug}: ${redactLogString(message)}`,
+        );
       }
       bySection[section.slug] = entry;
       // WGF2 — نقطة حقن قتل داخل البذرة (اختبار فقط): بعد N أقسام.
-      if (Object.keys(bySection).length === testPauseInSeedAfter()) await testPause('IN_SEED');
+      if (Object.keys(bySection).length === testPauseInSeedAfter())
+        await testPause('IN_SEED');
     }
     if (counts.vendors === 0 && counts.orders === 0 && counts.bookings === 0) {
-      throw new Error(`Demo seed created nothing — first error: ${errors[0]?.error ?? 'unknown'}`);
+      throw new Error(
+        `Demo seed created nothing — first error: ${errors[0]?.error ?? 'unknown'}`,
+      );
     }
     const summary = { seeded: true, ...counts, bySection, errors };
     await this.audit(admin, 'admin.seed_demo', 'platform', null, null, {
-      vendors: counts.vendors, products: counts.products, orders: counts.orders,
-      bookings: counts.bookings, customers: counts.customers,
-      jobs: counts.jobs, ads: counts.ads, news: counts.news,
+      vendors: counts.vendors,
+      products: counts.products,
+      orders: counts.orders,
+      bookings: counts.bookings,
+      customers: counts.customers,
+      jobs: counts.jobs,
+      ads: counts.ads,
+      news: counts.news,
       sectionsFailed: errors.map((e) => e.slug),
     });
     return summary;
@@ -1645,7 +2536,14 @@ export class ResetService {
   // AuthModule لبوابة كلمة المرور (D27): AuthService يحمل عداد
   // قفل الدخول المشترك — لا دورة هنا (AuthModule لا يستورد
   // ResetModule ولا AdminModule).
-  imports: [CatalogModule, CommerceModule, JobsModule, OpsModule, UploadsModule, AuthModule],
+  imports: [
+    CatalogModule,
+    CommerceModule,
+    JobsModule,
+    OpsModule,
+    UploadsModule,
+    AuthModule,
+  ],
   providers: [ResetService],
   exports: [ResetService],
 })
