@@ -23,6 +23,22 @@ const DIGIT_WORDS: Record<string, string> = {
   '9': 'تسعة',
 };
 
+// Same Arabic-script ranges the old character class listed
+// (letters plus the combining marks U+064B–U+0652 and U+0670),
+// checked by code point: a class mixing base letters with
+// combining marks is what no-misleading-character-class flags.
+function isArabicScriptChar(ch: string): boolean {
+  const cp = ch.codePointAt(0) ?? 0;
+  return (
+    (cp >= 0x0621 && cp <= 0x064a) ||
+    (cp >= 0x066e && cp <= 0x06d3) ||
+    (cp >= 0x06fa && cp <= 0x06fc) ||
+    cp === 0x06ff ||
+    (cp >= 0x064b && cp <= 0x0652) ||
+    cp === 0x0670
+  );
+}
+
 export function lettersOnlyName(name: string): string {
   const out: string[] = [];
   for (const ch of name) {
@@ -38,17 +54,9 @@ export function lettersOnlyName(name: string): string {
     // is fine; a bare «F32Notif»-style mixed part keeps only its
     // letters so the part is single-script).
     .map((p) => {
-      if (
-        /^[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\u064B-\u0652\u0670]+$/.test(
-          p,
-        )
-      )
-        return p;
+      if ([...p].every(isArabicScriptChar)) return p;
       if (/^[A-Za-z]+$/.test(p)) return p;
-      const arabic = p.replace(
-        /[^\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\u06FF\u064B-\u0652\u0670]/g,
-        '',
-      );
+      const arabic = [...p].filter(isArabicScriptChar).join('');
       const latin = p.replace(/[^A-Za-z]/g, '');
       // Mixed-script part: keep the longer script's letters; the
       // other script would fail the whole-part rule either way.

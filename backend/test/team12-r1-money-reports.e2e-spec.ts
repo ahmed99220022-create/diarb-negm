@@ -12,6 +12,143 @@
 import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
+// Typed view of the JSON this spec reads over HTTP. parseApiBody
+// validates every field the spec relies on (present fields must
+// have the declared type; a mismatch fails the test loudly
+// instead of flowing through as `any`), and returns the payload
+// itself so array/object shape assertions stay honest.
+interface ApiNested {
+  [key: string]: unknown;
+  amount?: number | string;
+  netSales?: number | string;
+  paid?: number | string;
+  refundRequestId?: string;
+  refunded?: number | string;
+}
+interface ApiRow {
+  [key: string]: unknown;
+  id?: string;
+  lines?: ApiRow[];
+  refund?: ApiNested | null;
+  slug?: string;
+  status?: string;
+  total?: number | string;
+  totals?: ApiNested | null;
+  vendorId?: string;
+}
+interface ApiBody extends Array<ApiRow>, ApiRow {
+  token?: string;
+  code?: string;
+}
+const API_FIELD_KINDS: Record<string, string[]> = {
+  numeric: ['amount', 'netSales', 'paid', 'refunded', 'total'],
+  record: ['refund', 'totals'],
+  rows: ['lines'],
+  string: [
+    'code',
+    'id',
+    'refundRequestId',
+    'slug',
+    'status',
+    'token',
+    'vendorId',
+  ],
+};
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
+  for (const [kind, names] of Object.entries(API_FIELD_KINDS)) {
+    for (const name of names) {
+      if (!top && (name === 'token' || name === 'code')) continue;
+      const value = record[name];
+      if (value === undefined || kind === 'unknown') continue;
+      const bad = (want: string): TypeError =>
+        new TypeError(`API field ${name}: expected ${want}`);
+      switch (kind) {
+        case 'string':
+          if (typeof value !== 'string') throw bad('string');
+          break;
+        case 'nullableString':
+          if (value !== null && typeof value !== 'string')
+            throw bad('string | null');
+          break;
+        case 'number':
+          if (typeof value !== 'number') throw bad('number');
+          break;
+        case 'numeric':
+          if (typeof value !== 'number' && typeof value !== 'string')
+            throw bad('number | string');
+          break;
+        case 'nullableNumeric':
+          if (
+            value !== null &&
+            typeof value !== 'number' &&
+            typeof value !== 'string'
+          )
+            throw bad('number | string | null');
+          break;
+        case 'nullableNumber':
+          if (value !== null && typeof value !== 'number')
+            throw bad('number | null');
+          break;
+        case 'boolean':
+          if (typeof value !== 'boolean') throw bad('boolean');
+          break;
+        case 'message':
+          if (
+            typeof value !== 'string' &&
+            !(Array.isArray(value) && value.every((v) => typeof v === 'string'))
+          )
+            throw bad('string | string[]');
+          break;
+        case 'strings':
+          if (
+            !Array.isArray(value) ||
+            !value.every((v) => typeof v === 'string')
+          )
+            throw bad('string[]');
+          break;
+        case 'rows':
+          if (!Array.isArray(value)) throw bad('array');
+          for (const row of value) {
+            if (!isRecord(row)) throw bad('array of objects');
+            checkApiRecord(row, false);
+          }
+          break;
+        case 'record':
+          if (value !== null) {
+            if (!isRecord(value)) throw bad('object | null');
+            checkApiRecord(value, false);
+          }
+          break;
+        case 'sections':
+          if (!isRecord(value)) throw bad('object');
+          for (const v of Object.values(value))
+            if (typeof v !== 'number') throw bad('Record<string, number>');
+          break;
+      }
+    }
+  }
+}
+function parseApiBody(value: unknown): ApiBody {
+  if (Array.isArray(value)) {
+    for (const row of value) {
+      if (!isRecord(row)) throw new TypeError('API list row: expected object');
+      checkApiRecord(row, false);
+    }
+    return value as ApiBody;
+  }
+  if (isRecord(value)) {
+    checkApiRecord(value, true);
+    return value as ApiBody;
+  }
+  return parseApiBody({});
+}
+function rowsOf(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
 async function req(
   method: string,
   path: string,
@@ -26,8 +163,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body };
+  const body: unknown = await res.json().catch(() => ({}));
+  return { status: res.status, body: parseApiBody(body) };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
 
@@ -67,10 +204,10 @@ async function vendorWithRefund(owner: string, tag: string, price: number) {
   const vu = await freshCustomer(`تاجر فلوس ${tag} عام`);
   const buyer = await freshCustomer(`مشتري فلوس ${tag} عام`);
   const cats = await get('/categories');
-  const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+  const rest = rowsOf(cats.body).find((c) => c.slug === 'restaurants');
   const v = await req('POST', '/vendors', vu.token, {
     nameAr: `نشاط فلوس ${tag} ${Date.now()}`,
-    categoryId: rest.id,
+    categoryId: rest?.id,
     city: 'ديرب نجم',
     area: 'وسط البلد',
     lat: 30.751545,
@@ -98,7 +235,7 @@ async function vendorWithRefund(owner: string, tag: string, price: number) {
   const p = await req('POST', `/vendors/${vendorId}/products`, vu.token, {
     description: 'وصف منتج فلوس',
     nameAr: `منتج فلوس ${tag}`,
-    categoryId: rest.id,
+    categoryId: rest?.id,
     price,
     stock: 10,
   });
@@ -129,7 +266,7 @@ async function vendorWithRefund(owner: string, tag: string, price: number) {
   });
   expect(cx.body.status).toBe('cancelled');
   const refundId = cx.body.refund?.refundRequestId as string;
-  expect(Number(cx.body.refund.amount)).toBe(price);
+  expect(Number(cx.body.refund?.amount)).toBe(price);
   const ra = await req('POST', `/refunds/${refundId}/approve`, owner);
   expect(ra.status).toBe(201);
   return { vendorId };
@@ -152,10 +289,10 @@ describe('team12-r1 money reports — person-filter refund isolation', () => {
       owner,
     );
     expect(status).toBe(200);
-    expect(Number(body.totals.paid)).toBe(80);
-    expect(Number(body.totals.refunded)).toBe(80);
-    expect(Number(body.totals.netSales)).toBe(0);
-    for (const line of body.lines) {
+    expect(Number(body.totals?.paid)).toBe(80);
+    expect(Number(body.totals?.refunded)).toBe(80);
+    expect(Number(body.totals?.netSales)).toBe(0);
+    for (const line of body.lines ?? []) {
       expect(line.vendorId).toBe(a.vendorId);
     }
   });
@@ -166,10 +303,10 @@ describe('team12-r1 money reports — person-filter refund isolation', () => {
       owner,
     );
     expect(status).toBe(200);
-    expect(Number(body.totals.paid)).toBe(50);
-    expect(Number(body.totals.refunded)).toBe(50);
-    expect(Number(body.totals.netSales)).toBe(0);
-    for (const line of body.lines) {
+    expect(Number(body.totals?.paid)).toBe(50);
+    expect(Number(body.totals?.refunded)).toBe(50);
+    expect(Number(body.totals?.netSales)).toBe(0);
+    for (const line of body.lines ?? []) {
       expect(line.vendorId).toBe(b.vendorId);
     }
   });

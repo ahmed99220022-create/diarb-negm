@@ -14,10 +14,149 @@
 // and orderDeleted=true) after its order is hard-deleted by the owner.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
+// Typed view of the JSON this spec reads over HTTP. parseApiBody
+// validates every field the spec relies on (present fields must
+// have the declared type; a mismatch fails the test loudly
+// instead of flowing through as `any`), and returns the payload
+// itself so array/object shape assertions stay honest.
+interface ApiRow {
+  [key: string]: unknown;
+  cashOnDeliveryFee?: number | string;
+  deliveryFee?: number | string;
+  fee?: number | string;
+  id?: string;
+  items?: ApiRow[];
+  nameAr?: string;
+  orderDeleted?: boolean;
+  orderId?: string | null;
+  orderNumber?: string;
+  requestNumber?: string;
+  rows?: ApiRow[];
+  status?: string;
+}
+interface ApiBody extends Array<ApiRow>, ApiRow {
+  token?: string;
+  code?: string;
+}
+const API_FIELD_KINDS: Record<string, string[]> = {
+  boolean: ['orderDeleted'],
+  nullableString: ['orderId'],
+  numeric: ['cashOnDeliveryFee', 'deliveryFee', 'fee'],
+  rows: ['items', 'rows'],
+  string: [
+    'code',
+    'id',
+    'nameAr',
+    'orderNumber',
+    'requestNumber',
+    'status',
+    'token',
+  ],
+};
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function checkApiRecord(record: Record<string, unknown>, top: boolean): void {
+  for (const [kind, names] of Object.entries(API_FIELD_KINDS)) {
+    for (const name of names) {
+      if (!top && (name === 'token' || name === 'code')) continue;
+      const value = record[name];
+      if (value === undefined || kind === 'unknown') continue;
+      const bad = (want: string): TypeError =>
+        new TypeError(`API field ${name}: expected ${want}`);
+      switch (kind) {
+        case 'string':
+          if (typeof value !== 'string') throw bad('string');
+          break;
+        case 'nullableString':
+          if (value !== null && typeof value !== 'string')
+            throw bad('string | null');
+          break;
+        case 'number':
+          if (typeof value !== 'number') throw bad('number');
+          break;
+        case 'numeric':
+          if (typeof value !== 'number' && typeof value !== 'string')
+            throw bad('number | string');
+          break;
+        case 'nullableNumeric':
+          if (
+            value !== null &&
+            typeof value !== 'number' &&
+            typeof value !== 'string'
+          )
+            throw bad('number | string | null');
+          break;
+        case 'nullableNumber':
+          if (value !== null && typeof value !== 'number')
+            throw bad('number | null');
+          break;
+        case 'boolean':
+          if (typeof value !== 'boolean') throw bad('boolean');
+          break;
+        case 'message':
+          if (
+            typeof value !== 'string' &&
+            !(Array.isArray(value) && value.every((v) => typeof v === 'string'))
+          )
+            throw bad('string | string[]');
+          break;
+        case 'strings':
+          if (
+            !Array.isArray(value) ||
+            !value.every((v) => typeof v === 'string')
+          )
+            throw bad('string[]');
+          break;
+        case 'rows':
+          if (!Array.isArray(value)) throw bad('array');
+          for (const row of value) {
+            if (!isRecord(row)) throw bad('array of objects');
+            checkApiRecord(row, false);
+          }
+          break;
+        case 'record':
+          if (value !== null) {
+            if (!isRecord(value)) throw bad('object | null');
+            checkApiRecord(value, false);
+          }
+          break;
+        case 'sections':
+          if (!isRecord(value)) throw bad('object');
+          for (const v of Object.values(value))
+            if (typeof v !== 'number') throw bad('Record<string, number>');
+          break;
+      }
+    }
+  }
+}
+function parseApiBody(value: unknown): ApiBody {
+  if (Array.isArray(value)) {
+    for (const row of value) {
+      if (!isRecord(row)) throw new TypeError('API list row: expected object');
+      checkApiRecord(row, false);
+    }
+    return value as ApiBody;
+  }
+  if (isRecord(value)) {
+    checkApiRecord(value, true);
+    return value as ApiBody;
+  }
+  return parseApiBody({});
+}
+function rowsOf(value: unknown): ApiRow[] {
+  return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+function mustRow(row: ApiRow | undefined, label: string): ApiRow {
+  if (!row) throw new Error(`expected API row not found: ${label}`);
+  return row;
+}
+
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body };
+  const body: unknown = await res.json().catch(() => ({}));
+  return { status: res.status, body: parseApiBody(body) };
 }
 
 async function req(
@@ -34,8 +173,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body };
+  const body: unknown = await res.json().catch(() => ({}));
+  return { status: res.status, body: parseApiBody(body) };
 }
 
 async function ownerToken(): Promise<string> {
@@ -92,13 +231,17 @@ const vendorToken = () => seedLogin('01000000001', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = mustRow(
+    rowsOf(vendors.body).find((v) => (v.nameAr ?? '').includes('الشيف')),
+    'seeded restaurant vendor',
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = mustRow(
+    rowsOf(prods.body).find((p) => (p.nameAr ?? '').includes('فراخ')),
+    'seeded chicken product',
+  );
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -125,9 +268,11 @@ async function makeOrder(
 async function poolTasks(owner: string) {
   const { status, body } = await req('GET', '/deliveries/pool', owner);
   expect(status).toBe(200);
-  const list = Array.isArray(body) ? body : (body.items ?? body.rows ?? []);
+  const list = rowsOf(body).length
+    ? rowsOf(body)
+    : (body.items ?? body.rows ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return list;
 }
 
 describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () => {
@@ -138,8 +283,8 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     const admin = await ownerToken();
     const order = await makeOrder(
       customer.token,
-      vendor.id,
-      product.id,
+      vendor.id ?? '',
+      product.id ?? '',
       'delivery',
     );
     // The zone fee is quoted at order creation (15 inside Diarb Negm).
@@ -162,8 +307,8 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     const admin = await ownerToken();
     const order = await makeOrder(
       customer.token,
-      vendor.id,
-      product.id,
+      vendor.id ?? '',
+      product.id ?? '',
       'pickup',
     );
     expect(Number(order.cashOnDeliveryFee ?? order.deliveryFee)).toBe(0);
@@ -182,8 +327,8 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     const admin = await ownerToken();
     const order = await makeOrder(
       customer.token,
-      vendor.id,
-      product.id,
+      vendor.id ?? '',
+      product.id ?? '',
       'delivery',
     );
     // Cancelling an unpaid COD order auto-creates a rejected 0-amount
@@ -197,32 +342,34 @@ describe('Role-audit fix round — F17 delivery fee / F18 refund survival', () =
     expect([200, 201]).toContain(cancel.status);
     const mineBefore = await req('GET', '/refunds/mine', customer.token);
     expect(mineBefore.status).toBe(200);
-    const mineList = Array.isArray(mineBefore.body)
-      ? mineBefore.body
+    const mineList = rowsOf(mineBefore.body).length
+      ? rowsOf(mineBefore.body)
       : (mineBefore.body.items ?? []);
-    const rf = mineList.find((r: any) => r.orderId === order.id);
+    const rf = mineList.find((r) => r.orderId === order.id);
     expect(rf).toBeTruthy();
-    expect(rf.orderNumber).toBe(order.orderNumber);
-    expect(rf.orderDeleted).toBe(false);
+    expect(rf?.orderNumber).toBe(order.orderNumber);
+    expect(rf?.orderDeleted).toBe(false);
     // The owner hard-deletes the order (the audit's case: the refund
     // used to vanish with it).
     const del = await req('DELETE', `/orders/${order.id}`, admin);
     expect([200, 201]).toContain(del.status);
     const all = await req('GET', '/refunds', admin);
     expect(all.status).toBe(200);
-    const allList = Array.isArray(all.body) ? all.body : (all.body.items ?? []);
-    const kept = allList.find((r: any) => r.requestNumber === rf.requestNumber);
+    const allList = rowsOf(all.body).length
+      ? rowsOf(all.body)
+      : (all.body.items ?? []);
+    const kept = allList.find((r) => r.requestNumber === rf?.requestNumber);
     expect(kept).toBeTruthy();
-    expect(kept.orderNumber).toBe(order.orderNumber);
-    expect(kept.orderDeleted).toBe(true);
+    expect(kept?.orderNumber).toBe(order.orderNumber);
+    expect(kept?.orderDeleted).toBe(true);
     // The customer still sees it in their own list too.
     const mineAfter = await req('GET', '/refunds/mine', customer.token);
     expect(mineAfter.status).toBe(200);
-    const mineAfterList = Array.isArray(mineAfter.body)
-      ? mineAfter.body
+    const mineAfterList = rowsOf(mineAfter.body).length
+      ? rowsOf(mineAfter.body)
       : (mineAfter.body.items ?? []);
     expect(
-      mineAfterList.some((r: any) => r.requestNumber === rf.requestNumber),
+      mineAfterList.some((r) => r.requestNumber === rf?.requestNumber),
     ).toBe(true);
   }, 30000);
 });
