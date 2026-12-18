@@ -4,7 +4,10 @@
 // No Redis, no network beyond 127.0.0.1, every SCALE_* flag off
 // unless a test says otherwise. Known gaps are it.todo(), never
 // silently asserted as passing.
+import * as fs from 'fs';
 import * as net from 'net';
+import * as path from 'path';
+import * as vm from 'vm';
 import { RealtimeService } from './push.module';
 import { RedisEventBus, eventBusFromEnv, SSE_CHANNEL } from '../scale/pubsub';
 
@@ -192,36 +195,182 @@ describe('realtime bus isolation (fake Redis on loopback)', () => {
   });
 });
 
-// Design gaps (docs/realtime-gateway-scale-design.md §7). Each todo
-// becomes a real test in the same change that implements it; until
-// then the gap is visible in every jest run instead of forgotten.
-describe('realtime gateway gaps — NOT implemented yet', () => {
-  it.todo(
-    'client reconnect backoff uses full jitter (today: deterministic 2s→30s, storm-synchronised)',
-  );
-  it.todo(
-    'reconnect triggers immediate resync refresh (today: missed signal waits for 2-4min poll)',
-  );
-  it.todo(
-    'Redis subscriber resubscribes after socket drop (today: sub client dies silently, publish recovers)',
-  );
-  // DONE 2026-12-14 (realtime-revoke.spec.ts): logout / password
-  // change / suspend close open streams — immediate closeUser
-  // triggers + 15s batched DB revalidation + bus '__revoke'.
-  // DONE 2026-12-14 D-2 (realtime-global-cap.spec.ts): global
-  // per-process ceiling (REALTIME_SSE_MAX_CONNECTIONS, safe
-  // default) sheds over-ceiling connects with 503 + jittered
-  // Retry-After; per-user cap 5 + own-tab replacement preserved.
-  it.todo(
-    'per-class admission quotas (customer/vendor/courier/owner bulkheads)',
-  );
-  it.todo(
-    'slow consumer byte cap with coalesce/drop (today: unbounded socket buffering)',
-  );
-  it.todo(
-    'server honours Retry-After / admission token during reconnect storm',
-  );
-  it.todo(
-    'graceful drain: stop accepting, migrate sockets, then exit (deploy under load)',
-  );
+// Former design gaps (docs/realtime-gateway-scale-design.md §7),
+// now executable: each todo was replaced by a real test in the
+// change that implemented (or proved) it.
+describe('realtime gateway gaps — implemented', () => {
+  it('client reconnect backoff uses full jitter and reconnect resyncs immediately', async () => {
+    const html = fs.readFileSync(
+      path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'),
+      'utf-8',
+    );
+    const start = html.indexOf('var __dnRt =');
+    const end = html.indexOf('try{\n  /* فحص محلي رخيص', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    let refreshes = 0;
+    let fetches = 0;
+    const sb: Record<string, unknown> = {
+      console,
+      Promise,
+      Date,
+      Math: { min: Math.min, max: Math.max, floor: Math.floor, random: () => 0.5 },
+      TextDecoder,
+      AbortController,
+      API_BASE: 'http://x',
+      document: { hidden: false },
+      window: {},
+      getToken: () => 'tok',
+      w4IsAuthed: () => true,
+      w4SyncNotifs: () => {
+        refreshes += 1;
+        return Promise.resolve();
+      },
+      setTimeout: (fn: () => void, ms: number) => {
+        timers.push({ fn, ms });
+        return timers.length;
+      },
+      fetch: () => {
+        fetches += 1;
+        if (fetches === 1) return Promise.reject(new Error('down'));
+        return Promise.resolve({
+          status: 200,
+          ok: true,
+          headers: { get: () => null },
+          body: {
+            getReader: () => ({
+              read: () => new Promise(() => undefined),
+            }),
+          },
+        });
+      },
+    };
+    vm.createContext(sb);
+    vm.runInContext(html.slice(start, end), sb);
+    const connect = sb.dnRtConnect as () => void;
+    connect();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    // Full jitter: wait is uniform in [0, backoff=2000], here 0.5*2000.
+    expect(timers.map((t) => t.ms)).toContain(1000);
+    timers.find((t) => t.ms === 1000)!.fn();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    // Reconnect success resyncs immediately, no poll wait.
+    expect(refreshes).toBeGreaterThan(0);
+  });
+
+  it('Redis subscriber resubscribes after socket drop', async () => {
+    const sockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('data', (chunk) => {
+        if (!chunk.toString('utf8').includes('SUBSCRIBE')) return;
+        socket.write(
+          `*3\r\n$9\r\nsubscribe\r\n$${SSE_CHANNEL.length}\r\n${SSE_CHANNEL}\r\n:1\r\n`,
+        );
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as net.AddressInfo).port;
+    const bus = new RedisEventBus(`redis://127.0.0.1:${port}`, 'self', SSE_CHANNEL, 20);
+    const got: unknown[] = [];
+    try {
+      await bus.subscribe((e) => got.push(e));
+      await new Promise((r) => setTimeout(r, 50));
+      for (const s of sockets) s.destroy();
+      await new Promise((r) => setTimeout(r, 200));
+      for (const s of sockets)
+        s.write(
+          respMessage(
+            SSE_CHANNEL,
+            JSON.stringify({ userId: 'u1', kind: 'notification', at: 5, origin: 'other' }),
+          ),
+        );
+      await new Promise((r) => setTimeout(r, 100));
+      expect(got).toHaveLength(1);
+    } finally {
+      bus.close();
+      for (const s of sockets) s.destroy();
+      server.close();
+    }
+  });
+
+  it('per-class admission quotas: customer flood cannot starve vendor/owner', () => {
+    const prev = process.env.REALTIME_SSE_MAX_CONNECTIONS;
+    process.env.REALTIME_SSE_MAX_CONNECTIONS = '10';
+    try {
+      const rt = new RealtimeService();
+      const subs: Array<{ unsubscribe: () => void }> = [];
+      for (let i = 0; i < 6; i++)
+        subs.push(rt.stream(`c${i}`, { admissionClass: 'customer' }).subscribe(() => {}));
+      expect(() =>
+        rt.stream('c6', { admissionClass: 'customer' }),
+      ).toThrow(/capacity/);
+      // Reserved bulkheads still admit other classes.
+      subs.push(rt.stream('v1', { admissionClass: 'vendor' }).subscribe(() => {}));
+      subs.push(rt.stream('o1', { admissionClass: 'owner' }).subscribe(() => {}));
+      subs.forEach((s) => s.unsubscribe());
+    } finally {
+      if (prev === undefined) delete process.env.REALTIME_SSE_MAX_CONNECTIONS;
+      else process.env.REALTIME_SSE_MAX_CONNECTIONS = prev;
+    }
+  });
+
+  it('slow consumer byte cap with coalesce/drop closes stalled tab', () => {
+    const rt = new RealtimeService();
+    let completed = false;
+    const sub = rt
+      .stream('u', { sink: { writableLength: 10_000_000 } })
+      .subscribe({ complete: () => { completed = true; } });
+    rt.emit('u', { kind: 'notification', at: 1 });
+    expect(completed).toBe(true);
+    expect(rt.connectionCount('u')).toBe(0);
+    sub.unsubscribe();
+  });
+
+  it('server honours Retry-After during reconnect storm (jittered 15-30s)', () => {
+    const prev = process.env.REALTIME_SSE_MAX_CONNECTIONS;
+    process.env.REALTIME_SSE_MAX_CONNECTIONS = '1';
+    try {
+      const rt = new RealtimeService();
+      const sub = rt.stream('a').subscribe(() => {});
+      try {
+        rt.stream('b');
+        throw new Error('should shed');
+      } catch (e) {
+        const retry = (e as { retryAfterSeconds?: number }).retryAfterSeconds;
+        expect(retry).toBeGreaterThanOrEqual(15);
+        expect(retry).toBeLessThanOrEqual(30);
+      }
+      sub.unsubscribe();
+    } finally {
+      if (prev === undefined) delete process.env.REALTIME_SSE_MAX_CONNECTIONS;
+      else process.env.REALTIME_SSE_MAX_CONNECTIONS = prev;
+    }
+  });
+
+  it('graceful drain: stop accepting, close sockets with draining, then exit-ready', () => {
+    const rt = new RealtimeService();
+    const events: unknown[] = [];
+    let completed = false;
+    const sub = rt.stream('u').subscribe({
+      next: (m) => events.push(m),
+      complete: () => { completed = true; },
+    });
+    const closed = rt.beginDrain();
+    expect(closed).toBe(1);
+    expect(completed).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'evicted',
+        data: expect.objectContaining({ reason: 'draining' }),
+      }),
+    );
+    expect(() => rt.stream('u2')).toThrow(/capacity/);
+    expect(rt.connectionCount('u')).toBe(0);
+    sub.unsubscribe();
+  });
 });

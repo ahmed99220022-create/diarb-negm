@@ -66,7 +66,8 @@ type CatalogOpts = {
 };
 type CatalogSandbox = {
   console: Console;
-  setTimeout: typeof setTimeout;
+  setTimeout: (fn: () => void, ms?: number) => number;
+  __timers: Array<{ fn: () => void; ms: number }>;
   Promise: PromiseConstructor;
   Date: DateConstructor;
   Array: ArrayConstructor;
@@ -93,7 +94,14 @@ function catalogSandbox(opts: CatalogOpts): CatalogSandbox & {
   expect(end).toBeGreaterThan(start);
   const sb: CatalogSandbox = {
     console,
-    setTimeout,
+    // Capture retry timers instead of scheduling real ones: the
+    // catalog loader reschedules a 30.5s retry on failure, and a
+    // real timer kept Jest alive forever (open-handle blocker).
+    __timers: [],
+    setTimeout: (fn: () => void, ms?: number) => {
+      sb.__timers.push({ fn, ms: ms ?? 0 });
+      return sb.__timers.length;
+    },
     Promise,
     Date,
     Array,
@@ -150,6 +158,8 @@ describe('post-wipe catalog counts', () => {
     await expect(sb.dnLoadCatalog()).resolves.toBe(false);
     await tick();
     expect(sb.__dnCatalogLoaded).toBe(false);
+    // Retry is scheduled (captured, not a real open handle).
+    expect(sb.__timers.map((t) => t.ms)).toContain(30500);
   });
 });
 

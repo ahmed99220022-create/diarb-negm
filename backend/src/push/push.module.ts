@@ -494,9 +494,22 @@ export type RealtimeValidityChecker = (
   bindings: ReadonlyArray<RealtimeBinding>,
 ) => Promise<RealtimeInvalidStreams>;
 
+export type RealtimeAdmissionClass = 'customer' | 'vendor' | 'courier' | 'owner' | 'other';
+/** Per-class bulkheads (fractions of the global ceiling): a
+ *  customer reconnect storm sheds customers, never the vendor /
+ *  courier / owner streams operations depend on. */
+export const REALTIME_CLASS_QUOTA_FRACTIONS: Record<RealtimeAdmissionClass, number> = {
+  customer: 0.6,
+  vendor: 0.25,
+  courier: 0.1,
+  owner: 0.05,
+  other: 1, // unclassified/internal streams: global ceiling only
+};
+
 interface StreamEntry {
   subj: Subject<MessageEvent>;
   userId: string;
+  admissionClass: RealtimeAdmissionClass;
   /** Fix E backpressure: bounded coalescing queue in front of the
    *  socket (key = kind|tag, 'ping' for heartbeat). Signals are
    *  invalidation hints, so coalescing/dropping overflow is safe. */
@@ -549,6 +562,8 @@ export class RealtimeService {
   // finalize() removal then finds nothing to double-count.
   private readonly maxConnections = resolveRealtimeSseMaxConnections();
   private activeConnections = 0;
+  private classConnections = new Map<RealtimeAdmissionClass, number>();
+  private draining = false;
   private admittedTotal = 0;
   private shedTotal = 0;
   private evictedTotal = 0;
@@ -611,6 +626,10 @@ export class RealtimeService {
     const set = this.streams.get(userId);
     if (!set || !set.delete(entry)) return false;
     this.activeConnections -= 1;
+    this.classConnections.set(
+      entry.admissionClass,
+      Math.max(0, (this.classConnections.get(entry.admissionClass) ?? 1) - 1),
+    );
     if (set.size === 0 && this.streams.get(userId) === set) {
       this.streams.delete(userId);
     }
@@ -1184,11 +1203,24 @@ export class RealtimeService {
       impTv?: number | null;
       expiresAtMs?: number | null;
       sink?: { writableLength?: number } | null;
+      admissionClass?: RealtimeAdmissionClass;
     } = {},
   ): Observable<MessageEvent> {
     let set = this.streams.get(userId);
     const replacingOwn = !!set && set.size >= REALTIME_SSE_PER_USER_MAX;
-    if (!replacingOwn && this.activeConnections >= this.maxConnections) {
+    const admissionClass = opts.admissionClass ?? 'other';
+    const classQuota = Math.max(
+      1,
+      Math.floor(
+        this.maxConnections * REALTIME_CLASS_QUOTA_FRACTIONS[admissionClass],
+      ),
+    );
+    if (
+      this.draining ||
+      (!replacingOwn &&
+        (this.activeConnections >= this.maxConnections ||
+          (this.classConnections.get(admissionClass) ?? 0) >= classQuota))
+    ) {
       this.noteShed();
       throw new RealtimeCapacityError(realtimeSseRetryAfterSeconds());
     }
@@ -1220,6 +1252,7 @@ export class RealtimeService {
     const entry: StreamEntry = {
       subj,
       userId,
+      admissionClass,
       queue: new Map(),
       sink: opts.sink ?? null,
       queuedSinceMs: null,
@@ -1266,6 +1299,10 @@ export class RealtimeService {
     };
     set.add(entry);
     this.activeConnections += 1;
+    this.classConnections.set(
+      admissionClass,
+      (this.classConnections.get(admissionClass) ?? 0) + 1,
+    );
     this.admittedTotal += 1;
     if (this.activeConnections > this.peakConnections) {
       this.peakConnections = this.activeConnections;
@@ -1292,6 +1329,44 @@ export class RealtimeService {
         this.syncSweepTimer();
       }),
     );
+  }
+
+  /** Graceful drain (deploy): stop admitting, close every socket
+   *  with a 'draining' terminal so tabs reconnect jittered to the
+   *  new instance instead of parking 5 min like an eviction.
+   *  Idempotent; returns how many streams were closed. */
+  beginDrain(): number {
+    if (this.draining) return 0;
+    this.draining = true;
+    let closed = 0;
+    for (const [userId, set] of [...this.streams.entries()]) {
+      for (const entry of [...set]) {
+        this.removeEntry(userId, entry);
+        try {
+          entry.close('evicted', 'draining');
+        } catch {
+          /* */
+        }
+        closed++;
+      }
+    }
+    this.syncSweepTimer();
+    return closed;
+  }
+
+  /** Shutdown hook (enableShutdownHooks in main): drain sockets,
+   *  stop the sweep and close the bus so the process exits clean. */
+  onModuleDestroy(): void {
+    this.beginDrain();
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+    try {
+      this.bus?.close();
+    } catch {
+      /* */
+    }
   }
 
   connectionCount(userId: string): number {
@@ -1729,6 +1804,14 @@ export class PushController {
     // so a revoked token/session can never resubscribe.
     try {
       return this.realtime.stream(user.id, {
+        admissionClass:
+          user.role === 'admin'
+            ? 'owner'
+            : user.role === 'vendor'
+              ? 'vendor'
+              : user.role === 'courier'
+                ? 'courier'
+                : 'customer',
         // Fix E: res is the backpressure sink — its writableLength
         // bounds bytes buffered for a client that stops reading.
         sink: res ?? null,

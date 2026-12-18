@@ -54576,7 +54576,7 @@ try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
    تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
    بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
    تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
-var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0 };
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0, connectedOnce:false, draining:false };
 function dnRtRefresh(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
@@ -54626,6 +54626,10 @@ function dnRtConnect(){
       }
       if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
       __dnRt.backoff = 2000;
+      /* Reconnect resync: signals missed while down are recovered
+         immediately on reconnect, not at the next slow poll. */
+      dnRtRefresh();
+      __dnRt.connectedOnce = true;
       var reader = res.body.getReader();
       var dec = new TextDecoder();
       var buf = '';
@@ -54637,7 +54641,7 @@ function dnRtConnect(){
           while((idx = buf.indexOf('\n\n')) >= 0){
             var block = buf.slice(0, idx); buf = buf.slice(idx + 2);
             if(block.indexOf('event: revoked') >= 0){ if(block.indexOf('revalidate-failed') >= 0 || block.indexOf('permissions-changed') >= 0) __dnRt.revokedRetry = true; else __dnRt.revoked = true; } /* permissions-changed: reconnect+resync, token still valid as customer */
-            else if(block.indexOf('event: evicted') >= 0) __dnRt.evicted = true;
+            else if(block.indexOf('event: evicted') >= 0){ if(block.indexOf('draining') >= 0) __dnRt.draining = true; else __dnRt.evicted = true; }
             else if(block.indexOf('event: dn') >= 0 || block.indexOf('"kind":"notification"') >= 0) dnRtRefresh();
           }
           return pump();
@@ -54650,9 +54654,11 @@ function dnRtConnect(){
       if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; } /* revoked server-side: no reconnect with this token */
       if(__dnRt.revokedRetry) __dnRt.revokedRetry = false; /* revalidate-failed: fall through to backoff reconnect, guard decides */
       if(__dnRt.evicted){ __dnRt.evicted = false; __dnRt.evictedToken = tok; __dnRt.evictedUntil = Date.now() + 300000; return; }
+      if(__dnRt.draining){ __dnRt.draining = false; setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, Math.floor(Math.random() * 5000)); return; } /* deploy drain: reconnect jittered to the new instance */
       if(__dnRt.shedWait){ var sw = __dnRt.shedWait; __dnRt.shedWait = 0; __dnRt.shedUntil = Date.now() + sw; setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, sw + Math.floor(Math.random() * 2000)); return; }
-      /* إعادة اتصال بتراجع 2ث→30ث؛ polling البطيء بيغطي الفجوة */
-      var wait = __dnRt.backoff;
+      /* إعادة اتصال بتراجع 2ث→30ث مع full jitter عشان الزحمة
+         متتزامنش؛ polling البطيء بيغطي الفجوة */
+      var wait = Math.floor(Math.random() * __dnRt.backoff);
       __dnRt.backoff = Math.min(30000, __dnRt.backoff * 2);
       setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, wait);
     });
