@@ -8,6 +8,40 @@
 // D101 (inside D502 scope): the five ad-create rejections and
 // out-of-stock are Arabic.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  activationState: string;
+  code: unknown;
+  id: string;
+  message: string;
+  packages: ApiBodyPackages;
+  pendingTerms: ApiBodyPendingTerms;
+  token: string;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  data: ApiBodyItemData;
+  id: string;
+  slug: string;
+  type: string;
+}
+type ApiBodyPackages = ApiBodyPackagesItem[];
+interface ApiBodyPendingTerms {
+  amountMonthly: number;
+  commissionPercent: number;
+}
+interface ApiBodyItemData {
+  vendorId: string;
+}
+interface ApiBodyPackagesItem {
+  price: number;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -25,11 +59,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
-  let body: any = {};
+  let body: ApiBody = {} as ApiBody;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(text) as ApiBody;
   } catch {
-    body = text;
+    body = {} as ApiBody;
   }
   return { status: res.status, body, text };
 }
@@ -58,7 +92,7 @@ async function freshUser(name: string) {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function ownerToken(): Promise<string> {
@@ -69,7 +103,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 async function login(phone: string): Promise<string> {
@@ -78,14 +112,14 @@ async function login(phone: string): Promise<string> {
     password: 'TestPass2026!',
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 async function catId(slug: string): Promise<string> {
   const cats = await req('GET', '/categories');
-  const cat = (cats.body as any[]).find((c) => c.slug === slug);
+  const cat = asArray(cats.body).find((c) => c.slug === slug)!;
   expect(cat).toBeTruthy();
-  return cat.id as string;
+  return cat.id;
 }
 
 async function makeVendor(
@@ -104,7 +138,7 @@ async function makeVendor(
     lng: 31.457491,
   });
   expect([200, 201]).toContain(v.status);
-  const vendorId = v.body.id as string;
+  const vendorId = v.body.id;
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
     ownerId: owner.id,
     categoryId,
@@ -153,10 +187,9 @@ async function feeChangeBells(
 ): Promise<number> {
   const d = await req('GET', '/notifications?limit=100', token);
   expect(d.status).toBe(200);
-  const list = (Array.isArray(d.body) ? d.body : []) as any[];
+  const list = Array.isArray(d.body) ? asArray(d.body) : [];
   return list.filter(
-    (n) =>
-      n.type === 'vendor_fee_change' && (n.data as any)?.vendorId === vendorId,
+    (n) => n.type === 'vendor_fee_change' && n.data?.vendorId === vendorId,
   ).length;
 }
 

@@ -8,6 +8,34 @@
 // Real HTTP against $API_BASE on a FRESH seed (SEED=true);
 // OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env. Every category this
 // suite disables is re-enabled in a finally/afterAll.
+
+interface ApiBody {
+  followUpCount: unknown;
+  id: string | number;
+  isActive: boolean;
+  patient: ApiBodyPatient;
+  status: string;
+  token: string;
+  [key: string]: unknown;
+}
+interface Vendor {
+  followUpCount: unknown;
+  id: string | number;
+  kind: string;
+  nameAr: string;
+  slug: string;
+  vendorId: string | number;
+}
+interface ApiBodyPatient {
+  followUpsUsed: number;
+  hasPriorConsultation: boolean;
+}
+function asArray(value: ApiBody): Vendor[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(60000);
 
@@ -25,7 +53,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -37,7 +65,7 @@ async function loginAs(phone: string): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 function futureDate(days: number): string {
@@ -51,9 +79,9 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
   let courier: string;
   let vendorOwner: string; // مطعم الشيف
   let fieldOwner: string;
-  let cats: any[] = [];
+  let cats!: ApiBody;
   const catBySlug = (slug: string) => {
-    const c = cats.find((x) => x.slug === slug);
+    const c = asArray(cats).find((x) => x.slug === slug)!;
     expect(c).toBeTruthy();
     return c;
   };
@@ -103,13 +131,13 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
       'GET',
       '/vendors?q=' + encodeURIComponent('مطعم الشيف'),
     );
-    const restaurant = (vendors.body as any[]).find((v) =>
+    const restaurant = asArray(vendors.body).find((v) =>
       v.nameAr.includes('مطعم الشيف'),
-    );
+    )!;
     expect(restaurant).toBeTruthy();
     const products = await req('GET', `/products?vendorId=${restaurant.id}`);
-    expect(products.body.length).toBeGreaterThan(0);
-    const product = products.body[0];
+    expect(asArray(products.body).length).toBeGreaterThan(0);
+    const product = asArray(products.body)[0];
 
     await setCategoryActive('restaurants', false);
     try {
@@ -120,7 +148,7 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
           '/vendors?q=' + encodeURIComponent('مطعم الشيف'),
           token,
         );
-        expect((search.body as any[]).some((v) => v.id === restaurant.id)).toBe(
+        expect(asArray(search.body).some((v) => v.id === restaurant.id)).toBe(
           false,
         );
         const list = await req(
@@ -128,7 +156,7 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
           `/vendors?categoryId=${catBySlug('restaurants').id}`,
           token,
         );
-        expect((list.body as any[]).some((v) => v.id === restaurant.id)).toBe(
+        expect(asArray(list.body).some((v) => v.id === restaurant.id)).toBe(
           false,
         );
       }
@@ -190,9 +218,9 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
 
   it('disabled category: resource booking + resource list/direct + create resource refused', async () => {
     const fields = await req('GET', '/resources?type=field');
-    const field = (fields.body as any[]).find(
+    const field = asArray(fields.body).find(
       (r) => r.nameAr === 'ملعب النجوم الخماسي',
-    );
+    )!;
     expect(field).toBeTruthy();
 
     await setCategoryActive('sports', false);
@@ -207,7 +235,7 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
       expect(booking.status).toBe(400);
       expect(JSON.stringify(booking.body)).toContain('معطّل');
       const list = await req('GET', '/resources?type=field');
-      expect((list.body as any[]).some((r) => r.id === field.id)).toBe(false);
+      expect(asArray(list.body).some((r) => r.id === field.id)).toBe(false);
       expect((await req('GET', `/resources/${field.id}`)).status).toBe(404);
       expect(
         (await req('GET', `/resources/${field.id}`, fieldOwner)).status,
@@ -244,12 +272,12 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
       'GET',
       `/vendors?categoryId=${catBySlug('home-services').id}`,
     );
-    expect(vendors.body.length).toBeGreaterThan(0);
-    let vendor: any;
-    let service: any;
-    for (const v of vendors.body as any[]) {
+    expect(asArray(vendors.body).length).toBeGreaterThan(0);
+    let vendor!: Vendor;
+    let service!: Vendor;
+    for (const v of asArray(vendors.body)) {
       const ps = await req('GET', `/products?vendorId=${v.id}`);
-      const svc = (ps.body as any[]).find((p) => p.kind === 'service');
+      const svc = asArray(ps.body).find((p) => p.kind === 'service')!;
       if (svc) {
         vendor = v;
         service = svc;
@@ -428,7 +456,7 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
       (await req('GET', `/resources?vendorId=${join.body.id}`, courier)).body,
     ).toEqual([]);
     const all = await req('GET', '/resources?type=doctor');
-    expect((all.body as any[]).some((r) => r.id === rid)).toBe(false);
+    expect(asArray(all.body).some((r) => r.id === rid)).toBe(false);
     expect((await req('GET', `/resources/${rid}`)).status).toBe(404);
     expect((await req('GET', `/resources/${rid}/followups`)).status).toBe(404);
     expect(
@@ -441,17 +469,17 @@ describe('fix-category-gates (disabled / no-payment / public resources)', () => 
       `/resources?vendorId=${join.body.id}`,
       customer,
     );
-    expect((own.body as any[]).some((r) => r.id === rid)).toBe(true);
+    expect(asArray(own.body).some((r) => r.id === rid)).toBe(true);
     const adm = await req('GET', `/resources?vendorId=${join.body.id}`, owner);
-    expect((adm.body as any[]).some((r) => r.id === rid)).toBe(true);
+    expect(asArray(adm.body).some((r) => r.id === rid)).toBe(true);
     expect((await req('GET', `/resources/${rid}`, customer)).status).toBe(200);
   });
 
   it('followups: patient state only for the booking account / patient / owner / admin', async () => {
     const doctors = await req('GET', '/resources?type=doctor');
-    const doc = (doctors.body as any[]).find(
+    const doc = asArray(doctors.body).find(
       (r) => r.nameAr === 'د. أحمد — أطفال',
-    );
+    )!;
     expect(doc).toBeTruthy();
     const patientName = 'مريض بوابة متابعات اختبار';
     const q = `patientName=${encodeURIComponent(patientName)}`;

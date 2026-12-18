@@ -6,6 +6,57 @@
 // never unfiltered. Scoped employee confined (403 outside scope).
 // Real HTTP against $API_BASE; seeded DB; OWNER_PASSWORD env.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  bySection: ApiBodyBySection;
+  byType: ApiBodyByType;
+  code: unknown;
+  id: string;
+  name: string;
+  ordersCancelled: number;
+  ordersTotal: string | number;
+  rows: ApiBodyRows;
+  tempPassword: string;
+  token: string;
+  total: number;
+  totals: ApiBodyTotals;
+  [key: string]: unknown;
+}
+interface Owner {
+  id: string;
+  name: string;
+  phone: string;
+  token: string;
+}
+interface ActA {
+  nameAr: string;
+  productId: string;
+  vendorId: string;
+}
+interface ApiBodyItem {
+  id: string;
+  orderId: string;
+  phone: string;
+  slug: string;
+}
+type ApiBodyBySection = Record<string, number>;
+type ApiBodyByType = Record<string, number>;
+type ApiBodyRows = ApiBodyRowsItem[];
+interface ApiBodyTotals {
+  bookings: unknown;
+  orders: unknown;
+}
+interface ApiBodyRowsItem {
+  bookings: number;
+  orders: number;
+  vendorId: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -24,11 +75,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiBody;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiBody;
   } catch {
-    body = txt;
+    body = {} as ApiBody;
   }
   return { status: res.status, body, txt };
 }
@@ -48,9 +99,9 @@ async function customer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name: lettersOnlyName(name),
   };
 }
@@ -59,15 +110,15 @@ const enc = encodeURIComponent;
 describe('report headline filters == filtered detail', () => {
   let admin = '';
   const cats: Record<string, string> = {};
-  let owner: any;
-  let actA: any;
-  let actB: any;
-  let cust1: any;
-  let cust2: any;
-  let coCourier: any;
+  let owner!: Owner;
+  let actA!: ActA;
+  let actB!: ActA;
+  let cust1!: Owner;
+  let cust2!: Owner;
+  let coCourier!: Owner;
   let coCourierId = '';
-  let company: any;
-  let freeCourier: any;
+  let company!: ApiBody;
+  let freeCourier!: Owner;
   let freeCourierId = '';
   const tag = String(Date.now() % 100000);
 
@@ -82,7 +133,7 @@ describe('report headline filters == filtered detail', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const vendorId = join.body.id as string;
+    const vendorId = join.body.id;
     expect([200, 201]).toContain(
       (await req('POST', `/vendors/${vendorId}/approve`, admin, {})).status,
     );
@@ -106,9 +157,9 @@ describe('report headline filters == filtered detail', () => {
       },
     );
     expect([200, 201]).toContain(prod.status);
-    return { vendorId, productId: prod.body.id as string, nameAr };
+    return { vendorId, productId: prod.body.id, nameAr };
   }
-  async function order(cust: any, act: any, deliveryType: string) {
+  async function order(cust: Owner, act: ActA, deliveryType: string) {
     const o = await req('POST', '/orders', cust.token, {
       vendorId: act.vendorId,
       items: [{ productId: act.productId, quantity: 1 }],
@@ -123,7 +174,7 @@ describe('report headline filters == filtered detail', () => {
   async function assignCourier(
     orderId: string,
     courierId: string,
-    courier: any,
+    courier: Owner,
   ) {
     expect(
       (
@@ -134,7 +185,7 @@ describe('report headline filters == filtered detail', () => {
       ).status,
     ).toBe(200);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const task = (pool.body as any[]).find((d) => d.orderId === orderId);
+    const task = asArray(pool.body).find((d) => d.orderId === orderId)!;
     expect(task).toBeTruthy();
     expect([200, 201]).toContain(
       (
@@ -154,21 +205,19 @@ describe('report headline filters == filtered detail', () => {
     return r.body;
   };
   // The core invariant, checked under EVERY filter/combination below.
-  const headlineEqDetail = (r: any) => {
+  const headlineEqDetail = (r: ApiBody) => {
     expect(r.ordersTotal).toBe(r.totals.orders);
     expect(r.total).toBe(r.totals.bookings);
-    expect(
-      Object.values(r.bySection).reduce((a: number, b: any) => a + b, 0),
-    ).toBe(r.total);
-    expect(
-      Object.values(r.byType).reduce((a: number, b: any) => a + b, 0),
-    ).toBeLessThanOrEqual(r.total);
-    expect(r.rows.reduce((a: number, x: any) => a + x.orders, 0)).toBe(
-      r.ordersTotal,
-    );
-    expect(r.rows.reduce((a: number, x: any) => a + x.bookings, 0)).toBe(
+    expect(Object.values(r.bySection).reduce((a: number, b) => a + b, 0)).toBe(
       r.total,
     );
+    expect(
+      Object.values(r.byType).reduce((a: number, b) => a + b, 0),
+    ).toBeLessThanOrEqual(r.total);
+    expect(r.rows.reduce((a: number, x) => a + x.orders, 0)).toBe(
+      r.ordersTotal,
+    );
+    expect(r.rows.reduce((a: number, x) => a + x.bookings, 0)).toBe(r.total);
   };
 
   beforeAll(async () => {
@@ -178,7 +227,7 @@ describe('report headline filters == filtered detail', () => {
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    for (const c of (await req('GET', '/categories', admin)).body)
+    for (const c of asArray((await req('GET', '/categories', admin)).body))
       cats[c.slug] = c.id;
 
     owner = await customer(`تاجر عنوان التقارير ${tag}`);
@@ -411,7 +460,7 @@ describe('report headline filters == filtered detail', () => {
     });
     expect([200, 201]).toContain(emp.status);
     const users = await req('GET', '/admin/users', admin);
-    const row = (users.body as any[]).find((u) => u.phone === phone);
+    const row = asArray(users.body).find((u) => u.phone === phone)!;
     const asg = await req('POST', `/admin/users/${row.id}/assign-role`, admin, {
       customRoleId: role.body.id,
       scopeVendorId: actA.vendorId,
@@ -429,14 +478,14 @@ describe('report headline filters == filtered detail', () => {
       phone,
       password: 'ProbePass2026!',
     });
-    const scoped = l2.body.token as string;
+    const scoped = l2.body.token;
     expect(scoped).toBeTruthy();
 
     const own = await report('', scoped);
     headlineEqDetail(own);
     expect(own.ordersTotal).toBe(2); // activity A only, never platform/B
     expect(own.ordersCancelled).toBe(0);
-    expect(own.rows.every((r: any) => r.vendorId === actA.vendorId)).toBe(true);
+    expect(own.rows.every((r) => r.vendorId === actA.vendorId)).toBe(true);
     // Narrow filter inside scope narrows headline too.
     const narrowed = await report(`customerId=${cust2.id}`, scoped);
     headlineEqDetail(narrowed);

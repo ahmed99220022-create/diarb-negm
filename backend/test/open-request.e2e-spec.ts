@@ -19,13 +19,67 @@
 //   9. كاش بس حتى بعد التسليم: paymentStatus يفضل pending_cod،
 //      بلا إيصال (400) وبلا استرداد (400).
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  amountDueOnline: unknown;
+  cashOnDeliveryFee: unknown;
+  cashTotalDue: unknown;
+  code: string;
+  courierId: string;
+  created: boolean;
+  deliveryFee: unknown;
+  handoverPending: boolean;
+  id: string;
+  isOpenRequest: boolean;
+  onlinePayableTotal: unknown;
+  openRequestText: string;
+  orderNumber: unknown;
+  paymentMethod: string;
+  paymentStatus: string;
+  purchaseAmount: unknown;
+  review: ApiBodyReview;
+  reviews: ApiBodyReviews;
+  shopName: string;
+  status: string;
+  token: string;
+  vendorId: unknown;
+  walletCreditApplied: unknown;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  courierId: unknown;
+  deliveryCode: unknown;
+  deliveryCodeSet: boolean;
+  fee: unknown;
+  id: string | number;
+  isActive: unknown;
+  isOpenRequest: boolean;
+  openRequestText: string;
+  orderId: string;
+  placeName: string;
+  shopName: string;
+  status: string;
+}
+interface ApiBodyReview {
+  stars: number;
+}
+type ApiBodyReviews = ApiBodyReviewsItem[];
+interface ApiBodyReviewsItem {
+  stars: number;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -43,15 +97,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
-}
-
-function seedPassword(): string {
-  const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw)
-    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
-  return pw;
 }
 
 async function ownerToken(): Promise<string> {
@@ -64,7 +111,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -84,7 +131,7 @@ async function freshCustomer(tag: string) {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function freshCourier(tag: string) {
@@ -104,7 +151,7 @@ async function freshCourier(tag: string) {
   expect(body.id).toBeTruthy();
   const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
-  return { ...customer, courierId: body.id as string };
+  return { ...customer, courierId: body.id };
 }
 
 async function makeAddress(token: string) {
@@ -140,7 +187,7 @@ async function makeOpenRequest(
 async function poolDelivery(courierTok: string, orderId: string) {
   const { status, body } = await req('GET', '/deliveries/pool', courierTok);
   expect(status).toBe(200);
-  const delivery = (body as any[]).find((d) => d.orderId === orderId);
+  const delivery = asArray(body).find((d) => d.orderId === orderId)!;
   expect(delivery).toBeTruthy();
   return delivery;
 }
@@ -154,9 +201,9 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     // الأجرة الثابتة للمدينة من جدول رسوم التوصيل نفسه (مصدر الحقيقة).
     const { status, body } = await get('/delivery-fees');
     expect(status).toBe(200);
-    const city = (body as any[]).find(
+    const city = asArray(body).find(
       (r) => r.placeName === 'ديرب نجم' && r.isActive,
-    );
+    )!;
     expect(city).toBeTruthy();
     cityFee = Number(city.fee);
   }, 60000);
@@ -230,9 +277,9 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
 
   test('أجرة منطقة تانية = صف رسوم التوصيل نفسه (صفط زريق)', async () => {
     const { body: fees } = await get('/delivery-fees');
-    const row = (fees as any[]).find(
+    const row = asArray(fees).find(
       (r) => r.placeName === 'صفط زريق' && r.isActive,
-    );
+    )!;
     expect(row).toBeTruthy();
     const customer = await freshCustomer('OA-3');
     const order = await makeOpenRequest(customer.token, undefined, 'صفط زريق');
@@ -360,7 +407,7 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     // كود العميل من /deliveries/my-orders (هو الوحيد اللي يشوفه).
     const mine = await get('/deliveries/my-orders', customer.token);
     expect(mine.status).toBe(200);
-    const myD = (mine.body as any[]).find((d) => d.id === delivery.id);
+    const myD = asArray(mine.body).find((d) => d.id === delivery.id)!;
     expect(myD?.deliveryCodeSet).toBe(true);
     const code = String(myD.deliveryCode);
     expect(code).toMatch(/^[0-9]{6}$/);
@@ -467,14 +514,14 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
       courier.token,
     );
     expect(ps2).toBe(200);
-    expect((pool2 as any[]).find((d) => d.id === delivery.id)).toBeUndefined();
+    expect(asArray(pool2).find((d) => d.id === delivery.id)).toBeUndefined();
     const { status: os, body: ownerList } = await req(
       'GET',
       '/deliveries?status=cancelled',
       admin,
     );
     expect(os).toBe(200);
-    const row = (ownerList as any[]).find((d) => d.id === delivery.id);
+    const row = asArray(ownerList).find((d) => d.id === delivery.id)!;
     expect(row).toBeTruthy();
     expect(row.status).toBe('cancelled');
   }, 60000);

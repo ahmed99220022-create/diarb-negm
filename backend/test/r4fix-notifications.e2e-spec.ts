@@ -4,6 +4,38 @@
 // preparing يُشعر العميل والصاحب، واعتماد 0/0 إشعار واحد بلا دفع.
 // HTTP حقيقي على $API_BASE بقاعدة مزروعة طازجة (نفس نمط idea1).
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  code: unknown;
+  courier: ApiBodyCourier;
+  id: string;
+  items: ApiBody;
+  token: string;
+  totalPrice: unknown;
+  [key: string]: unknown;
+}
+interface VendorOwner {
+  id: string;
+  name: string;
+  phone: string;
+  token: string;
+}
+type People = Record<string, VendorOwner>;
+interface ApiBodyItem {
+  id: string;
+  orderId: string;
+  slug: string;
+  titleAr: string;
+}
+interface ApiBodyCourier {
+  id: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -21,8 +53,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body: body };
 }
 let seq = 0;
 const freshPhone = () => `015${String(Date.now()).slice(-7)}${seq++ % 10}`;
@@ -32,7 +64,7 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshCustomer(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -49,34 +81,33 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
   };
 }
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+  return asArray(Array.isArray(r.body) ? r.body : (r.body.items ?? []));
 }
 // دلتا الإشعارات الجديدة بالضبط لكل مراقب (بالمعرّفات، لا بالعدد الكلي).
-async function snap(people: Record<string, any>) {
+async function snap(people: People) {
   const out: Record<string, Set<string>> = {};
   for (const [k, p] of Object.entries(people))
-    out[k] = new Set((await bell(p.token)).map((n) => n.id));
+    out[k] = new Set(asArray(await bell(p.token)).map((n) => n.id));
   return out;
 }
-async function delta(
-  people: Record<string, any>,
-  before: Record<string, Set<string>>,
-) {
+async function delta(people: People, before: Record<string, Set<string>>) {
   const counts: Record<string, number> = {};
   const titles: Record<string, string[]> = {};
   for (const [k, p] of Object.entries(people)) {
-    const fresh = (await bell(p.token)).filter((n) => !before[k].has(n.id));
-    counts[k] = fresh.length;
-    titles[k] = fresh.map((n) => n.titleAr);
+    const fresh = asArray(await bell(p.token)).filter(
+      (n) => !before[k].has(n.id),
+    );
+    counts[k] = asArray(fresh).length;
+    titles[k] = asArray(fresh).map((n) => n.titleAr);
   }
   return { counts, titles };
 }
@@ -85,26 +116,26 @@ const datePlus = (days: number) =>
 
 describe('r4fix notifications D401-D408', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let vendorOwner: any;
-  let vendor: any;
-  let product: any;
-  let eduOwner: any;
-  let eduVendor: any;
-  let eduProduct: any;
-  let companyOwner: any;
-  let companyVendor: any;
-  let customer: any;
-  let rcpt: any;
-  let full: any;
-  let statusEmp: any;
-  let bookEmp: any;
-  let courierUser: any;
+  const cats: Record<string, string> = {};
+  let vendorOwner!: VendorOwner;
+  let vendor!: ApiBody;
+  let product!: ApiBody;
+  let eduOwner!: VendorOwner;
+  let eduVendor!: ApiBody;
+  let eduProduct!: ApiBody;
+  let companyOwner!: VendorOwner;
+  let companyVendor!: ApiBody;
+  let customer!: VendorOwner;
+  let rcpt!: VendorOwner;
+  let full!: VendorOwner;
+  let statusEmp!: VendorOwner;
+  let bookEmp!: VendorOwner;
+  let courierUser!: VendorOwner;
   let courierId = '';
   let confirmedOrderId = '';
 
   async function makeVendor(
-    owner: any,
+    owner: VendorOwner,
     slug: string,
     name: string,
     withProduct = true,
@@ -132,7 +163,7 @@ describe('r4fix notifications D401-D408', () => {
       commissionPercent: 0,
     });
     expect([200, 201]).toContain(ap.status);
-    let prod: any = null;
+    let prod!: ApiBody;
     if (withProduct) {
       const p = await req(
         'POST',
@@ -153,9 +184,9 @@ describe('r4fix notifications D401-D408', () => {
     return { vendor: join.body, product: prod };
   }
   async function inviteAndAccept(
-    owner: any,
+    owner: VendorOwner,
     vendorId: string,
-    emp: any,
+    emp: VendorOwner,
     permissions: string[],
   ) {
     const inv = await req(
@@ -205,7 +236,7 @@ describe('r4fix notifications D401-D408', () => {
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asArray(catsRes.body)) cats[c.slug] = c.id;
     vendorOwner = await freshCustomer('صاحب نشاط إشعارات رابعة اختبار');
     ({ vendor, product } = await makeVendor(
       vendorOwner,
@@ -360,7 +391,7 @@ describe('r4fix notifications D401-D408', () => {
     );
     expect([200, 201]).toContain(conf.status);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const task = (pool.body as any[]).find((t) => t.orderId === o.id);
+    const task = asArray(pool.body).find((t) => t.orderId === o.id)!;
     expect(task).toBeTruthy();
     const asg = await req(
       'POST',

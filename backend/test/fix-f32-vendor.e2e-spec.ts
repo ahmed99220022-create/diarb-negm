@@ -28,6 +28,55 @@
 // Per-test timeout is 60 s: each test builds whole journeys (several
 // bcrypt + sequential HTTP calls) and the shared VM is slow.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  active: boolean;
+  amount: number;
+  bodyAr: string | number;
+  code: unknown;
+  commissionPercent: unknown;
+  customerPhone: string;
+  details: ApiBodyDetails;
+  id: string;
+  message: string;
+  method: string;
+  onlinePayableTotal: unknown;
+  orderId: string;
+  orderNumber: string;
+  ownerTitle: string;
+  paymentDetails: ApiBodyPaymentDetails;
+  receiptNumber: unknown;
+  slug: string;
+  status: string;
+  subscriptionAmount: unknown;
+  subscriptionGraceDays: number;
+  titleAr: string;
+  token: string;
+  [key: string]: unknown;
+}
+type ApiBodyDetails = ApiBodyDetailsItem[];
+interface ApiBodyPaymentDetails {
+  instapay: string;
+  instapayName: string;
+  walletNames: ApiBodyPaymentDetailsWalletNames;
+  wallets: ApiBodyPaymentDetailsWallets;
+}
+interface ApiBodyDetailsItem {
+  method: string;
+  value: string;
+}
+interface ApiBodyPaymentDetailsWalletNames {
+  vodafone: string;
+}
+interface ApiBodyPaymentDetailsWallets {
+  vodafone: string;
+}
+function asArray(value: ApiBody): ApiBody[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 // 120 s: each test builds whole journeys (several bcrypt + sequential
 // HTTP calls) and the shared VM runs many workers in parallel.
@@ -47,7 +96,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 const get = (p: string, t?: string) => req('GET', p, t);
@@ -61,7 +110,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -84,19 +133,19 @@ async function freshPhoneUser(fullName: string, gender?: 'male' | 'female') {
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
   return {
-    id: v.body.id as string,
+    id: v.body.id,
     phone,
     password,
-    token: v.body.token as string,
+    token: v.body.token,
   };
 }
 
 async function categoryId(slug: string): Promise<string> {
   const cats = await get('/categories');
   expect(cats.status).toBe(200);
-  const cat = (cats.body as any[]).find((c: any) => c.slug === slug);
+  const cat = asArray(cats.body).find((c) => c.slug === slug)!;
   expect(cat).toBeTruthy();
-  return cat.id as string;
+  return cat.id;
 }
 
 /** A fresh approved vendor owned by a fresh user (optionally gendered),
@@ -124,7 +173,7 @@ async function freshVendor(
     lng: 31.457491,
   });
   expect([200, 201]).toContain(status);
-  const vendorId = body.id as string;
+  const vendorId = body.id;
   const admin = await ownerToken();
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
@@ -146,7 +195,7 @@ async function freshVendor(
     categoryId: catId,
   });
   expect([200, 201]).toContain(pr.status);
-  return { ...u, vendorId, productId: pr.body.id as string };
+  return { ...u, vendorId, productId: pr.body.id };
 }
 
 const FULL_PAYMENT_DETAILS = {
@@ -224,10 +273,10 @@ describe('F32 vendor — S4b payment-name privacy on vendor reads', () => {
       const one = await get(`/vendors/${v.vendorId}`);
       expect(one.status).toBe(200);
       assertNoNames(one.body);
-      expect((one.body as any).paymentDetails).toEqual({});
+      expect(one.body.paymentDetails).toEqual({});
       const list = await get('/vendors');
       expect(list.status).toBe(200);
-      const row = (list.body as any[]).find((r: any) => r.id === v.vendorId);
+      const row = asArray(list.body).find((r) => r.id === v.vendorId)!;
       expect(row).toBeTruthy();
       assertNoNames(row);
       expect(row.paymentDetails).toEqual({});
@@ -249,17 +298,17 @@ describe('F32 vendor — S4b payment-name privacy on vendor reads', () => {
       // The vendor himself.
       const mine = await get(`/vendors/${v.vendorId}`, v.token);
       expect(mine.status).toBe(200);
-      expect((mine.body as any).paymentDetails?.walletNames?.vodafone).toBe(
+      expect(mine.body.paymentDetails?.walletNames?.vodafone).toBe(
         'تاجر افتراضي فودافون',
       );
-      expect((mine.body as any).paymentDetails?.instapayName).toBe(
+      expect(mine.body.paymentDetails?.instapayName).toBe(
         'تاجر افتراضي إنستاباي',
       );
       // The owner.
       const admin = await ownerToken();
       const own = await get(`/vendors/${v.vendorId}`, admin);
       expect(own.status).toBe(200);
-      expect((own.body as any).paymentDetails?.walletNames?.vodafone).toBe(
+      expect(own.body.paymentDetails?.walletNames?.vodafone).toBe(
         'تاجر افتراضي فودافون',
       );
       // A live customer: one COD order makes him a live customer of this vendor.
@@ -275,30 +324,22 @@ describe('F32 vendor — S4b payment-name privacy on vendor reads', () => {
       const live = await get(`/vendors/${v.vendorId}`, cust.token);
       expect(live.status).toBe(200);
       // Numbers yes (he pays to them)…
-      expect((live.body as any).paymentDetails?.wallets?.vodafone).toBe(
-        '01001234567',
-      );
-      expect((live.body as any).paymentDetails?.instapay).toBe(
-        'f32vendor@instapay',
-      );
+      expect(live.body.paymentDetails?.wallets?.vodafone).toBe('01001234567');
+      expect(live.body.paymentDetails?.instapay).toBe('f32vendor@instapay');
       // …bank holder name yes (فكرة 3), wallet/InstaPay names never,
       // and no subscription money / strike counter.
       assertLiveCustomerNames(live.body);
-      expect((live.body as any).commissionPercent).toBeUndefined();
-      expect((live.body as any).subscriptionAmount).toBeUndefined();
+      expect(live.body.commissionPercent).toBeUndefined();
+      expect(live.body.subscriptionAmount).toBeUndefined();
       // Payment-methods read for the live customer: values + bank holder.
       const pm = await get(
         `/vendors/${v.vendorId}/payment-methods`,
         cust.token,
       );
       expect(pm.status).toBe(200);
-      expect((pm.body as any).paymentDetails?.wallets?.vodafone).toBe(
-        '01001234567',
-      );
+      expect(pm.body.paymentDetails?.wallets?.vodafone).toBe('01001234567');
       assertLiveCustomerNames(pm.body);
-      const detail = ((pm.body as any).details as any[]).find(
-        (d: any) => d.method === 'vodafone_cash',
-      );
+      const detail = pm.body.details.find((d) => d.method === 'vodafone_cash')!;
       expect(detail?.value).toBe('01001234567');
     },
     T,
@@ -317,9 +358,7 @@ describe('F32 vendor — S4b payment-name privacy on vendor reads', () => {
         ['cash_on_delivery', 'vodafone_cash'],
       );
       expect(noName.status).toBe(400);
-      expect(String((noName.body as any).message || '')).toContain(
-        'vodafone_cash',
-      );
+      expect(String(noName.body.message || '')).toContain('vodafone_cash');
       const withName = await setPaymentDetails(
         v.vendorId,
         v.token,
@@ -331,7 +370,7 @@ describe('F32 vendor — S4b payment-name privacy on vendor reads', () => {
       );
       expect([200, 201]).toContain(withName.status);
       const mine = await get(`/vendors/${v.vendorId}`, v.token);
-      expect((mine.body as any).paymentDetails?.walletNames?.vodafone).toBe(
+      expect(mine.body.paymentDetails?.walletNames?.vodafone).toBe(
         'تاجر افتراضي فودافون',
       );
     },
@@ -345,20 +384,20 @@ describe('F32 vendor — display title by profession + gender', () => {
     async () => {
       const teacher = await freshVendor('education', 'male');
       const t = await get(`/vendors/${teacher.vendorId}`);
-      expect((t.body as any).ownerTitle).toBe('أستاذ');
+      expect(t.body.ownerTitle).toBe('أستاذ');
       const doctor = await freshVendor('doctors', 'female');
       const d = await get(`/vendors/${doctor.vendorId}`);
-      expect((d.body as any).ownerTitle).toBe('دكتورة');
+      expect(d.body.ownerTitle).toBe('دكتورة');
       const shopkeeper = await freshVendor('restaurants', 'male');
       const s = await get(`/vendors/${shopkeeper.vendorId}`);
-      expect((s.body as any).ownerTitle).toBe('التاجر');
+      expect(s.body.ownerTitle).toBe('التاجر');
       const shopkeeperF = await freshVendor('restaurants', 'female');
       const sf = await get(`/vendors/${shopkeeperF.vendorId}`);
-      expect((sf.body as any).ownerTitle).toBe('التاجرة');
+      expect(sf.body.ownerTitle).toBe('التاجرة');
       // No recorded gender: no title is ever guessed.
       const unknown = await freshVendor('education');
       const u = await get(`/vendors/${unknown.vendorId}`);
-      expect((u.body as any).ownerTitle).toBeNull();
+      expect(u.body.ownerTitle).toBeNull();
     },
     T,
   );
@@ -379,7 +418,7 @@ describe('F32 vendor — own reports are scoped to the vendor', () => {
         place: 'ديرب نجم',
       });
       expect([200, 201]).toContain(o.status);
-      const orderNumber = o.body.orderNumber as string;
+      const orderNumber = o.body.orderNumber;
       expect(orderNumber).toMatch(/^DN-/);
       // B sees his own order in his report…
       const repB = await get('/finance/report', b.token);
@@ -414,7 +453,7 @@ describe('F32 vendor — subscription view carries the owner-set grace', () => {
       const admin = await ownerToken();
       const view1 = await get(`/subscriptions/vendor/${v.vendorId}`, v.token);
       expect(view1.status).toBe(200);
-      expect((view1.body as any).subscriptionGraceDays).toBe(7);
+      expect(view1.body.subscriptionGraceDays).toBe(7);
       try {
         const set = await req('POST', '/admin/config', admin, {
           key: 'subscription_grace_days',
@@ -423,13 +462,13 @@ describe('F32 vendor — subscription view carries the owner-set grace', () => {
         expect([200, 201]).toContain(set.status);
         const view2 = await get(`/subscriptions/vendor/${v.vendorId}`, v.token);
         expect(view2.status).toBe(200);
-        expect((view2.body as any).subscriptionGraceDays).toBe(15);
+        expect(view2.body.subscriptionGraceDays).toBe(15);
         // The owner read agrees (same value, same endpoint family).
         const viewOwner = await get(
           `/subscriptions/vendor/${v.vendorId}`,
           admin,
         );
-        expect((viewOwner.body as any).subscriptionGraceDays).toBe(15);
+        expect(viewOwner.body.subscriptionGraceDays).toBe(15);
       } finally {
         await req('POST', '/admin/config', admin, {
           key: 'subscription_grace_days',
@@ -437,7 +476,7 @@ describe('F32 vendor — subscription view carries the owner-set grace', () => {
         });
       }
       const view3 = await get(`/subscriptions/vendor/${v.vendorId}`, v.token);
-      expect((view3.body as any).subscriptionGraceDays).toBe(7);
+      expect(view3.body.subscriptionGraceDays).toBe(7);
     },
     T,
   );
@@ -480,8 +519,8 @@ describe('F32 vendor — receipt notification carries the full facts', () => {
       expect([200, 201]).toContain(sub.status);
       const notes = await get('/notifications?limit=100', v.token);
       expect(notes.status).toBe(200);
-      const list = Array.isArray(notes.body) ? notes.body : [];
-      const note = list.find((n: any) => n.titleAr === 'إيصال دفع جديد لطلب');
+      const list = Array.isArray(notes.body) ? asArray(notes.body) : [];
+      const note = list.find((n) => n.titleAr === 'إيصال دفع جديد لطلب')!;
       expect(note).toBeTruthy();
       const text = `${note.titleAr} — ${note.bodyAr}`;
       expect(text).toContain(String(total));
@@ -490,13 +529,11 @@ describe('F32 vendor — receipt notification carries the full facts', () => {
       expect(text).not.toContain('vodafone_cash');
       expect(text).toContain('عميل F ثلاثة اثنان اختبار إيصال');
       expect(text).toContain(cust.phone);
-      expect(text).toContain(o.body.orderNumber as string);
+      expect(text).toContain(o.body.orderNumber);
       // The pending row the vendor reviews carries the same facts.
       const pending = await get('/payments/pending-receipts', v.token);
       expect(pending.status).toBe(200);
-      const row = (pending.body as any[]).find(
-        (r: any) => r.orderId === o.body.id,
-      );
+      const row = asArray(pending.body).find((r) => r.orderId === o.body.id)!;
       expect(row).toBeTruthy();
       expect(row.amount).toBe(total);
       expect(row.receiptNumber).toBe(rn);
@@ -514,13 +551,11 @@ describe('F32 vendor — onboarding entry point', () => {
       const v = await freshVendor('mobiles');
       const mine = await get(`/vendors/${v.vendorId}`, v.token);
       expect(mine.status).toBe(200);
-      expect((mine.body as any).status).toBe('approved');
-      expect((mine.body as any).active).toBe(true);
+      expect(mine.body.status).toBe('approved');
+      expect(mine.body.active).toBe(true);
       const prods = await get(`/vendors/${v.vendorId}/products`);
       expect(prods.status).toBe(200);
-      expect((prods.body as any[]).some((p: any) => p.id === v.productId)).toBe(
-        true,
-      );
+      expect(asArray(prods.body).some((p) => p.id === v.productId)).toBe(true);
     },
     T,
   );

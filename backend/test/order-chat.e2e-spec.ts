@@ -12,6 +12,49 @@
 //
 // Run: API_BASE=http://localhost:<port> OWNER_PASSWORD=<...> SEED_DEFAULT_PASSWORD=<...>
 //   npx jest --config ./test/jest-e2e.json test/order-chat.e2e-spec.ts
+
+interface ApiBody {
+  body: string;
+  canSend: boolean;
+  code: string;
+  handoverPending: boolean;
+  hasCourier: boolean;
+  id: string;
+  messages: ApiBodyMessages;
+  readOnly: boolean;
+  senderRole: string;
+  status: string;
+  token: string;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  bodyAr: unknown;
+  data: ApiBodyItemData;
+  deliveryCode: unknown;
+  deliveryCodeSet: boolean;
+  id: string;
+  nameAr: string;
+  orderId: string;
+  titleAr: string;
+  type: string;
+}
+type ApiBodyMessages = ApiBodyMessagesItem[];
+interface ApiBodyItemData {
+  orderId: string;
+  senderName: unknown;
+}
+interface ApiBodyMessagesItem {
+  body: string;
+  mine: boolean;
+  senderName: unknown;
+  senderRole: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(60000);
 
@@ -29,7 +72,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 async function get(path: string, token?: string) {
@@ -52,7 +95,7 @@ async function ownerToken(): Promise<string> {
     password: ownerPassword(),
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function seedLogin(phone: string): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
@@ -60,11 +103,10 @@ async function seedLogin(phone: string): Promise<string> {
     password: seedPassword(),
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001');
 const customerToken = () => seedLogin('01000000003');
-const courierToken = () => seedLogin('01000000004');
 
 let phoneSeq = 0;
 async function freshCustomer() {
@@ -82,7 +124,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 /** مندوب ثانٍ معتمد (غير المكلَّف بالطلب) — لاختبار سكوب 403. */
@@ -104,21 +146,19 @@ async function freshApprovedCourier() {
   expect([200, 201]).toContain(login.status);
   return {
     ...u,
-    token: login.body.token as string,
-    courierId: reg.body.id as string,
+    token: login.body.token,
+    courierId: reg.body.id,
   };
 }
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = asArray(vendors.body).find((v) => v.nameAr.includes('الشيف'))!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = asArray(prods.body).find((p) => p.nameAr.includes('فراخ'))!;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -153,7 +193,7 @@ async function makeAssignedOrder() {
   expect([200, 201]).toContain(acc.status);
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
-  const task = (pool.body as any[]).find((d) => d.orderId === order.id);
+  const task = asArray(pool.body).find((d) => d.orderId === order.id)!;
   expect(task).toBeTruthy();
   const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, {
     courierId: courier.courierId,
@@ -174,7 +214,7 @@ async function makeAssignedOrder() {
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return asArray(r.body);
 }
 
 describe('order chat', () => {
@@ -276,9 +316,9 @@ describe('order chat', () => {
       body: 'أنا عند البوابة الخضرا',
     });
     const cbell = await bell(courier);
-    const note = cbell.find(
+    const note = asArray(cbell).find(
       (n) => n.type === 'order_chat' && n.data?.orderId === order.id,
-    );
+    )!;
     expect(note).toBeTruthy();
     expect(note.titleAr).toBe('رسالة جديدة من العميل');
     expect(note.bodyAr).not.toContain('010');
@@ -287,7 +327,7 @@ describe('order chat', () => {
     // المرسل نفسه لا يُشعَر برسالة نفسه.
     const sbell = await bell(customer);
     expect(
-      sbell.find(
+      asArray(sbell).find(
         (n) => n.type === 'order_chat' && n.data?.orderId === order.id,
       ),
     ).toBeUndefined();
@@ -296,9 +336,9 @@ describe('order chat', () => {
       body: 'في الطريق إليك',
     });
     const cbell2 = await bell(customer);
-    const note2 = cbell2.find(
+    const note2 = asArray(cbell2).find(
       (n) => n.type === 'order_chat' && n.data?.orderId === order.id,
-    );
+    )!;
     expect(note2).toBeTruthy();
     expect(note2.titleAr).toBe('رسالة جديدة من مسؤول التوصيل');
   });
@@ -385,7 +425,7 @@ describe('order chat', () => {
     expect(del.body.handoverPending).toBe(true);
     const mine = await get('/deliveries/my-orders', customer);
     expect(mine.status).toBe(200);
-    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    const myD = asArray(mine.body).find((d) => d.id === task.id)!;
     expect(myD?.deliveryCodeSet).toBe(true);
     const code = String(myD.deliveryCode);
     expect(code).toMatch(/^[0-9]{6}$/);

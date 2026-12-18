@@ -17,13 +17,73 @@
 //   يطرح التكاليف (المعادلة كما هي).
 // - التدقيق: expense.created/updated/deleted/category_created.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  amount: unknown;
+  categoryName: unknown;
+  costsByCategory: ApiBodyCostsByCategory;
+  createdByName: unknown;
+  employee: ApiBodyEmployee;
+  from: string;
+  id: string;
+  items: ApiBody;
+  mustChangePassword: boolean;
+  rows: ApiBody;
+  tempPassword: string;
+  to: string;
+  token: string;
+  totals: ApiBodyTotals;
+  userId: string;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  action: unknown;
+  categoryName: string;
+  createdByName: unknown;
+  id: string;
+  label: unknown;
+  name: string;
+  receiptUrl: string;
+}
+type ApiBodyCostsByCategory = ApiBodyCostsByCategoryItem[];
+interface ApiBodyEmployee {
+  id: string;
+  userId: string;
+}
+interface ApiBodyTotals {
+  adRevenue: unknown;
+  byCategory: ApiBodyTotalsByCategory;
+  commission: unknown;
+  costs: unknown;
+  count: unknown;
+  paid: unknown;
+  profit: unknown;
+  refunded: unknown;
+  subscription: unknown;
+  total: number;
+}
+interface ApiBodyCostsByCategoryItem {
+  categoryName: unknown;
+  total: unknown;
+}
+type ApiBodyTotalsByCategory = ApiBodyTotalsByCategoryItem[];
+interface ApiBodyTotalsByCategoryItem {
+  categoryName: unknown;
+  total: unknown;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -41,7 +101,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -55,7 +115,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -81,7 +141,7 @@ async function freshEmployee(tag: string) {
   expect(body.employee?.id).toBeTruthy();
   const { status: ls, body: lb } = await req('POST', '/auth/login', undefined, {
     phone,
-    password: body.tempPassword as string,
+    password: body.tempPassword,
   });
   expect([200, 201]).toContain(ls);
   expect(lb.mustChangePassword).toBe(true);
@@ -89,7 +149,7 @@ async function freshEmployee(tag: string) {
   // جلسة كلمة المرور المؤقتة تُرفض على مسارات الإدارة (403) — نفس
   // نمط security-finish: تغييرها ثم دخول جديد بكلمة المرور الدائمة.
   const changed = await req('POST', '/auth/change-password', lb.token, {
-    currentPassword: body.tempPassword as string,
+    currentPassword: body.tempPassword,
     newPassword: 'EmpPass2026!',
   });
   expect([200, 201]).toContain(changed.status);
@@ -105,11 +165,11 @@ async function freshEmployee(tag: string) {
   expect([200, 201]).toContain(ls2);
   expect(lb2.token).toBeTruthy();
   return {
-    employeeId: body.employee.id as string,
-    userId: (body.employee.userId ?? body.userId) as string,
+    employeeId: body.employee.id,
+    userId: body.employee.userId ?? body.userId,
     phone,
-    tempPassword: body.tempPassword as string,
-    token: lb2.token as string,
+    tempPassword: body.tempPassword,
+    token: lb2.token,
   };
 }
 
@@ -149,7 +209,7 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
   let monthFrom = '';
   let monthTo = '';
   let prevMonthDate = '';
-  let createdIds: string[] = [];
+  const createdIds: string[] = [];
   // عزل كل تشغيل عن غيره (الفئات والتسميات مشتركة على المنصة):
   // فئة وتسميات فريدة لكل تشغيل، والإجماليات المطلقة تُقاس عليها
   // وحدها؛ وإلا تراكمت مصروفات التشغيلات السابقة وكسرت الفحص.
@@ -190,8 +250,8 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     // محسوبة محليًا حتى لا يختلف تقويم القاهرة عن UTC.
     const rep = await get('/finance/expenses', owner);
     expect(rep.status).toBe(200);
-    monthFrom = rep.body.from as string;
-    monthTo = rep.body.to as string;
+    monthFrom = rep.body.from;
+    monthTo = rep.body.to;
     expect(monthFrom).toMatch(/^\d{4}-\d{2}-01$/);
     prevMonthDate = prevMonthMid(monthFrom);
     // فئة فريدة لهذا التشغيل — كل إجمالي مطلق يُقاس عليها وحدها.
@@ -200,13 +260,13 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
       name: testCatName,
     });
     expect([200, 201]).toContain(tc.status);
-    testCatId = tc.body.id as string;
+    testCatId = tc.body.id;
   }, 120000);
 
   it('الفئات الخمس الجاهزة موجودة، والمالك يضيف فئة جديدة (تكرار الاسم 400)', async () => {
     const { status, body } = await get('/finance/expense-categories', owner);
     expect(status).toBe(200);
-    const names = (body as any[]).map((c) => c.name);
+    const names = asArray(body).map((c) => c.name);
     for (const d of [
       'رواتب الموظفين',
       'عمولات',
@@ -217,10 +277,10 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
       expect(names).toContain(d);
     }
     expect(names).toContain(testCatName);
-    cats = body as any[];
-    salariesId = cats.find((c) => c.name === 'رواتب الموظفين')!.id;
-    rentId = cats.find((c) => c.name === 'إيجارات')!.id;
-    hostingId = cats.find((c) => c.name === 'استضافات')!.id;
+    cats = asArray(body);
+    salariesId = asArray(cats).find((c) => c.name === 'رواتب الموظفين')!.id;
+    rentId = asArray(cats).find((c) => c.name === 'إيجارات')!.id;
+    hostingId = asArray(cats).find((c) => c.name === 'استضافات')!.id;
     const dup = await req('POST', '/finance/expense-categories', owner, {
       name: testCatName,
     });
@@ -319,7 +379,7 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
       expect([200, 201]).toContain(r.status);
       expect(r.body.categoryName).toBeTruthy();
       expect(r.body.createdByName).toBeTruthy();
-      createdIds.push(r.body.id as string);
+      createdIds.push(r.body.id);
       return r.body;
     };
     await mk(monthFrom, `راتب موظف أ ${TAG}`, 5000, testCatId);
@@ -340,10 +400,9 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     expect(Number(rep.body.totals.total) - baseTotal).toBe(10000);
     expect(Number(rep.body.totals.count)).toBeGreaterThanOrEqual(3);
     const byCat = new Map(
-      (rep.body.totals.byCategory as any[]).map((c: any) => [
-        c.categoryName,
-        Number(c.total),
-      ]),
+      rep.body.totals.byCategory.map(
+        (c) => [c.categoryName, Number(c.total)] as const,
+      ),
     );
     expect(byCat.get(testCatName)).toBe(8000);
     expect(byCat.has('استضافات')).toBe(false);
@@ -355,24 +414,21 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     expect(Number(wide.body.totals.total) - wideBaseTotal).toBe(10150);
     expect(
       new Map(
-        (wide.body.totals.byCategory as any[]).map((c: any) => [
-          c.categoryName,
-          Number(c.total),
-        ]),
+        wide.body.totals.byCategory.map(
+          (c) => [c.categoryName, Number(c.total)] as const,
+        ),
       ).get('استضافات'),
     ).toBeGreaterThanOrEqual(150);
     // فلتر الفئة: فئة الاختبار بس.
     const filt = await get(`/finance/expenses?categoryId=${testCatId}`, owner);
     expect(Number(filt.body.totals.total)).toBe(8000);
     expect(
-      (filt.body.items as any[]).every(
-        (i: any) => i.categoryName === testCatName,
-      ),
+      asArray(filt.body.items).every((i) => i.categoryName === testCatName),
     ).toBe(true);
     // التفصيلة: الإيصال يظهر، واللي أضافه يظهر.
-    const withReceipt = (rep.body.items as any[]).find(
-      (i: any) => i.label === `راتب موظف ب ${TAG}`,
-    );
+    const withReceipt = asArray(rep.body.items).find(
+      (i) => i.label === `راتب موظف ب ${TAG}`,
+    )!;
     expect(withReceipt).toBeTruthy();
     expect(withReceipt.receiptUrl).toBe('https://example.com/receipt.jpg');
     expect(withReceipt.createdByName).toBeTruthy();
@@ -387,16 +443,15 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     expect(Number(upd.body.amount)).toBe(5500);
     const rep = await get('/finance/expenses', owner);
     const byCat = new Map(
-      (rep.body.totals.byCategory as any[]).map((c: any) => [
-        c.categoryName,
-        Number(c.total),
-      ]),
+      rep.body.totals.byCategory.map(
+        (c) => [c.categoryName, Number(c.total)] as const,
+      ),
     );
     expect(byCat.get(testCatName)).toBe(8500);
     // مسح مصروف الإيجار (الثالث المضاف — بتسمية هذا التشغيل).
-    const rentItem = (rep.body.items as any[]).find(
-      (i: any) => i.label === `إيجار مقر ${TAG}`,
-    );
+    const rentItem = asArray(rep.body.items).find(
+      (i) => i.label === `إيجار مقر ${TAG}`,
+    )!;
     expect(rentItem).toBeTruthy();
     const del = await req(
       'DELETE',
@@ -405,9 +460,9 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     );
     expect([200, 201]).toContain(del.status);
     const after = await get('/finance/expenses', owner);
-    expect(
-      (after.body.items as any[]).some((i: any) => i.id === rentItem.id),
-    ).toBe(false);
+    expect(asArray(after.body.items).some((i) => i.id === rentItem.id)).toBe(
+      false,
+    );
     // تعديل/مسح غير الموجود 404 (لا 500).
     const fakeId = '00000000-0000-0000-0000-000000000000';
     expect(
@@ -450,9 +505,7 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     );
     expect([200, 201]).toContain(del.status);
     const after = await get('/finance/expense-categories', owner);
-    expect((after.body as any[]).some((c: any) => c.name === emptyName)).toBe(
-      false,
-    );
+    expect(asArray(after.body).some((c) => c.name === emptyName)).toBe(false);
   });
 
   it('تقرير المالك المالي: التكاليف بالفئة والربح يطرحها (المعادلة كما هي)', async () => {
@@ -463,10 +516,9 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     expect(before.status).toBe(200);
     const baseCosts = Number(before.body.totals.costs);
     const byCatBefore = new Map(
-      (before.body.costsByCategory as any[]).map((c: any) => [
-        c.categoryName,
-        Number(c.total),
-      ]),
+      before.body.costsByCategory.map(
+        (c) => [c.categoryName, Number(c.total)] as const,
+      ),
     );
     const baseCat = Number(byCatBefore.get(testCatName) ?? 0);
     // مصروف جديد في فئة الاختبار — الفرق لازم يظهر في التكاليف والتفصيلة.
@@ -485,10 +537,9 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     const t = rep.body.totals;
     expect(Number(t.costs) - baseCosts).toBe(700);
     const byCat = new Map(
-      (rep.body.costsByCategory as any[]).map((c: any) => [
-        c.categoryName,
-        Number(c.total),
-      ]),
+      rep.body.costsByCategory.map(
+        (c) => [c.categoryName, Number(c.total)] as const,
+      ),
     );
     expect(Number(byCat.get(testCatName)) - baseCat).toBe(700);
     // المعادلة: paid + subscription + adRevenue − commission − refunded − costs = profit.
@@ -506,7 +557,7 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     const { status, body } = await get('/admin/audit-log', owner);
     expect(status).toBe(200);
     const rows = Array.isArray(body) ? body : (body.rows ?? body.items ?? []);
-    const actions = rows.map((r: any) => r.action);
+    const actions = asArray(rows).map((r) => r.action);
     expect(actions).toContain('expense.created');
     expect(actions).toContain('expense.updated');
     expect(actions).toContain('expense.deleted');

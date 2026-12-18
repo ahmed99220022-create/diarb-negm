@@ -10,6 +10,46 @@
 //  5. إشعارات شغل مزدوجة: طلب/إيصال جديد يوصل الموظف صاحب الصلاحية
 //     والتاجر معًا.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  code: unknown;
+  found: boolean;
+  id: string;
+  items: ApiBody;
+  name: string;
+  permissions: string;
+  status: string;
+  teamMemberships: ApiBodyTeamMemberships;
+  token: string;
+  totalPrice: unknown;
+  [key: string]: unknown;
+}
+interface VendorOwner {
+  id: string;
+  name: string;
+  phone: string;
+  token: string;
+}
+interface ApiBodyItem {
+  id: string;
+  name: unknown;
+  orderId: string;
+  slug: string;
+  titleAr: string;
+  userId: unknown;
+}
+type ApiBodyTeamMemberships = ApiBodyTeamMembershipsItem[];
+interface ApiBodyTeamMembershipsItem {
+  permissions: string;
+  vendorId: string;
+  vendorName: unknown;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -27,8 +67,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body: body };
 }
 let seq = 0;
 const freshPhone = () => `015${String(Date.now()).slice(-7)}${seq++ % 10}`;
@@ -38,7 +78,7 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshCustomer(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -55,36 +95,36 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
   };
 }
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+  return asArray(Array.isArray(r.body) ? r.body : (r.body.items ?? []));
 }
 const datePlus = (days: number) =>
   new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 
 describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let vendorOwner: any;
-  let vendor: any;
-  let product: any;
-  let eduOwner: any;
-  let eduVendor: any;
-  let eduProduct: any;
-  let customer: any;
-  let empA: any; // view only (orders/bookings/payments) — no receipt decision
-  let empB: any; // + explicit receipt permission
-  let empC: any; // orders.view only
+  const cats: Record<string, string> = {};
+  let vendorOwner!: VendorOwner;
+  let vendor!: ApiBody;
+  let product!: ApiBody;
+  let eduOwner!: VendorOwner;
+  let eduVendor!: ApiBody;
+  let eduProduct!: ApiBody;
+  let customer!: VendorOwner;
+  let empA!: VendorOwner; // view only (orders/bookings/payments) — no receipt decision
+  let empB!: VendorOwner; // + explicit receipt permission
+  let empC!: VendorOwner; // orders.view only
   let empBRowId = '';
 
-  async function makeVendor(owner: any, slug: string, name: string) {
+  async function makeVendor(owner: VendorOwner, slug: string, name: string) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -125,9 +165,9 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     return { vendor: join.body, product: p.body };
   }
   async function inviteAndAccept(
-    owner: any,
+    owner: VendorOwner,
     vendorId: string,
-    emp: any,
+    emp: VendorOwner,
     permissions: string[],
   ) {
     const inv = await req(
@@ -151,7 +191,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     );
     expect([200, 201]).toContain(acc.status);
     const team = await req('GET', `/vendors/${vendorId}/team`, owner.token);
-    const row = (team.body as any[]).find((m) => m.userId === emp.id);
+    const row = asArray(team.body).find((m) => m.userId === emp.id)!;
     expect(row).toBeTruthy();
     return row;
   }
@@ -181,7 +221,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of asArray(catsRes.body)) cats[c.slug] = c.id;
     expect(cats['pharmacies']).toBeTruthy();
     expect(cats['education']).toBeTruthy();
     vendorOwner = await freshCustomer('صاحب نشاط فكرة واحد اختبار');
@@ -261,15 +301,15 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
       `/vendors/${vendor.id}/team`,
       vendorOwner.token,
     );
-    const names = (team.body as any[]).map((m) => m.name);
+    const names = asArray(team.body).map((m) => m.name);
     expect(names).toContain(empA.name);
     expect(names).toContain(empB.name);
     // مدخل الموظف: /auth/me شايل عضويته وصلاحياته
     const me = await req('GET', '/auth/me', empB.token);
     expect(me.status).toBe(200);
     const mem = (me.body.teamMemberships ?? []).find(
-      (m: any) => m.vendorId === vendor.id,
-    );
+      (m) => m.vendorId === vendor.id,
+    )!;
     expect(mem).toBeTruthy();
     expect(mem.permissions).toContain('orders.confirm_payment');
     expect(mem.vendorName).toBeTruthy();
@@ -312,15 +352,17 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     const o = await orderWithReceipt();
     // إشعار شغل مزدوج عند وصول الإيصال: الموظف صاحب الصلاحية + التاجر
     const bellB0 = await bell(empB.token);
-    expect(bellB0.some((n) => n.titleAr === 'إيصال دفع جديد لطلب')).toBe(true);
+    expect(
+      asArray(bellB0).some((n) => n.titleAr === 'إيصال دفع جديد لطلب'),
+    ).toBe(true);
     const bellOwner0 = await bell(vendorOwner.token);
-    expect(bellOwner0.some((n) => n.titleAr === 'إيصال دفع جديد لطلب')).toBe(
-      true,
-    );
+    expect(
+      asArray(bellOwner0).some((n) => n.titleAr === 'إيصال دفع جديد لطلب'),
+    ).toBe(true);
     // A بلا صلاحية إيصالات: لا يشوف المعلّق ولا يأكّد
     const pendA = await req('GET', '/payments/pending-receipts', empA.token);
     expect(pendA.status).toBe(200);
-    expect((pendA.body as any[]).some((r) => r.orderId === o.id)).toBe(false);
+    expect(asArray(pendA.body).some((r) => r.orderId === o.id)).toBe(false);
     const cfA = await req(
       'POST',
       `/orders/${o.id}/confirm-receipt`,
@@ -330,7 +372,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     expect(cfA.status).toBe(403);
     // B بالصلاحية الصريحة: يشوف المعلّق ويأكّد
     const pendB = await req('GET', '/payments/pending-receipts', empB.token);
-    expect((pendB.body as any[]).some((r) => r.orderId === o.id)).toBe(true);
+    expect(asArray(pendB.body).some((r) => r.orderId === o.id)).toBe(true);
     const cfB = await req(
       'POST',
       `/orders/${o.id}/confirm-receipt`,
@@ -341,10 +383,12 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     expect(cfB.body.status).toBe('confirmed');
     // R4-D401: لا نسخة مرآة للموظف الفاعل؛ صاحب النشاط يأخذ نسخته
     expect(
-      (await bell(empB.token)).some((n) => n.titleAr === 'تم تأكيد إيصال دفع'),
+      asArray(await bell(empB.token)).some(
+        (n) => n.titleAr === 'تم تأكيد إيصال دفع',
+      ),
     ).toBe(false);
     expect(
-      (await bell(vendorOwner.token)).some(
+      asArray(await bell(vendorOwner.token)).some(
         (n) => n.titleAr === 'تم تأكيد إيصال دفع',
       ),
     ).toBe(true);
@@ -367,10 +411,12 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     );
     expect([200, 201]).toContain(rjB.status);
     expect(
-      (await bell(empB.token)).some((n) => n.titleAr === 'تم رفض إيصال دفع'),
+      asArray(await bell(empB.token)).some(
+        (n) => n.titleAr === 'تم رفض إيصال دفع',
+      ),
     ).toBe(false); // R4-D402
     expect(
-      (await bell(vendorOwner.token)).some(
+      asArray(await bell(vendorOwner.token)).some(
         (n) => n.titleAr === 'تم رفض إيصال دفع',
       ),
     ).toBe(true);
@@ -399,7 +445,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     const oneC = await req('GET', `/bookings/${bk.body.id}`, empC.token);
     expect(oneC.status).toBe(403);
     const listC = await req('GET', '/bookings', empC.token);
-    expect((listC.body as any[]).some((b) => b.id === bk.body.id)).toBe(false);
+    expect(asArray(listC.body).some((b) => b.id === bk.body.id)).toBe(false);
     // إيصال الحجز: C يرفض تأكيده 403، B يؤكد بالصلاحية الصريحة
     const rc = await req(
       'POST',
@@ -428,12 +474,12 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     expect([200, 201]).toContain(cfB.status);
     expect(cfB.body.status).toBe('confirmed');
     expect(
-      (await bell(empB.token)).some(
+      asArray(await bell(empB.token)).some(
         (n) => n.titleAr === 'تم تأكيد إيصال دفع حجز',
       ),
     ).toBe(false); // R4-D401/D405
     expect(
-      (await bell(eduOwner.token)).some(
+      asArray(await bell(eduOwner.token)).some(
         (n) => n.titleAr === 'تم تأكيد إيصال دفع حجز',
       ),
     ).toBe(true);

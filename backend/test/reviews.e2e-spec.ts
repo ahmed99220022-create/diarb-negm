@@ -15,6 +15,46 @@
 //   6. validation: 401 without token, 400 for stars outside 1..5,
 //      404 for an unknown vendor, 400 for GET without vendorId.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  amountDueOnline: unknown;
+  canReview: boolean;
+  code: string;
+  created: boolean;
+  id: string;
+  paymentMethod: unknown;
+  paymentStatus: string;
+  ratingAvg: number;
+  ratingCount: number;
+  reviews: ApiBodyReviews;
+  status: string;
+  token: string;
+  total: unknown;
+  totalPrice: unknown;
+  vendorId: string;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  deliveryCode: unknown;
+  deliveryCodeSet: boolean;
+  id: string;
+  nameAr: unknown;
+  orderId: string;
+  vendorId: string;
+}
+type ApiBodyReviews = ApiBodyReviewsItem[];
+interface ApiBodyReviewsItem {
+  comment: string;
+  customerName: string;
+  id: unknown;
+  stars: number;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -31,7 +71,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -42,7 +82,7 @@ async function login(phone: string, pw: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 // R35 (D-40) — every non-owner seed account shares SEED_DEFAULT_PASSWORD
@@ -76,7 +116,7 @@ async function freshCustomer(tag: string) {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token };
 }
 
 // Cairo date (the server pins TZ=Africa/Cairo); a random far-future day
@@ -108,12 +148,12 @@ describe('reviews (R35 D-23)', () => {
     courierTok = await login('01000000004', seedPassword());
     const { status: vs, body: vendors } = await req('GET', '/vendors', admin);
     expect(vs).toBe(200);
-    const rest = (vendors as any[]).find((v) =>
+    const rest = asArray(vendors).find((v) =>
       String(v.nameAr).includes('الشيف'),
-    );
-    const field = (vendors as any[]).find((v) =>
+    )!;
+    const field = asArray(vendors).find((v) =>
       String(v.nameAr).includes('ملعب النجوم'),
-    );
+    )!;
     expect(rest).toBeTruthy();
     expect(field).toBeTruthy();
     restId = rest.id;
@@ -124,7 +164,7 @@ describe('reviews (R35 D-23)', () => {
       admin,
     );
     expect(ps).toBe(200);
-    const p1 = (prods as any[]).find((p) => String(p.nameAr).includes('فراخ'));
+    const p1 = asArray(prods).find((p) => String(p.nameAr).includes('فراخ'))!;
     expect(p1).toBeTruthy();
     prodId = p1.id;
     const { status: rs, body: resources } = await req(
@@ -134,8 +174,8 @@ describe('reviews (R35 D-23)', () => {
     );
     expect(rs).toBe(200);
     const fieldRes =
-      (resources as any[]).find((r) => r.vendorId === fieldVendorId) ||
-      resources[0];
+      asArray(resources).find((r) => r.vendorId === fieldVendorId) ||
+      asArray(resources)[0];
     expect(fieldRes).toBeTruthy();
     fieldResId = fieldRes.id;
   }, 60000);
@@ -205,7 +245,7 @@ describe('reviews (R35 D-23)', () => {
       courierTok,
     );
     expect(pls).toBe(200);
-    const delivery = (pool as any[]).find((d) => d.orderId === order.id);
+    const delivery = asArray(pool).find((d) => d.orderId === order.id)!;
     expect(delivery).toBeTruthy();
     const { status: acs } = await req(
       'POST',
@@ -230,7 +270,7 @@ describe('reviews (R35 D-23)', () => {
       customerTok,
     );
     expect(ms).toBe(200);
-    const myD = (mine as any[]).find((d) => d.id === delivery.id);
+    const myD = asArray(mine).find((d) => d.id === delivery.id)!;
     expect(myD?.deliveryCodeSet).toBe(true);
     const { status: ccs } = await req(
       'POST',
@@ -251,7 +291,7 @@ describe('reviews (R35 D-23)', () => {
       pickupWindowMinutes: 30,
     });
     expect([200, 201]).toContain(back.status);
-    return order.id as string;
+    return order.id;
   }
 
   test('completed order unlocks a review; visible to everyone; update, not duplicate', async () => {

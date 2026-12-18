@@ -14,6 +14,32 @@
 // يمنحها التاجر (orders.confirm_payment) — بيها يأكّد، ومن غيرها
 // 403 'Only the vendor can confirm receipt'.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  changed: boolean;
+  code: unknown;
+  id: string;
+  mustChangePassword: boolean;
+  paymentStatus: string;
+  refundAmount: unknown;
+  status: string;
+  tempPassword: string;
+  token: string;
+  [key: string]: unknown;
+}
+type Cats = Record<string, unknown>;
+interface ApiBodyItem {
+  id: string;
+  permissions: string;
+  slug: string;
+  userId: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -31,7 +57,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -48,7 +74,7 @@ async function loginAs(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -60,7 +86,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let SEQ = 0;
@@ -79,20 +105,20 @@ async function freshUser(): Promise<{
     fullName: name,
   });
   expect(r.status).toBe(201);
-  expect((r.body as any).code).toBeTruthy();
+  expect(r.body.code).toBeTruthy();
   const v = await req('POST', '/auth/verify-phone', undefined, {
     phone,
-    code: (r.body as any).code,
+    code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  expect((v.body as any).token).toBeTruthy();
-  return { phone, id: (r.body as any).id, token: (v.body as any).token, name };
+  expect(v.body.token).toBeTruthy();
+  return { phone, id: r.body.id, token: v.body.token, name };
 }
 
 async function makeVendor(
   ownerUser: { token: string },
   name: string,
-  cats: any,
+  cats: Cats,
 ): Promise<{ id: string; productId: string }> {
   const v = await req('POST', '/vendors', ownerUser.token, {
     nameAr: name,
@@ -110,7 +136,7 @@ async function makeVendor(
     },
   });
   expect([200, 201]).toContain(v.status);
-  const vid = (v.body as any).id;
+  const vid = v.body.id;
   expect(vid).toBeTruthy();
   const admin = await ownerToken();
   const ap = await req('POST', `/vendors/${vid}/approve`, admin, {
@@ -133,7 +159,7 @@ async function makeVendor(
   expect([200, 201]).toContain(sub.status);
   const cf = await req(
     'POST',
-    `/subscriptions/receipts/${(sub.body as any).id}/confirm`,
+    `/subscriptions/receipts/${sub.body.id}/confirm`,
     admin,
     { reason: 'تحقق' },
   );
@@ -147,8 +173,8 @@ async function makeVendor(
     kind: 'product',
   });
   expect([200, 201]).toContain(p.status);
-  expect((p.body as any).id).toBeTruthy();
-  return { id: vid, productId: (p.body as any).id };
+  expect(p.body.id).toBeTruthy();
+  return { id: vid, productId: p.body.id };
 }
 
 /** فكرة 2 (أحمد 2026-12-10): مفيش إضافة لفريق من غير قبول العميل —
@@ -168,18 +194,16 @@ async function addMember(
     permissions,
   });
   expect([200, 201]).toContain(inv.status);
-  expect((inv.body as any).status).toBe('pending');
+  expect(inv.body.status).toBe('pending');
   const acc = await req(
     'POST',
-    `/team-invitations/${(inv.body as any).id}/accept`,
+    `/team-invitations/${inv.body.id}/accept`,
     member.token,
     {},
   );
   expect([200, 201]).toContain(acc.status);
   const team = await req('GET', `/vendors/${vendorId}/team`, ownerToken);
-  const row = ((team.body as any[]) ?? []).find(
-    (m: any) => m.userId === member.id,
-  );
+  const row = (asArray(team.body) ?? []).find((m) => m.userId === member.id)!;
   expect(row).toBeTruthy();
   return row;
 }
@@ -187,12 +211,12 @@ async function addMember(
 describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
   let admin: string;
   let customer: string;
-  let cats: any;
+  let cats!: Cats;
   let vendorA: { id: string; productId: string };
   let vendorB: { id: string; productId: string };
   let ownerA: { phone: string; id: string; token: string; name: string };
-  let orderA: any;
-  let orderB: any;
+  let orderA!: ApiBody;
+  let orderB!: ApiBody;
   let m1: { phone: string; id: string; token: string; name: string };
   let m1RowId: string;
 
@@ -201,9 +225,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     customer = await loginAs('01000000003');
     const c = await req('GET', '/categories', customer);
     expect(c.status).toBe(200);
-    cats = Object.fromEntries(
-      (c.body as any[]).map((x: any) => [x.slug, x.id]),
-    );
+    cats = Object.fromEntries(asArray(c.body).map((x) => [x.slug, x.id]));
     expect(cats.pharmacies).toBeTruthy();
     ownerA = await freshUser();
     const ownerB = await freshUser();
@@ -239,12 +261,12 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
   it('T1 — view-only team member reads his vendor order (200) and sees it in GET /orders', async () => {
     const one = await req('GET', `/orders/${orderA.id}`, m1.token);
     expect(one.status).toBe(200);
-    expect((one.body as any).id).toBe(orderA.id);
+    expect(one.body.id).toBe(orderA.id);
     const lst = await req('GET', '/orders', m1.token);
     expect(lst.status).toBe(200);
-    expect(
-      ((lst.body as any[]) ?? []).some((o: any) => o.id === orderA.id),
-    ).toBe(true);
+    expect((asArray(lst.body) ?? []).some((o) => o.id === orderA.id)).toBe(
+      true,
+    );
   });
 
   it('T2 — view-only member still cannot create a product (403)', async () => {
@@ -264,9 +286,9 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect(one.status).toBe(403);
     const lst = await req('GET', '/orders', m2.token);
     expect(lst.status).toBe(200);
-    expect(
-      ((lst.body as any[]) ?? []).some((o: any) => o.id === orderA.id),
-    ).toBe(false);
+    expect((asArray(lst.body) ?? []).some((o) => o.id === orderA.id)).toBe(
+      false,
+    );
   });
 
   it('T4 — member of vendor A cannot read vendor B order (403, absent)', async () => {
@@ -274,9 +296,9 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect(one.status).toBe(403);
     const lst = await req('GET', '/orders', m1.token);
     expect(lst.status).toBe(200);
-    expect(
-      ((lst.body as any[]) ?? []).some((o: any) => o.id === orderB.id),
-    ).toBe(false);
+    expect((asArray(lst.body) ?? []).some((o) => o.id === orderB.id)).toBe(
+      false,
+    );
   });
 
   it('T5 — temp-password member: guard 403 first, reads after changing the password', async () => {
@@ -288,15 +310,15 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
       {},
     );
     expect([200, 201]).toContain(rst.status);
-    const temp = (rst.body as any).tempPassword as string;
+    const temp = rst.body.tempPassword;
     expect(temp).toBeTruthy();
-    expect((rst.body as any).mustChangePassword).toBe(true);
+    expect(rst.body.mustChangePassword).toBe(true);
     const l0 = await req('POST', '/auth/login', undefined, {
       phone: m3.phone,
       password: temp,
     });
     expect([200, 201]).toContain(l0.status);
-    const tempToken = (l0.body as any).token as string;
+    const tempToken = l0.body.token;
     const inv = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
       name: m3.name,
       phone: m3.phone,
@@ -304,7 +326,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
       permissions: ['orders.view'],
     });
     expect([200, 201]).toContain(inv.status);
-    expect((inv.body as any).status).toBe('pending');
+    expect(inv.body.status).toBe('pending');
     const blocked = await req('GET', `/orders/${orderA.id}`, tempToken);
     expect(blocked.status).toBe(403);
     expect(JSON.stringify(blocked.body)).toContain(
@@ -315,7 +337,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
       newPassword: 'ChangedPass2026!',
     });
     expect([200, 201]).toContain(ch.status);
-    expect((ch.body as any).changed).toBe(true);
+    expect(ch.body.changed).toBe(true);
     const l2 = await req('POST', '/auth/login', undefined, {
       phone: m3.phone,
       password: 'ChangedPass2026!',
@@ -323,16 +345,12 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect([200, 201]).toContain(l2.status);
     const acc = await req(
       'POST',
-      `/team-invitations/${(inv.body as any).id}/accept`,
-      (l2.body as any).token,
+      `/team-invitations/${inv.body.id}/accept`,
+      l2.body.token,
       {},
     );
     expect([200, 201]).toContain(acc.status);
-    const one = await req(
-      'GET',
-      `/orders/${orderA.id}`,
-      (l2.body as any).token,
-    );
+    const one = await req('GET', `/orders/${orderA.id}`, l2.body.token);
     expect(one.status).toBe(200);
   });
 
@@ -350,23 +368,18 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(o.status);
-    const rc = await req(
-      'POST',
-      `/orders/${(o.body as any).id}/receipt`,
-      customer,
-      {
-        method: 'instapay',
-        receiptNumber: `A2B1-RC-${(o.body as any).id.slice(0, 8)}`,
-        amount: 60,
-      },
-    );
+    const rc = await req('POST', `/orders/${o.body.id}/receipt`, customer, {
+      method: 'instapay',
+      receiptNumber: `A2B1-RC-${o.body.id.slice(0, 8)}`,
+      amount: 60,
+    });
     expect([200, 201]).toContain(rc.status);
-    const one = await req('GET', `/orders/${(o.body as any).id}`, m4.token);
+    const one = await req('GET', `/orders/${o.body.id}`, m4.token);
     expect(one.status).toBe(200);
     // m1 عنده orders.view بس (بلا صلاحية إيصالات صريحة) → 403
     const cfNo = await req(
       'POST',
-      `/orders/${(o.body as any).id}/confirm-payment`,
+      `/orders/${o.body.id}/confirm-payment`,
       m1.token,
       {},
     );
@@ -374,12 +387,12 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     // m4 معاه orders.confirm_payment صراحةً → يأكّد بنفسه
     const cf = await req(
       'POST',
-      `/orders/${(o.body as any).id}/confirm-payment`,
+      `/orders/${o.body.id}/confirm-payment`,
       m4.token,
       {},
     );
     expect([200, 201]).toContain(cf.status);
-    expect((cf.body as any).status).toBe('confirmed');
+    expect(cf.body.status).toBe('confirmed');
   });
 
   it('T8 — refunds.execute IS team-grantable (Ahmed any-permission): member refunds own activity only, platform admin refunds separately', async () => {
@@ -395,18 +408,16 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
       permissions: ['orders.view', 'refunds.execute'],
     });
     expect([200, 201]).toContain(inv.status);
-    expect((inv.body as any).status).toBe('pending');
+    expect(inv.body.status).toBe('pending');
     const acc = await req(
       'POST',
-      `/team-invitations/${(inv.body as any).id}/accept`,
+      `/team-invitations/${inv.body.id}/accept`,
       m5.token,
       {},
     );
     expect([200, 201]).toContain(acc.status);
     const team = await req('GET', `/vendors/${vendorA.id}/team`, ownerA.token);
-    const row = ((team.body as any[]) ?? []).find(
-      (m: any) => m.userId === m5.id,
-    );
+    const row = (asArray(team.body) ?? []).find((m) => m.userId === m5.id)!;
     expect(row).toBeTruthy();
     expect(row.permissions).toContain('refunds.execute');
 
@@ -422,25 +433,20 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
         useWalletCredit: false,
       });
       expect([200, 201]).toContain(o.status);
-      const rc = await req(
-        'POST',
-        `/orders/${(o.body as any).id}/receipt`,
-        customer,
-        {
-          method: 'instapay',
-          receiptNumber: `A2B1-${tag}-${(o.body as any).id.slice(0, 8)}`,
-          amount: 60,
-        },
-      );
+      const rc = await req('POST', `/orders/${o.body.id}/receipt`, customer, {
+        method: 'instapay',
+        receiptNumber: `A2B1-${tag}-${o.body.id.slice(0, 8)}`,
+        amount: 60,
+      });
       expect([200, 201]).toContain(rc.status);
       const cf = await req(
         'POST',
-        `/orders/${(o.body as any).id}/confirm-payment`,
+        `/orders/${o.body.id}/confirm-payment`,
         ownerA.token,
         {},
       );
       expect([200, 201]).toContain(cf.status);
-      return (o.body as any).id as string;
+      return o.body.id;
     }
 
     // Member scoped refund works on his own activity's paid order.
@@ -452,8 +458,8 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
       reason: 'استرداد موظف النشاط',
     });
     expect([200, 201]).toContain(rf.status);
-    expect(Number((rf.body as any).refundAmount)).toBe(60);
-    expect((rf.body as any).paymentStatus).toBe('refunded');
+    expect(Number(rf.body.refundAmount)).toBe(60);
+    expect(rf.body.paymentStatus).toBe('refunded');
 
     // Scope: same member cannot refund another vendor's order.
     const cross = await req('POST', `/orders/${orderB.id}/refund`, m5.token, {
@@ -473,7 +479,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
       reason: 'استرداد إدارة المنصة',
     });
     expect([200, 201]).toContain(adminRf.status);
-    expect(Number((adminRf.body as any).refundAmount)).toBe(60);
+    expect(Number(adminRf.body.refundAmount)).toBe(60);
   });
 
   it('T7 — deactivated member loses access (403 + absent from list)', async () => {
@@ -488,8 +494,8 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect(one.status).toBe(403);
     const lst = await req('GET', '/orders', m1.token);
     expect(lst.status).toBe(200);
-    expect(
-      ((lst.body as any[]) ?? []).some((o: any) => o.id === orderA.id),
-    ).toBe(false);
+    expect((asArray(lst.body) ?? []).some((o) => o.id === orderA.id)).toBe(
+      false,
+    );
   });
 });

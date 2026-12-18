@@ -26,6 +26,67 @@
 //   O10 paid booking cancelled >48h ahead -> full refund, rule outings_full_48h
 //   O11 resource subtype validation: 41-char subtype -> 400; subtype on a
 //       field resource -> 400; valid subtype PATCH round-trips
+
+interface ApiBody {
+  balanceDue: unknown;
+  balanceMethod: string;
+  bookedStartTimes: string;
+  bookingNumber: string;
+  id: string;
+  lines: ApiBodyLines;
+  nameAr: string;
+  paidAmount: unknown;
+  paidCashAmount: unknown;
+  paidOnlineAmount: unknown;
+  paymentMode: string;
+  paymentStatus: string;
+  reason: string;
+  refund: ApiBodyRefund;
+  status: string;
+  subtype: string;
+  token: string;
+  totalPrice: unknown;
+  vendorDepositAmount: unknown;
+  [key: string]: unknown;
+}
+type Resources = Record<string, ApiBodyItem>;
+interface ApiBodyItem {
+  categoryId: unknown;
+  id: string;
+  maxBookingsPerHalfHour: unknown;
+  maxBookingsPerHour: unknown;
+  nameAr: string;
+  nightPricePerUnit: unknown;
+  pricePerUnit: unknown;
+  slug: string;
+  subtype: string;
+  type: string;
+  vendorId: string;
+  workingHours: ApiBodyItemWorkingHours;
+}
+type ApiBodyLines = ApiBodyLinesItem[];
+interface ApiBodyRefund {
+  amount: unknown;
+  rule: string;
+}
+interface ApiBodyItemWorkingHours {
+  from: string;
+  to: string;
+}
+interface ApiBodyLinesItem {
+  hold: unknown;
+  kind: string;
+  no: string;
+  paid: unknown;
+  paidCash: unknown;
+  paidOnline: unknown;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -43,7 +104,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -60,7 +121,7 @@ async function loginAs(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -72,7 +133,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 // تفاصيل الدفع الأصلية لمكاني الألعاب (من seed.ts —
@@ -93,7 +154,7 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
   let customer: string;
   let owner: string;
   let outingsOwner: string;
-  let resources: Record<string, any>;
+  let resources!: Resources;
   let vendorIds: Record<string, string>;
   let hourProductId: string;
   const createdIds: string[] = [];
@@ -105,16 +166,16 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     const r = await req('GET', '/resources?type=outings', customer);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
-    expect(r.body.length).toBeGreaterThanOrEqual(2);
+    expect(asArray(r.body).length).toBeGreaterThanOrEqual(2);
     resources = {
-      kids: r.body.find(
-        (x: any) => x.nameAr === 'صالة ألعاب — ملاهي النجوم للأطفال',
-      ),
-      playstation: r.body.find(
-        (x: any) => x.nameAr === 'صالة بلايستيشن — بلايستيشن النجوم',
-      ),
+      kids: asArray(r.body).find(
+        (x) => x.nameAr === 'صالة ألعاب — ملاهي النجوم للأطفال',
+      )!,
+      playstation: asArray(r.body).find(
+        (x) => x.nameAr === 'صالة بلايستيشن — بلايستيشن النجوم',
+      )!,
     };
-    for (const [key, res] of Object.entries(resources)) {
+    for (const res of Object.values(resources)) {
       expect(res).toBeTruthy();
     }
     vendorIds = {
@@ -127,11 +188,11 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(prods.status).toBe(200);
-    const hourProd = (prods.body as any[]).find(
-      (p: any) => p.nameAr === 'حجز ملاهي أطفال — ساعة',
-    );
+    const hourProd = asArray(prods.body).find(
+      (p) => p.nameAr === 'حجز ملاهي أطفال — ساعة',
+    )!;
     expect(hourProd).toBeTruthy();
-    hourProductId = hourProd.id as string;
+    hourProductId = hourProd.id;
   });
 
   afterAll(async () => {
@@ -191,7 +252,7 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     expect(body.status).toBe(expectedStatus);
-    createdIds.push(body.id as string);
+    createdIds.push(body.id);
     return body;
   }
 
@@ -222,9 +283,9 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
       owner,
     );
     expect(rep.status).toBe(200);
-    const line = (rep.body.lines as any[]).find(
+    const line = rep.body.lines.find(
       (l) => l.kind === 'booking' && l.no === bookingNumber,
-    );
+    )!;
     expect(line).toBeTruthy();
     return line;
   }
@@ -233,11 +294,11 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     const r = await req('GET', '/categories', customer);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
-    expect(r.body.length).toBe(19);
-    const out = r.body.find((c: any) => c.slug === 'outings');
+    expect(asArray(r.body).length).toBe(19);
+    const out = asArray(r.body).find((c) => c.slug === 'outings')!;
     expect(out).toBeTruthy();
     expect(out.nameAr).toBe('الخروجات والألعاب');
-    expect(r.body[18].slug).toBe('outings');
+    expect(asArray(r.body)[18].slug).toBe('outings');
   });
 
   it('O2 — seeded outings resources carry type + subtype + day/night prices + hours', async () => {
@@ -398,7 +459,7 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
       paymentMethod: 'instapay',
     });
     expect(fourth.status).toBe(409);
-    expect((fourth.body as any).reason).toBe('resource_capacity_reached');
+    expect(fourth.body.reason).toBe('resource_capacity_reached');
     // التوافر بعد امتلاء السعة: الخانة 17:00 محجوزة.
     const av = await req(
       'GET',
@@ -406,7 +467,7 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(av.status).toBe(200);
-    expect((av.body as any).bookedStartTimes).toContain('17:00');
+    expect(av.body.bookedStartTimes).toContain('17:00');
   });
 
   it('O8 — hoursCount 4 -> 400 (max 3 hours)', async () => {

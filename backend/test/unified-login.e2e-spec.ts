@@ -10,6 +10,36 @@
 // the non-employee activation gate is unchanged; the owner `admin`
 // alias is unchanged; the removed endpoints 404.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  accountStatus: string;
+  customRoleId: unknown;
+  customRoleName: string;
+  employee: ApiBodyEmployee;
+  id: string;
+  mustChangePassword: boolean;
+  role: string;
+  tempPassword: string;
+  token: string;
+  vendorId: string;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  customRoleId: unknown;
+  id: string;
+  phone: string;
+}
+interface ApiBodyEmployee {
+  accountStatus: string;
+  id: string;
+  jobTitle: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -26,8 +56,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as Record<string, unknown> };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 
 function ownerPassword(): string {
@@ -60,7 +90,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function mkEmployee(
@@ -82,13 +112,13 @@ async function mkEmployee(
     },
   );
   expect([200, 201]).toContain(status);
-  expect((body.tempPassword as string) || '').toMatch(/^Diarb-Temp-/);
-  const employee = body.employee as Record<string, unknown>;
+  expect(body.tempPassword || '').toMatch(/^Diarb-Temp-/);
+  const employee = body.employee;
   expect(employee.id).toBeTruthy();
   return {
     phone,
-    temp: body.tempPassword as string,
-    employeeId: employee.id as string,
+    temp: body.tempPassword,
+    employeeId: employee.id,
   };
 }
 
@@ -108,13 +138,13 @@ describe('unified login — one login for everyone', () => {
     expect(body.token).toBeTruthy();
     expect(body.role).toBe('customer');
     expect(body.mustChangePassword).toBe(false);
-    const emp = body.employee as Record<string, unknown> | null;
+    const emp = body.employee;
     expect(emp).toBeTruthy();
-    expect(emp!.jobTitle).toBe('موظفة');
-    expect(emp!.accountStatus).toBe('active');
-    const me = await req('GET', '/auth/me', body.token as string);
+    expect(emp.jobTitle).toBe('موظفة');
+    expect(emp.accountStatus).toBe('active');
+    const me = await req('GET', '/auth/me', body.token);
     expect(me.status).toBe(200);
-    expect((me.body.employee as Record<string, unknown>).id).toBe(emp!.id);
+    expect(me.body.employee.id).toBe(emp.id);
   });
 
   it('employee created WITH an email signs in via POST /auth/login-email (never email-activated)', async () => {
@@ -132,19 +162,17 @@ describe('unified login — one login for everyone', () => {
     expect([200, 201]).toContain(status);
     expect(body.token).toBeTruthy();
     expect(body.mustChangePassword).toBe(true);
-    const emp = body.employee as Record<string, unknown> | null;
+    const emp = body.employee;
     expect(emp).toBeTruthy();
-    expect(emp!.id).toBe(employeeId);
-    expect(emp!.jobTitle).toBe('محاسب');
+    expect(emp.id).toBe(employeeId);
+    expect(emp.jobTitle).toBe('محاسب');
     // Same account, same temp password, phone path — one login for everyone.
     const byPhone = await req('POST', '/auth/login', undefined, {
       phone,
       password: temp,
     });
     expect([200, 201]).toContain(byPhone.status);
-    expect((byPhone.body.employee as Record<string, unknown> | null)?.id).toBe(
-      employeeId,
-    );
+    expect(byPhone.body.employee?.id).toBe(employeeId);
   });
 
   it('terminated employee still signs in as a plain customer — employee:null, employee-only endpoints 403', async () => {
@@ -169,15 +197,10 @@ describe('unified login — one login for everyone', () => {
     expect(body.mustChangePassword).toBe(true);
     // The underlying account is still his: change the temp password,
     // then the session is a plain-customer one.
-    const ch = await req(
-      'POST',
-      '/auth/change-password',
-      body.token as string,
-      {
-        currentPassword: temp,
-        newPassword: 'TermCust123',
-      },
-    );
+    const ch = await req('POST', '/auth/change-password', body.token, {
+      currentPassword: temp,
+      newPassword: 'TermCust123',
+    });
     expect([200, 201]).toContain(ch.status);
     const re = await req('POST', '/auth/login', undefined, {
       phone,
@@ -186,10 +209,10 @@ describe('unified login — one login for everyone', () => {
     expect([200, 201]).toContain(re.status);
     expect(re.body.employee).toBeNull();
     expect(re.body.mustChangePassword).toBe(false);
-    const me = await req('GET', '/auth/me', re.body.token as string);
+    const me = await req('GET', '/auth/me', re.body.token);
     expect(me.status).toBe(200);
     expect(me.body.employee).toBeNull();
-    const emps = await req('GET', '/admin/employees', re.body.token as string);
+    const emps = await req('GET', '/admin/employees', re.body.token);
     expect(emps.status).toBe(403);
   });
 
@@ -202,13 +225,11 @@ describe('unified login — one login for everyone', () => {
     const findByPhone = async () => {
       const users = await req('GET', '/admin/users', admin);
       expect(users.status).toBe(200);
-      return ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
-        (u) => u.phone === phone,
-      ) as Record<string, unknown> | undefined;
+      return (asArray(users.body) ?? []).find((u) => u.phone === phone);
     };
     const row = await findByPhone();
     expect(row?.id).toBeTruthy();
-    const userId = row!.id as string;
+    const userId = row!.id;
     // Assign the accountant role (matrix: all المدفوعات unchecked, admin.reports held).
     const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, {
       customRoleId: 'role-accountant',
@@ -223,22 +244,17 @@ describe('unified login — one login for everyone', () => {
       password: temp,
     });
     expect([200, 201]).toContain(login.status);
-    const ch = await req(
-      'POST',
-      '/auth/change-password',
-      login.body.token as string,
-      {
-        currentPassword: temp,
-        newPassword: 'RoleRevoke123',
-      },
-    );
+    const ch = await req('POST', '/auth/change-password', login.body.token, {
+      currentPassword: temp,
+      newPassword: 'RoleRevoke123',
+    });
     expect([200, 201]).toContain(ch.status);
     const relogin = await req('POST', '/auth/login', undefined, {
       phone,
       password: 'RoleRevoke123',
     });
     expect([200, 201]).toContain(relogin.status);
-    const tok = relogin.body.token as string;
+    const tok = relogin.body.token;
     const duesBefore = await req('GET', '/admin/reports/dues', tok);
     expect(duesBefore.status).toBe(200);
     // Terminate the employee record.
@@ -273,13 +289,11 @@ describe('unified login — one login for everyone', () => {
     const findByPhone = async () => {
       const users = await req('GET', '/admin/users', admin);
       expect(users.status).toBe(200);
-      return ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
-        (u) => u.phone === phone,
-      ) as Record<string, unknown> | undefined;
+      return (asArray(users.body) ?? []).find((u) => u.phone === phone);
     };
     const row = await findByPhone();
     expect(row?.id).toBeTruthy();
-    const userId = row!.id as string;
+    const userId = row!.id;
     const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, {
       customRoleId: 'role-accountant',
     });
@@ -290,22 +304,17 @@ describe('unified login — one login for everyone', () => {
       password: temp,
     });
     expect([200, 201]).toContain(login.status);
-    const ch = await req(
-      'POST',
-      '/auth/change-password',
-      login.body.token as string,
-      {
-        currentPassword: temp,
-        newPassword: 'RoleSusp123',
-      },
-    );
+    const ch = await req('POST', '/auth/change-password', login.body.token, {
+      currentPassword: temp,
+      newPassword: 'RoleSusp123',
+    });
     expect([200, 201]).toContain(ch.status);
     const relogin = await req('POST', '/auth/login', undefined, {
       phone,
       password: 'RoleSusp123',
     });
     expect([200, 201]).toContain(relogin.status);
-    const tok = relogin.body.token as string;
+    const tok = relogin.body.token;
     expect((await req('GET', '/admin/reports/dues', tok)).status).toBe(200);
     // Suspend: the role stays assigned in the directory, and all
     // sessions are revoked at once (2026-12-15) — same token 401.
@@ -329,8 +338,7 @@ describe('unified login — one login for everyone', () => {
     });
     expect([200, 201]).toContain(relogin2.status);
     expect(
-      (await req('GET', '/admin/reports/dues', relogin2.body.token as string))
-        .status,
+      (await req('GET', '/admin/reports/dues', relogin2.body.token)).status,
     ).toBe(200);
   }, 60000);
 
@@ -345,25 +353,19 @@ describe('unified login — one login for everyone', () => {
       password: temp,
     });
     expect([200, 201]).toContain(ch.status);
-    const pw = await req(
-      'POST',
-      '/auth/change-password',
-      ch.body.token as string,
-      {
-        currentPassword: temp,
-        newPassword: 'VendEmp123',
-      },
-    );
+    const pw = await req('POST', '/auth/change-password', ch.body.token, {
+      currentPassword: temp,
+      newPassword: 'VendEmp123',
+    });
     expect([200, 201]).toContain(pw.status);
     const login2 = await req('POST', '/auth/login', undefined, {
       phone,
       password: 'VendEmp123',
     });
-    const tok = login2.body.token as string;
+    const tok = login2.body.token;
     const cats = await req('GET', '/categories');
     expect(cats.status).toBe(200);
-    const catId = (cats.body as unknown as Record<string, unknown>[])[0]
-      .id as string;
+    const catId = asArray(cats.body)[0].id;
     const v = await req('POST', '/vendors', tok, {
       nameAr: `نشاط موظف منتهٍ ${Date.now()}`,
       categoryId: catId,
@@ -373,15 +375,13 @@ describe('unified login — one login for everyone', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(v.status);
-    const vendorId = v.body.id as string;
+    const vendorId = v.body.id;
     const appr = await req('PATCH', `/vendors/${vendorId}/status`, admin, {
       status: 'approved',
     });
     expect(appr.status).toBe(200);
     const meBefore = await req('GET', '/auth/me', tok);
-    expect((meBefore.body.employee as Record<string, unknown> | null)?.id).toBe(
-      employeeId,
-    );
+    expect(meBefore.body.employee?.id).toBe(employeeId);
     expect(meBefore.body.vendorId).toBe(vendorId);
     expect(meBefore.body.role).toBe('vendor');
     const term = await req('PATCH', `/admin/employees/${employeeId}`, admin, {
@@ -396,13 +396,9 @@ describe('unified login — one login for everyone', () => {
     expect(re.body.employee).toBeNull();
     expect(re.body.role).toBe('vendor');
     expect(re.body.vendorId).toBe(vendorId);
-    const own = await req(
-      'GET',
-      `/vendors/${vendorId}`,
-      re.body.token as string,
-    );
+    const own = await req('GET', `/vendors/${vendorId}`, re.body.token);
     expect(own.status).toBe(200);
-    const emps = await req('GET', '/admin/employees', re.body.token as string);
+    const emps = await req('GET', '/admin/employees', re.body.token);
     expect(emps.status).toBe(403);
   });
 

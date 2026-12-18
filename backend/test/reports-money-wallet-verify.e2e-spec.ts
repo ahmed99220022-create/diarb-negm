@@ -6,6 +6,80 @@
 // credits the wallet, wallet has no top-up, finance ledger == CSV,
 // scoped employee confined in finance (budget code must not widen).
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  all: ApiBodyAll;
+  amountDueOnline: unknown;
+  code: unknown;
+  depositAmount: unknown;
+  id: string;
+  ordersTotal: number;
+  paymentStatus: string;
+  refund: ApiBodyRefund;
+  rows: ApiBodyRows;
+  tempPassword: string;
+  token: string;
+  total: unknown;
+  totalBalance: number;
+  totalPrice: unknown;
+  totals: ApiBodyTotals;
+  windows: ApiBodyWindows;
+  [key: string]: unknown;
+}
+interface Owner {
+  id: string;
+  name: unknown;
+  phone: string;
+  token: string;
+}
+interface Act {
+  nameAr: unknown;
+  productId: string;
+  vendorId: string;
+}
+interface ApiBodyItem {
+  id: string;
+  nameAr: string;
+  phone: string;
+  slug: string;
+  vendorId: string | number;
+}
+interface ApiBodyAll {
+  bookings: number;
+  orders: number;
+  revenue: unknown;
+}
+interface ApiBodyRefund {
+  amount: unknown;
+  refundRequestId: string;
+}
+type ApiBodyRows = ApiBodyRowsItem[];
+interface ApiBodyTotals {
+  commissions: number;
+  orders: number;
+  refunds: number;
+  refundsOwed: number;
+  revenue: number;
+}
+interface ApiBodyWindows {
+  all: ApiBodyWindowsAll;
+  today: ApiBodyWindowsToday;
+}
+interface ApiBodyRowsItem {
+  vendorId: string;
+}
+interface ApiBodyWindowsAll {
+  refunds: number;
+}
+interface ApiBodyWindowsToday {
+  orders: number;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(240000);
 async function req(
@@ -23,11 +97,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiBody;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiBody;
   } catch {
-    body = txt;
+    body = {} as ApiBody;
   }
   return { status: res.status, body, txt };
 }
@@ -47,21 +121,20 @@ async function customer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name: lettersOnlyName(name),
   };
 }
-const enc = encodeURIComponent;
 const money2 = (n: number) => n.toFixed(2);
 
 describe('reports/money/wallet adversarial verification', () => {
   let admin = '';
   const cats: Record<string, string> = {};
-  let owner: any;
-  let act: any;
-  let cust: any;
+  let owner!: Owner;
+  let act!: Act;
+  let cust!: Owner;
   const tag = String(Date.now() % 100000);
   const PRICE = 33.35;
 
@@ -72,7 +145,7 @@ describe('reports/money/wallet adversarial verification', () => {
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    for (const c of (await req('GET', '/categories', admin)).body)
+    for (const c of asArray((await req('GET', '/categories', admin)).body))
       cats[c.slug] = c.id;
     owner = await customer(`تاجر تحقق فلوس ${tag}`);
     const join = await req('POST', '/vendors', owner.token, {
@@ -85,7 +158,7 @@ describe('reports/money/wallet adversarial verification', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const vendorId = join.body.id as string;
+    const vendorId = join.body.id;
     expect([200, 201]).toContain(
       (await req('POST', `/vendors/${vendorId}/approve`, admin, {})).status,
     );
@@ -114,7 +187,7 @@ describe('reports/money/wallet adversarial verification', () => {
     expect([200, 201]).toContain(prod.status);
     act = {
       vendorId,
-      productId: prod.body.id as string,
+      productId: prod.body.id,
       nameAr: `مطعم تحقق فلوس ${tag}`,
     };
     cust = await customer(`عميل تحقق فلوس ${tag}`);
@@ -165,7 +238,7 @@ describe('reports/money/wallet adversarial verification', () => {
     // Total row in CSV equals API totals exactly (2dp cells).
     const totalLine = csv.txt
       .split(/\r?\n/)
-      .find((l: string) => l.startsWith('الإجمالي,'));
+      .find((l: string) => l.startsWith('الإجمالي,'))!;
     expect(totalLine).toBeTruthy();
     expect(totalLine).toContain(money2(counts.body.totals.revenue));
     expect(totalLine).toContain(money2(counts.body.totals.commissions));
@@ -261,7 +334,7 @@ describe('reports/money/wallet adversarial verification', () => {
     );
     expect([200, 201]).toContain(cancelled.status);
     expect(money2(Number(cancelled.body.refund.amount))).toBe('33.35');
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     expect(requestId).toBeTruthy();
     expect(
       Number(
@@ -306,16 +379,16 @@ describe('reports/money/wallet adversarial verification', () => {
     const resources = await req('GET', '/resources?type=hall', cust.token);
     expect(resources.status).toBe(200);
     const hall =
-      (resources.body as any[]).find(
+      asArray(resources.body).find(
         (x) => x.nameAr === 'قاعة ليالينا للأفراح',
-      ) ?? (resources.body as any[])[0];
+      ) ?? asArray(resources.body)[0];
     expect(hall).toBeTruthy();
     const hallLogin = await req('POST', '/auth/login', undefined, {
       phone: '01000000011',
       password: process.env.SEED_DEFAULT_PASSWORD,
     });
     expect([200, 201]).toContain(hallLogin.status);
-    const hallOwner = hallLogin.body.token as string;
+    const hallOwner = hallLogin.body.token;
     const pol = await req(
       'PATCH',
       `/vendors/${hall.vendorId}/payment-details`,
@@ -405,7 +478,7 @@ describe('reports/money/wallet adversarial verification', () => {
     // >7 days out: deposit refunded in full, never more than paid.
     expect(Number(cancelled.body.refund.amount)).toBeLessThanOrEqual(deposit);
     expect(money2(Number(cancelled.body.refund.amount))).toBe(money2(deposit));
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     if (requestId) {
       await req('POST', `/refunds/${requestId}/approve`, admin);
       await req('POST', `/refunds/${requestId}/approve`, admin);
@@ -452,7 +525,7 @@ describe('reports/money/wallet adversarial verification', () => {
     });
     expect([200, 201]).toContain(emp.status);
     const users = await req('GET', '/admin/users', admin);
-    const row = (users.body as any[]).find((u) => u.phone === phone);
+    const row = asArray(users.body).find((u) => u.phone === phone)!;
     const asg = await req('POST', `/admin/users/${row.id}/assign-role`, admin, {
       customRoleId: role.body.id,
       scopeVendorId: act.vendorId,
@@ -470,13 +543,11 @@ describe('reports/money/wallet adversarial verification', () => {
       phone,
       password: 'ProbePass2026!',
     });
-    const scoped = l2.body.token as string;
+    const scoped = l2.body.token;
     expect(scoped).toBeTruthy();
     const own = await req('GET', '/admin/reports/bookings-counts', scoped);
     expect(own.status).toBe(200);
-    expect(own.body.rows.every((r: any) => r.vendorId === act.vendorId)).toBe(
-      true,
-    );
+    expect(own.body.rows.every((r) => r.vendorId === act.vendorId)).toBe(true);
     expect(own.body.ordersTotal).toBe(own.body.totals.orders);
     // Explicit other vendor in finance vendor-account: 403 or empty scope, never its money.
     const other = await req(

@@ -8,6 +8,83 @@
 // R3-D123 10 كلمات سر خاطئة متزامنة = 5×401 + 5×429 أثناء الدفعة نفسها،
 //   والدلالة التسلسلية (5/15 ثم 429، نجاح يصفّر) كما هي.
 // Real HTTP against $API_BASE with a seeded DB, like the other e2e specs.
+
+interface ApiBody {
+  amountDueOnline: unknown;
+  code: unknown;
+  courierId: string;
+  id: string;
+  message: unknown;
+  owed: unknown;
+  statements: ApiBody3;
+  token: string;
+  total: unknown;
+  [key: string]: unknown;
+}
+interface RestCat {
+  amount: unknown;
+  data: RestCatData;
+  id: string;
+  nameAr: string;
+  orderId: string;
+  paidBy: unknown;
+  period: unknown;
+  slug: string;
+  status: string;
+  title: string;
+  titleAr: string;
+  type: string;
+  vendorId: unknown;
+}
+interface ApiBody2 {
+  amount: unknown;
+  id: unknown;
+  vendorId: string;
+}
+type ApiBody2Item = unknown;
+interface ApiBody3 {
+  vendorId: string;
+}
+interface ApiBody3Item {
+  amount: number;
+  id: string;
+  vendorId: string;
+}
+type ApiBody4 = Record<string, ApiBody4Value>;
+interface ApiBody4Item {
+  body: ApiBody;
+  status: number;
+}
+interface ApiBody5 {
+  courierId: string;
+  [key: string]: unknown;
+}
+interface ApiBody5Item {
+  courierId: string;
+  id: string;
+  phone: string;
+  token: string;
+}
+interface RestCatData {
+  deliveryId: string;
+  statementId: unknown;
+}
+interface ApiBody4Value {
+  body: ApiBody4ValueBody;
+}
+interface ApiBody4ValueBody {
+  courierId: unknown;
+}
+function asArray(value: ApiBody): RestCat[];
+function asArray(value: ApiBody2): ApiBody2Item[];
+function asArray(value: ApiBody3): ApiBody3Item[];
+function asArray(value: ApiBody4): ApiBody4Item[];
+function asArray(value: ApiBody5): ApiBody5Item[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -24,8 +101,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body: body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
 
@@ -37,7 +114,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -59,7 +136,7 @@ async function freshUser() {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 async function login(phone: string, password = 'TestPass2026!') {
   return req('POST', '/auth/login', undefined, { phone, password });
@@ -71,27 +148,25 @@ const uniqName = (base: string) => `${base} R3F1B ${Date.now()}-${nameSeq++}`;
 describe('R3-F1b settlement/courier/login atomicity', () => {
   jest.setTimeout(180000);
   let admin: string;
-  let restCat: any;
+  let restCat!: RestCat;
   let customer: { id: string; phone: string; token: string };
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await get('/categories');
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    restCat = asArray(cats.body).find((c) => c.slug === 'restaurants')!;
     expect(restCat).toBeTruthy();
     customer = await freshUser();
   });
 
   async function seededRestaurant() {
     const vendors = await get('/vendors');
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
-    );
+    const vendor = asArray(vendors.body).find((v) =>
+      v.nameAr.includes('الشيف'),
+    )!;
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
-    const product = (prods.body as any[]).find((p) =>
-      p.nameAr.includes('فراخ'),
-    );
+    const product = asArray(prods.body).find((p) => p.nameAr.includes('فراخ'))!;
     expect(product).toBeTruthy();
     return { vendor, product };
   }
@@ -114,11 +189,11 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     }
     const winner = creates.find((r) => r.status === 201)!.body;
     const list = await get('/settlements', admin);
-    const rows = (list.body as any[]).filter(
+    const rows = asArray(list.body).filter(
       (s) => s.vendorId === vendor.id && s.period === period,
     );
-    expect(rows.length).toBe(1);
-    expect(rows[0].id).toBe(winner.id);
+    expect(asArray(rows).length).toBe(1);
+    expect(asArray(rows)[0].id).toBe(winner.id);
 
     const pays = await Promise.all(
       Array.from({ length: 4 }, () =>
@@ -130,7 +205,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       expect(String(loser.body.message)).toContain('مدفوعة بالفعل');
     }
     const after = await get('/settlements', admin);
-    const row = (after.body as any[]).find((s) => s.id === winner.id);
+    const row = asArray(after.body).find((s) => s.id === winner.id)!;
     expect(row.status).toBe('paid');
     expect(row.paidBy).toBeTruthy();
     // Sequential duplicate create + delete of paid also 409 (no regression).
@@ -165,7 +240,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     const payWon = pay.status === 201;
     expect(delWon !== payWon).toBe(true); // exactly one winner
     const list = await get('/settlements', admin);
-    const row = (list.body as any[]).find((s) => s.id === id);
+    const row = asArray(list.body).find((s) => s.id === id)!;
     if (payWon) {
       expect(del.status).toBe(409);
       expect(row?.status).toBe('paid');
@@ -195,7 +270,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       categoryId: restCat.id,
     });
     expect([200, 201]).toContain(approved.status);
-    const ownerTok = (await login(owner.phone)).body.token as string;
+    const ownerTok = (await login(owner.phone)).body.token;
     expect(
       (
         await req(
@@ -282,7 +357,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     );
     for (const r of runs) expect([200, 201]).toContain(r.status); // never 500
     const mine = runs
-      .flatMap((r) => (r.body.statements ?? []) as any[])
+      .flatMap((r) => asArray(r.body.statements ?? []))
       .filter((s) => s.vendorId === v.id);
     expect(mine.length).toBe(1);
     expect(Number(mine[0].amount)).toBeCloseTo(v.owed, 2);
@@ -290,14 +365,14 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       `/subscriptions/vendor/${v.id}/commission-statements`,
       admin,
     );
-    expect((list.body as any[]).length).toBe(1);
+    expect(asArray(list.body).length).toBe(1);
     const bells = await get('/notifications?limit=100', v.ownerToken);
-    const due = (bells.body as any[]).filter(
+    const due = asArray(bells.body).filter(
       (n) =>
         n.type === 'commission_monthly_due' &&
-        (n.data as any)?.statementId === mine[0].id,
+        n.data?.statementId === mine[0].id,
     );
-    expect(due.length).toBe(1);
+    expect(asArray(due).length).toBe(1);
     // Sequential re-run stays a safe skip (documented idempotency).
     const again = await req(
       'POST',
@@ -307,8 +382,8 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     );
     expect([200, 201]).toContain(again.status);
     expect(
-      ((again.body.statements ?? []) as any[]).filter(
-        (s) => s.vendorId === v.id,
+      asArray(
+        asArray(again.body.statements ?? []).filter((s) => s.vendorId === v.id),
       ).length,
     ).toBe(0);
   });
@@ -325,15 +400,15 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     ]);
     for (const r of runs) expect([200, 201]).toContain(r.status);
     const mine = runs
-      .flatMap((r) => (r.body.statements ?? []) as any[])
+      .flatMap((r) => asArray(r.body.statements ?? []))
       .filter((s) => s.vendorId === v.id);
     expect(mine.length).toBe(1);
     const list = await get(
       `/subscriptions/vendor/${v.id}/commission-statements`,
       admin,
     );
-    expect((list.body as any[]).length).toBe(1);
-    expect(Number((list.body as any[])[0].amount)).toBeCloseTo(v.owed, 2);
+    expect(asArray(list.body).length).toBe(1);
+    expect(Number(asArray(list.body)[0].amount)).toBeCloseTo(v.owed, 2);
   });
 
   // ---------- R3-D113 ----------
@@ -356,7 +431,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
         })
       ).status,
     ).toBeLessThan(300);
-    return { ...user, courierId: reg.body.id as string };
+    return { ...user, courierId: reg.body.id };
   }
   async function confirmedDelivery() {
     const { vendor, product } = await seededRestaurant();
@@ -369,24 +444,23 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
-    const vTok = (await login('01000000001', seedPassword())).body
-      .token as string;
+    const vTok = (await login('01000000001', seedPassword())).body.token;
     const acc = await req('PATCH', `/orders/${order.body.id}/status`, vTok, {
       status: 'confirmed',
     });
     expect([200, 201]).toContain(acc.status);
     const pool = await get('/deliveries/pool', admin);
-    const delivery = (pool.body as any[]).find(
+    const delivery = asArray(pool.body).find(
       (d) => d.orderId === order.body.id,
-    );
+    )!;
     expect(delivery).toBeTruthy();
     return { order: order.body, delivery, vTok };
   }
   async function assignBells(token: string, deliveryId: string) {
     const bells = await get('/notifications?limit=100', token);
-    return (bells.body as any[]).filter(
+    return asArray(bells.body).filter(
       (n) =>
-        (n.data as any)?.deliveryId === deliveryId &&
+        n.data?.deliveryId === deliveryId &&
         String(n.titleAr ?? n.title ?? '').includes('مهمة توصيل جديدة'),
     );
   }
@@ -398,25 +472,29 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       await freshCourier(),
       await freshCourier(),
     ];
-    const attempts = [...couriers, ...couriers].map((c) =>
+    const attempts = [...asArray(couriers), ...asArray(couriers)].map((c) =>
       req('POST', `/deliveries/${delivery.id}/assign`, vTok, {
         courierId: c.courierId,
       }),
     );
     const res = await Promise.all(attempts);
-    expect(res.map((r) => r.status).sort()).toEqual([
-      201, 409, 409, 409, 409, 409,
-    ]);
-    for (const loser of res.filter((r) => r.status === 409)) {
+    expect(
+      asArray(res)
+        .map((r) => r.status)
+        .sort(),
+    ).toEqual([201, 409, 409, 409, 409, 409]);
+    for (const loser of asArray(res).filter((r) => r.status === 409)) {
       expect(String(loser.body.message)).toContain('مسندة بالفعل');
     }
-    const winnerIdx = res.findIndex((r) => r.status === 201);
+    const winnerIdx = asArray(res).findIndex((r) => r.status === 201);
     const winner = couriers[winnerIdx % 3];
     expect(res[winnerIdx].body.courierId).toBe(winner.courierId);
     // Exactly one assignment notification, to the winner only.
-    expect((await assignBells(winner.token, delivery.id)).length).toBe(1);
-    for (const c of couriers.filter((x) => x !== winner)) {
-      expect((await assignBells(c.token, delivery.id)).length).toBe(0);
+    expect(asArray(await assignBells(winner.token, delivery.id)).length).toBe(
+      1,
+    );
+    for (const c of asArray(couriers).filter((x) => x !== winner)) {
+      expect(asArray(await assignBells(c.token, delivery.id)).length).toBe(0);
     }
     // Sequential re-assign (same or different courier) is also Arabic 409.
     const againSame = await req(
@@ -426,7 +504,7 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
       { courierId: winner.courierId },
     );
     expect(againSame.status).toBe(409);
-    const other = couriers.find((c) => c !== winner)!;
+    const other = asArray(couriers).find((c) => c !== winner)!;
     const againOther = await req(
       'POST',
       `/deliveries/${delivery.id}/assign`,
