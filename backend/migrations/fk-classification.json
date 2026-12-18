@@ -8,11 +8,11 @@
   "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (42)."
  },
  "_counts": {
-  "D-non-fk": 22,
+  "D-non-fk": 23,
   "C-varchar-convert-first": 103,
   "A-existing-fk": 5,
   "E-actor": 42,
-  "B-uuid-ready": 31
+  "B-uuid-ready": 32
  },
  "columns": [
   {
@@ -2044,6 +2044,26 @@
    "uuidTyped": true,
    "deletePolicy": "SET NULL",
    "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "settlement_lines",
+   "column": "settlementId",
+   "target": "settlements",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "RC-F1 signed source lines die with their settlement (review delete removes lines in the same tx; FK is the backstop)"
+  },
+  {
+   "table": "settlement_lines",
+   "column": "sourceId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "polymorphic (sourceType: order/booking/refund/commission/settlement): no single parent to FK or orphan-scan; integrity stays in app"
   }
  ]
 }

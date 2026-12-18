@@ -446,14 +446,19 @@ describe('money2: expense/cost creation idempotency', () => {
   });
 });
 
-describe('money2: settlement snapshot consistency', () => {
-  it('refunds greater than stated sales are rejected', async () => {
+describe('money2: settlement snapshot consistency (RC-F1)', () => {
+  it('inconsistent client snapshot is ignored; computed net <= 0 is rejected', async () => {
+    // RC-F1 supersedes the old snapshot check: sales 100 / refunds
+    // 500 / net 50 from the client no longer poison anything because
+    // none of it is stored — with no source rows the recomputed net
+    // is 0 and creation is rejected in Arabic.
     const svc = Object.create(SettlementsService.prototype) as Omit<
       SettlementsService,
-      'vendors' | 'ds' | 'create'
+      'vendors' | 'ds' | 'create' | 'notifyVendorOwner'
     > & {
       vendors: { findOne: () => Promise<{ id: string; nameAr: string }> };
       ds: unknown;
+      notifyVendorOwner: () => Promise<void>;
       create: (
         user: AuthedUser,
         dto: Record<string, unknown>,
@@ -462,15 +467,18 @@ describe('money2: settlement snapshot consistency', () => {
     svc.vendors = {
       findOne: () => Promise.resolve({ id: UUID, nameAr: 'نشاط' }),
     };
+    svc.notifyVendorOwner = () => Promise.resolve(undefined);
+    const repo = () => ({
+      findOne: () =>
+        Promise.resolve({ id: 'owner-1', role: 'admin', status: 'active' }),
+      find: () => Promise.resolve([]),
+      create: (x: Record<string, unknown>) => x,
+      save: (x: unknown) => Promise.resolve(x),
+    });
     svc.ds = {
-      getRepository: () => ({
-        findOne: () =>
-          Promise.resolve({
-            id: 'owner-1',
-            role: 'admin',
-            status: 'active',
-          }),
-      }),
+      getRepository: repo,
+      transaction: (fn: (tx: unknown) => Promise<unknown>) =>
+        fn({ query: () => Promise.resolve([]), getRepository: repo }),
     };
     await expect(
       svc.create(admin, {
@@ -480,7 +488,7 @@ describe('money2: settlement snapshot consistency', () => {
         refundsAmt: 500,
         net: 50,
       }),
-    ).rejects.toThrow(/أكبر من مبلغ المبيعات/);
+    ).rejects.toThrow(/صافي التسوية لازم يكون أكبر من صفر/);
   });
 });
 

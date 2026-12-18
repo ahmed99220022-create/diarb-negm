@@ -96,9 +96,24 @@ describe('sections audit fixes', () => {
   });
 
   it('S3: settlement create + mark-paid notify the vendor owner', async () => {
+    // RC-F1: net is server-recomputed — seed a real paid booking
+    // for this vendor first, then create with no amounts at all.
+    const bk = await req('POST', '/bookings', customer, {
+      resourceId: resource.id, date: futureDate(23), startTime: '12:00',
+      hoursCount: 1, paymentMethod: 'instapay',
+    });
+    expect([200, 201]).toContain(bk.status);
+    const rc = await req('POST', `/bookings/${bk.body.id}/receipt`, customer, {
+      method: 'instapay',
+      receiptNumber: `S3-STL-${Date.now()}`,
+      amount: Number(bk.body.totalPrice),
+    });
+    expect([200, 201]).toContain(rc.status);
+    const cf = await req('POST', `/bookings/${bk.body.id}/confirm-payment`, outingsOwner, {});
+    expect([200, 201]).toContain(cf.status);
     const period = '2099-01-' + Date.now().toString(36);
     const created = await req('POST', '/settlements', owner, {
-      vendorId: resource.vendorId, period, sales: 1000, refundsAmt: 0, net: 900,
+      vendorId: resource.vendorId, period,
     });
     expect([200, 201]).toContain(created.status);
     let titles = await bellTitles(outingsOwner);

@@ -179,12 +179,13 @@ describe('phase4 perm/isolation + reports', () => {
 
   it('own-scope settlements create/list work, other vendor 403', async () => {
     const period = `p4-${Date.now() % 100000}`;
+    // RC-F1: server recomputes (A: COD delivered 2x100 paid).
     const own = await req('POST', '/settlements', scoped.token, {
-      vendorId: A.vendorId, period, sales: 200, refundsAmt: 0, net: 200,
+      vendorId: A.vendorId, period,
     });
     expect([200, 201]).toContain(own.status);
     expect((await req('POST', '/settlements', scoped.token, {
-      vendorId: B.vendorId, period, sales: 1, net: 1,
+      vendorId: B.vendorId, period,
     })).status).toBe(403);
     const list = await req('GET', '/settlements', scoped.token);
     expect(list.status).toBe(200);

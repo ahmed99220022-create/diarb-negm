@@ -458,26 +458,67 @@ describe('sections audit — report disable + settlement + delivery-company paym
       save: jest.fn((x: Record<string, unknown>) => Promise.resolve(x)),
     };
     svc.notifyVendorOwner = jest.fn(() => Promise.resolve(undefined));
+    // RC-F1: create/mark-paid run inside one transaction with
+    // tx.getRepository(...) — settlement, lines, source rows and the
+    // audit row all go through it. One paid order (900) is the source;
+    // client sales/net below are ignored by the server recalculation.
+    let stlRow: Record<string, unknown> = { ...saved };
+    const txRepo = (entity: { name: string }) => {
+      if (entity.name === 'AuditLog') return svc.audit;
+      if (entity.name === 'User')
+        return {
+          findOne: () =>
+            Promise.resolve({
+              id: ADMIN.id,
+              role: 'admin',
+              fullName: 'المالك',
+            }),
+          find: () => Promise.resolve([]),
+        };
+      if (entity.name === 'Order')
+        return {
+          find: () =>
+            Promise.resolve([
+              {
+                id: '22222222-2222-4222-8222-222222222222',
+                vendorId: VID,
+                status: 'delivered',
+                paymentMethod: 'instapay',
+                paymentStatus: 'paid',
+                total: 900,
+                subtotal: 900,
+                cashOnDeliveryFee: 0,
+                createdAt: new Date(),
+              },
+            ]),
+        };
+      if (entity.name === 'Settlement')
+        return {
+          find: () => Promise.resolve([]),
+          findOne: () => Promise.resolve(stlRow),
+          create: (x: Record<string, unknown>) => x,
+          save: (x: Record<string, unknown>) => {
+            stlRow = { ...saved, ...x };
+            return Promise.resolve(stlRow);
+          },
+          update: (_c: unknown, partial: Record<string, unknown>) => {
+            stlRow = { ...stlRow, ...partial };
+            return Promise.resolve({ affected: 1 });
+          },
+        };
+      return {
+        find: () => Promise.resolve([]),
+        findOne: () => Promise.resolve(null),
+        create: (x: Record<string, unknown>) => x,
+        save: (x: unknown) => Promise.resolve(x),
+      };
+    };
     svc.ds = {
-      transaction: (
-        fn: (em: {
-          query: () => Promise<undefined>;
-          findOne: () => Promise<null>;
-          create: (e: unknown, x: Record<string, unknown>) => unknown;
-          save: (
-            x: Record<string, unknown>,
-          ) => Promise<Record<string, unknown>>;
-        }) => Promise<unknown>,
-      ) =>
-        Promise.resolve(
-          fn({
-            query: () => Promise.resolve(undefined),
-            findOne: () => Promise.resolve(null),
-            create: (_e: unknown, x: Record<string, unknown>) => x,
-            save: (x: Record<string, unknown>) =>
-              Promise.resolve({ ...saved, ...x }),
-          }),
-        ),
+      transaction: (fn: (em: never) => Promise<unknown>) =>
+        fn({
+          query: () => Promise.resolve(undefined),
+          getRepository: txRepo,
+        } as never),
     };
     svc.effectivePermissions = undefined;
     // create() consults effectivePermissions(ds, u) from rbac — it
@@ -506,7 +547,7 @@ describe('sections audit — report disable + settlement + delivery-company paym
 
     svc.settlements = {
       update: () => Promise.resolve({ affected: 1 }),
-      findOne: () => Promise.resolve({ ...saved, status: 'paid' }),
+      findOne: () => Promise.resolve(stlRow),
     };
     svc.audit.save.mockClear();
     svc.notifyVendorOwner.mockClear();

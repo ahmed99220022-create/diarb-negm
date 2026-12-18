@@ -132,6 +132,7 @@ FILES=(
   gap-ops-e-past-booking-columns.sql
   gap-ops-f-escalation-stamps.sql
   gap-ops-g-pending-escalation.sql
+  rc-f1-settlement-recalc.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
   ultimate-db-hardening.sql

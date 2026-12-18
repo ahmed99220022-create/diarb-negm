@@ -11306,12 +11306,12 @@ _r64_sub_id = _r64_sub.get("id") or (_r64_sub.get("subscription") or {}).get("id
 if _r64_sub_id:
     s, _r64_sdel = call("DELETE", f"/subscriptions/{_r64_sub_id}", admin)
     check("R64 (e) owner subscription delete -> 200", s == 200 and _r64_sdel.get("deleted") is True, _r64_sdel)
-s, _r64_st1 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-12", "sales": 1000, "net": 1000})
+s, _r64_st1 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-12"})  # RC-F1: server recomputes net from source rows
 check("R64 (e) review settlement created", s in (200, 201) and _r64_st1.get("id"), _r64_st1)
 if _r64_st1.get("id"):
     s, _r64_stdel = call("DELETE", f"/settlements/{_r64_st1['id']}", admin)
     check("R64 (e) review settlement delete -> 200", s == 200 and _r64_stdel.get("deleted") is True, _r64_stdel)
-s, _r64_st2 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-11", "sales": 800, "net": 800})
+s, _r64_st2 = call("POST", "/settlements", admin, {"vendorId": rest["id"], "period": "2026-11"})
 if _r64_st2.get("id"):
     s, _r64_paid2 = call("POST", f"/settlements/{_r64_st2['id']}/mark-paid", admin)
     check("R64 (e) settlement marked paid", s in (200, 201), _r64_paid2)

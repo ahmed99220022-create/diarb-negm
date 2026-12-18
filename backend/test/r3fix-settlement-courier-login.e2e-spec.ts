@@ -83,10 +83,12 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
 
   // ---------- R3-D120 + D121 ----------
   it('D120/D121: concurrent settlement create = one row; concurrent mark-paid = one winner, losers Arabic 409, zero 500', async () => {
-    const { vendor } = await seededRestaurant();
+    // RC-F1: amounts are server-recomputed — use a fresh vendor with
+    // a real paid order (100 paid, 10 commission owed, net 90).
+    const vendor = await makeCommissionVendor();
     const period = `R3F1B-${Date.now()}`;
     const creates = await Promise.all(Array.from({ length: 6 }, () =>
-      req('POST', '/settlements', admin, { vendorId: vendor.id, period, sales: 1000, net: 900 })));
+      req('POST', '/settlements', admin, { vendorId: vendor.id, period })));
     const codes = creates.map((r) => r.status).sort();
     expect(codes).toEqual([201, 409, 409, 409, 409, 409]);
     for (const loser of creates.filter((r) => r.status === 409)) {
@@ -110,15 +112,15 @@ describe('R3-F1b settlement/courier/login atomicity', () => {
     expect(row.paidBy).toBeTruthy();
     // Sequential duplicate create + delete of paid also 409 (no regression).
     expect((await req('POST', '/settlements', admin,
-      { vendorId: vendor.id, period, sales: 1, net: 1 })).status).toBe(409);
+      { vendorId: vendor.id, period })).status).toBe(409);
     expect((await req('DELETE', `/settlements/${winner.id}`, admin)).status).toBe(409);
   });
 
   it('D121-adjacent: delete vs mark-paid race — exactly one wins, paid history never deleted, zero 500', async () => {
-    const { vendor } = await seededRestaurant();
+    const vendor = await makeCommissionVendor();
     const period = `R3F1B-DEL-${Date.now()}`;
     const created = await req('POST', '/settlements', admin,
-      { vendorId: vendor.id, period, sales: 500, net: 400 });
+      { vendorId: vendor.id, period });
     expect(created.status).toBe(201);
     const id = created.body.id;
     const [del, pay] = await Promise.all([

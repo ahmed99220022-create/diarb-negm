@@ -2194,11 +2194,16 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(delSub.status).toBe(200);
     expect(delSub.body.deleted).toBe(true);
     // Settlement: review-status deletable, paid is history (409).
-    const st1 = await reqB('POST', '/settlements', admin, { vendorId, period: '2026-12', sales: 1000, net: 1000 });
+    // RC-F1: net is server-recomputed, so seed a real paid order
+    // (product 50) before creating settlements for this vendor.
+    const { productId: stlProductId } = { productId: (await reqB('GET', `/vendors/${vendorId}/products`, admin)).body[0].id as string };
+    const stlCustomer = await freshCustomerB();
+    await paidOrder(stlCustomer.token, owner.token, vendorId, stlProductId);
+    const st1 = await reqB('POST', '/settlements', admin, { vendorId, period: '2026-12' });
     expect([200, 201]).toContain(st1.status);
     const st1Id = st1.body.id as string;
     expect((await reqB('DELETE', `/settlements/${st1Id}`, admin)).status).toBe(200);
-    const st2 = await reqB('POST', '/settlements', admin, { vendorId, period: '2026-11', sales: 800, net: 800 });
+    const st2 = await reqB('POST', '/settlements', admin, { vendorId, period: '2026-11' });
     expect([200, 201]).toContain(st2.status);
     const st2Id = st2.body.id as string;
     const paid = await reqB('POST', `/settlements/${st2Id}/mark-paid`, admin);
