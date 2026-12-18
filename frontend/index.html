@@ -209,6 +209,10 @@
       input[type="tel"],input[type="email"],input[type="url"]{direction:ltr}
       .x{background:var(--surface-2);border:1px solid var(--line);color:var(--ink);border-radius:10px;min-width:44px;min-height:44px;width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;font-size:1.05rem;font-weight:800;padding:0;flex:none}
       .btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
+      /* سيرفرات التحكم: الزر المقفول يبان مقفول فعلًا (رمادي، من غير ظل ولا لون تفعيل) — شرط حسن البصري 2026-12-18 */
+      #expansion-center-owner-card .btn[disabled]{background:#e5e7eb;background-image:none;color:#4b5563;opacity:1;box-shadow:none;border:1px dashed #9ca3af;cursor:not-allowed;filter:grayscale(1)}
+      #expansion-center-owner-card .btn-activate-locked{font-weight:800}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) #expansion-center-owner-card .btn[disabled]{background:#374151;color:#d1d5db;border-color:#6b7280}}
       .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
       .muted{color:var(--ink-3)} .small{font-size:.86rem}
       /* مقارنة الفترات (شريحة 2 من 8): أخضر للاتجاه الطيب (زيادة إيراد
@@ -11589,6 +11593,8 @@ function adminServersControl(){
           + '<input id="'+id+'" type="'+esc(f.type || 'text')+'" '+(f.key==='link'?'dir="ltr"':'')+' autocomplete="off" placeholder="'+esc(ph)+'" value="'+esc(val)+'" />'
           + '<div class="small muted" style="margin-top:4px">'+esc(f.helpAr)+'</div></div>';
       }).join('');
+      var __exampleData = /example\.(com|net|org|test)|@example\.|placeholder/i.test([svc.accountEmail||'',svc.currentLink||'',svc.currentProvider||'',draft.provider||'',draft.link||'',draft.accountEmail||''].join(' ')) || /^(\+?2010{9}|010{9})$/.test(String(svc.accountMobile||draft.accountMobile||'').replace(/\s/g,''));
+      var exampleBadge = __exampleData ? ' <span class="demo-badge">بيانات مثال — مش بيانات حقيقية</span>' : '';
       var currentLink = svc.currentLink
         ? '<a href="'+esc(svc.currentLink)+'" target="_blank" rel="noopener noreferrer" dir="ltr">'+esc(svc.currentLink)+'</a> <button class="btn btn-ghost btn-sm" type="button" onclick="expansionCopyLink(\''+svc.id+'\')">نسخ اللينك الشغال</button>'
         : 'رابط داخلي سري — مش بيظهر';
@@ -11596,7 +11602,7 @@ function adminServersControl(){
         + '<summary style="cursor:pointer"><b>'+esc(svc.titleAr)+'</b> — الحالة: <b>'+esc(svc.statusAr)+'</b></summary>'
         + '<p class="small muted" style="margin:8px 0">'+esc(svc.purposeAr)+'</p>'
         + '<div class="small" style="margin:6px 0">المزود الشغال دلوقتي: <b>'+esc(svc.currentProvider)+'</b></div>'
-        + '<div class="small" style="margin:6px 0">إيميل حساب الخدمة الحالي: <b dir="ltr">'+esc(svc.accountEmail || 'لسه مش متسجل')+'</b> — رقم موبايل الحساب الحالي: <b dir="ltr">'+esc(svc.accountMobile || 'لسه مش متسجل')+'</b></div>'
+        + '<div class="small" style="margin:6px 0">إيميل حساب الخدمة الحالي: <b dir="ltr">'+esc(svc.accountEmail || 'لسه مش متسجل')+'</b> — رقم موبايل الحساب الحالي: <b dir="ltr">'+esc(svc.accountMobile || 'لسه مش متسجل')+'</b>'+exampleBadge+'</div>'
         + '<div class="form-grid" style="margin-top:10px">'
         + '<div class="field"><label for="ec-acct-email-'+svc.id+'">إيميل حساب الخدمة الحالي — اختياري</label><input id="ec-acct-email-'+svc.id+'" type="email" dir="ltr" autocomplete="email" value="'+esc(svc.accountEmail || '')+'" /><div class="small muted" style="margin-top:4px">لتوثيق الحساب الشغال بس. لتغييره عند المزود: غيّره من لوحته الأول وبعد التأكيد اكتبه هنا. لا تكتب كلمة السر أبدًا.</div></div>'
         + '<div class="field"><label for="ec-acct-mobile-'+svc.id+'">رقم موبايل حساب الخدمة الحالي — اختياري</label><input id="ec-acct-mobile-'+svc.id+'" type="tel" inputmode="tel" dir="ltr" autocomplete="tel" value="'+esc(svc.accountMobile || '')+'" /><div class="small muted" style="margin-top:4px">رقم التحقق والاسترداد عند المزود. حدّثه من لوحة المزود الأول وبعدها اكتبه هنا.</div></div>'
@@ -11614,7 +11620,7 @@ function adminServersControl(){
         + '<div class="form-actions" style="gap:8px;margin-top:12px;flex-wrap:wrap">'
         + '<button class="btn" onclick="expansionSave(\''+svc.id+'\')">حفظ البديل</button>'
         + '<button class="btn" onclick="expansionTest(\''+svc.id+'\')">اختبار البديل</button>'
-        + '<button class="btn btn-green" onclick="expansionActivate(\''+svc.id+'\')"'+(svc.canActivate?'':' disabled aria-disabled="true" title="لازم اختبار البديل ينجح الأول"')+'>تفعيل ونقل</button>'
+        + (svc.canActivate ? '<button class="btn btn-green" onclick="expansionActivate(\''+svc.id+'\')">تفعيل ونقل</button>' : '<button class="btn btn-activate-locked" onclick="expansionActivate(\''+svc.id+'\')" disabled aria-disabled="true" title="لازم اختبار البديل ينجح الأول">تفعيل ونقل — مقفول لحد نجاح الاختبار</button>')
         + (svc.freezeAllowed
             ? '<button class="btn" onclick="expansionFreeze(\''+svc.id+'\','+(svc.status==='frozen'?'false':'true')+')">'+(svc.status==='frozen'?'فك التجميد':'تجميد')+'</button>'
             : '<span class="small muted">خدمة أساسية — التجميد مقفول عشان التطبيق ما ينكسرش</span>')
@@ -11919,6 +11925,7 @@ function expansionSaveAccount(serviceId){
 }
 function expansionActivate(serviceId){
   var svc=expansionSvc(serviceId), d=svc.draft||{};
+  if(!svc.canActivate){ toast('لازم اختبار البديل ينجح بنفس البيانات قبل التفعيل — الشغال الحالي ما اتغيرش', true); return; }
   var msg='تفعيل بديل «'+(svc.titleAr||serviceId)+'»؟'+String.fromCharCode(10)+'الشغال دلوقتي: '+(svc.currentProvider||'')+String.fromCharCode(10)+'البديل الجديد: '+(d.provider||'')+((d.link)?' — '+d.link:'')+String.fromCharCode(10)+'بيتضبط لوحده: '+(svc.autoApplyAr||'الحالة والروابط في اللوحة')+String.fromCharCode(10)+'لسه خطوة خارجية: '+(svc.externalStepAr||'لا شيء مذكور');
   if(!window.confirm(msg)) return;
   expansionPost('/admin/expansion-center/activate', {serviceId: serviceId}, 'تم التفعيل — السابق محفوظ للرجوع. راجع الخطوة الخارجية المكتوبة في خانة الخدمة.').catch(function(){});
@@ -63407,7 +63414,7 @@ var DICT = {
 'نسخ اللينك الشغال':'Copy the working link','المستخدم دلوقتي:':'Current user:',
 'السابق المحفوظ للرجوع: لسه مفيش سابق — أول ما تفعّل بديل، الشغال الحالي هيتحفظ هنا للرجوع.':'Saved previous for rollback: none yet — as soon as you activate an alternative, the current working one is saved here for rollback.',
 'آخر اختبار:':'Last test:','لسه مفيش اختبار للبديل — التفعيل مقفول لحد ما الاختبار ينجح.':'The alternative has not been tested yet — activation is locked until the test succeeds.',
-'حفظ البديل':'Save alternative','اختبار البديل':'Test alternative','تفعيل ونقل':'Activate & switch',
+'حفظ البديل':'Save alternative','اختبار البديل':'Test alternative','تفعيل ونقل':'Activate & switch','تفعيل ونقل — مقفول لحد نجاح الاختبار':'Activate & switch — locked until the test passes','بيانات مثال — مش بيانات حقيقية':'Example data — not real data',
 'خدمة أساسية — التجميد مقفول عشان التطبيق ما ينكسرش':'Core service — freezing is locked so the app does not break',
 'افتح تذكرة مساعدة':'Open a help ticket','بوابة الدفع بالبطاقة':'Card payment gateway','إرسال إعلان عام':'Send general announcement',
 'تسجيل غياب طارئ':'Record emergency absence','إلغاء الغياب الطارئ':'Cancel emergency absence',

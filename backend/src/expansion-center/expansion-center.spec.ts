@@ -267,6 +267,45 @@ describe('expansion center', () => {
     backend = service(rolledBack, 'backend');
     expect(backend.currentProvider).toBe('Railway');
   });
+  it('server blocks activation after a failed test and after draft changes post-test', async () => {
+    let ok = false;
+    const { svc } = makeSvc(() =>
+      Promise.resolve(
+        ok
+          ? { status: 200, body: '{"status":"ok"}' }
+          : { status: 500, body: 'down' },
+      ),
+    );
+    await svc.saveDraft(owner, {
+      serviceId: 'backend',
+      provider: 'Render',
+      link: 'https://api.example.com',
+    });
+    const failed = await svc.test(owner, { serviceId: 'backend' });
+    expect(failed.testOk).toBe(false);
+    await expect(svc.activate(owner, { serviceId: 'backend' })).rejects.toThrow(
+      'لازم اختبار البديل ينجح بنفس البيانات قبل التفعيل',
+    );
+    let st = await svc.getStatus(owner);
+    expect(service(st, 'backend').currentProvider).toBe('Railway');
+    expect(service(st, 'backend').canActivate).toBe(false);
+    ok = true;
+    const passed = await svc.test(owner, { serviceId: 'backend' });
+    expect(passed.testOk).toBe(true);
+    expect(service(passed, 'backend').canActivate).toBe(true);
+    // تغيير البديل بعد نجاح الاختبار يقفل التفعيل تاني (fingerprint)
+    await svc.saveDraft(owner, {
+      serviceId: 'backend',
+      provider: 'Fly',
+      link: 'https://api2.example.com',
+    });
+    await expect(svc.activate(owner, { serviceId: 'backend' })).rejects.toThrow(
+      'لازم اختبار البديل ينجح بنفس البيانات قبل التفعيل',
+    );
+    st = await svc.getStatus(owner);
+    expect(service(st, 'backend').currentProvider).toBe('Railway');
+    expect(service(st, 'backend').canActivate).toBe(false);
+  });
   it('secrets encrypted and never returned or audited; critical freeze blocked, optional freeze works', async () => {
     const { svc, rows, auditRows } = makeSvc();
     const drafted = await svc.saveDraft(owner, {
@@ -478,6 +517,26 @@ describe('expansion center', () => {
     expect(out).toContain('id="ec-search"');
     expect(out).toContain('حفظ بيانات الحساب');
     expect((out.match(/expansion-service-/g) || []).length).toBe(22);
+    // شرطا حسن البصريان 2026-12-18: قبل نجاح الاختبار زر التفعيل
+    // معطّل وموسوم مقفولًا، وبيانات example موسومة إنها مثال.
+    expect(out).toContain('btn-activate-locked');
+    expect(out).toContain('disabled aria-disabled="true"');
+    expect(out).toContain('تفعيل ونقل — مقفول لحد نجاح الاختبار');
+    expect(out).toContain('بيانات مثال — مش بيانات حقيقية');
+    expect(html).toContain('#expansion-center-owner-card .btn[disabled]');
+    expect(html).toContain('if(!svc.canActivate)');
+    expect(html).toContain(
+      "'تفعيل ونقل — مقفول لحد نجاح الاختبار':'Activate & switch — locked until the test passes'",
+    );
+    expect(html).toContain(
+      "'بيانات مثال — مش بيانات حقيقية':'Example data — not real data'",
+    );
+    // بعد نجاح الاختبار الزر مفعّل ومن غير وسم القفل
+    services[0].canActivate = true;
+    const out2 = fn();
+    expect(out2).toContain(
+      '<button class="btn btn-green" onclick="expansionActivate(\'svc0\')">تفعيل ونقل</button>',
+    );
     expect(html).toContain('window.confirm');
     expect(html).toContain("expansionPost('/admin/expansion-center/account'");
   });
