@@ -29,6 +29,14 @@
 <html lang="ar" dir="rtl">
   <head>
     <meta charset="utf-8" />
+    <!-- CSP/XSS closure 2026-12-18: GitHub Pages (primary) ignores
+         frontend/_headers, so the same policy ships as meta here,
+         before any script. frame-ancestors is header-only and stays
+         in _headers for the Cloudflare mirror. script/style keep
+         'unsafe-inline' (one inline-script file; nonce/hash needs a
+         build step) — everything else locked down. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss:; worker-src 'self' blob: https://cdn.jsdelivr.net; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'" />
+    <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/png" sizes="48x48" href="./favicon.png" />
@@ -3906,7 +3914,7 @@ function actAsBarHTML(){
    بالعربي عبر 'ar-EG-u-nu-latn' (أسماء شهور عربية بأرقام غربية) —
    وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
-function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 /* User-generated content (business/product/ad names, descriptions, areas,
    hours, review text): escaped AND wrapped in data-no-i18n so the EN
    dictionary partial-replacement can never mangle a name the user wrote
@@ -4019,7 +4027,7 @@ function dnSwapContent(lang){ document.querySelectorAll('[data-dn-ar]').forEach(
    placeName). escJs additionally backslash-escapes backslash,
    single quote and line breaks for that JS-string context.
    Use escJs for EVERY interpolation inside onclick='...'. */
-function escJs(s){ return esc(String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n')); }
+function escJs(s){ return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 /* R4-D428 — scheme allowlist for every dynamic (server/user) URL.
    esc() only escapes HTML; a poisoned javascript:/data:text/html/http:
    value stayed clickable. safeUrl returns '' for anything not allowed:
