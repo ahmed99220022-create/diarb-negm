@@ -169,9 +169,14 @@ describe('migration chain completeness', () => {
   it('every .sql file is chained in run-all.sh and verify-chain.sh, same order', () => {
     const runAll = chainOf('run-all.sh');
     const verify = chainOf('verify-chain.sh');
-    expect([...runAll].sort()).toEqual(sqlFiles);
-    expect(verify).toEqual(runAll);
-    expect(runAll.length).toBe(74); // +emergency-delegation +gap-ops-d/e/f/g +translation-lifecycle (2026-12-17) +rc-f1-settlement-recalc (2026-12-18)
+    // platform-backup.sql dual-listed in run-all (chain + convergent
+    // re-assertion after restore, 2026-12-18): the only duplicate.
+    expect(runAll.filter((f) => f === 'platform-backup.sql')).toHaveLength(2);
+    const runAllUnique = [...new Set(runAll)];
+    expect([...runAllUnique].sort()).toEqual(sqlFiles);
+    expect(verify).toEqual(runAllUnique);
+    expect(runAll.length).toBe(75); // 74 unique + dual-listed platform-backup.sql
+    expect(verify.length).toBe(74); // +emergency-delegation +gap-ops-d/e/f/g +translation-lifecycle (2026-12-17) +rc-f1-settlement-recalc (2026-12-18)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

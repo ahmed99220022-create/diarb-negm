@@ -248,7 +248,7 @@ describe('R3-D503 — بصمة idempotency في الواجهة تشمل المح
   });
   it('روشتة/دواء/طلب مفتوح: العنوان والهاتف داخل البصمة', () => {
     expect(HTML).toContain(
-      "dnIdemKey('rx', [biz, note, fname, place || '', serverAddrId || ''",
+      "dnIdemKey('rx', [biz, note, place || '', serverAddrId || '', img.length",
     );
     expect(HTML).toContain(
       "dnIdemKey('med', [m.biz, m.id, method, place || '', serverAddrId || '']",
