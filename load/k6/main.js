@@ -17,7 +17,9 @@ import { guardBaseUrl, journeys } from './lib.js';
 const STAGE = Number(__ENV.STAGE || 1000);
 const STAGES = [1000, 10000, 50000, 100000];
 if (!STAGES.includes(STAGE)) {
-  throw new Error(`STAGE must be one of ${STAGES.join('/')} (250k+ needs the distributed plan in load/README.md)`);
+  throw new Error(
+    `STAGE must be one of ${STAGES.join('/')} (250k+ needs the distributed plan in load/README.md)`,
+  );
 }
 guardBaseUrl();
 

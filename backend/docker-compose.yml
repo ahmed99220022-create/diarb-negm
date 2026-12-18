@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: diarbnegm_dev
       POSTGRES_DB: diarbnegm
     ports:
-      - "5432:5432"
+      - '5432:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
   api:
@@ -18,11 +18,11 @@ services:
       DB_USER: diarbnegm
       DB_PASSWORD: diarbnegm_dev
       DB_NAME: diarbnegm
-      SEED: "true"
+      SEED: 'true'
       JWT_SECRET: change-me-to-a-long-random-secret
-      DB_SYNCHRONIZE: "true"
+      DB_SYNCHRONIZE: 'true'
     ports:
-      - "3000:3000"
+      - '3000:3000'
     depends_on:
       - db
 

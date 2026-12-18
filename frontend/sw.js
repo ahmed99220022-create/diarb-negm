@@ -43,7 +43,9 @@ self.addEventListener('fetch', function (event) {
      لا يضيف شيئًا هناك ويضيف نقطة فشل؛ يكفي نفس النطاق لقابلية التثبيت. */
   try {
     if (new URL(event.request.url).origin !== self.location.origin) return;
-  } catch (e) { return; }
+  } catch {
+    return;
+  }
   event.respondWith(fetch(event.request));
 });
 
@@ -59,7 +61,9 @@ self.addEventListener('push', function (event) {
         if (parsed.tag) data.tag = String(parsed.tag).slice(0, 100);
       }
     }
-  } catch (e) { /* malformed payload: show the default title */ }
+  } catch {
+    /* malformed payload: show the default title */
+  }
   var options = {
     body: data.body || 'عندك تحديث جديد في ديرب نجم.',
     // R4-D431: real icons generated from the embedded logo; they ship
@@ -75,20 +79,36 @@ self.addEventListener('push', function (event) {
     // tag arrives, use a fresh unique one so distinct pushes stack
     // instead of collapsing. Same-order updates share a tag and still
     // replace each other, which is the wanted behaviour.
-    tag: data.tag || ('dn-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36)),
+    tag:
+      data.tag ||
+      'dn-' +
+        Date.now().toString(36) +
+        '-' +
+        Math.floor(Math.random() * 1e9).toString(36),
     renotify: true,
     data: { url: data.url },
   };
   /* PERF-PUSH (2026-12-12): بلّغ التبويبات المفتوحة عشان تحدّث
      إشعاراتها وطلباتها على طول، بدل استطلاع دوري سريع. */
-  event.waitUntil(Promise.all([
-    self.registration.showNotification(data.title, options),
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
-      list.forEach(function (client) {
-        try { client.postMessage({ type: 'dn-push', tag: options.tag }); } catch (e) { /* tab gone */ }
-      });
-    }).catch(function () { /* no clients */ }),
-  ]));
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(data.title, options),
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then(function (list) {
+          list.forEach(function (client) {
+            try {
+              client.postMessage({ type: 'dn-push', tag: options.tag });
+            } catch {
+              /* tab gone */
+            }
+          });
+        })
+        .catch(function () {
+          /* no clients */
+        }),
+    ]),
+  );
 });
 
 self.addEventListener('notificationclick', function (event) {
@@ -98,15 +118,21 @@ self.addEventListener('notificationclick', function (event) {
   /* AUDIT-UI: رابط إشعار خارج نطاق التطبيق لا يُفتح أبدًا (تصيّد) —
      نرجع لبداية نطاق التطبيق. */
   try {
-    if (new URL(target).origin !== self.location.origin) target = self.registration.scope;
-  } catch (e) { target = self.registration.scope; }
+    if (new URL(target).origin !== self.location.origin)
+      target = self.registration.scope;
+  } catch {
+    target = self.registration.scope;
+  }
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].url === target && 'focus' in list[i]) return list[i].focus();
-      }
-      if (self.clients.openWindow) return self.clients.openWindow(target);
-      return undefined;
-    }),
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(function (list) {
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].url === target && 'focus' in list[i])
+            return list[i].focus();
+        }
+        if (self.clients.openWindow) return self.clients.openWindow(target);
+        return undefined;
+      }),
   );
 });
