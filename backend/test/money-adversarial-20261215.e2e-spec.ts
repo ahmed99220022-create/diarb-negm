@@ -6,6 +6,34 @@
 // until the balance is collected (delivery), never at the order total.
 // Plus: receipt dedup, double-confirm, negative/overflow, deposit bounds.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  amountDueNow: number;
+  balanceDue: number;
+  code: unknown;
+  id: string;
+  owed: unknown;
+  paymentStatus: string;
+  refund: ApiBodyRefund;
+  token: string;
+  total: number;
+  totalBalance: number;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  id: string;
+  slug: string;
+}
+interface ApiBodyRefund {
+  amount: number;
+  refundRequestId: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(240000);
 async function req(
@@ -23,11 +51,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiBody;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiBody;
   } catch {
-    body = txt;
+    body = {} as ApiBody;
   }
   return { status: res.status, body };
 }
@@ -46,7 +74,7 @@ async function freshUser(name: string) {
     code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: r.body.id as string, phone, token: v.body.token as string };
+  return { id: r.body.id, phone, token: v.body.token };
 }
 const m2 = (n: unknown) => Number(n).toFixed(2);
 
@@ -116,8 +144,8 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    const cats = (await req('GET', '/categories', admin)).body as any[];
-    restCat = cats.find((c) => c.slug === 'restaurants').id;
+    const cats = asArray((await req('GET', '/categories', admin)).body);
+    restCat = asArray(cats).find((c) => c.slug === 'restaurants')!.id;
     const owner = await freshUser(`تاجر تدقيق فلوس ${tag}`);
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: `مطعم تدقيق فلوس ${tag}`,
@@ -330,7 +358,7 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
           JSON.stringify(cancelled.body),
       );
     expect(m2(cancelled.body.refund.amount)).toBe('50.00');
-    const requestId = cancelled.body.refund.refundRequestId as string;
+    const requestId = cancelled.body.refund.refundRequestId;
     expect(requestId).toBeTruthy();
     expect(m2(await wallet(cust.token))).toBe('0.00');
     const approvals = await Promise.all([
@@ -415,7 +443,7 @@ describe('money adversarial: split-order collected cap + dedup + bounds', () => 
         categoryId: restCat,
       });
       expect([200, 201]).toContain(r.status);
-      return r.body.id as string;
+      return r.body.id;
     };
     const big = await mk(180, `منتج كبير تدقيق ${tag}`);
     const small = await mk(20, `منتج صغير تدقيق ${tag}`);

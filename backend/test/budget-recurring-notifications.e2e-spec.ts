@@ -22,13 +22,73 @@
 //   budget.recurring_reminder_sent.
 // - القاعدة المتوقفة أو المولَّدة هذا الشهر لا تُنبَّه.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  configured: boolean;
+  created: ApiBodyCreated;
+  createdCount: number;
+  employee: ApiBodyEmployee;
+  generated: ApiBodyGenerated;
+  id: string;
+  items: ApiBody;
+  month: string;
+  mustChangePassword: boolean;
+  rows: ApiBody;
+  subscribed: boolean;
+  tempPassword: string;
+  today: string;
+  token: string;
+  userId: string;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  action: unknown;
+  bodyAr: string;
+  data: ApiBodyItemData;
+  id: string;
+  name: string;
+  titleAr: string;
+  type: string;
+}
+type ApiBodyCreated = ApiBodyCreatedItem[];
+interface ApiBodyEmployee {
+  id: string;
+  userId: string;
+}
+type ApiBodyGenerated = ApiBodyGeneratedItem[];
+interface ApiBodyItemData {
+  categoryName: string;
+  level: string;
+  ruleId: string;
+}
+interface ApiBodyCreatedItem {
+  dueMonth: string;
+  level: string;
+  push: ApiBodyCreatedItemPush;
+  ruleId: string;
+}
+interface ApiBodyGeneratedItem {
+  ruleId: string;
+}
+interface ApiBodyCreatedItemPush {
+  attempted: boolean;
+  failed: unknown;
+  sent: unknown;
+  subscriptions: unknown;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -46,7 +106,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -60,7 +120,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -86,13 +146,13 @@ async function freshEmployee(tag: string) {
   expect(body.employee?.id).toBeTruthy();
   const { status: ls, body: lb } = await req('POST', '/auth/login', undefined, {
     phone,
-    password: body.tempPassword as string,
+    password: body.tempPassword,
   });
   expect([200, 201]).toContain(ls);
   expect(lb.mustChangePassword).toBe(true);
   expect(lb.token).toBeTruthy();
   const changed = await req('POST', '/auth/change-password', lb.token, {
-    currentPassword: body.tempPassword as string,
+    currentPassword: body.tempPassword,
     newPassword: 'EmpPass2026!',
   });
   expect([200, 201]).toContain(changed.status);
@@ -108,11 +168,11 @@ async function freshEmployee(tag: string) {
   expect([200, 201]).toContain(ls2);
   expect(lb2.token).toBeTruthy();
   return {
-    employeeId: body.employee.id as string,
-    userId: (body.employee.userId ?? body.userId) as string,
+    employeeId: body.employee.id,
+    userId: body.employee.userId ?? body.userId,
     phone,
-    tempPassword: body.tempPassword as string,
-    token: lb2.token as string,
+    tempPassword: body.tempPassword,
+    token: lb2.token,
   };
 }
 
@@ -209,15 +269,15 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
     // «اليوم» والشهر من الخادم نفسه (تقويم القاهرة).
     const rem = await get('/finance/recurring-reminders', owner);
     expect(rem.status).toBe(200);
-    month = rem.body.month as string;
+    month = rem.body.month;
     expect(month).toMatch(/^\d{4}-\d{2}$/);
-    todayDay = Number((rem.body.today as string).slice(8, 10));
+    todayDay = Number(rem.body.today.slice(8, 10));
     expect(todayDay).toBeGreaterThan(1);
     soonDay = todayDay + 3 <= 28 ? todayDay + 3 : 28;
     const cats = await get('/finance/expense-categories', owner);
     expect(cats.status).toBe(200);
-    rentCatId = (cats.body as any[]).find((c) => c.name === 'إيجارات')!.id;
-    salariesCatId = (cats.body as any[]).find(
+    rentCatId = asArray(cats.body).find((c) => c.name === 'إيجارات')!.id;
+    salariesCatId = asArray(cats.body).find(
       (c) => c.name === 'رواتب الموظفين',
     )!.id;
     // قواعد الاختبار — ينشئها موظف الإدارة (فهو المنشئ الذي يُنبَّه).
@@ -235,7 +295,7 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
         dayOfMonth,
       });
       expect([200, 201]).toContain(r.status);
-      return r.body.id as string;
+      return r.body.id;
     };
     overdueRuleId = await mk(
       empManage.token,
@@ -278,10 +338,10 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
     const rows = Array.isArray(r.body)
       ? r.body
       : (r.body.rows ?? r.body.items ?? []);
-    return (rows as any[]).filter((n: any) => n.type === type);
+    return asArray(rows).filter((n) => n.type === type);
   }
 
-  async function check(token: string) {
+  async function check(token?: string) {
     return req('POST', '/finance/recurring-reminders/check', token, {});
   }
 
@@ -290,16 +350,16 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
     expect([200, 201]).toContain(chk.status);
     expect(chk.body.month).toBe(month);
     expect(chk.body.createdCount).toBeGreaterThanOrEqual(3);
-    const created = chk.body.created as any[];
-    const byRule = new Map(created.map((c: any) => [c.ruleId, c]));
+    const created = chk.body.created;
+    const byRule = new Map(created.map((c) => [c.ruleId, c] as const));
     // المتأخر (إيجار يوم 1) والقادم (راتب بعد 3 أيام) وقاعدة المالك.
-    expect((byRule.get(overdueRuleId) as any)?.level).toBe('overdue');
-    expect((byRule.get(soonRuleId) as any)?.level).toBe('due-soon');
-    expect((byRule.get(ownerRuleId) as any)?.level).toBe('overdue');
-    expect((byRule.get(overdueRuleId) as any)?.dueMonth).toBe(month);
+    expect(byRule.get(overdueRuleId)?.level).toBe('overdue');
+    expect(byRule.get(soonRuleId)?.level).toBe('due-soon');
+    expect(byRule.get(ownerRuleId)?.level).toBe('overdue');
+    expect(byRule.get(overdueRuleId)?.dueMonth).toBe(month);
     if (hasFarRule) expect(byRule.has(farRuleId)).toBe(false);
     // الـ push: محاولة فعلية خرجت لاشتراك المالك الميت (يرفض الاتصال).
-    const withPush = created.find((c: any) => c.push?.attempted === true);
+    const withPush = created.find((c) => c.push?.attempted === true)!;
     expect(withPush).toBeTruthy();
     expect(Number(withPush.push.subscriptions)).toBeGreaterThanOrEqual(1);
     expect(Number(withPush.push.sent)).toBe(0);
@@ -307,33 +367,36 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
     // الجرس: المنشئ يصله تذكيراه (متأخر + قادم) بنص عربي.
     const creatorBell = await bellRows(empManage.token, 'recurring_reminder');
     const creatorByRule = new Map(
-      creatorBell.map((n: any) => [n.data?.ruleId, n]),
+      asArray(creatorBell).map((n) => [n.data?.ruleId, n] as const),
     );
     expect(creatorByRule.has(overdueRuleId)).toBe(true);
     expect(creatorByRule.has(soonRuleId)).toBe(true);
-    const od = creatorByRule.get(overdueRuleId) as any;
+    const od = creatorByRule.get(overdueRuleId)!;
     expect(od.titleAr).toContain('مصروف متكرر متأخر');
     expect(od.bodyAr).toContain('لم يُولَّد بعد');
-    const sn = creatorByRule.get(soonRuleId) as any;
+    const sn = creatorByRule.get(soonRuleId)!;
     expect(sn.titleAr).toContain('مصروف متكرر قرب موعده');
     expect(sn.data?.categoryName).toBe('رواتب الموظفين');
     // الجرس: المالك يصله الثلاثة — وقاعدته هو صف واحد لا صفان.
     const ownerBell = await bellRows(owner, 'recurring_reminder');
-    const ownerByRule = new Map(ownerBell.map((n: any) => [n.data?.ruleId, n]));
+    const ownerByRule = new Map(
+      asArray(ownerBell).map((n) => [n.data?.ruleId, n] as const),
+    );
     expect(ownerByRule.has(overdueRuleId)).toBe(true);
     expect(ownerByRule.has(soonRuleId)).toBe(true);
     expect(ownerByRule.has(ownerRuleId)).toBe(true);
     expect(
-      ownerBell.filter((n: any) => n.data?.ruleId === ownerRuleId).length,
+      asArray(asArray(ownerBell).filter((n) => n.data?.ruleId === ownerRuleId))
+        .length,
     ).toBe(1);
     if (hasFarRule) expect(ownerByRule.has(farRuleId)).toBe(false);
   });
 
   it('لا يصل شيء لغير المعنيين: حامل budget.view وبلا صلاحية جرسهما فارغ من التذكيرات', async () => {
     // حامل budget.view لم ينشئ أي قاعدة — لا يصله تنبيه تذكير إطلاقًا.
-    expect((await bellRows(empView.token, 'recurring_reminder')).length).toBe(
-      0,
-    );
+    expect(
+      asArray(await bellRows(empView.token, 'recurring_reminder')).length,
+    ).toBe(0);
     // بلا صلاحية: إما 403 على الجرس أو جرس فارغ — وفي الحالتين لا صف.
     const r = await get('/notifications?limit=100', empNone.token);
     if (r.status === 200) {
@@ -341,7 +404,7 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
         ? r.body
         : (r.body.rows ?? r.body.items ?? []);
       expect(
-        (rows as any[]).filter((n: any) => n.type === 'recurring_reminder')
+        asArray(asArray(rows).filter((n) => n.type === 'recurring_reminder'))
           .length,
       ).toBe(0);
     } else {
@@ -356,11 +419,11 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
     expect([200, 201]).toContain(chk.status);
     expect(chk.body.createdCount).toBe(0);
     expect(chk.body.created).toEqual([]);
-    expect((await bellRows(empManage.token, 'recurring_reminder')).length).toBe(
-      beforeCreator.length,
-    );
-    expect((await bellRows(owner, 'recurring_reminder')).length).toBe(
-      beforeOwner.length,
+    expect(
+      asArray(await bellRows(empManage.token, 'recurring_reminder')).length,
+    ).toBe(asArray(beforeCreator).length);
+    expect(asArray(await bellRows(owner, 'recurring_reminder')).length).toBe(
+      asArray(beforeOwner).length,
     );
   });
 
@@ -373,12 +436,10 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
       dayOfMonth: soonDay,
     });
     expect([200, 201]).toContain(r.status);
-    transRuleId = r.body.id as string;
+    transRuleId = r.body.id;
     const chk1 = await check(empManage.token);
     expect([200, 201]).toContain(chk1.status);
-    const c1 = (chk1.body.created as any[]).find(
-      (c: any) => c.ruleId === transRuleId,
-    );
+    const c1 = chk1.body.created.find((c) => c.ruleId === transRuleId)!;
     expect(c1?.level).toBe('due-soon');
     // تعديل يومها إلى 1 (فات) → صارت متأخرة: الفحص يرسل overdue.
     const upd = await req(
@@ -390,24 +451,25 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
     expect([200, 201]).toContain(upd.status);
     const chk2 = await check(empManage.token);
     expect([200, 201]).toContain(chk2.status);
-    const c2 = (chk2.body.created as any[]).find(
-      (c: any) => c.ruleId === transRuleId,
-    );
+    const c2 = chk2.body.created.find((c) => c.ruleId === transRuleId)!;
     expect(c2?.level).toBe('overdue');
     // والجرس عند المنشئ يحمل التنبيهين معًا (مستويان مختلفان).
     const bell = await bellRows(empManage.token, 'recurring_reminder');
-    const mine = bell.filter((n: any) => n.data?.ruleId === transRuleId);
-    expect(mine.length).toBe(2);
-    expect(mine.map((n: any) => n.data?.level).sort()).toEqual([
-      'due-soon',
-      'overdue',
-    ]);
+    const mine = asArray(bell).filter((n) => n.data?.ruleId === transRuleId);
+    expect(asArray(mine).length).toBe(2);
+    expect(
+      asArray(mine)
+        .map((n) => n.data?.level)
+        .sort(),
+    ).toEqual(['due-soon', 'overdue']);
     // فحص ثالث فورًا: صفر — المتأخر لا يعيد نفسه.
     const chk3 = await check(empManage.token);
     expect(chk3.body.createdCount).toBe(0);
     expect(
-      (await bellRows(empManage.token, 'recurring_reminder')).filter(
-        (n: any) => n.data?.ruleId === transRuleId,
+      asArray(
+        asArray(await bellRows(empManage.token, 'recurring_reminder')).filter(
+          (n) => n.data?.ruleId === transRuleId,
+        ),
       ).length,
     ).toBe(2);
   });
@@ -415,14 +477,14 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
   it('الصلاحيات: قراءة فقط وبلا صلاحية 403 على الفحص؛ بلا توكن 401', async () => {
     expect((await check(empView.token)).status).toBe(403);
     expect((await check(empNone.token)).status).toBe(403);
-    expect((await check(undefined as unknown as string)).status).toBe(401);
+    expect((await check(undefined)).status).toBe(401);
   });
 
   it('التدقيق يسجل الفحص والإرسال', async () => {
     const { status, body } = await get('/admin/audit-log', owner);
     expect(status).toBe(200);
     const rows = Array.isArray(body) ? body : (body.rows ?? body.items ?? []);
-    const actions = rows.map((r: any) => r.action);
+    const actions = asArray(rows).map((r) => r.action);
     expect(actions).toContain('budget.recurring_reminders_checked');
     expect(actions).toContain('budget.recurring_reminder_sent');
   });
@@ -436,7 +498,7 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
       dayOfMonth: 1,
     });
     expect([200, 201]).toContain(off.status);
-    const offId = off.body.id as string;
+    const offId = off.body.id;
     expect(
       (
         await req(
@@ -455,7 +517,7 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
       dayOfMonth: 1,
     });
     expect([200, 201]).toContain(gen.status);
-    const genId = gen.body.id as string;
+    const genId = gen.body.id;
     const g = await req(
       'POST',
       '/finance/recurring-expenses/generate',
@@ -463,14 +525,12 @@ describe('budget-recurring-notifications (إشعارات التذكيرات ال
       {},
     );
     expect([200, 201]).toContain(g.status);
-    expect(
-      (g.body.generated as any[]).some((x: any) => x.ruleId === genId),
-    ).toBe(true);
+    expect(g.body.generated.some((x) => x.ruleId === genId)).toBe(true);
     const chk = await check(empManage.token);
     expect([200, 201]).toContain(chk.status);
-    const created = chk.body.created as any[];
-    expect(created.some((c: any) => c.ruleId === offId)).toBe(false);
-    expect(created.some((c: any) => c.ruleId === genId)).toBe(false);
+    const created = chk.body.created;
+    expect(created.some((c) => c.ruleId === offId)).toBe(false);
+    expect(created.some((c) => c.ruleId === genId)).toBe(false);
     // نظافة: مسح كل قواعد الاختبار (التنبيهات المرسلة تبقى سجلًا).
     for (const id of [
       overdueRuleId,

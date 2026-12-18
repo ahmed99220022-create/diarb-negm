@@ -23,6 +23,57 @@
 //     DN- order numbers (D4, incl. lowercase) and 400s/404s cleanly
 //   - approvals: the audit log + approvals list record employee
 //     sign-ins and actions with name + Cairo time (F12)
+
+interface ApiBody {
+  bookingNumber: string;
+  bookings: number;
+  customRoleName: string;
+  employee: ApiBodyEmployee;
+  id: string;
+  mustChangePassword: boolean;
+  orderId: string;
+  orders: number;
+  permissions: unknown[];
+  role: string;
+  status: string;
+  tempPassword: string;
+  token: string;
+  totals: ApiBodyTotals;
+  users: unknown;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  action: string;
+  actorName: string;
+  actorRole: unknown;
+  bookingNumber: unknown;
+  createdAtCairo: unknown;
+  details: ApiBodyItemDetails;
+  id: string;
+  name: string;
+  nameAr: string;
+  orderNumber: string;
+  permissions: unknown;
+  phone: string;
+  status: string;
+  time: unknown;
+}
+interface ApiBodyEmployee {
+  accountStatus: string;
+  jobTitle: string;
+}
+interface ApiBodyTotals {
+  count: number;
+}
+interface ApiBodyItemDetails {
+  customRoleName: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -39,8 +90,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as Record<string, unknown> };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body: body };
 }
 const get = (p: string, t?: string) => req('GET', p, t);
 
@@ -101,7 +152,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
       password: ownerPassword(),
     });
     expect([200, 201]).toContain(status);
-    admin = body.token as string;
+    admin = body.token;
   });
 
   it('13 departments are seeded', async () => {
@@ -119,7 +170,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
     expect(status).toBe(200);
     const byName = new Map(
       (body as unknown as { name: string; permissions: string[] }[]).map(
-        (r) => [r.name, [...r.permissions].sort()],
+        (r) => [r.name, [...r.permissions].sort()] as const,
       ),
     );
     expect(byName.get('vendor_receptionist')).toEqual(RECEPTIONIST_PERMS);
@@ -153,11 +204,11 @@ describe('employee-deep — roles, departments, منى panel', () => {
     expect(body.token).toBeTruthy();
     expect(body.role).toBe('customer');
     expect(body.mustChangePassword).toBe(false);
-    const emp = body.employee as Record<string, unknown> | null;
+    const emp = body.employee;
     expect(emp).toBeTruthy();
-    expect(emp!.jobTitle).toBe('موظفة');
-    expect(emp!.accountStatus).toBe('active');
-    mona = body.token as string;
+    expect(emp.jobTitle).toBe('موظفة');
+    expect(emp.accountStatus).toBe('active');
+    mona = body.token;
     const perms = await get('/auth/permissions', mona);
     expect(perms.status).toBe(200);
     expect([...((perms.body.permissions as string[]) ?? [])].sort()).toEqual(
@@ -166,9 +217,9 @@ describe('employee-deep — roles, departments, منى panel', () => {
     const users = await get('/admin/users', admin);
     const row = (users.body as unknown as { phone: string; id: string }[]).find(
       (u) => u.phone === '01000000200',
-    );
+    )!;
     expect(row?.id).toBeTruthy();
-    monaUserId = row!.id;
+    monaUserId = row.id;
   });
 
   it('D1 setup: a customer places a COD order + a field booking', async () => {
@@ -177,31 +228,31 @@ describe('employee-deep — roles, departments, منى panel', () => {
       password: seedPassword(),
     });
     expect([200, 201]).toContain(c.status);
-    customer = c.body.token as string;
+    customer = c.body.token;
     const vendors = await get('/vendors', customer);
     const restaurant = (
       vendors.body as unknown as { id: string; nameAr: string }[]
-    ).find((v) => v.nameAr === 'مطعم الشيف — ديرب نجم');
+    ).find((v) => v.nameAr === 'مطعم الشيف — ديرب نجم')!;
     expect(restaurant).toBeTruthy();
-    const prods = await get(`/vendors/${restaurant!.id}/products`, customer);
+    const prods = await get(`/vendors/${restaurant.id}/products`, customer);
     const meal = (
       prods.body as unknown as { id: string; nameAr: string }[]
-    ).find((p) => p.nameAr === 'وجبة فراخ مشوية');
+    ).find((p) => p.nameAr === 'وجبة فراخ مشوية')!;
     expect(meal).toBeTruthy();
     const o = await req('POST', '/orders', customer, {
-      vendorId: restaurant!.id,
-      items: [{ productId: meal!.id, quantity: 1 }],
+      vendorId: restaurant.id,
+      items: [{ productId: meal.id, quantity: 1 }],
       paymentMethod: 'cash_on_delivery',
       place: 'داخل مدينة ديرب نجم',
       deliveryType: 'delivery',
     });
     expect(o.status).toBe(201);
-    orderId = o.body.id as string;
+    orderId = o.body.id;
     const ownerOrders = await get('/orders', admin);
     const row = (
       ownerOrders.body as unknown as { id: string; orderNumber: string }[]
-    ).find((x) => x.id === orderId);
-    orderNo = row!.orderNumber;
+    ).find((x) => x.id === orderId)!;
+    orderNo = row.orderNumber;
     expect(orderNo.startsWith('DN-')).toBe(true);
     const resources = await get('/resources?type=field', customer);
     const field = (resources.body as unknown as { id: string }[])[0];
@@ -217,7 +268,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
       paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(b.status);
-    bookingNo = b.body.bookingNumber as string;
+    bookingNo = b.body.bookingNumber;
     expect(bookingNo.startsWith('BK-')).toBe(true);
   });
 
@@ -265,7 +316,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
     const activeBk = (ownerBk.body as unknown as { status: string }[]).filter(
       (b) => b.status !== 'cancelled',
     );
-    expect(body.bookings).toBe(activeBk.length);
+    expect(body.bookings).toBe(asArray(activeBk).length);
     expect(body.users).toBeNull();
   });
 
@@ -287,7 +338,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
     expect((await get('/admin/roles', mona)).status).toBe(403);
     const fin = await get('/finance/report', mona);
     expect(fin.status).toBe(200);
-    expect((fin.body.totals as { count: number }).count).toBe(0);
+    expect(fin.body.totals.count).toBe(0);
   });
 
   it('internal tasks: owner assigns to منى, she completes; she cannot create/reassign/others', async () => {
@@ -302,7 +353,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
     if (![200, 201].includes(t.status))
       console.log('[diag] POST /tasks 400 body:', JSON.stringify(t.body));
     expect([200, 201]).toContain(t.status);
-    const taskId = t.body.id as string;
+    const taskId = t.body.id;
     const mine = await get('/tasks', mona);
     expect(mine.status).toBe(200);
     expect(
@@ -327,7 +378,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
     });
     expect(
       (
-        await req('PATCH', `/tasks/${other.body.id as string}`, mona, {
+        await req('PATCH', `/tasks/${other.body.id}`, mona, {
           status: 'done',
         })
       ).status,
@@ -346,25 +397,25 @@ describe('employee-deep — roles, departments, منى panel', () => {
     const deps = await get('/admin/departments', admin);
     const supportDep = (
       deps.body as unknown as { id: string; nameAr: string }[]
-    ).find((d) => d.nameAr === 'الدعم الفني');
+    ).find((d) => d.nameAr === 'الدعم الفني')!;
     expect(supportDep).toBeTruthy();
     const phone = freshPhone();
     const mk = await req('POST', '/admin/employees/with-user', admin, {
       fullName: 'موظف دعم اختبار عام',
       phone,
       jobTitle: 'موظف دعم',
-      departmentId: supportDep!.id,
+      departmentId: supportDep.id,
     });
     expect([200, 201]).toContain(mk.status);
-    const temp = mk.body.tempPassword as string;
+    const temp = mk.body.tempPassword;
     expect(temp).toMatch(/^Diarb-Temp-/);
     const users = await get('/admin/users', admin);
     const user = (
       users.body as unknown as { phone: string; id: string }[]
-    ).find((u) => u.phone === phone);
+    ).find((u) => u.phone === phone)!;
     const asg = await req(
       'POST',
-      `/admin/users/${user!.id}/assign-role`,
+      `/admin/users/${user.id}/assign-role`,
       admin,
       { customRoleId: 'role-support' },
     );
@@ -375,22 +426,17 @@ describe('employee-deep — roles, departments, منى panel', () => {
       password: temp,
     });
     expect([200, 201]).toContain(login.status);
-    const ch = await req(
-      'POST',
-      '/auth/change-password',
-      login.body.token as string,
-      {
-        currentPassword: temp,
-        newPassword: 'SupTest123',
-      },
-    );
+    const ch = await req('POST', '/auth/change-password', login.body.token, {
+      currentPassword: temp,
+      newPassword: 'SupTest123',
+    });
     expect([200, 201]).toContain(ch.status);
     const relogin = await req('POST', '/auth/login', undefined, {
       phone,
       password: 'SupTest123',
     });
     expect([200, 201]).toContain(relogin.status);
-    const sup = relogin.body.token as string;
+    const sup = relogin.body.token;
     const perms = await get('/auth/permissions', sup);
     const supPerms = [...((perms.body.permissions as string[]) ?? [])].sort();
     const roles = await get('/admin/roles', admin);
@@ -409,7 +455,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
     });
     expect([200, 201]).toContain(tk.status);
     expect(tk.body.orderId).toBe(orderId);
-    const tkId = tk.body.id as string;
+    const tkId = tk.body.id;
     const tkLower = await req('POST', '/tickets', customer, {
       title: 'حالة صغيرة',
       message: 'x',
@@ -457,12 +503,12 @@ describe('employee-deep — roles, departments, منى panel', () => {
       jobTitle: 'محاسب',
     });
     expect([200, 201]).toContain(mk.status);
-    const temp = mk.body.tempPassword as string;
+    const temp = mk.body.tempPassword;
     const users = await get('/admin/users', admin);
     const user = (
       users.body as unknown as { phone: string; id: string }[]
-    ).find((u) => u.phone === phone);
-    await req('POST', `/admin/users/${user!.id}/assign-role`, admin, {
+    ).find((u) => u.phone === phone)!;
+    await req('POST', `/admin/users/${user.id}/assign-role`, admin, {
       customRoleId: 'role-accountant',
     });
     const login = await req('POST', '/auth/login', undefined, {
@@ -470,7 +516,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
       password: temp,
     });
     expect([200, 201]).toContain(login.status);
-    await req('POST', '/auth/change-password', login.body.token as string, {
+    await req('POST', '/auth/change-password', login.body.token, {
       currentPassword: temp,
       newPassword: 'AccTest123',
     });
@@ -478,7 +524,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
       phone,
       password: 'AccTest123',
     });
-    const acc = relogin.body.token as string;
+    const acc = relogin.body.token;
     expect((await get('/admin/reports/dues', acc)).status).toBe(200);
     const appr = await get('/finance/approvals', acc);
     expect(appr.status).toBe(200);
@@ -491,19 +537,19 @@ describe('employee-deep — roles, departments, منى panel', () => {
   it('F12: audit log records منى sign-in + staff actions with name and Cairo time', async () => {
     const { status, body } = await get('/admin/audit-log', admin);
     expect(status).toBe(200);
-    const rows = body as unknown as Record<string, unknown>[];
-    const logins = rows.filter(
+    const rows = asArray(body);
+    const logins = asArray(rows).filter(
       (r) => r.action === 'user.login' && r.actorName === 'منى عبد الله',
     );
-    expect(logins.length).toBeGreaterThanOrEqual(1);
-    console.log('[diag] F12 logins[0]:', JSON.stringify(logins[0]));
-    expect(logins[0].actorRole).toBeTruthy();
-    expect(logins[0].createdAtCairo).toBeTruthy();
-    expect(rows.some((r) => r.action === 'task.assigned' && r.actorName)).toBe(
-      true,
-    );
+    expect(asArray(logins).length).toBeGreaterThanOrEqual(1);
+    console.log('[diag] F12 logins[0]:', JSON.stringify(asArray(logins)[0]));
+    expect(asArray(logins)[0].actorRole).toBeTruthy();
+    expect(asArray(logins)[0].createdAtCairo).toBeTruthy();
     expect(
-      rows.some(
+      asArray(rows).some((r) => r.action === 'task.assigned' && r.actorName),
+    ).toBe(true);
+    expect(
+      asArray(rows).some(
         (r) =>
           r.action === 'user.role_assigned' &&
           (r.details as { customRoleName?: string })?.customRoleName ===
@@ -512,11 +558,9 @@ describe('employee-deep — roles, departments, منى panel', () => {
     ).toBe(true);
     const appr = await get('/finance/approvals', admin);
     expect(appr.status).toBe(200);
-    const staffRows = (
-      appr.body as unknown as Record<string, unknown>[]
-    ).filter((r) => r.actorName);
-    expect(staffRows.length).toBeGreaterThanOrEqual(1);
-    expect(staffRows[0].time).toBeTruthy();
+    const staffRows = asArray(appr.body).filter((r) => r.actorName);
+    expect(asArray(staffRows).length).toBeGreaterThanOrEqual(1);
+    expect(asArray(staffRows)[0].time).toBeTruthy();
   });
 
   afterAll(async () => {

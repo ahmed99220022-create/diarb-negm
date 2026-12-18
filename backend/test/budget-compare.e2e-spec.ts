@@ -26,13 +26,114 @@
 //  7. الصلاحيتان قابلتان للمنح: إنشاء دور بهما 201، وكود وهمي
 //     budget.frobnicate يرفض بـ 400 (فجوة GRANTABLE_DOMAINS).
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  amountDueOnline: unknown;
+  bySection: ApiBodyBySection;
+  code: unknown;
+  compare: ApiBodyCompare;
+  current: ApiBodyCurrent;
+  employee: ApiBodyEmployee;
+  id: string;
+  permissions: string[];
+  previous: ApiBodyCurrent;
+  scope: string;
+  sections: ApiBodySections;
+  tempPassword: string;
+  token: string;
+  total: unknown;
+  totals: ApiBodyTotals;
+  [key: string]: unknown;
+}
+interface ApiBodyItem {
+  id: string;
+  nameAr: string;
+  phone: string;
+}
+type ApiBodyBySection = ApiBodyBySectionItem[];
+interface ApiBodyCompare {
+  adRevenue: ApiBodyCompareAdRevenue;
+  commission: ApiBodyCompareAdRevenue;
+  costs: ApiBodyCompareAdRevenue;
+  employeeCommission: ApiBodyCompareAdRevenue;
+  expensesTotal: ApiBodyCompareExpensesTotal;
+  formula: string;
+  matchesServerProfit: boolean;
+  net: ApiBodyCompareNet;
+  paid: ApiBodyCompareAdRevenue;
+  refunded: ApiBodyCompareAdRevenue;
+  revenueTotal: ApiBodyCompareRevenueTotal;
+  subscription: ApiBodyCompareAdRevenue;
+}
+interface ApiBodyCurrent {
+  bySection: ApiBodyBySection;
+  from: string;
+  to: string;
+  totals: ApiBodyTotals;
+}
+interface ApiBodyEmployee {
+  id: string;
+}
+type ApiBodySections = ApiBodySectionsItem[];
+interface ApiBodyTotals {
+  adRevenue: number;
+  commission: number;
+  costs: number;
+  count: number;
+  employeeCommission: number;
+  gross: number;
+  paid: number;
+  profit: number;
+  profitFormula: string;
+  refunded: number;
+  subscription: number;
+}
+interface ApiBodyBySectionItem {
+  count: number;
+  gross: number;
+  id: unknown;
+}
+interface ApiBodyCompareAdRevenue {
+  current: number;
+  diff: number;
+  pct: number;
+  previous: number;
+}
+interface ApiBodyCompareExpensesTotal {
+  current: number;
+  diff: unknown;
+}
+interface ApiBodyCompareNet {
+  current: number;
+  diff: number;
+  previous: number;
+}
+interface ApiBodyCompareRevenueTotal {
+  current: number;
+  diff: unknown;
+}
+interface ApiBodySectionsItem {
+  gross: ApiBodySectionsItemGross;
+  id: unknown;
+}
+interface ApiBodySectionsItemGross {
+  current: number;
+  diff: number;
+  previous: number;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -50,7 +151,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -64,7 +165,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -95,7 +196,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -105,7 +206,7 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 const vendorToken = () => seedLogin('01000000001', seedPassword());
@@ -114,13 +215,11 @@ const monaToken = () => seedLogin('01000000200', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = asArray(vendors.body).find((v) => v.nameAr.includes('الشيف'))!;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = asArray(prods.body).find((p) => p.nameAr.includes('فراخ'))!;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -137,11 +236,9 @@ async function createRole(admin: string, name: string, permissions: string[]) {
 async function userIdByPhone(admin: string, phone: string): Promise<string> {
   const users = await req('GET', '/admin/users', admin);
   expect(users.status).toBe(200);
-  const row = ((users.body as unknown as Record<string, unknown>[]) ?? []).find(
-    (u) => u.phone === phone,
-  ) as Record<string, unknown> | undefined;
+  const row = (asArray(users.body) ?? []).find((u) => u.phone === phone);
   expect(row?.id).toBeTruthy();
-  return row!.id as string;
+  return row!.id;
 }
 
 async function mkEmployeeWithRole(
@@ -152,7 +249,7 @@ async function mkEmployeeWithRole(
 ): Promise<string> {
   const role = await createRole(admin, roleName, permissions);
   expect(role.status).toBe(201);
-  expect((role.body as any).id).toBeTruthy();
+  expect(role.body.id).toBeTruthy();
   const phone = freshPhone();
   const { status, body } = await req(
     'POST',
@@ -165,13 +262,13 @@ async function mkEmployeeWithRole(
     },
   );
   expect([200, 201]).toContain(status);
-  const temp = body.tempPassword as string;
+  const temp = body.tempPassword;
   expect(temp).toMatch(/^Diarb-Temp-/);
-  const employeeId = (body.employee as Record<string, unknown>).id as string;
+  const employeeId = body.employee.id;
   expect(employeeId).toBeTruthy();
   const userId = await userIdByPhone(admin, phone);
   const asg = await req('POST', `/admin/users/${userId}/assign-role`, admin, {
-    customRoleId: (role.body as any).id,
+    customRoleId: role.body.id,
     scopeVendorId: null,
   });
   expect([200, 201]).toContain(asg.status);
@@ -181,15 +278,10 @@ async function mkEmployeeWithRole(
     password: temp,
   });
   expect([200, 201]).toContain(login.status);
-  const ch = await req(
-    'POST',
-    '/auth/change-password',
-    login.body.token as string,
-    {
-      currentPassword: temp,
-      newPassword: 'BudgetCmp123',
-    },
-  );
+  const ch = await req('POST', '/auth/change-password', login.body.token, {
+    currentPassword: temp,
+    newPassword: 'BudgetCmp123',
+  });
   expect([200, 201]).toContain(ch.status);
   const relogin = await req('POST', '/auth/login', undefined, {
     phone,
@@ -197,7 +289,7 @@ async function mkEmployeeWithRole(
   });
   expect([200, 201]).toContain(relogin.status);
   expect(relogin.body.token).toBeTruthy();
-  return relogin.body.token as string;
+  return relogin.body.token;
 }
 
 const r2 = (n: number) => Math.round(Number(n || 0) * 100) / 100;
@@ -314,19 +406,19 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     expect(d.current).toEqual({
       from: CUR.from,
       to: CUR.to,
-      totals: (curRep.body as any).totals,
-      bySection: (curRep.body as any).bySection,
+      totals: curRep.body.totals,
+      bySection: curRep.body.bySection,
     });
     expect(d.previous).toEqual({
       from: PREV.from,
       to: PREV.to,
-      totals: (prevRep.body as any).totals,
-      bySection: (prevRep.body as any).bySection,
+      totals: prevRep.body.totals,
+      bySection: prevRep.body.bySection,
     });
     expect(d.scope).toBe('all');
 
-    const ct = (curRep.body as any).totals as Record<string, number>;
-    const pt = (prevRep.body as any).totals as Record<string, number>;
+    const ct = curRep.body.totals;
+    const pt = prevRep.body.totals;
     // معادلة الربح الثابتة صامدة في الفترتين على رد التقرير نفسه:
     // عمولة التجار شريحة معلوماتية من المدفوع (لا تُطرح)، والمصروف
     // الوحيد من العمولات هو عمولة الموظفين (قرار 2026-12-08).
@@ -344,7 +436,7 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
         'commission + subscription + adRevenue - costs - employeeCommission',
       );
     }
-    const c = d.compare as Record<string, Record<string, number | null>>;
+    const c = d.compare;
     // كل بند: الحالي والسابق والفرق والنسبة معاد حسابها هنا.
     for (const key of [
       'paid',
@@ -354,7 +446,7 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
       'employeeCommission',
       'refunded',
       'costs',
-    ]) {
+    ] as const) {
       expect(c[key].current).toBe(r2(ct[key]));
       expect(c[key].previous).toBe(r2(pt[key]));
       expect(c[key].diff).toBe(r2(ct[key] - pt[key]));
@@ -387,14 +479,14 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     expect(d.previous.from).toBe(prev.from);
     expect(d.previous.to).toBe(prev.to);
     // الطلب المدفوع في beforeAll داخل الشهر الحالي: إيراد حقيقي.
-    expect(Number((d.compare as any).paid.current)).toBeGreaterThanOrEqual(240);
+    expect(Number(d.compare.paid.current)).toBeGreaterThanOrEqual(240);
   });
 
   test('تكاليف مضبوطة: +100 في الحالية و+40 في السابقة تحركان الصافي تمامًا', async () => {
     const q = `?from=${CUR.from}&to=${CUR.to}`;
     const before = await get('/finance/compare' + q, owner);
     expect(before.status).toBe(200);
-    const cb = (before.body as any).compare;
+    const cb = before.body.compare;
     const stamp = Date.now();
     const c1 = await req('POST', '/finance/costs', owner, {
       date: '2026-11-15',
@@ -410,7 +502,7 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     expect([200, 201]).toContain(c2.status);
     const after = await get('/finance/compare' + q, owner);
     expect(after.status).toBe(200);
-    const ca = (after.body as any).compare;
+    const ca = after.body.compare;
     expect(r2(ca.costs.current - cb.costs.current)).toBe(100);
     expect(r2(ca.costs.previous - cb.costs.previous)).toBe(40);
     expect(r2(ca.costs.diff - cb.costs.diff)).toBe(60);
@@ -426,22 +518,19 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     );
     expect(status).toBe(200);
     for (const side of ['current', 'previous'] as const) {
-      const rep = d[side] as any;
+      const rep = d[side];
       expect(Array.isArray(rep.bySection)).toBe(true);
-      const countSum = rep.bySection.reduce(
-        (s: number, r: any) => s + r.count,
-        0,
-      );
+      const countSum = rep.bySection.reduce((s: number, r) => s + r.count, 0);
       const grossSum = r2(
-        rep.bySection.reduce((s: number, r: any) => s + r.gross, 0),
+        rep.bySection.reduce((s: number, r) => s + r.gross, 0),
       );
       expect(countSum).toBe(rep.totals.count);
       expect(grossSum).toBe(r2(rep.totals.gross));
       // كل قسم في المقارنة يطابق صفه في bySection (أو صفر إن غاب).
-      for (const row of d.sections as any[]) {
+      for (const row of d.sections) {
         const match = rep.bySection.find(
-          (r: any) => (r.id ?? null) === (row.id ?? null),
-        );
+          (r) => (r.id ?? null) === (row.id ?? null),
+        )!;
         const gross = match ? match.gross : 0;
         if (side === 'current') expect(row.gross.current).toBe(r2(gross));
         else expect(row.gross.previous).toBe(r2(gross));
@@ -449,7 +538,7 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
     }
     // Σ فروق gross الأقسام = فرق gross الكلي.
     const secDiff = r2(
-      (d.sections as any[]).reduce((s: number, r: any) => s + r.gross.diff, 0),
+      d.sections.reduce((s: number, r) => s + r.gross.diff, 0),
     );
     expect(secDiff).toBe(r2(d.current.totals.gross - d.previous.totals.gross));
   });
@@ -477,9 +566,9 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
         tok,
       );
       expect(status).toBe(200);
-      expect((d as any).scope).toBe('all');
-      expect((d as any).compare).toBeTruthy();
-      expect(Array.isArray((d as any).sections)).toBe(true);
+      expect(d.scope).toBe('all');
+      expect(d.compare).toBeTruthy();
+      expect(Array.isArray(d.sections)).toBe(true);
     }
   }, 60000);
 
@@ -511,7 +600,7 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
       'budget.manage',
     ]);
     expect(ok.status).toBe(201);
-    expect(((ok.body as any).permissions as string[]).sort()).toEqual([
+    expect(ok.body.permissions.sort()).toEqual([
       'budget.manage',
       'budget.view',
     ]);

@@ -5,6 +5,34 @@
 // hierarchy global > vendor > employee (veto), user scope,
 // allowlists, audit. OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  cleared: boolean;
+  code: unknown;
+  effectiveEnabled: boolean;
+  expiresAt: unknown;
+  id: string;
+  rows: ApiBody;
+  scope: string;
+  token: string;
+  [key: string]: unknown;
+}
+type Cats = Record<string, unknown>;
+interface ApiBodyItem {
+  action: string;
+  effectiveEnabled: boolean;
+  expired: boolean;
+  id: string;
+  optionKey: string;
+  slug: string;
+  userId: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(60000);
 
@@ -22,7 +50,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 async function ownerToken(): Promise<string> {
@@ -33,7 +61,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return (body as any).token as string;
+  return body.token;
 }
 let SEQ = 0;
 async function freshUser() {
@@ -48,15 +76,15 @@ async function freshUser() {
   expect(r.status).toBe(201);
   const v = await req('POST', '/auth/verify-phone', undefined, {
     phone,
-    code: (r.body as any).code,
+    code: r.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { phone, id: (r.body as any).id, token: (v.body as any).token, name };
+  return { phone, id: r.body.id, token: v.body.token, name };
 }
 
 describe('timed option toggles + vendor employee options', () => {
   let admin: string;
-  let cats: any;
+  let cats!: Cats;
   let vendorOwner: Awaited<ReturnType<typeof freshUser>>;
   let otherOwner: Awaited<ReturnType<typeof freshUser>>;
   let employee: Awaited<ReturnType<typeof freshUser>>;
@@ -78,9 +106,7 @@ describe('timed option toggles + vendor employee options', () => {
     admin = await ownerToken();
     const c = await req('GET', '/categories', admin);
     expect(c.status).toBe(200);
-    cats = Object.fromEntries(
-      (c.body as any[]).map((x: any) => [x.slug, x.id]),
-    );
+    cats = Object.fromEntries(asArray(c.body).map((x) => [x.slug, x.id]));
     vendorOwner = await freshUser();
     otherOwner = await freshUser();
     employee = await freshUser();
@@ -100,7 +126,7 @@ describe('timed option toggles + vendor employee options', () => {
       },
     });
     expect([200, 201]).toContain(v.status);
-    vendorId = (v.body as any).id;
+    vendorId = v.body.id;
     const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {
       categoryId: cats.pharmacies,
       revenueModel: 'subscription',
@@ -121,14 +147,14 @@ describe('timed option toggles + vendor employee options', () => {
     expect([200, 201]).toContain(sub.status);
     const cf = await req(
       'POST',
-      `/subscriptions/receipts/${(sub.body as any).id}/confirm`,
+      `/subscriptions/receipts/${sub.body.id}/confirm`,
       admin,
       { reason: 'تحقق' },
     );
     expect([200, 201]).toContain(cf.status);
     const p = await createProduct(vendorOwner.token);
     expect([200, 201]).toContain(p.status);
-    productId = (p.body as any).id;
+    productId = p.body.id;
     const inv = await req(
       'POST',
       `/vendors/${vendorId}/team`,
@@ -143,7 +169,7 @@ describe('timed option toggles + vendor employee options', () => {
     expect([200, 201]).toContain(inv.status);
     const acc = await req(
       'POST',
-      `/team-invitations/${(inv.body as any).id}/accept`,
+      `/team-invitations/${inv.body.id}/accept`,
       employee.token,
       {},
     );
@@ -153,9 +179,9 @@ describe('timed option toggles + vendor employee options', () => {
       `/vendors/${vendorId}/team`,
       vendorOwner.token,
     );
-    memberId = ((team.body as any[]) ?? []).find(
-      (m: any) => m.userId === employee.id,
-    )?.id;
+    memberId = (asArray(team.body) ?? []).find(
+      (m) => m.userId === employee.id,
+    )!.id;
     expect(memberId).toBeTruthy();
   });
 
@@ -189,8 +215,8 @@ describe('timed option toggles + vendor employee options', () => {
       },
     );
     expect(put.status).toBe(200);
-    expect((put.body as any).effectiveEnabled).toBe(false);
-    expect((put.body as any).scope).toBe('employee');
+    expect(put.body.effectiveEnabled).toBe(false);
+    expect(put.body.scope).toBe('employee');
     expect((await createProduct(employee.token)).status).toBe(403);
     const list = await req(
       'GET',
@@ -199,8 +225,8 @@ describe('timed option toggles + vendor employee options', () => {
     );
     expect(list.status).toBe(200);
     expect(
-      (list.body as any[]).some(
-        (r: any) =>
+      asArray(list.body).some(
+        (r) =>
           r.optionKey === 'products.create' && r.effectiveEnabled === false,
       ),
     ).toBe(true);
@@ -210,7 +236,7 @@ describe('timed option toggles + vendor employee options', () => {
       vendorOwner.token,
     );
     expect(del.status).toBe(200);
-    expect((del.body as any).cleared).toBe(true);
+    expect(del.body.cleared).toBe(true);
     expect((await createProduct(employee.token)).status).toBe(201);
   });
 
@@ -227,7 +253,7 @@ describe('timed option toggles + vendor employee options', () => {
       },
     );
     expect(put.status).toBe(200);
-    expect((put.body as any).expiresAt).toBeTruthy();
+    expect(put.body.expiresAt).toBeTruthy();
     expect((await createProduct(employee.token)).status).toBe(403);
     await new Promise((r) => setTimeout(r, 3200));
     expect((await createProduct(employee.token)).status).toBe(201);
@@ -236,16 +262,16 @@ describe('timed option toggles + vendor employee options', () => {
       `/vendors/${vendorId}/employee-options`,
       vendorOwner.token,
     );
-    const row = (list.body as any[]).find(
-      (r: any) => r.optionKey === 'products.create',
-    );
+    const row = asArray(list.body).find(
+      (r) => r.optionKey === 'products.create',
+    )!;
     expect(row.expired).toBe(true);
     expect(row.effectiveEnabled).toBeNull(); // back to inherit
   });
 
   it('enable FOR A DURATION grants an option the team row lacks, then reverts', async () => {
     const sacrificial = await createProduct(vendorOwner.token);
-    const pid = (sacrificial.body as any).id;
+    const pid = sacrificial.body.id;
     expect(
       (await req('DELETE', `/products/${pid}`, employee.token)).status,
     ).toBe(403);
@@ -284,7 +310,7 @@ describe('timed option toggles + vendor employee options', () => {
       `/vendors/${vendorId}/employee-options?optionKey=products.delete&memberId=${memberId}`,
       vendorOwner.token,
     );
-    expect((del.body as any).cleared).toBe(true);
+    expect(del.body.cleared).toBe(true);
   });
 
   it('vendor-scope disable closes the whole team, not the vendor owner himself', async () => {
@@ -298,7 +324,7 @@ describe('timed option toggles + vendor employee options', () => {
       },
     );
     expect(put.status).toBe(200);
-    expect((put.body as any).scope).toBe('vendor');
+    expect(put.body.scope).toBe('vendor');
     expect((await createProduct(employee.token)).status).toBe(403);
     expect((await createProduct(vendorOwner.token)).status).toBe(201);
     // Employee enable cannot re-open a vendor veto (vendor > employee).
@@ -343,7 +369,7 @@ describe('timed option toggles + vendor employee options', () => {
       '/admin/option-toggles?optionKey=products.create&scope=global',
       admin,
     );
-    expect((del.body as any).cleared).toBe(true);
+    expect(del.body.cleared).toBe(true);
     expect((await createProduct(employee.token)).status).toBe(201);
   });
 
@@ -474,10 +500,10 @@ describe('timed option toggles + vendor employee options', () => {
       admin,
     );
     expect(log.status).toBe(200);
-    const rows = Array.isArray(log.body)
-      ? log.body
-      : ((log.body as any).rows ?? []);
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.some((r: any) => r.action === 'option_toggle.set')).toBe(true);
+    const rows = Array.isArray(log.body) ? log.body : (log.body.rows ?? []);
+    expect(asArray(rows).length).toBeGreaterThan(0);
+    expect(asArray(rows).some((r) => r.action === 'option_toggle.set')).toBe(
+      true,
+    );
   });
 });

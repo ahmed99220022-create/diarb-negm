@@ -4,6 +4,57 @@
 // Runs against a live local API (fresh DB, SEED=true) like the other
 // e2e suites; passwords from env only.
 import { lettersOnlyName } from './letters-name';
+interface ApiBody {
+  byVendor: ApiBodyByVendor;
+  categoryId: string;
+  code: unknown;
+  id: string;
+  lines: unknown;
+  message: unknown;
+  pendingTerms: ApiBodyPendingTerms;
+  scope: string;
+  status: string;
+  token: string;
+  totals: ApiBodyTotals;
+  vendorId: string;
+  vendors: ApiBodyVendors;
+  [key: string]: unknown;
+}
+interface Emp {
+  fullName: unknown;
+  id: string;
+  phone: string;
+  token: string;
+}
+interface ApiBodyItem {
+  categoryId: string;
+  id: string;
+  nameAr: string;
+  slug: string;
+  status: string;
+  vendorId: string;
+}
+type ApiBodyByVendor = ApiBodyByVendorItem[];
+interface ApiBodyPendingTerms {
+  amountMonthly: unknown;
+}
+interface ApiBodyTotals {
+  subscription: number;
+}
+type ApiBodyVendors = ApiBodyVendorsItem[];
+interface ApiBodyByVendorItem {
+  id: unknown;
+}
+interface ApiBodyVendorsItem {
+  vendorId: string;
+}
+function asArray(value: ApiBody): ApiBodyItem[];
+function asArray<Item>(value: Item[]): Item[];
+function asArray(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error('expected an array response');
+  return value as unknown[];
+}
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 const TAG = `R1F3-${Date.now()}`;
 
@@ -22,11 +73,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const text = await res.text();
-  let body: any = {};
+  let body: ApiBody = {} as ApiBody;
   try {
-    body = JSON.parse(text);
+    body = JSON.parse(text) as ApiBody;
   } catch {
-    body = text;
+    body = {} as ApiBody;
   }
   return { status: res.status, body, text };
 }
@@ -39,7 +90,7 @@ async function login(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
@@ -64,17 +115,17 @@ async function freshUser(label: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: body.id as string,
+    id: body.id,
     phone,
     fullName,
-    token: v.body.token as string,
+    token: v.body.token,
   };
 }
 
 async function catBySlug(slug: string) {
   const cats = await get('/categories');
   expect(cats.status).toBe(200);
-  const cat = (cats.body as any[]).find((c) => c.slug === slug);
+  const cat = asArray(cats.body).find((c) => c.slug === slug)!;
   expect(cat).toBeTruthy();
   return cat;
 }
@@ -103,7 +154,7 @@ async function ownerVendor(
 async function inviteAccept(
   vendorOwnerToken: string,
   vendorId: string,
-  emp: any,
+  emp: Emp,
   permissions: string[],
 ) {
   const inv = await req(
@@ -119,9 +170,9 @@ async function inviteAccept(
   );
   expect([200, 201]).toContain(inv.status);
   const mine = await get('/team-invitations/mine', emp.token);
-  const row = (mine.body as any[]).find(
+  const row = asArray(mine.body).find(
     (i) => i.vendorId === vendorId && i.status === 'pending',
-  );
+  )!;
   expect(row).toBeTruthy();
   const acc = await req(
     'POST',
@@ -164,7 +215,7 @@ describe('R1 F3 platform scope', () => {
     const rep = await get('/finance/report', emp.token);
     expect(rep.status).toBe(200);
     expect(rep.body.scope).toBe('vendor');
-    const byVendorIds = (rep.body.byVendor as any[]).map((r) => r.id);
+    const byVendorIds = rep.body.byVendor.map((r) => r.id);
     expect(byVendorIds).toContain(vA.id);
     expect(byVendorIds).not.toContain(vB.id);
     expect(JSON.stringify(rep.body.lines)).not.toContain(vB.id);
@@ -191,16 +242,14 @@ describe('R1 F3 platform scope', () => {
       emp.token,
     );
     expect(vaA.status).toBe(200);
-    expect((vaA.body.vendors as any[]).map((v) => v.vendorId)).toEqual([vA.id]);
+    expect(vaA.body.vendors.map((v) => v.vendorId)).toEqual([vA.id]);
     const vaB = await get(
       `/finance/vendor-account?vendorId=${vB.id}`,
       emp.token,
     );
     expect(vaB.status).toBe(403);
     const vaAll = await get('/finance/vendor-account', emp.token);
-    expect((vaAll.body.vendors as any[]).map((v) => v.vendorId)).toEqual([
-      vA.id,
-    ]);
+    expect(vaAll.body.vendors.map((v) => v.vendorId)).toEqual([vA.id]);
 
     // ADM-016: تصدير مال النشاط منفصل عن payments.view — موظف
     // الفريق يرى ولا يصدّر (403)، وصاحب النشاط يصدّر نشاطه بس.
@@ -360,11 +409,11 @@ describe('R1 F3 platform scope', () => {
       `/vendors?categoryId=${cls.id}&status=approved`,
       admin,
     );
-    const approvedCls = (list.body as any[]).filter(
+    const approvedCls = asArray(list.body).filter(
       (x) => x.categoryId === cls.id,
     );
-    expect(approvedCls.length).toBe(1);
-    expect(approvedCls[0].nameAr).toBe('الإعلانات المبوبة');
+    expect(asArray(approvedCls).length).toBe(1);
+    expect(asArray(approvedCls)[0].nameAr).toBe('الإعلانات المبوبة');
     // Resident advertiser path intact: listing under merged activity.
     const pkgs = await get('/ads/packages', resident.token).catch(() => null);
     void pkgs;
@@ -381,7 +430,7 @@ describe('R1 F3 platform scope', () => {
       itemPrice: 3000,
     });
     expect([200, 201]).toContain(ad.status);
-    expect(ad.body.vendorId).toBe(approvedCls[0].id);
+    expect(ad.body.vendorId).toBe(asArray(approvedCls)[0].id);
     if (ad.body.id) await req('DELETE', `/ads/${ad.body.id}`, admin);
   });
 
