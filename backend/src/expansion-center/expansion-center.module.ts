@@ -42,6 +42,19 @@ import { cardGatewayMasterKey } from '../card-gateway/card-gateway-credentials';
 
 export const EXPANSION_CENTER_KEY = 'expansion_center_v1';
 export const EXPANSION_CENTER_FETCH = Symbol('EXPANSION_CENTER_FETCH');
+// Platform Owner identity (Hassan condition 2026-12-18): the servers
+// control centre is Ahmed alone, not any admin. The seed owner account
+// is role=admin with this email; PLATFORM_OWNER_EMAIL may override it
+// server-side (e.g. if the owner account email ever changes) — unset
+// or blank falls back to the seed identity, and a non-matching value
+// fails closed (nobody passes) rather than opening the centre.
+export const DEFAULT_PLATFORM_OWNER_EMAIL = 'ahmed99220022@gmail.com';
+export function platformOwnerEmail(): string {
+  return (
+    (process.env.PLATFORM_OWNER_EMAIL ?? '').trim().toLowerCase() ||
+    DEFAULT_PLATFORM_OWNER_EMAIL
+  );
+}
 const AAD = Buffer.from('diarb-negm:expansion-center:v1', 'utf8');
 
 export interface ExpansionField {
@@ -1050,7 +1063,16 @@ export class ExpansionCenterService {
     const db = user?.id
       ? await this.users.findOne({ where: { id: user.id } })
       : null;
-    if (!db || db.role !== 'admin')
+    // Ahmed the Platform Owner alone: DB role admin AND the owner
+    // email. Another admin account, or a platform employee granted
+    // admin.config (which passes the route guard), is still refused
+    // here — the grant stays valid for other config areas, it just
+    // never opens the servers control centre.
+    if (
+      !db ||
+      db.role !== 'admin' ||
+      (db.email ?? '').trim().toLowerCase() !== platformOwnerEmail()
+    )
       throw new ForbiddenException('مركز تحكم التوسع لمالك المنصة بس');
     if (stepUp) await assertStepUpFor(this.ds, user.id, user.sid ?? null);
   }

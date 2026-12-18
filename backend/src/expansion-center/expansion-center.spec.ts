@@ -8,11 +8,13 @@ import {
   ExpansionCenterService,
   EXPANSION_SERVICES,
   expansionPublicLinks,
+  platformOwnerEmail,
+  DEFAULT_PLATFORM_OWNER_EMAIL,
 } from './expansion-center.module';
 
 type FetchFn = (url: string) => Promise<{ status: number; body: string }>;
 type ConfigRow = Pick<AppConfig, 'key' | 'value'>;
-type UserRow = Pick<User, 'id' | 'role' | 'fullName'>;
+type UserRow = Pick<User, 'id' | 'role' | 'fullName' | 'email'>;
 interface AuditCreate {
   actorId: string;
   actorName: string | null;
@@ -76,8 +78,24 @@ function makeSvc(fetchFn?: FetchFn) {
     findOne: ({ where }) =>
       Promise.resolve({
         id: where.id,
-        role: where.id === 'owner' ? 'admin' : 'customer',
+        role:
+          where.id === 'owner' ||
+          where.id === 'owner-case' ||
+          where.id === 'other-admin' ||
+          where.id === 'admin-no-email'
+            ? 'admin'
+            : 'customer',
         fullName: 'Ahmed',
+        email:
+          where.id === 'owner'
+            ? DEFAULT_PLATFORM_OWNER_EMAIL
+            : where.id === 'owner-case'
+              ? 'Ahmed99220022@Gmail.com'
+              : where.id === 'other-admin'
+                ? 'other-admin@example.com'
+                : where.id === 'admin-no-email'
+                  ? null
+                  : 'staff@example.com',
       }),
   };
   const ds: MockDataSource = {
@@ -132,6 +150,86 @@ describe('expansion center', () => {
           s.fields.every((f) => f.labelAr !== '' && f.helpAr !== ''),
       ),
     ).toBe(true);
+  });
+  it('platform owner alone: other admin and admin.config grantee refused, owner accepted', async () => {
+    const { svc } = makeSvc();
+    // Default identity is the seed owner account (role admin + email).
+    expect(platformOwnerEmail()).toBe('ahmed99220022@gmail.com');
+    await expect(svc.getStatus(owner)).resolves.toBeTruthy();
+    // Same account, email stored with different casing: still Ahmed.
+    const ownerCase: AuthedUser = { ...owner, id: 'owner-case' };
+    await expect(svc.getStatus(ownerCase)).resolves.toBeTruthy();
+    // Another admin account is NOT the platform owner: read + writes
+    // (account fields, draft) all refused by the server itself.
+    const otherAdmin: AuthedUser = {
+      id: 'other-admin',
+      sub: 'other-admin',
+      phone: null,
+      role: 'admin',
+      sid: 's2',
+    };
+    await expect(svc.getStatus(otherAdmin)).rejects.toThrow(
+      'مركز تحكم التوسع لمالك المنصة بس',
+    );
+    await expect(
+      svc.saveAccount(otherAdmin, {
+        serviceId: 'database',
+        accountEmail: 'other-admin@example.com',
+      }),
+    ).rejects.toThrow('مركز تحكم التوسع لمالك المنصة بس');
+    await expect(
+      svc.saveDraft(otherAdmin, {
+        serviceId: 'backend',
+        provider: 'Render',
+        link: 'https://api.example.com',
+      }),
+    ).rejects.toThrow('مركز تحكم التوسع لمالك المنصة بس');
+    // Admin with no email on the account: refused (fail closed).
+    const adminNoEmail: AuthedUser = { ...otherAdmin, id: 'admin-no-email' };
+    await expect(svc.getStatus(adminNoEmail)).rejects.toThrow(
+      'مركز تحكم التوسع لمالك المنصة بس',
+    );
+    // A platform employee granted admin.config passes the route guard
+    // (@RequirePermissions('admin.config')) but assertOwner is the
+    // second line: the grant never opens the servers centre.
+    const grantee: AuthedUser = {
+      id: 'staff-config',
+      sub: 'staff-config',
+      phone: null,
+      role: 'customer',
+      sid: 's3',
+    };
+    await expect(svc.getStatus(grantee)).rejects.toThrow(
+      'مركز تحكم التوسع لمالك المنصة بس',
+    );
+    await expect(
+      svc.activate(grantee, { serviceId: 'backend' }),
+    ).rejects.toThrow('مركز تحكم التوسع لمالك المنصة بس');
+  });
+  it('PLATFORM_OWNER_EMAIL override moves the owner identity, blank falls back', async () => {
+    const { svc } = makeSvc();
+    const prev = process.env.PLATFORM_OWNER_EMAIL;
+    try {
+      process.env.PLATFORM_OWNER_EMAIL = ' Other-Admin@Example.com ';
+      expect(platformOwnerEmail()).toBe('other-admin@example.com');
+      const otherAdmin: AuthedUser = {
+        id: 'other-admin',
+        sub: 'other-admin',
+        phone: null,
+        role: 'admin',
+        sid: 's2',
+      };
+      await expect(svc.getStatus(otherAdmin)).resolves.toBeTruthy();
+      await expect(svc.getStatus(owner)).rejects.toThrow(
+        'مركز تحكم التوسع لمالك المنصة بس',
+      );
+      process.env.PLATFORM_OWNER_EMAIL = '   ';
+      expect(platformOwnerEmail()).toBe(DEFAULT_PLATFORM_OWNER_EMAIL);
+      await expect(svc.getStatus(owner)).resolves.toBeTruthy();
+    } finally {
+      if (prev === undefined) delete process.env.PLATFORM_OWNER_EMAIL;
+      else process.env.PLATFORM_OWNER_EMAIL = prev;
+    }
   });
   it('owner only, draft does not change current, test gates activation, rollback restores', async () => {
     const { svc } = makeSvc(() =>
