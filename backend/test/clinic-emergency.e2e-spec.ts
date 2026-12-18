@@ -9,6 +9,41 @@
 // locally booted seeded API.
 // Seed users only (never 01000000003): clinic owner 01000000005,
 // customer 01000000011, secretary 01000000012.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  DateTimeFormat: string;
+  affected: ApiRow[];
+  arrayContaining: string;
+  body: string;
+  booking: ApiRow;
+  bookingId: string;
+  categoryId: string;
+  confirm_payment: string;
+  date: string;
+  emergencyRecovery: ApiRow;
+  formatToParts: string;
+  id: string;
+  items: ApiRow[];
+  nameAr: string;
+  not: string;
+  proposedMoves: ApiRow[];
+  request: ApiRow;
+  reschedule: string;
+  resourceScopes: ApiRow[];
+  startTime: string;
+  status: string;
+  token: string;
+  totalPrice: number;
+  type: string;
+  value: string;
+  vendorId: string;
+  view: string;
+  window: ApiRow;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -25,8 +60,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body };
 }
 async function login(phone: string): Promise<string> {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -36,7 +71,7 @@ async function login(phone: string): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 function cairoDatePlus(days: number): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -55,13 +90,13 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
   let customer: string;
   let secretary: string;
   let clinicId: string;
-  let docA: any;
-  let docB: any;
-  let bA1: any;
-  let bA2: any;
-  let bB: any;
+  let docA: ApiRow;
+  let docB: ApiRow;
+  let bA1: ApiRow;
+  let bA2: ApiRow;
+  let bB: ApiRow;
   let windowId: string;
-  let proposals: any[] = [];
+  let proposals: ApiRow[] = [];
 
   beforeAll(async () => {
     owner = await login('01000000005');
@@ -70,12 +105,14 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     const resources = await req('GET', '/resources?type=doctor', customer);
     expect(resources.status).toBe(200);
     docA =
-      (resources.body as any[]).find(
+      (resources.body as unknown as ApiRow[]).find(
         (r) => r.nameAr === 'عيادة د. أحمد — أطفال',
-      ) ?? (resources.body as any[])[0];
+      ) ?? (resources.body as unknown as ApiRow[])[0];
     clinicId = docA.vendorId;
     const vendors = await req('GET', '/vendors', customer);
-    const clinic = (vendors.body as any[]).find((v) => v.id === clinicId);
+    const clinic = (vendors.body as unknown as ApiRow[]).find(
+      (v) => v.id === clinicId,
+    ) as ApiRow;
     const created = await req('POST', `/resources/vendor/${clinicId}`, owner, {
       categoryId: clinic.categoryId,
       type: 'doctor',
@@ -114,9 +151,9 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     });
     expect([200, 201]).toContain(invite.status);
     const mine = await req('GET', '/team-invitations/mine', secretary);
-    const inv = (mine.body as any[]).find(
+    const inv = (mine.body as unknown as ApiRow[]).find(
       (x) => x.vendorId === clinicId && x.status === 'pending',
-    );
+    ) as ApiRow;
     expect(inv).toBeTruthy();
     expect(inv.resourceScopes['bookings.reschedule']).toEqual([docA.id]);
     const accept = await req(
@@ -154,7 +191,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
       secretary,
     );
     expect(list.status).toBe(200);
-    const ids = (list.body.items as any[]).map((x) => x.id);
+    const ids = list.body.items.map((x) => x.id);
     expect(ids).toContain(bA1.id);
     expect(ids).not.toContain(bB.id);
     const denied = await req('GET', `/bookings/${bB.id}`, secretary);
@@ -174,10 +211,10 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     );
     expect([200, 201]).toContain(res.status);
     windowId = res.body.window.id;
-    const affectedIds = (res.body.affected as any[]).map((x) => x.id);
+    const affectedIds = res.body.affected.map((x) => x.id);
     expect(affectedIds).toEqual(expect.arrayContaining([bA1.id, bA2.id]));
     expect(affectedIds).not.toContain(bB.id);
-    proposals = res.body.proposedMoves as any[];
+    proposals = res.body.proposedMoves;
     expect(proposals).toHaveLength(2);
     expect(proposals.every((p) => p.date && p.startTime)).toBe(true);
     // No proposal lands on the existing 14:00 patient.
@@ -246,7 +283,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     // The customer himself accepts the earliest offered slot for
     // each affected booking (the sequential proposals above).
     for (const b of [bA1, bA2]) {
-      const p = proposals.find((x) => x.bookingId === b.id);
+      const p = proposals.find((x) => x.bookingId === b.id) as ApiRow;
       expect(p).toBeTruthy();
       const choice = await req(
         'POST',
@@ -285,7 +322,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     }
     const pending = await req('GET', '/payments/pending-receipts', secretary);
     expect(pending.status).toBe(200);
-    const pendingBookingIds = (pending.body as any[])
+    const pendingBookingIds = (pending.body as unknown as ApiRow[])
       .map((x) => x.bookingId)
       .filter(Boolean);
     expect(pendingBookingIds).toContain(bA1.id);
@@ -305,7 +342,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
       secretary,
     );
     expect(payments.status).toBe(200);
-    const paymentIds = (payments.body as any[]).map((x) => x.id);
+    const paymentIds = (payments.body as unknown as ApiRow[]).map((x) => x.id);
     expect(paymentIds).toContain(bA1.id);
     expect(paymentIds).not.toContain(bB.id);
     const refund = await req('POST', '/refunds', customer, {
@@ -322,7 +359,7 @@ describe('clinic emergency scheduling (Ahmed 2026-12-16)', () => {
     expect(refunds.status).toBe(200);
     const refundIds = (
       Array.isArray(refunds.body) ? refunds.body : (refunds.body.items ?? [])
-    ).map((x: any) => x.id);
+    ).map((x: ApiRow) => x.id);
     if (refundId) expect(refundIds).not.toContain(refundId);
   });
 });

@@ -4,6 +4,50 @@
 // courier+company delivery, booking counted, CSV == JSON totals.
 // Real HTTP against $API_BASE; seeded DB; OWNER_PASSWORD env.
 import { lettersOnlyName } from './letters-name';
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  activityId: string;
+  body: string;
+  bookings: number;
+  code: string;
+  csv: string;
+  customerId: string;
+  filters: ApiRow;
+  id: string;
+  name: string;
+  nameAr: string;
+  not: string;
+  orderId: string;
+  orders: number;
+  phone: string;
+  productId: string;
+  rows: ApiRow[];
+  setTimeout: string;
+  slug: string;
+  status: string;
+  token: string;
+  totals: ApiRow;
+  txt: ApiRow[];
+  vendorId: string;
+}
+function rowsOf(body: ApiRow): ApiRow[] {
+  return body as unknown as ApiRow[];
+}
+interface Account {
+  id: string;
+  phone: string;
+  token: string;
+  name: string;
+}
+interface Activity {
+  vendorId: string;
+  productId: string;
+  nameAr: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -22,11 +66,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiRow;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiRow;
   } catch {
-    body = txt;
+    body = txt as unknown as ApiRow;
   }
   return { status: res.status, body, txt };
 }
@@ -46,9 +90,9 @@ async function customer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name: lettersOnlyName(name),
   };
 }
@@ -57,14 +101,14 @@ const enc = encodeURIComponent;
 describe('phase8a product reports filters', () => {
   let admin = '';
   const cats: Record<string, string> = {};
-  let owner: any;
-  let actA: any;
-  let actB: any;
-  let cust1: any;
-  let cust2: any;
-  let courier: any;
+  let owner: Account;
+  let actA: Activity;
+  let actB: Activity;
+  let cust1: Account;
+  let cust2: Account;
+  let courier: Account;
   let courierId = '';
-  let company: any;
+  let company: ApiRow;
   const tag = String(Date.now() % 100000);
 
   async function makeActivity(nameAr: string, slug: string, price: number) {
@@ -78,7 +122,7 @@ describe('phase8a product reports filters', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const vendorId = join.body.id as string;
+    const vendorId = join.body.id;
     expect([200, 201]).toContain(
       (await req('POST', `/vendors/${vendorId}/approve`, admin, {})).status,
     );
@@ -102,9 +146,14 @@ describe('phase8a product reports filters', () => {
       },
     );
     expect([200, 201]).toContain(prod.status);
-    return { vendorId, productId: prod.body.id as string, nameAr };
+    return { vendorId, productId: prod.body.id, nameAr };
   }
-  async function order(cust: any, act: any, qty: number, deliveryType: string) {
+  async function order(
+    cust: Account,
+    act: Activity,
+    qty: number,
+    deliveryType: string,
+  ) {
     const o = await req('POST', '/orders', cust.token, {
       vendorId: act.vendorId,
       items: [{ productId: act.productId, quantity: qty }],
@@ -129,7 +178,7 @@ describe('phase8a product reports filters', () => {
     });
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
-    for (const c of (await req('GET', '/categories', admin)).body)
+    for (const c of rowsOf((await req('GET', '/categories', admin)).body))
       cats[c.slug] = c.id;
     expect(Object.keys(cats).length).toBeGreaterThanOrEqual(18);
 
@@ -191,7 +240,9 @@ describe('phase8a product reports filters', () => {
       ).status,
     ).toBe(200);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const task = (pool.body as any[]).find((d) => d.orderId === o2.id);
+    const task = (pool.body as unknown as ApiRow[]).find(
+      (d) => d.orderId === o2.id,
+    ) as ApiRow;
     expect(task).toBeTruthy();
     expect([200, 201]).toContain(
       (
@@ -225,7 +276,7 @@ describe('phase8a product reports filters', () => {
   it('vendorName spans both activities of the one account; activity narrows to one', async () => {
     const both = await report(`vendorName=${enc(owner.name)}`);
     expect(both.totals.orders).toBe(2);
-    expect(both.rows.map((r: any) => r.vendorId).sort()).toEqual(
+    expect(both.rows.map((r: ApiRow) => r.vendorId).sort()).toEqual(
       [actA.vendorId, actB.vendorId].sort(),
     );
     const onlyB = await report(`activity=${enc(actB.nameAr)}`);

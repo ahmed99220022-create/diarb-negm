@@ -12,6 +12,44 @@
 //  4. مرآة مشروعة باقية: اعتماد مندوب شركة توصيل يصل المندوب،
 //     وتصل شركته نسخة مرآة منه (mirroredForUserId = المندوب).
 import { lettersOnlyName } from './letters-name';
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  admin: ApiRow[];
+  body: string;
+  bystander: ApiRow[];
+  code: string;
+  company: ApiRow[];
+  courier: ApiRow;
+  data: ApiRow;
+  deliveryCompany: string;
+  employee: ApiRow;
+  id: string;
+  items: ApiRow[];
+  mirroredForUserId: string;
+  name: string;
+  orderId: string;
+  ordinary: ApiRow[];
+  owner: ApiRow;
+  phone: string;
+  setTimeout: string;
+  slug: string;
+  status: string;
+  taskId: string;
+  titleAr: string;
+  token: string;
+  type: string;
+  view: string;
+}
+interface Account {
+  id: string;
+  phone: string;
+  token: string;
+  name: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -29,8 +67,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `011${String(Date.now()).slice(-7)}${seq++ % 10}`;
@@ -40,7 +78,7 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshCustomer(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -57,16 +95,18 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
   };
 }
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+  return (Array.isArray(r.body)
+    ? r.body
+    : (r.body.items ?? [])) as unknown as ApiRow[];
 }
 /** دلتا الجرس: الصفوف الجديدة فقط (بمعرّفها) منذ اللقطة. */
 async function bellDelta(token: string, beforeIds: Set<string>) {
@@ -83,7 +123,7 @@ async function deltas(
   accounts: Record<string, string>,
   before: Record<string, Set<string>>,
 ) {
-  const out: Record<string, any[]> = {};
+  const out: Record<string, ApiRow[]> = {};
   for (const [name, token] of Object.entries(accounts)) {
     out[name] = await bellDelta(token, before[name]);
   }
@@ -92,13 +132,13 @@ async function deltas(
 
 describe('R4-D454 G12b mirror duplication (role combination)', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let vendorOwner: any;
-  let vendor: any;
-  let product: any;
-  let employee: any;
-  let ordinary: any;
-  let bystander: any;
+  const cats: Record<string, string> = {};
+  let vendorOwner: Account;
+  let vendor: ApiRow;
+  let product: ApiRow;
+  let employee: Account;
+  let ordinary: Account;
+  let bystander: Account;
   let accounts: Record<string, string> = {};
 
   async function placeOrder(token: string) {
@@ -123,7 +163,7 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of catsRes.body as unknown as ApiRow[]) cats[c.slug] = c.id;
     expect(cats['pharmacies']).toBeTruthy();
     expect(cats['transport']).toBeTruthy();
 

@@ -4,8 +4,62 @@
 // create NO ledger entry, filters API == DB == display == export.
 // Real HTTP against $API_BASE + direct DB via $A2_DB_URL.
 import { Client } from 'pg';
+// pg ships no types and @types/pg is not installed: the slice of
+// the client these suites use, typed explicitly.
+interface PgClient {
+  connect(): Promise<void>;
+  query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  end(): Promise<void>;
+}
+const PgClientCtor = Client as unknown as new (config: {
+  connectionString?: string;
+}) => PgClient;
 
 jest.setTimeout(180000);
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  adRevenue: number;
+  ads: ApiRow[];
+  all: string;
+  amount: number;
+  arrayBuffer: string;
+  body: string;
+  c: number;
+  code: string;
+  connect: string;
+  count: number;
+  csv: string;
+  end: string;
+  id: string;
+  items: ApiRow[];
+  kind: string;
+  lines: ApiRow[];
+  over: string;
+  owner: ApiRow;
+  packages: ApiRow[];
+  price: number;
+  query: string;
+  revenuePaidTotal: number;
+  round: string;
+  rows: ApiRow[];
+  s: number;
+  setTimeout: string;
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+  totals: ApiRow;
+  truncated: boolean;
+  txt: string;
+  xlsx: string;
+}
+function rowsOf(body: ApiRow): ApiRow[] {
+  return body as unknown as ApiRow[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -23,11 +77,11 @@ async function req(
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
   const txt = await res.text();
-  let body: any;
+  let body: ApiRow;
   try {
-    body = JSON.parse(txt);
+    body = JSON.parse(txt) as ApiRow;
   } catch {
-    body = txt;
+    body = txt as unknown as ApiRow;
   }
   return { status: res.status, body, txt };
 }
@@ -45,26 +99,26 @@ async function freshUser() {
     code: reg.body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: reg.body.id as string, phone, token: v.body.token as string };
+  return { id: reg.body.id, phone, token: v.body.token };
 }
 
 describe('A2 reverify ads/ledger/filters', () => {
   let admin = '';
-  let restCat: any;
-  let db: Client;
+  let restCat: ApiRow;
+  let db: PgClient;
   const ledgerCount = async (adId?: string) => {
     const r = adId
-      ? await db.query(
+      ? await db.query<{ c: number; s: number }>(
           'SELECT count(*)::int c, coalesce(sum(amount),0)::float s FROM ad_payments WHERE "adId"=$1',
           [adId],
         )
-      : await db.query(
+      : await db.query<{ c: number; s: number }>(
           'SELECT count(*)::int c, coalesce(sum(amount),0)::float s FROM ad_payments',
         );
-    return r.rows[0] as { c: number; s: number };
+    return r.rows[0];
   };
   beforeAll(async () => {
-    db = new Client({ connectionString: process.env.A2_DB_URL });
+    db = new PgClientCtor({ connectionString: process.env.A2_DB_URL });
     await db.connect();
     const login = await req('POST', '/auth/login', undefined, {
       phone: '01000000000',
@@ -73,7 +127,9 @@ describe('A2 reverify ads/ledger/filters', () => {
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
     const cats = await req('GET', '/categories', admin);
-    restCat = cats.body.find((c: any) => c.slug === 'restaurants');
+    restCat = rowsOf(cats.body).find(
+      (c: ApiRow) => c.slug === 'restaurants',
+    ) as ApiRow;
     expect(restCat).toBeTruthy();
   });
   afterAll(async () => {
@@ -103,9 +159,12 @@ describe('A2 reverify ads/ledger/filters', () => {
       admin,
       { days: 30 },
     );
-    return { id: cv.body.id as string, owner };
+    return { id: cv.body.id, owner };
   }
-  async function makeAd(v: any, over: Record<string, unknown> = {}) {
+  async function makeAd(
+    v: { id: string; owner: { id: string; phone: string; token: string } },
+    over: Record<string, unknown> = {},
+  ) {
     const pkgs = await req('GET', '/ads/packages', admin);
     const price = Number(pkgs.body.packages[0].price);
     const ad = await req('POST', '/ads', v.owner.token, {
@@ -123,7 +182,7 @@ describe('A2 reverify ads/ledger/filters', () => {
   const serves = async (adId: string) => {
     const r = await req('GET', '/ads/active?limit=500', admin);
     const arr = Array.isArray(r.body) ? r.body : (r.body.ads ?? []);
-    return arr.some((a: any) => a.id === adId);
+    return arr.some((a: ApiRow) => a.id === adId);
   };
 
   it('negative ads: underpaid/unpaid/no-receipt approval rejected, no serve, no ledger', async () => {
@@ -134,7 +193,7 @@ describe('A2 reverify ads/ledger/filters', () => {
       { receiptNumber: '' },
       { paidAmount: null },
     ]) {
-      const { ad } = await makeAd(v, over as any);
+      const { ad } = await makeAd(v, over);
       if (![200, 201].includes(ad.status)) continue; // creation itself rejected = also safe
       const ap = await req('POST', `/ads/${ad.body.id}/review`, admin, {
         status: 'approved',
@@ -213,7 +272,7 @@ describe('A2 reverify ads/ledger/filters', () => {
     expect(after.s).toBeCloseTo(before.s, 2);
     // report revenue includes exactly this one entry once
     const rep = await req('GET', '/ads/report', admin);
-    const dbLive = await db.query(
+    const dbLive = await db.query<{ s: number }>(
       `SELECT coalesce(sum(p.amount),0)::float s FROM ad_payments p
        JOIN ad_campaigns a ON a.id::text=p."adId" WHERE a.status IN ('approved','stopped')`,
     );
@@ -265,14 +324,14 @@ describe('A2 reverify ads/ledger/filters', () => {
       const led = await req('GET', '/finance/ledger' + f, admin);
       const adSum = r2(
         (led.body.items ?? [])
-          .filter((i: any) => i.kind === 'ad')
-          .reduce((a: number, i: any) => a + Number(i.amount), 0),
+          .filter((i: ApiRow) => i.kind === 'ad')
+          .reduce((a: number, i: ApiRow) => a + Number(i.amount), 0),
       );
       if (!led.body.truncated)
         expect(adSum).toBe(r2(rep.body.totals.adRevenue));
       if (f.includes(v.id) || f.includes(v.owner.id)) {
         expect(r2(rep.body.totals.adRevenue)).toBe(r2(price));
-        const dbSum = await db.query(
+        const dbSum = await db.query<{ s: number }>(
           'SELECT coalesce(sum(amount),0)::float s FROM ad_payments WHERE "vendorId"=$1',
           [v.id],
         );

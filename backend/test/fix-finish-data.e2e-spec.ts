@@ -7,11 +7,42 @@
 // like app.e2e-spec.ts. No seed/reset calls here: every test creates
 // its own fresh customer / plan / orders, so it is safe to run alongside
 // the other e2e specs.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  body: string;
+  bookingNumber: string;
+  cashOnDeliveryFee: number;
+  code: string;
+  deliveryFee: number;
+  deliveryType: string;
+  discount: number;
+  e2e: string;
+  fee: number;
+  id: string;
+  isPickup: boolean;
+  items: ApiRow[];
+  itemsAmount: number;
+  nameAr: string;
+  orderNumber: string;
+  payableTotal: number;
+  rows: ApiRow[];
+  status: string;
+  subtotal: number;
+  token: string;
+  total: number;
+  ts: ApiRow;
+  type: string;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -19,7 +50,7 @@ async function getAuth(path: string, token: string) {
   const res = await fetch(BASE + path, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -37,7 +68,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -51,7 +82,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -78,7 +109,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -88,20 +119,22 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001', seedPassword());
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  ) as ApiRow;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiRow[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  ) as ApiRow;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -130,7 +163,7 @@ async function poolTasks(owner: string) {
   expect(status).toBe(200);
   const list = Array.isArray(body) ? body : (body.items ?? body.rows ?? []);
   expect(Array.isArray(list)).toBe(true);
-  return list as any[];
+  return list as unknown as ApiRow[];
 }
 
 function tomorrowStr(): string {
@@ -148,7 +181,7 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     });
     expect([200, 201]).toContain(created.status);
     expect(created.body.id).toBeTruthy();
-    const planId = created.body.id as string;
+    const planId = created.body.id;
     // Unknown UUID vendor — the old code created the row (201).
     const ghost = await req(
       'POST',
@@ -170,7 +203,9 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     // GET /subscriptions/plans is authed — the bare get() 401s.
     const plans = await getAuth('/subscriptions/plans', admin);
     expect(plans.status).toBe(200);
-    const mine = (plans.body as any[]).filter((p) => p.nameAr === planName);
+    const mine = (plans.body as unknown as ApiRow[]).filter(
+      (p) => p.nameAr === planName,
+    );
     expect(mine.length).toBe(1);
   }, 30000);
 
@@ -233,13 +268,15 @@ describe('Finish-line DATA — orphan rows, duplicate packages, fee-0 tasks, amo
     // The MAIN seed's field vendor (not the demo seed's «ملعب تجريبي»,
     // which only exists after POST /admin/seed-demo): «ملعب النجوم
     // الخماسي», 150/hr, working hours 09:00–23:00, Vodafone wallet set.
-    const vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('ملعب النجوم'),
-    );
+    const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+      v.nameAr.includes('ملعب النجوم'),
+    ) as ApiRow;
     expect(vendor).toBeTruthy();
     const resources = await get(`/resources?vendorId=${vendor.id}`);
     expect(resources.status).toBe(200);
-    const resource = (resources.body as any[]).find((r) => r.type === 'field');
+    const resource = (resources.body as unknown as ApiRow[]).find(
+      (r) => r.type === 'field',
+    ) as ApiRow;
     expect(resource).toBeTruthy();
     // 14:00 tomorrow: the seed's own bookings are dated today, so
     // tomorrow is free; working hours are 09:00–23:00.

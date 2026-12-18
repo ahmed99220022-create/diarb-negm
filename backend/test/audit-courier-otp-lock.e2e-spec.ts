@@ -7,6 +7,32 @@
 // تسليم قائم idempotent بلا إشعارات مكررة، وانتقالات المراحل
 // مطالبة ذرية (ضغطتان متزامنتان = انتقال واحد وإشعار واحد).
 // Real HTTP against $API_BASE, seeded DB.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  all: string;
+  body: string;
+  bodyAr: string;
+  code: string;
+  customer: string;
+  data: ApiRow;
+  deliveryCode: string | null;
+  deliveryCodeLocked: boolean;
+  deliveryCodeSet: boolean;
+  deliveryId: string;
+  handoverPending: boolean;
+  id: string;
+  nameAr: string;
+  orderId: string;
+  setTimeout: string;
+  status: string;
+  title: string;
+  titleAr: string;
+  token: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -23,7 +49,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
@@ -36,7 +62,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function seedLogin(phone: string): Promise<string> {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -46,7 +72,7 @@ async function seedLogin(phone: string): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -63,7 +89,7 @@ async function freshCustomer() {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function freshCourier() {
@@ -86,17 +112,19 @@ async function freshCourier() {
     availability: 'available',
   });
   expect([200, 201]).toContain(av.status);
-  return { ...customer, courierId: body.id as string };
+  return { ...customer, courierId: body.id };
 }
 
 async function jobAtHandover() {
   const vendors = await get('/vendors');
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  ) as ApiRow;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiRow[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  ) as ApiRow;
   expect(product).toBeTruthy();
   const customer = await freshCustomer();
   const courier = await freshCourier();
@@ -116,7 +144,9 @@ async function jobAtHandover() {
   expect([200, 201]).toContain(acc0.status);
   const admin = await ownerToken();
   const pool = await req('GET', '/deliveries/pool', admin);
-  const delivery = (pool.body as any[]).find((d) => d.orderId === order.id);
+  const delivery = (pool.body as unknown as ApiRow[]).find(
+    (d) => d.orderId === order.id,
+  ) as ApiRow;
   expect(delivery).toBeTruthy();
   const acc = await req(
     'POST',
@@ -130,7 +160,9 @@ async function jobAtHandover() {
 async function customerRow(customerToken: string, deliveryId: string) {
   const mine = await get('/deliveries/my-orders', customerToken);
   expect(mine.status).toBe(200);
-  const row = (mine.body as any[]).find((d) => d.id === deliveryId);
+  const row = (mine.body as unknown as ApiRow[]).find(
+    (d) => d.id === deliveryId,
+  ) as ApiRow;
   expect(row).toBeTruthy();
   return row;
 }
@@ -138,9 +170,9 @@ async function customerRow(customerToken: string, deliveryId: string) {
 async function notificationsOf(token: string) {
   const r = await get('/notifications?limit=200', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return r.body as unknown as ApiRow[];
 }
-const notifText = (n: any) =>
+const notifText = (n: ApiRow) =>
   `${n.titleAr ?? n.title ?? ''} ${n.bodyAr ?? n.body ?? ''}`;
 
 describe('تدقيق المندوب: قفل كود التسليم وضغطة «تم التسليم» المكررة', () => {

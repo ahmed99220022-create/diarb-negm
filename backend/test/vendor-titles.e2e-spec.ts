@@ -5,6 +5,37 @@
 // server-computed ownerTitle on GET /vendors (per category × gender),
 // bookingsCounts rows + CSV header fix, user details, and the
 // notify-time titles in live bell bodies (new order + receipt confirm).
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  body: string;
+  bodyAr: string;
+  categoryId: string;
+  code: string;
+  csv: string;
+  customerTitle: string;
+  data: ApiRow;
+  gender: string | null;
+  id: string;
+  merchantTitle: string;
+  nameAr: string;
+  not: string;
+  orderNumber: string;
+  ownerId: string;
+  ownerTitle: string | null;
+  phone: string;
+  rows: ApiRow[];
+  setTimeout: string;
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+  type: string;
+  user: ApiRow;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -22,7 +53,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 async function reqText(method: string, path: string, token?: string) {
@@ -52,7 +83,7 @@ async function ownerToken(): Promise<string> {
     password: ownerPassword(),
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function loginAs(phone: string, pw?: string): Promise<string> {
   const { status, body } = await req('POST', '/auth/login', undefined, {
@@ -60,7 +91,7 @@ async function loginAs(phone: string, pw?: string): Promise<string> {
     password: pw ?? seedPassword(),
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -86,17 +117,19 @@ async function freshCustomer(gender?: string) {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { phone, id: body.id as string, token: v.body.token as string };
+  return { phone, id: body.id, token: v.body.token };
 }
 
 async function seedVendorsBySlug() {
   const cats = await get('/categories');
   expect(cats.status).toBe(200);
-  const slugById = new Map((cats.body as any[]).map((c) => [c.id, c.slug]));
+  const slugById = new Map(
+    (cats.body as unknown as ApiRow[]).map((c) => [c.id, c.slug]),
+  );
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const bySlug = new Map<string, any>();
-  for (const v of vendors.body as any[]) {
+  const bySlug = new Map<string, ApiRow>();
+  for (const v of vendors.body as unknown as ApiRow[]) {
     const slug = slugById.get(v.categoryId);
     if (slug && !bySlug.has(slug)) bySlug.set(slug, v);
   }
@@ -156,7 +189,9 @@ describe('vendor titles: gender field', () => {
     // The directory list carries gender (the frontend's join source).
     const list = await get('/admin/users', owner);
     expect(list.status).toBe(200);
-    const row = (list.body as any[]).find((u) => u.id === c.id);
+    const row = (list.body as unknown as ApiRow[]).find(
+      (u) => u.id === c.id,
+    ) as ApiRow;
     expect(row).toBeTruthy();
     expect(row.gender).toBe('female');
     // The user file carries gender + per-vendor ownerTitle.
@@ -170,9 +205,9 @@ describe('vendor titles: server-computed ownerTitle', () => {
   it('per-category titles follow the owner gender; unknown gender -> null (neutral fallback)', async () => {
     const owner = await ownerToken();
     const bySlug = await seedVendorsBySlug();
-    const restaurant = bySlug.get('restaurants');
-    const doctors = bySlug.get('doctors');
-    const education = bySlug.get('education');
+    const restaurant = bySlug.get('restaurants') as ApiRow;
+    const doctors = bySlug.get('doctors') as ApiRow;
+    const education = bySlug.get('education') as ApiRow;
     expect(restaurant).toBeTruthy();
     expect(doctors).toBeTruthy();
     expect(education).toBeTruthy();
@@ -211,7 +246,9 @@ describe('vendor titles: server-computed ownerTitle', () => {
     );
     // The list read carries the same titles.
     const list = await get('/vendors');
-    const listRest = (list.body as any[]).find((v) => v.id === restaurant.id);
+    const listRest = (list.body as unknown as ApiRow[]).find(
+      (v) => v.id === restaurant.id,
+    ) as ApiRow;
     expect(listRest.ownerTitle).toBe('التاجر');
   });
 
@@ -220,7 +257,7 @@ describe('vendor titles: server-computed ownerTitle', () => {
     const rep = await get('/admin/reports/bookings-counts', owner);
     expect(rep.status).toBe(200);
     expect(Array.isArray(rep.body.rows)).toBe(true);
-    for (const row of rep.body.rows as any[]) {
+    for (const row of rep.body.rows) {
       expect('ownerTitle' in row).toBe(true);
     }
     const csv = await reqText(
@@ -251,10 +288,9 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     // methods (or no products) and the vodafone_cash order below 400s.
     // The fixture always carries products + a Vodafone wallet.
     const allVendors = await get('/vendors');
-    const restaurant =
-      (allVendors.body as any[]).find(
-        (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
-      ) ?? bySlug.get('restaurants');
+    const restaurant = ((allVendors.body as unknown as ApiRow[]).find(
+      (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
+    ) ?? bySlug.get('restaurants')) as ApiRow;
     expect(restaurant).toBeTruthy();
     // Restaurant owner male -> «التاجر».
     await req('PATCH', `/admin/users/${restaurant.ownerId}`, owner, {
@@ -262,7 +298,7 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     });
     const prods = await get(`/vendors/${restaurant.id}/products`);
     expect(prods.status).toBe(200);
-    const meal = (prods.body as any[])[0];
+    const meal = (prods.body as unknown as ApiRow[])[0];
     expect(meal).toBeTruthy();
     // Female customer places an order.
     const cust = await freshCustomer('female');
@@ -274,14 +310,14 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
       deliveryType: 'delivery',
     });
     expect(o.status).toBe(201);
-    const order = o.body as any;
+    const order = o.body;
     expect(order.customerTitle).toBeTruthy();
     expect(order.customerTitle.startsWith('السيدة ')).toBe(true);
     // Vendor bell: «طلب جديد من «السيدة …»».
     const users = await get('/admin/users', owner);
-    const vOwner = (users.body as any[]).find(
+    const vOwner = (users.body as unknown as ApiRow[]).find(
       (u) => u.id === restaurant.ownerId,
-    );
+    ) as ApiRow;
     expect(vOwner).toBeTruthy();
     let vTok: string;
     try {
@@ -291,11 +327,11 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     }
     const vbell = await get('/notifications?limit=100', vTok);
     expect(vbell.status).toBe(200);
-    const newOrder = (vbell.body as any[]).find(
+    const newOrder = (vbell.body as unknown as ApiRow[]).find(
       (n) =>
         n.type === 'order' &&
         String(n.bodyAr || '').includes(order.orderNumber),
-    );
+    ) as ApiRow;
     expect(newOrder).toBeTruthy();
     expect(String(newOrder.bodyAr)).toContain('السيدة');
     expect(String(newOrder.data?.customerTitle || '')).toContain('السيدة');
@@ -316,11 +352,11 @@ describe('vendor titles: notify-time titles in live bell bodies', () => {
     expect([200, 201]).toContain(c.status);
     const cbell = await get('/notifications?limit=100', cust.token);
     expect(cbell.status).toBe(200);
-    const confirmed = (cbell.body as any[]).find(
+    const confirmed = (cbell.body as unknown as ApiRow[]).find(
       (n) =>
         String(n.bodyAr || '').includes('استلم مبلغ الطلب') &&
         String(n.bodyAr || '').includes(order.orderNumber),
-    );
+    ) as ApiRow;
     expect(confirmed).toBeTruthy();
     expect(String(confirmed.bodyAr)).toContain('التاجر');
     expect(String(confirmed.data?.merchantTitle || '')).toBe('التاجر');

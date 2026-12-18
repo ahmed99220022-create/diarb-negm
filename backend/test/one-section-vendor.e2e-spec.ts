@@ -17,6 +17,29 @@
 //   T8  sponsored campaign targeting another section -> 400;
 //       own section -> 201 (listings stay exempt — see gate comment)
 //   T9  grant sell in 2 sections -> 400; 1 section -> 200
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  body: string;
+  categoryIds: string[];
+  commissionPercent: string;
+  e2e: string;
+  id: string;
+  message: string;
+  nameAr: string;
+  revenueModel: string;
+  setTimeout: string;
+  slug: string;
+  status: string;
+  subscription: ApiRow;
+  token: string;
+  ts: string;
+  vendor: ApiRow;
+  vendorIds: string[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -34,7 +57,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -51,7 +74,7 @@ async function loginAs(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -63,7 +86,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 describe('one section per vendor (Ahmed 2026-12-09)', () => {
@@ -71,8 +94,8 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
   let owner: string;
   let customerId: string;
   const cats: Record<string, string> = {};
-  let restVendor: any;
-  let restProduct: any;
+  let restVendor: ApiRow;
+  let restProduct: ApiRow;
   const createdAdIds: string[] = [];
 
   beforeAll(async () => {
@@ -80,11 +103,11 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
     owner = await ownerToken();
     const me = await req('GET', '/auth/me', customer);
     expect(me.status).toBe(200);
-    customerId = (me.body as any).id;
+    customerId = me.body.id;
     expect(customerId).toBeTruthy();
     const catsRes = await req('GET', '/categories', customer);
     expect(catsRes.status).toBe(200);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of catsRes.body as unknown as ApiRow[]) cats[c.slug] = c.id;
     for (const s of [
       'restaurants',
       'cars',
@@ -113,10 +136,10 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
-    expect((body as any).id).toBeTruthy();
+    expect(body.id).toBeTruthy();
     // الحالة الافتراضية للطلب الجديد: pending — بانتظار موافقة المالك.
-    expect((body as any).status).toBe('pending');
-    return body as any;
+    expect(body.status).toBe('pending');
+    return body;
   }
 
   // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تاجر
@@ -145,14 +168,14 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       commissionPercent: 0,
     });
     expect(res.status).toBe(400);
-    expect(String((res.body as any).message || '')).toContain('قسم واحد');
+    expect(String(res.body.message || '')).toContain('قسم واحد');
     const after = await req('GET', `/vendors/${v.id}`, owner);
-    expect((after.body as any).status).toBe('pending');
+    expect(after.body.status).toBe('pending');
     // لا صف أخ: مفيش تاجر تاني بنفس الاسم في قسم السيارات.
     const list = await req('GET', '/vendors', owner);
     expect(list.status).toBe(200);
-    const twins = (list.body as any[]).filter(
-      (x: any) => x.nameAr === 'مطعم القسم الواحد — اختبار 1',
+    const twins = (list.body as unknown as ApiRow[]).filter(
+      (x: ApiRow) => x.nameAr === 'مطعم القسم الواحد — اختبار 1',
     );
     expect(twins.length).toBe(1);
   });
@@ -169,10 +192,10 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       commissionPercent: 0,
     });
     expect([200, 201]).toContain(res.status);
-    expect((res.body as any).vendor.status).toBe('approved');
-    expect((res.body as any).vendor.revenueModel).toBe('subscription');
-    expect((res.body as any).subscription).toBeTruthy();
-    restVendor = (res.body as any).vendor;
+    expect(res.body.vendor.status).toBe('approved');
+    expect(res.body.vendor.revenueModel).toBe('subscription');
+    expect(res.body.subscription).toBeTruthy();
+    restVendor = res.body.vendor;
     await allowFirstListing(restVendor.id);
   });
 
@@ -199,9 +222,9 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       commissionPercent: 5,
     });
     expect([200, 201]).toContain(res.status);
-    expect((res.body as any).vendor.revenueModel).toBe('both');
-    expect(Number((res.body as any).vendor.commissionPercent)).toBe(5);
-    expect((res.body as any).subscription).toBeTruthy();
+    expect(res.body.vendor.revenueModel).toBe('both');
+    expect(Number(res.body.vendor.commissionPercent)).toBe(5);
+    expect(res.body.subscription).toBeTruthy();
   });
 
   it('T5 — product in another section -> 400; own section -> 201', async () => {
@@ -282,7 +305,7 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       targetSectionId: cats['restaurants'],
     });
     expect([200, 201]).toContain(right.status);
-    createdAdIds.push((right.body as any).id);
+    createdAdIds.push(right.body.id);
   });
 
   it('T9 — grant sell in 2 sections -> 400; 1 section -> 200', async () => {
@@ -296,7 +319,7 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
       categoryId: cats['fashion'],
     });
     expect([200, 201]).toContain(one.status);
-    expect(((one.body as any).vendorIds as any[]).length).toBe(1);
-    expect(((one.body as any).categoryIds as any[]).length).toBe(1);
+    expect(one.body.vendorIds.length).toBe(1);
+    expect(one.body.categoryIds.length).toBe(1);
   });
 });

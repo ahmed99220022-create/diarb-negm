@@ -11,6 +11,46 @@
 // بعد دقيقتين، ثم انتظار ~150 ثانية وتشغيل المسح اليدوي (زر المالك).
 // مهمة الفاصلة (15 دقيقة) قد تولّد المسودة أولًا، فالفحص يعتمد على
 // قائمة المسودات والإشعارات (لا على عدّاد تقرير المسح).
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  DateTimeFormat: string;
+  base: string;
+  body: string;
+  bodyAr: string;
+  code: string;
+  confirmedOrderId: string;
+  createdAt: string;
+  dayNameAr: string;
+  dayOfWeek: string;
+  draft: ApiRow;
+  e2e: string;
+  errors: string;
+  expiresAt: string;
+  formatToParts: string;
+  generated: string;
+  getTime: string;
+  id: string;
+  nameAr: string;
+  nextRunAt: string;
+  order: string;
+  paymentStatus: string;
+  price: number;
+  recurringOrderId: string;
+  setTimeout: string;
+  status: string;
+  subtotal: number;
+  timeOfDay: string;
+  token: string;
+  total: number;
+  ts: string;
+  type: string;
+  value: string;
+  vendorName: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(400000);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -29,7 +69,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 async function get(path: string, token?: string) {
@@ -47,7 +87,7 @@ async function ownerToken(): Promise<string> {
     password: ownerPassword(),
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 let phoneSeq = 0;
 async function freshCustomer() {
@@ -65,18 +105,20 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { phone, token: v.body.token as string };
+  return { phone, token: v.body.token };
 }
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  ) as ApiRow;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiRow[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  ) as ApiRow;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -179,9 +221,9 @@ describe('recurring-orders: اشتراك الطلب الأسبوعي', () => {
     // قوائمي: يظهر لي، ولا يظهر لعميل آخر (403 على القراءة والإلغاء).
     const mine = await get('/recurring-orders/mine', customer.token);
     expect(mine.status).toBe(200);
-    expect((mine.body as any[]).some((s) => s.id === created.body.id)).toBe(
-      true,
-    );
+    expect(
+      (mine.body as unknown as ApiRow[]).some((s) => s.id === created.body.id),
+    ).toBe(true);
     expect(
       (await get(`/recurring-orders/${created.body.id}`, other.token)).status,
     ).toBe(403);
@@ -198,7 +240,7 @@ describe('recurring-orders: اشتراك الطلب الأسبوعي', () => {
     // بلا تأكيد: لا طلبات إطلاقًا لهذا العميل.
     const orders = await get('/orders/mine', customer.token);
     expect(orders.status).toBe(200);
-    expect((orders.body as any[]).length).toBe(0);
+    expect((orders.body as unknown as ApiRow[]).length).toBe(0);
     // تنظيف: إلغاء الاشتراك حتى لا يولّد مسودات في اختبارات لاحقة.
     const cancelled = await req(
       'PATCH',
@@ -257,8 +299,8 @@ describe('recurring-orders: اشتراك الطلب الأسبوعي', () => {
     // مسودة واحدة فقط (لأ): مسعّرة من الأسعار الحية، وتنتهي بعد 12 ساعة.
     const drafts = await get('/recurring-orders/drafts/mine', customer.token);
     expect(drafts.status).toBe(200);
-    expect(drafts.body as any[]).toHaveLength(1);
-    const draft = (drafts.body as any[])[0];
+    expect(drafts.body as unknown as ApiRow[]).toHaveLength(1);
+    const draft = (drafts.body as unknown as ApiRow[])[0];
     expect(draft.recurringOrderId).toBe(subA.body.id);
     expect(draft.status).toBe('pending');
     expect(Number(draft.subtotal)).toBe(price * 2);
@@ -270,9 +312,9 @@ describe('recurring-orders: اشتراك الطلب الأسبوعي', () => {
     // إشعار التأكيد وصل للعميل.
     const notifs = await get('/notifications?limit=50', customer.token);
     expect(notifs.status).toBe(200);
-    const note = (notifs.body as any[]).find(
+    const note = (notifs.body as unknown as ApiRow[]).find(
       (n) => n.type === 'recurring-order' && String(n.bodyAr).includes('جاهز'),
-    );
+    ) as ApiRow;
     expect(note).toBeTruthy();
     // قاعدة الفلوس: رغم التوليد، لا طلب إطلاقًا قبل التأكيد.
     expect((await get('/orders/mine', customer.token)).body).toEqual([]);
@@ -298,8 +340,8 @@ describe('recurring-orders: اشتراك الطلب الأسبوعي', () => {
     expect(confirmed.body.draft.status).toBe('confirmed');
     expect(confirmed.body.order).toBeTruthy();
     const orders = await get('/orders/mine', customer.token);
-    expect(orders.body as any[]).toHaveLength(1);
-    const order = (orders.body as any[])[0];
+    expect(orders.body as unknown as ApiRow[]).toHaveLength(1);
+    const order = (orders.body as unknown as ApiRow[])[0];
     expect(order.id).toBe(confirmed.body.draft.confirmedOrderId);
     expect(Number(order.total)).toBe(price * 2);
     expect(order.paymentStatus).toBe('pending_cod');

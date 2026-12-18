@@ -3,11 +3,44 @@
 // F-A3 مستحق معلّق سطر منفصل + C2 تسميات الإيراد +
 // قرار 5 العمولة على المحصّل بس + قرار 6 تأكيد الإيصال
 // للمالك/التاجر بس (بلا كود — إثبات سلوك فقط).
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  amount: number;
+  body: string;
+  code: string;
+  commissions: number;
+  csv: string;
+  floor: string;
+  id: string;
+  nameAr: string;
+  not: string;
+  note: string;
+  onlinePayableTotal: number;
+  owed: number;
+  ownerToken: string;
+  paymentStatus: string;
+  pendingOwed: number;
+  phone: string;
+  product: ApiRow;
+  random: string;
+  refunds: number;
+  refundsOwed: number;
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+  totals: ApiRow;
+  vendors: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -25,7 +58,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -39,7 +72,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -55,7 +88,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -75,7 +108,7 @@ async function freshUser() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 async function login(phone: string): Promise<string> {
@@ -85,7 +118,7 @@ async function login(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -95,20 +128,28 @@ function uniqName(prefix: string) {
 
 describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / receipt-confirmation', () => {
   let admin: string;
-  let govCat: any;
-  let newsCat: any;
-  let estateCat: any;
-  let restCat: any;
+  let govCat: ApiRow;
+  let newsCat: ApiRow;
+  let estateCat: ApiRow;
+  let restCat: ApiRow;
   let customer: { token: string };
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    govCat = (cats.body as any[]).find((c) => c.slug === 'government');
-    newsCat = (cats.body as any[]).find((c) => c.slug === 'news');
-    estateCat = (cats.body as any[]).find((c) => c.slug === 'real-estate');
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    govCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'government',
+    ) as ApiRow;
+    newsCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'news',
+    ) as ApiRow;
+    estateCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'real-estate',
+    ) as ApiRow;
+    restCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'restaurants',
+    ) as ApiRow;
     expect(govCat).toBeTruthy();
     expect(newsCat).toBeTruthy();
     expect(estateCat).toBeTruthy();
@@ -120,7 +161,9 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     const list = await req('GET', '/vendors', admin);
     expect(list.status).toBe(200);
     const rows = Array.isArray(list.body) ? list.body : list.body.vendors;
-    const v = (rows as any[]).find((row) => row.nameAr === nameAr);
+    const v = (rows as unknown as ApiRow[]).find(
+      (row) => row.nameAr === nameAr,
+    ) as ApiRow;
     expect(v).toBeTruthy();
     return v;
   }
@@ -154,7 +197,7 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     return body;
   }
 
-  async function payOrder(order: any, vendorOwnerToken: string) {
+  async function payOrder(order: ApiRow, vendorOwnerToken: string) {
     const sub = await req(
       'POST',
       `/orders/${order.id}/receipt`,

@@ -3,6 +3,24 @@
 // تتمنع خادميًا مع شرح خطوات طلب التاجر، إشعار الرد يوصل للمعلن،
 // بعد تفعيل التاجر يكمل بلا حد، عميل آخر عدّاده مستقل، وفئات خارج
 // النطاق لا تتأثر. العدّاد مشترك بين الفئتين (مرتين إجمالًا).
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  body: string;
+  bodyAr: string;
+  code: string;
+  error: string;
+  id: string;
+  message: string;
+  phone: string;
+  slug: string;
+  status: string;
+  titleAr: string;
+  token: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -19,7 +37,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
@@ -31,7 +49,7 @@ async function login(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 async function ownerToken(): Promise<string> {
   const pw = process.env.OWNER_PASSWORD;
@@ -55,23 +73,27 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 const uniq = (b: string) => `${b} FREE2 ${Date.now()}-${phoneSeq++}`;
 
 describe('Free listings two rule — estate + used car, then vendor request (Ahmed 2026-12-11)', () => {
   let admin: string;
-  let estateCat: any;
-  let carsCat: any;
+  let estateCat: ApiRow;
+  let carsCat: ApiRow;
   const createdAdIds: string[] = [];
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    estateCat = (cats.body as any[]).find((c) => c.slug === 'real-estate');
-    carsCat = (cats.body as any[]).find((c) => c.slug === 'cars');
+    estateCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'real-estate',
+    ) as ApiRow;
+    carsCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'cars',
+    ) as ApiRow;
     expect(estateCat).toBeTruthy();
     expect(carsCat).toBeTruthy();
   });
@@ -145,11 +167,13 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
     });
     expect([200, 201]).toContain(rev.status);
     const active = await get('/ads/active');
-    expect((active.body as any[]).some((a) => a.id === a1.body.id)).toBe(true);
+    expect(
+      (active.body as unknown as ApiRow[]).some((a) => a.id === a1.body.id),
+    ).toBe(true);
     const notifs = await get('/notifications?limit=100', cust.token);
     expect(notifs.status).toBe(200);
     expect(
-      (notifs.body as any[]).some((n) =>
+      (notifs.body as unknown as ApiRow[]).some((n) =>
         String(n.titleAr).includes('تمت الموافقة على إعلانك'),
       ),
     ).toBe(true);
@@ -162,7 +186,7 @@ describe('Free listings two rule — estate + used car, then vendor request (Ahm
     expect([200, 201]).toContain(reply.status);
     const notifs2 = await get('/notifications?limit=100', cust.token);
     expect(
-      (notifs2.body as any[]).some(
+      (notifs2.body as unknown as ApiRow[]).some(
         (n) =>
           String(n.titleAr).includes('رد جديد على إعلانك') &&
           String(n.bodyAr).includes('مهتم بالشقة'),

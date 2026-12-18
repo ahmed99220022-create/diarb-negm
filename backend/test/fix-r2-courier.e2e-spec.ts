@@ -19,13 +19,39 @@
 // D10 — repeated admin reset -> login cycles with the returned temp
 // password, plus phone-variant logins (spaces / +20 / 20 prefixes)
 // after the login() normalisation fix.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  body: string;
+  code: string;
+  coverageAreas: string[];
+  customer: string;
+  e2e: string;
+  id: string;
+  mustChangePassword: boolean;
+  nameAr: string;
+  orderId: string;
+  orderNumber: string;
+  page: string;
+  phone: string;
+  spec: ApiRow;
+  status: string;
+  tempPassword: string;
+  ticketNumber: string;
+  token: string;
+  ts: ApiRow;
+  vehicleType: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -43,7 +69,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -57,7 +83,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -84,29 +110,21 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
-}
-
-async function seedLogin(phone: string, password: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone,
-    password,
-  });
-  expect([200, 201]).toContain(status);
-  expect(body.token).toBeTruthy();
-  return body.token as string;
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  ) as ApiRow;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiRow[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  ) as ApiRow;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -143,7 +161,7 @@ async function freshCourier() {
   expect(body.id).toBeTruthy();
   const ap = await req('PATCH', `/couriers/${body.id}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
-  return { ...customer, courierId: body.id as string };
+  return { ...customer, courierId: body.id };
 }
 
 describe('Fix round 2 — D4 support-ticket order/booking refs', () => {
@@ -303,7 +321,7 @@ describe('Fix round 2 — D10 temp-password reset/login cycles', () => {
         {},
       );
       expect([200, 201]).toContain(reset.status);
-      const temp = reset.body.tempPassword as string;
+      const temp = reset.body.tempPassword;
       expect(typeof temp).toBe('string');
       expect(temp.length).toBeGreaterThan(0);
       const login = await req('POST', '/auth/login', undefined, {
