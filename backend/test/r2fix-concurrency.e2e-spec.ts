@@ -18,6 +18,43 @@
 // vendor is a 409; a malformed key is a 400. Open requests share the
 // same contract.
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  body: ApiBody;
+  code: string;
+  courier: ApiBody;
+  data: ApiBody;
+  id: string;
+  invitationId: string;
+  items: ApiBody[];
+  length: number;
+  message: string;
+  name: string;
+  orderId: string;
+  phone: string;
+  role: string;
+  size: number;
+  slug: string;
+  status: string;
+  stock: number;
+  titleAr: string;
+  token: string;
+  userId: string;
+};
+// A locally built actor (fresh user/customer): identity fields are
+// always present, the rest of the API shape is not.
+type ApiEntity = Partial<ApiBody> &
+  Pick<ApiBody, 'id' | 'token' | 'phone' | 'name'>;
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -35,8 +72,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
@@ -47,7 +84,7 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshUser(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -64,30 +101,34 @@ async function freshUser(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
   };
 }
-async function bell(token: string) {
+async function bell(token: string): Promise<ApiBody[]> {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
+  return Array.isArray(r.body) ? r.body : (r.body.items ?? []);
 }
-const msgOf = (r: { body: any }) => String(r.body?.message ?? '');
+const msgOf = (r: { body: ApiBody }) => String(r.body?.message ?? '');
 
 describe('R2 F2 concurrency — invitation atomicity + order idempotency', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let shopOwner: any;
-  let shop: any;
-  let product: any;
-  let companyOwner: any;
-  let companyVendor: any;
-  let customer: any;
+  const cats: Record<string, string> = {};
+  let shopOwner: ApiEntity;
+  let shop: ApiBody;
+  let product: ApiBody;
+  let companyOwner: ApiEntity;
+  let companyVendor: ApiBody;
+  let customer: ApiEntity;
 
-  async function makeVendor(owner: any, slug: string, name: string) {
+  async function makeVendor(
+    owner: Pick<ApiBody, 'phone' | 'token'>,
+    slug: string,
+    name: string,
+  ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -111,7 +152,7 @@ describe('R2 F2 concurrency — invitation atomicity + order idempotency', () =>
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of catsRes.body as unknown as ApiBody[]) cats[c.slug] = c.id;
     shopOwner = await freshUser('صاحب نشاط اختبار التزامن الأول');
     shop = await makeVendor(
       shopOwner,
@@ -177,7 +218,7 @@ describe('R2 F2 concurrency — invitation atomicity + order idempotency', () =>
 
     const team = await req('GET', `/vendors/${shop.id}/team`, shopOwner.token);
     expect(
-      (team.body as any[]).filter((m) => m.userId === emp.id),
+      (team.body as unknown as ApiBody[]).filter((m) => m.userId === emp.id),
     ).toHaveLength(1);
     const ownerBell = await bell(shopOwner.token);
     expect(
@@ -247,7 +288,9 @@ describe('R2 F2 concurrency — invitation atomicity + order idempotency', () =>
       companyOwner.token,
     );
     expect(
-      (team.body as any[]).filter((m) => m.userId === courierUser.id),
+      (team.body as unknown as ApiBody[]).filter(
+        (m) => m.userId === courierUser.id,
+      ),
     ).toHaveLength(1);
     const ownerBell = await bell(companyOwner.token);
     expect(
@@ -285,7 +328,9 @@ describe('R2 F2 concurrency — invitation atomicity + order idempotency', () =>
     expect(losses).toHaveLength(5);
     for (const l of losses) expect(msgOf(l)).toContain('مرفوضة');
     const team = await req('GET', `/vendors/${shop.id}/team`, shopOwner.token);
-    expect((team.body as any[]).some((m) => m.userId === emp.id)).toBe(false);
+    expect(
+      (team.body as unknown as ApiBody[]).some((m) => m.userId === emp.id),
+    ).toBe(false);
     const ownerBell = await bell(shopOwner.token);
     expect(
       ownerBell.filter(
@@ -322,7 +367,9 @@ describe('R2 F2 concurrency — invitation atomicity + order idempotency', () =>
     expect(statuses.filter((st) => [200, 201].includes(st))).toHaveLength(1);
     expect(statuses.filter((st) => st === 409)).toHaveLength(1);
     const team = await req('GET', `/vendors/${shop.id}/team`, shopOwner.token);
-    const member = (team.body as any[]).some((m) => m.userId === emp.id);
+    const member = (team.body as unknown as ApiBody[]).some(
+      (m) => m.userId === emp.id,
+    );
     // Membership exists iff the accept won.
     expect(member).toBe([200, 201].includes(accept.status));
   });
@@ -339,11 +386,14 @@ describe('R2 F2 concurrency — invitation atomicity + order idempotency', () =>
   async function myOrderIds() {
     const r = await req('GET', '/orders?limit=200', customer.token);
     expect(r.status).toBe(200);
-    return (r.body as any[]).map((o) => o.id) as string[];
+    return (r.body as unknown as ApiBody[]).map((o) => o.id);
   }
   async function productStock() {
     const r = await req('GET', `/vendors/${shop.id}/products`, admin);
-    const row = (r.body as any[]).find((p) => p.id === product.id);
+    const row = must(
+      (r.body as unknown as ApiBody[]).find((p) => p.id === product.id),
+      'row',
+    );
     return Number(row.stock);
   }
 

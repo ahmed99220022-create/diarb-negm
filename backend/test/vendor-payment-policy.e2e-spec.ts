@@ -1,3 +1,49 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  balanceDue: number;
+  balanceMethod: string;
+  balancePaidAt: number;
+  balancePaidMethod: string;
+  body: ApiBody;
+  bookingNumber: string;
+  depositAmount: number;
+  depositPaid: number;
+  doctor: ApiBody;
+  field: ApiBody;
+  hall: ApiBody;
+  hold: number;
+  holdCash: number;
+  holdOnline: number;
+  id: string;
+  kind: string;
+  length: number;
+  lines: ApiBody[];
+  nameAr: string;
+  no: string;
+  paid: number;
+  paidAmount: number;
+  paidCash: number;
+  paidCashAmount: number;
+  paidOnline: number;
+  paidOnlineAmount: number;
+  paymentMode: string;
+  paymentStatus: string;
+  status: string;
+  table: ApiBody[];
+  token: string;
+  totalPrice: number;
+  vendorDepositAmount: number;
+  vendorId: string;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // قرار أحمد 2026-12-08 20:24 + 20:26 + 20:29 + 20:30 + 20:31 — يلغي
 // قاعدة «ملعب ودكتور = كامل إجباري» (فرع fix-field-booking-fullpay):
 // كل تاجر هو اللي يحدد سياسة الدفع بتاعته من 4 اختيارات —
@@ -52,7 +98,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -69,7 +115,7 @@ async function loginAs(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -81,7 +127,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 // تفاصيل الدفع الأصلية للتجار (من seed.ts — BOOKABLE_SEED_PAYMENTS):
@@ -101,7 +147,7 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
   let fieldOwner: string;
   let doctorOwner: string;
   let hallOwner: string;
-  let resources: Record<string, any>;
+  let resources: Record<string, ApiBody>;
   let vendorIds: Record<string, string>;
   const createdIds: string[] = [];
   const createdNos: string[] = [];
@@ -112,27 +158,39 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
     fieldOwner = await loginAs('01000000006');
     doctorOwner = await loginAs('01000000005');
     hallOwner = await loginAs('01000000011');
-    const byType: Record<string, any> = {};
+    const byType: Record<string, ApiBody[]> = {};
     for (const type of ['field', 'doctor', 'hall', 'table']) {
       const r = await req('GET', `/resources?type=${type}`, customer);
       expect(r.status).toBe(200);
       expect(Array.isArray(r.body)).toBe(true);
       expect(r.body.length).toBeGreaterThan(0);
-      byType[type] = r.body;
+      byType[type] = r.body as unknown as ApiBody[];
     }
     resources = {
-      field: byType.field.find(
-        (x: any) => x.nameAr === 'ملعب أكاديمية المستقبل',
+      field: must(
+        byType.field.find(
+          (x: ApiBody) => x.nameAr === 'ملعب أكاديمية المستقبل',
+        ),
+        'field',
       ),
-      doctor: byType.doctor.find(
-        (x: any) => x.nameAr === 'عيادة د. أحمد سامي — طب الأطفال',
+      doctor: must(
+        byType.doctor.find(
+          (x: ApiBody) => x.nameAr === 'عيادة د. أحمد سامي — طب الأطفال',
+        ),
+        'doctor',
       ),
-      hall: byType.hall.find((x: any) => x.nameAr === 'قاعة ليالينا للأفراح'),
-      table: byType.table.find(
-        (x: any) => x.nameAr === 'طاولة — مطعم دار الضيافة',
+      hall: must(
+        byType.hall.find((x: ApiBody) => x.nameAr === 'قاعة ليالينا للأفراح'),
+        'hall',
+      ),
+      table: must(
+        byType.table.find(
+          (x: ApiBody) => x.nameAr === 'طاولة — مطعم دار الضيافة',
+        ),
+        'table',
       ),
     };
-    for (const [type, res] of Object.entries(resources)) {
+    for (const res of Object.values(resources)) {
       expect(res).toBeTruthy();
     }
     vendorIds = {
@@ -200,8 +258,8 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
     expect(body.status).toBe(expectedStatus);
-    createdIds.push(body.id as string);
-    createdNos.push(body.bookingNumber as string);
+    createdIds.push(body.id);
+    createdNos.push(body.bookingNumber);
     return body;
   }
 
@@ -232,8 +290,11 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
       owner,
     );
     expect(rep.status).toBe(200);
-    const line = (rep.body.lines as any[]).find(
-      (l) => l.kind === 'booking' && l.no === bookingNumber,
+    const line = must(
+      rep.body.lines.find(
+        (l) => l.kind === 'booking' && l.no === bookingNumber,
+      ),
+      'line',
     );
     expect(line).toBeTruthy();
     return line;
@@ -562,7 +623,7 @@ describe('vendor payment policy (Ahmed 2026-12-08)', () => {
       owner,
     );
     expect(rep.status).toBe(200);
-    const mine = (rep.body.lines as any[]).filter(
+    const mine = rep.body.lines.filter(
       (l) => l.kind === 'booking' && createdNos.includes(l.no),
     );
     expect(mine.length).toBeGreaterThanOrEqual(5);

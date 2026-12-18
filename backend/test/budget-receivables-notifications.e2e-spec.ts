@@ -1,3 +1,75 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  Client: string;
+  DateTimeFormat: string;
+  action: string;
+  adRevenue: string;
+  amount: number;
+  asOf: string;
+  attempted: boolean;
+  bkStatus: string;
+  body: ApiBody;
+  bodyAr: string;
+  booking: string;
+  bookingNumber: string;
+  checked: number;
+  code: string;
+  commission: number;
+  costs: string;
+  created: ApiBody[];
+  createdCount: number;
+  data: ApiBody;
+  deliveryCode: string;
+  depositAmount: number;
+  details: ApiBody;
+  dueFromUs: ApiBody;
+  dueToUs: ApiBody;
+  employee: ApiBody;
+  employeeCommission: number;
+  failed: number;
+  id: string;
+  items: ApiBody[];
+  kind: string;
+  length: number;
+  level: string;
+  name: string;
+  nameAr: string;
+  onlinePayableTotal: number;
+  orderId: string;
+  orderNumber: string;
+  paymentStatus: string;
+  product: ApiBody;
+  profit: number;
+  push: ApiBody;
+  receivableId: string;
+  recipients: number;
+  ref: string;
+  refund: ApiBody;
+  refundRequestNumber: string;
+  requestNumber: string;
+  rowCount: number;
+  sent: number;
+  status: string;
+  subscribed: boolean;
+  subscription: string;
+  subscriptions: number;
+  titleAr: string;
+  token: string;
+  total: number;
+  totalPrice: number;
+  totals: ApiBody;
+  type: string;
+  vendor: ApiBody;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // إشعارات المستحقات (متابعة شريحة المستحقات — قاعدة الإشعارات العامة
 // Ahmed 2026-12-08 22:26: push + صف جرس لكل طرف معني).
 //
@@ -28,7 +100,7 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -46,7 +118,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -60,7 +132,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -87,7 +159,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string, phone };
+  return { id: body.id, token: v.body.token, phone };
 }
 
 async function seedLogin(phone: string, password: string): Promise<string> {
@@ -97,7 +169,7 @@ async function seedLogin(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 const vendorToken = () => seedLogin('01000000001', seedPassword());
@@ -106,13 +178,19 @@ const hallToken = () => seedLogin('01000000011', seedPassword());
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = must(
+    (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    ),
+    'vendor',
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = must(
+    (prods.body as unknown as ApiBody[]).find((p) => p.nameAr.includes('فراخ')),
+    'product',
+  );
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -179,8 +257,29 @@ function deadEndpoint(tag: string) {
 // createdAt): a fresh pending refund becomes overdue (age > 7 days).
 // Needs E2E_DB_* env (set by run-e2e.sh). The refund id comes from the
 // receivables item id (`ref:<uuid>`).
+
+// pg ships no types in this repo; this is the slice of its client API
+// the spec actually uses.
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
+
 async function backdateRefund(refundItemId: string, days: number) {
-  const { Client } = (await import('pg')) as typeof import('pg');
+  const { Client } = (await import('pg')) as unknown as {
+    Client: PgClientCtor;
+  };
   const client = new Client({
     host: process.env.E2E_DB_HOST || '127.0.0.1',
     port: Number(process.env.E2E_DB_PORT || '5517'),
@@ -208,8 +307,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
   let customer: { id: string; token: string; phone: string };
   let stranger: { id: string; token: string; phone: string };
   let courier: { id: string; token: string; phone: string; courierId: string };
-  let restaurant: { vendor: any; product: any };
-  let hallBalance = 0;
+  let restaurant: { vendor: ApiBody; product: ApiBody };
   let hallBookingNo = '';
   let codOrderNo = '';
   let refundNo1 = '';
@@ -258,7 +356,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
       {},
     );
     expect([200, 201]).toContain(ap.status);
-    courier = { ...courierUser, courierId: reg.body.id as string };
+    courier = { ...courierUser, courierId: reg.body.id };
 
     // (أ) طلب مدفوع يبقى مباعًا — أساس عمولة الموظف.
     // عمولة موظف + راتب مجدول: كانا يأتيان من sim-merge.sql خارجي
@@ -270,7 +368,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
       jobTitle: 'موظف مبيعات',
     });
     expect([200, 201]).toContain(emp.status);
-    const empId = emp.body.employee.id as string;
+    const empId = emp.body.employee.id;
     expect(empId).toBeTruthy();
     const rate = await req(
       'PATCH',
@@ -288,8 +386,11 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     expect([200, 201]).toContain(rec.status);
     const cats = await get('/finance/expense-categories', owner);
     expect(cats.status).toBe(200);
-    const salCat = (cats.body as any[]).find(
-      (c) => c.name === 'رواتب الموظفين',
+    const salCat = must(
+      (cats.body as unknown as ApiBody[]).find(
+        (c) => c.name === 'رواتب الموظفين',
+      ),
+      'salCat',
     );
     expect(salCat).toBeTruthy();
     const salDate = new Date(Date.now() + 5 * 86400000)
@@ -319,7 +420,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
       restaurant.product.id,
       'cash_on_delivery',
     );
-    codOrderNo = cod.orderNumber as string;
+    codOrderNo = cod.orderNumber;
     const codConf = await req('PATCH', `/orders/${cod.id}/status`, vTok, {
       status: 'confirmed',
       prepMinutes: 0,
@@ -328,7 +429,10 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     expect(codConf.body.paymentStatus).toBe('pending_cod');
     const pool = await get('/deliveries?status=pending', owner);
     expect(pool.status).toBe(200);
-    const job = (pool.body as any[]).find((d) => d.orderId === cod.id);
+    const job = must(
+      (pool.body as unknown as ApiBody[]).find((d) => d.orderId === cod.id),
+      'job',
+    );
     expect(job).toBeTruthy();
     const acc = await req(
       'POST',
@@ -351,7 +455,8 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     }
     const mine = await get('/deliveries/my-orders', customer.token);
     const code = String(
-      (mine.body as any[]).find((d) => d.id === job.id)?.deliveryCode,
+      must((mine.body as unknown as ApiBody[]).find((d) => d.id === job.id))
+        ?.deliveryCode,
     );
     expect(code).toMatch(/^[0-9]{6}$/);
     const del = await req(
@@ -367,8 +472,11 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // قسط قادم خلال 7 أيام (المدين العميل، والدائن تاجر القاعة).
     const resList = await get('/resources?type=hall');
     expect(resList.status).toBe(200);
-    const hall = (resList.body as any[]).find((r) =>
-      (r.nameAr as string).includes('ليالينا'),
+    const hall = must(
+      (resList.body as unknown as ApiBody[]).find((r) =>
+        r.nameAr.includes('ليالينا'),
+      ),
+      'hall',
     );
     expect(hall).toBeTruthy();
     expect(Number(hall.depositAmount)).toBe(3000);
@@ -388,8 +496,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     );
     expect([200, 201]).toContain(bkStatus);
     expect(Number(booking.totalPrice)).toBeGreaterThan(3000);
-    hallBalance = Number(booking.totalPrice) - 3000;
-    hallBookingNo = booking.bookingNumber as string;
+    hallBookingNo = booking.bookingNumber;
     const brc = await req(
       'POST',
       `/bookings/${booking.id}/receipt`,
@@ -426,8 +533,9 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     );
     expect([200, 201]).toContain(cancelled1.status);
     expect(cancelled1.body.refund).toBeTruthy();
-    refundNo1 = (cancelled1.body.refund.requestNumber ??
-      cancelled1.body.refund.refundRequestNumber) as string;
+    refundNo1 =
+      cancelled1.body.refund.requestNumber ??
+      cancelled1.body.refund.refundRequestNumber;
     expect(refundNo1).toBeTruthy();
 
     // (هـ) مسترد ثانٍ حديث (قادم أولًا) — لاختبار الانتقال
@@ -447,8 +555,9 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     );
     expect([200, 201]).toContain(cancelled2.status);
     expect(cancelled2.body.refund).toBeTruthy();
-    refundNo2 = (cancelled2.body.refund.requestNumber ??
-      cancelled2.body.refund.refundRequestNumber) as string;
+    refundNo2 =
+      cancelled2.body.refund.requestNumber ??
+      cancelled2.body.refund.refundRequestNumber;
     expect(refundNo2).toBeTruthy();
 
     // (و) تسوية تاجر بانتظار الصرف (صافٍ 120) — قادمة للمالك + التاجر.
@@ -464,33 +573,44 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     const d = await get('/finance/receivables', owner);
     expect(d.status).toBe(200);
     const all = [...d.body.dueToUs.items, ...d.body.dueFromUs.items];
-    const rf1 = all.find(
-      (i: any) => i.kind === 'refund' && i.ref === refundNo1,
+    const rf1 = must(
+      all.find((i: ApiBody) => i.kind === 'refund' && i.ref === refundNo1),
+      'rf1',
     );
     expect(rf1).toBeTruthy();
-    refundItemId1 = rf1.id as string;
-    const rf2 = all.find(
-      (i: any) => i.kind === 'refund' && i.ref === refundNo2,
+    refundItemId1 = rf1.id;
+    const rf2 = must(
+      all.find((i: ApiBody) => i.kind === 'refund' && i.ref === refundNo2),
+      'rf2',
     );
     expect(rf2).toBeTruthy();
-    refundItemId2 = rf2.id as string;
-    const inst = all.find(
-      (i: any) => i.kind === 'installment' && i.ref === hallBookingNo,
+    refundItemId2 = rf2.id;
+    const inst = must(
+      all.find(
+        (i: ApiBody) => i.kind === 'installment' && i.ref === hallBookingNo,
+      ),
+      'inst',
     );
     expect(inst).toBeTruthy();
-    installmentItemId = inst.id as string;
-    const codItem = all.find(
-      (i: any) => i.kind === 'delivery_company' && i.ref === codOrderNo,
+    installmentItemId = inst.id;
+    const codItem = must(
+      all.find(
+        (i: ApiBody) => i.kind === 'delivery_company' && i.ref === codOrderNo,
+      ),
+      'codItem',
     );
     expect(codItem).toBeTruthy();
-    codItemId = codItem.id as string;
+    codItemId = codItem.id;
 
     // إرجاع المسترد الأول 10 أيام → متأخر قبل أول فحص.
     await backdateRefund(refundItemId1, 10);
     const d2 = await get('/finance/receivables', owner);
     expect(d2.status).toBe(200);
-    const rf1b = [...d2.body.dueToUs.items, ...d2.body.dueFromUs.items].find(
-      (i: any) => i.id === refundItemId1,
+    const rf1b = must(
+      [...d2.body.dueToUs.items, ...d2.body.dueFromUs.items].find(
+        (i: ApiBody) => i.id === refundItemId1,
+      ),
+      'rf1b',
     );
     expect(rf1b).toBeTruthy();
     expect(rf1b.status).toBe('overdue');
@@ -501,9 +621,11 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     const r = await get('/notifications?limit=100', token);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
-    return (r.body as any[]).filter((n) => n.type === 'receivable_alert');
+    return (r.body as unknown as ApiBody[]).filter(
+      (n) => n.type === 'receivable_alert',
+    );
   }
-  const bellHas = (rows: any[], receivableId: string, level?: string) =>
+  const bellHas = (rows: ApiBody[], receivableId: string, level?: string) =>
     rows.some(
       (n) =>
         n.data?.receivableId === receivableId &&
@@ -520,7 +642,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     expect(r.body.asOf).toBe(today);
     expect(Number(r.body.createdCount)).toBeGreaterThan(0);
     expect(r.body.checked).toBeGreaterThan(0);
-    const created = r.body.created as any[];
+    const created = r.body.created;
     // المسترد المتأخر حاضر (مرة واحدة، بمستوى متأخر).
     const over = created.filter((c) => c.receivableId === refundItemId1);
     expect(over).toHaveLength(1);
@@ -543,7 +665,10 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // محاولة push فعلية خرجت لاشتراك المالك الميت (يرفض الاتصال):
     // تنبيه قادم واحد على الأقل يحمل attempted=true مع اشتراك واحد
     // مرسَل إليه وفشل واحد — جهاز حقيقي مشترك كان سيستلمها.
-    const withPush = created.find((c) => c.push?.attempted === true);
+    const withPush = must(
+      created.find((c) => c.push?.attempted === true),
+      'withPush',
+    );
     expect(withPush).toBeTruthy();
     expect(Number(withPush.push.subscriptions)).toBeGreaterThanOrEqual(1);
     expect(Number(withPush.push.sent)).toBe(0);
@@ -556,7 +681,10 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     const cBell = await bell(customer.token);
     expect(bellHas(cBell, refundItemId1, 'overdue')).toBe(true);
     // نص الإشعار عربي ويذكر المبلغ والطرفين.
-    const row = cBell.find((n) => n.data?.receivableId === refundItemId1);
+    const row = must(
+      cBell.find((n) => n.data?.receivableId === refundItemId1),
+      'row',
+    );
     expect(row.titleAr).toContain('متأخر');
     expect(row.bodyAr).toContain('120');
   });
@@ -653,13 +781,16 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     const a = await get('/admin/audit-log', owner);
     expect(a.status).toBe(200);
     expect(Array.isArray(a.body)).toBe(true);
-    const actions = (a.body as any[]).map((r) => r.action);
+    const actions = (a.body as unknown as ApiBody[]).map((r) => r.action);
     expect(actions).toContain('receivables.alerts_checked');
     expect(actions).toContain('receivables.alert_sent');
-    const sent = (a.body as any[]).find(
-      (r) =>
-        r.action === 'receivables.alert_sent' &&
-        r.details?.receivableId === refundItemId1,
+    const sent = must(
+      (a.body as unknown as ApiBody[]).find(
+        (r) =>
+          r.action === 'receivables.alert_sent' &&
+          r.details?.receivableId === refundItemId1,
+      ),
+      'sent',
     );
     expect(sent).toBeTruthy();
     expect(Number(sent.details?.recipients)).toBe(2);

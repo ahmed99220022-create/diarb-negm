@@ -1,3 +1,45 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  body: ApiBody;
+  bodyAr: string;
+  code: string;
+  couriers: ApiBody[];
+  data: ApiBody;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  handoverPending: boolean;
+  id: string;
+  length: number;
+  name: string;
+  nameAr: string;
+  onlinePayableTotal: number;
+  orderId: string;
+  paymentDetails: ApiBody;
+  paymentStatus: string;
+  phone: string;
+  product: string;
+  refund: ApiBody;
+  refundRequestId: string;
+  requestNumber: string;
+  roles: ApiBody[];
+  senderName: string;
+  status: string;
+  sub: string;
+  ticketNumber: string;
+  titleAr: string;
+  token: string;
+  total: number;
+  vendor: string;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // FINISH-LINE — notifications audit (2026-12-07).
 //
 // Proves every notification the audit slice added actually fires to
@@ -41,12 +83,12 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -59,7 +101,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 function seedPassword(): string {
   const pw = process.env.SEED_DEFAULT_PASSWORD;
@@ -73,7 +115,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 const vendorToken = () => seedLogin('01000000001');
 const customerToken = () => seedLogin('01000000003');
@@ -97,19 +139,25 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token };
 }
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
+  const vendor = must(
+    (vendors.body as unknown as ApiBody[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    ),
+    'vendor',
   );
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = must(
+    (prods.body as unknown as ApiBody[]).find((p) => p.nameAr.includes('فراخ')),
+    'product',
+  );
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -152,7 +200,7 @@ async function makePaidOrder(
 async function makeFieldBooking(customer: string) {
   const resources = await get('/resources?type=field');
   expect(resources.status).toBe(200);
-  const field = (resources.body as any[])[0];
+  const field = (resources.body as unknown as ApiBody[])[0];
   expect(field).toBeTruthy();
   const days = 100 + Math.floor(Math.random() * 50);
   const date = new Date(Date.now() + days * 86400000)
@@ -182,10 +230,10 @@ async function makeFieldBooking(customer: string) {
 async function bell(token: string) {
   const r = await req('GET', '/notifications?limit=100', token);
   expect(r.status).toBe(200);
-  return r.body as any[];
+  return r.body as unknown as ApiBody[];
 }
-function findNote(rows: any[], key: string, id: string, titleAr: string) {
-  return rows.find((n) => n.data?.[key] === id && n.titleAr === titleAr);
+function findNote(rows: ApiBody[], key: string, id: string, titleAr: string) {
+  return must(rows.find((n) => n.data?.[key] === id && n.titleAr === titleAr));
 }
 
 describe('Finish-line — notifications audit', () => {
@@ -288,19 +336,25 @@ describe('Finish-line — notifications audit', () => {
     expect([200, 201]).toContain(acc.status);
     const pool = await req('GET', '/deliveries/pool', admin);
     expect(pool.status).toBe(200);
-    const task = (pool.body as any[]).find((d) => d.orderId === order.id);
+    const task = must(
+      (pool.body as unknown as ApiBody[]).find((d) => d.orderId === order.id),
+      'task',
+    );
     expect(task).toBeTruthy();
     // Assign to the seed courier (01000000004).
     const couriers = await req('GET', '/couriers', admin);
     expect(couriers.status).toBe(200);
-    const rows = (couriers.body as any[]).length
-      ? (couriers.body as any[])
-      : ((couriers.body as any).couriers ?? []);
-    const cRow = rows.find(
-      (c: any) => c.phone === '01000000004' && c.status === 'approved',
+    const rows = (couriers.body as unknown as ApiBody[]).length
+      ? (couriers.body as unknown as ApiBody[])
+      : (couriers.body.couriers ?? []);
+    const cRow = must(
+      rows.find(
+        (c: ApiBody) => c.phone === '01000000004' && c.status === 'approved',
+      ),
+      'cRow',
     );
     expect(cRow).toBeTruthy();
-    const courierId = cRow.id as string;
+    const courierId = cRow.id;
     const asg = await req('POST', `/deliveries/${task.id}/assign`, vTok, {
       courierId,
     });
@@ -332,7 +386,10 @@ describe('Finish-line — notifications audit', () => {
     expect([200, 201]).toContain(del.status);
     expect(del.body.handoverPending).toBe(true);
     const track = await req('GET', '/deliveries/my-orders', customer);
-    const t0 = (track.body as any[]).find((x) => x.orderId === order.id);
+    const t0 = must(
+      (track.body as unknown as ApiBody[]).find((x) => x.orderId === order.id),
+      't0',
+    );
     expect(t0?.deliveryCodeSet).toBe(true);
     const conf = await req(
       'POST',
@@ -425,7 +482,10 @@ describe('Finish-line — notifications audit', () => {
     expect(cx.body.refund?.requestNumber).toBeTruthy();
     const list = await req('GET', '/refunds?status=pending', admin);
     expect(list.status).toBe(200);
-    const row = (list.body as any[]).find((r) => r.orderId === order.id);
+    const row = must(
+      (list.body as unknown as ApiBody[]).find((r) => r.orderId === order.id),
+      'row',
+    );
     expect(row).toBeTruthy();
     const rej = await req('POST', `/refunds/${row.id}/reject`, admin, {
       reason: 'لا ينطبق',
@@ -459,7 +519,7 @@ describe('Finish-line — notifications audit', () => {
       reason: 'استرداد نقدي اختبار',
     });
     expect([200, 201]).toContain(cx.status);
-    const reqId = cx.body.refund?.refundRequestId as string;
+    const reqId = cx.body.refund?.refundRequestId;
     expect(reqId).toBeTruthy();
     const ap = await req('POST', `/refunds/${reqId}/approve`, admin);
     expect([200, 201]).toContain(ap.status);
@@ -467,7 +527,13 @@ describe('Finish-line — notifications audit', () => {
     const hold = await req('POST', `/refunds/${reqId}/cash-hold`, vTok);
     expect([200, 201]).toContain(hold.status);
     const proof = await req('POST', `/refunds/${reqId}/cash-proof`, vTok, {
-      proofImageUrl: `https://example.supabase.co/storage/v1/object/public/photos/receipt/${JSON.parse(Buffer.from(vTok.split('.')[1], 'base64url').toString()).sub}/nf-cash.jpg`,
+      proofImageUrl: `https://example.supabase.co/storage/v1/object/public/photos/receipt/${
+        (
+          JSON.parse(
+            Buffer.from(vTok.split('.')[1], 'base64url').toString(),
+          ) as { sub: string }
+        ).sub
+      }/nf-cash.jpg`,
     });
     expect([200, 201]).toContain(proof.status);
     const settle = await req('POST', `/refunds/${reqId}/approve-cash`, admin);
@@ -534,8 +600,11 @@ describe('Finish-line — notifications audit', () => {
     // vendor owner user (a valid non-admin user id).
     const users = await req('GET', '/admin/users', admin);
     expect(users.status).toBe(200);
-    const vendorUser = (users.body as any[]).find(
-      (u: any) => u.phone === '01000000001',
+    const vendorUser = must(
+      (users.body as unknown as ApiBody[]).find(
+        (u: ApiBody) => u.phone === '01000000001',
+      ),
+      'vendorUser',
     );
     expect(vendorUser).toBeTruthy();
     const tk = await req('POST', '/tickets', fresh.token, {
@@ -546,7 +615,7 @@ describe('Finish-line — notifications audit', () => {
     expect([200, 201]).toContain(tk.status);
     expect(tk.body.id).toBeTruthy();
     expect(tk.body.ticketNumber).toBeTruthy();
-    const ticketId = tk.body.id as string;
+    const ticketId = tk.body.id;
     const asg = await req('POST', `/tickets/${ticketId}/assign`, admin, {
       assigneeId: vendorUser.id,
     });
@@ -585,11 +654,17 @@ describe('Finish-line — notifications audit', () => {
     const vTok = await vendorToken();
     const users = await req('GET', '/admin/users', admin);
     expect(users.status).toBe(200);
-    const vendorUser = (users.body as any[]).find(
-      (u: any) => u.phone === '01000000001',
+    const vendorUser = must(
+      (users.body as unknown as ApiBody[]).find(
+        (u: ApiBody) => u.phone === '01000000001',
+      ),
+      'vendorUser',
     );
-    const courierUser = (users.body as any[]).find(
-      (u: any) => u.phone === '01000000004',
+    const courierUser = must(
+      (users.body as unknown as ApiBody[]).find(
+        (u: ApiBody) => u.phone === '01000000004',
+      ),
+      'courierUser',
     );
     expect(vendorUser).toBeTruthy();
     expect(courierUser).toBeTruthy();
@@ -618,16 +693,16 @@ describe('Finish-line — notifications audit', () => {
     const admin = await ownerToken();
     const roles = await req('GET', '/admin/roles', admin);
     expect(roles.status).toBe(200);
-    const roleList = (roles.body as any[]).length
-      ? (roles.body as any[])
-      : ((roles.body as any).roles ?? []);
+    const roleList = (roles.body as unknown as ApiBody[]).length
+      ? (roles.body as unknown as ApiBody[])
+      : (roles.body.roles ?? []);
     expect(roleList.length).toBeGreaterThan(0);
     const roleId = (
       roleList.find(
-        (r: any) =>
+        (r: ApiBody) =>
           !['customer', 'vendor', 'courier', 'admin'].includes(r.name),
       ) ?? roleList[0]
-    ).id as string; // base roles are refused by assignRole (Team L)
+    ).id; // base roles are refused by assignRole (Team L)
     const grant = await req(
       'POST',
       `/admin/users/${fresh.id}/assign-role`,
@@ -650,8 +725,11 @@ describe('Finish-line — notifications audit', () => {
       { customRoleId: null },
     );
     expect([200, 201]).toContain(revoke.status);
-    const rnote = (await bell(fresh.token)).find(
-      (n) => n.titleAr === 'تم سحب دورك الوظيفي',
+    const rnote = must(
+      (await bell(fresh.token)).find(
+        (n) => n.titleAr === 'تم سحب دورك الوظيفي',
+      ),
+      'rnote',
     );
     expect(rnote).toBeTruthy();
     expect(rnote.data.senderName).toBe('مالك المنصة');

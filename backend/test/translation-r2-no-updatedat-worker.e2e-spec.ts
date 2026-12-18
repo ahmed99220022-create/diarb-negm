@@ -33,6 +33,24 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { Client } from 'pg';
+// pg ships no types in this repo; this is the slice of its client API
+// the spec actually uses.
+type PgClient = {
+  connect(): Promise<void>;
+  end(): Promise<void>;
+  query<T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[]; rowCount: number | null }>;
+};
+type PgClientCtor = new (config: {
+  connectionString?: string;
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+}) => PgClient;
+const PgClient = Client as unknown as PgClientCtor;
 import { DataSource } from 'typeorm';
 import {
   ALL_ENTITIES,
@@ -68,7 +86,7 @@ interface CtRow {
 
 itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
   jest.setTimeout(180000);
-  let client: Client;
+  let client: PgClient;
   let ds: DataSource;
   let userId: string;
   let vendorId: string;
@@ -81,19 +99,19 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
     field?: string,
   ): Promise<CtRow[]> => {
     const r = field
-      ? await client.query(
+      ? await client.query<CtRow>(
           `SELECT * FROM public.content_translations
           WHERE "entityTable"=$1 AND "entityId"=$2 AND field=$3
           ORDER BY "targetLang"`,
           [table, id, field],
         )
-      : await client.query(
+      : await client.query<CtRow>(
           `SELECT * FROM public.content_translations
           WHERE "entityTable"=$1 AND "entityId"=$2
           ORDER BY field, "targetLang"`,
           [table, id],
         );
-    return r.rows as CtRow[];
+    return r.rows;
   };
 
   // At-least-once redelivery of a subscriber event ("worker message")
@@ -132,7 +150,7 @@ itDescribe('R2 no-updatedAt entities + worker recovery — real PG', () => {
           'on its own port (never the shared :5432, never remote)',
       );
     }
-    client = new Client({ connectionString: DB_URL });
+    client = new PgClient({ connectionString: DB_URL });
     await client.connect();
     await client.query(
       `CREATE OR REPLACE FUNCTION public.uuid_generate_v4()

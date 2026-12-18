@@ -1,3 +1,46 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  body: ApiBody;
+  cashOnDeliveryFee: number;
+  cells: ApiBody[];
+  code: string;
+  courierCount: number;
+  deliveryFee: number;
+  destinationZoneId: string;
+  directionsUrl: string;
+  fee: number;
+  feeSource: string;
+  id: string;
+  instructionsAr: string;
+  key: string;
+  lat: number;
+  legs: ApiBody[];
+  lng: number;
+  locationComplete: boolean;
+  orderId: string;
+  originZoneId: string;
+  pickupInfo: ApiBody;
+  productId: string;
+  sameZoneFee: number;
+  singleTrip: boolean;
+  slug: string;
+  status: string;
+  token: string;
+  totalFee: number;
+  value: ApiBody;
+  vendorArea: string;
+  vendorId: string;
+  zones: ApiBody[];
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // Zone-to-zone delivery fees + vendor location at registration +
 // per-vendor pickup at checkout (Ahmed 2026-12-08 11:11 + 11:12).
 //
@@ -33,7 +76,7 @@ async function get(path: string, token?: string, base: string = BASE) {
   const res = await fetch(base + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -52,7 +95,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -75,8 +118,8 @@ async function ownerToken(base: string = BASE): Promise<string> {
   );
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  ownerTokens.set(base, body.token as string);
-  return body.token as string;
+  ownerTokens.set(base, body.token);
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -104,7 +147,7 @@ async function freshCustomer(base: string = BASE) {
   );
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 // S4b — a name is mandatory with every number, so the fixture
@@ -133,7 +176,12 @@ async function makeZoneVendor(
 ): Promise<{ vendorId: string; productId: string }> {
   const cats = await get('/categories', undefined, base);
   expect(cats.status).toBe(200);
-  const rest = (cats.body as any[]).find((c: any) => c.slug === 'restaurants');
+  const rest = must(
+    (cats.body as unknown as ApiBody[]).find(
+      (c: ApiBody) => c.slug === 'restaurants',
+    ),
+    'rest',
+  );
   expect(rest).toBeTruthy();
   const name = `نشاط رسوم مناطق ${tag} ` + Date.now();
   const { status, body } = await req(
@@ -151,7 +199,7 @@ async function makeZoneVendor(
     base,
   );
   expect([200, 201]).toContain(status);
-  const vendorId = (body as any).id as string;
+  const vendorId = body.id;
   const admin = await ownerToken(base);
   const ap = await req(
     'POST',
@@ -199,7 +247,7 @@ async function makeZoneVendor(
     base,
   );
   expect([200, 201]).toContain(prod.status);
-  return { vendorId, productId: (prod.body as any).id as string };
+  return { vendorId, productId: prod.body.id };
 }
 
 async function quote(
@@ -217,7 +265,7 @@ async function quote(
   );
   // POST endpoints answer 201 by default (Nest) — accept either.
   expect([200, 201]).toContain(r.status);
-  return r.body as any;
+  return r.body;
 }
 
 async function makeOrder(
@@ -242,8 +290,8 @@ async function makeOrder(
     base,
   );
   expect([200, 201]).toContain(status);
-  expect((body as any).id).toBeTruthy();
-  return body as any;
+  expect(body.id).toBeTruthy();
+  return body;
 }
 
 async function getSameZoneFee(
@@ -252,8 +300,8 @@ async function getSameZoneFee(
 ): Promise<number | null> {
   const cfg = await get('/admin/config', token, base);
   expect(cfg.status).toBe(200);
-  const row = (cfg.body as any[]).find(
-    (r: any) => r.key === 'same_zone_delivery_fee',
+  const row = (cfg.body as unknown as ApiBody[]).find(
+    (r: ApiBody) => r.key === 'same_zone_delivery_fee',
   );
   return row ? Number(row.value?.fee) : null;
 }
@@ -277,15 +325,15 @@ describe('ZONE-1 — matrix surface (owner-only, validated, persisted)', () => {
     const admin = await ownerToken();
     const pub = await get('/delivery-fees/matrix');
     expect(pub.status).toBe(200);
-    expect((pub.body as any).sameZoneFee).toBe(10);
-    const zones = (pub.body as any).zones as any[];
+    expect(pub.body.sameZoneFee).toBe(10);
+    const zones = pub.body.zones;
     expect(zones.map((z) => z.id)).toEqual([
       'z-city',
       'z-near',
       'z-far',
       'z-hamlet',
     ]);
-    const cells = (pub.body as any).cells as any[];
+    const cells = pub.body.cells;
     const cityRow = new Map(
       cells
         .filter((c) => c.originZoneId === 'z-city')
@@ -334,12 +382,15 @@ describe('ZONE-1 — matrix surface (owner-only, validated, persisted)', () => {
         fee: 40,
       });
       expect([200, 201]).toContain(set.status);
-      cellId = (set.body as any).id as string;
+      cellId = set.body.id;
       expect(cellId).toBeTruthy();
       // The set persists: a fresh read shows the cell.
       const after = await get('/delivery-fees/matrix');
-      const row = ((after.body as any).cells as any[]).find(
-        (c) => c.originZoneId === 'z-near' && c.destinationZoneId === 'z-far',
+      const row = must(
+        after.body.cells.find(
+          (c) => c.originZoneId === 'z-near' && c.destinationZoneId === 'z-far',
+        ),
+        'row',
       );
       expect(row).toBeTruthy();
       expect(Number(row.fee)).toBe(40);
@@ -353,7 +404,7 @@ describe('ZONE-1 — matrix surface (owner-only, validated, persisted)', () => {
         expect([200, 201]).toContain(del.status);
         const after = await get('/delivery-fees/matrix');
         expect(
-          ((after.body as any).cells as any[]).find(
+          after.body.cells.find(
             (c) =>
               c.originZoneId === 'z-near' && c.destinationZoneId === 'z-far',
           ),
@@ -453,7 +504,7 @@ describe('ZONE-3 — quotes follow the origin → destination pair', () => {
       fee: 40,
     });
     expect([200, 201]).toContain(set.status);
-    const cellId = (set.body as any).id as string;
+    const cellId = set.body.id;
     try {
       const priced = await quote(customer.token, [near.vendorId], 'بهنيا');
       expect(Number(priced.totalFee)).toBe(40);
@@ -480,7 +531,7 @@ describe('ZONE-3 — quotes follow the origin → destination pair', () => {
     expect(q.singleTrip).toBe(false);
     expect(q.courierCount).toBe(2);
     // near → far falls back to city → far (35); far → far is same-zone (10).
-    expect(q.legs.map((l: any) => Number(l.fee))).toEqual([35, 10]);
+    expect(q.legs.map((l: ApiBody) => Number(l.fee))).toEqual([35, 10]);
     expect(Number(q.totalFee)).toBe(45);
   });
 });
@@ -516,7 +567,9 @@ describe('ZONE-4 — orders, pickup, and the courier pool', () => {
     const pool = async () => {
       const p = await get('/deliveries/pool', admin);
       expect(p.status).toBe(200);
-      return (p.body as any[]).find((d) => d.orderId === order.id);
+      return must(
+        (p.body as unknown as ApiBody[]).find((d) => d.orderId === order.id),
+      );
     };
     expect(await pool()).toBeUndefined();
     const acc = await req(
@@ -560,7 +613,9 @@ describe('ZONE-4 — orders, pickup, and the courier pool', () => {
     const pool = async () => {
       const p = await get('/deliveries/pool', admin);
       expect(p.status).toBe(200);
-      return (p.body as any[]).find((d) => d.orderId === pick.id);
+      return must(
+        (p.body as unknown as ApiBody[]).find((d) => d.orderId === pick.id),
+      );
     };
     expect(await pool()).toBeUndefined();
     const acc = await req(
@@ -579,8 +634,11 @@ describe('ZONE-5 — registration requires the exact place', () => {
     const owner = await freshCustomer();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    const rest = (cats.body as any[]).find(
-      (c: any) => c.slug === 'restaurants',
+    const rest = must(
+      (cats.body as unknown as ApiBody[]).find(
+        (c: ApiBody) => c.slug === 'restaurants',
+      ),
+      'rest',
     );
     expect(rest).toBeTruthy();
     const base = {
@@ -625,13 +683,13 @@ describe('ZONE-5 — registration requires the exact place', () => {
       lng: 31.55,
     });
     expect([200, 201]).toContain(ok.status);
-    const vendorId = (ok.body as any).id as string;
+    const vendorId = ok.body.id;
     const read = await get(`/vendors/${vendorId}`, await ownerToken());
     expect(read.status).toBe(200);
-    expect((read.body as any).locationComplete).toBe(true);
-    expect(Number((read.body as any).lat)).toBe(30.85);
-    expect(Number((read.body as any).lng)).toBe(31.55);
-    expect((read.body as any).directionsUrl).toContain('google.com/maps');
+    expect(read.body.locationComplete).toBe(true);
+    expect(Number(read.body.lat)).toBe(30.85);
+    expect(Number(read.body.lng)).toBe(31.55);
+    expect(read.body.directionsUrl).toContain('google.com/maps');
     const customer = await freshCustomer();
     const q = await quote(customer.token, [vendorId], 'بهنيا');
     // The vendor is unapproved (join only), so the quote still prices

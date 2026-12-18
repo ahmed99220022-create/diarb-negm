@@ -1,3 +1,56 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  amount: number;
+  amountMonthly: number;
+  body: ApiBody;
+  both: ApiBody;
+  byModel: ApiBody;
+  byVendor: ApiBody[];
+  code: string;
+  commission: ApiBody;
+  commissionInRange: ApiBody[];
+  commissions: number;
+  id: string;
+  kind: string;
+  method: string;
+  needsAgreement: string;
+  needsPayment: string;
+  onlinePayableTotal: number;
+  owed: number;
+  ownerToken: string;
+  paymentStatus: string;
+  payments: ApiBody[];
+  pendingTerms: ApiBody;
+  phone: string;
+  receiptId: string;
+  revenueModel: string;
+  slug: string;
+  source: string;
+  status: string;
+  subscribers: ApiBody[];
+  subscription: ApiBody;
+  token: string;
+  total: number;
+  totalCommissionLifetime: number;
+  totalPaidInRange: number;
+  totalPaidLifetime: number;
+  totals: ApiBody;
+  vendor: ApiBody;
+  vendorId: string;
+  vendorName: string;
+};
+// A locally built actor (fresh user/customer): identity fields are
+// always present, the rest of the API shape is not.
+type ApiEntity = Partial<ApiBody> & Pick<ApiBody, 'id' | 'token' | 'phone'>;
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // Revenue-followup-1 W2 — D2 (commission receipt invisible in the owner
 // queue + subscribers payments view) + D3 (financial ledger stays 0
 // after a commission settlement). E2E over HTTP, same harness as
@@ -7,7 +60,7 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -25,7 +78,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -39,7 +92,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -59,7 +112,7 @@ async function freshUser() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 async function login(phone: string): Promise<string> {
@@ -69,7 +122,7 @@ async function login(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -77,28 +130,31 @@ const uniqName = (base: string) => `${base} RF1W2 ${Date.now()}-${nameSeq++}`;
 
 describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', () => {
   let admin: string;
-  let restCat: any;
+  let restCat: ApiBody;
   let customer: { token: string };
   let comm: {
     id: string;
-    owner: any;
+    owner: ApiEntity;
     ownerToken: string;
     owed: number;
     receiptId: string;
   };
-  let both: { id: string; owner: any; ownerToken: string };
+  let both: { id: string; owner: ApiEntity; ownerToken: string };
 
   beforeAll(async () => {
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    restCat = must(
+      (cats.body as unknown as ApiBody[]).find((c) => c.slug === 'restaurants'),
+      'restCat',
+    );
     expect(restCat).toBeTruthy();
     customer = await freshUser();
   });
 
   async function makePendingVendor(
-    owner: any,
+    owner: Pick<ApiBody, 'token'>,
     categoryId: string,
     nameAr: string,
   ) {
@@ -115,7 +171,11 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     return body;
   }
 
-  async function approveVendor(vendorId: string, ownerId: string, body: any) {
+  async function approveVendor(
+    vendorId: string,
+    ownerId: string,
+    body: Record<string, unknown>,
+  ) {
     return req('POST', `/vendors/${vendorId}/approve`, admin, {
       ownerId,
       ...body,
@@ -220,7 +280,10 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
 
   // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
   // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
-  async function payOrder(order: any, vendorOwnerToken: string) {
+  async function payOrder(
+    order: Pick<ApiBody, 'id' | 'onlinePayableTotal' | 'total'>,
+    vendorOwnerToken: string,
+  ) {
     const sub = await req(
       'POST',
       `/orders/${order.id}/receipt`,
@@ -255,7 +318,9 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     const led = await req('GET', '/subscriptions/admin/payments', admin);
     expect(led.status).toBe(200);
     expect(Array.isArray(led.body)).toBe(true);
-    return (led.body as any[]).filter((r) => r.vendorId === vendorId);
+    return (led.body as unknown as ApiBody[]).filter(
+      (r) => r.vendorId === vendorId,
+    );
   }
 
   it('commission-only vendor accrues commission on a buy-online order', async () => {
@@ -325,7 +390,10 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     // «عمولة» pill + confirm action).
     const queue = await req('GET', '/subscriptions/receipts/pending', admin);
     expect(queue.status).toBe(200);
-    const row = (queue.body as any[]).find((r) => r.id === comm.receiptId);
+    const row = must(
+      (queue.body as unknown as ApiBody[]).find((r) => r.id === comm.receiptId),
+      'row',
+    );
     expect(row).toBeTruthy();
     expect(row.kind).toBe('commission');
     expect(row.vendorId).toBe(comm.id);
@@ -438,7 +506,12 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     expect(submitted.body.kind).toBe('subscription');
     expect(submitted.body.status).toBe('pending');
     const queue = await req('GET', '/subscriptions/receipts/pending', admin);
-    const row = (queue.body as any[]).find((r) => r.id === submitted.body.id);
+    const row = must(
+      (queue.body as unknown as ApiBody[]).find(
+        (r) => r.id === submitted.body.id,
+      ),
+      'row',
+    );
     expect(row).toBeTruthy();
     expect(row.kind).toBe('subscription');
     const confirmed = await req(
@@ -456,14 +529,13 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     // The subscribers row shows the subscription payment in `payments`
     // (the view the frontend «عرض الدفعات» reads).
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
-    const srow = (subs.body.subscribers as any[]).find(
-      (r) => r.vendorId === subId,
+    const srow = must(
+      subs.body.subscribers.find((r) => r.vendorId === subId),
+      'srow',
     );
     expect(srow).toBeTruthy();
     expect(Number(srow.totalPaidLifetime)).toBeCloseTo(500, 2);
-    expect((srow.payments as any[]).some((p) => Number(p.amount) === 500)).toBe(
-      true,
-    );
+    expect(srow.payments.some((p) => Number(p.amount) === 500)).toBe(true);
   });
 
   it('D2: a "both" vendor\'s settled commission shows in the subscribers payments view', async () => {
@@ -509,8 +581,9 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     expect([200, 201]).toContain(confirmed.status);
     expect(await commissionOwed(both.id)).toBe(0);
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
-    const srow = (subs.body.subscribers as any[]).find(
-      (r) => r.vendorId === both.id,
+    const srow = must(
+      subs.body.subscribers.find((r) => r.vendorId === both.id),
+      'srow',
     );
     expect(srow).toBeTruthy();
     // The commission payment rides in commissionInRange (the array the
@@ -519,7 +592,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     // during real activation in makeProduct — not the commission.
     expect(Number(srow.totalCommissionLifetime)).toBeCloseTo(owed, 2);
     expect(
-      (srow.commissionInRange as any[]).some(
+      srow.commissionInRange.some(
         (p) => p.kind === 'commission' && Number(p.amount) === owed,
       ),
     ).toBe(true);
@@ -543,14 +616,16 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
       byModel.commission.commissions +
       byModel.both.commissions;
     expect(sumComm).toBeCloseTo(Number(all.body.totals.commissions), 2);
-    const commRow = (all.body.byVendor as any[]).find(
-      (r) => r.vendorId === comm.id,
+    const commRow = must(
+      all.body.byVendor.find((r) => r.vendorId === comm.id),
+      'commRow',
     );
     expect(commRow).toBeTruthy();
     expect(commRow.revenueModel).toBe('commission');
     expect(Number(commRow.commissions)).toBeGreaterThan(0);
-    const bothRow = (all.body.byVendor as any[]).find(
-      (r) => r.vendorId === both.id,
+    const bothRow = must(
+      all.body.byVendor.find((r) => r.vendorId === both.id),
+      'bothRow',
     );
     expect(bothRow).toBeTruthy();
     expect(bothRow.revenueModel).toBe('both');

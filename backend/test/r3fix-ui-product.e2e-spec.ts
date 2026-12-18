@@ -16,6 +16,39 @@
 //   rejections) are Arabic, naming the remaining refundable amount.
 // (R3-D501/D502 are frontend-only: src/r3fix-ui-product-frontend.spec.ts)
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  amountDueOnline: number;
+  body: ApiBody;
+  code: string;
+  createdCount: number;
+  errors: string;
+  failedCount: number;
+  id: string;
+  idempotencyFingerprint: string;
+  imageUrl: string;
+  length: number;
+  message: string;
+  phone: string;
+  slug: string;
+  status: string;
+  stock: number;
+  token: string;
+  total: number;
+};
+// A locally built actor (fresh user/customer): identity fields are
+// always present, the rest of the API shape is not.
+type ApiEntity = Partial<ApiBody> & Pick<ApiBody, 'id' | 'token' | 'phone'>;
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -33,8 +66,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 async function upload(
   path: string,
@@ -43,26 +76,30 @@ async function upload(
   content: string | Buffer,
 ) {
   const form = new FormData();
-  form.append('file', new Blob([content as any]), filename);
+  form.append(
+    'file',
+    new Blob([typeof content === 'string' ? content : new Uint8Array(content)]),
+    filename,
+  );
   const res = await fetch(BASE + path, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     body: form,
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
 const uniq = (base: string) => `${base} ${Date.now()}-${seq++}`;
-const msgOf = (r: { body: any }) => String(r.body?.message ?? '');
+const msgOf = (r: { body: ApiBody }) => String(r.body?.message ?? '');
 async function ownerToken() {
   const r = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshUser(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -79,39 +116,39 @@ async function freshUser(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
   };
 }
 
 describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let shopOwner: any;
-  let shop: any;
-  let product: any;
-  let product2: any;
-  let customer: any;
+  const cats: Record<string, string> = {};
+  let shopOwner: ApiEntity;
+  let shop: ApiBody;
+  let product: ApiBody;
+  let product2: ApiBody;
+  let customer: ApiEntity;
   let addr1 = '';
   let addr2 = '';
 
   async function vendorProducts() {
     const r = await req('GET', `/vendors/${shop.id}/products`, admin);
     expect(r.status).toBe(200);
-    return r.body as any[];
+    return r.body as unknown as ApiBody[];
   }
   async function myOrderCount() {
     const r = await req('GET', '/orders?limit=200', customer.token);
     expect(r.status).toBe(200);
-    return (r.body as any[]).length;
+    return (r.body as unknown as ApiBody[]).length;
   }
 
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of catsRes.body as unknown as ApiBody[]) cats[c.slug] = c.id;
     shopOwner = await freshUser('صاحب نشاط إصلاح الواجهة الأول');
     const join = await req('POST', '/vendors', shopOwner.token, {
       nameAr: uniq('مطعم إصلاح الواجهة'),
@@ -161,7 +198,7 @@ describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
         isDefault: false,
       });
       expect([200, 201]).toContain(a.status);
-      return a.body.id as string;
+      return a.body.id;
     };
     addr1 = await mkAddr('شارع الجمهورية 12');
     addr2 = await mkAddr('شارع البحر 3');
@@ -298,7 +335,7 @@ describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
     expect([200, 201]).toContain(first.status);
     const countAfterFirst = await myOrderCount();
     const stockAfterFirst = Number(
-      (await vendorProducts()).find((p) => p.id === product.id).stock,
+      must((await vendorProducts()).find((p) => p.id === product.id)).stock,
     );
 
     const replay = await req(
@@ -333,7 +370,9 @@ describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
     }
     expect(await myOrderCount()).toBe(countAfterFirst);
     expect(
-      Number((await vendorProducts()).find((p) => p.id === product.id).stock),
+      Number(
+        must((await vendorProducts()).find((p) => p.id === product.id)).stock,
+      ),
     ).toBe(stockAfterFirst);
 
     // مفتاح جديد بنفس المحتوى المعدّل = طلب مشروع جديد.

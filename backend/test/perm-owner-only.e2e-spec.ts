@@ -14,6 +14,31 @@
 //  4. مالك المنصة بره نطاق النشاط: منح موظف تاجر/شركة = 403
 //     (التاجر/الشركة بس لموظفيهم).
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  body: ApiBody;
+  code: string;
+  couriers: ApiBody[];
+  id: string;
+  name: string;
+  permissions: ApiBody[];
+  phone: string;
+  role: string;
+  slug: string;
+  status: string;
+  token: string;
+  userId: string;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -31,10 +56,9 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
+  return { status: res.status, body };
 }
-let seq = 0;
 const freshPhone = () =>
   `015${String(Math.floor(10000000 + Math.random() * 89999999))}`;
 async function ownerToken() {
@@ -43,7 +67,7 @@ async function ownerToken() {
     password: process.env.OWNER_PASSWORD,
   });
   expect([200, 201]).toContain(r.status);
-  return r.body.token as string;
+  return r.body.token;
 }
 async function freshCustomer(name: string) {
   name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -60,13 +84,13 @@ async function freshCustomer(name: string) {
   });
   expect([200, 201]).toContain(v.status);
   return {
-    id: r.body.id as string,
+    id: r.body.id,
     phone,
-    token: v.body.token as string,
+    token: v.body.token,
     name,
   };
 }
-function expect403Ar(r: { status: number; body: any }, needle: string) {
+function expect403Ar(r: { status: number; body: ApiBody }, needle: string) {
   expect(r.status).toBe(403);
   expect(JSON.stringify(r.body)).toContain(needle);
 }
@@ -126,10 +150,14 @@ const ALL_TEAM_PERMS = [
 
 describe('perm-owner-only (Ahmed 2026-12-11)', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
+  const cats: Record<string, string> = {};
   const tag = `po${Date.now()}`;
 
-  async function makeVendor(owner: any, slug: string, name: string) {
+  async function makeVendor(
+    owner: Pick<ApiBody, 'phone' | 'token'>,
+    slug: string,
+    name: string,
+  ) {
     const join = await req('POST', '/vendors', owner.token, {
       nameAr: name,
       categoryId: cats[slug],
@@ -150,9 +178,9 @@ describe('perm-owner-only (Ahmed 2026-12-11)', () => {
     return join.body;
   }
   async function inviteAccept(
-    owner: any,
+    owner: Pick<ApiBody, 'token'>,
     vendorId: string,
-    emp: any,
+    emp: Pick<ApiBody, 'id' | 'name' | 'phone' | 'token'>,
     permissions: string[],
     role = 'staff',
   ) {
@@ -176,7 +204,10 @@ describe('perm-owner-only (Ahmed 2026-12-11)', () => {
     );
     expect([200, 201]).toContain(acc.status);
     const team = await req('GET', `/vendors/${vendorId}/team`, owner.token);
-    const row = (team.body as any[]).find((m) => m.userId === emp.id);
+    const row = must(
+      (team.body as unknown as ApiBody[]).find((m) => m.userId === emp.id),
+      'row',
+    );
     expect(row).toBeTruthy();
     return row;
   }
@@ -184,7 +215,7 @@ describe('perm-owner-only (Ahmed 2026-12-11)', () => {
   beforeAll(async () => {
     admin = await ownerToken();
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of catsRes.body as unknown as ApiBody[]) cats[c.slug] = c.id;
     expect(cats['pharmacies']).toBeTruthy();
     expect(cats['transport']).toBeTruthy();
   });
@@ -344,8 +375,8 @@ describe('perm-owner-only (Ahmed 2026-12-11)', () => {
     );
     expect(view.status).toBe(200);
     const colCourier =
-      (view.body.couriers as any[]).find((c) => c.userId === colleague.id) ||
-      (view.body.couriers as any[])[1];
+      view.body.couriers.find((c) => c.userId === colleague.id) ||
+      view.body.couriers[1];
     expect(colCourier).toBeTruthy();
     const candidate = await freshCustomer('مرشح مندوب شركة صلاحيات اختبار');
 

@@ -1,3 +1,48 @@
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  DateTimeFormat: string;
+  body: ApiBody;
+  bodyAr: string;
+  bookingId: string;
+  bookingNumber: string;
+  closedFrom: boolean;
+  closedReason: string;
+  closedUntil: boolean;
+  count: number;
+  customerName: string;
+  data: ApiBody;
+  date: string;
+  id: string;
+  items: ApiBody[];
+  kind: string;
+  kindAr: string;
+  length: number;
+  message: string;
+  nameAr: string;
+  requestNumber: string;
+  resourceId: string;
+  rows: ApiBody[];
+  startTime: string;
+  status: string;
+  titleAr: string;
+  token: string;
+  totalPrice: number;
+  type: string;
+  value: string;
+  vendorClosed: boolean;
+  vendorClosedMessageAr: number;
+  vendorId: string;
+  vendorWorkingHours: ApiBody;
+};
+
+// find() can miss: fail loudly here instead of dereferencing undefined
+// later (the specs assert these rows exist right after looking them up).
+const must = <T>(value: T | undefined, label = 'expected row'): T => {
+  if (value === undefined) throw new Error(`missing ${label}`);
+  return value;
+};
 // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09).
 //
 // Tests the REAL built API over HTTP (http://localhost:3000 by
@@ -39,7 +84,7 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -57,7 +102,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -74,7 +119,7 @@ async function seedLogin(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 async function ownerToken(): Promise<string> {
@@ -86,7 +131,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function datePlus(days: number): string {
@@ -139,15 +184,15 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
   let fieldOwner: string;
   let restOwner: string;
   let admin: string;
-  let field: any;
+  let field: ApiBody;
   let fieldVendorId: string;
   let restVendorId: string;
   let restProductId: string;
-  let b1: any;
-  let b2: any;
-  let b3: any;
-  let b4: any;
-  let vr1: any;
+  let b1: ApiBody;
+  let b2: ApiBody;
+  let b3: ApiBody;
+  let b4: ApiBody;
+  let vr1: ApiBody;
   const createdBookingIds: string[] = [];
 
   async function book(date: string, startTime: string) {
@@ -160,8 +205,8 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
-    createdBookingIds.push(body.id as string);
-    return body as any;
+    createdBookingIds.push(body.id);
+    return body;
   }
 
   beforeAll(async () => {
@@ -171,25 +216,34 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     admin = await ownerToken();
     const resources = await get('/resources?type=field', customer);
     expect(resources.status).toBe(200);
-    field = (resources.body as any[]).find(
-      (x: any) => x.nameAr === 'ملعب النجوم الخماسي',
+    field = must(
+      (resources.body as unknown as ApiBody[]).find(
+        (x: ApiBody) => x.nameAr === 'ملعب النجوم الخماسي',
+      ),
+      'field',
     );
     expect(field).toBeTruthy();
-    fieldVendorId = field.vendorId as string;
+    fieldVendorId = field.vendorId;
     const vendors = await get('/vendors', customer);
     expect(vendors.status).toBe(200);
-    const rest = (vendors.body as any[]).find((v: any) =>
-      (v.nameAr as string).includes('الشيف'),
+    const rest = must(
+      (vendors.body as unknown as ApiBody[]).find((v: ApiBody) =>
+        v.nameAr.includes('الشيف'),
+      ),
+      'rest',
     );
     expect(rest).toBeTruthy();
-    restVendorId = rest.id as string;
+    restVendorId = rest.id;
     const prods = await get(`/products?vendorId=${restVendorId}`, customer);
     expect(prods.status).toBe(200);
-    const dish = (prods.body as any[]).find((p: any) =>
-      (p.nameAr as string).includes('فراخ'),
+    const dish = must(
+      (prods.body as unknown as ApiBody[]).find((p: ApiBody) =>
+        p.nameAr.includes('فراخ'),
+      ),
+      'dish',
     );
     expect(dish).toBeTruthy();
-    restProductId = dish.id as string;
+    restProductId = dish.id;
     // Vendor working hours 08:00–23:00 every day — the reschedule
     // target slots (10:00/12:00/14:00/15:00) are inside, 07:00 is not.
     const wh = await req('PATCH', `/vendors/${fieldVendorId}`, fieldOwner, {
@@ -220,7 +274,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       startTime: '10:00',
     });
     expect(vr.status).toBe(201);
-    vr1 = vr.body as any;
+    vr1 = vr.body;
   });
 
   afterAll(async () => {
@@ -253,8 +307,8 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       fieldOwner,
     );
     expect(list.status).toBe(200);
-    const items = (list.body as any).items as any[];
-    expect((list.body as any).count).toBe(4);
+    const items = list.body.items;
+    expect(list.body.count).toBe(4);
     expect(
       items
         .filter((x) => x.kind === 'booking')
@@ -269,7 +323,10 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     expect(
       items.filter((x) => x.kind === 'booking').every((x) => x.customerName),
     ).toBe(true);
-    const viewing = items.find((x) => x.kind === 'viewing');
+    const viewing = must(
+      items.find((x) => x.kind === 'viewing'),
+      'viewing',
+    );
     expect(viewing).toBeTruthy();
     expect(viewing.requestNumber).toBe(vr1.requestNumber);
     expect(viewing.kindAr).toBe('معاينة');
@@ -312,18 +369,18 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       },
     );
     expect([200, 201]).toContain(set.status);
-    expect((set.body as any).closedFrom).toBe(D0);
-    expect((set.body as any).closedUntil).toBe(D0);
-    expect((set.body as any).closedReason).toBe('ظرف طارئ');
+    expect(set.body.closedFrom).toBe(D0);
+    expect(set.body.closedUntil).toBe(D0);
+    expect(set.body.closedReason).toBe('ظرف طارئ');
     const audit = await get(
       '/admin/audit-log?action=vendor.emergency_closure_set&limit=50',
       admin,
     );
     expect(audit.status).toBe(200);
-    const rows = (audit.body as any).rows ?? audit.body;
-    expect(
-      (rows as any[]).some((r: any) => r.resourceId === fieldVendorId),
-    ).toBe(true);
+    const rows = audit.body.rows ?? audit.body;
+    expect(rows.some((r: ApiBody) => r.resourceId === fieldVendorId)).toBe(
+      true,
+    );
   });
 
   it('closed times are not bookable: booking 400, availability vendorClosed', async () => {
@@ -340,9 +397,9 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(av.status).toBe(200);
-    expect((av.body as any).vendorClosed).toBe(true);
-    expect(typeof (av.body as any).vendorClosedMessageAr).toBe('string');
-    expect((av.body as any).vendorWorkingHours).toEqual({
+    expect(av.body.vendorClosed).toBe(true);
+    expect(typeof av.body.vendorClosedMessageAr).toBe('string');
+    expect(av.body.vendorWorkingHours).toEqual({
       from: '08:00',
       to: '23:00',
     });
@@ -351,7 +408,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(avOpen.status).toBe(200);
-    expect((avOpen.body as any).vendorClosed).toBe(false);
+    expect(avOpen.body.vendorClosed).toBe(false);
   });
 
   it('closed vendor takes no orders: 201 before, 400 while closed today, cleared after', async () => {
@@ -382,7 +439,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       place: 'ديرب نجم',
     });
     expect(blocked.status).toBe(400);
-    expect(String((blocked.body as any).message ?? '')).toContain('مغلق');
+    expect(String(blocked.body.message ?? '')).toContain('مغلق');
     const cleared = await req(
       'POST',
       `/vendors/${restVendorId}/emergency-closure`,
@@ -394,7 +451,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       },
     );
     expect([200, 201]).toContain(cleared.status);
-    expect((cleared.body as any).closedFrom).toBeNull();
+    expect(cleared.body.closedFrom).toBeNull();
   });
 
   it('single reschedule moves the booking, price unchanged, customer notified, audit recorded', async () => {
@@ -408,15 +465,18 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       },
     );
     expect([200, 201]).toContain(moved.status);
-    expect((moved.body as any).date).toBe(D1);
-    expect((moved.body as any).startTime).toBe('10:00');
-    expect(Number((moved.body as any).totalPrice)).toBe(150);
-    expect(Number((moved.body as any).totalPrice)).toBe(Number(b1.totalPrice));
+    expect(moved.body.date).toBe(D1);
+    expect(moved.body.startTime).toBe('10:00');
+    expect(Number(moved.body.totalPrice)).toBe(150);
+    expect(Number(moved.body.totalPrice)).toBe(Number(b1.totalPrice));
     const bell = await get('/notifications?limit=100', customer);
     expect(bell.status).toBe(200);
-    const note = (bell.body as any[]).find(
-      (n: any) =>
-        n.data?.bookingId === b1.id && n.titleAr === 'تم تغيير موعد حجزك',
+    const note = must(
+      (bell.body as unknown as ApiBody[]).find(
+        (n: ApiBody) =>
+          n.data?.bookingId === b1.id && n.titleAr === 'تم تغيير موعد حجزك',
+      ),
+      'note',
     );
     expect(note).toBeTruthy();
     expect(note.bodyAr).toContain(dateArT(D1));
@@ -427,8 +487,8 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       admin,
     );
     expect(audit.status).toBe(200);
-    const rows = (audit.body as any).rows ?? audit.body;
-    expect((rows as any[]).some((r: any) => r.resourceId === b1.id)).toBe(true);
+    const rows = audit.body.rows ?? audit.body;
+    expect(rows.some((r: ApiBody) => r.resourceId === b1.id)).toBe(true);
   });
 
   it('reschedule guards: 409 double-booking, 400 vacation / outside hours / past, 403 customer', async () => {
@@ -469,8 +529,8 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     expect(denied.status).toBe(403);
     const unchanged = await get(`/bookings/${b2.id}`, fieldOwner);
     expect(unchanged.status).toBe(200);
-    expect((unchanged.body as any).date).toBe(D0);
-    expect((unchanged.body as any).startTime).toBe('12:00');
+    expect(unchanged.body.date).toBe(D0);
+    expect(unchanged.body.startTime).toBe('12:00');
   });
 
   it('batch reschedule moves both bookings together, both customers notified', async () => {
@@ -483,14 +543,16 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     });
     expect([200, 201]).toContain(batch.status);
     expect(Array.isArray(batch.body)).toBe(true);
-    expect((batch.body as any[]).length).toBe(2);
-    expect((batch.body as any[]).every((x: any) => x.date === D1)).toBe(true);
+    expect((batch.body as unknown as ApiBody[]).length).toBe(2);
+    expect(
+      (batch.body as unknown as ApiBody[]).every((x: ApiBody) => x.date === D1),
+    ).toBe(true);
     const bell = await get('/notifications?limit=100', customer);
     expect(bell.status).toBe(200);
     for (const id of [b2.id, b3.id]) {
       expect(
-        (bell.body as any[]).some(
-          (n: any) =>
+        (bell.body as unknown as ApiBody[]).some(
+          (n: ApiBody) =>
             n.data?.bookingId === id && n.titleAr === 'تم تغيير موعد حجزك',
         ),
       ).toBe(true);
@@ -508,8 +570,8 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     expect(batch.status).toBe(409);
     const b3Now = await get(`/bookings/${b3.id}`, fieldOwner);
     expect(b3Now.status).toBe(200);
-    expect((b3Now.body as any).date).toBe(D1);
-    expect((b3Now.body as any).startTime).toBe('14:00');
+    expect(b3Now.body.date).toBe(D1);
+    expect(b3Now.body.startTime).toBe('14:00');
   });
 
   it('owner can reschedule any booking', async () => {
@@ -518,8 +580,8 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       startTime: '15:00',
     });
     expect([200, 201]).toContain(moved.status);
-    expect((moved.body as any).date).toBe(D1);
-    expect((moved.body as any).startTime).toBe('15:00');
+    expect(moved.body.date).toBe(D1);
+    expect(moved.body.startTime).toBe('15:00');
   });
 
   it('clearing the closure reopens booking on that day', async () => {
@@ -534,7 +596,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       },
     );
     expect([200, 201]).toContain(cleared.status);
-    expect((cleared.body as any).closedFrom).toBeNull();
+    expect(cleared.body.closedFrom).toBeNull();
     b4 = await book(D0, '16:00');
     expect(b4.date).toBe(D0);
     const av = await get(
@@ -542,6 +604,6 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
       customer,
     );
     expect(av.status).toBe(200);
-    expect((av.body as any).vendorClosed).toBe(false);
+    expect(av.body.vendorClosed).toBe(false);
   });
 });

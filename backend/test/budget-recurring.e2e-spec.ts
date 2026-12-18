@@ -18,13 +18,64 @@
 //   + البعيد لا يظهر؛ المولَّد هذا الشهر لا يظهر متأخرًا.
 // - مسح قاعدة لا يمسح مصروفاتها المولَّدة؛ التدقيق يسجل الإنشاء والتوليد.
 import { lettersOnlyName } from './letters-name';
+
+// Typed view of the JSON this spec reads back from the API: every
+// field the assertions below touch, with the type they rely on.
+type ApiBody = {
+  [key: string]: unknown;
+  action: string;
+  adRevenue: string;
+  amount: number;
+  body: ApiBody;
+  categoryName: string;
+  commission: number;
+  costId: string;
+  costs: string;
+  counts: ApiBody;
+  date: string;
+  daysLeft: number;
+  dueDate: number;
+  employee: ApiBody;
+  from: string;
+  generated: ApiBody[];
+  generatedThisMonth: boolean;
+  id: string;
+  isActive: boolean;
+  items: ApiBody[];
+  label: string;
+  lb: string;
+  lb2: string;
+  ls: string;
+  ls2: string;
+  month: string;
+  mustChangePassword: boolean;
+  name: string;
+  paid: number;
+  profit: number;
+  reason: string;
+  refunded: string;
+  rows: ApiBody[];
+  ruleId: string;
+  skipped: ApiBody[];
+  status: string;
+  subscription: string;
+  tempPassword: string;
+  to: string;
+  today: string;
+  token: string;
+  total: number;
+  totals: ApiBody;
+  userId: string;
+  windowDays: number;
+};
+
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -42,7 +93,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiBody;
   return { status: res.status, body };
 }
 
@@ -56,7 +107,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -82,13 +133,13 @@ async function freshEmployee(tag: string) {
   expect(body.employee?.id).toBeTruthy();
   const { status: ls, body: lb } = await req('POST', '/auth/login', undefined, {
     phone,
-    password: body.tempPassword as string,
+    password: body.tempPassword,
   });
   expect([200, 201]).toContain(ls);
   expect(lb.mustChangePassword).toBe(true);
   expect(lb.token).toBeTruthy();
   const changed = await req('POST', '/auth/change-password', lb.token, {
-    currentPassword: body.tempPassword as string,
+    currentPassword: body.tempPassword,
     newPassword: 'EmpPass2026!',
   });
   expect([200, 201]).toContain(changed.status);
@@ -104,11 +155,11 @@ async function freshEmployee(tag: string) {
   expect([200, 201]).toContain(ls2);
   expect(lb2.token).toBeTruthy();
   return {
-    employeeId: body.employee.id as string,
-    userId: (body.employee.userId ?? body.userId) as string,
+    employeeId: body.employee.id,
+    userId: body.employee.userId ?? body.userId,
     phone,
-    tempPassword: body.tempPassword as string,
-    token: lb2.token as string,
+    tempPassword: body.tempPassword,
+    token: lb2.token,
   };
 }
 
@@ -189,21 +240,23 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     // «اليوم» من الخادم نفسه (تقويم القاهرة) — لا تواريخ محسوبة محليًا.
     const rem = await get('/finance/recurring-reminders', owner);
     expect(rem.status).toBe(200);
-    month = rem.body.month as string;
+    month = rem.body.month;
     expect(month).toMatch(/^\d{4}-\d{2}$/);
-    todayDay = Number((rem.body.today as string).slice(8, 10));
+    todayDay = Number(rem.body.today.slice(8, 10));
     expect(rem.body.windowDays).toBe(7);
     // يوم لم يحلّ بعد في الشهر الحالي (لاختبار not_due_yet).
     notDueDay = todayDay + 5 <= 28 ? todayDay + 5 : 28;
     const rep = await get('/finance/expenses', owner);
     expect(rep.status).toBe(200);
-    monthFrom = rep.body.from as string;
-    monthTo = rep.body.to as string;
+    monthFrom = rep.body.from;
+    monthTo = rep.body.to;
     prevMonth = shiftMonth(month, -1);
     const cats = await get('/finance/expense-categories', owner);
     expect(cats.status).toBe(200);
-    rentCatId = (cats.body as any[]).find((c) => c.name === 'إيجارات')!.id;
-    salariesCatId = (cats.body as any[]).find(
+    rentCatId = (cats.body as unknown as ApiBody[]).find(
+      (c) => c.name === 'إيجارات',
+    )!.id;
+    salariesCatId = (cats.body as unknown as ApiBody[]).find(
       (c) => c.name === 'رواتب الموظفين',
     )!.id;
   }, 120000);
@@ -221,7 +274,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     expect(rent.body.categoryName).toBe('إيجارات');
     expect(rent.body.isActive).toBe(true);
     expect(rent.body.generatedThisMonth).toBe(false);
-    rentRuleId = rent.body.id as string;
+    rentRuleId = rent.body.id;
     const sal = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: salariesCatId,
       label: salariesLabel,
@@ -229,7 +282,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
       dayOfMonth: notDueDay,
     });
     expect([200, 201]).toContain(sal.status);
-    salariesRuleId = sal.body.id as string;
+    salariesRuleId = sal.body.id;
     // تحقق: يوم خارج 1–31 ومبلغ صفر وفئة غير موجودة.
     expect(
       (
@@ -322,9 +375,11 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     // القائمة تحوي القاعدتين بالفئة والبيان.
     const list = await get('/finance/recurring-rules', owner);
     expect(list.status).toBe(200);
-    const byId = new Map((list.body as any[]).map((r: any) => [r.id, r]));
-    expect((byId.get(rentRuleId) as any)?.label).toBe(rentLabel);
-    expect((byId.get(salariesRuleId) as any)?.categoryName).toBe(
+    const byId = new Map(
+      (list.body as unknown as ApiBody[]).map((r: ApiBody) => [r.id, r]),
+    );
+    expect((byId.get(rentRuleId) as ApiBody)?.label).toBe(rentLabel);
+    expect((byId.get(salariesRuleId) as ApiBody)?.categoryName).toBe(
       'رواتب الموظفين',
     );
   });
@@ -442,15 +497,15 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     expect(gen.body.generated[0].label).toBe(`${rentLabel} — ${month}`);
     expect(gen.body.generated[0].costId).toBeTruthy();
     const skippedReasons = new Map(
-      (gen.body.skipped as any[]).map((s: any) => [s.ruleId, s.reason]),
+      gen.body.skipped.map((s: ApiBody) => [s.ruleId, s.reason]),
     );
     expect(skippedReasons.get(salariesRuleId)).toBe('not_due_yet');
     // المصروف المولَّد في تقرير المصروفات + التقرير المالي (المعادلة كما هي).
     const after = await get('/finance/expenses', owner);
     expect(Number(after.body.totals.total) - baseTotal).toBe(2100);
     expect(
-      (after.body.items as any[]).some(
-        (i: any) => i.label === `${rentLabel} — ${month}`,
+      after.body.items.some(
+        (i: ApiBody) => i.label === `${rentLabel} — ${month}`,
       ),
     ).toBe(true);
     const rep = await get(
@@ -477,7 +532,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     expect([200, 201]).toContain(gen2.status);
     expect(gen2.body.counts.generated).toBe(0);
     const skipped2 = new Map(
-      (gen2.body.skipped as any[]).map((s: any) => [s.ruleId, s.reason]),
+      gen2.body.skipped.map((s: ApiBody) => [s.ruleId, s.reason]),
     );
     expect(skipped2.get(rentRuleId)).toBe('already_generated');
     expect(skipped2.get(salariesRuleId)).toBe('not_due_yet');
@@ -532,7 +587,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
       dayOfMonth: 1,
     });
     expect([200, 201]).toContain(overdue.status);
-    overdueRuleId = overdue.body.id as string;
+    overdueRuleId = overdue.body.id;
     const soonDay = todayDay + 3 <= 28 ? todayDay + 3 : 28;
     const soon = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: salariesCatId,
@@ -541,7 +596,7 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
       dayOfMonth: soonDay,
     });
     expect([200, 201]).toContain(soon.status);
-    soonRuleId = soon.body.id as string;
+    soonRuleId = soon.body.id;
     const farDay = todayDay + 10 <= 28 ? todayDay + 10 : 28;
     const far = await req('POST', '/finance/recurring-rules', owner, {
       categoryId: salariesCatId,
@@ -550,22 +605,20 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
       dayOfMonth: farDay,
     });
     expect([200, 201]).toContain(far.status);
-    const farRuleId = far.body.id as string;
+    const farRuleId = far.body.id;
     const rem = await get('/finance/recurring-reminders', owner);
     expect(rem.status).toBe(200);
     expect(rem.body.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    const byRule = new Map(
-      (rem.body.items as any[]).map((i: any) => [i.ruleId, i]),
-    );
+    const byRule = new Map(rem.body.items.map((i: ApiBody) => [i.ruleId, i]));
     // المتأخرة: يوم 1 فات ولم تُولَّد.
-    const od = byRule.get(overdueRuleId) as any;
+    const od = byRule.get(overdueRuleId) as ApiBody;
     expect(od).toBeTruthy();
     expect(od.status).toBe('overdue');
     expect(od.dueDate).toBe(`${month}-01`);
     expect(od.daysLeft).toBe(1 - todayDay);
     expect(Number(od.amount)).toBe(111);
     // قرب الموعد: خلال 7 أيام.
-    const sn = byRule.get(soonRuleId) as any;
+    const sn = byRule.get(soonRuleId) as ApiBody;
     expect(sn).toBeTruthy();
     expect(sn.status).toBe('due-soon');
     expect(sn.daysLeft).toBe(soonDay - todayDay);
@@ -597,14 +650,16 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     );
     expect(past.status).toBe(200);
     expect(
-      (past.body.items as any[]).some(
-        (i: any) => i.label === `${salariesLabel} — ${prevMonth}`,
+      past.body.items.some(
+        (i: ApiBody) => i.label === `${salariesLabel} — ${prevMonth}`,
       ),
     ).toBe(true);
     const list = await get('/finance/recurring-rules', owner);
-    expect((list.body as any[]).some((r: any) => r.id === salariesRuleId)).toBe(
-      false,
-    );
+    expect(
+      (list.body as unknown as ApiBody[]).some(
+        (r: ApiBody) => r.id === salariesRuleId,
+      ),
+    ).toBe(false);
     expect(
       (await req('DELETE', `/finance/recurring-rules/${salariesRuleId}`, owner))
         .status,
@@ -621,8 +676,10 @@ describe('budget-recurring (Ahmed 2026-12-08)', () => {
     // التدقيق.
     const { status, body } = await get('/admin/audit-log', owner);
     expect(status).toBe(200);
-    const rows = Array.isArray(body) ? body : (body.rows ?? body.items ?? []);
-    const actions = rows.map((r: any) => r.action);
+    const rows = Array.isArray(body)
+      ? (body as unknown as ApiBody[])
+      : (body.rows ?? body.items ?? []);
+    const actions = rows.map((r: ApiBody) => r.action);
     expect(actions).toContain('budget.recurring_rule_created');
     expect(actions).toContain('budget.recurring_generated');
   });
