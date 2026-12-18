@@ -356,7 +356,7 @@ function signS3Request({
     ),
     'aws4_request',
   );
-  const signature = crypto
+  const signature = nodeCrypto
     .createHmac('sha256', kSigning)
     .update(stringToSign)
     .digest('hex');
