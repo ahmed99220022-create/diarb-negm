@@ -11,6 +11,38 @@
 // OWNER_PASSWORD comes from env vars (R35 D-40 — never a hardcoded
 // literal).
 import { lettersOnlyName } from './letters-name';
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  accessToken: string;
+  action: string;
+  actorName: string;
+  body: string;
+  code: string;
+  details: ApiRow;
+  e2e: string;
+  id: string;
+  message: string;
+  module: ApiRow;
+  nameAr: string;
+  orderNumber: string;
+  phone: string;
+  receipt_confirmed: string;
+  resourceName: string;
+  role_assigned: string;
+  setTimeout: string;
+  slug: string;
+  status: string;
+  time: string;
+  token: string;
+  total: number;
+  ts: string;
+  vendorId: string;
+  view: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 // The VM runs many sibling workers; a cold login can exceed Jest's
@@ -31,7 +63,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -45,7 +77,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 const stamp = String(Date.now()).slice(-8);
@@ -75,18 +107,20 @@ describe('OWNER-24 category duplicates (fix-f32-owner)', () => {
       slug: 'o24-cat-a-' + stamp,
     });
     expect([200, 201]).toContain(c1.status);
-    firstId = (c1.body as any).id;
+    firstId = c1.body.id;
     expect(firstId).toBeTruthy();
     const dup = await req('POST', '/categories', token, {
       nameAr: nameA,
       slug: 'o24-cat-a2-' + stamp,
     });
     expect(dup.status).toBe(409);
-    expect(String((dup.body as any).message || '')).toContain('بهذا الاسم');
+    expect(String(dup.body.message || '')).toContain('بهذا الاسم');
     // The duplicate never landed: the list holds the name exactly once.
     const list = await req('GET', '/categories', token);
     expect(list.status).toBe(200);
-    const hits = ((list.body as any[]) || []).filter((c) => c.nameAr === nameA);
+    const hits = ((list.body as unknown as ApiRow[]) || []).filter(
+      (c) => c.nameAr === nameA,
+    );
     expect(hits.length).toBe(1);
   });
 
@@ -112,7 +146,7 @@ describe('OWNER-24 category duplicates (fix-f32-owner)', () => {
       slug: 'o24-cat-b-' + stamp,
     });
     expect([200, 201]).toContain(c2.status);
-    secondId = (c2.body as any).id;
+    secondId = c2.body.id;
     expect(secondId).toBeTruthy();
   });
 
@@ -122,7 +156,9 @@ describe('OWNER-24 category duplicates (fix-f32-owner)', () => {
     });
     expect(ren.status).toBe(409);
     const list = await req('GET', '/categories', token);
-    const row = ((list.body as any[]) || []).find((c) => c.id === secondId);
+    const row = ((list.body as unknown as ApiRow[]) || []).find(
+      (c) => c.id === secondId,
+    ) as ApiRow;
     expect(row?.nameAr).toBe(nameB);
   });
 
@@ -161,16 +197,16 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
       fullName,
     });
     expect(reg.status).toBe(201);
-    const code = (reg.body as any).code;
+    const code = reg.body.code;
     expect(code).toBeTruthy();
     const v = await req('POST', '/auth/verify-phone', undefined, {
       phone,
       code,
     });
     expect([200, 201]).toContain(v.status);
-    const tok = (v.body as any).token || (v.body as any).accessToken;
+    const tok = v.body.token || v.body.accessToken;
     expect(tok).toBeTruthy();
-    return { id: (reg.body as any).id as string, token: tok as string };
+    return { id: reg.body.id, token: tok };
   }
 
   const phoneFor = (n: number) => '010' + stamp.slice(0, 6) + String(10 + n);
@@ -183,8 +219,10 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
     // وهو قسم حجوزات بلا دفع داخل التطبيق — طلب الدفع أونلاين هنا يحتاج
     // قسمًا بيعيًا (مطاعم)، فالفئة مطعم صراحةً مش أول قسم في القائمة.
     catId = (
-      (cats.body as any[]).find((c: any) => c.slug === 'restaurants') ||
-      (cats.body as any[])[0] ||
+      (cats.body as unknown as ApiRow[]).find(
+        (c: ApiRow) => c.slug === 'restaurants',
+      ) ||
+      (cats.body as unknown as ApiRow[])[0] ||
       {}
     ).id;
     expect(catId).toBeTruthy();
@@ -208,7 +246,7 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
         lng: 31.457491,
       });
       expect([200, 201]).toContain(v.status);
-      return (v.body as any).id as string;
+      return v.body.id;
     };
     const vendorAId = await mkVendor(
       vendorA.id,
@@ -254,7 +292,7 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
       },
     );
     expect([200, 201]).toContain(pr.status);
-    const prodId = (pr.body as any).id;
+    const prodId = pr.body.id;
     const addr = await req('POST', '/addresses', customer.token, {
       label: 'البيت',
       city: 'ديرب نجم',
@@ -270,13 +308,13 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
       vendorId: vendorAId,
       items: [{ productId: prodId, quantity: 2 }],
       paymentMethod: 'vodafone_cash',
-      addressId: (addr.body as any).id,
+      addressId: addr.body.id,
     });
     expect([200, 201]).toContain(o.status);
-    const orderId = (o.body as any).id;
-    orderNo = (o.body as any).orderNumber;
+    const orderId = o.body.id;
+    orderNo = o.body.orderNumber;
     expect(orderNo).toBeTruthy();
-    const total = Number((o.body as any).total);
+    const total = Number(o.body.total);
     const rc = await req(
       'POST',
       '/orders/' + orderId + '/receipt',
@@ -300,9 +338,9 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
   const approvals = async (tok: string) => {
     const r = await req('GET', '/finance/approvals', tok);
     expect(r.status).toBe(200);
-    return (Array.isArray(r.body) ? r.body : []) as any[];
+    return (Array.isArray(r.body) ? r.body : []) as unknown as ApiRow[];
   };
-  const orderRows = (rows: any[]) =>
+  const orderRows = (rows: ApiRow[]) =>
     rows.filter(
       (x) =>
         x.resourceName === orderNo ||
@@ -312,7 +350,9 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
   it('O24-7: vendor A (own activity) sees his order receipt confirmation, with actor + time', async () => {
     const rows = orderRows(await approvals(vendorA.token));
     expect(rows.length).toBeGreaterThanOrEqual(1);
-    const row = rows.find((x) => x.action === 'order.receipt_confirmed');
+    const row = rows.find(
+      (x) => x.action === 'order.receipt_confirmed',
+    ) as ApiRow;
     expect(row).toBeTruthy();
     expect(row.actorName).toBeTruthy();
     expect(row.time).toBeTruthy();
@@ -333,14 +373,14 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
       'POST',
       '/admin/users/' + customer.id + '/assign-role',
       token,
-      { customRoleId: (role.body as any).id },
+      { customRoleId: role.body.id },
     );
     expect([200, 201]).toContain(asg.status);
     const rows = await approvals(vendorB.token);
     expect(
       rows.filter((x) => String(x.action || '').startsWith('user.')),
     ).toEqual([]);
-    await req('DELETE', '/admin/roles/' + (role.body as any).id, token);
+    await req('DELETE', '/admin/roles/' + role.body.id, token);
   });
 
   it('O24-10: the owner still sees the order row and the role grant', async () => {

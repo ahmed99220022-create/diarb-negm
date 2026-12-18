@@ -14,13 +14,45 @@
 //   code (any case) rejected with 409. DIARB10 stays seeded.
 // D8: owner creates a job in the admin Jobs tab's flow (POST /jobs)
 //   -> visible in GET /jobs at once -> a customer may not create one.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  active: boolean;
+  amountDueOnline: number;
+  body: string;
+  cashOnDeliveryFee: number;
+  code: string;
+  couponCode: string;
+  discount: number;
+  e2e: string;
+  id: string;
+  nameAr: string;
+  phone: string;
+  price: number;
+  productId: string;
+  py: string;
+  sh: string;
+  status: string;
+  subtotal: number;
+  title: string;
+  token: string;
+  total: number;
+  ts: string;
+  type: string;
+  valid: boolean;
+  value: number;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -38,7 +70,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -52,7 +84,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -71,28 +103,28 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { phone, token: v.body.token as string };
+  return { phone, token: v.body.token };
 }
 
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  ) as ApiRow;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
   // Substring match like test-e2e.py: the seed product is
   // 'وجبة فراخ مشوية' (120 EGP), not a bare 'فراخ'.
-  const prod = (prods.body as any[]).find((p) =>
-    (p.nameAr as string).includes('فراخ'),
-  );
+  const prod = (prods.body as unknown as ApiRow[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  ) as ApiRow;
   expect(prod).toBeTruthy();
   expect(Number(prod.price)).toBe(120);
   return {
-    vendorId: vendor.id as string,
-    productId: prod.id as string,
+    vendorId: vendor.id,
+    productId: prod.id,
     price: Number(prod.price),
   };
 }
@@ -119,7 +151,7 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
       isDefault: true,
     });
     expect([200, 201]).toContain(status);
-    addressId = body.id as string;
+    addressId = body.id;
   });
 
   afterAll(async () => {
@@ -147,7 +179,9 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
   it('D7: DIARB10 is seeded server-side (boot heal) and visible publicly', async () => {
     const { status, body } = await get('/coupons');
     expect(status).toBe(200);
-    const diarb = (body as any[]).find((c) => c.code === 'DIARB10');
+    const diarb = (body as unknown as ApiRow[]).find(
+      (c) => c.code === 'DIARB10',
+    ) as ApiRow;
     expect(diarb).toBeTruthy();
     expect(diarb.type).toBe('pct');
     expect(Number(diarb.value)).toBe(10);
@@ -166,13 +200,17 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
     expect(body.type).toBe('pct');
     expect(Number(body.value)).toBe(10);
     expect(body.active).toBe(true);
-    pctId = body.id as string;
+    pctId = body.id;
 
     const pub = await get('/coupons');
-    expect((pub.body as any[]).some((c) => c.code === 'R2PCT10')).toBe(true);
+    expect(
+      (pub.body as unknown as ApiRow[]).some((c) => c.code === 'R2PCT10'),
+    ).toBe(true);
     const adm = await get('/coupons/admin', admin);
     expect(adm.status).toBe(200);
-    expect((adm.body as any[]).some((c) => c.code === 'R2PCT10')).toBe(true);
+    expect(
+      (adm.body as unknown as ApiRow[]).some((c) => c.code === 'R2PCT10'),
+    ).toBe(true);
   });
 
   it('D7: duplicate code (any case) -> 409', async () => {
@@ -261,7 +299,7 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
       description: 'R2 fixed test',
     });
     expect([200, 201]).toContain(status);
-    fixId = body.id as string;
+    fixId = body.id;
     const o = await req(
       'POST',
       '/orders',
@@ -277,7 +315,9 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
     const del = await req('DELETE', `/coupons/${fixId}`, admin);
     expect(del.status).toBe(200);
     const adm = await get('/coupons/admin', admin);
-    expect((adm.body as any[]).some((c) => c.code === 'R2FIX50')).toBe(false);
+    expect(
+      (adm.body as unknown as ApiRow[]).some((c) => c.code === 'R2FIX50'),
+    ).toBe(false);
     fixId = '';
   });
 
@@ -295,10 +335,12 @@ describe('fix round 2 — D7 coupons + D8 owner job form', () => {
     expect([200, 201]).toContain(status);
     expect(body.title).toBe(title);
     expect(body.vendorId).toBe(rest.vendorId);
-    jobId = body.id as string;
+    jobId = body.id;
     const list = await get(`/jobs?q=${encodeURIComponent(title)}`);
     expect(list.status).toBe(200);
-    expect((list.body as any[]).some((j) => j.id === jobId)).toBe(true);
+    expect((list.body as unknown as ApiRow[]).some((j) => j.id === jobId)).toBe(
+      true,
+    );
   });
 
   it('D8: a customer may not create jobs -> 403', async () => {

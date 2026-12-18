@@ -16,6 +16,28 @@
 // Real HTTP against $API_BASE on a FRESH seed (SEED=true);
 // OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env.
 import { lettersOnlyName } from './letters-name';
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  all: string;
+  body: string;
+  employee: ApiRow;
+  id: string;
+  isAvailable: boolean;
+  nameAr: string;
+  price: number;
+  setTimeout: string;
+  status: string;
+  subscription: ApiRow;
+  token: string;
+  total: number;
+  totalDue: number;
+  totalPaid: number;
+  totalPrice: number;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -33,8 +55,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as Record<string, any> };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body };
 }
 
 async function loginAs(phone: string, pw?: string): Promise<string> {
@@ -45,7 +67,7 @@ async function loginAs(phone: string, pw?: string): Promise<string> {
     password,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 describe('audit-finance-deep (terminal states / receipt unicode / payment races)', () => {
@@ -53,9 +75,9 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
   let customer: string;
   let chef: string; // مطعم الشيف owner 01000000001
   let fieldOwner: string;
-  let chefVendor: any;
-  let product: any;
-  let field: any;
+  let chefVendor: ApiRow;
+  let product: ApiRow;
+  let field: ApiRow;
   const stamp = Date.now().toString(36);
 
   beforeAll(async () => {
@@ -71,23 +93,23 @@ describe('audit-finance-deep (terminal states / receipt unicode / payment races)
       customer,
     );
     chefVendor =
-      (vendors.body as any[]).find(
+      (vendors.body as unknown as ApiRow[]).find(
         (v) => v.nameAr === 'مطعم الشيف — ديرب نجم',
-      ) ?? (vendors.body as any[])[0];
+      ) ?? (vendors.body as unknown as ApiRow[])[0];
     expect(chefVendor?.id).toBeTruthy();
     const products = await req(
       'GET',
       `/vendors/${chefVendor.id}/products`,
       customer,
     );
-    product = (products.body as any[]).find(
+    product = (products.body as unknown as ApiRow[]).find(
       (p) => Number(p.price) > 0 && p.isAvailable !== false,
-    );
+    ) as ApiRow;
     expect(product?.id).toBeTruthy();
     const resources = await req('GET', '/resources?type=field', customer);
-    field = (resources.body as any[]).find(
+    field = (resources.body as unknown as ApiRow[]).find(
       (x) => x.nameAr === 'ملعب أكاديمية المستقبل',
-    );
+    ) as ApiRow;
     expect(field?.id).toBeTruthy();
   });
 

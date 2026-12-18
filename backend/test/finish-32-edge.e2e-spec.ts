@@ -16,13 +16,32 @@
 //         message). Runs LAST in this file: it burns the per-IP budget
 //         for 60 s, so no auth call may follow it in this file, and the
 //         harness's 65 s gap between specs must be kept.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  all: string;
+  body: string;
+  code: string;
+  e2e: string;
+  id: string;
+  not: string;
+  orderNumber: string;
+  phone: string;
+  slug: string;
+  status: string;
+  token: string;
+  ts: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body, headers: res.headers };
 }
 
@@ -40,7 +59,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body, headers: res.headers };
 }
 
@@ -54,7 +73,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -74,7 +93,7 @@ async function freshUser() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id, phone, token: v.body.token };
 }
 
 async function login(phone: string): Promise<string> {
@@ -84,7 +103,7 @@ async function login(phone: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let nameSeq = 0;
@@ -92,7 +111,7 @@ const uniqName = (base: string) => `${base} F32 ${Date.now()}-${nameSeq++}`;
 
 describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () => {
   let admin: string;
-  let restCat: any;
+  let restCat: ApiRow;
   let customer: { token: string };
   let vendorId: string;
   let productId: string;
@@ -102,7 +121,9 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     admin = await ownerToken();
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
-    restCat = (cats.body as any[]).find((c) => c.slug === 'restaurants');
+    restCat = (cats.body as unknown as ApiRow[]).find(
+      (c) => c.slug === 'restaurants',
+    ) as ApiRow;
     expect(restCat).toBeTruthy();
     customer = await freshUser();
     // Fresh vendor (never suspended — unlike the seed vendors on day 8+).
@@ -117,7 +138,7 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     });
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');
-    vendorId = body.id as string;
+    vendorId = body.id;
     const appr = await req('POST', `/vendors/${vendorId}/approve`, admin, {
       ownerId: owner.id,
       revenueModel: 'commission',
@@ -145,7 +166,7 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
       },
     );
     expect([200, 201]).toContain(prod.status);
-    productId = prod.body.id as string;
+    productId = prod.body.id;
   });
 
   async function postOrder(groupId?: string) {
@@ -163,7 +184,7 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     const list = await get('/orders?limit=500', admin);
     expect(list.status).toBe(200);
     expect(Array.isArray(list.body)).toBe(true);
-    return (list.body as any[]).length;
+    return (list.body as unknown as ApiRow[]).length;
   }
 
   it('F32-1: replaying POST /orders with the same deliveryGroupId returns the original order, no duplicate', async () => {
@@ -172,7 +193,7 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     const first = await postOrder(groupId);
     expect([200, 201]).toContain(first.status);
     expect(first.body.id).toBeTruthy();
-    const firstNo = first.body.orderNumber as string;
+    const firstNo = first.body.orderNumber;
     // The double-click / double-tap / retried POST: same group id again.
     const replay = await postOrder(groupId);
     expect([200, 201]).toContain(replay.status);
@@ -214,28 +235,30 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     const one = await get('/orders?limit=1', admin);
     expect(one.status).toBe(200);
     expect(Array.isArray(one.body)).toBe(true);
-    expect((one.body as any[]).length).toBe(1);
-    const firstId = (one.body as any[])[0].id;
+    expect((one.body as unknown as ApiRow[]).length).toBe(1);
+    const firstId = (one.body as unknown as ApiRow[])[0].id;
     const second = await get('/orders?limit=1&offset=1', admin);
     expect(second.status).toBe(200);
-    expect((second.body as any[]).length).toBe(1);
-    expect((second.body as any[])[0].id).not.toBe(firstId);
+    expect((second.body as unknown as ApiRow[]).length).toBe(1);
+    expect((second.body as unknown as ApiRow[])[0].id).not.toBe(firstId);
     const all = await get('/orders', admin);
     expect(all.status).toBe(200);
-    expect((all.body as any[]).length).toBeLessThanOrEqual(200);
+    expect((all.body as unknown as ApiRow[]).length).toBeLessThanOrEqual(200);
     const capped = await get('/orders?limit=9999', admin);
     expect(capped.status).toBe(200);
-    expect((capped.body as any[]).length).toBeLessThanOrEqual(500);
+    expect((capped.body as unknown as ApiRow[]).length).toBeLessThanOrEqual(
+      500,
+    );
   });
 
   it('F32-2: GET /bookings honours ?limit=', async () => {
     const one = await get('/bookings?limit=1', admin);
     expect(one.status).toBe(200);
     expect(Array.isArray(one.body)).toBe(true);
-    expect((one.body as any[]).length).toBeLessThanOrEqual(1);
+    expect((one.body as unknown as ApiRow[]).length).toBeLessThanOrEqual(1);
     const all = await get('/bookings', admin);
     expect(all.status).toBe(200);
-    expect((all.body as any[]).length).toBeLessThanOrEqual(200);
+    expect((all.body as unknown as ApiRow[]).length).toBeLessThanOrEqual(200);
   });
 
   it('F32-3 (LAST): the /auth flood guard answers 429 with Retry-After: 60', async () => {

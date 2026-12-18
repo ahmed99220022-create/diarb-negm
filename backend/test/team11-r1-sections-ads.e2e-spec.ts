@@ -5,6 +5,35 @@
 // 2) حظر النشر حكومي/أخبار كان للمنتجات بس: حملة/إعلان مستهدف
 //    القسمين أو تابع لنشاط فيهما كان بيتنشأ ويتعتمد ويظهر.
 // Real HTTP against $API_BASE; OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  DateTimeFormat: string;
+  base: string;
+  body: string;
+  categoryId: string;
+  days: number;
+  endsAt: string;
+  format: string;
+  getUTCDate: string;
+  id: string;
+  packages: ApiRow[];
+  price: number;
+  setTimeout: string;
+  setUTCDate: string;
+  slug: string;
+  sponsored: boolean;
+  startsAt: string;
+  status: string;
+  targetSectionId: string;
+  token: string;
+}
+function rowsOf(body: ApiRow): ApiRow[] {
+  return body as unknown as ApiRow[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -22,7 +51,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 async function loginAs(phone: string, pw?: string): Promise<string> {
@@ -31,7 +60,7 @@ async function loginAs(phone: string, pw?: string): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 // Server dates are Cairo days; jest may run in UTC (22:00-24:00 UTC is
 // already tomorrow in Cairo), so compute the day in Africa/Cairo.
@@ -52,11 +81,11 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
   let o3: string;
   let o4: string;
   let o1: string;
-  let cats: any[] = [];
-  let vendors: any[] = [];
-  const cat = (slug: string) => cats.find((c) => c.slug === slug);
+  let cats: ApiRow[] = [];
+  let vendors: ApiRow[] = [];
+  const cat = (slug: string) => cats.find((c) => c.slug === slug) as ApiRow;
   const vend = (slug: string) =>
-    vendors.find((v) => v.categoryId === cat(slug).id);
+    vendors.find((v) => v.categoryId === cat(slug).id) as ApiRow;
 
   beforeAll(async () => {
     owner = await loginAs('01000000000', process.env.OWNER_PASSWORD);
@@ -64,8 +93,8 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
     o3 = await loginAs('01000000011', process.env.SEED_DEFAULT_PASSWORD); // events/transport/outings
     o4 = await loginAs('01000000012', process.env.SEED_DEFAULT_PASSWORD); // government/classifieds/news
     o1 = await loginAs('01000000001', process.env.SEED_DEFAULT_PASSWORD); // shops
-    cats = (await req('GET', '/categories')).body;
-    vendors = (await req('GET', '/vendors', owner)).body;
+    cats = rowsOf((await req('GET', '/categories')).body);
+    vendors = rowsOf((await req('GET', '/vendors', owner)).body);
   });
 
   it('product publish: allowed events/transport/shops/classifieds/outings, banned government/news (vendor + owner)', async () => {
@@ -148,8 +177,8 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
     expect([200, 201]).toContain(ok.status);
     expect(String(ok.body.startsAt).slice(0, 10)).toBe(day(0));
     expect(String(ok.body.endsAt).slice(0, 10)).toBe(day(30));
-    const before = (await req('GET', '/ads/active')).body;
-    expect(before.some((a: any) => a.id === ok.body.id)).toBe(false);
+    const before = rowsOf((await req('GET', '/ads/active')).body);
+    expect(before.some((a: ApiRow) => a.id === ok.body.id)).toBe(false);
     expect([200, 201]).toContain(
       (
         await req('POST', `/ads/${ok.body.id}/review`, owner, {
@@ -157,8 +186,8 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
         })
       ).status,
     );
-    const after = (await req('GET', '/ads/active')).body;
-    const row = after.find((a: any) => a.id === ok.body.id);
+    const after = rowsOf((await req('GET', '/ads/active')).body);
+    const row = after.find((a: ApiRow) => a.id === ok.body.id) as ApiRow;
     expect(row).toBeTruthy();
     expect(row.sponsored).toBe(true);
   });
@@ -200,8 +229,8 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
     await req('POST', `/ads/${future.body.id}/review`, owner, {
       status: 'approved',
     });
-    const active = (await req('GET', '/ads/active')).body;
-    expect(active.some((a: any) => a.id === future.body.id)).toBe(false); // not started yet
+    const active = rowsOf((await req('GET', '/ads/active')).body);
+    expect(active.some((a: ApiRow) => a.id === future.body.id)).toBe(false); // not started yet
   });
 
   it('ads banned in government/news: campaign of gov/news vendor + listing targeting gov/news (also owner)', async () => {
@@ -242,11 +271,12 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
         paymentMethod: 'instapay',
       });
       expect(byOwner.status).toBe(400);
-      const active = (await req('GET', `/ads/active?sectionId=${cat(slug).id}`))
-        .body;
-      expect(active.some((a: any) => a.targetSectionId === cat(slug).id)).toBe(
-        false,
+      const active = rowsOf(
+        (await req('GET', `/ads/active?sectionId=${cat(slug).id}`)).body,
       );
+      expect(
+        active.some((a: ApiRow) => a.targetSectionId === cat(slug).id),
+      ).toBe(false);
     }
   });
 
@@ -262,7 +292,9 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
     });
     expect([200, 201]).toContain(bn.status);
     expect(
-      (await req('GET', '/banners')).body.some((b: any) => b.id === bn.body.id),
+      rowsOf((await req('GET', '/banners')).body).some(
+        (b: ApiRow) => b.id === bn.body.id,
+      ),
     ).toBe(true);
     expect(
       (await req('PATCH', `/banners/${bn.body.id}`, cust, { active: false }))
@@ -273,11 +305,13 @@ describe('team11-r1 sections13-18/outings + paid ads + banners', () => {
         .status,
     ).toBe(200);
     expect(
-      (await req('GET', '/banners')).body.some((b: any) => b.id === bn.body.id),
+      rowsOf((await req('GET', '/banners')).body).some(
+        (b: ApiRow) => b.id === bn.body.id,
+      ),
     ).toBe(false);
     expect(
-      (await req('GET', '/banners/admin', owner)).body.some(
-        (b: any) => b.id === bn.body.id,
+      rowsOf((await req('GET', '/banners/admin', owner)).body).some(
+        (b: ApiRow) => b.id === bn.body.id,
       ),
     ).toBe(true);
     expect((await req('DELETE', `/banners/${bn.body.id}`, cust)).status).toBe(

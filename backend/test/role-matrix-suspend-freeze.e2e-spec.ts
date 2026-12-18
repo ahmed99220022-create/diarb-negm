@@ -16,6 +16,28 @@
 // in F32: unscopedStaffMayReadAll + employeeMayReadVendor (orders /
 // bookings lists + single reads), ownerDeliveries (GET /deliveries),
 // dashboardCounters (GET /admin/reports/dashboard-counters).
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  body: string;
+  code: string;
+  e2e: string;
+  employee: ApiRow;
+  employeeId: string;
+  id: string;
+  nameAr: string;
+  orders: string;
+  password: string;
+  phone: string;
+  status: string;
+  tempPassword: string;
+  token: string;
+  ts: ApiRow;
+  userId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -32,7 +54,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 async function get(path: string, token?: string) {
@@ -53,21 +75,15 @@ async function reqRetry(
   }
   return last;
 }
-function listOf(body: unknown): any[] {
-  if (Array.isArray(body)) return body;
+function listOf(body: unknown): ApiRow[] {
+  if (Array.isArray(body)) return body as ApiRow[];
   if (body && typeof body === 'object') {
     for (const k of ['items', 'data', 'orders', 'bookings', 'deliveries']) {
       const v = (body as Record<string, unknown>)[k];
-      if (Array.isArray(v)) return v;
+      if (Array.isArray(v)) return v as ApiRow[];
     }
   }
   return [];
-}
-function seedPassword(): string {
-  const pw = process.env.SEED_DEFAULT_PASSWORD;
-  if (!pw)
-    throw new Error('SEED_DEFAULT_PASSWORD env var is required (R35 D-40)');
-  return pw;
 }
 async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
@@ -79,16 +95,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
-}
-async function seedLogin(phone: string): Promise<string> {
-  const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone,
-    password: seedPassword(),
-  });
-  expect([200, 201]).toContain(status);
-  expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let phoneSeq = 0;
@@ -110,7 +117,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { token: v.body.token as string, phone };
+  return { token: v.body.token, phone };
 }
 async function freshEmployee(owner: string) {
   const phone = freshPhone();
@@ -125,10 +132,10 @@ async function freshEmployee(owner: string) {
     },
   );
   expect([200, 201]).toContain(status);
-  const emp = (body as any).employee ?? body;
-  const employeeId = emp.id as string;
-  const userId = (emp.userId ?? (body as any).userId) as string;
-  const tempPassword = (body as any).tempPassword as string;
+  const emp = body.employee ?? body;
+  const employeeId = emp.id;
+  const userId = emp.userId ?? body.userId;
+  const tempPassword = body.tempPassword;
   expect(employeeId).toBeTruthy();
   expect(userId).toBeTruthy();
   expect(tempPassword).toBeTruthy();
@@ -140,20 +147,15 @@ async function freshEmployee(owner: string) {
   });
   expect([200, 201]).toContain(l.status);
   const newPw = `F32pass${Date.now().toString().slice(-6)}!`;
-  const ch = await req(
-    'POST',
-    '/auth/change-password',
-    l.body.token as string,
-    {
-      currentPassword: tempPassword,
-      newPassword: newPw,
-    },
-  );
+  const ch = await req('POST', '/auth/change-password', l.body.token, {
+    currentPassword: tempPassword,
+    newPassword: newPw,
+  });
   expect([200, 201]).toContain(ch.status);
   l = await req('POST', '/auth/login', undefined, { phone, password: newPw });
   expect([200, 201]).toContain(l.status);
   return {
-    token: l.body.token as string,
+    token: l.body.token,
     employeeId,
     userId,
     phone,
@@ -163,13 +165,15 @@ async function freshEmployee(owner: string) {
 async function seededRestaurant() {
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const vendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('الشيف'),
-  );
+  const vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('الشيف'),
+  ) as ApiRow;
   expect(vendor).toBeTruthy();
   const prods = await get(`/vendors/${vendor.id}/products`);
   expect(prods.status).toBe(200);
-  const product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+  const product = (prods.body as unknown as ApiRow[]).find((p) =>
+    p.nameAr.includes('فراخ'),
+  ) as ApiRow;
   expect(product).toBeTruthy();
   return { vendor, product };
 }
@@ -205,18 +209,18 @@ describe('F32 — suspended employee loses staff powers until re-activated', () 
     // A platform order that is NOT the employee's (she owns no orders).
     const { vendor, product } = await seededRestaurant();
     const order = await makeOrder(customer.token, vendor.id, product.id);
-    const orderId = order.id as string;
+    const orderId = order.id;
 
     try {
       // ACTIVE baseline — the receptionist reads the platform order.
       let r = await get('/orders', staff.token);
       expect(r.status).toBe(200);
-      expect(listOf(r.body).map((o: any) => o.id)).toContain(orderId);
+      expect(listOf(r.body).map((o: ApiRow) => o.id)).toContain(orderId);
       r = await get(`/orders/${orderId}`, staff.token);
       expect(r.status).toBe(200);
       r = await get('/admin/reports/dashboard-counters', staff.token);
       expect(r.status).toBe(200);
-      expect((r.body as any).orders).toBeGreaterThanOrEqual(1);
+      expect(r.body.orders).toBeGreaterThanOrEqual(1);
       r = await get('/deliveries', staff.token);
       expect(r.status).toBe(200);
 
@@ -253,10 +257,10 @@ describe('F32 — suspended employee loses staff powers until re-activated', () 
         password: staff.password,
       });
       expect([200, 201]).toContain(relogin.status);
-      staff.token = relogin.body.token as string;
+      staff.token = relogin.body.token;
       r = await get('/orders', staff.token);
       expect(r.status).toBe(200);
-      expect(listOf(r.body).map((o: any) => o.id)).toContain(orderId);
+      expect(listOf(r.body).map((o: ApiRow) => o.id)).toContain(orderId);
       r = await get('/admin/reports/dashboard-counters', staff.token);
       expect(r.status).toBe(200);
     } finally {

@@ -7,9 +7,101 @@
 // حذف، وصفوف تدقيق backup.*.
 import { createHash } from 'crypto';
 import { gunzipSync } from 'zlib';
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { Client } = require('pg');
+import { Client } from 'pg';
+// pg ships no types and @types/pg is not installed: the slice of
+// the client these suites use, typed explicitly.
+interface PgClient {
+  connect(): Promise<void>;
+  query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
+  end(): Promise<void>;
+}
+const PgClientCtor = Client as unknown as new (config: {
+  connectionString?: string;
+}) => PgClient;
 
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  access_denied: string;
+  action: string;
+  app_commit: string;
+  app_config: string;
+  arrayBuffer: string;
+  arrayContaining: string;
+  backup: string;
+  backups: ApiRow[];
+  backupsBytes: number;
+  body: string;
+  code: string;
+  columns: ApiRow[];
+  connect: string;
+  content_sha256: string;
+  created: string;
+  digest: string;
+  download_started: string;
+  downloaded: string;
+  e2e: string;
+  enabled: boolean;
+  end: string;
+  env_var_names_expected: ApiRow[];
+  excluded: ApiRow[];
+  fileName: string;
+  format: string;
+  format_version: number;
+  gz: string;
+  id: string;
+  items: ApiRow[];
+  kind: string;
+  manifest: ApiRow;
+  name: string;
+  new: string;
+  not: string;
+  permission_granted: string;
+  permission_revoked: string;
+  permissions: string[];
+  platform_settings: ApiRow;
+  query: string;
+  quotaBytes: number;
+  rls: ApiRow;
+  row_count: string;
+  rows: ApiRow[];
+  rowsTotal: number;
+  sequences: string;
+  sha256: string;
+  sizeBytes: number;
+  status: string;
+  tables: ApiRow[];
+  tablesCount: number;
+  tables_count: string;
+  token: string;
+  totals: ApiRow;
+  ts: string;
+  update: string;
+}
+interface BackupTable {
+  name: string;
+  row_count: number;
+  content_sha256: string;
+  columns: string[];
+  rls: { enabled: boolean };
+}
+interface BackupDoc {
+  format: string;
+  format_version: number;
+  app_commit: string;
+  manifest: {
+    tables: BackupTable[];
+    excluded: { name: string }[];
+    tables_count: number;
+    sequences: unknown[];
+    env_var_names_expected: string[];
+  };
+  tables: Record<string, unknown[]>;
+  platform_settings: { app_config: unknown[] };
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -26,8 +118,8 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as Record<string, unknown> };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body };
 }
 
 let seq = 0;
@@ -39,7 +131,7 @@ async function ownerToken(): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
@@ -54,7 +146,7 @@ async function freshCustomer() {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string };
+  return { id: body.id, token: v.body.token };
 }
 
 describe('platform backup — owner button, nightly storage, audit', () => {
@@ -98,7 +190,7 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     // 409 = نسخة تانية شغالة (ليلية تعويضية عند الإقلاع مثلًا):
     // استنى تخلص وحاول تاني بدل ما السويت كلها تقع تتابعيًا.
     let status = 0;
-    let body: Record<string, unknown> = {};
+    let body = {} as unknown as ApiRow;
     for (let attempt = 0; attempt < 60; attempt++) {
       ({ status, body } = await req('POST', '/admin/backups', owner, {}));
       if (status !== 409) break;
@@ -114,9 +206,9 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     expect(String(body.sha256)).toMatch(/^[0-9a-f]{64}$/);
     expect(Number(body.tablesCount)).toBeGreaterThan(40);
     expect(Number(body.rowsTotal)).toBeGreaterThan(0);
-    backupId = body.id as string;
-    fileName = body.fileName as string;
-    sha256 = body.sha256 as string;
+    backupId = body.id;
+    fileName = body.fileName;
+    sha256 = body.sha256;
     sizeBytes = Number(body.sizeBytes);
   });
 
@@ -130,7 +222,7 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     const buf = Buffer.from(await res.arrayBuffer());
     expect(buf.length).toBe(sizeBytes);
     expect(createHash('sha256').update(buf).digest('hex')).toBe(sha256);
-    const doc = JSON.parse(gunzipSync(buf).toString('utf8'));
+    const doc = JSON.parse(gunzipSync(buf).toString('utf8')) as BackupDoc;
     expect(doc.format).toBe('diarb-negm-backup');
     expect(doc.format_version).toBe(1);
     expect(doc.app_commit).toBeTruthy();
@@ -162,11 +254,11 @@ describe('platform backup — owner button, nightly storage, audit', () => {
   it('list shows the backup with totals and quota', async () => {
     const { status, body } = await req('GET', '/admin/backups', owner);
     expect(status).toBe(200);
-    const rows = body.backups as Array<Record<string, unknown>>;
-    const mine = rows.find((r) => r.id === backupId);
+    const rows = body.backups;
+    const mine = rows.find((r) => r.id === backupId) as ApiRow;
     expect(mine).toBeTruthy();
-    expect(mine!.status).toBe('ready');
-    const totals = body.totals as Record<string, unknown>;
+    expect(mine.status).toBe('ready');
+    const totals = body.totals;
     expect(Number(totals.backupsBytes)).toBeGreaterThanOrEqual(sizeBytes);
     expect(Number(totals.quotaBytes)).toBeGreaterThan(0);
   });
@@ -179,7 +271,7 @@ describe('platform backup — owner button, nightly storage, audit', () => {
       permissions: ['admin.backup'],
     });
     expect([200, 201]).toContain(role.status);
-    const roleId = role.body.id as string;
+    const roleId = role.body.id;
     const assign = await req(
       'POST',
       `/admin/users/${granted.id}/assign-role`,
@@ -214,13 +306,13 @@ describe('platform backup — owner button, nightly storage, audit', () => {
   it('D-BK1: admin.backup planted in the base customer role row still gives a plain customer 403 everywhere', async () => {
     const dbUrl = process.env.DATABASE_URL || process.env.E2E_DB_URL;
     expect(dbUrl).toBeTruthy();
-    const db = new Client({ connectionString: dbUrl });
+    const db = new PgClientCtor({ connectionString: dbUrl });
     await db.connect();
     const customer = await freshCustomer();
     let original: unknown = null;
     try {
       const row = (
-        await db.query(
+        await db.query<{ id: string; permissions: string[] | null }>(
           `SELECT id, permissions FROM roles WHERE name = 'customer'`,
         )
       ).rows[0];
@@ -270,11 +362,13 @@ describe('platform backup — owner button, nightly storage, audit', () => {
   it('D-BK1: scoped assignment of a backup role is refused; non-UUID ids are 404 not 500', async () => {
     const dbUrl = process.env.DATABASE_URL || process.env.E2E_DB_URL;
     expect(dbUrl).toBeTruthy();
-    const db = new Client({ connectionString: dbUrl });
+    const db = new PgClientCtor({ connectionString: dbUrl });
     await db.connect();
     try {
       const vendor = (
-        await db.query(`SELECT id FROM vendors ORDER BY "createdAt" LIMIT 1`)
+        await db.query<{ id: string }>(
+          `SELECT id FROM vendors ORDER BY "createdAt" LIMIT 1`,
+        )
       ).rows[0];
       expect(vendor).toBeTruthy();
       const target = await freshCustomer();
@@ -316,9 +410,9 @@ describe('platform backup — owner button, nightly storage, audit', () => {
       owner,
     );
     expect(status).toBe(200);
-    const rows = (
-      Array.isArray(body) ? body : (body.rows ?? body.items ?? [])
-    ) as Array<Record<string, unknown>>;
+    const rows: ApiRow[] = Array.isArray(body)
+      ? body
+      : (body.rows ?? body.items ?? []);
     const actions = rows.map((r) => String(r.action));
     expect(actions).toContain('backup.created');
     expect(actions).toContain('backup.download_started');
@@ -332,7 +426,7 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     const del = await req('DELETE', `/admin/backups/${backupId}`, owner);
     expect([200, 201]).toContain(del.status);
     const { body } = await req('GET', '/admin/backups', owner);
-    const rows = body.backups as Array<Record<string, unknown>>;
+    const rows = body.backups;
     expect(rows.find((r) => r.id === backupId)).toBeUndefined();
     const dl = await fetch(`${BASE}/admin/backups/${backupId}/download`, {
       headers: { Authorization: `Bearer ${owner}` },

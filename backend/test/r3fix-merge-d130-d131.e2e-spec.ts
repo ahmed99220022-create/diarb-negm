@@ -15,6 +15,36 @@
 // as submit/confirm and re-checks the guard on the locked row, so
 // exactly one consistent outcome survives and no 500 ever appears.
 import { lettersOnlyName } from './letters-name';
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  all: string;
+  body: string;
+  code: string;
+  id: string;
+  message: string;
+  not: string;
+  onlinePayableTotal: number;
+  paymentStatus: string;
+  phone: string;
+  receiptNumber: string;
+  receiptStatus: string;
+  setTimeout: string;
+  size: number;
+  slug: string;
+  status: string;
+  token: string;
+  total: number;
+}
+interface Account {
+  id: string;
+  phone: string;
+  token: string;
+  name: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -32,22 +62,22 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
-  return { status: res.status, body: body as any };
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
+  return { status: res.status, body };
 }
 let seq = 0;
 const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
 const uniq = (base: string) => `${base} ${Date.now()}-${seq++}`;
 const ref = () => `R3D130-${Date.now()}-${seq++}`;
 const ARABIC = /[\u0600-\u06FF]/;
-const msgOf = (r: { body: any }) => String(r.body?.message ?? '');
+const msgOf = (r: { body: ApiRow }) => String(r.body?.message ?? '');
 
 describe('R3 merge D130/D131', () => {
   let admin = '';
-  let cats: Record<string, string> = {};
-  let shopOwner: any;
-  let shop: any;
-  let product: any;
+  const cats: Record<string, string> = {};
+  let shopOwner: Account;
+  let shop: ApiRow;
+  let product: ApiRow;
 
   async function freshUser(name: string) {
     name = lettersOnlyName(name); // R61 letters-only fixture name
@@ -64,9 +94,9 @@ describe('R3 merge D130/D131', () => {
     });
     expect([200, 201]).toContain(v.status);
     return {
-      id: r.body.id as string,
+      id: r.body.id,
       phone,
-      token: v.body.token as string,
+      token: v.body.token,
       name,
     };
   }
@@ -79,7 +109,7 @@ describe('R3 merge D130/D131', () => {
     expect([200, 201]).toContain(login.status);
     admin = login.body.token;
     const catsRes = await req('GET', '/categories', admin);
-    for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
+    for (const c of catsRes.body as unknown as ApiRow[]) cats[c.slug] = c.id;
     shopOwner = await freshUser('صاحب مطعم سباق التعديل الأول');
     const join = await req('POST', '/vendors', shopOwner.token, {
       nameAr: uniq('مطعم سباق تعديل وإيصال'),
@@ -174,7 +204,9 @@ describe('R3 merge D130/D131', () => {
     for (const l of losses) expect(msgOf(l)).toMatch(ARABIC);
     const mine = await req('GET', '/ads', admin);
     expect(mine.status).toBe(200);
-    const withRef = (mine.body as any[]).filter((a) => a.receiptNumber === rn);
+    const withRef = (mine.body as unknown as ApiRow[]).filter(
+      (a) => a.receiptNumber === rn,
+    );
     expect(withRef).toHaveLength(1);
     expect(withRef[0].id).toBe(wins[0].body.id);
     // Sequential duplicate keeps the same Arabic 409 contract.
@@ -197,11 +229,11 @@ describe('R3 merge D130/D131', () => {
     expect(ids.size).toBe(1);
     const mine = await req('GET', '/ads', admin);
     expect(
-      (mine.body as any[]).filter((a) => a.receiptNumber === rn),
+      (mine.body as unknown as ApiRow[]).filter((a) => a.receiptNumber === rn),
     ).toHaveLength(1);
   });
 
-  async function makeOrder(customer: any) {
+  async function makeOrder(customer: Account) {
     const r = await req('POST', '/orders', customer.token, {
       vendorId: shop.id,
       items: [{ productId: product.id, quantity: 1 }],

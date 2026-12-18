@@ -10,6 +10,31 @@
 // 5) PATCH سعة بحقل واحد كان يمسح الحقل التاني لـnull (=1).
 // Real HTTP against $API_BASE on a FRESH seed (SEED=true);
 // OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  all: string;
+  amountDueOnline: number;
+  body: string;
+  bookedStartTimes: ApiRow[];
+  depositAmount: number;
+  depositPaid: number;
+  extra: string;
+  id: string;
+  maxBookingsPerHalfHour: number;
+  maxBookingsPerHour: number;
+  nameAr: string;
+  patient: string;
+  paymentStatus: string;
+  setTimeout: string;
+  status: string;
+  token: string;
+  vendorDepositAmount: number;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(60000);
 
@@ -27,7 +52,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -39,7 +64,7 @@ async function loginAs(phone: string): Promise<string> {
     password: pw,
   });
   expect([200, 201]).toContain(status);
-  return body.token as string;
+  return body.token;
 }
 
 describe('audit-booking-final (snapshot / hall period / midnight / reschedule capacity)', () => {
@@ -48,9 +73,9 @@ describe('audit-booking-final (snapshot / hall period / midnight / reschedule ca
   let fieldOwner: string;
   let doctorOwner: string;
   let hallOwner: string;
-  let field: any;
-  let doctor: any;
-  let hall: any;
+  let field: ApiRow;
+  let doctor: ApiRow;
+  let hall: ApiRow;
   const createdIds: string[] = [];
 
   beforeAll(async () => {
@@ -69,7 +94,9 @@ describe('audit-booking-final (snapshot / hall period / midnight / reschedule ca
     const byName = async (type: string, name: string) => {
       const r = await req('GET', `/resources?type=${type}`, customer);
       expect(r.status).toBe(200);
-      const found = (r.body as any[]).find((x) => x.nameAr === name);
+      const found = (r.body as unknown as ApiRow[]).find(
+        (x) => x.nameAr === name,
+      ) as ApiRow;
       expect(found).toBeTruthy();
       return found;
     };

@@ -22,6 +22,31 @@
 //    test DB was seeded by THIS build (the heal only seeds an empty
 //    departments table — a DB seeded by an older build keeps the
 //    owner's 3 by design).
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  body: string;
+  code: string;
+  deleted: boolean;
+  e2e: string;
+  getUTCDate: string;
+  getUTCDay: string;
+  id: string;
+  nameAr: string;
+  py: string;
+  rows: ApiRow[];
+  setUTCDate: string;
+  sh: string;
+  status: string;
+  token: string;
+  ts: string;
+}
+function rowsOf(body: ApiRow): ApiRow[] {
+  return body as unknown as ApiRow[];
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 const EXPECTED_DEPARTMENTS = [
@@ -44,7 +69,7 @@ async function get(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -62,7 +87,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -76,7 +101,7 @@ async function ownerToken(): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 function seedPassword(): string {
@@ -102,7 +127,7 @@ async function freshCustomer() {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { phone, token: v.body.token as string };
+  return { phone, token: v.body.token };
 }
 
 async function estateVendorId(): Promise<{
@@ -116,11 +141,11 @@ async function estateVendorId(): Promise<{
   expect([200, 201]).toContain(poster.status);
   const vendors = await get('/vendors');
   expect(vendors.status).toBe(200);
-  const estateVendor = (vendors.body as any[]).find((v) =>
-    (v.nameAr as string).includes('مكتب النجم للعقارات'),
-  );
+  const estateVendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+    v.nameAr.includes('مكتب النجم للعقارات'),
+  ) as ApiRow;
   expect(estateVendor).toBeTruthy();
-  const vendorId = estateVendor.id as string;
+  const vendorId = estateVendor.id;
   const hs = await req(
     'PATCH',
     `/vendors/${vendorId}/viewing-hours`,
@@ -132,7 +157,7 @@ async function estateVendorId(): Promise<{
     },
   );
   expect([200, 201]).toContain(hs.status);
-  return { vendorId, posterToken: poster.body.token as string };
+  return { vendorId, posterToken: poster.body.token };
 }
 
 function nextFriday(daysAhead: number): string {
@@ -151,14 +176,16 @@ describe('GAPS-1 — company-task delete (owner-only, R64 D1 #9)', () => {
       dueDate: new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
     });
     expect([200, 201]).toContain(created.status);
-    const taskId = (created.body as any).id as string;
+    const taskId = created.body.id;
     expect(taskId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
     );
 
     const listed = await get('/tasks', admin);
     expect(listed.status).toBe(200);
-    expect((listed.body as any[]).some((t) => t.id === taskId)).toBe(true);
+    expect(
+      (listed.body as unknown as ApiRow[]).some((t) => t.id === taskId),
+    ).toBe(true);
 
     const customer = await freshCustomer();
     expect(
@@ -167,24 +194,26 @@ describe('GAPS-1 — company-task delete (owner-only, R64 D1 #9)', () => {
     ).toBe(403);
     // Still there after the refused delete.
     expect(
-      (await get('/tasks', admin)).body.some((t: any) => t.id === taskId),
+      rowsOf((await get('/tasks', admin)).body).some(
+        (t: ApiRow) => t.id === taskId,
+      ),
     ).toBe(true);
 
     const del = await req('DELETE', `/admin/company-tasks/${taskId}`, admin);
     expect(del.status).toBe(200);
-    expect((del.body as any).deleted).toBe(true);
+    expect(del.body.deleted).toBe(true);
     expect(
-      (await get('/tasks', admin)).body.some((t: any) => t.id === taskId),
+      rowsOf((await get('/tasks', admin)).body).some(
+        (t: ApiRow) => t.id === taskId,
+      ),
     ).toBe(false);
 
     const audit = await get('/admin/audit-log', admin);
     expect(audit.status).toBe(200);
-    const rows = Array.isArray(audit.body)
-      ? audit.body
-      : (audit.body as any).rows || [];
+    const rows = Array.isArray(audit.body) ? audit.body : audit.body.rows || [];
     expect(
       rows.some(
-        (r: any) =>
+        (r: ApiRow) =>
           JSON.stringify(r).includes('company_task.deleted') &&
           JSON.stringify(r).includes(taskId),
       ),
@@ -213,8 +242,8 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
       startTime: '17:00',
     });
     expect(vrA.status).toBe(201);
-    expect((vrA.body as any).status).toBe('pending');
-    const idA = (vrA.body as any).id as string;
+    expect(vrA.body.status).toBe('pending');
+    const idA = vrA.body.id;
 
     // Another customer may not cancel it.
     const foreign = await req(
@@ -225,7 +254,7 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
     );
     expect(foreign.status).toBe(403);
     const still = await req('GET', `/viewing-requests/${idA}`, customerA.token);
-    expect((still.body as any).status).toBe('pending');
+    expect(still.body.status).toBe('pending');
 
     // The owner cancels his own pending request.
     const cx = await req(
@@ -235,7 +264,7 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
       { status: 'cancelled' },
     );
     expect([200, 201]).toContain(cx.status);
-    expect((cx.body as any).status).toBe('cancelled');
+    expect(cx.body.status).toBe('cancelled');
 
     // Cancelled is terminal. For the owning customer the role gate
     // fires first: a customer may only cancel his own pending/confirmed
@@ -266,7 +295,7 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
       startTime: '11:00',
     });
     expect(vrB.status).toBe(201);
-    const idB = (vrB.body as any).id as string;
+    const idB = vrB.body.id;
     const admin = await ownerToken();
     expect(
       (
@@ -282,7 +311,7 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
       { status: 'cancelled' },
     );
     expect([200, 201]).toContain(cxB.status);
-    expect((cxB.body as any).status).toBe('cancelled');
+    expect(cxB.body.status).toBe('cancelled');
 
     // The owner may NOT confirm someone else's request via the
     // customer path — status changes other than own-cancel are
@@ -297,7 +326,7 @@ describe('GAPS-2 — customer cancels his OWN viewing request', () => {
       (
         await req(
           'PATCH',
-          `/viewing-requests/${(vrC.body as any).id}/status`,
+          `/viewing-requests/${vrC.body.id}/status`,
           customerA.token,
           { status: 'confirmed' },
         )
@@ -311,7 +340,7 @@ describe('GAPS-4 — «13 sections»: fresh seed plants 13 departments', () => {
     const admin = await ownerToken();
     const deps = await get('/admin/departments', admin);
     expect(deps.status).toBe(200);
-    const names = (deps.body as any[]).map((d) => d.nameAr as string);
+    const names = (deps.body as unknown as ApiRow[]).map((d) => d.nameAr);
     for (const name of EXPECTED_DEPARTMENTS) {
       expect(names).toContain(name);
     }

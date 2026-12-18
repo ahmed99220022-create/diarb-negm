@@ -8,6 +8,44 @@
 // UPDATES the same single Review row.
 import { lettersOnlyName } from './letters-name';
 jest.setTimeout(120000);
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  alreadyReviewedForOrder: boolean;
+  amountDueOnline: number;
+  body: string;
+  code: string;
+  completed: boolean;
+  created: boolean;
+  currentStars: number;
+  deliveryCode: string;
+  deliveryCodeSet: boolean;
+  e2e: string;
+  eligible: boolean;
+  floor: string;
+  getDate: string;
+  getFullYear: string;
+  getMonth: string;
+  id: string;
+  nameAr: string;
+  orderId: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  py: string;
+  random: string;
+  ratingAvg: number;
+  ratingCount: number;
+  reviewedOrderId: string;
+  setTimeout: string;
+  status: string;
+  token: string;
+  total: number;
+  ts: string;
+  vendorId: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -24,7 +62,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 
@@ -35,7 +73,7 @@ async function login(phone: string, pw: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 // R35 (D-40) — every non-owner seed account shares SEED_DEFAULT_PASSWORD
@@ -69,16 +107,7 @@ async function freshCustomer(tag: string) {
   });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, token: v.body.token as string };
-}
-
-// Cairo date (the server pins TZ=Africa/Cairo); a random far-future day
-// so the field slot never collides with another run's booking.
-function futureDate(days: number): string {
-  const now = new Date(Date.now() + (3 * 60 + 120) * 60 * 1000); // approx Cairo wall clock
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return { id: body.id, token: v.body.token };
 }
 
 describe('F32 delivery rating prompt', () => {
@@ -96,9 +125,9 @@ describe('F32 delivery rating prompt', () => {
     courierTok = await login('01000000004', seedPassword());
     const { status: vs, body: vendors } = await req('GET', '/vendors', admin);
     expect(vs).toBe(200);
-    const rest = (vendors as any[]).find((v) =>
+    const rest = (vendors as unknown as ApiRow[]).find((v) =>
       String(v.nameAr).includes('الشيف'),
-    );
+    ) as ApiRow;
     expect(rest).toBeTruthy();
     restId = rest.id;
     const { status: ps, body: prods } = await req(
@@ -107,7 +136,9 @@ describe('F32 delivery rating prompt', () => {
       admin,
     );
     expect(ps).toBe(200);
-    const p1 = (prods as any[]).find((p) => String(p.nameAr).includes('فراخ'));
+    const p1 = (prods as unknown as ApiRow[]).find((p) =>
+      String(p.nameAr).includes('فراخ'),
+    ) as ApiRow;
     expect(p1).toBeTruthy();
     prodId = p1.id;
   }, 120000);
@@ -177,7 +208,9 @@ describe('F32 delivery rating prompt', () => {
       courierTok,
     );
     expect(pls).toBe(200);
-    const delivery = (pool as any[]).find((d) => d.orderId === order.id);
+    const delivery = (pool as unknown as ApiRow[]).find(
+      (d) => d.orderId === order.id,
+    ) as ApiRow;
     expect(delivery).toBeTruthy();
     const { status: acs } = await req(
       'POST',
@@ -202,7 +235,9 @@ describe('F32 delivery rating prompt', () => {
       customerTok,
     );
     expect(ms).toBe(200);
-    const myD = (mine as any[]).find((d) => d.id === delivery.id);
+    const myD = (mine as unknown as ApiRow[]).find(
+      (d) => d.id === delivery.id,
+    ) as ApiRow;
     expect(myD?.deliveryCodeSet).toBe(true);
     const { status: ccs } = await req(
       'POST',
@@ -223,7 +258,7 @@ describe('F32 delivery rating prompt', () => {
       pickupWindowMinutes: 30,
     });
     expect([200, 201]).toContain(back.status);
-    return order.id as string;
+    return order.id;
   }
 
   test('prompt once per order; later order prompts again and updates the same review', async () => {

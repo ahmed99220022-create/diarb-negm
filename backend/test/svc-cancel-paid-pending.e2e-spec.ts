@@ -17,6 +17,36 @@
 // e2e specs. The frontend half (the cancel actually reaching the
 // server from setSvcStatus for every payment state) is executed
 // by src/svc-cancel-paid-pending-frontend.spec.ts.
+// Typed view of the JSON bodies this suite reads over HTTP: each
+// field it touches, in the shape it is used as. The index
+// signature keeps untouched fields as plain JSON values.
+interface ApiRow {
+  [key: string]:
+    string | number | boolean | null | ApiRow | ApiRow[] | string[];
+  amount: number;
+  amountDueOnline: number;
+  body: string;
+  bookingId: string;
+  cancel: string;
+  code: string;
+  id: string;
+  items: ApiRow[];
+  name: string;
+  nameAr: string;
+  not: string;
+  paymentStatus: string;
+  phone: string;
+  random: string;
+  receiptStatus: string;
+  refund: ApiRow;
+  rule: string;
+  spec: ApiRow;
+  status: string;
+  token: string;
+  totalPrice: number;
+  ts: ApiRow;
+  view: string;
+}
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(
@@ -33,7 +63,7 @@ async function req(
     },
     ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
   });
-  const body = await res.json().catch(() => ({}));
+  const body = (await res.json().catch(() => ({}))) as ApiRow;
   return { status: res.status, body };
 }
 const get = (path: string, token?: string) => req('GET', path, token);
@@ -50,7 +80,7 @@ async function login(phone: string, password: string): Promise<string> {
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
-  return body.token as string;
+  return body.token;
 }
 
 let seq = 0;
@@ -69,14 +99,14 @@ async function freshUser(label: string) {
     code: body.code,
   });
   expect([200, 201]).toContain(v.status);
-  return { id: body.id as string, token: v.body.token as string, phone, name };
+  return { id: body.id, token: v.body.token, phone, name };
 }
 
 describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate / permissions', () => {
   let owner = '';
   let vTok = ''; // seeded restaurant vendor owner (01000000001)
-  let vendor: any;
-  let product: any;
+  let vendor: ApiRow;
+  let product: ApiRow;
   let customer: Awaited<ReturnType<typeof freshUser>>;
 
   const futureDate = () =>
@@ -99,7 +129,7 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     expect(body.id).toBeTruthy();
     return body;
   }
-  async function submitReceipt(bk: any) {
+  async function submitReceipt(bk: ApiRow) {
     const rc = await req('POST', `/bookings/${bk.id}/receipt`, customer.token, {
       method: 'vodafone_cash',
       receiptNumber: `SVC-CANCEL-${Date.now()}-${seq++}`,
@@ -112,7 +142,7 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     const { status, body } = await get('/refunds/mine', customer.token);
     expect(status).toBe(200);
     const rows = Array.isArray(body) ? body : (body.items ?? []);
-    return rows.find((r: any) => r.bookingId === bookingId);
+    return rows.find((r: ApiRow) => r.bookingId === bookingId) as ApiRow;
   }
 
   beforeAll(async () => {
@@ -121,13 +151,15 @@ describe('svc booking cancel — paid+pending / confirmed / unpaid / duplicate /
     customer = await freshUser('عميل');
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
-    vendor = (vendors.body as any[]).find((v) =>
-      (v.nameAr as string).includes('الشيف'),
-    );
+    vendor = (vendors.body as unknown as ApiRow[]).find((v) =>
+      v.nameAr.includes('الشيف'),
+    ) as ApiRow;
     expect(vendor).toBeTruthy();
     const prods = await get(`/vendors/${vendor.id}/products`);
     expect(prods.status).toBe(200);
-    product = (prods.body as any[]).find((p) => p.nameAr.includes('فراخ'));
+    product = (prods.body as unknown as ApiRow[]).find((p) =>
+      p.nameAr.includes('فراخ'),
+    ) as ApiRow;
     expect(product).toBeTruthy();
   }, 120000);
 
