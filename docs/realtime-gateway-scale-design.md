@@ -8,7 +8,7 @@ arithmetic) live in the 1M-concurrent architecture addendum §3; this
 doc is the realtime-specific contract and the reconnect/isolation
 test plan. Nothing here is a capacity claim.
 
-## 1. Current state (verified in code, 2026-12-13)
+## 1. Current state (verified in code, 2026-12-13; realtime rows re-verified 2026-12-18)
 
 | Piece | Today | Where |
 |---|---|---|
@@ -17,12 +17,12 @@ test plan. Nothing here is a capacity claim.
 | Fan-out | In-process `Map<userId, Set<Subject>>`; optional Redis pub/sub (`SCALE_SSE_REDIS`, off) on one channel `dn:sse:events`, origin-echo dropped | `backend/src/scale/pubsub.ts`, `scale-config.ts` |
 | Heartbeat | `ping` every 25 s, **one RxJS interval timer per connection, no jitter** | `RealtimeService.stream` |
 | Caps | 5 streams/user, 6th evicts oldest **and now really closes its socket** (`event: evicted`, client parks 5 min). **Global per-process ceiling added 2026-12-14 (D-2):** `REALTIME_SSE_MAX_CONNECTIONS` (default 5,000, hard ceiling 50,000, invalid/above-ceiling refuses production boot); over it new connects shed `503` + jittered `Retry-After` 15–30 s (client parks, poll covers), existing streams untouched, own-tab replacement at the per-user cap still admitted (net-zero). No per-IP or per-class cap yet | `RealtimeService.stream`, `realtime-capacity.ts`, `dnRtConnect` |
-| Client reconnect | Deterministic backoff 2 s → 30 s (**no jitter**), 401/403 stops until token changes, logout/account-switch aborts | `dnRtConnect` |
-| Missed events | No event id, no `Last-Event-ID`, **no refresh on reconnect** — a signal emitted during a disconnect gap is lost until slow poll (2–4 min) | `dnRtConnect`, `dnRtRefresh` |
-| Auth lifetime | JWT + DB session check at connect only; an open stream survives logout / password change / revocation until it drops | `JwtAuthGuard`, `PushController.events` |
-| Redis sub client | Publish client reconnects lazily; **subscribe client never resubscribes after a socket drop** — cross-replica delivery dies silently, local delivery and poll keep working | `backend/src/scale/redis-resp.ts`, `pubsub.ts` (`attachBus` swallows subscribe errors) |
-| Slow consumer | No per-connection byte cap / coalescing; a stalled phone buffers in socket/Nest layers unboundedly | `deliverLocal` |
-| Shutdown | `enableShutdownHooks` (SIGTERM drains HTTP); no SSE-specific drain/migrate step | `backend/src/main.ts` |
+| Client reconnect | **Full-jitter backoff** `wait = random(0, cap)`, cap 2 s → 30 s, parked via `retryUntil` so the 5 s connect-check cannot defeat it (2026-12-18); 503 shed honours jittered `Retry-After` and parks; 401/403 stops until token changes, logout/account-switch aborts | `dnRtConnect`, `realtime-sse-frontend.spec.ts` |
+| Missed events | No event id, no `Last-Event-ID`; **resync on reconnect** (2026-12-18): a successful reconnect (not first connect) runs `dnRtRefresh` immediately (hidden-tab aware, 3 s throttled), so a signal missed during a disconnect self-heals instead of waiting for slow poll (2–4 min, still the fallback) | `dnRtConnect`, `dnRtRefresh`, `realtime-sse-frontend.spec.ts` |
+| Auth lifetime | JWT + DB session check at connect, **plus revoke-closes-stream** (2026-12-14): immediate `closeUser` triggers + 15 s batched DB revalidation + bus `__revoke` | `JwtAuthGuard`, `PushController.events`, `realtime-revoke.spec.ts` |
+| Redis sub client | Publish client reconnects lazily; **subscribe client resubscribes** after an unexpected socket close / failed subscribe (fixed 1 s delay; jittered delay + bus-health metric still owed, §4). Redis is OFF at stage A, so this only matters once `SCALE_SSE_REDIS` is approved on | `backend/src/scale/redis-resp.ts`, `pubsub.ts` `scheduleResubscribe`, `phase2-track-d-ops.spec.ts` |
+| Slow consumer | **Bounded** (Fix E): per-connection coalescing queue (128 events, kind+tag), socket buffered-byte hard cap (`REALTIME_SSE_MAX_BUFFERED_BYTES`, default 256 KiB, never unlimited), slow consumer closed `evicted` after a 10 s grace; drops counted | `realtime-capacity.ts`, `realtime-backpressure.spec.ts` |
+| Shutdown | `enableShutdownHooks` (SIGTERM drains HTTP); **no SSE-specific drain/migrate step** — a deploy drops held sockets, clients reconnect full-jitter + resync, poll covers the gap (signal-only, no data loss). Scale-stage gap, §7 | `backend/src/main.ts` |
 | Server timeouts | `requestTimeout=120s` verified locally (plain Node 24, loopback) **not** to kill a held SSE stream; Railway proxy behaviour NOT TESTED here | `main.ts`; local check 2026-12-13 |
 
 Emitters today: push send, admin role change, recurring jobs — all
@@ -150,19 +150,53 @@ notifications + orders + tasks + tickets per client).
 
 ## 7. Known gaps, in fix order (stage B prerequisites)
 
-1. Client backoff has no jitter (§5.1) — one-line-class frontend fix.
-2. No resync-on-reconnect (§5.2) — missed signal waits 2–4 min poll;
-   contradicts the instant-update rule during any disconnect.
-3. Redis subscriber never resubscribes; subscribe failure swallowed
-   (§1) — cross-replica SSE silently off after a Redis blip.
-4. Open streams survive revocation (§6).
-5. ~~No global/per-class admission cap, no `503 + Retry-After`.~~ Global per-process cap + shed done 2026-12-14 (D-2, `realtime-global-cap.spec.ts`); per-class quotas remain.
-6. No slow-consumer byte cap/coalescing.
-7. Per-connection heartbeat timers, unjittered.
-8. No graceful SSE drain on deploy.
+Classified 2026-12-18 against the code: of the seven todos that
+stood in `realtime-gateway-isolation.spec.ts`, four were already
+implemented (stale todo text), two were implemented in that
+classification change, and three remain. **The three remaining
+gaps are scale-stage gates, not single-replica (stage A) launch
+blockers** — the single process is bounded by the global ceiling
++ per-user cap + jittered `Retry-After` shed, the payload is
+signal-only, and slow polling covers any shed/dropped tab, so
+none of them can lose data or grow memory unboundedly today.
+They block, respectively: adding a second replica / gateway
+fleet, shaping a cross-node reconnect wave, deploy-under-load
+at scale, and any million-concurrent claim. Do not flip
+`SCALE_*` flags or add replicas while they stand.
 
-Each gap is an `it.todo` in `realtime-gateway-isolation.spec.ts`;
-the implementing change converts its todo into a real test.
+1. ~~Client backoff has no jitter (§5.1).~~ Done 2026-12-18:
+   full jitter `random(0, cap)`, cap 2 s→30 s, `retryUntil` park
+   (`realtime-sse-frontend.spec.ts`).
+2. ~~No resync-on-reconnect (§5.2).~~ Done 2026-12-18:
+   reconnect runs `dnRtRefresh` immediately (not first connect).
+3. ~~Redis subscriber never resubscribes.~~ Done earlier
+   (`scheduleResubscribe`, `phase2-track-d-ops.spec.ts` proves a
+   second SUBSCRIBE after the socket is killed). Still owed
+   before a multi-replica claim: jittered resubscribe delay +
+   bus-health metric (§4); real-Redis failover NOT TESTED.
+4. ~~Open streams survive revocation (§6).~~ Done 2026-12-14
+   (`realtime-revoke.spec.ts`).
+5. ~~No global/per-class admission cap, no `503 + Retry-After`.~~
+   Global per-process cap + shed done 2026-12-14 (D-2,
+   `realtime-global-cap.spec.ts`); client honours `Retry-After`
+   and parks. **Per-class quotas remain** — activation
+   condition: before a second replica / gateway fleet, or when
+   one class can fill the global ceiling and starve the others.
+6. ~~No slow-consumer byte cap/coalescing.~~ Done (Fix E,
+   `realtime-backpressure.spec.ts`).
+7. Per-connection heartbeat timers, unjittered. (Not one of the
+   seven todos; stage-C timing-wheel work, §4.)
+8. **No graceful SSE drain on deploy** — `enableShutdownHooks`
+   only. Activation condition: before deploy-under-load at
+   multi-replica/gateway scale.
+9. **No admission token / accept-rate limiting** (the
+   `Retry-After` half is done both sides). Activation
+   condition: before multi-replica/gateway scale, where a
+   reconnect wave must be shaped across nodes.
+
+Each remaining gap is an `it.todo` in
+`realtime-gateway-isolation.spec.ts` (3 todos); the implementing
+change converts its todo into a real test.
 
 ## 8. Reconnect / isolation test plan
 
@@ -174,7 +208,7 @@ wiring, fake-Redis RESP), `realtime-gateway-isolation.spec.ts`
 (flag-off bus null, 50-user isolation + payload key-set, eviction
 isolation, unsubscribe cleanup, 25 s heartbeat, bus drops
 own-origin/malformed/shapeless frames, delivers remote to owner
-only) + 8 gap todos (§7).
+only) + 3 remaining gap todos (§7, classified 2026-12-18).
 
 **To add with each gap fix (unit/integration, local):**
 jitter distribution bounds (seeded RNG, wait ∈ [0, cap], mean ≈
@@ -233,7 +267,7 @@ explicit approval (`docs/global-scale-activation-checklist.md`).
 - Gateway implementation language at stage C (tuned Node vs Go) —
   decide from stage-B per-connection memory measurements.
 
-**NOT TESTED:** Railway/proxy idle-timeout behaviour on held SSE,
+**NOT TESTED:** live-browser reconnect behaviour (full-jitter distribution and resync-on-reconnect are pinned by frontend string tests + code review, not yet observed in a real browser disconnect/reconnect), Railway/proxy idle-timeout behaviour on held SSE,
 real Redis failover, multi-replica delivery on staging, any
 connection count above local unit scale, mobile-radio reconnect
 behaviour. No capacity number in this doc is measured evidence.

@@ -51,6 +51,26 @@ describe('realtime SSE frontend', () => {
     expect(html).toContain('__dnRt.shedUntil = Date.now() + sw');
     expect(html).toContain('if(Date.now() < __dnRt.shedUntil) return;');
   });
+  it('full-jitter reconnect: wait = random(0, cap), and the 5s check cannot defeat the park', () => {
+    // Design §5.1: deterministic 2s→30s synchronises a mass
+    // disconnect into a thundering herd. Full jitter spreads it.
+    expect(html).toContain(
+      'var wait = Math.floor(Math.random() * __dnRt.backoff);',
+    );
+    // The 5s interval calls dnRtConnect unconditionally; without a
+    // park guard it reconnected at ≤5s whatever the backoff said.
+    expect(html).toContain(
+      'if(__dnRt.retryToken === tok && Date.now() < __dnRt.retryUntil) return;',
+    );
+    expect(html).toContain('__dnRt.retryUntil = Date.now() + wait;');
+  });
+  it('resync on reconnect (not first connect): missed signal self-heals, no 2-4min poll wait', () => {
+    // Design §5.2: payload is a signal, not data — refetching on
+    // reconnect closes the disconnect gap without replay machinery.
+    // dnRtRefresh itself is hidden-tab aware + 3s throttled.
+    expect(html).toContain('if(__dnRt.everConnected) dnRtRefresh();');
+    expect(html).toContain('__dnRt.everConnected = true;');
+  });
   it('polling البطيء لسه موجود احتياطيًا', () => {
     expect(html).toContain('dnPollIntervalMs');
     expect(html).toContain('120000');
