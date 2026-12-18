@@ -46,10 +46,10 @@ interface Route {
 describe('api-governance: route inventory', () => {
   const inv = JSON.parse(run(['--format', 'json'])) as Inventory;
 
-  it('pins the total surface (564 routes: 560 +4 gap-ops escalation/no-show; none removed)', () => {
-    expect(inv.summary.total).toBe(564);
+  it('pins the total surface (565 routes: 564 +1 expansion-center account save; none removed)', () => {
+    expect(inv.summary.total).toBe(565);
     expect(inv.summary.byMethod).toEqual({
-      POST: 231,
+      POST: 232,
       GET: 218,
       PATCH: 57,
       DELETE: 55,
@@ -67,11 +67,11 @@ describe('api-governance: route inventory', () => {
     // +4 required gap-ops POSTs (bookings no-show/sweep/waitlist-
     // escalate + ops escalate-pending), all permission-gated.
     expect(inv.summary.byAuth).toEqual({
-      required: 507,
+      required: 508,
       public: 42,
       optional: 15,
     });
-    expect(inv.summary.withPermissions).toBe(374);
+    expect(inv.summary.withPermissions).toBe(375);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -162,7 +162,7 @@ describe('api-governance: route inventory', () => {
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
-    expect(inv.summary.withBodyDto).toBe(159); // +5 expansion-center DTOs
+    expect(inv.summary.withBodyDto).toBe(160); // +6 expansion-center DTOs
     expect(inv.summary.withInlineBody).toBe(60); // +emergency regroup inline body
   });
 
@@ -177,7 +177,7 @@ describe('api-governance: route inventory', () => {
       (n, p) => n + Object.keys(p).length,
       0,
     );
-    expect(ops).toBe(564);
+    expect(ops).toBe(565);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

@@ -213,6 +213,7 @@ describe('expansion center', () => {
       "else if(adminTab==='servers') h += adminServersControl();",
     );
     expect(html).toContain("servers:'__owner__'");
+    expect(html).not.toContain("servers:'hosting'");
     expect(html).toContain("'settings','backup','hosting','servers','comm'");
     const settingsFn = html.slice(
       html.indexOf('function adminSettings()'),
@@ -223,7 +224,7 @@ describe('expansion center', () => {
     expect(html).toContain('فتح لوحة المزود');
     expect(html).toContain('بدائل ممكنة:');
     expect(html).toContain('expansionFilter');
-    expect(html).toContain('بيتضبط تلقائيًا من الخانة:');
+    expect(html).toContain('بيتضبط لوحده من الخانة:');
     expect(html).toContain('خطوة خارجية لازمة (مش تلقائية):');
     expect(html).toContain('dn_api_base_override');
     expect(html).toContain('expansionMapsBase');
@@ -314,6 +315,20 @@ describe('expansion center', () => {
     await expect(
       svc.saveAccount(owner, { serviceId: 'database', accountEmail: 'bad' }),
     ).rejects.toThrow();
+    // الصفحة للمالك بس: أي دور تاني مرفوض من الخادم نفسه
+    const customer: AuthedUser = {
+      id: 'x',
+      sub: 'x',
+      phone: null,
+      role: 'customer',
+    };
+    await expect(
+      svc.saveAccount(customer, {
+        serviceId: 'database',
+        accountEmail: 'x@example.com',
+      }),
+    ).rejects.toThrow();
+    await expect(svc.getStatus(customer)).rejects.toThrow();
   });
   it('servers page function executes standalone (not nested in settings)', () => {
     const html = readFileSync(
