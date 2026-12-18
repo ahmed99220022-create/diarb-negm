@@ -151,6 +151,25 @@ describe('content-i18n — ترجمة قاموسية بلا خدمة خارجي�
     ).toEqual({ ar: 'R2 مالك وظيفة 7', en: 'Owner Job' });
   });
 
+  it('حفظان متزامنان من نسختين قديمتين: ترجمة النسخة القديمة لا تُقرأ يدوية', () => {
+    // النسخة الخاسرة تحمل nameEn المولدة من الأصل قبل التعديلين،
+    // بينما قاعدة البيانات تحمل تعديل الطرف الآخر. اختلاف الجهتين
+    // عن الصف الحالي لا يعني أن صاحب المحتوى عدّل الترجمة يدويًا.
+    const staleAutoEn = ensureLocalTranslation('شحن سريع 123', 'en');
+    const currentEn = ensureLocalTranslation('توصيل طلبات 123', 'en');
+    expect(
+      resolveBilingualUpdate(
+        'توصيل طلبات 123',
+        currentEn,
+        'توصيل سريع 123',
+        staleAutoEn,
+      ),
+    ).toEqual({
+      ar: 'توصيل سريع 123',
+      en: ensureLocalTranslation('توصيل سريع 123', 'en'),
+    });
+  });
+
   it('applyContentI18n: كل أزواج المحتوى، وأسماء الأشخاص بره', () => {
     const product: Record<string, unknown> = {
       nameAr: 'بيتزا خضار',

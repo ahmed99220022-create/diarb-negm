@@ -281,6 +281,18 @@ describe('translation-lifecycle — الحالات الأربع', () => {
     expect(stale?.manual).toBe(true);
     expect(stale?.sourceVersion).toBe(sourceVersionOf('كفتة'));
 
+    // مصدر غير قابل للترجمة (تنوين وحده): الأصل الراجع كبديل
+    // أخير في حقل الترجمة ليس ترجمة مكتملة ولا تعديلًا يدويًا.
+    const untranslatable = describeContentTranslations(
+      'expense_categories',
+      { id: 'e1', name: 'ً', nameAr: 'ً', nameEn: 'An' },
+      null,
+    ).find((r) => r.field === 'nameEn');
+    expect(untranslatable?.status).toBe('failed');
+    expect(untranslatable?.failureReason).toBe('empty_translation_result');
+    expect(untranslatable?.translatedText).toBeNull();
+    expect(untranslatable?.manual).toBe(false);
+
     const noTr = describeContentTranslations(
       'products',
       { id: 'p2', nameAr: 'كفتة مشوية', nameEn: null },

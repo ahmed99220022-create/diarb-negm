@@ -348,7 +348,19 @@ export function describeContentTranslations(
         s.targetLang === 'en'
           ? translateArToEn(s.oldSource)
           : translateEnToAr(s.oldSource);
+      // مصدر غير قابل للترجمة (تنوين وحده مثلًا): المولد يرجع
+      // فاضيًا وسلسلة الأمان ترجع الأصل أو نطقه الوهمي («An»).
+      // ده ليس ترجمة مكتملة ولا تعديلًا يدويًا — failed صريحة
+      // بسببها، والعرض يرجع للأصل مع لافتة لغته.
+      const emptyResult =
+        !!s.source &&
+        !generatedNow.trim() &&
+        (!s.translated ||
+          s.translated === s.source ||
+          s.translated ===
+            ensureLocalTranslation(s.source, s.targetLang).trim());
       const manual =
+        !emptyResult &&
         !!s.translated &&
         s.translated !== generatedNow &&
         (!old ||
@@ -366,7 +378,13 @@ export function describeContentTranslations(
         manual,
         attemptAt: at,
       });
-      if (!s.translated) {
+      if (emptyResult) {
+        rec = failTranslation(
+          { ...rec, translatedText: null, manual: false },
+          'empty_translation_result',
+          at,
+        );
+      } else if (!s.translated) {
         // sourceField يفضل محفوظًا حتى في failed: حارس مطابقة
         // الصف الحالي في المشترك يحتاجه، وبدونه كانت حالة الفشل
         // لكيان بلا updatedAt تُرفض بصمت بدل ما تُسجل بسببها.
