@@ -531,6 +531,9 @@ describe('expansion center', () => {
     expect(html).toContain(
       "'بيانات مثال — مش بيانات حقيقية':'Example data — not real data'",
     );
+    expect(html).toContain(
+      "'تغيير إيميل أو موبايل الحساب نفسه يتم من لوحة المزود الأول، وبعدها يتكتب هنا':'Changing the account email or mobile itself is done in the provider dashboard first, then written here'",
+    );
     // بعد نجاح الاختبار الزر مفعّل ومن غير وسم القفل
     services[0].canActivate = true;
     const out2 = fn();
