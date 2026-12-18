@@ -171,7 +171,7 @@ describe('migration chain completeness', () => {
     const verify = chainOf('verify-chain.sh');
     expect([...runAll].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAll);
-    expect(runAll.length).toBe(73); // +emergency-delegation +gap-ops-d/e/f/g +translation-lifecycle (2026-12-17)
+    expect(runAll.length).toBe(74); // +emergency-delegation +gap-ops-d/e/f/g +translation-lifecycle (2026-12-17) +rc-f1-settlement-recalc (2026-12-18)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

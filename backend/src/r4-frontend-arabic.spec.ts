@@ -441,6 +441,9 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           const pats = [
             /action:\s*'([a-z][\w-]*\.[\w.]+)'/g,
             /(?:this\.log|this\.audit|logExpense|logReceivablesAudit|auditAction:)\s*\(?\s*(?:[^,()]*,\s*)?'([a-z][\w-]*\.[\w.]+)'/g,
+            // RC-F1: this.auditTx(tx, actorId, 'x.y', ...) — الكود
+            // الوسيط الثالث (تدقيق ذري داخل معاملة التسوية)
+            /this\.auditTx\s*\(\s*[^,()]+,\s*[^,()]+,\s*'([a-z][\w-]*\.[\w.]+)'/g,
             // ternary قد يتقسم على أسطر بعد تنسيق الإنتاج
             // (action: cond\n ? 'x.y'\n : 'x.z') — الشرط بلا
             // فاصلة/قوس كائن حتى لا نعبر لحقل آخر
@@ -463,6 +466,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
             /action\s*:\s*`([^`]+)`/g,
             /auditAction\s*:\s*`([^`]+)`/g,
             /(?:this\.(?:log|audit|logExpense|logReceivablesAudit)|logExpense|logReceivablesAudit)\s*\(\s*[^,()]+,\s*`([^`]+)`/g,
+            /this\.auditTx\s*\(\s*[^,()]+,\s*[^,()]+,\s*`([^`]+)`/g,
           ];
           for (const tre of tres) {
             let tm: RegExpExecArray | null;
@@ -473,6 +477,7 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
           const cres = [
             /(?:action|auditAction)\s*:\s*'([a-z][\w-]*\.)'\s*\+/g,
             /(?:this\.(?:log|audit|logExpense|logReceivablesAudit)|logExpense|logReceivablesAudit)\s*\(\s*[^,()]+,\s*'([a-z][\w-]*\.)'\s*\+/g,
+            /this\.auditTx\s*\(\s*[^,()]+,\s*[^,()]+,\s*'([a-z][\w-]*\.)'\s*\+/g,
           ];
           for (const cre of cres) {
             let cm: RegExpExecArray | null;
