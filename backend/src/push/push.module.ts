@@ -494,11 +494,15 @@ export type RealtimeValidityChecker = (
   bindings: ReadonlyArray<RealtimeBinding>,
 ) => Promise<RealtimeInvalidStreams>;
 
-export type RealtimeAdmissionClass = 'customer' | 'vendor' | 'courier' | 'owner' | 'other';
+export type RealtimeAdmissionClass =
+  'customer' | 'vendor' | 'courier' | 'owner' | 'other';
 /** Per-class bulkheads (fractions of the global ceiling): a
  *  customer reconnect storm sheds customers, never the vendor /
  *  courier / owner streams operations depend on. */
-export const REALTIME_CLASS_QUOTA_FRACTIONS: Record<RealtimeAdmissionClass, number> = {
+export const REALTIME_CLASS_QUOTA_FRACTIONS: Record<
+  RealtimeAdmissionClass,
+  number
+> = {
   customer: 0.6,
   vendor: 0.25,
   courier: 0.1,

@@ -215,7 +215,12 @@ describe('realtime gateway gaps — implemented', () => {
       console,
       Promise,
       Date,
-      Math: { min: Math.min, max: Math.max, floor: Math.floor, random: () => 0.5 },
+      Math: {
+        min: Math.min,
+        max: Math.max,
+        floor: Math.floor,
+        random: () => 0.5,
+      },
       TextDecoder,
       AbortController,
       API_BASE: 'http://x',
@@ -275,7 +280,12 @@ describe('realtime gateway gaps — implemented', () => {
     });
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const port = (server.address() as net.AddressInfo).port;
-    const bus = new RedisEventBus(`redis://127.0.0.1:${port}`, 'self', SSE_CHANNEL, 20);
+    const bus = new RedisEventBus(
+      `redis://127.0.0.1:${port}`,
+      'self',
+      SSE_CHANNEL,
+      20,
+    );
     const got: unknown[] = [];
     try {
       await bus.subscribe((e) => got.push(e));
@@ -286,7 +296,12 @@ describe('realtime gateway gaps — implemented', () => {
         s.write(
           respMessage(
             SSE_CHANNEL,
-            JSON.stringify({ userId: 'u1', kind: 'notification', at: 5, origin: 'other' }),
+            JSON.stringify({
+              userId: 'u1',
+              kind: 'notification',
+              at: 5,
+              origin: 'other',
+            }),
           ),
         );
       await new Promise((r) => setTimeout(r, 100));
@@ -305,13 +320,21 @@ describe('realtime gateway gaps — implemented', () => {
       const rt = new RealtimeService();
       const subs: Array<{ unsubscribe: () => void }> = [];
       for (let i = 0; i < 6; i++)
-        subs.push(rt.stream(`c${i}`, { admissionClass: 'customer' }).subscribe(() => {}));
-      expect(() =>
-        rt.stream('c6', { admissionClass: 'customer' }),
-      ).toThrow(/capacity/);
+        subs.push(
+          rt
+            .stream(`c${i}`, { admissionClass: 'customer' })
+            .subscribe(() => {}),
+        );
+      expect(() => rt.stream('c6', { admissionClass: 'customer' })).toThrow(
+        /capacity/,
+      );
       // Reserved bulkheads still admit other classes.
-      subs.push(rt.stream('v1', { admissionClass: 'vendor' }).subscribe(() => {}));
-      subs.push(rt.stream('o1', { admissionClass: 'owner' }).subscribe(() => {}));
+      subs.push(
+        rt.stream('v1', { admissionClass: 'vendor' }).subscribe(() => {}),
+      );
+      subs.push(
+        rt.stream('o1', { admissionClass: 'owner' }).subscribe(() => {}),
+      );
       subs.forEach((s) => s.unsubscribe());
     } finally {
       if (prev === undefined) delete process.env.REALTIME_SSE_MAX_CONNECTIONS;
@@ -324,7 +347,11 @@ describe('realtime gateway gaps — implemented', () => {
     let completed = false;
     const sub = rt
       .stream('u', { sink: { writableLength: 10_000_000 } })
-      .subscribe({ complete: () => { completed = true; } });
+      .subscribe({
+        complete: () => {
+          completed = true;
+        },
+      });
     rt.emit('u', { kind: 'notification', at: 1 });
     expect(completed).toBe(true);
     expect(rt.connectionCount('u')).toBe(0);
@@ -358,17 +385,21 @@ describe('realtime gateway gaps — implemented', () => {
     let completed = false;
     const sub = rt.stream('u').subscribe({
       next: (m) => events.push(m),
-      complete: () => { completed = true; },
+      complete: () => {
+        completed = true;
+      },
     });
     const closed = rt.beginDrain();
     expect(closed).toBe(1);
     expect(completed).toBe(true);
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: 'evicted',
-        data: expect.objectContaining({ reason: 'draining' }),
-      }),
+    const evicted = events.find(
+      (e): e is { type: string; data: { reason: string } } =>
+        typeof e === 'object' &&
+        e !== null &&
+        'type' in e &&
+        e.type === 'evicted',
     );
+    expect(evicted?.data.reason).toBe('draining');
     expect(() => rt.stream('u2')).toThrow(/capacity/);
     expect(rt.connectionCount('u')).toBe(0);
     sub.unsubscribe();
